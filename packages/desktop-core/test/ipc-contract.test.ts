@@ -49,6 +49,20 @@ describe("desktop IPC contract", () => {
     }
   });
 
+  it("only retries a tab by its opaque ID, never a renderer-supplied URL", () => {
+    const payload = { tabId: "tab_home" };
+    expect(
+      validateIpcRequest("tabs:retry", payload, { sender: VALID_SENDER }),
+    ).toEqual(payload);
+    expect(() =>
+      validateIpcRequest(
+        "tabs:retry",
+        { ...payload, url: "https://other.example.com/" },
+        { sender: VALID_SENDER },
+      ),
+    ).toThrow(IpcValidationError);
+  });
+
   it("rejects unknown channels with IpcValidationError", () => {
     expect(() =>
       validateIpcRequest(

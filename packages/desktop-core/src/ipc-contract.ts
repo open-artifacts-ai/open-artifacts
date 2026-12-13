@@ -6,15 +6,30 @@ import {
   normalizeInstanceOrigin,
 } from "./origins.ts";
 
+export type DesktopAuthIssue =
+  | "expired"
+  | "keychain_unavailable"
+  | "unreachable";
+export interface DesktopAuthStatus {
+  readonly signedIn: boolean;
+  readonly instanceOrigin: string | null;
+  readonly issue?: DesktopAuthIssue;
+}
+export interface DesktopTabLoadState {
+  readonly loadFailed?: true;
+}
+
 export const DESKTOP_IPC_CHANNELS = [
   "tabs:list",
   "tabs:open",
   "tabs:close",
   "tabs:activate",
+  "tabs:retry",
   "auth:start-sign-in",
   "auth:cancel-sign-in",
   "auth:sign-out",
   "auth:status",
+  "auth:retry",
   "connectors:detect",
   "connectors:connect",
   "connectors:update-all",
@@ -230,6 +245,7 @@ function schemaForChannel(
     case "tabs:list":
     case "auth:cancel-sign-in":
     case "auth:sign-out":
+    case "auth:retry":
     case "auth:status":
     case "connectors:detect":
     case "connectors:update-all":
@@ -245,6 +261,7 @@ function schemaForChannel(
     case "tabs:open":
       return safeTabUrlSchema(allowDevHttp, allowedInstanceOrigins);
     case "tabs:close":
+    case "tabs:retry":
     case "tabs:activate":
       return TabIdPayload;
     case "auth:start-sign-in":
