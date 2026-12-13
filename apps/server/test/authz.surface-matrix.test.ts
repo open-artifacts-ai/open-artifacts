@@ -54,6 +54,7 @@ import {
   cookieOf,
   E,
   googleCookie,
+  HAS_SHARING_GATE,
   HOSTED_RUN,
   io,
   mismatchHealth,
@@ -639,6 +640,7 @@ describe("artifact surfaces, dataWriters editors (#681)", () => {
  * route while the bus is off (BUS_OFF_ROUTES).
  */
 const switchedOff = (route: string) => {
+  if (!HAS_SHARING_GATE && route.includes(" /api/v1/xshare/")) return true;
   if (BUS_OFF && BUS_OFF_ROUTES.has(route)) return true;
   if (MEMORY_OFF && MEMORY_OFF_ROUTES.has(route)) return true;
   const p = ROUTE_POLICY[route];

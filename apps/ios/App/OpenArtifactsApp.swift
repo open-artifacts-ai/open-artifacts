@@ -56,7 +56,7 @@ struct OpenArtifactsApp: App {
             onWorkspaceChange: { Task { await workspaceChanged() } }
           )
           .environment(studio)
-          .id(studio.workspaceOrigin)
+          .id(ObjectIdentifier(studio))
         } else if !checkedSession {
           ProgressView()
         } else {
@@ -97,11 +97,11 @@ struct OpenArtifactsApp: App {
     if reload { await workspaceStore.load() }
     defer { checkedSession = true }
     guard let ws = await workspaceStore.active,
-          (try? await credentialStore.load(for: ws.address.origin)) != nil else {
+          let credential = try? await credentialStore.load(for: ws.address.origin),
+          credential.webSession?.isValid(for: ws.address) == true else {
       studio = nil
       return
     }
-    if studio?.workspaceOrigin == ws.address.origin { return }
     let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
     let creds = credentialStore
     let origin = ws.address.origin

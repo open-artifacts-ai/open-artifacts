@@ -55,8 +55,10 @@ jobs:
         run: |
           xcodebuild -project OpenArtifacts.xcodeproj -scheme OpenArtifacts \
             -configuration Release -destination "id=$IPHONE_ID" \
-            -derivedDataPath "$RUNNER_TEMP/ios" build
-          test -d "$RUNNER_TEMP/ios/Build/Products/Release-iphonesimulator/OpenArtifacts.app/PlugIns/OpenArtifactsShare.appex"
+            -derivedDataPath "$RUNNER_TEMP/ios" \
+            MARKETING_VERSION=1.2.3 CURRENT_PROJECT_VERSION=42 build
+          python3 check-bundles.py "$RUNNER_TEMP/ios/Build/Products/Release-iphonesimulator/OpenArtifacts.app" \
+            --version 1.2.3 --build 42
 
       - name: Launch without demo flags in both appearances
         run: |

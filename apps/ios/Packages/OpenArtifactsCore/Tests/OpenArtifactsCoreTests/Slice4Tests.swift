@@ -5,7 +5,7 @@ import Foundation
 private func client(_ t: MockHTTPTransport) async throws -> APIClient {
   let creds = InMemoryCredentialStore()
   let ws = try WorkspaceAddress(raw: "https://test.open-artifacts.app")
-  try await creds.save(OAuthCredential(accessToken: "tok"), for: ws.origin)
+  try await creds.save(interactiveCredential(for: ws), for: ws.origin)
   return APIClient(workspace: ws, credentialStore: creds, transport: t)
 }
 

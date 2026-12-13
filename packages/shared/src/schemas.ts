@@ -977,6 +977,14 @@ export const SearchHitSchema = ArtifactSummarySchema.extend({
 export type SearchHit = z.infer<typeof SearchHitSchema>;
 
 export const ShareSchema = z.object({
+  /** #1500: no destination information until the recipient accepts. */
+  delivery: z
+    .discriminatedUnion("state", [
+      z.object({ state: z.literal("sent") }),
+      z.object({ state: z.literal("waiting") }),
+      z.object({ state: z.literal("accepted"), origin: z.string() }),
+    ])
+    .optional(),
   email: z.string().email(),
   /** As stored: a guest's row keeps it, but they can only view (see `guest`). */
   role: ShareRoleSchema,

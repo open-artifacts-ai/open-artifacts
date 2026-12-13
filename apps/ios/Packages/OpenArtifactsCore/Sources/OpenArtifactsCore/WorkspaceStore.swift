@@ -34,6 +34,15 @@ public actor WorkspaceStore {
 
   public var all: [Workspace] { workspaces }
 
+  func signIn(address: WorkspaceAddress, credential: OAuthCredential) async throws {
+    try await credentialStore.save(credential, for: address.origin)
+    let workspace = workspaces.first { $0.address.origin == address.origin } ?? Workspace(address: address)
+    if !workspaces.contains(where: { $0.id == workspace.id }) { workspaces.append(workspace) }
+    activeId = workspace.id
+    try await persistence?.save(workspaces)
+    try await persistence?.saveActiveId(workspace.id)
+  }
+
   public func add(_ workspace: Workspace) async {
     if !workspaces.contains(where: { $0.address.origin == workspace.address.origin }) {
       workspaces.append(workspace)

@@ -3,6 +3,7 @@
 import { env } from "cloudflare:workers";
 import {
   InboxBulkResponseSchema,
+  InboxSchema,
   type InboxSearchResponse,
   InboxSearchResponseSchema,
   type Member,
@@ -22,7 +23,7 @@ const app = createApp();
 const E = env as unknown as Env;
 const E_ON = {
   ...E,
-  FLAG_OVERRIDES: "inbox.search_v2=true",
+  FLAG_OVERRIDES: "inbox.search_v2=true,asks.phase2=true",
 } as Env;
 
 const tag = newId().slice(0, 6).toLowerCase();
@@ -324,4 +325,176 @@ describe("#4433: Snoozed items hidden from Needs you, unsnooze, snoozedUntil", (
       E_ON,
     );
   });
+});
+
+it("keeps Later out of default search, preset totals, page groups, facets and open decisions until wake or expiry", async () => {
+  const owner = await mk("later-owner");
+  const peer = await mk("later-peer");
+  const page = await mkPage(owner, "Deferred checklist");
+  const active = await mkPage(owner, "Active checklist");
+  const ask = await mkAsk(page, owner, "Defer this?");
+  const askId = `ask:${ask.commentId}`;
+  await writeInboxItems(E_ON, [
+    {
+      userId: owner.userId,
+      kind: "mention",
+      key: `person:later-${tag}`,
+      artifactId: page,
+      actor: { kind: "user", ref: peer.userId },
+      excerpt: "@owner check",
+      at: Date.now(),
+    },
+    ...(["comment", "decision"] as const).map((kind, index) => ({
+      userId: owner.userId,
+      kind,
+      key: `${kind}:later-${tag}`,
+      artifactId: active,
+      actor: { kind: "user" as const, ref: peer.userId },
+      excerpt: "Update",
+      at: Date.now() - 1000 - index * 1000,
+    })),
+  ]);
+  const get = async (url: string) => {
+    const res = await api(app, url, owner.cookie, {}, E_ON);
+    expect(res.status).toBe(200);
+    return res.json();
+  };
+  const initial = InboxSchema.parse(await get(R.meInbox));
+  const mention = initial.needsYou.find((i) => i.kind === "mention");
+  if (!mention) throw new Error("Missing mention");
+  const updates = initial.updates.map((i) => i.id);
+  expect(updates).toHaveLength(2);
+  const hidden = [askId, mention.id];
+  const snooze = await api(
+    app,
+    R.inboxBulk,
+    owner.cookie,
+    {
+      method: "POST",
+      body: { action: "snooze", until: "4h", itemIds: [...hidden, ...updates] },
+    },
+    E_ON,
+  );
+  // Ordinary updates, including decision notifications, cannot be snoozed.
+  expect(await snooze.json()).toMatchObject({ updated: 2, skipped: 2 });
+  for (const suffix of ["", "?unread=1"]) {
+    const inbox = InboxSchema.parse(await get(R.meInbox + suffix));
+    expect(inbox.needsYou).toEqual([]);
+    expect(inbox.later.map((i) => i.id).sort()).toEqual([...hidden].sort());
+    expect(inbox.updates.map((i) => i.id)).toEqual(updates);
+    expect(inbox.counts).toEqual({ needsYou: 0, unreadUpdates: 2 });
+  }
+  expect(await get(R.me)).toMatchObject({
+    inbox: { needsYou: 0, unreadUpdates: 2, openDecisions: 0 },
+  });
+
+  for (const [scope, q] of [
+    ["needs_you", ""],
+    ["needs_you", "agent:live"],
+    ["needs_you", "type:ask agent:live"],
+    ["needs_you", "is:approval is:unread"],
+    ["all", "type:mention"],
+    ["decisions", "is:open"],
+  ] as const) {
+    const result = await get(
+      `${R.inboxSearch}?scope=${scope}&q=${encodeURIComponent(q)}&limit=1`,
+    );
+    expect
+      .soft(result, `${scope} ${q}`)
+      .toMatchObject({ items: [], total: 0, hasMore: false });
+  }
+  expect.soft(await get(R.meDecisions)).toMatchObject({ items: [] });
+  for (const scope of ["needs_you", "all", "decisions"]) {
+    expect
+      .soft(await get(`${R.inboxFacets}?scope=${scope}&kind=page&q=Deferred`))
+      .toMatchObject({ facets: [] });
+    const later = await search(owner.cookie, "is:snoozed", scope);
+    expect(later.items.map((i) => i.id).sort()).toEqual(
+      scope === "decisions" ? [askId] : [...hidden].sort(),
+    );
+  }
+  for (const [idx, id] of updates.entries()) {
+    const result = await get(
+      `${R.inboxSearch}?group=page&limit=1&page=${idx + 1}`,
+    );
+    expect.soft(result).toMatchObject({
+      total: 2,
+      hasMore: idx === 0,
+      items: [{ id }],
+      groups: [{ totalInGroup: 2, items: [{ id }] }],
+    });
+  }
+
+  await E.DB.prepare(
+    "update inbox_later set until = ? where user_id = ? and item_id = ?",
+  )
+    .bind(Date.now(), owner.userId, askId)
+    .run();
+  expect(await get(R.me)).toMatchObject({
+    inbox: { needsYou: 1, openDecisions: 1 },
+  });
+  expect(await search(owner.cookie, "", "decisions")).toMatchObject({
+    total: 1,
+    items: [{ id: askId, snoozed: false }],
+  });
+  expect(await search(owner.cookie, "is:snoozed")).toMatchObject({
+    total: 1,
+    items: [{ id: mention.id }],
+  });
+  const wake = await api(
+    app,
+    R.inboxBulk,
+    owner.cookie,
+    {
+      method: "POST",
+      body: { action: "unsnooze", itemIds: [mention.id] },
+    },
+    E_ON,
+  );
+  expect(await wake.json()).toMatchObject({ updated: 1 });
+  expect(await get(R.me)).toMatchObject({
+    inbox: { needsYou: 2, openDecisions: 1, unreadUpdates: 2 },
+  });
+  expect(await search(owner.cookie, "type:mention", "all")).toMatchObject({
+    total: 1,
+    items: [{ id: mention.id }],
+  });
+  expect(await get(R.inboxSearch)).toMatchObject({ total: 4 });
+});
+
+it("does not present every ask as active when the Later read fails", async () => {
+  const owner = await mk("later-failure");
+  const page = await mkPage(owner, "Checklist");
+  const ask = await mkAsk(page, owner, "Snoozed?");
+  const moved = await api(
+    app,
+    R.meInboxLater(`ask:${ask.commentId}`),
+    owner.cookie,
+    {
+      method: "POST",
+      body: { until: "hour" },
+    },
+    E_ON,
+  );
+  expect(moved.status).toBe(200);
+  const DB = new Proxy(E_ON.DB, {
+    get(target, prop) {
+      if (prop === "prepare")
+        return (query: string) => {
+          if (query.includes("select item_id, until from inbox_later"))
+            throw new Error("Later read unavailable");
+          return target.prepare(query);
+        };
+      const value = Reflect.get(target, prop);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const result = await api(
+    app,
+    `${R.inboxSearch}?scope=needs_you`,
+    owner.cookie,
+    {},
+    { ...E_ON, DB },
+  );
+  expect(result.status).toBe(500);
 });

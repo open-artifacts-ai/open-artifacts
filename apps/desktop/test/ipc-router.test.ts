@@ -41,6 +41,7 @@ describe("main-process Desktop IPC router", () => {
         },
         close: () => true,
         activate: () => true,
+        openExternally: () => false,
         retry: async () => false,
       },
       auth: {
@@ -72,6 +73,7 @@ describe("main-process Desktop IPC router", () => {
         retry: async () => ({ ok: true }),
       },
       app: {
+        quit: async () => ({}),
         status: () => ({ version: "1.0.0", online: true }),
         checkUpdates: async () => ({ updateAvailable: false }),
         restartToUpdate: async () => ({ ok: true }),
@@ -173,6 +175,7 @@ describe("main-process Desktop IPC router", () => {
         open: (url) => ({ id: "t1", url }),
         close: () => true,
         activate: () => true,
+        openExternally: () => false,
         retry: async () => false,
       },
       auth: {
@@ -199,6 +202,7 @@ describe("main-process Desktop IPC router", () => {
         retry: () => ({ ok: true }),
       },
       app: {
+        quit: async () => ({}),
         status: () => ({}),
         checkUpdates: async () => ({}),
         restartToUpdate: async () => ({}),

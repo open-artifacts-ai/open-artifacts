@@ -10,17 +10,25 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
+  assertNoPlaintextSecrets,
+  type ConnectorId,
   CorruptConfigError,
   PlaintextSecretError,
   resolveConnectorConfigPath,
 } from "@oa/desktop-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { parse as parseToml } from "smol-toml";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   connectConnector,
   detectConnectors,
   mergeTomlMcpConfig,
 } from "../src/main/connector-executor.ts";
+import {
+  applyConnectorOutcomes,
+  outcomeFromConnectResult,
+} from "../src/renderer/connector-outcomes.ts";
 
 describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => {
   const tempDirs: string[] = [];
@@ -260,12 +268,11 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     }
 
     // 5. Failed live handshake rolls back newly created file (deletes it) and prevents false-positive connected state.
-    const antigravityPath = join(
-      home,
-      ".gemini",
+    const antigravityPath = resolveConnectorConfigPath(
       "antigravity",
-      "mcp_config.json",
-    );
+      testPlatform,
+      hostEnv,
+    ) as string;
     const probeFail = await connectConnector("antigravity", {
       platform: testPlatform,
       env: hostEnv,
@@ -299,5 +306,292 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     expect(probeFailExisting.ok).toBe(false);
     expect(probeFailExisting.status).toBe("failed");
     expect(readFileSync(claudeCodePath, "utf8")).toBe(originalClaudeCode);
+  });
+});
+
+/**
+ * The host hands Connect one thing, the workspace's `/mcp` URL. Each AI app
+ * spells a URL server its own way, so the entry written differs per app.
+ *
+ * Each `<app>.before` fixture is a config a person already has, and each
+ * `<app>.golden` is that same file after Connect, byte for byte.
+ */
+describe("connector executor: the entry each AI app accepts (golden files)", () => {
+  const FIXTURES = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "fixtures",
+    "connector-configs",
+  );
+  const MCP_URL = "https://artifacts.example.com/mcp";
+  const testPlatform: NodeJS.Platform =
+    process.platform === "win32" ? "win32" : "darwin";
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function makeHome(): { homeDir: string; appData: string } {
+    const homeDir = mkdtempSync(join(tmpdir(), "oa-desktop-conn-golden-"));
+    tempDirs.push(homeDir);
+    return { homeDir, appData: join(homeDir, "AppData", "Roaming") };
+  }
+
+  /** A checkout may hand the fixtures over with CRLF line ends. */
+  function fixture(name: string): string {
+    return readFileSync(join(FIXTURES, name), "utf8").replaceAll("\r\n", "\n");
+  }
+
+  function seedConfig(
+    id: ConnectorId,
+    env: { homeDir: string; appData: string },
+    raw: string,
+  ): string {
+    const configPath = resolveConnectorConfigPath(
+      id,
+      testPlatform,
+      env,
+    ) as string;
+    mkdirSync(dirname(configPath), { recursive: true });
+    writeFileSync(configPath, raw);
+    return configPath;
+  }
+
+  function parseServers(id: ConnectorId, raw: string): Record<string, unknown> {
+    if (id === "codex") {
+      return (parseToml(raw).mcp_servers ?? {}) as Record<string, unknown>;
+    }
+    // Drop `//` comment lines and trailing commas: enough for these fixtures.
+    const plain = raw
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("//"))
+      .join("\n")
+      .replace(/,(\s*[}\]])/g, "$1");
+    const root = JSON.parse(plain) as Record<string, unknown>;
+    return (root[id === "vscode" ? "servers" : "mcpServers"] ?? {}) as Record<
+      string,
+      unknown
+    >;
+  }
+
+  const WRITTEN: ReadonlyArray<{
+    id: ConnectorId;
+    entry: Record<string, unknown>;
+  }> = [
+    { id: "claude-code", entry: { type: "http", url: MCP_URL } },
+    { id: "cursor", entry: { url: MCP_URL } },
+    { id: "vscode", entry: { type: "http", url: MCP_URL } },
+    { id: "codex", entry: { url: MCP_URL } },
+    { id: "antigravity", entry: { serverUrl: MCP_URL } },
+  ];
+
+  it.each(WRITTEN)(
+    "$id: writes its own entry shape, keeps the person's entries, and writes no token",
+    async ({ id, entry }) => {
+      const env = makeHome();
+      const before = fixture(`${id}.before`);
+      const golden = fixture(`${id}.golden`);
+      const configPath = seedConfig(id, env, before);
+
+      const res = await connectConnector(id, {
+        platform: testPlatform,
+        env,
+        entry: { url: MCP_URL },
+        verifyHandshake: async () => ({ ok: true }),
+      });
+
+      expect(res).toMatchObject({ ok: true, status: "connected" });
+      expect(readFileSync(configPath, "utf8")).toBe(golden);
+
+      const servers = parseServers(id, golden);
+      expect(servers["open-artifacts"]).toEqual(entry);
+      // Everything the person had is still there, unchanged.
+      const { "open-artifacts": _ours, ...theirs } = servers;
+      expect(theirs).toEqual(parseServers(id, before));
+      expect(Object.keys(theirs).length).toBeGreaterThan(0);
+      // No token, header or credential rides along.
+      expect(() => assertNoPlaintextSecrets(servers)).not.toThrow();
+      expect(golden).not.toMatch(/bearer|authorization|token|secret|oa_pat_/i);
+
+      // A second Connect has nothing left to change.
+      const again = await connectConnector(id, {
+        platform: testPlatform,
+        env,
+        entry: { url: MCP_URL },
+        verifyHandshake: async () => ({ ok: true }),
+      });
+      expect(again).toMatchObject({ ok: true, changed: false });
+      expect(readFileSync(configPath, "utf8")).toBe(golden);
+
+      const row = detectConnectors({
+        platform: testPlatform,
+        env,
+        installedAppPaths: new Set(),
+      }).find((c) => c.id === id);
+      expect(row?.status).toBe("connected");
+    },
+  );
+
+  it("claude-desktop: its file takes no URL server, so the file stays as it was and the row is Failed, not Connected", async () => {
+    const env = makeHome();
+    const before = fixture("claude-desktop.before");
+    const golden = fixture("claude-desktop.golden");
+    expect(golden).toBe(before);
+    const configPath = seedConfig("claude-desktop", env, before);
+    const verifyHandshake = vi.fn(async () => ({ ok: true }) as const);
+
+    const res = await connectConnector("claude-desktop", {
+      platform: testPlatform,
+      env,
+      entry: { url: MCP_URL },
+      verifyHandshake,
+    });
+
+    expect(res.ok).toBe(false);
+    expect(res.status).toBe("failed");
+    if (!res.ok) {
+      expect(res.error).toContain("Claude Desktop");
+      // Nothing was written, so no "Could not write <file>" and no config to copy.
+      expect(res.configPath).toBeNull();
+      expect(res.manualSnippet).toBe("");
+    }
+    expect(verifyHandshake).not.toHaveBeenCalled();
+    expect(readFileSync(configPath, "utf8")).toBe(golden);
+    expect(existsSync(`${configPath}.oa-backup`)).toBe(false);
+    expect(golden).not.toContain("open-artifacts");
+    expect(golden).not.toMatch(/bearer|authorization|token|secret|oa_pat_/i);
+
+    // The row the screens draw from this reply is the designed failed state.
+    const item = { id: "claude-desktop", displayName: "Claude Desktop" };
+    const outcome = outcomeFromConnectResult(res, item);
+    expect(outcome).toEqual({
+      status: "failed",
+      note: "Could not connect Claude Desktop.",
+      manualSnippet: "",
+    });
+    const detected = detectConnectors({
+      platform: testPlatform,
+      env,
+      installedAppPaths: new Set(),
+    }).find((c) => c.id === "claude-desktop");
+    expect(detected?.status).toBe("not_installed");
+    const [row] = applyConnectorOutcomes(
+      [
+        {
+          id: "claude-desktop",
+          displayName: "Claude Desktop",
+          configPath: detected?.configPath ?? null,
+          detected: true,
+          status: detected?.status ?? "connected",
+        },
+      ],
+      outcome ? { "claude-desktop": outcome } : {},
+    );
+    expect(row?.status).toBe("failed");
+    expect(row?.manualSnippet).toBeFalsy();
+  });
+
+  it("claude-desktop: a command server still connects and asks for a restart", async () => {
+    const env = makeHome();
+    const configPath = seedConfig(
+      "claude-desktop",
+      env,
+      fixture("claude-desktop.before"),
+    );
+    const res = await connectConnector("claude-desktop", {
+      platform: testPlatform,
+      env,
+      entry: { command: "/opt/acme/oa-bridge", args: ["mcp", "stdio"] },
+      verifyHandshake: async () => ({ ok: true }),
+    });
+    expect(res).toMatchObject({ ok: true, status: "restart_needed" });
+    const servers = parseServers(
+      "claude-desktop",
+      readFileSync(configPath, "utf8"),
+    );
+    expect(servers["open-artifacts"]).toEqual({
+      command: "/opt/acme/oa-bridge",
+      args: ["mcp", "stdio"],
+    });
+    expect(servers).toHaveProperty("filesystem");
+  });
+
+  it("does not call an app connected over an entry that app would skip, and Connect repairs it", async () => {
+    const env = makeHome();
+    const stale = (rootKey: string, entry: Record<string, unknown>) =>
+      `${JSON.stringify({ [rootKey]: { "open-artifacts": entry } }, null, 2)}\n`;
+    // What earlier builds wrote for every app: a bare { url }.
+    const claudeCodePath = seedConfig(
+      "claude-code",
+      env,
+      stale("mcpServers", { url: MCP_URL }),
+    );
+    seedConfig("claude-desktop", env, stale("mcpServers", { url: MCP_URL }));
+    seedConfig("antigravity", env, stale("mcpServers", { url: MCP_URL }));
+    seedConfig("cursor", env, stale("mcpServers", { url: MCP_URL }));
+    seedConfig("vscode", env, stale("servers", { url: MCP_URL }));
+
+    const statusOf = (id: ConnectorId) =>
+      detectConnectors({
+        platform: testPlatform,
+        env,
+        installedAppPaths: new Set(),
+      }).find((c) => c.id === id)?.status;
+
+    // Claude Code skips a url with no type; Claude Desktop skips any url.
+    expect(statusOf("claude-code")).toBe("not_installed");
+    expect(statusOf("claude-desktop")).toBe("not_installed");
+    // These three do load a bare url.
+    expect(statusOf("antigravity")).toBe("connected");
+    expect(statusOf("cursor")).toBe("connected");
+    expect(statusOf("vscode")).toBe("connected");
+
+    const res = await connectConnector("claude-code", {
+      platform: testPlatform,
+      env,
+      entry: { url: MCP_URL },
+      verifyHandshake: async () => ({ ok: true }),
+    });
+    expect(res).toMatchObject({ ok: true, status: "connected", changed: true });
+    expect(
+      parseServers("claude-code", readFileSync(claudeCodePath, "utf8")),
+    ).toEqual({ "open-artifacts": { type: "http", url: MCP_URL } });
+    expect(statusOf("claude-code")).toBe("connected");
+  });
+
+  it("offers the app's own entry shape as the config to copy when the write fails", async () => {
+    const env = makeHome();
+    // A folder where the config file belongs makes the write fail on every OS.
+    for (const id of ["claude-code", "antigravity", "codex"] as const) {
+      const configPath = resolveConnectorConfigPath(
+        id,
+        testPlatform,
+        env,
+      ) as string;
+      mkdirSync(configPath, { recursive: true });
+    }
+    const failedSnippet = async (id: ConnectorId) => {
+      const res = await connectConnector(id, {
+        platform: testPlatform,
+        env,
+        entry: { url: MCP_URL },
+        verifyHandshake: async () => ({ ok: true }),
+      });
+      expect(res).toMatchObject({ ok: false, status: "failed" });
+      return res.ok ? "" : res.manualSnippet;
+    };
+
+    expect(JSON.parse(await failedSnippet("claude-code"))).toEqual({
+      mcpServers: { "open-artifacts": { type: "http", url: MCP_URL } },
+    });
+    expect(JSON.parse(await failedSnippet("antigravity"))).toEqual({
+      mcpServers: { "open-artifacts": { serverUrl: MCP_URL } },
+    });
+    expect(await failedSnippet("codex")).toBe(
+      `[mcp_servers.open-artifacts]\nurl = "${MCP_URL}"\n`,
+    );
   });
 });

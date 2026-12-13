@@ -1,0 +1,19 @@
+{
+  "numStartups": 12,
+  "theme": "dark",
+  "mcpServers": {
+    "github": {
+      "type": "http",
+      "url": "https://mcp.example.com/github"
+    },
+    "open-artifacts": {
+      "type": "http",
+      "url": "https://artifacts.example.com/mcp"
+    }
+  },
+  "projects": {
+    "/Users/sam/code/acme": {
+      "allowedTools": []
+    }
+  }
+}

@@ -16,7 +16,7 @@ export const DEFAULT_EXTERNAL_OPEN_WINDOW_MS = 10_000;
 
 export interface WebContentsViewAdapter {
   loadURL(url: string): void | Promise<void>;
-  onLoadFailure?(handler: () => void): void;
+  onLoadFailure?(handler: (code: string) => void): void;
   onNavigation?(handler: (url: string) => void): void;
   onWillNavigate(
     handler: (event: { preventDefault: () => void }, url: string) => void,
@@ -86,6 +86,7 @@ export interface TabManager {
   openTab(url: string, title?: string): DesktopTabSummary;
   openLocalPreview(url: string, title?: string): DesktopTabSummary;
   navigateHome(url: string): Promise<DesktopTabSummary>;
+  openExternally(tabId: string): boolean;
   retryTab(tabId: string): Promise<boolean>;
   activateTab(tabId: string): boolean;
   closeTab(tabId: string): boolean;
@@ -106,7 +107,7 @@ interface InternalTab {
   readonly pinned: boolean;
   dirty: boolean;
   view: WebContentsViewAdapter | null;
-  failed?: boolean;
+  failureCode?: string;
   loadId?: number;
 }
 
@@ -118,7 +119,15 @@ function toSummary(t: InternalTab): DesktopTabSummary {
     zone: t.zone,
     pinned: t.pinned,
     dirty: t.dirty,
-    ...(t.failed ? { loadFailed: true } : {}),
+    ...(t.failureCode
+      ? {
+          loadFailed: true,
+          loadError: {
+            url: t.url.split(/[?#]/, 1)[0] ?? "",
+            code: t.failureCode,
+          },
+        }
+      : {}),
   };
 }
 
@@ -140,7 +149,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
 
   const externalOpenTimestamps: number[] = [];
-  const openExternalRateLimited = (url: string): void => {
+  const openExternalRateLimited = (url: string): boolean => {
     const current = now();
     while (
       externalOpenTimestamps.length > 0 &&
@@ -149,10 +158,11 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       externalOpenTimestamps.shift();
     }
     if (externalOpenTimestamps.length >= maxExternalOpens) {
-      return;
+      return false;
     }
     externalOpenTimestamps.push(current);
     opts.openExternal(url);
+    return true;
   };
 
   const getNormalizedAllowed = (): string[] => {
@@ -256,9 +266,16 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   const findTab = (id: string): InternalTab | undefined =>
     tabs.find((t) => t.id === id);
 
-  const setFailed = (tab: InternalTab, failed: boolean) => {
-    if (!tabs.includes(tab) || Boolean(tab.failed) === failed) return;
-    tab.failed = failed;
+  const setFailure = (tab: InternalTab, detail?: string) => {
+    // Never pass a raw exception, credential or redirect URL to chrome.
+    const code =
+      detail === undefined
+        ? undefined
+        : detail === "RENDER_PROCESS_GONE"
+          ? detail
+          : (/^(?:net::)?(ERR_[A-Z0-9_]+)\b/.exec(detail)?.[1] ?? "ERR_FAILED");
+    if (!tabs.includes(tab) || tab.failureCode === code) return;
+    tab.failureCode = code;
     opts.onLoadStateChanged?.();
   };
 
@@ -268,7 +285,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     if (!tab.view) {
       tab.view = opts.createView(webPreferencesForZone(tab.zone));
       wireGuards(tab.view, tab.zone);
-      tab.view.onLoadFailure?.(() => setFailed(tab, true));
+      tab.view.onLoadFailure?.((code) => setFailure(tab, code));
       if (tab.zone === "server") {
         tab.view.onNavigation?.((raw) => {
           if (!tabs.includes(tab)) return;
@@ -293,11 +310,11 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         id === tab.loadId &&
         (error as { errno?: number } | null)?.errno !== -3
       )
-        setFailed(tab, true);
+        setFailure(tab, error instanceof Error ? error.message : "ERR_FAILED");
       return false;
     }
     if (id !== tab.loadId || !tabs.includes(tab)) return false;
-    setFailed(tab, false);
+    setFailure(tab);
     return true;
   };
 
@@ -359,9 +376,17 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       return toSummary(homeTab);
     },
 
+    openExternally(tabId: string) {
+      const tab = findTab(tabId);
+      if (!tab?.failureCode || tab.zone !== "server") return false;
+      const origin = normalizeInstanceOrigin(tab.url, { allowDevHttp });
+      if (!getNormalizedAllowed().includes(origin)) return false;
+      return openExternalRateLimited(tab.url);
+    },
+
     async retryTab(tabId: string) {
       const tab = findTab(tabId);
-      if (!tab?.failed) return false;
+      if (!tab?.failureCode) return false;
       if (tab.zone === "server") assertAllowedServerUrl(tab.url);
       return loadTab(tab);
     },

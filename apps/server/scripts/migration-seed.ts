@@ -44,6 +44,10 @@ export const SHAPE = {
   versions: 750_000, // 1 to 4 per artifact, 2.5 on average
   version_contributors: 300_000, // #1100: docs' versions; the owner on 1 in 3
   shares: 200_000,
+  xshare_out: 20_000,
+  xshare_in: 20_000,
+  xshare_policy: 5_000,
+  xshare_seen: 50_000,
   follows: 50_000,
   share_notice_agents: 5_000,
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
@@ -1919,6 +1923,67 @@ export const RULES: Record<string, Rule> = {
         position: i % 10,
         created_at: at,
         updated_at: at,
+      };
+    },
+  },
+  xshare_out: {
+    rows: (c) => c.count("xshare_out"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      if (!a) return null;
+      return {
+        grant_id: c.id("out"),
+        artifact: a.id,
+        recipient: `reader${i}@remote.example`,
+        sender: a.owner,
+        rev: 1,
+        event: "grant",
+        since_s: Math.floor(c.time() / 1000),
+        next_s: 0,
+      };
+    },
+  },
+  xshare_in: {
+    rows: (c) => c.count("xshare_in"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        id: c.id("in"),
+        uid: u.id,
+        issuer: `https://home${i % 20}.example`,
+        grant_id: c.id("grant"),
+        artifact: c.id("remote"),
+        recipient: u.email,
+        sender: `sender${i}@remote.example`,
+        title: `Page ${i}`,
+        rev: 1,
+        role: "viewer",
+        state: i % 2 ? "accepted" : "pending",
+        updated_s: Math.floor(c.time() / 1000),
+      };
+    },
+  },
+  xshare_policy: {
+    rows: (c) => c.count("xshare_policy"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        scope: u.id,
+        kind: "person",
+        subject: `sender${i}@remote.example`,
+        decision: "block",
+      };
+    },
+  },
+  xshare_seen: {
+    rows: (c) => c.count("xshare_seen"),
+    row(i, c) {
+      return {
+        issuer: `https://home${i % 20}.example`,
+        nonce: c.id("nonce"),
+        expires_s: Math.floor(c.time() / 1000) + 300,
       };
     },
   },

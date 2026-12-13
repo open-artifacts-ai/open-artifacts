@@ -45,6 +45,7 @@ describe("runtime flag registry (#3947)", () => {
       "library.pins",
       "artifacts.attachments",
       "share.panel_v2",
+      "sharing.cross_instance",
       "artifacts.relink_agent",
       "docs.images",
       "onboarding.inspiration_v1",
