@@ -35,8 +35,9 @@ public actor APIClient {
     try await get("/api/v1/me")
   }
 
-  public func inbox(cursor: String? = nil) async throws -> InboxResponse {
+  public func inbox(cursor: String? = nil, unreadOnly: Bool = false) async throws -> InboxResponse {
     var queryItems: [URLQueryItem] = []
+    if unreadOnly { queryItems.append(URLQueryItem(name: "unread", value: "1")) }
     if let cursor {
       queryItems.append(URLQueryItem(name: "cursor", value: cursor))
     }

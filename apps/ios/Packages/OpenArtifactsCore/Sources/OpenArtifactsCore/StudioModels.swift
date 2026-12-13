@@ -35,6 +35,8 @@ public final class InboxModel {
     public let ask: CommentAsk
   }
 
+  private var pendingAnswers = Set<String>()
+  public private(set) var inboxRevision = 0
   private let source: any StudioDataSource
 
   public init(source: any StudioDataSource) {
@@ -61,14 +63,17 @@ public final class InboxModel {
     do {
       let inbox = try await source.inbox()
       needsYou = inbox.needsYou
-      updates = inbox.updates.filter { $0.kind != "decision" }
-      decisions = inbox.updates.filter { $0.kind == "decision" }
+      // Older workspaces may still include read history after Done.
+      let unread = inbox.updates.filter { $0.readAt == nil }
+      updates = unread.filter { $0.kind != "decision" }
+      decisions = unread.filter { $0.kind == "decision" }
       needsYouCount = inbox.counts.needsYou
       // Forget answers and picks for items the server no longer lists.
       let live = Set(needsYou.map(\.id))
       answered = answered.filter { live.contains($0.key) }
       picked = picked.filter { live.contains($0.key) }
-      asks = asks.filter { live.contains($0.key) }
+      inboxRevision += 1
+      asks.removeAll()
       state = .loaded
       await loadAsks()
     } catch {
@@ -81,18 +86,31 @@ public final class InboxModel {
     }
   }
 
-  /// Fetch the open ask for each ask item (bounded) so it can be answered inline.
-  private func loadAsks() async {
+  /// Prefetch the first screen. Later rows fetch when they scroll into view.
+  public func loadVisibleAsk(_ item: InboxItem) async {
+    guard item.kind == "ask", asks[item.id] == nil,
+          !needsYou.prefix(12).contains(item) else { return }
+    await loadAsks(items: [item])
+  }
+
+  private func loadAsks(items: [InboxItem]? = nil) async {
+    let current = inboxRevision
     var byArtifact: [String: CommentList] = [:]
-    for item in needsYou.prefix(12) where item.kind == "ask" {
+    for item in items ?? Array(needsYou.prefix(12)) where item.kind == "ask" {
       guard let artifactId = item.artifact?.id,
             let threadId = Presentation.threadId(fromHref: item.href) else { continue }
       if byArtifact[artifactId] == nil {
         byArtifact[artifactId] = try? await source.comments(artifactId: artifactId)
       }
-      guard let thread = byArtifact[artifactId]?.threads.first(where: { $0.id == threadId }),
-            let comment = thread.comments.last(where: { $0.ask?.isOpen == true }),
-            let ask = comment.ask else { continue }
+      guard current == inboxRevision, !Task.isCancelled else { return }
+      // A thread can contain several open asks. The inbox id names the
+      // exact comment, even when another Ask was posted more recently.
+      guard let thread = byArtifact[artifactId]?.threads.first(where: { $0.id == threadId && $0.status == "open" }),
+            let comment = thread.comments.first(where: { "ask:" + $0.id == item.id }),
+            let ask = comment.ask, ask.isOpen else { continue }
+      if let option = picked[item.id], !ask.options.contains(where: { $0.id == option }) {
+        picked[item.id] = nil
+      }
       asks[item.id] = AskRef(artifactId: artifactId, threadId: threadId, commentId: comment.id, ask: ask)
     }
   }
@@ -108,7 +126,10 @@ public final class InboxModel {
 
   @discardableResult
   public func sendAnswer(itemId: String) async -> Bool {
-    guard let ref = asks[itemId], ref.ask.role == "decide", let optionId = picked[itemId] else { return false }
+    guard let ref = asks[itemId], ref.ask.role == "decide", let optionId = picked[itemId],
+          ref.ask.options.contains(where: { $0.id == optionId }), answered[itemId] == nil,
+          pendingAnswers.insert(itemId).inserted else { return false }
+    defer { pendingAnswers.remove(itemId) }
     do {
       try await source.answerAsk(
         artifactId: ref.artifactId, threadId: ref.threadId, commentId: ref.commentId, optionId: optionId
@@ -387,15 +408,19 @@ public final class ReaderModel {
     }
   }
 
-  /// Post the draft as a page note.
+  /// Inbox voice replies stay in their thread, even if the request fails.
   @discardableResult
-  public func sendDraft() async -> Bool {
+  public func sendDraft(replyTo threadId: String? = nil) async -> Bool {
     let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !body.isEmpty, !sending else { return false }
     sending = true
     defer { sending = false }
     do {
-      try await data.addNote(artifactId: artifactId, body: body)
+      if let threadId {
+        try await data.reply(artifactId: artifactId, threadId: threadId, body: body)
+      } else {
+        try await data.addNote(artifactId: artifactId, body: body)
+      }
       draft = ""
       await loadComments()
       return true
