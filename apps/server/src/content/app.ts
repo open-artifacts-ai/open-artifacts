@@ -39,6 +39,7 @@ import {
   verifyCapture,
   verifyContentToken,
 } from "./signing.js";
+import { frameHeaders, serveFrame } from "./xshare.js";
 
 type ManifestEntry = {
   path: string;
@@ -742,6 +743,12 @@ contentApp.use(
       c.res.ok &&
       PUBLIC.test(new URL(c.req.url).pathname);
     h.delete("Set-Cookie");
+    // Remote frames must never inherit the local artifact sandbox or CORS,
+    // including errors and HEAD responses.
+    if (new URL(c.req.url).pathname.startsWith("/xv1/")) {
+      frameHeaders(c.env, h);
+      return;
+    }
     // An image artifact's file keeps IMAGE_CSP (serveFile); everything else
     // gets the artifact sandbox. frame-ancestors on both.
     const own = c.res.ok && h.get("Content-Security-Policy") === IMAGE_CSP;
@@ -805,6 +812,8 @@ contentApp.get("/_oa/*", async (c) => {
 // Raw pathname: Hono's param decoding is bypassed so we decode exactly once.
 contentApp.get("*", (c) => {
   const p = new URL(c.req.url).pathname;
+  if (p.startsWith("/xv1/"))
+    return serveFrame(c.env, c.req.raw, contentExecCtx(c));
   const s = SIGNED.exec(p);
   if (s) return serve(c, s[2] ?? "", s[3] ?? "", s[4] ?? "", s[1] ?? "");
   const q = PUBLIC.exec(p);

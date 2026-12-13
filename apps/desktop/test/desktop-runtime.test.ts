@@ -364,8 +364,11 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         "Launch Spec",
       );
       runtime.tabManager.markTabDirty(tab.id, true);
-      const guardDecision = await runtime.handleCloseAttempt();
-      expect(guardDecision.action).toBe("prompt");
+      const guardDecision = await ipcHandlers.get("app:quit")?.(
+        VALID_EVENT,
+        {},
+      );
+      expect(guardDecision).toMatchObject({ action: "prompt" });
       expect(sentEvents.some((e) => e.channel === "app:quit-guard")).toBe(true);
       expect(createdViews.every((v) => !v.visible)).toBe(true);
 

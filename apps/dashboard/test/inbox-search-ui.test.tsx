@@ -549,8 +549,22 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       name: "Search qualifier suggestions",
     });
 
-    fireEvent.change(input, { target: { value: "project:open" } });
-    await within(listbox).findByText("project:open-artifacts");
+    // Facets and URL navigation debounce independently. A visible suggestion
+    // can still precede the previous input's navigation on a busy runner.
+    async function typePrefix(value: string, suggestion: string) {
+      fireEvent.change(input, { target: { value } });
+      await waitFor(() => {
+        expect(router.state.status).toBe("idle");
+        expect(
+          new URLSearchParams(router.state.location.searchStr).get("q"),
+        ).toBe(value);
+        expect(
+          within(listbox).getByRole("option", { selected: true }),
+        ).toHaveTextContent(suggestion);
+      });
+    }
+
+    await typePrefix("project:open", "project:open-artifacts");
     expect(within(listbox).getByText("4 items")).toBeInTheDocument();
     expect(within(listbox).queryByText("project:billing")).toBeNull();
     expect(
@@ -561,18 +575,14 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       ),
     ).toBe(true);
 
-    fireEvent.change(input, { target: { value: "-repo:bill" } });
-    await within(listbox).findByText("-project:billing");
-
-    fireEvent.change(input, { target: { value: "ns:open" } });
-    const opt = await within(listbox).findByText("project:open-artifacts");
+    await typePrefix("-repo:bill", "-project:billing");
+    await typePrefix("ns:open", "project:open-artifacts");
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() =>
       expect(router.state.location.searchStr).toContain(
         "project%3Aopen-artifacts",
       ),
     );
-    expect(opt).toBeDefined();
   });
 
   it("toggles Group by Page: singletons render flat, multi-item groups collapse by default, and Q4 away drawer stays active", async () => {
@@ -1787,4 +1797,34 @@ describe("#4515 compact Inbox header on phones", () => {
       document.querySelector("[data-inbox-shortcuts-trigger]"),
     ).not.toBeNull();
   });
+});
+
+it("keeps snoozed rows out of All while its search is pending", async () => {
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  setupMock({
+    onSearch: async (url) => {
+      const q = url.searchParams.get("q");
+      if (!q) await pending;
+      const items =
+        q === "is:snoozed"
+          ? [{ ...LIVE_ASK_1, snoozed: true }]
+          : [MENTION_ITEM];
+      return HttpResponse.json(makeSearchResponse(url, items));
+    },
+  });
+  mount("/inbox?q=is%3Asnoozed");
+  const row = await screen.findByRole("link", {
+    name: /Approve production deploy/,
+  });
+  const all = screen.getByRole("button", { name: /^All\d*$/ });
+  try {
+    fireEvent.click(all);
+    await waitFor(() => expect(all).toHaveAttribute("aria-pressed", "true"));
+    expect(row).not.toBeInTheDocument();
+  } finally {
+    release();
+  }
 });

@@ -143,9 +143,7 @@ export async function needsYouCount(
       ),
     );
   const held = await heldRequestRows(env, caller, opts).catch(() => []);
-  const away = await laterRows(env, caller.user.id).catch(
-    () => new Map<string, number>(),
-  );
+  const away = await laterRows(env, caller.user.id);
   const shown = held.filter((h) => (away.get(`request:${h.id}`) ?? 0) <= now);
   // #2770: people who @mentioned me, unread and not put off.
   const m = await getDb(env)
@@ -624,10 +622,8 @@ export async function inboxOf(
   ];
   // #2762: put-off items sit in Later until their time, then return on top,
   // once, marked backFromLater (they cannot be put off again).
-  const away = await laterRows(env, caller.user.id).catch((e) => {
-    logWarn("inbox_later_failed", e);
-    return new Map<string, number>();
-  });
+  // A failed read must not silently return every snoozed item as active.
+  const away = await laterRows(env, caller.user.id);
   const now = Date.now();
   const laterList: InboxItem[] = [];
   const back: InboxItem[] = [];
