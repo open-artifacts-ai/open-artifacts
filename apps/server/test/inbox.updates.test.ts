@@ -18,6 +18,7 @@ import {
   recordCommentItems,
   writeInboxItems,
 } from "../src/services/inbox-items.js";
+import { DEFAULT_PREFS, putPrefs } from "../src/services/notification-prefs.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
@@ -142,6 +143,65 @@ describe("inbox updates: what is written", () => {
     expect(typeof (await ups(me, id))[0]?.excerpt).toBe("string");
   });
 
+  it("delivers an own-agent reply to Updates and promotes it at Everything (#4668)", async () => {
+    const reader = await mk("own-reply");
+    const id = await mkArtifact([reader]);
+    const t = await thread(id, reader);
+    const response = await addReply(
+      E,
+      id,
+      t.id,
+      {
+        kind: "user",
+        id: reader.userId,
+        agent: { name: "Scout", version: null },
+      },
+      view(reader),
+      "Ready to review.",
+      {},
+      { after },
+    );
+    expect((await rowsOf(id)).filter((r) => r.u === reader.userId)).toEqual([
+      {
+        u: reader.userId,
+        kind: "reply",
+        key: `reply:${response.id}`,
+        level: "update",
+      },
+    ]);
+    expect(await ups(reader, id)).toMatchObject([
+      { kind: "reply", excerpt: "Ready to review.", readAt: null },
+    ]);
+    await putPrefs(E, reader.userId, {
+      ...DEFAULT_PREFS,
+      interrupt: "everything",
+    });
+    const promoted = await inbox(reader);
+    expect(
+      promoted.needsYou.filter((i) => i.artifact?.id === id),
+    ).toMatchObject([{ kind: "reply", level: "needs_you" }]);
+    expect(promoted.updates.filter((i) => i.artifact?.id === id)).toEqual([]);
+  });
+
+  it("keeps a human self-reply and an own-agent top-level note off the owner's inbox", async () => {
+    const id = await mkArtifact([]);
+    const t = await thread(id, owner);
+    await reply(id, t.id, owner);
+    await addThread(
+      E,
+      art(id),
+      {
+        kind: "user",
+        id: owner.userId,
+        agent: { name: "Scout", version: null },
+      },
+      view(owner),
+      { anchor: { kind: "note" }, body: "New note" },
+      { after },
+    );
+    expect(await rowsOf(id)).toEqual([]);
+  });
+
   it("someone else's mention of your agent is an Update for its owner (not Needs you), and clears when read", async () => {
     const id = await mkArtifact();
     const mention = (author: { ref: string; name: string }) => ({
@@ -192,29 +252,37 @@ describe("inbox updates: what is written", () => {
     ).not.toBeNull();
   });
 
-  it("your own mention of your own agent gives no item", async () => {
-    const id = await mkArtifact();
-    await recordCommentItems(E, {
-      artifactId: id,
-      threadId: "th1",
-      comment: {
-        id: `c-${newId()}`,
-        body: "ping",
-        author: { kind: "user", ref: me.userId, name: "me" },
-        createdAt: new Date().toISOString(),
-        editedAt: null,
-        mentions: [
-          { key: "k", name: "Scout", state: "queued", owner: me.userId },
-        ],
-      } as never,
-      reply: false,
-    });
-    expect(
-      (await rowsOf(id)).filter(
-        (r) => r.u === me.userId && r.kind === "mention",
-      ),
-    ).toEqual([]);
-  });
+  it.each([false, true])(
+    "your own mention of your own agent gives no item (by agent=%s)",
+    async (byAgent) => {
+      const id = await mkArtifact();
+      await recordCommentItems(E, {
+        artifactId: id,
+        threadId: "th1",
+        comment: {
+          id: `c-${newId()}`,
+          body: "ping",
+          author: {
+            kind: "user",
+            ref: me.userId,
+            name: "me",
+            ...(byAgent ? { agent: { name: "Builder", via: null } } : {}),
+          },
+          createdAt: new Date().toISOString(),
+          editedAt: null,
+          mentions: [
+            { key: "k", name: "Scout", state: "queued", owner: me.userId },
+          ],
+        } as never,
+        reply: false,
+      });
+      expect(
+        (await rowsOf(id)).filter(
+          (r) => r.u === me.userId && r.kind === "mention",
+        ),
+      ).toEqual([]);
+    },
+  );
 
   it("a guest's comment mentions no agent's owner", async () => {
     const id = await mkArtifact();
@@ -256,12 +324,16 @@ describe("inbox updates: what is written", () => {
     expect(item?.href).toBe(`/a/${id}`);
   });
 
-  it("a decision tells those who weighed in, not the decider", async () => {
+  it("a decision tells those who weighed in and a follow-up reaches each human picker once", async () => {
     const id = await mkArtifact();
     const t = await addThread(
       E,
       art(id),
-      who(owner),
+      {
+        kind: "user",
+        id: owner.userId,
+        agent: { name: "Scout", version: null },
+      },
       view(owner),
       {
         anchor: { kind: "note" },
@@ -298,6 +370,16 @@ describe("inbox updates: what is written", () => {
     const [item] = await ups(me, id);
     expect(item?.kind).toBe("decision");
     expect(item?.text).toContain("Which one?");
+
+    // Neither human authored a comment. The decider can occur in both
+    // history and answer, and is also the page owner.
+    await reply(id, t.id, other, "Following up.");
+    expect(
+      (await rowsOf(id))
+        .filter((r) => r.kind === "reply")
+        .map((r) => r.u)
+        .sort(),
+    ).toEqual([me.userId, owner.userId].sort());
   });
 });
 
