@@ -134,11 +134,16 @@ describe("#4433: Snoozed items hidden from Needs you, unsnooze, snoozedUntil", (
     mentionId = rows.find((r) => r.key === `person:s4433-m1-${tag}`)?.id ?? "";
   });
 
-  it("needs_you includes both items before snooze", async () => {
+  it("only the ask belongs to Needs you", async () => {
     const res = await search(owner.cookie, "");
     const ids = res.items.map((i) => i.id);
     expect(ids).toContain(askId);
-    expect(ids).toContain(mentionId);
+    expect(ids).not.toContain(mentionId);
+    expect(
+      (await search(owner.cookie, "type:mention", "updates")).items.map(
+        (i) => i.id,
+      ),
+    ).toContain(mentionId);
   });
 
   it("snoozing hides items from needs_you by default", async () => {
@@ -161,8 +166,9 @@ describe("#4433: Snoozed items hidden from Needs you, unsnooze, snoozedUntil", (
     expect(InboxBulkResponseSchema.parse(await snoozeRes.json())).toEqual({
       ok: true,
       action: "snooze",
-      updated: 2,
-      skipped: 0,
+      updated: 1,
+      updatedIds: [askId],
+      skipped: 1,
     });
 
     const after = await search(owner.cookie, "");
@@ -175,14 +181,12 @@ describe("#4433: Snoozed items hidden from Needs you, unsnooze, snoozedUntil", (
     const ask = res.items.find((i) => i.id === askId);
     const mention = res.items.find((i) => i.id === mentionId);
     expect(ask).toBeDefined();
-    expect(mention).toBeDefined();
+    expect(mention).toBeUndefined();
     expect(ask?.snoozed).toBe(true);
     expect(ask?.snoozedUntil).toBeTruthy();
-    expect(mention?.snoozed).toBe(true);
-    expect(mention?.snoozedUntil).toBeTruthy();
   });
 
-  it("re-snoozes a returned ask and mention together and replaces their wake times (#4664)", async () => {
+  it("re-snoozes a returned ask and skips the mention (#4664)", async () => {
     const itemIds = [askId, mentionId];
     await E.DB.prepare("update inbox_later set until = ? where user_id = ?")
       .bind(Date.now() - 1000, owner.userId)
@@ -193,7 +197,7 @@ describe("#4433: Snoozed items hidden from Needs you, unsnooze, snoozedUntil", (
         .filter((i) => i.backFromLater)
         .map((i) => i.id)
         .sort(),
-    ).toEqual([...itemIds].sort());
+    ).toEqual([askId]);
     const until = new Date(Date.now() + 3600000).toISOString();
     const res = await api(
       app,
@@ -202,10 +206,10 @@ describe("#4433: Snoozed items hidden from Needs you, unsnooze, snoozedUntil", (
       { method: "POST", body: { action: "snooze", itemIds, until } },
       E_ON,
     );
-    expect(await res.json()).toMatchObject({ updated: 2, skipped: 0 });
+    expect(await res.json()).toMatchObject({ updated: 1, skipped: 1 });
     expect((await search(owner.cookie, "")).total).toBe(0);
     const later = await search(owner.cookie, "is:snoozed");
-    expect(later.items.map((i) => i.id).sort()).toEqual([...itemIds].sort());
+    expect(later.items.map((i) => i.id).sort()).toEqual([askId]);
     for (const item of later.items) {
       expect(item.snoozedUntil).toBe(until);
       expect(item.backFromLater).toBeUndefined();
@@ -230,13 +234,13 @@ describe("#4433: Snoozed items hidden from Needs you, unsnooze, snoozedUntil", (
     expect(InboxBulkResponseSchema.parse(await unsnoozeRes.json())).toEqual({
       ok: true,
       action: "unsnooze",
-      updated: 2,
-      skipped: 0,
+      updated: 1,
+      skipped: 1,
     });
 
     const after = await search(owner.cookie, "");
     expect(after.items.map((i) => i.id)).toContain(askId);
-    expect(after.items.map((i) => i.id)).toContain(mentionId);
+    expect(after.items.map((i) => i.id)).not.toContain(mentionId);
 
     const snoozed = await search(owner.cookie, "is:snoozed");
     expect(snoozed.items.map((i) => i.id)).not.toContain(askId);
@@ -316,7 +320,7 @@ describe("#4433: Snoozed items hidden from Needs you, unsnooze, snoozedUntil", (
     ).results;
     const m2Id = rows.find((r) => r.key === `person:s4433-m2-${tag}`)?.id ?? "";
 
-    // Snooze the new mention
+    // A mention cannot join Later.
     await api(
       app,
       R.inboxBulk,
@@ -340,7 +344,7 @@ describe("#4433: Snoozed items hidden from Needs you, unsnooze, snoozedUntil", (
     expect((split?.liveCount ?? 0) + (split?.awayCount ?? 0)).toBe(
       res.items.length,
     );
-    // The snoozed mention should not be in the items
+    // Mentions remain in Updates.
     expect(res.items.map((i) => i.id)).not.toContain(m2Id);
 
     // Clean up
@@ -390,11 +394,11 @@ it("keeps Later out of default search, preset totals, page groups, facets and op
     return res.json();
   };
   const initial = InboxSchema.parse(await get(R.meInbox));
-  const mention = initial.needsYou.find((i) => i.kind === "mention");
+  const mention = initial.updates.find((i) => i.kind === "mention");
   if (!mention) throw new Error("Missing mention");
   const updates = initial.updates.map((i) => i.id);
-  expect(updates).toHaveLength(2);
-  const hidden = [askId, mention.id];
+  expect(updates).toHaveLength(3);
+  const hidden = [askId];
   const snooze = await api(
     app,
     R.inboxBulk,
@@ -406,16 +410,16 @@ it("keeps Later out of default search, preset totals, page groups, facets and op
     E_ON,
   );
   // Ordinary updates, including decision notifications, cannot be snoozed.
-  expect(await snooze.json()).toMatchObject({ updated: 2, skipped: 2 });
+  expect(await snooze.json()).toMatchObject({ updated: 1, skipped: 3 });
   for (const suffix of ["", "?unread=1"]) {
     const inbox = InboxSchema.parse(await get(R.meInbox + suffix));
     expect(inbox.needsYou).toEqual([]);
     expect(inbox.later.map((i) => i.id).sort()).toEqual([...hidden].sort());
     expect(inbox.updates.map((i) => i.id)).toEqual(updates);
-    expect(inbox.counts).toEqual({ needsYou: 0, unreadUpdates: 2 });
+    expect(inbox.counts).toEqual({ needsYou: 0, unreadUpdates: 3 });
   }
   expect(await get(R.me)).toMatchObject({
-    inbox: { needsYou: 0, unreadUpdates: 2, openDecisions: 0 },
+    inbox: { needsYou: 0, unreadUpdates: 3, openDecisions: 0 },
   });
 
   for (const [scope, q] of [
@@ -423,7 +427,7 @@ it("keeps Later out of default search, preset totals, page groups, facets and op
     ["needs_you", "agent:live"],
     ["needs_you", "type:ask agent:live"],
     ["needs_you", "is:approval is:unread"],
-    ["all", "type:mention"],
+    ["needs_you", "type:mention"],
     ["decisions", "is:open"],
   ] as const) {
     const result = await get(
@@ -435,9 +439,10 @@ it("keeps Later out of default search, preset totals, page groups, facets and op
   }
   expect.soft(await get(R.meDecisions)).toMatchObject({ items: [] });
   for (const scope of ["needs_you", "all", "decisions"]) {
-    expect
-      .soft(await get(`${R.inboxFacets}?scope=${scope}&kind=page&q=Deferred`))
-      .toMatchObject({ facets: [] });
+    if (scope !== "all")
+      expect
+        .soft(await get(`${R.inboxFacets}?scope=${scope}&kind=page&q=Deferred`))
+        .toMatchObject({ facets: [] });
     const later = await search(owner.cookie, "is:snoozed", scope);
     expect(later.items.map((i) => i.id).sort()).toEqual(
       scope === "decisions" ? [askId] : [...hidden].sort(),
@@ -448,10 +453,10 @@ it("keeps Later out of default search, preset totals, page groups, facets and op
       `${R.inboxSearch}?group=page&limit=1&page=${idx + 1}`,
     );
     expect.soft(result).toMatchObject({
-      total: 2,
-      hasMore: idx === 0,
+      total: 3,
+      hasMore: idx < 2,
       items: [{ id }],
-      groups: [{ totalInGroup: 2, items: [{ id }] }],
+      groups: [{ totalInGroup: idx === 0 ? 1 : 2, items: [{ id }] }],
     });
   }
 
@@ -468,22 +473,11 @@ it("keeps Later out of default search, preset totals, page groups, facets and op
     items: [{ id: askId, snoozed: false }],
   });
   expect(await search(owner.cookie, "is:snoozed")).toMatchObject({
-    total: 1,
-    items: [{ id: mention.id }],
+    total: 0,
+    items: [],
   });
-  const wake = await api(
-    app,
-    R.inboxBulk,
-    owner.cookie,
-    {
-      method: "POST",
-      body: { action: "unsnooze", itemIds: [mention.id] },
-    },
-    E_ON,
-  );
-  expect(await wake.json()).toMatchObject({ updated: 1 });
   expect(await get(R.me)).toMatchObject({
-    inbox: { needsYou: 2, openDecisions: 1, unreadUpdates: 2 },
+    inbox: { needsYou: 1, openDecisions: 1, unreadUpdates: 3 },
   });
   expect(await search(owner.cookie, "type:mention", "all")).toMatchObject({
     total: 1,

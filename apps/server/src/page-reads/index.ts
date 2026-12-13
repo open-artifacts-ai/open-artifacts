@@ -134,11 +134,9 @@ export {
 } from "./grants.js";
 export {
   type InboxDecisionActorHint,
-  type InboxMentionRef,
   type InboxProjectRef,
   clearInboxLaterKeys,
   countOpenDecisionsForUser,
-  countPromotedInboxItems,
   type InboxBulkTarget,
   type InboxSearchUpdateRow,
   markArtifactInboxUpdatesRead,
@@ -146,11 +144,9 @@ export {
   readInboxBulkTargetsByArtifact,
   readInboxBulkTargetsByIds,
   readInboxDecisionActors,
-  readInboxMentionRefs,
   readInboxUnreadUpdatesPage,
   readInboxUpdateRows,
   readProjectsForPages,
-  readPromotedInboxItems,
   readVisibleFoldersForPages,
   recordInboxLaterKeys,
 } from "./inbox-search.js";

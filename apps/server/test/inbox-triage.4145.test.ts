@@ -744,7 +744,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       skipped: 1,
     });
 
-    // 3. Action "snooze" by itemIds: snooze askA ("4h") + mentionA ("next_week") + update commentA2 (skipped!)
+    // 3. Action "snooze" by itemIds: only askA is eligible
     const snoozeIdsRes = await api(
       app,
       R.inboxBulk,
@@ -764,9 +764,9 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     expect(InboxBulkResponseSchema.parse(await snoozeIdsRes.json())).toEqual({
       ok: true,
       action: "snooze",
-      updated: 2,
-      updatedIds: [`ask:${askA.commentId}`, mentionAId],
-      skipped: 1,
+      updated: 1,
+      updatedIds: [`ask:${askA.commentId}`],
+      skipped: 2,
     });
 
     // Verify askA appears in is:snoozed search
@@ -784,7 +784,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     expect(
       snoozedSearch.items.some((i) => i.id === `ask:${askA.commentId}`),
     ).toBe(true);
-    expect(snoozedSearch.items.some((i) => i.id === mentionAId)).toBe(true);
+    expect(snoozedSearch.items.some((i) => i.id === mentionAId)).toBe(false);
 
     // An explicit target can change its active wake time.
     const snoozeRepeat = await api(
@@ -808,7 +808,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       skipped: 0,
     });
 
-    // 4. Action "done" by itemIds: marks commentA2 & snoozed mentionA done, clearing mentionA's inbox_later row,
+    // 4. Action "done" by itemIds: marks commentA2 & mentionA done,
     //    and leaves open askA untouched (open=1)!
     const doneIdsRes = await api(
       app,
@@ -865,7 +865,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     expect(InboxBulkResponseSchema.parse(await snoozeArtRes.json())).toEqual({
       ok: true,
       action: "snooze",
-      updated: 3,
+      updated: 2,
       skipped: 0,
     });
 
@@ -1545,7 +1545,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     });
   });
 
-  it("artifact snooze excludes already-snoozed asks before the 50-item cap so eligible mentions are snoozed", async () => {
+  it("artifact snooze ignores personal mentions even after 50 already-snoozed asks", async () => {
     const snzUser = await mk("s2-snz50");
     const snzPage = await mkPage(snzUser, "50 Snoozed Asks + Mentions Page");
     const now = Date.now();
@@ -1603,13 +1603,13 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     ]);
 
     const mentionRows = await E.DB.prepare(
-      "select id from inbox_items where user_id = ?1 and artifact_id = ?2 and level = 'needs_you'",
+      "select id from inbox_items where user_id = ?1 and artifact_id = ?2 and level = 'update' and kind = 'mention'",
     )
       .bind(snzUser.userId, snzPage)
       .all<{ id: string }>();
     expect(mentionRows.results).toHaveLength(2);
 
-    // Artifact snooze MUST skip the 50 already-snoozed asks before LIMIT 50 and snooze both eligible mentions
+    // Artifact snooze MUST skip the 50 already-snoozed asks before LIMIT 50 and ignore both mentions
     const snzRes = await api(
       app,
       R.inboxBulk,
@@ -1624,7 +1624,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     expect(InboxBulkResponseSchema.parse(await snzRes.json())).toEqual({
       ok: true,
       action: "snooze",
-      updated: 2,
+      updated: 0,
       skipped: 0,
     });
 
@@ -1634,7 +1634,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       )
         .bind(snzUser.userId, `mention:${row.id}`)
         .first<{ until: number }>();
-      expect(laterRow).not.toBeNull();
+      expect(laterRow).toBeNull();
     }
 
     // Second call with everything already snoozed returns updated: 0 cleanly

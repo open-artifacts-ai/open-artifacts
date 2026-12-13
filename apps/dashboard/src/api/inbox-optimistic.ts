@@ -47,6 +47,10 @@ function matchesPreset(page: Search, item: Target) {
       );
     case "is:approval is:unread":
       return item.urgency === "approval" && !item.readAt;
+    case "is:unread":
+      return item.readAt === null;
+    case "type:reply":
+      return item.kind === "reply";
     case "type:mention":
       return item.kind === "mention";
     default:
@@ -63,7 +67,7 @@ function eligible(item: Target, action: Batch["action"]) {
   if (action === "snooze" || action === "unsnooze")
     return (
       item.level === "needs_you" &&
-      ["ask", "mention", "request"].includes(item.kind) &&
+      ["ask", "request"].includes(item.kind) &&
       (action === "snooze" || snoozed(item))
     );
   return (
@@ -246,6 +250,7 @@ function legacy(data: InfiniteData<List>, b: Batch, unreadOnly: boolean) {
 // Replaying only the surviving edits also avoids double-counting shared badges.
 type PendingTriage = {
   pending: number;
+  refresh: boolean;
   snooze: boolean;
   batches: Batch[];
   replay: Map<QueryKey, () => void>;
@@ -259,9 +264,11 @@ export function beginTriage(
   qc: QueryClient,
   lists: QueryKey,
   body: TriageInput,
+  matches?: (item: Target) => boolean,
 ) {
   const state: PendingTriage = pendingTriage.get(qc) ?? {
     pending: 0,
+    refresh: false,
     snooze: false,
     batches: [],
     replay: new Map(),
@@ -273,7 +280,8 @@ export function beginTriage(
   const targets = new Map<string, Target>();
   function collect(items: Target[]) {
     for (const i of items)
-      if (wanted.has(i.id) && eligible(i, body.action)) targets.set(i.id, i);
+      if ((matches ? matches(i) : wanted.has(i.id)) && eligible(i, body.action))
+        targets.set(i.id, i);
   }
   const b: Batch = {
     action: body.action,
@@ -305,13 +313,6 @@ export function beginTriage(
     }
     if (b.ids.size) qc.setQueryData(key, apply(base, b));
   }
-  for (const queryKey of [lists, inboxKey, qk.me]) {
-    void qc.cancelQueries({
-      queryKey,
-      exact: queryKey === qk.me,
-      predicate: (q) => q.state.data !== undefined,
-    });
-  }
   const legacyLists = qc.getQueriesData<InfiniteData<List>>({
     queryKey: inboxKey,
   });
@@ -330,6 +331,16 @@ export function beginTriage(
       if (wanted.has(item.id)) targets.set(item.id, { ...item, snoozed: true });
   }
   b.ids = new Set(targets.keys());
+  // Page opens often have no matching cache entries. Leave pending refreshes alone.
+  if (b.ids.size) {
+    for (const queryKey of [lists, inboxKey, qk.me]) {
+      void qc.cancelQueries({
+        queryKey,
+        exact: queryKey === qk.me,
+        predicate: (q) => q.state.data !== undefined,
+      });
+    }
+  }
   for (const [key, data] of legacyLists) {
     if (data)
       stage(key, data, (current, batch) =>
@@ -352,10 +363,11 @@ export function beginTriage(
       b.ids = new Set(result?.updatedIds?.filter((id) => targets.has(id)));
       for (const replay of state.replay.values()) replay();
     },
-    finish() {
+    finish(refresh = true) {
+      state.refresh ||= refresh || targets.size > 0;
       if (--state.pending) return;
       pendingTriage.delete(qc);
-      invalidateAllInbox(qc, state.snooze);
+      if (state.refresh) invalidateAllInbox(qc, state.snooze);
     },
   };
 }

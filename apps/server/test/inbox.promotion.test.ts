@@ -99,7 +99,7 @@ async function insertItem(
   return id;
 }
 
-describe("#4378: dynamic promotion of reply+share into Needs you", () => {
+describe("#4676: interrupt settings do not route inbox items", () => {
   let artId: string;
 
   beforeAll(async () => {
@@ -108,85 +108,30 @@ describe("#4378: dynamic promotion of reply+share into Needs you", () => {
     await insertItem(me, artId, "share", owner.userId);
   });
 
-  it("with interrupt=mentions (default), reply+share stay in Updates", async () => {
-    const data = await inbox(me);
-    const replyInNeedsYou = data.needsYou.filter(
-      (i) => i.kind === "reply" && i.artifact?.id === artId,
-    );
-    expect(replyInNeedsYou).toHaveLength(0);
+  it.each(["mentions", "everything", "none"] as const)(
+    "keeps replies and shares in Updates for %s",
+    async (interrupt) => {
+      await savePrefs(me, { interrupt });
+      for (const suffix of ["", "?unread=1"]) {
+        const r = await api(app, R.meInbox + suffix, me.cookie);
+        expect(r.status).toBe(200);
+        const data = (await r.json()) as Inbox;
+        expect(data.needsYou).toEqual([]);
+        const items = data.updates.filter((i) => i.artifact?.id === artId);
+        expect(items.map((i) => i.kind)).toEqual(
+          expect.arrayContaining(["reply", "share"]),
+        );
+        expect(items.every((i) => i.level === "update")).toBe(true);
+        expect(data.counts).toEqual({
+          needsYou: 0,
+          unreadUpdates: items.length,
+        });
+        expect((await meApi(me)).inbox).toMatchObject(data.counts);
+      }
+    },
+  );
 
-    const replyInUpdates = data.updates.filter(
-      (i) => i.kind === "reply" && i.artifact?.id === artId,
-    );
-    expect(replyInUpdates.length).toBeGreaterThanOrEqual(1);
-  });
-
-  it("with interrupt=everything, unread reply+share promote into Needs you", async () => {
-    await savePrefs(me, { interrupt: "everything" });
-
-    const data = await inbox(me);
-    const replyInNeedsYou = data.needsYou.filter(
-      (i) => i.kind === "reply" && i.artifact?.id === artId,
-    );
-    const shareInNeedsYou = data.needsYou.filter(
-      (i) => i.kind === "share" && i.artifact?.id === artId,
-    );
-    expect(replyInNeedsYou.length).toBeGreaterThanOrEqual(1);
-    expect(shareInNeedsYou.length).toBeGreaterThanOrEqual(1);
-
-    for (const item of [...replyInNeedsYou, ...shareInNeedsYou]) {
-      expect(item.level).toBe("needs_you");
-      expect(item.urgency).toBe("plain");
-    }
-  });
-
-  it("promoted items are excluded from Updates when interrupt=everything", async () => {
-    const data = await inbox(me);
-    const replyInUpdates = data.updates.filter(
-      (i) => i.kind === "reply" && i.artifact?.id === artId,
-    );
-    const shareInUpdates = data.updates.filter(
-      (i) => i.kind === "share" && i.artifact?.id === artId,
-    );
-    expect(replyInUpdates).toHaveLength(0);
-    expect(shareInUpdates).toHaveLength(0);
-  });
-
-  it("bell count (/me) reflects promotion when interrupt=everything", async () => {
-    const data = await meApi(me);
-    expect(data.inbox).toBeDefined();
-    expect(data.inbox?.needsYou).toBeGreaterThanOrEqual(1);
-  });
-
-  it("switching back to mentions removes promotion from Needs you", async () => {
-    await savePrefs(me, { interrupt: "mentions" });
-
-    const data = await inbox(me);
-    const replyInNeedsYou = data.needsYou.filter(
-      (i) => i.kind === "reply" && i.artifact?.id === artId,
-    );
-    expect(replyInNeedsYou).toHaveLength(0);
-
-    const replyInUpdates = data.updates.filter(
-      (i) => i.kind === "reply" && i.artifact?.id === artId,
-    );
-    expect(replyInUpdates.length).toBeGreaterThanOrEqual(1);
-  });
-
-  it("bell popover (?unread=1) does not duplicate promoted items in Updates", async () => {
-    await savePrefs(me, { interrupt: "everything" });
-    const r = await api(app, `${R.meInbox}?unread=1`, me.cookie);
-    expect(r.status).toBe(200);
-    const data = (await r.json()) as Inbox;
-    expect(
-      data.needsYou.some((i) => i.kind === "reply" && i.artifact?.id === artId),
-    ).toBe(true);
-    expect(
-      data.updates.filter((i) => i.kind === "reply" || i.kind === "share"),
-    ).toHaveLength(0);
-  });
-
-  it("viewer-only share is counted in /me needsYou when interrupt=everything", async () => {
+  it("viewer-only share is counted in /me unreadUpdates when interrupt=everything", async () => {
     const viewerOnly = await mk("p-viewer");
     const vArt = await publish(
       E,
@@ -205,49 +150,36 @@ describe("#4378: dynamic promotion of reply+share into Needs you", () => {
     const data = await inbox(viewerOnly);
     const meData = await meApi(viewerOnly);
     expect(
-      data.needsYou.some(
+      data.updates.some(
         (i) => i.kind === "share" && i.artifact?.id === vArt.id,
       ),
     ).toBe(true);
-    expect(meData.inbox?.needsYou).toBeGreaterThanOrEqual(1);
+    expect(meData.inbox?.needsYou).toBe(0);
+    expect(meData.inbox?.unreadUpdates).toBeGreaterThanOrEqual(1);
   });
 
-  it("markAllRead preserves promoted reply/share items while markRead clears them", async () => {
+  it("read all includes replies and shares at Everything", async () => {
     const u = await mk("p-read");
     const a = await mkArtifact([u]);
-    const replyId = await insertItem(u, a, "reply", owner.userId);
+    await insertItem(u, a, "reply", owner.userId);
+    await insertItem(u, a, "share", owner.userId);
     await savePrefs(u, { interrupt: "everything" });
-
-    // Mark all updates read must NOT wipe promoted Needs-you replies.
-    const beforeCount = (await meApi(u)).inbox?.needsYou ?? 0;
-    const allRes = await api(app, R.meInboxReadAll, u.cookie, {
-      method: "POST",
-    });
-    expect(allRes.status).toBe(200);
-    const afterAll = await inbox(u);
-    expect(afterAll.needsYou.some((i) => i.id === replyId)).toBe(true);
-    expect((await meApi(u)).inbox?.needsYou).toBe(beforeCount);
-
-    // Explicitly marking the promoted item read clears it from Needs you & bell count.
-    const oneRes = await api(app, R.meInboxRead, u.cookie, {
-      method: "POST",
-      body: { ids: [replyId] },
-    });
-    expect(oneRes.status).toBe(200);
-    const afterOne = await inbox(u);
-    expect(afterOne.needsYou.some((i) => i.id === replyId)).toBe(false);
-    const meData = await meApi(u);
-    expect(meData.inbox?.needsYou).toBe(beforeCount - 1);
+    expect((await meApi(u)).inbox?.unreadUpdates).toBeGreaterThanOrEqual(2);
+    expect(
+      (await api(app, R.meInboxReadAll, u.cookie, { method: "POST" })).status,
+    ).toBe(200);
+    expect((await inbox(u)).counts).toEqual({ needsYou: 0, unreadUpdates: 0 });
+    expect((await inbox(u)).updates.every((i) => i.readAt !== null)).toBe(true);
   });
 });
 
-describe("#4378: agent MCP add_comment with @handle lands in Needs you", () => {
+describe("#4378: agent MCP add_comment with @handle lands in Updates", () => {
   const clients: Client[] = [];
   afterAll(async () => {
     await Promise.all(clients.map((c) => close(c)));
   });
 
-  it("creates a person: mention in Needs you and increments bell count under mentions, everything, and none", async () => {
+  it("creates a person: mention in Updates and increments bell count under mentions, everything, and none", async () => {
     const recipient = await mk("p-mcp-human");
     const handle = `h${tag}`;
     const setHandle = await api(app, R.me, recipient.cookie, {
@@ -283,11 +215,12 @@ describe("#4378: agent MCP add_comment with @handle lands in Needs you", () => {
       const data = await inbox(recipient);
       const meData = await meApi(recipient);
       expect(
-        data.needsYou.some(
+        data.updates.some(
           (i) => i.kind === "mention" && i.artifact?.id === a.id,
         ),
       ).toBe(true);
-      expect(meData.inbox?.needsYou).toBeGreaterThanOrEqual(1);
+      expect(meData.inbox?.needsYou).toBe(0);
+      expect(meData.inbox?.unreadUpdates).toBeGreaterThanOrEqual(1);
     }
   });
 });

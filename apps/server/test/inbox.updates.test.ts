@@ -143,7 +143,7 @@ describe("inbox updates: what is written", () => {
     expect(typeof (await ups(me, id))[0]?.excerpt).toBe("string");
   });
 
-  it("delivers an own-agent reply to Updates and promotes it at Everything (#4668)", async () => {
+  it("delivers an own-agent reply to Updates even at Everything (#4676)", async () => {
     const reader = await mk("own-reply");
     const id = await mkArtifact([reader]);
     const t = await thread(id, reader);
@@ -176,11 +176,10 @@ describe("inbox updates: what is written", () => {
       ...DEFAULT_PREFS,
       interrupt: "everything",
     });
-    const promoted = await inbox(reader);
-    expect(
-      promoted.needsYou.filter((i) => i.artifact?.id === id),
-    ).toMatchObject([{ kind: "reply", level: "needs_you" }]);
-    expect(promoted.updates.filter((i) => i.artifact?.id === id)).toEqual([]);
+    const data = await inbox(reader);
+    expect(data.needsYou).toEqual([]);
+    expect(data.updates).toMatchObject([{ kind: "reply", level: "update" }]);
+    expect(data.counts).toEqual({ needsYou: 0, unreadUpdates: 1 });
   });
 
   it("keeps a human self-reply and an own-agent top-level note off the owner's inbox", async () => {
@@ -608,7 +607,7 @@ describe("inbox updates: reads", () => {
     ).not.toBeNull();
   });
 
-  it("viewing a thread marks guest comment updates read for that artifact/thread without touching other threads or needs_you mentions", async () => {
+  it("viewing a thread marks guest comment updates read for that artifact/thread and legacy mentions without touching other threads", async () => {
     const pageOwner = await mk("u-v-owner");
     const teammate = await mk("u-v-mate");
     const makePublic = async (title: string) => {
@@ -661,7 +660,7 @@ describe("inbox updates: reads", () => {
       { anchor: { kind: "note" }, body: "Other page guest comment" },
       { after },
     );
-    // Also add a personal @mention (needs_you) on t1 to prove viewing updates doesn't clear needs_you.
+    // Include a pre-#4676 personal mention in t1.
     await writeInboxItems(E, [
       {
         userId: pageOwner.userId,
@@ -676,9 +675,14 @@ describe("inbox updates: reads", () => {
       },
     ]);
 
+    await E.DB.prepare(
+      "update inbox_items set level='needs_you' where user_id=? and kind='mention'",
+    )
+      .bind(pageOwner.userId)
+      .run();
     expect((await inbox(pageOwner, "?unread=1")).counts).toEqual({
-      needsYou: 1,
-      unreadUpdates: 3,
+      needsYou: 0,
+      unreadUpdates: 4,
     });
 
     // Another user cannot mark pageOwner's updates read.
@@ -688,18 +692,18 @@ describe("inbox updates: reads", () => {
     });
     expect(foreign.status).toBe(200);
     expect(await foreign.json()).toEqual({ read: 0 });
-    expect((await inbox(pageOwner, "?unread=1")).counts.unreadUpdates).toBe(3);
+    expect((await inbox(pageOwner, "?unread=1")).counts.unreadUpdates).toBe(4);
 
-    // Viewing thread t1 marks only t1's update read; t2, t3, and the needs_you mention stay.
+    // Viewing thread t1 marks both t1 updates read and leaves t2 and t3 alone.
     const r1 = await api(app, R.meInboxRead, pageOwner.cookie, {
       method: "POST",
       body: { artifactId: artA, threadId: t1.id },
     });
     expect(r1.status).toBe(200);
-    expect(await r1.json()).toEqual({ read: 1 });
+    expect(await r1.json()).toEqual({ read: 2 });
 
     const after1 = await inbox(pageOwner, "?unread=1");
-    expect(after1.counts).toEqual({ needsYou: 1, unreadUpdates: 2 });
+    expect(after1.counts).toEqual({ needsYou: 0, unreadUpdates: 2 });
     expect(after1.updates.map((u) => u.text)).not.toContain(
       "Guest commented: First guest comment",
     );
@@ -719,13 +723,13 @@ describe("inbox updates: reads", () => {
     expect(await r2.json()).toEqual({ read: 1 });
 
     const after2 = await inbox(pageOwner, "?unread=1");
-    expect(after2.counts).toEqual({ needsYou: 1, unreadUpdates: 1 });
+    expect(after2.counts).toEqual({ needsYou: 0, unreadUpdates: 1 });
     expect(after2.updates.map((u) => u.text)).toEqual([
       "Guest commented: Other page guest comment",
     ]);
     const me2 = (await (await api(app, R.me, pageOwner.cookie)).json()) as Me;
     expect(me2.inbox).toEqual({
-      needsYou: 1,
+      needsYou: 0,
       unreadUpdates: 1,
       openDecisions: 0,
     });
@@ -1193,5 +1197,81 @@ describe("inbox items follow their comment, and the read routes are for a person
       .bind(a.id)
       .first<{ n: number }>();
     expect(n?.n).toBe(60);
+  });
+});
+
+describe("#4676 interactive receipts", () => {
+  it("opening a page clears only that page's shares and leaves discussions unread", async () => {
+    const u = await mk("view-shared");
+    const id = await mkArtifact([u]);
+    const second = await mkArtifact([u]);
+    const actor = { kind: "user" as const, ref: owner.userId };
+    await writeInboxItems(
+      E,
+      [id, second].flatMap((artifactId) =>
+        (["share", "reply", "comment", "mention", "decision"] as const).map(
+          (kind) => ({
+            userId: u.userId,
+            kind,
+            artifactId,
+            key: `${kind}:${artifactId}`,
+            actor,
+            excerpt: kind,
+            at: Date.now(),
+            threadId: kind === "share" ? undefined : "shared-thread",
+          }),
+        ),
+      ),
+    );
+    const read = async (threadId?: string) =>
+      (
+        await api(app, R.meInboxRead, u.cookie, {
+          method: "POST",
+          body: { artifactId: id, threadId },
+        })
+      ).json();
+    expect((await api(app, R.artifact(id), u.cookie)).status).toBe(200);
+    expect((await inbox(u)).counts.unreadUpdates).toBe(10);
+    expect(await read()).toEqual({ read: 1 });
+    expect(await read()).toEqual({ read: 0 });
+    expect(
+      (await ups(u, id)).filter((i) => i.readAt).map((i) => i.kind),
+    ).toEqual(["share"]);
+    expect(await read("shared-thread")).toEqual({ read: 3 });
+    expect(
+      (await ups(u, id)).filter((i) => !i.readAt).map((i) => i.kind),
+    ).toEqual(["decision"]);
+    expect((await ups(u, second)).every((i) => !i.readAt)).toBe(true);
+  });
+
+  it("reply and resolve clear the interactive author's thread, never a PAT's or an unrelated thread", async () => {
+    const u = await mk("thread-action");
+    const id = await mkArtifact([u]);
+    const a = await thread(id, u),
+      b = await thread(id, u);
+    await reply(id, a.id, owner);
+    await reply(id, b.id, owner);
+    const count = async () => (await inbox(u)).counts.unreadUpdates;
+    expect(await count()).toBe(2);
+    const post = (auth: string) =>
+      api(app, R.commentReplies(id, a.id), auth, {
+        method: "POST",
+        body: { body: "My response" },
+      });
+    expect(
+      (await post((await createPat(E, u.userId, "reader")).token)).status,
+    ).toBe(201);
+    // The PAT response is a new own-agent reply. Neither original row was read.
+    expect(await count()).toBe(3);
+    expect((await post(u.cookie)).status).toBe(201);
+    expect((await inbox(u, "?unread=1")).updates.map((i) => i.href)).toEqual([
+      `/a/${id}?thread=${b.id}`,
+    ]);
+    const resolved = await api(app, R.commentThread(id, b.id), u.cookie, {
+      method: "PATCH",
+      body: { status: "resolved" },
+    });
+    expect(resolved.status).toBe(200);
+    expect(await count()).toBe(0);
   });
 });

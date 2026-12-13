@@ -118,20 +118,16 @@ test("mixed, Later and an answered ask at 1280 light", {
   await expect(
     p.getByText("Ship the landing with the waitlist?"),
   ).toBeVisible();
-  // The server's order: the waiting ask, then the mention.
+  // The server's order: the waiting ask, then a held request.
   const rows = p.locator("[data-for-you-item][data-level=needs_you]");
   await expect(rows.first()).toContainText("waiting 4 min");
-  await expect(rows.nth(1)).toContainText("Sam Rivera mentioned you");
-  // #2570: the comment's quote on the mention row.
-  await expect(rows.nth(1)).toContainText(
-    '"Can you check the yearly numbers?" · on "Pricing table"',
-  );
+  await expect(rows.nth(1)).toContainText("Sam Rivera wants to ask your agent");
   await expect(bell(page)).toHaveAttribute("data-state", "open");
   await axe(page);
   await noSidewaysScroll(page);
   await shot("2-open-mixed");
 
-  // Later, once: the mention folds into "Later (1)" and the bell drops to 1.
+  // Later, once: the request folds into "Later (1)" and the bell drops to 1.
   await rows.nth(1).getByRole("button", { name: "Later" }).click();
   const menu = page.getByRole("menu");
   await expect(

@@ -9,7 +9,6 @@ import {
   isNull,
   lt,
   lte,
-  notInArray,
   or,
   sql,
 } from "drizzle-orm";
@@ -63,7 +62,6 @@ type ReadOpts = {
   excludeMemory?: boolean;
   /** Unread rows only (the Updates tab's default view, #4550). */
   unreadOnly?: boolean;
-  interrupt?: "everything" | "mentions" | "none";
 };
 
 /**
@@ -104,11 +102,8 @@ export async function readInboxUpdateRows(
         ),
         listFilterSql(who, "all"),
         opts?.excludeMemory ? notSealedPageSql() : undefined,
-        opts?.interrupt === "everything"
-          ? notInArray(inboxItems.kind, ["reply", "share"])
-          : undefined,
         eq(inboxItems.userId, who.user.id),
-        eq(inboxItems.level, "update"),
+        or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
         opts?.unreadOnly ? isNull(inboxItems.readAt) : undefined,
         isNull(artifacts.deletedAt),
         inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
@@ -117,58 +112,6 @@ export async function readInboxUpdateRows(
     .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
     .limit(MAX_SEARCH_UPDATES);
   return rows as InboxSearchUpdateRow[];
-}
-
-export type InboxMentionRef = {
-  id: string;
-  artifactId: string;
-  threadId: string | null;
-  commentId: string | null;
-  agentName: string | null;
-};
-
-/**
- * Looks up `(artifactId, threadId, commentId, agentName)` for specific
- * `needs_you` mention items owned by `who`, so guest/read-capped inbox search
- * can project them through the comment view (`guest: true`) instead of falling
- * back to lossy text redaction.
- */
-export async function readInboxMentionRefs(
-  env: Env,
-  who: UserCaller,
-  itemIds: readonly string[],
-): Promise<Map<string, InboxMentionRef>> {
-  requestCallerOf(who);
-  const out = new Map<string, InboxMentionRef>();
-  const unique = [...new Set(itemIds)];
-  if (unique.length === 0) return out;
-
-  const rows = await pageDb(env)
-    .select({
-      id: inboxItems.id,
-      artifactId: inboxItems.artifactId,
-      threadId: inboxItems.threadId,
-      commentId: inboxItems.commentId,
-      agentName: inboxItems.agentName,
-    })
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(shares, callerShareOn(who))
-    .where(
-      and(
-        commentsReadableSql(who),
-        eq(artifacts.comments, 1),
-        listFilterSql(who, "all"),
-        eq(inboxItems.userId, who.user.id),
-        isNull(artifacts.deletedAt),
-        sql`${inboxItems.id} in (select value from json_each(${JSON.stringify(unique)}))`,
-      ),
-    );
-  for (const r of rows) {
-    out.set(r.id, r as InboxMentionRef);
-  }
-  return out;
 }
 
 /**
@@ -788,13 +731,7 @@ export async function readInboxBulkTargetsByArtifact(
           eq(inboxItems.userId, who.user.id),
           eq(inboxItems.artifactId, artifactId),
           ...(opts.action === "snooze"
-            ? canReadComments
-              ? [
-                  eq(inboxItems.level, "needs_you"),
-                  isNull(inboxItems.readAt),
-                  sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id} and l.until > ${nowMs})`,
-                ]
-              : [sql`0`]
+            ? [sql`0`]
             : [
                 canReadComments
                   ? inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])
@@ -807,15 +744,7 @@ export async function readInboxBulkTargetsByArtifact(
               ]),
         ),
       )
-      .orderBy(
-        ...(opts.action === "snooze"
-          ? [desc(inboxItems.createdAt), desc(inboxItems.id)]
-          : [
-              sql`case when exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id} and l.until > ${nowMs}) then 1 else 0 end asc`,
-              desc(inboxItems.createdAt),
-              desc(inboxItems.id),
-            ]),
-      )
+      .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
       .limit(limit),
   ]);
 
@@ -989,11 +918,8 @@ export async function readInboxUnreadUpdatesPage(
         ),
         listFilterSql(who, "all"),
         opts?.excludeMemory ? notSealedPageSql() : undefined,
-        opts?.interrupt === "everything"
-          ? notInArray(inboxItems.kind, ["reply", "share"])
-          : undefined,
         eq(inboxItems.userId, who.user.id),
-        eq(inboxItems.level, "update"),
+        or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
         isNull(inboxItems.readAt),
         isNull(artifacts.deletedAt),
         inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
@@ -1017,57 +943,8 @@ export async function readInboxUnreadUpdatesPage(
 }
 
 /**
- * #4378: unread reply+share rows stored as 'update' that are dynamically
- * promoted into Needs you when interrupt === 'everything'. Oldest first,
- * capped at 200.
- */
-export async function readPromotedInboxItems(
-  env: Env,
-  who: UserCaller,
-  opts?: ReadOpts,
-): Promise<InboxSearchUpdateRow[]> {
-  requestCallerOf(who);
-  return (await pageDb(env)
-    .select({
-      id: inboxItems.id,
-      kind: inboxItems.kind,
-      artifactId: inboxItems.artifactId,
-      title: artifacts.title,
-      threadId: inboxItems.threadId,
-      commentId: inboxItems.commentId,
-      actor: inboxItems.actor,
-      excerpt: inboxItems.excerpt,
-      agentName: inboxItems.agentName,
-      createdAt: inboxItems.createdAt,
-      readAt: inboxItems.readAt,
-    })
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(shares, callerShareOn(who))
-    .where(
-      and(
-        readableSql(who),
-        or(
-          eq(inboxItems.kind, "share"),
-          and(commentsReadableSql(who), eq(artifacts.comments, 1)),
-        ),
-        listFilterSql(who, "all"),
-        opts?.excludeMemory ? notSealedPageSql() : undefined,
-        eq(inboxItems.userId, who.user.id),
-        eq(inboxItems.level, "update"),
-        isNull(inboxItems.readAt),
-        isNull(artifacts.deletedAt),
-        inArray(inboxItems.kind, ["reply", "share"]),
-      ),
-    )
-    .orderBy(inboxItems.createdAt, inboxItems.id)
-    .limit(200)) as InboxSearchUpdateRow[];
-}
-
-/**
  * #4270: the unread rows an agent wrote to `who`: a reply in a thread they
- * typed in (kind reply) and an @-mention of them (kind mention, Needs you),
+ * typed in (kind reply) and a personal @-mention,
  * for the desktop feed. Readable pages with comments on only, as the inbox
  * lists them. `from` keeps rows created at or after that time (ms). The
  * newest `limit` rows, returned oldest first.
@@ -1108,10 +985,10 @@ export async function readAgentInboxItems(
         isNull(artifacts.deletedAt),
         or(
           and(eq(inboxItems.kind, "reply"), eq(inboxItems.level, "update")),
-          // A person's own @-mention; a mention of their agent is an Update.
+          // Exclude @-mentions of the person's agent, regardless of level.
           and(
             eq(inboxItems.kind, "mention"),
-            eq(inboxItems.level, "needs_you"),
+            sql`${inboxItems.key} like 'person:%'`,
           ),
         ),
         // Written by an agent: the stored actor carries its agent.
@@ -1127,45 +1004,9 @@ export async function readAgentInboxItems(
 }
 
 /**
- * #4378: count of unread reply+share rows promoted into Needs you when
- * interrupt === 'everything'.
- */
-export async function countPromotedInboxItems(
-  env: Env,
-  who: UserCaller,
-  opts?: ReadOpts,
-): Promise<number> {
-  requestCallerOf(who);
-  const rows = await pageDb(env)
-    .select({ n: sql<number>`count(*)` })
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(shares, callerShareOn(who))
-    .where(
-      and(
-        readableSql(who),
-        or(
-          eq(inboxItems.kind, "share"),
-          and(commentsReadableSql(who), eq(artifacts.comments, 1)),
-        ),
-        listFilterSql(who, "all"),
-        opts?.excludeMemory ? notSealedPageSql() : undefined,
-        eq(inboxItems.userId, who.user.id),
-        eq(inboxItems.level, "update"),
-        isNull(inboxItems.readAt),
-        isNull(artifacts.deletedAt),
-        inArray(inboxItems.kind, ["reply", "share"]),
-      ),
-    );
-  return rows[0]?.n ?? 0;
-}
-
-/**
- * Marks caller-owned unread `level = 'update'` inbox items for an artifact
- * (optionally narrowed to specific thread IDs and a `seenThrough` watermark)
+ * Mark only shares on a page open, or conversation items for the specified threads
  * as read. Enforces current artifact read ACL before touching `inbox_items`
- * or returning counts. Never touches another user's rows or `needs_you` items.
+ * or returning counts. Never touches another user's rows.
  * Returns how many rows changed.
  */
 export async function markArtifactInboxUpdatesRead(
@@ -1216,8 +1057,11 @@ export async function markArtifactInboxUpdatesRead(
   const baseCond = and(
     eq(inboxItems.userId, who.user.id),
     eq(inboxItems.artifactId, target.artifactId),
-    eq(inboxItems.level, "update"),
+    or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
     isNull(inboxItems.readAt),
+    threads === null
+      ? eq(inboxItems.kind, "share")
+      : inArray(inboxItems.kind, ["mention", "comment", "reply"]),
     readableGuard,
     seenThroughMs !== null
       ? lte(inboxItems.createdAt, seenThroughMs)

@@ -27,10 +27,10 @@ export const countsOf = (i: Pick<Inbox, "needsYou" | "updates">) => ({
     .length,
 });
 
-/** Only an item with one obvious action (a button on its row) may be put off. */
+/** Only a pending decision can be put off. Role transfers have their own expiry. */
 export const canLater = (x: InboxItem) =>
   x.level === "needs_you" &&
-  x.kind === "mention" &&
+  (x.kind === "ask" || x.kind === "request") &&
   (!x.later || !!x.backFromLater);
 
 export const unread = (x: InboxItem) =>

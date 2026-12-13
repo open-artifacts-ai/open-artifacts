@@ -30,12 +30,10 @@ import type { Env } from "../env.js";
 import {
   authorizePage,
   type FolderRefs,
-  type InboxMentionRef,
   type InboxProjectRef,
   type InboxSearchUpdateRow,
   type RequestCaller,
   readInboxDecisionActors,
-  readInboxMentionRefs,
   readInboxUpdateRows,
   readProjectsForPages,
   readVisibleFoldersForPages,
@@ -46,9 +44,8 @@ import { agentsBusyOn, type BusyLookupResult } from "./bus.js";
 import { askerFaces, type CommentViewer, listThread } from "./comments.js";
 import { listMyDecisionsWithLegacy } from "./decisions.js";
 import { isFoldersEnabled } from "./folders.js";
-import { inboxOf } from "./inbox.js";
+import { inboxOf, machineFailures } from "./inbox.js";
 import { itemExcerpt } from "./inbox-items.js";
-import { getPrefs } from "./notification-prefs.js";
 import { shownEffectiveName } from "./users.js";
 
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
@@ -118,11 +115,6 @@ type OutsiderTarget =
       artifactId: string;
       threadId: string | null;
       commentId: string;
-    }
-  | {
-      mode: "needs_you_mention";
-      itemId: string;
-      artifactId: string;
     }
   | {
       mode: "decision_open";
@@ -338,9 +330,7 @@ export class RequestThreadLoader {
           // ONLY `commentIds` BEFORE `threadViews` (with `skipBus: true`), and
           // single-phase / 1-comment threads are never stored in `rawThreadCache`.
           // Serve from the pruned cache ONLY when every requested `commentId`
-          // was retained in `prunedIds`; if any requested ID was omitted (e.g.
-          // mention prefetch failed and resolved in Phase 2), treat it as a
-          // cache miss and fetch via `commentsGet` so no excerpt is dropped.
+          // was retained in `prunedIds`. Otherwise fetch again so no excerpt is dropped.
           const useCache =
             cachedRaw !== undefined &&
             [...commentIds].every((id) => cachedRaw.prunedIds.has(id));
@@ -818,7 +808,6 @@ function applyOutsiderProjection(
   item: InboxSearchItem,
   target: OutsiderTarget,
   loader: RequestThreadLoader,
-  mentionRefs: Map<string, InboxMentionRef>,
 ): InboxSearchItem {
   const actorName = item.actor?.name ?? "Someone";
   const title = item.artifact?.title ?? "";
@@ -894,27 +883,6 @@ function applyOutsiderProjection(
     }
   }
 
-  if (target.mode === "needs_you_mention") {
-    const ref = mentionRefs.get(target.itemId);
-    const hadAgentName = ref?.agentName != null;
-    const text = hadAgentName
-      ? title
-        ? `${actorName} mentioned an agent on ${title}`
-        : `${actorName} mentioned an agent`
-      : title
-        ? `${actorName} mentioned you on ${title}`
-        : `${actorName} mentioned you`;
-    const projected = ref
-      ? loader.getComment(target.artifactId, ref.threadId, ref.commentId)
-      : undefined;
-    if (projected) {
-      const excerpt = itemExcerpt(projected.body);
-      return { ...item, text, excerpt };
-    }
-    const { excerpt: _drop, ...rest } = item;
-    return { ...rest, text };
-  }
-
   // target.mode === "needs_you_ask" || target.mode === "decision_open"
   const projected = loader.getComment(
     target.artifactId,
@@ -944,49 +912,15 @@ function applyOutsiderProjection(
  * `searchableText` strictly from the masked output.
  */
 async function hydrateOutsiderCandidates(
-  env: Env,
-  caller: MeCaller,
   loader: RequestThreadLoader,
   candidates: readonly CandidateItem[],
-  preFetchedMentionRefs?: Map<string, InboxMentionRef>,
 ): Promise<CandidateItem[]> {
   if (candidates.length === 0) return [];
-
-  const mentionIds: string[] = [];
-  for (const c of candidates) {
-    if (c.outsiderTarget?.mode === "needs_you_mention") {
-      mentionIds.push(c.outsiderTarget.itemId);
-    }
-  }
-  const missingMentionIds = preFetchedMentionRefs
-    ? mentionIds.filter((id) => !preFetchedMentionRefs.has(id))
-    : mentionIds;
-  const fetchedMentionRefs =
-    missingMentionIds.length > 0
-      ? await readInboxMentionRefs(env, caller, missingMentionIds).catch(
-          () => new Map<string, InboxMentionRef>(),
-        )
-      : new Map<string, InboxMentionRef>();
-  const mentionRefs = preFetchedMentionRefs
-    ? missingMentionIds.length > 0
-      ? new Map([...preFetchedMentionRefs, ...fetchedMentionRefs])
-      : preFetchedMentionRefs
-    : fetchedMentionRefs;
-
   const refs: CommentRef[] = [];
   for (const c of candidates) {
     const t = c.outsiderTarget;
     if (!t) continue;
-    if (t.mode === "needs_you_mention") {
-      const ref = mentionRefs.get(t.itemId);
-      if (ref?.threadId && ref.commentId) {
-        refs.push({
-          artifactId: ref.artifactId,
-          threadId: ref.threadId,
-          commentId: ref.commentId,
-        });
-      }
-    } else if (t.threadId && t.commentId) {
+    if (t.threadId && t.commentId) {
       refs.push({
         artifactId: t.artifactId,
         threadId: t.threadId,
@@ -1008,7 +942,6 @@ async function hydrateOutsiderCandidates(
       c.item,
       c.outsiderTarget,
       loader,
-      mentionRefs,
     );
     return {
       ...c,
@@ -1209,9 +1142,6 @@ async function gatherInboxCandidates(
   const needUpdates = scope === "updates" || scope === "all";
   const needDecisions = scope === "decisions" || scope === "all";
 
-  const prefs = await getPrefs(env, caller.user.id);
-  const enrichedOpts = { ...opts, interrupt: prefs.interrupt } as const;
-
   // Load inboxOf AT MOST ONCE per request and share the in-flight promise with
   // listMyDecisions so scope=all / scope=decisions never double-read inbox_later.
   // Always pass `enrich: false` here: `inbox-search.ts` narrows candidates by
@@ -1222,18 +1152,19 @@ async function gatherInboxCandidates(
         env,
         caller,
         undefined,
-        resolveAgentState ? enrichedOpts : { ...enrichedOpts, skipBus: true },
+        resolveAgentState ? opts : { ...opts, skipBus: true },
       )
     : Promise.resolve(null);
 
-  const [inbox, updateRows, decisions] = await Promise.all([
+  const [inbox, updateRows, failures, decisions] = await Promise.all([
     inboxPromise,
     needUpdates
       ? readInboxUpdateRows(env, caller, {
-          ...enrichedOpts,
+          ...opts,
           unreadOnly: opts.unreadUpdatesOnly === true,
         })
       : Promise.resolve<InboxSearchUpdateRow[]>([]),
+    needUpdates && !needInbox ? machineFailures(env, caller) : [],
     needDecisions
       ? listMyDecisionsWithLegacy(env, caller, {
           ...opts,
@@ -1291,12 +1222,6 @@ async function gatherInboxCandidates(
             commentId,
           };
         }
-      } else if (outsider && item.kind === "mention" && item.artifact) {
-        outsiderTarget = {
-          mode: "needs_you_mention",
-          itemId: item.id,
-          artifactId: item.artifact.id,
-        };
       }
       raw.push({
         base: item,
@@ -1308,6 +1233,13 @@ async function gatherInboxCandidates(
     }
   }
 
+  if (needUpdates) {
+    for (const item of inbox?.updates.filter(
+      (i) => i.kind === "machine_update",
+    ) ?? failures) {
+      raw.push({ base: item, scope: "updates", snoozed: false });
+    }
+  }
   if (needUpdates && updateRows.length > 0) {
     const updateItems = await updateItemsFromRows(
       env,
@@ -1990,7 +1922,6 @@ export async function searchInbox(
   // comment IDs needed by Phase 2 (never unrelated replies, never replies
   // provably past the requested page on non-text searches, and never caching
   // single-phase or 1-comment threads).
-  let preFetchedMentionRefs: Map<string, InboxMentionRef> | undefined;
   let retainCommentIdsByThread: Map<string, Set<string>> | undefined;
   if (outsider) {
     const phase1Threads = new Set<string>();
@@ -2027,19 +1958,6 @@ export async function searchInbox(
         }
       }
 
-      const mentionIds: string[] = [];
-      for (const c of phase2Candidates) {
-        if (c.outsiderTarget?.mode === "needs_you_mention") {
-          mentionIds.push(c.outsiderTarget.itemId);
-        }
-      }
-      if (mentionIds.length > 0) {
-        preFetchedMentionRefs = await readInboxMentionRefs(
-          env,
-          caller,
-          mentionIds,
-        ).catch(() => new Map<string, InboxMentionRef>());
-      }
       const retain = new Map<string, Set<string>>();
       const addRetain = (
         artifactId: string,
@@ -2073,12 +1991,7 @@ export async function searchInbox(
       for (const c of phase2Candidates) {
         const t = c.outsiderTarget;
         if (!t) continue;
-        if (t.mode === "needs_you_mention") {
-          const ref = preFetchedMentionRefs?.get(t.itemId);
-          if (ref) addRetain(ref.artifactId, ref.threadId, ref.commentId);
-        } else {
-          addRetain(t.artifactId, t.threadId, t.commentId);
-        }
+        addRetain(t.artifactId, t.threadId, t.commentId);
       }
       for (const [k, ids] of retain) {
         if (ids.size <= 1) retain.delete(k);
@@ -2164,7 +2077,7 @@ export async function searchInbox(
     // decision rows and any future source.
     if (unreadUpdatesOnly) {
       structurallyMatched = structurallyMatched.filter(
-        (c) => c.item.readAt === null,
+        (c) => c.item.kind === "machine_update" || c.item.readAt === null,
       );
     }
 
@@ -2174,11 +2087,8 @@ export async function searchInbox(
       // needs_you, decision_open) before free-text matching, reusing `loader`.
       try {
         const hydrated = await hydrateOutsiderCandidates(
-          env,
-          caller,
           loader,
           structurallyMatched,
-          preFetchedMentionRefs,
         );
         matchedCandidates = hydrated.filter((c) =>
           matchesInboxTextFilters(c, parsed),
@@ -2256,11 +2166,8 @@ export async function searchInbox(
       if (outsider && !hasTextFilters) {
         try {
           pageCandidates = await hydrateOutsiderCandidates(
-            env,
-            caller,
             loader,
             pageCandidates,
-            preFetchedMentionRefs,
           );
         } finally {
           loader.clearRawThreadCache();
@@ -2297,11 +2204,8 @@ export async function searchInbox(
       if (outsider && !hasTextFilters) {
         try {
           pageCandidates = await hydrateOutsiderCandidates(
-            env,
-            caller,
             loader,
             pageCandidates,
-            preFetchedMentionRefs,
           );
         } finally {
           loader.clearRawThreadCache();

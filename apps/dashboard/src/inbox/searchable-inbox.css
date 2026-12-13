@@ -1328,6 +1328,7 @@
   pointer-events: none;
 }
 
+.oa-ib-row.update .oa-ib-row-actions,
 .oa-ib-row:hover .oa-ib-row-actions,
 .oa-ib-row:focus-within .oa-ib-row-actions,
 .oa-ib-row.selected .oa-ib-row-actions,
@@ -1510,6 +1511,29 @@
   background: var(--oa-sunken);
   color: var(--oa-text-2);
   border: 1px solid var(--oa-divider);
+}
+
+.oa-ib-row.update .oa-ib-row-body {
+  gap: 5px;
+}
+.oa-ib-row.update .oa-ib-row-title,
+.oa-ib-row.update .oa-ib-row-page {
+  font-weight: 600;
+}
+.oa-ib-row.update .oa-ib-row-meta {
+  font-size: 12px;
+  gap: 4px;
+}
+.oa-ib-row.update .oa-ib-pill-muted {
+  font-size: 11px;
+  height: 20px;
+}
+.oa-ib-row.update .oa-ib-row-title {
+  display: flex;
+  align-items: baseline;
+}
+.oa-ib-row.update .oa-ib-unread-dot {
+  flex: none;
 }
 
 .oa-ib-project-tag {

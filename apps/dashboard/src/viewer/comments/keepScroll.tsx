@@ -247,7 +247,13 @@ export function useKeepScroll(
   };
   // #2239: a down pill would sit under the on-screen keyboard: hide it.
   const hidden = keyboard && dir === "down";
-  return { pill: target && dir && !hidden ? dir : null, foot, go };
+  return {
+    pill: target && dir && !hidden ? dir : null,
+    foot,
+    go,
+    // Use the body until the panel has measured its scroll viewport.
+    viewport: scrollerEl ? scroller : root,
+  };
 }
 
 /**

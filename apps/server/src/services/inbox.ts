@@ -1,29 +1,27 @@
 import type { CommentAuthor, Inbox, InboxItem } from "@oa/shared";
 import { roleCardPath, roleCardText, viewerPath } from "@oa/shared";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
 import { type Caller, capOfCaller, listFilterSql } from "../auth/authz.js";
 import { capsReads, isGuestRole } from "../auth/policy.js";
 import { notSealedRaw } from "../auth/sealed.js";
-import { machineUpdateNotices, readUpdateState } from "../bus/updates.js";
+import { machineUpdateNotices } from "../bus/updates.js";
 import { getDb } from "../db/client.js";
-import { artifactAsks, artifacts, inboxItems } from "../db/schema.js";
+import { artifactAsks, artifacts } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
   countOpenDecisionsForUser,
-  countPromotedInboxItems,
   type RequestCaller,
   readInboxUnreadUpdatesPage,
-  readPromotedInboxItems,
   recordInboxLaterKeys,
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { receiverCanOpen } from "./agent-requests.js";
 import { ownAgentId, waitingAgents, waitingSince } from "./ask-waiting.js";
-import { listBusMachines, pendingRoleCards } from "./bus.js";
+import { pendingRoleCards } from "./bus.js";
 import { notifyAskLater } from "./comment-agents.js";
 import {
   askerFaces,
@@ -35,13 +33,11 @@ import { awayItem } from "./inbox-away.js";
 import {
   type InboxOpts,
   type ItemRow,
-  mentionsOfMe,
   unreadUpdateCount,
   unsealed,
   updatesPage,
 } from "./inbox-items.js";
 import { laterRows, laterUntil, laterWhen } from "./inbox-later.js";
-import { getPrefs } from "./notification-prefs.js";
 
 /** The most items the Needs-you list holds (the contract's cap). */
 export const NEEDS_YOU_MAX = 200;
@@ -64,46 +60,32 @@ const forMe = (caller: Me, opts?: InboxOpts) =>
     sql`${artifacts.deletedAt} is null and ${artifacts.comments} = 1`,
   );
 
-function machineItemId(row: {
-  id: string;
-  failureAt: number | null;
-  since: number | null;
-}) {
-  return `machine:${row.id}:${row.failureAt ?? row.since}`;
-}
-async function machineItems(env: Env, caller: Me): Promise<InboxItem[]> {
+/** #4676: current failures are status rows, not unread messages. */
+export async function machineFailures(
+  env: Env,
+  caller: Me,
+): Promise<InboxItem[]> {
   const rows = await machineUpdateNotices(env, caller.user.id, Date.now());
-  if (!rows.length) return [];
-  const [policy, machines] = await Promise.all([
-    readUpdateState(env),
-    listBusMachines(env, caller.user.id),
-  ]);
-  return rows.map((row) => {
-    const connected = machines.find((m) => m.id === row.id)?.connected;
-    const reason = row.failed
-      ? `failed the self-check for ${row.failed}`
-      : policy.paused
-        ? "updates are paused"
-        : policy.named
-          ? `updates are pinned to ${policy.named}`
-          : connected === false
-            ? "machine offline"
-            : "update pending";
-    return {
-      id: machineItemId(row),
-      level: "needs_you",
-      kind: "machine_update",
-      urgency: "plain",
-      artifact: null,
-      actor: null,
-      text: `${row.label} · ${reason}`,
-      href: "/agents",
-      createdAt: new Date(
+  return rows
+    .filter((row) => row.failed)
+    .map((row) => {
+      const at = new Date(
         row.failureAt ?? (row.since ?? 0) + 3600000,
-      ).toISOString(),
-      readAt: null,
-    };
-  });
+      ).toISOString();
+      return {
+        id: `machine:${row.id}:${row.failureAt ?? row.since}`,
+        level: "update",
+        kind: "machine_update",
+        machineLabel: row.label,
+        urgency: "plain",
+        artifact: null,
+        actor: null,
+        text: `${row.label} · failed the self-check for ${row.failed}`,
+        href: "/agents",
+        createdAt: at,
+        readAt: at,
+      };
+    });
 }
 
 /**
@@ -119,10 +101,6 @@ export async function needsYouCount(
   opts?: InboxOpts,
 ): Promise<{ needsYou: number; asks: number }> {
   const now = Date.now();
-  // #4378: read the user's interrupt pref for dynamic promotion.
-  const enriched = opts?.interrupt
-    ? opts
-    : { ...opts, interrupt: (await getPrefs(env, caller.user.id)).interrupt };
   // #2762: an item put off and not yet back is not counted (the bell leaves it out).
   const r = await getDb(env)
     .select({ n: sql<number>`count(distinct ${artifactAsks.commentId})` })
@@ -141,48 +119,11 @@ export async function needsYouCount(
   const held = await heldRequestRows(env, caller, opts).catch(() => []);
   const away = await laterRows(env, caller.user.id);
   const shown = held.filter((h) => (away.get(`request:${h.id}`) ?? 0) <= now);
-  // #2770: people who @mentioned me, unread and not put off.
-  const m = await getDb(env)
-    .select({ n: sql<number>`count(*)` })
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .where(
-      and(
-        listFilterSql(caller, "all", false, undefined, undefined, true),
-        unsealed(opts),
-        eq(inboxItems.userId, caller.user.id),
-        eq(inboxItems.level, "needs_you"),
-        isNull(inboxItems.readAt),
-        sql`${artifacts.deletedAt} is null and comments = 1`,
-        sql`not exists (select 1 from inbox_later l where l.user_id = ${caller.user.id} and l.item_id = 'mention:' || ${inboxItems.id} and l.until > ${now})`,
-      ),
-    );
-  // #4378: when interrupt === 'everything', count unread reply+share items
-  // stored as 'update' that are dynamically promoted into Needs you.
-  const promoted =
-    enriched.interrupt === "everything"
-      ? await countPromotedInboxItems(
-          env,
-          caller as Extract<RequestCaller, { kind: "user" }>,
-          enriched,
-        )
-      : 0;
-  const machines = (
-    await machineUpdateNotices(env, caller.user.id, now)
-  ).filter((row) => (away.get(machineItemId(row)) ?? 0) <= now);
   // #3132: handover cards (a hub that can't be read adds none).
   const roles = await roleItems(env, caller).catch(() => [] as InboxItem[]);
   const asks = r[0]?.n ?? 0;
   return {
-    needsYou: Math.min(
-      asks +
-        shown.length +
-        (m[0]?.n ?? 0) +
-        promoted +
-        roles.length +
-        machines.length,
-      NEEDS_YOU_MAX,
-    ),
+    needsYou: Math.min(asks + shown.length + roles.length, NEEDS_YOU_MAX),
     asks: Math.min(asks, NEEDS_YOU_MAX),
   };
 }
@@ -524,82 +465,45 @@ export async function roleItems(env: Env, caller: Me): Promise<InboxItem[]> {
   );
 }
 
-/** The key an item sits under in inbox_later: an ask's and a request's id are theirs; a stored mention's is "mention:" and its id. */
-const laterKey = (i: Pick<InboxItem, "id" | "kind">): string =>
-  i.kind === "mention" ? `mention:${i.id}` : i.id;
-
-/** The whole inbox response: Needs you (asks and held requests) and one page of Updates. */
+/** The whole inbox response: Needs you (asks, held requests and handovers) and one page of Updates. */
 export async function inboxOf(
   env: Env,
   caller: Me,
   cursor?: string,
   opts?: InboxOpts,
 ): Promise<Inbox> {
-  // #4378: enrich opts with the user's interrupt pref for dynamic promotion.
-  const prefs = await getPrefs(env, caller.user.id);
-  const enriched: InboxOpts = { ...opts, interrupt: prefs.interrupt };
-  const [
-    asks,
-    requests,
-    roles,
-    mentionRows,
-    promotedRows,
-    page,
-    unread,
-    awayRow,
-  ] = await Promise.all([
-    needsYou(env, caller, opts),
-    heldRequestItems(env, caller, opts).catch((e) => {
-      logWarn("inbox_held_requests_failed", e);
-      return [] as InboxItem[];
-    }),
-    roleItems(env, caller).catch((e) => {
-      logWarn("inbox_roles_failed", e);
-      return [] as InboxItem[];
-    }),
-    // #2770: people who @mentioned me, still waiting.
-    mentionsOfMe(env, caller, opts).catch((e) => {
-      logWarn("inbox_mentions_failed", e);
-      return [] as ItemRow[];
-    }),
-    // #4378: when interrupt === 'everything', promote unread reply+share items.
-    prefs.interrupt === "everything"
-      ? readPromotedInboxItems(
-          env,
-          caller as Extract<RequestCaller, { kind: "user" }>,
-          enriched,
-        ).catch((e) => {
-          logWarn("inbox_promoted_failed", e);
-          return [] as ItemRow[];
-        })
-      : Promise.resolve([] as ItemRow[]),
-    opts?.unreadOnly
-      ? readInboxUnreadUpdatesPage(
-          env,
-          caller as Extract<RequestCaller, { kind: "user" }>,
-          cursor,
-          enriched,
-        )
-      : updatesPage(env, caller, cursor, enriched),
-    unreadUpdateCount(env, caller, enriched),
-    // "While you were away": the quiet-hours summary, on the first page only.
-    cursor
-      ? Promise.resolve(null)
-      : awayItem(env, caller, Date.now(), opts).catch((e) => {
-          logWarn("inbox_away_failed", e);
-          return null;
-        }),
-  ]);
+  const [asks, requests, roles, failures, page, unread, awayRow] =
+    await Promise.all([
+      needsYou(env, caller, opts),
+      heldRequestItems(env, caller, opts).catch((e) => {
+        logWarn("inbox_held_requests_failed", e);
+        return [] as InboxItem[];
+      }),
+      roleItems(env, caller).catch((e) => {
+        logWarn("inbox_roles_failed", e);
+        return [] as InboxItem[];
+      }),
+      cursor || opts?.unreadOnly ? [] : machineFailures(env, caller),
+      opts?.unreadOnly
+        ? readInboxUnreadUpdatesPage(
+            env,
+            caller as Extract<RequestCaller, { kind: "user" }>,
+            cursor,
+            opts,
+          )
+        : updatesPage(env, caller, cursor, opts),
+      unreadUpdateCount(env, caller, opts),
+      // "While you were away": the quiet-hours summary, on the first page only.
+      cursor
+        ? Promise.resolve(null)
+        : awayItem(env, caller, Date.now(), opts).catch((e) => {
+            logWarn("inbox_away_failed", e);
+            return null;
+          }),
+    ]);
   // Waiting agents first, then what needs an approval (asks and requests, oldest first), then the rest.
   const byAge = (a: InboxItem, b: InboxItem) =>
     a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0;
-  const mentions = (await itemsOf(env, caller, mentionRows)).map(
-    (i): InboxItem => ({ ...i, level: "needs_you", urgency: "plain" }),
-  );
-  // #4378: promoted reply+share items shown in Needs you as plain urgency.
-  const promoted = (await itemsOf(env, caller, promotedRows)).map(
-    (i): InboxItem => ({ ...i, level: "needs_you", urgency: "plain" }),
-  );
   const ordered = [
     ...asks.filter((i) => i.urgency === "waiting"),
     ...[
@@ -607,14 +511,9 @@ export async function inboxOf(
       ...requests,
       ...roles,
     ].sort(byAge),
-    ...[
-      ...asks.filter(
-        (i) => i.urgency !== "waiting" && i.urgency !== "approval",
-      ),
-      ...mentions,
-      ...promoted,
-      ...(await machineItems(env, caller)),
-    ].sort(byAge),
+    ...asks
+      .filter((i) => i.urgency !== "waiting" && i.urgency !== "approval")
+      .sort(byAge),
   ];
   // #2762: put-off items sit in Later until their time, then return on top,
   // marked backFromLater until their next snooze.
@@ -625,7 +524,7 @@ export async function inboxOf(
   const back: InboxItem[] = [];
   const rest: InboxItem[] = [];
   for (const i of ordered) {
-    const until = away.get(laterKey(i));
+    const until = away.get(i.id);
     if (until === undefined) rest.push(i);
     else if (until > now)
       laterList.push({
@@ -643,9 +542,10 @@ export async function inboxOf(
     (a.later?.until ?? "") < (b.later?.until ?? "") ? -1 : 1,
   );
   const list = [...back, ...rest].slice(0, NEEDS_YOU_MAX);
-  const updates = [...(await itemsOf(env, caller, page.rows))].sort((x, y) =>
-    y.createdAt.localeCompare(x.createdAt),
-  );
+  const updates = [
+    ...failures,
+    ...(await itemsOf(env, caller, page.rows)),
+  ].sort((x, y) => y.createdAt.localeCompare(x.createdAt));
   // The summary leads the Updates; the rows it sums up stay listed below it,
   // so it adds nothing to the unread count.
   if (awayRow) updates.unshift(awayRow);
@@ -674,22 +574,13 @@ export async function deferItem(
   timeZone?: string,
   now = Date.now(),
 ): Promise<InboxItem> {
-  const [asks, requests, mentionRows] = await Promise.all([
+  const [asks, requests] = await Promise.all([
     needsYou(env, caller),
     heldRequestItems(env, caller).catch(() => [] as InboxItem[]),
-    mentionsOfMe(env, caller).catch(() => [] as ItemRow[]),
   ]);
-  const mentions = (await itemsOf(env, caller, mentionRows)).map(
-    (i): InboxItem => ({ ...i, level: "needs_you", urgency: "plain" }),
-  );
-  const item = [
-    ...asks,
-    ...requests,
-    ...mentions,
-    ...(await machineItems(env, caller)),
-  ].find((i) => i.id === id);
+  const item = [...asks, ...requests].find((i) => i.id === id);
   if (!item) throw new ApiError("not_found", "Not found");
-  const key = laterKey(item);
+  const key = item.id;
   const zone = timeZone ?? "UTC";
   const until = laterUntil(which, now, zone);
   await recordInboxLaterKeys(env, caller, [key], until, now);
