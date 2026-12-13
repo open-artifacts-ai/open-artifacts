@@ -52,7 +52,9 @@ final class SpeechDictation {
   }
 
   private func listen() async {
+    let run = runId
     let granted = await Self.requestPermissions()
+    guard !Task.isCancelled, runId == run else { return }
     state.permission(granted: granted)
     guard granted else { return }
     guard let recognizer, recognizer.isAvailable else {
@@ -110,6 +112,9 @@ final class SpeechDictation {
 
     let input = engine.inputNode
     let format = input.outputFormat(forBus: 0)
+    guard format.sampleRate > 0, format.channelCount > 0 else {
+      throw CocoaError(.featureUnsupported)
+    }
     let tap = AudioTap(request: request) { [weak self] level in
       Task { @MainActor in self?.state.level(level) }
     }
@@ -120,7 +125,7 @@ final class SpeechDictation {
 
     runId += 1
     let run = runId
-    task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+    task = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
       let text = result?.bestTranscription.formattedString
       let isFinal = result?.isFinal ?? false
       let failed = error != nil
@@ -160,9 +165,12 @@ final class SpeechDictation {
   }
 
   /// Microphone and speech recognition, asked once each by iOS.
-  static func requestPermissions() async -> Bool {
+  nonisolated static func requestPermissions() async -> Bool {
     let speech = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
-      SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) }
+      // TCC can invoke this callback on a background queue.
+      SFSpeechRecognizer.requestAuthorization { @Sendable status in
+        c.resume(returning: status == .authorized)
+      }
     }
     guard speech else { return false }
     return await AVAudioApplication.requestRecordPermission()

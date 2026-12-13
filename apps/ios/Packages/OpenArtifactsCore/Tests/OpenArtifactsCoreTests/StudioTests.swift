@@ -7,7 +7,7 @@ struct StudioAPITests {
   func client(_ transport: MockHTTPTransport) async throws -> APIClient {
     let creds = InMemoryCredentialStore()
     let ws = try WorkspaceAddress(raw: "https://test.open-artifacts.app")
-    try await creds.save(OAuthCredential(accessToken: "tok"), for: ws.origin)
+    try await creds.save(interactiveCredential(for: ws), for: ws.origin)
     return APIClient(workspace: ws, credentialStore: creds, transport: transport)
   }
 
@@ -48,22 +48,25 @@ struct StudioAPITests {
     #expect(page.nextCursor == "next")
   }
 
-  @Test("content-url returns an https reader source")
+  @Test("content-url returns an HTTPS frame URL")
   func contentURL() async throws {
     let t = MockHTTPTransport()
     t.enqueue(.init(json: ["url": "https://content.example/s/abc/__view", "expiresAt": NSNull(), "version": 3]))
     let c = try await client(t)
-    let source = try await c.readerSource(artifactId: "a1")
+    let source = try await c.contentURL(artifactId: "a1")
     #expect(t.requests[0].url.path == "/api/v1/artifacts/a1/content-url")
-    #expect(source == .url(URL(string: "https://content.example/s/abc/__view")!))
+    #expect(source.url == "https://content.example/s/abc/__view")
   }
 
-  @Test("rejects a non-https content URL")
-  func contentURLInsecure() async throws {
+  @Test("a personal token alone cannot open a private viewer")
+  func rejectTokenOnlyReader() async throws {
     let t = MockHTTPTransport()
-    t.enqueue(.init(json: ["url": "http://content.example/x", "expiresAt": NSNull(), "version": 1]))
-    let c = try await client(t)
-    await #expect(throws: APIError.self) { try await c.readerSource(artifactId: "a1") }
+    let workspace = try WorkspaceAddress(raw: "acme")
+    let creds = InMemoryCredentialStore()
+    try await creds.save(OAuthCredential(accessToken: "pat"), for: workspace.origin)
+    let c = APIClient(workspace: workspace, credentialStore: creds, transport: t)
+    await #expect(throws: APIError.unauthorized) { try await c.readerSource(artifactId: "a1") }
+    #expect(t.requests.isEmpty)
   }
 
   @Test("decodes comments with an open ask and recommendation")
@@ -214,8 +217,8 @@ struct ModelTests {
     #expect(m.updates.map(\.kind) == ["reply", "share"])
     #expect(m.decisions.map(\.kind) == ["decision"])
     #expect(m.badgeCount == 3)
-    #expect(m.asks["i-dor-ask"]?.ask.options.count == 2)
-    #expect(m.asks["i-memo-ask"]?.commentId == "c-memo-ask")
+    #expect(m.asks["ask:c-dor-ask"]?.ask.options.count == 2)
+    #expect(m.asks["ask:c-memo-ask"]?.commentId == "c-memo-ask")
     #expect(m.asks["i-memo-mention"] == nil)
   }
 
@@ -224,10 +227,10 @@ struct ModelTests {
     let source = DemoDataSource(now: now)
     let m = InboxModel(source: source)
     await m.load()
-    #expect(await m.sendAnswer(itemId: "i-dor-ask") == false)
-    m.pick(itemId: "i-dor-ask", optionId: "ready")
-    #expect(await m.sendAnswer(itemId: "i-dor-ask"))
-    #expect(m.answered["i-dor-ask"] == "Ready to build: lock iOS DoR")
+    #expect(await m.sendAnswer(itemId: "ask:c-dor-ask") == false)
+    m.pick(itemId: "ask:c-dor-ask", optionId: "ready")
+    #expect(await m.sendAnswer(itemId: "ask:c-dor-ask"))
+    #expect(m.answered["ask:c-dor-ask"] == "Ready to build: lock iOS DoR")
     #expect(m.badgeCount == 2)
     let answers = await source.answers
     #expect(answers.first?.optionId == "ready")
@@ -240,7 +243,7 @@ struct ModelTests {
     await m.markDone(m.needsYou[0])
     #expect(m.needsYou.count == 3)
     await m.snooze(m.needsYou[1])
-    #expect(m.needsYou.map(\.id) == ["i-dor-ask", "i-memo-ask"])
+    #expect(m.needsYou.map(\.id) == ["ask:c-dor-ask", "ask:c-memo-ask"])
     #expect(m.needsYouCount == 2)
   }
 
@@ -311,5 +314,66 @@ struct ReaderSummaryTests {
     await m.load()
     #expect(m.title == "Q4 Board Memo")
     #expect(m.version == 4)
+  }
+}
+
+extension StudioAPITests {
+  @MainActor
+  @Test("Two open asks in a thread keep distinct answers. Missing comments never borrow another Ask.")
+  func exactAsk() async throws {
+    let transport = MockHTTPTransport()
+    let api = try await client(transport)
+    let rows = (1...14).map { n in
+      InboxItem(id: "ask:c\(n)", level: .needsYou, kind: "ask", artifact: .init(id: "a", title: "Test"),
+                actor: nil, text: "", href: "/a/a?thread=topic", createdAt: "")
+    }
+    let inbox = InboxResponse(needsYou: rows, later: [], updates: [], cursor: nil,
+                              counts: .init(needsYou: rows.count, unreadUpdates: 0))
+    let comments = [1, 2, 14].map { n in
+      Comment(id: "c\(n)", body: "", author: .init(kind: .agent, name: "Team"), createdAt: "",
+              ask: .init(question: "Question \(n)", options: [.init(id: "pick\(n)", label: "Answer")], role: "decide"))
+    }
+    let list = CommentList(threads: [.init(id: "topic", createdAt: "", comments: comments)], open: 1)
+    transport.enqueue(.init(data: try JSONEncoder().encode(inbox)))
+    transport.enqueue(.init(data: try JSONEncoder().encode(list)))
+    let model = InboxModel(source: api)
+    await model.load()
+    #expect(model.asks["ask:c1"]?.ask.question == "Question 1")
+    #expect(model.asks["ask:c2"]?.commentId == "c2")
+    #expect(model.asks["ask:c3"] == nil)
+    transport.enqueue(.init(data: try JSONEncoder().encode(list)))
+    await model.loadVisibleAsk(rows[13])
+    #expect(model.asks["ask:c14"]?.commentId == "c14")
+    model.pick(itemId: "ask:c1", optionId: "pick2")
+    #expect(await model.sendAnswer(itemId: "ask:c1") == false)
+    model.pick(itemId: "ask:c1", optionId: "pick1")
+    transport.enqueue(.init(json: ["ok": true]))
+    #expect(await model.sendAnswer(itemId: "ask:c1"))
+    #expect(transport.requests.last?.url.path == "/api/v1/artifacts/a/comments/topic/comments/c1/answer")
+    #expect(await model.sendAnswer(itemId: "ask:c1") == false)
+  }
+
+  @MainActor
+  @Test("Voice reply retries in the original thread and an ordinary draft remains a page note")
+  func replyDestination() async throws {
+    let transport = MockHTTPTransport()
+    let api = try await client(transport)
+    let reader = ReaderModel(artifactId: "a", title: "Test", version: 1, source: api)
+    reader.draft = "Try again"
+    transport.enqueue(.init(data: Data(), statusCode: 403))
+    #expect(await reader.sendDraft(replyTo: "topic") == false)
+    #expect(reader.draft == "Try again")
+    for _ in 0..<2 {
+      transport.enqueue(.init(json: ["ok": true]))
+      transport.enqueue(.init(data: try JSONEncoder().encode(CommentList(threads: [], open: 0))))
+    }
+    #expect(await reader.sendDraft(replyTo: "topic"))
+    #expect(reader.draft.isEmpty)
+    reader.draft = "Page note"
+    #expect(await reader.sendDraft())
+    let posts = transport.requests.filter { $0.method == "POST" }
+    #expect(posts.map(\.url.path) == ["/api/v1/artifacts/a/comments/topic/replies",
+                                      "/api/v1/artifacts/a/comments/topic/replies", "/api/v1/artifacts/a/comments"])
+    #expect(body(posts[1])["body"] as? String == "Try again")
   }
 }

@@ -8,7 +8,7 @@ extension DemoFixtures {
   var inboxWithMemoAsk: InboxResponse {
     let base = inbox
     let memoAsk = InboxItem(
-      id: "i-memo-ask", level: .needsYou, kind: "ask",
+      id: "ask:c-memo-ask", level: .needsYou, kind: "ask",
       artifact: ArtifactRef(id: "a-q4-memo", title: "Q4 Board Memo"), actor: Self.product,
       text: "Product asked you a question", href: "/a/a-q4-memo?thread=t-memo-ask", createdAt: ago(5)
     )
@@ -33,9 +33,9 @@ struct DemoFixtureTests {
   func standardInbox() async {
     let m = InboxModel(source: DemoDataSource(now: now))
     await m.load()
-    #expect(m.needsYou.map(\.id) == ["i-dor-ask", "i-memo-mention"])
+    #expect(m.needsYou.map(\.id) == ["ask:c-dor-ask", "i-memo-mention"])
     #expect(m.badgeCount == 3)
-    #expect(m.asks["i-dor-ask"]?.ask.options.map(\.label) == ["Ready to build: lock iOS DoR", "Needs UI tweaks first"])
+    #expect(m.asks["ask:c-dor-ask"]?.ask.options.map(\.label) == ["Ready to build: lock iOS DoR", "Needs UI tweaks first"])
     #expect(Presentation.inboxPill(for: m.needsYou[1]).text == "Mention \u{00B7} Product")
     #expect(Presentation.relativeTime(m.needsYou[0].createdAt, now: now) == "2m ago")
     #expect(Presentation.relativeTime(m.needsYou[1].createdAt, now: now) == "12m ago")

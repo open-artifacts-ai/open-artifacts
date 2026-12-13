@@ -42,7 +42,7 @@ struct WorkspaceSwitcherSheet: View {
         .contextMenu {
           Button("Sign Out", role: .destructive) {
             Task {
-              try? await workspaceStore.remove(id: ws.id)
+              _ = try? await workspaceStore.signOut(id: ws.id)
               onDone()
               onChange()
             }

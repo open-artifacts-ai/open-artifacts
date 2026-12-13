@@ -61,6 +61,20 @@ public struct ShareOutcome: Sendable, Equatable {
   public let artifactId: String
   public let title: String
   public let url: String
+  public fileprivate(set) var pendingNote: PendingNote?
+
+  /// The published file is final. Retain only the text and original comment
+  /// target for recovery, including when that target is the parent page.
+  public struct PendingNote: Sendable, Equatable {
+    public let targetId: String
+    public let text: String
+  }
+
+  public func retryNote(using api: any ShareUploading) async throws -> ShareOutcome {
+    guard let pendingNote else { return self }
+    try await api.addNote(artifactId: pendingNote.targetId, body: pendingNote.text)
+    return ShareOutcome(artifactId: artifactId, title: title, url: url)
+  }
 
   public init(artifactId: String, title: String, url: String) {
     self.artifactId = artifactId
@@ -305,16 +319,21 @@ public enum ShareService {
       if attachTo != nil { request.folderId = nil }
       result = try await api.publish(request)
     }
-    if let note = note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+    var outcome = ShareOutcome(artifactId: result.id, title: result.title ?? item.displayName, url: result.url)
+    if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       // On an attachment the note goes on the page people read, not the child.
       let noteTarget: String
       switch destination.mode {
       case .attach(let parent): noteTarget = parent
       case .newArtifact: noteTarget = result.id
       }
-      try? await api.addNote(artifactId: noteTarget, body: note)
+      do {
+        try await api.addNote(artifactId: noteTarget, body: note)
+      } catch {
+        outcome.pendingNote = .init(targetId: noteTarget, text: note)
+      }
     }
-    return ShareOutcome(artifactId: result.id, title: result.title ?? item.displayName, url: result.url)
+    return outcome
   }
 }
 

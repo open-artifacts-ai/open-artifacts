@@ -62,6 +62,20 @@ export const StreamHealthSchema = z.strictObject({
 });
 export type StreamHealth = z.infer<typeof StreamHealthSchema>;
 
+/** Most streams the Settings list reports (one health call each). */
+export const STREAM_LIST_MAX = 50;
+
+/** One row of GET /api/v1/streams: a stream the caller holds a live key for. */
+export const StreamListItemSchema = z.strictObject({
+  name: StreamNameSchema,
+  /** Live write-only keys for this stream. */
+  keys: z.number().int().min(1),
+  /** Producer health; null when the stream hub could not be read. */
+  health: StreamHealthSchema.nullable(),
+});
+export type StreamListItem = z.infer<typeof StreamListItemSchema>;
+export const StreamListSchema = z.array(StreamListItemSchema);
+
 export const StreamHealthInputSchema = z.strictObject({
   stream: StreamNameSchema.describe(
     "Name of the live telemetry stream to inspect (lowercase alphanumeric, dots, dashes, underscores; 1-64 chars).",

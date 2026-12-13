@@ -41,6 +41,15 @@ public actor WorkspaceStore {
 
   public var all: [Workspace] { workspaces }
 
+  func signIn(address: WorkspaceAddress, credential: OAuthCredential) async throws {
+    try await credentialStore.save(credential, for: address.origin)
+    let workspace = workspaces.first { $0.address.origin == address.origin } ?? Workspace(address: address)
+    if !workspaces.contains(where: { $0.id == workspace.id }) { workspaces.append(workspace) }
+    activeId = workspace.id
+    try await persistence?.save(workspaces)
+    try await persistence?.saveActiveId(workspace.id)
+  }
+
   public func add(_ workspace: Workspace) async {
     if !workspaces.contains(where: { $0.address.origin == workspace.address.origin }) {
       workspaces.append(workspace)
@@ -55,6 +64,19 @@ public actor WorkspaceStore {
     guard workspaces.contains(where: { $0.id == id }) else { return }
     activeId = id
     await persist()
+  }
+
+  /// Local sign-out must still work when the server is unreachable.
+  @discardableResult
+  public func signOut(
+    id: String, transport: any HTTPTransport = URLSessionTransport()
+  ) async throws -> Task<Void, Never>? {
+    guard let address = workspaces.first(where: { $0.id == id })?.address else { return nil }
+    let credential = try? await credentialStore.load(for: address.origin)
+    try await remove(id: id)
+    guard let credential else { return nil }
+    let api = APIClient(workspace: address, credentialStore: credentialStore, transport: transport)
+    return Task { await api.endRegistration(credential) }
   }
 
   public func remove(id: String) async throws {

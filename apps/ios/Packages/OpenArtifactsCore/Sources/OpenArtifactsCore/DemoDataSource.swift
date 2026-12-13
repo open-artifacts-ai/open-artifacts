@@ -184,7 +184,7 @@ struct DemoFixtures {
 
   func inbox(_ scenario: DemoDataSource.Scenario) -> InboxResponse {
     let ask = InboxItem(
-      id: "i-dor-ask", level: .needsYou, kind: "ask",
+      id: "ask:c-dor-ask", level: .needsYou, kind: "ask",
       artifact: ArtifactRef(id: "a-ios-dor", title: "#4453 Open Artifacts iOS DoR"), actor: Self.design,
       text: "Design asked you a question", href: "/a/a-ios-dor?thread=t-dor", createdAt: ago(2)
     )

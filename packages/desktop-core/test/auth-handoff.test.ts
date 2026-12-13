@@ -9,13 +9,13 @@ describe("system-browser OAuth/PKCE handoff", () => {
   it("generates valid S256 PKCE handoff and blocks replays even across cloned handoff objects", () => {
     let now = 1_700_000_000_000;
     const handoff = createAuthHandoff({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       redirectUri: "open-artifacts://auth/callback",
       now: () => now,
     });
 
     const authUrl = new URL(handoff.authorizeUrl);
-    expect(authUrl.origin).toBe("https://artifacts.leourbina.com");
+    expect(authUrl.origin).toBe("https://artifacts.example.com");
     expect(authUrl.pathname).toBe("/auth/desktop/authorize");
     expect(authUrl.searchParams.get("response_type")).toBe("code");
     expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
@@ -63,7 +63,7 @@ describe("system-browser OAuth/PKCE handoff", () => {
 
   it("supports ephemeral loopback redirect URIs and rejects unsafe redirect URIs", () => {
     const loopback = createAuthHandoff({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       redirectUri: "http://127.0.0.1:43123/auth/callback",
       now: () => 1_000,
     });
@@ -87,7 +87,7 @@ describe("system-browser OAuth/PKCE handoff", () => {
     ]) {
       expect(() =>
         createAuthHandoff({
-          instanceOrigin: "https://artifacts.leourbina.com",
+          instanceOrigin: "https://artifacts.example.com",
           redirectUri: badRedirect,
         }),
       ).toThrow();
@@ -96,7 +96,7 @@ describe("system-browser OAuth/PKCE handoff", () => {
     // Short RNG output must be rejected.
     expect(() =>
       createAuthHandoff({
-        instanceOrigin: "https://artifacts.leourbina.com",
+        instanceOrigin: "https://artifacts.example.com",
         redirectUri: "open-artifacts://auth/callback",
         randomBytes: () => new Uint8Array(4),
       }),
@@ -106,7 +106,7 @@ describe("system-browser OAuth/PKCE handoff", () => {
   it("rejects expired handoffs, mismatched state, wrong callback URI, denial errors, and burns state on bad code", () => {
     const start = 5_000_000;
     const expired = createAuthHandoff({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       redirectUri: "open-artifacts://auth/callback",
       now: () => start,
       ttlMs: 60_000,
@@ -120,7 +120,7 @@ describe("system-browser OAuth/PKCE handoff", () => {
     ).toEqual({ ok: false, reason: "expired" });
 
     const mismatch = createAuthHandoff({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       redirectUri: "open-artifacts://auth/callback",
       now: () => start,
     });
@@ -133,7 +133,7 @@ describe("system-browser OAuth/PKCE handoff", () => {
     ).toEqual({ ok: false, reason: "state_mismatch" });
 
     const wrongUri = createAuthHandoff({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       redirectUri: "open-artifacts://auth/callback",
       now: () => start,
     });
@@ -146,7 +146,7 @@ describe("system-browser OAuth/PKCE handoff", () => {
     ).toEqual({ ok: false, reason: "invalid_callback" });
 
     const denied = createAuthHandoff({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       redirectUri: "open-artifacts://auth/callback",
       now: () => start,
     });
@@ -160,7 +160,7 @@ describe("system-browser OAuth/PKCE handoff", () => {
 
     // Unbounded / injected error strings normalize to "unknown_error".
     const injectedErr = createAuthHandoff({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       redirectUri: "open-artifacts://auth/callback",
       now: () => start,
     });
@@ -174,7 +174,7 @@ describe("system-browser OAuth/PKCE handoff", () => {
 
     // Handoff object is frozen.
     const replayGuard = createAuthHandoff({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       redirectUri: "open-artifacts://auth/callback",
       now: () => start,
     });
@@ -185,7 +185,7 @@ describe("system-browser OAuth/PKCE handoff", () => {
 
     // Matching state with bad code burns state immediately so subsequent callback fails as replayed.
     const badCode = createAuthHandoff({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       redirectUri: "open-artifacts://auth/callback",
       now: () => start,
     });

@@ -82,9 +82,21 @@ public struct WorkspaceAddress: Sendable, Equatable, Hashable, Codable {
       portSuffix = ""
     }
 
-    let normalizedHost = host
+    guard !host.isEmpty, host != "open-artifacts.app", !host.hasSuffix(".") else {
+      throw WorkspaceAddressError.invalidURL
+    }
+    let normalizedHost: String
+    if !host.contains("."), !isLocal, !host.contains(":") {
+      guard !lowered.contains("://"), url.port == nil,
+            host.wholeMatch(of: /[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?/) != nil else {
+        throw WorkspaceAddressError.invalidURL
+      }
+      normalizedHost = host + Self.hostedSuffix
+    } else {
+      normalizedHost = host
+    }
     let origin = "\(scheme)://\(normalizedHost)\(portSuffix)"
-    let hosted = normalizedHost.hasSuffix(Self.hostedSuffix) || normalizedHost == "open-artifacts.app"
+    let hosted = normalizedHost.hasSuffix(Self.hostedSuffix)
 
     self.origin = origin
     self.host = normalizedHost

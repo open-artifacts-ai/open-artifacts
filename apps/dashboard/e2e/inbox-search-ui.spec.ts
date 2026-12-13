@@ -844,3 +844,39 @@ test("pagination, empty zero-match, and error states at desktop 1280 light & dar
     await saveShot(page, `09-error-state-desktop-1280-${theme}`);
   }
 });
+
+test("Snoozed to All hides the old results before the new page arrives", async ({
+  page,
+}) => {
+  await mockInboxEnv(page, { searchV2: true });
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`**${R.inboxSearch}**`, async (route) => {
+    const url = new URL(route.request().url());
+    const result = buildSearchPayload(url);
+    if (url.searchParams.get("q") === "is:snoozed") {
+      result.items = [{ ...LIVE_1, id: "ask:later", snoozed: true }];
+      result.total = 1;
+      if (result.splitLiveAway) result.splitLiveAway.liveCount = 1;
+    } else if (!url.searchParams.get("q")) {
+      await pending;
+    }
+    await route.fulfill({ json: result });
+  });
+  await page.goto("/inbox?mock=off&q=is%3Asnoozed");
+  const wake = page.getByRole("button", { name: /Unsnooze:/ });
+  await expect(wake).toHaveCount(1);
+  const all = page.locator('[data-inbox-preset="all"]');
+  try {
+    await all.click();
+    await expect(all).toHaveAttribute("aria-pressed", "true");
+    await expect(wake).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(
+    page.locator('[data-inbox-row-snooze="ask:c_live_2"]'),
+  ).toHaveCount(1);
+});

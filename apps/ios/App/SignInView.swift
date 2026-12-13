@@ -6,21 +6,6 @@ import AuthenticationServices
 
 /// DoR screen 1: Universal Sign-In.
 ///
-/// PLACEHOLDER BODY (sign-in surface): the routing and state hooks below are
-/// final; the body is still the pre-DoR scaffold and is redrawn from the
-/// DoR's signin-entry / signin-error markup by the sign-in surface work.
-/// What that work can rely on:
-///   - `initial` opens the screen in a drawn state (demo screens `signin`
-///     and `signin-error`, and nothing else sets it);
-///   - `credentialStore` is where a finished sign-in saves its token;
-///   - `WorkspaceAddress.resolve(_:)` is the field's rule, with the DoR's
-///     kind labels and messages;
-///   - shared chrome: `OACard`, `oaInput(error:)`, `OAButtonStyle(kind:
-///     .accent / .apple / .plain, size: .regular, fullWidth: true)`,
-///     `OAIcon(.lock, size: 12)`, `OAMark(size: 34)`, `OA.logoShadow`,
-///     `Font.oaMono`, `oaText`;
-///   - the workspace switcher is presented by the app root over this screen
-///     (`signin-switcher`), not from here.
 struct SignInView: View {
   /// The state the screen opens in.
   struct InitialState: Equatable {
@@ -31,9 +16,11 @@ struct SignInView: View {
   enum Failure: Equatable {
     /// "Could not reach an Open Artifacts workspace at <url>. Check the address or VPN and try again."
     case unreachable(url: String)
+    case message(String)
 
     var message: String {
       switch self {
+      case .message(let text): text
       case .unreachable(let url):
         "Could not reach an Open Artifacts workspace at \(url). Check the address or VPN and try again."
       }
@@ -41,7 +28,7 @@ struct SignInView: View {
   }
 
   let workspaceStore: WorkspaceStore
-  let credentialStore: any CredentialStore
+  @Environment(\.webAuthenticationSession) private var browser
   let onSignIn: () -> Void
 
   @State private var addressText: String
@@ -49,11 +36,10 @@ struct SignInView: View {
   @State private var isLoading = false
 
   init(
-    workspaceStore: WorkspaceStore, credentialStore: any CredentialStore,
+    workspaceStore: WorkspaceStore,
     initial: InitialState = InitialState(), onSignIn: @escaping () -> Void
   ) {
     self.workspaceStore = workspaceStore
-    self.credentialStore = credentialStore
     self.onSignIn = onSignIn
     _addressText = State(initialValue: initial.address)
     _failure = State(initialValue: initial.failure)
@@ -104,7 +90,7 @@ struct SignInView: View {
           }
         }
 
-        Button(action: signIn) {
+        Button(action: { signIn(.workspace) }) {
           if isLoading {
             ProgressView()
               .frame(maxWidth: .infinity)
@@ -114,7 +100,7 @@ struct SignInView: View {
           }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(isLoading)
+        .disabled(!canSignIn)
         .padding(.horizontal)
       }
 
@@ -122,14 +108,37 @@ struct SignInView: View {
       Spacer()
     }
     .background(OA.bg.ignoresSafeArea())
+    .interactiveDismissDisabled(isLoading)
+    .disabled(isLoading)
   }
 
-  private func signIn() {
-    guard case .valid = resolution else { return }
-    // PLACEHOLDER (sign-in surface): the OAuth 2.1 PKCE flow
-    // (ASWebAuthenticationSession, then `credentialStore.save`,
-    // `workspaceStore.add` and `onSignIn()`) is not wired yet.
+  private var canSignIn: Bool {
+    guard case .valid = resolution else { return false }
+    return !isLoading
+  }
+
+  private func signIn(_ entry: WorkspaceSignIn.Entry) {
+    guard !isLoading, case .valid(let address, _) = resolution else { return }
+    isLoading = true
     failure = nil
+    Task {
+      defer { isLoading = false }
+      do {
+        let attempt = WorkspaceSignIn(address: address)
+        let url = try await attempt.startURL(for: entry)
+        let callback = try await browser.authenticate(using: url, callbackURLScheme: "open-artifacts")
+        try await attempt.complete(callback: callback, store: workspaceStore)
+        onSignIn()
+      } catch ASWebAuthenticationSessionError.canceledLogin {
+        return
+      } catch SignInError.unreachable {
+        failure = .unreachable(url: address.origin)
+      } catch is OAuthClientError {
+        failure = .message("Couldn’t connect. Check that this workspace supports app sign-in and try again.")
+      } catch {
+        failure = .message(error.localizedDescription)
+      }
+    }
   }
 }
 #endif

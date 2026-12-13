@@ -21,11 +21,10 @@ final class ShareModel {
   var phase: Phase = .loading
   var item: SharedItem?
   var workspaces: [Workspace] = []
-  var workspace: Workspace?
-  var folders: [Folder] = []
-  var folder: Folder?
-  var pages: [ArtifactSummary] = []
-  var target: ArtifactSummary?
+  var choices = ShareDestinations()
+  var workspace: Workspace? { choices.workspace }
+  var folder: Folder? { choices.folder }
+  var target: ArtifactSummary? { choices.target }
   var mode: Mode = .newArtifact
   var note = ""
   /// The app the item was shared from ("Mail"), when it is really known.
@@ -40,6 +39,9 @@ final class ShareModel {
   let close: () -> Void
   private let credentials = AppGroup.credentialStore()
   private let store: WorkspaceStore
+  private var destinationTask: Task<([Folder]?, [ArtifactSummary]?), Never>?
+  private(set) var postingNote = false
+  private(set) var noteRetried = false
 
   init(close: @escaping () -> Void) {
     self.close = close
@@ -56,7 +58,9 @@ final class ShareModel {
     }
     await store.load()
     var signedIn: [Workspace] = []
-    for ws in await store.all where (try? await credentials.load(for: ws.address.origin)) != nil {
+    for ws in await store.all {
+      guard let credential = try? await credentials.load(for: ws.address.origin),
+            credential.webSession?.isValid(for: ws.address) == true else { continue }
       signedIn.append(ws)
     }
     workspaces = signedIn
@@ -68,14 +72,39 @@ final class ShareModel {
   }
 
   func pick(_ ws: Workspace) async {
-    workspace = ws
-    folder = nil
-    target = nil
-    folders = []
-    pages = []
+    guard phase != .saving, workspaces.contains(ws) else { return }
+    if case .saved = phase { return }
+    destinationTask?.cancel()
+    let request = choices.begin(ws)
     let api = client(for: ws)
-    folders = (try? await api.folders(cursor: nil).items) ?? []
-    pages = (try? await api.artifacts(cursor: nil, limit: 25).items) ?? []
+    let task = Task {
+      async let folders = try? api.folders(cursor: nil).items
+      async let pages = try? api.artifacts(cursor: nil, limit: 25).items
+      return await (folders, pages)
+    }
+    destinationTask = task
+    let result = await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
+    }
+    guard request == choices.revision else { return }
+    destinationTask = nil
+    guard !task.isCancelled else { return }
+    choices.finish(request, folders: result.0, pages: result.1)
+  }
+
+  var destinationFailed: Bool {
+    mode == .newArtifact ? choices.foldersFailed : choices.pagesFailed
+  }
+
+  func retryDestinations() async {
+    guard destinationFailed, let workspace else { return }
+    await pick(workspace)
+  }
+
+  private var destination: ShareDestination? {
+    mode == .newArtifact ? choices.newArtifact : choices.attachment
   }
 
   /// Save works from ready and again after a failure (retry).
@@ -85,20 +114,18 @@ final class ShareModel {
     case .ready, .failed: retryable = true
     default: retryable = false
     }
-    return retryable && workspace != nil && (mode == .newArtifact || target != nil)
+    return retryable && destination != nil
   }
 
   var saveTitle: String {
-    if mode == .attach, let target { return "Attach to \(target.title)" }
+    if mode == .attach { return target.map { "Attach to \($0.title)" } ?? "Attach" }
+    if choices.foldersFailed { return "Save to Unfiled" }
     return "Save to Open Artifacts"
   }
 
   func save() async {
-    guard let item, let ws = workspace, canSave else { return }
+    guard let item, let ws = workspace, canSave, let destination else { return }
     phase = .saving
-    let destination: ShareDestination = mode == .attach
-      ? .init(mode: .attach(toArtifactId: target!.id))
-      : .init(mode: .newArtifact(folderId: folder?.id))
     do {
       let outcome = try await ShareService.save(item, to: destination, note: note, using: client(for: ws))
       phase = .saved(outcome)
@@ -106,6 +133,24 @@ final class ShareModel {
       phase = .failed(error.errorDescription ?? "Couldn't save this.")
     } catch {
       phase = .failed("Couldn't save to \(ws.address.host). Check your connection and try again.")
+    }
+  }
+
+  /// Remain in the saved state even if the note fails repeatedly. Neither
+  /// the upload nor the destination picker can run again in this phase.
+  func retryNote() async {
+    guard case .saved(let outcome) = phase, outcome.pendingNote != nil,
+          !postingNote, let workspace else { return }
+    postingNote = true
+    defer { postingNote = false }
+    do {
+      let posted = try await outcome.retryNote(using: client(for: workspace))
+      note = ""
+      noteRetried = true
+      phase = .saved(posted)
+    } catch {
+      // Keep the original text, target and retry action.
+      phase = .saved(outcome)
     }
   }
 
@@ -120,23 +165,22 @@ final class ShareModel {
     let m = ShareModel(close: {})
     let ws = Workspace(address: try! WorkspaceAddress(raw: "https://artifacts.leourbina.com"))
     m.workspaces = [ws]
-    m.workspace = ws
+    let request = m.choices.begin(ws)
     m.item = .file(data: Data(count: 1_468_006), filename: "Q4-Vendor-Contract.pdf", contentType: "application/pdf")
     // The DoR's row reads "... · From Mail" and its saved state has "Open in app".
     m.sourceApp = "Mail"
     m.openInApp = { _ in }
     let board = Folder(id: "f-q4", name: "Q4 Board", createdAt: "", updatedAt: "", itemCount: 6)
-    m.folders = [board]
-    m.folder = board
     let memo = ArtifactSummary(
       id: "a-q4-memo", title: "Q4 Board Memo", format: "doc", owner: ArtifactOwner(id: "u-leo", name: "Leo"),
       currentVersion: 4, createdAt: "", updatedAt: ""
     )
-    m.pages = [memo]
+    m.choices.finish(request, folders: [board], pages: [memo])
+    m.choices.select(folder: board, revision: request)
     switch screen {
     case "share-attach":
       m.mode = .attach
-      m.target = memo
+      m.choices.select(page: memo, revision: request)
       m.phase = .ready
     case "share-saved":
       m.phase = .saved(ShareOutcome(artifactId: "a-contract", title: "Q4-Vendor-Contract.pdf", url: ""))
@@ -201,11 +245,12 @@ struct ShareSheetView: View {
     case .saved(let outcome):
       saved(outcome)
     case .ready, .saving, .failed:
-      form
+      form.disabled(model.phase == .saving)
     }
   }
 
   @ViewBuilder private var form: some View {
+    let revision = model.choices.revision
     if let item = model.item { ItemRow(item: item, source: model.sourceApp) }
     OASegmented(
       items: [.init(tag: ShareModel.Mode.newArtifact, title: "New artifact"), .init(tag: .attach, title: "Attach to page")],
@@ -224,8 +269,8 @@ struct ShareSheetView: View {
       if model.mode == .attach {
         ShareRow(label: "Target page") {
           Menu {
-            ForEach(model.pages) { page in
-              Button(page.title) { model.target = page }
+            ForEach(model.choices.pages) { page in
+              Button(page.title) { model.choices.select(page: page, revision: revision) }
             }
           } label: {
             RowValue(text: model.target?.title ?? "Choose a page", accent: true)
@@ -234,9 +279,9 @@ struct ShareSheetView: View {
       } else {
         ShareRow(label: "Folder") {
           Menu {
-            Button("Library (no folder)") { model.folder = nil }
-            ForEach(model.folders) { f in
-              Button(f.name) { model.folder = f }
+            Button("Library (no folder)") { model.choices.select(folder: nil, revision: revision) }
+            ForEach(model.choices.folders) { f in
+              Button(f.name) { model.choices.select(folder: f, revision: revision) }
             }
           } label: {
             RowValue(text: model.folder?.name ?? "Library")

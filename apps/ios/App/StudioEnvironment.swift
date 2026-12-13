@@ -76,6 +76,7 @@ struct ReaderTarget: Hashable {
   var openVoice = false
   /// The page text a voice comment opened here is anchored to.
   var voiceAnchor: String? = nil
+  var replyThreadId: String?
 }
 
 enum StudioRoute: Hashable {
@@ -92,7 +93,7 @@ enum StudioRoute: Hashable {
         model: Self.readerModel(t, source: env.source),
         backTitle: t.backTitle,
         openSheet: t.openSheet,
-        openVoice: t.openVoice
+        openVoice: t.openVoice, replyThreadId: t.replyThreadId
       )
     }
   }

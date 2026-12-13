@@ -71,6 +71,7 @@ struct InboxView: View {
     List {
       ForEach(Array(model.visibleItems.enumerated()), id: \.element.id) { index, item in
         row(item)
+          .task(id: model.inboxRevision) { await model.loadVisibleAsk(item) }
           .listRowInsets(EdgeInsets(top: index == 0 ? 4 : 5.5, leading: 16, bottom: 5.5, trailing: 16))
           .listRowSeparator(.hidden)
           .listRowBackground(Color.clear)
@@ -151,7 +152,7 @@ struct InboxView: View {
     guard let artifact = item.artifact else { return }
     path.append(.reader(ReaderTarget(
       artifactId: artifact.id, title: artifact.title, version: 0, backTitle: "Inbox", openSheet: sheet,
-      openVoice: voice
+      openVoice: voice, replyThreadId: voice ? Presentation.threadId(fromHref: item.href) : nil
     )))
   }
 

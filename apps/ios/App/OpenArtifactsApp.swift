@@ -83,11 +83,11 @@ struct OpenArtifactsApp: App {
         } else if let studio {
           TabShell(initialScreen: LaunchOptions.demoMode ? LaunchOptions.demoScreen : "inbox")
             .environment(studio)
-            .id(studio.workspaceOrigin)
+            .id(ObjectIdentifier(studio))
         } else if !checkedSession {
           ProgressView()
         } else {
-          SignInView(workspaceStore: workspaceStore, credentialStore: credentialStore) {
+          SignInView(workspaceStore: workspaceStore) {
             Task { await restoreSession() }
           }
         }
@@ -107,7 +107,7 @@ struct OpenArtifactsApp: App {
       }
       // "+ Add workspace": the sign-in screen while still signed in.
       .sheet(isPresented: $router.addingWorkspace) {
-        SignInView(workspaceStore: workspaceStore, credentialStore: credentialStore) {
+        SignInView(workspaceStore: workspaceStore) {
           router.addingWorkspace = false
           Task { await restoreSession() }
         }
@@ -143,7 +143,7 @@ struct OpenArtifactsApp: App {
       ? .init(address: unreachable, failure: .unreachable(url: unreachable))
       : .init(address: DemoDataSource.workspaceLabel)
     return AnyView(SignInView(
-      workspaceStore: workspaceStore, credentialStore: credentialStore, initial: initial, onSignIn: {}
+      workspaceStore: workspaceStore, initial: initial, onSignIn: {}
     ))
     #else
     return nil
@@ -164,11 +164,11 @@ struct OpenArtifactsApp: App {
     if reload { await workspaceStore.load() }
     defer { checkedSession = true }
     guard let ws = await workspaceStore.active,
-          (try? await credentialStore.load(for: ws.address.origin)) != nil else {
+          let credential = try? await credentialStore.load(for: ws.address.origin),
+          credential.webSession?.isValid(for: ws.address) == true else {
       studio = nil
       return
     }
-    if studio?.workspaceOrigin == ws.address.origin { return }
     let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
     let creds = credentialStore
     let origin = ws.address.origin
@@ -183,6 +183,7 @@ struct OpenArtifactsApp: App {
     )
     env.showWorkspacesAction = { [router] in router.switcherShown = true }
     studio = env
+    await PushRegistrar.shared.refreshEnrollment(client)
   }
 
   /// The switcher's amber pills: each signed-in workspace's open asks.
@@ -287,7 +288,7 @@ struct TabShell: View {
       if LaunchOptions.demoMode, env.tab == .inbox {
         if inbox.state != .loaded { await inbox.load() }
         // inbox-needs and inbox-swipe draw the first ask with its first option picked.
-        if initialScreen != "inbox-empty" { inbox.pick(itemId: "i-dor-ask", optionId: "ready") }
+        if initialScreen != "inbox-empty" { inbox.pick(itemId: "ask:c-dor-ask", optionId: "ready") }
         // inbox-swipe draws the mention row with its swipe actions open.
         if initialScreen == "inbox-swipe" { inbox.revealedItemId = "i-memo-mention" }
       }

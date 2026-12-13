@@ -9,6 +9,7 @@ import UIKit
 struct VoiceComposerSheet: View {
   @Bindable var model: ReaderModel
   let onClose: () -> Void
+  var replyThreadId: String?
   @State private var dictation = SpeechDictation()
   @State private var posting = false
   @FocusState private var editorFocused: Bool
@@ -112,12 +113,15 @@ struct VoiceComposerSheet: View {
     guard !text.isEmpty, !posting else { return }
     posting = true
     defer { posting = false }
+    let original = model.draft
     model.draft = text
-    if await model.sendDraft() {
+    if await model.sendDraft(replyTo: replyThreadId) {
       UIImpactFeedbackGenerator(style: .medium).impactOccurred()
       onClose()
     } else {
-      // Keep the words; the sheet stays open to retry.
+      // Keep the words in dictation for retry. A dismissed reply must
+      // never turn into an unrelated page note in the main composer.
+      if replyThreadId != nil { model.draft = original }
       dictation.typeInstead()
     }
   }

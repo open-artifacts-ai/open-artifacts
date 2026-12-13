@@ -13,15 +13,17 @@ struct ReaderView: View {
   @State private var voiceOpen: Bool
   /// Voice was opened from the sheet's mic: closing it goes back to the sheet.
   @State private var voiceFromSheet = false
+  @State private var replyThreadId: String?
   @FocusState private var composerFocused: Bool
   @Environment(StudioEnvironment.self) private var env
   @Environment(\.dismiss) private var dismiss
 
-  init(model: ReaderModel, backTitle: String, openSheet: Bool, openVoice: Bool = false) {
+  init(model: ReaderModel, backTitle: String, openSheet: Bool, openVoice: Bool = false, replyThreadId: String? = nil) {
     _model = State(initialValue: model)
     self.backTitle = backTitle
     _sheetOpen = State(initialValue: openSheet)
     _voiceOpen = State(initialValue: openVoice && !openSheet)
+    _replyThreadId = State(initialValue: openVoice && !openSheet ? replyThreadId : nil)
   }
 
   var body: some View {
@@ -60,7 +62,7 @@ struct ReaderView: View {
       }
       // Dictation ends on Cancel, Send or the back control, not on a stray tap.
       .oaSheet(isPresented: $voiceOpen, dismissOnScrimTap: false) {
-        VoiceComposerSheet(model: model, onClose: closeVoice)
+        VoiceComposerSheet(model: model, onClose: closeVoice, replyThreadId: replyThreadId)
       }
     }
     .toolbar(.hidden, for: .navigationBar)
@@ -109,6 +111,7 @@ struct ReaderView: View {
   }
 
   private func closeVoice() {
+    replyThreadId = nil
     voiceOpen = false
     if voiceFromSheet {
       voiceFromSheet = false
