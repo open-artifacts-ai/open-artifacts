@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.478.6](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.5...v0.478.6) (2026-12-13)
+
+
+### Bug Fixes
+
+* **inbox:** deliver own-agent thread replies and notify Ask participants ([#4669](https://github.com/open-artifacts-ai/open-artifacts/issues/4669)) ([9773d63](https://github.com/open-artifacts-ai/open-artifacts/commit/9773d637d6601f33e9f8ded6d722753f34da4f3a))
+
 ## [0.478.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.4...v0.478.5) (2026-12-13)
 
 
