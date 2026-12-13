@@ -139,9 +139,7 @@ extension WorkspaceAddress {
     guard !host.isEmpty else { return .invalid(enterAddressMessage) }
     if lowered.hasPrefix("http://") { return .invalid(httpsOnlyMessage) }
     if host == String(hostedSuffix.dropFirst()) { return .invalid(missingSlugMessage) }
-    let isSlug = host.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
-    let candidate = isSlug ? "https://\(host)\(hostedSuffix)" : trimmed
-    guard let address = try? WorkspaceAddress(raw: candidate), address.host.contains(".") else {
+    guard let address = try? WorkspaceAddress(raw: trimmed), address.host.contains(".") else {
       return .invalid(enterAddressMessage)
     }
     return .valid(address, kind: address.host.hasSuffix(hostedSuffix) ? .hosted : .custom)
