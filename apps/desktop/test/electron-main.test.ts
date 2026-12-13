@@ -593,7 +593,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
             : [],
         );
         expect(visible).not.toHaveBeenCalledWith(true);
-        if (state !== "valid") expect(fetchFn).not.toHaveBeenCalled();
+        expect(fetchFn).toHaveBeenCalledTimes(state === "valid" ? 1 : 0);
       } finally {
         booted?.runtime.stop();
       }
@@ -666,6 +666,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     const mockFetch = vi.fn(
       async (input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
+        if (url.endsWith("/api/v1/me")) return Response.json({ flags: {} });
         callOrder.push(`fetch:${url}`);
         logoutCalls.push({
           url,
@@ -909,6 +910,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
 
     const booted = await bootElectronDesktop(mock.electron, {
       exchangeAuthCode,
+      fetchFn: async () => Response.json({ flags: {} }),
     });
     expect(booted).not.toBeNull();
 

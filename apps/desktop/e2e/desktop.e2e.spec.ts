@@ -258,11 +258,13 @@ async function launchDesktopForTest(opts: {
     env.APPDATA = join(opts.homeDir, "AppData", "Roaming");
   }
 
-  return electron.launch({
-    executablePath: electronBinaryPath,
-    args: [DESKTOP_ROOT, "--use-mock-keychain"],
-    env,
-  });
+  return test.step("Launch isolated Electron", () =>
+    electron.launch({
+      executablePath: electronBinaryPath,
+      args: [DESKTOP_ROOT, "--use-mock-keychain"],
+      env,
+      timeout: 20_000,
+    }));
 }
 
 async function getChromeWindow(app: ElectronApplication): Promise<Page> {
@@ -422,6 +424,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
             getVisible(): boolean;
             webContents: { getURL(): string };
           };
+          if (!child) return { visible: false, url: "" };
           return {
             visible: child.getVisible(),
             url: child.webContents.getURL(),

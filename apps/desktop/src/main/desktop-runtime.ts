@@ -589,11 +589,12 @@ export function createDesktopRuntime(
     },
   });
 
-  if (pendingView) {
-    const homeId = tabManager.getTabBarSnapshot().homeTab.id;
-    viewsByTabId.set(homeId, pendingView);
+  const registerHomeView = () => {
+    if (!pendingView) return;
+    viewsByTabId.set(tabManager.getTabBarSnapshot().homeTab.id, pendingView);
     pendingView = null;
-  }
+  };
+  registerHomeView();
 
   const origOpenTab = tabManager.openTab.bind(tabManager);
   const origOpenLocalPreview = tabManager.openLocalPreview.bind(tabManager);
@@ -622,9 +623,10 @@ export function createDesktopRuntime(
       return summary;
     },
     navigateHome(url: string) {
-      const summary = origNavigateHome(url);
+      const navigation = origNavigateHome(url);
+      registerHomeView();
       syncBoundsAndVisibility();
-      return summary;
+      return navigation;
     },
     activateTab(tabId: string) {
       const ok = origActivateTab(tabId);

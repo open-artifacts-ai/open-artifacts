@@ -644,6 +644,7 @@ export async function bootElectronDesktop(
     localPreviewOrigin,
     platform,
     syncDbPath: join(userDataDir, "local-sync.sqlite"),
+    fetchFn: opts.fetchFn,
     ipcMain,
     expectedSender: mainWindow.webContents,
     instanceConfigStore,

@@ -99,7 +99,7 @@ interface InternalTab {
   readonly zone: Exclude<DesktopZone, "chrome">;
   readonly pinned: boolean;
   dirty: boolean;
-  readonly view: WebContentsViewAdapter;
+  view: WebContentsViewAdapter | null;
 }
 
 function toSummary(t: InternalTab): DesktopTabSummary {
@@ -229,9 +229,14 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   };
 
   const homeUrl = assertAllowedServerUrl(opts.homeUrl);
-  const homeView = opts.createView(webPreferencesForZone("server"));
-  wireGuards(homeView, "server");
-  if (!opts.deferHomeLoad) void homeView.loadURL(homeUrl)?.catch(() => {});
+  const createHomeView = () => {
+    const view = opts.createView(webPreferencesForZone("server"));
+    wireGuards(view, "server");
+    return view;
+  };
+  // Do not attach an uninitialized WebContents to the sign-in window.
+  const homeView = opts.deferHomeLoad ? null : createHomeView();
+  if (homeView) void homeView.loadURL(homeUrl)?.catch(() => {});
 
   const homeTab: InternalTab = {
     id: "tab_home",
@@ -307,6 +312,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       const url = assertAllowedServerUrl(rawUrl);
       homeTab.url = url;
       activeTabId = homeTab.id;
+      homeTab.view ??= createHomeView();
       await homeTab.view.loadURL(url);
       return toSummary(homeTab);
     },
@@ -324,7 +330,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       const target = tabs[idx] as InternalTab;
       if (target.pinned) return false;
       tabs.splice(idx, 1);
-      target.view.destroy();
+      target.view?.destroy();
       if (activeTabId === tabId) {
         activeTabId = tabs[Math.max(0, idx - 1)]?.id ?? homeTab.id;
       }
