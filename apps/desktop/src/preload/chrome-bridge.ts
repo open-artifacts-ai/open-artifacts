@@ -52,6 +52,7 @@ export interface ChromeDesktopApi {
   };
   readonly connectors: {
     readonly detect: () => Promise<unknown>;
+    readonly copy?: (connectorId?: ConnectorId) => Promise<unknown>;
     readonly download?: (connectorId: ConnectorId) => Promise<unknown>;
     readonly disconnect?: (connectorId: ConnectorId) => Promise<unknown>;
     readonly connect: (connectorId: ConnectorId) => Promise<unknown>;
@@ -148,6 +149,13 @@ export function createChromeBridge(
     }),
     connectors: Object.freeze({
       detect: () => invoke("connectors:detect", {}),
+      copy: (connectorId?: ConnectorId) =>
+        invoke(
+          "connectors:copy",
+          connectorId === undefined
+            ? {}
+            : { connectorId: clampString(connectorId, MAX_ID_LEN) },
+        ),
       download: (connectorId: ConnectorId) =>
         invoke("connectors:download", {
           connectorId: clampString(connectorId, MAX_ID_LEN),

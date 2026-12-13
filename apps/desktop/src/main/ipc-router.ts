@@ -70,6 +70,7 @@ export interface DesktopIpcHandlers {
   };
   readonly connectors: {
     detect(): Promise<unknown>;
+    copy?(connectorId?: ConnectorId): void;
     download?(connectorId: ConnectorId): unknown;
     disconnect?(connectorId: ConnectorId): Promise<unknown>;
     connect(connectorId: ConnectorId): Promise<unknown>;
@@ -185,6 +186,11 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
       }
       case "connectors:detect":
         return opts.connectors.detect();
+      case "connectors:copy":
+        if (!opts.connectors.copy) throw new Error("Copy unavailable");
+        return opts.connectors.copy(
+          (validated as { connectorId?: ConnectorId }).connectorId,
+        );
       case "connectors:download":
         return opts.connectors.download?.(
           (validated as { connectorId: ConnectorId }).connectorId,

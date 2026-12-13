@@ -267,6 +267,26 @@ describe("desktop IPC contract", () => {
       ),
     ).toThrow(IpcValidationError);
 
+    // Copy accepts only a known id or an empty request for manual JSON.
+    expect(
+      validateIpcRequest(
+        "connectors:copy",
+        { connectorId: "gemini" },
+        { sender: VALID_SENDER },
+      ),
+    ).toEqual({ connectorId: "gemini" });
+    for (const payload of [
+      { text: "untrusted" },
+      { connectorId: "/tmp/config" },
+      { connectorId: "cursor", path: "/tmp/config" },
+    ]) {
+      expect(() =>
+        validateIpcRequest("connectors:copy", payload, {
+          sender: VALID_SENDER,
+        }),
+      ).toThrow(IpcValidationError);
+    }
+
     // Restart takes a known connector id and nothing else: no path, no app name.
     expect(
       validateIpcRequest(

@@ -160,6 +160,7 @@ export interface DesktopRuntimeOptions {
   ) => Promise<void> | void;
   onClearSessionCookies?: (instanceOrigin: string) => Promise<void> | void;
   detectConnectorsFn: () => Promise<readonly DetectedConnector[]>;
+  copyConnectorFn?: (origin: string, id?: ConnectorId) => void;
   disconnectConnectorFn?: (id: ConnectorId) => Promise<ConnectConnectorResult>;
   connectConnectorFn: (id: ConnectorId) => Promise<ConnectConnectorResult>;
   /**
@@ -1256,6 +1257,12 @@ export function createDesktopRuntime(
           notifySidebar();
         }
         return detected;
+      },
+      copy: (id) => {
+        const origin = signedInOrigin();
+        if (!origin || !opts.copyConnectorFn)
+          throw new Error("Copy unavailable");
+        opts.copyConnectorFn(origin, id);
       },
       disconnect: async (id) => {
         if (!signedInOrigin() || !opts.disconnectConnectorFn)

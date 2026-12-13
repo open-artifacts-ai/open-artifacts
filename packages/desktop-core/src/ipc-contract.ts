@@ -41,6 +41,7 @@ export const DESKTOP_IPC_CHANNELS = [
   "connectors:connect",
   "connectors:disconnect",
   "connectors:download",
+  "connectors:copy",
   "connectors:update-all",
   "connectors:open-docs",
   "connectors:restart-app",
@@ -285,6 +286,8 @@ function schemaForChannel(
     case "connectors:download":
     case "connectors:restart-app":
       return ConnectorConnectPayload;
+    case "connectors:copy":
+      return ConnectorDocsPayload.partial();
     case "connectors:open-docs":
       return ConnectorDocsPayload;
     case "folders:remove":

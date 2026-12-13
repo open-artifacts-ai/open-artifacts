@@ -51,11 +51,7 @@ describe("ConnectorsPanel (Edge States v11)", () => {
   ];
 
   it("separates real local states from remote tools and copies JSON or a link", async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
+    const copyConnector = vi.fn().mockResolvedValue(undefined);
     const mcpUrl = "https://team.example/mcp";
     const onDisconnect = vi.fn(),
       onConnect = vi.fn(),
@@ -63,6 +59,7 @@ describe("ConnectorsPanel (Edge States v11)", () => {
     const props = {
       theme: "dark" as const,
       mcpUrl,
+      onCopy: copyConnector,
       onBack,
       onConnect,
       onDisconnect,
@@ -142,12 +139,10 @@ describe("ConnectorsPanel (Edge States v11)", () => {
         name: "Copy connection link",
       })[1] as HTMLElement,
     );
-    expect(writeText).toHaveBeenCalledWith(mcpUrl);
+    expect(copyConnector).toHaveBeenCalledWith("gemini");
     fireEvent.click(screen.getByText(/Manual MCP/));
     fireEvent.click(screen.getByRole("button", { name: "Copy MCP config" }));
-    expect(JSON.parse(writeText.mock.calls[1]?.[0])).toEqual({
-      mcpServers: { "open-artifacts": { url: mcpUrl } },
-    });
+    expect(copyConnector).toHaveBeenLastCalledWith(undefined);
     expect(await screen.findByText("Copied to clipboard")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: /Back to workspace/ }));
     expect(onBack).toHaveBeenCalledOnce();
@@ -187,10 +182,6 @@ describe("ConnectorsPanel (Edge States v11)", () => {
     const onRedetect = vi.fn();
     const onRetryAllFailed = vi.fn();
     const onCopySnippet = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText: onCopySnippet },
-      configurable: true,
-    });
     const onRestartApp = vi.fn();
     const onOpenDocs = vi.fn();
 
@@ -200,6 +191,7 @@ describe("ConnectorsPanel (Edge States v11)", () => {
         connectors={connectors}
         onConnect={onConnect}
         onRedetect={onRedetect}
+        onCopy={onCopySnippet}
         onRetryAllFailed={onRetryAllFailed}
         onRestartApp={onRestartApp}
         onOpenDocs={onOpenDocs}
@@ -228,9 +220,7 @@ describe("ConnectorsPanel (Edge States v11)", () => {
         name: "Copy MCP config",
       }),
     );
-    expect(onCopySnippet).toHaveBeenCalledWith(
-      '{"mcpServers":{"open-artifacts":{}}}',
-    );
+    expect(onCopySnippet).toHaveBeenCalledWith("cursor");
 
     fireEvent.click(screen.getByRole("button", { name: "Retry failed (1)" }));
     expect(onRetryAllFailed).toHaveBeenCalledTimes(1);

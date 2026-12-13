@@ -78,6 +78,7 @@ export interface DesktopShellProps {
   offline?: boolean;
   busState?: BusState;
   onDisconnectConnector?: (id: ConnectorId) => void;
+  onCopyConnector?: (id?: ConnectorId) => Promise<unknown>;
   onDownloadConnector?: (id: ConnectorId) => void;
   liveAgentCount?: number;
   folderStatuses?: readonly SyncedFolderState["status"][];
@@ -164,6 +165,7 @@ export function DesktopShell({
   busState,
   onDisconnectConnector,
   onDownloadConnector,
+  onCopyConnector,
   liveAgentCount = 0,
   folderStatuses,
   tabSnapshot,
@@ -386,14 +388,12 @@ export function DesktopShell({
           onImportFiles={onImportFiles}
           onUseCustomServer={onUseCustomServer}
           onOpenWorkspace={() => onActivateTab?.(tabSnapshot.homeTab.id)}
-          onCopyMcpUrl={(url) => {
-            void navigator.clipboard?.writeText(url);
-          }}
+          onCopyMcpUrl={() => void onCopyConnector?.("chatgpt").catch(() => {})}
           onRedetect={() => onRedetectConnectors?.()}
           onRestartApp={onRestartApp}
-          onCopyManualSnippet={(_id, snippet) => {
-            void navigator.clipboard?.writeText(snippet);
-          }}
+          onCopyManualSnippet={(id) =>
+            void onCopyConnector?.(id).catch(() => {})
+          }
           onWindowMinimize={onWindowMinimize}
           onWindowMaximize={onWindowMaximize}
           onWindowClose={onWindowClose}
@@ -517,6 +517,7 @@ export function DesktopShell({
             onRestartApp={onRestartApp}
             onBack={() => onActivateTab?.(tabSnapshot.homeTab.id)}
             onDisconnect={onDisconnectConnector}
+            onCopy={onCopyConnector}
             onDownload={onDownloadConnector}
             busState={busState}
             mcpUrl={mcpUrl}

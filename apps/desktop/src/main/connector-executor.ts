@@ -1176,6 +1176,26 @@ function buildManualSnippet(
   return mergeJsonMcpConfig(null, { rootKey, serverName, entry }).nextRaw;
 }
 
+/** Build from the signed-in origin, never renderer text or existing file contents. */
+export function connectorClipboardText(
+  url: string,
+  id?: ConnectorId,
+  desktopEntry?: Record<string, unknown>,
+) {
+  if (!id)
+    return mergeJsonMcpConfig(null, {
+      rootKey: "mcpServers",
+      serverName: SERVER,
+      entry: { url },
+    }).nextRaw;
+  const def = findConnectorDef(id);
+  if (def.configFormat === "remote-mcp") return url;
+  const entry =
+    id === "claude-desktop" ? desktopEntry : entryForConnector(id, { url });
+  if (!entry) throw new Error("Copy unavailable");
+  return buildManualSnippet(def, SERVER, entry);
+}
+
 /**
  * Detects installed AI apps and editors using static per-OS config paths and known app locations.
  */

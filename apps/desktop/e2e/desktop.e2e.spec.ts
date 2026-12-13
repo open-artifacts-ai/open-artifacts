@@ -1578,6 +1578,20 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           window as unknown as { oaDesktop: WorkspaceBridge }
         ).oaDesktop.openAgentsPanel(),
       );
+      const panel = win.locator(".oa-agents");
+      const clipboard = () =>
+        app.evaluate(({ clipboard }) => clipboard.readText());
+      await panel
+        .getByRole("button", { name: "Copy connection link" })
+        .first()
+        .click();
+      await expect.poll(clipboard).toBe(`${mock.origin}/mcp`);
+      await panel.getByText(/Other AI apps/).click();
+      await panel.getByRole("button", { name: "Copy MCP config" }).click();
+      await expect.poll(clipboard).toContain("mcpServers");
+      expect(JSON.parse(await clipboard())).toEqual({
+        mcpServers: { "open-artifacts": { url: `${mock.origin}/mcp` } },
+      });
       const row = win.locator(".oa-agent-row", { hasText: "Cursor" });
       await expect(row.getByText("Not connected")).toBeVisible();
       await expect.poll(count).toBe(0);

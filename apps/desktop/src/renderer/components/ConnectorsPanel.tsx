@@ -18,6 +18,7 @@ export interface ConnectorsPanelProps {
   onRetryAllFailed?: () => void;
   onRestartApp?: (id: ConnectorId) => void;
   onOpenDocs?: (id: ConnectorId) => void;
+  onCopy?: (id?: ConnectorId) => Promise<unknown>;
   onDownload?: (id: ConnectorId) => void;
 }
 
@@ -58,6 +59,7 @@ export function ConnectorsPanel({
   onRestartApp,
   onOpenDocs,
   onDownload,
+  onCopy,
 }: ConnectorsPanelProps) {
   const [notice, setNotice] = useState("");
   const local = connectors.filter((c) => c.status !== "remote_only");
@@ -68,9 +70,10 @@ export function ConnectorsPanel({
   const updates = detected.filter(
     (c) => c.status === "update_available",
   ).length;
-  async function copy(value: string) {
+  async function copy(id?: ConnectorId) {
     try {
-      await navigator.clipboard.writeText(value);
+      if (!onCopy) return;
+      await onCopy(id);
       setNotice("Copied to clipboard");
     } catch {
       setNotice("Could not copy. Check clipboard access and try again.");
@@ -119,8 +122,8 @@ export function ConnectorsPanel({
               <button
                 type="button"
                 className="oa-btn sm"
-                disabled={!mcpUrl}
-                onClick={() => mcpUrl && void copy(mcpUrl)}
+                disabled={!mcpUrl || !onCopy}
+                onClick={() => void copy(id)}
               >
                 Copy connection link
               </button>
@@ -193,9 +196,8 @@ export function ConnectorsPanel({
               <button
                 type="button"
                 className="oa-btn sm"
-                onClick={() =>
-                  item.manualSnippet && void copy(item.manualSnippet)
-                }
+                disabled={!onCopy}
+                onClick={() => void copy(id)}
               >
                 Copy MCP config
               </button>
@@ -308,16 +310,8 @@ export function ConnectorsPanel({
           <button
             type="button"
             className="oa-btn sm"
-            disabled={!mcpUrl}
-            onClick={() =>
-              void copy(
-                JSON.stringify(
-                  { mcpServers: { "open-artifacts": { url: mcpUrl } } },
-                  null,
-                  2,
-                ),
-              )
-            }
+            disabled={!mcpUrl || !onCopy}
+            onClick={() => void copy()}
           >
             Copy MCP config
           </button>

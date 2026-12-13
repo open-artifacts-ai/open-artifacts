@@ -862,6 +862,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }}
       onClearSignInError={() => setSignInError(null)}
       onUseCustomServer={handleUseCustomServer}
+      onCopyConnector={bridge?.connectors.copy}
       onDownloadConnector={
         bridge?.connectors.download
           ? (id) => void bridge.connectors.download?.(id).catch(() => {})

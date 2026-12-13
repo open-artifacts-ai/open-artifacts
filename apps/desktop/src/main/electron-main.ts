@@ -23,6 +23,7 @@ import { createAppProtocolHandler } from "./app-protocol.ts";
 import { createBusSupervisor } from "./bus-supervisor.ts";
 import {
   connectConnector,
+  connectorClipboardText,
   detectConnectors,
   disconnectConnector,
 } from "./connector-executor.ts";
@@ -107,6 +108,7 @@ export interface ElectronTrayLike {
 }
 
 export interface ElectronModuleLike {
+  clipboard?: { writeText(text: string): void };
   app: {
     isPackaged?: boolean;
     requestSingleInstanceLock?(): boolean;
@@ -1026,6 +1028,16 @@ export async function bootElectronDesktop(
     },
     detectConnectorsFn: async () =>
       detectConnectors(connectorOptions()).map(forChrome),
+    copyConnectorFn: (origin, id) => {
+      if (!electron.clipboard) throw new Error("Copy unavailable");
+      electron.clipboard.writeText(
+        connectorClipboardText(
+          `${origin}/mcp`,
+          id,
+          id === "claude-desktop" ? claudeDesktopProxy(origin) : undefined,
+        ),
+      );
+    },
     disconnectConnectorFn: async (id) =>
       forChrome(await disconnectConnector(id, connectorOptions())),
     connectConnectorFn: async (id) => {
