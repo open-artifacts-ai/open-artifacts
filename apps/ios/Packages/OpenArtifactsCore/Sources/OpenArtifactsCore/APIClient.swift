@@ -86,6 +86,19 @@ public actor APIClient {
     )
   }
 
+  public func readerSource(artifactId: String) async throws -> ReaderSource {
+    guard let session = try await credentialStore.load(for: workspace.origin)?.webSession,
+          session.isValid(for: workspace) else { throw APIError.unauthorized }
+    // /content-url mints a frame URL. Its origin is the only external frame
+    // we allow. Loading __view as a top-level document redirects to /a/:id.
+    let minted = try await contentURL(artifactId: artifactId)
+    guard let content = URL(string: minted.url), content.scheme == "https",
+          let host = content.host, !host.isEmpty, content.user == nil, content.password == nil,
+          let viewer = URL(string: "\(workspace.origin)/a/\(try Self.pathSegment(artifactId))/full")
+    else { throw APIError.networkError("Invalid content URL") }
+    return .viewer(try ReaderPage(url: viewer, content: content, session: session))
+  }
+
   public func folders(cursor: String? = nil) async throws -> FolderListPage {
     var queryItems = [URLQueryItem(name: "limit", value: "25")]
     if let cursor {
