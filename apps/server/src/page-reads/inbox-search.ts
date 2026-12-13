@@ -20,6 +20,7 @@ import {
   inboxLater,
   shares,
   spaces,
+  versions,
 } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -234,10 +235,11 @@ export async function readVisibleFoldersForPages(
 export type InboxProjectRef = { namespace: string; label: string };
 
 /**
- * #4264: batch-read project namespace for a set of artifact IDs from the
- * artifact's linked agent identity (or latest version's agent identity).
- * Returns a map from artifactId → {namespace, label} where label is the
- * short basename of the namespace (last segment after `/`).
+ * #4264 / #4593: batch-read project namespace for a set of artifact IDs.
+ * Priority: the artifact's explicit linked agent identity (#4286 relink),
+ * then the newest version that carries a non-null agent identity (the bus
+ * session that proved the publish). Returns artifactId → {namespace, label}
+ * where label is the short basename of the namespace (last segment after `/`).
  */
 export async function readProjectsForPages(
   env: Env,
@@ -252,6 +254,12 @@ export async function readProjectsForPages(
     .select({
       id: artifacts.id,
       linked: artifacts.linkedAgentIdentity,
+      latest: sql<string | null>`(
+        select ${versions.agentIdentity} from ${versions}
+        where ${versions.artifactId} = ${artifacts.id}
+          and ${versions.agentIdentity} is not null
+        order by ${versions.version} desc limit 1
+      )`,
     })
     .from(artifacts)
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
@@ -259,26 +267,29 @@ export async function readProjectsForPages(
     .where(
       and(
         sql`${artifacts.id} in (select value from json_each(${JSON.stringify(unique)}))`,
-        isNotNull(artifacts.linkedAgentIdentity),
         readableSql(who),
         isNull(artifacts.deletedAt),
       ),
     );
   const out = new Map<string, InboxProjectRef>();
   for (const row of rows) {
-    if (!row.linked) continue;
-    try {
-      const parsed = JSON.parse(row.linked) as { namespace?: string };
-      if (parsed.namespace) {
-        const ns = parsed.namespace;
-        const label = ns.includes("/") ? ns.slice(ns.lastIndexOf("/") + 1) : ns;
-        out.set(row.id, { namespace: ns, label });
-      }
-    } catch {
-      // Ignore malformed JSON.
-    }
+    const ref = projectRefOf(row.linked) ?? projectRefOf(row.latest);
+    if (ref) out.set(row.id, ref);
   }
   return out;
+}
+
+function projectRefOf(json: string | null): InboxProjectRef | null {
+  if (!json) return null;
+  try {
+    const parsed = JSON.parse(json) as { namespace?: unknown };
+    if (typeof parsed.namespace !== "string" || !parsed.namespace) return null;
+    const ns = parsed.namespace;
+    const label = ns.includes("/") ? ns.slice(ns.lastIndexOf("/") + 1) : ns;
+    return { namespace: ns, label };
+  } catch {
+    return null;
+  }
 }
 
 /**
