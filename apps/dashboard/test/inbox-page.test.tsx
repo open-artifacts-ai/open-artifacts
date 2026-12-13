@@ -444,3 +444,35 @@ describe("Inbox page (#3017)", () => {
     ).toBeInTheDocument();
   });
 });
+
+it("keeps snoozed asks out of the legacy Decisions badge and Waiting on me", async () => {
+  const data = sampleInbox();
+  data.needsYou = [olderAsk];
+  data.counts.needsYou = 1;
+  data.later = [
+    {
+      ...newerAsk,
+      later: {
+        until: new Date(Date.now() + 3600000).toISOString(),
+        used: true,
+      },
+    },
+  ];
+  withInbox(data);
+  const me = legacyMe();
+  me.flags["asks.phase2"] = false;
+  server.use(
+    http.get(`*${R.me}`, () =>
+      HttpResponse.json({ ...me, inbox: data.counts }),
+    ),
+  );
+  mount("/inbox?tab=decisions");
+  const list = await screen.findByRole("list", {
+    name: "Open asks waiting on you",
+  });
+  expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+  expect(list).toHaveTextContent("Ship 0.263.0 tonight?");
+  expect(screen.getByRole("tab", { name: /Decisions/ })).toHaveTextContent(
+    "Decisions1",
+  );
+});

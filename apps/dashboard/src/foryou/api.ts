@@ -31,6 +31,7 @@ import { api } from "../api/client";
 import { DashboardMeSchema } from "../api/contract";
 import { errorCopy } from "../api/errorCopy";
 import { qk } from "../api/queries";
+import { decisionsKey } from "../decisions/api";
 import { toast } from "../layout/toast";
 import {
   type List as Inbox,
@@ -185,7 +186,20 @@ function editPages(
   return { deltaNeeds, deltaUnread };
 }
 
-function invalidateAllInbox(qc: QueryClient) {
+export function invalidateAllInbox(qc: QueryClient, snoozeChanged = false) {
+  if (snoozeChanged) {
+    // Invalidating alone leaves old rows visible when reopening a cached
+    // filter or page while its refetch is pending.
+    for (const queryKey of [
+      inboxSearchListsKey,
+      inboxSearchFacetsKey,
+      inboxKey,
+      decisionsKey,
+    ]) {
+      qc.removeQueries({ queryKey, type: "inactive" });
+    }
+    void qc.invalidateQueries({ queryKey: decisionsKey });
+  }
   void qc.invalidateQueries({ queryKey: inboxKey });
   void qc.invalidateQueries({ queryKey: inboxSearchListsKey });
   void qc.invalidateQueries({ queryKey: inboxSearchFacetsKey });
@@ -200,7 +214,7 @@ const useEdit = <V, T>(
   send: (v: V) => Promise<T>,
   edit?: (page: Inbox, v: V) => Inbox,
   failed?: (e: unknown) => void,
-  opts?: { clearAllUnread?: boolean },
+  opts?: { clearAllUnread?: boolean; snoozeChanged?: boolean },
 ) => {
   const qc = useQueryClient();
   return useMutation({
@@ -223,7 +237,7 @@ const useEdit = <V, T>(
       failed?.(e);
     },
     onSettled: () => {
-      invalidateAllInbox(qc);
+      invalidateAllInbox(qc, opts?.snoozeChanged);
     },
   });
 };
@@ -351,6 +365,7 @@ export const useLater = () => {
     },
     (p, v) => ({ ...p, needsYou: p.needsYou.filter((x) => x.id !== v.id) }),
     failedToast,
+    { snoozeChanged: true },
   );
 };
 
@@ -441,6 +456,7 @@ export const useSnoozeItem = () =>
       e instanceof NothingChanged
         ? toast({ title: "Couldn't snooze this.", tone: "danger" })
         : failedToast(e),
+    { snoozeChanged: true },
   );
 
 /** #4554 Wake now: a Later row returns to the top of Needs you at once. */
@@ -461,6 +477,7 @@ export const useWakeItem = () =>
       e instanceof NothingChanged
         ? toast({ title: "Couldn't wake this.", tone: "danger" })
         : failedToast(e),
+    { snoozeChanged: true },
   );
 
 /** A mute stops push only: the row stays. */

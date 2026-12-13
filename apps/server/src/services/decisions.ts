@@ -111,6 +111,8 @@ export async function listMyDecisionsWithLegacy(
   opts?: {
     excludeMemory?: boolean;
     inbox?: Inbox | Promise<Inbox>;
+    /** Only explicit is:snoozed searches include open asks in Later. */
+    includeSnoozed?: boolean;
     /**
      * When `false`, skips DO thread reads inside `listMyDecisions`. Only pass
      * `false` when the caller performs its own post-filter DO thread hydration
@@ -353,8 +355,10 @@ export async function listMyDecisionsWithLegacy(
     });
   }
 
-  // Open asks waiting on the caller (Needs you + Later).
-  for (const x of [...inbox.needsYou, ...inbox.later]) {
+  const open = opts?.includeSnoozed
+    ? [...inbox.needsYou, ...inbox.later]
+    : inbox.needsYou;
+  for (const x of open) {
     if (x.kind !== "ask" || !x.artifact) continue;
     const commentId = x.id.startsWith("ask:") ? x.id.slice(4) : x.id;
     const key = `${x.artifact.id}:${commentId}`;
