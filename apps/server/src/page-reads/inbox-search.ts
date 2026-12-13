@@ -808,7 +808,8 @@ export async function recordInboxLaterKeys(
   if (!keys.length) return new Set();
   const insert = env.DB.prepare(
     `insert into inbox_later (user_id, item_id, until, used, created_at) values (?, ?, ?, 1, ?)
-     on conflict(user_id, item_id) do update set until = excluded.until, created_at = excluded.created_at`,
+     on conflict(user_id, item_id) do update set
+       until = excluded.until, created_at = excluded.created_at, pushed_at = null`,
   );
   const results = await env.DB.batch(
     keys.map((key) => insert.bind(userId, key, until, now)),

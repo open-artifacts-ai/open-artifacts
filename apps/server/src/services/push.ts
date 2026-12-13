@@ -801,7 +801,8 @@ async function stillWanted(
   if (asks.length > 0) {
     const { results } = await stmt(
       env.DB,
-      `select comment_id, question, confirm from artifact_asks
+      `select comment_id, question, confirm, l.until from artifact_asks a
+        left join inbox_later l on l.user_id = a.addressee and l.item_id = 'ask:' || a.comment_id
         where addressee = ?1 and open = 1 and comment_id in (select value from json_each(?2))`,
     )
       .bind(userId, JSON.stringify(asks.map(cid)))
@@ -809,12 +810,17 @@ async function stillWanted(
         comment_id: string;
         question: string | null;
         confirm: number | null;
+        until: number | null;
       }>();
-    for (const r of results)
-      open.set(r.comment_id, {
+    // Snoozing supersedes the original push and any earlier reminder still
+    // held for quiet hours, a pause or the bundle.
+    for (const r of results) {
+      const key = `ask:${r.comment_id}`;
+      open.set(r.until === null ? key : `later:${key}:${r.until}`, {
         question: r.question ?? "",
         approval: r.confirm === 1,
       });
+    }
   }
   // A mention waits on its own item (#2781): it must still exist for this member,
   // be an unread personal mention and, if new, not be put off (its return is
@@ -919,7 +925,7 @@ async function stillWanted(
       if (!m || m.artifact_id !== r.artifact_id) continue;
       out.push({ ...r, excerpt: m.excerpt, thread_id: m.thread_id ?? "" });
     } else if (r.kind === "ask" || r.kind === "later") {
-      const a = open.get(cid(r));
+      const a = open.get(r.key);
       if (a === undefined) continue;
       out.push({
         ...r,
