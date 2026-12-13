@@ -1,24 +1,27 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MAC_APPLE_EVENTS_USAGE } from "./package-mac.mjs";
+import {
+  assertMacAppArch,
+  assertMacDmgArch,
+  MAC_APPLE_EVENTS_USAGE,
+  parseMacArchArg,
+  resolveMacArch,
+} from "./package-mac.mjs";
 
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = dirname(SCRIPTS_DIR);
-const arch = process.arch === "x64" ? "x64" : "arm64";
+// `--arch x64` checks the Intel package; with no flag, this machine's own.
+const arch = resolveMacArch(parseMacArchArg(process.argv));
 
 const req = createRequire(join(DESKTOP_ROOT, "package.json"));
 const { _electron: electron } = req("@playwright/test");
 
-const appBundle = join(
-  DESKTOP_ROOT,
-  "release",
-  `mac-${arch}`,
-  "Open Artifacts.app",
-);
+const releaseDir = join(DESKTOP_ROOT, "release", `mac-${arch}`);
+const appBundle = join(releaseDir, "Open Artifacts.app");
 const packagedBin = join(appBundle, "Contents", "MacOS", "Open Artifacts");
 const packagedBus = join(
   appBundle,
@@ -47,9 +50,41 @@ if (appleEventsUsage !== MAC_APPLE_EVENTS_USAGE) {
 }
 console.log(`[verify-packaged-mac] Automation usage: ${appleEventsUsage}`);
 
+// 0b. The app, and the app inside the one .dmg people download, are built for
+//     the chip the package is named for.
+const lipoArch = assertMacAppArch(appBundle, arch);
+const dmgs = readdirSync(releaseDir).filter((f) => f.endsWith(".dmg"));
+if (dmgs.length !== 1 || !dmgs[0].endsWith(`-mac-${arch}.dmg`)) {
+  throw new Error(
+    `Expected one -mac-${arch}.dmg in ${releaseDir}, found: ${dmgs.join(", ") || "none"}`,
+  );
+}
+const tmpMountRoot = mkdtempSync(join(tmpdir(), "oa-pkg-dmg-"));
+try {
+  assertMacDmgArch(join(releaseDir, dmgs[0]), arch, tmpMountRoot);
+} finally {
+  rmSync(tmpMountRoot, { recursive: true, force: true });
+}
+console.log(
+  `[verify-packaged-mac] arch: ${arch} (lipo -archs: ${lipoArch}) in the app and in ${dmgs[0]}`,
+);
+
 // 1. Verify bundled oa-bus.mjs executes under ELECTRON_RUN_AS_NODE=1 with empty PATH.
 const tmpBusHome = mkdtempSync(join(tmpdir(), "oa-pkg-bus-"));
 try {
+  // The packaged binary itself runs as that chip (an Intel Mac cannot run an
+  // Apple Silicon binary at all, so on Intel this is the launch proof).
+  const runArch = execFileSync(packagedBin, ["-p", "process.arch"], {
+    env: {
+      ELECTRON_RUN_AS_NODE: "1",
+      HOME: tmpBusHome,
+      PATH: "",
+    },
+    encoding: "utf8",
+  }).trim();
+  if (runArch !== arch) {
+    throw new Error(`Packaged binary runs as ${runArch}, expected ${arch}`);
+  }
   const busVersion = execFileSync(packagedBin, [packagedBus, "--version"], {
     env: {
       ELECTRON_RUN_AS_NODE: "1",
@@ -85,6 +120,10 @@ try {
   );
   if (isPackaged !== true) {
     throw new Error(`Expected app.isPackaged === true, got ${isPackaged}`);
+  }
+  const appArch = await app.evaluate(() => process.arch);
+  if (appArch !== arch) {
+    throw new Error(`Packaged app runs as ${appArch}, expected ${arch}`);
   }
 
   let chromeWin;
@@ -139,7 +178,7 @@ try {
     );
   }
   console.log(
-    `[verify-packaged-mac] PASS: isPackaged=true chrome=${result.chromeUrl} home=${result.homeUrl}`,
+    `[verify-packaged-mac] PASS: isPackaged=true arch=${appArch} chrome=${result.chromeUrl} home=${result.homeUrl}`,
   );
 } finally {
   await app.close();

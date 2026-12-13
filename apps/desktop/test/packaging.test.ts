@@ -20,11 +20,16 @@ import {
   verifyBufferSha256,
 } from "../scripts/ensure-electron.mjs";
 import {
+  assertMacAppArch,
   buildPackagedAppPackageJson,
   configureInfoPlist,
   MAC_APPLE_EVENTS_USAGE,
   MAC_BUNDLE_ID,
+  MAC_LIPO_ARCH,
   MAC_PROTOCOL_SCHEME,
+  parseMacArchArg,
+  readMacBinaryArchs,
+  resolveMacArch,
   signMacAppBundle,
 } from "../scripts/package-mac.mjs";
 import { stageBusRuntime } from "../scripts/stage-bus.mjs";
@@ -329,6 +334,122 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
       );
       expect(read("CFBundleIdentifier")).toBe(MAC_BUNDLE_ID);
       expect(read("CFBundleShortVersionString")).toBe("1.2.3");
+    },
+  );
+
+  it("packages for Apple Silicon or Intel only, and reads --arch strictly", () => {
+    // No --arch: the machine's own chip.
+    expect(resolveMacArch(undefined, "arm64")).toBe("arm64");
+    expect(resolveMacArch(undefined, "x64")).toBe("x64");
+    // An Apple Silicon machine can build the Intel app, and the other way round.
+    expect(resolveMacArch("x64", "arm64")).toBe("x64");
+    expect(resolveMacArch("arm64", "x64")).toBe("arm64");
+    // Anything else stops before a download or a build.
+    for (const bad of ["universal", "x86_64", "ia32", ""]) {
+      expect(() => resolveMacArch(bad, "arm64")).toThrow(
+        /Unsupported macOS arch/,
+      );
+    }
+
+    expect(parseMacArchArg(["node", "package-mac.mjs"])).toBeUndefined();
+    expect(parseMacArchArg(["node", "package-mac.mjs", "--arch", "x64"])).toBe(
+      "x64",
+    );
+    // pnpm may pass its own "--" through in front of the script's flags.
+    expect(
+      parseMacArchArg(["node", "package-mac.mjs", "--", "--arch", "arm64"]),
+    ).toBe("arm64");
+    // A bare --arch must not quietly fall back to the machine's own chip:
+    // that would upload an Apple Silicon app under an Intel name.
+    expect(() =>
+      parseMacArchArg(["node", "package-mac.mjs", "--arch"]),
+    ).toThrow(/--arch needs a value/);
+    expect(() =>
+      parseMacArchArg(["node", "package-mac.mjs", "--arch", "--verbose"]),
+    ).toThrow(/--arch needs a value/);
+    expect(() =>
+      parseMacArchArg(["node", "package-mac.mjs", "--arch", "universal"]),
+    ).toThrow(/Unsupported macOS arch/);
+  });
+
+  it("refuses a macOS bundle whose binaries are built for another chip", () => {
+    // What `lipo -archs` prints for each package arch.
+    expect(MAC_LIPO_ARCH).toEqual({ arm64: "arm64", x64: "x86_64" });
+
+    const tmp = makeTempDir("oa-arch-");
+    const bundle = join(tmp, "Open Artifacts.app");
+    const mainBin = join(bundle, "Contents", "MacOS", "Open Artifacts");
+    const fwBin = join(
+      bundle,
+      "Contents",
+      "Frameworks",
+      "Electron Framework.framework",
+      "Versions",
+      "A",
+      "Electron Framework",
+    );
+    mkdirSync(dirname(mainBin), { recursive: true });
+    mkdirSync(dirname(fwBin), { recursive: true });
+    writeFileSync(mainBin, "");
+    writeFileSync(fwBin, "");
+
+    const seen: string[] = [];
+    const reads = (archs: Record<string, string[]>) => (path: string) => {
+      seen.push(path);
+      return archs[path] ?? [];
+    };
+
+    // Every checked binary is Intel: passes, and both were looked at.
+    expect(
+      assertMacAppArch(
+        bundle,
+        "x64",
+        reads({ [mainBin]: ["x86_64"], [fwBin]: ["x86_64"] }),
+      ),
+    ).toBe("x86_64");
+    expect(seen.sort()).toEqual([fwBin, mainBin].sort());
+
+    // An Apple Silicon app under an Intel name.
+    expect(() =>
+      assertMacAppArch(
+        bundle,
+        "x64",
+        reads({ [mainBin]: ["arm64"], [fwBin]: ["arm64"] }),
+      ),
+    ).toThrow(/built for arm64, not x86_64/);
+    // The launcher is right but the framework is not.
+    expect(() =>
+      assertMacAppArch(
+        bundle,
+        "x64",
+        reads({ [mainBin]: ["x86_64"], [fwBin]: ["arm64"] }),
+      ),
+    ).toThrow(/Electron Framework.*built for arm64, not x86_64/);
+    // A fat binary is not the thin build the file name promises.
+    expect(() =>
+      assertMacAppArch(
+        bundle,
+        "arm64",
+        reads({ [mainBin]: ["x86_64", "arm64"], [fwBin]: ["arm64"] }),
+      ),
+    ).toThrow(/built for x86_64 arm64, not arm64/);
+    // lipo printed nothing.
+    expect(() => assertMacAppArch(bundle, "x64", reads({}))).toThrow(
+      /built for nothing, not x86_64/,
+    );
+    // No launcher at all is not a pass.
+    rmSync(mainBin);
+    expect(() =>
+      assertMacAppArch(bundle, "x64", reads({ [fwBin]: ["x86_64"] })),
+    ).toThrow(/missing/);
+  });
+
+  it.skipIf(process.platform !== "darwin")(
+    "reads a real binary's chip with lipo",
+    () => {
+      // The Node binary running this test is built for this machine's chip.
+      const host = process.arch === "x64" ? "x86_64" : "arm64";
+      expect(readMacBinaryArchs(process.execPath)).toContain(host);
     },
   );
 

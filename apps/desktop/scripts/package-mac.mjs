@@ -32,6 +32,121 @@ export const MAC_PROTOCOL_SCHEME = "open-artifacts";
 export const MAC_APPLE_EVENTS_USAGE =
   "Open Artifacts only uses this to quit and reopen the app when you click Restart.";
 
+/** The chips we package for, and what `lipo -archs` prints for each. */
+export const MAC_LIPO_ARCH = { arm64: "arm64", x64: "x86_64" };
+
+/**
+ * The arch to package: the one asked for, or this machine's own. A Mac of
+ * either chip can build both, since the Electron binary is downloaded whole.
+ */
+export function resolveMacArch(requested, hostArch = process.arch) {
+  const arch = requested ?? (hostArch === "x64" ? "x64" : "arm64");
+  if (!Object.hasOwn(MAC_LIPO_ARCH, arch)) {
+    throw new Error(
+      `Unsupported macOS arch "${arch}". Supported: ${Object.keys(MAC_LIPO_ARCH).join(", ")}`,
+    );
+  }
+  return arch;
+}
+
+/**
+ * Reads `--arch <arm64|x64>` from a command line. A bare `--arch` is an error:
+ * falling back to this machine's chip would ship one chip's app under the
+ * other's name.
+ */
+export function parseMacArchArg(argv) {
+  const idx = argv.indexOf("--arch");
+  if (idx === -1) return undefined;
+  const value = argv[idx + 1];
+  if (!value || value.startsWith("--")) {
+    throw new Error("--arch needs a value: arm64 or x64");
+  }
+  return resolveMacArch(value);
+}
+
+export function readMacBinaryArchs(binaryPath) {
+  return execFileSync("/usr/bin/lipo", ["-archs", binaryPath], {
+    encoding: "utf8",
+  })
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/**
+ * Fails unless the bundle's launcher and its Electron framework are thin
+ * binaries for `arch`, so an app can never go out under the wrong chip's name.
+ * Returns what lipo calls that chip.
+ */
+export function assertMacAppArch(
+  appBundlePath,
+  arch,
+  readArchs = readMacBinaryArchs,
+) {
+  const expected = MAC_LIPO_ARCH[resolveMacArch(arch)];
+  const binaries = [
+    join(appBundlePath, "Contents", "MacOS", MAC_APP_NAME),
+    join(
+      appBundlePath,
+      "Contents",
+      "Frameworks",
+      "Electron Framework.framework",
+      "Versions",
+      "A",
+      "Electron Framework",
+    ),
+  ];
+  for (const binary of binaries) {
+    if (!existsSync(binary)) {
+      throw new Error(`macOS bundle is missing ${binary}`);
+    }
+    const archs = readArchs(binary);
+    if (archs.length !== 1 || archs[0] !== expected) {
+      throw new Error(
+        `${binary} is built for ${archs.join(" ") || "nothing"}, not ${expected}`,
+      );
+    }
+  }
+  return expected;
+}
+
+/**
+ * Opens the .dmg read-only, out of Finder's sight, and checks the app inside
+ * is built for `arch`. The .dmg is the file people download.
+ */
+export function assertMacDmgArch(dmgPath, arch, mountRoot) {
+  const mountPoint = join(mountRoot, "dmg-arch-check");
+  mkdirSync(mountPoint, { recursive: true });
+  execFileSync(
+    "/usr/bin/hdiutil",
+    [
+      "attach",
+      dmgPath,
+      "-readonly",
+      "-nobrowse",
+      "-noautoopen",
+      "-mountpoint",
+      mountPoint,
+    ],
+    { stdio: "pipe" },
+  );
+  try {
+    return assertMacAppArch(join(mountPoint, `${MAC_APP_NAME}.app`), arch);
+  } finally {
+    try {
+      execFileSync("/usr/bin/hdiutil", ["detach", mountPoint], {
+        stdio: "pipe",
+      });
+    } catch {
+      // Something still has a file open on the volume: it is read-only, so
+      // nothing is lost by letting go of it anyway.
+      execFileSync("/usr/bin/hdiutil", ["detach", mountPoint, "-force"], {
+        stdio: "pipe",
+      });
+    }
+  }
+}
+
 export function resolveDesktopVersion(desktopRoot = DESKTOP_ROOT) {
   const candidates = [
     join(desktopRoot, "package.json"),
@@ -235,7 +350,7 @@ export async function packageMacApp(opts = {}) {
   if (process.platform !== "darwin") {
     throw new Error("package-mac.mjs must be run on macOS (darwin)");
   }
-  const arch = opts.arch ?? (process.arch === "x64" ? "x64" : "arm64");
+  const arch = resolveMacArch(opts.arch);
   const target = `darwin-${arch}`;
   const desktopRoot = opts.desktopRoot ?? DESKTOP_ROOT;
   const version = opts.version ?? resolveDesktopVersion(desktopRoot);
@@ -262,6 +377,9 @@ export async function packageMacApp(opts = {}) {
   // Rename executable Electron -> Open Artifacts.
   const macOsDir = join(appBundlePath, "Contents", "MacOS");
   renameSync(join(macOsDir, "Electron"), join(macOsDir, MAC_APP_NAME));
+
+  // The Electron we copied must be the chip this package is named for.
+  const lipoArch = assertMacAppArch(appBundlePath, arch);
 
   // Build .icns icon and configure Info.plist.
   const bundleResourcesDir = join(appBundlePath, "Contents", "Resources");
@@ -405,6 +523,7 @@ export async function packageMacApp(opts = {}) {
   return {
     version,
     arch,
+    lipoArch,
     appBundlePath,
     dmgPath,
     shaPath,
@@ -417,10 +536,8 @@ const isEntrypoint =
   process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isEntrypoint) {
-  const archIdx = process.argv.indexOf("--arch");
-  const arch = archIdx !== -1 ? process.argv[archIdx + 1] : undefined;
-  const result = await packageMacApp({ arch });
+  const result = await packageMacApp({ arch: parseMacArchArg(process.argv) });
   console.log(
-    `[package-mac] Built ${result.appBundlePath} and ${result.dmgPath} (sha256=${result.dmgSha256}, signed=${result.signed})`,
+    `[package-mac] Built ${result.appBundlePath} and ${result.dmgPath} (arch=${result.arch}, lipo=${result.lipoArch}, sha256=${result.dmgSha256}, signed=${result.signed})`,
   );
 }
