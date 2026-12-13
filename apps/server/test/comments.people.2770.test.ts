@@ -121,27 +121,27 @@ const bell = async (u: U) =>
   ((await (await api(app, R.me, u.cookie)).json()) as Me).inbox?.needsYou ?? 0;
 
 describe("a person @mentioned", () => {
-  it("is in Needs you with Open and the words; the comment shows who", async () => {
+  it("is in Updates with the words; the comment shows who", async () => {
     const id = await mkArtifact();
     const t = await mention(id, owner, [sam.userId], "Sam, your call");
     const [r] = await rows(id, sam);
     expect(r).toMatchObject({
       kind: "mention",
-      level: "needs_you",
+      level: "update",
       agent_name: null,
       excerpt: "Sam, your call",
     });
-    const ny = (await inbox(sam)).needsYou.filter((i) => i.artifact?.id === id);
+    const ny = (await inbox(sam)).updates.filter((i) => i.artifact?.id === id);
     expect(ny).toHaveLength(1);
     expect(ny[0]).toMatchObject({
-      level: "needs_you",
+      level: "update",
       kind: "mention",
       excerpt: "Sam, your call",
     });
     expect(ny[0]?.text).toMatch(/mentioned you on Roadmap$/);
     expect(ny[0]?.href).toContain(`thread=${t.id}`);
     expect(
-      (await inbox(sam)).updates.filter((i) => i.artifact?.id === id),
+      (await inbox(sam)).needsYou.filter((i) => i.artifact?.id === id),
     ).toEqual([]);
     // The comment names who it mentions.
     const people = t.comments[0]?.people as CommentAuthor[];
@@ -152,52 +152,42 @@ describe("a person @mentioned", () => {
     ).toEqual([]);
   });
 
-  it("counts on the bell; read by id clears it, read-all does not", async () => {
+  it("counts new and legacy mentions only in Updates, even with a legacy snooze", async () => {
     const id = await mkArtifact();
     const before = await bell(sam);
     await mention(id, owner, [sam.userId]);
-    expect(await bell(sam)).toBe(before + 1);
+    const [row] = await rows(id, sam);
+    if (!row) throw Error("missing personal mention");
+    expect(
+      (
+        await api(app, R.meInboxLater(row.id), sam.cookie, {
+          method: "POST",
+          body: { until: "hour" },
+        })
+      ).status,
+    ).toBe(404);
+    await E.DB.prepare("update inbox_items set level='needs_you' where id=?")
+      .bind(row.id)
+      .run();
+    await E.DB.prepare(
+      "insert into inbox_later(user_id,item_id,until,used,created_at) values(?,?,?,1,?)",
+    )
+      .bind(sam.userId, `mention:${row.id}`, Date.now() + 3600000, Date.now())
+      .run();
+    const legacy = await inbox(sam);
+    expect(legacy.updates.find((i) => i.id === row.id)).toMatchObject({
+      level: "update",
+      readAt: null,
+    });
+    expect(legacy.later.map((i) => i.id)).not.toContain(row.id);
+    expect(await bell(sam)).toBe(before);
     expect(
       (await api(app, R.meInboxReadAll, sam.cookie, { method: "POST" })).status,
     ).toBe(200);
-    expect(await bell(sam)).toBe(before + 1);
-    const [r] = await rows(id, sam);
+    expect((await inbox(sam)).counts.unreadUpdates).toBe(0);
     expect(
-      (
-        await api(app, R.meInboxRead, sam.cookie, {
-          method: "POST",
-          body: { ids: [r?.id] },
-        })
-      ).status,
-    ).toBe(200);
-    expect(await bell(sam)).toBe(before);
-    expect(
-      (await inbox(sam)).needsYou.filter((i) => i.artifact?.id === id),
-    ).toEqual([]);
-  });
-
-  it("can be put off with Later repeatedly, then comes back on top", async () => {
-    const id = await mkArtifact();
-    await mention(id, owner, [sam.userId]);
-    const [r] = await rows(id, sam);
-    const later = (until = "hour") =>
-      api(app, R.meInboxLater(r?.id as string), sam.cookie, {
-        method: "POST",
-        body: { until },
-      });
-    const before = await bell(sam);
-    expect((await later()).status).toBe(200);
-    expect((await later("morning")).status).toBe(200);
-    expect(await bell(sam)).toBe(before - 1);
-    const i = await inbox(sam);
-    expect(i.later.map((x) => x.id)).toContain(r?.id);
-    expect(i.needsYou.map((x) => x.id)).not.toContain(r?.id);
-    // Its time has come.
-    await E.DB.prepare("update inbox_later set until = ? where item_id = ?")
-      .bind(Date.now() - 1000, `mention:${r?.id}`)
-      .run();
-    const back = (await inbox(sam)).needsYou.find((x) => x.id === r?.id);
-    expect(back?.backFromLater).toBe(true);
+      (await inbox(sam)).updates.find((i) => i.id === row.id)?.readAt,
+    ).toBeTruthy();
   });
 
   it("an edit shows the new words; a delete takes the item and its Later row", async () => {
@@ -215,10 +205,11 @@ describe("a person @mentioned", () => {
     );
     expect((await rows(id, sam))[0]?.excerpt).toBe("second words");
     const [r] = await rows(id, sam);
-    await api(app, R.meInboxLater(r?.id as string), sam.cookie, {
-      method: "POST",
-      body: { until: "hour" },
-    });
+    await E.DB.prepare(
+      "insert into inbox_later(user_id,item_id,until,used,created_at) values(?,?,?,1,?)",
+    )
+      .bind(sam.userId, `mention:${r?.id}`, Date.now() + 3600000, Date.now())
+      .run();
     await deleteComment(E, id, t.id, cid, who(owner), true);
     expect(await rows(id, sam)).toEqual([]);
     expect(
@@ -248,7 +239,7 @@ describe("a person @mentioned", () => {
       { after, moderator: true },
     );
     expect(await rows(id, pat)).toHaveLength(1);
-    expect((await rows(id, pat))[0]?.level).toBe("needs_you");
+    expect((await rows(id, pat))[0]?.level).toBe("update");
   });
 });
 

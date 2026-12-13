@@ -2,10 +2,11 @@ import { INBOX_SEARCH_V2_FLAG } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import { type MouseEvent, useMemo, useState } from "react";
+import { useMarkRead } from "../api/inbox-read";
 import { useFlag, useFlagState } from "../api/useFlag";
 import { RoleCard } from "../bus/RoleCard";
 import { DecisionsPage } from "../decisions/DecisionsPage";
-import { useInbox, useMarkRead, useReadAll } from "../foryou/api";
+import { useInbox, useReadAll } from "../foryou/api";
 import type { Item as InboxItem } from "../foryou/contract";
 import {
   agoText,
@@ -121,7 +122,9 @@ function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
   );
   const updates = useMemo(
     () =>
-      inbox ? inbox.updates.filter((x) => x.kind !== "away" || !x.readAt) : [],
+      inbox
+        ? inbox.updates.filter((x) => !x.readAt || x.kind === "machine_update")
+        : [],
     [inbox],
   );
   const anyUnread = updates.some(unread);

@@ -15,6 +15,7 @@ import {
   setStatus,
 } from "../src/services/comments.js";
 import { needsYou } from "../src/services/inbox.js";
+import { writeInboxItems } from "../src/services/inbox-items.js";
 import {
   laterUntil,
   laterWhen,
@@ -709,7 +710,24 @@ describe("Later (#2762)", () => {
       )
         .bind(newId(), rid, `c-${n}`, now, now + 86_400_000)
         .run();
+    // A personal mention on this page is independent of the held request.
+    await writeInboxItems(E, [
+      {
+        userId: u.userId,
+        kind: "mention",
+        key: `person:${newId()}`,
+        artifactId: id,
+        threadId: "other",
+        actor: { kind: "user", ref: sender.userId, name: "Sender" },
+        excerpt: "For your information",
+        at: now,
+      },
+    ]);
     const inb = await inbox(u);
+    expect(inb.needsYou.map((i) => i.kind)).toEqual(["request"]);
+    expect(inb.updates.some((i) => i.kind === "mention" && !i.readAt)).toBe(
+      true,
+    );
     const lines = inb.needsYou.filter((i) => i.kind === "request");
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatchObject({

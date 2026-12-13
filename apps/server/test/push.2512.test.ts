@@ -1716,21 +1716,24 @@ describe("what interrupts under Needs you (#3024)", () => {
     }
   });
 
-  it("a person's @mention goes without 'every ask', to every device", async () => {
-    const { E } = await world();
-    const { u, b } = await enroll(E, waitingOnly);
-    const second = await browser();
-    await subscribe(E, u.cookie, second.body);
-    const { sent } = fakePush();
-    await writePersonMention(E, u.userId, "cat-m1");
-    await drainPush(E, Date.now() + 1000);
-    for (const x of [b, second]) {
-      expect(sentTo(sent, x)).toHaveLength(1);
-      expect(
-        JSON.parse(await decrypt((sentTo(sent, x)[0] as Sent).body, x)).body,
-      ).toBe(DEFAULT_MENTION_BODY);
-    }
-  });
+  it.each(["mentions", "everything"] as const)(
+    "a personal mention goes to every device at %s",
+    async (interrupt) => {
+      const { E } = await world();
+      const { u, b } = await enroll(E, { ...waitingOnly, interrupt });
+      const second = await browser();
+      await subscribe(E, u.cookie, second.body);
+      const { sent } = fakePush();
+      await writePersonMention(E, u.userId, "cat-m1");
+      await drainPush(E, Date.now() + 1000);
+      for (const x of [b, second]) {
+        expect(sentTo(sent, x)).toHaveLength(1);
+        expect(
+          JSON.parse(await decrypt((sentTo(sent, x)[0] as Sent).body, x)).body,
+        ).toBe(DEFAULT_MENTION_BODY);
+      }
+    },
+  );
 
   it("with the account's Needs you off nothing goes, for any category", async () => {
     expect(
@@ -1782,6 +1785,34 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
     await writeReply(E, none.u.userId, "r-none");
     await queuePush(E, [none.u.userId], item(`ask:${newId()}`), T0);
     expect(await pendingCount(none.u.userId)).toBe(0);
+  });
+
+  it("shares only interrupt at Everything for me", async () => {
+    const { E } = await world();
+    const quiet = await enroll(E, { interrupt: "mentions" });
+    const all = await enroll(E, { interrupt: "everything" });
+    const { sent } = fakePush();
+    for (const { u } of [quiet, all]) {
+      await writeInboxItems(E, [
+        {
+          userId: u.userId,
+          kind: "share",
+          key: `share:${PUB}:${T0}`,
+          artifactId: PUB,
+          actor: { kind: "user", ref: "someone-else", name: "Ann" },
+          excerpt: "Numbers",
+          at: T0,
+        },
+      ]);
+    }
+    expect(await pendingCount(quiet.u.userId)).toBe(0);
+    expect(await pendingCount(all.u.userId)).toBe(1);
+    await drainPush(E, Date.now() + 1000);
+    expect(sentTo(sent, quiet.b)).toHaveLength(0);
+    expect(
+      JSON.parse(await decrypt((sentTo(sent, all.b)[0] as Sent).body, all.b))
+        .body,
+    ).toBe("Ann shared a page with you");
   });
 
   it("queues own-agent replies only at Everything and respects quiet hours and mutes (#4668)", async () => {
@@ -1942,12 +1973,19 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
 });
 
 describe("a person's @mention back from Later (#3024)", () => {
-  const putOff = (userId: string, itemId: string, until: number) =>
-    env.DB.prepare(
+  const putOff = async (userId: string, itemId: string, until: number) => {
+    // Only legacy personal mentions could have been snoozed.
+    await env.DB.prepare(
+      "update inbox_items set level='needs_you' where user_id=? and id=? and key like 'person:%'",
+    )
+      .bind(userId, itemId)
+      .run();
+    return env.DB.prepare(
       "insert into inbox_later (user_id, item_id, until, used, created_at) values (?, ?, ?, 1, ?)",
     )
       .bind(userId, `mention:${itemId}`, until, until - 3_600_000)
       .run();
+  };
   const pendingKeys = async (userId: string) =>
     (
       await env.DB.prepare(
@@ -2498,7 +2536,7 @@ describe("a person's @-mention of the member (#2781)", () => {
         .bind(u.userId, id)
         .first();
       expect(row).toEqual(
-        byAgent ? { key: `person:${id}`, level: "needs_you" } : null,
+        byAgent ? { key: `person:${id}`, level: "update" } : null,
       );
       expect(mineOf(sent, b)).toHaveLength(byAgent ? 1 : 0);
       expect(await pendingCount(u.userId)).toBe(0);

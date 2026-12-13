@@ -817,7 +817,7 @@ async function stillWanted(
       });
   }
   // A mention waits on its own item (#2781): it must still exist for this member,
-  // be an unread Needs-you mention and, if new, not be put off (its return is
+  // be an unread personal mention and, if new, not be put off (its return is
   // what tells them then). A back-from-Later one is found by the original
   // per-member item id, and must still be on the same page and thread.
   const byKey = new Map<string, MentionItem>();
@@ -829,7 +829,7 @@ async function stillWanted(
       `select i.id as id, i.key as key, i.excerpt as excerpt, i.artifact_id as artifact_id, i.thread_id as thread_id,
               exists (select 1 from inbox_later l where l.user_id = i.user_id and l.item_id = 'mention:' || i.id) as deferred
          from inbox_items i
-        where i.user_id = ?1 and i.kind = 'mention' and i.level = 'needs_you' and i.key like 'person:%' and i.read_at is null
+        where i.user_id = ?1 and i.kind = 'mention' and i.key like 'person:%' and i.read_at is null
           and (i.key in (select value from json_each(?2)) or i.id in (select value from json_each(?3)))`,
     )
       .bind(
@@ -1208,7 +1208,7 @@ export async function queueLaterReturns(
 }
 
 /**
- * A person @mentioned the member (#2770): a Needs-you push, like an ask. The
+ * A person @mentioned the member (#2770): an Update that interrupts like an ask. The
  * same send-time checks (the item still exists, the page is still readable),
  * mutes (the page only: the mentioner is a person), quiet hours, bundling and
  * lock-screen detail. Stored as an "ask" row with the item's own key.

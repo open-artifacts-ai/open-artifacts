@@ -86,24 +86,25 @@ describe("the bell", () => {
 });
 
 describe("Later", () => {
-  const mention = item({
+  const request = item({
     id: "itm:m",
-    kind: "mention",
+    kind: "request",
     actor: { kind: "user", name: "Sam Rivera", me: false },
   });
   it("is offered again on return, and only on a single-action item", () => {
-    expect(canLater(mention)).toBe(true);
+    expect(canLater(request)).toBe(true);
     expect(
       canLater({
-        ...mention,
+        ...request,
         backFromLater: true,
         later: { until: at(-60), used: true },
       }),
     ).toBe(true);
     expect(
-      canLater({ ...mention, later: { until: at(-60), used: true } }),
+      canLater({ ...request, later: { until: at(-60), used: true } }),
     ).toBe(false);
-    expect(canLater(item({ id: "ask:c1" }))).toBe(false);
+    expect(canLater(item({ id: "ask:c1", kind: "ask" }))).toBe(true);
+    expect(canLater(item({ id: "m", kind: "mention" }))).toBe(false);
     expect(canLater(upd("u", false))).toBe(false);
   });
 });

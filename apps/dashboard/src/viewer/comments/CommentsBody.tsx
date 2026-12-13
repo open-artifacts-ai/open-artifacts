@@ -3062,8 +3062,32 @@ export function CommentsBody({
     pairedThreadsByCardKey,
     pairedThreadIds,
   ]);
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    onDisplayedThreads?.(displayedThreads);
+    if (!onDisplayedThreads) return;
+    // Rendered cards below the fold are still unread. Observe actual cards
+    // inside the current panel, never the list of decision previews.
+    if (
+      !box.current ||
+      !displayedThreads.length ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      onDisplayedThreads(displayedThreads);
+      return;
+    }
+    const visible = new Set<string>();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const id = entry.target.getAttribute("data-thread");
+        if (!id) continue;
+        if (entry.isIntersecting) visible.add(id);
+        else visible.delete(id);
+      }
+      onDisplayedThreads(displayedThreads.filter((t) => visible.has(t.id)));
+    });
+    for (const card of box.current.querySelectorAll("[data-thread]"))
+      observer.observe(card);
+    return () => observer.disconnect();
   }, [onDisplayedThreads, displayedThreads]);
   useEffect(() => () => onDisplayedThreads?.([]), [onDisplayedThreads]);
   const forMe = asksForMe([...api.ordered, ...api.orphans]);
@@ -3072,7 +3096,6 @@ export function CommentsBody({
   // #2118: one composer at a time: a quote open hides the whole-page box
   // (mounted still, so a typed note survives) until Cancel or send.
   const draftOpen = api.draft != null && api.canComment;
-  const box = useRef<HTMLDivElement>(null);
   const keep = useKeepScroll(box, api.live.arrived);
   const tabsHeader = heading && (
     <div

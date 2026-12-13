@@ -46,11 +46,13 @@ import { JSON_BODY_MAX, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, requestCaller } from "../http/middleware.js";
+import { logWarn } from "../log.js";
 import {
   authorizePage,
   findMemoryAlwaysOnProposalByCard,
   isDiscardedV1ProposalOption,
   listAskCandidates,
+  markArtifactInboxUpdatesRead,
   readableAskHomes,
 } from "../page-reads/index.js";
 import { readAnonId, resolveAnonId } from "../runtime/anon-id.js";
@@ -117,6 +119,24 @@ const THREAD_AGENT = `${THREAD}/agents/:key`;
 
 /** A body is at most 2,000 characters; the anchor adds under 3 KB. */
 const MAX_BODY = JSON_BODY_MAX;
+
+// Only a successful action by the person reading this thread clears their
+// notices. A failed receipt must never make the caller retry a posted reply.
+async function readAfterAction(
+  c: Context<AppEnv>,
+  artifactId: string,
+  threadId: string,
+  seenThrough: string,
+) {
+  if (!interactiveSession(c)) return;
+  const who = requestCaller(c);
+  if (who.kind !== "user") return;
+  await markArtifactInboxUpdatesRead(c.env, who, {
+    artifactId,
+    threadId,
+    seenThrough,
+  }).catch((error) => logWarn("inbox_thread_read_failed", error));
+}
 
 /** Thread and comment ids are ids; anything else is not a resource. */
 const idParam = (c: Context<AppEnv>, name: string): string => {
@@ -819,6 +839,7 @@ export function mountComments(app: AppType): void {
         ? { ...who, name: raw.data.guestName }
         : who;
     const { mentions, people, requestCommentId } = raw.data;
+    const seenThrough = new Date().toISOString();
     const out = await addReply(
       c.env,
       id,
@@ -843,6 +864,7 @@ export function mountComments(app: AppType): void {
         },
       },
     );
+    await readAfterAction(c, id, threadId, seenThrough);
     return withAnon(issued, c.json(out, 201));
   });
 
@@ -875,6 +897,7 @@ export function mountComments(app: AppType): void {
       };
     }
     let changed = false;
+    const seenThrough = new Date().toISOString();
     const out = await setStatus(
       c.env,
       proof,
@@ -886,6 +909,8 @@ export function mountComments(app: AppType): void {
         changed = v;
       },
     );
+    if (raw.data.status === "resolved")
+      await readAfterAction(c, id, threadId, seenThrough);
     c.header(COMMENT_STATUS_CHANGED_HEADER, changed ? "1" : "0");
     return c.json(out);
   });

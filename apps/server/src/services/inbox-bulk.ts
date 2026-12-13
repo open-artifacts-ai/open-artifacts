@@ -113,9 +113,6 @@ function laterKeyOf(target: InboxBulkTarget): string | null {
   if (target.kind === "ask" || target.kind === "request") {
     return target.id;
   }
-  if (target.kind === "inbox_item" && target.inboxLevel === "needs_you") {
-    return `mention:${target.id}`;
-  }
   return null;
 }
 

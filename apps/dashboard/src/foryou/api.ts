@@ -11,7 +11,6 @@ import {
   InboxMuteSchema,
   type InboxMutes,
   InboxMutesSchema,
-  InboxReadResultSchema,
   type InboxSnoozeUntil,
   type Me,
   type NotificationPrefs,
@@ -249,16 +248,6 @@ const readNow = (x: InboxItem) =>
 export const failedToast = (e: unknown) =>
   toast({ title: errorCopy(e, "Couldn't save that."), tone: "danger" });
 
-export const useMarkRead = () =>
-  useEdit(
-    (ids: string[]) => api.send("POST", R.meInboxRead, { ids }),
-    (p, ids) => ({
-      ...p,
-      updates: p.updates.map((x) => (ids.includes(x.id) ? readNow(x) : x)),
-    }),
-    failedToast,
-  );
-
 export const useReadAll = () =>
   useEdit(
     () => api.send("POST", R.meInboxReadAll, undefined),
@@ -266,76 +255,6 @@ export const useReadAll = () =>
     failedToast,
     { clearAllUnread: true },
   );
-
-const threadParamOf = (href: string): string | null => {
-  try {
-    return new URL(href, "https://x.invalid").searchParams.get("thread");
-  } catch {
-    return null;
-  }
-};
-
-/**
- * Marks unread comment/reply updates read for a viewed artifact (and optional
- * visible thread IDs) when viewing the artifact page. Refetches inbox and `/me`
- * queries when the server cleared at least one item or when the client
- * optimistically decremented cached unread counts (so a stale cache returning
- * `read: 0` still reconciles the badge).
- */
-export const useMarkArtifactUpdatesRead = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (v: {
-      artifactId: string;
-      threadId?: string;
-      threadIds?: string[];
-      seenThrough?: string;
-    }) => api.send("POST", R.meInboxRead, v, InboxReadResultSchema),
-    onMutate: async (v) => {
-      await qc.cancelQueries({ queryKey: inboxKey });
-      const prev: [QueryKey, Pages | undefined][] = qc.getQueriesData<Pages>({
-        queryKey: inboxKey,
-      });
-      const me = qc.getQueryData<Me>(qk.me);
-      const threadSet =
-        v.threadId !== undefined || v.threadIds !== undefined
-          ? new Set([
-              ...(v.threadId ? [v.threadId] : []),
-              ...(v.threadIds ?? []),
-            ])
-          : null;
-      const cutoff =
-        v.seenThrough !== undefined ? Date.parse(v.seenThrough) : null;
-      const { deltaUnread } = editPages(qc, (p) => ({
-        ...p,
-        updates: p.updates.map((x) => {
-          if (x.readAt !== null || x.artifact?.id !== v.artifactId) return x;
-          if (threadSet) {
-            const tid = threadParamOf(x.href);
-            if (!tid || !threadSet.has(tid)) return x;
-          }
-          if (cutoff !== null && !Number.isNaN(cutoff)) {
-            const itemAt = Date.parse(x.createdAt);
-            if (!Number.isNaN(itemAt) && itemAt > cutoff) return x;
-          }
-          return readNow(x);
-        }),
-      }));
-      return { prev, me, optimisticRead: Math.max(0, -deltaUnread) };
-    },
-    onError: (_e, _v, ctx) => {
-      if (ctx?.prev) {
-        for (const [key, data] of ctx.prev) qc.setQueryData(key, data);
-      }
-      if (ctx?.me) qc.setQueryData(qk.me, ctx.me);
-    },
-    onSuccess: (res, _v, ctx) => {
-      if (res === undefined || res.read > 0 || (ctx?.optimisticRead ?? 0) > 0) {
-        invalidateAllInbox(qc);
-      }
-    },
-  });
-};
 
 /** The browser's IANA zone, so "morning" is 08:00 where the person is (#2762). */
 const laterBody = (

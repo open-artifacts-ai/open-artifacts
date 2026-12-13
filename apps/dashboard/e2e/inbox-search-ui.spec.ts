@@ -104,7 +104,7 @@ const LIVE_2: InboxSearchItem = {
 const LIVE_3: InboxSearchItem = {
   id: "m_live_3",
   level: "needs_you",
-  kind: "mention",
+  kind: "request",
   artifact: { id: "a_edit", title: "Edit Any Artifact (Pen Icon)" },
   actor: {
     kind: "agent",
@@ -345,7 +345,9 @@ function buildSearchPayload(
   if (q.includes("empty-query-xyz")) {
     items = [];
   } else if (scope === "updates") {
-    items = [UPDATE_1];
+    items = q.includes("type:mention")
+      ? [{ ...UPDATE_1, kind: "mention" }]
+      : [UPDATE_1];
   } else if (scope === "decisions") {
     items = [DECISION_1];
   } else if (q.includes("is:approval")) {
@@ -353,7 +355,7 @@ function buildSearchPayload(
   } else if (q.includes("is:snoozed")) {
     items = [];
   } else if (q.includes("type:mention")) {
-    items = [LIVE_3];
+    items = [];
   } else if (q.includes("type:ask") && q.includes("agent:live")) {
     items = [LIVE_1, LIVE_2];
   } else if (q.includes("agent:live")) {
@@ -595,8 +597,8 @@ for (const vp of [
           page.locator('[data-inbox-preset-count="approvals"]'),
         ).toHaveText("1");
         await expect(
-          page.locator('[data-inbox-preset-count="mentions"]'),
-        ).toHaveText("1");
+          page.locator('[data-inbox-preset="mentions"]'),
+        ).toHaveCount(0);
         await expect(
           page.locator('[data-inbox-preset-count="snoozed"]'),
         ).toHaveText("0");

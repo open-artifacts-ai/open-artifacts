@@ -1018,7 +1018,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     ).toBe(true);
   });
 
-  it("masks multi-word @agent mentions in updates and needs_you mentions for downgraded guests and fails closed when projection fails (#4145 finding 1 & v2 finding 1)", async () => {
+  it("masks multi-word @agent mentions in updates and personal mentions for downgraded guests and fails closed when projection fails (#4145 finding 1 & v2 finding 1)", async () => {
     const carol = await mk("carol-downgrade");
     const sharedPageId = await mkPage(alice, "Agent Masking Doc");
     await putShare(E_ON, alice.member, sharedPageId, {
@@ -1098,7 +1098,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(replyRes.status).toBe(201);
     const reply = (await replyRes.json()) as { id: string };
 
-    // Also post a real needs_you personal mention of Carol that mentions @Scout Live.
+    // Also post a real personal mention of Carol that mentions @Scout Live.
     const mentionRes = await api(
       app,
       R.comments(sharedPageId),
@@ -1137,7 +1137,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       },
     ]);
 
-    // Sanity check: while Carol is a member, both the reply and needs_you mention rows hold raw "@Scout Live".
+    // Sanity check: while Carol is a member, both the reply and personal mention rows hold raw "@Scout Live".
     const storedReply = await E.DB.prepare(
       "select excerpt from inbox_items where user_id = ?1 and comment_id = ?2",
     )
@@ -1150,7 +1150,13 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     )
       .bind(carol.userId, mentionCommentId)
       .first<{ level: string; excerpt: string }>();
-    expect(storedMention?.level).toBe("needs_you");
+    expect(storedMention?.level).toBe("update");
+    // Legacy storage follows the same routing and masking path.
+    await E.DB.prepare(
+      "update inbox_items set level='needs_you' where user_id=? and comment_id=?",
+    )
+      .bind(carol.userId, mentionCommentId)
+      .run();
     expect(storedMention?.excerpt).toContain("@Scout Live");
 
     // Downgrade Carol to guest while keeping her direct share on sharedPageId.
@@ -1172,12 +1178,21 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(serialized).toContain("launch checklist");
     expect(serialized).toContain("canary notes");
 
-    // 2. Guest Carol on scope=needs_you: personal mention is projected via comment-view masking,
-    //    NOT a lossy single-word regex that leaks "Live".
-    const nyRes = await searchApi(carol.cookie, { scope: "needs_you" });
+    const gold = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(carol.cookie, { scope: "needs_you", q: "type:mention" })
+      ).json(),
+    );
+    expect(gold.total).toBe(0);
+    const nyRes = await searchApi(carol.cookie, {
+      scope: "updates",
+      q: "type:mention",
+    });
     expect(nyRes.status).toBe(200);
     const nyBody = InboxSearchResponseSchema.parse(await nyRes.json());
-    expect(nyBody.items.some((i) => i.kind === "mention")).toBe(true);
+    expect(nyBody.items).toMatchObject([
+      { kind: "mention", level: "update", scope: "updates" },
+    ]);
     const nyItemsSerialized = JSON.stringify(nyBody.items);
     expect(nyItemsSerialized).not.toContain("Scout");
     expect(nyItemsSerialized).not.toContain("Live");
@@ -1194,7 +1209,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       }
     }
 
-    // 4. Non-masked text in the DO-backed reply and needs_you mention remains searchable.
+    // 4. Non-masked text in the DO-backed reply and personal mention remains searchable.
     const okReply = InboxSearchResponseSchema.parse(
       await (
         await searchApi(carol.cookie, { q: "checklist", scope: "updates" })
@@ -1206,7 +1221,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
 
     const okMention = InboxSearchResponseSchema.parse(
       await (
-        await searchApi(carol.cookie, { q: "canary notes", scope: "needs_you" })
+        await searchApi(carol.cookie, { q: "canary notes", scope: "updates" })
       ).json(),
     );
     expect(okMention.items).toHaveLength(1);
@@ -1214,7 +1229,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(JSON.stringify(okMention.items[0])).not.toContain("Scout");
     expect(JSON.stringify(okMention.items[0])).not.toContain("Live");
 
-    // 5. Failed DO projection (DO throws) fails CLOSED for both updates and needs_you mentions:
+    // 5. Failed DO projection (DO throws) fails CLOSED for both updates and personal mentions:
     //    returns 200 with zero raw body words and blocks free-text search on raw words.
     const failingDoEnv = {
       ...E_ON,
@@ -2875,6 +2890,19 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       { anchor: { kind: "note" }, body: "Kickoff thread for batching check" },
     );
 
+    // Add 2 extra replies by Kira herself (no inbox_items row for Kira) so the
+    // thread contains unrelated replies that must NOT be returned or cached.
+    for (let i = 1; i <= 2; i++) {
+      const r = await api(
+        app,
+        R.commentReplies(pageId, rootThread.id),
+        kira.cookie,
+        { method: "POST", body: { body: `Kira self note ${i}` } },
+        E_ON,
+      );
+      expect(r.status).toBe(201);
+    }
+
     const requestedReplyIds: string[] = [];
     for (let i = 1; i <= 3; i++) {
       const r = await api(
@@ -2893,19 +2921,6 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       expect(r.status).toBe(201);
       const body = (await r.json()) as { id: string };
       requestedReplyIds.push(body.id);
-    }
-
-    // Add 2 extra replies by Kira herself (no inbox_items row for Kira) so the
-    // thread contains unrelated replies that must NOT be returned or cached.
-    for (let i = 1; i <= 2; i++) {
-      const r = await api(
-        app,
-        R.commentReplies(pageId, rootThread.id),
-        kira.cookie,
-        { method: "POST", body: { body: `Kira self note ${i}` } },
-        E_ON,
-      );
-      expect(r.status).toBe(201);
     }
 
     // Ensure Kira has 3 distinct inbox_items rows pointing to the 3 replies in
@@ -4078,7 +4093,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(borderlineAfterPhase2Size).toBe(0);
   });
 
-  it("failed mention prefetch that succeeds in Phase 2 falls back to commentsGet on a pruned rawThreadCache entry and preserves the mention excerpt (#4145 v9 finding 2)", async () => {
+  it("hydrates a personal mention with a decision in the same thread in one read", async () => {
     const vera = await mk("vera-mention-retry");
     const pageId = await mkPage(alice, "Mention Prefetch Retry Doc");
     await putShare(E_ON, alice.member, pageId, {
@@ -4164,9 +4179,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       ).status,
     ).toBe(200);
 
-    // 2. Sibling reply in the SAME thread so Phase 1 retains a pruned
-    //    rawThreadCache entry containing ONLY replyCommentId (omitting
-    //    mentionCommentId when mention prefetch fails).
+    // 2. Sibling reply in the same thread, hydrated alongside the mention.
     const replyRes = await api(
       app,
       R.commentReplies(pageId, thread.id),
@@ -4179,7 +4192,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(replyCommentId).toBeTruthy();
 
     // 3. Mention reply in the SAME thread (also mentioning @Scout Live so we
-    //    verify guest projection still masks agent names on fallback fetch).
+    //    verify guest projection still masks agent names in both updates).
     const mentionRes = await api(
       app,
       R.commentReplies(pageId, thread.id),
@@ -4198,7 +4211,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(mentionCommentId).toBeTruthy();
 
     // Seed exact inbox_items for Vera: 1 updates reply (for replyCommentId) and
-    // 1 unread needs_you personal mention (for mentionCommentId).
+    // 1 unread personal mention (for mentionCommentId).
     const now = Date.now();
     await E.DB.prepare("delete from inbox_items where user_id = ?1")
       .bind(vera.userId)
@@ -4233,69 +4246,10 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       .bind(vera.userId)
       .run();
 
-    // Simulate a transient D1 failure on the Phase-1 `readInboxMentionRefs`
-    // prefetch call, while allowing the Phase-2 retry to succeed.
-    let mentionPrefetchAttempts = 0;
     let commentsGetCalls = 0;
-    const rawDb = E_ON.DB;
     const rawRuntime = E_ON.ARTIFACT_RUNTIME;
-    const flakyPrefetchEnv = {
+    const countingEnv = {
       ...E_ON,
-      DB: new Proxy(rawDb, {
-        get(target, prop) {
-          if (prop === "prepare") {
-            return (sqlText: string) => {
-              const stmt = target.prepare(sqlText);
-              if (
-                sqlText.includes("inbox_items") &&
-                sqlText.includes("json_each")
-              ) {
-                return new Proxy(stmt, {
-                  get(sTarget, sProp) {
-                    if (sProp === "bind") {
-                      return (...args: unknown[]) => {
-                        const bound = (
-                          sTarget.bind as (
-                            ...a: unknown[]
-                          ) => D1PreparedStatement
-                        )(...args);
-                        return new Proxy(bound, {
-                          get(bTarget, bProp) {
-                            if (bProp === "all" || bProp === "raw") {
-                              return (...callArgs: unknown[]) => {
-                                mentionPrefetchAttempts += 1;
-                                if (mentionPrefetchAttempts === 1) {
-                                  throw new Error(
-                                    "transient D1 prefetch failure",
-                                  );
-                                }
-                                return (
-                                  bTarget[bProp] as (
-                                    ...a: unknown[]
-                                  ) => Promise<unknown>
-                                )(...callArgs);
-                              };
-                            }
-                            const v = Reflect.get(bTarget, bProp, bTarget);
-                            return typeof v === "function"
-                              ? v.bind(bTarget)
-                              : v;
-                          },
-                        });
-                      };
-                    }
-                    const v = Reflect.get(sTarget, sProp, sTarget);
-                    return typeof v === "function" ? v.bind(sTarget) : v;
-                  },
-                });
-              }
-              return stmt;
-            };
-          }
-          const val = Reflect.get(target, prop, target);
-          return typeof val === "function" ? val.bind(target) : val;
-        },
-      }),
       ARTIFACT_RUNTIME: {
         idFromName(name: string) {
           return rawRuntime.idFromName(name);
@@ -4322,19 +4276,15 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     const res = await searchApi(
       vera.cookie,
       { scope: "all", limit: "25" },
-      flakyPrefetchEnv,
+      countingEnv,
     );
     expect(res.status).toBe(200);
     const body = InboxSearchResponseSchema.parse(await res.json());
 
-    // Prefetch failed once and Phase 2 retried and succeeded.
-    expect(mentionPrefetchAttempts).toBe(2);
-    // Phase 1 fetched once (pruning to replyCommentId); Phase 2 saw
-    // mentionCommentId missing from prunedIds and fell back to commentsGet.
-    expect(commentsGetCalls).toBe(2);
+    expect(commentsGetCalls).toBe(1);
 
     const mentionItem = body.items.find(
-      (i) => i.scope === "needs_you" && i.kind === "mention",
+      (i) => i.scope === "updates" && i.kind === "mention",
     );
     expect(mentionItem).toBeTruthy();
     expect(mentionItem?.excerpt).toContain("Please verify canary metrics");

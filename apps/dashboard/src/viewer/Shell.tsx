@@ -36,6 +36,7 @@ import {
 import { ApiClientError } from "../api/client";
 import { isSending } from "../api/comments";
 import { useEsigningFlag } from "../api/esigning";
+import { useMarkArtifactUpdatesRead } from "../api/inbox-read";
 import { firstName } from "../api/myOnboarding";
 import { useConfirmedData } from "../api/optimistic";
 import { qk, useArtifact, useVersionInfo } from "../api/queries";
@@ -44,7 +45,6 @@ import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { isEmbed } from "../embed";
-import { useMarkArtifactUpdatesRead } from "../foryou/api";
 import { useCpuSignals } from "../layout/cpu";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { isMember } from "../library/MemberGetStarted";
@@ -2307,7 +2307,44 @@ function Viewer({
   );
   const meState = useMe();
   const meInbox = meState.status === "authed" ? meState.me.inbox : undefined;
-  const { mutateAsync: markThreadsReadAsync } = useMarkArtifactUpdatesRead();
+  const { mutateAsync: markThreadsReadAsync, mutate: markSharedPageRead } =
+    useMarkArtifactUpdatesRead();
+  const [foreground, setForeground] = useState(!document.hidden);
+  useEffect(() => {
+    const sync = () => setForeground(!document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
+  // No thread IDs means only this person's share notices. Preloaded version
+  // layers, embedded previews and background tabs are not page opens.
+  const openedShare = useRef<string | null>(null);
+  const viewing =
+    authed &&
+    shown &&
+    foreground &&
+    !isEmbed() &&
+    !signedOut &&
+    !content.notFound &&
+    gone === null;
+  useEffect(() => {
+    if (
+      !viewing ||
+      !meInbox?.unreadUpdates ||
+      !(isDoc || url || native) ||
+      openedShare.current === artifact.id
+    )
+      return;
+    openedShare.current = artifact.id;
+    markSharedPageRead({ artifactId: artifact.id });
+  }, [
+    artifact.id,
+    viewing,
+    meInbox?.unreadUpdates,
+    isDoc,
+    url,
+    native,
+    markSharedPageRead,
+  ]);
   useEffect(() => {
     if (!wantThread) {
       threadDone.current = null;
@@ -2372,9 +2409,7 @@ function Viewer({
   useEffect(() => {
     if (markRetryTick < 0) return;
     if (
-      !authed ||
-      !shown ||
-      !meInbox ||
+      !viewing ||
       !listShown ||
       cmt.loading ||
       cmt.error ||
@@ -2382,7 +2417,7 @@ function Viewer({
     ) {
       return;
     }
-    if (meInbox.unreadUpdates === 0 && !pendingThreadLink.current) return;
+    if (!meInbox?.unreadUpdates && !pendingThreadLink.current) return;
     const sig = `${artifact.id}|${displayedThreadsSig(serverDisplayedThreads)}`;
     if (
       markedThreadsSig.current === sig ||
@@ -2444,8 +2479,7 @@ function Viewer({
       }
     })();
   }, [
-    authed,
-    shown,
+    viewing,
     meInbox,
     listShown,
     cmt.loading,

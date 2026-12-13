@@ -8,11 +8,22 @@ import {
   R,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useMarkArtifactUpdatesRead } from "../src/api/inbox-read";
+import { inboxSearchKeys } from "../src/api/inbox-search";
+import { qk } from "../src/api/queries";
+import { inboxKey } from "../src/foryou/api";
 import { applyOnlyLiveQuery } from "../src/inbox/searchModel";
-import { installHarness, mount, server } from "./harness";
+import { installHarness, lastClient, mount, server, wrapper } from "./harness";
 
 installHarness();
 
@@ -143,7 +154,7 @@ const AWAY_ASK_2: InboxSearchItem = {
 
 const MENTION_ITEM: InboxSearchItem = {
   id: "m_1",
-  level: "needs_you",
+  level: "update",
   kind: "mention",
   artifact: { id: "a_edit", title: "Edit Any Artifact" },
   actor: { kind: "user", id: "u_sam", name: "Sam Rivera", me: false },
@@ -151,7 +162,7 @@ const MENTION_ITEM: InboxSearchItem = {
   href: "/a/a_edit?thread=t_edit",
   createdAt: new Date(Date.now() - 25 * 60_000).toISOString(),
   readAt: null,
-  scope: "needs_you",
+  scope: "updates",
   folder: { id: "fld_oa", name: "Open Artifacts" },
   snoozed: false,
   agentState: null,
@@ -279,7 +290,7 @@ function setupMock(opts?: {
       if (q.includes("agent:live")) {
         items = [LIVE_ASK_1, LIVE_ASK_2];
       } else if (q.includes("type:mention")) {
-        items = [MENTION_ITEM];
+        items = scope === "needs_you" ? [] : [MENTION_ITEM];
       } else if (q.includes("is:approval")) {
         items = [LIVE_ASK_1];
       } else if (q.includes("is:snoozed")) {
@@ -1160,14 +1171,47 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       presetStrip.querySelector('[data-inbox-preset-count="approvals"]'),
     ).toHaveTextContent("1");
     expect(
-      presetStrip.querySelector('[data-inbox-preset-count="mentions"]'),
-    ).toHaveTextContent("1");
+      presetStrip.querySelector('[data-inbox-preset="mentions"]'),
+    ).toBeNull();
     expect(
       presetStrip.querySelector('[data-inbox-preset-count="snoozed"]'),
     ).toHaveTextContent("1");
     expect(
       presetStrip.querySelector('[data-inbox-preset-count="live-agents"]'),
     ).toHaveTextContent("2");
+  });
+
+  it("offers Mentions only in Updates and filters without changing the gold count", async () => {
+    const { searchCalls } = setupMock();
+    mount("/inbox");
+    const strip = await screen.findByRole("group", { name: "Quick presets" });
+    expect(within(strip).queryByText("Mentions")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: /Updates/ }));
+    const mention = await within(strip).findByRole("button", {
+      name: "Mentions",
+    });
+    expect(
+      within(strip)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Unread", "Mentions", "Replies"]);
+    fireEvent.click(mention);
+    expect(await screen.findByText(MENTION_ITEM.text)).toBeVisible();
+    expect(
+      searchCalls.some(
+        (u) =>
+          u.searchParams.get("scope") === "updates" &&
+          u.searchParams.get("q") === "type:mention",
+      ),
+    ).toBe(true);
+    expect(mention).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("tab", { name: /Needs you/ })).toHaveTextContent(
+      "4",
+    );
+    expect(document.querySelector("[data-inbox-row-snooze]")).toBeNull();
+    fireEvent.click(mention);
+    await screen.findByText("Design published v2 mockups");
+    expect(mention).toHaveAttribute("aria-pressed", "false");
   });
 
   it("applyOnlyLiveQuery strips only agent state tokens while preserving harness qualifiers", () => {
@@ -1827,4 +1871,80 @@ it("keeps snoozed rows out of All while its search is pending", async () => {
   } finally {
     release();
   }
+});
+
+it("removes a viewed thread once across Updates, filters and the bell and rolls back only the failed view", async () => {
+  const items: InboxSearchItem[] = [
+    MENTION_ITEM,
+    { ...MENTION_ITEM, id: "reply", kind: "reply" },
+    {
+      ...MENTION_ITEM,
+      id: "other",
+      kind: "comment",
+      href: "/a/a_edit?thread=other",
+    },
+    { ...MENTION_ITEM, id: "share", kind: "share", href: "/a/a_edit" },
+  ];
+  const counts = { needsYou: 3, unreadUpdates: 4, openDecisions: 2 };
+  lastClient.setQueryData(qk.me, { ...fixtures.me, inbox: counts });
+  const key = (q: string) => [...inboxSearchKeys.lists(), q];
+  const bell = [...inboxKey, "unread"];
+  lastClient.setQueryData(bell, {
+    pages: [{ ...LEGACY_INBOX, counts, updates: items }],
+    pageParams: [null],
+  });
+  for (const q of ["", "is:unread", "type:mention", "type:reply"]) {
+    const rows = q.startsWith("type:")
+      ? items.filter((i) => q.endsWith(i.kind))
+      : items;
+    lastClient.setQueryData(
+      key(q),
+      makeSearchResponse(
+        new URL(`https://test.invalid/?scope=updates&group=page&q=${q}`),
+        rows,
+      ),
+    );
+  }
+  const resultFor = (q = "") =>
+    lastClient.getQueryData<InboxSearchResponse>(key(q));
+  const unread = () =>
+    lastClient
+      .getQueryData<{ pages: Inbox[] }>(bell)
+      ?.pages[0]?.updates.map((i) => i.id);
+  const me = () => lastClient.getQueryData<typeof fixtures.me>(qk.me)?.inbox;
+  let release: () => void = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.post(`*${R.meInboxRead}`, async ({ request }) => {
+      if ("threadId" in ((await request.json()) as object)) {
+        await pending;
+        return HttpResponse.json({ error: "failed" }, { status: 500 });
+      }
+      return HttpResponse.json({ read: 1 });
+    }),
+  );
+  const { result } = renderHook(() => useMarkArtifactUpdatesRead(), {
+    wrapper,
+  });
+  act(() =>
+    result.current.mutate({ artifactId: "a_edit", threadId: "t_edit" }),
+  );
+  await waitFor(() => expect(unread()).toEqual(["other", "share"]));
+  expect(me()).toEqual({ ...counts, unreadUpdates: 2 });
+  expect(resultFor()?.items.map((i) => i.id)).toEqual(["other", "share"]);
+  expect(resultFor("is:unread")?.groups?.[0]?.count).toBe(2);
+  expect(resultFor("type:mention")?.total).toBe(0);
+  expect(resultFor("type:reply")?.total).toBe(0);
+  await act(async () => {
+    await result.current.mutateAsync({ artifactId: "a_edit" });
+  });
+  expect(me()?.unreadUpdates).toBe(1);
+  release();
+  await waitFor(() => expect(unread()).toEqual(["m_1", "reply", "other"]));
+  expect(me()).toEqual({ ...counts, unreadUpdates: 3 });
+  expect(resultFor("is:unread")?.total).toBe(3);
+  expect(resultFor("type:mention")?.items).toEqual([MENTION_ITEM]);
+  expect(resultFor("type:reply")?.total).toBe(1);
 });
