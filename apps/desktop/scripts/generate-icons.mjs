@@ -61,180 +61,197 @@ function encodePngRgba(width, height, rgba) {
   ]);
 }
 
-function signedRoundedRect(x, y, cx, cy, hw, hh, r) {
-  const dx = Math.abs(x - cx) - (hw - r);
-  const dy = Math.abs(y - cy) - (hh - r);
-  const out = Math.hypot(Math.max(dx, 0), Math.max(dy, 0));
-  const inside = Math.min(Math.max(dx, dy), 0);
-  return out + inside - r;
-}
+// OA Desktop. The 32-unit OaMark is drawn in a 496px box with 31px
+// clear space on each side. The visible frame measures 434px.
+const INK = [21, 24, 28];
+const BLUE = [35, 80, 208];
+const CORNER = [
+  [282, 0],
+  [192, 0, 147, 0, 99, 22],
+  [65, 38, 38, 65, 22, 99],
+  [0, 147, 0, 192, 0, 282],
+];
 
-function clamp01(v) {
-  return Math.max(0, Math.min(1, v));
-}
-
-function blendPixel(rgba, idx, r, g, b, a) {
-  const sa = clamp01(a);
-  if (sa <= 0) return;
-  const da = rgba[idx + 3] / 255;
-  const outA = sa + da * (1 - sa);
-  if (outA <= 0) return;
-  rgba[idx] = Math.round((r * sa + rgba[idx] * da * (1 - sa)) / outA);
-  rgba[idx + 1] = Math.round((g * sa + rgba[idx + 1] * da * (1 - sa)) / outA);
-  rgba[idx + 2] = Math.round((b * sa + rgba[idx + 2] * da * (1 - sa)) / outA);
-  rgba[idx + 3] = Math.round(outA * 255);
-}
-
-/**
- * Renders the Open Artifacts Desktop icon: dark editorial squircle tile with
- * two crisp layered artifact cards (subtle offset back card + bright front card).
- */
-function renderAppIconRgba(size) {
-  const rgba = Buffer.alloc(size * size * 4);
-  const aa = Math.max(1 / size, 0.004);
-  for (let py = 0; py < size; py += 1) {
-    const ny = (py + 0.5) / size;
-    for (let px = 0; px < size; px += 1) {
-      const nx = (px + 0.5) / size;
-      const idx = (py * size + px) * 4;
-
-      // Outer squircle tile (#111318 -> subtle top-to-bottom depth #171a22).
-      const dTile = signedRoundedRect(nx, ny, 0.5, 0.5, 0.43, 0.43, 0.11);
-      const tileA = clamp01(0.5 - dTile / (aa * 1.4));
-      if (tileA > 0) {
-        const t = clamp01(ny);
-        const bgR = Math.round(23 - 6 * t);
-        const bgG = Math.round(26 - 7 * t);
-        const bgB = Math.round(34 - 10 * t);
-        blendPixel(rgba, idx, bgR, bgG, bgB, tileA);
-      }
-
-      // Subtle inner border ring.
-      const dRim = Math.abs(
-        signedRoundedRect(nx, ny, 0.5, 0.5, 0.415, 0.415, 0.098),
-      );
-      const rimA = clamp01(0.5 - (dRim - 0.005) / aa) * 0.16 * tileA;
-      if (rimA > 0) {
-        blendPixel(rgba, idx, 255, 255, 255, rimA);
-      }
-
-      // Back layered artifact card (shifted top-right, translucent slate-white).
-      const dBack = signedRoundedRect(nx, ny, 0.56, 0.44, 0.19, 0.22, 0.036);
-      const backA = clamp01(0.5 - dBack / aa) * 0.34;
-      if (backA > 0) {
-        blendPixel(rgba, idx, 226, 232, 240, backA);
-      }
-
-      // Front crisp artifact card (shifted bottom-left, pure warm white).
-      const dFront = signedRoundedRect(nx, ny, 0.44, 0.56, 0.19, 0.22, 0.036);
-      const frontA = clamp01(0.5 - dFront / aa);
-      if (frontA > 0) {
-        blendPixel(rgba, idx, 250, 250, 252, frontA);
-      }
-
-      // Editorial content accent lines inside front card.
-      const dLine1 = signedRoundedRect(nx, ny, 0.415, 0.495, 0.1, 0.017, 0.009);
-      const line1A = clamp01(0.5 - dLine1 / aa) * frontA;
-      if (line1A > 0) {
-        blendPixel(rgba, idx, 17, 19, 24, line1A);
-      }
-
-      const dLine2 = signedRoundedRect(
-        nx,
-        ny,
-        0.44,
-        0.565,
-        0.125,
-        0.014,
-        0.007,
-      );
-      const line2A = clamp01(0.5 - dLine2 / aa) * frontA * 0.58;
-      if (line2A > 0) {
-        blendPixel(rgba, idx, 17, 19, 24, line2A);
-      }
-
-      const dLine3 = signedRoundedRect(
-        nx,
-        ny,
-        0.405,
-        0.625,
-        0.09,
-        0.014,
-        0.007,
-      );
-      const line3A = clamp01(0.5 - dLine3 / aa) * frontA * 0.36;
-      if (line3A > 0) {
-        blendPixel(rgba, idx, 17, 19, 24, line3A);
+// Use the same corner curve for both the SVG path and the scanline mask.
+function tilePath() {
+  let d = "";
+  for (let turn = 0; turn < 4; turn++) {
+    for (let i = 0; i < CORNER.length; i++) {
+      d += i ? "C" : turn ? "L" : "M";
+      for (let j = 0; j < CORNER[i].length; j += 2) {
+        let x = CORNER[i][j] + 100,
+          y = CORNER[i][j + 1] + 100;
+        for (let k = 0; k < turn; k++) [x, y] = [y, 1024 - x];
+        d += `${x} ${y} `;
       }
     }
   }
-  return rgba;
+  return `${d}Z`;
 }
 
-/**
- * Renders the crisp geometric tray glyph (monochrome black+alpha for macOS Template
- * image, or dark-with-light-fill for Windows system tray).
- */
-function renderTrayIconRgba(size, { template }) {
-  const rgba = Buffer.alloc(size * size * 4);
-  const aa = Math.max(1 / size, 0.018);
-  for (let py = 0; py < size; py += 1) {
-    const ny = (py + 0.5) / size;
-    for (let px = 0; px < size; px += 1) {
-      const nx = (px + 0.5) / size;
-      const idx = (py * size + px) * 4;
+const APP_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Open Artifacts">
+  <title>Open Artifacts</title>
+  <defs>
+    <linearGradient id="face" gradientUnits="userSpaceOnUse" x1="331.38" y1="15.76" x2="692.62" y2="1008.24">
+      <stop stop-color="#fff"/><stop offset=".58" stop-color="#F2F4F8"/><stop offset="1" stop-color="#E7ECF5"/>
+    </linearGradient>
+    <filter id="dock" x="-14%" y="-14%" width="128%" height="128%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="12" stdDeviation="13" flood-color="#000" flood-opacity=".18"/>
+    </filter>
+    <filter id="lift" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="14" stdDeviation="25" flood-color="#000" flood-opacity=".1"/>
+    </filter>
+  </defs>
+  <path fill="url(#face)" filter="url(#dock)" d="${tilePath()}"/>
+  <g filter="url(#lift)">
+    <g transform="translate(264 264) scale(15.5)">
+      <path fill="#15181C" d="M22 2H5a3 3 0 0 0-3 3v17l4 4V6h20zM10 30h17a3 3 0 0 0 3-3V10l-4-4v20H6z"/>
+      <path fill="#2350D0" d="M22 2h5a3 3 0 0 1 3 3v5zM2 22v5a3 3 0 0 0 3 3h5zM12 10h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"/>
+    </g>
+  </g>
+</svg>
+`;
 
-      // Back offset card outline.
-      const dBackOuter = signedRoundedRect(
-        nx,
-        ny,
-        0.59,
-        0.41,
-        0.25,
-        0.29,
-        0.07,
+function tileInsets(size, scale, samples) {
+  const edge = new Float64Array(size * samples);
+  const inset = (size - 824 * scale) / 2;
+  for (let i = 0; i < edge.length; i++) {
+    const y = (Math.min(i, edge.length - 1 - i) + 0.5) / samples;
+    const target = (y - inset) / scale;
+    if (target < 0) {
+      edge[i] = size;
+      continue;
+    }
+    if (target >= 282) {
+      edge[i] = inset;
+      continue;
+    }
+    let j = 1;
+    while (target > CORNER[j][5]) j++;
+    const seg = CORNER[j];
+    const value = (axis, t) => {
+      const u = 1 - t;
+      return (
+        u * u * u * CORNER[j - 1].at(axis - 2) +
+        3 * u * u * t * seg[axis] +
+        3 * u * t * t * seg[axis + 2] +
+        t * t * t * seg[axis + 4]
       );
-      const dBackInner = signedRoundedRect(
-        nx,
-        ny,
-        0.59,
-        0.41,
-        0.17,
-        0.21,
-        0.03,
-      );
-      const backRingA =
-        clamp01(0.5 - dBackOuter / aa) * (1 - clamp01(0.5 - dBackInner / aa));
+    };
+    let lo = 0,
+      hi = 1;
+    for (let n = 0; n < 24; n++) {
+      const mid = (lo + hi) / 2;
+      if (value(1, mid) < target) lo = mid;
+      else hi = mid;
+    }
+    edge[i] = inset + scale * value(0, (lo + hi) / 2);
+  }
+  return edge;
+}
 
-      // Front solid card.
-      const dFront = signedRoundedRect(nx, ny, 0.41, 0.59, 0.25, 0.29, 0.07);
-      const frontA = clamp01(0.5 - dFront / aa);
-      const dHole = signedRoundedRect(nx, ny, 0.41, 0.59, 0.12, 0.14, 0.03);
-      const holeA = clamp01(0.5 - dHole / aa);
-
-      if (template) {
-        // macOS template image: pure black (#000000) with alpha mask only.
-        const alpha = Math.max(backRingA * 0.72, frontA * (1 - holeA * 0.85));
-        if (alpha > 0) {
-          blendPixel(rgba, idx, 0, 0, 0, alpha);
-        }
-      } else {
-        // Windows 11 system tray: crisp dark tile + white geometric mark.
-        const dTile = signedRoundedRect(nx, ny, 0.5, 0.5, 0.45, 0.45, 0.12);
-        const tileA = clamp01(0.5 - dTile / aa);
-        if (tileA > 0) {
-          blendPixel(rgba, idx, 17, 19, 24, tileA);
-        }
-        if (backRingA > 0) {
-          blendPixel(rgba, idx, 203, 213, 225, backRingA * 0.78);
-        }
-        if (frontA > 0) {
-          blendPixel(rgba, idx, 250, 250, 252, frontA);
+// Three separable box passes approximate the two soft shadows in icon.svg.
+function shadow(mask, size, sigma, dy) {
+  let source = mask.slice(),
+    dest = new Float32Array(mask.length);
+  for (const radius of [sigma - 1, sigma - 1, sigma]) {
+    const r = Math.max(0, Math.round(radius));
+    for (let axis = 0; axis < 2; axis++) {
+      for (let y = 0; y < size; y++) {
+        let sum = 0;
+        for (let x = -r; x < size; x++) {
+          if (x + r < size) sum += source[y * size + x + r];
+          if (x > r) sum -= source[y * size + x - r - 1];
+          if (x >= 0) dest[x * size + y] = sum / (2 * r + 1);
         }
       }
+      [source, dest] = [dest, source];
     }
   }
-  return rgba;
+  return (i) => source[i - Math.round(dy) * size] || 0;
+}
+
+function inside(x, y, half, radius) {
+  if (x >= half || y >= half) return false;
+  const a = Math.max(0, x - half + radius),
+    b = Math.max(0, y - half + radius);
+  return a * a + b * b <= radius * radius;
+}
+
+function render(size, kind) {
+  const template = kind === "template",
+    mac = kind === "dock";
+  const scale = mac ? 1 : (size * 0.875) / 824;
+  // Small marks follow favicon.svg. Hint rails and counters at 16-32px.
+  const small = !mac && size <= 32;
+  const span = mac
+    ? 434
+    : template
+      ? (size * 8) / 9
+      : small
+        ? Math.round(size * 0.3125) * 2
+        : Math.round(size * 0.25) * 2;
+  const half = span / 2;
+  const rail = small ? Math.round((span * 3) / 16) : span / 7;
+  const mid = small ? Math.round((span * 3) / 16) : (span * 3) / 14;
+  const radius = small ? (span * 2.5) / 16 : (span * 3) / 28;
+  const midRadius = small ? span / 16 : span / 14;
+  const samples = size >= 128 ? 4 : 8;
+  const face = new Float32Array(size * size),
+    mark = face.slice(),
+    accent = face.slice();
+  const edge = template ? null : tileInsets(size, scale, samples);
+  const weight = 1 / (samples * samples);
+  for (let sy = 0; sy < size * samples; sy++) {
+    const y = (sy + 0.5) / samples - size / 2;
+    const ay = Math.abs(y);
+    for (let sx = 0; sx < size * samples; sx++) {
+      const x = (sx + 0.5) / samples - size / 2;
+      const ax = Math.abs(x);
+      const i = Math.floor(sy / samples) * size + Math.floor(sx / samples);
+      if (edge && ax <= size / 2 - edge[sy]) face[i] += weight;
+      const center = inside(ax, ay, mid, midRadius);
+      const frame =
+        (ax >= half - rail || ay >= half - rail) &&
+        inside(ax, ay, half, radius);
+      if (!frame && !center) continue;
+      mark[i] += weight;
+      if (center || Math.abs(x - y) >= span - 2 * rail) accent[i] += weight;
+    }
+  }
+  const shade = template ? null : shadow(face, size, 13 * scale, 12 * scale);
+  const lift = mac ? shadow(mark, size, 25, 14) : () => 0;
+  const rgba = Buffer.alloc(size * size * 4);
+  const sin = Math.sin(Math.PI / 9),
+    cos = Math.cos(Math.PI / 9);
+  for (let i = 0; i < mark.length; i++) {
+    if (template) {
+      rgba[4 * i + 3] = Math.round(255 * mark[i]);
+      continue;
+    }
+    const alpha = face[i] + (1 - face[i]) * 0.18 * shade(i);
+    if (alpha < 0.5 / 255) continue;
+    const x = (i % size) + 0.5 - size / 2,
+      y = Math.floor(i / size) + 0.5 - size / 2;
+    const t = Math.max(
+      0,
+      Math.min(1, 0.5 + (x * sin + y * cos) / (824 * scale * (sin + cos))),
+    );
+    const bg = ((1 - mark[i]) * face[i] * (1 - 0.1 * lift(i))) / alpha;
+    for (let c = 0; c < 3; c++) {
+      const m = [242, 244, 248][c],
+        e = [231, 236, 245][c];
+      const v =
+        t < 0.58
+          ? 255 + ((m - 255) * t) / 0.58
+          : m + ((e - m) * (t - 0.58)) / 0.42;
+      rgba[4 * i + c] = Math.round(
+        bg * v + (mark[i] - accent[i]) * INK[c] + accent[i] * BLUE[c],
+      );
+    }
+    rgba[4 * i + 3] = Math.round(255 * alpha);
+  }
+  return encodePngRgba(size, size, rgba);
 }
 
 function encodeIco(pngBuffers, sizes) {
@@ -265,65 +282,30 @@ function encodeIco(pngBuffers, sizes) {
   return Buffer.concat([header, ...entries, ...pngBuffers]);
 }
 
-const APP_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
-  <title>Open Artifacts</title>
-  <defs>
-    <linearGradient id="oa-bg" x1="512" y1="72" x2="512" y2="952" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#171A22"/>
-      <stop offset="1" stop-color="#111318"/>
-    </linearGradient>
-  </defs>
-  <rect x="72" y="72" width="880" height="880" rx="196" fill="url(#oa-bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="10"/>
-  <rect x="378" y="226" width="390" height="450" rx="52" fill="#E2E8F0" fill-opacity="0.34"/>
-  <rect x="256" y="348" width="390" height="450" rx="52" fill="#FAFAFC"/>
-  <rect x="322" y="490" width="206" height="34" rx="17" fill="#111318"/>
-  <rect x="322" y="564" width="256" height="28" rx="14" fill="#111318" fill-opacity="0.58"/>
-  <rect x="322" y="626" width="184" height="28" rx="14" fill="#111318" fill-opacity="0.36"/>
-</svg>
-`;
-
 export function generateDesktopIcons(rootDir = DESKTOP_ROOT) {
   const trayDir = join(rootDir, "resources", "icons");
   const packDir = join(rootDir, "packaging", "icons");
   mkdirSync(trayDir, { recursive: true });
   mkdirSync(packDir, { recursive: true });
 
-  const tray1x = encodePngRgba(
-    18,
-    18,
-    renderTrayIconRgba(18, { template: true }),
+  writeFileSync(join(trayDir, "tray-iconTemplate.png"), render(18, "template"));
+  writeFileSync(
+    join(trayDir, "tray-iconTemplate@2x.png"),
+    render(36, "template"),
   );
-  const tray2x = encodePngRgba(
-    36,
-    36,
-    renderTrayIconRgba(36, { template: true }),
-  );
-  const trayWin = encodePngRgba(
-    32,
-    32,
-    renderTrayIconRgba(32, { template: false }),
-  );
-
-  writeFileSync(join(trayDir, "tray-iconTemplate.png"), tray1x);
-  writeFileSync(join(trayDir, "tray-iconTemplate@2x.png"), tray2x);
-  writeFileSync(join(trayDir, "tray-icon.png"), trayWin);
-
-  const appPng512 = encodePngRgba(512, 512, renderAppIconRgba(512));
-  writeFileSync(join(packDir, "icon.png"), appPng512);
+  writeFileSync(join(trayDir, "tray-icon.png"), render(32, "windows"));
+  writeFileSync(join(packDir, "icon.png"), render(1024, "dock"));
   writeFileSync(join(packDir, "icon.svg"), APP_ICON_SVG, "utf8");
-
-  const icoSizes = [16, 32, 48, 256];
-  const icoPngs = icoSizes.map((sz) =>
-    encodePngRgba(sz, sz, renderAppIconRgba(sz)),
+  const sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
+  writeFileSync(
+    join(packDir, "icon.ico"),
+    encodeIco(
+      sizes.map((sz) => render(sz, "windows")),
+      sizes,
+    ),
   );
-  writeFileSync(join(packDir, "icon.ico"), encodeIco(icoPngs, icoSizes));
-
-  return {
-    trayDir,
-    packDir,
-  };
+  return { trayDir, packDir };
 }
-
 const isEntrypoint =
   process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
