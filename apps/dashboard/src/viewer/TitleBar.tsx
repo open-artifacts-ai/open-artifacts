@@ -206,6 +206,12 @@ const TITLE_TIP_CLASS = "max-w-[min(480px,calc(100vw-32px))] break-words";
 /** #4250: while editing, drop truncate (overflow: hidden) so focus ring and borders never clip, and keep a 180px floor so the input never shrinks under sibling pills. */
 const H1_EDITING =
   "flex min-w-[180px] flex-1 max-w-[480px] items-center py-0.5 text-[length:var(--oa-text-xl)] leading-tight font-semibold";
+/** #4589: the phone bar's title, at the bar's 14.5px, filling the row between Back and the publisher. */
+const H1_COMPACT =
+  "min-w-0 flex-1 truncate text-[length:14.5px] font-semibold leading-tight";
+/** #4589: editing in the phone bar takes the whole title row; the input stays 16px (36px tall) so iOS does not zoom, and -my-0.5 keeps the 32px row from growing. */
+const H1_COMPACT_EDITING =
+  "-my-0.5 flex min-w-0 flex-1 items-center text-[length:14.5px] leading-tight font-semibold";
 
 function TitleTooltip({
   title,
@@ -248,12 +254,15 @@ export function EditableTitle({
   onEditingChange,
   fresh = false,
   onFreshEnter,
+  compact = false,
 }: {
   artifact: ArtifactSummary;
   editing: boolean;
   onEditingChange: (editing: boolean) => void;
   fresh?: boolean;
   onFreshEnter?: () => void;
+  /** #4589: the phone bar's size: 14.5px text and a 32px tap target (a button centers its text, so h-8 keeps it level). */
+  compact?: boolean;
 }) {
   const patch = usePatchArtifact(artifact.id);
   const [draft, setDraft] = useState(fresh ? artifact.title : "");
@@ -323,7 +332,7 @@ export function EditableTitle({
 
   if (!editing)
     return (
-      <h1 className={H1}>
+      <h1 className={compact ? H1_COMPACT : H1}>
         <TitleTooltip
           title={artifact.title}
           editable
@@ -335,7 +344,7 @@ export function EditableTitle({
             ref={button}
             type="button"
             data-rename-title=""
-            className="block max-w-full cursor-text truncate border-0 bg-transparent p-0 [font:inherit] underline-offset-[3px] hover:underline hover:decoration-dotted focus-visible:rounded-sm focus-visible:underline focus-visible:decoration-dotted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
+            className={`block max-w-full cursor-text truncate border-0 bg-transparent p-0 ${compact ? "h-8" : ""} [font:inherit] underline-offset-[3px] hover:underline hover:decoration-dotted focus-visible:rounded-sm focus-visible:underline focus-visible:decoration-dotted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring`}
             onClick={() => {
               done.current = false;
               dirty.current = false;
@@ -350,10 +359,10 @@ export function EditableTitle({
       </h1>
     );
   return (
-    <h1 className={H1_EDITING}>
+    <h1 className={compact ? H1_COMPACT_EDITING : H1_EDITING}>
       <Input
         ref={inputRef}
-        className="oa-vt-input h-8 w-full max-w-[480px] min-w-0 text-[length:var(--oa-text-lg)]"
+        className={`oa-vt-input h-8 w-full min-w-0 ${compact ? "" : "max-w-[480px] "}text-[length:var(--oa-text-lg)]`}
         aria-label="Title"
         value={draft}
         maxLength={TITLE_MAX}
