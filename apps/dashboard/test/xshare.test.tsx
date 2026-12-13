@@ -73,12 +73,21 @@ const list = (...items: Incoming[]) =>
   HttpResponse.json({ items, cursor: null });
 const click = async (name: string) =>
   fireEvent.click(await screen.findByRole("button", { name }));
-function flags(on = true, outside = true, v2 = true) {
+const homeUrl = "https://signup.open-artifacts-staging.app/sharing";
+function flags(
+  on = true,
+  outside = true,
+  v2 = true,
+  home: { hosted: boolean; sharingHomeUrl?: string } = {
+    hosted: true,
+    sharingHomeUrl: homeUrl,
+  },
+) {
   server.use(
     http.get(`*${R.me}`, () =>
       HttpResponse.json({
         ...fixtures.me,
-        instance: { ...fixtures.me.instance, outsideSharing: outside },
+        instance: { ...fixtures.me.instance, outsideSharing: outside, ...home },
         flags: {
           ...fixtures.me.flags,
           "sharing.cross_instance": on,
@@ -276,10 +285,6 @@ it("revokes a saved preference after retry", async () => {
     http.delete(`${network}/${row.id}`, () => (++tries === 1 ? error() : ok())),
   );
   mount("/settings/profile");
-  expect(await screen.findByText("Manage sharing home")).toHaveAttribute(
-    "href",
-    "https://signup.open-artifacts.app/sharing",
-  );
   await click("Revoke");
   await screen.findByText("Couldn’t revoke permission.");
   await click("Retry");
@@ -292,6 +297,46 @@ const move = {
 };
 const hash =
   "#installId=iaaaaaaaaaaa&generation=1&appHost=acme.open-artifacts.app";
+it("uses the advertised sharing home URL even when the instance host differs", async () => {
+  mount("/settings/profile");
+  expect(
+    await screen.findByRole("link", { name: "Manage sharing home" }),
+  ).toHaveAttribute("href", homeUrl);
+});
+it.each([{ hosted: true }, { hosted: false, sharingHomeUrl: homeUrl }])(
+  "hides the home card without a hosted capability and keeps network settings (hosted $hosted)",
+  async (home) => {
+    flags(true, true, true, home);
+    mount("/settings/profile");
+    await screen.findByText(/No remote sharers/);
+    expect(
+      screen.queryByText("Where shares from other instances land"),
+    ).toBeNull();
+    expect(screen.queryByText("Manage sharing home")).toBeNull();
+  },
+);
+it.each(["fragment", "reauth"])(
+  "ignores a pending %s move without a home endpoint",
+  async (source) => {
+    flags(true, true, true, { hosted: true });
+    const path = `/settings/profile${source === "fragment" ? hash : ""}`;
+    if (source === "reauth")
+      sessionStorage.setItem(
+        "oa.sharing.confirm",
+        JSON.stringify({
+          move,
+          uid: fixtures.me.user.id,
+          until: Date.now() + 60000,
+        }),
+      );
+    history.replaceState(null, "", path);
+    mount(path);
+    await screen.findByText(/No remote sharers/);
+    expect(screen.queryByText("Confirm move")).toBeNull();
+    expect(screen.queryByText("Manage sharing home")).toBeNull();
+    expect(seen.some((u) => u.pathname === `${base}/home/confirm`)).toBe(false);
+  },
+);
 it("validates the requested destination and binds reauthentication to a user and expiry", () => {
   expect(readMove("a", hash)).toEqual(move);
   expect(readMove("a", `${hash}/other`)).toBeNull();
@@ -324,7 +369,7 @@ it("does not confirm on navigation, and returns to signup only after acknowledge
   await click("Retry");
   expect(await screen.findByText("Return to signup")).toHaveAttribute(
     "href",
-    "https://signup.open-artifacts.app/sharing#finish",
+    `${homeUrl}#finish`,
   );
   expect(posts).toEqual([move, move]);
   expect(location.hash).toBe("");

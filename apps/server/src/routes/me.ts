@@ -75,6 +75,7 @@ import { instanceUpdate, RELEASE_KEY } from "../services/release.js";
 import { directoryMode, mySharedSpaces, spacesOn } from "../services/spaces.js";
 import { listTeammates } from "../services/teammates.js";
 import { getProfile, type Profile, setDisplayName } from "../services/users.js";
+import { sharingHome } from "../services/xshare-in.js";
 import type { AppType } from "./index.js";
 
 /**
@@ -271,6 +272,10 @@ async function toMe(
     me.instance.outsideSharing = kv.has(OUTSIDE_SHARING_KEY)
       ? kv.get(OUTSIDE_SHARING_KEY) === "true"
       : await outsideSharingOn(c.env);
+    if (me.instance.outsideSharing && interactiveSession(c)) {
+      const home = await sharingHome(c.env, user.id, execCtx(c));
+      if (home) me.instance.sharingHomeUrl = home.url;
+    }
   }
   // Hosted: the billing plan's tier when there is one (the same tier as
   // Me.instance.billing.tier; null for free, which has no Tier), else the
