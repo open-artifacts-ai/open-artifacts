@@ -2395,6 +2395,7 @@ export const desktopAuthCodes = sqliteTable(
     createdAt: integer("created_at").notNull(),
     expiresAt: integer("expires_at").notNull(),
     sessionMeta: text("session_meta"),
+    client: text("client"),
   },
   (t) => [
     index("desktop_auth_codes_expires").on(t.expiresAt),
