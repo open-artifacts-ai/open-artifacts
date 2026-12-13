@@ -68,6 +68,7 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     async (zone) => {
       const loads: string[] = [];
       const changes: boolean[] = [];
+      const external: string[] = [];
       let offline = true;
       let failed!: () => void;
       const failure = new Promise<void>((resolve) => {
@@ -78,7 +79,7 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
         allowedInstanceOrigins: ["https://artifacts.example.com"],
         localPreviewOrigin: "http://127.0.0.1:49152",
         deferHomeLoad: true,
-        openExternal: () => {},
+        openExternal: (url) => external.push(url),
         onLoadStateChanged: () => {
           changes.push(Boolean(mgr.listTabs()[1]?.loadFailed));
           failed();
@@ -97,10 +98,19 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
           : mgr.openLocalPreview("http://127.0.0.1:49152/preview.html");
       await failure;
       expect(changes).toEqual([true]);
+      expect(mgr.listTabs()[1]?.loadError).toEqual({
+        url: tab.url,
+        code: "ERR_CONNECTION_REFUSED",
+      });
+      expect(mgr.openExternally("unknown")).toBe(false);
+      expect(mgr.openExternally(tab.id)).toBe(zone === "server");
+      expect(external).toEqual(zone === "server" ? [tab.url] : []);
       expect(await mgr.retryTab("unknown")).toBe(false);
       offline = false;
       expect(await mgr.retryTab(tab.id)).toBe(true);
       expect(changes).toEqual([true, false]);
+      expect(mgr.listTabs()[1]?.loadError).toBeUndefined();
+      expect(mgr.openExternally(tab.id)).toBe(false);
       expect(loads).toEqual([tab.url, tab.url]);
       expect(await mgr.retryTab(tab.id)).toBe(false);
     },

@@ -596,6 +596,14 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         for (const result of results)
           expect(result).toEqual({
             signedIn: state === "valid",
+            ...(state === "unreachable"
+              ? {
+                  loadError: {
+                    url: `${instanceOrigin}/`,
+                    code: "ERR_CONNECTION_REFUSED",
+                  },
+                }
+              : {}),
             ...(state === "unreachable" || state === "expired"
               ? { issue: state }
               : state === "denied"
@@ -619,6 +627,15 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           state === "valid" || state === "unreachable" ? 1 : 0,
         );
         if (state === "denied") {
+          expect(
+            await mock.ipcHandlers.get("auth:retry")?.(
+              {
+                sender: mock.webContentsObj,
+                senderFrame: { url: "app://desktop/", isMainFrame: true },
+              },
+              {},
+            ),
+          ).toEqual({ ok: false, needsRelaunch: true });
           denied = false;
           expect(
             await mock.ipcHandlers.get("auth:retry")?.(
@@ -665,7 +682,10 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           );
           expect(await status()).toEqual({ signedIn: true, instanceOrigin });
           events.get("render-process-gone")?.({}, { reason: "crashed" });
-          expect(await status()).toMatchObject({ issue: "unreachable" });
+          expect(await status()).toMatchObject({
+            issue: "unreachable",
+            loadError: { code: "RENDER_PROCESS_GONE" },
+          });
           events.get("did-navigate")?.({}, `${instanceOrigin}/auth/login`);
           expect(await status()).toEqual({
             signedIn: false,

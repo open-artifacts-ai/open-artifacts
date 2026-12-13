@@ -894,4 +894,31 @@ describe("a device follows the token it registered with (#4579)", () => {
     expect((await drain(ON(), u.userId, T0)).sent).toBe(1);
     expect(toApns(sent)).toHaveLength(1);
   });
+
+  it("a late DELETE from the old token can't remove the newer enrollment (#4604)", async () => {
+    const { u, pat, b, id } = await withToken();
+    const patB = await createPat(env as unknown as Env, u.userId, "ios-b");
+    expect((await register(patB.token, b)).status).toBe(201);
+    expect(await tokenIdOf(b.deviceToken)).toBe(patB.id);
+    const late = await call(pat.token, `${R.meApnsDevices}/${id}`, {
+      method: "DELETE",
+    });
+    expect(late.status).toBe(404);
+    expect(await listIds(u.cookie)).toEqual([id]);
+    expect(await tokenIdOf(b.deviceToken)).toBe(patB.id);
+    const own = await call(patB.token, `${R.meApnsDevices}/${id}`, {
+      method: "DELETE",
+    });
+    expect(own.status).toBe(204);
+    expect(await listIds(u.cookie)).toEqual([]);
+  });
+
+  it("a browser DELETE removes the row whatever its token_id (#4604)", async () => {
+    const { u, id } = await withToken();
+    const del = await call(u.cookie, `${R.meApnsDevices}/${id}`, {
+      method: "DELETE",
+    });
+    expect(del.status).toBe(204);
+    expect(await listIds(u.cookie)).toEqual([]);
+  });
 });
