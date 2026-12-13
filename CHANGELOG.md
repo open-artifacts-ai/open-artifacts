@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.471.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.471.1...v0.471.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **bus:** batch Codex process checks and stop macOS liveness churn ([#4625](https://github.com/open-artifacts-ai/open-artifacts/issues/4625)) ([56f8fa9](https://github.com/open-artifacts-ai/open-artifacts/commit/56f8fa940a9bc05c7602649b9468664d8eed317f))
+
+## [0.471.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.471.0...v0.471.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **desktop:** roll back cancelled Home sign-in and retry transient restores ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4601](https://github.com/open-artifacts-ai/open-artifacts/issues/4601)) ([4018582](https://github.com/open-artifacts-ai/open-artifacts/commit/401858250e8fc45f8b17143d8aa7769ff7352ffd))
+* **ios:** accept speech permission results off the main actor ([#4616](https://github.com/open-artifacts-ai/open-artifacts/issues/4616)) ([33dfd2b](https://github.com/open-artifacts-ai/open-artifacts/commit/33dfd2b24b0d801c2b9138d990a941992752d10f))
+* **ios:** bundle approved default, dark and tinted iPhone icons ([#4612](https://github.com/open-artifacts-ai/open-artifacts/issues/4612)) ([b8d714d](https://github.com/open-artifacts-ai/open-artifacts/commit/b8d714d5fa2b23d4b25c7207e238542e494e8600))
+
 ## [0.471.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.470.3...v0.471.0) (2026-12-13)
 
 

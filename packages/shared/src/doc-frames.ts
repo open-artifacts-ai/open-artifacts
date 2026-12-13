@@ -30,3 +30,20 @@ export type DocRestoredFrame = {
 };
 
 export type DocRoomTextFrame = DocSavedFrame | DocRestoredFrame;
+
+/**
+ * GET R.docState (#4270): the largest state vector, in bytes before base64url,
+ * the `sv` query parameter takes. A caller whose state vector is larger leaves
+ * `sv` out and reads the whole state.
+ */
+export const DOC_STATE_SV_MAX_BYTES = 8 * 1024;
+
+/** GET R.docState (#4270): the response headers that describe the doc. */
+export const DOC_STATE_HEADERS = {
+  /** The artifact's current saved version (the state may hold newer edits). */
+  version: "X-OA-Doc-Version",
+  /** Bytes of Yjs state the room stores, counted against the cap. */
+  bytes: "X-OA-Doc-Bytes",
+  /** The cap on a doc's stored Yjs state, in bytes. */
+  cap: "X-OA-Doc-Cap",
+} as const;

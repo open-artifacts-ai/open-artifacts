@@ -89,7 +89,9 @@ export async function main(
   )
     markLive(fileURLToPath(import.meta.url), ctx.home);
   // A moved home no harness config points at gets `login --home` hints (#2425).
-  ctx.copy = copyFor(ctx);
+  // SessionStart prints only hook JSON. In a moved home copyFor would scan
+  // all installed adapters before the hook's timeout even starts.
+  if (cmd.cmd !== "rules") ctx.copy = copyFor(ctx);
   // Only commands whose text goes to a person's terminal print oa-bus. The
   // daemon writes daemon.log, and mcp, mcp-proxy and mcp-proof write to an
   // agent's MCP stderr, so they keep npx. An install prints npx until its shim
