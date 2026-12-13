@@ -131,12 +131,15 @@ export async function removeApnsDevice(
   env: Env,
   userId: string,
   id: string,
+  tokenId: string | null = null,
 ): Promise<boolean> {
+  // A PAT caller removes only a row it enrolled (or an unattributed one), so a
+  // late sign-out from an old token can't delete a newer token's enrollment.
   const r = await stmt(
     env.DB,
-    "delete from apns_devices where id = ?1 and user_id = ?2",
+    "delete from apns_devices where id = ?1 and user_id = ?2 and (?3 is null or token_id is null or token_id = ?3)",
   )
-    .bind(id, userId)
+    .bind(id, userId, tokenId)
     .run();
   return (r.meta.changes ?? 0) > 0;
 }

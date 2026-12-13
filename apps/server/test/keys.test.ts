@@ -56,6 +56,7 @@ describe("deriveKey", () => {
       "oa:content-url",
       "oa:upload",
       "oa:pdf-export",
+      "oa:xshare-frame",
       "oa:directory-token",
     ]);
   });
@@ -95,6 +96,7 @@ describe("deriveKey", () => {
       "oa:content-url",
       "oa:upload",
       "oa:pdf-export",
+      "oa:xshare-frame",
     ]);
     for (const l of CONTENT_KEY_LABELS)
       await expect(

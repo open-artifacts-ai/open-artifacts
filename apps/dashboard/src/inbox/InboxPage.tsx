@@ -35,13 +35,10 @@ const BADGE =
 export { askerLabel } from "./askerLabel";
 
 /** Open asks addressed to the caller, deduplicated and sorted newest first. */
-export function waitingOnMeAsks(
-  needsYou: readonly InboxItem[],
-  later: readonly InboxItem[],
-): InboxItem[] {
+export function waitingOnMeAsks(needsYou: readonly InboxItem[]): InboxItem[] {
   const seen = new Set<string>();
   const out: InboxItem[] = [];
-  for (const x of [...needsYou, ...later]) {
+  for (const x of needsYou) {
     if (x.kind !== "ask" || seen.has(x.id)) continue;
     seen.add(x.id);
     out.push(x);
@@ -119,7 +116,7 @@ function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
 
   const inbox = list.inbox;
   const openAsks = useMemo(
-    () => (inbox ? waitingOnMeAsks(inbox.needsYou, inbox.later) : []),
+    () => (inbox ? waitingOnMeAsks(inbox.needsYou) : []),
     [inbox],
   );
   const updates = useMemo(

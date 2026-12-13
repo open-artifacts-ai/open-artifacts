@@ -673,11 +673,13 @@ export async function bootElectronDesktop(
         onLoadFailure: (handler) => {
           view.webContents.on(
             "did-fail-load",
-            (_event, code, _description, _url, mainFrame) => {
-              if (mainFrame && code !== -3) handler();
+            (_event, code, description, _url, mainFrame) => {
+              if (mainFrame && code !== -3) handler(String(description));
             },
           );
-          view.webContents.on("render-process-gone", handler);
+          view.webContents.on("render-process-gone", () =>
+            handler("RENDER_PROCESS_GONE"),
+          );
         },
         onNavigation: (handler) => {
           view.webContents.on("did-navigate", (_event, url) =>
