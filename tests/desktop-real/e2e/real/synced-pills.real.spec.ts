@@ -2,13 +2,25 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import type { WorkspaceBridge } from "../../../../packages/desktop-core/src/workspace.ts";
 import { applyVariant, launchDesktop, signIn, workspaceView } from "./app.ts";
 import { VARIANTS } from "./matrix.ts";
 import { openBrowserLeg } from "./session.ts";
 import { resolveTarget } from "./target.ts";
 
-type WorkspaceWindow = Window & { oaDesktop: WorkspaceBridge };
+interface WorkspaceWindow {
+  oaDesktop: {
+    readonly isDesktop: true;
+    pickAndAddFolder(): Promise<void>;
+    getDesktopSidebarState(): Promise<{
+      folders: {
+        id: string;
+        name: string;
+        status: string;
+        syncedArtifactIds?: readonly string[];
+      }[];
+    }>;
+  };
+}
 
 test("P56 · only active Desktop bindings mark Library items and live Docs", async ({
   browser,
