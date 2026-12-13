@@ -35,6 +35,75 @@ const STATIC_MAC_APP_PATHS: Readonly<Partial<Record<ConnectorId, string>>> = {
   antigravity: "/Applications/Antigravity.app",
 };
 
+/**
+ * How one AI app spells a remote (URL) MCP server in its own config file.
+ * `write` is null when the file cannot hold a URL server at all.
+ */
+interface RemoteEntryRule {
+  readonly write: ((url: string) => Record<string, unknown>) | null;
+  /** An entry already in the file is one the app loads as a URL server. */
+  readonly loads: (entry: Record<string, unknown>) => boolean;
+}
+
+const hasUrl = (entry: Record<string, unknown>): boolean =>
+  typeof entry.url === "string";
+
+/**
+ * Checked against the apps themselves (their CLIs and shipped code):
+ * - Claude Desktop skips a URL entry ("need a command, not a URL").
+ * - Claude Code skips a url that has no type; `claude mcp add --transport http`
+ *   writes `{ type: "http", url }`.
+ * - VS Code's schema is `{ type: "http", url }`; it also loads a bare url.
+ * - Codex: `codex mcp add --url` writes `url = "..."`.
+ * - Antigravity: `agy mcp add` writes `{ serverUrl }`; it also loads `url`.
+ * Not checked against the app: Cursor, which gets the `{ url }` this project
+ * already hands out for it (packages/shared/src/agent-clients.ts).
+ */
+const REMOTE_ENTRY_RULES: Readonly<
+  Partial<Record<ConnectorId, RemoteEntryRule>>
+> = {
+  "claude-desktop": { write: null, loads: () => false },
+  "claude-code": {
+    write: (url) => ({ type: "http", url }),
+    loads: (entry) => hasUrl(entry) && typeof entry.type === "string",
+  },
+  vscode: { write: (url) => ({ type: "http", url }), loads: hasUrl },
+  cursor: { write: (url) => ({ url }), loads: hasUrl },
+  codex: { write: (url) => ({ url }), loads: hasUrl },
+  antigravity: {
+    write: (url) => ({ serverUrl: url }),
+    loads: (entry) => typeof entry.serverUrl === "string" || hasUrl(entry),
+  },
+};
+
+/**
+ * Turns the host's entry into the one this app's config file accepts. A
+ * `{ url }` entry is the remote form and is respelled per app; an entry that
+ * starts a command is the same in every app and passes through. Returns null
+ * when the app's file cannot hold the entry.
+ */
+function entryForConnector(
+  id: ConnectorId,
+  entry: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const rule = REMOTE_ENTRY_RULES[id];
+  if (!rule || typeof entry.url !== "string" || entry.command !== undefined) {
+    return entry;
+  }
+  if (!rule.write) return null;
+  const { url, type: _type, serverUrl: _serverUrl, ...rest } = entry;
+  return { ...rule.write(url), ...rest };
+}
+
+/** The app would load this entry of its config file, not skip it. */
+function connectorLoadsEntry(id: ConnectorId, value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const entry = value as Record<string, unknown>;
+  if (typeof entry.command === "string") return true;
+  const rule = REMOTE_ENTRY_RULES[id];
+  return rule ? rule.loads(entry) : hasUrl(entry);
+}
+
 export interface DetectedConnector {
   readonly id: ConnectorId;
   readonly displayName: string;
@@ -63,6 +132,11 @@ export interface ConnectConnectorOptions {
   platform?: NodeJS.Platform;
   env: ConnectorPathEnv;
   serverName?: string;
+  /**
+   * The server to add. Pass `{ url }` for the workspace's remote `/mcp`
+   * endpoint: each app gets it in its own spelling, and an app whose file
+   * takes no URL server fails without a write.
+   */
   entry: Record<string, unknown>;
   verifyHandshake: (
     id: ConnectorId,
@@ -901,7 +975,11 @@ function hasConfiguredServerEntry(
       section !== null &&
       typeof section === "object" &&
       !Array.isArray(section) &&
-      Object.hasOwn(section, serverName)
+      Object.hasOwn(section, serverName) &&
+      connectorLoadsEntry(
+        def.id,
+        (section as Record<string, unknown>)[serverName],
+      )
     );
   }
   if (
@@ -919,7 +997,11 @@ function hasConfiguredServerEntry(
       section !== null &&
       typeof section === "object" &&
       !Array.isArray(section) &&
-      Object.hasOwn(section, serverName)
+      Object.hasOwn(section, serverName) &&
+      connectorLoadsEntry(
+        def.id,
+        (section as Record<string, unknown>)[serverName],
+      )
     );
   }
   return false;
@@ -1069,7 +1151,20 @@ export async function connectConnector(
   const serverName = opts.serverName ?? "open-artifacts";
   const def = findConnectorDef(id);
   const configPath = resolveConnectorConfigPath(id, platform, opts.env);
-  const manualSnippet = buildManualSnippet(def, serverName, opts.entry);
+  const entry = entryForConnector(id, opts.entry);
+  if (entry === null) {
+    // Nothing is written, so there is no file to name and no config to copy.
+    assertNoPlaintextSecrets(opts.entry);
+    return {
+      ok: false,
+      id,
+      status: "failed",
+      configPath: null,
+      error: `${def.displayName} only loads servers that start a command from its config file, not a URL`,
+      manualSnippet: "",
+    };
+  }
+  const manualSnippet = buildManualSnippet(def, serverName, entry);
 
   if (def.configFormat === "remote-mcp") {
     return {
@@ -1090,12 +1185,12 @@ export async function connectConnector(
       existingRaw = readRegularConfigNoFollow(configPath);
       const merged =
         def.configFormat === "toml"
-          ? mergeTomlMcpConfig(existingRaw, { serverName, entry: opts.entry })
+          ? mergeTomlMcpConfig(existingRaw, { serverName, entry })
           : mergeJsoncMcpConfigInPlace(existingRaw, {
               rootKey:
                 def.configFormat === "json-servers" ? "servers" : "mcpServers",
               serverName,
-              entry: opts.entry,
+              entry,
             });
       changed = merged.changed;
       if (changed || existingRaw === null) {
