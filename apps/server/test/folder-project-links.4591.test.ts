@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { BUS_CAPS, LINK_PROOF_HEADER } from "@oa/bus-protocol";
 import {
   type ArtifactSummary,
   type FolderProjectBackfillResult,
@@ -22,7 +23,10 @@ import {
   trashFolder,
 } from "../src/services/folders.js";
 import { getUser } from "../src/services/users.js";
+import { sha256Hex } from "../src/util/crypto.js";
+import { daemon, hello, machine, up, waitFor } from "./bus/helpers.js";
 import { api, errOf, login, requestCallerFor } from "./helpers.js";
+import { close, connect, textOf, tool } from "./mcp-helpers.js";
 
 // #4591 Slice 1: folders.project_links. The namespace that files a page is the
 // bus link's PROVEN identity (agent.identity, set only from a verified link
@@ -96,6 +100,61 @@ const folderOf = async (id: string) =>
       .first<{ f: string | null }>()
   )?.f ?? null;
 const ns = (s: string) => `github.com/pl-${tag}/${s}`;
+
+it("uses the verified MCP bus project for publishing and suggestions only while enabled", async () => {
+  const namespace = ns("mcp");
+  const target = await folder(owner, "MCP destination");
+  expect((await put(owner, namespace, target)).status).toBe(200);
+  const mach = await machine("Laptop", owner.userId);
+  const d = await daemon(mach.token);
+  d.send({ ...hello("h"), caps: [BUS_CAPS.link] } as never);
+  await waitFor(d, "hello_ok");
+  d.send(up("u", "ref", "ProjectAgent", namespace));
+  await waitFor(d, "agent_ok");
+  const proof = "p".repeat(11) + crypto.randomUUID().replaceAll("-", "");
+  d.send({
+    v: 1,
+    id: "b",
+    type: "link_bind",
+    agent_ref: "ref",
+    hash: await sha256Hex(proof),
+  } as never);
+  await waitFor(d, "link_bound");
+  const { token } = await createPat(base, owner.userId, "project-links");
+  const disabled = {
+    ...base,
+    FLAG_OVERRIDES: "folders.enabled=false,folders.project_links=true",
+  };
+  for (const e of [OFF, ON, disabled]) {
+    const client = await connect(token, {
+      env: e,
+      headers: { [LINK_PROOF_HEADER]: proof },
+    });
+    try {
+      const result = await tool(client, "suggest_folder", { title: "xyzzy" });
+      if (e === disabled) {
+        expect(result.isError).toBe(true);
+        expect(textOf(result)).toContain("Folders are not enabled");
+        continue;
+      }
+      expect(result.isError, textOf(result)).toBeFalsy();
+      const suggestions = (result.structuredContent as SuggestFolderResult)
+        .suggestions;
+      expect(suggestions[0]?.folder.id).toBe(e === ON ? target : undefined);
+      const page = await tool(client, "publish_artifact", {
+        title: "xyzzy",
+        format: "html",
+        content: "<p>project</p>",
+      });
+      expect(page.isError, textOf(page)).toBeFalsy();
+      expect(await folderOf(page.structuredContent?.id as string)).toBe(
+        e === ON ? target : null,
+      );
+    } finally {
+      await close(client);
+    }
+  }
+});
 
 describe("flag off", () => {
   it("the routes 404 and a linked namespace does not file", async () => {
@@ -330,6 +389,28 @@ describe("cross-user isolation", () => {
 });
 
 describe("backfill", () => {
+  it("previews unlinked projects and rejects a stale destination after relink", async () => {
+    const n = ns("stale");
+    const a = await create(ON, agentFor(n));
+    const list = await api(app, R.folderProjectLinks, owner.cookie, {}, ON);
+    expect(
+      ((await list.json()) as { unfiledCounts: Record<string, number> })
+        .unfiledCounts[n],
+    ).toBe(1);
+    const first = await folder(owner, "First");
+    await put(owner, n, first);
+    await put(owner, n, await folder(owner, "Second"));
+    const r = await api(
+      app,
+      R.folderProjectBackfill,
+      owner.cookie,
+      { method: "POST", body: { namespace: n, folderId: first } },
+      ON,
+    );
+    expect(r.status).toBe(409);
+    expect(await folderOf(a.id)).toBeNull();
+  });
+
   it("moves only unfiled pages from the namespace; filed pages stay put", async () => {
     const [target, elsewhere] = [
       await folder(owner, "BF"),
@@ -427,7 +508,7 @@ describe("suggest_folder ranking", () => {
     expect(ids[0]).toBe(f);
     expect(ids).toContain(sub);
     expect(ids.indexOf(sub)).toBeLessThan(ids.indexOf(decoy));
-    const off = await suggestFolders(ON, caller, { ...input, limit: 10 });
+    const off = await suggestFolders(OFF, caller, { ...input, limit: 10 });
     expect(off.suggestions.map((s) => s.folder.id)).not.toContain(f);
   });
 });

@@ -44,7 +44,6 @@ export {
   folderTarget,
   isWideningShareChange,
   linkedFolderFor,
-  linkedFolderTree,
   listFolderInheritedShares,
   listFolderShares,
   listProjectLinks,

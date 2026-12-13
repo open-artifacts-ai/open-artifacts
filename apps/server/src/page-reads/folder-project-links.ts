@@ -1,6 +1,7 @@
 import type {
   FolderProjectBackfillResult,
   FolderProjectLink,
+  FolderProjectLinks,
   Member,
 } from "@oa/shared";
 import { callerOf, capOfCaller } from "../auth/authz.js";
@@ -79,21 +80,40 @@ const toLink = (r: LinkRow, unfiled: number): FolderProjectLink => ({
 export async function listProjectLinks(
   env: Env,
   user: Member,
-): Promise<{ items: FolderProjectLink[] }> {
+): Promise<FolderProjectLinks> {
+  requireUncapped(user);
+  // page-read-ok: aggregate the owner's unfiled pages once, including previews for projects not yet linked
+  const { results: counts } = await env.DB.prepare(
+    `select json_extract(v.agent_identity, '$.namespace') as namespace, count(*) as n
+       from artifacts a join versions v on v.artifact_id = a.id and v.version = 1
+       where ${UNFILED_OWN} and json_valid(v.agent_identity)
+       group by 1 having namespace is not null`,
+  )
+    .bind(user.id, user.id)
+    .all<{ namespace: string; n: number }>();
+  const unfiledCounts = Object.fromEntries(
+    counts.map((r) => [r.namespace, r.n]),
+  );
   const { results } = await env.DB.prepare(
     `select l.namespace as namespace, l.folder_id as folderId, f.name as folderName,
             f.deleted_at as deletedAt, l.created_at as createdAt
      from folder_project_links l join folders f on f.id = l.folder_id
-     where l.user_id = ? and f.kind = 'normal' and f.space_id = ?
-     order by l.created_at desc, l.namespace
-     limit 200`,
+     where l.user_id = ?1 and f.kind = 'normal' and f.space_id = ?2
+     order by l.created_at desc, l.namespace`,
   )
     .bind(user.id, user.id)
     .all<LinkRow>();
-  const items: FolderProjectLink[] = [];
-  for (const r of results)
-    items.push(toLink(r, await unfiledCount(env, user.id, r.namespace)));
-  return { items };
+  return {
+    items: results.map((r) =>
+      toLink(
+        r,
+        Object.hasOwn(unfiledCounts, r.namespace)
+          ? (unfiledCounts[r.namespace] ?? 0)
+          : 0,
+      ),
+    ),
+    unfiledCounts,
+  };
 }
 
 /**
@@ -110,7 +130,7 @@ export async function putProjectLink(
   const folder = await folderTarget(env, user, folderId);
   if (folder.spaceId !== user.id) throw notFound();
   const now = Date.now();
-  await env.DB.prepare(
+  const saved = await env.DB.prepare(
     `insert into folder_project_links (user_id, namespace, folder_id, created_at)
      select ?1, ?2, f.id, ?4 from folders f
      where f.id = ?3 and f.space_id = ?1 and f.deleted_at is null and f.kind = 'normal'
@@ -118,6 +138,7 @@ export async function putProjectLink(
   )
     .bind(user.id, namespace, folder.id, now)
     .run();
+  if (!saved.meta.changes) throw notFound();
   return toLink(
     {
       namespace,
@@ -155,6 +176,7 @@ export async function backfillProjectLink(
   env: Env,
   user: Member,
   namespace: string,
+  expectedFolderId?: string,
 ): Promise<FolderProjectBackfillResult> {
   requireUncapped(user);
   const link = await env.DB.prepare(
@@ -163,6 +185,11 @@ export async function backfillProjectLink(
     .bind(user.id, namespace)
     .first<{ folderId: string }>();
   if (!link) throw notFound();
+  if (expectedFolderId !== undefined && link.folderId !== expectedFolderId)
+    throw new ApiError(
+      "conflict",
+      "This project now files into a different folder.",
+    );
   const folder = await folderTarget(env, user, link.folderId);
   if (folder.spaceId !== user.id) throw notFound();
   const shared = await env.DB.prepare(
@@ -185,6 +212,10 @@ export async function backfillProjectLink(
        select a.id from artifacts a
        where ${UNFILED_OWN} and ${FROM_NAMESPACE} limit ${BACKFILL_BATCH})
        and folder_id is null and deleted_at is null
+       and exists (select 1 from folder_project_links where user_id = ?1 and namespace = ?3 and folder_id = ?4)
+       and not exists (select 1 from folder_paths fp join share_rows sr
+                       on sr.resource_kind = 'folder' and sr.resource_id = fp.ancestor_id
+                       where fp.folder_id = ?4)
        and exists (select 1 from folders f where f.id = ?4 and f.space_id = ?1
                    and f.deleted_at is null and f.kind = 'normal')`,
   )
@@ -199,7 +230,7 @@ export async function backfillProjectLink(
 /**
  * The folder `namespace` files into for `user`, or null: the link must exist
  * and its folder be live, not sealed, in the user's personal space and
- * writable by them (folderTarget). Never throws; a stale link means "no link".
+ * writable by them (folderTarget). A stale link means "no link".
  */
 export async function linkedFolderFor(
   env: Env,
@@ -215,25 +246,8 @@ export async function linkedFolderFor(
   try {
     const f = await folderTarget(env, user, row.folderId);
     return f.spaceId === user.id ? { id: f.id } : null;
-  } catch {
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error;
     return null;
   }
-}
-
-/** The linked folder and its live subfolders, for suggest_folder to rank first. */
-export async function linkedFolderTree(
-  env: Env,
-  user: Member,
-  namespace: string,
-): Promise<{ rootId: string; ids: Set<string> } | null> {
-  const root = await linkedFolderFor(env, user, namespace);
-  if (!root) return null;
-  const { results } = await env.DB.prepare(
-    `select fp.folder_id as id from folder_paths fp
-     join folders f on f.id = fp.folder_id
-     where fp.ancestor_id = ? and f.deleted_at is null and f.kind = 'normal'`,
-  )
-    .bind(root.id)
-    .all<{ id: string }>();
-  return { rootId: root.id, ids: new Set(results.map((r) => r.id)) };
 }

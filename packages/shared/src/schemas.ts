@@ -1232,13 +1232,12 @@ export const SuggestFolderResultSchema = z.object({
 });
 export type SuggestFolderResult = z.infer<typeof SuggestFolderResultSchema>;
 
-/** A bus namespace as a folder link key (#4591): 1 to 200 characters, no control characters. */
+/** Matches the canonical WireNamespaceSchema in @oa/bus-protocol. */
 export const ProjectNamespaceSchema = z
   .string()
   .min(1)
-  .max(200)
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters on purpose
-  .regex(/^[^\u0000-\u001f\u007f]+$/, "No control characters");
+  .max(128)
+  .regex(/^[a-z0-9._~/-]+$/);
 
 /** PUT R.folderProjectLinks: link or relink a namespace to one of the caller's folders (#4591). */
 export const FolderProjectLinkInputSchema = z.strictObject({
@@ -1251,6 +1250,8 @@ export type FolderProjectLinkInput = z.infer<
 
 /** POST R.folderProjectBackfill (#4591). */
 export const FolderProjectBackfillInputSchema = z.strictObject({
+  /** Pin the preview destination across concurrent relinks. */
+  folderId: z.string().optional(),
   namespace: ProjectNamespaceSchema,
 });
 export type FolderProjectBackfillInput = z.infer<
@@ -1271,6 +1272,7 @@ export type FolderProjectLink = z.infer<typeof FolderProjectLinkSchema>;
 
 export const FolderProjectLinksSchema = z.object({
   items: z.array(FolderProjectLinkSchema),
+  unfiledCounts: z.record(z.string(), z.number().int().min(0)),
 });
 export type FolderProjectLinks = z.infer<typeof FolderProjectLinksSchema>;
 

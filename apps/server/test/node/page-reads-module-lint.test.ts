@@ -185,7 +185,6 @@ const API = [
   "levelSql",
   "linkAttachment",
   "linkedFolderFor",
-  "linkedFolderTree",
   "listAskCandidates",
   "listFilterSql",
   "listFolderInheritedShares",

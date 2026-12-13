@@ -138,7 +138,9 @@ export function mountFolders(app: AppType): void {
   app.post(R.folderProjectBackfill, async (c) => {
     const user = await projectLinksUser(c, true);
     const body = await jsonBody(c, FolderProjectBackfillInputSchema);
-    return c.json(await backfillProjectLink(c.env, user, body.namespace));
+    return c.json(
+      await backfillProjectLink(c.env, user, body.namespace, body.folderId),
+    );
   });
 
   app.get(R.folders, async (c) => {

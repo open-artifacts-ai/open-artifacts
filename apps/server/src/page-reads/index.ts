@@ -303,7 +303,6 @@ export {
   backfillProjectLink,
   deleteProjectLink,
   linkedFolderFor,
-  linkedFolderTree,
   listProjectLinks,
   putProjectLink,
 } from "./folder-project-links.js";
