@@ -247,6 +247,8 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
     await client.publishFile(input);
     expect(JSON.parse(String(fetchFn.mock.calls[0][1]?.body))).toMatchObject({
       title: "My plan",
+      format: "doc",
+      content: "# Body",
       folderId: "folder",
       visibility: "private",
     });

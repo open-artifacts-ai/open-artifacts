@@ -14,6 +14,7 @@ import { dirname, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { diskIdentity, isStrictlyInside } from "./path-utils.ts";
 import type { SyncFileKind } from "./safety.ts";
+import { mergeYjsUpdates } from "./yjs-doc-sync.ts";
 
 export type SyncedFileState = "synced" | "pending" | "offline" | "error";
 
@@ -58,6 +59,25 @@ export type SyncPrompt =
   | { kind: "confirm-delete"; artifactIds: string[] };
 
 export interface SyncStateStore {
+  /** Reuse the same Yjs struct IDs if the room accepted an edit but the reply was lost. */
+  stageDocUpdate(
+    origin: string,
+    folderId: string,
+    artifactId: string,
+    hash: string,
+    update: Uint8Array,
+  ): Uint8Array;
+  /** Only a successful sync may authorize a cached replica for this session. */
+  setCacheSession(origin: string, session: string | null): void;
+  cachedDocs(
+    origin: string,
+    session: string,
+  ): Array<{ artifactId: string; name: string; folder: string }>;
+  readCachedDoc(
+    origin: string,
+    session: string,
+    artifactId: string,
+  ): string | null;
   bindFolder(
     instanceOrigin: string,
     folderId: string,
@@ -385,6 +405,19 @@ export function openSyncStateStore(
       folder_id TEXT PRIMARY KEY REFERENCES synced_folders(folder_id) ON DELETE CASCADE,
       delete_ids TEXT
     );
+    CREATE TABLE IF NOT EXISTS pending_doc_edits (
+      folder_id TEXT NOT NULL REFERENCES synced_folders(folder_id) ON DELETE CASCADE,
+      artifact_id TEXT NOT NULL,
+      disk_hash TEXT NOT NULL,
+      delta BLOB NOT NULL,
+      PRIMARY KEY(folder_id, artifact_id)
+    );
+    CREATE TABLE IF NOT EXISTS cached_docs (
+      folder_id TEXT NOT NULL REFERENCES synced_folders(folder_id) ON DELETE CASCADE,
+      artifact_id TEXT NOT NULL,
+      session TEXT NOT NULL,
+      PRIMARY KEY(folder_id, artifact_id)
+    );
     CREATE TABLE IF NOT EXISTS detached_files (
       folder_id TEXT NOT NULL REFERENCES synced_folders(folder_id) ON DELETE CASCADE,
       artifact_id TEXT NOT NULL,
@@ -502,7 +535,56 @@ export function openSyncStateStore(
     return row;
   }
 
+  // Reuse the private SQLite replica. Neither discovery nor reading touches
+  // the live filesystem, which may have changed (or disappeared) offline.
+  const sessions = new Map<string, string>();
+  const cachedFrom = `FROM cached_docs c
+    JOIN synced_files s ON c.folder_id=s.folder_id AND c.artifact_id=s.artifact_id
+    JOIN synced_folders f ON f.folder_id=s.folder_id
+    WHERE f.instance_origin=? AND c.session=? AND s.format='doc'
+      AND s.yjs_state IS NOT NULL AND s.base_hash IS NOT NULL`;
   return {
+    stageDocUpdate(origin, folderId, artifactId, hash, update) {
+      requireFolder(normalizeInstanceOrigin(origin), folderId);
+      const old = db
+        .prepare(
+          "SELECT delta FROM pending_doc_edits WHERE folder_id=? AND artifact_id=? AND disk_hash=?",
+        )
+        .get(folderId, artifactId, hash);
+      if (old?.delta instanceof Uint8Array) return old.delta;
+      db.prepare(
+        "INSERT OR REPLACE INTO pending_doc_edits VALUES(?,?,?,?)",
+      ).run(folderId, artifactId, hash, update);
+      return update;
+    },
+    setCacheSession(origin, session) {
+      if (session) sessions.set(origin, session);
+      else {
+        sessions.delete(origin);
+        db.prepare(
+          "DELETE FROM cached_docs WHERE folder_id IN (SELECT folder_id FROM synced_folders WHERE instance_origin=?)",
+        ).run(origin);
+      }
+    },
+    cachedDocs(origin, session) {
+      return db
+        .prepare(
+          `SELECT s.artifact_id,s.rel_path,f.display_name ${cachedFrom} ORDER BY f.display_name,s.rel_path`,
+        )
+        .all(origin, session)
+        .map((row) => ({
+          artifactId: String(row.artifact_id),
+          name: String(row.rel_path).split("/").pop() ?? "",
+          folder: String(row.display_name),
+        }));
+    },
+    readCachedDoc(origin, session, id) {
+      const row = db
+        .prepare(`SELECT s.yjs_state ${cachedFrom} AND c.artifact_id=?`)
+        .get(origin, session, id);
+      if (!(row?.yjs_state instanceof Uint8Array)) return null;
+      return mergeYjsUpdates([row.yjs_state]).markdown;
+    },
     getPrompt(instanceOrigin, folderId) {
       requireFolder(instanceOrigin, folderId);
       const row = db
@@ -680,6 +762,28 @@ export function openSyncStateStore(
         record.updatedAt,
         record.diskId ?? null,
       );
+      if (
+        record.syncState === "synced" &&
+        record.artifactId &&
+        record.format === "doc"
+      ) {
+        db.prepare(
+          "DELETE FROM pending_doc_edits WHERE folder_id=? AND artifact_id=?",
+        ).run(record.folderId, record.artifactId);
+      }
+      const session = sessions.get(origin);
+      if (
+        session &&
+        record.syncState === "synced" &&
+        record.artifactId &&
+        record.yjsState
+      ) {
+        db.prepare("INSERT OR REPLACE INTO cached_docs VALUES(?,?,?)").run(
+          record.folderId,
+          record.artifactId,
+          session,
+        );
+      }
       ensureWalHardened();
     },
 

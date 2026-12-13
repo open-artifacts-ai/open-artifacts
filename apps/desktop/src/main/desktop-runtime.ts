@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { basename } from "node:path";
 import {
@@ -337,6 +337,16 @@ export function createDesktopRuntime(
   const flagPollIntervalMs =
     opts.flagPollIntervalMs ?? DEFAULT_FLAG_POLL_INTERVAL_MS;
 
+  // Bind offline access to this saved sign-in, even across a cold launch.
+  // Never send a token, local path or Yjs binary to the renderer.
+  const cacheSession = () => {
+    if (!signedIn || stopped || opts.localSyncEnabled === false) return null;
+    const encrypted = opts.tokenStore.get(tokenKey);
+    return encrypted
+      ? createHash("sha256").update(encrypted).digest("hex")
+      : null;
+  };
+
   const getStoredSessionToken = async (): Promise<string | null> => {
     try {
       const encrypted = opts.tokenStore.get(tokenKey);
@@ -443,7 +453,9 @@ export function createDesktopRuntime(
     const retryIds = [...pendingRetryFolderIds];
     pendingRetryFolderIds.clear();
 
+    if (flagState === "on") syncStore.setCacheSession(origin, cacheSession());
     if (flagState === "off") {
+      syncStore.setCacheSession(origin, null);
       if (liveSyncEngine) {
         stopLiveSync();
         notifyStateChanged();
@@ -989,6 +1001,7 @@ export function createDesktopRuntime(
         await Promise.all([discardPendingHome(), opts.cancelSignIn?.()]);
       },
       onSignOut: async () => {
+        syncStore.setCacheSession(currentInstanceOrigin, null);
         signInGeneration += 1;
         signedIn = false;
         authIssue = undefined;
@@ -1155,6 +1168,18 @@ export function createDesktopRuntime(
       },
     },
     app: {
+      cachedDocs: () => {
+        const session = cacheSession();
+        return session
+          ? syncStore.cachedDocs(currentInstanceOrigin, session)
+          : [];
+      },
+      readCachedDoc: (artifactId) => {
+        const session = cacheSession();
+        return session
+          ? syncStore.readCachedDoc(currentInstanceOrigin, session, artifactId)
+          : null;
+      },
       quit: handleCloseAttempt,
       status: () => ({
         offline,

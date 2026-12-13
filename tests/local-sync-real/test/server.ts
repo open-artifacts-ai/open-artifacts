@@ -156,6 +156,12 @@ function devConfig(port: number, assetsDir: string): Record<string, unknown> {
     // Docs are a preview on a paid plan. Both on, so the suite can put a real
     // Doc on the server and record what sync does with it (G54).
     DOCS_PREVIEW: "1",
+    FLAG_OVERRIDES: [
+      cfg.vars.FLAG_OVERRIDES,
+      "desktop.app=true,desktop.local_sync=true",
+    ]
+      .filter(Boolean)
+      .join(","),
     PLAN: "paid",
     ACCESS_CLIENT_SECRET: secret(),
     SESSION_SECRET: secret(),

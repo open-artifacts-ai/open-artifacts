@@ -39,6 +39,7 @@ import {
   stageBusRuntime,
 } from "../scripts/stage-bus.mjs";
 import { buildElectronCookieSetDetails } from "../src/main/electron-main.ts";
+import { mockDocState } from "./mock-doc.ts";
 
 const E2E_DIR = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = dirname(E2E_DIR);
@@ -80,6 +81,7 @@ async function startMockServer({
     origin: string | undefined;
   }> = [];
   const syncRequests: MockServerHandle["syncRequests"] = [];
+  let docState: Uint8Array | undefined;
   let folder: { id: string; name: string } | undefined;
   let page:
     | { id: string; title: string; format: string; folderId: string }
@@ -133,6 +135,19 @@ async function startMockServer({
         });
         res.end(JSON.stringify({ session_token: "tok_e2e_live" }));
       });
+      return;
+    }
+
+    if (
+      parsed.pathname === "/api/v1/artifacts/art_e2e_1/doc/state" &&
+      docState &&
+      req.headers.authorization === "Bearer tok_e2e_live"
+    ) {
+      res.writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "X-OA-Doc-Version": "1",
+      });
+      res.end(docState);
       return;
     }
 
@@ -202,6 +217,9 @@ async function startMockServer({
           if (!folder || body.folderId !== folder.id) {
             reply(404, { error: "unknown_folder" }, body.folderId);
             return;
+          }
+          if (body.format === "doc") {
+            docState = mockDocState(body.content);
           }
           page = {
             id: "art_e2e_1",
@@ -1093,6 +1111,66 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     } finally {
       if (app) await app.close();
       await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("P55 opens the last synced Doc after a cold launch offline", async () => {
+    const mock = await startMockServer();
+    mock.setLocalSyncFlag(true);
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-cache-"));
+    const folder = join(userDataDir, "Product Specs");
+    mkdirSync(folder);
+    const file = join(folder, "Quarterly plan.md");
+    const text =
+      "Our next milestone is the desktop release.\n\nThe team will review the launch checklist on Thursday.\n";
+    writeFileSync(file, text);
+    const launch = () =>
+      launchDesktopForTest({ homeOrigin: mock.origin, userDataDir });
+    let app: ElectronApplication | null = null;
+    try {
+      app = await launch();
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      await app.evaluate(({ dialog }, dir) => {
+        dialog.showOpenDialog = async () => ({
+          canceled: false,
+          filePaths: [dir],
+        });
+      }, folder);
+      await win.evaluate(() => window.oaDesktop?.folders.pickAndAdd());
+      await expect
+        .poll(() => win.evaluate(() => window.oaDesktop?.app.cachedDocs?.()))
+        .toEqual([
+          {
+            artifactId: "art_e2e_1",
+            name: "Quarterly plan.md",
+            folder: "Product Specs",
+          },
+        ]);
+      await app.evaluate(({ session }) =>
+        session.fromPartition("persist:oa-servers").cookies.flushStore(),
+      );
+      await app.close();
+      app = null;
+      await mock.close();
+      writeFileSync(file, "Unsynced local edits");
+      app = await launch();
+      const offline = await getChromeWindow(app);
+      await offline.getByRole("button", { name: /Quarterly plan/ }).click();
+      await expect(
+        offline.getByRole("status").filter({ hasText: "Read-only" }),
+      ).toBeVisible();
+      await expect(offline.locator(".oa-offline-text")).toHaveText(text);
+      await expect(offline.locator("[contenteditable=true]")).toHaveCount(0);
+      await offline.getByRole("button", { name: "Back to Home" }).click();
+      await expect(
+        offline.getByRole("button", { name: "Try again" }),
+      ).toBeVisible();
+      expect(readFileSync(file, "utf8")).toBe("Unsynced local edits");
+    } finally {
+      if (app) await app.close();
+      if (mock.server.listening) await mock.close();
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });

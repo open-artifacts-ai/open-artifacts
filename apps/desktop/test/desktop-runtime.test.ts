@@ -834,6 +834,14 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       expect(appStatus.offline).toBe(true);
     });
 
+    const read = (artifactId: string) =>
+      on.ipcHandlers.get("app:read-cached-doc")?.(VALID_EVENT, { artifactId });
+    expect(
+      await on.ipcHandlers.get("app:cached-docs")?.(VALID_EVENT, {}),
+    ).toEqual([{ artifactId: "art_1", name: "memo.md", folder: "Team Notes" }]);
+    expect(await read("art_1")).toBe("# Team Memo\n");
+    expect(await read("other")).toBeNull();
+    await expect(read("../memo.md")).rejects.toThrow();
     // Back online -> retry recovers offline === false.
     on.setOffline(false);
     await on.ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
@@ -870,6 +878,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     // Sign-out stops live sync engine cleanly so further retries make zero remote calls or watchers.
     const callsBeforeSignOut = on.getListCalls();
     await on.ipcHandlers.get("auth:sign-out")?.(VALID_EVENT, {});
+    expect(await read("art_1")).toBeNull();
     expect(on.watcherClosers.every((fn) => fn.mock.calls.length > 0)).toBe(
       true,
     );

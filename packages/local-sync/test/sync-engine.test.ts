@@ -32,7 +32,10 @@ import {
   VersionConflictError,
 } from "../src/sync-engine.ts";
 import type { NativeWatcherLike } from "../src/watcher.ts";
-import { applyMarkdownToYDoc } from "../src/yjs-doc-sync.ts";
+import {
+  applyMarkdownToYDoc,
+  exportYDocToMarkdown,
+} from "../src/yjs-doc-sync.ts";
 
 interface StoredRemoteDoc {
   artifactId: string;
@@ -196,6 +199,115 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
       const d = dirs.pop();
       if (d) rmSync(d, { recursive: true, force: true });
     }
+  });
+
+  it("binds a live Doc before hydration, reads unsaved edits and backs up concurrent Markdown once", async () => {
+    const { root, store, origin } = makeEnv();
+    const room = new Y.Doc();
+    const file = join(root, "plan.md");
+    const id = "live_doc";
+    const version = 1;
+    let creates = 0;
+    let writes = 0;
+    let failRead = true;
+    const remote: RemoteSyncClient = {
+      async listRemoteFiles() {
+        return creates
+          ? [
+              {
+                relPath: "plan.md",
+                artifactId: id,
+                format: "doc",
+                remoteFormat: "doc",
+                version,
+                contentHash: null,
+              },
+            ]
+          : [];
+      },
+      async fetchRemoteContent() {
+        throw new Error("must not read a saved version");
+      },
+      async fetchLiveDoc() {
+        if (failRead) throw new OfflineSyncError("Disconnected");
+        const bytes = Buffer.from(exportYDocToMarkdown(room));
+        return {
+          artifactId: id,
+          version,
+          bytes,
+          contentHash: sha256(bytes),
+          yjsUpdate: Y.encodeStateAsUpdate(room),
+        };
+      },
+      async publishFile({ artifactId, bytes, yjsUpdate }) {
+        if (!artifactId) {
+          creates++;
+          applyMarkdownToYDoc(room, Buffer.from(bytes).toString());
+          return {
+            artifactId: id,
+            version,
+            liveDoc: true,
+            contentHash: sha256(bytes),
+          };
+        }
+        writes++;
+        if (!yjsUpdate) throw new Error("Missing update");
+        Y.applyUpdate(room, yjsUpdate);
+        if (writes === 2) throw new OfflineSyncError("Lost acknowledgement");
+        return {
+          artifactId: id,
+          version,
+          contentHash: sha256(exportYDocToMarkdown(room)),
+          yjsState: Y.encodeStateAsUpdate(room),
+        };
+      },
+    };
+    const sync = () =>
+      syncFolderOnce({
+        store,
+        remote,
+        instanceOrigin: origin,
+        folderId: "fld_main",
+      });
+    store.setCacheSession(origin, "first");
+    writeFileSync(file, "# Plan\r\n");
+    expect((await sync()).status).toBe("offline");
+    expect(store.cachedDocs(origin, "first")).toEqual([]);
+    failRead = false;
+    expect((await sync()).status).toBe("synced");
+    expect(creates).toBe(1);
+    expect(readFileSync(file, "utf8")).toBe("# Plan\r\n");
+    writeFileSync(file, "# Plan\n\nStart\n");
+    await sync();
+    expect(exportYDocToMarkdown(room)).toContain("Start");
+    applyMarkdownToYDoc(room, "# Plan\n\nFrom web\n");
+    await sync();
+    await sync();
+    expect(readFileSync(file, "utf8")).toContain("From web");
+    expect(writes).toBe(1);
+    const edit = "# New title\n\nFrom web\n";
+    writeFileSync(file, edit);
+    applyMarkdownToYDoc(room, "# Plan\n\nNew body\n");
+    expect((await sync()).status).toBe("offline");
+    expect(readFileSync(file, "utf8")).toBe(edit);
+    expect(exportYDocToMarkdown(room)).toBe("# New title\n\nNew body\n");
+    expect((await sync()).conflictCopies).toBe(1);
+    expect((await sync()).conflictCopies).toBe(0);
+    expect(writes).toBe(2);
+    expect(creates).toBe(1);
+    const conflict = readdirSync(root).find((n) => n.includes("(conflict "));
+    expect(readFileSync(join(root, conflict ?? ""), "utf8")).toBe(edit);
+    expect(readFileSync(file, "utf8")).toBe(exportYDocToMarkdown(room));
+    expect(store.readCachedDoc(origin, "first", id)).toBe(
+      exportYDocToMarkdown(room),
+    );
+    expect(store.readCachedDoc(origin, "other", id)).toBeNull();
+    expect(
+      store.readCachedDoc("https://other.example", "first", id),
+    ).toBeNull();
+    store.setCacheSession(origin, null);
+    expect(store.readCachedDoc(origin, "first", id)).toBeNull();
+    room.destroy();
   });
 
   it("reports scan limits and the safety reasons before publishing anything", async () => {

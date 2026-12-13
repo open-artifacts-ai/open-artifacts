@@ -1,0 +1,44 @@
+.oa-offline-list {
+  display: grid;
+  gap: 8px;
+  max-height: 24vh;
+  overflow: auto;
+  padding: 0 24px 20px;
+}
+.oa-offline-list button {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.oa-offline-list button:hover {
+  border-color: var(--oa-accent);
+}
+.oa-offline-list button:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: -2px;
+}
+.oa-offline-doc {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--oa-surface);
+  padding: 26px clamp(16px, 4vw, 32px) 84px;
+}
+.oa-offline-col {
+  max-width: 560px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+.oa-offline-col h2 {
+  margin: 0;
+  font: 700 24px / 1.18 var(--oa-font-display, var(--oa-font-sans));
+  letter-spacing: -0.025em;
+}
+.oa-offline-text {
+  white-space: pre-wrap;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--oa-text-2);
+}

@@ -216,6 +216,17 @@ export class Web {
   }
 
   /** A new version published from the web side (the edit a person or agent makes there). */
+  async saveDoc(id: string) {
+    await this.call(R.docSaveVersion(id), { method: "POST", body: {} });
+  }
+
+  async editDoc(id: string, quote: string, replacement: string) {
+    await this.call(R.docOps(id), {
+      method: "POST",
+      body: { ops: [{ op: "replace", quote, with: replacement }] },
+    });
+  }
+
   async publishVersion(
     id: string,
     input: { title: string; format: string; content: string },
@@ -583,6 +594,39 @@ export async function startFaultProxy(upstream: string): Promise<FaultProxy> {
       res.destroy();
     });
     req.pipe(forward);
+  });
+  server.on("upgrade", (req, socket, head) => {
+    if (state.failing) {
+      socket.end("HTTP/1.1 503 Service Unavailable\r\n\r\n");
+      return;
+    }
+    const forward = send({
+      host: target.hostname,
+      port: target.port || undefined,
+      path: req.url,
+      headers: { ...req.headers, host: target.host },
+    });
+    forward.on("upgrade", (res, room, rest) => {
+      socket.write(
+        [
+          "HTTP/1.1 101 Switching Protocols",
+          ...Object.entries(res.headers).map(([k, v]) => `${k}: ${v}`),
+          "",
+          "",
+        ].join("\r\n"),
+      );
+      if (head.length) room.write(head);
+      if (rest.length) socket.write(rest);
+      room.on("error", () => socket.destroy());
+      socket.on("error", () => room.destroy());
+      room.pipe(socket).pipe(room);
+    });
+    forward.on("error", () => socket.destroy());
+    forward.on("response", (res) => {
+      res.resume();
+      socket.destroy();
+    });
+    forward.end();
   });
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

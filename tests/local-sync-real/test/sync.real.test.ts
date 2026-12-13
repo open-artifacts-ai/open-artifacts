@@ -147,7 +147,7 @@ describe("first sync of a folder", () => {
       "report.pdf": "pdf",
       "data.json": "code",
       "logo.svg": "image",
-      notes: "markdown",
+      notes: "doc",
     });
   });
 
@@ -262,6 +262,44 @@ it.skipIf(EXTERNAL)(
   },
 );
 
+it("G54: seeds a Doc above the inline cap through its room exactly once", async () => {
+  const account = await newAccount("g54-large");
+  const web = new Web(account);
+  const folder = open({ account, engine: { remotePollIntervalMs: 0 } });
+  const content =
+    "# Review\n\n" +
+    "Notes ".repeat(Math.ceil(LIMITS.inlineBytes / 6)) +
+    "End.\n";
+  folder.write("review.md", content);
+  await startSynced(folder);
+  await folder.engine.syncNow(folder.folderId);
+  const page = await web.byTitle("review");
+  expect(page.format).toBe("doc");
+  expect(await web.text(page.id)).toBe(content);
+  expect(folder.tree()).toEqual(["review.md"]);
+  expect((await web.versions(page.id)).map((v) => v.version)).toEqual([2, 1]);
+});
+
+it("G54: pulls an existing live Doc and writes back to the same room", async () => {
+  const account = await newAccount("g54-doc");
+  const web = new Web(account);
+  const doc = await web.create({
+    title: "handbook.md",
+    format: "doc",
+    content: "# Handbook\n\nWritten in the Doc editor.\n",
+  });
+  const folder = open({ account, engine: { remotePollIntervalMs: 0 } });
+  await startSynced(folder);
+  expect(folder.tree()).toEqual(["handbook.md"]);
+  expect(folder.read("handbook.md")).toContain("Written in the Doc editor.");
+  folder.write("handbook.md", "# Handbook\n\nAdded on disk.\n");
+  await folder.until(
+    "Doc updated",
+    () => folder.file("handbook.md")?.baseVersion === 2,
+  );
+  expect(await web.text(doc.id)).toContain("Added on disk.");
+});
+
 it("G62: moving a file keeps the original page, versions and comment", async () => {
   const account = await newAccount("g62-rename");
   const web = new Web(account);
@@ -292,7 +330,8 @@ it("G62: moving a file keeps the original page, versions and comment", async () 
   expect((await web.byTitle("roadmap")).id).toBe(original.id);
   expect(await historyOf()).toEqual(history);
   expect(await web.text(original.id, 1)).toBe("# Plan");
-  expect(await web.text(original.id, 2)).toBe("# Revised");
+  expect(await web.text(original.id, 2)).toBe("# Revised\n");
+  expect(folder.read("roadmap.md")).toBe("# Revised");
   expect((await web.comments(original.id)).threads).toContainEqual(
     expect.objectContaining({
       id: comment.id,
@@ -410,11 +449,7 @@ describe("an edit on the web", () => {
       format: "html",
       content: "<h1>Edited on the web</h1>\n",
     });
-    await web.publishVersion(notes.id, {
-      title: "notes.md",
-      format: "markdown",
-      content: "# Notes\n\nEdited on the web.\n",
-    });
+    await web.editDoc(notes.id, "From disk.", "Edited on the web.");
 
     await folder.until(
       "the web edits on disk",
@@ -431,9 +466,8 @@ describe("an edit on the web", () => {
     // One more full pass, then the history: the pull did not come back as version 3.
     await folder.nextSnapshot("another pass", (s) => s.status === "synced");
     expect((await web.versions(page.id)).map((v) => v.version)).toEqual([2, 1]);
-    expect((await web.versions(notes.id)).map((v) => v.version)).toEqual([
-      2, 1,
-    ]);
+    // The edit is live, with no explicit save. The room remains on v1.
+    expect((await web.versions(notes.id)).map((v) => v.version)).toEqual([1]);
     note("web edit", account, "page.html", page.id);
   });
 
@@ -651,12 +685,12 @@ describe("a file changed on both sides", () => {
       "notes.md",
       "# Notes\n\nFirst paragraph, edited on disk.\n\nLast paragraph.\n",
     );
-    await web.publishVersion(notes.id, {
-      title: "notes.md",
-      format: "markdown",
-      content:
-        "# Notes\n\nFirst paragraph.\n\nLast paragraph, edited on the web.\n",
-    });
+    await web.editDoc(
+      notes.id,
+      "Last paragraph.",
+      "Last paragraph, edited on the web.",
+    );
+    await web.saveDoc(notes.id);
 
     await folder.engine.resumeFolder(folder.folderId);
     await folder.until(
@@ -668,7 +702,13 @@ describe("a file changed on both sides", () => {
     expect(merged).toContain("edited on disk");
     expect(merged).toContain("edited on the web");
     expect(await web.text(notes.id, 3)).toBe(merged);
-    expect(folder.tree()).toEqual(["notes.md"]);
+    const copy = folder.tree().find((p) => p.startsWith("notes (conflict "));
+    expect(folder.read(copy as string)).toBe(
+      "# Notes\n\nFirst paragraph, edited on disk.\n\nLast paragraph.\n",
+    );
+    await folder.engine.syncNow(folder.folderId);
+    expect(await web.list()).toHaveLength(1);
+    expect(folder.tree()).toHaveLength(2);
     note("merge", account, "notes.md", notes.id);
   });
 });

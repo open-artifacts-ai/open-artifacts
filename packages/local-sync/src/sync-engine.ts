@@ -29,7 +29,11 @@ import {
   type WatchFn,
   watchWithFallback,
 } from "./watcher.ts";
-import { applyMarkdownToYDoc, mergeYjsUpdates } from "./yjs-doc-sync.ts";
+import {
+  applyMarkdownToYDoc,
+  includesDocUpdate,
+  mergeYjsUpdates,
+} from "./yjs-doc-sync.ts";
 
 export interface RemoteArtifactEntry {
   readonly artifactId: string;
@@ -59,6 +63,8 @@ export interface RemoteArtifactContent {
 }
 
 export interface RemotePublishResult {
+  readonly liveDoc?: boolean;
+  readonly yjsState?: Uint8Array;
   readonly artifactId: string;
   readonly version: number;
   readonly contentHash: string;
@@ -71,6 +77,9 @@ interface RemoteAction {
 }
 
 export interface RemoteSyncClient {
+  fetchLiveDoc?(
+    opts: RemoteAction,
+  ): Promise<RemoteArtifactContent & { yjsUpdate: Uint8Array }>;
   /** Adapters without folder provisioning use the local folder id as their namespace. */
   createRemoteFolder?(opts: {
     instanceOrigin: string;
@@ -257,7 +266,7 @@ function buildYjsStateFromMarkdown(
   baseState: Uint8Array | null,
   markdown: string,
 ):
-  | { ok: true; state: Uint8Array; update: Uint8Array }
+  | { ok: true; state: Uint8Array; update: Uint8Array; markdown: string }
   | { ok: false; error: string } {
   const doc = new Y.Doc();
   try {
@@ -275,6 +284,7 @@ function buildYjsStateFromMarkdown(
       ok: true,
       state: Y.encodeStateAsUpdate(doc),
       update: applied.update,
+      markdown: applied.markdown,
     };
   } catch (err) {
     return {
@@ -934,7 +944,112 @@ export async function syncFolderOnce(
       localHash: written.sha256,
       diskId: written.diskId,
       localMtimeMs: written.mtimeMs,
-      yjsState: null,
+      yjsState: remoteContent.yjsUpdate ?? null,
+      syncState: "synced",
+      lastError: null,
+      updatedAt: now(),
+    });
+  };
+
+  // The saved version can lag the room. Keep two baselines: exact disk
+  // bytes (including CRLF, trailing whitespace etc.) and the room replica.
+  // Never synthesize the latter by separately importing the same Markdown:
+  // independent Yjs client IDs would duplicate every paragraph on merge.
+  const syncLiveDoc = async (
+    local: ScannedFile,
+    entry: RemoteArtifactEntry,
+    stored: SyncedFileRecord | undefined,
+    remote: RemoteArtifactContent & { yjsUpdate: Uint8Array },
+  ) => {
+    const { relPath } = local;
+    if (local.kind !== "doc")
+      throw new Error("Keep the .md extension when renaming a synced Doc");
+    const hash = local.sha256;
+    const base = stored?.yjsState;
+    const changedHere = hash !== stored?.baseHash;
+    const current = Buffer.from(remote.bytes).toString("utf8");
+    const changedThere = base
+      ? mergeYjsUpdates([base]).markdown !== current
+      : stored?.baseHash !== remote.contentHash;
+    // The local Markdown may intentionally differ from the room's canonical
+    // spelling. Only parse it again after an edit or the first room read.
+    if (base && !changedHere && changedThere) {
+      await pullIntoLocal(relPath, entry, hash, remote);
+      return;
+    }
+    let state = remote.yjsUpdate;
+    let version = remote.version;
+    if (changedHere || !base) {
+      const disk = readContainedBytes(relPath);
+      if (sha256Hex(disk) !== hash) throw new LocalConcurrentEditError(relPath);
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(disk);
+      const edit = buildYjsStateFromMarkdown(
+        changedThere && base ? base : state,
+        text,
+      );
+      if (!edit.ok) throw new Error(edit.error);
+      const canonical = edit.markdown;
+      if (!base && changedThere && canonical !== current) {
+        if (!changedHere) await pullIntoLocal(relPath, entry, hash, remote);
+        else await runQuietSiblingCopy(relPath, disk, hash, entry, remote);
+        return;
+      }
+      if (changedHere && canonical !== current) {
+        // The socket may have disconnected after acceptance. Replaying a
+        // new transaction here would insert the local change twice.
+        const delta = edit.update.length
+          ? store.stageDocUpdate(
+              instanceOrigin,
+              folderId,
+              entry.artifactId,
+              hash,
+              edit.update,
+            )
+          : null;
+        if (delta && !includesDocUpdate(state, delta)) {
+          const result = await opts.remote.publishFile({
+            instanceOrigin,
+            remoteFolderId,
+            relPath,
+            artifactId: entry.artifactId,
+            format: "doc",
+            remoteFormat: "doc",
+            bytes: disk,
+            yjsUpdate: delta,
+            expectedVersion: version,
+            signal: opts.signal,
+          });
+          if (!result.yjsState)
+            throw new Error("Missing Doc room acknowledgement");
+          state = result.yjsState;
+          version = result.version;
+          uploaded++;
+        }
+        throwIfAborted(opts.signal);
+        const markdown = mergeYjsUpdates([state]).markdown;
+        if (changedThere || markdown !== canonical) {
+          await runQuietSiblingCopy(relPath, disk, hash, entry, {
+            ...remote,
+            version,
+            bytes: Buffer.from(markdown),
+            yjsUpdate: state,
+          });
+          merged++;
+          return;
+        }
+      }
+    }
+    opts.store.upsertFile(instanceOrigin, {
+      folderId,
+      relPath,
+      artifactId: entry.artifactId,
+      format: "doc",
+      baseVersion: version,
+      baseHash: hash,
+      localHash: hash,
+      diskId: local.diskId,
+      localMtimeMs: local.mtimeMs,
+      yjsState: state,
       syncState: "synced",
       lastError: null,
       updatedAt: now(),
@@ -1000,6 +1115,40 @@ export async function syncFolderOnce(
         signal: opts.signal,
       });
 
+      if (published.liveDoc && opts.remote.fetchLiveDoc) {
+        // Persist the binding before another network operation. A disconnect
+        // after creation must never cause a duplicate POST on retry.
+        const pending: SyncedFileRecord = {
+          folderId,
+          relPath,
+          artifactId: published.artifactId,
+          format: "doc",
+          baseVersion: published.version,
+          baseHash: published.contentHash,
+          localHash: actualHash,
+          diskId: local.diskId,
+          localMtimeMs: local.mtimeMs,
+          yjsState: null,
+          syncState: "pending",
+          lastError: null,
+          updatedAt: now(),
+        };
+        store.upsertFile(instanceOrigin, pending);
+        const remote = await opts.remote.fetchLiveDoc({
+          instanceOrigin,
+          artifactId: published.artifactId,
+          signal: opts.signal,
+        });
+        throwIfAborted(opts.signal);
+        await syncLiveDoc(
+          local,
+          { ...published, relPath, format: "doc", remoteFormat: "doc" },
+          pending,
+          remote,
+        );
+        if (published.contentHash === actualHash) uploaded++;
+        return;
+      }
       opts.store.upsertFile(opts.instanceOrigin, {
         folderId: folder.folderId,
         relPath,
@@ -1067,7 +1216,25 @@ export async function syncFolderOnce(
       let effectiveRemoteHash: string | null = remoteEntry?.contentHash ?? null;
       let prefetchedRemote: RemoteArtifactContent | undefined;
 
-      if (remoteEntry && effectiveRemoteHash === null) {
+      if (remoteEntry?.remoteFormat === "doc" && opts.remote.fetchLiveDoc) {
+        const live = await opts.remote.fetchLiveDoc({
+          instanceOrigin,
+          artifactId: remoteEntry.artifactId,
+          signal: opts.signal,
+        });
+        throwIfAborted(opts.signal);
+        if (local) {
+          await syncLiveDoc(local, remoteEntry, stored, live);
+          continue;
+        }
+        prefetchedRemote = live;
+        effectiveRemoteHash =
+          stored?.yjsState &&
+          mergeYjsUpdates([stored.yjsState]).markdown ===
+            Buffer.from(live.bytes).toString("utf8")
+            ? stored.baseHash
+            : live.contentHash;
+      } else if (remoteEntry && effectiveRemoteHash === null) {
         if (
           stored?.artifactId === remoteEntry.artifactId &&
           stored.baseVersion === remoteEntry.version &&

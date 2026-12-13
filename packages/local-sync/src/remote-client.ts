@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { LIMITS, R } from "@oa/shared";
+import { MAX_DOC_BYTES } from "@oa/doc-ops";
+import { DOC_STATE_HEADERS, LIMITS, R } from "@oa/shared";
+import { writeDocUpdate } from "./doc-room.ts";
 import {
   classifyLocalPath,
   isConflictCopy,
@@ -17,6 +19,7 @@ import {
   type RemoteVersionMeta,
   VersionConflictError,
 } from "./sync-engine.ts";
+import { mergeYjsUpdates } from "./yjs-doc-sync.ts";
 
 export interface HttpRemoteSyncClientOptions {
   readonly getToken: () => string | null | Promise<string | null>;
@@ -92,8 +95,7 @@ function mapFormatToRemote(
 ): "markdown" | "html" | "pdf" | "image" | "code" {
   switch (kind) {
     case "doc":
-      // REST publish uses `markdown` (compatible with Free & Paid servers; live DocRoom
-      // Yjs WebSocket sync lands in Slice D2b while local Yjs CRDT merge still runs in sync-engine).
+      // Pre-existing static Markdown pages cannot change format in place.
       return "markdown";
     case "html":
       return "html";
@@ -516,6 +518,35 @@ export function createHttpRemoteSyncClient(
       return out;
     },
 
+    async fetchLiveDoc({ instanceOrigin, artifactId, signal }) {
+      const origin = normalizeOrigin(instanceOrigin, allowDevHttp);
+      const res = await fetchChecked(
+        new URL(R.docState(artifactId), origin).href,
+        {
+          method: "GET",
+          signal,
+          headers: await requireAuthHeaders({
+            Accept: "application/octet-stream",
+          }),
+        },
+      );
+      if (!res.ok) throw new Error(`Could not read live Doc (${res.status})`);
+      const version = Number(res.headers.get(DOC_STATE_HEADERS.version));
+      if (!Number.isSafeInteger(version) || version < 1)
+        throw new Error("Missing live Doc version");
+      const state = await readResponseBytesBounded(res, MAX_DOC_BYTES);
+      if (!state.length) throw new Error("Missing live Doc state");
+      const bytes = Buffer.from(mergeYjsUpdates([state]).markdown);
+      if (bytes.length > Math.min(maxFileBytes, MAX_DOC_BYTES))
+        throw new LocalSafetyError("oversized", "Doc exceeds local sync limit");
+      return {
+        artifactId,
+        version,
+        bytes,
+        contentHash: sha256Hex(bytes),
+        yjsUpdate: state,
+      };
+    },
     async fetchRemoteVersionMeta({
       instanceOrigin,
       artifactId,
@@ -570,6 +601,7 @@ export function createHttpRemoteSyncClient(
       relPath,
       format,
       remoteFormat: existingRemoteFormat,
+      yjsUpdate,
       bytes,
       expectedVersion,
       signal,
@@ -587,10 +619,37 @@ export function createHttpRemoteSyncClient(
       if (isConflictCopy(relPath))
         throw new Error("Conflict copies stay on this computer");
       const isUpdate = artifactId !== null;
-      if (isUpdate && existingRemoteFormat === "doc") {
-        throw new Error(
-          "Live collaborative DocRoom artifacts require WebSocket Yjs sync (Slice D2b); REST version publish refused",
-        );
+      if (artifactId && existingRemoteFormat === "doc") {
+        if (!yjsUpdate?.length || format !== "doc")
+          throw new Error("WebSocket Yjs sync needs a Doc update");
+        const { state, version } = await writeDocUpdate({
+          origin,
+          artifactId,
+          authorization: (await requireAuthHeaders()).Authorization,
+          update: yjsUpdate,
+          signal,
+          timeoutMs: requestTimeoutMs,
+          saveVersion: async () => {
+            const save = await mutate(
+              origin,
+              R.docSaveVersion(artifactId),
+              "POST",
+              signal,
+              {},
+            );
+            if (!save.ok)
+              throw new Error(`Could not save Doc version (${save.status})`);
+            const { version } = (await save.json()) as { version: number };
+            return version;
+          },
+        });
+        const markdown = mergeYjsUpdates([state]).markdown;
+        return {
+          artifactId,
+          version,
+          contentHash: sha256Hex(Buffer.from(markdown)),
+          yjsState: state,
+        };
       }
 
       const headers = await requireAuthHeaders({
@@ -600,6 +659,37 @@ export function createHttpRemoteSyncClient(
       const strictUtf8 = isBinaryKind(format)
         ? null
         : tryDecodeStrictUtf8(bytes);
+      if (!isUpdate && format === "doc") {
+        if (strictUtf8 === null) throw new Error("Markdown must be UTF-8");
+        if (bytes.length > MAX_DOC_BYTES)
+          throw new LocalSafetyError(
+            "oversized",
+            "Doc exceeds local sync limit",
+          );
+        // Docs accept inline content only. Seed larger files through the
+        // room once the engine has durably bound the new id.
+        const seed = bytes.length > LIMITS.inlineBytes ? "" : strictUtf8;
+        const res = await mutate(origin, R.artifacts, "POST", signal, {
+          title: artifactTitle(relPath),
+          visibility: "private",
+          folderId: remoteFolderId,
+          format: "doc",
+          content: seed,
+        });
+        if (!res.ok)
+          throw new Error(`Could not create live Doc (${res.status})`);
+        const { id, version } = (await res.json()) as {
+          id: string;
+          version: number;
+        };
+        if (!id) throw new Error("Missing live Doc id");
+        return {
+          artifactId: id,
+          version,
+          contentHash: sha256Hex(Buffer.from(seed)),
+          liveDoc: true,
+        };
+      }
       const useUpload =
         isBinaryKind(format) ||
         strictUtf8 === null ||
