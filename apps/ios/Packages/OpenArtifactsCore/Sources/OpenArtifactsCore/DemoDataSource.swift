@@ -95,11 +95,11 @@ public actor DemoDataSource: StudioDataSource {
     )
   }
 
-  public func recentArtifacts(query: String?, format: String?, cursor: String? = nil) async throws -> ArtifactListPage {
+  public func recentArtifacts(query: String?, format: String?, cursor: String? = nil, sort: ArtifactSort = .updated) async throws -> ArtifactListPage {
     var items = artifacts
     if let format { items = items.filter { $0.format == format } }
     if let q = query, !q.isEmpty { items = items.filter { $0.title.localizedCaseInsensitiveContains(q) } }
-    return ArtifactListPage(items: items, nextCursor: nil)
+    return ArtifactListPage(items: sort.ordered(items), nextCursor: nil)
   }
 
   public func topFolders() async throws -> FolderListPage {
@@ -108,16 +108,16 @@ public actor DemoDataSource: StudioDataSource {
 
   private var retriedFolder = false
 
-  public func folderChildren(id: String, cursor: String? = nil) async throws -> FolderChildren {
+  public func folderChildren(id: String, cursor: String? = nil, sort: ArtifactSort = .updated) async throws -> FolderChildren {
     if id == "f-error" {
       guard retriedFolder else {
         retriedFolder = true
         throw APIError.notFound
       }
-      return try await folderChildren(id: "f-oa")
+      return try await folderChildren(id: "f-oa", sort: sort)
     }
     guard let children = folderContents[id] else { throw APIError.notFound }
-    return children
+    return FolderChildren(folders: children.folders, items: sort.ordered(children.items), nextCursor: children.nextCursor)
   }
 
   public func artifact(id: String) async throws -> ArtifactSummary {
@@ -327,7 +327,7 @@ struct DemoFixtures {
       ),
       ArtifactSummary(
         id: "a-roi", title: "ROI Calculator", description: "ROI Model", format: "html", owner: Self.owner,
-        currentVersion: 1, createdAt: ago(9000), updatedAt: ago(180), thumbnailUrl: "demo-thumb://roi"
+        currentVersion: 1, createdAt: ago(5000), updatedAt: ago(180), thumbnailUrl: "demo-thumb://roi"
       ),
     ]
   }

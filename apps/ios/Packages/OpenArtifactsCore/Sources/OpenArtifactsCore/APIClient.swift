@@ -64,9 +64,11 @@ public actor APIClient {
     limit: Int = 25,
     query: String? = nil,
     format: String? = nil,
-    unfiled: Bool = false
+    unfiled: Bool = false,
+    sort: ArtifactSort = .updated
   ) async throws -> ArtifactListPage {
     var queryItems = [URLQueryItem(name: "limit", value: String(limit))]
+    queryItems.append(URLQueryItem(name: "sort", value: sort.rawValue))
     if let cursor { queryItems.append(URLQueryItem(name: "cursor", value: cursor)) }
     if let query, !query.isEmpty { queryItems.append(URLQueryItem(name: "q", value: query)) }
     if let format { queryItems.append(URLQueryItem(name: "format", value: format)) }
@@ -116,8 +118,9 @@ public actor APIClient {
     return try await get("/api/v1/folders", queryItems: queryItems)
   }
 
-  public func folderChildren(id: String, cursor: String? = nil) async throws -> FolderChildren {
+  public func folderChildren(id: String, cursor: String? = nil, sort: ArtifactSort = .updated) async throws -> FolderChildren {
     var queryItems = [URLQueryItem(name: "limit", value: "50")]
+    queryItems.append(URLQueryItem(name: "sort", value: sort.rawValue))
     if let cursor { queryItems.append(URLQueryItem(name: "cursor", value: cursor)) }
     return try await get(
       "/api/v1/folders/\(try Self.pathSegment(id))/children", queryItems: queryItems

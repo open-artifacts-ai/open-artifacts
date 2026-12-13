@@ -93,7 +93,7 @@ public struct DictationState: Sendable, Equatable {
   public mutating func recognizerEnded(error: Bool) {
     guard phase == .listening else { return }
     if error && transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-      phase = .failed("Didn't catch that. Try again, or type instead.")
+      phase = .failed("No speech was transcribed. Check your connection and try again, or type instead.")
       levels = Array(repeating: 0, count: Self.barCount)
     } else {
       stop()

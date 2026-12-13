@@ -6,21 +6,34 @@ import AVFoundation
 import Speech
 import UIKit
 
-/// Live on-device dictation: SFSpeechRecognizer fed by AVAudioEngine. It only
-/// fills `state.text`; posting is always the person's own tap.
+@MainActor
+protocol SpeechInput: AnyObject {
+  func authorize() async -> Bool
+  func start(level: @escaping @MainActor (Double) -> Void,
+             result: @escaping @MainActor (String?, Bool, Bool) -> Void) throws
+  func endAudio()
+  func cancel()
+}
+
+/// Live dictation only fills the draft. Posting requires an explicit tap.
 @MainActor
 @Observable
 final class SpeechDictation {
   var state = DictationState()
 
-  private let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-  private let engine = AVAudioEngine()
-  private var request: SFSpeechAudioBufferRecognitionRequest?
-  private var task: SFSpeechRecognitionTask?
+  private let input: any SpeechInput
+  private let finalTimeout: Duration
   private var clock: Task<Void, Never>?
-  private var tapInstalled = false
-  /// Bumped per run so a late callback from an earlier run is ignored.
+  private var finishing: CheckedContinuation<Bool, Never>?
+  private var timeout: Task<Void, Never>?
   private var runId = 0
+
+  init(input: any SpeechInput = AppleSpeechInput(), finalTimeout: Duration = .seconds(1)) {
+    self.input = input
+    self.finalTimeout = finalTimeout
+  }
+
+  var isFinishing: Bool { finishing != nil }
 
   /// Start (or resume) dictation on top of `base`.
   func start(base: String) async {
@@ -58,35 +71,69 @@ final class SpeechDictation {
   private func listen() async {
     runId += 1
     let run = runId
-    let speech = await Self.speechAuthorized()
-    guard !Task.isCancelled, runId == run else { return }
-    let granted = speech ? await AVAudioApplication.requestRecordPermission() : false
+    let granted = await input.authorize()
     guard !Task.isCancelled, runId == run else { return }
     state.permission(granted: granted)
     guard granted else { return }
-    guard let recognizer, recognizer.isAvailable else {
-      state.fail("Speech recognition isn't available right now. You can type instead.")
-      return
-    }
     do {
-      try startEngine(recognizer)
+      try input.start { [weak self] level in
+        guard let self, self.runId == run else { return }
+        self.state.level(level)
+      } result: { [weak self] text, isFinal, failed in
+        guard let self, self.runId == run else { return }
+        if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          self.state.partial(text)
+        }
+        if isFinal || failed { self.finish() }
+      }
     } catch {
       teardown()
-      state.fail("Couldn't start the microphone. You can type instead.")
+      if error is AppleSpeechInput.Unavailable {
+        state.fail("Speech recognition is unavailable. Check your connection and Dictation language in Settings, or type instead.")
+      } else {
+        state.fail("Couldn’t start the microphone. Close other recording apps and try again, or type instead.")
+      }
+      return
+    }
+
+    let started = ContinuousClock.now
+    clock = Task { [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        guard let self, self.runId == run else { return }
+        let elapsed = ContinuousClock.now - started
+        self.state.tick(Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
+      }
     }
   }
 
-  /// Stop & edit: keep the text, end the audio.
-  func stop() {
-    request?.endAudio()
-    teardown()
-    state.stop()
+  /// Stop capturing immediately, but keep the recognition task alive for the
+  /// last words. Only the original tap may proceed to edit or send.
+  func stop() async -> Bool {
+    guard state.isListening, !isFinishing else { return false }
+    #if DEBUG
+    if LaunchOptions.demoMode { state.stop(); return true }
+    #endif
+    clock?.cancel()
+    let completed = await withCheckedContinuation { continuation in
+      finishing = continuation
+      timeout = Task { [weak self, finalTimeout] in
+        do { try await Task.sleep(for: finalTimeout) } catch { return }
+        self?.finish()
+      }
+      input.endAudio()
+    }
+    return completed && state.phase == .review && !Task.isCancelled
   }
 
+  private func finish() {
+    guard state.isListening else { return }
+    // Never send just the pre-existing draft on an empty final or timeout.
+    state.recognizerEnded(error: state.transcript.isEmpty)
+    teardown(completed: state.phase == .review)
+  }
 
-  /// Cancel: end the audio and give back the text from before dictation.
   func cancel() -> String {
-    task?.cancel()
     teardown()
     return state.cancel()
   }
@@ -96,25 +143,71 @@ final class SpeechDictation {
     state.typeInstead()
   }
 
+  private func teardown(completed: Bool = false) {
+    runId += 1
+    clock?.cancel()
+    clock = nil
+    timeout?.cancel()
+    timeout = nil
+    input.cancel()
+    finishing?.resume(returning: completed)
+    finishing = nil
+  }
+
   static func openSystemSettings() {
     if let url = URL(string: UIApplication.openSettingsURLString) {
       UIApplication.shared.open(url)
     }
   }
+}
 
-  // MARK: - Engine
+@MainActor
+final class AppleSpeechInput: SpeechInput {
+  struct Unavailable: Error {}
 
-  private func startEngine(_ recognizer: SFSpeechRecognizer) throws {
+  private let engine = AVAudioEngine()
+  private var recognizer: SFSpeechRecognizer?
+  private var request: SFSpeechAudioBufferRecognitionRequest?
+  private var task: SFSpeechRecognitionTask?
+  private var tapInstalled = false
+  private var sessionActive = false
+
+  func authorize() async -> Bool {
+    guard await Self.speechAuthorized(), !Task.isCancelled else { return false }
+    return await AVAudioApplication.requestRecordPermission()
+  }
+
+  static func locales(current: Locale, preferred: [String], supported: Set<Locale>) -> [Locale] {
+    let choices = supported.sorted { $0.identifier < $1.identifier }
+    var result: [Locale] = []
+    for locale in [current] + (preferred + ["en-US"]).map({ Locale(identifier: $0) }) {
+      // Ignore user overrides (calendar, numbering system) and region separators.
+      let match = choices.first { $0.language == locale.language }
+        ?? choices.first { $0.language.isEquivalent(to: locale.language) }
+      if let match, !result.contains(match) { result.append(match) }
+    }
+    return result
+  }
+
+  func start(level: @escaping @MainActor (Double) -> Void,
+             result: @escaping @MainActor (String?, Bool, Bool) -> Void) throws {
+    let locales = Self.locales(current: .current, preferred: Locale.preferredLanguages,
+                               supported: SFSpeechRecognizer.supportedLocales())
+    guard let recognizer = locales.lazy.compactMap({ SFSpeechRecognizer(locale: $0) })
+      .first(where: { $0.isAvailable }) else { throw Unavailable() }
+
+    self.recognizer = recognizer
     let session = AVAudioSession.sharedInstance()
-    try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-    try session.setActive(true, options: .notifyOthersOnDeactivation)
+    try session.setCategory(.record, mode: .measurement)
+    try session.setActive(true)
+    sessionActive = true
 
     let request = SFSpeechAudioBufferRecognitionRequest()
     request.shouldReportPartialResults = true
     request.addsPunctuation = true
-    if recognizer.supportsOnDeviceRecognition {
-      request.requiresOnDeviceRecognition = true
-    }
+    // Hardware support does not guarantee that the language assets are installed.
+    // Let Speech use Apple's service when local recognition is unavailable.
+    request.requiresOnDeviceRecognition = false
     self.request = request
 
     let input = engine.inputNode
@@ -122,56 +215,41 @@ final class SpeechDictation {
     guard format.sampleRate > 0, format.channelCount > 0 else {
       throw CocoaError(.featureUnsupported)
     }
-    let tap = AudioTap(request: request) { [weak self] level in
-      Task { @MainActor in self?.state.level(level) }
+    let tap = AudioTap(request: request) { value in
+      Task { @MainActor in level(value) }
     }
     input.installTap(onBus: 0, bufferSize: 1024, format: format, block: tap.handle)
     tapInstalled = true
     engine.prepare()
     try engine.start()
 
-    runId += 1
-    let run = runId
-    task = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
-      let text = result?.bestTranscription.formattedString
-      let isFinal = result?.isFinal ?? false
+    task = recognizer.recognitionTask(with: request) { @Sendable response, error in
+      let text = response?.bestTranscription.formattedString
+      let isFinal = response?.isFinal ?? false
       let failed = error != nil
-      Task { @MainActor in
-        guard let self, self.runId == run else { return }
-        if let text { self.state.partial(text) }
-        if isFinal || failed {
-          guard self.state.isListening else { return }
-          self.request?.endAudio()
-          self.teardown()
-          self.state.recognizerEnded(error: failed && !isFinal)
-        }
-      }
-    }
-
-    let started = ContinuousClock.now
-    clock = Task { [weak self] in
-      while !Task.isCancelled {
-        try? await Task.sleep(for: .milliseconds(250))
-        guard let self else { return }
-        let elapsed = ContinuousClock.now - started
-        self.state.tick(Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
-      }
+      Task { @MainActor in result(text, isFinal, failed) }
     }
   }
 
-  private func teardown() {
-    runId += 1
-    task?.cancel()
-    clock?.cancel()
-    clock = nil
+  func endAudio() {
     if engine.isRunning { engine.stop() }
     if tapInstalled {
       engine.inputNode.removeTap(onBus: 0)
       tapInstalled = false
     }
+    request?.endAudio()
     request = nil
+    if sessionActive {
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      sessionActive = false
+    }
+  }
+
+  func cancel() {
+    endAudio()
+    task?.cancel()
     task = nil
-    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    recognizer = nil
   }
 
   private nonisolated static func speechAuthorized() async -> Bool {

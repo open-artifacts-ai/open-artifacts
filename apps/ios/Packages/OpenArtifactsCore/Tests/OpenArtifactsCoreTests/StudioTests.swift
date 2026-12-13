@@ -477,3 +477,57 @@ struct LibraryPagingTests {
     #expect(t.requests.last?.url.query?.contains("format=doc") == true)
   }
 }
+
+@MainActor
+@Suite("Library sort")
+struct LibrarySortTests {
+  @Test func orderAndScope() async throws {
+    let source = DemoDataSource()
+    let library = LibraryModel(source: source)
+    await library.load()
+    let folder = FolderModel(folder: try #require(library.folders.first), source: source)
+    await folder.load()
+    #expect(library.recent.map(\.id) == ["a-q4-memo", "a-q3-poll", "a-q3-deck", "a-roi"])
+    #expect(folder.visibleItems.map(\.id) == ["a-q3-poll", "a-roi"])
+    await library.sort(by: .title)
+    #expect(library.recent.map(\.id) == ["a-q3-poll", "a-q3-deck", "a-q4-memo", "a-roi"])
+    #expect(folder.sort == .updated)
+    await library.sort(by: .created)
+    await folder.sort(by: .created)
+    #expect(library.recent.first?.id == "a-roi")
+    #expect(folder.visibleItems.map(\.id) == ["a-roi", "a-q3-poll"])
+    folder.query = "poll"
+    await folder.sort(by: .title)
+    #expect(folder.visibleItems.map(\.id) == ["a-q3-poll"])
+    folder.clearFilters()
+    #expect(folder.visibleItems.map(\.id) == ["a-q3-poll", "a-roi"])
+    await library.sort(by: .updated)
+    #expect(library.recent.first?.id == "a-q4-memo")
+  }
+
+  @Test func sortRestartsPaginationAndUsesTheNewCursor() async throws {
+    let t = MockHTTPTransport()
+    let client = try await StudioAPITests().client(t)
+    let demo = DemoDataSource()
+    let items = try await demo.recentArtifacts(query: nil, format: nil).items
+    let folder = try #require(try await demo.topFolders().items.first)
+    for _ in 0..<2 {
+      for cursor in ["old", "new", "end"] {
+        let page = FolderChildren(folders: [], items: items, nextCursor: cursor)
+        t.enqueue(.init(data: try JSONEncoder().encode(page)))
+      }
+    }
+    let root = LibraryModel(source: client)
+    await root.search()
+    await root.sort(by: .title)
+    await root.loadMore()
+    let child = FolderModel(folder: folder, source: client)
+    await child.load()
+    await child.sort(by: .created)
+    await child.loadMore()
+    let queries = t.requests.map { URLComponents(url: $0.url, resolvingAgainstBaseURL: false)!.queryItems! }
+    #expect(queries.map { $0.first { $0.name == "sort" }?.value } ==
+            ["updated", "title", "title", "updated", "created", "created"])
+    #expect(queries.map { $0.first { $0.name == "cursor" }?.value } == [nil, nil, "new", nil, nil, "new"])
+  }
+}

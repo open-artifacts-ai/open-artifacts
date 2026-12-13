@@ -225,6 +225,14 @@ public final class LibraryModel {
   private var searchFormat: String?
   private var visited = Set<String>()
   public private(set) var nextCursor: String?
+  public private(set) var sort: ArtifactSort = .updated
+
+  public func sort(by order: ArtifactSort) async {
+    guard sort != order else { return }
+    sort = order
+    recent = order.ordered(recent)
+    await search()
+  }
 
   public init(source: any StudioDataSource) {
     self.source = source
@@ -255,7 +263,7 @@ public final class LibraryModel {
     searchQuery = q.isEmpty ? nil : q
     searchFormat = format
     do {
-      let page = try await source.recentArtifacts(query: searchQuery, format: searchFormat, cursor: nil)
+      let page = try await source.recentArtifacts(query: searchQuery, format: searchFormat, cursor: nil, sort: sort)
       guard revision == resultRevision else { return }
       recent = page.items
       nextCursor = page.nextCursor
@@ -270,7 +278,7 @@ public final class LibraryModel {
     let revision = resultRevision
     guard let cursor = nextCursor, visited.insert(cursor).inserted else { return }
     do {
-      let page = try await source.recentArtifacts(query: searchQuery, format: searchFormat, cursor: cursor)
+      let page = try await source.recentArtifacts(query: searchQuery, format: searchFormat, cursor: cursor, sort: sort)
       guard revision == resultRevision else { return }
       var seen = Set(recent.map(\.id))
       recent += page.items.filter { seen.insert($0.id).inserted }
@@ -333,6 +341,14 @@ public final class FolderModel {
   private var revision = UUID()
   private var visited = Set<String>()
   public private(set) var nextCursor: String?
+  public private(set) var sort: ArtifactSort = .updated
+
+  public func sort(by order: ArtifactSort) async {
+    guard sort != order else { return }
+    sort = order
+    items = order.ordered(items)
+    await load()
+  }
 
   public func load() async {
     if state != .loaded { state = .loading }
@@ -353,7 +369,7 @@ public final class FolderModel {
     repeat {
       if let current, !visited.insert(current).inserted { return }
       do {
-        let children = try await source.folderChildren(id: folder.id, cursor: current)
+        let children = try await source.folderChildren(id: folder.id, cursor: current, sort: sort)
         guard request == revision else { return }
         if current == nil { subfolders = []; items = [] }
         var foldersSeen = Set(subfolders.map(\.id))

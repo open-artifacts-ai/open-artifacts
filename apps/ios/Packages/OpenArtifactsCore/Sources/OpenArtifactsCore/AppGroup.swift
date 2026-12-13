@@ -25,6 +25,8 @@ public enum AppGroup {
     UserDefaults(suiteName: identifier) ?? .standard
   }
 
+  /// A signed prefix alone does not guarantee Keychain Sharing. The store
+  /// falls back to private storage when iOS rejects the shared entitlement.
   public static func credentialStore(bundle: Bundle = .main) -> KeychainCredentialStore {
     KeychainCredentialStore(service: keychainService, accessGroup: keychainAccessGroup(bundle: bundle))
   }

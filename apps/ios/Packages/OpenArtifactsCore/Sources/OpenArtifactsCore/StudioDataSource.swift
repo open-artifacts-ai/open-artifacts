@@ -8,6 +8,22 @@ public enum ReaderSource: Sendable, Equatable {
   case html(String)
 }
 
+/// The API uses a different cursor format for each order.
+public enum ArtifactSort: String, CaseIterable, Sendable {
+  case updated, created, title
+
+  /// Immediate feedback while fetching the first server-sorted page.
+  func ordered(_ items: [ArtifactSummary]) -> [ArtifactSummary] {
+    items.sorted { lhs, rhs in
+      switch self {
+      case .updated: lhs.updatedAt > rhs.updatedAt
+      case .created: lhs.createdAt > rhs.createdAt
+      case .title: lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+      }
+    }
+  }
+}
+
 /// Everything the Inbox, Library and Reader read and write. The live app uses
 /// `APIClient`; screenshots and tests use `DemoDataSource`.
 public protocol StudioDataSource: Sendable {
@@ -15,9 +31,9 @@ public protocol StudioDataSource: Sendable {
   func snoozeInboxItem(id: String) async throws
   func markInboxDone(ids: [String]) async throws
 
-  func recentArtifacts(query: String?, format: String?, cursor: String?) async throws -> ArtifactListPage
+  func recentArtifacts(query: String?, format: String?, cursor: String?, sort: ArtifactSort) async throws -> ArtifactListPage
   func topFolders() async throws -> FolderListPage
-  func folderChildren(id: String, cursor: String?) async throws -> FolderChildren
+  func folderChildren(id: String, cursor: String?, sort: ArtifactSort) async throws -> FolderChildren
 
   func artifact(id: String) async throws -> ArtifactSummary
   func readerSource(artifactId: String) async throws -> ReaderSource
@@ -41,8 +57,8 @@ extension APIClient: StudioDataSource {
     try await markInboxRead(ids: ids)
   }
 
-  public func recentArtifacts(query: String?, format: String?, cursor: String?) async throws -> ArtifactListPage {
-    try await artifacts(cursor: cursor, limit: 40, query: query, format: format)
+  public func recentArtifacts(query: String?, format: String?, cursor: String?, sort: ArtifactSort) async throws -> ArtifactListPage {
+    try await artifacts(cursor: cursor, limit: 40, query: query, format: format, sort: sort)
   }
 
   public func topFolders() async throws -> FolderListPage {
