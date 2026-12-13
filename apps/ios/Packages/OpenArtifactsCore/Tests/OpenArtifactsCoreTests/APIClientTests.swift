@@ -2,6 +2,17 @@ import Testing
 import Foundation
 @testable import OpenArtifactsCore
 
+func interactiveCredential(for workspace: WorkspaceAddress) throws -> OAuthCredential {
+  let url = try #require(URL(string: workspace.origin))
+  let response = try #require(HTTPURLResponse(
+    url: url, statusCode: 200, httpVersion: nil,
+    headerFields: ["Set-Cookie": "__Host-oa_session=test; Secure; HttpOnly; Path=/; Max-Age=3600"]
+  ))
+  var credential = OAuthCredential(accessToken: "valid-token")
+  credential.webSession = WorkspaceSession(response: response, workspace: workspace)
+  return credential
+}
+
 @Suite("APIClient")
 struct APIClientTests {
   let meJSON: [String: Any] = [
@@ -71,7 +82,7 @@ struct APIClientTests {
     let creds = credentialStore ?? InMemoryCredentialStore()
     let workspace = try WorkspaceAddress(raw: "https://test.open-artifacts.app")
     try await creds.save(
-      OAuthCredential(accessToken: "valid-token", refreshToken: "refresh-token"),
+      interactiveCredential(for: workspace),
       for: workspace.origin
     )
     let client = APIClient(
@@ -128,8 +139,8 @@ struct APIClientTests {
     #expect(page.items[0].currentVersion == 3)
   }
 
-  @Test("sends Bearer authorization header")
-  func bearerHeader() async throws {
+  @Test("reads use the interactive session without a bearer token")
+  func sessionHeader() async throws {
     let transport = MockHTTPTransport()
     transport.enqueue(.init(json: meJSON))
     let (client, _) = try await makeClient(transport: transport)
@@ -137,10 +148,11 @@ struct APIClientTests {
     _ = try await client.me()
 
     let req = transport.requests[0]
-    #expect(req.headers["Authorization"] == "Bearer valid-token")
+    #expect(req.headers["Authorization"] == nil)
+    #expect(req.headers["Cookie"] == "__Host-oa_session=test")
   }
 
-  @Test("401 triggers token refresh and retry")
+  @Test("APNs 401 triggers token refresh and retry")
   func tokenRefreshRetry() async throws {
     let transport = MockHTTPTransport()
     transport.enqueue(.init(json: ["error": "unauthorized"], statusCode: 401))
@@ -170,7 +182,7 @@ struct APIClientTests {
       transport: oauthTransport
     )
 
-    transport.enqueue(.init(json: meJSON))
+    transport.enqueue(.init(json: ["items": [] as [Any]]))
 
     let creds = InMemoryCredentialStore()
     try await creds.save(
@@ -185,11 +197,24 @@ struct APIClientTests {
       oauthClient: oauthClient
     )
 
-    let me = try await client.me()
-    #expect(me.user.id == "u-123")
+    let devices = try await client.apnsDevices()
+    #expect(devices?.items.isEmpty == true)
+    #expect(transport.requests.last?.headers["Authorization"] == "Bearer new-access")
 
     let stored = try await creds.load(for: workspace.origin)
     #expect(stored?.accessToken == "new-access")
+  }
+
+  @Test("A PAT alone cannot read or write as a person, even with a refresh token")
+  func rejectTokenOnly() async throws {
+    let transport = MockHTTPTransport()
+    let creds = InMemoryCredentialStore()
+    let workspace = try WorkspaceAddress(raw: "acme")
+    try await creds.save(OAuthCredential(accessToken: "pat", refreshToken: "refresh"), for: workspace.origin)
+    let client = APIClient(workspace: workspace, credentialStore: creds, transport: transport)
+    await #expect(throws: APIError.unauthorized) { try await client.me() }
+    await #expect(throws: APIError.unauthorized) { try await client.markInboxRead(ids: ["one"]) }
+    #expect(transport.requests.isEmpty)
   }
 
   @Test("no credentials throws unauthorized")
@@ -214,6 +239,7 @@ struct APIClientTests {
 
     let req = transport.requests[0]
     #expect(req.url.host == "test.open-artifacts.app")
-    #expect(req.headers["Authorization"] == "Bearer valid-token")
+    #expect(req.headers["Authorization"] == nil)
+    #expect(req.headers["Cookie"] == "__Host-oa_session=test")
   }
 }

@@ -1,6 +1,8 @@
 import Foundation
 
 public struct OAuthCredential: Sendable, Codable, Equatable {
+  public var tokenId: String?
+  public var webSession: WorkspaceSession?
   public var accessToken: String
   public var refreshToken: String?
   public var expiresAt: Date?
