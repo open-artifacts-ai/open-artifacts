@@ -833,7 +833,7 @@ function patchSummary(
   old: ArtifactSummary,
   patch: ArtifactPatch,
 ): ArtifactSummary {
-  const { comments, capabilities, chatAgent: _agent, ...fields } = patch;
+  const { comments, capabilities, ...fields } = patch;
   const writers =
     resolveDataWriters(patch, patch.visibility ?? old.visibility) ??
     old.dataWriters;
