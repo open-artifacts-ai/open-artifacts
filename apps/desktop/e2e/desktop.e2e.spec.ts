@@ -42,6 +42,7 @@ import { buildElectronCookieSetDetails } from "../src/main/electron-main.ts";
 
 const E2E_DIR = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = dirname(E2E_DIR);
+const MOCK_FOLDER_ID = "fld_e2e_1";
 
 interface MockServerHandle {
   readonly origin: string;
@@ -56,6 +57,7 @@ interface MockServerHandle {
   readonly syncRequests: Array<{
     method: string;
     path: string;
+    folderId?: string | null;
     authHeader: string | undefined;
   }>;
   waitForMeRequestCount(minCount: number): Promise<void>;
@@ -77,11 +79,11 @@ async function startMockServer({
     xOaRequest: string | undefined;
     origin: string | undefined;
   }> = [];
-  const syncRequests: Array<{
-    method: string;
-    path: string;
-    authHeader: string | undefined;
-  }> = [];
+  const syncRequests: MockServerHandle["syncRequests"] = [];
+  let folder: { id: string; name: string } | undefined;
+  let page:
+    | { id: string; title: string; format: string; folderId: string }
+    | undefined;
   const meWaiters: Array<{ minCount: number; resolve: () => void }> = [];
   const syncWaiters: Array<{ minCount: number; resolve: () => void }> = [];
 
@@ -164,32 +166,75 @@ async function startMockServer({
       return;
     }
 
-    if (parsed.pathname.startsWith("/api/v1/artifacts")) {
-      syncRequests.push({
-        method: req.method ?? "GET",
-        path: parsed.pathname,
-        authHeader: req.headers.authorization,
-      });
-      if (req.method === "POST") {
+    if (
+      parsed.pathname === "/api/v1/folders" ||
+      parsed.pathname === "/api/v1/artifacts"
+    ) {
+      const path = parsed.pathname;
+      const method = req.method ?? "GET";
+      const authHeader = req.headers.authorization;
+      const reply = (
+        status: number,
+        body: unknown,
+        folderId?: string | null,
+      ) => {
+        syncRequests.push({ method, path, authHeader, folderId });
+        res.writeHead(status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(body));
+        notifyWaiters(syncWaiters, syncRequests.length);
+      };
+      if (method === "POST") {
         const chunks: Buffer[] = [];
-        req.on("data", (c: Buffer) => chunks.push(c));
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
         req.on("end", () => {
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(
-            JSON.stringify({
-              id: "art_e2e_1",
-              version: 1,
-              currentVersion: 1,
-              contentHash: "e2e_hash_1",
-            }),
-          );
-          notifyWaiters(syncWaiters, syncRequests.length);
+          let body: Record<string, string>;
+          try {
+            body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          } catch {
+            reply(400, { error: "invalid_json" });
+            return;
+          }
+          if (path === "/api/v1/folders") {
+            folder = { id: MOCK_FOLDER_ID, name: body.name };
+            reply(201, folder);
+            return;
+          }
+          if (!folder || body.folderId !== folder.id) {
+            reply(404, { error: "unknown_folder" }, body.folderId);
+            return;
+          }
+          page = {
+            id: "art_e2e_1",
+            title: body.title,
+            format: body.format,
+            folderId: folder.id,
+          };
+          reply(201, { id: page.id, version: 1 }, folder.id);
         });
         return;
       }
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ items: [], nextCursor: null }));
-      notifyWaiters(syncWaiters, syncRequests.length);
+      const folderId = parsed.searchParams.get("folderId");
+      if (
+        method !== "GET" ||
+        path !== "/api/v1/artifacts" ||
+        !folder ||
+        folderId !== folder.id
+      ) {
+        reply(404, { error: "unknown_folder" }, folderId);
+        return;
+      }
+      const items = page
+        ? [
+            {
+              ...page,
+              folder,
+              access: "owner",
+              currentVersion: 1,
+              deletedAt: null,
+            },
+          ]
+        : [];
+      reply(200, { items, nextCursor: null }, folderId);
       return;
     }
 
@@ -839,7 +884,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       }, syncFolderDir);
 
       // Phase A: desktop.local_sync = false -> pick a real folder, sign in, trigger retry,
-      // and verify /api/v1/me is queried while ZERO /api/v1/artifacts sync calls fire (fail-closed).
+      // and verify /api/v1/me is queried without creating a folder or syncing artifacts.
       mock.setLocalSyncFlag(false);
       const phaseA = await win.evaluate(async (origin) => {
         const w = window as unknown as {
@@ -973,28 +1018,42 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       expect(cookieAfterSignIn.hostPrefixAfterRemoveCount).toBe(0);
 
       // Wait for at least 2 /api/v1/me checks (sign-in + retry) so the runtime has definitely
-      // processed the flag=false responses, and confirm zero /api/v1/artifacts requests fired.
+      // processed the flag=false responses, and confirm zero sync requests fired.
       await mock.waitForMeRequestCount(2);
       expect(mock.meRequests[0]?.authHeader).toBe("Bearer tok_e2e_live");
       expect(mock.syncRequests.length).toBe(0);
 
-      // Phase B: flip desktop.local_sync = true and call folders.retry(folderId) ->
-      // live @oa/local-sync engine starts and hits GET/POST /api/v1/artifacts with Bearer token!
+      // Phase B: enabling sync provisions a folder before listing and publishing.
       mock.setLocalSyncFlag(true);
-      await win.evaluate(async (folderId) => {
-        const w = window as unknown as {
-          oaDesktop: {
-            folders: {
-              retry: (id: string) => Promise<unknown>;
-            };
-          };
-        };
-        await w.oaDesktop.folders.retry(folderId);
-      }, phaseA.folderId as string);
+      const retry = () =>
+        win.evaluate(
+          (folderId) => window.oaDesktop?.folders.retry?.(folderId),
+          phaseA.folderId as string,
+        );
+      await retry();
+      await mock.waitForSyncRequestCount(3);
+      const authHeader = "Bearer tok_e2e_live";
+      const listing = {
+        method: "GET",
+        path: "/api/v1/artifacts",
+        folderId: MOCK_FOLDER_ID,
+        authHeader,
+      };
+      expect(mock.syncRequests.slice(0, 3)).toEqual([
+        { method: "POST", path: "/api/v1/folders", authHeader },
+        listing,
+        { ...listing, method: "POST" },
+      ]);
 
-      await mock.waitForSyncRequestCount(1);
-      expect(mock.syncRequests[0]?.authHeader).toBe("Bearer tok_e2e_live");
-      expect(mock.syncRequests[0]?.path).toContain("/api/v1/artifacts");
+      // A second pass must read the published page back in the same folder.
+      await retry();
+      await mock.waitForSyncRequestCount(4);
+      expect(mock.syncRequests[3]).toEqual(listing);
+      await expect
+        .poll(() => win.evaluate(() => window.oaDesktop?.folders.list()))
+        .toMatchObject([
+          { id: phaseA.folderId, status: "synced", syncedCount: 1 },
+        ]);
 
       // Phase C: sign out revokes the server session via POST /auth/logout,
       // clears the web session cookie from `persist:oa-servers`, and preserves

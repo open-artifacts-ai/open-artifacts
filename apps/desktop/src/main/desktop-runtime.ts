@@ -12,12 +12,12 @@ import {
 import {
   createFolderSyncEngine,
   createHttpRemoteSyncClient,
+  describeSkip,
   type FolderSyncEngine,
   type FolderSyncEngineOptions,
   type FolderSyncSnapshot,
   openSyncStateStore,
   type RemoteSyncClient,
-  type SkipReason,
   type SyncStateStore,
   scanSyncedFolder,
 } from "@oa/local-sync";
@@ -235,30 +235,6 @@ async function fetchDesktopLocalSyncFlag(
     return "unknown";
   } finally {
     clearTimeout(timer);
-  }
-}
-
-function skipReasonLabel(reason: SkipReason): string {
-  switch (reason) {
-    case "sensitive_file":
-      return "Skipped for safety (contains secrets or system files)";
-    case "oversized":
-      return "Exceeds local sync size cap";
-    case "symlink":
-    case "symlink_escape":
-      return "Symlink skipped for safety";
-    case "hardlink":
-      return "Hardlink skipped for safety";
-    case "hidden_dir":
-      return "Hidden directory skipped";
-    case "os_junk":
-      return "OS metadata file skipped";
-    case "lockfile":
-      return "Lockfile skipped";
-    case "unsupported_ext":
-      return "Unsupported file type";
-    default:
-      return `Skipped (${reason})`;
   }
 }
 
@@ -686,7 +662,7 @@ export function createDesktopRuntime(
         syncedCount: scan.files.length,
         skippedFiles: scan.skipped.map((s) => ({
           path: s.relPath,
-          reason: skipReasonLabel(s.reason),
+          reason: describeSkip(s),
         })),
       };
       folderScanCache.set(folderId, entry);
@@ -745,7 +721,7 @@ export function createDesktopRuntime(
               : liveSnap.errorMessage,
           skippedFiles: liveSnap.skippedFiles.map((s) => ({
             path: s.relPath,
-            reason: skipReasonLabel(s.reason),
+            reason: describeSkip(s),
           })),
         };
       }
@@ -1113,7 +1089,7 @@ export function createDesktopRuntime(
           syncedCount: scan.files.length,
           skippedFiles: scan.skipped.map((s) => ({
             path: s.relPath,
-            reason: skipReasonLabel(s.reason),
+            reason: describeSkip(s),
           })),
         };
         folderScanCache.set(folderId, cached);

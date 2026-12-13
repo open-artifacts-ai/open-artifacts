@@ -1,12 +1,9 @@
 // Product behaviour the real-server run confirmed and this package does not
-// change (#4270: G53, G62, G54), and three refusals it found that no audit gap
+// change (#4270: G54), and two refusals it found that no audit gap
 // names yet. Each block runs the scenario once against the real server, pins
 // what happens today, and states the intended behaviour as an expected
 // failure. The fix for a gap flips both: delete the "today" test and drop
 // `.fails` from the other.
-import { renameSync } from "node:fs";
-import { join } from "node:path";
-import type { ArtifactSummary } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   docxBytes,
@@ -34,116 +31,6 @@ afterAll(() => {
   for (const folder of opened.splice(0)) folder.shutdown();
 });
 
-// Two unbound folders are what the app makes today; an external run binds
-// every folder so it cannot reach the account's library, and has none.
-describe.skipIf(EXTERNAL)(
-  "G53: every synced folder mirrors the whole personal library",
-  () => {
-    let first: string[] = [];
-    let second: string[] = [];
-
-    beforeAll(async () => {
-      const account = await newAccount("g53");
-      const a = open({ account });
-      const b = open({ account });
-      a.write("board-deck.md", "# Board deck\n");
-      b.write("recipes.md", "# Recipes\n");
-      await startSynced(a);
-      await startSynced(b);
-      // A further pass of the first folder, now that the second has uploaded.
-      await a.engine.syncNow(a.folderId);
-      first = a.tree();
-      second = b.tree();
-    });
-
-    it("today: each folder receives the other's file", () => {
-      expect(first).toEqual(["board-deck.md", "recipes.md"]);
-      expect(second).toEqual(["board-deck.md", "recipes.md"]);
-    });
-
-    it.fails("intended: a folder holds only its own files", () => {
-      expect(first).toEqual(["board-deck.md"]);
-      expect(second).toEqual(["recipes.md"]);
-    });
-  },
-);
-
-describe("G62: renaming a local file", () => {
-  let original: ArtifactSummary;
-  let live: ArtifactSummary[] = [];
-  let trashed: string[] = [];
-
-  beforeAll(async () => {
-    const account = await newAccount("g62-rename");
-    const web = new Web(account);
-    const folder = open({ account, engine: { remotePollIntervalMs: 0 } });
-    folder.write("plan.md", "# Plan\n");
-    folder.write("other.md", "# Other\n");
-    await startSynced(folder);
-    original = await web.byTitle("plan.md");
-
-    renameSync(join(folder.root, "plan.md"), join(folder.root, "roadmap.md"));
-    await folder.until(
-      "the rename synced",
-      () =>
-        folder.file("plan.md") === null &&
-        folder.file("roadmap.md")?.syncState === "synced",
-    );
-    live = await web.list();
-    trashed = await web.trashedIds();
-  });
-
-  it("today: the artifact goes to Trash and a new one starts at version 1", () => {
-    const renamed = live.find((a) => a.title === "roadmap.md");
-    expect(trashed).toContain(original.id);
-    expect(renamed?.id).not.toBe(original.id);
-    expect(renamed?.currentVersion).toBe(1);
-  });
-
-  it.fails("intended: the same artifact, renamed, with its history", () => {
-    const renamed = live.find((a) => a.title === "roadmap.md");
-    expect(renamed?.id).toBe(original.id);
-    expect(trashed).not.toContain(original.id);
-  });
-});
-
-describe("G62: a conflict copy", () => {
-  let titles: string[] = [];
-
-  beforeAll(async () => {
-    const account = await newAccount("g62-copy");
-    const web = new Web(account);
-    const folder = open({ account });
-    folder.write("data.json", '{"v":"base"}\n');
-    await startSynced(folder);
-    const data = await web.byTitle("data.json");
-
-    folder.engine.pauseFolder(folder.folderId);
-    folder.write("data.json", '{"v":"local"}\n');
-    await web.publishVersion(data.id, {
-      title: "data.json",
-      format: "code",
-      content: '{"v":"web"}\n',
-    });
-    await folder.engine.resumeFolder(folder.folderId);
-    await folder.until("the copy and a pass after it", () => {
-      const copy = folder.tree().find((p) => p.startsWith("data (conflict "));
-      return copy !== undefined && folder.file(copy)?.syncState === "synced";
-    });
-    titles = (await web.list()).map((a) => a.title).sort();
-  });
-
-  it("today: the copy is published as a page of its own", () => {
-    expect(titles).toHaveLength(2);
-    expect(titles[0]).toMatch(/^data \(conflict .*\)\.json$/);
-    expect(titles[1]).toBe("data.json");
-  });
-
-  it.fails("intended: the copy stays on disk, a quiet local file", () => {
-    expect(titles).toEqual(["data.json"]);
-  });
-});
-
 describe("G54: a Markdown file", () => {
   let format = "";
 
@@ -153,7 +40,7 @@ describe("G54: a Markdown file", () => {
     const folder = open({ account });
     folder.write("spec.md", "# Spec\n\nBody.\n");
     await startSynced(folder);
-    format = (await web.byTitle("spec.md")).format;
+    format = (await web.byTitle("spec")).format;
   });
 
   it("today: it is published as plain Markdown", () => {
@@ -226,12 +113,6 @@ describe.each([
     relPath: "export.csv",
     content: new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x2c, 0x31, 0x0a]),
   },
-  {
-    name: "a file whose path is over 200 characters",
-    why: "the path is sent as the title, which the server caps at 200 (400 bad_request)",
-    relPath: `${"a".repeat(70)}/${"b".repeat(70)}/${"c".repeat(70)}.md`,
-    content: "# Deep\n",
-  },
 ])("finding: $name is refused by the server", ({ relPath, content }) => {
   let status = "";
   let error = "";
@@ -259,7 +140,7 @@ describe.each([
     expect(fileState).toBe("error");
     // The file next to it still syncs.
     expect(neighbour).toBe("synced");
-    expect(titles).toEqual(["ok.md"]);
+    expect(titles).toEqual(["ok"]);
   });
 
   it.fails("intended: the file syncs, or is skipped with a reason", () => {

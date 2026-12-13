@@ -6,14 +6,15 @@ import {
   lstatSync,
   openSync,
   readdirSync,
+  readlinkSync,
   readSync,
   realpathSync,
   type Stats,
 } from "node:fs";
-import { dirname, extname, join } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { MAX_DOC_BYTES } from "@oa/doc-ops";
 import { LIMITS } from "@oa/shared";
-import { isStrictlyInside } from "./path-utils.ts";
+import { diskIdentity, isStrictlyInside } from "./path-utils.ts";
 
 export type SyncFileKind = "doc" | "html" | "pdf" | "docx" | "image" | "text";
 
@@ -48,6 +49,7 @@ export interface ContainedFileInfo {
 }
 
 export interface ScannedFile {
+  readonly diskId: string | null;
   readonly relPath: string;
   readonly kind: SyncFileKind;
   readonly sizeBytes: number;
@@ -59,6 +61,36 @@ export interface SkippedFile {
   readonly relPath: string;
   readonly reason: SkipReason;
   readonly detail?: string;
+}
+
+const skipLabels: Record<SkipReason, string> = {
+  sensitive_file: "Skipped for safety (contains secrets or system files)",
+  hidden_dir: "Hidden file or folder",
+  os_junk: "System file",
+  lockfile: "Temporary file",
+  unsupported_ext: "Unsupported format",
+  oversized: "Exceeds 25 MB file cap (2 MB for Docs)",
+  symlink: "Symlink skipped for safety",
+  symlink_escape: "Symlink points outside synced folder",
+  path_traversal: "Unsafe file path",
+  reserved_name: "Reserved file name",
+  hardlink: "Hard link skipped for safety",
+  non_regular_file: "This file can’t be read safely",
+  file_limit: "Too many files in this folder",
+  depth_limit: "Folder is nested too deeply",
+  scan_limit: "Too many items in this folder",
+  malformed_yjs: "This document can’t be read",
+};
+
+export function describeSkip(file: SkippedFile): string {
+  if (file.reason === "unsupported_ext" && /\.pptx$/i.test(file.relPath)) {
+    return "Unsupported format (export as PDF to sync)";
+  }
+  return file.detail ?? skipLabels[file.reason];
+}
+
+export function isConflictCopy(relPath: string): boolean {
+  return / \(conflict [^/()]+\)(?: \(\d+\))?(?:\.[^./]+)?$/i.test(relPath);
 }
 
 export interface FolderScanResult {
@@ -451,7 +483,7 @@ export function scanSyncedFolder(
   const realRoot = realpathSync.native(folderRoot);
   const maxDocBytes = opts.maxDocBytes ?? MAX_DOC_BYTES;
   const maxFileBytes = opts.maxFileBytes ?? LIMITS.fileBytes;
-  const maxFiles = opts.maxFiles ?? LIMITS.filesPerVersion;
+  const maxFiles = opts.maxFiles ?? DEFAULT_MAX_SCAN_ENTRIES;
   const maxDepth = opts.maxDepth ?? DEFAULT_MAX_SCAN_DEPTH;
   const maxEntries = opts.maxEntries ?? DEFAULT_MAX_SCAN_ENTRIES;
   const maxSkipped = opts.maxSkipped ?? DEFAULT_MAX_SKIPPED;
@@ -464,7 +496,7 @@ export function scanSyncedFolder(
 
   const recordSkip = (entry: SkippedFile): void => {
     if (skipped.length < maxSkipped) {
-      skipped.push(entry);
+      skipped.push({ ...entry, detail: describeSkip(entry) });
     } else {
       truncated = true;
     }
@@ -491,11 +523,21 @@ export function scanSyncedFolder(
       try {
         st = lstatSync(absPath);
       } catch {
+        recordSkip({ relPath, reason: "non_regular_file" });
         continue;
       }
 
       if (st.isSymbolicLink()) {
-        recordSkip({ relPath, reason: "symlink" });
+        // Inspect only the link text. Never traverse the target to label it.
+        let reason: SkipReason = "symlink";
+        try {
+          const target = resolve(absDir, readlinkSync(absPath));
+          if (target !== realRoot && !isStrictlyInside(realRoot, target))
+            reason = "symlink_escape";
+        } catch {
+          /* Broken or concurrently removed link. */
+        }
+        recordSkip({ relPath, reason });
         continue;
       }
 
@@ -513,7 +555,6 @@ export function scanSyncedFolder(
           recordSkip({
             relPath,
             reason: "depth_limit",
-            detail: `Exceeded maxDepth (${maxDepth})`,
           });
           continue;
         }
@@ -526,11 +567,11 @@ export function scanSyncedFolder(
         continue;
       }
 
+      if (isConflictCopy(name)) continue;
       if (st.nlink > 1) {
         recordSkip({
           relPath,
           reason: "hardlink",
-          detail: `nlink=${st.nlink}`,
         });
         continue;
       }
@@ -543,10 +584,17 @@ export function scanSyncedFolder(
 
       const limit = classified.kind === "doc" ? maxDocBytes : maxFileBytes;
       if (st.size > limit) {
+        const size = (st.size / (1024 * 1024)).toFixed(1);
+        const reason =
+          limit === MAX_DOC_BYTES
+            ? "Exceeds 2 MB Doc cap"
+            : limit === LIMITS.fileBytes
+              ? skipLabels.oversized
+              : `Exceeds ${limit} bytes`;
         recordSkip({
           relPath,
           reason: "oversized",
-          detail: `${st.size} bytes > ${limit} bytes`,
+          detail: `${size} MB (${st.size} bytes) · ${reason}`,
         });
         continue;
       }
@@ -557,7 +605,6 @@ export function scanSyncedFolder(
         recordSkip({
           relPath,
           reason: "file_limit",
-          detail: `Exceeded maxFiles (${maxFiles})`,
         });
         return;
       }
@@ -569,16 +616,16 @@ export function scanSyncedFolder(
           kind: classified.kind,
           sizeBytes: hashed.sizeBytes,
           mtimeMs: hashed.mtimeMs,
+          diskId: diskIdentity(st),
           sha256: hashed.sha256,
         });
       } catch (err) {
         if (err instanceof LocalSafetyError) {
-          recordSkip({ relPath, reason: err.reason, detail: err.message });
+          recordSkip({ relPath, reason: err.reason });
         } else {
           recordSkip({
             relPath,
             reason: "non_regular_file",
-            detail: err instanceof Error ? err.message : "read failed",
           });
         }
       }

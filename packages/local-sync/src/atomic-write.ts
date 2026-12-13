@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { LIMITS } from "@oa/shared";
-import { isStrictlyInside } from "./path-utils.ts";
+import { diskIdentity, isStrictlyInside } from "./path-utils.ts";
 import {
   assertContainedLocalFile,
   classifyLocalPath,
@@ -59,6 +59,7 @@ export interface WriteLocalFileAtomicOptions {
 }
 
 export interface WriteLocalFileAtomicResult {
+  readonly diskId: string | null;
   readonly absPath: string;
   readonly sha256: string;
   readonly sizeBytes: number;
@@ -318,6 +319,7 @@ export function writeLocalFileAtomic(
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     return {
       absPath: targetPath,
+      diskId: diskIdentity(finalStat),
       sha256,
       sizeBytes: bytes.byteLength,
       mtimeMs: finalStat.mtimeMs ?? st.mtimeMs,
