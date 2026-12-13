@@ -1196,7 +1196,7 @@ export const streamKeyRequests = sqliteTable("stream_key_requests", {
 });
 
 // #4591: a folder linked to an agent project (a verified bus namespace) so new
-// pages from it file automatically (migration 0104). N namespaces to one
+// pages from it file automatically (migration 0105). N namespaces to one
 // folder; one folder per namespace per user.
 export const folderProjectLinks = sqliteTable(
   "folder_project_links",
