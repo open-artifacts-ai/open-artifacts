@@ -176,10 +176,12 @@ export function SyncedFolderPanel({
                   display: "flex",
                   justifyContent: "space-between",
                   gap: 8,
-                  flexWrap: "wrap",
+                  overflowWrap: "anywhere",
                 }}
               >
-                <code>{entry.path}</code>
+                <code style={{ flexShrink: 0, maxWidth: "50%" }}>
+                  {entry.path}
+                </code>
                 <span>{entry.reason}</span>
               </div>
             ))}

@@ -1020,6 +1020,63 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("skipped filenames stay beside their safety reasons at 390px", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-skip-"));
+    const folder = join(userDataDir, "docs");
+    const names = [".env.local", `.env.${"x".repeat(90)}`];
+    mkdirSync(folder);
+    for (const name of names) writeFileSync(join(folder, name), "");
+    let app: ElectronApplication | null = null;
+    try {
+      app = await launchDesktopForTest({
+        homeOrigin: mock.origin,
+        userDataDir,
+      });
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      await app.evaluate(({ BrowserWindow, dialog }, path) => {
+        BrowserWindow.getAllWindows()[0]?.setContentSize(390, 800);
+        dialog.showOpenDialog = async () => ({
+          canceled: false,
+          filePaths: [path],
+        });
+      }, folder);
+      await expect.poll(() => win.evaluate(() => window.innerWidth)).toBe(390);
+      await win.evaluate(() => window.oaDesktop?.folders.pickAndAdd());
+      await win.keyboard.press(
+        process.platform === "darwin" ? "Meta+k" : "Control+k",
+      );
+      await win.getByRole("option", { name: "Synced Folders" }).click();
+      const reasons = win.getByText(
+        "Skipped for safety (contains secrets or system files)",
+        { exact: true },
+      );
+      await expect(reasons).toHaveCount(names.length);
+      for (const name of names) {
+        const bounds = await win
+          .getByText(name, { exact: true })
+          .evaluate((file) => {
+            const reason = file.nextElementSibling as HTMLElement;
+            const left = file.getBoundingClientRect();
+            const right = reason.getBoundingClientRect();
+            return {
+              sameLine: left.top === right.top && left.right < right.left,
+              fits:
+                right.right <= window.innerWidth &&
+                file.scrollWidth <= file.clientWidth &&
+                reason.scrollWidth <= reason.clientWidth,
+            };
+          });
+        expect(bounds, name).toEqual({ sameLine: true, fits: true });
+      }
+    } finally {
+      if (app) await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("Continue in browser lands on setup before opening the workspace", async () => {
     const mock = await startMockServer({ secureCookie: true });
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-first-run-"));
