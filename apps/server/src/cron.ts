@@ -1,4 +1,4 @@
-import { planOf } from "@oa/shared";
+import { workerPlanOf } from "@oa/shared";
 import { sharingGate, withBrokerProps } from "./auth/broker-transport.js";
 import { sweepLoginCodes } from "./auth/codes.js";
 import { sweepRevokedSessions } from "./auth/session.js";
@@ -272,7 +272,7 @@ async function run(
       daily(env, ctx, Date.now(), false, "slot");
       // Daily work can use 49 of Free's 50 D1 queries. Even idle recovery
       // needs at least three, so leave it to the next tick on Free.
-      if (planOf(env.PLAN) === "free") return;
+      if (workerPlanOf(env) === "free") return;
     }
     // The bounded, windowed lost index and thumbnail sweep (two
     // indexed reads when there is nothing to recover).
@@ -396,7 +396,7 @@ export const NIGHTLY_FOLDER_QUERIES = { free: 11, paid: 900 } as const;
 export const NIGHTLY_BUDGET = { free: 50, paid: 1000 } as const;
 
 async function folderWork(env: Env, now: number): Promise<number> {
-  const slot = NIGHTLY_FOLDER_QUERIES[planOf(env.PLAN)];
+  const slot = NIGHTLY_FOLDER_QUERIES[workerPlanOf(env)];
   const spent = { n: 0 };
   let purged = 0;
   try {

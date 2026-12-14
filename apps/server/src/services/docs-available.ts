@@ -1,5 +1,4 @@
-import { planOf } from "@oa/shared";
-import { billingOn } from "../billing/plan.js";
+import { workerPlanOf } from "@oa/shared";
 import type { Env } from "../env.js";
 import { docCreationOpen } from "./doc-switch.js";
 
@@ -10,8 +9,7 @@ import { docCreationOpen } from "./doc-switch.js";
  */
 export const docsAvailable = (
   env: Pick<Env, "HOSTED" | "PLAN" | "DOCS_PREVIEW">,
-): boolean =>
-  docCreationOpen(env) && (billingOn(env) || planOf(env.PLAN) === "paid");
+): boolean => docCreationOpen(env) && workerPlanOf(env) === "paid";
 
 /** What /me tells the dashboard: absent while the switch is off. */
 export const docsState = (

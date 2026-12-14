@@ -3,8 +3,9 @@ import {
   DESIGN_PREVIEW,
   DESIGN_SOURCE,
   DesignSourceSchema,
-  planOf,
   projectDesignComponents,
+  type WorkerPlanEnv,
+  workerPlanOf,
 } from "@oa/shared";
 import { decodeHTML } from "entities";
 import {
@@ -290,7 +291,7 @@ export type EntryHash = { hash: string | null } | null;
  * answers `hash: null` (unknown) with no R2 read only when the digest is absent.
  */
 export async function versionEntryHash(
-  env: Pick<Env, "DB" | "FILES" | "PLAN">,
+  env: Pick<Env, "DB" | "FILES"> & WorkerPlanEnv,
   artifactId: string,
   version: number,
 ): Promise<EntryHash> {
@@ -308,7 +309,7 @@ export async function versionEntryHash(
   const e = list.find((m) => m.path === row.entry);
   if (!e) return null;
   if (e.digest) return { hash: e.digest };
-  if (planOf(env.PLAN) !== "paid") return { hash: null };
+  if (workerPlanOf(env) !== "paid") return { hash: null };
   const obj = await env.FILES.get(e.key);
   if (!obj) return null;
   const sink = sha256Sink();

@@ -66,6 +66,30 @@ describe("CPU banner", () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it("uses the paid CPU notice on hosted even with stale free plan data", async () => {
+    usage(4);
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          instance: { ...fixtures.me.instance, hosted: true, plan: "free" },
+        }),
+      ),
+    );
+    mount("/");
+    expect(
+      await screen.findByText(
+        "Some requests hit Cloudflare's CPU limit",
+        {},
+        SLOW,
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: /Report an issue/ })).toBeVisible();
+    expect(screen.queryByText(TITLE)).toBeNull();
+    expect(screen.queryByText(/Workers Paid/)).toBeNull();
+    expect(screen.queryByRole("link", { name: /See plans/ })).toBeNull();
+  });
+
   it("owner with 3+ hits today: count, plan link and Learn more", async () => {
     usage(4);
     mount("/");

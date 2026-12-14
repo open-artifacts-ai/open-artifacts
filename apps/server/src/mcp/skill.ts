@@ -24,6 +24,7 @@ import {
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
 import { docsAvailable } from "../services/docs-available.js";
+import { githubReadsConfigured } from "../services/github-app.js";
 import { VERSION } from "../version.gen.js";
 import {
   coreFormatHabits,
@@ -57,18 +58,20 @@ export const SKILL_PART_PATH = "/skill/:part";
 export const SKILL_DOC_URI = "openartifacts://docs/skill";
 export const IMPORT_DOC_URI = "openartifacts://docs/import";
 
-type SkillEnv = Pick<
-  Env,
-  | "APP_HOST"
-  | "ENVIRONMENT"
-  | "PLAN"
-  | "SKILL_MD"
-  | "BUS_HUB"
-  | "DATA_DOC_BYTES"
-  | "HOSTED"
-  | "FEATURES"
-  | "DOCS_PREVIEW"
-> &
+type GithubEnv = Parameters<typeof githubReadsConfigured>[0];
+type SkillEnv = GithubEnv &
+  Pick<
+    Env,
+    | "APP_HOST"
+    | "ENVIRONMENT"
+    | "PLAN"
+    | "SKILL_MD"
+    | "BUS_HUB"
+    | "DATA_DOC_BYTES"
+    | "HOSTED"
+    | "FEATURES"
+    | "DOCS_PREVIEW"
+  > &
   Partial<
     Pick<
       Env,
@@ -146,7 +149,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(slides|folders|docSuggest|reactRuntime)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(slides|folders|docSuggest|reactRuntime|github)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -155,7 +158,7 @@ const FLAG_IF_RE =
  */
 export const applyFeatureGates = (
   md: string,
-  features: FormatFeatures,
+  features: FormatFeatures & { github?: boolean },
 ): string => {
   const out = applyDocTools(md, Boolean(features.docs));
   return out.replace(
@@ -163,7 +166,7 @@ export const applyFeatureGates = (
     (
       _,
       neg: string,
-      flag: "slides" | "folders" | "docSuggest" | "reactRuntime",
+      flag: "slides" | "folders" | "docSuggest" | "reactRuntime" | "github",
       inner: string,
     ) => {
       const on = Boolean(features[flag]);
@@ -324,10 +327,10 @@ const fillSkillTokens = (
     };
     // Before the values go in: an install value containing the marker text
     // must not be cut.
-    return applyFeatureGates(tpl, features).replace(
-      /\{\{(\w+)\}\}/g,
-      (m, k: string) => v[k] ?? m,
-    );
+    return applyFeatureGates(tpl, {
+      ...features,
+      github: githubReadsConfigured(env),
+    }).replace(/\{\{(\w+)\}\}/g, (m, k: string) => v[k] ?? m);
   });
 
 /** Parses `<part>.md` from `/skill/:part` into a known SkillPart (#3169). */
@@ -340,6 +343,13 @@ export const parseSkillPart = (
     ? (stem as SkillPart)
     : undefined;
 };
+
+// Only these two parts name or count the optional GitHub tools. Cache the
+// capability, never the credentials.
+const githubVariant = (part: SkillPart, env: GithubEnv) =>
+  (part === "setup" || part === "tools") && githubReadsConfigured(env)
+    ? "-github"
+    : "";
 
 /** One on-demand skill part for this instance, memoized per isolate (#3169). */
 export async function renderSkillPart(
@@ -357,7 +367,7 @@ export async function renderSkillPart(
     ? (flags ?? (await skillRuntimeFlags(env)))
     : {};
   const features = formatFeaturesOf(env, resolvedFlags);
-  const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}`;
+  const key = `part|${part}${githubVariant(part, env)}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const tpl = spaces
@@ -368,10 +378,11 @@ export async function renderSkillPart(
   return out;
 }
 
-type EtagEnv = Pick<
-  Env,
-  "PLAN" | "DATA_DOC_BYTES" | "HOSTED" | "FEATURES" | "BUS_HUB" | "DOCS_PREVIEW"
-> &
+type EtagEnv = GithubEnv &
+  Pick<
+    Env,
+    "PLAN" | "DATA_DOC_BYTES" | "FEATURES" | "BUS_HUB" | "DOCS_PREVIEW"
+  > &
   Partial<Pick<Env, "FLAG_OVERRIDES">>;
 
 /**
@@ -437,7 +448,7 @@ export const skillPartEtag = (
           )
         : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;
-  return `"${VERSION}-${plan}${doc}${hosted}${docs}${bus}-${part}-${tpl}"`;
+  return `"${VERSION}-${plan}${doc}${hosted}${docs}${bus}-${part}${githubVariant(part, env)}-${tpl}"`;
 };
 
 const serveMarkdown = async (

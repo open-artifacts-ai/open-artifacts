@@ -1,5 +1,6 @@
 import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
+  type DataLimitEnv,
   dataLimits,
   MCP_PATH,
   MEMORY_MCP_PATH,
@@ -318,13 +319,11 @@ export function createServer(ctx: McpContext): McpServer {
   return server;
 }
 
-type LimitEnv = Pick<Env, "PLAN" | "DATA_DOC_BYTES" | "DATA_DAILY_WRITES">;
-
 /**
  * The /mcp body cap of the instance's plan (LIMITS.mcpBodyBytesFree/Paid),
  * generic for every tool and checked before any parse.
  */
-export const mcpBodyCap = (env: LimitEnv): number => {
+export const mcpBodyCap = (env: DataLimitEnv): number => {
   const { plan, docBytes } = dataLimits(env);
   return mcpBodyLimit(plan, docBytes);
 };
@@ -334,7 +333,7 @@ export const mcpBodyCap = (env: LimitEnv): number => {
  * an oversize body (code -32000, id null: the request was never read). The
  * message gives the create_upload steps and the data-doc limit.
  */
-const tooLarge = (env: LimitEnv) => {
+const tooLarge = (env: DataLimitEnv) => {
   const { plan, docBytes } = dataLimits(env);
   return Response.json(
     {
@@ -356,7 +355,7 @@ const tooLarge = (env: LimitEnv) => {
  */
 export async function capMcpBody(
   req: Request,
-  env: LimitEnv,
+  env: DataLimitEnv,
 ): Promise<Request | Response> {
   const cap = mcpBodyCap(env);
   if (Number(req.headers.get("content-length") ?? 0) > cap)
