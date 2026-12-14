@@ -98,6 +98,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     const focusWindow = vi.fn();
     const quitNow = vi.fn();
     const recheck = vi.fn(async () => {});
+    let helperState: "running" | "error" = "running";
     const busStart = vi.fn();
     const busStop = vi.fn();
     let trayMenuUpdated = 0;
@@ -194,7 +195,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         start: busStart,
         stop: busStop,
         getStatus: () => ({
-          state: "running",
+          state: helperState,
           pid: 1234,
           restarts: 0,
           lastExitCode: null,
@@ -284,6 +285,19 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       expect(recheck).toHaveBeenCalledOnce();
       expect(busStop).not.toHaveBeenCalled();
       expect(busStart).toHaveBeenCalledOnce();
+      helperState = "error";
+      await ipcHandlers.get("app:settings")?.(VALID_EVENT, {
+        action: "recheck",
+      });
+      expect(busStop).not.toHaveBeenCalled();
+      await ipcHandlers.get("app:settings")?.(VALID_EVENT, {
+        action: "restart",
+      });
+      expect(recheck).toHaveBeenCalledTimes(3);
+      expect(busStop).toHaveBeenCalledOnce();
+      expect(busStart).toHaveBeenCalledTimes(2);
+      helperState = "running";
+      busStop.mockClear();
 
       // Pick & scan local folder via @oa/local-sync: counts memo.md and flags .env.local as skipped.
       const picked = (await ipcHandlers.get("folders:pick-and-add")?.(

@@ -182,8 +182,27 @@ export const SURFACES: readonly Surface[] = [
     async run(ctx) {
       const { view, desktop, variant } = ctx;
       await open(ctx, "/");
-      if (variant.viewport === "390")
+      if (variant.viewport === "390") {
         await view.getByRole("button", { name: /^Toggle navigation/ }).click();
+        const header = view.locator('[data-sidebar="header"]:visible');
+        await expect(
+          header.getByRole("button", { name: "Done" }),
+        ).toBeVisible();
+        const fits = await header.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          return ["a", "button"].every((selector) => {
+            const item = el.querySelector(selector)?.getBoundingClientRect();
+            return (
+              item &&
+              item.top >= box.top &&
+              item.bottom <= box.bottom &&
+              item.left >= box.left &&
+              item.right <= box.right
+            );
+          });
+        });
+        expect(fits).toBe(true);
+      }
       const nav = view.getByRole("navigation", { name: "Primary" });
       const tree = view.getByRole("navigation", { name: "My Artifacts" });
       await tree.getByRole("button", { name: "Synced Folders" }).click();

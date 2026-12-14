@@ -68,6 +68,7 @@ function Confirmation({
       aria-label={title}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
+          e.preventDefault();
           e.stopPropagation();
           cancel();
         }

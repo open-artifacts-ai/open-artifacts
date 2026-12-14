@@ -7,7 +7,7 @@ import {
   useRef,
 } from "react";
 import { useMe } from "../auth/useMe";
-import { canUseBus, mayRevokeOnly } from "../bus/access";
+import { useMachinesAccess } from "../bus/access";
 import { useDesktopWorkspace } from "../layout/DesktopWorkspace";
 import { canAdminSpaces, isOrgAdmin } from "./spaces/access";
 
@@ -21,11 +21,12 @@ export function SettingsReturn({ children }: { children: ReactNode }) {
   const { bridge } = useDesktopWorkspace();
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
+  const machines = useMachinesAccess();
   const teamPage = isOrgAdmin(me)
     ? "members"
     : canAdminSpaces(me)
       ? "spaces"
-      : canUseBus(me) || mayRevokeOnly(me)
+      : machines === "full" || machines === "revoke"
         ? "machines"
         : "profile";
   const previous = useRef<

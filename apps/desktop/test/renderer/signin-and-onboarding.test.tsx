@@ -527,7 +527,9 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     );
 
     expect(rows[2]).toHaveTextContent("Connected");
-    expect(rows[2]?.querySelector(".oa-ob-note")).toBeNull();
+    expect(rows[2]?.querySelector("[role=status]")).toHaveTextContent(
+      /^Connected$/,
+    );
 
     expect(rows[3]?.querySelector(".signal")).toHaveTextContent(
       "Update available",

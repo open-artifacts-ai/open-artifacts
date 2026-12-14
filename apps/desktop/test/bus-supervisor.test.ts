@@ -137,6 +137,80 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     }
   });
 
+  it.each(["unavailable", "stopped before probe", "stopped during probe"])(
+    "leaves an owned helper retryable after %s without polling a stopped child",
+    async (failure) => {
+      vi.useFakeTimers();
+      const home = makeRuntimeDir().resourcesDir;
+      const machine = {
+        hub: "https://team.example",
+        machine_id: "A".repeat(16),
+        label: "Desktop",
+        machine_token: `oa_machine_${"B".repeat(32)}`,
+      };
+      let running = false;
+      const supervisor = {
+        start: vi.fn(() => {
+          running = true;
+        }),
+        stop: vi.fn(() => {
+          running = false;
+        }),
+        getStatus: () => ({
+          state: running ? ("running" as const) : ("stopped" as const),
+          pid: running ? 101 : null,
+          restarts: 0,
+          lastExitCode: null,
+          lastError: null,
+        }),
+      };
+      const inspect = vi.fn().mockImplementation(async () =>
+        running
+          ? {
+              pid: 101,
+              machine_id: machine.machine_id,
+              hub: "connected",
+            }
+          : null,
+      );
+      const bus = createWorkspaceBus(home, supervisor, inspect);
+      try {
+        bus.start(machine.hub, machine);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(bus.getStatus().state).toBe("running");
+        if (failure === "unavailable")
+          inspect.mockRejectedValueOnce(new Error("lost IPC"));
+        else if (failure === "stopped before probe") running = false;
+        else
+          inspect.mockImplementationOnce(async () => {
+            running = false;
+            return null;
+          });
+        await bus.recheck?.();
+        expect(bus.getStatus().state).toBe(
+          failure === "unavailable" ? "error" : "stopped",
+        );
+        expect(running).toBe(false);
+        inspect.mockClear();
+        await bus.recheck?.();
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(inspect).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+        await bus.stop();
+        bus.start(machine.hub, undefined, machine.machine_id);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(supervisor.start).toHaveBeenCalledTimes(2);
+        expect(bus.getStatus()).toMatchObject({
+          state: "running",
+          hubConnected: true,
+        });
+      } finally {
+        await bus.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("intersects authenticated and local live sessions, rejecting ambiguous machines, away agents and unlinked Claude", () => {
     const agents = ["codex", "antigravity", "claude-code"].map((kind) => ({
       name: kind,

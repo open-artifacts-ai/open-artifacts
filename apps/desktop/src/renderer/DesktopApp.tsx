@@ -8,7 +8,7 @@ import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ImportState } from "../main/workspace-files.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
 import { ImportDialog } from "./components/ImportDialog.tsx";
-import { SettingsView } from "./components/SettingsView.tsx";
+import { type Section, SettingsView } from "./components/SettingsView.tsx";
 import {
   applyConnectorOutcomes,
   type ConnectorOutcome,
@@ -455,10 +455,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [os] = useState<DesktopOs>(detectOs);
   const [nativeChrome] = useState(() => detectNativeChrome(os));
   const [theme, setTheme] = useState<DesktopTheme>(detectTheme);
-  const [requestedSection, setRequestedSection] = useState<
-    "apps" | "folders" | "advanced"
-  >();
+  const [requestedSection, setRequestedSection] = useState<Section>();
   const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
+  const exitSettings = useCallback(() => setScreen("workspace"), []);
   const [importState, setImportState] = useState<ImportState | null>(null);
   const [command, setCommand] = useState("");
   const [closingTab, setClosingTab] = useState(false);
@@ -1141,7 +1140,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             current !== "restarting"
           )
             await bridge.app.settings(
-              !status.offline && (current === "stopped" || current === "error")
+              !status.offline &&
+                authIssue !== "unreachable" &&
+                (current === "stopped" || current === "error")
                 ? "restart"
                 : "recheck",
             );
@@ -1157,6 +1158,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             theme={theme}
             origin={workspaceOrigin}
             section={requestedSection}
+            select={setRequestedSection}
             apps={apps}
             onHelper={reviewHelper}
             folders={folders}
@@ -1180,7 +1182,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             onSwitch={openSwitch}
             onCancel={cancelSwitch}
             onStart={handleStartSignIn}
-            onExit={() => setScreen("workspace")}
+            onExit={exitSettings}
             onSignOut={handleSwitchWorkspace}
             onWindowMinimize={() => void bridge.window?.minimize()}
             onWindowMaximize={() => void bridge.window?.maximize()}
@@ -1279,6 +1281,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
               const result = (await bridge.connectors
                 .disconnect?.(id)
                 .catch(() => null)) as { ok?: boolean } | null;
+              await refreshState();
               rememberOutcome(
                 id,
                 result?.ok
@@ -1288,7 +1291,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
                       note: "Could not disconnect. Check the file’s permissions and try again.",
                     },
               );
-              await refreshState();
             }
           : undefined
       }

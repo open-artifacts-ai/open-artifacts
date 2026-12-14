@@ -451,7 +451,7 @@ export function DesktopShell({
       <main className="oa-solo-main" data-os={os} data-theme={theme}>
         {helper}
         <OnboardingConnectView
-          offline={offline}
+          offline={offline || workspaceUnreachable}
           onDisconnect={onDisconnectConnector}
           onHelper={reviewHelper}
           os={os}

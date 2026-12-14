@@ -228,25 +228,138 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(windowsFileArgument([exe, "--flag", entry], false)).toBeUndefined();
   });
 
+  function bootWithLogin(
+    mock: ReturnType<typeof makeMockElectron>,
+    platform: NodeJS.Platform,
+  ) {
+    mock.electron.session = {
+      fromPartition: () => ({
+        cookies: {
+          set: vi.fn(async () => {}),
+          remove: vi.fn(async () => {}),
+        },
+      }),
+    };
+    mock.electron.shell.openExternal = async (url) => {
+      const params = new URL(url).searchParams;
+      const callback = new URL(params.get("redirect_uri") ?? "");
+      callback.searchParams.set("code", "test_code");
+      callback.searchParams.set("state", params.get("state") ?? "");
+      await fetch(callback);
+    };
+    return bootElectronDesktop(mock.electron, {
+      platform,
+      fetchFn: async () => Response.json({ flags: {} }),
+      exchangeAuthCode: async ({ instanceOrigin }) => ({
+        instanceOrigin,
+        sessionToken: "test",
+        webSessionCookie: {
+          name: "__Host-oa_session",
+          value: "test",
+          path: "/",
+          secure: true,
+          httpOnly: true,
+          sameSite: "lax",
+        },
+      }),
+    });
+  }
+
+  it("accepts a tray preference already applied on disk", async () => {
+    const mock = makeMockElectron();
+    mock.electron.Tray = class MockTray {
+      setToolTip = vi.fn();
+      setContextMenu = vi.fn();
+      destroy = vi.fn();
+    };
+    mock.electron.Menu = { buildFromTemplate: vi.fn() };
+    mock.electron.nativeImage = {
+      createFromPath: vi.fn(() => ({ isEmpty: () => false })),
+    };
+    const booted = await bootWithLogin(mock, process.platform);
+    const sender = {
+      sender: mock.webContentsObj,
+      senderFrame: { url: "app://desktop/", isMainFrame: true },
+    };
+    const toggle = () =>
+      mock.ipcHandlers.get("app:settings")?.(sender, { action: "tray" });
+    try {
+      await mock.ipcHandlers.get("auth:start-sign-in")?.(sender, {
+        instanceOrigin: "https://team.example",
+      });
+      const file = join(mock.electron.app.getPath("userData"), "quit-on-close");
+      writeFileSync(file, "");
+      expect(await toggle()).toMatchObject({ tray: false });
+      rmSync(file);
+      expect(await toggle()).toMatchObject({ tray: true });
+    } finally {
+      booted?.runtime.stop();
+    }
+  });
+
+  it("serializes connect and disconnect per app and rejects a stale session", async () => {
+    const mock = makeMockElectron();
+    const booted = await bootWithLogin(
+      mock,
+      process.platform === "win32" ? "win32" : "darwin",
+    );
+    if (!booted) throw new Error("Missing runtime");
+    const invoke = (channel: string, payload: unknown) => {
+      const handler = mock.ipcHandlers.get(channel);
+      if (!handler) throw new Error(channel);
+      return handler(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/", isMainFrame: true },
+        },
+        payload,
+      );
+    };
+    try {
+      await invoke("auth:start-sign-in", {
+        instanceOrigin: "https://team.example",
+      });
+      let finish!: () => void;
+      const registration = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const query = vi
+        .spyOn(booted.runtime, "connectionQuery")
+        .mockImplementation(async () => {
+          await registration;
+          return undefined;
+        });
+      const cursor = { connectorId: "cursor" };
+      const disconnect = () => invoke("connectors:disconnect", cursor);
+      const changed = { ok: false, error: "changed" };
+      const connecting = invoke("connectors:connect", cursor);
+      expect(query).toHaveBeenCalled();
+      expect(await disconnect()).toMatchObject(changed);
+      finish();
+      await connecting;
+      const removal = disconnect();
+      const duplicate = disconnect();
+      const competing = invoke("connectors:connect", cursor);
+      expect(await duplicate).toMatchObject(changed);
+      expect(await competing).toMatchObject(changed);
+      expect(await removal).toMatchObject({ ok: true });
+      const session = vi.spyOn(booted.runtime, "connectorSession");
+      session.mockReturnValueOnce(null);
+      expect(await disconnect()).toMatchObject(changed);
+      const pending = disconnect();
+      session.mockReturnValue(null);
+      expect(await pending).toMatchObject(changed);
+      session.mockRestore();
+      expect(await disconnect()).toMatchObject({ ok: true });
+    } finally {
+      booted.runtime.stop();
+    }
+  });
+
   it.each(["open-url", "second-instance"])(
     "Windows launch switches never turn the app entry into a pending file before %s",
     async (event) => {
       const mock = makeMockElectron();
-      mock.electron.session = {
-        fromPartition: () => ({
-          cookies: {
-            set: vi.fn(async () => {}),
-            remove: vi.fn(async () => {}),
-          },
-        }),
-      };
-      mock.electron.shell.openExternal = async (url) => {
-        const params = new URL(url).searchParams;
-        const callback = new URL(params.get("redirect_uri") ?? "");
-        callback.searchParams.set("code", "test_code");
-        callback.searchParams.set("state", params.get("state") ?? "");
-        await fetch(callback);
-      };
       const argv = [
         "C:\\Electron\\electron.exe",
         "--inspect=0",
@@ -256,22 +369,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       const saved = process.argv;
       process.argv = argv;
       try {
-        const booted = await bootElectronDesktop(mock.electron, {
-          platform: "win32",
-          fetchFn: async () => Response.json({ flags: {} }),
-          exchangeAuthCode: async ({ instanceOrigin }) => ({
-            instanceOrigin,
-            sessionToken: "test",
-            webSessionCookie: {
-              name: "__Host-oa_session",
-              value: "test",
-              path: "/",
-              secure: true,
-              httpOnly: true,
-              sameSite: "lax",
-            },
-          }),
-        });
+        const booted = await bootWithLogin(mock, "win32");
         try {
           const link = `open-artifacts://open?url=${encodeURIComponent("https://first.example.com/settings")}`;
           for (const fn of mock.appListeners.get(event) ?? [])

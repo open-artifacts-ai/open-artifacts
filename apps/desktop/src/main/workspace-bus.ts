@@ -384,15 +384,20 @@ export function createWorkspaceBus(
         if (id !== generation) return;
         const before = processBus.getStatus();
         if (!matches()) throw new Error("Enrollment changed");
-        if (owned && before.state === "error") {
-          set(before);
+        if (owned && (before.state === "error" || before.state === "stopped")) {
+          probeNow = undefined;
+          set({ ...before, hubConnected: false });
           return;
         }
         const reply = await inspect(home);
         if (id !== generation) return;
         const current = processBus.getStatus();
-        if (owned && current.state === "error") {
-          set(current);
+        if (
+          owned &&
+          (current.state === "error" || current.state === "stopped")
+        ) {
+          probeNow = undefined;
+          set({ ...current, hubConnected: false });
           return;
         }
         if (
@@ -422,6 +427,7 @@ export function createWorkspaceBus(
       }
       function unavailable() {
         if (id !== generation) return;
+        if (owned || !attached) probeNow = undefined;
         if (owned) stopping = processBus.stop() || undefined;
         fail();
         // A shared daemon can briefly disappear during a CLI upgrade.

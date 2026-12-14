@@ -861,7 +861,7 @@ function Sidebar({
   return (
     <ShSidebar variant="inset">
       <SidebarHeader
-        className="h-12 justify-center gap-0 p-0 in-data-[mobile=true]:mx-2 in-data-[mobile=true]:mt-2"
+        className="h-12 justify-center gap-0 p-0 in-data-[mobile=true]:mx-2 in-data-[mobile=true]:mt-2 in-data-[mobile=true]:flex-row in-data-[mobile=true]:items-center"
         onClick={(e) => {
           if ((e.target as Element).closest("a")) go(e, home);
         }}
@@ -1039,7 +1039,11 @@ function Sidebar({
                           ? "/settings/members"
                           : "/settings/profile"
                       }
-                      open={desktop?.openDesktopSettings}
+                      open={
+                        sync || departed.length
+                          ? undefined
+                          : desktop?.openDesktopSettings
+                      }
                       active={path.startsWith("/settings")}
                       icon={I.gear}
                       label="Settings"

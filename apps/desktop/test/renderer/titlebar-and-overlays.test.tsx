@@ -90,6 +90,29 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
       expect(screen.getByText("1 paused")).toBeVisible();
     },
   );
+  it("disables onboarding switches when the workspace is unreachable", () => {
+    render(
+      <DesktopShell
+        screen="onboarding"
+        os="mac"
+        theme="light"
+        tabSnapshot={SNAPSHOT_WITH_OVERFLOW}
+        workspaceUnreachable
+        connectors={[
+          {
+            id: "cursor",
+            displayName: "Cursor",
+            configPath: null,
+            detected: true,
+            status: "installed",
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("You’re offline")).toBeVisible();
+    expect(screen.getByRole("switch", { name: "Cursor" })).toBeDisabled();
+  });
+
   it.each([
     [5, 5, 0],
     [6, 6, 1],

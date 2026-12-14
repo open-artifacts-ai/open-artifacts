@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ChromeDesktopApi } from "../../preload/chrome-bridge.ts";
 import { displayConfigPath } from "../connector-outcomes.ts";
 import type { SyncedFolderState } from "../types.ts";
@@ -16,7 +16,7 @@ const sections = {
   update: "Updates",
   advanced: "Advanced",
 };
-type Section = keyof typeof sections;
+export type Section = keyof typeof sections;
 const storageKey = "oa.desktop.section";
 function lastSection(): Section {
   try {
@@ -62,6 +62,7 @@ export interface SettingsProps
   origin: string;
   offline: boolean;
   section?: Section;
+  select: (section: Section) => void;
   apps: React.ReactNode;
   onHelper: () => void;
   localSync: boolean;
@@ -81,6 +82,7 @@ export interface SettingsProps
 export function SettingsView({
   origin,
   section,
+  select,
   apps,
   onHelper,
   localSync,
@@ -99,10 +101,7 @@ export function SettingsView({
   onSignOut,
   ...shell
 }: SettingsProps) {
-  const [current, select] = useState(section ?? lastSection);
-  useEffect(() => {
-    if (section) select(section);
-  }, [section]);
+  const current = section ?? lastSection();
   const active = current === "folders" && !localSync ? "apps" : current;
   useEffect(() => {
     if (!switching)
@@ -130,15 +129,18 @@ export function SettingsView({
       alive = false;
     };
   }, [settings]);
-  async function navigate(action: "profile" | "members" | "return") {
-    try {
-      await settings?.(action);
-      onExit();
-    } catch {
-      if (action === "return") onExit();
-      else setNote("Could not open settings. Try again.");
-    }
-  }
+  const navigate = useCallback(
+    async (action: "profile" | "members" | "return") => {
+      try {
+        await settings?.(action);
+        onExit();
+      } catch {
+        if (action === "return") onExit();
+        else setNote("Could not open settings. Try again.");
+      }
+    },
+    [settings, onExit],
+  );
   useEffect(() => {
     function handleEscape(e: KeyboardEvent) {
       if (e.key === "Escape" && !e.defaultPrevented) {
@@ -148,7 +150,7 @@ export function SettingsView({
     }
     window.addEventListener("keydown", handleEscape);
     return () => window.removeEventListener("keydown", handleEscape);
-  });
+  }, [switching, onCancel, navigate]);
   async function perform(
     action: "login" | "install" | "tray" | "logs" | "copy" | "link" | "updates",
   ) {

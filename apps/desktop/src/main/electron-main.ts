@@ -1107,6 +1107,17 @@ export async function bootElectronDesktop(
   const reviews = new Map<ConnectorId, { session: number; digest: string }>();
   const backups = new Map<ConnectorId, { session: number; path: string }>();
   const configuring = new Set<ConnectorId>();
+  const connectorFailure = (
+    id: ConnectorId,
+    error: string,
+  ): ConnectConnectorResult => ({
+    ok: false,
+    id,
+    status: "failed",
+    configPath: null,
+    error,
+    manualSnippet: "",
+  });
   async function ensureHelper(
     origin: string,
     session: number,
@@ -1552,9 +1563,18 @@ export async function bootElectronDesktop(
       (toggle) => {
         if (!tray) return null;
         if (toggle) {
-          if (keepRunning)
-            writeFileSync(trayPreference, "", { flag: "wx", mode: 0o600 });
-          else unlinkSync(trayPreference);
+          try {
+            if (keepRunning)
+              writeFileSync(trayPreference, "", { flag: "wx", mode: 0o600 });
+            else unlinkSync(trayPreference);
+          } catch (error) {
+            // Another writer may already have applied this preference.
+            if (
+              (error as NodeJS.ErrnoException).code !==
+              (keepRunning ? "EEXIST" : "ENOENT")
+            )
+              throw error;
+          }
           keepRunning = !keepRunning;
         }
         return keepRunning;
@@ -1742,27 +1762,30 @@ export async function bootElectronDesktop(
       );
     },
     disconnectConnectorFn: async (id) => {
-      const options = connectorOptions();
-      const result = await disconnectConnector(id, options, options);
-      if (result.ok) {
-        reviews.delete(id);
-        backups.delete(id);
-        receipts.reset();
+      const session = runtimeRef?.connectorSession();
+      if (!runtimeRef || session == null || configuring.has(id))
+        return connectorFailure(id, "changed");
+      configuring.add(id);
+      try {
+        const options = connectorOptions();
+        const result = await disconnectConnector(id, options, options);
+        if (runtimeRef.connectorSession() !== session)
+          return connectorFailure(id, "changed");
+        if (result.ok) {
+          reviews.delete(id);
+          backups.delete(id);
+          receipts.reset();
+        }
+        return forChrome(result);
+      } finally {
+        configuring.delete(id);
       }
-      return forChrome(result);
     },
     connectConnectorFn: async (id, action) => {
       const options = connectorOptions();
       const origin = new URL(options.mcpUrl).origin;
       const session = runtimeRef?.connectorSession();
-      const fail = (error: string): ConnectConnectorResult => ({
-        ok: false,
-        id,
-        status: "failed",
-        configPath: null,
-        error,
-        manualSnippet: "",
-      });
+      const fail = (error: string) => connectorFailure(id, error);
       const progress = (phase: string) =>
         mainWindow.webContents.send("app:state-changed", {
           connector: id,

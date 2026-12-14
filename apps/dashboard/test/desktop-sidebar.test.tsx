@@ -1,10 +1,10 @@
 import type { DesktopSidebarState, WorkspaceBridge } from "@oa/desktop-core";
 import { R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, expect, it, vi } from "vitest";
-import { installHarness, mount, server } from "./harness";
+import { installHarness, mount, mountHosted, server } from "./harness";
 
 installHarness();
 afterEach(() => {
@@ -86,6 +86,50 @@ it.each([true, false])(
     expect(screen.queryByText("Synced")).toBeNull();
   },
 );
+it("opens Members directly when Settings needs attention in Desktop", async () => {
+  const { bridge } = makeBridge();
+  window.oaDesktop = bridge;
+  mountHosted("/", { unhealthy: true }, (me) => ({
+    ...me,
+    flags: { ...me.flags, "desktop.app": true },
+  }));
+  const link = await screen.findByRole("link", { name: /Settings.*attention/ });
+  fireEvent.click(link);
+  expect(bridge.openDesktopSettings).not.toHaveBeenCalled();
+  const sections = await screen.findByRole("navigation", {
+    name: "Settings sections",
+  });
+  expect(
+    within(sections).getByRole("link", { name: /^Members\b/ }),
+  ).toHaveAttribute("aria-current", "page");
+});
+
+it("returns a capped member with no active machines to Profile", async () => {
+  window.oaDesktop = makeBridge().bridge;
+  server.use(
+    http.get(`*${R.me}`, () =>
+      HttpResponse.json({
+        ...fixtures.me,
+        user: { ...fixtures.me.user, role: "member" },
+        flags: { ...fixtures.me.flags, "desktop.app": true },
+        canConnect: false,
+        busOn: true,
+      }),
+    ),
+    http.get(`*${R.busMachines}`, () => HttpResponse.json({ machines: [] })),
+  );
+  mount("/");
+  await screen.findAllByText("Landing page");
+  act(() => {
+    window.dispatchEvent(new CustomEvent("oa-settings", { detail: "members" }));
+  });
+  expect(await screen.findByRole("link", { name: "Profile" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(screen.queryByRole("link", { name: "Machines" })).toBeNull();
+});
+
 it("offers Agents alone with local sync off", async () => {
   window.oaDesktop = makeBridge().bridge;
   setup(true, false);

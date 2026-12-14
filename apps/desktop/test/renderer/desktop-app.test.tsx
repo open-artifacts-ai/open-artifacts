@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -92,6 +93,102 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     fireEvent.click(screen.getByRole("button", { name: "Close Launch Spec" }));
     expect(close).toHaveBeenCalledWith("t1");
+  });
+
+  it("keeps Settings open on confirmation Escape and holds disconnect pending until detection finishes", async () => {
+    let push!: (payload: unknown) => void;
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const disconnect = vi.fn();
+    const rescan = vi.fn();
+    const settings = vi.fn();
+    const bridge = createChromeBridge(
+      async (channel, payload) => {
+        if (channel === "auth:status")
+          return { signedIn: true, instanceOrigin: "https://team.example" };
+        if (channel === "connectors:disconnect") {
+          disconnect();
+          return { ok: true };
+        }
+        if (channel === "connectors:detect") {
+          const removed = disconnect.mock.calls.length > 0;
+          if (removed) {
+            rescan();
+            await pending;
+          }
+          return [
+            {
+              id: "cursor",
+              displayName: "Cursor",
+              detected: true,
+              status: removed ? "installed" : "connected",
+            },
+          ];
+        }
+        if (channel === "app:settings") settings(payload);
+        return null;
+      },
+      (channel, listener) => {
+        if (channel === "app:state-changed") push = listener;
+        return () => {};
+      },
+    );
+    render(<DesktopApp bridge={bridge} />);
+    await act(async () => push({ screen: "connectors" }));
+    const toggle = await screen.findByRole("switch", { name: "Cursor" });
+    fireEvent.click(toggle);
+    expect(
+      fireEvent.keyDown(screen.getByRole("button", { name: "Cancel" }), {
+        key: "Escape",
+      }),
+    ).toBe(false);
+    expect(screen.queryByRole("group", { name: /Turn off Cursor/ })).toBeNull();
+    expect(settings).not.toHaveBeenCalledWith({ action: "return" });
+    expect(disconnect).not.toHaveBeenCalled();
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(rescan).toHaveBeenCalled());
+    expect(toggle).toBeDisabled();
+    expect(screen.getByText("Turning off")).toBeVisible();
+    await act(async () => finish());
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(toggle).toBeEnabled();
+
+    for (let n = 0; n < 2; n++) {
+      fireEvent.click(screen.getByTitle("Desktop helper"));
+      const dialog = screen.getByRole("dialog", { name: "Desktop helper" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Advanced" }));
+      expect(screen.getByRole("heading", { name: "Advanced" })).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "AI apps" }));
+    }
+  });
+
+  it("rechecks an unreachable workspace without restarting the helper", async () => {
+    const settings = vi.fn();
+    const bridge = createChromeBridge(
+      async (channel, payload) => {
+        if (channel === "auth:status")
+          return {
+            signedIn: true,
+            instanceOrigin: "https://team.example",
+            issue: "unreachable",
+          };
+        if (channel === "app:status")
+          return { offline: false, busStatus: { state: "error" } };
+        if (channel === "app:settings") settings(payload);
+        return null;
+      },
+      () => () => {},
+    );
+    render(<DesktopApp bridge={bridge} />);
+    fireEvent.click(await screen.findByTitle("Desktop helper"));
+    fireEvent.click(screen.getByRole("button", { name: "Recheck" }));
+    await waitFor(() =>
+      expect(settings).toHaveBeenCalledWith({ action: "recheck" }),
+    );
+    expect(settings).not.toHaveBeenCalledWith({ action: "restart" });
   });
 
   it("toggles QuickOpenModal on Cmd+K / Ctrl+K and closes on Escape", () => {
