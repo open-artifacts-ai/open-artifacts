@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.497.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.496.0...v0.497.0) (2026-12-14)
+
+
+### Features
+
+* **desktop:** finish Wave 2 with menus, tab recovery, import, search and Presenter (A5) ([#4766](https://github.com/open-artifacts-ai/open-artifacts/issues/4766)) ([abf9686](https://github.com/open-artifacts-ai/open-artifacts/commit/abf9686619bddecd362fd55eae8c7e8a28a38002))
+
 ## [0.496.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.495.1...v0.496.0) (2026-12-14)
 
 

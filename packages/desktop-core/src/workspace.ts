@@ -16,6 +16,7 @@ export interface DesktopSidebarState {
 
 export interface WorkspaceBridge {
   readonly isDesktop: true;
+  openPresenter?(url: string): Promise<void>;
   openDesktopSettings?(): Promise<void>;
   openAgentsPanel(): Promise<void>;
   openSyncedFolders(folderId?: string): Promise<void>;

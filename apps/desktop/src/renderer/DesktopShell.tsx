@@ -58,6 +58,9 @@ export interface DesktopShellProps {
   settingsView?: React.ReactNode;
   onSettings?: () => void;
   quickOpenRequest?: number;
+  search?: (query: string) => Promise<QuickOpenItem[]>;
+  overlayOpen?: boolean;
+  closingTab?: boolean;
   signInMode?: SignInMode;
   signInServerError?: string | null;
   signInWorkspaceInput?: string;
@@ -165,6 +168,9 @@ export function DesktopShell({
   settingsView,
   onSettings,
   quickOpenRequest,
+  search,
+  overlayOpen,
+  closingTab,
   signInMode = "input",
   signInServerError = null,
   signInWorkspaceInput,
@@ -249,9 +255,7 @@ export function DesktopShell({
   );
   const [overflowOpen, setOverflowOpen] = useState(overflowOpenDefault);
   const [quickOpen, setQuickOpen] = useState(quickOpenDefault);
-  useEffect(() => {
-    if (quickOpenRequest) setQuickOpen(true);
-  }, [quickOpenRequest]);
+  const consumedQuickOpen = useRef(0);
   const [showQuitGuard, setShowQuitGuard] = useState(
     Boolean(quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0),
   );
@@ -259,7 +263,16 @@ export function DesktopShell({
   const updateTriggerRef = useRef<HTMLButtonElement | null>(null);
   const closeUpdatePopover = useCallback(() => setUpdatePopoverOpen(false), []);
 
+  useEffect(() => {
+    const request = quickOpenRequest ?? 0;
+    const fresh = request !== consumedQuickOpen.current;
+    consumedQuickOpen.current = request;
+    if (overlayOpen || showQuitGuard || quitGuardDirtyTabs?.length)
+      setQuickOpen(false);
+    else if (fresh && request) setQuickOpen((open) => !open);
+  }, [overlayOpen, showQuitGuard, quitGuardDirtyTabs, quickOpenRequest]);
   const webviewVisible =
+    !overlayOpen &&
     screen === "workspace" &&
     !quickOpen &&
     !updatePopoverOpen &&
@@ -267,7 +280,7 @@ export function DesktopShell({
     !showQuitGuard;
 
   const [backdrop, setBackdrop] = useState<string>();
-  const showBackdrop = screen === "workspace" && overflowOpen && !showQuitGuard;
+  const showBackdrop = screen === "workspace" && !webviewVisible;
   useEffect(() => {
     let current = true;
     setBackdrop(undefined);
@@ -325,7 +338,7 @@ export function DesktopShell({
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        if (showQuitGuard) return;
+        if (showQuitGuard || overlayOpen) return;
         e.preventDefault();
         setQuickOpen((prev) => !prev);
       } else if (e.key === "Escape") {
@@ -335,7 +348,7 @@ export function DesktopShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [screen, showQuitGuard]);
+  }, [screen, showQuitGuard, overlayOpen]);
 
   if (screen === "settings" || screen === "switch") return settingsView;
   if (screen === "signin" && soloRecovery === "keychain_unavailable") {
@@ -680,7 +693,8 @@ export function DesktopShell({
 
       <QuickOpenModal
         os={os}
-        open={quickOpen}
+        open={quickOpen && !overlayOpen && !showQuitGuard}
+        search={search}
         items={quickOpenItems}
         onSelect={(id) => {
           setQuickOpen(false);
@@ -695,6 +709,7 @@ export function DesktopShell({
 
       {showQuitGuard && quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0 && (
         <QuitGuardDialog
+          closingTab={closingTab}
           dirtyTabs={quitGuardDirtyTabs}
           onCancel={() => {
             setShowQuitGuard(false);

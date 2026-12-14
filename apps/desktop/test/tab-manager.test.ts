@@ -485,3 +485,45 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     ]);
   });
 });
+
+it("waits at most three seconds for all live documents, ignoring stale replies", async () => {
+  vi.useFakeTimers();
+  try {
+    const origin = "https://workspace.example";
+    let finish: (dirty: boolean) => void = () => {};
+    const pending = new Promise<boolean>((resolve) => {
+      finish = resolve;
+    });
+    const check = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue(false);
+    const manager = createTabManager({
+      homeUrl: `${origin}/`,
+      allowedInstanceOrigins: [origin],
+      openExternal: vi.fn(),
+      createView: (prefs) =>
+        Object.assign(new FakeView(prefs), { blocksClose: check }),
+    });
+    await manager.navigateHome(`${origin}/`);
+    const doc = manager.openTab(`${origin}/a/doc`);
+    const result = manager.requestQuit();
+    expect(manager.requestQuit()).toBe(result);
+    expect(check).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(QUIT_FLUSH_TIMEOUT_MS);
+    await expect(result).resolves.toMatchObject({
+      action: "prompt",
+      dirtyTabs: [{ id: doc.id }],
+    });
+    finish(false);
+    await pending;
+    expect(manager.listTabs().find((t) => t.id === doc.id)?.dirty).toBe(true);
+    await expect(manager.requestQuit({ tabId: doc.id })).resolves.toEqual({
+      action: "proceed",
+    });
+    expect(check).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});

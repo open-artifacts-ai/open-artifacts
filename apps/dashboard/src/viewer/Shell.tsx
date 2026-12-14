@@ -754,6 +754,7 @@ function Viewer({
               version: liveVer,
               contentRev: liveRev,
             });
+          else sendSlideCommand("state");
           if (latestSlideNotesRef.current) {
             channel.send({ type: "notes", notes: latestSlideNotesRef.current });
           }
@@ -824,19 +825,28 @@ function Viewer({
       Math.max(version, inlineSessionVer ?? version);
     presenterVersionRef.current = presenterVer;
     setPresenterVersion(presenterVer);
-    const popup = window.open(
-      new URL(
-        `${presenterPath(artifact.id, presenterVer)}#session=${token}`,
-        location.origin,
-      ).href,
-      "_blank",
-    );
-    if (!popup) {
+    const url = new URL(
+      `${presenterPath(artifact.id, presenterVer)}#session=${token}`,
+      location.origin,
+    ).href;
+    const failed = (message: string) => {
+      if (presenterTokenRef.current !== token) return;
       presenterTokenRef.current = null;
       setPresenterToken(null);
       presenterVersionRef.current = null;
       setPresenterVersion(null);
-      setPresenterError("Allow pop-ups to open Presenter view.");
+      setPresenterError(message);
+    };
+    if (window.oaDesktop?.isDesktop && window.oaDesktop.openPresenter) {
+      setPresenterError(null);
+      void window.oaDesktop
+        .openPresenter(url)
+        .catch(() => failed("Couldn’t open Presenter view."));
+      return;
+    }
+    const popup = window.open(url, "_blank");
+    if (!popup) {
+      failed("Allow pop-ups to open Presenter view.");
       return;
     }
     try {
@@ -1090,6 +1100,41 @@ function Viewer({
       ? slidesEditor.notes
       : null;
 
+  // The desktop Window menu uses the same audience state and one-use
+  // presenter channel as the toolbar.
+  const menuPresenter = useRef(false);
+  useEffect(() => {
+    if (!slides || !can.edit || !navigator.userAgent.includes("Electron/"))
+      return;
+    if (menuPresenter.current && presentingSlides) {
+      menuPresenter.current = false;
+      openPresenter();
+    }
+    const start = (event: Event) => {
+      event.preventDefault();
+      if (presentingSlides) openPresenter();
+      else {
+        menuPresenter.current = true;
+        if (slideCanEdit) void slidesEditor.flush();
+        togglePresentation();
+      }
+    };
+    window.addEventListener("oa-open-presenter", start);
+    window.addEventListener("oa-end-presenter", stopPresentation);
+    return () => {
+      window.removeEventListener("oa-open-presenter", start);
+      window.removeEventListener("oa-end-presenter", stopPresentation);
+    };
+  }, [
+    slides,
+    can.edit,
+    slideCanEdit,
+    slidesEditor.flush,
+    presentingSlides,
+    openPresenter,
+    togglePresentation,
+    stopPresentation,
+  ]);
   // Keep selectedSlideIdx synced with iframe player state and honor pending goto after deck reload.
   useEffect(() => {
     const reported = slideReport?.frame === el ? slideReport?.state : undefined;
@@ -2025,6 +2070,10 @@ function Viewer({
         return;
       }
       setLoadedKey(frameKey);
+      // A presenter can connect before the deck installs its message listener.
+      // Re-query on the actual load without resetting the current slide or step.
+      if (slidesRef.current && presentingSlidesRef.current)
+        sendSlideCommand("state");
       contentLoaded();
       cbs.current.onReady?.();
       reloading.current = false;
@@ -2034,7 +2083,7 @@ function Viewer({
         if (!helloSeen.current) setSlow(true);
       }, SLOW_MS);
     },
-    [contentLoaded, live, frameKey],
+    [contentLoaded, live, frameKey, sendSlideCommand],
   );
   useEffect(() => () => clearTimeout(slowTimer.current), []);
   const reloadWith = (force: boolean) => {

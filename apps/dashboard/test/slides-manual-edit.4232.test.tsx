@@ -1558,6 +1558,17 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
       ),
     );
 
+    // Opening the console before the player finishes loading must
+    // request the live state on load without changing the slide.
+    if (!iframe?.contentWindow) throw Error("Missing deck");
+    const post = vi.spyOn(iframe.contentWindow, "postMessage");
+    fireEvent.load(iframe);
+    expect(post).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "slides.state", nonce }),
+      "*",
+    );
+    post.mockRestore();
+
     // 3b. Shell only broadcasts `{ type: "version", version: 2, contentRev }` when Presenter reports an older version or rev,
     // NEVER on repeated `{ type: "ready", version: 2 }` heartbeats!
     received.length = 0;
@@ -1676,6 +1687,7 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
       expect(scoped.getByText("SPEAKER NOTES")).toBeVisible(),
     );
 
+    expect(scoped.queryByText("End of deck")).not.toBeInTheDocument();
     // Audience connects at v1 (3 slides)
     act(() => {
       audience.send({

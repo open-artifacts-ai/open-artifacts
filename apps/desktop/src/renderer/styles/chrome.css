@@ -1111,9 +1111,25 @@ summary:focus-visible {
 }
 
 .oa-sp-command {
-  display: contents;
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  gap: 8px;
+}
+.oa-sp-command > strong,
+.oa-sp-command > span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.oa-sp-version {
+  color: var(--oa-text-muted);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .oa-sp-label {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1128,6 +1144,7 @@ summary:focus-visible {
 .oa-sp-label > svg,
 .oa-sp-row > .oa-pill,
 .oa-sp-row > .oa-kbd {
+  white-space: nowrap;
   flex-shrink: 0;
 }
 
