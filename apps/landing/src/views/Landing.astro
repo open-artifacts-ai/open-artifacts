@@ -2,6 +2,7 @@
 import Asks from "../components/landing/Asks.astro";
 import Bus from "../components/landing/Bus.astro";
 import Closer from "../components/landing/Closer.astro";
+import DownloadDialog from "../components/landing/DownloadDialog.astro";
 import Facts from "../components/landing/Facts.astro";
 import Footer from "../components/landing/Footer.astro";
 import Hero from "../components/landing/Hero.astro";
@@ -33,7 +34,7 @@ const downloads = await landingDownloads();
 
 <header class="bar" id="bar">
   <a href="#top" aria-label="Open Artifacts, back to top"><Wordmark /></a>
-  <nav class="nav" aria-label="Site">
+  <nav class="nav" aria-label="Page sections">
     <a class="hide-s" href="#asks">Asks</a>
     <a class="hide-s" href="#memory">Memory</a>
     <a class="hide-s" href="#bus">Bus</a>
@@ -61,6 +62,6 @@ const downloads = await landingDownloads();
 <Footer />
 
 <script src="../components/landing/scenes.js"></script>
-<script src="../components/landing/download.client.ts"></script>
+<DownloadDialog />
   </body>
 </html>

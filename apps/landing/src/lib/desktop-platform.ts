@@ -12,18 +12,19 @@ interface BrowserInfo {
   };
 }
 
-export function isWindows(browser: BrowserInfo) {
-  return /^Win/i.test(browser.userAgentData?.platform || browser.platform);
+export function isMac(browser: BrowserInfo) {
+  return (
+    /Mac/i.test(browser.userAgentData?.platform || browser.platform) &&
+    browser.maxTouchPoints <= 1
+  );
 }
 
 export async function desktopPlatform(
   browser: BrowserInfo,
 ): Promise<InstallerId | null> {
-  const { userAgent, platform, maxTouchPoints, userAgentData } = browser;
-  const os = userAgentData?.platform || platform;
-  const mac = /Mac/i.test(os) && maxTouchPoints <= 1;
-  const windows = isWindows(browser);
-  if (!mac && !windows) return null;
+  const { userAgent, platform, userAgentData } = browser;
+  const windows = /^Win/i.test(userAgentData?.platform || platform);
+  if (!isMac(browser) && !windows) return null;
 
   const hints = await userAgentData
     ?.getHighEntropyValues?.(["architecture", "bitness"])

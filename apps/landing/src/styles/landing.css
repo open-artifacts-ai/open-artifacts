@@ -130,6 +130,20 @@ svg {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+a.sr:focus-visible {
+  position: fixed;
+  z-index: 51;
+  top: 8px;
+  left: 16px;
+  width: auto;
+  height: auto;
+  padding: 8px 12px;
+  overflow: visible;
+  clip-path: none;
+  background: var(--surface);
+  color: var(--t1);
+  box-shadow: var(--shadow);
+}
 .i {
   width: 1em;
   height: 1em;
@@ -4635,4 +4649,39 @@ svg {
     display: grid;
     justify-content: start;
   }
+}
+
+#dl-dialog {
+  border: 0;
+  width: min(420px, 94%);
+  border-radius: var(--r);
+  color: var(--t1);
+  background: var(--surface);
+  padding: 28px;
+  box-shadow: var(--shadow);
+}
+#dl-dialog::backdrop {
+  background: #0b0f1966;
+}
+#dl-dialog h2 {
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  font-size: 24px;
+}
+#dl-dialog p {
+  color: var(--t2);
+  font-size: 15px;
+  margin-top: 12px;
+}
+#dl-dialog button {
+  margin-top: 12px;
+}
+#dl-dialog .os-list a {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  margin: 0;
 }

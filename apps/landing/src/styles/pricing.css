@@ -488,9 +488,6 @@
 .pp-card a:focus-visible {
   outline-offset: 3px;
 }
-.pp-toggle button:focus-visible {
-  outline-color: var(--accent-2);
-}
 @media (max-width: 1080px) {
   .pp-top .wordmark {
     height: 24px;

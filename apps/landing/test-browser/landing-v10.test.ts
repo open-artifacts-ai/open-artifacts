@@ -266,13 +266,122 @@ it.each(["Windows NT 10.0; Win64; x64", "Windows NT 10.0"])(
   },
 );
 
-it("offers only matching installers and keeps the browser path on mobile", async () => {
+it("reveals keyboard skip links on Home and Pricing", async () => {
+  const page = await browser.newPage({ reducedMotion: "reduce" });
+  for (const [path, target] of [
+    ["/", "#main"],
+    ["/pricing/", "#plans"],
+  ]) {
+    await page.goto(new URL(path, base).href);
+    if (path === "/") {
+      expect(await page.locator("#bar nav").getAttribute("aria-label")).toBe(
+        "Page sections",
+      );
+      expect(await page.locator('nav[aria-label="Site"]').count()).toBe(1);
+    }
+    await page.keyboard.press("Tab");
+    const skip = page.locator("a.sr:focus-visible");
+    expect(await skip.getAttribute("href")).toBe(target);
+    expect(await skip.evaluate((el) => getComputedStyle(el).clipPath)).toBe(
+      "none",
+    );
+    expect((await skip.boundingBox())?.height).toBeGreaterThan(20);
+    await page.keyboard.press("Enter");
+    await page.waitForURL((url) => url.hash === target);
+  }
+  await page.close();
+});
+
+it("offers eligible installers in place when a Mac withholds its chip", async () => {
+  const page = await browser.newPage({
+    reducedMotion: "reduce",
+    userAgent: "Macintosh; Intel Mac OS X 10_15_7",
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgentData", {
+      value: { platform: "macOS" },
+    });
+  });
+  await mockInstallers(page, {
+    "mac-arm64": "/apple.dmg",
+    "mac-x64": "/intel.dmg",
+  });
+  for (const path of ["/", "/pricing/"]) {
+    await page.goto(new URL(path, base).href);
+    const triggers = page.locator('[data-download][aria-haspopup="dialog"]');
+    expect(await triggers.count()).toBe(path === "/" ? 2 : 1);
+    const dialog = page.getByRole("dialog", { name: "Choose your computer" });
+    for (const trigger of await triggers.all()) {
+      for (const action of ["Close", "Escape"]) {
+        await trigger.click();
+        await dialog.waitFor();
+        expect(await dialog.innerText()).toContain(
+          "On a Mac, check the chip or processor in About This Mac.",
+        );
+        expect(
+          await dialog
+            .locator("a")
+            .evaluateAll((links) =>
+              links.map((link) => link.getAttribute("href")),
+            ),
+        ).toEqual(["/apple.dmg", "/intel.dmg"]);
+        if (action === "Escape") await page.keyboard.press("Escape");
+        else await dialog.getByRole("button", { name: "Close" }).click();
+        await dialog.waitFor({ state: "hidden" });
+        expect(
+          await trigger.evaluate((el) => el === document.activeElement),
+        ).toBe(true);
+        expect(new URL(page.url()).pathname).toBe(path);
+      }
+    }
+  }
+  await page.close();
+});
+
+it("keeps unsupported desktops and phones on the browser path", async () => {
+  for (const [platform, architecture, bitness] of [
+    ["Linux", "x86", "64"],
+    ["Chrome OS", "x86", "64"],
+    ["Windows", "arm", "64"],
+    ["Windows", "x86", "32"],
+    ["Android", "arm", "64"],
+  ]) {
+    const page = await browser.newPage({ userAgent: platform });
+    await page.addInitScript(
+      ({ platform, architecture, bitness }) => {
+        Object.defineProperty(navigator, "userAgentData", {
+          value: {
+            platform,
+            getHighEntropyValues: async () => ({ architecture, bitness }),
+          },
+        });
+      },
+      { platform, architecture, bitness },
+    );
+    await mockInstallers(page, {
+      "mac-arm64": "/apple.dmg",
+      "mac-x64": "/intel.dmg",
+      "win-x64": "/setup.exe",
+    });
+    for (const path of ["/", "/pricing/"]) {
+      await page.goto(new URL(path, base).href);
+      expect(await page.locator("[data-download]:visible").count()).toBe(0);
+      expect(await page.locator("#get .cta a:visible").allInnerTexts()).toEqual(
+        ["Open in your browser"],
+      );
+      if (path === "/")
+        expect(await page.locator("[data-browser]").isVisible()).toBe(true);
+    }
+    await page.close();
+  }
+});
+
+it("offers matching installers and a chooser for Macs with no chip hint", async () => {
   for (const [platform, architecture, file] of [
     ["macOS", "arm", "apple.dmg"],
     ["macOS", "x86", "intel.dmg"],
     ["Windows", "x86", "setup.exe"],
     ["macOS", "", ""],
-    ["Android", "arm", ""],
   ]) {
     const page = await browser.newPage({
       userAgent:
@@ -300,9 +409,8 @@ it("offers only matching installers and keeps the browser path on mobile", async
       await links.evaluateAll((els) => els.map((e) => e.getAttribute("href"))),
     ).toEqual(Array(2).fill(file ? `/${file}` : "/download/"));
     expect(await page.locator("[data-demo]").isVisible()).toBe(true);
-    const mobile = platform === "Android";
-    expect(await page.locator("[data-browser]").isVisible()).toBe(mobile);
-    expect(await links.first().isVisible()).toBe(!mobile);
+    expect(await page.locator("[data-browser]").isHidden()).toBe(true);
+    expect(await links.first().isVisible()).toBe(true);
     if (platform === "Windows") {
       await page.evaluate(() => document.fonts.ready);
       for (const [width, font, padding] of [
@@ -329,7 +437,7 @@ it("offers only matching installers and keeps the browser path on mobile", async
     expect(await links.getAttribute("href")).toBe(
       file ? `/${file}` : "/download/",
     );
-    expect(await links.isVisible()).toBe(!mobile);
+    expect(await links.isVisible()).toBe(true);
     await page.close();
   }
 });

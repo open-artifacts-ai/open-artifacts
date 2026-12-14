@@ -1,5 +1,6 @@
 ---
 import Closer from "../components/landing/Closer.astro";
+import DownloadDialog from "../components/landing/DownloadDialog.astro";
 import Footer from "../components/landing/Footer.astro";
 import PlanComparison from "../components/landing/PlanComparison.astro";
 import Plans from "../components/landing/Plans.astro";
@@ -30,6 +31,6 @@ const downloads = await landingDownloads();
       </main>
     </div>
     <Footer />
-    <script src="../components/landing/download.client.ts"></script>
+    <DownloadDialog />
   </body>
 </html>
