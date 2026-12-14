@@ -22,17 +22,20 @@ import {
 } from "../scripts/ensure-electron.mjs";
 import {
   assertMacAppArch,
+  assertMacAppIcon,
   buildPackagedAppPackageJson,
   configureInfoPlist,
   MAC_APPLE_EVENTS_USAGE,
   MAC_BUNDLE_ID,
   MAC_LIPO_ARCH,
   MAC_PROTOCOL_SCHEME,
+  macIconFile,
   parseMacArchArg,
   readMacBinaryArchs,
   resolveDesktopVersion,
   resolveMacArch,
   signMacAppBundle,
+  stageMacIcon,
 } from "../scripts/package-mac.mjs";
 import {
   assertBundledBusVersion,
@@ -454,16 +457,82 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     );
   });
 
+  it("replaces template icons, preserves unrelated resources and rejects stale packaged artwork", () => {
+    const tmp = makeTempDir("oa-mac-icon-");
+    const app = join(tmp, "Open Artifacts.app");
+    const resources = join(app, "Contents", "Resources");
+    mkdirSync(join(resources, "icons"), { recursive: true });
+    const tray = join(resources, "icons", "tray-iconTemplate.png");
+    writeFileSync(tray, "tray");
+    for (const name of ["electron.icns", "icon.icns", "Assets.car"])
+      writeFileSync(join(resources, name), "template");
+
+    const official = readFileSync(
+      join(DESKTOP_ROOT, "packaging", "icons", "icon.png"),
+    );
+    const digest = createHash("sha256").update(official).digest("hex");
+    const file = `OpenArtifacts-${digest.slice(0, 12)}.icns`;
+    const icon = join(resources, file);
+    const dock = join(resources, "icons", "icon.png");
+    stageMacIcon(resources, tmp, DESKTOP_ROOT, (png: string, out: string) => {
+      expect(readFileSync(png).equals(official)).toBe(true);
+      writeFileSync(
+        out,
+        Buffer.from("69636e73000000106963313000000008", "hex"),
+      );
+    });
+    const check = (extra = {}) =>
+      assertMacAppIcon(app, DESKTOP_ROOT, () => ({
+        CFBundleIconFile: file,
+        ...extra,
+      }));
+    expect(check()).toBe(icon);
+    expect(readFileSync(dock).equals(official)).toBe(true);
+    expect(readFileSync(tray, "utf8")).toBe("tray");
+
+    expect(() => check({ CFBundleIconFile: "icon.icns" })).toThrow(
+      /CFBundleIconFile/,
+    );
+    for (const key of [
+      "CFBundleIconName",
+      "CFBundleIcons",
+      "CFBundleIconFiles",
+    ])
+      expect(() => check({ [key]: "Electron" })).toThrow(/CFBundleIconFile/);
+    for (const name of ["electron.icns", "Assets.car"]) {
+      writeFileSync(join(resources, name), "stale");
+      expect(() => check()).toThrow(/conflicting/);
+      rmSync(join(resources, name));
+    }
+    writeFileSync(dock, "old");
+    expect(() => check()).toThrow(/Dock PNG/);
+    writeFileSync(dock, official);
+    writeFileSync(icon, "icns-truncated");
+    expect(() => check()).toThrow(/Invalid macOS icon/);
+    rmSync(icon);
+    expect(() => check()).toThrow(/Missing/);
+    expect(() => stageMacIcon(resources, tmp, tmp)).toThrow(/ENOENT/);
+  });
+
   it.skipIf(process.platform !== "darwin")(
-    "writes the Automation sentence and app metadata into Info.plist",
+    "writes the Automation sentence and selects only the generated app icon in Info.plist",
     () => {
       const tmp = makeTempDir("oa-plist-");
-      const plist = join(tmp, "Info.plist");
+      const app = join(tmp, "Open Artifacts.app");
+      const resources = join(app, "Contents", "Resources");
+      mkdirSync(resources, { recursive: true });
+      const plist = join(app, "Contents", "Info.plist");
       writeFileSync(
         plist,
         `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>CFBundleName</key><string>Electron</string></dict></plist>
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Electron</string>
+<key>CFBundleIconFile</key><string>electron.icns</string>
+<key>CFBundleIconName</key><string>AppIcon</string>
+<key>CFBundleIcons</key><dict/>
+<key>CFBundleIconFiles</key><array><string>Electron</string></array>
+</dict></plist>
 `,
       );
       configureInfoPlist(plist, "1.2.3");
@@ -475,9 +544,17 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
         MAC_APPLE_EVENTS_USAGE,
       );
       expect(read("CFBundleIdentifier")).toBe(MAC_BUNDLE_ID);
-      expect(read("CFBundleIconFile")).toBe("icon.icns");
+      expect(read("CFBundleIconFile")).toBe(macIconFile());
       expect(read("CFBundleShortVersionString")).toBe("1.2.3");
+      stageMacIcon(resources, tmp);
+      const icns = assertMacAppIcon(app);
+      const iconset = join(tmp, "check.iconset");
+      execFileSync("/usr/bin/iconutil", ["-c", "iconset", icns, "-o", iconset]);
+      expect(
+        statSync(join(iconset, "icon_512x512@2x.png")).size,
+      ).toBeGreaterThan(0);
     },
+    30_000,
   );
 
   it("packages for Apple Silicon or Intel only, and reads --arch strictly", () => {

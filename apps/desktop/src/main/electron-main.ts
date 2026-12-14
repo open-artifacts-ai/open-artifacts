@@ -187,6 +187,7 @@ export interface ElectronModuleLike {
   clipboard?: { writeText(text: string): void };
   app: {
     isPackaged?: boolean;
+    dock?: { setIcon(image: ElectronNativeImageLike): void };
     isActive?(): boolean;
     requestSingleInstanceLock?(): boolean;
     setAsDefaultProtocolClient?(
@@ -707,6 +708,28 @@ export async function bootElectronDesktop(
   }
 
   const here = dirname(fileURLToPath(import.meta.url));
+  const devResourcesDir = join(here, "../../resources");
+  const processResourcesPath = (
+    process as NodeJS.Process & { resourcesPath?: string }
+  ).resourcesPath;
+  const resourcesDir =
+    opts.resourcesDir ??
+    (isPackaged
+      ? (processResourcesPath ?? "")
+      : existsSync(devResourcesDir)
+        ? devResourcesDir
+        : (processResourcesPath ?? devResourcesDir));
+
+  // The Dock can retain the previous installation's icon. Use the full-color
+  // image before showing the first window, independently of the template tray.
+  if (platform === "darwin" && app.dock && nativeImage) {
+    const path = isPackaged
+      ? join(resourcesDir, "icons", "icon.png")
+      : join(here, "../../packaging/icons/icon.png");
+    const image = nativeImage.createFromPath(path);
+    if (!image.isEmpty?.()) app.dock.setIcon(image);
+  }
+
   const rendererDistDir = opts.rendererDistDir ?? join(here, "../renderer");
   const preloadEntryPath =
     opts.preloadEntryPath ?? join(here, "../preload/entry.cjs");
@@ -764,18 +787,6 @@ export async function bootElectronDesktop(
       void mainWindow.webContents.insertCSS?.(lightsCss)?.catch(() => {});
     });
   }
-
-  const devResourcesDir = join(here, "../../resources");
-  const processResourcesPath = (
-    process as NodeJS.Process & { resourcesPath?: string }
-  ).resourcesPath;
-  const resourcesDir =
-    opts.resourcesDir ??
-    (isPackaged
-      ? (processResourcesPath ?? "")
-      : existsSync(devResourcesDir)
-        ? devResourcesDir
-        : (processResourcesPath ?? devResourcesDir));
 
   const busEntryRelPath = "runtime/oa-bus.mjs";
 
