@@ -428,8 +428,8 @@ export async function createSignatureRequest(
     const card = await confirmation({ requestId, version, contentHash });
     stmts.push(
       env.DB.prepare(
-        `insert into ask_effects (id,ask_ref,kind,actor_id,confirm_option_id,cancel_option_id,payload_json,created_at)
-       select id,?,'signing_send_invites',owner_id,?,?,json_object('requestId',id),?
+        `insert into ask_effects (id,ask_ref,kind,actor_id,ask_artifact_id,confirm_option_id,cancel_option_id,payload_json,created_at)
+       select id,?,'signing_send_invites',owner_id,artifact_id,?,?,json_object('requestId',id),?
        from signature_requests where id=?`,
       ).bind(
         askRef(artifactId, card.threadId, card.commentId),

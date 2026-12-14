@@ -2504,6 +2504,13 @@ export const askEffects = sqliteTable(
     actorId: text("actor_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    askArtifactId: text("ask_artifact_id").references(() => artifacts.id, {
+      onDelete: "cascade",
+    }),
+    targetArtifactId: text("target_artifact_id").references(
+      () => artifacts.id,
+      { onDelete: "cascade" },
+    ),
     confirmOptionId: text("confirm_option_id").notNull(),
     cancelOptionId: text("cancel_option_id"),
     requireUnedited: integer("require_unedited", { mode: "boolean" })
@@ -2525,9 +2532,8 @@ export const askEffects = sqliteTable(
       .on(t.expiresAt)
       .where(sql`${t.expiresAt} is not null`),
     index("ask_effects_actor").on(t.actorId, t.kind, t.status),
-    index("ask_effects_memory")
-      .on(sql`json_extract(${t.payloadJson},'$.artifactId')`, t.status)
-      .where(sql`${t.kind}='memory_always_on'`),
+    index("ask_effects_ask_artifact").on(t.askArtifactId),
+    index("ask_effects_target").on(t.targetArtifactId, t.status),
     index("ask_effects_card").on(
       sql`json_extract(${t.payloadJson},'$.commentId')`,
     ),

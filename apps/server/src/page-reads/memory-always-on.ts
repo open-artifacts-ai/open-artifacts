@@ -1,6 +1,6 @@
 import type { Member } from "@oa/shared";
 import { callerOf } from "../auth/authz.js";
-import { askRef } from "../db/ask-effects.js";
+import { adoptPendingMemoryEffects, askRef } from "../db/ask-effects.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { MemoryWriteGuard } from "../mcp/memory-auth.js";
@@ -104,10 +104,11 @@ export async function recordMemoryAlwaysOnProposal(
   const liveItem = `exists (select 1 from artifacts a where a.id = ? and a.space_id = ? and ${sealedRaw("a")} and a.deleted_at is null and a.current_version = ?${titleMatch}${descMatch})`;
   const results = await env.DB.batch([
     // Supersede any older pending proposal on the same memory item only if this write is still valid.
+    adoptPendingMemoryEffects(env.DB, row.artifactId),
     env.DB.prepare(
-      `update memory_ask_proposals
-          set status = 'rejected', decided_at = ?
-        where artifact_id = ? and user_id = ? and status = 'pending'
+      `update ask_effects
+          set status = 'cancelled', decided_at = ?
+        where kind = 'memory_always_on' and target_artifact_id = ? and actor_id = ? and status = 'pending'
           and ${liveItem} and (${guard.sql})`,
     ).bind(
       row.createdAt,
@@ -122,8 +123,8 @@ export async function recordMemoryAlwaysOnProposal(
     ),
     env.DB.prepare(
       `insert into ask_effects
-         (id, actor_id, kind, ask_ref, confirm_option_id, cancel_option_id, payload_json, created_at)
-       select ?, ?, 'memory_always_on', ?, ?, ?,
+         (id, actor_id, kind, ask_ref, ask_artifact_id, target_artifact_id, confirm_option_id, cancel_option_id, payload_json, created_at)
+       select ?, ?, 'memory_always_on', ?, ?, a.id, ?, ?,
               json_object('artifactId',a.id,'version',a.current_version,'title',a.title,
                 'proposedSummary',?,'priorSummary',?,'askArtifactId',?,'threadId',?,'commentId',?),
               ?
@@ -135,6 +136,7 @@ export async function recordMemoryAlwaysOnProposal(
       row.id,
       row.userId,
       askRef(row.askArtifactId, row.threadId, row.commentId),
+      row.askArtifactId,
       MEMORY_ALWAYS_ON_CONFIRM_PREFIX + row.id,
       MEMORY_ALWAYS_ON_REJECT_PREFIX + row.id,
       row.proposedSummary ?? null,
@@ -151,7 +153,7 @@ export async function recordMemoryAlwaysOnProposal(
       ...guard.params,
     ),
   ]);
-  if ((results[1]?.meta?.changes ?? 0) === 0) {
+  if ((results[2]?.meta?.changes ?? 0) === 0) {
     const guardOk = await env.DB.prepare(`select 1 as ok where (${guard.sql})`)
       .bind(...guard.params)
       .first<{ ok: number }>();
@@ -469,12 +471,12 @@ export async function confirmMemoryAlwaysOnProposal(
       from artifacts a2
       join memory_meta mm2 on mm2.artifact_id = a2.id
       join versions v2 on v2.artifact_id = a2.id and v2.version = a2.current_version
-     where a2.space_id = memory_ask_proposals.user_id
+     where a2.space_id = ?3
        and ${sealedRaw("a2")}
        and a2.deleted_at is null
        and (coalesce(mm2.always_on, 0) = 1 and mm2.always_on_version = a2.current_version and mm2.always_on_title = a2.title)
-       and a2.id <> memory_ask_proposals.artifact_id
-       and a2.folder_id is (select ac2.folder_id from artifacts ac2 where ac2.id = memory_ask_proposals.artifact_id)
+       and a2.id <> ?4
+       and a2.folder_id is (select ac2.folder_id from artifacts ac2 where ac2.id = ?4)
        and (mm2.expires_at is null or mm2.expires_at > ${liveNowMsSql})
        and a2.id not in (select value from json_each(?8))
   ), 0)`;
@@ -495,23 +497,23 @@ export async function confirmMemoryAlwaysOnProposal(
 
   const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
-      `update memory_ask_proposals
-          set status = 'confirmed', decided_at = ?1
-        where id = ?2
-          and user_id = ?3
-          and artifact_id = ?4
-          and version = ?5
-          and title = ?6
+      `update ask_effects
+          set status = 'committed', decided_at = ?1
+        where kind = 'memory_always_on' and id = ?2
+          and actor_id = ?3
+          and target_artifact_id = ?4
+          and json_extract(payload_json,'$.version') = ?5
+          and json_extract(payload_json,'$.title') = ?6
           and status = 'pending'
           and exists (
             select 1 from artifacts a
               left join memory_meta mm_cand on mm_cand.artifact_id = a.id
-             where a.id = memory_ask_proposals.artifact_id
-               and a.space_id = memory_ask_proposals.user_id
+             where a.id = ?4
+               and a.space_id = ?3
                and ${sealedRaw("a")}
                and a.deleted_at is null
-               and a.current_version = memory_ask_proposals.version
-               and a.title = memory_ask_proposals.title
+               and a.current_version = ?5
+               and a.title = ?6
                and (mm_cand.expires_at is null or mm_cand.expires_at > ${liveNowMsSql})
           )
           and (?7 + ${activeOtherCharsSql} <= ?9) returning id`,
@@ -659,9 +661,9 @@ export async function rejectMemoryAlwaysOnProposal(
   now = Date.now(),
 ): Promise<boolean> {
   const res = await env.DB.prepare(
-    `update memory_ask_proposals
-        set status = 'rejected', decided_at = ?1
-      where id = ?2 and status = 'pending' returning id`,
+    `update ask_effects
+        set status = 'cancelled', decided_at = ?1
+      where kind = 'memory_always_on' and id = ?2 and status = 'pending' returning id`,
   )
     .bind(now, proposalId)
     .all();
@@ -788,6 +790,11 @@ export async function discardMemoryAlwaysOnProposal(
         revertedVersion: number | null;
       }>();
 
+  const unfinalized = `kind = 'memory_always_on' and status = 'cancelled'
+    and json_extract(payload_json,'$.discard') = 1
+    and json_extract(payload_json,'$.discardedArtifact') is null
+    and json_extract(payload_json,'$.revertedVersion') is null`;
+
   // Finalize an owner-edit/rename no-op (discarded_artifact = 0) ONLY when
   // softDelete/restoreVersion or live-row inspection cleanly confirms an owner
   // edit/rename/delete won (never on transient errors), and without overwriting
@@ -798,10 +805,9 @@ export async function discardMemoryAlwaysOnProposal(
     version?: number;
   }> => {
     await env.DB.prepare(
-      `update memory_ask_proposals
-          set discarded_artifact = 0
-        where id = ?1 and user_id = ?2 and status = 'discarded'
-          and discarded_artifact is null and reverted_version is null`,
+      `update ask_effects
+          set payload_json = json_set(payload_json,'$.discardedArtifact',0)
+        where id = ?1 and actor_id = ?2 and ${unfinalized}`,
     )
       .bind(proposal.id, user.id)
       .run();
@@ -819,10 +825,13 @@ export async function discardMemoryAlwaysOnProposal(
     return { discarded: false };
   };
 
+  // The registry has already adopted the binding. Claim it before the
+  // separate trash or restore batch so a failed write can be resumed.
   const claim = await env.DB.prepare(
-    `update memory_ask_proposals
-        set status = 'discarded', decided_at = ?1
-      where id = ?2 and status = 'pending' returning id`,
+    `update ask_effects
+        set status = 'cancelled', decided_at = ?1,
+            payload_json = json_set(payload_json,'$.discard',1)
+      where kind = 'memory_always_on' and id = ?2 and status = 'pending' returning id`,
   )
     .bind(now, proposal.id)
     .all();
@@ -887,7 +896,7 @@ export async function discardMemoryAlwaysOnProposal(
       live.description !== proposal.proposedSummary);
 
   const discardUnfinalizedGuard = {
-    sql: "exists (select 1 from memory_ask_proposals p where p.id = ? and p.status = 'discarded' and p.discarded_artifact is null and p.reverted_version is null)",
+    sql: `exists (select 1 from ask_effects where id = ? and ${unfinalized})`,
     params: [proposal.id],
   };
 
@@ -948,10 +957,9 @@ export async function discardMemoryAlwaysOnProposal(
         whereGuard: discardUnfinalizedGuard,
         extraStatements: (stamp) => [
           env.DB.prepare(
-            `update memory_ask_proposals
-                set discarded_artifact = 1
-              where id = ?1 and user_id = ?2 and status = 'discarded'
-                and discarded_artifact is null and reverted_version is null
+            `update ask_effects
+                set payload_json = json_set(payload_json,'$.discardedArtifact',1)
+              where id = ?1 and actor_id = ?2 and ${unfinalized}
                 and exists (select 1 from artifacts where id = ?3 and deleted_at = ?4 and owner_id is ?2)`,
           ).bind(proposal.id, user.id, proposal.artifactId, stamp),
         ],
@@ -980,10 +988,10 @@ export async function discardMemoryAlwaysOnProposal(
         whereGuard: discardUnfinalizedGuard,
         extraStatements: (writtenGuard) => [
           env.DB.prepare(
-            `update memory_ask_proposals
-                set reverted_version = (select a.current_version from artifacts a where a.id = ?1)
-              where id = ?2 and user_id = ?3 and status = 'discarded'
-                and discarded_artifact is null and reverted_version is null
+            `update ask_effects
+                set payload_json = json_set(payload_json,'$.revertedVersion',
+                  (select a.current_version from artifacts a where a.id = ?1))
+              where id = ?2 and actor_id = ?3 and ${unfinalized}
                 and (${writtenGuard.sql})`,
           ).bind(
             proposal.artifactId,

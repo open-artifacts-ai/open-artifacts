@@ -43,6 +43,7 @@ import {
   planError,
   refuseViewOnly,
 } from "../billing/plan.js";
+import { adoptPendingMemoryEffects } from "../db/ask-effects.js";
 import type { Env } from "../env.js";
 import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { ApiError } from "../http/errors.js";
@@ -285,11 +286,12 @@ export function clearMemoryAlwaysOnStmts(
           where artifact_id = ? and always_on = 1${guard}`,
       )
       .bind(artifactId, ...guardParams),
+    adoptPendingMemoryEffects(db, artifactId),
     db
       .prepare(
-        `update memory_ask_proposals
-            set status = 'rejected', decided_at = ?
-          where artifact_id = ? and status = 'pending'${guard}`,
+        `update ask_effects
+            set status = 'cancelled', decided_at = ?
+          where kind = 'memory_always_on' and target_artifact_id = ? and status = 'pending'${guard}`,
       )
       .bind(now, artifactId, ...guardParams),
   ];
@@ -1031,10 +1033,11 @@ function buildMemoryMetaStmts(
   ];
   if (args.rejectPending) {
     stmts.push(
+      adoptPendingMemoryEffects(env.DB, args.artifactId),
       env.DB.prepare(
-        `update memory_ask_proposals
-            set status = 'rejected', decided_at = ?
-          where artifact_id = ? and user_id = ? and status = 'pending'
+        `update ask_effects
+            set status = 'cancelled', decided_at = ?
+          where kind = 'memory_always_on' and target_artifact_id = ? and actor_id = ? and status = 'pending'
             and ${artExists} and (${args.guard.sql})`,
       ).bind(
         args.now,
@@ -2177,10 +2180,11 @@ export async function forgetMemory(
     extraStatements: (at: number) => {
       opts?.onBatchAt?.(at);
       return [
+        adoptPendingMemoryEffects(env.DB, input.id),
         env.DB.prepare(
-          `update memory_ask_proposals
-            set status = 'rejected', decided_at = ?1
-          where artifact_id = ?2 and user_id = ?3 and status = 'pending'
+          `update ask_effects
+            set status = 'cancelled', decided_at = ?1
+          where kind = 'memory_always_on' and target_artifact_id = ?2 and actor_id = ?3 and status = 'pending'
             and exists (select 1 from artifacts where id = ?2 and deleted_at = ?1 and owner_id is ?3)`,
         ).bind(at, input.id, user.id),
         ...(reason

@@ -18,6 +18,8 @@ const effect: EffectRow = {
   kind: "signing_send_invites",
   askRef: askRef(artifactId, threadId, commentId),
   actorId: newId(),
+  askArtifactId: artifactId,
+  targetArtifactId: null,
   confirmOptionId: `send_signing_invites_${id}`,
   cancelOptionId: "keep_unsent",
   requireUnedited: 1,
@@ -28,6 +30,16 @@ const effect: EffectRow = {
   createdAt: Date.now(),
   decidedAt: null,
 };
+
+async function createArtifacts(userId: string, host: string, target: string) {
+  await env.DB.batch(
+    [host, target].map((page) =>
+      env.DB.prepare(
+        "insert into artifacts (id,owner_id,space_id,title,format,visibility,created_at,updated_at) values (?,?,?,'T','html','private',1,1)",
+      ).bind(page, userId, userId),
+    ),
+  );
+}
 
 describe("AskEffectRegistry", () => {
   it("binds only registered, validated effects and exact option IDs", () => {
@@ -47,6 +59,56 @@ describe("AskEffectRegistry", () => {
       expect(() =>
         effectHandler(kind).bind(effect, effect.confirmOptionId),
       ).toThrow();
+  });
+
+  it.each(["ask", "target"])(
+    "cleans up an adopted binding when its %s artifact is deleted",
+    async (side) => {
+      const { userId } = await login(`cascade-${newId()}@x.com`);
+      const host = newId(),
+        target = newId();
+      const proposal = newId();
+      await createArtifacts(userId, host, target);
+      await env.DB.prepare(`insert into memory_always_on_proposals
+        (id,user_id,artifact_id,version,title,ask_artifact_id,thread_id,comment_id,created_at)
+        values (?,?,?,1,'T',?,?,?,1)`)
+        .bind(proposal, userId, target, host, threadId, commentId)
+        .run();
+      const lookup = () => lookupEffect(env, host, threadId, commentId);
+      expect(await lookup()).toMatchObject({
+        id: proposal,
+        askArtifactId: host,
+        targetArtifactId: target,
+      });
+      await env.DB.prepare("delete from artifacts where id=?")
+        .bind(side === "ask" ? host : target)
+        .run();
+      expect(await lookup()).toBeNull();
+    },
+  );
+
+  it("does not revive a legacy move when the target is deleted but the card survives", async () => {
+    const { userId } = await login(`move-${newId()}@x.com`);
+    const host = newId(),
+      target = newId();
+    await createArtifacts(userId, host, target);
+    await env.DB.prepare(`insert into folder_move_confirms
+      (id,comment_id,ask_artifact_id,thread_id,actor_id,action,item_id,confirm_token,preview_body,preview_question,created_at,expires_at)
+      values (?,?,?,?,?,'artifact.move_folder',?,'token','preview','move?',1,2)`)
+      .bind(id, commentId, host, threadId, userId, target)
+      .run();
+    const lookup = () => lookupEffect(env, host, threadId, commentId);
+    expect(await lookup()).toMatchObject({
+      askArtifactId: host,
+      targetArtifactId: target,
+    });
+    await env.DB.prepare("delete from artifacts where id=?").bind(target).run();
+    expect(await lookup()).toBeNull();
+    expect(
+      await env.DB.prepare("select id from folder_move_asks where id=?")
+        .bind(id)
+        .first(),
+    ).toBeNull();
   });
 
   it("isolates ordinary cards and refuses replay under another actor, option or session", async () => {

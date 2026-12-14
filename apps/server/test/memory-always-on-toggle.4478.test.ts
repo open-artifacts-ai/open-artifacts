@@ -86,6 +86,15 @@ const pendingCount = async (id: string) =>
       .first<{ n: number }>()
   )?.n;
 
+async function makeLegacy(proposalId: string) {
+  await env.DB.batch([
+    env.DB.prepare(
+      "insert into memory_always_on_proposals select * from memory_ask_proposals where id=?",
+    ).bind(proposalId),
+    env.DB.prepare("delete from ask_effects where id=?").bind(proposalId),
+  ]);
+}
+
 describe("#4478 Always-on toggle", () => {
   it("adopts a pending legacy proposal and replays its exact receipt", async () => {
     const { user, cookie } = await person("legacy4730");
@@ -93,12 +102,7 @@ describe("#4478 Always-on toggle", () => {
     const made = await toggle(cookie, saved.id, true);
     const { proposal: p } = (await made.json()) as MemoryAlwaysOnToggleOutput;
     if (!p) throw new Error("missing proposal");
-    await env.DB.batch([
-      env.DB.prepare(
-        "insert into memory_always_on_proposals select * from memory_ask_proposals where id=?",
-      ).bind(p.proposalId),
-      env.DB.prepare("delete from ask_effects where id=?").bind(p.proposalId),
-    ]);
+    await makeLegacy(p.proposalId);
     expect(await pendingCount(saved.id)).toBe(1);
     const confirm = () =>
       api(
@@ -274,6 +278,29 @@ describe("#4478 Always-on toggle", () => {
       .bind(saved.id)
       .first<{ n: number }>();
     expect(cards?.n).toBe(1);
+  });
+
+  it("withdraws a legacy proposal before the first pick without changing its legacy row", async () => {
+    const { user, cookie } = await person("withdraw4730");
+    const saved = await save(user, `withdraw-${tag}`);
+    const { proposal } = (await (
+      await toggle(cookie, saved.id, true)
+    ).json()) as MemoryAlwaysOnToggleOutput;
+    if (!proposal) throw new Error("missing proposal");
+    await makeLegacy(proposal.proposalId);
+    expect((await toggle(cookie, saved.id, false)).status).toBe(200);
+    expect(await pendingCount(saved.id)).toBe(0);
+    expect(
+      await env.DB.prepare(`select e.status, e.ask_artifact_id, e.target_artifact_id, p.status as legacy
+        from ask_effects e join memory_always_on_proposals p on p.id=e.id where e.id=?`)
+        .bind(proposal.proposalId)
+        .first(),
+    ).toEqual({
+      status: "cancelled",
+      ask_artifact_id: saved.id,
+      target_artifact_id: saved.id,
+      legacy: "pending",
+    });
   });
 
   it("Remove from Always-on on a pending item withdraws the proposal and its Ask card", async () => {

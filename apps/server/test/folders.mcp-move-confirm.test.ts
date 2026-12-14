@@ -330,11 +330,15 @@ describe("MCP move_artifact_folder into an unshared folder", () => {
     const first = await confirm();
     expect(first.status, await first.clone().text()).toBe(200);
     const receipt = await env.DB.prepare(
-      "select status,result_json from ask_effects where ask_ref=?",
+      "select status,result_json,ask_artifact_id,target_artifact_id from ask_effects where ask_ref=?",
     )
       .bind(ref)
       .first<{ status: string; result_json: string }>();
-    expect(receipt?.status).toBe("committed");
+    expect(receipt).toMatchObject({
+      status: "committed",
+      ask_artifact_id: page.id,
+      target_artifact_id: page.id,
+    });
     expect(await (await confirm()).json()).toMatchObject(
       JSON.parse(receipt?.result_json ?? "null").result,
     );

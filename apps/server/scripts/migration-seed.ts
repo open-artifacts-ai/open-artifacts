@@ -1890,6 +1890,8 @@ export const RULES: Record<string, Rule> = {
         ask_ref: `artifact:${page.id}:${threadId}:${commentId}`,
         kind: "folder_move",
         actor_id: user.id,
+        ask_artifact_id: page.id,
+        target_artifact_id: page.id,
         confirm_option_id: optionId,
         cancel_option_id: "cancel_folder_move",
         payload_json: JSON.stringify({

@@ -304,12 +304,14 @@ export async function recordFolderMoveConfirm(
     expireEffects(env, createdAt),
     env.DB.prepare(
       `insert into ask_effects
-         (id,ask_ref,kind,actor_id,confirm_option_id,cancel_option_id,payload_json,created_at,expires_at)
-       values (?,?,'folder_move',?,?,?,?,?,?)`,
+         (id,ask_ref,kind,actor_id,ask_artifact_id,target_artifact_id,confirm_option_id,cancel_option_id,payload_json,created_at,expires_at)
+       values (?,?,'folder_move',?,?,?,?,?,?,?,?)`,
     ).bind(
       id,
       askRef(row.askArtifactId, row.threadId, row.commentId),
       actorId,
+      row.askArtifactId,
+      row.action === "artifact.move_folder" ? row.itemId : null,
       MOVE_CONFIRM + id,
       MOVE_CANCEL,
       JSON.stringify(payload),

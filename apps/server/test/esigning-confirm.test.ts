@@ -203,10 +203,12 @@ describe("MCP signing confirmation", () => {
     expect(response.status).toBe(409);
     expect(f.signerMail()).toHaveLength(0);
     expect(
-      await env.DB.prepare("select status from ask_effects where id=?")
+      await env.DB.prepare(
+        "select status,ask_artifact_id from ask_effects where id=?",
+      )
         .bind(card.request.id)
-        .first("status"),
-    ).toBe("pending");
+        .first(),
+    ).toEqual({ status: "pending", ask_artifact_id: f.id });
     const read = await tool(f.client, "list_comments", {
       id: f.id,
       threadId: card.threadId,
