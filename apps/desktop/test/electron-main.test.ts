@@ -468,6 +468,70 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       booted?.runtime.stop();
     }
   });
+  it("routes Mac workspace Cmd+K once and falls back only for an unclaimed key in the same focused view", async () => {
+    const { electron } = makeMockElectron();
+    const View = electron.WebContentsView;
+    const dispatch = vi.fn(async (_script: string) => false);
+    const focused = vi.fn(() => true);
+    let press: (repeat?: boolean) => void = () => {
+      throw Error("No workspace");
+    };
+    electron.WebContentsView = class extends View {
+      constructor(opts: ConstructorParameters<typeof View>[0]) {
+        super(opts);
+        const handlers: ((...args: unknown[]) => void)[] = [];
+        this.webContents.on = (name, fn) => {
+          if (name === "before-input-event") handlers.push(fn);
+        };
+        this.webContents.mainFrame.executeJavaScript = dispatch;
+        this.webContents.isFocused = focused;
+        press = (isAutoRepeat = false) => {
+          const event = { preventDefault: vi.fn() };
+          for (const handle of handlers)
+            handle(event, {
+              type: "keyDown",
+              key: "k",
+              meta: true,
+              isAutoRepeat,
+            });
+          expect(event.preventDefault).toHaveBeenCalledOnce();
+        };
+      }
+    };
+    const booted = await bootElectronDesktop(electron, { platform: "darwin" });
+    if (!booted) throw Error("Desktop did not boot");
+    const { runtime } = booted;
+    try {
+      runtime.tabManager.openTab("https://open-artifacts.app/settings/profile");
+      const valid = vi.spyOn(runtime, "isWorkspace").mockReturnValue(true);
+      const run = vi.spyOn(runtime, "handleTrayAction").mockResolvedValue();
+      press(true);
+      expect(dispatch).not.toHaveBeenCalled();
+      press();
+      await flushMicrotasks();
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(run).not.toHaveBeenCalled();
+      dispatch.mockResolvedValue(true);
+      press();
+      await flushMicrotasks();
+      expect(run).toHaveBeenCalledExactlyOnceWith("quick-open");
+      run.mockClear();
+      press();
+      focused.mockReturnValue(false);
+      await flushMicrotasks();
+      focused.mockReturnValue(true);
+      dispatch.mockRejectedValueOnce(new Error("Navigated"));
+      press();
+      await flushMicrotasks();
+      press();
+      valid.mockReturnValue(false);
+      await flushMicrotasks();
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      runtime.stop();
+    }
+  });
+
   it("only adopts a successful main-frame CSP on a matching document commit", async () => {
     const { electron } = makeMockElectron();
     const onResponseStarted = vi.fn();

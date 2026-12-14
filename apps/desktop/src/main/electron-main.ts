@@ -273,12 +273,14 @@ export interface ElectronModuleLike {
       readonly mainFrame: {
         url: string;
         origin: string;
+        executeJavaScript?(source: string): Promise<unknown>;
         frames?: readonly {
           url: string;
           executeJavaScript(source: string): Promise<unknown>;
         }[];
         send(channel: string): void;
       };
+      isFocused?(): boolean;
       navigationHistory?: HostWebContentsViewAdapter["navigationHistory"];
       executeJavaScript?(
         source: string,
@@ -848,7 +850,10 @@ export async function bootElectronDesktop(
   let trayDestroyed = false;
   let trayHost: DesktopTrayHost | undefined;
   let popover: ReturnType<typeof createTrayWindow> | undefined;
-  function shortcut(event: unknown, input: unknown, workspace = false) {
+  type ViewContents = InstanceType<
+    ElectronModuleLike["WebContentsView"]
+  >["webContents"];
+  function shortcut(event: unknown, input: unknown, workspace?: ViewContents) {
     const key = input as {
       type: string;
       control: boolean;
@@ -884,12 +889,44 @@ export async function bootElectronDesktop(
             f: "find",
           } as Record<string, string | undefined>
         )[name];
-    // Give the workspace first refusal on Cmd/Ctrl+K (palette or Insert Link).
-    // If unhandled, File > Quick Open's native accelerator still runs.
-    if (!action || (workspace && action === "quick-open")) return;
+    if (!action) return;
+    // Chromium runs the menu accelerator for an unhandled Ctrl+K. AppKit
+    // doesn't reliably do this for a focused WebContentsView.
+    if (workspace && action === "quick-open" && platform !== "darwin") return;
     (event as { preventDefault(): void }).preventDefault();
-    if (!key.isAutoRepeat) runCommand(action);
+    if (key.isAutoRepeat) return;
+    if (workspace && action === "quick-open") {
+      void macWorkspaceQuickOpen(workspace);
+      return;
+    }
+    runCommand(action);
   }
+
+  async function macWorkspaceQuickOpen(workspace: ViewContents) {
+    if (!runtimeRef?.isWorkspace(workspace)) {
+      runCommand("quick-open");
+      return;
+    }
+    // Consume the native key once. Let the focused dashboard control (Doc
+    // Insert Link) and then the palette claim it via preventDefault. Never
+    // inject into an artifact frame or grant a script user activation.
+    const frame = workspace.mainFrame;
+    const unhandled = await frame
+      .executeJavaScript?.(
+        `(document.activeElement ?? document).dispatchEvent(new KeyboardEvent("keydown", {
+        key: "k", code: "KeyK", metaKey: true, bubbles: true, cancelable: true, composed: true
+      }))`,
+      )
+      .catch(() => false); // Navigation destroyed the document.
+    if (
+      unhandled === true &&
+      runtimeRef.isWorkspace(workspace) &&
+      workspace.mainFrame === frame &&
+      workspace.isFocused?.()
+    )
+      runCommand("quick-open");
+  }
+
   function runCommand(action: string) {
     const host = runtimeRef;
     if (!host) return;
@@ -1242,7 +1279,7 @@ export async function bootElectronDesktop(
     createView: (prefs): HostWebContentsViewAdapter => {
       const view = new WebContentsView({ webPreferences: prefs });
       view.webContents.on("before-input-event", (event, input) =>
-        shortcut(event, input, true),
+        shortcut(event, input, view.webContents),
       );
       view.webContents.on("before-input-event", onHistoryKey);
       const wc = view.webContents;
