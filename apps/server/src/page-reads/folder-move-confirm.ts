@@ -384,15 +384,14 @@ export async function cancelFolderMoveConfirm(
   kind: "folder_move" | "bulk_folder_move" = "folder_move",
 ): Promise<boolean> {
   const parsed = await parseConfirmTokenId(env, confirmToken);
-  if (!parsed)
-    return (
-      kind === "folder_move" &&
-      markFolderMoveConfirmStatus(env, id, "cancelled")
-    );
+  const cancel = env.DB.prepare(
+    "update ask_effects set status = 'cancelled', decided_at=? where kind=? and id = ? and status = 'pending'",
+  ).bind(Date.now(), kind, id);
+  // After key rotation the card can still be cancelled, but its token ID
+  // cannot be trusted for deleting preview rows. Let those expire.
+  if (!parsed) return (await cancel.run()).meta.changes > 0;
   const results = await env.DB.batch([
-    env.DB.prepare(
-      "update ask_effects set status = 'cancelled', decided_at=? where kind=? and id = ? and status = 'pending'",
-    ).bind(Date.now(), kind, id),
+    cancel,
     env.DB.prepare(
       `delete from confirm_effects
        where token_id = ?

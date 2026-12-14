@@ -2927,6 +2927,26 @@ describe("MCP move_artifacts_folder (#4771)", () => {
     expect(await inFolder(ids, folder.id)).toBe(1);
   });
 
+  it("can still cancel a bulk move after HMAC key rotation", async () => {
+    const dest = await makeFolderApi(owner.cookie, { name: `Rotate ${tag}` });
+    const page = await makePageApi(owner.cookie, { title: "Rotate" });
+    const { card, cancelOptionId, confirm } = await request([page.id], dest.id);
+    const decision = await prepareAskEffect(
+      { ...bulk, SESSION_SECRET: newId() + newId() },
+      page.id,
+      card.threadId,
+      card.commentId,
+      cancelOptionId,
+      await getUser(env, owner.userId),
+      true,
+    );
+    if (!decision) throw new Error("Missing bulk move decision");
+    await decision.beforeCommit.run();
+    expect(await decision.result()).toEqual({ move: { cancelled: true } });
+    expect((await confirm()).ok).toBe(false);
+    expect(await inFolder([page.id], null)).toBe(1);
+  });
+
   it.each(["cancel", "withdraw"])(
     "%s leaves every page in place and blocks later confirmation",
     async (action) => {
