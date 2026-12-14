@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.507.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.506.0...v0.507.0) (2026-12-14)
+
+
+### Features
+
+* **desktop:** connect AI apps with one sign-in and verify MCP and comment delivery ([#4847](https://github.com/open-artifacts-ai/open-artifacts/issues/4847)) ([#4850](https://github.com/open-artifacts-ai/open-artifacts/issues/4850)) ([12ae617](https://github.com/open-artifacts-ai/open-artifacts/commit/12ae61781193623cb705c49d7c04b3e19e245ab0))
+
 ## [0.506.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.505.2...v0.506.0) (2026-12-14)
 
 
