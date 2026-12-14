@@ -115,7 +115,7 @@ describe("Inbox page (#3017)", () => {
     ).toBeNull();
   });
 
-  it("renders Needs you, Updates, and Decisions tabs with no answer buttons", async () => {
+  it("renders only Needs you and Updates tabs with no answer buttons", async () => {
     withInbox();
     mount("/inbox");
     await screen.findByRole("heading", { level: 1, name: "Inbox" });
@@ -126,83 +126,10 @@ describe("Inbox page (#3017)", () => {
     expect(
       await screen.findByRole("link", { name: olderAsk.text }),
     ).toHaveAttribute("href", olderAsk.href);
+    expect(within(tabs).getAllByRole("tab")).toHaveLength(2);
+    expect(within(tabs).getByRole("tab", { name: /Updates/ })).toBeVisible();
     // No answer buttons on the Inbox; you answer at the ask.
     expect(screen.queryByRole("button", { name: /Answer/i })).toBeNull();
-  });
-
-  it("Decisions tab defaults to Waiting on me, newest first, with title, question, asker (and for whom), and age", async () => {
-    withInbox();
-    server.use(
-      http.get(`*${R.me}`, () => {
-        const me = legacyMe();
-        me.flags = { ...me.flags, "asks.phase2": false };
-        return HttpResponse.json({ ...me, inbox: sampleInbox().counts });
-      }),
-    );
-    mount("/inbox?tab=decisions");
-    await screen.findByRole("heading", { level: 1, name: "Inbox" });
-    expect(
-      await screen.findByRole("button", { name: "Waiting on me" }),
-    ).toHaveAttribute("aria-pressed", "true");
-    const list = await screen.findByRole("list", {
-      name: "Open asks waiting on you",
-    });
-    const rows = within(list).getAllByRole("listitem");
-    expect(rows).toHaveLength(2);
-    // Newest first: newerAsk before olderAsk.
-    expect(rows[0]).toHaveTextContent("Pick option B?");
-    expect(rows[0]).toHaveTextContent("Sidebar nav");
-    expect(rows[0]).toHaveTextContent("Sam");
-    expect(within(rows[0] as HTMLElement).getByRole("link")).toHaveAttribute(
-      "href",
-      newerAsk.href,
-    );
-    expect(rows[1]).toHaveTextContent("Ship 0.263.0 tonight?");
-    expect(rows[1]).toHaveTextContent("Release plan");
-    expect(rows[1]).toHaveTextContent("OA Platform L for Leo");
-    expect(within(rows[1] as HTMLElement).getByRole("link")).toHaveAttribute(
-      "href",
-      olderAsk.href,
-    );
-  });
-
-  it("with asks.phase2 on, the legacy Decisions tab holds the full decision history that /decisions used to show (#4358)", async () => {
-    withInbox();
-    server.use(
-      http.get(`*${R.meDecisions}`, () =>
-        HttpResponse.json({
-          items: [
-            {
-              id: "dec:a_arch:c_changed",
-              status: "decided",
-              artifact: { id: "a_arch", title: "Architecture RFC" },
-              threadId: "t_changed",
-              commentId: "c_changed",
-              question: "Which queue backend should we use?",
-              answer: "Cloudflare Queues",
-              actor: { kind: "user", id: "u_me", name: "Leo", me: true },
-              decidedByMe: true,
-              was: {
-                optionId: "do",
-                label: "Durable Object alarm",
-                at: "2026-12-05T10:00:00.000Z",
-              },
-              at: "2026-12-06T12:00:00.000Z",
-              href: "/a/a_arch?thread=t_changed",
-            },
-          ],
-        }),
-      ),
-    );
-    mount("/inbox?tab=decisions");
-    await screen.findByRole("heading", { level: 1, name: "Inbox" });
-    // Embedded: no second "Decisions" page heading.
-    expect(screen.queryByRole("heading", { name: "Decisions" })).toBeNull();
-    const list = await screen.findByRole("list", { name: "Decisions" });
-    const row = within(list).getByRole("listitem");
-    expect(row).toHaveTextContent("✓ Cloudflare Queues");
-    expect(row).toHaveTextContent("Was: Durable Object alarm");
-    expect(screen.getByRole("button", { name: /Changed/ })).toBeVisible();
   });
 
   it("Updates tab shares read state and supports Mark all read", async () => {
@@ -445,7 +372,7 @@ describe("Inbox page (#3017)", () => {
   });
 });
 
-it("keeps snoozed asks out of the legacy Decisions badge and Waiting on me", async () => {
+it("keeps snoozed asks out of the legacy Needs you count", async () => {
   const data = sampleInbox();
   data.needsYou = [olderAsk];
   data.counts.needsYou = 1;
@@ -467,12 +394,9 @@ it("keeps snoozed asks out of the legacy Decisions badge and Waiting on me", asy
     ),
   );
   mount("/inbox?tab=decisions");
-  const list = await screen.findByRole("list", {
-    name: "Open asks waiting on you",
-  });
-  expect(within(list).getAllByRole("listitem")).toHaveLength(1);
-  expect(list).toHaveTextContent("Ship 0.263.0 tonight?");
-  expect(screen.getByRole("tab", { name: /Decisions/ })).toHaveTextContent(
-    "Decisions1",
+  await screen.findByRole("link", { name: olderAsk.text });
+  expect(screen.getByRole("tab", { name: /Needs you/ })).toHaveTextContent(
+    "Needs you1",
   );
+  expect(screen.queryByRole("tab", { name: /Decisions/ })).toBeNull();
 });

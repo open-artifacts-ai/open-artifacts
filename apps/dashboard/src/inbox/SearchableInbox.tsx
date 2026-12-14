@@ -83,12 +83,9 @@ import {
   type AutocompleteOption,
   activePresetId,
   applyAutocompleteInsertion,
-  applyDecisionPill,
   applyOnlyLiveQuery,
   type BulkSnoozePreset,
   composeInboxQuery,
-  DECISION_PILLS,
-  decisionPillOf,
   findActiveSavedFilter,
   formatQualifierToken,
   getAutocompleteContext,
@@ -98,6 +95,7 @@ import {
   type InboxQueryChip,
   type InboxSearchState,
   type InboxUrlSearch,
+  isDecisionSearch,
   isEditableTarget,
   promoteCompletedQualifiers,
   queryForTab,
@@ -427,6 +425,13 @@ function InboxWithdrawBtn({
   );
 }
 
+function isSnoozeTarget(item: InboxSearchItem) {
+  return (
+    item.decision?.status !== "decided" &&
+    (item.kind === "ask" || item.kind === "request")
+  );
+}
+
 function InboxRow({
   item,
   focused,
@@ -472,6 +477,7 @@ function InboxRow({
   rowRef?: (el: HTMLLIElement | null) => void;
 }) {
   const href = resolveItemHref(item);
+  const decided = item.decision?.status === "decided" ? item.decision : null;
   const isUnread =
     item.scope === "updates" && item.readAt === null && item.kind !== "away";
   const isAway = item.liveBucket === "away";
@@ -497,7 +503,7 @@ function InboxRow({
     : null;
 
   // #4554: Needs you rows snooze (1 h, Pick time), snoozed rows wake; updates never move.
-  const swipeKindOk = item.kind === "ask" || item.kind === "request";
+  const swipeKindOk = isSnoozeTarget(item);
   const snoozable = swipeOn && swipeKindOk && isNeeds && !item.snoozed;
   const wakeable = swipeOn && swipeKindOk && item.snoozed && !groupedChild;
   const swipe = useSwipe({
@@ -516,6 +522,7 @@ function InboxRow({
   const rowClass = [
     "oa-ib-row",
     item.scope === "updates" ? "update" : "",
+    decided ? "decided" : "",
     swipe.row.className,
     isNeeds ? "needs" : "",
     isAway ? "muted" : "",
@@ -598,6 +605,22 @@ function InboxRow({
               />
             )}
           </div>
+          {decided && (
+            <>
+              <div className="oa-ib-answer">
+                <Check size={15} aria-hidden="true" />
+                <span>
+                  {decided.answer ? `Decided: ${decided.answer}` : "Decided"}
+                </span>
+              </div>
+              {decided.changed && (
+                <div className="oa-ib-was">
+                  <span className="oa-ib-pill oa-ib-pill-warn">Changed</span>
+                  {decided.was && <span>Was: {decided.was.label}</span>}
+                </div>
+              )}
+            </>
+          )}
           <div className="oa-ib-row-meta">
             {item.scope === "updates" && (
               <span className="oa-ib-pill oa-ib-pill-muted">
@@ -655,16 +678,6 @@ function InboxRow({
             {item.agentState === "away" && (
               <span className="oa-ib-pill oa-ib-pill-muted">Away</span>
             )}
-            {item.decision?.status === "decided" && (
-              <span className="oa-ib-pill oa-ib-pill-ok">
-                {item.decision.answer
-                  ? `Decided: ${item.decision.answer}`
-                  : "Decided"}
-              </span>
-            )}
-            {item.decision?.changed && (
-              <span className="oa-ib-pill oa-ib-pill-warn">Changed</span>
-            )}
             {foldersEnabled && item.folder && (
               <span className="oa-ib-pill oa-ib-pill-muted">
                 {item.folder.name}
@@ -689,13 +702,17 @@ function InboxRow({
         </div>
       )}
       <div className="oa-ib-row-actions">
-        {item.scope === "updates" ? (
+        {decided || item.scope === "updates" ? (
           <a
             href={href}
             className="oa-ib-btn oa-ib-btn-xs"
             onClick={(e) => onOpenHref(e, href)}
           >
-            {item.kind === "machine_update" ? "Agents" : "Open"}
+            {decided
+              ? "Open thread"
+              : item.kind === "machine_update"
+                ? "Agents"
+                : "Open"}
           </a>
         ) : (
           item.kind !== "ask" && (
@@ -1017,10 +1034,13 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return () => window.clearTimeout(id);
   }, [isTyping, fullQuery, commitState]);
 
+  // The tabs remember where Clear should return, even after a reload.
+  const historySearch = isDecisionSearch(state.q);
+  const searchScope = historySearch ? "all" : state.scope;
   const searchQuery = useInboxSearch(
     {
       q: state.q,
-      scope: state.scope,
+      scope: searchScope,
       group: state.group,
       sort: state.sort,
       page: state.page,
@@ -1034,19 +1054,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const presetCounts = useInboxPresetCounts(
     presets,
     state.scope === "needs_you",
-  );
-  const decisionPillQueries = useMemo(
-    () =>
-      DECISION_PILLS.map((p) => ({
-        id: p.id,
-        query: p.query,
-        scope: "decisions" as const,
-      })),
-    [],
-  );
-  const decisionPillCounts = useInboxPresetCounts(
-    decisionPillQueries,
-    state.scope === "decisions",
   );
   const savedFiltersQuery = useInboxSavedFilters(true);
   const createFilter = useCreateInboxFilter();
@@ -1179,7 +1186,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     {
       kind: "from",
       q: activeFacetKind === "from" ? debouncedFacetNeedle : "",
-      scope: state.scope,
+      scope: searchScope,
     },
     acOpen && (acCtx.mode === "root" || activeFacetKind === "from"),
   );
@@ -1188,7 +1195,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     {
       kind: "page",
       q: activeFacetKind === "page" ? debouncedFacetNeedle : "",
-      scope: state.scope,
+      scope: searchScope,
     },
     acOpen && (acCtx.mode === "root" || activeFacetKind === "page"),
   );
@@ -1197,7 +1204,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     {
       kind: "folder",
       q: activeFacetKind === "folder" ? debouncedFacetNeedle : "",
-      scope: state.scope,
+      scope: searchScope,
     },
     acOpen && foldersEnabled && activeFacetKind === "folder",
   );
@@ -1206,7 +1213,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     {
       kind: "project",
       q: activeFacetKind === "project" ? debouncedFacetNeedle : "",
-      scope: state.scope,
+      scope: searchScope,
     },
     acOpen && activeFacetKind === "project",
   );
@@ -2321,6 +2328,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         return;
       }
 
+      // Historical decision IDs are search results, not triage targets.
+      if (historySearch && (e.key === "e" || e.key === "h")) return;
       if (e.key === "e") {
         if (e.repeat || triageDisabled) return;
         const focusedRow = focusedRowIdRef.current
@@ -2382,6 +2391,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     visibleRows,
+    historySearch,
     navigate,
     snoozeOpen,
     shortcutsEnabled,
@@ -2421,23 +2431,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     commitState({ scope: preset.scope, q, page: 1 });
   };
 
-  const handleSelectDecisionPill = (pillId: string) => {
-    const nextQ = applyDecisionPill(
-      state.q,
-      pillId as "all" | "open" | "decided" | "changed",
-    );
-    setAcOpen(false);
-    setSavedOpen(false);
-    setShortcutsOpen(false);
-    setSnoozeTarget(null);
-    setQueryFromRaw(nextQ);
-    commitState({ q: nextQ, page: 1 });
-  };
-
-  const activeDecisionPill =
-    state.scope === "decisions" ? decisionPillOf(state.q) : null;
-
-  const listLabel = state.scope === "decisions" ? "Decisions" : "Inbox items";
+  const listLabel = "Inbox items";
 
   const handleGroupChange = (group: InboxSearchGroup) => {
     if (group === state.group) return;
@@ -2536,12 +2530,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return id === "needs_you" ? me.inbox.needsYou : me.inbox.unreadUpdates;
   };
 
-  const allPillCount =
-    state.scope === "decisions"
-      ? decisionPillCounts.all
-      : state.scope === "updates"
-        ? viewCountFor("updates")
-        : viewCountFor("needs_you");
+  const allPillCount = viewCountFor("needs_you");
 
   const presetCountFor = (presetId: string): number | undefined => {
     if (
@@ -2619,11 +2608,9 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     filterDialog !== null &&
     savingDialogId === filterDialog.dialogId;
   const allPresetActive =
-    state.scope === "decisions"
-      ? activeDecisionPill === "all"
-      : currentPresetId === null &&
-        activeSavedFilter === null &&
-        state.q.trim().length === 0;
+    currentPresetId === null &&
+    activeSavedFilter === null &&
+    state.q.trim().length === 0;
   const bulkSnoozeOpen = snoozeTarget?.kind === "bulk";
 
   const renderInboxRow = (item: InboxSearchItem, groupedChild = false) => {
@@ -2832,9 +2819,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     </a>
                   );
                 })()}
-              {grp.items.some(
-                (i) => i.kind === "ask" || i.kind === "request",
-              ) && (
+              {grp.items.some(isSnoozeTarget) && (
                 <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
                   <button
                     type="button"
@@ -2885,7 +2870,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   )}
                 </div>
               )}
-              {!allAsks && (
+              {!historySearch && !allAsks && (
                 <button
                   type="button"
                   data-inbox-group-done={grp.key}
@@ -3389,12 +3374,12 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         </div>
       </div>
 
-      {/* Row 2: Hairline TabStrip (Needs you / Updates / Decisions) + Saved Filters Popover */}
+      {/* Row 2: Hairline TabStrip (Needs you / Updates) + Saved Filters Popover */}
       <InboxTabBar
         scope={state.scope}
         needsYouCount={viewCountFor("needs_you")}
         updatesCount={viewCountFor("updates")}
-        openDecisionsCount={me?.inbox?.openDecisions}
+        allInbox={searchScope === "all"}
         onSelect={handleSelectView}
       >
         {isPhone ? null : savedFiltersControl}
@@ -3472,7 +3457,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             className="oa-ib-search-input"
             value={inputText}
             placeholder={
-              queryChips.length > 0 ? "Add filter or search…" : "Search Inbox"
+              historySearch
+                ? "Refine search"
+                : queryChips.length > 0
+                  ? "Add filter or search…"
+                  : "Search Inbox"
             }
             onFocus={(e) => {
               setSavedOpen(false);
@@ -3681,9 +3670,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       <div
         className="oa-ib-preset-strip"
         role="group"
-        aria-label={
-          state.scope === "decisions" ? "Decision filter" : "Quick presets"
-        }
+        aria-label="Quick presets"
         data-inbox-preset-strip=""
       >
         {state.scope !== "updates" && (
@@ -3701,62 +3688,40 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           </button>
         )}
 
-        {state.scope === "decisions"
-          ? DECISION_PILLS.filter((p) => p.id !== "all").map((pill) => {
-              const active = activeDecisionPill === pill.id;
-              const cnt = decisionPillCounts[pill.id];
-              return (
-                <button
-                  key={pill.id}
-                  type="button"
-                  data-inbox-preset={pill.id}
-                  aria-pressed={active}
-                  className="oa-ib-preset-pill"
-                  onClick={() => handleSelectDecisionPill(pill.id)}
+        {presets.map((preset) => {
+          const active = currentPresetId === preset.id;
+          const cnt =
+            state.scope === "updates" ? undefined : presetCountFor(preset.id);
+          const muted = !active && cnt === 0;
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              data-inbox-preset={preset.id}
+              aria-pressed={active}
+              title={
+                preset.id === "approvals"
+                  ? "High-stakes asks authorizing a deploy, delete, share, public change, or prod rollout"
+                  : undefined
+              }
+              className={`oa-ib-preset-pill${muted ? " muted" : ""}`}
+              onClick={() => handleSelectPreset(preset.id)}
+            >
+              {preset.liveDot && (
+                <span className="oa-ib-live-dot" aria-hidden="true" />
+              )}
+              <span>{preset.label}</span>
+              {cnt !== undefined && (
+                <span
+                  className="oa-ib-preset-count"
+                  data-inbox-preset-count={preset.id}
                 >
-                  <span>{pill.label}</span>
-                  {cnt !== undefined && (
-                    <span className="oa-ib-preset-count">{cnt}</span>
-                  )}
-                </button>
-              );
-            })
-          : presets.map((preset) => {
-              const active = currentPresetId === preset.id;
-              const cnt =
-                state.scope === "updates"
-                  ? undefined
-                  : presetCountFor(preset.id);
-              const muted = !active && cnt === 0;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  data-inbox-preset={preset.id}
-                  aria-pressed={active}
-                  title={
-                    preset.id === "approvals"
-                      ? "High-stakes asks authorizing a deploy, delete, share, public change, or prod rollout"
-                      : undefined
-                  }
-                  className={`oa-ib-preset-pill${muted ? " muted" : ""}`}
-                  onClick={() => handleSelectPreset(preset.id)}
-                >
-                  {preset.liveDot && (
-                    <span className="oa-ib-live-dot" aria-hidden="true" />
-                  )}
-                  <span>{preset.label}</span>
-                  {cnt !== undefined && (
-                    <span
-                      className="oa-ib-preset-count"
-                      data-inbox-preset-count={preset.id}
-                    >
-                      {cnt}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                  {cnt}
+                </span>
+              )}
+            </button>
+          );
+        })}
 
         {pinnedSavedFilters.length > 0 && (
           <>
@@ -3812,7 +3777,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       )}
 
       {/* Row 5: Single Clean List Container */}
-      <div className="oa-ib-list-box">
+      <div className="oa-ib-list-box" data-history={historySearch || undefined}>
         {/* Integrated List Toolbar (swaps in-place for bulk triage) */}
         <div
           className={`oa-ib-list-toolbar${showSkeleton || hasSettledEmpty ? " oa-ib-list-head" : ""}${hasSelection ? " bulk-active" : ""}`}
@@ -3845,13 +3810,16 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 </span>
               ) : isSearching ? (
                 <span role="status">Updating results...</span>
+              ) : historySearch && searchQuery.isError ? (
+                <span>Search unavailable</span>
               ) : hasSettledEmpty ? (
                 <span>
                   {state.q.trim() || state.scope !== "needs_you"
                     ? "0 results"
                     : "0 waiting"}
                 </span>
-              ) : state.scope === "updates" && !canPrev && !canNext ? (
+              ) : historySearch ||
+                (state.scope === "updates" && !canPrev && !canNext) ? (
                 <span>
                   {total} {total === 1 ? "result" : "results"}
                 </span>
@@ -3881,7 +3849,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 <strong className="oa-ib-bulk-cnt" data-inbox-bulk-count="">
                   {selectedIds.size} selected
                 </strong>
-                {!selectedAllAsks && (
+                {!historySearch && !selectedAllAsks && (
                   <button
                     type="button"
                     data-inbox-bulk-done=""
@@ -3893,19 +3861,19 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     <span>Done</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  data-inbox-bulk-read=""
-                  className="oa-ib-btn oa-ib-btn-xs"
-                  disabled={triageDisabled}
-                  onClick={() => runBulkAction("read")}
-                >
-                  Mark read
-                </button>
+                {!historySearch && (
+                  <button
+                    type="button"
+                    data-inbox-bulk-read=""
+                    className="oa-ib-btn oa-ib-btn-xs"
+                    disabled={triageDisabled}
+                    onClick={() => runBulkAction("read")}
+                  >
+                    Mark read
+                  </button>
+                )}
                 {items.some(
-                  (i) =>
-                    selectedIds.has(i.id) &&
-                    (i.kind === "ask" || i.kind === "request"),
+                  (i) => selectedIds.has(i.id) && isSnoozeTarget(i),
                 ) && (
                   <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
                     <button
@@ -3956,16 +3924,18 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     )}
                   </div>
                 )}
-                <button
-                  type="button"
-                  data-inbox-bulk-mute=""
-                  className="oa-ib-btn oa-ib-btn-xs"
-                  disabled={triageDisabled}
-                  onClick={() => runBulkAction("mute_source")}
-                >
-                  <BellOff size={12} aria-hidden="true" />
-                  <span>Mute source</span>
-                </button>
+                {!historySearch && (
+                  <button
+                    type="button"
+                    data-inbox-bulk-mute=""
+                    className="oa-ib-btn oa-ib-btn-xs"
+                    disabled={triageDisabled}
+                    onClick={() => runBulkAction("mute_source")}
+                  >
+                    <BellOff size={12} aria-hidden="true" />
+                    <span>Mute source</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   data-inbox-bulk-clear=""
@@ -3987,7 +3957,9 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           </div>
 
           <div className="oa-ib-toolbar-right">
-            {showSkeleton ? (
+            {searchScope === "all" ? (
+              <span className="oa-ib-all-scope">All Inbox</span>
+            ) : showSkeleton ? (
               <span>{state.group === "page" ? "Page" : "Date"} · All</span>
             ) : hasSettledEmpty ? (
               <span>Settled</span>
@@ -4040,13 +4012,20 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         >
           {searchQuery.isError && !isTyping ? (
             <div role="alert" data-inbox-error="" className="oa-ib-state-body">
-              <p>Couldn't load Inbox.</p>
+              {historySearch ? (
+                <>
+                  <h3>Couldn’t load results</h3>
+                  <p>Your search is still here.</p>
+                </>
+              ) : (
+                <p>Couldn't load Inbox.</p>
+              )}
               <button
                 type="button"
                 className="oa-ib-btn oa-ib-btn-xs"
                 onClick={() => void searchQuery.refetch()}
               >
-                Try again
+                {historySearch ? "Retry" : "Try again"}
               </button>
             </div>
           ) : showSkeleton ? (
@@ -4055,6 +4034,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             <InboxEmpty
               query={state.q.trim()}
               scope={state.scope}
+              historySearch={historySearch}
               onClear={handleClearQuery}
             />
           ) : (

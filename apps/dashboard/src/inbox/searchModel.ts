@@ -31,19 +31,13 @@ export type InboxSearchState = {
 };
 
 export type InboxViewDef = {
-  id: Extract<InboxSearchScope, "needs_you" | "updates" | "decisions">;
+  id: Extract<InboxSearchScope, "needs_you" | "updates">;
   label: string;
-  legacyTab: InboxTab;
 };
 
-/**
- * Inbox tabs. #4358 folds the old top-level Decisions page into a third tab
- * (design of record fLCuN8YEirGdSwqj); the left rail no longer links it.
- */
 export const INBOX_VIEWS: readonly InboxViewDef[] = [
-  { id: "needs_you", label: "Needs you", legacyTab: "needs-you" },
-  { id: "updates", label: "Updates", legacyTab: "updates" },
-  { id: "decisions", label: "Decisions", legacyTab: "decisions" },
+  { id: "needs_you", label: "Needs you" },
+  { id: "updates", label: "Updates" },
 ] as const;
 
 export type InboxPresetDef = {
@@ -98,7 +92,8 @@ export function scopeForQuery(
   q: string,
 ): InboxSearchScope {
   if (scope !== "needs_you") return scope;
-  const { type } = parseInboxQuery(q).filters;
+  const { type, is } = parseInboxQuery(q).filters;
+  if (isHistoryFilter(is)) return scope;
   return type.includes("mention") || type.includes("reply") ? "updates" : scope;
 }
 
@@ -125,7 +120,6 @@ export function queryForTab(raw: string) {
 
 export function tabToScope(tab?: InboxTab): InboxSearchScope {
   if (tab === "updates") return "updates";
-  if (tab === "decisions") return "decisions";
   return "needs_you";
 }
 
@@ -160,10 +154,9 @@ export function toInboxUrlSearch(
   state: Omit<InboxSearchState, "sort"> & { sort?: InboxSearchSort },
 ): Record<string, string | number> {
   const out: Record<string, string | number> = {};
-  if (state.scope === "decisions") out.tab = "decisions";
   const trimmedQ = state.q.trim();
   if (trimmedQ) out.q = trimmedQ;
-  if (state.scope !== "needs_you" && state.scope !== "decisions") {
+  if (state.scope !== "needs_you") {
     out.scope = state.scope;
   }
   if (state.group !== "date") out.group = state.group;
@@ -547,12 +540,12 @@ const QUICK_FILTER_SPECS: readonly {
 
 const STATIC_VALUES: Readonly<Record<string, readonly StaticSpec[]>> = {
   is: [
+    { value: "decided", description: "Settled decisions" },
+    { value: "changed", description: "Changed decisions" },
     { value: "open", description: "Open items waiting on you" },
     { value: "unread", description: "Unread items" },
     { value: "approval", description: "Approval & gate asks" },
     { value: "waiting", description: "Blocked agents waiting" },
-    { value: "decided", description: "Settled decisions" },
-    { value: "changed", description: "Changed decisions" },
     { value: "snoozed", description: "Snoozed for later" },
   ],
   type: [
@@ -769,53 +762,6 @@ export function writePinnedSavedFilterIds(
   }
 }
 
-// --------------------------------------------------------------- decisions tab
-
-/** #4358: quick status pills on Inbox > Decisions, each tied to one `is:` value. */
-export type DecisionPill = "all" | "open" | "decided" | "changed";
-
-export const DECISION_PILLS: readonly {
-  id: DecisionPill;
-  label: string;
-  query: string;
-}[] = [
-  { id: "all", label: "All", query: "" },
-  { id: "open", label: "Open asks", query: "is:open" },
-  { id: "decided", label: "Decided", query: "is:decided" },
-  { id: "changed", label: "Changed", query: "is:changed" },
-] as const;
-
-const PILL_IS_VALUES = new Set(["open", "decided", "changed"]);
-
-function isPillToken(
-  tok: ReturnType<typeof parseInboxQuery>["tokens"][number],
-): boolean {
-  return (
-    tok.kind === "qualifier" &&
-    tok.qualifier === "is" &&
-    !tok.negated &&
-    PILL_IS_VALUES.has(tok.value.toLowerCase())
-  );
-}
-
-/** The pill a query selects: its first positive `is:open|decided|changed`, else All. */
-export function decisionPillOf(q: string): DecisionPill {
-  for (const tok of parseInboxQuery(q).tokens) {
-    if (isPillToken(tok) && tok.kind === "qualifier") {
-      return tok.value.toLowerCase() as DecisionPill;
-    }
-  }
-  return "all";
-}
-
-/** Swap the query's status token for `pill`'s, keeping every other token. */
-export function applyDecisionPill(q: string, pill: DecisionPill): string {
-  const kept = parseInboxQuery(q).tokens.filter((tok) => !isPillToken(tok));
-  const rest = formatInboxQuery({ tokens: kept });
-  const head = DECISION_PILLS.find((p) => p.id === pill)?.query ?? "";
-  return [head, rest].filter(Boolean).join(" ");
-}
-
 /** Split a chip label such as `page:"Q4 Roadmap"` into its key and value parts. */
 export function chipParts(label: string): { key: string; value: string } {
   const colon = label.indexOf(":");
@@ -823,33 +769,46 @@ export function chipParts(label: string): { key: string; value: string } {
   return { key: label.slice(0, colon), value: label.slice(colon + 1) };
 }
 
-const LEGACY_DECISION_FILTERS: Readonly<Record<string, string>> = {
-  open: "is:open",
-  mine: "is:decided",
-  decided: "is:decided",
-  changed: "is:changed",
-};
+// Keep the source tab in the URL. Only the API request spans both tabs.
+export function isDecisionSearch(q: string): boolean {
+  return isHistoryFilter(parseInboxQuery(q).filters.is);
+}
 
-/**
- * #4358: where an old /decisions link lands. Always the Inbox Decisions tab.
- * `q` carries over, the old `filter` pill becomes its `is:` token, and the old
- * page filter (`page`, an artifact title or id) becomes a `page:` token. The
- * Decisions tab pages with "Show more", so a numeric `page` is dropped, as is
- * anything else the Inbox does not read.
- */
+function isHistoryFilter(is: readonly string[]): boolean {
+  return is.includes("decided") || is.includes("changed");
+}
+
+// Both legacy entry points search past decisions. Rebuild from parsed tokens
+// so quoted prose and negated filters aren't mistaken for status qualifiers.
 export function legacyDecisionsSearch(
   raw: Record<string, unknown>,
 ): InboxUrlSearch {
-  let q = typeof raw.q === "string" ? raw.q.trim() : "";
-  const filter =
-    typeof raw.filter === "string"
-      ? LEGACY_DECISION_FILTERS[raw.filter.toLowerCase()]
-      : undefined;
-  if (filter) q = applyDecisionPill(q, decisionPillOf(filter));
-  const pageFilter =
+  const { tokens, filters } = parseInboxQuery(
+    typeof raw.q === "string" ? raw.q : "",
+  );
+  const rest = formatInboxQuery({
+    tokens: tokens.filter(
+      (t) =>
+        t.kind !== "qualifier" ||
+        t.qualifier !== "is" ||
+        t.negated ||
+        !["open", "decided"].includes(t.value.toLowerCase()),
+    ),
+  });
+  const changed = raw.filter === "changed" && !filters.is.includes("changed");
+  const page =
     typeof raw.page === "string" ? raw.page.trim().slice(0, 200) : "";
-  if (pageFilter && !/^\d+$/.test(pageFilter)) {
-    q = [q, formatQualifierToken("page", pageFilter)].filter(Boolean).join(" ");
-  }
-  return { tab: "decisions", ...(q && { q }) };
+  return {
+    q: [
+      "is:decided",
+      changed && "is:changed",
+      rest,
+      page &&
+        !/^\d+$/.test(page) &&
+        !filters.page.includes(page) &&
+        formatQualifierToken("page", page),
+    ]
+      .filter(Boolean)
+      .join(" "),
+  };
 }

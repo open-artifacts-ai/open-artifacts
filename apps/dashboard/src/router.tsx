@@ -262,10 +262,20 @@ const folder = (path: string) =>
     component: FolderRoute,
   });
 
-const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates", "decisions"]);
+const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates"]);
 const inbox = createRoute({
   getParentRoute: () => root,
   path: "/inbox",
+  beforeLoad: ({ location }) => {
+    const raw = location.search as Record<string, unknown>;
+    if (raw.tab === "decisions" || raw.scope === "decisions") {
+      throw redirect({
+        to: "/inbox",
+        search: legacyDecisionsSearch(raw),
+        replace: true,
+      });
+    }
+  },
   validateSearch: (s: Record<string, unknown>): InboxUrlSearch => {
     const scope = InboxSearchScopeSchema.safeParse(s.scope);
     const sort = InboxSearchSortSchema.safeParse(s.sort);
@@ -287,11 +297,6 @@ const inbox = createRoute({
   },
 });
 
-/**
- * #4358: the top-level Decisions page folded into Inbox > Decisions. Old
- * /decisions links and bookmarks land on /inbox?tab=decisions, their query
- * carried over (see `legacyDecisionsSearch`).
- */
 const decisions = createRoute({
   getParentRoute: () => root,
   path: "/decisions",
