@@ -2560,6 +2560,13 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   // #2512 S2: the caller's own inbox items; ids that are not theirs change nothing.
   // #4746. Invalid setup ids exercise the signed-in route gate without
   // requiring a Desktop sign-in or replacing an existing attempt.
+  "POST /api/v1/desktop/enroll-machine": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { hub: "not-a-client-field" } }),
+      allow: badRequest,
+    },
+  },
   "POST /api/v1/desktop/connections": {
     refuse: invalid(),
     real: { req: () => ({ path: "", body: { start: {} } }), allow: badRequest },
@@ -3878,6 +3885,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/me/decisions", U, [200, 404]],
   ["GET /api/v1/desktop/feed", U, [200]],
   ["POST /api/v1/desktop/connections", U],
+  ["POST /api/v1/desktop/enroll-machine", U],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],
   ["POST /api/v1/me/inbox/read-all", U, [200]],

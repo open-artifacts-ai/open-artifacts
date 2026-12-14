@@ -96,7 +96,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     expect(close).toHaveBeenCalledWith("t1");
   });
 
-  it("keeps Settings open on confirmation Escape and holds disconnect pending until detection finishes", async () => {
+  it("holds disconnect pending until detection finishes and keeps the helper accessible", async () => {
     let push!: (payload: unknown) => void;
     let finish!: () => void;
     const pending = new Promise<void>((resolve) => {
@@ -125,6 +125,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
               displayName: "Cursor",
               detected: true,
               status: removed ? "installed" : "connected",
+              localVerified: !removed,
             },
           ];
         }
@@ -138,21 +139,13 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     );
     render(<DesktopApp bridge={bridge} />);
     await act(async () => push({ screen: "connectors" }));
-    const toggle = await screen.findByRole("switch", { name: "Cursor" });
+    const toggle = await screen.findByRole("switch", { name: "Toggle Cursor" });
     fireEvent.click(toggle);
-    expect(
-      fireEvent.keyDown(screen.getByRole("button", { name: "Cancel" }), {
-        key: "Escape",
-      }),
-    ).toBe(false);
-    expect(screen.queryByRole("group", { name: /Turn off Cursor/ })).toBeNull();
     expect(settings).not.toHaveBeenCalledWith({ action: "return" });
-    expect(disconnect).not.toHaveBeenCalled();
-    fireEvent.click(toggle);
-    fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
+    expect(disconnect).toHaveBeenCalledOnce();
     await waitFor(() => expect(rescan).toHaveBeenCalled());
     expect(toggle).toBeDisabled();
-    expect(screen.getByText("Turning off")).toBeVisible();
+    expect(screen.getByText("Removing this workspace…")).toBeVisible();
     await act(async () => finish());
     expect(toggle).toHaveAttribute("aria-checked", "false");
     expect(toggle).toBeEnabled();
@@ -166,7 +159,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     }
   });
 
-  it("replaces live switches until the explicit scan settles, including failure", async () => {
+  it("keeps live switches during an explicit scan, including failure", async () => {
     let push!: (payload: unknown) => void;
     let reject!: () => void;
     const pending = new Promise<void>((_, fail) => {
@@ -196,16 +189,13 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     );
     render(<DesktopApp bridge={bridge} />);
     await act(async () => push({ screen: "connectors" }));
-    fireEvent.click(await screen.findByText("Re-detect"));
-    expect(
-      screen
-        .getByRole("status", { name: "Checking apps" })
-        .querySelectorAll(".loading"),
-    ).toHaveLength(3);
-    expect(screen.queryByRole("switch")).toBeNull();
-    expect(screen.getByText("Re-detect")).toBeDisabled();
+    fireEvent.click(await screen.findByText("Re-check"));
+    expect(screen.getByRole("switch")).toBeEnabled();
+    expect(screen.getByText("Re-check")).toBeDisabled();
     await act(async () => reject());
-    expect(await screen.findByRole("switch", { name: "Cursor" })).toBeEnabled();
+    expect(
+      await screen.findByRole("switch", { name: "Toggle Cursor" }),
+    ).toBeEnabled();
   });
 
   it.each([
@@ -384,7 +374,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       await act(async () => finishScan());
       expect(
         screen.getByRole("heading", {
-          name: "Connect your AI apps & local folders",
+          name: "Connect your AI apps",
         }),
       ).toBeInTheDocument();
       if (shortcutScreen === "onboarding") {
@@ -886,37 +876,31 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       screen.getAllByRole("switch", { checked: false })[0] as HTMLElement,
     );
     await waitFor(() =>
-      expect(screen.getByText("Settings added")).toBeInTheDocument(),
+      expect(screen.getByText("Reopen Claude")).toBeInTheDocument(),
     );
     expect(connect).toHaveBeenCalledWith("claude-desktop");
-    expect(container.querySelector(".sub .sub")).toHaveTextContent(
-      "Quit and reopen Claude Desktop to finish setup.",
-    );
+    expect(screen.getByText(/Claude Desktop is open/)).toBeVisible();
+    expect(screen.getByText("2 AI apps detected")).toBeVisible();
 
-    // Cursor's config cannot be written.
-    fireEvent.click(screen.getByRole("switch", { name: "Cursor" }));
-    await waitFor(() =>
-      expect(screen.getByText("Couldn’t connect")).toBeInTheDocument(),
-    );
+    fireEvent.click(screen.getByRole("switch", { name: "Toggle Cursor" }));
+    await screen.findByRole("alert");
     expect(container.querySelector("[role=alert]")).toHaveTextContent(
       "Could not write ~/.cursor/mcp.json (read-only).",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Copy config" }));
-    expect(copyConnector).toHaveBeenCalledWith("cursor");
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(copyConnector).not.toHaveBeenCalled();
 
     // First Restart click: the app would not quit, so the row asks the person.
-    fireEvent.click(
-      screen.getByRole("button", { name: "Restart Claude Desktop" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Reopen Claude" }));
     await waitFor(() =>
-      expect(container.querySelector(".sub .sub")).toHaveTextContent(
-        "We couldn’t reopen Claude Desktop. Open it yourself, then check again.",
+      expect(container.querySelector(".oa-row-bar.ok")).toHaveTextContent(
+        "Quit and reopen Claude Desktop to finish connecting.",
       ),
     );
     expect(restartApp).toHaveBeenCalledWith("claude-desktop");
 
-    // A manual restart still needs a verified sign-in.
-    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    // A manual restart still needs a verified receipt.
+    fireEvent.click(screen.getByRole("button", { name: "Re-check" }));
     expect(screen.queryByText("Connected")).toBeNull();
     unmount();
   });

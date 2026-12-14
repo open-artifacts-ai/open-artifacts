@@ -1,14 +1,19 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type BusChildHandle,
@@ -100,7 +105,6 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
       });
     vi.useFakeTimers();
     try {
-      expect(bus.shouldEnroll?.()).toBe(false);
       inspect.mockResolvedValueOnce({ ...reply, label: "Another CLI" });
       expect(await start()).toBe("error");
       inspect.mockResolvedValueOnce({ ...reply, machine_id: "C".repeat(16) });
@@ -342,15 +346,177 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     expect(supervisor.start).toHaveBeenCalledOnce();
     await bus.stop(true);
     expect(readFileSync(path, "utf8")).toBe(JSON.stringify(other));
-    const failed = new Promise<void>((resolve) =>
-      bus.subscribe?.(() => {
-        if (bus.getStatus().state === "error") resolve();
-      }),
-    );
+    const multi = running();
     bus.start(origin, machine, machine.machine_id);
-    await failed;
+    await multi;
+    expect(bus.getStatus()).toMatchObject({
+      state: "running",
+      hubConnected: false,
+    });
+    expect(supervisor.start).toHaveBeenCalledOnce();
+    expect(bus.primaryOrigin?.()).toBe(other.hub);
+    const second = join(home, "instances", "team.json");
+    expect(JSON.parse(readFileSync(second, "utf8"))).toEqual({
+      ...machine,
+      name: "team",
+    });
     expect(readFileSync(path, "utf8")).toBe(JSON.stringify(other));
-    await bus.stop();
+    await bus.stop(true);
+    expect(existsSync(second)).toBe(false);
+    expect(readFileSync(path, "utf8")).toBe(JSON.stringify(other));
+  });
+
+  it("shares one enrollment, refreshes the rejected slot and never waits on the daemon", async () => {
+    const home = join(makeRuntimeDir().resourcesDir, ".oa-bus");
+    mkdirSync(home);
+    if (process.platform !== "win32") chmodSync(home, 0o775);
+    const origin = "https://hq.open-artifacts.app";
+    const machine = {
+      hub: origin,
+      machine_id: "A".repeat(16),
+      machine_token: `oa_machine_${"B".repeat(32)}`,
+      label: "Desktop",
+    };
+    const secondary = {
+      ...machine,
+      hub: "https://artifacts.leourbina.com",
+      machine_id: "C".repeat(16),
+      machine_token: `oa_machine_${"C".repeat(32)}`,
+    };
+    const primary = join(home, "machine.json");
+    writeFileSync(primary, JSON.stringify(secondary), { mode: 0o600 });
+    const supervisor = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      getStatus: () => ({
+        state: "stopped" as const,
+        pid: null,
+        restarts: 0,
+        lastExitCode: null,
+        lastError: null,
+      }),
+    };
+    const bus = createWorkspaceBus(
+      home,
+      supervisor,
+      () => new Promise(() => {}),
+    );
+    const hash = createHash("sha256")
+      .update(machine.machine_token)
+      .digest("hex");
+    const enroll = vi
+      .fn()
+      .mockResolvedValueOnce({ bus_machine: machine })
+      .mockResolvedValueOnce({
+        current: true,
+        hub: origin,
+        machine_id: machine.machine_id,
+        owned: true,
+      })
+      .mockResolvedValueOnce({
+        bus_machine: {
+          ...machine,
+          machine_id: "D".repeat(16),
+          machine_token: `oa_machine_${"D".repeat(32)}`,
+        },
+      });
+    bus.setEnrollmentHandler?.(enroll);
+    bus.start(origin);
+    await Promise.all([
+      bus.ensureEnrollment?.(origin),
+      bus.ensureEnrollment?.(origin),
+    ]);
+    expect(enroll).toHaveBeenCalledTimes(1);
+    expect(bus.getStatus().state).toBe("starting");
+    const file = join(home, "instances", "hq.json");
+    const read = () => JSON.parse(readFileSync(file, "utf8"));
+    expect(read()).toMatchObject({ ...machine, name: "hq" });
+    if (process.platform !== "win32") {
+      for (const dir of [home, join(home, "instances")])
+        expect(statSync(dir).mode & 0o777).toBe(0o700);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+    }
+    await bus.ensureEnrollment?.(origin);
+    expect(enroll).toHaveBeenLastCalledWith(origin, hash);
+    writeFileSync(
+      join(home, "instances", "hq.revoked"),
+      JSON.stringify({ token_sha256: hash }),
+    );
+    await bus.ensureEnrollment?.(origin);
+    expect(enroll).toHaveBeenLastCalledWith(origin, undefined);
+    expect(read().machine_id).toBe("D".repeat(16));
+    expect(JSON.parse(readFileSync(primary, "utf8"))).toEqual(secondary);
+    await bus.stop(true);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("does not follow a linked instance directory or store a late enrollment after sign-out", async () => {
+    const home = makeRuntimeDir().resourcesDir;
+    const origin = "https://hq.example";
+    const supervisor = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      getStatus: () => ({
+        state: "stopped" as const,
+        pid: null,
+        restarts: 0,
+        lastExitCode: null,
+        lastError: null,
+      }),
+    };
+    const bus = createWorkspaceBus(home, supervisor, async () => null);
+    let resolve!: (value: unknown) => void;
+    const pending = new Promise<unknown>((done) => {
+      resolve = done;
+    });
+    bus.setEnrollmentHandler?.(() => pending);
+    bus.start(origin);
+    const before = bus.ensureEnrollment?.(origin);
+    await bus.stop(true);
+    resolve({
+      bus_machine: {
+        hub: origin,
+        machine_id: "A".repeat(16),
+        machine_token: `oa_machine_${"B".repeat(32)}`,
+        label: "Desktop",
+      },
+    });
+    await expect(before).rejects.toThrow("changed");
+    expect(existsSync(join(home, "machine.json"))).toBe(false);
+    symlinkSync(join(home, "runtime"), join(home, "instances"), "junction");
+    bus.start(origin);
+    await expect(bus.ensureEnrollment?.(origin)).rejects.toThrow("Unsafe");
+    expect(supervisor.start).not.toHaveBeenCalled();
+    await bus.stop(true);
+  });
+
+  it("captures bounded private daemon stderr and redacts credentials", () => {
+    const { resourcesDir } = makeRuntimeDir();
+    const busHome = join(resourcesDir, ".oa-bus");
+    const child = Object.assign(new FakeChild(88), {
+      stderr: new PassThrough(),
+    });
+    const supervisor = createBusSupervisor({
+      execPath: process.execPath,
+      resourcesDir,
+      busHome,
+      spawnFn: () => child,
+    });
+    supervisor.start();
+    child.stderr.write("x".repeat(90000) + "\n");
+    child.stderr.write("helper line\n".repeat(8000));
+    child.stderr.write("could not connect Bear");
+    child.stderr.write("er privatevalue oa_machi");
+    child.stderr.write("ne_privatevalue\n");
+    child.stderr.write("daemon failed oa_machine_secret\n");
+    const log = join(busHome, "logs", "desktop-bus.log");
+    expect(statSync(log).size).toBeLessThanOrEqual(64 * 1024);
+    expect(readFileSync(log, "utf8")).toContain("daemon failed [redacted]");
+    expect(readFileSync(log, "utf8")).not.toContain("privatevalue");
+    if (process.platform !== "win32")
+      expect(statSync(log).mode & 0o777).toBe(0o600);
+    void supervisor.stop();
+    child.emit("exit", 0, null);
   });
 
   it("spawns detached ELECTRON_RUN_AS_NODE=1 child, backs off on crash up to maxRestarts, and resets after stableMs", () => {

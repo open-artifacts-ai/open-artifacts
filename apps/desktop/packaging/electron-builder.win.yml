@@ -21,6 +21,11 @@ files:
 extraResources:
   - from: resources/runtime/oa-bus.mjs
     to: runtime/oa-bus.mjs
+  - from: resources/runtime
+    filter:
+      - node.exe
+      - LICENSE.node
+    to: runtime
   - from: resources/assets
     to: assets
   - from: resources/icons

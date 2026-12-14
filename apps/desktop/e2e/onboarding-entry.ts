@@ -1,5 +1,5 @@
-// Exercise the macOS Claude config in Linux CI. Only the helper's readiness
-// signal is controlled here. Chrome, IPC and the config writer are real.
+// Exercise the macOS Claude config in Linux CI. Chrome, IPC, the helper
+// and the config writer are real. Only read-back faults are injected.
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import {
@@ -14,29 +14,11 @@ const electron = createRequire(import.meta.url)(
 const root = process.env.TEST_DESKTOP_ROOT;
 if (!root) throw new Error("Missing test root");
 registerDesktopSchemes(electron.protocol);
-let starts = 0;
 void bootElectronDesktop(electron, {
   platform: "darwin",
   resourcesDir: join(root, "resources"),
   rendererDistDir: join(root, "dist/renderer"),
   preloadEntryPath: join(root, "dist/preload/entry.cjs"),
-  createWorkspaceBusFn: () => ({
-    start() {
-      starts++;
-    },
-    stop() {},
-    getStatus() {
-      const ready = starts >= 3 && process.env.TEST_READY === "1";
-      return {
-        state: ready ? "running" : "error",
-        pid: null,
-        restarts: 0,
-        lastExitCode: null,
-        lastError: null,
-        hubConnected: ready,
-      };
-    },
-  }),
 });
 
 // Fail the first read after a real replacement, optionally also after

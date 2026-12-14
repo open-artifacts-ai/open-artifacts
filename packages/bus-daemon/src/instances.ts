@@ -15,6 +15,7 @@ import {
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { instanceSlug } from "@oa/bus-adapter-claude-code";
 import { BUS_CMD, isMachineToken } from "@oa/bus-protocol";
 import {
   type Config,
@@ -329,16 +330,7 @@ export function addProblem(
 
 /** A name for an address that has none: the first label of its host, made fit. */
 export function suggestName(address: string, h: string = home()): string {
-  let base = "instance";
-  try {
-    const host = new URL(address).hostname.split(".")[0] ?? "";
-    const fit = host
-      .toLowerCase()
-      .replace(/[^a-z0-9-]/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 28);
-    if (fit && fit !== MAIN_INSTANCE) base = fit;
-  } catch {}
+  const base = instanceSlug(address);
   let name = base;
   for (let n = 2; existsSync(instanceFile(name, h)); n++) name = `${base}-${n}`;
   return name;

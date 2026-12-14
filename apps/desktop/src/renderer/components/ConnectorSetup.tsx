@@ -1,82 +1,74 @@
 import type { ConnectorAction, ConnectorId } from "@oa/desktop-core";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import type { ConnectorItemState, DesktopTheme } from "../types.ts";
+import { displayConfigPath } from "../connector-outcomes.ts";
+import type { ConnectorItemState, DesktopOs, DesktopTheme } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
+import { OaMark, UiIcon } from "./Icons.tsx";
 import { renderNoteWithCodePath } from "./NoteWithPath.tsx";
 import "./connector-setup.css";
 
 export type SetupAction = ConnectorAction | "retry";
-export type OnSetup = (id: ConnectorId, action?: SetupAction) => void;
-
-export function CheckingApps() {
-  return (
-    <div role="status" aria-label="Checking apps">
-      <i className="loading" />
-      <i className="loading" />
-      <i className="loading" />
-    </div>
-  );
-}
+export type OnSetup = (
+  id: ConnectorId,
+  action?: SetupAction,
+) => undefined | Promise<boolean>;
 
 export interface SwitchProps {
   checkingApps?: boolean;
   theme: DesktopTheme;
+  os?: DesktopOs;
   onConnect: OnSetup;
   onDisconnect?: (id: ConnectorId) => void;
   onRestartApp?: (id: ConnectorId) => void;
-  onCopyManualSnippet?: (id: ConnectorId, snippet: string) => void;
-  onHelper?: () => void;
-  offline?: boolean;
   onRedetect: () => void;
+  selectedFolderPath?: string | null;
+  localSyncEnabled?: boolean;
+  onPickFolder?: () => void;
 }
 
-export function SetupIssue({
-  offline,
-  onHelper,
-  onRedetect,
-}: Pick<SwitchProps, "offline" | "onHelper" | "onRedetect">) {
-  return (
-    <div className="dsetup">
-      <div className="box chunk" role="alert">
-        <div className="grow">
-          <strong>{offline ? "You’re offline" : "Setup paused"}</strong>
-          <div className="sub">
-            {offline
-              ? "Showing saved settings. We’ll check your connections when you’re back online."
-              : "The helper didn’t start. Your existing settings are unchanged."}
-          </div>
-        </div>
-        <button
-          type="button"
-          className="btn prime"
-          onClick={offline ? onRedetect : (onHelper ?? onRedetect)}
-        >
-          {offline ? "Try again" : "Review helper"}
-        </button>
-      </div>
-    </div>
-  );
+export function workspaceName(host: string) {
+  return host === "hq.open-artifacts.app" ? "Open Artifacts HQ" : host;
 }
 
-function Confirmation({
-  title,
-  children,
-  cancel,
-  confirm,
-  action,
+function repairIssue(item: ConnectorItemState) {
+  switch (item.status) {
+    case "config_error":
+      return `Invalid ${item.id === "codex" ? "TOML" : "JSON"} in ${item.configPath ? displayConfigPath(item.configPath) : "this file"}. Nothing was changed.`;
+    case "copyfail":
+      return "Couldn’t save a backup. Your settings haven’t changed.";
+    case "changed":
+      return "Another app changed these settings. Re-check the file and try again.";
+    case "restored":
+      return "Couldn’t repair the file. Your original settings were restored.";
+    case "restorefail":
+      return "Couldn’t restore your settings. Your backup is safe. Keep it and restore it manually.";
+    case "unreadable":
+      return "Couldn’t read this file. Check its permissions and try again.";
+    case "failed":
+      return (
+        item.error ||
+        item.note ||
+        "Setup failed. Check this app’s settings and try again."
+      );
+    default:
+      return item.error || (item.disconnectFailed ? item.note : undefined);
+  }
+}
+
+function RepairConfirmation({
+  item,
+  onConnect,
 }: {
-  title: string;
-  children: ReactNode;
-  cancel: () => void;
-  confirm: () => void;
-  action: string;
+  item: ConnectorItemState;
+  onConnect: OnSetup;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => ref.current?.focus(), []);
+  const cancel = () => onConnect(item.id, "cancel");
   return (
     <fieldset
-      className="confirmBar"
-      aria-label={title}
+      className="oa-row-bar bad"
+      aria-label={`Back up and repair ${item.displayName} settings?`}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -85,390 +77,445 @@ function Confirmation({
         }
       }}
     >
-      <strong>{title}</strong>
-      <p className="sub">{children}</p>
-      <div className="actions">
-        <button
-          type="button"
-          className={action === "Turn off" ? "btn danger" : "btn prime"}
-          onClick={confirm}
-        >
-          {action}
-        </button>
-        <button type="button" ref={ref} className="btn" onClick={cancel}>
-          Cancel
-        </button>
-      </div>
+      <span>
+        We’ll save a copy before replacing the damaged file. You may need to set
+        up other connections again.
+      </span>
+      <button type="button" ref={ref} className="oa-btn sm" onClick={cancel}>
+        Cancel
+      </button>
+      <button
+        type="button"
+        className="oa-btn sm"
+        onClick={() => onConnect(item.id, "repair")}
+      >
+        Back up &amp; fix
+      </button>
     </fieldset>
   );
 }
 
-const configured = new Set([
-  "connected",
-  "settings_added",
-  "restart_needed",
-  "auth",
-  "checking",
-  "timeout",
-  "update_available",
-  "disconnecting",
-]);
+function verified(item: ConnectorItemState) {
+  return item.status === "connected" && item.localVerified === true;
+}
 
-// A switch describes local configuration. Only detection can verify sign-in.
-export function ConnectorSwitch({
+// Leo's capability order (DoR v6). Keep the Claude apps adjacent across
+// the group boundary. A completed check never moves the row under a pointer.
+const delivery: readonly ConnectorId[] = [
+  "codex",
+  "antigravity",
+  "opencode",
+  "claude-code",
+];
+const publishOnly: readonly ConnectorId[] = [
+  "claude-desktop",
+  "cursor",
+  "vscode",
+  "windsurf",
+];
+
+function ConnectorRow({
   item,
   host,
   theme,
   onConnect,
-  onRestartApp,
-  onCopyManualSnippet,
   onDisconnect,
-  paused,
-  offline,
-}: SwitchProps & { item: ConnectorItemState; host: string; paused: boolean }) {
-  const { id, displayName: name } = item;
-  const description = useId();
-  const toggle = useRef<HTMLButtonElement>(null);
-  const [review, setReview] = useState<"disconnect" | "workspace">();
-  const status =
-    item.status === "stopped"
-      ? (item.detectedStatus ?? "installed")
-      : item.status;
-  const on = configured.has(item.detectedStatus ?? status);
-  const inert = id === "gemini";
-  const mismatch = status === "needs_reconnect" || status === "wrong";
-  // A new scan can invalidate a review while the dialog is open.
-  if (review && (paused || (review === "workspace" ? !mismatch : !on)))
-    setReview(undefined);
-  const link = (label: string, action: () => void) => (
-    <button type="button" className="link" onClick={action}>
-      {label}
-    </button>
-  );
-  const run = (action?: SetupAction) => {
-    if (!inert) {
-      if (action) onConnect(id, action);
-      else onConnect(id);
-    }
+  onRestartApp,
+  onRedetect,
+}: SwitchProps & { item: ConnectorItemState; host: string }) {
+  const [details, setDetails] = useState(false);
+  const stateId = useId();
+  const { id, displayName: name, status, workspaceHost: other } = item;
+  const busy = [
+    "checking",
+    "checking_request",
+    "starting",
+    "retrying",
+    "connecting",
+    "disconnecting",
+    "backup",
+    "repairing",
+  ].includes(status);
+  const connected = verified(item);
+  const reopen = status === "restart_needed";
+  const issue = !busy && repairIssue(item);
+  const damage =
+    status === "config_error" || item.detectedStatus === "config_error";
+  const on = connected || reopen;
+  const toggle = () => {
+    if (on) onDisconnect?.(id);
+    else if (status === "unreadable") onRedetect();
+    else if (damage) void onConnect(id, "review");
+    else void onConnect(id);
   };
-  const check = link("Check again", () => run("check"));
-  const retry = link("Try again", () => run("retry"));
-  const show = link("Show backup", () => run("show-backup"));
-  const close = () => {
-    setReview(undefined);
-    requestAnimationFrame(() => toggle.current?.focus({ preventScroll: true }));
-  };
-  const state = (
-    label: string,
-    note?: ReactNode,
-    busy = false,
-    locked = busy,
-  ) => ({ label, note, busy, locked });
-  function details() {
-    if (offline)
-      return state(
-        on ? "On · Last saved" : "Off · Last saved",
-        null,
-        false,
-        true,
-      );
-    if (item.disconnectFailed && on)
-      return state(
-        "Couldn’t turn off",
-        <>
-          This connection is still on.{" "}
-          {link("Try again", () => setReview("disconnect"))}
-        </>,
-      );
-    switch (status) {
-      case "installed":
-        return state("Off");
-      case "connected":
-        return state("Connected");
-      case "connecting":
-        return state("Setting up", null, true);
-      case "settings_added":
-        return state(
-          "Settings added",
-          <>
-            {item.backup && "Backup saved. "}Open {name} and sign in to {host}.{" "}
-            {check} {item.backup && show}
-          </>,
-        );
-      case "auth":
-        return state(
-          "Settings added",
-          <>
-            Finish signing in to {host} in {name}. {check}
-          </>,
-        );
-      case "restart_needed":
-        return item.restartFailed
-          ? state(
-              "Restart needed",
-              <>
-                We couldn’t reopen {name}. Open it yourself, then check again.{" "}
-                {check}
-              </>,
-            )
-          : state(
-              "Settings added",
-              <>
-                {item.backup && "Backup saved. "}Quit and reopen {name} to
-                finish setup.{" "}
-                {onRestartApp &&
-                  !inert &&
-                  link(`Restart ${name}`, () => onRestartApp(id))}{" "}
-                {item.backup && show}
-              </>,
-            );
-      case "update_available":
-        return state(
-          "Update available",
-          <>
-            Your connection still works. {link("Update settings", () => run())}
-          </>,
-        );
-      case "checking":
-      case "checking_request":
-        return state(
-          "Checking connection",
-          `Waiting for ${name} to confirm the connection.`,
-          true,
-        );
-      case "timeout":
-        return state(
-          "No reply yet",
-          <>
-            Keep {name} open and try again. {check}
-          </>,
-        );
-      case "starting":
-        return state(
-          "Starting helper",
-          "We’ll continue setup automatically.",
-          true,
-        );
-      case "retrying":
-        return state(
-          "Trying again",
-          "The helper is ready. Continuing setup.",
-          true,
-        );
-      case "wrong":
-      case "needs_reconnect":
-        return state(
-          review === "workspace"
-            ? "Review workspace"
-            : "Another workspace is set up",
-          <>
-            {item.workspaceHost
-              ? `This app is connected to ${item.workspaceHost}.`
-              : "This app uses another workspace."}{" "}
-            Its settings are unchanged.{" "}
-            {review !== "workspace" &&
-              link("Review connection", () => setReview("workspace"))}
-          </>,
-          false,
-          true,
-        );
-      case "unreadable":
-        return state(
-          "Needs attention",
-          <>
-            We couldn’t read the settings. Nothing changed. Close {name} and try
-            again. {retry}
-          </>,
-          false,
-          true,
-        );
-      case "config_error":
-        return state(
-          "Can’t read this app’s settings",
-          <>
-            Nothing changed. Review the backup before repairing.{" "}
-            {link("Review repair", () => run("review"))}
-          </>,
-          false,
-          true,
-        );
-      case "confirm":
-        return state(
-          "Review repair",
-          "This app’s settings need repair.",
-          false,
-          true,
-        );
-      case "backup":
-        return state(
-          "Saving a copy",
-          "Backing up your existing settings before making changes.",
-          true,
-        );
-      case "repairing":
-        return state(
-          "Repairing",
-          "Backup saved. Preparing new settings.",
-          true,
-        );
-      case "copyfail":
-        return state(
-          "Backup failed",
-          <>
-            We couldn’t save a backup. Your settings haven’t changed. {retry}
-          </>,
-          false,
-          true,
-        );
-      case "changed":
-        return state(
-          "Settings changed",
-          <>
-            Another app changed these settings. We stopped before replacing
-            them. {link("Re-detect", () => run("retry"))}
-          </>,
-          false,
-          true,
-        );
-      case "restored":
-        return state(
-          "Repair stopped",
-          <>
-            Your original settings were restored. {show} {retry}
-          </>,
-          false,
-          true,
-        );
-      case "restorefail":
-        return state(
-          "Repair stopped",
-          <>
-            We couldn’t restore your settings. Your backup is safe. Keep it and
-            contact support. {show}
-          </>,
-          false,
-          true,
-        );
-      case "disconnecting":
-        return state(
-          "Turning off",
-          "Removing this connection on this computer.",
-          true,
-        );
-      case "failed":
-        return state(
-          "Couldn’t connect",
-          <>
-            {item.note
-              ? renderNoteWithCodePath(item.note, item.configPath)
-              : "Open " +
-                name +
-                " and try again. Your settings haven’t changed."}{" "}
-            {link("Retry", () => run())}{" "}
-            {item.manualSnippet &&
-              onCopyManualSnippet &&
-              !inert &&
-              link("Copy config", () =>
-                onCopyManualSnippet(id, item.manualSnippet ?? ""),
-              )}
-          </>,
-        );
-      default:
-        return state(
-          "Checking connection",
-          <>Checking the existing setup before making any changes. {retry}</>,
-          false,
-          true,
-        );
+  function note() {
+    if (busy) {
+      if (status === "disconnecting") return "Removing this workspace…";
+      if (status === "backup" || status === "repairing")
+        return "Backing up and fixing this file…";
+      return `Checking the connection to ${workspaceName(host)}…`;
     }
+    if (other)
+      return on
+        ? `Also connected to ${other}`
+        : `Add ${host === "hq.open-artifacts.app" ? "HQ" : host} alongside ${other}`;
+    if (status === "settings_added" && !issue)
+      return "Turn on to verify this workspace with the local MCP test";
+    return null;
   }
-  const { label, note, busy, locked } = details();
   return (
-    <div data-setup-row={id} tabIndex={-1}>
-      <div className="chunk connector">
-        <span className="logo">
-          <ConnectorMark id={id} size={20} theme={theme} />
-        </span>
-        <div className="grow">
-          <strong>{name}</strong>
-          <div
-            className="sub"
-            id={description}
-            role={
-              status === "failed" || item.disconnectFailed ? "alert" : "status"
-            }
-          >
-            <span
-              className={
-                "signal" +
-                (status === "connected" && !offline && !item.disconnectFailed
-                  ? " up"
-                  : status === "failed"
-                    ? " down"
-                    : "")
-              }
-            >
-              {label}
-            </span>
-            {!paused && note && <div className="sub">{note}</div>}
-          </div>
+    <div className="oa-row-wrap" data-setup-row={id} tabIndex={-1}>
+      <div className="oa-connector">
+        <div className="oa-logo">
+          <ConnectorMark id={id} theme={theme} />
         </div>
-        <div className="actions">
+        <div className="oa-grow">
+          <div className="oa-app-title">{name}</div>
+          <div className="oa-app-note">{note()}</div>
+        </div>
+        <div className="oa-app-actions">
+          <span
+            id={stateId}
+            role="status"
+            className={`oa-state-txt${connected ? " ok" : busy ? " busy" : ""}`}
+          >
+            {busy ? (
+              <>
+                <span className="oa-spinner" />
+                Setting up
+              </>
+            ) : connected ? (
+              "Connected"
+            ) : reopen ? (
+              "Setting up"
+            ) : (
+              "Off"
+            )}
+          </span>
           <button
             type="button"
-            className="switch"
-            ref={toggle}
+            className="oa-switch"
             role="switch"
-            aria-label={name}
+            aria-label={`Toggle ${name}`}
             aria-checked={on}
-            aria-describedby={description}
-            aria-busy={busy || undefined}
+            aria-describedby={stateId}
+            aria-busy={busy}
+            data-busy={busy}
             disabled={
-              paused || inert || locked || !!review || (on && !onDisconnect)
+              busy ||
+              status === "confirm" ||
+              status === "restorefail" ||
+              (on && !onDisconnect)
             }
-            onClick={() => (on ? setReview("disconnect") : run())}
+            onClick={toggle}
           />
         </div>
       </div>
-      {!paused && review === "disconnect" && on && !busy && (
-        <Confirmation
-          title={`Turn off ${name} for ${host}?`}
-          action="Turn off"
-          cancel={close}
-          confirm={() => {
-            close();
-            if (!inert) onDisconnect?.(id);
-          }}
-        >
-          This removes the connection on this computer. Your artifacts and other
-          apps stay as they are.
-        </Confirmation>
+      {reopen && (
+        <div className="oa-row-bar ok">
+          <span>
+            {item.restartFailed
+              ? item.note
+              : `${name} is open — reopen it once so its new tools appear.`}
+          </span>
+          {onRestartApp && (
+            <button
+              type="button"
+              className="oa-btn sm"
+              onClick={() => onRestartApp(id)}
+            >
+              Reopen {id === "claude-desktop" ? "Claude" : name}
+            </button>
+          )}
+        </div>
       )}
-      {!paused && review === "workspace" && mismatch && (
-        <Confirmation
-          title={`Use ${host} in ${name}?`}
-          action="Check again"
-          cancel={close}
-          confirm={() => {
-            close();
-            run(status === "wrong" ? "check" : "retry");
-          }}
-        >
-          Open {name} and sign in to {host} to change workspaces. We won’t
-          replace your existing settings.
-        </Confirmation>
+      {status === "confirm" ? (
+        <RepairConfirmation item={item} onConnect={onConnect} />
+      ) : (
+        issue && (
+          <div className="oa-row-bar bad">
+            <span role="alert">
+              {renderNoteWithCodePath(issue, item.configPath)}
+            </span>
+            <div className="oa-app-actions">
+              {status !== "restorefail" && (
+                <button type="button" className="oa-btn sm" onClick={toggle}>
+                  {damage ? "Back up & fix" : "Try again"}
+                </button>
+              )}
+              {item.configPath && (
+                <button
+                  type="button"
+                  className="oa-btn sm"
+                  aria-expanded={details}
+                  onClick={() => setDetails(!details)}
+                >
+                  Details
+                </button>
+              )}
+              {details && !on && item.configured && onDisconnect && (
+                <button
+                  type="button"
+                  className="oa-btn sm"
+                  onClick={() => onDisconnect(id)}
+                >
+                  Remove setup
+                </button>
+              )}
+              {item.backup && (
+                <button
+                  type="button"
+                  className="oa-btn sm"
+                  onClick={() => onConnect(id, "show-backup")}
+                >
+                  Show backup
+                </button>
+              )}
+            </div>
+            {details && item.configPath && <code>{item.configPath}</code>}
+          </div>
+        )
       )}
-      {!paused && status === "confirm" && (
-        <Confirmation
-          title={`Back up and repair ${name} settings?`}
-          action="Back up and repair"
-          cancel={() => run("cancel")}
-          confirm={() => run("repair")}
-        >
-          We’ll save a dated copy, then replace the damaged file. You may need
-          to set up other connections again.
-        </Confirmation>
+    </div>
+  );
+}
+
+function TryItNow({
+  item,
+  onConnect,
+}: {
+  item: ConnectorItemState;
+  onConnect: OnSetup;
+}) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState(false);
+  const { id, displayName: name, proof } = item;
+  async function run(action: "prove" | "open-proof") {
+    setPending(true);
+    setError(false);
+    try {
+      if (!(await onConnect(id, action))) setError(true);
+    } catch {
+      setError(true);
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <section className="oa-try-card" aria-label={`Try it now in ${name}`}>
+      <div className="oa-try-line">
+        <strong>Prove publish &amp; comment delivery in {name}</strong>
+        <span className="oa-pill ok">
+          <span className="oa-dot" />
+          Local MCP test passed
+        </span>
+      </div>
+      <div className="oa-try-prompt">
+        “Publish a hello page to Open Artifacts and wait for my comment on it.”
+      </div>
+      <div className="oa-try-line">
+        <span role="status">
+          {proof?.delivered
+            ? `Verified — your comment reached ${name}.`
+            : proof?.artifactId
+              ? `Published from ${name}. Leave a comment on the page and ask that agent to read it.`
+              : proof
+                ? `Paste the copied prompt into ${name}. Waiting for the first artifact…`
+                : delivery.includes(id)
+                  ? `Paste this in ${name}. Open the page it creates and leave a comment. Check for your comment in ${name}.`
+                  : `${name} can publish. After you comment, ask the app to read it. For live delivery, connect a supported agent.`}
+        </span>
+        {proof?.artifactId ? (
+          <button
+            className="oa-btn sm"
+            type="button"
+            disabled={pending}
+            onClick={() => run("open-proof")}
+          >
+            Open artifact
+          </button>
+        ) : (
+          <button
+            className="oa-btn sm"
+            type="button"
+            disabled={pending}
+            onClick={() => run("prove")}
+          >
+            {proof ? "Copy again" : "Copy test prompt"}
+          </button>
+        )}
+      </div>
+      {error && (
+        <span role="alert">
+          Couldn’t {proof?.artifactId ? "open the artifact" : "start the test"}.
+          Check the workspace connection and retry.
+        </span>
       )}
+    </section>
+  );
+}
+/**
+ * The picked folder on one line. The home folder reads as `~`, and when the
+ * path is longer than its row the middle gives way first, so the folder's own
+ * name stays in view. The full path is in the tooltip.
+ */
+function FolderPath({ path }: { path: string }) {
+  const shown = displayConfigPath(path);
+  const cut = Math.max(shown.lastIndexOf("/"), shown.lastIndexOf("\\"));
+  const head = cut > 0 ? shown.slice(0, cut) : "";
+  const tail = cut > 0 ? shown.slice(cut) : shown;
+  return (
+    <span className="oa-onboard-path" title={path}>
+      {head && (
+        <span
+          className={`oa-onboard-path-head${head.length > 3 ? " long" : ""}`}
+        >
+          {head}
+        </span>
+      )}
+      <span className="oa-onboard-path-tail">{tail}</span>
+    </span>
+  );
+}
+
+/** Variation A v4 with the v6 capability order and shared sign-in explanation. */
+export function ConnectorSetup({
+  detected,
+  host,
+  heading,
+  empty,
+  children,
+  ...props
+}: SwitchProps & {
+  detected: readonly ConnectorItemState[];
+  host: string;
+  heading: "h1" | "h3";
+  empty?: ReactNode;
+  children?: ReactNode;
+}) {
+  const Heading = heading;
+  const connected = detected.filter(verified);
+  const ordered = (ids: readonly ConnectorId[]) =>
+    ids.flatMap((id) => detected.filter((item) => item.id === id));
+  const groups = [
+    { label: "Publish and receive comments", apps: ordered(delivery) },
+    { label: "Publish only", apps: ordered(publishOnly) },
+  ].filter((group) => group.apps.length);
+  const candidates = groups.flatMap((group) => group.apps.filter(verified));
+  const [selected, select] = useState<ConnectorId>();
+  const target =
+    candidates.find((item) => item.proof && !item.proof.delivered) ??
+    candidates.find(
+      (item) =>
+        item.id === selected && (item.proof || delivery.includes(item.id)),
+    ) ??
+    candidates.find((item) => item.proof) ??
+    candidates[0];
+  useEffect(() => select(target?.id), [target?.id]);
+  const {
+    checkingApps,
+    selectedFolderPath,
+    onPickFolder,
+    localSyncEnabled,
+    onRedetect,
+  } = props;
+  const loading = checkingApps && !detected.length;
+  const recheck = (
+    <button
+      type="button"
+      className="oa-btn ghost sm"
+      aria-busy={checkingApps}
+      disabled={checkingApps}
+      onClick={onRedetect}
+    >
+      Re-check
+    </button>
+  );
+  return (
+    <div className="oa-setup oa-onboard-body">
+      <div className="oa-onboard-head">
+        <div className="oa-brand-row">
+          <div className="oa-app-tile">
+            <OaMark size={24} />
+          </div>
+          <div className="oa-grow">
+            <Heading className="oa-solo-h">Connect your AI apps</Heading>
+            <div className="oa-solo-sub">
+              These apps use your Desktop sign-in for {workspaceName(host)}.
+            </div>
+          </div>
+        </div>
+        {connected.length ? (
+          <span className="oa-pill ok">
+            <span className="oa-dot" />
+            {connected.length} of {detected.length} connected
+          </span>
+        ) : (
+          <span className="oa-pill acc">
+            {loading
+              ? "Checking apps"
+              : `${detected.length} AI ${detected.length === 1 ? "app" : "apps"} detected`}
+          </span>
+        )}
+      </div>
+      <div className="oa-onboard-box">
+        {groups.length ? (
+          groups.map(({ label, apps }, index) => (
+            <fieldset className="oa-app-group" aria-label={label} key={label}>
+              <div className="oa-onboard-box-h">
+                <span>{label}</span>
+                {index === 0 && recheck}
+              </div>
+              {apps.map((item) => (
+                <ConnectorRow
+                  key={item.id}
+                  item={item}
+                  host={host}
+                  {...props}
+                />
+              ))}
+            </fieldset>
+          ))
+        ) : (
+          <>
+            <div className="oa-onboard-box-h">
+              <span>AI apps</span>
+              {recheck}
+            </div>
+            {loading ? (
+              <div role="status" aria-label="Checking apps">
+                <i className="loading" />
+                <i className="loading" />
+                <i className="loading" />
+              </div>
+            ) : (
+              empty
+            )}
+          </>
+        )}
+      </div>
+      {target && (
+        <TryItNow key={target.id} item={target} onConnect={props.onConnect} />
+      )}
+      {localSyncEnabled && onPickFolder && (
+        <div className="oa-folder-bar">
+          <span>
+            <UiIcon name="folder" size={16} />
+            {selectedFolderPath ? (
+              <FolderPath path={selectedFolderPath} />
+            ) : (
+              <span>
+                <strong>Optional:</strong> Sync a local folder so saved files
+                become live artifacts
+              </span>
+            )}
+          </span>
+          <button type="button" className="oa-btn sm" onClick={onPickFolder}>
+            {selectedFolderPath ? "Change folder…" : "Choose folder…"}
+          </button>
+        </div>
+      )}
+      {children}
     </div>
   );
 }

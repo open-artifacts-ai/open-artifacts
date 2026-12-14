@@ -44,12 +44,12 @@ export function HelperPopover({
                   : "Helper offline"}
       </strong>
       <p>
-        The helper lets AI apps on this computer talk to {host}. You can still
-        read your workspace without it.
+        The helper delivers messages and comments to agents on {host}. You can
+        connect apps while it starts.
       </p>
       <small>
         {running
-          ? "Your helper is ready. Each app signs in separately."
+          ? "Your helper is ready. Connected apps use this workspace’s sign-in."
           : starting
             ? "We’ll check again automatically."
             : offline

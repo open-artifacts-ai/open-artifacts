@@ -7779,7 +7779,7 @@ export class BusHub extends DurableObject<Env> {
   /**
    * The member's access was cut somewhere (runtime/presence.ts closeAll ->
    * services/bus.ts closeUserBus): revokedAt = now is written first, then
-   * every daemon socket closes with 4403. A connect the Worker authorized at
+   * every daemon socket closes. A connect the Worker authorized at
    * or before revokedAt + SKEW_MS is refused (fetch), so no upgrade racing
    * this survives it; the daemon reconnects and the Worker checks again
    * (status, canConnect, the token). Machines are not revoked here: D1 does
@@ -7854,7 +7854,16 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
-      closeSocket(ws, LIMITS.revokeCloseCode, "access changed");
+      // Desktop sign-out already sent 4403 to its own machines via
+      // revokeMachine. An unrelated CLI must reauthorize as usual, but
+      // 4403 tells it to persist a permanent revoked marker and exit.
+      closeSocket(
+        ws,
+        reason === "desktop_token_revoked" && kind === "access"
+          ? 1000
+          : LIMITS.revokeCloseCode,
+        "access changed",
+      );
       n++;
     }
     this.#wakeAllNativeWaiters();
@@ -7871,7 +7880,6 @@ export class BusHub extends DurableObject<Env> {
       await this.#commitArm();
     }
     // `reason` is a fixed string from the caller; not logged (ids and counts only).
-    void reason;
     logEvent("close_all", { closed: n, kind });
     if (n > 0) await this.#goneFromIndex();
     return n;

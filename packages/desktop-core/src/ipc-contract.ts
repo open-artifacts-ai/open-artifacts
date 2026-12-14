@@ -360,7 +360,15 @@ function schemaForChannel(
       return z.object({ refresh: z.boolean().optional() }).strict();
     case "connectors:recover":
       return ConnectorConnectPayload.extend({
-        action: z.enum(["review", "cancel", "repair", "show-backup", "check"]),
+        action: z.enum([
+          "review",
+          "cancel",
+          "repair",
+          "show-backup",
+          "check",
+          "prove",
+          "open-proof",
+        ]),
       });
     case "connectors:connect":
     case "connectors:disconnect":

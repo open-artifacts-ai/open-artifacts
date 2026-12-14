@@ -18,6 +18,10 @@ import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import {
+  desktopProofKey,
+  recordDesktopProof,
+} from "../src/mcp/desktop-connection.js";
 import { publish } from "../src/services/artifacts.js";
 import {
   DESKTOP_FEED_OVERLAP_MS,
@@ -503,7 +507,7 @@ describe("GET /api/v1/desktop/feed: the cursor (#4270)", () => {
 
 describe("Desktop MCP receipts (#4746)", () => {
   const attempt = crypto.randomUUID();
-  const query = (token: string, start?: string, e = E_ON) =>
+  const query = (token: string, start?: string, e = E_ON, prove = false) =>
     callWorker(
       new Request(APP + R.desktopConnections, {
         method: "POST",
@@ -512,7 +516,14 @@ describe("Desktop MCP receipts (#4746)", () => {
           "Content-Type": "application/json",
         },
         body: JSON.stringify(
-          start ? { start: { client: "cursor", attempt: start } } : {},
+          start
+            ? {
+                [prove ? "prove" : "start"]: {
+                  client: "cursor",
+                  attempt: start,
+                },
+              }
+            : {},
         ),
       }),
       e,
@@ -566,5 +577,60 @@ describe("Desktop MCP receipts (#4746)", () => {
     await query(me.token, crypto.randomUUID());
     await initialize(me.token, "Cursor");
     expect(await state()).toBe("added");
+  });
+  it("only credits the first page of an armed test and the same machine and agent reading it", async () => {
+    const url = `${APP}/mcp?oa_setup=${attempt}`;
+    const key = (machine: string, agent?: string) =>
+      desktopProofKey(
+        new Request(url, {
+          method: "POST",
+          headers: { "X-OA-Desktop-Session": "d".repeat(32) },
+        }),
+        machine,
+        agent,
+      );
+    expect(
+      desktopProofKey(new Request(url, { method: "POST" }), "laptop"),
+    ).toBeUndefined();
+    const proof = async () => {
+      const { connections } = (await (await query(me.token)).json()) as {
+        connections: { proof?: unknown }[];
+      };
+      return connections[0]?.proof;
+    };
+    const publish = async (id: string) => {
+      const k = key("laptop", "publisher");
+      if (!k) throw Error("No proof key");
+      await recordDesktopProof(E_ON, me.userId, k, "published", id);
+    };
+    await query(me.token, attempt);
+    await initialize(me.token, "Cursor");
+    const id = newId();
+    await publish(id);
+    expect(await proof()).toBeUndefined();
+    await query(mate.token, attempt, E_ON, true);
+    expect(await proof()).toBeUndefined();
+    await query(me.token, attempt, E_ON, true);
+    await publish(id);
+    const other = newId();
+    await publish(other);
+    const receipt = key("laptop", "publisher");
+    if (!receipt) throw Error("No proof key");
+    for (const [k, user, page] of [
+      [key("desktop", "publisher"), me.userId, id],
+      [key("laptop", "other"), me.userId, id],
+      [key("laptop"), me.userId, id],
+      [receipt, mate.userId, id],
+      [receipt, me.userId, other],
+      [{ ...receipt, at: receipt.at + 31 * 60_000 }, me.userId, id],
+    ] as const) {
+      if (!k) throw Error("No proof key");
+      await recordDesktopProof(E_ON, user, k, "delivered", page);
+      expect(await proof()).toEqual({ artifactId: id, delivered: false });
+    }
+    await recordDesktopProof(E_ON, me.userId, receipt, "delivered", id);
+    expect(await proof()).toEqual({ artifactId: id, delivered: true });
+    await query(me.token, crypto.randomUUID());
+    expect(await proof()).toBeUndefined();
   });
 });

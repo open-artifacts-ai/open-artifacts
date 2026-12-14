@@ -260,6 +260,19 @@ function parseConnectors(raw: unknown): ConnectorItemState[] {
       configPath: typeof obj.configPath === "string" ? obj.configPath : null,
       detected: obj.detected === true,
       backup: obj.backup === true,
+      configured: obj.configured === true,
+      localVerified: obj.localVerified === true,
+      error: typeof obj.error === "string" ? obj.error : undefined,
+      proof:
+        item.proof && typeof item.proof.delivered === "boolean"
+          ? {
+              artifactId:
+                typeof item.proof.artifactId === "string"
+                  ? item.proof.artifactId
+                  : undefined,
+              delivered: item.proof.delivered,
+            }
+          : undefined,
       status,
       note: typeof obj.note === "string" ? obj.note : undefined,
       manualSnippet:
@@ -1132,15 +1145,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       overlayOpen={!!importState || dialogOpen}
       search={search}
       closingTab={closingTab}
-      onImportFiles={
-        bridge?.app.workspace
-          ? () => {
-              void bridge.app
-                .workspace?.({ action: "import" })
-                .catch(() => undefined);
-            }
-          : undefined
-      }
       os={os}
       theme={theme}
       nativeChrome={nativeChrome}
@@ -1319,6 +1323,17 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }
       onConnectConnector={(id, action) => {
         if (!bridge) return;
+        if (action === "prove" || action === "open-proof") {
+          return bridge.connectors
+            .recover?.(id, action)
+            .then(async (reply) => {
+              if (!(reply as { ok?: boolean } | null)?.ok) return false;
+              if (action === "open-proof") setScreen("workspace");
+              await refreshState();
+              return true;
+            })
+            .catch(() => false);
+        }
         // Buttons disappear during progress. Retain the keyboard position
         // on this row until the confirmation moves focus to Cancel.
         const row = (

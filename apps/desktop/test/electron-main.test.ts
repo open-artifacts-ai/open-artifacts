@@ -255,6 +255,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
   function bootWithLogin(
     mock: ReturnType<typeof makeMockElectron>,
     platform: NodeJS.Platform,
+    enrollment?: () => Promise<{ name?: string }>,
   ) {
     mock.electron.session = {
       fromPartition: () => ({
@@ -271,8 +272,27 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       callback.searchParams.set("state", params.get("state") ?? "");
       await fetch(callback);
     };
+    const resourcesDir = join(
+      mock.electron.app.getPath("userData"),
+      "resources",
+    );
+    mkdirSync(join(resourcesDir, "runtime"), { recursive: true });
+    for (const name of [
+      "oa-bus.mjs",
+      platform === "win32" ? "node.exe" : "node",
+    ])
+      writeFileSync(join(resourcesDir, "runtime", name), "test fixture");
     return bootElectronDesktop(mock.electron, {
       platform,
+      resourcesDir,
+      createWorkspaceBusFn: enrollment
+        ? (_home, supervisor) => ({
+            start: () => {},
+            stop: () => {},
+            ensureEnrollment: enrollment,
+            getStatus: () => supervisor.getStatus(),
+          })
+        : undefined,
       fetchFn: async () => Response.json({ flags: {} }),
       exchangeAuthCode: async ({ instanceOrigin }) => ({
         instanceOrigin,
@@ -323,9 +343,18 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
 
   it("serializes connect and disconnect per app and rejects a stale session", async () => {
     const mock = makeMockElectron();
+    let finish!: () => void;
+    const pendingEnrollment = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const enrollment = vi.fn(async () => {
+      await pendingEnrollment;
+      return {};
+    });
     const booted = await bootWithLogin(
       mock,
       process.platform === "win32" ? "win32" : "darwin",
+      enrollment,
     );
     if (!booted) throw new Error("Missing runtime");
     const invoke = (channel: string, payload: unknown) => {
@@ -343,24 +372,18 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       await invoke("auth:start-sign-in", {
         instanceOrigin: "https://team.example",
       });
-      let finish!: () => void;
-      const registration = new Promise<void>((resolve) => {
-        finish = resolve;
-      });
       const query = vi
         .spyOn(booted.runtime, "connectionQuery")
-        .mockImplementation(async () => {
-          await registration;
-          return undefined;
-        });
+        .mockResolvedValue(undefined);
       const cursor = { connectorId: "cursor" };
       const disconnect = () => invoke("connectors:disconnect", cursor);
       const changed = { ok: false, error: "changed" };
       const connecting = invoke("connectors:connect", cursor);
-      expect(query).toHaveBeenCalled();
+      expect(enrollment).toHaveBeenCalled();
       expect(await disconnect()).toMatchObject(changed);
       finish();
       await connecting;
+      expect(query).toHaveBeenCalled();
       const removal = disconnect();
       const duplicate = disconnect();
       const competing = invoke("connectors:connect", cursor);
@@ -1103,7 +1126,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
             instanceOrigin,
           });
           expect(get).toHaveBeenCalledTimes(2);
-          expect(decrypt).toHaveBeenCalledTimes(1);
+          expect(decrypt).toHaveBeenCalledTimes(2);
           return;
         }
         const results = await Promise.all([status(), status()]);
@@ -1129,7 +1152,11 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           expect.objectContaining({ url: `${instanceOrigin}/` }),
         );
         expect(decrypt).toHaveBeenCalledTimes(
-          state === "missing" || state === "wrong" ? 0 : 1,
+          state === "missing" || state === "wrong"
+            ? 0
+            : state === "valid" || state === "unreachable"
+              ? 2
+              : 1,
         );
         expect(load.mock.calls).toEqual(
           state === "valid" || state === "unreachable" || state === "expired"
@@ -1138,7 +1165,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         );
         expect(visible).not.toHaveBeenCalledWith(true);
         expect(fetchFn).toHaveBeenCalledTimes(
-          state === "valid" || state === "unreachable" ? 2 : 0,
+          state === "valid" || state === "unreachable" ? 3 : 0,
         );
         if (state === "denied") {
           expect(
@@ -1177,7 +1204,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           );
           expect(await status()).toEqual({ signedIn: true, instanceOrigin });
           expect(load).toHaveBeenCalledTimes(2);
-          expect(decrypt).toHaveBeenCalledTimes(1);
+          expect(decrypt).toHaveBeenCalledTimes(2);
         }
         if (state === "valid") {
           events.get("did-fail-load")?.(
@@ -1282,6 +1309,12 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         if (url.endsWith("/api/v1/desktop/feed"))
           return new Response(null, { status: 404 });
         if (url.endsWith("/api/v1/me")) return Response.json({ flags: {} });
+        if (url.endsWith("/api/v1/desktop/enroll-machine")) {
+          expect(init?.headers).toMatchObject({
+            Authorization: "Bearer pat_cookie_test",
+          });
+          return Response.json({ error: "bus_off" }, { status: 409 });
+        }
         callOrder.push(`fetch:${url}`);
         logoutCalls.push({
           url,

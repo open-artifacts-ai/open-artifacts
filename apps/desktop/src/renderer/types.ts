@@ -54,6 +54,10 @@ export interface ConnectorItemState {
   /** Last scan, while a local action is in flight. */
   readonly detectedStatus?: ConnectorUiStatus;
   readonly backup?: boolean;
+  readonly configured?: boolean;
+  readonly localVerified?: boolean;
+  readonly error?: string;
+  readonly proof?: { artifactId?: string; delivered: boolean };
   readonly id: ConnectorId | "gemini";
   readonly displayName: string;
   readonly subtitle?: string;

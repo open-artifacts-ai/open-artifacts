@@ -18,7 +18,6 @@ import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
-  APP,
   devConfig,
   inUse,
   PORT,
@@ -61,6 +60,12 @@ function walkConfig(): Record<string, unknown> {
   cfg.vars = {
     ...cfg.vars,
     // Docs: a paid plan and the creation switch (services/docs-available.ts).
+    ...(process.env.HOSTED === "1"
+      ? {
+          HOSTED: "1",
+          FEATURES: [cfg.vars.FEATURES, "bus"].filter(Boolean).join(","),
+        }
+      : {}),
     PLAN: "paid",
     DOCS_PREVIEW: "1",
   };
@@ -80,9 +85,11 @@ export function removeServerDir(dir: string) {
 }
 
 /** Builds, migrates and starts the server; resolves to its teardown once /healthz answers. */
-export async function startRealServer(): Promise<() => Promise<void>> {
-  if (await portBusy(PORT)) throw inUse(PORT);
-  if (!process.env.OA_E2E_SKIP_BUILD) {
+export async function startRealServer(
+  port = PORT,
+): Promise<() => Promise<void>> {
+  if (await portBusy(port)) throw inUse(port);
+  if (port === PORT && !process.env.OA_E2E_SKIP_BUILD) {
     const pnpm = process.env.npm_execpath;
     const run = (args: string[]) =>
       execFileSync(
@@ -95,6 +102,7 @@ export async function startRealServer(): Promise<() => Promise<void>> {
         },
       );
     run(["--filter", "@oa/shared", "build"]);
+    run(["--filter", "@oa/desktop", "run", "stage:bus", "--force-build"]);
     run(["--filter", "@oa/server", "build"]);
   }
   const dir = mkdtempSync(join(tmpdir(), "oa-desktop-real-"));
@@ -165,7 +173,13 @@ export async function startRealServer(): Promise<() => Promise<void>> {
     }
   };
   try {
-    writeFileSync(config, JSON.stringify(walkConfig(), null, 2));
+    writeFileSync(
+      config,
+      JSON.stringify(walkConfig(), null, 2).replaceAll(
+        `localhost:${PORT}`,
+        `localhost:${port}`,
+      ),
+    );
     execFileSync(
       process.execPath,
       [
@@ -184,7 +198,7 @@ export async function startRealServer(): Promise<() => Promise<void>> {
     );
     // Again right before spawn: the build takes minutes, and a sibling
     // worktree's server may have taken the port meanwhile.
-    if (await portBusy(PORT)) throw inUse(PORT);
+    if (await portBusy(port)) throw inUse(port);
     child = spawn(
       process.execPath,
       [
@@ -195,7 +209,7 @@ export async function startRealServer(): Promise<() => Promise<void>> {
         "--persist-to",
         state,
         "--port",
-        String(PORT),
+        String(port),
         "--ip",
         "127.0.0.1",
         "--show-interactive-dev-session=false",
@@ -220,7 +234,7 @@ export async function startRealServer(): Promise<() => Promise<void>> {
     proc.stderr?.pipe(log, { end: false });
     // Ours, not whatever else answers on PORT: wrangler says it bound the
     // port. Each chunk of its output wakes the check; nothing polls.
-    const marker = `Ready on http://127.0.0.1:${PORT}`;
+    const marker = `Ready on http://127.0.0.1:${port}`;
     await new Promise<void>((resolve, reject) => {
       let seen = "";
       const done = (err?: Error) => {
@@ -245,7 +259,7 @@ export async function startRealServer(): Promise<() => Promise<void>> {
       proc.once("exit", onGone);
       proc.once("error", done);
     });
-    const health = await fetch(`${APP}/healthz`, {
+    const health = await fetch(`http://localhost:${port}/healthz`, {
       signal: AbortSignal.timeout(realTimeout()),
     }).catch(() => undefined);
     if (!health?.ok || exited)

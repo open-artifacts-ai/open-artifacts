@@ -127,7 +127,6 @@ export interface DesktopShellProps {
   onRedetectConnectors?: () => void;
   onRestartApp?: (id: ConnectorId) => void;
   onPickFolder?: () => void;
-  onImportFiles?: () => void;
   onUseCustomServer?: () => void;
   onRevealFolder?: (folderId: string) => void;
   onNewDocInFolder?: (folderId: string) => unknown;
@@ -229,7 +228,6 @@ export function DesktopShell({
   onRedetectConnectors,
   onRestartApp,
   onPickFolder,
-  onImportFiles,
   onUseCustomServer,
   onRevealFolder,
   onNewDocInFolder,
@@ -457,7 +455,10 @@ export function DesktopShell({
         <OnboardingConnectView
           offline={offline || workspaceUnreachable}
           onDisconnect={onDisconnectConnector}
-          onHelper={reviewHelper}
+          onHelper={() => setHelperOpen((open) => !open)}
+          helperOpen={helperOpen}
+          helperTriggerRef={helperTrigger}
+          busState={busState}
           os={os}
           theme={theme}
           workspaceHost={workspaceHost}
@@ -468,15 +469,11 @@ export function DesktopShell({
           connectors={connectors}
           onConnect={(id, action) => onConnectConnector?.(id, action)}
           onPickFolder={() => onPickFolder?.()}
-          onImportFiles={onImportFiles}
           onUseCustomServer={onUseCustomServer}
           onOpenWorkspace={() => onActivateTab?.(tabSnapshot.homeTab.id)}
           onCopyMcpUrl={() => void onCopyConnector?.("chatgpt").catch(() => {})}
           onRedetect={() => onRedetectConnectors?.()}
           onRestartApp={onRestartApp}
-          onCopyManualSnippet={(id) =>
-            void onCopyConnector?.(id).catch(() => {})
-          }
           onWindowMinimize={onWindowMinimize}
           onWindowMaximize={onWindowMaximize}
           onWindowClose={onWindowClose}
@@ -531,8 +528,10 @@ export function DesktopShell({
       onDisconnect={onDisconnectConnector}
       onCopy={onCopyConnector}
       onDownload={onDownloadConnector}
-      offline={offline || homeUnreachable}
-      onHelper={reviewHelper}
+      os={os}
+      localSyncEnabled={localSyncEnabled}
+      selectedFolderPath={selectedFolderPath}
+      onPickFolder={onPickFolder}
       mcpUrl={mcpUrl}
     />
   );

@@ -85,6 +85,7 @@ import { publishableSpaces, spacesOn } from "../../services/spaces.js";
 import { captureDesignBoard } from "../../services/thumbs.js";
 import { appendUploadChunk } from "../../services/upload-chunks.js";
 import { createUpload } from "../../services/uploads.js";
+import { observeDesktopProof } from "../desktop-connection.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
   clipJsonUtf8,
@@ -418,6 +419,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
         }
         const r = await publish(env, user, input, t.agentNow(), t.exec, "any");
+        if (r.version === 1) observeDesktopProof(t, "published", r.id);
         const line = `Published ${input.title ? `"${input.title}" ` : ""}${r.id} v${r.version}: ${r.url}`;
         return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
       }),

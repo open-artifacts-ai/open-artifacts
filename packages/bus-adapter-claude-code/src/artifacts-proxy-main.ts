@@ -34,6 +34,7 @@ import { daemonSocketPath, socketDirProblem } from "./socket-path.ts";
 
 async function serveProxyOnStdio(opts: {
   serverName: string;
+  origin?: string;
   proxy: ArtifactsMcpProxy;
 }): Promise<void> {
   const instructions = await opts.proxy
@@ -41,7 +42,11 @@ async function serveProxyOnStdio(opts: {
     .then((h) => h.instructions)
     .catch(() => undefined);
   const server = new Server(
-    { name: opts.serverName, version: "0.1.0" },
+    {
+      name: opts.serverName,
+      version: "0.1.0",
+      ...(opts.origin ? { websiteUrl: opts.origin } : {}),
+    },
     { capabilities: { tools: {} }, ...(instructions ? { instructions } : {}) },
   );
   server.setRequestHandler(
@@ -119,7 +124,11 @@ export async function startArtifactsProxy(
         openCodeHello: opts.openCodeHello,
       }),
   });
-  await serveProxyOnStdio({ serverName: "open-artifacts", proxy });
+  await serveProxyOnStdio({
+    serverName: "open-artifacts",
+    origin: expectedOrigin,
+    proxy,
+  });
 }
 
 const configReadFlags =

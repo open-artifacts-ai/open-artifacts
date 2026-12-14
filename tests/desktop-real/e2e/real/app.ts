@@ -9,7 +9,7 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type ElectronApplication,
@@ -51,7 +51,10 @@ interface WalkGlobals {
   __oaWalkDownloads?: Download[];
 }
 
-export async function launchDesktop(target: Target): Promise<Desktop> {
+export async function launchDesktop(
+  target: Target,
+  options: { connectors?: boolean } = {},
+): Promise<Desktop> {
   const electronInfo = await ensureElectronBinary();
   if (electronInfo.skipped || !existsSync(electronInfo.binaryPath))
     throw new Error(
@@ -64,11 +67,27 @@ export async function launchDesktop(target: Target): Promise<Desktop> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env))
     if (typeof v === "string") env[k] = v;
-  env.OA_DESKTOP_HEADLESS ??= "1";
+  env.OA_DESKTOP_HEADLESS = "1";
   env.OA_DESKTOP_USER_DATA_DIR = userDataDir;
   env.OA_DESKTOP_HOME_URL = target.origin;
   env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";
-  env.OA_DESKTOP_SKIP_BUS = "1";
+  if (options.connectors) {
+    if (target.kind !== "local")
+      throw new Error("Run the connector walk on a disposable workspace.");
+    delete env.OA_DESKTOP_SKIP_BUS;
+    // The daemon may probe installed CLIs (for instance opencode --version).
+    // Only the staged launcher and OS tools belong in this isolated profile.
+    env.PATH = [
+      dirname(process.execPath),
+      ...(process.platform === "win32"
+        ? [join(env.SystemRoot ?? "C:\\Windows", "System32")]
+        : ["/usr/bin", "/bin"]),
+    ].join(delimiter);
+    env.OA_DESKTOP_APPLICATIONS_DIR = join(homeDir, "Applications");
+    env.OA_BUS_HOME = join(homeDir, ".oa-bus");
+    env.XDG_CONFIG_HOME = join(homeDir, ".config");
+    env.XDG_DATA_HOME = join(homeDir, ".local", "share");
+  } else env.OA_DESKTOP_SKIP_BUS = "1";
   env.OA_DESKTOP_HOME_DIR = homeDir;
   env.HOME = homeDir;
   env.CFFIXED_USER_HOME = homeDir;

@@ -851,7 +851,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     return f.type === "update_report" ? main : undefined;
   };
   const sendOn = (lane: Lane, f: ClientFrame, onUnsent?: () => void) => {
-    if (lanes.multi) idLane.set(f.id, lane);
+    // A second link can appear while a request on main is in flight.
+    idLane.set(f.id, lane);
     return lane.hub.send(f, onUnsent);
   };
   /** A frame goes only to its agent's own link; an agent on none sends nothing. */
@@ -4190,7 +4191,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const version = deps.version ?? process.env.OA_BUS_VERSION ?? "0.0.0";
   /** `set_status` per link: a status goes to its agent's hub only. */
   const relays = new Map<Lane, AgentStatusRelay>();
-  for (const lane of lanes.all())
+  const addRelay = (lane: Lane) =>
     relays.set(
       lane,
       new AgentStatusRelay({
@@ -4201,6 +4202,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         statusEveryMs: deps.status?.statusEveryMs,
       }),
     );
+  for (const lane of lanes.all()) addRelay(lane);
   const laneFields = (lane: Lane): EventFields | undefined =>
     lane.main ? undefined : { instance: lane.name };
   const revokedMarkerFile = (lane: Lane) =>
@@ -4301,6 +4303,36 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   }
   for (const lane of lanes.all()) lane.hub = buildHub(lane);
   const hub = main.hub;
+  // Desktop can add a workspace while an independently owned CLI daemon
+  // is running. Never signal that process, retarget any session, or take
+  // a URL, path or token from IPC. Ordinary status probes stay read-only.
+  const attachInstance = (name: string) => {
+    if (!instHome || name === MAIN_INSTANCE || pendingStopped) return;
+    const old = lanes.get(name);
+    if (old && (!old.revoked || agents.all().some((a) => a.instance === name)))
+      return;
+    if (!old && lanes.all().length >= 64) return;
+    try {
+      const saved = credentialsFor(name, instHome);
+      const origin = instanceOrigin(saved.hub);
+      if (!origin || (old && instanceOrigin(old.cfg.hub) !== origin)) return;
+      if (
+        lanes
+          .all()
+          .some((l) => l !== old && instanceOrigin(l.cfg.hub) === origin)
+      )
+        return;
+      const lane = new Lane(name, saved);
+      lane.hub = buildHub(lane);
+      if (old) relays.delete(old);
+      addRelay(lane);
+      resends.add(lane);
+      lanes.add(lane);
+      lane.hub.start();
+    } catch {
+      // Invalid, revoked or disappearing records are never dialed.
+    }
+  };
   /** The namespace roster as `ref` sees it, or undefined if the hub does not answer in time. */
   const hubRoster = (ref: string) =>
     new Promise<Extract<DaemonFrame, { type: "roster" }>["agents"] | undefined>(
@@ -4690,6 +4722,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     // `oa-bus status` and install's "Daemon running": one roster per namespace
     // this machine's open sessions are in (or only the cwd's).
     onStatus: async (req) => {
+      if (req.attach_instance) attachInstance(req.attach_instance);
       // Expired proofs are counted now, not only at the next sync tick.
       claimProofs();
       let only: string | undefined;
@@ -4798,6 +4831,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ? {
               instances: lanes.all().map((l) => ({
                 name: l.name,
+                ...(l.name === req.attach_instance && l.cfg.machine_id
+                  ? { machine_id: l.cfg.machine_id }
+                  : {}),
                 link: l.hub.open
                   ? ("connected" as const)
                   : ("not_connected" as const),
@@ -7767,7 +7803,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   reportTimer?.unref?.();
   return {
     hub,
-    hubs: new Map(lanes.all().map((l) => [l.name, l.hub])),
+    get hubs() {
+      return new Map(lanes.all().map((l) => [l.name, l.hub]));
+    },
     agents,
     updater,
     bindings: { count: () => bindings.size, sweep: sweepBindings },

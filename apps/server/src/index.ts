@@ -26,7 +26,7 @@ import {
   type McpTrackingState,
   trackPreDispatchMcpRejection,
 } from "./mcp/analytics.js";
-import { rejectedSetup } from "./mcp/desktop-connection.js";
+import { desktopProofKey, rejectedSetup } from "./mcp/desktop-connection.js";
 import { guardMcpEntry, linkOrUnlinked } from "./mcp/entry.js";
 import { isGatewayCall, serveGatewayMcp } from "./mcp/gateway-entry.js";
 import {
@@ -380,6 +380,9 @@ async function mcpWithMachineUnguarded(
           user,
           sessionEpoch,
           agent,
+          desktopProof: flags[DESKTOP_APP_FLAG]
+            ? desktopProofKey(link.req, machine.id, link.identity?.identityId)
+            : undefined,
           credential: machineCred,
           exec: ctx,
           linkKind: link.linkKind,

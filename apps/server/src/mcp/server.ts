@@ -36,7 +36,10 @@ import { spacesOn } from "../services/spaces.js";
 import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
 import { instrumentMcpServer, type McpTrackingState } from "./analytics.js";
-import { observeDesktopSetup } from "./desktop-connection.js";
+import {
+  type DesktopProofKey,
+  observeDesktopSetup,
+} from "./desktop-connection.js";
 import { INSTRUCTIONS, RUNTIME_DOC, RUNTIME_DOC_URI } from "./instructions.js";
 import type { MemoryCredential } from "./memory-auth.js";
 import {
@@ -83,6 +86,7 @@ export type McpContext = {
   flags?: RuntimeFlags;
   /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
   analyticsState?: McpTrackingState;
+  desktopProof?: DesktopProofKey;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */

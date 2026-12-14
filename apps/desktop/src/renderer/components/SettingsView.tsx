@@ -441,7 +441,7 @@ export function SettingsView({
             <div className="box">
               <Row
                 title="Desktop helper"
-                description={`Connects apps on this computer to ${host}.`}
+                description={`Delivers live messages and comments for agents on ${host}.`}
               >
                 {action("Review status", onHelper)}
               </Row>

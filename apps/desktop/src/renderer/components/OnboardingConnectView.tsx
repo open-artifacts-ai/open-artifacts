@@ -1,133 +1,55 @@
-import type { ConnectorId } from "@oa/desktop-core";
-import { displayConfigPath } from "../connector-outcomes.ts";
-import type { ConnectorItemState, DesktopOs, DesktopTheme } from "../types.ts";
+import type { RefObject } from "react";
+import type { BusState, ConnectorItemState, DesktopOs } from "../types.ts";
 import {
-  CheckingApps,
-  ConnectorSwitch,
-  type OnSetup,
-  SetupIssue,
+  ConnectorSetup,
   type SwitchProps,
+  workspaceName,
 } from "./ConnectorSetup.tsx";
-import { OaMark, UiIcon } from "./Icons.tsx";
+import { UiIcon } from "./Icons.tsx";
 import { SoloShell } from "./SoloShell.tsx";
 
-export interface OnboardingConnectViewProps
-  extends Pick<
-    SwitchProps,
-    "onDisconnect" | "onHelper" | "offline" | "checkingApps"
-  > {
+export interface OnboardingConnectViewProps extends SwitchProps {
   os: DesktopOs;
-  theme: DesktopTheme;
   workspaceHost: string;
   mcpUrl: string;
-  selectedFolderPath: string | null;
-  localSyncEnabled: boolean;
   connectors: readonly ConnectorItemState[];
-  onConnect: OnSetup;
-  onPickFolder: () => void;
-  onImportFiles?: () => void;
   onUseCustomServer?: () => void;
   onOpenWorkspace: () => void;
   onCopyMcpUrl: (mcpUrl: string) => void;
-  onRedetect: () => void;
-  /** Quits and reopens an AI app that needs a restart to load its new tools. */
-  onRestartApp?: (id: ConnectorId) => void;
-  /** Copies the config a person can paste in by hand when Connect failed. */
-  onCopyManualSnippet?: (id: ConnectorId, snippet: string) => void;
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
   onWindowClose?: () => void;
+  busState?: BusState;
+  offline?: boolean;
+  helperOpen?: boolean;
+  onHelper?: () => void;
+  helperTriggerRef?: RefObject<HTMLButtonElement | null>;
 }
 
-/**
- * The picked folder on one line. The home folder reads as `~`, and when the
- * path is longer than its row the middle gives way first, so the folder's own
- * name stays in view. The full path is in the tooltip.
- */
-function FolderPath({ path }: { path: string }) {
-  const shown = displayConfigPath(path);
-  const cut = Math.max(shown.lastIndexOf("/"), shown.lastIndexOf("\\"));
-  const head = cut > 0 ? shown.slice(0, cut) : "";
-  const tail = cut > 0 ? shown.slice(cut) : shown;
-  return (
-    <span className="oa-onboard-path" title={path}>
-      {head && (
-        <span
-          className={`oa-onboard-path-head${head.length > 3 ? " long" : ""}`}
-        >
-          {head}
-        </span>
-      )}
-      <span className="oa-onboard-path-tail">{tail}</span>
-    </span>
-  );
-}
-
-/** The count pill in the card header, for every mix of row states. */
-function connectionPill(detected: readonly ConnectorItemState[]) {
-  const total = detected.length;
-  const count = (status: ConnectorItemState["status"]) =>
-    detected.filter((c) => c.status === status).length;
-  const connected = count("connected");
-  const apps = total === 1 ? "AI app" : "AI apps";
-  if (connected === total) {
-    return (
-      <span className="oa-pill ok">
-        <span className="oa-dot" />
-        {total === 1 ? "1 AI app connected" : `All ${total} AI apps connected`}
-      </span>
-    );
-  }
-  if (connected > 0) {
-    return (
-      <span className="oa-pill acc">
-        {connected} of {total} connected
-      </span>
-    );
-  }
-  return (
-    <span className="oa-pill acc">
-      {total} {apps} detected
-    </span>
-  );
-}
-
-/**
- * 1-Click Connect onboarding in the real OS window, ported from Edge-States
- * Companion DoR v11 (`8JEC9LSv77PPVd8a`): the 740px two-column card with
- * detected apps, optional folder sync, workspace switch and import, in the
- * Detected, Restart and Failed, and All Connected states, plus the zero-apps
- * card.
- */
+/** Variation A v4, retaining the zero-app screen from Edge-States v11. */
 export function OnboardingConnectView({
   os,
   theme,
   workspaceHost,
   mcpUrl,
-  selectedFolderPath,
-  localSyncEnabled,
   connectors,
-  onConnect,
-  onDisconnect,
-  onHelper,
-  checkingApps,
-  offline,
-  onPickFolder,
-  onImportFiles,
   onUseCustomServer,
   onOpenWorkspace,
   onCopyMcpUrl,
-  onRedetect,
-  onRestartApp,
-  onCopyManualSnippet,
   onWindowMinimize,
   onWindowMaximize,
   onWindowClose,
+  busState,
+  offline,
+  helperOpen,
+  onHelper,
+  helperTriggerRef,
+  ...props
 }: OnboardingConnectViewProps) {
+  const { checkingApps, localSyncEnabled, onRedetect } = props;
   const detected = connectors.filter(
     (c) => c.detected && c.status !== "remote_only",
   );
-  const paused = !!offline || detected.some((c) => c.status === "stopped");
   if (!checkingApps && detected.length === 0) {
     return (
       <SoloShell
@@ -210,218 +132,70 @@ export function OnboardingConnectView({
     );
   }
 
-  const workspace = (
-    <div className="oa-onboard-workspace">
-      <span>Workspace:</span>
-      <strong style={{ color: "var(--oa-text)" }}>{workspaceHost}</strong>
-      <span>·</span>
-      <button
-        type="button"
-        className="oa-btn ghost sm"
-        disabled={!onUseCustomServer}
-        style={{
-          height: "auto",
-          padding: 0,
-          fontSize: 11.5,
-          color: "var(--oa-accent-fg)",
-        }}
-        onClick={onUseCustomServer}
-      >
-        Switch workspace
-      </button>
-    </div>
-  );
+  const ready = busState === "running" && !offline;
+  const starting = busState === "starting" || busState === "restarting";
   return (
     <SoloShell
       os={os}
       theme={theme}
-      label={
-        localSyncEnabled
-          ? "Connect your AI apps and local folders"
-          : "Connect your AI apps"
-      }
+      label="Connect your AI apps"
       className="onboard-wide"
-      full={localSyncEnabled}
-      wide={!localSyncEnabled}
+      full
       onWindowMinimize={onWindowMinimize}
       onWindowMaximize={onWindowMaximize}
       onWindowClose={onWindowClose}
+      titlebarAccessory={
+        <button
+          type="button"
+          className={`oa-pill${ready ? " ok" : ""}`}
+          ref={helperTriggerRef}
+          title="Desktop helper"
+          aria-haspopup="dialog"
+          aria-expanded={helperOpen}
+          onClick={onHelper}
+        >
+          <span className="oa-dot" />
+          {offline
+            ? "Offline"
+            : ready
+              ? "Helper ready"
+              : starting
+                ? "Starting helper"
+                : busState === "offline" || !busState
+                  ? "Checking helper"
+                  : "Helper offline"}
+        </button>
+      }
     >
-      <div className="oa-onboard-body">
-        <div className="oa-onboard-head">
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 11,
-              minWidth: 0,
-            }}
-          >
-            <div
-              className="oa-app-tile"
-              style={{ width: 42, height: 42, borderRadius: 11, flex: "none" }}
-            >
-              <OaMark size={24} />
-            </div>
-            <div style={{ minWidth: 0 }}>
-              <h1 className="oa-solo-h" style={{ fontSize: 19 }}>
-                Connect your AI apps{localSyncEnabled && " & local folders"}
-              </h1>
-              <div style={{ fontSize: 12.5, color: "var(--oa-text-2)" }}>
-                Turn on the apps you use with {workspaceHost}.
-              </div>
-            </div>
-          </div>
-          {checkingApps ? (
-            <span className="oa-pill acc">Checking apps</span>
-          ) : offline ? (
-            <span className="oa-pill">Offline</span>
-          ) : (
-            connectionPill(detected)
-          )}
-        </div>
-
-        {!checkingApps && paused && (
-          <SetupIssue
-            offline={offline}
-            onHelper={onHelper}
-            onRedetect={onRedetect}
-          />
-        )}
-        <div className="oa-onboard-cols">
-          <div className="oa-onboard-box">
-            <div className="oa-onboard-box-h apps">
-              {localSyncEnabled && "1. "}On this computer
-              <button
-                type="button"
-                className="oa-btn sm ghost"
-                aria-busy={checkingApps}
-                disabled={checkingApps}
-                onClick={onRedetect}
-              >
-                Re-detect
-              </button>
-            </div>
-            <div className="oa-ob-rows dsetup">
-              {checkingApps ? (
-                <CheckingApps />
-              ) : (
-                detected.map((item) => (
-                  <ConnectorSwitch
-                    key={item.id}
-                    item={item}
-                    host={workspaceHost}
-                    theme={theme}
-                    paused={paused}
-                    offline={offline}
-                    onConnect={onConnect}
-                    onDisconnect={onDisconnect}
-                    onRedetect={onRedetect}
-                    onRestartApp={onRestartApp}
-                    onCopyManualSnippet={onCopyManualSnippet}
-                  />
-                ))
-              )}
-            </div>
-          </div>
-
-          {localSyncEnabled && (
-            <div
-              className="oa-onboard-box"
-              style={{
-                padding: 14,
-                gap: 12,
-                justifyContent: "space-between",
-              }}
-            >
-              <div className="oa-onboard-folder">
-                <strong style={{ fontSize: 12.5 }}>
-                  2. Sync a local folder (optional)
-                </strong>
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: "var(--oa-text-2)",
-                    lineHeight: 1.45,
-                  }}
-                >
-                  Files created by any AI tool or saved locally appear
-                  automatically as editable, shareable artifacts.
-                </div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    padding: "8px 10px",
-                    borderRadius: 8,
-                    background: "var(--oa-surface)",
-                    border: "1px solid var(--oa-divider)",
-                    fontSize: 12,
-                  }}
-                >
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 6,
-                      fontWeight: 600,
-                      minWidth: 0,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    <UiIcon name="folder" size={14} />
-                    {selectedFolderPath ? (
-                      <FolderPath path={selectedFolderPath} />
-                    ) : (
-                      <span className="oa-onboard-path">
-                        <span className="oa-onboard-path-tail">
-                          No folder selected yet
-                        </span>
-                      </span>
-                    )}
-                  </span>
-                  <button
-                    type="button"
-                    className="oa-btn sm"
-                    style={{ flex: "none" }}
-                    onClick={onPickFolder}
-                  >
-                    Choose...
-                  </button>
-                </div>
-              </div>
-
-              {workspace}
-            </div>
-          )}
-        </div>
-        {!localSyncEnabled && workspace}
-      </div>
-
-      <div
-        className="oa-solo-footer"
-        style={{ justifyContent: "space-between", padding: "12px 28px" }}
+      <ConnectorSetup
+        heading="h1"
+        detected={detected}
+        host={workspaceHost}
+        theme={theme}
+        os={os}
+        {...props}
       >
-        <button
-          type="button"
-          className="oa-btn sm"
-          disabled={!onImportFiles}
-          onClick={onImportFiles}
-        >
-          Import files from this computer
-        </button>
-        <button
-          type="button"
-          className="oa-btn accent sm"
-          onClick={onOpenWorkspace}
-        >
-          Open Workspace &rarr;
-        </button>
-      </div>
+        <div className="oa-foot">
+          <span>
+            Workspace: <strong>{workspaceName(workspaceHost)}</strong> ·{" "}
+            <button
+              type="button"
+              className="oa-btn ghost sm"
+              disabled={!onUseCustomServer}
+              onClick={onUseCustomServer}
+            >
+              Switch workspace
+            </button>
+          </span>
+          <button
+            type="button"
+            className="oa-btn accent"
+            onClick={onOpenWorkspace}
+          >
+            Open Workspace →
+          </button>
+        </div>
+      </ConnectorSetup>
     </SoloShell>
   );
 }

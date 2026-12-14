@@ -133,7 +133,7 @@ describe("bundled oa-bus runtime spawn spec", () => {
     ).toThrow();
   });
 
-  it("builds a detached ELECTRON_RUN_AS_NODE=1 spawn spec with default symlink check and stdio ignore", () => {
+  it("builds a detached ELECTRON_RUN_AS_NODE=1 spawn spec with default symlink check and piped diagnostics", () => {
     const root = makeTempDir();
     const resourcesDir = join(root, "resources");
     const outsideDir = join(root, "outside");
@@ -164,7 +164,7 @@ describe("bundled oa-bus runtime spawn spec", () => {
     expect(spec.env.NODE_OPTIONS).toBeUndefined();
     expect(spec.detached).toBe(true);
     expect(spec.windowsHide).toBe(true);
-    expect(spec.stdio).toBe("ignore");
+    expect(spec.stdio).toEqual(["ignore", "ignore", "pipe"]);
 
     // Default realpath check must reject symlink escapes without caller passing realpath.
     expect(() =>

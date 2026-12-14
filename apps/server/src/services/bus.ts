@@ -134,6 +134,7 @@ export type BusCloseKind = "access" | "revoked";
  * transient change, since a reconnect clears the clock.
  */
 const ACCESS_REASONS: ReadonlySet<string> = new Set([
+  "desktop_token_revoked",
   "space role lowered",
   "removed from space",
   "space mapping lowered",

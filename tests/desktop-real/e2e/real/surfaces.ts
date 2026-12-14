@@ -136,7 +136,7 @@ const serverHas = (
     .toBe(true);
 
 /** The comments panel, on its Comments tab, whatever was open before. */
-async function openComments(view: Page) {
+export async function openComments(view: Page) {
   const box = view.getByRole("textbox", { name: "Comment on the whole page" });
   if (await box.isVisible()) return;
   const tab = view.getByRole("tab", { name: /^Comments/ });
@@ -264,7 +264,7 @@ export const SURFACES: readonly Surface[] = [
       }
       const apps = await nativeSettings();
       await expect(
-        apps.getByRole("heading", { name: "Connected AI apps" }),
+        apps.getByRole("heading", { name: "Connect your AI apps" }),
       ).toBeVisible();
       await back.click();
       await expect.poll(() => apps.isClosed()).toBe(true);

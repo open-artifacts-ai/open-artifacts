@@ -117,6 +117,55 @@ async function setup(over: Parameters<typeof daemonHarness>[0] = {}) {
 }
 
 describe("one daemon, two hubs (#2793 S3)", () => {
+  it("adds a newly enrolled Desktop instance without restarting or moving a live session", async () => {
+    const home = mkdtempSync(join(tmpdir(), "ob-4847-"));
+    const dir = join(home, "instances");
+    const h = await daemonHarness({
+      instancesHome: home,
+      homeLookup: byFolder,
+      statusRosterMs: 10,
+    });
+    const hubB = await fakeHub();
+    await h.adapter("refA", { cwd: "/a/work" });
+    await h.next("agent_up");
+    const status = (attachInstance?: string) =>
+      daemonStatus({ path: h.socketPath, attachInstance, timeoutMs: 3000 });
+    const live = h.daemon.hub;
+    mkdirSync(dir, { mode: 0o700 });
+    const file = join(dir, "b.json");
+    writeFileSync(file, "{", { mode: 0o600 });
+    expect((await status("b")).instances).toBeUndefined();
+    writeFileSync(
+      file,
+      JSON.stringify({
+        name: "b",
+        hub: hubB.origin,
+        label: "laptop",
+        machine_id: M("B"),
+        machine_token: TOKEN_B,
+      }),
+    );
+    expect((await status()).instances).toBeUndefined();
+    expect((await status("main")).instances).toBeUndefined();
+    await status("b");
+    await vi.waitFor(() => expect(h.daemon.hubs.get("b")?.open).toBe(true));
+    const reply = await status("b");
+    expect(reply.instances?.find((i) => i.name === "b")).toMatchObject({
+      machine_id: M("B"),
+      link: "connected",
+    });
+    expect(JSON.stringify(reply)).not.toContain(TOKEN_B);
+    await h.adapter("refB", { cwd: "/b/work" });
+    await vi.waitFor(() => expect(hubB.of("agent_up")).toHaveLength(1));
+    expect(hubB.of("agent_up")[0]).toMatchObject({ agent_ref: "refB" });
+    expect(h.daemon.agents.byRef("refA")?.instance).toBe("main");
+    expect(h.daemon.hub).toBe(live);
+    expect(h.upgrades).toHaveLength(1);
+    expect(hubB.upgrades).toEqual([`Bearer ${TOKEN_B}`]);
+    expect(hubB.everything()).not.toContain(TOKEN_A);
+    expect(h.raw.join("\n")).not.toContain(TOKEN_B);
+  });
+
   it("each key goes only to its own hub, in every upgrade header and every frame", async () => {
     const { h, hubB } = await setup();
     await h.next("agent_up");

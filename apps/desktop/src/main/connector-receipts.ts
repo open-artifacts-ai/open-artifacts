@@ -56,7 +56,34 @@ export function receiptStatus(
   }
 }
 
-// One background read for all six apps. Never put the network in the
+export function receiptProof(
+  raw: unknown,
+  origin: string,
+  id: ConnectorId,
+  attempt: string,
+) {
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    !("origin" in raw) ||
+    raw.origin !== origin ||
+    !("connections" in raw) ||
+    !Array.isArray(raw.connections)
+  )
+    return;
+  const proof = raw.connections.find(
+    (r) => r?.client === id && r.attempt === attempt,
+  )?.proof;
+  if (!proof || typeof proof.delivered !== "boolean") return;
+  const artifactId =
+    typeof proof.artifactId === "string" &&
+    /^[1-9A-HJ-NP-Za-km-z]{16}$/.test(proof.artifactId)
+      ? (proof.artifactId as string)
+      : undefined;
+  return { artifactId, delivered: !!artifactId && proof.delivered };
+}
+
+// One background read for all apps. Never put the network in the
 // critical path of opening the workspace. Discard replies across sign-ins,
 // reconfiguration and explicit retries.
 export class ConnectorReceipts {
@@ -132,13 +159,23 @@ export class ConnectorReceipts {
             );
           const next = states(result);
           const previous = states(this.result);
-          const changed = next.some((s, i) => s !== previous[i]);
+          const proofs = (value: unknown) =>
+            active.map((r) =>
+              r.attempt
+                ? receiptProof(value, origin, r.id, r.attempt)
+                : undefined,
+            );
+          const updated = proofs(result);
+          const proving = updated.some((proof) => proof && !proof.delivered);
+          const changed =
+            next.some((s, i) => s !== previous[i]) ||
+            JSON.stringify(updated) !== JSON.stringify(proofs(this.result));
           this.result = result;
           unchanged = changed ? 0 : unchanged + 1;
           if (changed) this.change();
           this.timer = setTimeout(
             () => void poll(),
-            next.includes("checking")
+            proving || next.includes("checking")
               ? 900
               : unchanged >= 12 || next.every((s) => s === "connected")
                 ? 60000
@@ -149,14 +186,27 @@ export class ConnectorReceipts {
         void poll();
       }
     }
-    return rows.map(({ attempt, desktopManaged: _managed, ...row }) => ({
-      ...row,
-      status: attempt
-        ? (receiptStatus(this.result, origin, row.id, attempt) ??
-          (this.missing(origin, row.id, attempt)
-            ? ("settings_added" as const)
-            : row.status))
-        : row.status,
-    }));
+    return rows.map(
+      ({
+        attempt,
+        desktopManaged: _managed,
+        sharedAdapter: _shared,
+        stamp: _stamp,
+        exact: _exact,
+        ...row
+      }) => ({
+        ...row,
+        ...(row.localVerified && attempt
+          ? { proof: receiptProof(this.result, origin, row.id, attempt) }
+          : {}),
+        status:
+          row.localVerified &&
+          row.status === "restart_needed" &&
+          attempt &&
+          receiptStatus(this.result, origin, row.id, attempt) === "connected"
+            ? ("connected" as const)
+            : row.status,
+      }),
+    );
   }
 }

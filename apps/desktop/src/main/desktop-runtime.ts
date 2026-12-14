@@ -26,6 +26,7 @@ import {
   type SyncStateStore,
   scanSyncedFolder,
 } from "@oa/local-sync";
+import { R } from "@oa/shared";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
 import type {
   ConnectConnectorResult,
@@ -254,6 +255,7 @@ export interface DesktopRuntime {
   connectionQuery(
     origin: string,
     start?: { client: ConnectorId; attempt: string },
+    prove?: boolean,
   ): Promise<unknown>;
   readonly tabManager: TabManager;
   readonly syncStore: SyncStateStore;
@@ -526,6 +528,63 @@ export function createDesktopRuntime(
 
   const getStoredSessionToken = async () =>
     (await storedSession(currentInstanceOrigin))?.token ?? null;
+  // Keep the Desktop PAT and the returned machine credential in main.
+  // Never follow a redirect or finish a write across a workspace switch.
+  async function desktopRequest(origin: string, path: string, body: unknown) {
+    const generation = signInGeneration;
+    if (origin !== signedInOrigin()) return;
+    const token = await getStoredSessionToken();
+    if (
+      !token ||
+      generation !== signInGeneration ||
+      origin !== signedInOrigin()
+    )
+      return;
+    const response = await (opts.fetchFn ?? fetch)(origin + path, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+    if (generation !== signInGeneration || origin !== signedInOrigin()) return;
+    if (!response.ok) {
+      if (path !== R.desktopEnrollMachine) return;
+      const { error } = (await response.json().catch(() => ({}))) as {
+        error?: string;
+      };
+      switch (error) {
+        case "machine_limit":
+          throw new Error(
+            "Machine limit reached. Remove an unused computer in Settings and retry.",
+          );
+        case "different_account":
+          throw new Error(
+            "This computer is linked to a different account on this workspace.",
+          );
+        case "plan_capped":
+          throw new Error("This workspace’s plan does not allow new machines.");
+        case "bus_off":
+          throw new Error("The bus is disabled on this workspace.");
+        default:
+          throw new Error(
+            `The workspace could not enroll this computer (HTTP ${response.status}).`,
+          );
+      }
+    }
+    const result = await response.json();
+    if (generation === signInGeneration && origin === signedInOrigin())
+      return result;
+  }
+  opts.busSupervisor?.setEnrollmentHandler?.((origin, fingerprint) =>
+    desktopRequest(origin, R.desktopEnrollMachine, {
+      bus_machine_label: "Desktop",
+      credential_sha256: fingerprint,
+    }),
+  );
   const revokeSaved = async (
     origin: string,
     saved: Awaited<ReturnType<typeof storedSession>>,
@@ -1778,6 +1837,24 @@ export function createDesktopRuntime(
       },
       recover: async (id, action) => {
         if (!signedInOrigin()) throw new Error("Sign in to connect");
+        if (action === "open-proof") {
+          const origin = signedInOrigin();
+          const generation = signInGeneration;
+          const row = (await opts.detectConnectorsFn()).find(
+            (r) => r.id === id,
+          );
+          const artifact = row?.proof?.artifactId;
+          if (
+            !origin ||
+            generation !== signInGeneration ||
+            row?.status !== "connected" ||
+            !artifact ||
+            !/^[1-9A-HJ-NP-Za-km-z]{16}$/.test(artifact)
+          )
+            throw new Error("Open the proof from the connected app.");
+          showArtifact(origin + "/a/" + artifact, "Hello");
+          return { ok: true };
+        }
         const result = await opts.connectConnectorFn(id, action);
         notifyStateChanged();
         return result;
@@ -2275,33 +2352,12 @@ export function createDesktopRuntime(
   return {
     connectorSession: () =>
       !stopped && signedInOrigin() ? signInGeneration : null,
-    async connectionQuery(origin, start) {
-      const generation = signInGeneration;
-      if (origin !== signedInOrigin()) return;
-      const token = await getStoredSessionToken();
-      if (
-        !token ||
-        generation !== signInGeneration ||
-        origin !== signedInOrigin()
-      )
-        return;
-      const response = await (opts.fetchFn ?? fetch)(
-        `${origin}/api/v1/desktop/connections`,
-        {
-          method: "POST",
-          redirect: "error",
-          signal: AbortSignal.timeout(3500),
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ start }),
-        },
-      );
-      const result = response.ok ? await response.json() : undefined;
-      if (generation === signInGeneration && origin === signedInOrigin())
-        return result;
-    },
+    connectionQuery: (origin, start, prove) =>
+      desktopRequest(
+        origin,
+        R.desktopConnections,
+        prove ? { prove: start } : { start },
+      ),
     tabManager: wrappedTabManager,
     navigateHistory,
     handleWorkspaceLink,

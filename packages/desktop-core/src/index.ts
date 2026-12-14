@@ -8,6 +8,7 @@ export {
 } from "./auth-handoff.ts";
 export {
   assertNoPlaintextSecrets,
+  backupConnectorConfig,
   CONNECTOR_DOCS_URLS,
   CONNECTOR_IDS,
   CONNECTOR_REGISTRY,

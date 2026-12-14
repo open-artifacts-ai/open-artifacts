@@ -90,7 +90,7 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
       expect(screen.getByText("1 paused")).toBeVisible();
     },
   );
-  it("disables onboarding switches when the workspace is unreachable", () => {
+  it("shows one offline chip and leaves onboarding switches available", () => {
     render(
       <DesktopShell
         screen="onboarding"
@@ -109,8 +109,8 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
         ]}
       />,
     );
-    expect(screen.getByText("You’re offline")).toBeVisible();
-    expect(screen.getByRole("switch", { name: "Cursor" })).toBeDisabled();
+    expect(screen.getByTitle("Desktop helper")).toHaveTextContent("Offline");
+    expect(screen.getByRole("switch", { name: "Toggle Cursor" })).toBeEnabled();
   });
 
   it.each([

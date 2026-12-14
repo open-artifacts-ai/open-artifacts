@@ -1,9 +1,7 @@
-import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -12,7 +10,6 @@ import { fileURLToPath } from "node:url";
 import {
   APP_SCHEME,
   CHROME_ORIGIN_HOST,
-  type ConnectorId,
   contentOriginsFromCsp,
   DEEP_LINK_SCHEME,
   decideNavigation,
@@ -20,28 +17,16 @@ import {
   normalizeInstanceOrigin,
   PARTITION_LOCAL_PAGES,
   PARTITION_SERVERS,
-  verifyContainedPath,
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { desktopRelease, REPO_URL } from "@oa/shared";
 import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { applicationMenu } from "./app-menu.ts";
 import { createAppProtocolHandler } from "./app-protocol.ts";
+import { desktopProxyEntry } from "./bus-launcher.ts";
 import { createBusSupervisor } from "./bus-supervisor.ts";
-import {
-  type ConnectConnectorResult,
-  connectConnector,
-  connectorClipboardText,
-  detectConnectors,
-  disconnectConnector,
-  reviewDamage,
-  setupEntry,
-} from "./connector-executor.ts";
-import {
-  ConnectorReceipts,
-  receiptStatus,
-  registeredAttempt,
-} from "./connector-receipts.ts";
+import { createConnectorEngine } from "./connector-engine.ts";
+import { connectorClipboardText } from "./connector-executor.ts";
 import { restartConnectorApp } from "./connector-restart.ts";
 import {
   computeContentViewBounds,
@@ -1153,26 +1138,7 @@ export async function bootElectronDesktop(
           : `~/${path.split(sep).join("/")}`,
     };
   }
-  function desktopProxy(origin: string) {
-    try {
-      const entry = verifyContainedPath(resourcesDir, busEntryRelPath, {
-        platform,
-        realpath: realpathSync.native,
-      });
-      return {
-        command: process.execPath,
-        args: [entry, "mcp", "open-artifacts", "--instance", origin],
-        env: { ELECTRON_RUN_AS_NODE: "1", OA_BUS_HOME: busHome },
-      };
-    } catch {
-      return;
-    }
-  }
-  let rosterCache:
-    | { session: number; origin: string; roster: unknown; at: number }
-    | undefined;
   async function readAgentCount(origin: string) {
-    const session = runtimeRef?.connectorSession();
     const response = await electron.session
       ?.fromPartition(PARTITION_SERVERS)
       .fetch?.(new URL("/api/v1/bus/agents", origin).href, {
@@ -1187,78 +1153,28 @@ export async function bootElectronDesktop(
           agents?: { state: string }[];
         } | null)
       : null;
-    if (session != null && session === runtimeRef?.connectorSession()) {
-      rosterCache = { session, origin, roster, at: Date.now() };
-      // A reconnect or a change of apps need not change the agent count.
-      mainWindow.webContents.send("app:state-changed", {});
-    }
     return roster?.live && Array.isArray(roster.agents)
       ? roster.agents.filter((agent) => agent.state === "live").length
       : 0;
   }
-  function connectorOptions() {
-    const origin = instanceConfigStore.getInstanceOrigin();
-    if (!origin) throw new Error("Sign in to configure your apps");
-    return {
-      platform,
-      env: { homeDir, appData: process.env.APPDATA },
-      mcpUrl: `${origin}/mcp`,
-      desktopEntry: desktopProxy(origin),
-      primaryOrigin: busSupervisor?.primaryOrigin?.(),
-      liveClients:
-        rosterCache?.origin === origin &&
-        rosterCache.session === runtimeRef?.connectorSession() &&
-        Date.now() - rosterCache.at < 45000
-          ? busSupervisor?.liveClients?.(origin, rosterCache.roster)
-          : undefined,
-      applicationsDir: isPackaged
-        ? undefined
-        : process.env.OA_DESKTOP_APPLICATIONS_DIR,
-    };
-  }
-  const receipts = new ConnectorReceipts(() =>
-    mainWindow.webContents.send("app:state-changed", {}),
-  );
-  mainWindow.webContents.on?.("dom-ready", () => receipts.reset());
-  const reviews = new Map<ConnectorId, { session: number; digest: string }>();
-  const backups = new Map<ConnectorId, { session: number; path: string }>();
-  const configuring = new Set<ConnectorId>();
-  const connectorFailure = (
-    id: ConnectorId,
-    error: string,
-  ): ConnectConnectorResult => ({
-    ok: false,
-    id,
-    status: "failed",
-    configPath: null,
-    error,
-    manualSnippet: "",
+  const connectors = createConnectorEngine({
+    env: { homeDir, appData: process.env.APPDATA },
+    platform,
+    resources: resourcesDir,
+    bus: busSupervisor,
+    origin: () => instanceConfigStore.getInstanceOrigin(),
+    runtime: () => runtimeRef,
+    applicationsDir: isPackaged
+      ? undefined
+      : process.env.OA_DESKTOP_APPLICATIONS_DIR,
+    showBackup: (path) => shell.showItemInFolder(path),
+    copyPrompt: (text) => {
+      if (!electron.clipboard) throw new Error("Copy unavailable");
+      electron.clipboard.writeText(text);
+    },
+    change: () => mainWindow.webContents.send("app:state-changed", {}),
   });
-  async function ensureHelper(
-    origin: string,
-    session: number,
-    progress: (phase: string) => void,
-  ) {
-    const ready = () =>
-      busSupervisor?.getStatus().state === "running" &&
-      busSupervisor.getStatus().hubConnected;
-    if (ready()) return true;
-    progress("starting");
-    const state = busSupervisor?.getStatus().state;
-    if (state === "error" || state === "stopped") busSupervisor?.start(origin);
-    const deadline = Date.now() + 6000;
-    while (
-      runtimeRef?.connectorSession() === session &&
-      Date.now() < deadline
-    ) {
-      if (ready()) {
-        progress("retrying");
-        return true;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
-    return false;
-  }
+  mainWindow.webContents.on?.("dom-ready", () => connectors.reset());
   let quitting = false;
   let activeSignInSession: Pick<LoopbackOAuthSession, "cancel"> | null = null;
   // Bumped by every sign-in start, cancel and quit, so an attempt that was
@@ -1757,10 +1673,7 @@ export async function bootElectronDesktop(
             signup.result,
             shell.openExternal(signup.url),
           ]);
-          return await exchangeAuthCode({
-            ...callback,
-            enrollMachine: busSupervisor?.shouldEnroll?.(),
-          });
+          return await exchangeAuthCode(callback);
         } finally {
           if (activeSignInSession === signup) {
             activeSignInSession = null;
@@ -1807,7 +1720,6 @@ export async function bootElectronDesktop(
         return await exchangeAuthCode({
           instanceOrigin: origin,
           allowDevHttp,
-          enrollMachine: busSupervisor?.shouldEnroll?.(),
           code: outcome.code,
           codeVerifier: outcome.codeVerifier,
           redirectUri: session.redirectUri,
@@ -1890,167 +1802,27 @@ export async function bootElectronDesktop(
         await cookies.remove(targetUrl, name).catch(() => {});
       }
     },
-    detectConnectorsFn: async (refresh) => {
-      if (refresh) receipts.reset();
-      const options = connectorOptions();
-      const session = runtimeRef?.connectorSession();
-      if (!runtimeRef || session == null) return [];
-      const detected = detectConnectors(options);
-      for (const item of detected) {
-        if (item.status !== "config_error") reviews.delete(item.id);
-      }
-      return receipts
-        .apply(runtimeRef, new URL(options.mcpUrl).origin, detected)
-        .map((item) =>
-          forChrome({
-            ...item,
-            backup: backups.get(item.id)?.session === session,
-          }),
-        );
-    },
+    detectConnectorsFn: async (refresh) =>
+      connectors.list(refresh).map(forChrome),
     copyConnectorFn: (origin, id) => {
       if (!electron.clipboard) throw new Error("Copy unavailable");
       electron.clipboard.writeText(
         connectorClipboardText(
           `${origin}/mcp`,
           id,
-          id === "claude-desktop" ? desktopProxy(origin) : undefined,
+          desktopProxyEntry(busHome, origin, platform),
         ),
       );
     },
-    disconnectConnectorFn: async (id) => {
-      const session = runtimeRef?.connectorSession();
-      if (!runtimeRef || session == null || configuring.has(id))
-        return connectorFailure(id, "changed");
-      configuring.add(id);
-      try {
-        const options = connectorOptions();
-        const result = await disconnectConnector(id, options, options);
-        if (runtimeRef.connectorSession() !== session)
-          return connectorFailure(id, "changed");
-        if (result.ok) {
-          reviews.delete(id);
-          backups.delete(id);
-          receipts.reset();
-        }
-        return forChrome(result);
-      } finally {
-        configuring.delete(id);
-      }
-    },
-    connectConnectorFn: async (id, action) => {
-      const options = connectorOptions();
-      const origin = new URL(options.mcpUrl).origin;
-      const session = runtimeRef?.connectorSession();
-      const fail = (error: string) => connectorFailure(id, error);
-      const progress = (phase: string) =>
-        mainWindow.webContents.send("app:state-changed", {
-          connector: id,
-          phase,
-        });
-      if (!runtimeRef || session == null || configuring.has(id))
-        return fail("changed");
-      const review = reviews.get(id);
-      reviews.delete(id);
-      if (action === "review") {
-        const digest = reviewDamage(id, options);
-        if (!digest) return fail("changed");
-        reviews.set(id, { session, digest });
-        return fail("confirm");
-      }
-      if (action === "cancel") return fail("cancel");
-      if (action === "show-backup") {
-        const backup = backups.get(id);
-        if (backup?.session === session) shell.showItemInFolder(backup.path);
-        return fail("shown");
-      }
-      const item = detectConnectors(options).find((r) => r.id === id);
-      if (item?.status === "connected") return fail("checked");
-      if (
-        !action &&
-        item?.status !== "installed" &&
-        item?.status !== "not_installed"
-      )
-        return fail("checked");
-      if (action === "check") {
-        if (
-          (item?.attempt && !receipts.missing(origin, id, item.attempt)) ||
-          !["settings_added", "restart_needed"].includes(item?.status ?? "")
-        ) {
-          receipts.reset();
-          return fail("checked");
-        }
-        // Upgrade legacy entries or retry an unregistered setup after an offline write.
-      }
-      if (
-        action === "repair" &&
-        (!review ||
-          review.session !== session ||
-          review.digest !== reviewDamage(id, options))
-      )
-        return fail("changed");
-      configuring.add(id);
-      try {
-        if (
-          id === "claude-desktop" &&
-          (!(await ensureHelper(origin, session, progress)) ||
-            !options.desktopEntry)
-        )
-          return fail("stopped");
-        if (runtimeRef.connectorSession() !== session) return fail("changed");
-        const attempt = randomUUID();
-        const entry = setupEntry(
-          id,
-          item,
-          options,
-          busSupervisor?.enrolledByDesktop?.(origin) === true,
-          attempt,
-        );
-        const registration = await runtimeRef
-          .connectionQuery(origin, { client: id, attempt })
-          .catch(() => undefined);
-        if (!registeredAttempt(registration, origin, id, attempt))
-          return fail("unavailable");
-        if (runtimeRef.connectorSession() !== session) return fail("changed");
-        receipts.reset();
-        if (!review) backups.delete(id);
-        return forChrome(
-          await connectConnector(id, {
-            ...options,
-            entry,
-            onlyIfAbsent: !action,
-            upgrade:
-              action === "check"
-                ? { options, attempt, previous: item?.attempt }
-                : undefined,
-            repair:
-              action === "repair" && review
-                ? {
-                    digest: review.digest,
-                    onBackup: (path) => {
-                      backups.set(id, { session, path });
-                      progress("repairing");
-                    },
-                  }
-                : undefined,
-            verifyHandshake: async (client) => {
-              const reply = await runtimeRef?.connectionQuery(origin);
-              return receiptStatus(reply, origin, client, attempt) ===
-                "connected"
-                ? { ok: true }
-                : { ok: false, error: "Pending" };
-            },
-          }),
-        );
-      } finally {
-        configuring.delete(id);
-      }
-    },
+    disconnectConnectorFn: async (id) =>
+      forChrome(await connectors.disconnect(id)),
+    connectConnectorFn: async (id, action) =>
+      forChrome(await connectors.connect(id, action)),
     restartConnectorAppFn: async (id) => {
       const result = await (opts.restartConnectorApp ?? restartConnectorApp)(
         id,
       );
-      receipts.reset();
+      connectors.reset();
       return result;
     },
   });
@@ -2086,7 +1858,7 @@ export async function bootElectronDesktop(
     void runtime.handleCloseAttempt();
   });
   app.on("will-quit", () => {
-    receipts.reset();
+    connectors.reset();
     signInRunSeq += 1;
     if (activeSignInSession) {
       const pending = activeSignInSession;

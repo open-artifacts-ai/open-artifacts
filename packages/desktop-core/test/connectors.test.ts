@@ -69,8 +69,9 @@ describe("model- and harness-independent Connector Registry", () => {
     expect(CONNECTOR_IDS).toContain("antigravity");
     expect(CONNECTOR_IDS).toContain("chatgpt");
     expect(CONNECTOR_IDS).toContain("gemini");
-    for (const id of ["pi", "opencode", "hermes"])
-      expect(CONNECTOR_IDS).not.toContain(id);
+    expect(CONNECTOR_IDS).toContain("opencode");
+    expect(CONNECTOR_IDS).toContain("windsurf");
+    for (const id of ["pi", "hermes"]) expect(CONNECTOR_IDS).not.toContain(id);
     expect(CONNECTOR_REGISTRY.length).toBe(CONNECTOR_IDS.length);
   });
 

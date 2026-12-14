@@ -1146,6 +1146,8 @@ export const tokens = sqliteTable("tokens", {
   createdAt: integer("created_at").notNull(),
   lastUsedAt: integer("last_used_at"),
   revokedAt: integer("revoked_at"),
+  // Issued by Desktop PKCE, never inferred from the editable token label.
+  desktopClient: text("desktop_client"),
   // Versions published with this token (+1 in the publish batch).
   versionsPublished: integer("versions_published").notNull().default(0),
   // #2619 Step 2: per-token opt-in for shared GitHub repo reads (default off).

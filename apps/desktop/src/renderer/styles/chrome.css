@@ -1019,61 +1019,6 @@ summary:focus-visible {
   }
 }
 
-/* Onboarding 2-Col Grid */
-/* 1-Click Connect onboarding card (Edge-States Companion DoR v7) */
-.oa-onboard-body {
-  min-width: 0;
-  grid-template-columns: minmax(0, 1fr);
-  padding: 26px 28px 22px;
-  display: grid;
-  gap: 16px;
-}
-
-.oa-onboard-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.oa-onboard-cols {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
-  gap: 14px;
-}
-
-.oa-onboard-box {
-  border-radius: 10px;
-  border: 1px solid var(--oa-divider);
-  background: var(--oa-surface-2);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  /* A long folder path or file name must shorten, not widen the column. */
-  min-width: 0;
-}
-
-.oa-onboard-folder {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-}
-
-.oa-onboard-box-h {
-  padding: 10px 13px;
-  border-bottom: 1px solid var(--oa-divider);
-  font-weight: 700;
-  font-size: 12.5px;
-  background: var(--oa-surface);
-}
-
-/* More apps than fit scroll inside the box; header, folder column and footer stay put. */
-.oa-ob-rows {
-  max-height: min(440px, 50vh);
-  overflow-y: auto;
-}
-
 /* A path longer than its row gives way in the middle, so the folder's own
    name stays in view; only then does the name itself shorten. */
 .oa-onboard-path {
@@ -1108,17 +1053,6 @@ summary:focus-visible {
 
 .oa-onboard-path-head.long + .oa-onboard-path-tail {
   max-width: calc(100% - 1.4em);
-}
-
-.oa-onboard-workspace {
-  font-size: 11.5px;
-  color: var(--oa-text-muted);
-  padding-top: 9px;
-  border-top: 1px solid var(--oa-divider);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
 }
 
 .oa-sp-row {
@@ -1398,7 +1332,7 @@ summary:focus-visible {
 
 /* Edge States v11 §§1, 2 and 7 use system type and translucent status fills
    on first-run and recovery cards. */
-.oa-solo-shell:is(.signin, .onboard-empty, .onboard-wide),
+.oa-solo-shell:is(.signin, .onboard-empty),
 .oa-win:has(.oa-solo-body.recovery) {
   --oa-font-sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable",
@@ -1408,7 +1342,7 @@ summary:focus-visible {
   font-family: var(--oa-font-sans);
 }
 
-.oa-solo-shell[data-theme="dark"]:is(.signin, .onboard-empty, .onboard-wide),
+.oa-solo-shell[data-theme="dark"]:is(.signin, .onboard-empty),
 .oa-win[data-theme="dark"]:has(.oa-solo-body.recovery) {
   --oa-surface-2: #22262c;
   --oa-sunken: #15181c;
@@ -1421,10 +1355,6 @@ summary:focus-visible {
   --oa-accent-soft: rgba(127, 156, 255, 0.16);
   --oa-warning-soft: rgba(231, 180, 79, 0.16);
   --oa-danger-soft: rgba(255, 127, 107, 0.16);
-}
-
-.oa-solo-shell.onboard-wide[data-theme="dark"] {
-  --oa-success-soft: rgba(91, 199, 127, 0.16);
 }
 
 /* Recovery & Offline (Edge-States Companion DoR v11 #7) */
@@ -1916,25 +1846,4 @@ html.oa-tray-root,
 .oa-tray-decisions button:hover,
 .oa-tray-folder:hover {
   color: var(--oa-accent-fg);
-}
-
-.oa-onboard-workspace strong {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-@media (max-width: 560px) {
-  .oa-onboard-cols {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .oa-solo-main .onboard-wide .oa-solo-stage {
-    padding: 10px;
-  }
-}
-@media (max-width: 360px) {
-  .oa-onboard-body {
-    padding: 17px 13px;
-  }
-  .onboard-full .oa-solo-footer {
-    padding: 10px 13px;
-  }
 }

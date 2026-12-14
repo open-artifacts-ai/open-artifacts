@@ -111,6 +111,23 @@ try {
     encoding: "utf8",
   }).trim();
   assertBundledBusVersion(busVersion, packagedVersion);
+  // AI apps use the standalone runtime. Check it after signing, with no
+  // system Node, Electron flags or developer PATH.
+  const launcher = join(dirname(packagedBus), "node");
+  const launchEnv = { HOME: tmpBusHome, OA_BUS_HOME: tmpBusHome, PATH: "" };
+  const nodeArch = execFileSync(launcher, ["-p", "process.arch"], {
+    env: launchEnv,
+    encoding: "utf8",
+  }).trim();
+  if (nodeArch !== arch)
+    throw new Error(`Packaged Node runs as ${nodeArch}, expected ${arch}`);
+  assertBundledBusVersion(
+    execFileSync(launcher, [packagedBus, "--version"], {
+      env: launchEnv,
+      encoding: "utf8",
+    }),
+    packagedVersion,
+  );
   console.log(
     `[verify-packaged-mac] bundled oa-bus: ${busVersion} (app ${packagedVersion})`,
   );

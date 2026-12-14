@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
@@ -18,8 +18,11 @@ import {
   sep,
   win32,
 } from "node:path";
+import { isDeepStrictEqual as deepEqualJson } from "node:util";
+import { instanceSlug } from "@oa/bus-adapter-claude-code";
 import {
   assertNoPlaintextSecrets,
+  backupConnectorConfig,
   CONNECTOR_REGISTRY,
   type ConnectorCategory,
   type ConnectorDefinition,
@@ -31,10 +34,17 @@ import {
   SymlinkRefusedError,
   writeConnectorConfigAtomic,
 } from "@oa/desktop-core";
-import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
+import {
+  editServer,
+  mergeTomlMcpConfig,
+  parseServers,
+} from "./connector-config.ts";
 
-const SAFE_SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
-const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+export {
+  type MergeTomlMcpOptions,
+  mergeTomlMcpConfig,
+} from "./connector-config.ts";
+
 const MAX_CONFIG_READ_BYTES = 1024 * 1024;
 const RESTART_REQUIRED_CONNECTORS = new Set<ConnectorId>(["claude-desktop"]);
 
@@ -43,82 +53,10 @@ const MAC_APP_BUNDLES: Readonly<Partial<Record<ConnectorId, string>>> = {
   vscode: "Visual Studio Code.app",
   cursor: "Cursor.app",
   antigravity: "Antigravity.app",
+  codex: "Codex.app",
+  opencode: "OpenCode.app",
+  windsurf: "Windsurf.app",
 };
-
-/**
- * How one AI app spells a remote (URL) MCP server in its own config file.
- * `write` is null when the file cannot hold a URL server at all.
- */
-interface RemoteEntryRule {
-  readonly write: ((url: string) => Record<string, unknown>) | null;
-  /** An entry already in the file is one the app loads as a URL server. */
-  readonly loads: (entry: Record<string, unknown>) => boolean;
-}
-
-const hasUrl = (entry: Record<string, unknown>): boolean =>
-  typeof entry.url === "string";
-
-/**
- * Checked against the apps themselves (their CLIs and shipped code):
- * - Claude Desktop skips a URL entry ("need a command, not a URL").
- * - Claude Code skips a url that has no type; `claude mcp add --transport http`
- *   writes `{ type: "http", url }`.
- * - VS Code's schema is `{ type: "http", url }`; it also loads a bare url.
- * - Codex: `codex mcp add --url` writes `url = "..."`.
- * - Antigravity: `agy mcp add` writes `{ serverUrl }`; it also loads `url`.
- * Not checked against the app: Cursor, which gets the `{ url }` this project
- * already hands out for it (packages/shared/src/agent-clients.ts).
- */
-const REMOTE_ENTRY_RULES: Readonly<
-  Partial<Record<ConnectorId, RemoteEntryRule>>
-> = {
-  "claude-desktop": { write: null, loads: () => false },
-  "claude-code": {
-    write: (url) => ({ type: "http", url }),
-    loads: (entry) => hasUrl(entry) && entry.type === "http",
-  },
-  vscode: { write: (url) => ({ type: "http", url }), loads: hasUrl },
-  cursor: { write: (url) => ({ url }), loads: hasUrl },
-  codex: { write: (url) => ({ url }), loads: hasUrl },
-  antigravity: {
-    write: (url) => ({ serverUrl: url }),
-    loads: (entry) => typeof entry.serverUrl === "string" || hasUrl(entry),
-  },
-};
-
-/**
- * Turns the host's entry into the one this app's config file accepts. A
- * `{ url }` entry is the remote form and is respelled per app; an entry that
- * starts a command is the same in every app and passes through. Returns null
- * when the app's file cannot hold the entry.
- */
-function entryForConnector(
-  id: ConnectorId,
-  entry: Record<string, unknown>,
-): Record<string, unknown> | null {
-  const rule = REMOTE_ENTRY_RULES[id];
-  if (!rule || typeof entry.url !== "string" || entry.command !== undefined) {
-    return entry;
-  }
-  if (!rule.write) return null;
-  const { url, type: _type, serverUrl: _serverUrl, ...rest } = entry;
-  return { ...rule.write(url), ...rest };
-}
-
-/** The app would load this entry of its config file, not skip it. */
-function connectorLoadsEntry(id: ConnectorId, value: unknown): boolean {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const entry = value as Record<string, unknown>;
-  if (
-    entry.command !== undefined ||
-    entry.disabled === true ||
-    entry.enabled === false ||
-    (entry.type !== undefined && entry.type !== "http")
-  )
-    return false;
-  const rule = REMOTE_ENTRY_RULES[id];
-  return rule ? rule.loads(entry) : hasUrl(entry);
-}
 
 // Recognize only the CLI's actual Pages proxy, never an adapter (mcp
 // codex), memory server, arbitrary script, or a command with extra flags.
@@ -127,7 +65,7 @@ export function proxyTarget(
   entry: Record<string, unknown>,
   opts: DetectConnectorsOptions,
 ) {
-  const { command, args, env } = entry;
+  const { command, args, env } = normalized(entry);
   if (
     typeof command !== "string" ||
     !Array.isArray(args) ||
@@ -175,13 +113,19 @@ export function proxyTarget(
   const bin = path.join(home, "bin");
   let tail = args;
   if (
-    same(command, path.join(bin, windows ? "node.exe" : "node")) &&
-    same(args[0], path.join(bin, "dist", "index.js"))
+    (same(
+      command,
+      path.join(home, "runtime", "desktop", windows ? "node.exe" : "node"),
+    ) &&
+      same(args[0], path.join(home, "runtime", "desktop", "oa-bus.mjs"))) ||
+    (same(command, path.join(bin, windows ? "node.exe" : "node")) &&
+      same(args[0], path.join(bin, "dist", "index.js")))
   )
     tail = args.slice(1);
   else if (
     !["oa-bus", ...(windows ? ["oa-bus.exe", "oa-bus.cmd"] : [])].some(
       (name) =>
+        (path.isAbsolute(command) && same(path.basename(command), name)) ||
         same(command, name) ||
         same(command, path.join(bin, name)) ||
         same(command, path.join(opts.env.homeDir, ".local", "bin", name)),
@@ -204,39 +148,53 @@ export function proxyTarget(
     return target.origin;
 }
 
-// A fresh Desktop enrollment can authenticate all six local stdio clients
-// through the same pinned runtime. No machine secret goes into client files.
-export function bundledProxy(id: ConnectorId, base: Record<string, unknown>) {
-  if (id === "claude-desktop") return base;
+// Every local client uses the same pinned, machine-authenticated proxy.
+// OpenCode stores the executable and its arguments in one array.
+export function bundledProxy(
+  id: ConnectorId,
+  base: Record<string, unknown>,
+): Record<string, unknown> {
+  const env = {
+    ...(base.env as object),
+    ...(id === "claude-desktop" ? {} : { OA_DESKTOP_CLIENT: id }),
+  };
+  if (id === "opencode")
+    return {
+      type: "local",
+      command: [base.command, ...(base.args as string[])],
+      environment: env,
+    };
   return {
     ...base,
     ...(id === "claude-code" || id === "vscode" ? { type: "stdio" } : {}),
-    env: { ...(base.env as object), OA_DESKTOP_CLIENT: id },
+    env,
   };
 }
 
-// A Desktop enrollment can serve new apps and reconnect its own proxies.
-// Existing HTTP clients keep their own OAuth transport.
 export function setupEntry(
   id: ConnectorId,
-  item: DetectedConnector | undefined,
   opts: DetectConnectorsOptions,
-  enrolledByDesktop: boolean,
   attempt: string,
 ) {
-  const useProxy =
-    id === "claude-desktop" ||
-    (enrolledByDesktop &&
-      (item?.status === "installed" || item?.desktopManaged));
-  return withAttempt(
-    useProxy && opts.desktopEntry
-      ? bundledProxy(id, opts.desktopEntry)
-      : { url: opts.mcpUrl },
-    attempt,
-  );
+  if (!opts.desktopEntry)
+    throw new Error("The Desktop launcher is unavailable.");
+  return withAttempt(bundledProxy(id, opts.desktopEntry), attempt);
+}
+
+function normalized(entry: Record<string, unknown>): Record<string, unknown> {
+  if (entry.type === "local" && Array.isArray(entry.command))
+    return {
+      ...entry,
+      type: "stdio",
+      command: entry.command[0],
+      args: entry.command.slice(1),
+      env: entry.environment,
+    };
+  return entry;
 }
 
 function setupMarker(entry: Record<string, unknown>) {
+  entry = normalized(entry);
   const remote = entry?.serverUrl ?? entry?.url;
   const candidate =
     entry?.command !== undefined
@@ -258,7 +216,7 @@ function isDesktopProxy(
   entry: Record<string, unknown>,
   opts: Pick<DetectConnectorsOptions, "platform" | "env" | "desktopEntry">,
 ) {
-  const { command, args } = entry;
+  const { command, args } = normalized(entry);
   if (typeof command !== "string" || !Array.isArray(args)) return false;
   const [script, , , , origin] = args;
   if (
@@ -268,6 +226,27 @@ function isDesktopProxy(
   )
     return false;
   const current = opts.desktopEntry;
+  if (
+    current &&
+    Array.isArray(current.args) &&
+    deepEqualJson(
+      entry,
+      withAttempt(
+        bundledProxy(id, {
+          ...current,
+          args: [
+            current.args[0],
+            "mcp",
+            "open-artifacts",
+            "--instance",
+            origin,
+          ],
+        }),
+        setupMarker(entry),
+      ),
+    )
+  )
+    return true;
   const windows = (opts.platform ?? process.platform) === "win32";
   const path = windows ? win32 : posix;
   if (
@@ -310,63 +289,132 @@ function isDesktopProxy(
   );
 }
 
-function matchingSetup(
+const SERVER = "open-artifacts";
+const BUS = "oa_bus";
+type Entry = Record<string, unknown>;
+// A CLI-installed oa_bus is shared by all workspaces. Leave it and its
+// hook ownership alone. Never execute it to test the workspace proxy.
+function cliAdapter(
   id: ConnectorId,
-  entry: Record<string, unknown>,
+  value: unknown,
   opts: DetectConnectorsOptions,
 ) {
-  const marker = setupMarker(entry);
-  const expectedUrl = marker
-    ? `${opts.mcpUrl}?oa_setup=${marker}`
-    : opts.mcpUrl;
-  const proxy =
-    entry?.command !== undefined ? proxyTarget(entry, opts) : undefined;
-  const matches = proxy
-    ? (proxy === "primary" ? opts.primaryOrigin : proxy) ===
-      new URL(opts.mcpUrl).origin
-    : entry?.command !== undefined
-      ? !!opts.desktopEntry &&
-        deepEqualJson(
-          entry,
-          withAttempt(bundledProxy(id, opts.desktopEntry), marker),
-        )
-      : connectorLoadsEntry(id, entry) &&
-        (entry.serverUrl ?? entry.url) === expectedUrl &&
-        (entry.url === undefined || entry.url === expectedUrl) &&
-        entry.headers === undefined &&
-        entry.http_headers === undefined &&
-        entry.env_http_headers === undefined &&
-        entry.token === undefined &&
-        entry.auth === undefined &&
-        entry.authorization === undefined &&
-        entry.bearer_token_env_var === undefined;
-  return matches ? { marker, proxy } : undefined;
+  if (!value || typeof value !== "object") return false;
+  const entry = normalized(value as Entry);
+  const { args, command, env } = entry;
+  if (
+    !Array.isArray(args) ||
+    typeof command !== "string" ||
+    entry.disabled === true ||
+    entry.enabled === false ||
+    args.at(-2) !== "mcp" ||
+    args.at(-1) !== (id === "claude-code" ? "claude" : id)
+  )
+    return false;
+  const path = (opts.platform ?? process.platform) === "win32" ? win32 : posix;
+  const home = path.join(opts.env.homeDir, ".oa-bus");
+  if (
+    env &&
+    (typeof env !== "object" ||
+      ("OA_BUS_HOME" in env && env.OA_BUS_HOME !== home))
+  )
+    return false;
+  return (
+    (args.length === 2 &&
+      /^oa-bus(?:\.exe|\.cmd)?$/i.test(path.basename(command))) ||
+    (args.length === 3 &&
+      command ===
+        path.join(home, "bin", path === win32 ? "node.exe" : "node") &&
+      args[0] === path.join(home, "bin", "dist", "index.js"))
+  );
 }
 
-// Show only the host of a recognizable OA connection. Never send config
-// values, credentials, query strings or arbitrary command arguments to chrome.
-function otherWorkspaceHost(
-  entry: Record<string, unknown>,
+function workspaceEntries(
+  id: ConnectorId,
+  servers: Entry,
   opts: DetectConnectorsOptions,
 ) {
-  const proxy =
-    entry?.command !== undefined ? proxyTarget(entry, opts) : undefined;
-  const raw =
-    proxy === "primary"
-      ? opts.primaryOrigin
-      : (proxy ?? entry?.serverUrl ?? entry?.url);
-  if (typeof raw !== "string") return;
-  const url = URL.parse(raw);
-  if (
-    !url ||
-    !["http:", "https:"].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    (!proxy && url.pathname !== "/mcp") ||
-    url.origin === new URL(opts.mcpUrl).origin
-  )
-    return;
-  return url.host;
+  const origin = new URL(opts.mcpUrl).origin;
+  const matches: {
+    name: string;
+    marker?: string;
+    managed: boolean;
+    exact: boolean;
+    stamp: string;
+  }[] = [];
+  let sibling: string | undefined;
+  for (const [name, value] of Object.entries(servers)) {
+    if (
+      name === BUS ||
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value)
+    )
+      continue;
+    const entry = value as Entry;
+    const marker = setupMarker(entry);
+    const managed = isDesktopProxy(id, entry, opts);
+    const proxy = managed
+      ? (normalized(entry).args as string[])[4]
+      : proxyTarget(entry, opts);
+    const raw =
+      proxy === "primary"
+        ? opts.primaryOrigin
+        : (proxy ?? entry.serverUrl ?? entry.url);
+    if (typeof raw !== "string") continue;
+    const url = URL.parse(raw);
+    if (
+      !url ||
+      !["http:", "https:"].includes(url.protocol) ||
+      url.username ||
+      url.password
+    )
+      continue;
+    if (!proxy) {
+      // Only a bare workspace MCP endpoint or one of our old setup links.
+      // Never replace a custom command, credentials, or an arbitrary URL.
+      if (
+        entry.command !== undefined ||
+        url.pathname !== "/mcp" ||
+        url.hash ||
+        (url.search && (!marker || url.search !== `?oa_setup=${marker}`)) ||
+        (entry.url !== undefined && entry.url !== raw) ||
+        Object.keys(entry).some((k) => /headers|token|auth|secret/i.test(k))
+      )
+        continue;
+    }
+    if (url.origin !== origin) {
+      if (proxy || marker || name === SERVER || name.startsWith(`${SERVER}-`))
+        sibling ??= url.host;
+      continue;
+    }
+    const exact =
+      !!opts.desktopEntry &&
+      deepEqualJson(
+        entry,
+        withAttempt(bundledProxy(id, opts.desktopEntry), marker),
+      );
+    matches.push({
+      name,
+      marker,
+      managed,
+      exact,
+      stamp: createHash("sha256")
+        .update(JSON.stringify([name, entry]))
+        .digest("hex"),
+    });
+  }
+  const current =
+    matches.find((m) => m.exact) ??
+    matches.find((m) => m.managed) ??
+    matches[0];
+  const base = `${SERVER}-${instanceSlug(origin)}`;
+  let name = SERVER;
+  if (Object.hasOwn(servers, name)) {
+    name = base;
+    for (let i = 2; Object.hasOwn(servers, name); i++) name = `${base}-${i}`;
+  }
+  return { current, matches, sibling, name: current?.name ?? name };
 }
 
 export interface DetectedConnector {
@@ -377,6 +425,14 @@ export interface DetectedConnector {
   readonly detected: boolean;
   readonly attempt?: string;
   readonly desktopManaged?: true;
+  /** Main-only. Checked against the actual entry after enrollment. */
+  readonly stamp?: string;
+  readonly sharedAdapter?: boolean;
+  readonly exact?: boolean;
+  readonly error?: string;
+  readonly configured?: boolean;
+  readonly localVerified?: boolean;
+  readonly proof?: { artifactId?: string; delivered: boolean };
   readonly backup?: boolean;
   readonly status:
     | "settings_added"
@@ -402,16 +458,10 @@ export interface DetectConnectorsOptions {
   mcpUrl: string;
   // The bundled stdio proxy pinned to this instance.
   desktopEntry?: Record<string, unknown>;
-  liveClients?: ReadonlySet<string>;
+  harnessEntry?: (id: ConnectorId) => Entry | undefined;
   primaryOrigin?: string;
   applicationsDir?: string;
   installedAppPaths?: ReadonlySet<string>;
-}
-
-export interface MergeTomlMcpOptions {
-  remove?: boolean;
-  serverName: string;
-  entry: Record<string, unknown>;
 }
 
 export interface ConnectConnectorOptions {
@@ -419,20 +469,12 @@ export interface ConnectConnectorOptions {
   platform?: NodeJS.Platform;
   env: ConnectorPathEnv;
   serverName?: string;
-  /**
-   * The server to add. Pass `{ url }` for the workspace's remote `/mcp`
-   * endpoint: each app gets it in its own spelling, and an app whose file
-   * takes no URL server fails without a write.
-   */
+  /** Generated stdio launch. Local setup cannot silently downgrade to a URL. */
   entry: Record<string, unknown>;
   /** Initial setup must never replace a config added during registration. */
   onlyIfAbsent?: boolean;
-  // Check again may add a receipt marker, but never replace the transport.
-  upgrade?: {
-    options: DetectConnectorsOptions;
-    attempt: string;
-    previous?: string;
-  };
+  workspace?: DetectConnectorsOptions;
+  expectedStamp?: string;
   repair?: { digest: string; onBackup: (path: string) => void };
   verifyHandshake?: (
     id: ConnectorId,
@@ -461,882 +503,24 @@ export type ConnectConnectorResult =
       manualSnippet: string;
     };
 
-function deepEqualJson(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (
-    a === null ||
-    b === null ||
-    typeof a !== "object" ||
-    typeof b !== "object"
-  ) {
-    return false;
-  }
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
-      return false;
-    }
-    for (let i = 0; i < a.length; i++) {
-      if (!deepEqualJson(a[i], b[i])) return false;
-    }
-    return true;
-  }
-  const objA = a as Record<string, unknown>;
-  const objB = b as Record<string, unknown>;
-  const keysA = Object.keys(objA);
-  const keysB = Object.keys(objB);
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    if (!Object.hasOwn(objB, key)) return false;
-    if (!deepEqualJson(objA[key], objB[key])) return false;
-  }
-  return true;
-}
-
-function parseTomlHeaderSegments(rawHeader: string): string[] | null {
-  const segments: string[] = [];
-  let i = 0;
-  const len = rawHeader.length;
-  while (i < len) {
-    while (i < len && (rawHeader[i] === " " || rawHeader[i] === "\t")) i++;
-    if (i >= len) break;
-    const ch = rawHeader[i];
-    if (ch === '"') {
-      let out = "";
-      i++;
-      while (i < len && rawHeader[i] !== '"') {
-        if (rawHeader[i] === "\\" && i + 1 < len) {
-          i++;
-          out += rawHeader[i];
-        } else {
-          out += rawHeader[i];
-        }
-        i++;
-      }
-      if (i >= len) return null;
-      i++;
-      segments.push(out);
-    } else if (ch === "'") {
-      const end = rawHeader.indexOf("'", i + 1);
-      if (end === -1) return null;
-      segments.push(rawHeader.slice(i + 1, end));
-      i = end + 1;
-    } else {
-      const start = i;
-      while (
-        i < len &&
-        rawHeader[i] !== "." &&
-        rawHeader[i] !== " " &&
-        rawHeader[i] !== "\t"
-      ) {
-        i++;
-      }
-      if (i === start) return null;
-      segments.push(rawHeader.slice(start, i));
-    }
-    while (i < len && (rawHeader[i] === " " || rawHeader[i] === "\t")) i++;
-    if (i < len) {
-      if (rawHeader[i] !== ".") return null;
-      i++;
-    }
-  }
-  return segments.length > 0 ? segments : null;
-}
-
-function updateTomlMultilineState(
-  line: string,
-  state: '"""' | "'''" | null,
-): '"""' | "'''" | null {
-  let cur = state;
-  let i = 0;
-  while (i < line.length) {
-    if (cur === '"""') {
-      if (line[i] === "\\" && i + 1 < line.length) {
-        i += 2;
-        continue;
-      }
-      if (line.startsWith('"""', i)) {
-        cur = null;
-        i += 3;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    if (cur === "'''") {
-      if (line.startsWith("'''", i)) {
-        cur = null;
-        i += 3;
-        continue;
-      }
-      i++;
-      continue;
-    }
-    const ch = line[i];
-    if (ch === "#") break;
-    if (line.startsWith('"""', i)) {
-      cur = '"""';
-      i += 3;
-      continue;
-    }
-    if (line.startsWith("'''", i)) {
-      cur = "'''";
-      i += 3;
-      continue;
-    }
-    if (ch === '"') {
-      i++;
-      while (i < line.length && line[i] !== '"') {
-        if (line[i] === "\\" && i + 1 < line.length) i += 2;
-        else i++;
-      }
-      i++;
-      continue;
-    }
-    if (ch === "'") {
-      const end = line.indexOf("'", i + 1);
-      if (end === -1) break;
-      i = end + 1;
-      continue;
-    }
-    i++;
-  }
-  return cur;
-}
-
-function parseTomlHeaderLine(
-  line: string,
-): { isArrayTable: boolean; segments: string[] } | null {
-  const trimmed = line.trim();
-  if (!trimmed.startsWith("[")) return null;
-  const isArrayTable = trimmed.startsWith("[[");
-  const openLen = isArrayTable ? 2 : 1;
-  const closeToken = isArrayTable ? "]]" : "]";
-  let inDouble = false;
-  let inSingle = false;
-  let closeIdx = -1;
-  for (let i = openLen; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (inDouble) {
-      if (ch === "\\" && i + 1 < trimmed.length) {
-        i++;
-      } else if (ch === '"') {
-        inDouble = false;
-      }
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") inSingle = false;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      continue;
-    }
-    if (trimmed.startsWith(closeToken, i)) {
-      closeIdx = i;
-      break;
-    }
-  }
-  if (closeIdx === -1) return null;
-  const trailing = trimmed.slice(closeIdx + closeToken.length).trim();
-  if (trailing.length > 0 && !trailing.startsWith("#")) return null;
-  const inner = trimmed.slice(openLen, closeIdx);
-  const segments = parseTomlHeaderSegments(inner);
-  if (!segments) return null;
-  return { isArrayTable, segments };
-}
-
-/**
- * Merges a single `[mcp_servers.<serverName>]` table into an existing Codex `config.toml`
- * in place, preserving all `#` comments, whitespace, inline tables, unrelated tables, and
- * sibling MCP servers. Rejects corrupt TOML, prototype-polluting names, and plaintext secrets.
- */
-export function mergeTomlMcpConfig(
-  existingRaw: string | null,
-  opts: MergeTomlMcpOptions,
-): { nextRaw: string; changed: boolean } {
-  assertNoPlaintextSecrets(opts.entry);
-  if (
-    !SAFE_SERVER_NAME_RE.test(opts.serverName) ||
-    RESERVED_KEYS.has(opts.serverName)
-  ) {
-    throw new Error(`Invalid serverName: ${opts.serverName}`);
-  }
-
-  let root: Record<string, unknown>;
-  if (existingRaw === null || existingRaw.trim() === "") {
-    root = {};
-  } else {
-    let parsed: unknown;
-    try {
-      parsed = parseToml(existingRaw);
-    } catch {
-      throw new CorruptConfigError(
-        "Existing Codex connector config is not valid TOML",
-      );
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new CorruptConfigError(
-        "Existing Codex connector config root must be a TOML table",
-      );
-    }
-    root = { ...(parsed as Record<string, unknown>) };
-  }
-
-  const existingSection = root.mcp_servers;
-  if (
-    existingSection !== undefined &&
-    (existingSection === null ||
-      typeof existingSection !== "object" ||
-      Array.isArray(existingSection))
-  ) {
-    throw new CorruptConfigError(
-      'Existing "mcp_servers" section must be a TOML table',
-    );
-  }
-
-  const section: Record<string, unknown> = existingSection
-    ? { ...(existingSection as Record<string, unknown>) }
-    : {};
-  const previousEntry = Object.hasOwn(section, opts.serverName)
-    ? section[opts.serverName]
-    : undefined;
-
-  if (
-    !opts.remove &&
-    existingRaw !== null &&
-    previousEntry !== undefined &&
-    deepEqualJson(previousEntry, opts.entry)
-  ) {
-    return { nextRaw: existingRaw, changed: false };
-  }
-
-  const entryBlock = opts.remove
-    ? ""
-    : stringifyToml({
-        mcp_servers: { [opts.serverName]: opts.entry },
-      }).trim();
-
-  if (existingRaw === null || existingRaw.trim() === "") {
-    return { nextRaw: `${entryBlock}\n`, changed: true };
-  }
-
-  const eol = existingRaw.includes("\r\n") ? "\r\n" : "\n";
-  const normalizedBlock =
-    eol === "\r\n" ? entryBlock.replaceAll("\n", "\r\n") : entryBlock;
-  const lines = existingRaw.split(/\r?\n/);
-
-  interface HeaderInfo {
-    lineIdx: number;
-    isTarget: boolean;
-  }
-  const headers: HeaderInfo[] = [];
-  let mlState: '"""' | "'''" | null = null;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
-    if (mlState === null) {
-      const hdr = parseTomlHeaderLine(line);
-      if (hdr) {
-        const isTarget =
-          hdr.segments.length >= 2 &&
-          hdr.segments[0] === "mcp_servers" &&
-          hdr.segments[1] === opts.serverName;
-        headers.push({ lineIdx: i, isTarget });
-        continue;
-      }
-    }
-    mlState = updateTomlMultilineState(line, mlState);
-  }
-
-  const removeRanges: Array<{ start: number; end: number }> = [];
-  for (let h = 0; h < headers.length; h++) {
-    const cur = headers[h] as HeaderInfo;
-    if (!cur.isTarget) continue;
-    const nextHeaderLine =
-      h + 1 < headers.length
-        ? (headers[h + 1] as HeaderInfo).lineIdx
-        : lines.length;
-    // Preserve comment lines/blank lines immediately preceding the next unrelated table header.
-    let end = nextHeaderLine;
-    if (h + 1 < headers.length && !(headers[h + 1] as HeaderInfo).isTarget) {
-      while (end > cur.lineIdx + 1) {
-        const prev = (lines[end - 1] ?? "").trim();
-        if (prev === "" || prev.startsWith("#")) {
-          end--;
-        } else {
-          break;
-        }
-      }
-    }
-    removeRanges.push({ start: cur.lineIdx, end });
-  }
-
-  let nextRaw: string;
-  if (removeRanges.length > 0) {
-    const outLines: string[] = [];
-    const blockLines = normalizedBlock.split(eol);
-    let inserted = false;
-    let rangeIdx = 0;
-    for (let i = 0; i < lines.length; ) {
-      const r = removeRanges[rangeIdx];
-      if (r && i === r.start) {
-        if (!inserted && !opts.remove) {
-          outLines.push(...blockLines);
-          inserted = true;
-        }
-        i = r.end;
-        rangeIdx++;
-      } else {
-        outLines.push(lines[i] ?? "");
-        i++;
-      }
-    }
-    nextRaw = `${outLines.join(eol).trimEnd()}${eol}`;
-  } else {
-    const trimmed = existingRaw.trimEnd();
-    nextRaw = `${trimmed}${eol}${eol}${normalizedBlock}${eol}`;
-  }
-
-  // Re-parse patched TOML to guarantee comment-safe patching produced valid TOML with our exact entry.
-  let reparsed: Record<string, unknown>;
+function configFor(
+  id: ConnectorId,
+  platform: NodeJS.Platform,
+  env: ConnectorPathEnv,
+) {
+  const file = resolveConnectorConfigPath(id, platform, env);
+  if (id !== "opencode" || !file) return file;
   try {
-    reparsed = parseToml(nextRaw) as Record<string, unknown>;
-  } catch {
-    throw new CorruptConfigError(
-      "Could not safely patch Codex config.toml in place without losing structure",
-    );
-  }
-  const reparsedSection = reparsed.mcp_servers as
-    | Record<string, unknown>
-    | undefined;
-  if (opts.remove) {
-    delete section[opts.serverName];
-    const expected = { ...root, mcp_servers: section };
+    checkParents(file, env);
     if (
-      !deepEqualJson(
-        { ...reparsed, mcp_servers: reparsedSection ?? {} },
-        expected,
-      )
+      !lstatSync(file, { throwIfNoEntry: false }) &&
+      lstatSync(`${file}c`, { throwIfNoEntry: false })
     )
-      throw new CorruptConfigError(
-        "Could not remove just the Open Artifacts table",
-      );
-    return { nextRaw, changed: true };
-  }
-  if (
-    !reparsedSection ||
-    !Object.hasOwn(reparsedSection, opts.serverName) ||
-    !deepEqualJson(reparsedSection[opts.serverName], opts.entry)
-  ) {
-    throw new CorruptConfigError(
-      "Patched Codex config.toml did not match expected MCP server entry",
-    );
-  }
-
-  return { nextRaw, changed: existingRaw !== nextRaw };
-}
-
-function stripJsonc(raw: string): string {
-  let noComments = "";
-  let inString = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (inString) {
-      noComments += ch;
-      if (ch === "\\" && i + 1 < raw.length) {
-        noComments += raw[i + 1];
-        i++;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      noComments += ch;
-      continue;
-    }
-    if (ch === "/" && raw[i + 1] === "/") {
-      i += 2;
-      while (i < raw.length && raw[i] !== "\n") i++;
-      if (i < raw.length) noComments += "\n";
-      continue;
-    }
-    if (ch === "/" && raw[i + 1] === "*") {
-      const end = raw.indexOf("*/", i + 2);
-      if (end === -1) {
-        throw new CorruptConfigError(
-          "Existing connector config has an unterminated block comment",
-        );
-      }
-      i = end + 1;
-      continue;
-    }
-    noComments += ch;
-  }
-
-  let cleaned = "";
-  inString = false;
-  for (let i = 0; i < noComments.length; i++) {
-    const ch = noComments[i];
-    if (inString) {
-      cleaned += ch;
-      if (ch === "\\" && i + 1 < noComments.length) {
-        cleaned += noComments[i + 1];
-        i++;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-      cleaned += ch;
-      continue;
-    }
-    if (ch === ",") {
-      let j = i + 1;
-      while (j < noComments.length && /\s/.test(noComments[j] ?? "")) j++;
-      if (noComments[j] === "}" || noComments[j] === "]") {
-        continue;
-      }
-    }
-    cleaned += ch;
-  }
-  return cleaned;
-}
-
-interface JsoncPropSpan {
-  key: string;
-  keyStart: number;
-  keyEnd: number;
-  valueStart: number;
-  valueEnd: number;
-  valueNode: JsoncNode;
-  commaPos: number | null;
-}
-
-interface JsoncNode {
-  type: "object" | "array" | "other";
-  start: number;
-  end: number;
-  props?: JsoncPropSpan[];
-}
-
-function skipJsoncTrivia(src: string, start: number): number {
-  let i = start;
-  while (i < src.length) {
-    const ch = src[i];
-    if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
-      i++;
-      continue;
-    }
-    if (ch === "/" && src[i + 1] === "/") {
-      i += 2;
-      while (i < src.length && src[i] !== "\n") i++;
-      continue;
-    }
-    if (ch === "/" && src[i + 1] === "*") {
-      const end = src.indexOf("*/", i + 2);
-      if (end === -1) return -1;
-      i = end + 2;
-      continue;
-    }
-    break;
-  }
-  return i;
-}
-
-function scanJsoncString(
-  src: string,
-  start: number,
-): { value: string; end: number } | null {
-  if (src[start] !== '"') return null;
-  let i = start + 1;
-  while (i < src.length) {
-    const ch = src[i];
-    if (ch === "\\") {
-      i += 2;
-      continue;
-    }
-    if (ch === '"') {
-      try {
-        const value = JSON.parse(src.slice(start, i + 1)) as string;
-        return { value, end: i + 1 };
-      } catch {
-        return null;
-      }
-    }
-    i++;
-  }
-  return null;
-}
-
-function scanJsoncValue(src: string, start: number): JsoncNode | null {
-  const pos = skipJsoncTrivia(src, start);
-  if (pos < 0 || pos >= src.length) return null;
-  const ch = src[pos];
-  if (ch === "{") {
-    return scanJsoncObject(src, pos);
-  }
-  if (ch === "[") {
-    let i = skipJsoncTrivia(src, pos + 1);
-    if (i < 0) return null;
-    if (src[i] === "]") {
-      return { type: "array", start: pos, end: i + 1 };
-    }
-    while (i < src.length) {
-      const el = scanJsoncValue(src, i);
-      if (!el) return null;
-      i = skipJsoncTrivia(src, el.end);
-      if (i < 0) return null;
-      if (src[i] === ",") {
-        i = skipJsoncTrivia(src, i + 1);
-        if (i < 0) return null;
-        if (src[i] === "]") {
-          return { type: "array", start: pos, end: i + 1 };
-        }
-        continue;
-      }
-      if (src[i] === "]") {
-        return { type: "array", start: pos, end: i + 1 };
-      }
-      return null;
-    }
-    return null;
-  }
-  if (ch === '"') {
-    const str = scanJsoncString(src, pos);
-    if (!str) return null;
-    return { type: "other", start: pos, end: str.end };
-  }
-  let i = pos;
-  while (i < src.length && !/[\s,}\]/]/.test(src[i] ?? "")) {
-    i++;
-  }
-  if (i === pos) return null;
-  return { type: "other", start: pos, end: i };
-}
-
-function scanJsoncObject(src: string, start: number): JsoncNode | null {
-  if (src[start] !== "{") return null;
-  const props: JsoncPropSpan[] = [];
-  let i = skipJsoncTrivia(src, start + 1);
-  if (i < 0) return null;
-  if (src[i] === "}") {
-    return { type: "object", start, end: i + 1, props };
-  }
-  while (i < src.length) {
-    const keyStart = i;
-    const keyStr = scanJsoncString(src, i);
-    if (!keyStr) return null;
-    const keyEnd = keyStr.end;
-    i = skipJsoncTrivia(src, keyEnd);
-    if (i < 0 || src[i] !== ":") return null;
-    const valNode = scanJsoncValue(src, i + 1);
-    if (!valNode) return null;
-    i = skipJsoncTrivia(src, valNode.end);
-    if (i < 0) return null;
-    let commaPos: number | null = null;
-    if (src[i] === ",") {
-      commaPos = i;
-      i = skipJsoncTrivia(src, i + 1);
-      if (i < 0) return null;
-      props.push({
-        key: keyStr.value,
-        keyStart,
-        keyEnd,
-        valueStart: valNode.start,
-        valueEnd: valNode.end,
-        valueNode: valNode,
-        commaPos,
-      });
-      if (src[i] === "}") {
-        return { type: "object", start, end: i + 1, props };
-      }
-      continue;
-    }
-    props.push({
-      key: keyStr.value,
-      keyStart,
-      keyEnd,
-      valueStart: valNode.start,
-      valueEnd: valNode.end,
-      valueNode: valNode,
-      commaPos: null,
-    });
-    if (src[i] === "}") {
-      return { type: "object", start, end: i + 1, props };
-    }
-    return null;
-  }
-  return null;
-}
-
-function lineIndentAt(src: string, pos: number): string {
-  const lineStart = src.lastIndexOf("\n", Math.max(0, pos - 1)) + 1;
-  let i = lineStart;
-  while (i < src.length && (src[i] === " " || src[i] === "\t")) i++;
-  return src.slice(lineStart, i);
-}
-
-function formatIndentedJson(
-  value: unknown,
-  baseIndent: string,
-  eol: string,
-): string {
-  const raw = JSON.stringify(value, null, 2);
-  const lines = raw.split("\n");
-  return lines
-    .map((line, idx) => (idx === 0 ? line : `${baseIndent}${line}`))
-    .join(eol);
-}
-
-function mergeJsoncMcpConfigInPlace(
-  existingRaw: string | null,
-  opts: {
-    rootKey: "mcpServers" | "servers";
-    serverName: string;
-    entry: Record<string, unknown>;
-  },
-): { nextRaw: string; changed: boolean } {
-  assertNoPlaintextSecrets(opts.entry);
-  if (
-    !SAFE_SERVER_NAME_RE.test(opts.serverName) ||
-    RESERVED_KEYS.has(opts.serverName)
-  ) {
-    throw new Error(`Invalid serverName: ${opts.serverName}`);
-  }
-  if (existingRaw === null || existingRaw.trim() === "") {
-    return mergeJsonMcpConfig(null, opts);
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stripJsonc(existingRaw));
-  } catch (err) {
-    if (err instanceof CorruptConfigError) throw err;
-    throw new CorruptConfigError("Existing connector config is not valid JSON");
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new CorruptConfigError(
-      "Existing connector config root must be a JSON object",
-    );
-  }
-  const parsedRoot = parsed as Record<string, unknown>;
-  const existingSection = parsedRoot[opts.rootKey];
-  if (
-    existingSection !== undefined &&
-    (existingSection === null ||
-      typeof existingSection !== "object" ||
-      Array.isArray(existingSection))
-  ) {
-    throw new CorruptConfigError(
-      `Existing "${opts.rootKey}" field must be a JSON object`,
-    );
-  }
-  if (
-    existingSection &&
-    Object.hasOwn(existingSection, opts.serverName) &&
-    deepEqualJson(
-      (existingSection as Record<string, unknown>)[opts.serverName],
-      opts.entry,
-    )
-  ) {
-    return { nextRaw: existingRaw, changed: false };
-  }
-
-  const rootNode = scanJsoncValue(existingRaw, 0);
-  if (rootNode?.type !== "object" || !rootNode.props) {
-    throw new CorruptConfigError(
-      "Could not patch JSONC connector config in place without losing comments",
-    );
-  }
-
-  const eol = existingRaw.includes("\r\n") ? "\r\n" : "\n";
-  const rootProps = rootNode.props;
-  const sectionProp = rootProps.find((p) => p.key === opts.rootKey);
-  let nextRaw: string;
-
-  if (sectionProp) {
-    const secNode = sectionProp.valueNode;
-    if (secNode.type !== "object" || !secNode.props) {
-      throw new CorruptConfigError(
-        `Existing "${opts.rootKey}" field must be a JSON object`,
-      );
-    }
-    const secProps = secNode.props;
-    const existingServerProp = secProps.find((p) => p.key === opts.serverName);
-    if (existingServerProp) {
-      const propIndent = lineIndentAt(existingRaw, existingServerProp.keyStart);
-      const formatted = formatIndentedJson(opts.entry, propIndent, eol);
-      nextRaw =
-        existingRaw.slice(0, existingServerProp.valueStart) +
-        formatted +
-        existingRaw.slice(existingServerProp.valueEnd);
-    } else if (secProps.length > 0) {
-      const lastProp = secProps[secProps.length - 1] as JsoncPropSpan;
-      const isSingleLine = !existingRaw
-        .slice(secNode.start, secNode.end)
-        .includes("\n");
-      const entryIndent = isSingleLine
-        ? `${lineIndentAt(existingRaw, sectionProp.keyStart)}  `
-        : lineIndentAt(existingRaw, lastProp.keyStart);
-      const formatted = formatIndentedJson(opts.entry, entryIndent, eol);
-      if (lastProp.commaPos !== null) {
-        const insertAt = lastProp.commaPos + 1;
-        const insertion = isSingleLine
-          ? ` ${JSON.stringify(opts.serverName)}: ${formatted}`
-          : `${eol}${entryIndent}${JSON.stringify(opts.serverName)}: ${formatted},`;
-        nextRaw =
-          existingRaw.slice(0, insertAt) +
-          insertion +
-          existingRaw.slice(insertAt);
-      } else {
-        const insertAt = lastProp.valueEnd;
-        const insertion = isSingleLine
-          ? `, ${JSON.stringify(opts.serverName)}: ${formatted}`
-          : `,${eol}${entryIndent}${JSON.stringify(opts.serverName)}: ${formatted}`;
-        nextRaw =
-          existingRaw.slice(0, insertAt) +
-          insertion +
-          existingRaw.slice(insertAt);
-      }
-    } else {
-      const sectionIndent = lineIndentAt(existingRaw, sectionProp.keyStart);
-      const entryIndent = `${sectionIndent}  `;
-      const formatted = formatIndentedJson(opts.entry, entryIndent, eol);
-      const closePos = secNode.end - 1;
-      const insertion = `${eol}${entryIndent}${JSON.stringify(opts.serverName)}: ${formatted}${eol}${sectionIndent}`;
-      nextRaw =
-        existingRaw.slice(0, closePos) +
-        insertion +
-        existingRaw.slice(closePos);
-    }
-  } else {
-    const closePos = rootNode.end - 1;
-    const rootIndent = lineIndentAt(existingRaw, closePos);
-    const propIndent =
-      rootProps.length > 0
-        ? lineIndentAt(existingRaw, (rootProps[0] as JsoncPropSpan).keyStart)
-        : `${rootIndent}  `;
-    const formattedSection = formatIndentedJson(
-      { [opts.serverName]: opts.entry },
-      propIndent,
-      eol,
-    );
-    if (rootProps.length > 0) {
-      const lastRootProp = rootProps[rootProps.length - 1] as JsoncPropSpan;
-      if (lastRootProp.commaPos !== null) {
-        const insertAt = lastRootProp.commaPos + 1;
-        const insertion = `${eol}${propIndent}${JSON.stringify(opts.rootKey)}: ${formattedSection},`;
-        nextRaw =
-          existingRaw.slice(0, insertAt) +
-          insertion +
-          existingRaw.slice(insertAt);
-      } else {
-        const insertAt = lastRootProp.valueEnd;
-        const insertion = `,${eol}${propIndent}${JSON.stringify(opts.rootKey)}: ${formattedSection}`;
-        nextRaw =
-          existingRaw.slice(0, insertAt) +
-          insertion +
-          existingRaw.slice(insertAt);
-      }
-    } else {
-      const insertion = `${eol}${propIndent}${JSON.stringify(opts.rootKey)}: ${formattedSection}${eol}${rootIndent}`;
-      nextRaw =
-        existingRaw.slice(0, closePos) +
-        insertion +
-        existingRaw.slice(closePos);
-    }
-  }
-
-  let verifyParsed: Record<string, unknown>;
-  try {
-    verifyParsed = JSON.parse(stripJsonc(nextRaw)) as Record<string, unknown>;
+      return `${file}c`;
   } catch {
-    throw new CorruptConfigError(
-      "Could not safely patch JSONC connector config in place",
-    );
+    /* The caller checks the path again before use. */
   }
-  const verifySection = verifyParsed[opts.rootKey] as
-    | Record<string, unknown>
-    | undefined;
-  if (
-    !verifySection ||
-    !Object.hasOwn(verifySection, opts.serverName) ||
-    !deepEqualJson(verifySection[opts.serverName], opts.entry)
-  ) {
-    throw new CorruptConfigError(
-      "Patched JSONC connector config did not match expected MCP server entry",
-    );
-  }
-
-  return { nextRaw, changed: existingRaw !== nextRaw };
-}
-
-const SERVER = "open-artifacts";
-
-function parseServers(def: ConnectorDefinition, raw: string) {
-  const toml = def.configFormat === "toml";
-  const key = toml
-    ? "mcp_servers"
-    : def.configFormat === "json-servers"
-      ? "servers"
-      : "mcpServers";
-  const root = toml ? parseToml(raw) : JSON.parse(stripJsonc(raw));
-  if (!root || typeof root !== "object" || Array.isArray(root))
-    throw new CorruptConfigError("Invalid root");
-  const servers = root[key];
-  if (
-    servers !== undefined &&
-    (!servers || typeof servers !== "object" || Array.isArray(servers))
-  )
-    throw new CorruptConfigError("Invalid servers");
-  if (!toml) {
-    const sections = scanJsoncValue(raw, 0)?.props?.filter(
-      (p) => p.key === key,
-    );
-    if (
-      !sections ||
-      sections.length > 1 ||
-      (sections[0]?.valueNode.props?.filter((p) => p.key === SERVER).length ??
-        0) > 1
-    )
-      throw new CorruptConfigError("Ambiguous config");
-  }
-  return { root, key, servers: (servers ?? {}) as Record<string, unknown> };
-}
-
-function removeEntry(def: ConnectorDefinition, raw: string) {
-  const { root, key, servers } = parseServers(def, raw);
-  if (!Object.hasOwn(servers, SERVER)) return raw;
-  if (def.configFormat === "toml")
-    return mergeTomlMcpConfig(raw, {
-      serverName: SERVER,
-      entry: {},
-      remove: true,
-    }).nextRaw;
-  const props = scanJsoncValue(raw, 0)?.props?.find((p) => p.key === key)
-    ?.valueNode.props;
-  const i = props?.findIndex((p) => p.key === SERVER) ?? -1;
-  const prop = props?.[i];
-  if (!prop) throw new CorruptConfigError("Ambiguous entry");
-  const previousComma = props?.[i - 1]?.commaPos;
-  let prefix = raw.slice(0, prop.keyStart);
-  if (prop.commaPos === null && previousComma != null)
-    prefix = prefix.slice(0, previousComma) + prefix.slice(previousComma + 1);
-  const next =
-    prefix +
-    raw.slice(prop.commaPos === null ? prop.valueEnd : prop.commaPos + 1);
-  delete servers[SERVER];
-  if (!deepEqualJson(parseServers(def, next).root, root))
-    throw new CorruptConfigError("Unsafe edit");
-  return next;
+  return file;
 }
 
 // The root comes from Electron, never from IPC. Check each component even
@@ -1378,7 +562,7 @@ function commitConfig(
   writeConnectorConfigAtomic(path, nextRaw, {
     expectedRaw,
     onBackupVerified,
-    backupSuffix: `.oa-backup-${Date.now()}-${randomBytes(6).toString("hex")}`,
+    backupSuffix: ".oa-backup.orig",
   });
 }
 
@@ -1444,6 +628,31 @@ function readRegularConfigNoFollow(configPath: string): string | null {
   }
 }
 
+export function adapterFiles(env: ConnectorPathEnv, active: () => boolean) {
+  const read = (path: string) => {
+    if (!active()) throw new Error("Workspace changed.");
+    checkParents(path, env);
+    return readRegularConfigNoFollow(path);
+  };
+  return {
+    check: (path: string) => {
+      read(path);
+    },
+    backup: (path: string) => {
+      const before = read(path);
+      if (before === null) return;
+      if ((lstatSync(path).mode & 0o222) === 0)
+        throw new Error("Check write access to this app’s settings.");
+      backupConnectorConfig(path, before);
+    },
+    edit: (path: string, update: (raw: string) => string) => {
+      const before = read(path);
+      const next = update(before ?? "");
+      if (next !== (before ?? "")) commitConfig(path, env, before, next);
+    },
+  };
+}
+
 function findConnectorDef(id: ConnectorId): ConnectorDefinition {
   const def = CONNECTOR_REGISTRY.find((c) => c.id === id);
   if (!def) throw new Error(`Unknown connectorId: ${id}`);
@@ -1459,6 +668,8 @@ function buildManualSnippet(
   if (def.configFormat === "toml") {
     return mergeTomlMcpConfig(null, { serverName, entry }).nextRaw;
   }
+  if (def.configFormat === "json-opencode")
+    return editServer(def, null, serverName, entry);
   const rootKey =
     def.configFormat === "json-servers" ? "servers" : "mcpServers";
   return mergeJsonMcpConfig(null, { rootKey, serverName, entry }).nextRaw;
@@ -1478,8 +689,7 @@ export function connectorClipboardText(
     }).nextRaw;
   const def = findConnectorDef(id);
   if (def.configFormat === "remote-mcp") return url;
-  const entry =
-    id === "claude-desktop" ? desktopEntry : entryForConnector(id, { url });
+  const entry = desktopEntry ? bundledProxy(id, desktopEntry) : undefined;
   if (!entry) throw new Error("Copy unavailable");
   return buildManualSnippet(def, SERVER, entry);
 }
@@ -1494,7 +704,7 @@ export function detectConnectors(
   const appSet = opts.installedAppPaths;
 
   return CONNECTOR_REGISTRY.map((def) => {
-    const configPath = resolveConnectorConfigPath(def.id, platform, opts.env);
+    const configPath = configFor(def.id, platform, opts.env);
     if (def.configFormat === "remote-mcp") {
       return {
         id: def.id,
@@ -1539,6 +749,9 @@ export function detectConnectors(
     let attempt: string | undefined;
     let workspaceHost: string | undefined;
     let desktopManaged = false;
+    let stamp: string | undefined;
+    let exact: boolean | undefined;
+    let sharedAdapter = false;
     let damaged = false;
     let status: DetectedConnector["status"] = installed
       ? "installed"
@@ -1549,29 +762,23 @@ export function detectConnectors(
         const raw = readRegularConfigNoFollow(configPath);
         if (raw !== null) {
           damaged = (lstatSync(configPath).mode & 0o222) !== 0;
-          const { servers } = parseServers(def, raw);
+          const servers = parseServers(def, raw);
           damaged = false;
           status = "installed";
-          if (Object.hasOwn(servers, SERVER)) {
-            const entry = servers[SERVER] as Record<string, unknown>;
-            const match = matchingSetup(def.id, entry, opts);
-            attempt = match?.marker;
-            if (entry?.command !== undefined)
-              desktopManaged = isDesktopProxy(def.id, entry, opts);
-            if (!match) {
-              status = "needs_reconnect";
-              workspaceHost = otherWorkspaceHost(entry, opts);
-            } else if (
-              !attempt &&
-              (match.proxy || def.id === "claude-code") &&
-              opts.liveClients?.has(def.id)
-            )
-              status = "connected";
-            else
-              status =
-                def.id === "claude-desktop" && attempt
-                  ? "restart_needed"
-                  : "settings_added";
+          sharedAdapter = cliAdapter(def.id, servers[BUS], opts);
+          const { current, sibling } = workspaceEntries(def.id, servers, opts);
+          workspaceHost = sibling;
+          if (current) {
+            attempt = current.marker;
+            desktopManaged = current.managed;
+            stamp = current.stamp;
+            const harness = opts.harnessEntry?.(def.id);
+            exact =
+              current.exact &&
+              (!harness ||
+                sharedAdapter ||
+                deepEqualJson(servers[BUS], harness));
+            status = "settings_added";
           }
         }
       }
@@ -1584,6 +791,8 @@ export function detectConnectors(
       category: def.category,
       detected: status !== "not_installed",
       ...(attempt ? { attempt } : {}),
+      ...(stamp ? { stamp, exact } : {}),
+      ...(sharedAdapter ? { sharedAdapter } : {}),
       ...(workspaceHost ? { workspaceHost } : {}),
       ...(desktopManaged ? { desktopManaged: true as const } : {}),
       status,
@@ -1598,23 +807,24 @@ export async function disconnectConnector(
   workspace?: DetectConnectorsOptions,
 ): Promise<ConnectConnectorResult> {
   const def = findConnectorDef(id);
-  const configPath = resolveConnectorConfigPath(
-    id,
-    opts.platform ?? process.platform,
-    opts.env,
-  );
+  const configPath = configFor(id, opts.platform ?? process.platform, opts.env);
   try {
     if (!configPath) throw new Error("Unsupported connector");
     checkParents(configPath, opts.env);
     const raw = readRegularConfigNoFollow(configPath);
-    if (raw !== null && workspace) {
-      const entry = parseServers(def, raw).servers[SERVER] as
-        | Record<string, unknown>
-        | undefined;
-      if (entry !== undefined && !matchingSetup(id, entry, workspace))
-        throw new Error("Config changed");
+    let next = raw;
+    if (raw !== null) {
+      const servers = parseServers(def, raw);
+      if (workspace) {
+        const { matches, sibling } = workspaceEntries(id, servers, workspace);
+        if (!matches.length) throw new Error("Config changed");
+        for (const match of matches) next = editServer(def, next, match.name);
+        const harness = workspace.harnessEntry?.(id);
+        if (harness && !sibling && deepEqualJson(servers[BUS], harness))
+          next = editServer(def, next, BUS);
+      } else if (Object.hasOwn(servers, SERVER))
+        next = editServer(def, raw, SERVER);
     }
-    const next = raw === null ? null : removeEntry(def, raw);
     if (next !== null && next !== raw)
       commitConfig(configPath, opts.env, raw, next);
     return {
@@ -1636,17 +846,22 @@ export async function disconnectConnector(
   }
 }
 
-/** Verify the written config. The AI app performs its own OAuth at next use. */
+/** Merge and read back the exact launch entry before any process starts. */
 export async function connectConnector(
   id: ConnectorId,
   opts: ConnectConnectorOptions,
 ): Promise<ConnectConnectorResult> {
   const platform = opts.platform ?? process.platform;
-  const serverName = opts.serverName ?? "open-artifacts";
+  let serverName = opts.serverName ?? "open-artifacts";
   const def = findConnectorDef(id);
-  const configPath = resolveConnectorConfigPath(id, platform, opts.env);
-  let entry = entryForConnector(id, opts.entry);
-  if (entry === null) {
+  const configPath = configFor(id, platform, opts.env);
+  const entry = opts.entry;
+  if (
+    def.configFormat !== "remote-mcp" &&
+    (typeof normalized(entry).command !== "string" ||
+      entry.url !== undefined ||
+      entry.serverUrl !== undefined)
+  ) {
     // Nothing is written, so there is no file to name and no config to copy.
     assertNoPlaintextSecrets(opts.entry);
     return {
@@ -1671,6 +886,7 @@ export async function connectConnector(
     };
   }
 
+  let busEntry: Entry | undefined = opts.workspace?.harnessEntry?.(id);
   let changed = false;
   let written: string | null = null;
   let existingRaw: string | null = null;
@@ -1693,70 +909,45 @@ export async function connectConnector(
     )
       throw new Error("Config changed");
     const source = opts.repair ? null : existingRaw;
-    if (source !== null) {
-      const current = parseServers(def, source).servers[serverName] as
-        | Record<string, unknown>
-        | undefined;
+    const servers = source === null ? {} : parseServers(def, source);
+    if (opts.workspace) {
+      const scan = workspaceEntries(id, servers, opts.workspace);
+      if (scan.current?.stamp !== opts.expectedStamp)
+        throw new Error("Config changed");
+      serverName = scan.name;
+    } else {
+      const current = servers[serverName] as Entry | undefined;
       if (opts.onlyIfAbsent && current !== undefined)
         throw new Error("Config changed");
-      // Guard the bytes we actually merge, including edits made while a
-      // receipt was being registered. Never replace a user's stdio command.
-      if (opts.upgrade) {
-        const { options, attempt, previous } = opts.upgrade;
-        const match = current && matchingSetup(id, current, options);
-        if (!current || !match || match.marker !== previous)
-          throw new Error("Config changed");
-        // Preserve the exact command, arguments and all app-specific options.
-        // Never include these bytes in a fallback snippet or an IPC reply.
-        if (current.command !== undefined) {
-          entry = withAttempt(current, attempt);
-          if (match.proxy && id !== "claude-desktop")
-            entry.env = { ...(entry.env as object), OA_DESKTOP_CLIENT: id };
-        } else {
-          const url = `${options.mcpUrl}?oa_setup=${attempt}`;
-          entry = {
-            ...current,
-            ...(current.url !== undefined ? { url } : {}),
-            ...(current.serverUrl !== undefined ? { serverUrl: url } : {}),
-          };
-        }
-        assertNoPlaintextSecrets(entry);
-      } else if (
+      if (
         current?.command !== undefined &&
         !deepEqualJson(current, entry) &&
         !isDesktopProxy(id, current, opts)
-      ) {
-        throw new Error("Existing command");
-      }
-    }
-    if (source === null && opts.upgrade) throw new Error("Config changed");
-    const merged =
-      def.configFormat === "toml"
-        ? mergeTomlMcpConfig(source, { serverName, entry })
-        : mergeJsoncMcpConfigInPlace(source, {
-            rootKey:
-              def.configFormat === "json-servers" ? "servers" : "mcpServers",
-            serverName,
-            entry,
-          });
-    if (
-      opts.repair &&
-      !deepEqualJson(
-        parseServers(def, merged.nextRaw).servers[serverName],
-        entry,
       )
+        throw new Error("Existing command");
+    }
+    let nextRaw = editServer(def, source, serverName, entry);
+    if (
+      busEntry &&
+      opts.workspace &&
+      cliAdapter(id, servers[BUS], opts.workspace)
     )
-      throw new Error("Invalid replacement");
-    changed = merged.changed;
+      busEntry = servers[BUS] as Entry;
+    else if (busEntry) {
+      if (Object.hasOwn(servers, BUS) && !deepEqualJson(servers[BUS], busEntry))
+        throw new Error("Bus collision");
+      nextRaw = editServer(def, nextRaw, BUS, busEntry);
+    }
+    changed = source !== nextRaw;
     if (changed || existingRaw === null) {
       commitConfig(
         configPath,
         opts.env,
         existingRaw,
-        merged.nextRaw,
+        nextRaw,
         opts.repair?.onBackup,
       );
-      written = merged.nextRaw;
+      written = nextRaw;
     }
   } catch (err) {
     return {
@@ -1768,13 +959,17 @@ export async function connectConnector(
         ? reviewDamage(id, opts) !== opts.repair.digest
           ? "changed"
           : "copyfail"
-        : err instanceof Error &&
-            (err.message === "Read-only" ||
-              ["EACCES", "EPERM", "EROFS"].includes(
-                (err as NodeJS.ErrnoException).code ?? "",
-              ))
-          ? "Config is read-only."
-          : "Failed to update config",
+        : err instanceof Error && err.message === "Bus collision"
+          ? "The oa_bus name is in use by another command. Check this app’s MCP settings."
+          : err instanceof Error && err.message === "Config changed"
+            ? "The config changed. Refresh and retry."
+            : err instanceof Error &&
+                (err.message === "Read-only" ||
+                  ["EACCES", "EPERM", "EROFS"].includes(
+                    (err as NodeJS.ErrnoException).code ?? "",
+                  ))
+              ? "Config is read-only."
+              : "Failed to update config",
       manualSnippet,
     };
   }
@@ -1784,7 +979,8 @@ export async function connectConnector(
     const raw = readRegularConfigNoFollow(configPath);
     if (
       raw === null ||
-      !deepEqualJson(parseServers(def, raw).servers[serverName], entry)
+      !deepEqualJson(parseServers(def, raw)[serverName], entry) ||
+      (busEntry && !deepEqualJson(parseServers(def, raw)[BUS], busEntry))
     )
       throw new Error("Config verification failed");
   } catch {
@@ -1821,11 +1017,20 @@ export async function connectConnector(
     };
   }
 
-  // A missing reply never undoes a successful write. The client may
-  // not even be open yet. Detection checks the same receipt on relaunch.
-  const verified = await opts
-    .verifyHandshake?.(id, configPath)
-    .catch(() => null);
+  // Keep the entry on failure so a transient network failure can be retried.
+  const verified = await opts.verifyHandshake?.(id, configPath).catch(() => ({
+    ok: false as const,
+    error: "Could not start the MCP helper.",
+  }));
+  if (verified && !verified.ok)
+    return {
+      ok: false,
+      id,
+      status: "failed",
+      configPath,
+      error: verified.error,
+      manualSnippet: "",
+    };
   return {
     ok: true,
     id,
@@ -1841,8 +1046,14 @@ export async function connectConnector(
 
 export function withAttempt(entry: Record<string, unknown>, attempt?: string) {
   if (!attempt) return entry;
-  if (typeof entry.url === "string")
-    return { ...entry, url: `${entry.url}?oa_setup=${attempt}` };
+  if (entry.type === "local" && Array.isArray(entry.command))
+    return {
+      ...entry,
+      environment: {
+        ...(entry.environment as object),
+        OA_DESKTOP_SETUP: attempt,
+      },
+    };
   return {
     ...entry,
     env: { ...(entry.env as object), OA_DESKTOP_SETUP: attempt },
@@ -1864,11 +1075,7 @@ export function reviewDamage(
   opts: Pick<ConnectConnectorOptions, "platform" | "env">,
 ) {
   try {
-    const path = resolveConnectorConfigPath(
-      id,
-      opts.platform ?? process.platform,
-      opts.env,
-    );
+    const path = configFor(id, opts.platform ?? process.platform, opts.env);
     if (!path) return;
     checkParents(path, opts.env);
     const raw = readRegularConfigNoFollow(path);
