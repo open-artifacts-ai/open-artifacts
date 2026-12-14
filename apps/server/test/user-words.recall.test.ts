@@ -101,11 +101,11 @@ afterEach(async () => {
     .run();
 });
 
-const pub = async () =>
+const pub = async (member = owner.member) =>
   (
     await publish(
       E,
-      owner.member,
+      member,
       {
         title: "doc",
         format: "html",
@@ -1441,72 +1441,68 @@ describe("cron wiring", () => {
 });
 
 describe("recall and Memory pages (#1217)", () => {
-  // A sealed hit and a visible control say the same words; the token must find
-  // only the control, before ranking and pagination, in either mode.
-  async function pair() {
-    const root = await createSealedFolder(E, owner.userId, null, "Memory");
-    const sealed = await createSealedPage(E, owner.member, root.id, {
+  // Use a fresh user per mode. Earlier tests have matching words whose
+  // tied vector scores would make the control's rank depend on random IDs.
+  async function pair(user: U) {
+    const root = await createSealedFolder(E, user.userId, null, "Memory");
+    const sealed = await createSealedPage(E, user.member, root.id, {
       title: "Memory",
       format: "markdown",
       content: "private rules",
       comments: "everyone",
     } as never);
-    const control = await pub();
+    const control = await pub(user.member);
     const words = "bandaids on top of bandaids";
-    await say(owner, sealed.id, words);
-    await say(owner, control, words);
+    await say(user, sealed.id, words);
+    const visible = [
+      await say(user, control, words),
+      await say(user, control, "more bandaids"),
+    ];
     await drain();
-    return { sealed: sealed.id, control };
+    return { sealed: sealed.id, control, visible };
   }
   const pages = (r: Found) =>
     r.entries.map((e) => (e as Entry & { url: string }).url);
 
   it("hybrid: the token's meaning and keyword candidates leave the sealed hit out; the session keeps it", async () => {
-    const { sealed, control } = await pair();
-    const via = await find(await client(owner), { q: "bandaids" });
+    const user = await mk("rc-memory-hybrid");
+    const { sealed, control, visible } = await pair(user);
+    const c = await client(user);
+    const via = await find(c, { q: "bandaids" });
     expect(via.recall).toBe("hybrid");
     expect(pages(via).some((u) => u.includes(sealed))).toBe(false);
     expect(pages(via).some((u) => u.includes(control))).toBe(true);
-    const byMeaning = await find(await client(owner), { q: "patching things" });
+    const q = "patching things";
+    const byMeaning = await find(c, { q });
     expect(byMeaning.recall).toBe("hybrid");
     expect(pages(byMeaning).some((u) => u.includes(sealed))).toBe(false);
-    expect(pages(byMeaning).some((u) => u.includes(control))).toBe(true);
-    // Page one hit at a time: the sealed row never takes a slot or a cursor.
-    const seen: string[] = [];
-    let cursor: string | undefined;
-    for (let n = 0; n < 12; n++) {
-      const p = await find(await client(owner), {
-        q: "patching things",
-        limit: 1,
-        ...(cursor ? { cursor } : {}),
-      });
-      seen.push(...pages(p));
-      if (!p.nextCursor) break;
-      cursor = p.nextCursor;
-    }
-    expect(seen.some((u) => u.includes(control))).toBe(true);
-    expect(seen.some((u) => u.includes(sealed))).toBe(false);
-    // Control: the session service (no flag) finds both.
-    const open = await listUserDecisions(
-      bound(),
-      callerOf(owner.member),
-      null,
-      {
-        q: "patching things",
-      } as never,
+    expect(byMeaning.entries.map((e) => e.commentId).sort()).toEqual(
+      visible.sort(),
     );
+    // Two visible hits mean exactly two full pages and one cursor.
+    const first = await find(c, { q, limit: 1 });
+    expect(first.entries).toEqual(byMeaning.entries.slice(0, 1));
+    expect(first.nextCursor).toBeTruthy();
+    const last = await find(c, { q, limit: 1, cursor: first.nextCursor });
+    expect(last.entries).toEqual(byMeaning.entries.slice(1));
+    expect(last.nextCursor).toBeNull();
+    // Control: the session service (no flag) finds both.
+    const open = await listUserDecisions(bound(), callerOf(user.member), null, {
+      q,
+    });
     const urls = open.entries.map((e) => e.url);
     expect(urls.some((u) => u.includes(sealed))).toBe(true);
     expect(urls.some((u) => u.includes(control))).toBe(true);
   });
 
   it("keyword only: the same", async () => {
-    const { sealed, control } = await pair();
-    const via = await find(await client(owner, E), { q: "bandaids" });
+    const user = await mk("rc-memory-keyword");
+    const { sealed, control } = await pair(user);
+    const via = await find(await client(user, E), { q: "bandaids" });
     expect(via.recall).toBe("keyword");
     expect(pages(via).some((u) => u.includes(sealed))).toBe(false);
     expect(pages(via).some((u) => u.includes(control))).toBe(true);
-    const open = await listUserDecisions(E, callerOf(owner.member), null, {
+    const open = await listUserDecisions(E, callerOf(user.member), null, {
       q: "bandaids",
     } as never);
     expect(open.entries.some((e) => e.url.includes(sealed))).toBe(true);
