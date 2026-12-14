@@ -11336,9 +11336,12 @@ export function postCutoffGrantDemandStatement(
   ) insert into settings(key,value)
     select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured
     union all select 'gateway_revoked:'||?1,cast(?3 as text) from captured where 1
-    on conflict(key) do update set value=case
-      when excluded.key='gateway_revoked:'||?1 then cast(max(cast(settings.value as integer),cast(excluded.value as integer)) as text)
-      else settings.value end`).bind(input.userId, input.purpose, Date.now());
+    on conflict(key) do update set value=cast(max(cast(settings.value as integer),cast(excluded.value as integer)) as text)
+      where excluded.key='gateway_revoked:'||?1`).bind(
+    input.userId,
+    input.purpose,
+    Date.now(),
+  );
 }
 
 /** Exact existing outbox consumer: a restored tuple is never old-cutoff authority. */

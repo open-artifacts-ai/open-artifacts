@@ -4999,7 +4999,7 @@ it("matches canonical post-cutoff SQL eligibility and retains a repeated guest t
         purpose,
       }).run();
       expect(result.meta.changes).toBe(
-        grantCleanupCutoffAllowed(state, purpose) ? 1 : 0,
+        grantCleanupCutoffAllowed(state, purpose) ? 2 : 0,
       );
       if (grantCleanupCutoffAllowed(state, purpose))
         expect(
@@ -5009,7 +5009,7 @@ it("matches canonical post-cutoff SQL eligibility and retains a repeated guest t
               purpose,
             }).run()
           ).meta.changes,
-        ).toBe(0);
+        ).toBe(1); // gateway fence only: the exact existing demand is not rewritten
     }
   }
 });
@@ -5169,7 +5169,7 @@ it("reuses a positive completion receipt for the same still-eligible guest cutof
     .first();
   // This is the actual companion again on the unchanged eligible row, not
   // a forged historical tuple or new authority. It fences until receipt readback.
-  expect((await capture().run()).meta.changes).toBe(1);
+  expect((await capture().run()).meta.changes).toBe(2);
   expect(await step()).toMatchObject({ demandComplete: true });
   expect(
     await f.e.DB.prepare("select value from settings where key=?")

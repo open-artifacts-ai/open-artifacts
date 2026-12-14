@@ -30,12 +30,13 @@ import {
   memberIndexTick,
   RATE_BACKOFF_MS,
 } from "../src/services/member-index.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import {
-  eraseMember,
-  SYSTEM_ACTOR,
-  setUserStatus,
-} from "../src/services/members.js";
-import { direct, TEST_BROKER_KEY } from "./auth-helpers.js";
+  direct,
+  completeErasedCutoffFixture as eraseMember,
+  completeStatusCutoffFixture as setUserStatus,
+  TEST_BROKER_KEY,
+} from "./auth-helpers.js";
 
 // The contract's D2 vectors.
 const KEY = "IRI5Pzvbop5idcv9rGoGKkGX0HlmE_XiMORK6dB0H74";

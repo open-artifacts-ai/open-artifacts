@@ -23,7 +23,10 @@ import {
   reconcileUserWords,
 } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
-import { runMaintenance } from "../src/services/maintenance.js";
+import {
+  type MaintenanceReport,
+  runMaintenance,
+} from "../src/services/maintenance.js";
 import { indexVersionOrThrow } from "../src/services/search.js";
 import {
   embedUserWords,
@@ -50,7 +53,48 @@ const tag = newId().slice(0, 6).toLowerCase();
 const ai = fakeAi();
 const index = fakeVectorize();
 const base = () => MEMORY_ENV({ PLAN: "paid", FEATURES: "spaces" }) as Env;
-const bound = () => withRecall(base(), ai, index);
+const recallFrames: MaintenanceReport[] = [];
+const bound = () => {
+  const raw = withRecall(base(), ai, index);
+  const ns = raw.DIRECTORY_SYNC;
+  if (!ns) throw new Error("missing real maintenance binding");
+  // Per-call AI/Vectorize stand-ins cannot cross a real DO binding. Execute
+  // only these closed child bodies against the fixture's own bindings; each
+  // body still owns its real physical ledger. Other RPCs keep the real stub.
+  const DIRECTORY_SYNC = new Proxy(ns, {
+    get(target, key) {
+      if (key === "get")
+        return (...args: Parameters<typeof ns.get>) => {
+          const stub = target.get(...args);
+          return new Proxy(stub, {
+            get(child, method) {
+              if (method === "maintenance")
+                return async (
+                  ...input: Parameters<typeof child.maintenance>
+                ) => {
+                  const request = input[0];
+                  if (
+                    request.job === "recall-reconcile" ||
+                    request.job === "words" ||
+                    request.job === "memory-embed"
+                  ) {
+                    const report = await runMaintenance(raw, request);
+                    recallFrames.push(report);
+                    return report;
+                  }
+                  return child.maintenance(...input);
+                };
+              const value = Reflect.get(child, method, child);
+              return typeof value === "function" ? value.bind(child) : value;
+            },
+          });
+        };
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { ...raw, DIRECTORY_SYNC };
+};
 const unbound = () => base();
 
 const clients: Client[] = [];
@@ -120,6 +164,7 @@ describe("#4452 memory_search hybrid recall", () => {
     const id = await save(c, "Rollout policy", "toggle it on in staging first");
     await save(c, "Spice rack", "saffron and paprika");
     expect(index.store.has(`m:${id}`)).toBe(false);
+    recallFrames.length = 0;
     const ctx = createExecutionContext();
     await scheduled(
       { cron: RECOVERY_CRON, scheduledTime: Date.UTC(2026, 0, 6, 12) },
@@ -127,6 +172,21 @@ describe("#4452 memory_search hybrid recall", () => {
       ctx,
     );
     await waitOnExecutionContext(ctx);
+    expect(recallFrames.map((r) => r.boundary)).toEqual([
+      "recall-reconcile",
+      "words",
+      "memory-embed",
+    ]);
+    expect(new Set(recallFrames.map((r) => r.invocation)).size).toBe(3);
+    expect(
+      recallFrames.every(
+        (r) =>
+          r.complete &&
+          r.held === 0 &&
+          r.census.rejected === 0 &&
+          r.census.statements <= 47,
+      ),
+    ).toBe(true);
     const out = await search(c, { q: "activate everywhere" });
     expect(out.recall).toBe("hybrid");
     expect(ids(out)).toEqual([id]);
