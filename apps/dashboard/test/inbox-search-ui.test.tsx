@@ -826,6 +826,127 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     );
   });
 
+  it("withdraws empty feedback immediately through the debounce and pending request", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { searchCalls } = setupMock({
+      onSearch: async (url) => {
+        if (url.searchParams.get("q") === "other") await pending;
+        return HttpResponse.json(makeSearchResponse(url, []));
+      },
+    });
+    mount("/inbox?q=nonexistent");
+    await screen.findByRole("heading", {
+      name: 'No inbox items match "nonexistent"',
+    });
+    const requested = () =>
+      searchCalls.some(
+        (url) =>
+          url.searchParams.get("q") === "other" &&
+          url.searchParams.get("limit") !== "1",
+      );
+    const expectPending = () => {
+      expect(document.querySelector("[data-inbox-empty]")).toBeNull();
+      expect(document.querySelector("[data-inbox-stream]")).toHaveAttribute(
+        "aria-busy",
+        "true",
+      );
+      expect(
+        document.querySelector("[data-inbox-search-spinner]"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Searching inbox...")).toBeVisible();
+    };
+    try {
+      fireEvent.change(
+        screen.getByRole("combobox", { name: "Search inbox query" }),
+        { target: { value: "other" } },
+      );
+      expect(requested()).toBe(false);
+      expectPending();
+      await waitFor(() => expect(requested()).toBe(true));
+      expectPending();
+    } finally {
+      release();
+    }
+    await screen.findByRole("heading", {
+      name: 'No inbox items match "other"',
+    });
+    expect(document.querySelector("[data-inbox-loading]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await screen.findByRole("heading", { name: "Nothing is waiting on you." });
+    expect(document.querySelector("[data-inbox-empty]")).toHaveTextContent(
+      /^Nothing is waiting on you\.$/,
+    );
+    expect(screen.getByRole("tab", { name: /Updates/ })).toHaveTextContent("2");
+    expect(document.querySelector("[data-inbox-stream]")).not.toHaveAttribute(
+      "aria-busy",
+    );
+  });
+
+  it("hides settled empty feedback while the same query refetches", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let refreshing = false;
+    setupMock({
+      onSearch: async (url) => {
+        if (refreshing) await pending;
+        return HttpResponse.json(
+          makeSearchResponse(url, refreshing ? [LIVE_ASK_1] : []),
+        );
+      },
+    });
+    mount("/inbox");
+    await screen.findByText("Nothing is waiting on you.");
+    refreshing = true;
+    try {
+      void lastClient.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
+      await screen.findByText("Searching inbox...");
+      expect(document.querySelector("[data-inbox-empty]")).toBeNull();
+    } finally {
+      release();
+    }
+    await screen.findByRole("link", { name: /Approve production deploy/ });
+  });
+
+  it("switches tabs through skeleton rows without borrowing results or empty feedback", async () => {
+    let pending = Promise.resolve();
+    setupMock({
+      onSearch: async (url) => {
+        const scope = url.searchParams.get("scope") ?? "needs_you";
+        if (url.searchParams.get("limit") !== "1") await pending;
+        return HttpResponse.json(
+          makeSearchResponse(url, scope === "needs_you" ? [LIVE_ASK_1] : []),
+        );
+      },
+    });
+    mount("/inbox");
+    await screen.findByRole("link", { name: /Approve production deploy/ });
+    for (const [name, title] of [
+      [/Updates/, "You’re all caught up."],
+      [/Decisions/, "No decisions yet."],
+    ] as const) {
+      let release = () => {};
+      pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        fireEvent.click(screen.getByRole("tab", { name }));
+        await screen.findByText("Loading inbox...");
+        expect(document.querySelectorAll(".oa-ib-skel-row")).toHaveLength(5);
+        expect(
+          document.querySelector("[data-inbox-search-row], [data-inbox-empty]"),
+        ).toBeNull();
+      } finally {
+        release();
+      }
+      await screen.findByRole("heading", { name: title });
+    }
+  });
+
   it("renders zero-search-matches with Clear filters and API error state with Try again", async () => {
     setupMock({ searchV2: true });
     const router = mount("/inbox?q=nonexistent");
@@ -1421,7 +1542,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     });
   });
 
-  it("clamps ?page=2 back to page 1 when total is 0 and keeps Previous disabled", async () => {
+  it("clamps ?page=2 back to page 1 when total is 0 and replaces pagination with the settled summary", async () => {
     setupMock({
       searchV2: true,
       onSearch: (url) => {
@@ -1442,12 +1563,9 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       expect(router.state.location.searchStr).not.toContain("page=2"),
     );
     await screen.findByText(/No inbox items match/);
-    expect(document.querySelector("[data-inbox-page-label]")).toHaveTextContent(
-      "0 of 0",
-    );
-    expect(
-      screen.getByRole("button", { name: "Previous page" }),
-    ).toBeDisabled();
+    expect(screen.getByText("0 results")).toBeVisible();
+    expect(screen.getByText("Settled")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Previous page" })).toBeNull();
   });
 
   it("uses flat single-column v3 layout: no nested rail, one Decisions tab, contextual Save filter, and ? shortcuts popover", async () => {
