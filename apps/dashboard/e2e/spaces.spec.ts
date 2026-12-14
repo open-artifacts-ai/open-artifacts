@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { DEFAULT_RUNTIME_FLAGS, type Me, R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { getResponse } from "msw";
 
 const AXE = createRequire(import.meta.url).resolve("axe-core/axe.min.js", {
@@ -32,6 +32,8 @@ const noOverflow = async (page: Page) => {
   );
   expect(over, "horizontal overflow px").toBeLessThanOrEqual(0);
 };
+const longRoot = "W".repeat(80);
+const longFolder = "M".repeat(80);
 const eng = "SpEngNpQrSt2uVwX";
 const exec = "SpExcNpQrSt3uVwX";
 const shared = (page: Page) =>
@@ -39,7 +41,7 @@ const shared = (page: Page) =>
 
 async function paid(
   page: Page,
-  scene: "empty" | "twin" | "viewer" | "retry" | "normal" = "normal",
+  scene: "empty" | "twin" | "viewer" | "retry" | "long" | "normal" = "normal",
 ) {
   const handlers = createHandlers({
     hosted: true,
@@ -72,12 +74,27 @@ async function paid(
       me.instance.hosted = true;
       me.instance.plan = "paid";
       me.instance.features = ["spaces"];
+      if (scene === "long")
+        me.spaces = me.spaces?.map((s) =>
+          s.id === eng ? { ...s, name: longRoot, publicLinks: false } : s,
+        );
       if (scene === "empty") me.spaces = [];
       if (scene === "twin")
         me.spaces = me.spaces?.map((s) => ({ ...s, name: "Research Notes" }));
       if (scene === "viewer")
         me.spaces = me.spaces?.map((s) => ({ ...s, myRole: "viewer" }));
       return route.fulfill({ json: me });
+    }
+    if (
+      scene === "long" &&
+      response?.ok &&
+      url.pathname === R.folders &&
+      req.method() === "GET"
+    ) {
+      const folders = await response.json();
+      for (const f of folders.items)
+        if (f.id === "FldQ4Launch00001") f.name = longFolder;
+      return route.fulfill({ json: folders });
     }
     return route.fulfill({
       status: response?.status ?? 404,
@@ -132,6 +149,128 @@ for (const scene of ["normal", "empty"] as const) {
       ]);
     }
   });
+}
+
+async function fits(el: Locator) {
+  await expect(el).toBeVisible();
+  expect(
+    await el.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      return Math.max(
+        0,
+        -rect.left,
+        rect.right - innerWidth,
+        node.scrollWidth - node.clientWidth,
+      );
+    }),
+    el.toString(),
+  ).toBe(0);
+}
+
+async function selectLongName(page: Page, field: string, name: string) {
+  const trigger = page.getByRole("combobox", { name: field, exact: true });
+  await trigger.click();
+  const list = page.getByRole("listbox");
+  const option = list.getByRole("option", { name, exact: true });
+  await expect(option).toBeVisible();
+  await fits(list);
+  await fits(option);
+  await expect(option.getByText(name, { exact: true })).toHaveCSS(
+    "text-overflow",
+    "ellipsis",
+  );
+  await option.click();
+  await expect(trigger.getByText(name, { exact: true })).toHaveCSS(
+    "text-overflow",
+    "ellipsis",
+  );
+  await fits(trigger);
+}
+
+for (const width of [390, 1280]) {
+  for (const colorScheme of ["light", "dark"] as const) {
+    test.describe(`80-character folders at ${width}px in ${colorScheme}`, () => {
+      test.use({
+        viewport: { width, height: 844 },
+        colorScheme,
+        reducedMotion: "reduce",
+      });
+      test.beforeEach(async ({ page }) => {
+        await paid(page, "long");
+        await page.goto("/?mock=off");
+      });
+
+      test("Upload keeps both pickers and help inside the dialog", async ({
+        page,
+      }) => {
+        await page.getByTestId("upload-files").setInputFiles({
+          name: "draft.md",
+          mimeType: "text/markdown",
+          buffer: Buffer.from("# Draft"),
+        });
+        const dialog = page.getByRole("dialog", { name: "Create artifact" });
+        await selectLongName(page, "Folder", longFolder);
+        await fits(dialog.getByText(`Inherits access from ${longFolder}.`));
+        await selectLongName(page, "Top-level folder", longRoot);
+        await fits(
+          dialog.getByText(`People in ${longRoot} get access by their role.`),
+        );
+        await fits(
+          dialog.getByRole("combobox", { name: "Folder", exact: true }),
+        );
+        await fits(dialog);
+        await fits(dialog.getByRole("button", { name: "Create", exact: true }));
+      });
+
+      test("Copy keeps the selected root and submit button inside the dialog", async ({
+        page,
+      }) => {
+        await page.getByRole("link", { name: "Q4 report" }).first().click();
+        await page.getByRole("button", { name: "More actions" }).click();
+        await page.getByRole("menuitem", { name: "Make a copy" }).click();
+        await selectLongName(page, "Folder", longRoot);
+        const dialog = page.getByRole("dialog", { name: "Make a copy" });
+        await fits(dialog);
+        await fits(dialog.getByRole("button", { name: "Make a copy" }));
+      });
+
+      test("Move keeps the role, impact and actions inside the dialog", async ({
+        page,
+      }) => {
+        await page.getByRole("link", { name: "Q4 report" }).first().click();
+        if (width > 600)
+          await page
+            .getByRole("button", { name: /^(Version: |v\d+, )/ })
+            .click();
+        else {
+          await page.getByRole("button", { name: "More actions" }).click();
+          await page.getByRole("menuitem", { name: "Versions" }).click();
+        }
+        await page.getByRole("tab", { name: "Details" }).click();
+        await page.getByRole("button", { name: "Move", exact: true }).click();
+        const dialog = page.getByRole("dialog", {
+          name: 'Move "Q4 report" to',
+        });
+        await fits(dialog);
+        await fits(dialog.getByText("Manager", { exact: true }));
+        await expect(dialog.getByText(longRoot, { exact: true })).toHaveCSS(
+          "text-overflow",
+          "ellipsis",
+        );
+        await dialog.getByRole("radio", { name: longRoot }).check();
+        await fits(dialog.getByText(/get access by their role/));
+        await fits(dialog);
+        const move = dialog.getByRole("button", { name: "Move", exact: true });
+        await fits(move);
+        await move.click();
+        const confirm = page.getByRole("alertdialog");
+        await fits(confirm);
+        await fits(
+          confirm.getByRole("button", { name: "Move and turn off link" }),
+        );
+      });
+    });
+  }
 }
 
 test("saved settings link drops stale selection and opens Library", async ({

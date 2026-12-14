@@ -137,7 +137,7 @@ export function CopyDialog({
     >
       <form
         id={formId}
-        className="grid gap-[var(--oa-space-4)]"
+        className="grid min-w-0 gap-[var(--oa-space-4)]"
         onSubmit={(e) => void handleSubmit(e)}
       >
         <div className="grid gap-1.5">

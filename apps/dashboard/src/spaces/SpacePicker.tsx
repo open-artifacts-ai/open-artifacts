@@ -41,7 +41,7 @@ export function SpacePicker({
       ? "Only you can see it until you share it or move it to a shared folder."
       : "People in this shared folder get access by their role.");
   return (
-    <div>
+    <div className="min-w-0">
       <span
         id={`${id}-label`}
         className="up-entry-label mb-1 block text-[length:var(--oa-text-sm)] font-medium"
@@ -52,11 +52,14 @@ export function SpacePicker({
         <SelectTrigger
           aria-labelledby={`${id}-label`}
           size={size}
-          className="w-full text-[length:var(--oa-text-sm)]"
+          className="w-full min-w-0 text-[length:var(--oa-text-sm)] *:data-[slot=select-value]:min-w-0"
         >
           <SelectValue placeholder="Choose a folder" />
         </SelectTrigger>
-        <SelectContent position="popper">
+        <SelectContent
+          position="popper"
+          className="w-[var(--radix-select-trigger-width)] max-w-[var(--radix-select-trigger-width)] [&_[data-radix-select-viewport]]:min-w-0"
+        >
           {personal && (
             <SelectItem
               value={personalSpaceId}
@@ -72,9 +75,14 @@ export function SpacePicker({
                 <SelectItem
                   key={s.id}
                   value={s.id}
-                  className="text-[length:var(--oa-text-sm)]"
+                  className="text-[length:var(--oa-text-sm)] *:[span]:last:min-w-0"
                 >
-                  {sharedSpaceName(s.name)}
+                  <span
+                    className="min-w-0 truncate"
+                    title={sharedSpaceName(s.name)}
+                  >
+                    {sharedSpaceName(s.name)}
+                  </span>
                 </SelectItem>
               ))}
             </SelectGroup>
@@ -83,7 +91,7 @@ export function SpacePicker({
       </Select>
       <small
         id={`${id}-help`}
-        className="up-help mt-1.5 block text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]"
+        className="up-help mt-1.5 block text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)] [overflow-wrap:anywhere]"
       >
         {helpText}
       </small>

@@ -104,16 +104,16 @@ export function MoveDialog({
           </>
         }
       >
-        <div className="grid gap-[var(--oa-space-3)]">
+        <div className="grid min-w-0 gap-[var(--oa-space-3)] [overflow-wrap:anywhere]">
           {targets.length > 0 && (
-            <fieldset className="grid gap-[2px] border-0 p-0">
+            <fieldset className="grid min-w-0 gap-[2px] border-0 p-0">
               <legend className="px-[var(--oa-space-2)] py-1.5 text-[length:var(--oa-text-xs)] font-medium text-muted-foreground">
                 Shared folders
               </legend>
               {targets.map((s) => (
                 <label
                   key={s.id}
-                  className="flex cursor-pointer items-center gap-[var(--oa-space-2)] rounded-md px-[var(--oa-space-2)] py-[var(--oa-space-2)] hover:bg-[var(--oa-surface-2)] has-[:checked]:bg-[var(--oa-surface-2)]"
+                  className="flex min-w-0 cursor-pointer items-center gap-[var(--oa-space-2)] rounded-md px-[var(--oa-space-2)] py-[var(--oa-space-2)] hover:bg-[var(--oa-surface-2)] has-[:checked]:bg-[var(--oa-surface-2)]"
                 >
                   <input
                     type="radio"
@@ -125,10 +125,13 @@ export function MoveDialog({
                       move.reset();
                     }}
                   />
-                  <span className="flex-1 font-medium">
+                  <span
+                    className="min-w-0 flex-1 truncate font-medium"
+                    title={sharedSpaceName(s.name)}
+                  >
                     {sharedSpaceName(s.name)}
                   </span>
-                  <span className="text-[length:var(--oa-text-xs)] text-muted-foreground">
+                  <span className="shrink-0 text-[length:var(--oa-text-xs)] text-muted-foreground">
                     {ROLE[s.myRole]}
                   </span>
                 </label>
