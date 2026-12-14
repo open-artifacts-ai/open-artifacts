@@ -56,16 +56,14 @@ it("Upload lists Personal before the shared folders you can publish to", async (
   ).toEqual(["Personal", "Engineering"]); // Exec (viewer) is hidden
 });
 
-it("omits the shared group when every shared folder is read-only", async () => {
+it("hides the top-level picker when every shared folder is read-only", async () => {
   mountHosted("/", true, (me) => ({
     ...me,
     spaces: me.spaces?.map((space) => ({ ...space, myRole: "viewer" })),
   }));
-  await openUpload();
-  fireEvent.click(await space());
-  const list = within(await screen.findByRole("listbox"));
-  expect(list.getByRole("option")).toHaveTextContent("Personal");
-  expect(list.queryByText("Shared folders")).toBeNull();
+  const dialog = within(await openUpload());
+  expect(dialog.queryByText("Top-level folder")).toBeNull();
+  expect(dialog.queryByText(/Only you can see it/)).toBeNull();
 });
 
 it("the helper follows the selection: Personal, then a space", async () => {
@@ -109,10 +107,10 @@ it("inside a space you can publish to, it's preselected and sent as spaceId", as
 
 it("Personal sends no spaceId (the server's default)", async () => {
   const seen = calls("POST");
-  mountHosted("/");
-  await openUpload();
-  await space();
-  fireEvent.click(screen.getByRole("button", { name: "Create" }));
+  mountHosted("/", true, (me) => ({ ...me, spaces: [] }));
+  const dialog = within(await openUpload());
+  expect(dialog.queryByText("Top-level folder")).toBeNull();
+  fireEvent.click(dialog.getByRole("button", { name: "Create" }));
   await waitFor(() =>
     expect(
       seen.find((c) => c.path === "/api/v1/artifacts")?.body,

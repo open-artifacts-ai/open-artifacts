@@ -86,6 +86,13 @@ it("self-hosted: no Move, even for the owner", async () => {
   expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
 });
 
+it("hosted without shared roots hides the Folder row and Move", async () => {
+  mountHosted(details(LANDING), true, (me) => ({ ...me, spaces: [] }));
+  await screen.findByRole("button", { name: "Delete artifact" });
+  expect(screen.queryByText("Folder", { selector: "dt" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Move" })).toBeNull();
+});
+
 it("hosted: the panel shows the space, and Move when there's somewhere to go", async () => {
   mountHosted(details(LANDING));
   expect(await screen.findByRole("button", { name: "Move" })).toBeVisible();

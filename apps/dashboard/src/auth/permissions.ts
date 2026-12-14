@@ -102,6 +102,12 @@ export function artifactPermissions(
   };
 }
 
+/** Legacy shared roots the caller can see, including read-only memberships. */
+export const sharedRoots = ({ features, spaces, personalSpaceId }: Hosted) =>
+  features.includes("spaces")
+    ? spaces.filter((s) => s.kind === "shared" && s.id !== personalSpaceId)
+    : [];
+
 /** Whether the caller may publish into a space: never when capped (guest, restricted). */
 export const canPublishTo = (
   s: { kind: SpaceKind; myRole: SpaceRole | null },
