@@ -167,8 +167,12 @@ describe("wrangler.staging.jsonc env.staging", () => {
     // Spec: 30 writes per minute per anonymous IP.
     expect(rl.simple).toEqual({ limit: 30, period: 60 });
   });
-  it("has the 2-minute recovery cron (O1 / #3885, runs daily slot too)", () => {
+  it("schedules recovery every two minutes in staging and self-hosted setup (#3885, #4452)", () => {
     expect(env.triggers.crons).toContain("*/2 * * * *");
+    const tpl = JSON.parse(
+      readFileSync(join(root, "apps/server/wrangler.template.jsonc"), "utf8"),
+    );
+    expect(tpl.triggers.crons).toEqual(["*/2 * * * *"]);
   });
   it("has the expected vars and no secrets", () => {
     const { ACCESS_CLIENT_ID, ...vars } = env.vars;

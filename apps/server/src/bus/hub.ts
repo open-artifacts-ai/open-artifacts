@@ -6804,7 +6804,7 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /**
-   * #1889: the current bus name of each agent identity in `identityIds`, from
+   * #1889: current name and namespace for each identity in `identityIds`, from
    * this member's own hub only (an id of another member's agent is not here,
    * so it returns nothing). Includes holding intervals for dated authorship.
    * A purged session can have intervals without a current name. At most
@@ -6817,29 +6817,29 @@ export class BusHub extends DurableObject<Env> {
     ].slice(0, NAMES_OF_MAX);
     if (ids.length === 0) return [];
     const rows = this.ctx.storage.sql
-      .exec<{ identityId: string; name: string }>(
-        `select identity_id as identityId, name from agents
+      .exec<{ identityId: string; name: string; namespace: string }>(
+        `select identity_id as identityId, name, namespace from agents
          where org_id = ? and identity_id in (${ids.map(() => "?").join(",")})
          order by live desc, updated_at desc, rowid desc`,
         OWNER_ORG_ID,
         ...ids,
       )
       .toArray();
-    const names = new Map<string, string>();
+    const agents = new Map<string, AgentNameRow>();
     for (const row of rows)
-      if (!names.has(row.identityId)) names.set(row.identityId, row.name);
+      if (!agents.has(row.identityId)) agents.set(row.identityId, row);
     const out: AgentNameRow[] = [];
     for (const identityId of ids) {
-      const name = names.get(identityId);
+      const agent = agents.get(identityId);
       const intervals = roleIntervals(
         this.ctx.storage.sql,
         OWNER_ORG_ID,
         identityId,
       );
-      if (name || intervals.length)
+      if (agent || intervals.length)
         out.push({
           identityId,
-          ...(name && { name }),
+          ...agent,
           ...(intervals.length && { intervals }),
         });
     }

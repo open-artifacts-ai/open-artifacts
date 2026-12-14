@@ -141,6 +141,8 @@ export interface ElectronModuleLike {
   ) => {
     loadURL(url: string): Promise<void>;
     minimize(): void;
+    isMinimized(): boolean;
+    restore(): void;
     maximize(): void;
     unmaximize(): void;
     isMaximized(): boolean;
@@ -209,6 +211,12 @@ export interface ElectronModuleLike {
     ): void;
   };
   dialog: {
+    showMessageBox(opts: {
+      type: "info";
+      message: string;
+      detail: string;
+      buttons: string[];
+    }): Promise<unknown>;
     showOpenDialog(opts: {
       properties: readonly string[];
       title?: string;
@@ -483,15 +491,37 @@ export async function bootElectronDesktop(
   }
 
   let activeDeepLinkHandler: ((deepLinkUrl: string) => void) | null = null;
+  let startupLink: string | undefined;
+  let receiveLink: ((url: string) => void) | undefined;
+  let focusWindow: (() => void) | undefined;
+  const isProtocolLink = (arg: unknown): arg is string =>
+    typeof arg === "string" &&
+    arg.toLowerCase().startsWith(`${DEEP_LINK_SCHEME}//`);
   const routeDeepLink = (url: string): void => {
-    if (!url.startsWith(`${DEEP_LINK_SCHEME}//`)) return;
-    activeDeepLinkHandler?.(url);
+    if (/^open-artifacts:\/\/auth\/callback(?:[?#]|$)/i.test(url)) {
+      // OAuth callbacks belong only to the current sign-in attempt.
+      focusWindow?.();
+      activeDeepLinkHandler?.(url);
+    } else if (receiveLink) {
+      receiveLink(url);
+    } else {
+      startupLink = url;
+    }
   };
 
+  // macOS may deliver open-url before ready. Windows and Linux pass the
+  // protocol URL in argv both at launch and when another instance starts.
   app.on("open-url", (event, url) => {
     (event as { preventDefault?: () => void })?.preventDefault?.();
-    if (typeof url === "string") routeDeepLink(url);
+    if (isProtocolLink(url)) routeDeepLink(url);
   });
+  app.on("second-instance", (_event, argv) => {
+    const link = Array.isArray(argv) && argv.find(isProtocolLink);
+    if (link) routeDeepLink(link);
+    else focusWindow?.();
+  });
+  const initialLink = process.argv.find(isProtocolLink);
+  if (initialLink) routeDeepLink(initialLink);
 
   await app.whenReady();
 
@@ -536,6 +566,13 @@ export async function bootElectronDesktop(
     }),
   });
 
+  focusWindow = () => {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  };
+  let showingNotice = false;
+
   setupChromeWindowGuards(mainWindow.webContents, {
     openExternal: (url) => {
       void shell.openExternal(url);
@@ -548,22 +585,6 @@ export async function bootElectronDesktop(
       void mainWindow.webContents.insertCSS?.(lightsCss)?.catch(() => {});
     });
   }
-
-  app.on("second-instance", (_event, argv) => {
-    mainWindow.show();
-    mainWindow.focus();
-    if (Array.isArray(argv)) {
-      for (const arg of argv) {
-        if (
-          typeof arg === "string" &&
-          arg.startsWith(`${DEEP_LINK_SCHEME}//`)
-        ) {
-          routeDeepLink(arg);
-          break;
-        }
-      }
-    }
-  });
 
   const devResourcesDir = join(here, "../../resources");
   const processResourcesPath = (
@@ -770,9 +791,24 @@ export async function bootElectronDesktop(
         else mainWindow.maximize();
       },
       close: () => mainWindow.close(),
-      focus: () => {
-        mainWindow.show();
-        mainWindow.focus();
+      focus: focusWindow,
+      showLinkNotice: (reason) => {
+        if (showingNotice) return;
+        showingNotice = true;
+        void dialog
+          .showMessageBox({
+            type: "info",
+            message: "This link couldn’t be opened.",
+            detail:
+              reason === "mismatch"
+                ? "This link belongs to another workspace. Sign in to that workspace and try the link again."
+                : "Open a link to a workspace page, or ask the sender for a new link.",
+            buttons: ["OK"],
+          })
+          .catch(() => {})
+          .finally(() => {
+            showingNotice = false;
+          });
       },
       getContentBounds: () => mainWindow.getContentBounds(),
       sendToChrome: (channel, payload) => {
@@ -1092,6 +1128,11 @@ export async function bootElectronDesktop(
   });
 
   await mainWindow.loadURL(`${APP_SCHEME}//${CHROME_ORIGIN_HOST}/`);
+  receiveLink = runtime.handleWorkspaceLink;
+  if (startupLink) {
+    receiveLink(startupLink);
+    startupLink = undefined;
+  }
   runtime.start();
   return { runtime };
 }

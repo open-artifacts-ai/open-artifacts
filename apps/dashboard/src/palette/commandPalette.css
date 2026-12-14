@@ -433,6 +433,26 @@
   font: 500 10.5px / 1 var(--oa-font-mono);
 }
 
+/* #4662: the two separate keycaps in the navigation preview. */
+.oa-cp-shortcut[data-nav] {
+  gap: 4px;
+}
+.oa-cp-shortcut[data-nav] .oa-cp-kbd {
+  font:
+    500 11.5px ui-monospace,
+    SFMono-Regular,
+    "SF Mono",
+    Menlo,
+    Consolas,
+    monospace;
+  color: light-dark(#464e59, #b8c0ce);
+  background: light-dark(#eceef2, #14171c);
+  border-color: light-dark(#c8cfd9, #363e4c);
+  border-radius: 5px;
+  height: auto;
+  padding: 2px 5px;
+}
+
 .oa-cp-row.active .oa-cp-kbd {
   background: var(--oa-surface);
   border-color: var(--oa-border);
@@ -591,7 +611,7 @@
   }
   .oa-cp-time,
   .oa-cp-folder-pill,
-  .oa-cp-shortcut,
+  .oa-cp-shortcut:not([data-nav]),
   .oa-cp-enter-hint,
   .oa-cp-row.active .oa-cp-enter-hint {
     display: none;

@@ -25,6 +25,7 @@ import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { SharingSettings } from "../sharing/SharingSettings";
 import { Appearance } from "./Appearance";
 import { GetStartedRow } from "./GetStartedRow";
+import { KeyboardShortcuts } from "./KeyboardShortcuts";
 import { SignInMethodsCard } from "./SignInMethods";
 import { CARD, INSET, STACK } from "./ui";
 
@@ -37,6 +38,7 @@ export function Profile() {
     <div className={`${STACK} max-w-[560px]`}>
       <ProfileForm key={state.me.user.id} me={state.me} />
       {appearance && <Appearance />}
+      <KeyboardShortcuts />
       <SharingSettings me={state.me} />
       <SignInMethodsCard key={`signin-${state.me.user.id}`} me={state.me} />
     </div>

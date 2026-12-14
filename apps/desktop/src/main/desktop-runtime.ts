@@ -8,6 +8,7 @@ import {
   type DesktopAuthIssue,
   type HardenedWebPreferences,
   normalizeInstanceOrigin,
+  resolveWorkspaceLink,
 } from "@oa/desktop-core";
 import {
   createFolderSyncEngine,
@@ -76,6 +77,7 @@ export interface DesktopWindowHost {
   maximize(): void;
   close(): void;
   focus(): void;
+  showLinkNotice?(reason: "invalid" | "mismatch"): void;
   getContentBounds(): { width: number; height: number };
   sendToChrome(
     channel: "app:quit-guard" | "app:state-changed",
@@ -212,6 +214,7 @@ export interface DesktopRuntime {
   start(): void;
   stop(): void;
   handleWindowResize(): void;
+  handleWorkspaceLink(link: string): void;
   handleCloseAttempt(): Promise<QuitGuardDecision>;
   handleTrayAction(itemId: string): Promise<void>;
   refreshTrayMenu(): void;
@@ -724,6 +727,44 @@ export function createDesktopRuntime(
     sendTabs();
   }
 
+  // Only keep the most recent valid request in memory. A saved workspace
+  // or the tab allowlist is not evidence of an authenticated session.
+  let pendingLink: string | undefined;
+  function handleWorkspaceLink(link: string) {
+    if (stopped) return;
+    const decision = resolveWorkspaceLink(link, signedInOrigin(), {
+      allowDevHttp: opts.allowDevHttp,
+    });
+    opts.windowHost.focus();
+    if (decision.action === "reject") {
+      opts.windowHost.showLinkNotice?.(decision.reason);
+      return;
+    }
+    if (decision.action === "pending") {
+      pendingLink = link;
+      return;
+    }
+    const existing = wrappedTabManager
+      .listTabs()
+      .find((tab) => tab.zone === "server" && tab.url === decision.url);
+    if (existing) {
+      wrappedTabManager.activateTab(existing.id);
+      sendTabs();
+    } else {
+      openWorkspaceTab(decision.url);
+    }
+    opts.windowHost.sendToChrome("app:state-changed", { screen: "workspace" });
+  }
+  function completeSignIn() {
+    signedIn = true;
+    // Home loaded while signed out. The shell can already be visible when
+    // switching workspaces, so it may not send another visibility change.
+    syncBoundsAndVisibility();
+    const link = pendingLink;
+    pendingLink = undefined;
+    if (link) handleWorkspaceLink(link);
+  }
+
   const registerHomeView = () => {
     if (!pendingView) return;
     viewsByTabId.set(tabManager.getTabBarSnapshot().homeTab.id, pendingView);
@@ -925,7 +966,7 @@ export function createDesktopRuntime(
       await wrappedTabManager.navigateHome(`${currentInstanceOrigin}/`);
       if (signInGeneration !== generation || stopped || authIssue) return;
     }
-    signedIn = true;
+    completeSignIn();
     opts.busSupervisor?.start(
       currentInstanceOrigin,
       undefined,
@@ -1221,7 +1262,7 @@ export function createDesktopRuntime(
               .catch(() => {});
           throw error;
         }
-        signedIn = true;
+        completeSignIn();
         opts.busSupervisor?.start(nextOrigin, machine, machine?.machine_id);
         startRoster();
         ensureFlagPollTimer();
@@ -1239,6 +1280,7 @@ export function createDesktopRuntime(
         await Promise.all([discardPendingHome(), opts.cancelSignIn?.()]);
       },
       onSignOut: async () => {
+        pendingLink = undefined;
         syncStore.setCacheSession(currentInstanceOrigin, null);
         signInGeneration += 1;
         signedIn = false;
@@ -1540,6 +1582,7 @@ export function createDesktopRuntime(
 
   return {
     tabManager: wrappedTabManager,
+    handleWorkspaceLink,
     syncStore,
     start() {
       opts.busSupervisor?.subscribe?.(notifyStateChanged);

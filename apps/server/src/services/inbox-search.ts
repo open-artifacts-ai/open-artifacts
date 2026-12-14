@@ -32,7 +32,9 @@ import {
   type FolderRefs,
   type InboxProjectRef,
   type InboxSearchUpdateRow,
+  inboxProjectRef,
   type RequestCaller,
+  readInboxAskAgents,
   readInboxDecisionActors,
   readInboxUpdateRows,
   readProjectsForPages,
@@ -40,6 +42,7 @@ import {
 } from "../page-reads/index.js";
 import type { StoredActor, StoredThread } from "../runtime/comments-store.js";
 import { shownName } from "./agent-display.js";
+import { currentAgentFaces, ownerScopedKey } from "./agent-faces.js";
 import { agentsBusyOn, type BusyLookupResult } from "./bus.js";
 import { askerFaces, type CommentViewer, listThread } from "./comments.js";
 import { listMyDecisionsWithLegacy } from "./decisions.js";
@@ -956,7 +959,13 @@ async function updateItemsFromRows(
   caller: MeCaller,
   rows: InboxSearchUpdateRow[],
   outsider: boolean,
-): Promise<{ item: InboxItem; outsiderTarget?: OutsiderTarget }[]> {
+): Promise<
+  {
+    item: InboxItem;
+    agentNamespace?: string;
+    outsiderTarget?: OutsiderTarget;
+  }[]
+> {
   if (rows.length === 0) return [];
   const viewer: CommentViewer = {
     userId: caller.user.id,
@@ -1010,7 +1019,13 @@ async function updateItemsFromRows(
             hadAgentName: r.agentName !== null,
           }
         : undefined;
-    return { item, ...(outsiderTarget ? { outsiderTarget } : {}) };
+    return {
+      item,
+      agentNamespace: item.agentKey
+        ? stored?.agent?.identity?.namespace
+        : undefined,
+      ...(outsiderTarget ? { outsiderTarget } : {}),
+    };
   });
 }
 
@@ -1120,12 +1135,67 @@ function decisionEntryToRawItem(
 
 type RawCandidate = {
   base: InboxItem;
+  agentNamespace?: string;
+  project?: InboxProjectRef;
   scope: "needs_you" | "updates" | "decisions";
   snoozed: boolean;
   decision?: InboxSearchItem["decision"];
   outsiderTarget?: OutsiderTarget;
   legacy?: true;
 };
+
+/**
+ * #4600: after the page overrides, resolve per item. Two asks on one Doc
+ * can belong to different projects. Only the caller's own agent gets an
+ * agentKey. A role handover comes from their hub and has no page.
+ */
+async function resolveItemProjects(
+  env: Env,
+  caller: MeCaller,
+  items: RawCandidate[],
+  pages: Map<string, InboxProjectRef>,
+  opts: SearchOpts,
+) {
+  const asks: [string, string][] = [];
+  for (const item of items) {
+    const { base, decision } = item;
+    if (base.artifact) item.project = pages.get(base.artifact.id);
+    if (item.project) continue;
+    if (
+      base.artifact &&
+      decision &&
+      (base.agentKey || decision.status === "decided")
+    )
+      asks.push([base.artifact.id, decision.commentId]);
+  }
+  const askers = await readInboxAskAgents(env, caller, asks, opts);
+  const legacy = new Map<RawCandidate, string>();
+  for (const item of items) {
+    if (item.project) continue;
+    const { base, decision } = item;
+    const asker =
+      base.artifact && decision
+        ? askers.get(`${base.artifact.id}:${decision.commentId}`)
+        : undefined;
+    const namespace =
+      asker?.namespace ?? item.agentNamespace ?? base.role?.namespace;
+    const identityId = asker?.identityId ?? base.agentKey;
+    if (namespace) item.project = inboxProjectRef(namespace) ?? undefined;
+    else if (identityId) legacy.set(item, identityId);
+  }
+  // Old rows lack a namespace. Reuse the bounded identity cache used by
+  // comment faces. A name or role could now belong to a different session.
+  if (!legacy.size) return;
+  const owner = caller.user.id;
+  const faces = await currentAgentFaces(
+    env,
+    new Map([[owner, new Set(legacy.values())]]),
+  );
+  for (const [item, key] of legacy) {
+    const face = faces.get(ownerScopedKey(owner, key));
+    item.project = inboxProjectRef(face?.namespace) ?? undefined;
+  }
+}
 
 async function gatherInboxCandidates(
   env: Env,
@@ -1247,9 +1317,10 @@ async function gatherInboxCandidates(
       updateRows,
       outsider,
     );
-    for (const { item, outsiderTarget } of updateItems) {
+    for (const { item, agentNamespace, outsiderTarget } of updateItems) {
       raw.push({
         base: item,
+        agentNamespace,
         scope: "updates",
         snoozed: false,
         ...(outsiderTarget ? { outsiderTarget } : {}),
@@ -1311,6 +1382,8 @@ async function gatherInboxCandidates(
       : Promise.resolve(new Map<string, InboxProjectRef>()),
   ]);
 
+  if (!outsider) await resolveItemProjects(env, caller, raw, projectMap, opts);
+
   return raw.map((r): CandidateItem => {
     const fRefs: FolderRefs | undefined = r.base.artifact
       ? folderMap.get(r.base.artifact.id)
@@ -1321,10 +1394,6 @@ async function gatherInboxCandidates(
     const agentState = computeAgentState(r.base, caller.user.id, busy);
 
     const agentHarness = harnessOf(r.base.actor);
-
-    const projectRef = r.base.artifact
-      ? (projectMap.get(r.base.artifact.id) ?? null)
-      : null;
 
     const withdrawThreadId =
       r.decision?.threadId ||
@@ -1345,7 +1414,7 @@ async function gatherInboxCandidates(
       ...r.base,
       scope: r.scope,
       folder,
-      project: projectRef,
+      project: r.project ?? null,
       snoozed: r.snoozed,
       ...(r.snoozed && r.base.later?.until
         ? { snoozedUntil: r.base.later.until }

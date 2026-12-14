@@ -129,7 +129,7 @@ export function FolderChip({
       openMenuAt(anchorFromElement(e.currentTarget), e.currentTarget);
       return;
     }
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!ctx.shortcutsEnabled || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "F2" && !isSealed && can.rename && actions.onRename) {
       e.preventDefault();
       actions.onRename();
