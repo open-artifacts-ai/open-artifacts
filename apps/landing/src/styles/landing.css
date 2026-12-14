@@ -2993,6 +2993,7 @@ svg {
   color: white;
 }
 .hero-stage {
+  min-height: 1px;
   z-index: 1;
 }
 .hero .wordmark {
@@ -3026,7 +3027,7 @@ svg {
     top: clamp(58px, 9vh, 105px);
   }
 }
-@media (max-width: 1220px) {
+@media (max-width: 1390px) {
   .hero .btn {
     padding: 0 13px;
     font-size: 13px;
@@ -4557,7 +4558,46 @@ svg {
   }
 }
 
-/* The v3 pricing link and download actions in the v10 home navigation. */
+/* Pricing v3 navigation and download actions. */
+.hero-top .nav a {
+  font-weight: 500;
+}
+.bar .nav {
+  gap: 0;
+}
+@media (min-width: 1081px) and (max-width: 1390px) {
+  .hero .cta {
+    gap: 6px;
+  }
+}
+@media (min-width: 761px) and (max-width: 960px) {
+  .bar .nav a:not(.btn) {
+    padding: 0 6px;
+  }
+}
+@media (min-width: 761px) and (max-width: 819px) {
+  .bar .nav a[href="#signatures"] {
+    display: none;
+  }
+}
+@media (max-width: 425px) {
+  .hero .btn {
+    font-size: 12px;
+    padding-inline: 10px;
+  }
+  .hero .cta {
+    gap: 6px;
+  }
+}
+@media (max-width: 372px) {
+  .hero .cta {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hero .cta a {
+    justify-content: center;
+  }
+}
 @media (max-width: 760px) {
   .hero .hero-top .nav {
     gap: 0;
@@ -4580,7 +4620,24 @@ svg {
     display: none;
   }
 }
+.ds-closer .cta {
+  justify-content: flex-end;
+}
 .ds-closer .cta a[hidden] + a {
   background: #fff;
   color: #14161a;
+}
+.ds-closer .cta .btn {
+  justify-content: center;
+}
+@media (max-width: 760px) {
+  .ds-closer .cta {
+    justify-content: flex-start;
+  }
+}
+@media (max-width: 595px) {
+  .ds-closer .cta {
+    display: grid;
+    justify-content: start;
+  }
 }

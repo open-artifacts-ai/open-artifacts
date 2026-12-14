@@ -12,13 +12,17 @@ interface BrowserInfo {
   };
 }
 
+export function isWindows(browser: BrowserInfo) {
+  return /^Win/i.test(browser.userAgentData?.platform || browser.platform);
+}
+
 export async function desktopPlatform(
   browser: BrowserInfo,
 ): Promise<InstallerId | null> {
   const { userAgent, platform, maxTouchPoints, userAgentData } = browser;
   const os = userAgentData?.platform || platform;
   const mac = /Mac/i.test(os) && maxTouchPoints <= 1;
-  const windows = /^Win/i.test(os);
+  const windows = isWindows(browser);
   if (!mac && !windows) return null;
 
   const hints = await userAgentData

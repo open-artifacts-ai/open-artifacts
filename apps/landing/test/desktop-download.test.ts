@@ -5,7 +5,7 @@ import {
   desktopRelease,
   parseDesktopRelease,
 } from "../src/lib/desktop-release";
-import { signedDownloads } from "../src/lib/landing";
+import { signedDesktopRelease } from "../src/lib/landing";
 
 const releases = `${REPO_URL}/releases`;
 const asset = (suffix: string, version = "1.2.3") => {
@@ -179,15 +179,25 @@ describe("Desktop installer detection", () => {
 
 it("only promotes a Windows installer matching the signed build digest", () => {
   const stable = parseDesktopRelease(release);
-  const macs = {
-    "mac-arm64": arm.browser_download_url,
-    "mac-x64": intel.browser_download_url,
-  };
-  expect(signedDownloads(null)).toEqual({});
-  expect(signedDownloads(stable)).toEqual(macs);
-  expect(signedDownloads(stable, "0".repeat(64))).toEqual(macs);
-  expect(signedDownloads(stable, windows.digest.slice(7))).toEqual({
-    ...macs,
-    "win-x64": windows.browser_download_url,
+  const macs = new Map([
+    [
+      "mac-arm64",
+      { url: arm.browser_download_url, sha256: arm.digest.slice(7) },
+    ],
+    [
+      "mac-x64",
+      { url: intel.browser_download_url, sha256: intel.digest.slice(7) },
+    ],
+  ]);
+  expect(signedDesktopRelease(null)).toBeNull();
+  expect(signedDesktopRelease(stable)?.downloads).toEqual(macs);
+  expect(signedDesktopRelease(stable, "0".repeat(64))?.downloads).toEqual(macs);
+  expect(
+    signedDesktopRelease(stable, windows.digest.slice(7))?.downloads.get(
+      "win-x64",
+    ),
+  ).toEqual({
+    url: windows.browser_download_url,
+    sha256: windows.digest.slice(7),
   });
 });

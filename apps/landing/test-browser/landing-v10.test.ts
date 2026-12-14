@@ -229,6 +229,32 @@ it("keeps Home and Pricing browser-first without signed installers", async () =>
   await page.close();
 });
 
+it.each(["Windows NT 10.0; Win64; x64", "Windows NT 10.0"])(
+  "keeps the browser path on %s when only Mac installers are signed",
+  async (userAgent) => {
+    const page = await browser.newPage({
+      userAgent,
+    });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "userAgentData", {
+        value: { platform: "Windows" },
+      });
+    });
+    await mockInstallers(page, {
+      "mac-arm64": "/apple.dmg",
+      "mac-x64": "/intel.dmg",
+    });
+    for (const path of ["/", "/pricing/"]) {
+      await page.goto(new URL(path, base).href);
+      expect(await page.locator("[data-download]:visible").count()).toBe(0);
+      expect(await page.locator("#get .cta a:visible").allInnerTexts()).toEqual(
+        ["Open in your browser"],
+      );
+    }
+    await page.close();
+  },
+);
+
 it("offers only matching installers and keeps the browser path on mobile", async () => {
   for (const [platform, architecture, file] of [
     ["macOS", "arm", "apple.dmg"],
@@ -266,6 +292,28 @@ it("offers only matching installers and keeps the browser path on mobile", async
     const mobile = platform === "Android";
     expect(await page.locator("[data-browser]").isVisible()).toBe(mobile);
     expect(await links.first().isVisible()).toBe(!mobile);
+    if (platform === "Windows") {
+      await page.evaluate(() => document.fonts.ready);
+      for (const [width, font, padding] of [
+        [1280, 13, 13],
+        [390, 12, 10],
+      ]) {
+        await page.setViewportSize({ width, height: 900 });
+        const styles = await links.first().evaluate((el) => ({
+          font: getComputedStyle(el).fontSize,
+          padding: getComputedStyle(el).paddingInline,
+          gap: getComputedStyle(el.parentElement!).gap,
+          nav: getComputedStyle(document.querySelector(".hero-top .nav a")!)
+            .fontWeight,
+        }));
+        expect(styles).toEqual({
+          font: font + "px",
+          padding: padding + "px",
+          gap: "6px",
+          nav: "500",
+        });
+      }
+    }
     await page.goto(new URL("/pricing/", base).href);
     expect(await links.getAttribute("href")).toBe(
       file ? `/${file}` : "/download/",

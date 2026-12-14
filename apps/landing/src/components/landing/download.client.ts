@@ -1,4 +1,4 @@
-import { desktopPlatform } from "../../lib/desktop-platform";
+import { desktopPlatform, isWindows } from "../../lib/desktop-platform";
 import type { LandingDownloads } from "../../lib/landing";
 
 async function offerDownload() {
@@ -12,6 +12,7 @@ async function offerDownload() {
     document.body.dataset.installers ?? "{}",
   );
   if (!Object.keys(installers).length) return;
+  if (isWindows(navigator) && !installers["win-x64"]) return;
   const platform = await desktopPlatform(navigator);
   // An unidentified chip must go through the chooser, never a guessed installer.
   const url = platform ? installers[platform] : "/download/";

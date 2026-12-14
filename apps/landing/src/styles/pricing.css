@@ -259,16 +259,6 @@
 .pp-no {
   color: var(--t3);
 }
-.ds-closer .cta {
-  justify-content: flex-end;
-}
-.ds-closer .cta a[hidden] + a {
-  background: #fff;
-  color: #14161a;
-}
-.ds-closer .cta .btn {
-  justify-content: center;
-}
 @media (max-width: 1110px) {
   .pp-card {
     padding: 22px;
@@ -371,9 +361,6 @@
   .pp-compare h2 {
     margin-bottom: 20px;
   }
-  .ds-closer .cta {
-    justify-content: flex-start;
-  }
   .pp-top .nav a {
     padding: 0 7px;
   }
@@ -456,10 +443,6 @@
   .pp-title p {
     max-width: 17em;
   }
-  .ds-closer .cta {
-    display: grid;
-    justify-content: start;
-  }
 }
 @media (max-width: 370px) {
   .pp-card {
@@ -498,10 +481,6 @@
 .pp-title h1,
 .pp-title p {
   text-wrap: pretty;
-}
-#pricing .pp-top .nav a,
-.hero-top .nav a {
-  font-weight: 500;
 }
 .pp-top .sky .grain {
   background-color: transparent;
