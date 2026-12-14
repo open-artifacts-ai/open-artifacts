@@ -20,6 +20,8 @@ export interface SoloShellProps {
    * place of the seamless bar (the full-window recovery cards, DoR v11 #7).
    */
   barTitle?: string;
+  panel?: boolean;
+  onBack?: () => void;
   children: ReactNode;
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
@@ -45,6 +47,8 @@ export function SoloShell({
   full = false,
   cardClassName,
   barTitle,
+  panel,
+  onBack,
   children,
   onWindowMinimize,
   onWindowMaximize,
@@ -65,7 +69,22 @@ export function SoloShell({
             <span className="oa-ml g" />
           </div>
           {barTitle ? (
-            <span className="oa-solo-title">{barTitle}</span>
+            <span className="oa-solo-title">
+              {panel &&
+                (onBack ? (
+                  <button
+                    type="button"
+                    aria-label="Back to workspace"
+                    title="Back to workspace"
+                    onClick={onBack}
+                  >
+                    <OaMark size={15} />
+                  </button>
+                ) : (
+                  <OaMark size={15} />
+                ))}
+              {panel ? <strong>{barTitle}</strong> : barTitle}
+            </span>
           ) : (
             os === "win" && (
               <span className="oa-solo-brand">
@@ -102,13 +121,17 @@ export function SoloShell({
           </button>
         </div>
       </header>
-      <div className="oa-solo-stage">
-        <div
-          className={`oa-solo-card${full ? " onboard-full" : wide ? " wide" : ""}${cardClassName ? ` ${cardClassName}` : ""}`}
-        >
-          {children}
+      {panel ? (
+        children
+      ) : (
+        <div className="oa-solo-stage">
+          <div
+            className={`oa-solo-card${full ? " onboard-full" : wide ? " wide" : ""}${cardClassName ? ` ${cardClassName}` : ""}`}
+          >
+            {children}
+          </div>
         </div>
-      </div>
+      )}
     </section>
   );
 }

@@ -1,13 +1,26 @@
-export type TraySyncStatus = "synced" | "syncing" | "paused" | "offline";
+export type TraySyncStatus =
+  | "synced"
+  | "syncing"
+  | "paused"
+  | "offline"
+  | "error";
 
 export interface TrayFolderEntry {
   readonly folderId: string;
   readonly displayName: string;
+  readonly status?: TraySyncStatus;
   readonly fileCount: number;
   readonly paused: boolean;
 }
 
 export interface TrayMenuState {
+  readonly signedIn?: boolean;
+  readonly localSyncEnabled?: boolean;
+  readonly decisions?: readonly {
+    id: string;
+    title: string;
+    question: string;
+  }[];
   readonly platform: NodeJS.Platform;
   readonly syncStatus: TraySyncStatus;
   readonly pendingDecisions: number;
@@ -36,18 +49,22 @@ export function buildTrayMenuModel(state: TrayMenuState): TrayMenuItem[] {
   const quitAccel = isMac ? "Cmd+Q" : "Alt+F4";
   const statusLabel =
     state.syncStatus === "synced"
-      ? "Synced"
+      ? state.localSyncEnabled === false
+        ? "Connected"
+        : "Synced"
       : state.syncStatus === "syncing"
         ? "Syncing..."
         : state.syncStatus === "paused"
           ? "Paused"
-          : "Offline";
+          : state.syncStatus === "error"
+            ? "Error"
+            : "Offline";
 
   const items: TrayMenuItem[] = [
     {
       id: "status-header",
       type: "normal",
-      label: `Open Artifacts · ${statusLabel}`,
+      label: `Open Artifacts · ${state.signedIn === false ? "Signed out" : statusLabel}`,
       enabled: false,
     },
   ];
@@ -57,7 +74,7 @@ export function buildTrayMenuModel(state: TrayMenuState): TrayMenuItem[] {
     items.push({
       id: "needs-decision",
       type: "normal",
-      label: `${state.pendingDecisions} ${noun} your decision`,
+      label: `${state.pendingDecisions} ${noun} your answer`,
       enabled: true,
     });
   }
@@ -67,7 +84,7 @@ export function buildTrayMenuModel(state: TrayMenuState): TrayMenuItem[] {
     {
       id: "open-workspace",
       type: "normal",
-      label: "Open Workspace",
+      label: state.signedIn === false ? "Sign in" : "Open Workspace",
       enabled: true,
     },
     {
@@ -83,10 +100,11 @@ export function buildTrayMenuModel(state: TrayMenuState): TrayMenuItem[] {
       label: "New Doc",
       enabled: true,
     },
+    { id: "agents", type: "normal", label: "Agents", enabled: true },
     { id: "sep-sync", type: "separator" },
   );
 
-  for (const folder of state.folders) {
+  for (const folder of state.localSyncEnabled === false ? [] : state.folders) {
     if (!SAFE_FOLDER_ID_RE.test(folder.folderId)) {
       throw new Error(`Invalid tray folderId: ${folder.folderId}`);
     }
@@ -122,5 +140,13 @@ export function buildTrayMenuModel(state: TrayMenuState): TrayMenuItem[] {
     },
   );
 
+  if (state.signedIn === false)
+    return items.filter((item) =>
+      ["status-header", "open-workspace", "quit"].includes(item.id),
+    );
+  if (state.localSyncEnabled === false || !state.folders.length)
+    return items.filter(
+      (item) => item.id !== "toggle-pause" && item.id !== "sep-sync",
+    );
   return items;
 }

@@ -9,6 +9,7 @@ export type ChromeInvokeFn = (
   payload: Record<string, unknown>,
 ) => Promise<unknown>;
 
+import type { SettingsAction } from "../main/ipc-router.ts";
 export type ChromePushChannel = "app:quit-guard" | "app:state-changed";
 
 export type ChromeSubscribeFn = (
@@ -87,6 +88,7 @@ export interface ChromeDesktopApi {
     readonly readCachedDoc?: (artifactId: string) => Promise<string | null>;
     readonly quit?: () => Promise<unknown>;
     readonly status: () => Promise<unknown>;
+    readonly settings?: (action: SettingsAction) => Promise<unknown>;
     readonly checkUpdates: () => Promise<unknown>;
     readonly restartToUpdate: () => Promise<unknown>;
     readonly submitQuitDecision?: (
@@ -240,6 +242,7 @@ export function createChromeBridge(
         }) as Promise<string | null>,
       status: () => invoke("app:status", {}),
       quit: () => invoke("app:quit", {}),
+      settings: (action: SettingsAction) => invoke("app:settings", { action }),
       checkUpdates: () => invoke("app:check-updates", {}),
       restartToUpdate: () => invoke("app:restart-to-update", {}),
       submitQuitDecision: (decision: QuitDecisionAction) =>

@@ -98,6 +98,12 @@ export interface TabManagerOptions {
 export interface TabManager {
   openTab(url: string, title?: string): DesktopTabSummary;
   openLocalPreview(url: string, title?: string): DesktopTabSummary;
+  resetSession(): void;
+  prepareHome(url: string): {
+    loaded: Promise<boolean>;
+    discard(): void;
+    commit(): void;
+  };
   navigateHome(url: string): Promise<DesktopTabSummary>;
   openExternally(tabId: string): boolean;
   retryTab(tabId: string): Promise<boolean>;
@@ -213,12 +219,19 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     if (zone === "server") {
       view.onTitle?.((raw) => {
         const title = raw.trim().slice(0, 256);
-        if (!tabs.includes(tab) || !title || title === tab.title) return;
+        if (
+          tab.view !== view ||
+          !tabs.includes(tab) ||
+          !title ||
+          title === tab.title
+        )
+          return;
         tab.title = title;
         opts.onTabsChanged?.();
       });
       view.onNavigation?.((raw, csp) => {
-        if (!tabs.includes(tab)) return;
+        if (tab.view !== view || (!tabs.includes(tab) && tab !== candidate))
+          return;
         const url = URL.parse(raw);
         if (csp !== null) {
           documentOrigin =
@@ -238,7 +251,8 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
           url.origin === new URL(tab.url).origin &&
           (url.pathname === "/auth/login" || url.pathname === "/sign-in")
         ) {
-          opts.onLoginRedirect?.(url.origin);
+          if (tab === candidate) tab.failureCode = "ERR_FAILED";
+          else opts.onLoginRedirect?.(url.origin);
           return;
         }
         if (
@@ -249,7 +263,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
           !url.password
         ) {
           tab.url = url.href;
-          opts.onTabsChanged?.();
+          if (tab !== candidate) opts.onTabsChanged?.();
         }
       });
     }
@@ -313,7 +327,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   };
 
   const homeUrl = assertAllowedServerUrl(opts.homeUrl);
-  const homeTab: InternalTab = {
+  let homeTab: InternalTab = {
     id: "tab_home",
     url: homeUrl,
     title: "Workspace",
@@ -324,6 +338,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   };
 
   const tabs: InternalTab[] = [homeTab];
+  let candidate: InternalTab | undefined;
   let activeTabId = homeTab.id;
   let seq = 1;
   let inFlightQuit: Promise<QuitGuardDecision> | null = null;
@@ -339,6 +354,10 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         : detail === "RENDER_PROCESS_GONE"
           ? detail
           : (/^(?:net::)?(ERR_[A-Z0-9_]+)\b/.exec(detail)?.[1] ?? "ERR_FAILED");
+    if (tab === candidate) {
+      tab.failureCode = code;
+      return;
+    }
     if (!tabs.includes(tab) || tab.failureCode === code) return;
     tab.failureCode = code;
     opts.onLoadStateChanged?.();
@@ -355,7 +374,10 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         }),
       );
       wireGuards(tab.view, tab);
-      tab.view.onLoadFailure?.((code) => setFailure(tab, code));
+      const source = tab.view;
+      source.onLoadFailure?.((code) => {
+        if (tab.view === source) setFailure(tab, code);
+      });
     }
     const id = (tab.loadId ?? 0) + 1;
     tab.loadId = id;
@@ -370,10 +392,25 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         setFailure(tab, error instanceof Error ? error.message : "ERR_FAILED");
       return false;
     }
+    if (tab === candidate) return !tab.failureCode && id === tab.loadId;
     if (id !== tab.loadId || !tabs.includes(tab)) return false;
     setFailure(tab);
     return true;
   };
+
+  function resetSession() {
+    for (const tab of tabs) {
+      tab.loadId = (tab.loadId ?? 0) + 1;
+      tab.view?.destroy();
+      tab.view = null;
+    }
+    tabs.splice(1);
+    homeTab.title = "Workspace";
+    homeTab.url = homeUrl;
+    homeTab.dirty = false;
+    homeTab.failureCode = undefined;
+    activeTabId = homeTab.id;
+  }
 
   if (!opts.deferHomeLoad) void loadTab(homeTab);
 
@@ -425,6 +462,38 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       return toSummary(tab);
     },
 
+    // Load the next workspace behind Settings with the usual frame guards.
+    // Back must leave even the current Home view and unsaved tabs untouched.
+    prepareHome(rawUrl) {
+      const next: InternalTab = {
+        id: homeTab.id,
+        url: assertAllowedServerUrl(rawUrl),
+        title: "Workspace",
+        zone: "server",
+        pinned: true,
+        dirty: false,
+        view: null,
+      };
+      candidate = next;
+      return {
+        loaded: loadTab(next),
+        discard() {
+          if (candidate !== next) return;
+          candidate = undefined;
+          next.view?.destroy();
+          next.view = null;
+        },
+        commit() {
+          if (candidate !== next || !next.view)
+            throw new Error("Cancelled switch");
+          candidate = undefined;
+          resetSession();
+          homeTab = next;
+          tabs[0] = next;
+        },
+      };
+    },
+    resetSession,
     async navigateHome(rawUrl: string): Promise<DesktopTabSummary> {
       const url = assertAllowedServerUrl(rawUrl);
       homeTab.url = url;

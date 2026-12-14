@@ -7,6 +7,7 @@ import type {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
+import { SettingsView } from "./components/SettingsView.tsx";
 import {
   applyConnectorOutcomes,
   type ConnectorOutcome,
@@ -438,6 +439,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [nativeChrome] = useState(() => detectNativeChrome(os));
   const [theme, setTheme] = useState<DesktopTheme>(detectTheme);
   const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
+  const [quickOpenRequest, requestQuickOpen] = useState(0);
   const [signInMode, setSignInMode] = useState<SignInMode>("input");
   const [workspaceOrigin, setWorkspaceOrigin] = useState("");
   const [signInWorkspaceInput, setSignInWorkspaceInput] = useState("");
@@ -586,7 +588,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           setUpdateState(appStatus.update);
         }
 
-        setScreen((prev) => (prev === "signin" ? targetAfterSignIn : prev));
+        setScreen((prev) =>
+          prev === "signin" ||
+          (prev === "switch" && targetAfterSignIn === "onboarding")
+            ? targetAfterSignIn
+            : prev,
+        );
       } catch {
         setScreen("signin");
       }
@@ -625,10 +632,15 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           setLiveAgentCount(payload.liveAgentCount);
           return;
         }
+        if ("screen" in payload && payload.screen === "quick-open") {
+          setScreen("workspace");
+          requestQuickOpen((n) => n + 1);
+        }
         if (
           "screen" in payload &&
           (payload.screen === "connectors" ||
             payload.screen === "folder" ||
+            payload.screen === "settings" ||
             payload.screen === "workspace")
         ) {
           setDuplicateId(
@@ -676,6 +688,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       .then(() => {
         if (signInAttemptRef.current !== attemptId) return;
         setWorkspaceOrigin(origin);
+        setConnectorOutcomes({});
+        setSelectedFolderId(undefined);
         setSignInWaitingOrigin(null);
         setSignInMode("input");
         return refreshState("onboarding");
@@ -793,6 +807,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         badge: "View",
       },
       {
+        id: "nav:settings",
+        title: "Desktop Settings",
+        subtitle: "Workspace and developer tools",
+        kind: "action",
+      },
+      {
         id: "nav:onboarding",
         title: "1-Click Connect Setup",
         subtitle: "Connect AI apps & folders",
@@ -834,6 +854,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     (id: string) => {
       if (id === "nav:workspace") {
         setScreen("workspace");
+        return;
+      }
+      if (id === "nav:settings") {
+        setScreen("settings");
         return;
       }
       if (id === "nav:onboarding") {
@@ -890,6 +914,21 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       .catch(() => undefined);
   }, [bridge, handleUseCustomServer, refreshState]);
 
+  function openSwitch() {
+    setSignInError(null);
+    setSignInMode("input");
+    setScreen("switch");
+  }
+  function cancelSwitch() {
+    if (signInAttemptRef.current) {
+      signInAttemptRef.current = null;
+      void bridge?.auth.cancelSignIn?.().catch(() => undefined);
+    }
+    setSignInWaitingOrigin(null);
+    setSignInMode("input");
+    setSignInError(null);
+    setScreen("settings");
+  }
   const selectedFolder = folders.find((f) => f.id === selectedFolderId);
   const soloRecovery: SoloRecovery | null =
     authIssue === "keychain_unavailable"
@@ -922,6 +961,37 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       theme={theme}
       nativeChrome={nativeChrome}
       screen={screen}
+      quickOpenRequest={quickOpenRequest}
+      onSettings={() => setScreen("settings")}
+      settingsView={
+        bridge && workspaceOrigin ? (
+          <SettingsView
+            os={os}
+            theme={theme}
+            origin={workspaceOrigin}
+            bus={busState}
+            offline={offline || authIssue === "unreachable"}
+            bridge={bridge}
+            switching={screen === "switch"}
+            waiting={signInMode === "waiting"}
+            error={
+              signInMode === "error"
+                ? (signInError ?? "Sign-in failed. Try again.")
+                : signInMode === "cancelled"
+                  ? "Sign-in cancelled."
+                  : null
+            }
+            onSwitch={openSwitch}
+            onCancel={cancelSwitch}
+            onStart={handleStartSignIn}
+            onExit={() => setScreen("workspace")}
+            onSignOut={handleSwitchWorkspace}
+            onWindowMinimize={() => void bridge.window?.minimize()}
+            onWindowMaximize={() => void bridge.window?.maximize()}
+            onWindowClose={() => void bridge.window?.close()}
+          />
+        ) : null
+      }
       signInMode={signInMode}
       signInServerError={signInError}
       signInWorkspaceInput={signInWorkspaceInput}
@@ -997,7 +1067,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setSignInMode(nextMode);
       }}
       onClearSignInError={() => setSignInError(null)}
-      onUseCustomServer={handleUseCustomServer}
+      onUseCustomServer={
+        screen === "onboarding" ? openSwitch : handleUseCustomServer
+      }
       onCopyConnector={bridge?.connectors.copy}
       onDownloadConnector={
         bridge?.connectors.download

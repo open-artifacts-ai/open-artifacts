@@ -50,6 +50,7 @@ const MOCK_FOLDER_ID = "fld_e2e_1";
 interface MockServerHandle {
   readonly origin: string;
   readonly revoked: string[];
+  readonly feedRequests: (string | null)[];
   readonly server: Server;
   onManualSync(status: 404 | null): void;
   setOffline(): void;
@@ -79,6 +80,7 @@ async function startMockServer({
   secureCookie?: boolean;
 } = {}): Promise<MockServerHandle> {
   const revoked: string[] = [];
+  const feedRequests: (string | null)[] = [];
   let localSyncEnabled = false;
   const meRequests: Array<{ authHeader: string | undefined }> = [];
   const logoutRequests: Array<{
@@ -149,9 +151,9 @@ async function startMockServer({
         res.end(
           JSON.stringify({
             session_token: "tok_e2e_live",
+            token_id: "C".repeat(16),
             ...(body.get("bus_machine_label")
               ? {
-                  token_id: "C".repeat(16),
                   bus_machine: {
                     hub: origin,
                     machine_id: "A".repeat(16),
@@ -237,6 +239,59 @@ async function startMockServer({
       );
       return;
     }
+    if (parsed.pathname === "/api/v1/desktop/feed") {
+      if (!req.headers.authorization?.startsWith("Bearer ")) {
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      const since = parsed.searchParams.get("since");
+      feedRequests.push(since);
+      const event = (
+        id: string,
+        title: string,
+        kind: string,
+        text: string,
+      ) => ({
+        id,
+        artifact: { id, title },
+        actor: { kind: "agent", name: "Design", me: false },
+        kind,
+        text,
+        createdAt: "2026-12-13T04:28:00.000Z",
+        href: `/a/${id}?thread=t1`,
+      });
+      const items =
+        since === null
+          ? [
+              event("board", "Q4 Board Memo", "ask", "Publish the memo?"),
+              event(
+                "cost",
+                "Cloud Cost Forecast",
+                "ask",
+                "Approve the forecast?",
+              ),
+            ]
+          : since === "first"
+            ? [
+                event(
+                  "reply",
+                  "Q4 Board Memo",
+                  "reply",
+                  "Updated the Q4 pricing table and linked the cohort chart.",
+                ),
+              ]
+            : [];
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          items,
+          counts: { asks: 2 },
+          cursor: since === null ? "first" : "next",
+        }),
+      );
+      return;
+    }
     if (parsed.pathname === "/api/v1/me") {
       if (nextFailure !== undefined) {
         syncFailure = nextFailure;
@@ -312,6 +367,15 @@ async function startMockServer({
             };
             folders.set(folder.id, folder);
             reply(201, folder);
+            return;
+          }
+          if (
+            body.format === "doc" &&
+            body.title === "Untitled" &&
+            body.content === "" &&
+            !body.folderId
+          ) {
+            reply(201, { id: "newdoc", version: 1 });
             return;
           }
           const folder = folders.get(body.folderId);
@@ -397,6 +461,7 @@ async function startMockServer({
   return {
     origin,
     revoked,
+    feedRequests,
     server,
     onManualSync(status) {
       nextFailure = status;
@@ -1822,6 +1887,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         "getDesktopSidebarState",
         "isDesktop",
         "openAgentsPanel",
+        "openDesktopSettings",
         "openSyncedFolders",
         "openTab",
         "pickAndAddFolder",
@@ -2766,6 +2832,350 @@ if (packagedExe) {
       } finally {
         rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
       }
+    }
+  });
+}
+
+test("A4 Settings keeps the current session on Back, signs out and clears every tab", async () => {
+  const mock = await startMockServer();
+  const userDataDir = mkdtempSync(join(tmpdir(), "oa-settings-"));
+  const app = await launchDesktopForTest({
+    homeOrigin: mock.origin,
+    userDataDir,
+  });
+  try {
+    const win = await getChromeWindow(app);
+    await signInToMock(app, win, mock.origin);
+    await win.evaluate(
+      (url) => window.oaDesktop?.tabs.open(url),
+      `${mock.origin}/a/old`,
+    );
+    await win.getByRole("button", { name: "Desktop Settings" }).click();
+    await expect(
+      win.getByText("Advanced (Developer & CLI Tools)"),
+    ).toBeVisible();
+    await win.getByText("Copy MCP config").click();
+    await expect(win.getByText("MCP config copied.")).toBeVisible();
+    expect(
+      await app.evaluate(({ clipboard }) => clipboard.readText()),
+    ).toContain(`${mock.origin}/mcp`);
+    await win.getByText("Switch workspace...").click();
+    await win.getByLabel("Workspace address").fill("workspace.test");
+    await app.evaluate(({ shell }) => {
+      shell.openExternal = async () => {};
+    });
+    await win.getByRole("button", { name: "Continue in browser" }).click();
+    await expect(
+      win.getByText("Waiting for sign-in in your browser..."),
+    ).toBeVisible();
+    await win.getByRole("button", { name: /Back to/ }).click();
+    expect(
+      await win.evaluate(() => window.oaDesktop?.tabs.list()),
+    ).toMatchObject({
+      visibleTabs: [{ url: `${mock.origin}/a/old` }],
+    });
+    await expect(win.getByText(mock.origin, { exact: false })).toBeVisible();
+    expect(mock.revoked).toEqual([]);
+    await win.getByRole("button", { name: "Back to workspace" }).click();
+    const main = await app.browserWindow(win);
+    await main.evaluate((w) =>
+      w.webContents.sendInputEvent({
+        type: "keyDown",
+        keyCode: ",",
+        modifiers: [process.platform === "darwin" ? "meta" : "control"],
+      }),
+    );
+    await expect(
+      win.getByRole("heading", { name: "Desktop Settings" }),
+    ).toBeVisible();
+    await win.getByText("Sign out", { exact: true }).click();
+    await expect(win.getByLabel(/Workspace address/)).toBeVisible();
+    await expect.poll(() => mock.revoked.length).toBe(1);
+    expect(
+      await win.evaluate(() => window.oaDesktop?.tabs.list()),
+    ).toMatchObject({ visibleTabs: [], overflowTabs: [] });
+  } finally {
+    await app.close();
+    await mock.close();
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
+type TestAlert = {
+  title: string;
+  body: string;
+  emit(event: string, eventObject: object): unknown;
+};
+async function openTray(app: ElectronApplication, win: Page) {
+  const main = await app.browserWindow(win);
+  await main.evaluate((w) =>
+    w.webContents.sendInputEvent({
+      type: "keyDown",
+      keyCode: "M",
+      modifiers: [process.platform === "darwin" ? "meta" : "control", "shift"],
+    }),
+  );
+  await expect
+    .poll(() => app.windows().some((w) => w.url().endsWith("#tray")))
+    .toBe(true);
+  const tray = app.windows().find((w) => w.url().endsWith("#tray"));
+  if (!tray) throw new Error("Missing tray");
+  const popup = await app.browserWindow(tray);
+  await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(true);
+  await tray.evaluate(() => document.fonts.ready.then(() => undefined));
+  if (process.platform === "darwin") {
+    expect(await popup.evaluate((w) => w.isFocused())).toBe(true);
+  }
+  return tray;
+}
+
+// AppKit's first-show blur is intermittent and only occurs on a fresh launch.
+const firstOpens = process.platform === "darwin" ? 3 : 1;
+for (let run = 1; run <= firstOpens; run++) {
+  test(`A4 first tray open from Settings runs Quick Open, then outside focus dismisses the tray (launch ${run})`, async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-first-tray-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      await app.evaluate(({ Notification }) => {
+        Notification.isSupported = () => false;
+      });
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      await win.getByRole("button", { name: "Desktop Settings" }).click();
+      await expect(
+        win.getByRole("heading", { name: "Desktop Settings" }),
+      ).toBeVisible();
+      const tray = await openTray(app, win);
+      const popup = await app.browserWindow(tray);
+      // Observe the first 55 frames without a screenshot, click or second toggle.
+      // An immediate click can pass before AppKit finishes the key-window change.
+      const stayedVisible = await tray.evaluate(
+        () =>
+          new Promise<boolean>((resolve) => {
+            let frames = 0;
+            const hidden = () => resolve(false);
+            if (document.hidden) return hidden();
+            document.addEventListener("visibilitychange", hidden, {
+              once: true,
+            });
+            function sample() {
+              if (document.hidden) return hidden();
+              if (++frames < 55) return requestAnimationFrame(sample);
+              document.removeEventListener("visibilitychange", hidden);
+              resolve(true);
+            }
+            requestAnimationFrame(sample);
+          }),
+      );
+      expect(stayedVisible).toBe(true);
+      expect(await popup.evaluate((w) => w.isVisible())).toBe(true);
+      if (process.platform === "darwin") {
+        expect(await popup.evaluate((w) => w.isFocused())).toBe(true);
+      }
+      await tray.getByText("Quick Open").click();
+      const quick = win.getByRole("dialog", { name: "Quick Open" });
+      await expect(quick).toBeVisible();
+      await win.keyboard.press("Escape");
+      await expect(quick).toBeHidden();
+
+      await openTray(app, win);
+      const main = await app.browserWindow(win);
+      await main.evaluate((w) => w.focus());
+      await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(false);
+      await expect(
+        tray.evaluate(() => window.oaTray?.request("quick-open")),
+      ).rejects.toThrow("Invalid tray action");
+      await expect(quick).toBeHidden();
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("A4 live tray stays alive on close, opens decisions and Docs, routes a native reply and restores", async () => {
+  const mock = await startMockServer();
+  mock.setLocalSyncFlag(true);
+  const userDataDir = mkdtempSync(join(tmpdir(), "oa-tray-"));
+  const folder = join(userDataDir, "Q4 Board");
+  mkdirSync(folder);
+  const app = await launchDesktopForTest({
+    homeOrigin: mock.origin,
+    userDataDir,
+  });
+  const launcher = app.process();
+  try {
+    const win = await getChromeWindow(app);
+    await app.evaluate(({ Notification, dialog }, dir) => {
+      dialog.showOpenDialog = async () => ({
+        canceled: false,
+        filePaths: [dir],
+      });
+      Notification.isSupported = () => true;
+      Notification.prototype.show = function () {
+        const host = globalThis as typeof globalThis & { alerts?: TestAlert[] };
+        host.alerts ??= [];
+        host.alerts.push(this);
+      };
+    }, folder);
+    await signInToMock(app, win, mock.origin);
+    await win.evaluate(() => window.oaDesktop?.folders.pickAndAdd());
+    await expect.poll(() => mock.feedRequests.length).toBe(1);
+    const main = await app.browserWindow(win);
+    const visible = () => main.evaluate((w) => w.isVisible());
+    const open = () => openTray(app, win);
+    const path = () =>
+      win.evaluate(async () => {
+        const tabs = (await window.oaDesktop?.tabs.list()) as TabBarSnapshot;
+        return tabs.visibleTabs.find((t) => t.id === tabs.activeTabId)?.url;
+      });
+    const tray = await open();
+    await expect(tray.getByText("2 items need your answer")).toBeVisible();
+    expect(await tray.evaluate(() => typeof window.oaDesktop)).toBe(
+      "undefined",
+    );
+    await expect(tray.getByText(/Q4 Board$/)).toBeVisible();
+    await tray.getByText("Pause sync").click();
+    await tray.getByText("Resume sync").click();
+    await tray.getByText("Cloud Cost Forecast").click();
+    await expect.poll(path).toBe(`${mock.origin}/a/cost?thread=t1`);
+    await main.evaluate((w) => w.close());
+    await expect.poll(visible).toBe(false);
+    await expect
+      .poll(() =>
+        app.evaluate(() =>
+          (
+            globalThis as typeof globalThis & { alerts?: TestAlert[] }
+          ).alerts?.map((n) => [n.title, n.body]),
+        ),
+      )
+      .toEqual([
+        [
+          "Design replied on Q4 Board Memo",
+          "Updated the Q4 pricing table and linked the cohort chart.",
+        ],
+      ]);
+    await app.evaluate(() => {
+      (
+        globalThis as typeof globalThis & { alerts: TestAlert[] }
+      ).alerts[0]?.emit("click", {});
+    });
+    await expect.poll(visible).toBe(true);
+    await expect.poll(path).toBe(`${mock.origin}/a/reply?thread=t1`);
+    await (await open()).getByText("New Doc").click();
+    await expect.poll(path).toBe(`${mock.origin}/a/newdoc`);
+    await (await open()).getByText("Agents", { exact: true }).click();
+    await expect(win.locator(".oa-agents")).toBeVisible();
+    await (await open()).getByText("Settings...").click();
+    await expect(
+      win.getByRole("heading", { name: "Desktop Settings" }),
+    ).toBeVisible();
+    await (await open()).getByText("Open Workspace").click();
+    await expect(win.locator(".oa-tab-home")).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(mock.feedRequests.slice(0, 3)).toEqual([null, "first", "next"]);
+    await main.evaluate((w) =>
+      w.webContents.sendInputEvent({
+        type: "keyDown",
+        keyCode: "W",
+        modifiers: [process.platform === "darwin" ? "meta" : "control"],
+      }),
+    );
+    await expect.poll(visible).toBe(false);
+    await app.evaluate(({ app }) => {
+      app.emit("activate");
+    });
+    await expect.poll(visible).toBe(true);
+    const quit = (await open()).getByText("Quit Open Artifacts");
+    await Promise.all([app.waitForEvent("close"), quit.click()]);
+    expect(launcher.exitCode).toBe(0);
+  } finally {
+    if (launcher.exitCode === null) await app.close();
+    await mock.close();
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
+for (const withCursor of [false, true]) {
+  test(`A4 switches workspace and drops old views, cookies and tabs (${withCursor ? "Cursor detected" : "default home"})`, async () => {
+    const mock = await startMockServer();
+    const next = await startMockServer({ secureCookie: true });
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-switch-"));
+    if (withCursor) {
+      const dir = join(userDataDir, "home", ".cursor");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "mcp.json"), "{}");
+    }
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      const home = app
+        .context()
+        .pages()
+        .find((p) => p.url() === `${mock.origin}/`);
+      if (!home) throw new Error("Missing Home");
+      await home.waitForFunction(
+        () =>
+          (window as unknown as { oaDesktop?: WorkspaceBridge }).oaDesktop
+            ?.isDesktop,
+      );
+      await win.evaluate(
+        (url) => window.oaDesktop?.tabs.open(url),
+        `${mock.origin}/a/first`,
+      );
+      await home.evaluate(() =>
+        (
+          window as unknown as { oaDesktop: WorkspaceBridge }
+        ).oaDesktop.openDesktopSettings?.(),
+      );
+      await routeTestWorkspace(app, next.origin);
+      await win.getByText("Switch workspace...").click();
+      await win.getByLabel("Workspace address").fill("workspace.test");
+      await win.getByRole("button", { name: "Continue in browser" }).click();
+      // Installed apps can be detected even with an empty test home on macOS.
+      const host = win
+        .locator(".oa-onboard-workspace")
+        .getByText("workspace.test", { exact: true });
+      const manual = win
+        .locator("code")
+        .filter({ hasText: /^https:\/\/workspace\.test\/mcp$/ });
+      await expect(withCursor ? host : host.or(manual)).toBeVisible();
+      await expect.poll(() => home.isClosed()).toBe(true);
+      expect(
+        await win.evaluate(() => window.oaDesktop?.tabs.list()),
+      ).toMatchObject({
+        homeTab: { url: "https://workspace.test/" },
+        visibleTabs: [],
+        overflowTabs: [],
+      });
+      expect(
+        await app.evaluate(
+          ({ session }, url) =>
+            session
+              .fromPartition("persist:oa-servers")
+              .cookies.get({ url, name: "oa_session" }),
+          mock.origin,
+        ),
+      ).toEqual([]);
+      expect(mock.revoked).toEqual([`/api/v1/tokens/${"C".repeat(16)}`]);
+      expect(next.revoked).toEqual([]);
+      await expect.poll(() => next.feedRequests.length).toBeGreaterThan(0);
+    } finally {
+      await app.close();
+      await mock.close();
+      await next.close();
+      rmSync(userDataDir, { recursive: true, force: true });
     }
   });
 }

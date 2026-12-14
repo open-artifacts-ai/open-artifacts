@@ -40,6 +40,7 @@ function ensureBuiltDist(desktopRoot) {
     existsSync(mainEntry) &&
     existsSync(preloadEntry) &&
     existsSync(join(desktopRoot, "dist", "preload", "workspace.cjs")) &&
+    existsSync(join(desktopRoot, "dist", "preload", "tray.cjs")) &&
     existsSync(rendererHtml)
   ) {
     return;
@@ -115,6 +116,10 @@ export async function packageWinApp(opts = {}) {
   copyFileSync(
     join(desktopRoot, "dist", "preload", "workspace.cjs"),
     join(appDir, "dist", "preload", "workspace.cjs"),
+  );
+  copyFileSync(
+    join(desktopRoot, "dist", "preload", "tray.cjs"),
+    join(appDir, "dist", "preload", "tray.cjs"),
   );
   cpSync(
     join(desktopRoot, "dist", "renderer"),

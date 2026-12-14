@@ -481,9 +481,9 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
 
     // Clicking "open-workspace" in the native menu focuses the main window.
     const latestMenu = trayMenus[trayMenus.length - 1] ?? [];
-    const openWsItem = latestMenu.find(
-      (item) => item.label === "Open Workspace",
-    ) as { click?: () => void } | undefined;
+    const openWsItem = latestMenu.find((item) => item.label === "Sign in") as
+      | { click?: () => void }
+      | undefined;
     expect(typeof openWsItem?.click).toBe("function");
     openWsItem?.click?.();
     expect(mock.focus).toHaveBeenCalledTimes(1);
@@ -739,7 +739,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         );
         expect(visible).not.toHaveBeenCalledWith(true);
         expect(fetchFn).toHaveBeenCalledTimes(
-          state === "valid" || state === "unreachable" ? 1 : 0,
+          state === "valid" || state === "unreachable" ? 2 : 0,
         );
         if (state === "denied") {
           expect(
@@ -880,6 +880,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     const mockFetch = vi.fn(
       async (input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
+        if (url.endsWith("/api/v1/desktop/feed"))
+          return new Response(null, { status: 404 });
         if (url.endsWith("/api/v1/me")) return Response.json({ flags: {} });
         callOrder.push(`fetch:${url}`);
         logoutCalls.push({
