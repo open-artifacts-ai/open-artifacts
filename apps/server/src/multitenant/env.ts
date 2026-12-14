@@ -86,7 +86,7 @@ export function withTenantEnv(
     cache.set(installId, prior);
     return prior.env;
   }
-  const env: Env = {
+  const env: Env & { [INSTALL_SCOPE]: object } = {
     ...vars,
     [INSTALL_SCOPE]: {},
     INSTALL_ID: installId,

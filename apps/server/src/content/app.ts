@@ -244,7 +244,7 @@ async function load(
   v: number,
   uid: string | null,
 ): Promise<{ row: Row; data: VersionData } | null> {
-  const key = JSON.stringify([env.INSTALL_ID, `${id}:${v}`]);
+  const key = env.INSTALL_ID ? `${env.INSTALL_ID}:${id}:${v}` : `${id}:${v}`;
   const cached = lruGet(key);
   if (cached) {
     const row = await env.DB.prepare(

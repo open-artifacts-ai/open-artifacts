@@ -37,7 +37,9 @@ function tenantEnv(
   if (split < 0 || !validInstall(installId))
     throw new Error("Invalid workspace identity");
   if (!stored) ctx.storage.kv.put("workspace:name", name);
-  const env = { [LOGICAL_NAME]: name.slice(split + 1) } as Env;
+  const env = { [LOGICAL_NAME]: name.slice(split + 1) } as Env & {
+    [LOGICAL_NAME]: string;
+  };
   void ctx.blockConcurrencyWhile(async () => {
     const response = await base.TENANT_CONFIG.fetch(
       `https://config.internal/workspaces/${installId}`,

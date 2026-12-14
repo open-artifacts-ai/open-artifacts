@@ -1,14 +1,11 @@
 import type { BusHub } from "./bus/hub.js";
 import type { DirectorySync } from "./directory/sync-do.js";
 import type { DocRoom } from "./docs/room.js";
-import type { INSTALL_SCOPE } from "./install-cache.js";
 import type { ArtifactRuntime } from "./runtime/do.js";
 import type { UserPresence } from "./runtime/presence.js";
 import type { StreamHub } from "./streams/hub.js";
 
 export interface Env {
-  [LOGICAL_NAME]?: string;
-  [INSTALL_SCOPE]?: object;
   DB: D1Database;
   FILES: R2Bucket;
   /**
@@ -417,6 +414,9 @@ export interface Env {
 
 // Present only on the private env of a workspace-prefixed Durable Object.
 export const LOGICAL_NAME = Symbol("logical DO name");
-export function objectName(ctx: DurableObjectState, env: Env) {
+export function objectName(
+  ctx: DurableObjectState,
+  env: Env & { [LOGICAL_NAME]?: string },
+) {
   return env[LOGICAL_NAME] ?? ctx.id.name;
 }

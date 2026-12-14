@@ -7,7 +7,7 @@ export const INSTALL_SCOPE = Symbol("install cache scope");
 export function installCache<T extends object>(create: () => T) {
   const single = create();
   const shared = new WeakMap<object, T>();
-  return (env?: Env): T => {
+  return (env?: Env & { [INSTALL_SCOPE]?: object }): T => {
     const scope = env?.[INSTALL_SCOPE];
     if (!scope) return single;
     let value = shared.get(scope);
