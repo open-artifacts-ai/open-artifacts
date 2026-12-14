@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import {
+  applyVariant,
   assertRealDashboard,
   launchDesktop,
   signIn,
@@ -339,3 +340,121 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
     await leg.dispose();
   }
 });
+
+for (const [theme, staleScale] of [
+  ["light", false],
+  ["dark", false],
+  ["light", true],
+] as const) {
+  test(`Quick Open exports the full first Slides PDF at 1280×900 in ${theme}${staleScale ? " with a stale 2× scale" : ""}`, async () => {
+    const target = resolveTarget();
+    test.skip(target.kind !== "local", "Uses a disposable local workspace");
+    const leg = await openBrowserLeg(target);
+    const seed = await seedWorkspace(target, leg);
+    const desktop = await launchDesktop(target);
+    const { app, chrome } = desktop;
+    try {
+      await signIn(desktop, target, leg);
+      const view = await workspaceView(desktop, target);
+      await applyVariant(desktop, view, {
+        key: theme,
+        viewport: "desktop",
+        theme,
+        width: 1280,
+        height: 900,
+      });
+      const pdf = join(
+        await app.evaluate(({ app }) => app.getPath("home")),
+        "First.pdf",
+      );
+      await app.evaluate(({ dialog }, path) => {
+        dialog.showSaveDialog = async () => ({
+          filePath: path,
+          canceled: false,
+        });
+      }, pdf);
+      await view.goto(`${target.origin}/a/${seed.slides.id}`);
+      const deck = view.frameLocator("iframe.oa-vframe");
+      await expect(deck.locator('[data-slide-id="cover"] h1')).toBeVisible();
+      if (staleScale) {
+        // Reproduce the Mac crop deterministically even on a 1x CI display.
+        await deck.locator("#os-frame").evaluate((node) => {
+          const scale =
+            (2 * node.getBoundingClientRect().width) / node.clientWidth;
+          window.addEventListener(
+            "beforeprint",
+            () => {
+              node.style.transform = `scale(${scale})`;
+            },
+            { once: true },
+          );
+        });
+      }
+      await app.evaluate(({ Menu }) =>
+        Menu.getApplicationMenu()?.getMenuItemById("oa-quick-open")?.click(),
+      );
+      const query = chrome.getByRole("combobox");
+      await query.fill("pdf");
+      await chrome
+        .getByRole("option", { name: /Export current page as PDF/ })
+        .click();
+      await expect.poll(() => existsSync(pdf)).toBe(true);
+      const task = getDocument({
+        data: new Uint8Array(readFileSync(pdf)),
+        useSystemFonts: true,
+      });
+      try {
+        const doc = await task.promise;
+        const page = await doc.getPage(1);
+        const { items } = await page.getTextContent();
+        const text = items
+          .map((item) => ("str" in item ? item.str : ""))
+          .join("")
+          .replace(/\s/g, "");
+        expect(doc.numPages).toBe(1);
+        expect(text).toContain("Ideasintoaction.");
+        expect(text).toContain("STRATEGY/2027");
+        expect(text).toContain("OPENSLIDE×OPENARTIFACTS");
+        expect(text).toContain("01/04");
+
+        // Text extraction alone can include clipped glyphs. Rasterize the
+        // actual sheet and check the navy corners and both sides of the sun.
+        const viewport = page.getViewport({ scale: 0.5 });
+        expect(viewport.width / viewport.height).toBeCloseTo(16 / 9, 2);
+        const factory = doc.canvasFactory as {
+          create(
+            width: number,
+            height: number,
+          ): { canvas: HTMLCanvasElement; context: CanvasRenderingContext2D };
+        };
+        const { canvas, context } = factory.create(
+          viewport.width,
+          viewport.height,
+        );
+        await page.render({ canvas, viewport }).promise;
+        const pixel = (x: number, y: number) =>
+          context.getImageData(x, y, 1, 1).data;
+        for (const x of [3, canvas.width - 4]) {
+          for (const y of [3, canvas.height - 4]) {
+            const [r, g, b] = pixel(x, y);
+            expect(
+              Math.max(Math.abs(r - 17), Math.abs(g - 31), Math.abs(b - 51)),
+            ).toBeLessThan(12);
+          }
+        }
+        for (const x of [0.65, 0.85]) {
+          const [red, , blue] = pixel(canvas.width * x, canvas.height * 0.48);
+          expect(red).toBeGreaterThan(200);
+          expect(red - blue).toBeGreaterThan(65);
+        }
+        await expect(deck.locator('style[id^="oa-print-"]')).toHaveCount(0);
+      } finally {
+        await task.destroy();
+      }
+    } finally {
+      await desktop.close();
+      await seed.cleanup();
+      await leg.dispose();
+    }
+  });
+}

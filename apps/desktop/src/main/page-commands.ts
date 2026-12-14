@@ -68,19 +68,29 @@ async function printPage(wc: Contents, valid: () => boolean) {
     (f) => f.url.split("#")[0] === source.split("#")[0],
   );
   if (!frame) throw new Error();
-  // Only accept bounded numeric dimensions from the untrusted frame. Give
-  // replaced content a full-size sheet so Chromium doesn't clip at page one.
-  const size = await frame.executeJavaScript(
-    `[innerWidth,Math.max(innerHeight,document.documentElement.scrollHeight,document.body.scrollHeight)]`,
-  );
+  // Open Slide scales its fixed canvas on resize. The screen transform can
+  // be stale during print, so match the sheet and iframe to the unscaled
+  // canvas and disable its transform only in print media.
+  const canvas = "#os-frame.os-frame[data-osd-canvas]";
+  const size = await frame.executeJavaScript(`(()=>{
+    const deck = document.querySelector("${canvas}");
+    if (deck?.querySelector(":scope > .os-page:not([hidden])"))
+      return [deck.offsetWidth, deck.offsetHeight, true];
+    return [innerWidth, Math.max(innerHeight,document.documentElement.scrollHeight,document.body.scrollHeight), false];
+  })()`);
+  // Only accept bounded numeric dimensions from the untrusted frame.
   if (
     !active() ||
     !Array.isArray(size) ||
-    size.length !== 2 ||
-    !size.every((n) => Number.isSafeInteger(n) && n > 0 && n <= 18000)
+    size.length !== 3 ||
+    typeof size[2] !== "boolean" ||
+    !size
+      .slice(0, 2)
+      .every((n) => Number.isSafeInteger(n) && n > 0 && n <= 18000)
   )
     throw new Error();
-  const [width, height] = size;
+  const [width, height, slides] = size;
+  const styleId = slides ? `oa-print-${randomUUID()}` : undefined;
   const target = "iframe.oa-vframe[data-painted]";
   const key = await wc.insertCSS(
     `@media print {
@@ -96,12 +106,31 @@ async function printPage(wc: Contents, valid: () => boolean) {
   );
   try {
     if (!active() || !main.frames?.includes(frame)) throw new Error();
+    if (styleId) {
+      await frame.executeJavaScript(`(()=>{
+        const style = document.createElement("style");
+        style.id = "${styleId}";
+        style.media = "print";
+        style.textContent = "${canvas} { transform: none !important; transition: none !important; }";
+        document.head.append(style);
+      })()`);
+      if (!active() || !main.frames?.includes(frame)) throw new Error();
+    }
     return await wc.printToPDF({
       printBackground: true,
       pageSize: { width: width / 96, height: height / 96 },
       margins: { top: 0, bottom: 0, left: 0, right: 0 },
     });
   } finally {
+    if (styleId) {
+      try {
+        await frame.executeJavaScript(
+          `document.getElementById("${styleId}")?.remove()`,
+        );
+      } catch {
+        // Navigation can destroy the deck while Chromium prints.
+      }
+    }
     await wc.removeInsertedCSS(key);
   }
 }
