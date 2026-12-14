@@ -366,7 +366,7 @@ for (const [theme, staleScale] of [
   ["dark", false],
   ["light", true],
 ] as const) {
-  test(`Quick Open exports the full first Slides PDF at 1280×900 in ${theme}${staleScale ? " with a stale 2× scale" : ""}`, async () => {
+  test(`Quick Open exports the full first Slides PDF at 1280×900 in ${theme}${staleScale ? " with a stale 2× scale and scrollbar gutters" : ""}`, async () => {
     const target = resolveTarget();
     test.skip(target.kind !== "local", "Uses a disposable local workspace");
     const leg = await openBrowserLeg(target);
@@ -400,8 +400,12 @@ for (const [theme, staleScale] of [
       const deck = view.frameLocator("iframe.oa-vframe");
       await expect(deck.locator('[data-slide-id="cover"] h1')).toBeVisible();
       if (staleScale) {
-        // Reproduce the Mac crop deterministically even on a 1x CI display.
+        // Keep the fixture's 10px scrollbars and stale screen transform
+        // through beforeprint, even on a 1x CI display.
         await deck.locator("#os-frame").evaluate((node) => {
+          document.documentElement.style.scrollbarGutter = "stable";
+          document.documentElement.style.overflow = "scroll";
+          document.body.style.overflow = "scroll";
           const scale =
             (2 * node.getBoundingClientRect().width) / node.clientWidth;
           window.addEventListener(

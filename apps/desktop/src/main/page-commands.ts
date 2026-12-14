@@ -127,11 +127,13 @@ async function printPage(wc: Contents, valid: () => boolean) {
   try {
     if (!active() || !main.frames?.includes(frame)) throw new Error();
     if (styleId) {
+      // Chromium can carry the screen's scrollbar gutters into the print
+      // viewport. The centered slide then loses half a gutter on each side.
       await frame.executeJavaScript(`(()=>{
         const style = document.createElement("style");
         style.id = "${styleId}";
         style.media = "print";
-        style.textContent = "${canvas} { transform: none !important; transition: none !important; }";
+        style.textContent = "html, body { overflow: hidden !important; scrollbar-gutter: auto !important; scrollbar-width: none !important; } ${canvas} { transform: none !important; transition: none !important; }";
         document.head.append(style);
       })()`);
       if (!active() || !main.frames?.includes(frame)) throw new Error();
