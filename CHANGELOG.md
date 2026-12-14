@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.501.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.500.0...v0.501.0) (2026-12-14)
+
+
+### Features
+
+* **ios:** single native commenting, highlight bridge and live @-mentions ([#4650](https://github.com/open-artifacts-ai/open-artifacts/issues/4650) M1) ([#4784](https://github.com/open-artifacts-ai/open-artifacts/issues/4784)) ([bc01621](https://github.com/open-artifacts-ai/open-artifacts/commit/bc016215bc907b0b95a81d6b14f660900145674b))
+
 ## [0.500.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.499.0...v0.500.0) (2026-12-14)
 
 
