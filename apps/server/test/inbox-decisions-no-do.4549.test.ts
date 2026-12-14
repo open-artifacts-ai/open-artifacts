@@ -12,6 +12,7 @@ import {
   type Member,
   newId,
   R,
+  viewerPath,
 } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
@@ -19,7 +20,7 @@ import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
 import { scanFirstComments } from "../src/services/first-comment-scan.js";
 import { LEGACY_DECISION_HYDRATE_MAX } from "../src/services/inbox-search.js";
-import { putShare } from "../src/services/shares.js";
+import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import { addThread } from "./legacy-signoff.js";
@@ -122,6 +123,7 @@ describe("Inbox > Decisions reads make no DO calls (#4549)", () => {
   let page: string;
   let page2: string;
   let changedCommentId: string;
+  let changedThreadId: string;
 
   beforeAll(async () => {
     alice = await mk("alice-4549");
@@ -181,6 +183,7 @@ describe("Inbox > Decisions reads make no DO calls (#4549)", () => {
     await pick(page2, changed, "yes");
     await pick(page2, changed, "no");
     changedCommentId = changed.commentId;
+    changedThreadId = changed.threadId;
 
     // A sign-off bob voted on that alice then withdrew: not a decision.
     const signoff = async (question: string) => {
@@ -340,6 +343,63 @@ describe("Inbox > Decisions reads make no DO calls (#4549)", () => {
       e,
     );
     expect(after.total).toBe(1);
+    expect(counter.calls).toBe(0);
+  });
+
+  it("finds older decisions past 100 newer live answers until access is revoked (#4720)", async () => {
+    await E.DB.prepare(
+      "update versions set agent_identity = ? where artifact_id = ?",
+    )
+      .bind(JSON.stringify({ namespace: "acme/billing_service" }), page2)
+      .run();
+    // Equal timestamps force the history cursor to break ties within one page.
+    await E.DB.prepare(
+      `insert into user_words (artifact_id, thread_id, comment_id, kind,
+        user_id, at, question, text, guest_text, eligible, keywords, guest_keywords, ask_state)
+       select ?1, 'thread-' || value, 'answer-' || value, 'decision',
+        ?2, ?3, 'Launch date?', 'Monday', 'Monday', 0, '[]', '[]', 'live'
+       from json_each(?4)`,
+    )
+      .bind(
+        page,
+        bob.userId,
+        new Date(Date.now() + 1000).toISOString(),
+        JSON.stringify(Array.from({ length: 205 }, (_, i) => i)),
+      )
+      .run();
+
+    const { env: e, counter } = countingEnv();
+    const changed = () =>
+      search(bob.cookie, { scope: "all", q: "is:changed price" }, e);
+    const suggest = () =>
+      facets(bob.cookie, { scope: "decisions", kind: "page", q: "Pricing" }, e);
+    const result = await changed();
+    expect(result.total).toBe(1);
+    expect(result.items[0]).toMatchObject({
+      artifact: { id: page2 },
+      href: `${viewerPath(page2)}?thread=${changedThreadId}`,
+      decision: {
+        commentId: changedCommentId,
+        answer: "Hold back",
+        was: { optionId: "yes", label: "Yes, ship it" },
+      },
+    });
+    for (const [scope, q] of [
+      ["decisions", "price"],
+      ["all", "is:decided price"],
+      ["needs_you", "is:decided price"],
+      ["decisions", "project:billing-service folder:none from:me"],
+      ["all", `is:decided page:${page2}`],
+    ] as const) {
+      expect(
+        (await search(bob.cookie, { scope, q }, e)).items[0]?.decision
+          ?.commentId,
+      ).toBe(changedCommentId);
+    }
+    expect((await suggest()).facets).toMatchObject([{ id: page2 }]);
+    await deleteShare(E_ON, alice.member, page2, bob.email);
+    expect((await changed()).total).toBe(0);
+    expect((await suggest()).facets).toEqual([]);
     expect(counter.calls).toBe(0);
   });
 });
