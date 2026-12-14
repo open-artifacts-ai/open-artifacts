@@ -13,7 +13,7 @@ import {
 } from "@oa/shared";
 import { Button, Textarea } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { Check, FileText, Mail } from "lucide-react";
+import { Check, FileText, Mail, X } from "lucide-react";
 import {
   createContext,
   useContext,
@@ -224,6 +224,7 @@ const MUTED = "text-muted-foreground";
  * new-comment box, one box around an ask, and a 720px thread column.
  */
 const Compact = createContext(false);
+const FlatShelf = createContext(false);
 export const CompactComments = Compact.Provider;
 
 /**
@@ -699,6 +700,7 @@ function CommentComposer({
   const api = useCommentsApi();
   const { capped, canMention, guest } = api;
   const errCtx = useCommentErrorCtx();
+  const shelfNote = flat && collapse;
   // #2508: pictures. Guests, outsiders and signed-out visitors get no button.
   const pics = usePictureDrawer(api.artifactId);
   const attach =
@@ -716,7 +718,6 @@ function CommentComposer({
   // A seed that asks for it (a doc's quote, #1100): the cursor goes right
   // after its text once the box shows it.
   const [caretTo, setCaretTo] = useState<number | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the seed
   useEffect(() => {
     if (!seed) return;
     if (seed !== seeded.current) {
@@ -801,7 +802,7 @@ function CommentComposer({
   const [shareConfirm, setShareConfirm] = useState(false);
   const token =
     agents?.length || peopleOn ? mentionToken(text.slice(0, caret)) : null;
-  const query = token?.query ?? null;
+  const query = shelfNote && (!grown || busy) ? null : (token?.query ?? null);
   const menuOff = token !== null && dismissed.some((d) => d.at === token.start);
   const { items: candidates, settled: candidatesSettled } =
     useMentionCandidates(
@@ -977,7 +978,7 @@ function CommentComposer({
     ];
     // #3999: float top-3 recently mentioned people/agents into a leading Recent section.
     const ranked = rankMentionsWithRecency(baseList, recentKeys);
-    if (ranked.items.length > 0) return ranked;
+    if (shelfNote || ranked.items.length > 0) return ranked;
     // #3855: while agents are still loading for a typed query, keep the menu
     // open in its loading state instead of flashing "No one called …".
     if (query.trim() !== "" && agentsLoading) return ranked;
@@ -1005,6 +1006,34 @@ function CommentComposer({
   const activeIdx =
     matches[activeOpt]?.askState === "off" ? Math.max(firstOk, 0) : activeOpt;
   const pickedAt = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (!shelfNote || !menuOpen) return;
+    const option = document.getElementById(`${menuId}-${activeIdx}`);
+    if (option) scrollWithin(option, "nearest");
+  }, [shelfNote, menuOpen, menuId, activeIdx]);
+  const togglePicker = () => {
+    const field = ref.current;
+    if (!field) return;
+    field.focus({ preventScroll: true });
+    if (found && token) {
+      setDismissed((cur) => [...cur, { at: token.start }]);
+      return;
+    }
+    const { selectionStart: start, selectionEnd: end } = field;
+    const before = text.slice(0, start);
+    const prefix = before + (/\S$/.test(before) ? " @" : "@");
+    const next = prefix + text.slice(end);
+    if (next.length > COMMENT_BODY_MAX) return;
+    const at = prefix.length;
+    setText(next);
+    setDismissed((cur) => shiftDismissed(text, next, at, cur, { start, end }));
+    setCaret(at);
+    selRef.current = { start: at, end: at };
+    pickedAt.current = at;
+    setShareConfirm(false);
+    setActiveOpt(0);
+    setError(null);
+  };
   const insertMention = (name: string, closeMenu = true) => {
     const el = ref.current;
     const focused = el !== null && document.activeElement === el;
@@ -1253,6 +1282,7 @@ function CommentComposer({
       setMentionExcluded(new Set());
       setListFailed(false);
       if (withPictures) pics.take();
+      if (shelfNote) setGrown(false);
       if (!alwaysOpen) setOpen(false);
     } catch (e) {
       setError(e);
@@ -1301,24 +1331,34 @@ function CommentComposer({
     if (!alwaysOpen) setOpen(false);
     onCancel?.();
   };
+  const pageRecipient =
+    shelfNote && body && baseRecipients.find((r) => r.key === pageAgentKey);
+  const locked = waitingSubmit || (shelfNote && busy);
   const submitBtn = (
     <Button
       size="xs"
       className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
+      data-post={shelfNote ? "" : undefined}
       disabled={!canSend || busy || waitingSubmit}
       onClick={() => void go()}
     >
-      {checking || waitingSubmit ? "Checking names…" : submit}
+      {checking || waitingSubmit
+        ? "Checking names…"
+        : shelfNote && busy
+          ? "Posting"
+          : shelfNote && error != null
+            ? "Retry"
+            : submit}
     </Button>
   );
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: #2508 drop target; the picture button is the keyboard way in.
     <div
       className={
-        card && !shut
-          ? `flex flex-col gap-2 rounded-lg bg-card p-3${flat ? "" : " border border-input"}`
-          : flat && shut
-            ? "flex gap-1.5"
+        shelfNote
+          ? "shelf-field"
+          : card && !shut
+            ? `flex flex-col gap-2 rounded-lg bg-card p-3${flat ? "" : " border border-input"}`
             : "flex flex-col gap-2"
       }
       ref={wrap}
@@ -1357,6 +1397,7 @@ function CommentComposer({
               setDragging(false);
               if (!f.length) return;
               e.preventDefault();
+              if (shelfNote && locked) return;
               setOpen(true);
               setGrown(true);
               void pics.add(f);
@@ -1367,9 +1408,7 @@ function CommentComposer({
       {quote}
       <div
         className={
-          flat && shut
-            ? "relative min-w-0 flex-1 rounded-md bg-card"
-            : "relative rounded-md bg-card"
+          shelfNote ? "relative min-w-0" : "relative rounded-md bg-card"
         }
       >
         <Textarea
@@ -1381,7 +1420,7 @@ function CommentComposer({
               : placeholder
           }
           value={text}
-          readOnly={waitingSubmit}
+          readOnly={locked}
           maxLength={COMMENT_BODY_MAX}
           rows={1}
           data-oa-field=""
@@ -1389,7 +1428,7 @@ function CommentComposer({
           onPaste={
             attach
               ? (e) => {
-                  if (waitingSubmit) return;
+                  if (locked) return;
                   const f = filesOf(e.clipboardData);
                   if (!f.length) return;
                   e.preventDefault();
@@ -1404,7 +1443,8 @@ function CommentComposer({
             retryAgents();
           }}
           onChange={(e) => {
-            if (waitingSubmit) return;
+            if (locked) return;
+            if (shelfNote) setError(null);
             const nextText = e.target.value;
             const nextCaret = e.target.selectionStart;
             const prevSel = selRef.current;
@@ -1420,7 +1460,9 @@ function CommentComposer({
             setShareConfirm(false);
             setActiveOpt(0);
           }}
-          aria-describedby={card && !coarse && !shut ? hintId : undefined}
+          aria-describedby={
+            card && !shelfNote && !coarse && !shut ? hintId : undefined
+          }
           aria-controls={menuOpen ? menuId : undefined}
           aria-activedescendant={
             menuOpen ? `${menuId}-${activeIdx}` : undefined
@@ -1502,6 +1544,11 @@ function CommentComposer({
               e.preventDefault();
               void go();
             }
+            if (e.key === "Escape" && shelfNote) {
+              e.stopPropagation();
+              if (!text && !withPictures) e.currentTarget.blur();
+              return;
+            }
             // An empty field lets Esc through (the phone sheet closes on it).
             if (e.key === "Escape" && keepOnEsc && text !== "") {
               e.stopPropagation();
@@ -1525,9 +1572,38 @@ function CommentComposer({
           </div>
         )}
       </div>
-      {flat && shut && submitBtn}
-      {attach && <AttachedThumbs d={pics} />}
-      {attach && <PictureNotes d={pics} needWords={needWords} />}
+      {attach && (
+        <AttachedThumbs
+          d={pics}
+          shelf={shelfNote}
+          disabled={shelfNote && locked}
+        />
+      )}
+      {pageRecipient && (
+        <div className="shelf-notify">
+          <button
+            type="button"
+            disabled={locked}
+            aria-label={
+              notifyExcluded.has(pageRecipient.key)
+                ? `Notify ${pageRecipient.name}`
+                : `Remove ${pageRecipient.name} from recipients`
+            }
+            onClick={() => toggleNotify(pageRecipient.key)}
+          >
+            {!notifyExcluded.has(pageRecipient.key) && (
+              <AuthorFace a={pageRecipient.a} small />
+            )}
+            Notify {pageRecipient.name}
+            {!notifyExcluded.has(pageRecipient.key) && (
+              <X size={12} aria-hidden="true" />
+            )}
+          </button>
+        </div>
+      )}
+      {attach && (
+        <PictureNotes d={pics} shelf={shelfNote} needWords={needWords} />
+      )}
       {!canMention &&
         !guest &&
         !capped &&
@@ -1550,7 +1626,8 @@ function CommentComposer({
           onPick={pick}
           onMentionOwner={mentionOwner}
           unnamedCount={unnamedCount}
-          anchorRef={ref}
+          shelf={shelfNote}
+          anchorRef={shelfNote ? undefined : ref}
         />
       )}
       {found && atCap && (
@@ -1673,12 +1750,17 @@ function CommentComposer({
         )}
       {error != null && (
         <p role="alert" className={`${TXT} text-destructive`}>
-          {commentError(error, capped, errCtx)}
+          {commentError(
+            error,
+            capped,
+            errCtx,
+            shelfNote ? "Couldn’t post. Your draft is still here." : undefined,
+          )}
           {failure?.(error)}
         </p>
       )}
       {open &&
-        !shut &&
+        (!shut || shelfNote) &&
         (() => {
           const cancelBtn = (onCancel || !alwaysOpen) && (
             <Button size="xs" variant="ghost" onClick={cancel}>
@@ -1696,14 +1778,52 @@ function CommentComposer({
                     text.trim() === "" && attach && pics.items.length > 0,
                 })
               : lead;
-          const notify = mentionOk && (
-            <WhoIsNotified
-              recipients={notifyRecipients}
-              excluded={notifyExcluded}
-              onToggle={toggleNotify}
-              onShare={api.canShare ? () => setShareConfirm(true) : undefined}
-            />
-          );
+          const notify = mentionOk &&
+            (!shelfNote || mentionRecipients.length > 0) && (
+              <WhoIsNotified
+                recipients={notifyRecipients}
+                excluded={notifyExcluded}
+                onToggle={toggleNotify}
+                onShare={api.canShare ? () => setShareConfirm(true) : undefined}
+              />
+            );
+          if (shelfNote)
+            return (
+              <div className="shelf-tools" data-oa-actions="">
+                {mentionOk && (
+                  <button
+                    type="button"
+                    aria-label="Mention a person or agent"
+                    aria-expanded={!!found}
+                    aria-haspopup="listbox"
+                    aria-controls={found ? menuId : undefined}
+                    disabled={locked}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={togglePicker}
+                  >
+                    <svg
+                      aria-hidden="true"
+                      viewBox="0 0 24 24"
+                      width="19"
+                      height="19"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.75"
+                      strokeLinecap="round"
+                    >
+                      <circle cx="12" cy="12" r="4" />
+                      <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
+                    </svg>
+                  </button>
+                )}
+                {attach && <AttachButton d={pics} shelf disabled={locked} />}
+                {notify}
+                {leadEl}
+                {attach && <UploadStatus d={pics} />}
+                <span className="min-w-0 flex-1" />
+                {submitBtn}
+              </div>
+            );
           // #3942: one bar — [picture][trigger] on the left, then a spacer,
           // then Resolve (replies only), Cancel and the primary submit last.
           const row = (
@@ -1813,7 +1933,7 @@ function Who({
     <div className="flex min-w-0 items-start gap-2">
       <PersonCard
         a={a}
-        trigger={(open, props) => (
+        trigger={(_open, props) => (
           <span {...props} className="inline-block">
             <AuthorFace a={a} />
           </span>
@@ -1890,6 +2010,7 @@ function CommentRow({
   /** #3042: open this thread's reply box (the card focuses it, not its own top). */
   replyHere: () => void;
 }) {
+  const shelf = useContext(FlatShelf);
   const nextAsk = nextAskFor(api, thread.id);
   const storedNotice = useCommentNotice(c.id);
   const notice = c.notice ?? storedNotice;
@@ -2090,6 +2211,7 @@ function CommentRow({
           />
         ) : c.ask ? (
           <AskBlock
+            shelf={shelf}
             artifactId={api.artifactId}
             thread={thread}
             c={c}
@@ -2121,7 +2243,11 @@ function CommentRow({
         ) : (
           <>
             {c.body !== "" && (
-              <div className={`break-words ${CTXT}`} {...roving}>
+              <div
+                data-comment-copy=""
+                className={`break-words ${CTXT}`}
+                {...roving}
+              >
                 <MentionedText
                   body={c.body}
                   mentions={mentionsWithPeople(c)}
@@ -2183,7 +2309,10 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
   const state = api.positions.get(t.id)?.state;
   if (a.kind === "note")
     return (
-      <p className={`flex items-center gap-1 ${TXT} font-medium ${MUTED}`}>
+      <p
+        data-whole-page=""
+        className={`flex items-center gap-1 ${TXT} font-medium ${MUTED}`}
+      >
         <FileText aria-hidden="true" className="size-3.5 shrink-0" />
         Whole page
       </p>
@@ -2437,7 +2566,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
       tabIndex={-1}
       className={`rounded-lg border focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] border-border bg-card p-3 data-[active]:border-ring data-[active]:ring-1 data-[active]:ring-ring has-[[data-needs-you]]:border-[var(--oa-warning)] data-[active]:has-[[data-needs-you]]:border-[var(--oa-warning)]`}
     >
-      <div className="flex flex-col gap-2">
+      <div data-thread-content="" className="flex flex-col gap-2">
         <div className="flex items-start gap-2">
           <button
             type="button"
@@ -2590,7 +2719,10 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
         ) : (
           canAct && (
             // #2486: under a compact ask the row lines up with the ask's full-width text.
-            <div className={`flex gap-2 ${first.ask ? "" : "pl-8"}`}>
+            <div
+              data-thread-actions=""
+              className={`flex gap-2 ${first.ask ? "" : "pl-8"}`}
+            >
               <Button size="xs" variant="outline" onClick={replyHere}>
                 Reply
               </Button>
@@ -2830,7 +2962,7 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
         placeholder={flat ? "Write a comment…" : "Comment on the whole page"}
         mentionPlaceholder={
           flat
-            ? undefined
+            ? "Write a comment or @mention"
             : "Add a comment. Type @ to mention an agent or a person."
         }
         submit={flat ? "Post" : "Comment"}
@@ -2844,8 +2976,8 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
         notifyBase={notifyBase}
         pageAgentKey={notify.agent?.key}
         mentionable
-        instant
-        collapse={compact}
+        instant={!flat}
+        collapse={compact || flat}
         seed={quoteSeed ?? lost.lost}
         onLost={lost.onLost}
         restore={loadCommentDraft(api.artifactId, null, api.viewerId)}
@@ -2855,11 +2987,14 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
         }}
         onSubmit={(body, x) => {
           lost.clear();
-          clearCommentDraft(api.artifactId, null, api.viewerId);
+          const clearNote = () => {
+            clearCommentDraft(api.artifactId, null, api.viewerId);
+            notify.reset();
+          };
           const optOut = notify.bodyFor(x);
           const pageAgent = notify.pendingFor(body, x);
-          // The next thread starts with the chip again.
-          notify.reset();
+          // Keep the shelf draft and recipient choice through a failed post.
+          if (!flat) clearNote();
           return create
             .mutateAsync({
               anchor: { kind: "note" },
@@ -2870,6 +3005,7 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
               pageAgent,
             })
             .then((t) => {
+              if (flat) clearNote();
               // #3032: a posted note goes to the top of the list, so bring it
               // into view and focus it instead of leaving the reader at the
               // composer, below every older note.
@@ -3156,15 +3292,19 @@ export function CommentsBody({
         short || draftOpen || decisions
           ? "hidden"
           : flat
-            ? "mx-4 max-h-[60%] shrink-0 overflow-y-auto border-t border-[var(--oa-divider)] py-2"
+            ? "shelf-write"
             : "contents"
       }
     >
       {api.canComment ? (
         <NoteComposer api={api} flat={flat} />
-      ) : (
-        api.guest && <SignInLink box />
-      )}
+      ) : api.guest ? (
+        <SignInLink box />
+      ) : flat ? (
+        <p className="m-0 text-xs text-[var(--oa-text-2)]">
+          You can read comments here. Ask the owner for access to comment.
+        </p>
+      ) : null}
     </div>
   );
   const list = (
@@ -3207,7 +3347,7 @@ export function CommentsBody({
             <button
               key={key}
               type="button"
-              className={key === "asks" ? "fpill warn" : "fpill"}
+              className="fpill"
               aria-pressed={filter === key}
               onClick={() => {
                 setAsksOnly?.(key === "asks");
@@ -3307,6 +3447,11 @@ export function CommentsBody({
           <p className={`${TXT} ${MUTED}`}>
             {filter === "asks" ? "No asks for you." : "No resolved comments."}
           </p>
+        ) : flat && none ? (
+          <div className="shelf-empty">
+            <b>No comments yet</b>
+            {api.canComment && "Start a conversation below."}
+          </div>
         ) : none ? (
           <p className={`${TXT} ${MUTED}`}>
             {api.pinFormat === "image" && api.canComment
@@ -3389,7 +3534,9 @@ export function CommentsBody({
   );
   return flat ? (
     <>
-      <div className="min-h-0 flex-1 overflow-y-auto">{list}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:thin]">
+        <FlatShelf.Provider value={true}>{list}</FlatShelf.Provider>
+      </div>
       {note}
     </>
   ) : (
