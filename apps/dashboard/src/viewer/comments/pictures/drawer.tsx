@@ -249,7 +249,8 @@ export const hasFiles = (dt: DataTransfer | null) =>
   !!dt && [...dt.types].includes("Files");
 
 /** The 56px thumbnails in the box, each with remove; progress and failure on the tile. */
-export function AttachedThumbs({ d }: { d: PictureDrawer }) {
+type DrawerProps = { d: PictureDrawer; shelf?: boolean; disabled?: boolean };
+export function AttachedThumbs({ d, shelf, disabled }: DrawerProps) {
   if (d.items.length === 0) return null;
   return (
     <ul className="m-0 flex list-none flex-wrap gap-2 p-0" data-attached="">
@@ -268,6 +269,7 @@ export function AttachedThumbs({ d }: { d: PictureDrawer }) {
             alt={PICTURE_WORDS.open(i + 1, d.items.length)}
             className={`size-full object-cover ${x.status === "uploading" ? "opacity-70" : ""} ${x.status === "failed" ? "opacity-30" : ""}`}
           />
+          {shelf && <span className="min-w-0 flex-1 truncate">{x.name}</span>}
           {x.status === "uploading" && (
             <span
               aria-hidden="true"
@@ -277,7 +279,7 @@ export function AttachedThumbs({ d }: { d: PictureDrawer }) {
               }}
             />
           )}
-          {x.status === "failed" && (
+          {!shelf && x.status === "failed" && (
             // Design: an icon on the tile; the red line below has the words.
             <span className="absolute inset-0 grid place-items-center text-destructive">
               <TriangleAlert className="size-5" aria-hidden="true" />
@@ -286,6 +288,7 @@ export function AttachedThumbs({ d }: { d: PictureDrawer }) {
           )}
           <button
             type="button"
+            disabled={disabled}
             aria-label={PICTURE_WORDS.remove(x.name)}
             onClick={() => d.remove(x.key)}
             className="absolute top-0 right-0 grid size-6 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0"
@@ -304,7 +307,9 @@ export function AttachedThumbs({ d }: { d: PictureDrawer }) {
 export function PictureNotes({
   d,
   needWords,
+  shelf,
 }: {
+  shelf?: boolean;
   d: PictureDrawer;
   needWords: boolean;
 }) {
@@ -329,7 +334,9 @@ export function PictureNotes({
           className={`m-0 rounded-md bg-[var(--oa-danger-soft)] px-2.5 py-1.5 text-destructive ${TXT}`}
           data-picture-note=""
         >
-          {PICTURE_WORDS.failed(d.failed)[0]}
+          {shelf
+            ? "Picture upload failed. "
+            : PICTURE_WORDS.failed(d.failed)[0]}
           <button
             type="button"
             onClick={d.retry}
@@ -337,7 +344,7 @@ export function PictureNotes({
           >
             {PICTURE_WORDS.tryAgain}
           </button>
-          {PICTURE_WORDS.failed(d.failed)[1]}
+          {!shelf && PICTURE_WORDS.failed(d.failed)[1]}
         </p>
       )}
       {needWords && (
@@ -345,7 +352,7 @@ export function PictureNotes({
           className={`m-0 rounded-md bg-[var(--oa-warning-soft)] px-2.5 py-1.5 text-[var(--oa-warning)] ${TXT}`}
           data-picture-note=""
         >
-          {PICTURE_WORDS.needWords}
+          {shelf ? "Add a few words for the agent." : PICTURE_WORDS.needWords}
         </p>
       )}
     </div>
@@ -353,7 +360,7 @@ export function PictureNotes({
 }
 
 /** The picture button: opens the system chooser (photo library, camera or files on a phone). */
-export function AttachButton({ d }: { d: PictureDrawer }) {
+export function AttachButton({ d, shelf, disabled }: DrawerProps) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
@@ -362,6 +369,7 @@ export function AttachButton({ d }: { d: PictureDrawer }) {
         aria-label={PICTURE_WORDS.add}
         title={PICTURE_WORDS.add}
         data-attach-picture=""
+        disabled={disabled}
         onClick={() => input.current?.click()}
         className="inline-grid size-[30px] flex-none cursor-pointer place-items-center rounded-lg border border-border bg-background p-0 text-muted-foreground hover:text-foreground max-[600px]:before:absolute max-[600px]:before:-inset-[7px] max-[600px]:relative"
       >
@@ -376,9 +384,19 @@ export function AttachButton({ d }: { d: PictureDrawer }) {
           strokeLinejoin="round"
           aria-hidden="true"
         >
-          <rect x="3" y="5" width="18" height="14" rx="2" />
-          <circle cx="9" cy="10" r="1.6" />
-          <path d="M4 18l5-5 4 4 3-3 4 4" />
+          {shelf ? (
+            <>
+              <rect x="3" y="3" width="18" height="18" rx="3" />
+              <circle cx="8.5" cy="8.5" r="1.5" />
+              <path d="m21 15-5-5L5 21" />
+            </>
+          ) : (
+            <>
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+              <circle cx="9" cy="10" r="1.6" />
+              <path d="M4 18l5-5 4 4 3-3 4 4" />
+            </>
+          )}
         </svg>
       </button>
       <input

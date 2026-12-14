@@ -1274,6 +1274,7 @@ export function AskBlock({
   body,
   from = true,
   boxed = true,
+  shelf = false,
   openCard,
   onAnswerError,
 }: {
@@ -1281,6 +1282,7 @@ export function AskBlock({
   from?: boolean;
   /** The ask's own ring; off where the thread's card is the box (#2486). */
   boxed?: boolean;
+  shelf?: boolean;
   artifactId: string;
   /** The comment's own text (its steps), shown below the question; the caller renders it. */
   body?: React.ReactNode;
@@ -1355,7 +1357,6 @@ export function AskBlock({
     setRefocus(null);
   }, [refocus, answer.isPending, picked, undo.enabled]);
   // A later answer, even one made elsewhere, ends the old failure and the Change mode.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `picked` is the trigger.
   useEffect(() => {
     // The rollback after a failed pick (or a 409's refetch) returns to unanswered
     // or to the previously confirmed pick: keep that failure visible. A new answer ends it.
@@ -1459,7 +1460,11 @@ export function AskBlock({
         className={`flex flex-col gap-2 rounded-md ${boxed ? "p-2 ring-1 ring-border" : ""}`}
       >
         {from && <AskHeader c={c} />}
-        <div id={qid} className={`${TXT} font-semibold break-words`}>
+        <div
+          id={qid}
+          data-ask-question=""
+          className={`${TXT} font-semibold break-words`}
+        >
           <Markdown body={ask.question} />
         </div>
         {body && <AskContext c={c} body={body} />}
@@ -1967,6 +1972,21 @@ export function AskBlock({
       Change
     </Button>
   );
+  // A plain decision can fold into the shelf footer. Change reopens the
+  // choices. Keep all options for votes, typed answers and confirmations.
+  const shelfDecision =
+    shelf &&
+    decidedCard &&
+    ask.answer?.by.me &&
+    change &&
+    !undo.busy &&
+    !risky &&
+    !ask.confirm &&
+    !ownDecided &&
+    !editingAddendum &&
+    !views.some((p) => !p.by.me)
+      ? decisionOpt
+      : undefined;
   // Keep the action row when the timed bar disappears. A vote has only Change.
   const add = inFoot && addBlock;
   const actions = !undoFooter ? (
@@ -2052,7 +2072,11 @@ export function AskBlock({
           data-needs-you={waiting ? "" : undefined}
         >
           {from && <AskHeader c={c} />}
-          <div id={qid} className={`${TXT} font-semibold break-words`}>
+          <div
+            id={qid}
+            data-ask-question=""
+            className={`${TXT} font-semibold break-words`}
+          >
             <Markdown body={ask.question} />
           </div>
           {body && <AskContext c={c} body={body} />}
@@ -2220,6 +2244,7 @@ export function AskBlock({
           <Fold on={ownDecided && !teamOwn} n={ask.options.length}>
             <ul
               ref={opts}
+              hidden={!!shelfDecision}
               aria-labelledby={qid}
               aria-busy={sendingPick || undefined}
               data-sending={sendingPick ? "" : undefined}
@@ -2644,6 +2669,7 @@ export function AskBlock({
                             )}
                             {rec && !decidedCard && (
                               <span
+                                data-recommended=""
                                 className={`shrink-0 ${
                                   askCardsV2
                                     ? "rounded-full bg-[var(--oa-success-soft)] px-1.5 py-px font-mono text-[11px] font-medium text-[var(--oa-success-fg)]"
@@ -2656,6 +2682,7 @@ export function AskBlock({
                           </span>
                           {o.detail && (!decidedCard || undo.canUnsend) && (
                             <span
+                              data-option-detail=""
                               className={`block font-normal ${MUTED} ${optBox ? "text-[13.5px]" : askCardsV2 ? "mt-px text-[13px]" : ""}`}
                             >
                               <MarkdownInline body={o.detail} links={false} />
@@ -2813,7 +2840,12 @@ export function AskBlock({
               </div>
             )}
           {!undo.busy && decidedCard && ask.answer && !risky && (
-            <div className="mt-1 flex flex-col gap-1.5">
+            <div
+              className={
+                shelfDecision ? "shelf-decision" : "mt-1 flex flex-col gap-1.5"
+              }
+            >
+              {shelfDecision && <strong>{shelfDecision.label}</strong>}
               {editingAddendum && !undoFooter ? (
                 addBlock
               ) : (
@@ -3496,7 +3528,9 @@ export function MentionMenu({
   onMentionOwner,
   unnamedCount = 0,
   anchorRef,
+  shelf = false,
 }: {
+  shelf?: boolean;
   id: string;
   matches: readonly ArtifactAgent[];
   /** Kept for caller compatibility; every own row with a machine now shows it (#3143). */
@@ -3572,7 +3606,7 @@ export function MentionMenu({
           : "Hasn't signed in · gets an email";
       }
       if (a.canRead === false) return "Can't see this page";
-      return a.personName ?? a.name;
+      return a.personName ?? (shelf ? "Workspace member" : a.name);
     }
     // #3933: a role row shows its holder in grey (or "vacant" when nobody
     // holds it); when the holder has a private routing name, `session` is
@@ -3739,7 +3773,10 @@ export function MentionMenu({
             {!isUnknown(a) && <PresenceDot on={isOnline(a)} />}
           </span>
         )}
-        <b className="shrink-0 font-semibold whitespace-nowrap">@{a.name}</b>
+        <b className="shrink-0 font-semibold whitespace-nowrap">
+          {!shelf && "@"}
+          {a.name}
+        </b>
         <span
           className={`min-w-0 flex-1 truncate text-[length:var(--oa-text-xs)] ${MUTED}`}
         >
@@ -3836,11 +3873,14 @@ export function MentionMenu({
       className={menuClassName}
       style={menuStyle}
     >
+      {shelf && <p className="picker-label">People and agents</p>}
       {matches.length === 0 ? (
         <p className={`p-2 ${TXT} ${MUTED}`}>
-          {query?.trim()
-            ? `No one called "${query.trim()}" here`
-            : "No agent works on this page with that name."}
+          {shelf
+            ? "No matches"
+            : query?.trim()
+              ? `No one called "${query.trim()}" here`
+              : "No agent works on this page with that name."}
         </p>
       ) : (
         <>

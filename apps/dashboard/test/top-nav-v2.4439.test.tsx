@@ -204,6 +204,39 @@ describe("Viewer 2-Bar Top Nav (#4439) and Single-Placement Ask Pill (#4066)", (
     },
   );
 
+  it("only unanswered Asks for me mark the shelf card, and the note keeps its toolbar and draft", async () => {
+    mockFlags(true);
+    mockAskThread();
+    mount(viewerPath(OWNED));
+    const bar = await waitForSelector("[data-topnav-bar2]");
+    fireEvent.click(
+      await within(bar).findByRole("button", { name: /^Comments/ }),
+    );
+    const card = await waitForSelector("[data-flat-shelf] [data-thread]");
+    expect(card.querySelector("[data-needs-you]")).toBeVisible();
+    expect(within(card).getByRole("button", { name: "Reply" })).toBeVisible();
+    const note = await waitForSelector(".shelf-field");
+    const box = within(note).getByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    const post = within(note).getByRole("button", { name: "Post" });
+    expect(note).toHaveAttribute("data-collapsed");
+    expect(post).toBeDisabled();
+    expect(
+      within(note).getByRole("button", { name: "Mention a person or agent" }),
+    ).toBeVisible();
+    fireEvent.focus(box);
+    expect(note).not.toHaveAttribute("data-collapsed");
+    fireEvent.change(box, { target: { value: "A draft" } });
+    fireEvent.keyDown(box, { key: "Escape" });
+    fireEvent.blur(box);
+    expect(box).toHaveValue("A draft");
+    expect(post).toBeEnabled();
+    expect(note).not.toHaveAttribute("data-collapsed");
+    fireEvent.change(box, { target: { value: "" } });
+    expect(note).toHaveAttribute("data-collapsed");
+  });
+
   it("the v9 ask shortcut stays in Bar 2 and selects Asks even from Resolved", async () => {
     mockFlags(true);
     mockAskThread();
