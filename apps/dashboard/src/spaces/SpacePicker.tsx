@@ -78,7 +78,7 @@ export function SpacePicker({
                   className="text-[length:var(--oa-text-sm)] *:[span]:last:min-w-0"
                 >
                   <span
-                    className="min-w-0 truncate"
+                    className="min-w-0 whitespace-normal [overflow-wrap:anywhere] in-data-[slot=select-value]:truncate"
                     title={sharedSpaceName(s.name)}
                   >
                     {sharedSpaceName(s.name)}

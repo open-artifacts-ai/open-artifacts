@@ -126,7 +126,7 @@ export function MoveDialog({
                     }}
                   />
                   <span
-                    className="min-w-0 flex-1 truncate font-medium"
+                    className="min-w-0 flex-1 whitespace-normal font-medium"
                     title={sharedSpaceName(s.name)}
                   >
                     {sharedSpaceName(s.name)}

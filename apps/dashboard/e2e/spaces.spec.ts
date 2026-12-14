@@ -32,8 +32,10 @@ const noOverflow = async (page: Page) => {
   );
   expect(over, "horizontal overflow px").toBeLessThanOrEqual(0);
 };
-const longRoot = "W".repeat(80);
-const longFolder = "M".repeat(80);
+const longRoot = "Public".padStart(80, "W");
+const otherRoot = "Internal".padStart(80, "W");
+const longFolder = "Public".padStart(80, "M");
+const otherFolder = "Internal".padStart(80, "M");
 const eng = "SpEngNpQrSt2uVwX";
 const exec = "SpExcNpQrSt3uVwX";
 const shared = (page: Page) =>
@@ -76,7 +78,11 @@ async function paid(
       me.instance.features = ["spaces"];
       if (scene === "long")
         me.spaces = me.spaces?.map((s) =>
-          s.id === eng ? { ...s, name: longRoot, publicLinks: false } : s,
+          s.id === eng
+            ? { ...s, name: longRoot, publicLinks: false }
+            : s.id === exec
+              ? { ...s, name: otherRoot, myRole: "editor" }
+              : s,
         );
       if (scene === "empty") me.spaces = [];
       if (scene === "twin")
@@ -92,8 +98,10 @@ async function paid(
       req.method() === "GET"
     ) {
       const folders = await response.json();
-      for (const f of folders.items)
+      for (const f of folders.items) {
         if (f.id === "FldQ4Launch00001") f.name = longFolder;
+        if (f.id === "FldResearch00003") f.name = otherFolder;
+      }
       return route.fulfill({ json: folders });
     }
     return route.fulfill({
@@ -167,7 +175,31 @@ async function fits(el: Locator) {
   ).toBe(0);
 }
 
-async function selectLongName(page: Page, field: string, name: string) {
+// A touch user must be able to read each distinguishing suffix without hovering.
+async function expectWrappedNames(rows: Locator, names: string[]) {
+  for (const name of names) {
+    const text = rows.getByText(name, { exact: true });
+    await fits(text);
+    expect(
+      await text.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return (
+          range.getClientRects().length > 1 &&
+          el.scrollHeight <= el.clientHeight
+        );
+      }),
+      name,
+    ).toBe(true);
+  }
+}
+
+async function selectLongName(
+  page: Page,
+  field: string,
+  name: string,
+  other: string,
+) {
   const trigger = page.getByRole("combobox", { name: field, exact: true });
   await trigger.click();
   const list = page.getByRole("listbox");
@@ -175,15 +207,11 @@ async function selectLongName(page: Page, field: string, name: string) {
   await expect(option).toBeVisible();
   await fits(list);
   await fits(option);
-  await expect(option.getByText(name, { exact: true })).toHaveCSS(
-    "text-overflow",
-    "ellipsis",
-  );
+  await expectWrappedNames(list, [name, other]);
   await option.click();
-  await expect(trigger.getByText(name, { exact: true })).toHaveCSS(
-    "text-overflow",
-    "ellipsis",
-  );
+  const selected = trigger.getByText(name, { exact: true });
+  await expect(selected).toHaveCSS("text-overflow", "ellipsis");
+  await expect(selected).toHaveCSS("white-space", "nowrap");
   await fits(trigger);
 }
 
@@ -192,6 +220,7 @@ for (const width of [390, 1280]) {
     test.describe(`80-character folders at ${width}px in ${colorScheme}`, () => {
       test.use({
         viewport: { width, height: 844 },
+        hasTouch: width === 390,
         colorScheme,
         reducedMotion: "reduce",
       });
@@ -209,9 +238,9 @@ for (const width of [390, 1280]) {
           buffer: Buffer.from("# Draft"),
         });
         const dialog = page.getByRole("dialog", { name: "Create artifact" });
-        await selectLongName(page, "Folder", longFolder);
+        await selectLongName(page, "Folder", longFolder, otherFolder);
         await fits(dialog.getByText(`Inherits access from ${longFolder}.`));
-        await selectLongName(page, "Top-level folder", longRoot);
+        await selectLongName(page, "Top-level folder", longRoot, otherRoot);
         await fits(
           dialog.getByText(`People in ${longRoot} get access by their role.`),
         );
@@ -228,7 +257,7 @@ for (const width of [390, 1280]) {
         await page.getByRole("link", { name: "Q4 report" }).first().click();
         await page.getByRole("button", { name: "More actions" }).click();
         await page.getByRole("menuitem", { name: "Make a copy" }).click();
-        await selectLongName(page, "Folder", longRoot);
+        await selectLongName(page, "Folder", longRoot, otherRoot);
         const dialog = page.getByRole("dialog", { name: "Make a copy" });
         await fits(dialog);
         await fits(dialog.getByRole("button", { name: "Make a copy" }));
@@ -253,10 +282,7 @@ for (const width of [390, 1280]) {
         });
         await fits(dialog);
         await fits(dialog.getByText("Manager", { exact: true }));
-        await expect(dialog.getByText(longRoot, { exact: true })).toHaveCSS(
-          "text-overflow",
-          "ellipsis",
-        );
+        await expectWrappedNames(dialog, [longRoot, otherRoot]);
         await dialog.getByRole("radio", { name: longRoot }).check();
         await fits(dialog.getByText(/get access by their role/));
         await fits(dialog);
