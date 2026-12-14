@@ -11,10 +11,7 @@ import {
 } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPat } from "../src/auth/pat.js";
-import {
-  type FlagCache,
-  resetFlagsMemoryCache,
-} from "../src/flags/index.js";
+import { type FlagCache, resetFlagsMemoryCache } from "../src/flags/index.js";
 import {
   coreFormatHabits,
   docFormatLine,

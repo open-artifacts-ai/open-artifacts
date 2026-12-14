@@ -441,8 +441,11 @@ export const skillPartEtag = (
     : {};
   const hash =
     part === "import"
-      ? features.reactRuntime || (features.docs && features.docCreation === false)
-        ? fnv(`${baseHash}\0${features.reactRuntime ? "react-runtime" : ""}\0${features.docCreation === false ? "creation-off" : ""}`)
+      ? features.reactRuntime ||
+        (features.docs && features.docCreation === false)
+        ? fnv(
+            `${baseHash}\0${features.reactRuntime ? "react-runtime" : ""}\0${features.docCreation === false ? "creation-off" : ""}`,
+          )
         : baseHash
       : flagAware && hasRuntimeFormatFlag(features)
         ? fnv(
