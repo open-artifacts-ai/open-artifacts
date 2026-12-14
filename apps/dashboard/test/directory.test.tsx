@@ -657,7 +657,7 @@ it("reauth_required offers a fresh Google login back to this page", async () => 
 });
 
 it("the Directory tab shows for owners and admins on a hosted instance", async () => {
-  mountHosted("/settings/profile");
+  mountHosted("/settings/members");
   expect(
     await screen.findByRole("link", { name: /^Directory/ }),
   ).toHaveAttribute("href", "/settings/directory");

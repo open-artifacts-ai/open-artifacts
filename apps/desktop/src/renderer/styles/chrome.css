@@ -1019,109 +1019,6 @@ summary:focus-visible {
   }
 }
 
-/* Onboarding 2-Col Grid */
-/* 1-Click Connect onboarding card (Edge-States Companion DoR v7) */
-.oa-onboard-body {
-  min-width: 0;
-  grid-template-columns: minmax(0, 1fr);
-  padding: 26px 28px 22px;
-  display: grid;
-  gap: 16px;
-}
-
-.oa-onboard-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.oa-onboard-cols {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
-  gap: 14px;
-}
-
-.oa-onboard-box {
-  border-radius: 10px;
-  border: 1px solid var(--oa-divider);
-  background: var(--oa-surface-2);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  /* A long folder path or file name must shorten, not widen the column. */
-  min-width: 0;
-}
-
-.oa-onboard-folder {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-}
-
-.oa-onboard-box-h {
-  padding: 10px 13px;
-  border-bottom: 1px solid var(--oa-divider);
-  font-weight: 700;
-  font-size: 12.5px;
-  background: var(--oa-surface);
-}
-
-/* More apps than fit scroll inside the box; header, folder column and footer stay put. */
-.oa-ob-rows {
-  max-height: min(440px, 50vh);
-  overflow-y: auto;
-}
-
-.oa-ob-row {
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--oa-divider);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.oa-ob-row:last-child {
-  border-bottom: 0;
-}
-
-.oa-ob-row-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.oa-ob-name {
-  overflow-wrap: anywhere;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.oa-ob-name > img,
-.oa-ob-name > svg {
-  flex: none;
-}
-
-.oa-ob-name > strong {
-  font-size: 12.5px;
-}
-
-.oa-ob-note {
-  font-size: 11.5px;
-  padding: 6px 9px;
-  border-radius: 7px;
-  line-height: 1.48;
-  overflow-wrap: anywhere;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
-}
-
 /* A path longer than its row gives way in the middle, so the folder's own
    name stays in view; only then does the name itself shorten. */
 .oa-onboard-path {
@@ -1156,32 +1053,6 @@ summary:focus-visible {
 
 .oa-onboard-path-head.long + .oa-onboard-path-tail {
   max-width: calc(100% - 1.4em);
-}
-
-.oa-ob-note > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.oa-ob-note.warn {
-  background: var(--oa-warning-soft);
-  color: var(--oa-warning);
-}
-
-.oa-ob-note.err {
-  background: var(--oa-danger-soft);
-  color: var(--oa-danger);
-}
-
-.oa-onboard-workspace {
-  font-size: 11.5px;
-  color: var(--oa-text-muted);
-  padding-top: 9px;
-  border-top: 1px solid var(--oa-divider);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
 }
 
 .oa-sp-row {
@@ -1249,81 +1120,6 @@ summary:focus-visible {
   gap: 14px;
   max-width: 860px;
   width: 100%;
-}
-
-.oa-agent-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.oa-agent-row {
-  background: var(--oa-surface);
-  border: 1px solid var(--oa-divider);
-  border-radius: 10px;
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.oa-agent-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 11px;
-}
-
-.oa-agent-ico {
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
-  background: var(--oa-surface-2);
-  border: 1px solid var(--oa-divider);
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-}
-
-.oa-agent-info {
-  flex: 1 1 180px;
-  min-width: 0;
-}
-
-.oa-agent-name {
-  font-size: 13.5px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-
-.oa-agent-path {
-  font-size: 11.5px;
-  color: var(--oa-text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.oa-details-box {
-  border-radius: 10px;
-  border: 1px solid var(--oa-divider);
-  background: var(--oa-surface);
-  overflow: hidden;
-}
-
-.oa-details-box summary {
-  padding: 10px 14px;
-  font-weight: 600;
-  font-size: 12.5px;
-  cursor: pointer;
-  color: var(--oa-text-2);
-}
-
-.oa-details-inner {
-  border-top: 1px solid var(--oa-divider);
 }
 
 /* Synced Folder Empty Drop Zone */
@@ -1536,7 +1332,7 @@ summary:focus-visible {
 
 /* Edge States v11 §§1, 2 and 7 use system type and translucent status fills
    on first-run and recovery cards. */
-.oa-solo-shell:is(.signin, .onboard-empty, .onboard-wide),
+.oa-solo-shell:is(.signin, .onboard-empty),
 .oa-win:has(.oa-solo-body.recovery) {
   --oa-font-sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable",
@@ -1546,7 +1342,7 @@ summary:focus-visible {
   font-family: var(--oa-font-sans);
 }
 
-.oa-solo-shell[data-theme="dark"]:is(.signin, .onboard-empty, .onboard-wide),
+.oa-solo-shell[data-theme="dark"]:is(.signin, .onboard-empty),
 .oa-win[data-theme="dark"]:has(.oa-solo-body.recovery) {
   --oa-surface-2: #22262c;
   --oa-sunken: #15181c;
@@ -1559,10 +1355,6 @@ summary:focus-visible {
   --oa-accent-soft: rgba(127, 156, 255, 0.16);
   --oa-warning-soft: rgba(231, 180, 79, 0.16);
   --oa-danger-soft: rgba(255, 127, 107, 0.16);
-}
-
-.oa-solo-shell.onboard-wide[data-theme="dark"] {
-  --oa-success-soft: rgba(91, 199, 127, 0.16);
 }
 
 /* Recovery & Offline (Edge-States Companion DoR v11 #7) */
@@ -1980,93 +1772,10 @@ summary:focus-visible {
 }
 
 /* Bound the native panel so only its list scrolls beneath the titlebar. */
-.oa-win:has(.oa-agents, .oa-folder-panel) {
+.oa-win:has(.settings-pane, .oa-folder-panel) {
   height: 100vh;
   overflow: hidden;
 }
-.oa-agent-bus {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 11.5px;
-}
-.oa-agent-bus .oa-pill {
-  margin-top: 6px;
-}
-.oa-agents {
-  overflow-y: auto;
-  min-width: 0;
-  max-width: 930px;
-  overflow-wrap: anywhere;
-  font-size: 12.5px;
-}
-.oa-agents > * {
-  flex: none;
-}
-.oa-agents h1 {
-  margin: 0 0 3px;
-  color: var(--oa-text);
-  font-size: 18px;
-  letter-spacing: -0.02em;
-}
-.oa-agents h2 {
-  margin: 0;
-  color: var(--oa-text-muted);
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-.oa-agent-toolbar,
-.oa-agent-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.oa-agent-toolbar {
-  justify-content: space-between;
-  color: var(--oa-text-2);
-}
-.oa-agents .oa-agent-path {
-  white-space: normal;
-  margin-top: 3px;
-}
-.oa-agents .oa-pill {
-  white-space: normal;
-  height: auto;
-}
-.oa-agents .oa-banner {
-  flex-wrap: wrap;
-}
-.oa-agents .oa-details-box {
-  background: var(--oa-surface-2);
-}
-.oa-agents .oa-details-inner {
-  display: grid;
-  gap: 12px;
-  padding: 12px 14px;
-}
-.oa-agents .oa-details-inner > button {
-  justify-self: start;
-}
-.oa-agent-notice {
-  position: sticky;
-  bottom: 0;
-  padding: 10px 14px;
-  background: var(--oa-surface);
-  border: 1px solid var(--oa-divider);
-  border-radius: 8px;
-}
-@media (max-width: 540px) {
-  .oa-agents .oa-agent-actions {
-    flex-basis: 100%;
-  }
-  .oa-agents .oa-agent-info {
-    flex: 1 1 0;
-  }
-}
-
 html.oa-tray-root,
 .oa-tray-root body,
 .oa-tray-root #root {
@@ -2137,68 +1846,4 @@ html.oa-tray-root,
 .oa-tray-decisions button:hover,
 .oa-tray-folder:hover {
   color: var(--oa-accent-fg);
-}
-
-.oa-setup-actions {
-  padding: 0;
-  margin: 0;
-  border: 0;
-  min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.oa-ob-note .oa-setup-actions .oa-btn {
-  color: var(--oa-text);
-}
-.oa-ob-note .oa-btn.accent {
-  color: var(--oa-accent-text);
-}
-.oa-ob-note.tip {
-  background: var(--oa-accent-soft);
-  color: var(--oa-accent-fg);
-}
-.oa-ob-row:focus-within {
-  box-shadow: inset 2px 0 var(--oa-accent);
-}
-.oa-onboard-workspace strong {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.oa-ob-row.live .oa-ob-row-top {
-  min-height: 28px;
-}
-.oa-setup-spin {
-  width: 11px;
-  height: 11px;
-  border: 1.6px solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: oa-setup-turn 0.85s linear infinite;
-}
-@media (prefers-reduced-motion: reduce) {
-  .oa-setup-spin {
-    animation: none;
-  }
-}
-@keyframes oa-setup-turn {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (max-width: 560px) {
-  .oa-onboard-cols {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .oa-ob-row-top {
-    row-gap: 6px;
-  }
-}
-@media (max-width: 360px) {
-  .oa-onboard-body {
-    padding: 17px 13px;
-  }
-  .onboard-full .oa-solo-footer {
-    padding: 10px 13px;
-  }
 }

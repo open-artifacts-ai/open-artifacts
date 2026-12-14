@@ -77,6 +77,7 @@ export function desktopSettings(
   platform: NodeJS.Platform,
   home: string,
   bus: string,
+  tray?: (toggle: boolean) => boolean | null,
 ) {
   const { app, shell } = e;
   const win = platform === "win32";
@@ -108,6 +109,7 @@ export function desktopSettings(
           (win ? "Windows" : platform === "darwin" ? "macOS" : "Linux") +
           " " +
           process.arch,
+        tray: tray?.(action === "tray"),
         login: supported ? app.getLoginItemSettings?.().openAtLogin : null,
         bin:
           platform === "darwin"

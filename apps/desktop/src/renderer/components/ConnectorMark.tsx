@@ -1,5 +1,10 @@
 import type { ConnectorId } from "@oa/desktop-core";
-import { AGENT_MARKS, type AgentMark, agentMarkUrl } from "@oa/ui/agent-marks";
+import {
+  AGENT_MARKS,
+  type AgentMark,
+  agentMarkUrl,
+  DESKTOP_MARKS,
+} from "@oa/ui/agent-marks";
 import type { DesktopTheme } from "../types.ts";
 
 const MARK_BY_CONNECTOR: Readonly<
@@ -10,6 +15,9 @@ const MARK_BY_CONNECTOR: Readonly<
   codex: AGENT_MARKS.Codex,
   chatgpt: AGENT_MARKS.Codex,
   cursor: AGENT_MARKS.Cursor,
+  vscode: DESKTOP_MARKS["VS Code"],
+  windsurf: DESKTOP_MARKS.Windsurf,
+  opencode: AGENT_MARKS.OpenCode,
   antigravity: AGENT_MARKS.Antigravity,
   gemini: AGENT_MARKS.Gemini,
 };
@@ -28,25 +36,15 @@ export function ConnectorMark({
   size?: number;
   theme?: DesktopTheme;
 }) {
-  if (id === "vscode") {
-    return (
-      <svg
-        width={size}
-        height={size}
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-        style={{ flex: "none", display: "block" }}
-      >
-        <path
-          fill="#007ACC"
-          d="M17.5 1.8L7.6 10.9 3.5 7.7 1.8 8.6v6.8l1.7.9 4.1-3.2 9.9 9.1 4.7-2.2V4L17.5 1.8zm0 5.3v9.8L11.2 12l6.3-4.9z"
-        />
-      </svg>
-    );
-  }
-
   const mark = MARK_BY_CONNECTOR[id] ?? AGENT_MARKS.Agent;
-  const monoInk = theme === "dark" ? "#e9ebee" : "#15181c";
+  const monoInk =
+    id === "windsurf"
+      ? theme === "dark"
+        ? "#fff"
+        : "#0B100F"
+      : theme === "dark"
+        ? "#e9ebee"
+        : "#15181c";
   const src = agentMarkUrl(mark, monoInk);
   const crisp = "crisp" in mark && mark.crisp;
 

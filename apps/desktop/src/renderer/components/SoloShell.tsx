@@ -11,7 +11,7 @@ export interface SoloShellProps {
   className?: string;
   /** 540px card instead of 440px. */
   wide?: boolean;
-  /** 740px card: the two-column onboarding. */
+  /** 740px card for onboarding. */
   full?: boolean;
   /** Extra class on the card, for a screen's own card width. */
   cardClassName?: string;
@@ -20,6 +20,7 @@ export interface SoloShellProps {
    * place of the seamless bar (the full-window recovery cards, DoR v11 #7).
    */
   barTitle?: string;
+  titlebarAccessory?: ReactNode;
   panel?: boolean;
   onBack?: () => void;
   children: ReactNode;
@@ -47,6 +48,7 @@ export function SoloShell({
   full = false,
   cardClassName,
   barTitle,
+  titlebarAccessory,
   panel,
   onBack,
   children,
@@ -94,6 +96,7 @@ export function SoloShell({
             )
           )}
         </div>
+        {titlebarAccessory}
         <div className="oa-win-ctl">
           <button
             type="button"

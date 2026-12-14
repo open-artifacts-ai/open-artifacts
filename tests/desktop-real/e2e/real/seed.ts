@@ -161,17 +161,6 @@ export async function seedWorkspace(
 ): Promise<Workspace> {
   const run = `walk${uniq()}`;
   const made: string[] = [];
-  const agent = await mcpWithToken(
-    leg.pat,
-    "desktop-walk",
-    `${target.origin}/mcp`,
-  );
-  const tool = async (name: string, args: Record<string, unknown>) => {
-    const res = await agent.call(name, args);
-    expect(res.ok, `${name}: ${res.text}`).toBe(true);
-    return res.data ?? {};
-  };
-
   const marker = `script ran ${run}`;
   const htmlTitle = `Launch page ${run}`;
   const html = await publish(target, leg, {
@@ -211,6 +200,18 @@ export async function seedWorkspace(
   const slides = await publishDeck(target, leg, slidesTitle);
   made.push(slides.id);
 
+  // Open the MCP transport at first use. Leaving it idle through the deck
+  // uploads can lose the connection to Miniflare before the first tool call.
+  const agent = await mcpWithToken(
+    leg.pat,
+    "desktop-walk",
+    `${target.origin}/mcp`,
+  );
+  const tool = async (name: string, args: Record<string, unknown>) => {
+    const res = await agent.call(name, args);
+    expect(res.ok, `${name}: ${res.text}`).toBe(true);
+    return res.data ?? {};
+  };
   const board = "Checkout";
   const designTitle = `Canvas ${run}`;
   const design = (await tool("design_create", {

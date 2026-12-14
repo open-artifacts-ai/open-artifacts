@@ -287,6 +287,17 @@ function privateInstanceDir(dir: string): boolean {
   }
 }
 
+/** First host label, reserving room for a collision suffix (oa-bus add). */
+export function instanceSlug(origin: string): string {
+  const host = URL.parse(origin)?.hostname.split(".")[0] ?? "";
+  const fit = host
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28);
+  return fit && fit !== "main" ? fit : "instance";
+}
+
 /** Main wins duplicate origins. Return only routing information, never tokens. */
 export function enrolledProxyTargets(
   home: string,
@@ -1121,6 +1132,8 @@ export class ArtifactsMcpProxy {
   private readonly url: URL;
   private readonly fetchFn: typeof fetch;
   private readonly clientName: string;
+  // Per-stdio-process correlation only, never a credential or a link proof.
+  private desktopSession?: string;
   /** session key -> its proof; in memory only, never written or logged. */
   private readonly proofs = new Map<string, string>();
   /**
@@ -1157,11 +1170,14 @@ export class ArtifactsMcpProxy {
       ["claude-desktop", /^claude(?:[ _-]+(?:for[ _-]+)?desktop|[ _-]+ai)$/i],
       ["claude-code", /^claude[ _-]+code\b/i],
       ["vscode", /^(?:vs\s?code|visual studio code)\b/i],
+      ["opencode", /^open[ _-]?code(?:$|[\s_-])/i],
+      ["windsurf", /^windsurf(?:$|[\s_-])/i],
       ["cursor", /^cursor(?:$|[\s_-])/i],
       ["codex", /^codex(?:$|[\s_-])/i],
       ["antigravity", /^(?:(?:google )?antigravity|agy)(?:$|[\s_-])/i],
     ]);
     if (!names.get(target)?.test(client)) return;
+    this.desktopSession = randomBytes(16).toString("hex");
     this.url.searchParams.set("oa_setup", attempt);
     await this.hello(AbortSignal.timeout(3000), target);
   }
@@ -1459,6 +1475,8 @@ export class ArtifactsMcpProxy {
       }
     }
     const timeout = AbortSignal.timeout(this.deps.upstreamMs ?? UPSTREAM_MS);
+    if (this.desktopSession && method === "tools/call")
+      headers["X-OA-Desktop-Session"] = this.desktopSession;
     const res = await this.fetchFn(this.url, {
       method: "POST",
       headers,

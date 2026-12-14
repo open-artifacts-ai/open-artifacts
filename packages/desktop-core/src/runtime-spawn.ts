@@ -29,7 +29,7 @@ export interface BusSpawnSpec {
   args: string[];
   env: Record<string, string>;
   detached: true;
-  stdio: "ignore";
+  stdio: ["ignore", "ignore", "pipe"];
   windowsHide: true;
 }
 
@@ -218,7 +218,7 @@ export function buildBusSpawnSpec(opts: BusSpawnSpecOptions): BusSpawnSpec {
     args: [entryAbsPath, ...(opts.args ?? [])],
     env,
     detached: true,
-    stdio: "ignore",
+    stdio: ["ignore", "ignore", "pipe"],
     windowsHide: true,
   };
 }

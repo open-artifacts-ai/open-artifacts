@@ -12,7 +12,7 @@ const STATES = [
 ] as const;
 const PAGES = [
   ["library", "/"],
-  ["settings", "/settings/profile"],
+  ["settings", "/settings/members"],
 ] as const;
 
 // One desktop run (backoff, library) and one phone run (a danger state, settings).
@@ -126,7 +126,7 @@ test("settings.directory off (default): no banner and no Directory tab", async (
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/settings/profile?hosted=auth-failed");
+  await page.goto("/settings/members?hosted=auth-failed");
   const nav = page.getByRole("navigation", { name: "Settings sections" });
   await expect(nav).toBeVisible();
   await expect(nav.getByRole("link", { name: /^Directory/ })).toHaveCount(0);

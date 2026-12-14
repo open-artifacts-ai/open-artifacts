@@ -180,7 +180,7 @@ describe("Settings > Login, per state", () => {
 
 describe("Settings tabs", () => {
   it("Login sits right after Members for an owner", async () => {
-    mountLogin("/settings/profile", "owner-on");
+    mountLogin("/settings/members", "owner-on");
     const nav = await screen.findByRole("navigation", {
       name: "Settings sections",
     });
@@ -208,7 +208,7 @@ describe("Settings tabs", () => {
   });
 
   it("a server without the route (404): no Login tab", async () => {
-    mountHosted("/settings/profile");
+    mountHosted("/settings/members");
     const nav = await screen.findByRole("navigation", {
       name: "Settings sections",
     });

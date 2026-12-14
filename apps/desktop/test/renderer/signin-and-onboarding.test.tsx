@@ -235,16 +235,16 @@ describe("SignInView (first run v1)", () => {
   });
 });
 
-describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
+describe("OnboardingConnectView (Variation A v4)", () => {
   const sampleConnectors: ConnectorItemState[] = [
     {
       id: "claude-desktop",
-      displayName: "Claude Desktop & Code",
+      displayName: "Claude Desktop",
       subtitle: "CLI + desktop connector",
       configPath:
         "~/Library/Application Support/Claude/claude_desktop_config.json",
       detected: true,
-      status: "not_installed",
+      status: "installed",
     },
     {
       id: "antigravity",
@@ -253,6 +253,7 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
       configPath: "~/.gemini/antigravity/mcp_config.json",
       detected: true,
       status: "connected",
+      localVerified: true,
     },
     {
       id: "vscode",
@@ -260,148 +261,9 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
       subtitle: "Extension + workspace MCP",
       configPath: "~/Library/Application Support/Code/User/mcp.json",
       detected: true,
-      status: "not_installed",
+      status: "installed",
     },
   ];
-
-  it("shows a repair action beside the affected file and keeps P21 setup single-column", () => {
-    const onRedetect = vi.fn();
-    const onUseCustomServer = vi.fn();
-    render(
-      <OnboardingConnectView
-        os="mac"
-        theme="light"
-        workspaceHost="artifacts.example.com"
-        mcpUrl="https://artifacts.example.com/mcp"
-        localSyncEnabled={false}
-        selectedFolderPath="~/Private"
-        connectors={sampleConnectors.map((c) =>
-          c.id === "vscode" ? { ...c, status: "config_error" } : c,
-        )}
-        onConnect={vi.fn()}
-        onPickFolder={vi.fn()}
-        onOpenWorkspace={vi.fn()}
-        onCopyMcpUrl={vi.fn()}
-        onRedetect={onRedetect}
-        onUseCustomServer={onUseCustomServer}
-      />,
-    );
-    expect(
-      screen.getByRole("heading", { name: "Connect your AI apps" }),
-    ).toBeVisible();
-    expect(
-      screen.getByText("Detected AI apps & editors (1-click connect)"),
-    ).toBeVisible();
-    expect(document.querySelectorAll(".oa-onboard-box")).toHaveLength(1);
-    expect(screen.queryByText(/Choose|local folder|Private/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Switch workspace" }));
-    expect(onUseCustomServer).toHaveBeenCalledOnce();
-    expect(screen.getByText("Needs attention")).toBeVisible();
-    expect(screen.getByText(/Nothing was changed/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "Review repair" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
-    expect(onRedetect).not.toHaveBeenCalled();
-  });
-
-  it("renders 2-column 1-click connect, triggers connect & folder pick, and renders zero-apps fallback", () => {
-    const onConnect = vi.fn();
-    const onPickFolder = vi.fn();
-    const onOpenWorkspace = vi.fn();
-    const onCopyMcpUrl = vi.fn();
-    const onRedetect = vi.fn();
-
-    const { rerender } = render(
-      <OnboardingConnectView
-        localSyncEnabled
-        os="mac"
-        theme="light"
-        workspaceHost="artifacts.example.com"
-        mcpUrl="https://artifacts.example.com/mcp"
-        selectedFolderPath="~/Documents/Q4 Board"
-        connectors={sampleConnectors}
-        onConnect={onConnect}
-        onPickFolder={onPickFolder}
-        onOpenWorkspace={onOpenWorkspace}
-        onCopyMcpUrl={onCopyMcpUrl}
-        onRedetect={onRedetect}
-      />,
-    );
-
-    expect(
-      screen.getByText("Connect your AI apps & local folders"),
-    ).toBeInTheDocument();
-    expect(screen.getByText("1 of 3 connected")).toBeInTheDocument();
-
-    const connectButtons = screen.getAllByRole("button", { name: "Connect" });
-    fireEvent.click(connectButtons[0] as HTMLElement);
-    expect(onConnect).toHaveBeenCalledWith("claude-desktop");
-
-    fireEvent.click(screen.getByRole("button", { name: "Choose..." }));
-    expect(onPickFolder).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByRole("button", { name: /Open Workspace/ }));
-    expect(onOpenWorkspace).toHaveBeenCalledTimes(1);
-
-    // Zero detected AI apps renders Companion DoR v2 #2b fallback.
-    rerender(
-      <OnboardingConnectView
-        localSyncEnabled
-        os="win"
-        theme="dark"
-        workspaceHost="artifacts.example.com"
-        mcpUrl="https://artifacts.example.com/mcp"
-        selectedFolderPath={null}
-        connectors={sampleConnectors.map((c) => ({ ...c, detected: false }))}
-        onConnect={onConnect}
-        onPickFolder={onPickFolder}
-        onOpenWorkspace={onOpenWorkspace}
-        onCopyMcpUrl={onCopyMcpUrl}
-        onRedetect={onRedetect}
-      />,
-    );
-
-    expect(
-      screen.getByText("No desktop AI apps found on this computer"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("https://artifacts.example.com/mcp"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/ChatGPT and Gemini with your connection link/),
-    ).toBeVisible();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Copy connection link" }),
-    );
-    expect(onCopyMcpUrl).toHaveBeenCalledWith(
-      "https://artifacts.example.com/mcp",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Re-detect apps" }));
-    expect(onRedetect).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("button", { name: "Skip to workspace" }));
-    expect(onOpenWorkspace).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole("button", { name: "Close window" })).toBeDisabled();
-
-    const onCloseWin = vi.fn();
-    rerender(
-      <OnboardingConnectView
-        localSyncEnabled
-        os="win"
-        theme="dark"
-        workspaceHost="artifacts.example.com"
-        mcpUrl="https://artifacts.example.com/mcp"
-        selectedFolderPath={null}
-        connectors={sampleConnectors}
-        onConnect={onConnect}
-        onPickFolder={onPickFolder}
-        onOpenWorkspace={onOpenWorkspace}
-        onCopyMcpUrl={onCopyMcpUrl}
-        onRedetect={onRedetect}
-        onWindowClose={onCloseWin}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Close window" }));
-    expect(onCloseWin).toHaveBeenCalledTimes(1);
-  });
 
   function renderOnboarding(
     connectors: ConnectorItemState[],
@@ -440,114 +302,188 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     ...more,
   });
 
-  it("sits in the real window: one seamless bar, no title bar of its own, the 740px card", () => {
-    const { container } = renderOnboarding(sampleConnectors);
-
+  it("uses a single full-width list, the helper chip and a quiet folder action", () => {
+    const onHelper = vi.fn(),
+      onPickFolder = vi.fn(),
+      onConnect = vi.fn(),
+      onOpenWorkspace = vi.fn(),
+      onUseCustomServer = vi.fn(),
+      onRedetect = vi.fn();
+    const { container } = renderOnboarding(sampleConnectors, {
+      onHelper,
+      onPickFolder,
+      onConnect,
+      onOpenWorkspace,
+      onUseCustomServer,
+      onRedetect,
+      selectedFolderPath: null,
+      busState: "stopped",
+    });
     expect(container.querySelectorAll(".oa-titlebar")).toHaveLength(1);
-    expect(container.querySelector(".oa-titlebar")).toHaveClass("seamless");
-    expect(container.querySelector(".oa-titlebar")).not.toHaveTextContent(
-      "Welcome to Open Artifacts",
+    expect(container.querySelector(".oa-solo-card")).toHaveClass(
+      "onboard-full",
     );
-    expect(container.querySelector(".oa-win.onboard")).toBeNull();
-    const card = container.querySelector(".oa-solo-card");
-    expect(card).toHaveClass("onboard-full");
-    expect(card).not.toHaveClass("wide");
-    expect(card?.querySelectorAll(".oa-onboard-box")).toHaveLength(2);
-    expect(card?.querySelector(".oa-solo-footer")).toHaveTextContent(
-      "Import files from this computer",
+    expect(container.querySelectorAll(".oa-onboard-box")).toHaveLength(1);
+    expect(container.querySelectorAll(".oa-connector")).toHaveLength(3);
+    expect(container.querySelector(".oa-onboard-box")).not.toContainElement(
+      container.querySelector(".oa-folder-bar"),
     );
-    expect(screen.getByRole("button", { name: /Open Workspace/ })).toHaveClass(
-      "accent",
-      "sm",
-    );
-    // Rows scroll inside the box so the footer stays in the window.
-    expect(container.querySelectorAll(".oa-ob-rows > .oa-ob-row")).toHaveLength(
-      3,
-    );
-  });
-
-  it("words the count pill for every mix of states", () => {
-    const cases: Array<[ConnectorItemState["status"][], string, string]> = [
-      [["not_installed", "not_installed"], "2 AI apps detected", "acc"],
-      [["not_installed"], "1 AI app detected", "acc"],
-      [
-        ["connected", "not_installed", "update_available"],
-        "1 of 3 connected",
-        "acc",
-      ],
-      [["connected", "connected"], "All 2 AI apps connected", "ok"],
-      [["connected"], "1 AI app connected", "ok"],
-      [["restart_needed", "failed", "connected"], "1 of 3 connected", "acc"],
-      [["restart_needed", "connected"], "1 of 2 connected", "acc"],
-      [["failed", "failed", "connected"], "1 of 3 connected", "acc"],
-    ];
-    const ids = ["claude-desktop", "cursor", "vscode"] as const;
-    for (const [statuses, text, tone] of cases) {
-      const view = renderOnboarding(
-        statuses.map((status, i) => app(ids[i] ?? "codex", `App ${i}`, status)),
-      );
-      const pill = view.container.querySelector(".oa-onboard-head > .oa-pill");
-      expect(pill).toHaveTextContent(text);
-      expect(pill).toHaveClass(tone);
-      view.unmount();
-    }
-  });
-
-  it("draws the Restart and Failed rows and wires Restart, Retry and Copy config", () => {
-    const onConnect = vi.fn();
-    const onRestartApp = vi.fn();
-    const onCopyManualSnippet = vi.fn();
-    const { container } = renderOnboarding(
-      [
-        app("claude-desktop", "Claude Desktop & Code", "restart_needed", {
-          note: "Quit and reopen Claude Desktop to finish setup.",
-        }),
-        app("cursor", "Cursor", "failed", {
-          configPath: "/Users/leo/.cursor/mcp.json",
-          note: "Could not write ~/.cursor/mcp.json (read-only).",
-          manualSnippet: '{"mcpServers":{}}',
-        }),
-        app("codex", "Codex / ChatGPT", "connected"),
-        app("vscode", "VS Code", "update_available"),
-      ],
-      { onConnect, onRestartApp, onCopyManualSnippet },
-    );
-
-    const rows = container.querySelectorAll(".oa-ob-row");
-    expect(rows).toHaveLength(4);
-
-    expect(rows[0]?.querySelector(".oa-ob-note.tip")).toHaveTextContent(
-      "Quit and reopen Claude Desktop & Code to finish setup.",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
-    expect(onRestartApp).toHaveBeenCalledWith("claude-desktop");
-
+    expect(screen.getByText("1 of 3 connected")).toBeVisible();
     expect(
-      rows[1]?.querySelector(".oa-ob-name .oa-pill.err"),
-    ).toHaveTextContent("Failed");
-    const failedNote = rows[1]?.querySelector(".oa-ob-note.err");
-    expect(failedNote).toHaveTextContent(
-      "Could not write ~/.cursor/mcp.json (read-only).",
+      screen.getByText("Prove publish & comment delivery in Antigravity"),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Helper offline" }));
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Toggle Claude Desktop" }),
     );
-    expect(failedNote?.querySelector("code")).toHaveTextContent(
-      "~/.cursor/mcp.json",
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(onConnect).toHaveBeenCalledWith("cursor");
-    fireEvent.click(screen.getByRole("button", { name: "Copy config" }));
-    expect(onCopyManualSnippet).toHaveBeenCalledWith(
-      "cursor",
-      '{"mcpServers":{}}',
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Re-check" }));
+    fireEvent.click(screen.getByRole("button", { name: "Switch workspace" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Workspace →" }));
+    expect(onHelper).toHaveBeenCalledOnce();
+    expect(onConnect).toHaveBeenCalledWith("claude-desktop");
+    expect(onPickFolder).toHaveBeenCalledOnce();
+    expect(onOpenWorkspace).toHaveBeenCalledOnce();
+    expect(onUseCustomServer).toHaveBeenCalledOnce();
+    expect(onRedetect).toHaveBeenCalledOnce();
+  });
 
-    expect(rows[2]).toHaveTextContent("Connected");
-    expect(rows[2]?.querySelector(".oa-ob-note")).toBeNull();
-
-    expect(rows[3]?.querySelector(".oa-pill.acc")).toHaveTextContent(
-      "Update available",
+  it("shows loading only on the initial scan, then the existing zero-app paths", () => {
+    const checking = renderOnboarding([], { checkingApps: true });
+    expect(
+      screen
+        .getByRole("status", { name: "Checking apps" })
+        .querySelectorAll(".loading"),
+    ).toHaveLength(3);
+    expect(screen.queryByRole("switch")).toBeNull();
+    checking.unmount();
+    const onCopyMcpUrl = vi.fn(),
+      onOpenWorkspace = vi.fn(),
+      onRedetect = vi.fn();
+    renderOnboarding([app("chatgpt", "ChatGPT", "remote_only")], {
+      onCopyMcpUrl,
+      onOpenWorkspace,
+      onRedetect,
+      localSyncEnabled: false,
+    });
+    expect(
+      screen.getByText("No desktop AI apps found on this computer"),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy connection link" }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Update" }));
-    expect(onConnect).toHaveBeenCalledWith("vscode");
+    fireEvent.click(screen.getByRole("button", { name: "Re-detect apps" }));
+    fireEvent.click(screen.getByRole("button", { name: "Skip to workspace" }));
+    expect(onCopyMcpUrl).toHaveBeenCalledWith(
+      "https://artifacts.example.com/mcp",
+    );
+    expect(onRedetect).toHaveBeenCalledOnce();
+    expect(onOpenWorkspace).toHaveBeenCalledOnce();
+  });
+
+  it("keeps all switches except the pending row usable and ignores unverified claims", () => {
+    const onConnect = vi.fn();
+    renderOnboarding(
+      [
+        app("claude-code", "Claude Code", "checking"),
+        app("cursor", "Cursor", "connected"),
+        app("codex", "Codex", "settings_added"),
+        app("opencode", "OpenCode", "not_installed", { detected: false }),
+      ],
+      { localSyncEnabled: false, onConnect },
+    );
+    expect(screen.getByText("3 AI apps detected")).toBeVisible();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.queryByText(/Prove publish/)).toBeNull();
+    expect(screen.queryByText(/Sync a local folder/)).toBeNull();
+    expect(
+      screen.getByText("Setting up").querySelector(".oa-spinner"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("switch", { name: "Toggle Claude Code" }),
+    ).toBeDisabled();
+    fireEvent.click(screen.getByRole("switch", { name: "Toggle Codex" }));
+    expect(onConnect).toHaveBeenCalledWith("codex");
+  });
+
+  it("omits a reopen from the count and the targeted prompt until verified", () => {
+    const onRestartApp = vi.fn(),
+      onConnect = vi.fn().mockResolvedValue(true);
+    renderOnboarding(
+      [
+        app("claude-desktop", "Claude Desktop", "restart_needed", {
+          localVerified: true,
+        }),
+        app("claude-code", "Claude Code", "connected", {
+          localVerified: true,
+          workspaceHost: "artifacts.leourbina.com",
+        }),
+      ],
+      { onRestartApp, onConnect, workspaceHost: "hq.open-artifacts.app" },
+    );
+    expect(screen.getByText("1 of 2 connected")).toBeVisible();
+    expect(
+      screen.getByText(/Also connected to artifacts.leourbina.com/),
+    ).toBeVisible();
+    expect(screen.getByText(/Local MCP test passed/)).toBeVisible();
+    expect(
+      screen.getByText(/Prove publish & comment delivery in Claude Code/),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Reopen Claude" }));
+    expect(onRestartApp).toHaveBeenCalledWith("claude-desktop");
+  });
+
+  it("offers a repair for one damaged file without blocking the next app", () => {
+    const onConnect = vi.fn();
+    renderOnboarding(
+      [
+        app("cursor", "Cursor", "config_error", {
+          configPath: "/Users/test/.cursor/mcp.json",
+        }),
+        app("codex", "Codex", "installed"),
+      ],
+      { onConnect },
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Invalid JSON in ~/.cursor/mcp.json. Nothing was changed.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText("/Users/test/.cursor/mcp.json")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Back up & fix" }));
+    expect(onConnect).toHaveBeenCalledWith("cursor", "review");
+    fireEvent.click(screen.getByRole("switch", { name: "Toggle Codex" }));
+    expect(onConnect).toHaveBeenCalledWith("codex");
+  });
+
+  it("focuses Cancel on repair review, handles Escape, and requires explicit repair", () => {
+    const onConnect = vi.fn();
+    renderOnboarding([app("codex", "Codex", "confirm")], { onConnect });
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(
+      fireEvent.keyDown(screen.getByRole("button", { name: "Cancel" }), {
+        key: "Escape",
+      }),
+    ).toBe(false);
+    expect(onConnect).toHaveBeenCalledWith("codex", "cancel");
+    fireEvent.click(screen.getByRole("button", { name: "Back up & fix" }));
+    expect(onConnect).toHaveBeenCalledWith("codex", "repair");
+  });
+
+  it("keeps the Windows titlebar and explains a failed reopen", () => {
+    const onWindowClose = vi.fn();
+    renderOnboarding(
+      [
+        app("claude-desktop", "Claude Desktop", "restart_needed", {
+          restartFailed: true,
+          note: "Quit and reopen Claude Desktop to finish connecting.",
+        }),
+      ],
+      { os: "win", onWindowClose },
+    );
+    expect(screen.getByText(/Quit and reopen Claude Desktop/)).toBeVisible();
+    expect(screen.queryByText(/Prove publish/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close window" }));
+    expect(onWindowClose).toHaveBeenCalledOnce();
   });
 
   it("keeps the picked folder's name in view: home reads as ~, the middle gives way, the full path is the tooltip", () => {
@@ -587,50 +523,5 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     expect(top.container.querySelector(".oa-onboard-path")).toHaveTextContent(
       "/Volumes",
     );
-  });
-
-  it("says so when the app could not be restarted for the person", () => {
-    const { container } = renderOnboarding([
-      app("claude-desktop", "Claude Desktop & Code", "restart_needed", {
-        restartFailed: true,
-        note: "Couldn't restart automatically. Quit and reopen Claude Desktop to finish connecting.",
-      }),
-    ]);
-    const note = container.querySelector(".oa-ob-note.tip");
-    expect(note).toHaveTextContent(
-      "Couldn't restart automatically. Quit and reopen Claude Desktop to finish connecting.",
-    );
-    expect(note).not.toHaveTextContent("Restart needed:");
-    // No handler from the host: the button is there but cannot be pressed.
-    expect(screen.getByRole("button", { name: "Restart" })).toBeDisabled();
-  });
-
-  it("switches workspace and imports from the second column and footer", () => {
-    const onUseCustomServer = vi.fn();
-    const onImportFiles = vi.fn();
-    const view = renderOnboarding(sampleConnectors, {
-      onUseCustomServer,
-      onImportFiles,
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Switch workspace" }));
-    expect(onUseCustomServer).toHaveBeenCalledTimes(1);
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "Import files from this computer",
-      }),
-    );
-    expect(onImportFiles).toHaveBeenCalledTimes(1);
-    view.unmount();
-
-    renderOnboarding(sampleConnectors, { selectedFolderPath: null });
-    expect(screen.getByText("No folder selected yet")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Switch workspace" }),
-    ).toBeDisabled();
-    expect(
-      screen.getByRole("button", {
-        name: "Import files from this computer",
-      }),
-    ).toBeDisabled();
   });
 });

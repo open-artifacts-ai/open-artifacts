@@ -133,6 +133,7 @@ import {
   isFreehandConfigured,
   uninstallFreehand,
 } from "./freehand.ts";
+import { agyServer, claudeServer, openCodeServer } from "./harness-server.ts";
 import {
   HERMES_NO_CLI,
   hermesHome,
@@ -356,11 +357,7 @@ export const hasAgy = (deps: Pick<AdapterDeps, "home" | "which" | "env">) =>
   hasStandaloneAgy(deps) ||
   discoverT3AgyProviders(deps.home, deps.env).length > 0;
 
-/** The stdio entry agy runs: oa-bus's own MCP server for Antigravity. */
-export const agyServer = (busBin: string[]) => ({
-  command: busBin[0] as string,
-  args: [...busBin.slice(1), "mcp", "antigravity"],
-});
+export { agyServer } from "./harness-server.ts";
 
 /** The shipped Pi (and oh-my-pi) extension and OpenCode TUI plugin. */
 export const readAssets = (): AdapterDeps["assets"] => ({
@@ -1565,12 +1562,7 @@ const install: Record<Harness, Step> = {
     save(
       path,
       doc,
-      upsertMcpServer(doc, NAME, {
-        type: "stdio",
-        command: deps.busBin[0],
-        args: [...deps.busBin.slice(1), "mcp", "claude"],
-        env: moved ? { OA_BUS_HOME: moved } : {},
-      }),
+      upsertMcpServer(doc, NAME, claudeServer(deps.busBin, moved)),
     );
     notes.push(
       `claude mcp add failed (${firstLine(add.stderr)}); wrote ${path} directly`,
@@ -1615,13 +1607,7 @@ const install: Record<Harness, Step> = {
       p.opencodeConfigs.find(present) ?? (p.opencodeConfigs[0] as string);
     const config = readJsonc(configPath);
     const cli = readJsonc(p.opencodeCli);
-    const server = {
-      type: "local",
-      command: [...deps.busBin, "mcp", "opencode"],
-      ...(movedHome(deps)
-        ? { environment: { OA_BUS_HOME: movedHome(deps) } }
-        : {}),
-    };
+    const server = openCodeServer(deps.busBin, movedHome(deps));
     const nextConfig = upsertOpencodeMcp(config, NAME, server);
     const nextCli = upsertPlugin(cli, p.opencodePlugin);
     // Refuse a dangling link before writing anything.

@@ -10,4 +10,8 @@ args = ["-y", "github-mcp"]
 fast_mode = true
 
 [mcp_servers.open-artifacts]
-url = "https://artifacts.example.com/mcp"
+command = "oa-bus"
+args = [ "mcp", "open-artifacts", "--instance", "https://artifacts.example.com" ]
+
+[mcp_servers.open-artifacts.env]
+OA_DESKTOP_CLIENT = "codex"

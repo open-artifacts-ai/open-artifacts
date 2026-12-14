@@ -326,7 +326,20 @@ function schemaForChannel(
       });
     case "app:settings":
       return z.strictObject({
-        action: z.enum(["read", "login", "logs", "install", "restart"]),
+        action: z.enum([
+          "read",
+          "login",
+          "logs",
+          "install",
+          "restart",
+          "recheck",
+          "tray",
+          "profile",
+          "members",
+          "desktop",
+          "dismiss",
+          "return",
+        ]),
       });
     case "folders:thumbnail":
       return FolderIdPayload.extend({
@@ -347,7 +360,15 @@ function schemaForChannel(
       return z.object({ refresh: z.boolean().optional() }).strict();
     case "connectors:recover":
       return ConnectorConnectPayload.extend({
-        action: z.enum(["review", "cancel", "repair", "show-backup", "check"]),
+        action: z.enum([
+          "review",
+          "cancel",
+          "repair",
+          "show-backup",
+          "check",
+          "prove",
+          "open-proof",
+        ]),
       });
     case "connectors:connect":
     case "connectors:disconnect":

@@ -196,6 +196,23 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     });
     expect(res.entryPath).toBe(join(outResources, "runtime", "oa-bus.mjs"));
     expect(existsSync(res.entryPath)).toBe(true);
+    const stagedNode = join(
+      outResources,
+      "runtime",
+      process.platform === "win32" ? "node.exe" : "node",
+    );
+    expect(
+      execFileSync(stagedNode, [res.entryPath], {
+        env: {
+          HOME: tmp,
+          USERPROFILE: tmp,
+          PATH: "",
+          SystemRoot: process.env.SystemRoot,
+        },
+        encoding: "utf8",
+        windowsHide: true,
+      }).trim(),
+    ).toBe("oa-bus");
     expect(existsSync(join(outResources, "assets", "skill.md"))).toBe(true);
     if (process.platform !== "win32") {
       expect(statSync(res.entryPath).mode & 0o111).toBeGreaterThan(0);
@@ -345,6 +362,7 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     expect(winYml).toContain("target: nsis");
     expect(winYml).toContain("icon: packaging/icons/icon.ico");
     expect(winYml).toContain("resources/runtime/oa-bus.mjs");
+    expect(winYml).toContain("- node.exe");
 
     // Packaged app package.json uses ESM and points at self-contained electron-main.mjs.
     const appPkg = buildPackagedAppPackageJson("0.424.0");

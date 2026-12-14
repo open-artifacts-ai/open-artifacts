@@ -38,7 +38,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-it("waits for the Wrangler pipes and log to close after killing the Windows tree", async () => {
+it.each([8847, 8849])("drains both Wrangler pipes for %i", async (port) => {
   vi.stubEnv("OA_E2E_SKIP_BUILD", "1");
   vi.stubGlobal("fetch", async () => new Response("ok"));
   const child = Object.assign(new EventEmitter(), {
@@ -55,10 +55,17 @@ it("waits for the Wrangler pipes and log to close after killing the Windows tree
     log as ReturnType<typeof createWriteStream>,
   );
   vi.mocked(spawn).mockImplementation(() => {
-    queueMicrotask(() => child.stdout.write("Ready on http://127.0.0.1:8847"));
+    queueMicrotask(() => {
+      child.stdout.write("Ready on http://127.0.0.1:8847");
+      if (port === 8849) {
+        child.stderr.write("Ready on \x1b[36mhttp://127.0.");
+        child.stdout.write("unrelated line\n");
+        child.stderr.write("0.1:8849\x1b[0m\n");
+      }
+    });
     return child as unknown as ReturnType<typeof spawn>;
   });
-  const stop = await startRealServer();
+  const stop = await startRealServer(port);
   const stopping = stop();
   expect(execFileSync).toHaveBeenLastCalledWith(
     "taskkill.exe",

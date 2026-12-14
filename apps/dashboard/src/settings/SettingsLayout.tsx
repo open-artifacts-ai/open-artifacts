@@ -5,7 +5,7 @@ import {
 } from "@oa/shared";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { FlaskConical } from "lucide-react";
-import { type ReactNode, useEffect } from "react";
+import { type ReactNode, useContext, useEffect } from "react";
 import { hasFeature } from "../api/contract";
 import { useLoginSettings } from "../api/loginSettings";
 import { useReferralsOn } from "../api/referrals";
@@ -14,10 +14,14 @@ import { useMe } from "../auth/useMe";
 import { useMachinesAccess } from "../bus/access";
 import { usePreferencesAvailable } from "../handoff/Handoff";
 import { ATTENTION, AttentionDot } from "../layout/AttentionDot";
+import { useDesktopWorkspace } from "../layout/DesktopWorkspace";
 import { SyncDot, shownDirectoryMode, syncDot } from "../layout/SyncBanner";
+import { toast } from "../layout/toast";
 import { AppLink } from "../library/AppLink";
 import { useNoAgentsPage } from "./AgentSetupCard";
+import { DesktopSlot } from "./DesktopSlot";
 import { useDeparted } from "./departed";
+import { ReturnToWorkspace } from "./SettingsReturn";
 import { MEASURE } from "./ui";
 import "./experimental.css";
 
@@ -127,7 +131,22 @@ const TABS: {
   },
 ];
 
-export function SettingsLayout() {
+// Reveal the selected tab when the role or a capability resolves late.
+// Keep scrolling local to the strip so focus and page scroll stay put.
+function revealSection(tab: HTMLAnchorElement | null) {
+  const bar = tab?.parentElement;
+  if (!tab || !bar) return;
+  const left =
+    tab.getBoundingClientRect().left - bar.getBoundingClientRect().left;
+  if (left < 0 || left + tab.offsetWidth > bar.clientWidth)
+    bar.scrollLeft += left;
+}
+
+export function SettingsLayout({
+  desktop = false,
+}: {
+  desktop?: boolean;
+} = {}) {
   const state = useMe();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const role = state.status === "authed" ? state.me.user.role : null;
@@ -153,68 +172,129 @@ export function SettingsLayout() {
   const login = useLoginSettings(
     role === "owner" || role === "admin",
   ).isSuccess;
-  if (role === "guest") return <Outlet />; // no chrome; the gate redirects
+  const { bridge } = useDesktopWorkspace();
+  const back = useContext(ReturnToWorkspace);
+  const visible = TABS.filter(
+    (t) =>
+      role &&
+      t.roles.includes(role) &&
+      (t.to !== "/settings/preferences" || preferences) &&
+      // #2009, #4838: no tab while settings.directory or directory sync is off.
+      (!t.directory ||
+        (directoryEnabled && directory && shownDirectoryMode(me) !== "off")) &&
+      // A hosted install with no billing answer still shows the tab: Plan says paid plans open soon (#2326).
+      (!t.plan || me?.instance.billing || me?.instance.hosted) &&
+      (!t.bus || machines === "full" || machines === "revoke") &&
+      (!t.agents || (machines === "full" && !agentsConsolidated)) &&
+      (!t.login || login) &&
+      (!t.usage || !hasFeature(me, "usage_off")) &&
+      (!t.selfHosted || !me?.instance.hosted) &&
+      (!t.labs || labs) &&
+      (t.to !== "/settings/connections" || !noAgents),
+  );
+  const personal = (path: string) =>
+    [
+      "/settings/profile",
+      "/settings/notifications",
+      "/settings/connections",
+      "/settings/preferences",
+    ].includes(path);
+  const account = personal(here);
+  const workspace = visible.find((t) => !personal(t.to));
+  if (role === "guest") return <Outlet />;
   return (
-    // The 880px measure, centered in the shell gutter.
     <div className={MEASURE}>
-      <h1 className="text-[length:var(--oa-text-xl)] font-semibold">
-        Settings
-      </h1>
-      <nav
-        // On phones the row wraps onto a second row instead of scrolling, so
-        // the last section is in view rather than clipped (#1453).
-        className="mt-[var(--oa-space-3)] mb-[var(--oa-space-5)] flex flex-wrap gap-x-[var(--oa-space-1)] gap-y-0 shadow-[inset_0_-1px_0_var(--color-border)]"
-        aria-label="Settings sections"
+      <div
+        className="setting-head"
+        data-desktop-settings={bridge?.reportSettingsSlot ? "" : undefined}
       >
-        {TABS.filter(
-          (t) =>
-            role &&
-            t.roles.includes(role) &&
-            (t.to !== "/settings/preferences" || preferences) &&
-            // #2009, #4838: no tab while settings.directory or directory sync is off.
-            (!t.directory ||
-              (directoryEnabled &&
-                directory &&
-                shownDirectoryMode(me) !== "off")) &&
-            // A hosted install with no billing answer still shows the tab: Plan says paid plans open soon (#2326).
-            (!t.plan || me?.instance.billing || me?.instance.hosted) &&
-            (!t.bus || machines === "full" || machines === "revoke") &&
-            (!t.agents || (machines === "full" && !agentsConsolidated)) &&
-            (!t.login || login) &&
-            (!t.usage || !hasFeature(me, "usage_off")) &&
-            (!t.selfHosted || !me?.instance.hosted) &&
-            (!t.labs || labs) &&
-            (t.to !== "/settings/connections" || !noAgents),
-        ).map((t) => (
+        <h1 className="text-[length:var(--oa-text-xl)] font-semibold">
+          Settings
+        </h1>
+        <button type="button" className="settings-return" onClick={back}>
+          ← Workspace
+        </button>
+      </div>
+      <nav
+        aria-label="Settings groups"
+        className="mt-[var(--oa-space-3)] mb-[var(--oa-space-5)] flex gap-x-[var(--oa-space-1)] overflow-x-auto shadow-[inset_0_-1px_0_var(--color-border)]"
+      >
+        <AppLink
+          href="/settings/profile"
+          className={TAB}
+          aria-current={!desktop && account ? "page" : undefined}
+        >
+          Account
+        </AppLink>
+        {workspace && (
           <AppLink
-            key={t.to}
-            href={t.to}
-            className={`${TAB} gap-[6px]`}
-            aria-current={here === t.to ? "page" : undefined}
-            aria-label={
-              (t.to === "/settings/members" && departed.length > 0) ||
-              (t.directory && sync)
-                ? `${t.label}${ATTENTION}`
-                : undefined
-            }
+            href={workspace.to}
+            className={TAB}
+            aria-current={!desktop && !account ? "page" : undefined}
           >
-            {t.labs && (
-              <FlaskConical
-                className="xp-tab-icon"
-                strokeWidth={1.8}
-                aria-hidden="true"
-                data-icon="flask-conical"
-              />
-            )}
-            {t.plan && invites ? "Plan & Invites" : t.label}
-            {t.to === "/settings/members" && departed.length > 0 && (
-              <AttentionDot />
-            )}
-            {t.directory && sync && <SyncDot tone={sync} small />}
+            Workspace
           </AppLink>
-        ))}
+        )}
+        {bridge?.openDesktopSettings && (
+          <button
+            type="button"
+            className={TAB}
+            aria-current={desktop ? "page" : undefined}
+            onClick={() => {
+              void bridge
+                .openDesktopSettings?.()
+                .catch(() =>
+                  toast({ title: "Desktop action failed", tone: "danger" }),
+                );
+            }}
+          >
+            Desktop
+          </button>
+        )}
       </nav>
-      <Outlet />
+      {desktop ? (
+        <DesktopSlot />
+      ) : (
+        <>
+          <nav
+            aria-label="Settings sections"
+            className="relative mt-[-10px] mb-[var(--oa-space-5)] flex gap-x-[var(--oa-space-1)] overflow-x-auto md:flex-wrap"
+          >
+            {visible
+              .filter((t) => personal(t.to) === account)
+              .map((t) => (
+                <AppLink
+                  key={t.to}
+                  ref={here === t.to ? revealSection : undefined}
+                  href={t.to}
+                  className={`${TAB} gap-[6px]`}
+                  aria-current={here === t.to ? "page" : undefined}
+                  aria-label={
+                    (t.to === "/settings/members" && departed.length > 0) ||
+                    (t.directory && sync)
+                      ? `${t.label}${ATTENTION}`
+                      : undefined
+                  }
+                >
+                  {t.labs && (
+                    <FlaskConical
+                      className="xp-tab-icon"
+                      strokeWidth={1.8}
+                      aria-hidden="true"
+                      data-icon="flask-conical"
+                    />
+                  )}
+                  {t.plan && invites ? "Plan & Invites" : t.label}
+                  {t.to === "/settings/members" && departed.length > 0 && (
+                    <AttentionDot />
+                  )}
+                  {t.directory && sync && <SyncDot tone={sync} small />}
+                </AppLink>
+              ))}
+          </nav>
+          <Outlet />
+        </>
+      )}
     </div>
   );
 }

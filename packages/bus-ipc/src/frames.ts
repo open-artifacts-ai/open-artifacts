@@ -335,6 +335,12 @@ export const StatusRequest = z.object({
   ...clientVersion,
   type: z.literal("status"),
   cwd: z.string().min(1).max(4096).optional(),
+  /** Desktop just enrolled this name. Only the daemon's private instance
+   * file can supply the hub and credential. Older daemons ignore it. */
+  attach_instance: z
+    .string()
+    .regex(/^[a-z0-9-]{1,32}$/)
+    .optional(),
   /** What this client can decode (ADAPTER_CAPS); absent means none. */
   caps: z.array(z.string().max(32)).max(16).optional(),
   /** #4274: optional hex challenge nonce for authenticating a Windows named-pipe daemon probe. */
@@ -754,6 +760,7 @@ export const StatusReply = z.object({
     .array(
       z.object({
         name: z.string().max(64),
+        machine_id: z.string().max(64).optional(),
         link: z.enum(["connected", "not_connected"]),
         revoked: z.boolean(),
         agents: z.number().int().min(0),

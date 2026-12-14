@@ -48,11 +48,13 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  Activity,
   type ChangeEvent,
   type DragEvent,
   type MouseEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -91,6 +93,8 @@ import { NotPublic } from "../pages/NotPublic";
 import { PaletteHost } from "../palette/CommandPalette";
 import { usePaletteCreateHost } from "../palette/usePaletteCreateHost";
 import { useDeparted } from "../settings/departed";
+import { SettingsLayout } from "../settings/SettingsLayout";
+import { DesktopScope, SettingsReturn } from "../settings/SettingsReturn";
 import { MEASURE } from "../settings/ui";
 import { useIncoming } from "../sharing/useIncoming";
 import { useUploadSpace } from "../spaces/SpacePicker";
@@ -157,7 +161,9 @@ export function AppLayout() {
     <>
       <DesktopWorkspaceProvider>
         <Handoff>
-          <Layout />
+          <SettingsReturn>
+            <Layout />
+          </SettingsReturn>
         </Handoff>
       </DesktopWorkspaceProvider>
       <Toaster />
@@ -279,6 +285,9 @@ function Layout() {
 }
 
 function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
+  const desktopScope = useContext(DesktopScope);
+  const bannerMeasure =
+    desktopScope || /^\/settings(\/|$)/i.test(path) ? MEASURE : "";
   const { setOpenMobile } = useSidebar();
   // The sidebar and mobile trigger share one set of transfer summary requests.
   const hasDeparted = useDeparted(me).people.length > 0;
@@ -405,7 +414,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
       <Sidebar
         me={me}
         hasDeparted={hasDeparted}
-        path={path}
+        path={desktopScope ? "/settings/desktop" : path}
         canCreate={canCreate}
         canCreateArtifacts={canCreateArtifacts}
         canCreateFolder={canCreateFolder}
@@ -440,31 +449,22 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
             {/* In the page's content column: the settings measure there.
             The Directory page's own status header replaces the sync banner. */}
             {!/^\/settings\/directory\/?$/i.test(path) && (
-              <SyncBanner
-                me={me}
-                className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-              />
+              <SyncBanner me={me} className={bannerMeasure} />
             )}
-            <PlanBanner
-              me={me}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
-            <GuestSharesBanner
-              me={me}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
+            <PlanBanner me={me} className={bannerMeasure} />
+            <GuestSharesBanner me={me} className={bannerMeasure} />
             <CpuBanner
               role={me?.user.role}
               plan={me?.instance.plan}
               usageOff={hasFeature(me, "usage_off")}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
+              className={bannerMeasure}
             />
             {/* Last: notices that block work come first; one update banner only. */}
-            <UpdateBanner
-              me={me}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
-            <Outlet />
+            <UpdateBanner me={me} className={bannerMeasure} />
+            {desktopScope && <SettingsLayout desktop />}
+            <Activity mode={desktopScope ? "hidden" : "visible"}>
+              <Outlet />
+            </Activity>
           </div>
         </main>
       </div>
@@ -617,17 +617,24 @@ function ContentScrollReset({ path }: { path: string }) {
 const useGo = () => {
   const navigate = useNavigate();
   const { setOpenMobile } = useSidebar();
-  return (e: MouseEvent, to: string) => {
+  return (e: MouseEvent, to: string, open?: () => Promise<void>) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
       return;
     e.preventDefault();
     setOpenMobile(false);
+    if (open) {
+      void open().catch(() =>
+        toast({ title: "Desktop action failed", tone: "danger" }),
+      );
+      return;
+    }
     void navigate({ to });
   };
 };
 
 function Link({
   to,
+  open,
   active,
   icon,
   label,
@@ -640,6 +647,7 @@ function Link({
   action,
 }: {
   to: string;
+  open?: () => Promise<void>;
   active: boolean;
   icon: ReactNode;
   label: string;
@@ -760,7 +768,7 @@ function Link({
           href={to}
           aria-current={active ? "page" : undefined}
           aria-label={attention ? `${label}${ATTENTION}` : undefined}
-          onClick={(e) => go(e, to)}
+          onClick={(e) => go(e, to, open)}
         >
           {icon}
           <span>{label}</span>
@@ -844,7 +852,7 @@ function Sidebar({
   const update = instanceUpdate(me);
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
-  const { bridge: desktop } = useDesktopWorkspace();
+  const { bridge: desktop, sync: localSync } = useDesktopWorkspace();
   const { isMobile, setOpenMobile } = useSidebar();
   const memoryEnabled = useFlag("memory.enabled");
   const memoryPending = useMemoryPendingCount(memoryEnabled);
@@ -860,7 +868,7 @@ function Sidebar({
   return (
     <ShSidebar variant="inset">
       <SidebarHeader
-        className="h-12 justify-center gap-0 p-0 in-data-[mobile=true]:mx-2 in-data-[mobile=true]:mt-2"
+        className="h-12 justify-center gap-0 p-0 in-data-[mobile=true]:mx-2 in-data-[mobile=true]:mt-2 in-data-[mobile=true]:flex-row in-data-[mobile=true]:items-center"
         onClick={(e) => {
           if ((e.target as Element).closest("a")) go(e, home);
         }}
@@ -949,17 +957,13 @@ function Sidebar({
                         count={me.inbox?.needsYou}
                       />
                     )}
-                    {desktop ? (
-                      <DesktopSidebar bridge={desktop} />
-                    ) : (
-                      canUseBus(me) && (
-                        <Link
-                          to="/agents"
-                          active={on("/agents")}
-                          icon={I.agents}
-                          label="Agents"
-                        />
-                      )
+                    {canUseBus(me) && (
+                      <Link
+                        to="/agents"
+                        active={on("/agents")}
+                        icon={I.agents}
+                        label="Agents"
+                      />
                     )}
                     {memoryEnabled && (
                       <Link
@@ -998,15 +1002,18 @@ function Sidebar({
             </SidebarGroupContent>
           </SidebarGroup>
         </nav>
-        {foldersEnabled && me && !guest && (
+        {me && !guest && (foldersEnabled || (desktop && localSync)) && (
           <nav aria-label="My Artifacts">
             <SidebarGroup>
               <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
               <SidebarGroupContent>
-                <FolderTree
-                  activeFolderId={activeFolderId}
-                  ancestorIds={ancestorIds}
-                />
+                {foldersEnabled && (
+                  <FolderTree
+                    activeFolderId={activeFolderId}
+                    ancestorIds={ancestorIds}
+                  />
+                )}
+                <DesktopSidebar />
               </SidebarGroupContent>
             </SidebarGroup>
           </nav>
@@ -1054,7 +1061,16 @@ function Sidebar({
                       label="Trash"
                     />
                     <Link
-                      to="/settings/members"
+                      to={
+                        sync || hasDeparted
+                          ? "/settings/members"
+                          : "/settings/profile"
+                      }
+                      open={
+                        sync || hasDeparted
+                          ? undefined
+                          : desktop?.openDesktopSettings
+                      }
                       active={path.startsWith("/settings")}
                       icon={I.gear}
                       label="Settings"

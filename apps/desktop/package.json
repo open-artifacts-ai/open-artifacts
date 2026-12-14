@@ -29,6 +29,7 @@
   },
   "dependencies": {
     "@oa/bus-adapter-claude-code": "workspace:*",
+    "@oa/bus-adapter-mcp-json": "workspace:*",
     "@oa/bus-ipc": "workspace:*",
     "@oa/desktop-core": "workspace:*",
     "@oa/local-sync": "workspace:*",
@@ -37,6 +38,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "smol-toml": "1.9.1",
+    "toml-eslint-parser": "1.0.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {

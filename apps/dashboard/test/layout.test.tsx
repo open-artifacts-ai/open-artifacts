@@ -70,7 +70,7 @@ describe("AppLayout", () => {
   });
 
   it("owner sees Usage as a Settings tab, not in the sidebar", async () => {
-    await mount("owner", "/settings/profile");
+    await mount("owner", "/settings/members");
     await screen.findByRole("navigation", { name: "Settings sections" });
     expect(
       (await screen.findAllByRole("link", { name: "Usage" })).length,

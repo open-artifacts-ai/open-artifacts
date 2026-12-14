@@ -33,6 +33,7 @@ import {
   mentionTokens,
 } from "../../services/person-handles.js";
 import { listUserDecisions } from "../../services/user-words.js";
+import { observeDesktopProof } from "../desktop-connection.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
   clipJsonUtf8,
@@ -88,13 +89,6 @@ function elementLabel(thread: {
   return thread.anchor.kind === "element"
     ? ` ${thread.id}: ${JSON.stringify(thread.anchor.label)}`
     : "";
-}
-
-function threadListResult(
-  summary: string,
-  list: Pick<ReturnType<typeof budgetThreads>, "threads">,
-) {
-  return ok(summary + list.threads.map(elementLabel).join(""), list);
 }
 
 /** Bounded (< 2.5 KiB) summary/reference for a single oversized thread on default `list_comments`. */
@@ -293,6 +287,23 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   server.registerTool("list_comments", toolConfig("list_comments"), (i) =>
     guard(async () => {
       const { viewer, proof } = await open(i.id, "comments.read");
+      // A queued notification or a web view cannot complete the Desktop
+      // proof. Check only the comments actually returned to this agent.
+      const threadListResult = (
+        summary: string,
+        list: Pick<ReturnType<typeof budgetThreads>, "threads">,
+      ) => {
+        if (
+          t.desktopProof &&
+          list.threads.some(
+            (thread) =>
+              "comments" in thread &&
+              thread.comments.some((c) => c.typed && c.author.me),
+          )
+        )
+          observeDesktopProof(t, "delivered", i.id);
+        return ok(summary + list.threads.map(elementLabel).join(""), list);
+      };
       if (i.commentId !== undefined && i.threadId === undefined)
         throw new ApiError("bad_request", "commentId needs threadId.");
       if (i.threadId !== undefined) {

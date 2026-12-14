@@ -57,7 +57,7 @@ describe("Desktop setup receipts", () => {
       expect(detect()).toBe("restart_needed");
       await vi.advanceTimersByTimeAsync(5000);
       expect(change).toHaveBeenCalledOnce();
-      expect(detect()).toBe("settings_added");
+      expect(detect()).toBe("restart_needed");
     } finally {
       receipts.reset();
       vi.useRealTimers();

@@ -1,12 +1,14 @@
 import { newMachineLabel, newMachineToken } from "@oa/bus-protocol";
-import { AUTH, DESKTOP_APP_FLAG, newId, newPat } from "@oa/shared";
+import { AUTH, DESKTOP_APP_FLAG, newId, newPat, R } from "@oa/shared";
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
+import { z } from "zod";
 import { canConnect } from "../auth/agents.js";
 import {
   callerOf,
   capOfCaller,
   isInteractiveAuthMethod,
+  requireUser,
   suspendedMember,
 } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
@@ -25,7 +27,7 @@ import {
 import { busConfigRefusal } from "../bus/cap.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
-import { readCapped } from "../http/body.js";
+import { cappedJson, readCapped } from "../http/body.js";
 import { appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import {
@@ -39,7 +41,12 @@ import { CONSENT_TEMPLATE } from "../mcp/consent-template.js";
 import { fillTemplate } from "../mcp/template.js";
 import { ipKey } from "../runtime/routes.js";
 import { audit, auditText, userActor } from "../services/audit.js";
-import { busOn, MAX_ACTIVE_MACHINES } from "../services/bus.js";
+import {
+  busOn,
+  closeDesktopMachines,
+  desktopMachinesOfToken,
+  MAX_ACTIVE_MACHINES,
+} from "../services/bus.js";
 import { getSettings } from "../services/members.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import { b64urlEncode, sameKey, sha256Hex } from "../util/crypto.js";
@@ -81,6 +88,21 @@ export type DesktopBusMachineError =
   | "bus_off"
   | "plan_capped"
   | "machine_limit";
+
+// Predicate for a single tokens row aliased as t. Older sign-ins have no
+// desktop_client. The Desktop exchange either bound a machine or recorded a
+// credential-less PKCE token.create. A personal token's create has a session
+// credential, even when its creator picked the same label. Never trust t.label.
+const DESKTOP_TOKEN_SQL = `(t.desktop_client = 'desktop' or (
+  t.desktop_client is null and (
+    exists (select 1 from bus_machines b where b.desktop_token_id=t.id and b.user_id=t.user_id)
+    or exists (select 1 from audit_events a
+      where a.target_type='token' and a.target_id=t.id and a.action='token.create'
+        and a.actor_kind='user' and a.actor_id=t.user_id and a.actor_cred_kind is null
+        and json_valid(a.detail) and json_extract(a.detail,'$.scope')='full'
+        and json_extract(a.detail,'$.label')='Open Artifacts Desktop')
+  )
+))`;
 
 type DesktopClient = "desktop" | "ios";
 
@@ -124,19 +146,165 @@ const CODE_RE = /^[A-Za-z0-9_-]{32,128}$/;
 const VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in redirect_uri
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-// #4270: the machine of a desktop sign-in. Only in the batch that made the
-// token (?6, checked unrevoked and the member's own), for an active member
-// under the machine cap: the same floor the device flow's redeem keeps.
+// Both the exchange and on-demand enrollment require an active member's
+// unrevoked Desktop token and a free machine slot at the instant of insertion.
 const ENROLL_MACHINE = `insert into bus_machines
   (id, user_id, label, token_hash, created_at, desktop_token_id)
   select ?1, ?2, ?3, ?4, ?5, ?6
   where exists (select 1 from tokens t
-      where t.id = ?6 and t.user_id = ?2 and t.revoked_at is null)
+      where t.id = ?6 and t.user_id = ?2 and t.revoked_at is null
+        and t.scope = 'full' and ${DESKTOP_TOKEN_SQL})
+    and not exists (select 1 from bus_machines where desktop_token_id = ?6 and revoked_at is null)
     and exists (select 1 from users u where u.id = ?2 and u.status = 'active')
     and (select count(*) from bus_machines m
       where m.user_id = ?2 and m.revoked_at is null) < ?7`;
 const CONSENT_RL_PREFIX = "desktop:consent:u:";
 const TOKEN_RL_PREFIX = "desktop:token:ip:";
+
+const enrollment = z
+  .object({
+    bus_machine_label: z.string().max(512).default("Desktop"),
+    credential_sha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
+  })
+  .strict();
+
+function issueMachine(env: Env, label: string): DesktopBusMachine {
+  return {
+    hub: appOrigin(env),
+    machine_id: newId(),
+    label: newMachineLabel(label),
+    machine_token: newMachineToken(),
+  };
+}
+
+async function enrollStatements(
+  env: Env,
+  machine: DesktopBusMachine,
+  userId: string,
+  tokenId: string,
+  now: number,
+  via: "desktop_sign_in" | "desktop_enroll",
+) {
+  return [
+    env.DB.prepare(ENROLL_MACHINE).bind(
+      machine.machine_id,
+      userId,
+      machine.label,
+      await sha256Hex(machine.machine_token),
+      now,
+      tokenId,
+      MAX_ACTIVE_MACHINES,
+    ),
+    audit(
+      env,
+      "machine.approve",
+      { type: "bus_machine", id: machine.machine_id },
+      userActor(userId),
+      {
+        detail: { label: auditText(machine.label), via, tokenId },
+        when: { sql: "changes() > 0", args: [] },
+      },
+    ),
+  ];
+}
+
+/** Recover a missing or revoked machine without repeating browser consent.
+ * A local CLI credential may be reused, never adopted by the Desktop token.
+ * Only this PKCE sign-in's own previous machine can be replaced. */
+async function enrollDesktopMachine(c: Context<AppEnv>) {
+  const user = requireUser(c);
+  const input = await cappedJson(c, enrollment, MAX_TOKEN_BODY_BYTES);
+  const tokenId = c.var.tokenId;
+  const db = c.env.DB;
+  if (
+    c.var.authMethod !== "pat" ||
+    c.var.tokenScope !== "full" ||
+    !tokenId ||
+    !(await db
+      .prepare(`select 1 from tokens t where t.id=? and t.user_id=? and t.revoked_at is null
+      and t.scope='full' and ${DESKTOP_TOKEN_SQL}`)
+      .bind(tokenId, user.id)
+      .first())
+  )
+    return tokenJson(403, { error: "desktop_sign_in_required" });
+  if (busConfigRefusal(user)) return tokenJson(403, { error: "plan_capped" });
+  if (!canAuthorizeDesktop(user))
+    return tokenJson(403, { error: "access_denied" });
+  if (!busOn(c.env)) return tokenJson(409, { error: "bus_off" });
+
+  if (input.credential_sha256) {
+    const current = await db
+      .prepare(`select id, user_id, desktop_token_id from bus_machines
+      where token_hash=? and revoked_at is null`)
+      .bind(input.credential_sha256)
+      .first<{
+        id: string;
+        user_id: string;
+        desktop_token_id: string | null;
+      }>();
+    if (current) {
+      if (current.user_id !== user.id)
+        return tokenJson(409, { error: "different_account" });
+      return tokenJson(200, {
+        hub: appOrigin(c.env),
+        current: true,
+        machine_id: current.id,
+        owned: current.desktop_token_id === tokenId,
+      });
+    }
+  }
+
+  const rl = c.env.RL_ANON;
+  if (rl && !(await rl.limit({ key: `desktop:enroll:u:${user.id}` })).success)
+    return tokenJson(429, { error: "temporarily_unavailable" });
+
+  const previous = await desktopMachinesOfToken(c.env, user.id, tokenId);
+  const now = Date.now();
+  const machine = issueMachine(c.env, input.bus_machine_label);
+  // One transaction. The old slot is freed even at the machine limit. A
+  // concurrent winner holds a different id, so neither its row nor an
+  // unrelated CLI enrollment is revoked by a late request.
+  const replace = previous.flatMap((old) => [
+    db
+      .prepare(`update bus_machines set revoked_at=?1
+      where id=?2 and user_id=?3 and desktop_token_id=?4 and revoked_at is null
+        and exists (select 1 from tokens where id=?4 and user_id=?3 and revoked_at is null)
+        and exists (select 1 from users where id=?3 and status='active')`)
+      .bind(now, old.id, user.id, tokenId),
+    audit(
+      c.env,
+      "machine.revoke",
+      { type: "bus_machine", id: old.id },
+      userActor(user.id),
+      {
+        detail: { label: auditText(old.label), via: "desktop_enroll", tokenId },
+        when: { sql: "changes() > 0", args: [] },
+      },
+    ),
+  ]);
+  const result = await db.batch([
+    ...replace,
+    ...(await enrollStatements(
+      c.env,
+      machine,
+      user.id,
+      tokenId,
+      now,
+      "desktop_enroll",
+    )),
+  ]);
+  if (!result[replace.length]?.meta.changes) {
+    const competing = await desktopMachinesOfToken(c.env, user.id, tokenId);
+    return tokenJson(409, {
+      error: competing.length ? "enrollment_changed" : "machine_limit",
+    });
+  }
+  if (previous.length) await closeDesktopMachines(c.env, user.id, previous);
+  return tokenJson(200, { bus_machine: machine });
+}
 
 interface ValidatedRedirect {
   readonly href: string;
@@ -327,6 +495,7 @@ function parseDesktopSessionMeta(
  * Reuses `CONSENT_TEMPLATE` verbatim (DoR: `design/screens/oauth-consent.html`, Task D4).
  */
 export function mountDesktopAuth(app: AppType): void {
+  app.post(R.desktopEnrollMachine, enrollDesktopMachine);
   app.get(DESKTOP_AUTHORIZE_PATH, async (c: Context<AppEnv>) => {
     const responseType = c.req.query("response_type");
     const codeChallengeMethod = c.req.query("code_challenge_method");
@@ -658,22 +827,24 @@ export function mountDesktopAuth(app: AppType): void {
       if (client !== "desktop") busMachineError = "unsupported_client";
       else if (!busOn(c.env)) busMachineError = "bus_off";
       else if (busConfigRefusal(user)) busMachineError = "plan_capped";
-      else
-        busMachine = {
-          hub: appOrigin(c.env),
-          machine_id: newId(),
-          label: newMachineLabel(busMachineLabel),
-          machine_token: newMachineToken(),
-        };
+      else busMachine = issueMachine(c.env, busMachineLabel);
     }
 
     const [insertRes, , machineRes] = await c.env.DB.batch([
       c.env.DB.prepare(
-        `insert into tokens (id, user_id, label, token_hash, created_at, scope)
-         select ?1, ?2, ?3, ?4, ?5, 'full'
+        `insert into tokens (id, user_id, label, token_hash, created_at, scope, desktop_client)
+         select ?1, ?2, ?3, ?4, ?5, 'full', ?7
          where (select count(*) from tokens where user_id = ?2 and revoked_at is null) < ?6
            and exists (select 1 from users where id = ?2 and status = 'active')`,
-      ).bind(tokenId, user.id, tokenLabel, patHash, now, MAX_ACTIVE_TOKENS),
+      ).bind(
+        tokenId,
+        user.id,
+        tokenLabel,
+        patHash,
+        now,
+        MAX_ACTIVE_TOKENS,
+        client,
+      ),
       audit(
         c.env,
         "token.create",
@@ -685,34 +856,14 @@ export function mountDesktopAuth(app: AppType): void {
         },
       ),
       ...(busMachine
-        ? [
-            c.env.DB.prepare(ENROLL_MACHINE).bind(
-              busMachine.machine_id,
-              user.id,
-              busMachine.label,
-              await sha256Hex(busMachine.machine_token),
-              now,
-              tokenId,
-              MAX_ACTIVE_MACHINES,
-            ),
-            // machine.approve, as the device flow's redeem records it: in the
-            // batch that makes the machine and only when it did. Label and
-            // ids only, never the token.
-            audit(
-              c.env,
-              "machine.approve",
-              { type: "bus_machine", id: busMachine.machine_id },
-              userActor(user.id),
-              {
-                detail: {
-                  label: auditText(busMachine.label),
-                  via: "desktop_sign_in",
-                  tokenId,
-                },
-                when: { sql: "changes() > 0", args: [] },
-              },
-            ),
-          ]
+        ? await enrollStatements(
+            c.env,
+            busMachine,
+            user.id,
+            tokenId,
+            now,
+            "desktop_sign_in",
+          )
         : []),
     ]);
 

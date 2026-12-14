@@ -552,6 +552,14 @@ export function signMacAppBundle(
       }
     }
   }
+  const busNode = join(
+    appBundlePath,
+    "Contents",
+    "Resources",
+    "runtime",
+    "node",
+  );
+  if (existsSync(busNode)) sign(busNode, identity, nestedEntitlementsPath);
   // 3. Sign the outer Open Artifacts.app bundle last.
   sign(appBundlePath, identity, entitlementsPath);
 }

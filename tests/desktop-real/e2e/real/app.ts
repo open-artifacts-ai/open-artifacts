@@ -9,7 +9,7 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type ElectronApplication,
@@ -51,7 +51,10 @@ interface WalkGlobals {
   __oaWalkDownloads?: Download[];
 }
 
-export async function launchDesktop(target: Target): Promise<Desktop> {
+export async function launchDesktop(
+  target: Target,
+  options: { connectors?: boolean } = {},
+): Promise<Desktop> {
   const electronInfo = await ensureElectronBinary();
   if (electronInfo.skipped || !existsSync(electronInfo.binaryPath))
     throw new Error(
@@ -60,15 +63,35 @@ export async function launchDesktop(target: Target): Promise<Desktop> {
   const userDataDir = mkdtempSync(join(tmpdir(), "oa-real-profile-"));
   // Every AI app config and every path under "home" lives here, never in the
   // real home folder of whoever runs the walk.
-  const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "oa-real-home-")));
+  // The macOS runner's long TMPDIR puts daemon.sock outside the test home
+  // via the Unix socket fallback. Keep the connector walk's IPC local.
+  const homeBase =
+    options.connectors && process.platform === "darwin" ? "/tmp" : tmpdir();
+  const homeDir = realpathSync(mkdtempSync(join(homeBase, "oa-real-home-")));
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env))
     if (typeof v === "string") env[k] = v;
-  env.OA_DESKTOP_HEADLESS ??= "1";
+  env.OA_DESKTOP_HEADLESS = "1";
   env.OA_DESKTOP_USER_DATA_DIR = userDataDir;
   env.OA_DESKTOP_HOME_URL = target.origin;
   env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";
-  env.OA_DESKTOP_SKIP_BUS = "1";
+  if (options.connectors) {
+    if (target.kind !== "local")
+      throw new Error("Run the connector walk on a disposable workspace.");
+    delete env.OA_DESKTOP_SKIP_BUS;
+    // The daemon may probe installed CLIs (for instance opencode --version).
+    // Only the staged launcher and OS tools belong in this isolated profile.
+    env.PATH = [
+      dirname(process.execPath),
+      ...(process.platform === "win32"
+        ? [join(env.SystemRoot ?? "C:\\Windows", "System32")]
+        : ["/usr/bin", "/bin"]),
+    ].join(delimiter);
+    env.OA_DESKTOP_APPLICATIONS_DIR = join(homeDir, "Applications");
+    env.OA_BUS_HOME = join(homeDir, ".oa-bus");
+    env.XDG_CONFIG_HOME = join(homeDir, ".config");
+    env.XDG_DATA_HOME = join(homeDir, ".local", "share");
+  } else env.OA_DESKTOP_SKIP_BUS = "1";
   env.OA_DESKTOP_HOME_DIR = homeDir;
   env.HOME = homeDir;
   env.CFFIXED_USER_HOME = homeDir;
@@ -115,7 +138,10 @@ export async function launchDesktop(target: Target): Promise<Desktop> {
     // The app has no download handler of its own, so Electron would open a
     // native Save dialog. The walk names the file instead, inside the
     // throwaway profile, and records how the download ended.
-    await app.evaluate(({ session }, dir) => {
+    await app.evaluate(async ({ app, session }, dir) => {
+      // Playwright can attach to the main process before Electron has
+      // initialized its session store, especially on macOS.
+      await app.whenReady();
       const g = globalThis as unknown as {
         __oaWalkDownloads?: Array<Record<string, string>>;
       };

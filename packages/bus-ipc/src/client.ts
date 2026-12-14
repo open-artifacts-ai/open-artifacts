@@ -332,6 +332,7 @@ const NOT_LISTENING = new Set([
 export function daemonStatus(opts: {
   path: string;
   cwd?: string;
+  attachInstance?: string;
   /** #4274: optional hex challenge nonce for Windows named-pipe HMAC proof. */
   nonce?: string;
   timeoutMs?: number;
@@ -372,6 +373,9 @@ export function daemonStatus(opts: {
           client_version: CLIENT_VERSION,
           caps: [ADAPTER_CAPS.pending],
           ...(opts.cwd ? { cwd: opts.cwd } : {}),
+          ...(opts.attachInstance
+            ? { attach_instance: opts.attachInstance }
+            : {}),
           ...(opts.nonce ? { nonce: opts.nonce } : {}),
         })}\n`,
       ),
