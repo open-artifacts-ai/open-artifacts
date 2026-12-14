@@ -8364,7 +8364,7 @@ async function admitUserGrantRetirement(
         e.DB.prepare(`insert into settings(key,value) select 'gateway_revoked:'||?1,cast(?2 as text)
           where exists(select 1 from settings where key=?3 and value=?4)
             and exists(select 1 from settings where key=?5 and value=?6)
-          on conflict(key) do nothing`).bind(cutoff.id, Date.now(), key, value, ckey, closed),
+          on conflict(key) do update set value=cast(max(cast(settings.value as integer),cast(excluded.value as integer)) as text)`).bind(cutoff.id, demand ? (cutoff.changed ?? Date.now()) : Date.now(), key, value, ckey, closed),
         e.DB.prepare(`update gateway_grants set revoked_at=cast((select value from settings where key='gateway_revoked:'||?1) as integer)
           where user_id=?1 and revoked_at is null
             and first_seen_at<=cast((select value from settings where key='gateway_revoked:'||?1) as integer)
