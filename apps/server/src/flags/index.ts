@@ -6,10 +6,10 @@ import {
   type LabsPrefs,
   type Member,
   parseFlagOverrides,
-  planOf,
   RUNTIME_FLAGS,
   type RuntimeFlagKey,
   type RuntimeFlags,
+  workerPlanOf,
 } from "@oa/shared";
 import type { Caller } from "../auth/authz.js";
 import type { Env } from "../env.js";
@@ -137,7 +137,7 @@ export function buildFlagContexts(env: Env, user: FlagUser): FlagContexts {
       key: env.INSTALL_ID?.trim() || host,
       host,
       hosted: env.HOSTED === "1",
-      plan: planOf(env.PLAN),
+      plan: workerPlanOf(env),
       environment: env.ENVIRONMENT,
     },
     user: {

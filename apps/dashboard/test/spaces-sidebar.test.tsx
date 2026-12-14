@@ -125,14 +125,12 @@ it("self-hosted: no Spaces section", async () => {
 
 // -- Library across spaces, and inside one
 
-it("across spaces, each card shows its space: the name, or Personal for mine", async () => {
+it("across spaces, only shared cards show a folder marker", async () => {
   mountHosted("/");
   expect(
     within(await card("Meeting notes")).getByText("Engineering"),
   ).toBeVisible();
-  expect(
-    within(await card("Landing page")).getByText("Personal"),
-  ).toBeVisible();
+  expect(within(await card("Landing page")).queryByText("Personal")).toBeNull();
 });
 
 it("inside a space: its name and your role; tabs and format filter stay; no chip; Upload where you can publish", async () => {

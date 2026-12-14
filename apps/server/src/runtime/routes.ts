@@ -10,11 +10,11 @@ import {
   dataResetTooLargeMessage,
   isId,
   METHOD_CAPABILITY,
-  planOf,
   RUNTIME_PARAMS,
   type RuntimeMethod,
   StorageKeyNameSchema,
   type Visibility,
+  workerPlanOf,
 } from "@oa/shared";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -510,7 +510,7 @@ export function mountRuntime(app: AppType): void {
         "capability_denied",
         'This artifact did not declare the "db" capability',
       );
-    const plan = planOf(c.env.PLAN);
+    const plan = workerPlanOf(c.env);
     const body = await readCapped(
       c,
       dataResetLimit(plan),

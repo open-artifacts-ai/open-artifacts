@@ -1,0 +1,24 @@
+---
+const prompt = "Set up Open Artifacts: open-artifacts.com/llms.txt";
+const [promptLead, promptUrl] = prompt.split(/(?<=: )/);
+---
+  <section class="x-sec x-band" id="self-host" aria-labelledby="steps-h"><div class="wrap">
+    <h2 id="steps-h">Self-host in three steps.</h2>
+    <ol class="x-steps">
+      <li>
+        <h3>Tell your agent</h3>
+        <p>Your agent reads llms.txt, checks the prerequisites, clones the latest release, and runs pnpm install.</p>
+        <span class="step-chip mono" aria-hidden="true"><span class="caret">{"›"}</span><span>{promptLead}<span class="nowrap">{promptUrl}</span></span></span>
+      </li>
+      <li>
+        <h3>Log in to Cloudflare</h3>
+        <p>One step needs you: <code>npx wrangler login</code>. Setup then creates D1, R2 and KV and the Access login app, deploys to both domains, and adds the MCP server to your agent.</p>
+        <span class="step-chip" aria-hidden="true">Allow Wrangler to manage your account? <span class="mini-btn">Allow</span></span>
+      </li>
+      <li>
+        <h3>Publish and share</h3>
+        <p>Your agent publishes a Welcome artifact and gives you the link. Later, ask it to write up the Q4 data migration plan and share it with a teammate.</p>
+        <span class="step-chip" aria-hidden="true"><span class="mono">artifacts.example.com/a/7Hq3…</span><span class="badge team">Team</span></span>
+      </li>
+    </ol>
+  </div></section>

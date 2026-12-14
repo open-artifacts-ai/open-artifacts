@@ -28,43 +28,6 @@ initScene(lp, reduce);
 /* ---- phone lock ---- */
 initPhoneLock(lp, reduce);
 
-/* ---- pricing ---- */
-// A fade on the right edge says the table scrolls sideways, until the end.
-{
-  const tw = $("#twf .tw"),
-    fade = $("#twf");
-  const update = () =>
-    fade.classList.toggle(
-      "x-end",
-      tw.scrollLeft + tw.clientWidth >= tw.scrollWidth - 4,
-    );
-  tw.addEventListener("scroll", update, { passive: true });
-  addEventListener("resize", update);
-  update();
-}
-for (const b of $$("#pricing .toggle button"))
-  b.addEventListener("click", () => {
-    const p = b.dataset.p as string;
-    for (const x of $$("#pricing .toggle button")) press(x, x === b);
-    for (const el of $$("#pricing [data-m]"))
-      el.textContent = el.dataset[p] ?? "";
-    requestAnimationFrame(alignPlans);
-  });
-// The plan buttons share one baseline: each header row is as tall as the
-// tallest one, however a name, blurb or price wraps.
-function alignPlans() {
-  for (const c of [".pn", ".x-pd", ".amt"]) {
-    const els = $$(`#pricing thead th ${c}`);
-    for (const e of els) e.style.minHeight = "";
-    const h = Math.max(0, ...els.map((e) => e.getBoundingClientRect().height));
-    for (const e of els) e.style.minHeight = `${Math.ceil(h)}px`;
-  }
-}
-alignPlans();
-addEventListener("resize", alignPlans);
-addEventListener("load", alignPlans);
-document.fonts?.ready.then(alignPlans);
-
 /* ---- scroll story ---- */
 // The left column: the caption of the active step, changing in place (the
 // chapters' own text is hidden on a wide screen; this copy is what you read).

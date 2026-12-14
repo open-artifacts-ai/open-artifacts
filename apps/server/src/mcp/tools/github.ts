@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import { githubReadsConfigured } from "../../services/github-app.js";
 import {
   readGithubChecks,
   readGithubDiff,
@@ -10,6 +11,9 @@ import { guard, ok, type ToolEnv } from "../server.js";
 import { toolConfig } from "../tool-defs.js";
 
 export function registerGithubTools(server: McpServer, t: ToolEnv): void {
+  // Same instance check as REST. Per-token grants and repo access are still
+  // enforced by the read services. Unregistered calls get MCP's unknown tool.
+  if (!githubReadsConfigured(t.env)) return;
   const ctx = () => ({ exec: t.exec });
 
   server.registerTool("github_get_pr", toolConfig("github_get_pr"), (input) =>

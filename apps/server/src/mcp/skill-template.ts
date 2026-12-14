@@ -131,8 +131,18 @@ export const FOLDER_GATED_TOOLS: readonly string[] = [
 ];
 export const FOLDER_DISABLED_NOTE =
   "Requires Folders enabled on this instance (currently disabled).";
-/** The tool count: `@@tools:<with doc tools>:<without>@@`, resolved at serve time. */
-export const TOOL_COUNT_RE = /@@tools:(\d+):(\d+)@@/;
+/** Render setup counts for both GitHub variants. Resolve the docs switch at serve time. */
+const toolCount = (spaces: boolean) => {
+  const count = (github: boolean) => {
+    const defs = toolDefs(spaces).filter(
+      (t) => github || !t.name.startsWith("github_"),
+    );
+    const withoutDocs = defs.filter((t) => !DOC_GATED_TOOLS.includes(t.name));
+    return `@@tools:${defs.length}:${withoutDocs.length}@@`;
+  };
+  return `<!--if:github-->${count(true)}<!--/if:github--><!--if:!github-->${count(false)}<!--/if:!github-->`;
+};
+export const TOOL_COUNT_RE = /@@tools:(\d+):(\d+)@@/g;
 
 type ToolFlagName = "slides" | "folders" | "docSuggest";
 
@@ -261,14 +271,12 @@ function gatedToolCopy(
 const tools = (spaces: boolean): string =>
   toolDefs(spaces)
     .map((t) => {
-      const open = DOC_GATED_TOOLS.includes(t.name) ? DOC_TOOL_OPEN : "";
-      const close = DOC_GATED_TOOLS.includes(t.name) ? DOC_TOOL_CLOSE : "";
       const { desc, paramLine } = gatedToolCopy(
         t.name,
         descriptionFor(t.name, spaces).replace(/^Open Artifacts: /, ""),
         params(t.inputSchema),
       );
-      return `${open}### ${t.name}
+      const section = `### ${t.name}
 
 ${desc}
 
@@ -276,7 +284,12 @@ Parameters (? = optional): ${paramLine}
 
 \`\`\`json
 ${JSON.stringify(t.example)}
-\`\`\`${close}`;
+\`\`\``;
+      if (t.name.startsWith("github_"))
+        return `<!--if:github-->${section}<!--/if:github-->`;
+      if (DOC_GATED_TOOLS.includes(t.name))
+        return `${DOC_TOOL_OPEN}${section}${DOC_TOOL_CLOSE}`;
+      return section;
     })
     .join("\n\n");
 
@@ -457,7 +470,7 @@ export function renderSkillPartTemplate(
 - OAuth (preferred): add \`${T("origin")}/mcp\` as a remote MCP server in your client. The client registers itself (dynamic client registration) and the user signs in through the browser.
 - Personal access token: the user creates one at ${T("origin")}/settings/connections and saves it with the line under Secrets in ${T("origin")}/skill.md. Send it as \`Authorization: Bearer <token>\`, read from \`${PAT_FILE}\` in the command or config, never pasted in.
 - Scripts set their own User-Agent (for example \`my-script/1\`): some hosts refuse a library's default one, such as Python urllib's, with 403 and the body \`error code: 1010\`, before the token is checked.
-- Per-client setup is under Client setup below; after a change, reload the client and check that tools/list shows the @@tools:${toolDefs(spaces).length}:${toolDefs(spaces).filter((t) => !DOC_GATED_TOOLS.includes(t.name)).length}@@ tools.
+- Per-client setup is under Client setup below; after a change, reload the client and check that tools/list shows the ${toolCount(spaces)} tools.
 - Only members can connect agents; guests cannot.
 - With the bus on this machine, check the link after adding or changing this MCP entry: run the bus's \`doctor\` (\`oa-bus doctor\`, or the bus command its install printed). An entry the bus has not set up is not linked to your bus session, and then answers to your asks never reach you. To fix it, run the bus's \`install\` again, then restart your session.
 - Without MCP support, call the endpoint with curl (JSON-RPC; \`tools/call\` takes \`{ "name": "<tool>", "arguments": { ... } }\`):

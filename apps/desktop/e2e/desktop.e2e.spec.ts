@@ -577,6 +577,8 @@ test.beforeAll(async () => {
   stagedBusEntryPath = staged.entryPath;
 });
 
+const headless = (process.env.OA_DESKTOP_HEADLESS ?? "1") === "1";
+
 async function launchDesktopForTest(opts: {
   homeOrigin: string;
   userDataDir: string;
@@ -591,6 +593,7 @@ async function launchDesktopForTest(opts: {
     if (typeof v === "string") env[k] = v;
   }
   env.TEST_DESKTOP_ROOT = DESKTOP_ROOT;
+  env.OA_DESKTOP_HEADLESS ??= "1";
   env.OA_DESKTOP_USER_DATA_DIR = opts.userDataDir;
   env.OA_DESKTOP_HOME_URL = opts.homeOrigin;
   env.OA_DESKTOP_ALLOW_DEV_HTTP = "1";
@@ -702,7 +705,8 @@ async function deliverLink(
 async function visibleWorkspaceUrls(app: ElectronApplication) {
   return app.evaluate(({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows()[0];
-    if (!win.isVisible()) return [];
+    // A hidden test window still has a selected workspace view.
+    if (process.env.OA_DESKTOP_HEADLESS !== "1" && !win.isVisible()) return [];
     return win.contentView.children.flatMap((view: unknown) => {
       const child = view as {
         getVisible(): boolean;
@@ -844,6 +848,10 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await expect(win.getByText("Welcome to Open Artifacts")).toBeVisible();
       await win.getByText("Sign in", { exact: true }).click();
       expect(win.url()).toMatch(/^app:\/\/desktop\//);
+      const main = await app.browserWindow(win);
+      expect(await main.evaluate((w) => w.isVisible())).toBe(!headless);
+      if (headless)
+        expect(await main.evaluate((w) => w.isFocused())).toBe(false);
 
       // Window chrome: the title bar drags the frameless window while its
       // controls stay clickable, and on macOS the real window buttons sit in
@@ -3855,10 +3863,22 @@ async function openTray(app: ElectronApplication, win: Page) {
   const tray = app.windows().find((w) => w.url().endsWith("#tray"));
   if (!tray) throw new Error("Missing tray");
   const popup = await app.browserWindow(tray);
-  await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(true);
+  await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(!headless);
+  if (headless) {
+    // The panel is positioned after the first paint and content measurement.
+    await expect(tray.locator(".tray-pop")).toBeVisible();
+    await expect
+      .poll(async () => {
+        const height = await tray.evaluate(() =>
+          Math.ceil(document.body.getBoundingClientRect().height),
+        );
+        return (await popup.evaluate((w) => w.getBounds().height)) === height;
+      })
+      .toBe(true);
+  }
   await tray.evaluate(() => document.fonts.ready.then(() => undefined));
   if (process.platform === "darwin") {
-    expect(await popup.evaluate((w) => w.isFocused())).toBe(true);
+    expect(await popup.evaluate((w) => w.isFocused())).toBe(!headless);
   }
   return tray;
 }
@@ -3912,9 +3932,9 @@ for (let run = 1; run <= firstOpens; run++) {
           }),
       );
       expect(stayedVisible).toBe(true);
-      expect(await popup.evaluate((w) => w.isVisible())).toBe(true);
+      expect(await popup.evaluate((w) => w.isVisible())).toBe(!headless);
       if (process.platform === "darwin") {
-        expect(await popup.evaluate((w) => w.isFocused())).toBe(true);
+        expect(await popup.evaluate((w) => w.isFocused())).toBe(!headless);
       }
       await tray.getByText("Quick Open").click();
       const quick = win.getByRole("dialog", { name: "Quick Open" });
@@ -3924,7 +3944,9 @@ for (let run = 1; run <= firstOpens; run++) {
 
       await openTray(app, win);
       const main = await app.browserWindow(win);
-      await main.evaluate((w) => w.focus());
+      // Hidden windows cannot receive an OS focus transfer.
+      if (headless) await popup.evaluate((w) => w.emit("blur"));
+      else await main.evaluate((w) => w.focus());
       await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(false);
       await expect(
         tray.evaluate(() => window.oaTray?.request("quick-open")),
@@ -4005,7 +4027,7 @@ test("A4 live tray stays alive on close, opens decisions and Docs, routes a nati
         globalThis as typeof globalThis & { alerts: TestAlert[] }
       ).alerts[0]?.emit("click", {});
     });
-    await expect.poll(visible).toBe(true);
+    await expect.poll(visible).toBe(!headless);
     await expect.poll(path).toBe(`${mock.origin}/a/reply?thread=t1`);
     await (await open()).getByText("New Doc").click();
     await expect.poll(path).toBe(`${mock.origin}/a/newdoc`);
@@ -4032,7 +4054,7 @@ test("A4 live tray stays alive on close, opens decisions and Docs, routes a nati
     await app.evaluate(({ app }) => {
       app.emit("activate");
     });
-    await expect.poll(visible).toBe(true);
+    await expect.poll(visible).toBe(!headless);
     const quit = (await open()).getByText("Quit Open Artifacts");
     await Promise.all([app.waitForEvent("close"), quit.click()]);
     expect(launcher.exitCode).toBe(0);

@@ -153,6 +153,17 @@ export const readAuthProviders = (raw: unknown): AuthProviders => {
  * while strictly rejecting non-boolean flag values.
  */
 export const DashboardMeSchema = MeSchema.extend({
+  // Older servers can send self-host limits to hosted workspaces. Normalize
+  // once so CPU notices and every New doc entry point agree. A missing docs
+  // capability stays off, even on hosted.
+  instance: MeSchema.shape.instance.transform((instance) => {
+    if (!instance.hosted) return instance;
+    return {
+      ...instance,
+      plan: "paid" as const,
+      ...(instance.docs === "needs_paid" ? { docs: "on" as const } : {}),
+    };
+  }),
   flags: RuntimeFlagsSchema.catchall(z.boolean()).default(
     DEFAULT_RUNTIME_FLAGS,
   ),

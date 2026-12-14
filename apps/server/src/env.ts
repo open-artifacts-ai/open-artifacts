@@ -163,7 +163,7 @@ export interface Env {
    */
   SERVER_THUMBNAILS?: string;
   /**
-   * The Workers plan: "paid", else free (unset or anything else; planOf).
+   * Self-hosted Workers plan. Hosted always runs on Paid (workerPlanOf).
    * Sets the data-doc limit and the /mcp body cap. Setup sets it from the
    * detected plan.
    */
