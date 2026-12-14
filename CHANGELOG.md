@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.501.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.2...v0.501.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* **desktop:** refresh the macOS Dock icon and verify packaged artwork on upgrade ([#4783](https://github.com/open-artifacts-ai/open-artifacts/issues/4783)) ([1e07247](https://github.com/open-artifacts-ai/open-artifacts/commit/1e07247f798ab71950fc0c7676d46035e198597c))
+
 ## [0.501.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.1...v0.501.2) (2026-12-14)
 
 
