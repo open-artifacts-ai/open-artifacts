@@ -55,6 +55,7 @@ import {
   PresenceDot,
 } from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
+import { scrollWithin } from "./keepScroll";
 import { Markdown, MarkdownInline } from "./Markdown";
 import { type Block, type Inline, parseMarkdown } from "./mdparse";
 import {
@@ -3580,9 +3581,8 @@ export function MentionMenu({
   }, [anchorRef, shelfNote]);
   useLayoutEffect(() => {
     if (!shelfNote) return;
-    document
-      .getElementById(`${id}-${active}`)
-      ?.scrollIntoView?.({ block: "nearest" });
+    const option = document.getElementById(`${id}-${active}`);
+    if (option) scrollWithin(option, "nearest");
   }, [shelfNote, id, active]);
   // #3939: one line a row — face (presence on the agent), `@handle`, then the
   // name (people) or the app and machine (agents). People first, then agents.

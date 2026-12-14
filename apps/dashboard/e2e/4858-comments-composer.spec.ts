@@ -111,6 +111,23 @@ for (const width of [1280, 390]) {
           .poll(() => menu.evaluate((el) => el.clientHeight))
           .toBeGreaterThanOrEqual(48);
       }
+      // Wrapping to the last option scrolls just the picker.
+      await expect(
+        menu.getByText("@Sam Rivera", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        menu.getByText("Claude Code", { exact: true }).first(),
+      ).toBeVisible();
+      const before = await note.boundingBox();
+      await note.press("ArrowUp");
+      const last = menu.getByRole("option").last();
+      await expect(last).toHaveAttribute("aria-selected", "true");
+      await expect(last).toBeInViewport({ ratio: 0.95 });
+      expect(await menu.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      expect(await note.boundingBox()).toEqual(before);
+      await note.press("ArrowDown");
+      await expect(first).toHaveAttribute("aria-selected", "true");
+      await expect(first).toBeInViewport({ ratio: 0.95 });
       if (phone) await first.tap();
       else await note.press("Enter");
       await expect(menu).toBeHidden();
