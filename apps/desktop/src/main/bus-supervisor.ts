@@ -99,7 +99,7 @@ function captureStderr(home: string, stream: NodeJS.ReadableStream) {
         } else pending += line;
       }
       if (i !== lines.length - 1) {
-        output += pending + "\n";
+        output += `${pending}\n`;
         pending = "";
         truncated = false;
       }
@@ -111,7 +111,7 @@ function captureStderr(home: string, stream: NodeJS.ReadableStream) {
   );
   stream.on("end", () => {
     consume(decoder.end());
-    if (pending) logStderr(home, pending + "\n");
+    if (pending) logStderr(home, `${pending}\n`);
   });
   stream.on("error", () =>
     logStderr(home, "Daemon diagnostics unavailable.\n"),

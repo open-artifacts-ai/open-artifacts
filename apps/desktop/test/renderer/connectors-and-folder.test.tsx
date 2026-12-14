@@ -8,7 +8,7 @@ import type {
 } from "../../src/renderer/types.ts";
 
 describe("ConnectorsPanel (Variation A v4)", () => {
-  const connectors: ConnectorItemState[] = [
+  const connectors = [
     {
       id: "claude-desktop",
       displayName: "Claude Desktop",
@@ -48,7 +48,8 @@ describe("ConnectorsPanel (Variation A v4)", () => {
       detected: false,
       status: "not_installed",
     },
-  ];
+  ] as const satisfies readonly ConnectorItemState[];
+  const [claudeDesktop, cursor, vscode] = connectors;
 
   it("keeps local actions alongside web-only link setup without another sign-in", async () => {
     const onCopy = vi.fn().mockResolvedValue(undefined),
@@ -106,12 +107,12 @@ describe("ConnectorsPanel (Variation A v4)", () => {
         <ConnectorsPanel
           connectors={[
             {
-              ...connectors[0]!,
+              ...claudeDesktop,
               status: proof ? "connected" : "installed",
               localVerified: !!proof,
             },
             {
-              ...connectors[1]!,
+              ...cursor,
               status: "connected",
               localVerified: true,
               proof,
@@ -152,11 +153,11 @@ describe("ConnectorsPanel (Variation A v4)", () => {
         theme="light"
         connectors={[
           {
-            ...connectors[1]!,
+            ...cursor,
             status: "settings_added",
             error: "MCP test failed. The workspace returned HTTP 403.",
           },
-          { ...connectors[2]!, status: "installed" },
+          { ...vscode, status: "installed" },
         ]}
         onConnect={onConnect}
         onRedetect={vi.fn()}

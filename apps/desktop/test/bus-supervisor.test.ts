@@ -561,7 +561,7 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
       spawnFn: () => child,
     });
     supervisor.start();
-    child.stderr.write("x".repeat(90000) + "\n");
+    child.stderr.write(`${"x".repeat(90000)}\n`);
     child.stderr.write("helper line\n".repeat(8000));
     child.stderr.write("could not connect Bear");
     child.stderr.write("er privatevalue oa_machi");

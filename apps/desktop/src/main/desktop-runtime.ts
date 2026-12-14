@@ -1857,7 +1857,7 @@ export function createDesktopRuntime(
             !/^[1-9A-HJ-NP-Za-km-z]{16}$/.test(artifact)
           )
             throw new Error("Open the proof from the connected app.");
-          showArtifact(origin + "/a/" + artifact, "Hello");
+          showArtifact(`${origin}/a/${artifact}`, "Hello");
           return { ok: true };
         }
         const result = await opts.connectConnectorFn(id, action);
@@ -2163,7 +2163,7 @@ export function createDesktopRuntime(
           }
           if (action === "desktop" || action === "dismiss") return false;
           if (action !== "return")
-            openWorkspaceTab(origin + "/settings/" + action);
+            openWorkspaceTab(`${origin}/settings/${action}`);
           return;
         }
         if (action !== "restart" && action !== "recheck")

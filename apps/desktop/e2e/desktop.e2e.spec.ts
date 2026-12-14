@@ -3218,7 +3218,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await expect(editor.getByRole("alert")).toBeVisible();
       expect(before).toEqual(["mcp.json.oa-backup.orig"]);
       expect(backups()).toEqual(before);
-      expect(readFileSync(code + ".oa-backup.orig", "utf8")).toBe(
+      expect(readFileSync(`${code}.oa-backup.orig`, "utf8")).toBe(
         "{external edit",
       );
       expect(

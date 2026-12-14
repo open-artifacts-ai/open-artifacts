@@ -68,13 +68,13 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     let active = true;
     const files = adapterFiles({ homeDir }, () => active);
     files.backup(path);
-    expect(existsSync(path + ".oa-backup.orig")).toBe(false);
+    expect(existsSync(`${path}.oa-backup.orig`)).toBe(false);
     const original = '{"theme":"dark"}\n';
     writeFileSync(path, original);
     files.backup(path);
     writeFileSync(path, '{"theme":"light"}\n');
     files.backup(path);
-    expect(readFileSync(path + ".oa-backup.orig", "utf8")).toBe(original);
+    expect(readFileSync(`${path}.oa-backup.orig`, "utf8")).toBe(original);
     expect(readFileSync(path, "utf8")).toContain("light");
     expect(readdirSync(homeDir)).toHaveLength(2);
     active = false;
@@ -898,7 +898,7 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
       expect(
         JSON.parse(readFileSync(file, "utf8"))[root]["open-artifacts"],
       ).toEqual(next);
-      expect(readFileSync(file + ".oa-backup.orig", "utf8")).toBe(raw);
+      expect(readFileSync(`${file}.oa-backup.orig`, "utf8")).toBe(raw);
       expect((await upgrade()).ok).toBe(false);
       expect(
         readdirSync(dirname(file)).filter((n) => n.includes("oa-backup")),
