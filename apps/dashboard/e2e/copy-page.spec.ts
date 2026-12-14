@@ -47,9 +47,9 @@ test.describe("Make a copy happy path", () => {
     await expect(dialog.getByLabel("Name")).toHaveValue(
       "Copy of Onboarding guide",
     );
-    await expect(dialog.getByRole("combobox", { name: "Space" })).toContainText(
-      "Personal",
-    );
+    await expect(
+      dialog.getByRole("combobox", { name: "Folder" }),
+    ).toContainText("Personal");
     await expect(
       dialog.getByRole("checkbox", { name: "Copy comments" }),
     ).not.toBeChecked();

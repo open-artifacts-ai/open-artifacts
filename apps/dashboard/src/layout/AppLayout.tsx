@@ -94,7 +94,6 @@ import { useDeparted } from "../settings/departed";
 import { MEASURE } from "../settings/ui";
 import { useIncoming } from "../sharing/useIncoming";
 import { useUploadSpace } from "../spaces/SpacePicker";
-import { SpaceSwitcher } from "../spaces/SpaceSwitcher";
 import { useCurrentSpace } from "../spaces/useCurrentSpace";
 import { filterIgnored } from "../upload/collect";
 import { convertHeicPhotos } from "../upload/heic";
@@ -823,7 +822,15 @@ function Sidebar({
   const home = guest ? "/shared" : "/";
   const { count: pendingShares } = useIncoming(me, "sidebar");
   const { space } = useSearch({ strict: false }) as { space?: string };
-  const inSpace = Boolean(space) && hasFeature(me, "spaces");
+  const sharedRoots = new Map(
+    (hasFeature(me, "spaces") && !guest ? (me?.spaces ?? []) : [])
+      .filter((s) => s.kind === "shared" && s.id !== me?.personalSpaceId)
+      .map((s) => [s.id, s]),
+  );
+  const inSpace =
+    space &&
+    sharedRoots.has(space) &&
+    ["/", "/mine", "/shared", "/team"].includes(path);
   const update = instanceUpdate(me);
   // Departed people with artifacts to transfer (org admins, every install).
   const departed = useDeparted(me).people;
@@ -883,7 +890,7 @@ function Sidebar({
                   <>
                     <Link
                       to="/"
-                      // While a space is open, its Spaces link is current instead.
+                      // The open shared root has its own current link.
                       active={
                         (path === "/" ||
                           path === "/mine" ||
@@ -897,7 +904,7 @@ function Sidebar({
                       countLabel="pending cross-instance shares"
                       countTone="warning"
                       rootDropSpaceId={
-                        foldersEnabled && me && !hasFeature(me, "spaces")
+                        foldersEnabled && me
                           ? (me.personalSpaceId ?? me.user.id)
                           : undefined
                       }
@@ -983,8 +990,7 @@ function Sidebar({
             </SidebarGroupContent>
           </SidebarGroup>
         </nav>
-        <SpaceSwitcher path={path} />
-        {foldersEnabled && me && !guest && !hasFeature(me, "spaces") && (
+        {foldersEnabled && me && !guest && (
           <nav aria-label="My Artifacts">
             <SidebarGroup>
               <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
@@ -993,6 +999,29 @@ function Sidebar({
                   activeFolderId={activeFolderId}
                   ancestorIds={ancestorIds}
                 />
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </nav>
+        )}
+        {sharedRoots.size > 0 && (
+          <nav aria-label="Shared folders">
+            <SidebarGroup>
+              <SidebarGroupLabel>Shared folders</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <ul className="oa-ft-list" data-folder-tree="shared">
+                  {Array.from(sharedRoots.values())
+                    .sort((a, b) => a.name.localeCompare(b.name))
+                    .map((root) => (
+                      <FolderTree
+                        key={root.id}
+                        root={root}
+                        activeRoot={Boolean(inSpace && root.id === space)}
+                        inActivePath={activeFolder?.spaceId === root.id}
+                        activeFolderId={activeFolderId}
+                        ancestorIds={ancestorIds}
+                      />
+                    ))}
+                </ul>
               </SidebarGroupContent>
             </SidebarGroup>
           </nav>

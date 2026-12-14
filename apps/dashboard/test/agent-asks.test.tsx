@@ -570,7 +570,9 @@ describe("Settings: who can ask my agents", () => {
     expect(row("l_maya")).toHaveTextContent("Maya Chen");
     expect(row("l_maya")).toHaveTextContent("All pages my agents work on");
     expect(row("l_dev")).toHaveTextContent('"Launch status" only');
-    expect(row("l_priya")).toHaveTextContent('Pages in the "Launch" space');
+    expect(row("l_priya")).toHaveTextContent(
+      'Pages in the "Launch" shared folder',
+    );
     expect(row("l_dev")).toHaveTextContent(/until \d+ \w+/);
   });
 

@@ -147,7 +147,7 @@ describe("Make a copy (#3461)", () => {
 
     // Space picker defaults to Personal and only lists publishable spaces (Engineering, not view-only Exec)
     const spaceTrigger = within(dialog).getByRole("combobox", {
-      name: "Space",
+      name: "Folder",
     });
     expect(spaceTrigger).toHaveTextContent("Personal");
     fireEvent.click(spaceTrigger);
@@ -182,7 +182,7 @@ describe("Make a copy (#3461)", () => {
     const dialog = await openCopyDialog();
 
     expect(
-      within(dialog).queryByRole("combobox", { name: "Space" }),
+      within(dialog).queryByRole("combobox", { name: "Folder" }),
     ).toBeNull();
     expect(
       within(dialog).queryByRole("checkbox", { name: "Copy comments" }),

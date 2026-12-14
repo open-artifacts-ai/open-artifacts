@@ -69,7 +69,7 @@ export function CopyDialog({
   const spaceHelp = copyShares
     ? spaceId && spaceId === personalSpaceId
       ? "Copies the current people and visibility."
-      : "People in this space also get access by their role."
+      : "People in this shared folder also get access by their role."
     : undefined;
 
   const handleSubmit = async (e: FormEvent) => {

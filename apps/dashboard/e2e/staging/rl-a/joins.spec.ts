@@ -247,7 +247,7 @@ test("an outside guest logs in by code, sees only Shared with me, and is read-on
   ).toBeVisible();
   await expect(primary.getByRole("link", { name: "Library" })).toHaveCount(0);
   // No spaces rail, whichever way folders.enabled draws it.
-  for (const name of ["Spaces", "My Artifacts", "Team folders"])
+  for (const name of ["Spaces", "My Artifacts", "Shared folders"])
     await expect(page.getByRole("navigation", { name })).toHaveCount(0);
 
   await page.getByRole("link", { name: title }).first().click();

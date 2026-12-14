@@ -1520,7 +1520,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
           spaceId: "sp-acme",
           isRail: true,
         }),
-      ).toEqual({ valid: false, reason: "Cross-space" });
+      ).toEqual({ valid: false, reason: "Different root folder" });
 
       // Viewer artifact in Library is NOT draggable.
       setViewport(1280, 900);

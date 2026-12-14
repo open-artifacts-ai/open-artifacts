@@ -85,7 +85,7 @@ export type DropTargetInfo = {
   spaceId: string | null;
   sealed?: boolean;
   readOnly?: boolean;
-  /** When true, reason shows "Cross-space" rather than "Same space only". */
+  /** Use the shorter drop hint on sidebar rows. */
   isRail?: boolean;
 };
 
@@ -114,7 +114,7 @@ export function validateDropTarget(
   if (hasCrossSpace) {
     return {
       valid: false,
-      reason: target.isRail ? "Cross-space" : "Same space only",
+      reason: target.isRail ? "Different root folder" : "Same root folder only",
     };
   }
   const allAlreadyHere = dragging.items.every(
@@ -1362,7 +1362,7 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
   const resolveSpaceLabel = (spaceId?: string) => {
     if (!spaceId || spaceId === personalSpaceId) return "My Artifacts";
     const sp = spaces.find((s) => s.id === spaceId);
-    return sp ? sharedSpaceName(sp.name) : "Space";
+    return sp ? sharedSpaceName(sp.name) : "Shared folder";
   };
 
   const ghostPortal = enabled && dragging && ghostPos && (

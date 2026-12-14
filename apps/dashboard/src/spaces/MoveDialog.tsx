@@ -106,7 +106,7 @@ export function MoveDialog({
       >
         <div className="grid gap-[var(--oa-space-3)]">
           <fieldset className="grid gap-[2px] border-0 p-0">
-            <legend className="sr-only">Space</legend>
+            <legend className="sr-only">Folder</legend>
             {targets.map((s) => (
               <label
                 key={s.id}
@@ -143,7 +143,7 @@ export function MoveDialog({
           </fieldset>
           {!fromPersonal && (
             <p className="m-0 text-[length:var(--oa-text-xs)] text-muted-foreground">
-              Space artifacts can't move back to Personal.
+              Artifacts in shared folders can't move back to Personal.
             </p>
           )}
           {impact && (

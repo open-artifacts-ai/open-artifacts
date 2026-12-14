@@ -75,7 +75,6 @@ import {
   writeStoredLibraryView,
 } from "../library/viewPreference";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
-import { sharedSpaceName } from "../spaces/label";
 import { DropZone } from "../upload/DropZone";
 import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
 import { FolderChip } from "./FolderChip";
@@ -87,6 +86,7 @@ import { FolderShareDialog } from "./FolderShareDialog";
 import { MemoryFolderView } from "./MemoryFolderView";
 import { Loading } from "./ProjectLinkStates";
 import { LinkedProjects, LinkProjects, ProjectMenuItem } from "./ProjectLinks";
+import { folderCountLabel, SharedBreadcrumb } from "./SharedBreadcrumb";
 
 function BreadcrumbDropLink({
   href,
@@ -285,8 +285,8 @@ export function FolderView({ folderId }: { folderId: string }) {
     : isPersonal
       ? "My Artifacts"
       : spaceObj
-        ? sharedSpaceName(spaceObj.name)
-        : "Space";
+        ? spaceObj.name
+        : "Shared folder";
   const spaceRootHref = isDirectShare
     ? "/shared"
     : folder?.spaceId && !isPersonal
@@ -586,13 +586,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     );
   }
 
-  const countLabel =
-    subfolders.length > 0 && pages.length > 0
-      ? `${subfolders.length} ${subfolders.length === 1 ? "folder" : "folders"} · ${pages.length} ${pages.length === 1 ? "artifact" : "artifacts"}`
-      : subfolders.length > 0
-        ? `${subfolders.length} ${subfolders.length === 1 ? "folder" : "folders"}`
-        : `${pages.length} ${pages.length === 1 ? "artifact" : "artifacts"}`;
-
+  const countLabel = folderCountLabel(subfolders.length, pages.length);
   return (
     <section className={PAGE} data-folder-view={folder.id}>
       {/* Breadcrumb trail */}
@@ -600,6 +594,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         aria-label="Breadcrumb"
         className="flex flex-wrap items-center gap-1 text-[length:var(--oa-text-sm)] text-muted-foreground"
       >
+        {spaceObj && !isPersonal && <SharedBreadcrumb />}
         <BreadcrumbDropLink
           href={spaceRootHref}
           label={spaceLabel}
@@ -609,7 +604,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             spaceId: folder.spaceId ?? null,
             readOnly: isDirectShare || !canMove,
           }}
-          className="rounded-sm px-1 py-0.5 hover:bg-[var(--oa-surface-2)] hover:text-foreground"
+          className="max-w-full truncate rounded-sm px-1 py-0.5 hover:bg-[var(--oa-surface-2)] hover:text-foreground"
         />
         {folder.breadcrumb.map((crumb, idx) => {
           const isLast = idx === folder.breadcrumb.length - 1;

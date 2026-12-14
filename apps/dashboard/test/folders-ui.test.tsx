@@ -20,7 +20,6 @@ import {
   useTopFolders,
 } from "../src/api/folders";
 import { qk, useDeleteArtifact, useRestoreDeleted } from "../src/api/queries";
-import { TEAM_FOLDERS_BANNER_KEY } from "../src/folders/TeamFoldersBanner";
 import { LIBRARY_VIEW_KEY } from "../src/library/viewPreference";
 import {
   arts,
@@ -111,15 +110,14 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       ).toEqual([]);
     });
 
-    it("keeps Spaces rail label untouched and renders no transition banner on hosted installs", async () => {
-      localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
+    it("keeps loose shared files reachable and renders no transition banner on hosted installs", async () => {
       mountHosted("/", true, foldersOff);
       await screen.findByRole("heading", { level: 1, name: "Library" });
       const spacesNav = await screen.findByRole("navigation", {
-        name: "Spaces",
+        name: "Shared folders",
       });
       expect(
-        within(spacesNav).getByRole("link", { name: "Personal" }),
+        within(spacesNav).getByRole("link", { name: "Engineering" }),
       ).toBeInTheDocument();
       expect(
         screen.queryByRole("navigation", { name: "Team folders" }),
@@ -602,7 +600,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       );
       expect(
         within(dlg).queryByText(
-          /Only people with access to this space can open this folder/i,
+          /Only people with access to the parent shared folder can open this folder/i,
         ),
       ).not.toBeInTheDocument();
 
@@ -710,7 +708,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         within(dlg).queryByText(/Only you can see it/i),
       ).not.toBeInTheDocument();
       expect(
-        within(dlg).getByRole("combobox", { name: "Space" }),
+        within(dlg).getByRole("combobox", { name: "Top-level folder" }),
       ).toBeEnabled();
     });
 
@@ -1448,7 +1446,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         within(main).queryByText(/Only you can see what's here/i),
       ).not.toBeInTheDocument();
       expect(
-        within(main).queryByText(/Your personal space/i),
+        within(main).queryByText(/Your personal folder/i),
       ).not.toBeInTheDocument();
     });
 
@@ -1501,8 +1499,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       ).not.toBeInTheDocument();
     });
 
-    it("labels rail as My Artifacts + Team folders, keeps Inbox, and shows one-time dismissible transition banner on hosted installs", async () => {
-      localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
+    it("shows personal folders directly above shared folders without setup prompts", async () => {
       enableFolders({ hosted: true });
       mount("/");
       await screen.findByRole("heading", { level: 1, name: "Library" });
@@ -1518,49 +1515,17 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         name: "My Artifacts",
       });
       expect(
-        within(personalNav).getByRole("link", { name: "My Artifacts" }),
-      ).toBeInTheDocument();
+        within(personalNav).queryByRole("link", { name: "My Artifacts" }),
+      ).toBeNull();
       await within(personalNav).findByRole("link", { name: "Q4 Launch" });
 
-      // Shared spaces section is labeled "Team folders" instead of "Spaces".
-      const teamNav = screen.getByRole("navigation", { name: "Team folders" });
-      expect(within(teamNav).getByText("Team folders")).toBeInTheDocument();
+      const shared = screen.getByRole("navigation", { name: "Shared folders" });
       expect(
-        screen.queryByRole("navigation", { name: "Spaces" }),
-      ).not.toBeInTheDocument();
-
-      // One-time dismissible transition banner renders on Library.
-      const bannerTitle = await screen.findByText(
-        "Spaces are now team folders",
-      );
-      const status = bannerTitle.closest('[role="status"]');
-      expect(status).not.toBeNull();
-      fireEvent.click(
-        within(status as HTMLElement).getByRole("button", { name: "Dismiss" }),
-      );
+        within(shared).getByRole("link", { name: "Engineering" }),
+      ).toBeVisible();
       expect(
-        screen.queryByText("Spaces are now team folders"),
-      ).not.toBeInTheDocument();
-      expect(localStorage.getItem(TEAM_FOLDERS_BANNER_KEY)).toBe("1");
-
-      // Stays dismissed on a fresh mount.
-      cleanup();
-      mount("/");
-      await screen.findByRole("heading", { level: 1, name: "Library" });
-      expect(
-        screen.queryByText("Spaces are now team folders"),
-      ).not.toBeInTheDocument();
-      localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
-    });
-
-    it("does not show the Team folders transition banner when the install has no Spaces feature", async () => {
-      localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
-      enableFolders({ hosted: false });
-      mount("/");
-      await screen.findByRole("heading", { level: 1, name: "Library" });
-      expect(
-        screen.queryByText("Spaces are now team folders"),
-      ).not.toBeInTheDocument();
+        screen.queryByText(/Spaces are now|Set up spaces|No spaces yet/i),
+      ).toBeNull();
     });
 
     it("defaults FolderView to grid preview cards and switches to list with ?view= and oa.library.view persistence", async () => {

@@ -30,7 +30,7 @@ const openUpload = async () => {
   });
   return screen.findByRole("dialog", { name: "Create artifact" });
 };
-const space = () => screen.findByRole("combobox", { name: "Space" });
+const space = () => screen.findByRole("combobox", { name: "Top-level folder" });
 
 it("the Space select follows Title (#4329 DoR), with its helper; Personal, then publishable spaces by name", async () => {
   mountHosted("/");
@@ -42,7 +42,7 @@ it("the Space select follows Title (#4329 DoR), with its helper; Personal, then 
   );
   expect(
     within(d).getByText(
-      "Only you can see it until you share it or move it to a space.",
+      "Only you can see it until you share it or move it to a shared folder.",
     ),
   ).toBeVisible();
   expect(box).toHaveTextContent("Personal");
@@ -58,7 +58,7 @@ it("the helper follows the selection: Personal, then a space", async () => {
   expect(await space()).toHaveTextContent("Personal");
   expect(
     within(d).getByText(
-      "Only you can see it until you share it or move it to a space.",
+      "Only you can see it until you share it or move it to a shared folder.",
     ),
   ).toBeVisible();
   expect(
@@ -73,7 +73,7 @@ it("the helper follows the selection: Personal, then a space", async () => {
   ).toBeVisible();
   expect(
     within(d).queryByText(
-      "Only you can see it until you share it or move it to a space.",
+      "Only you can see it until you share it or move it to a shared folder.",
     ),
   ).toBeNull();
 });
@@ -130,7 +130,7 @@ it("inside Personal, Personal is preselected", async () => {
 it("inside a view-only space there is no Upload at all", async () => {
   mountHosted(`/?space=${EXEC}`);
   await screen.findByRole("heading", { level: 1, name: "Exec" });
-  await screen.findByText("You're a viewer");
+  await screen.findByText("View only");
   expect(screen.queryByRole("button", { name: "Upload files" })).toBeNull();
   expect(
     screen.queryByRole("button", { name: "Upload files or folder" }),
@@ -155,7 +155,9 @@ it("spaces off: no Space select and no spaceId", async () => {
   const seen = calls("POST");
   mount("/");
   await openUpload();
-  expect(screen.queryByRole("combobox", { name: "Space" })).toBeNull();
+  expect(
+    screen.queryByRole("combobox", { name: "Top-level folder" }),
+  ).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "Create" }));
   await waitFor(() =>
     expect(
@@ -181,7 +183,7 @@ it("403 space_forbidden shows Design's copy in the dialog", async () => {
   fireEvent.click(within(d).getByRole("button", { name: "Create" }));
   expect(
     await within(d).findByText(
-      "You can't publish to this space. Ask a space manager to make you an editor.",
+      "You can't publish to this shared folder. Ask a folder manager to make you an editor.",
     ),
   ).toBeVisible();
   expect(within(d).queryByText("server text")).toBeNull();

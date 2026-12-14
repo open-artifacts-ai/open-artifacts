@@ -1,10 +1,8 @@
-// Hosted P4 Tasks 10 to 12: /settings/spaces at 1280 light: the list, one space
-// (Engineering), the admin's no-role view (Clients) and the People card with
-// the Add people dialog; axe, no sideways scroll, keyboard. Variants and the
-// logic live in test/spaces-admin.test.tsx, space-access.test.tsx and
-// space-people.test.tsx (#2711).
 import { createRequire } from "node:module";
+import { DEFAULT_RUNTIME_FLAGS, type Me, R } from "@oa/shared";
+import { createHandlers } from "@oa/shared/mocks";
 import { expect, type Page, test } from "@playwright/test";
+import { getResponse } from "msw";
 
 const AXE = createRequire(import.meta.url).resolve("axe-core/axe.min.js", {
   paths: [new URL("../../../packages/ui", import.meta.url).pathname],
@@ -34,105 +32,208 @@ const noOverflow = async (page: Page) => {
   );
   expect(over, "horizontal overflow px").toBeLessThanOrEqual(0);
 };
-const settle = (page: Page) =>
-  page.waitForFunction(() =>
-    document.getAnimations().every((x) => x.playState !== "running"),
-  );
+const eng = "SpEngNpQrSt2uVwX";
+const exec = "SpExcNpQrSt3uVwX";
+const shared = (page: Page) =>
+  page.getByRole("navigation", { name: "Shared folders" });
 
-test("list: axe, no sideways scroll", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/settings/spaces?hosted=1");
-  await page.waitForLoadState("networkidle");
-  await page.getByRole("heading", { name: "Spaces" }).first().waitFor();
-  const v = await axeRun(page);
-  expect(v, v.join("\n")).toEqual([]);
-  await noOverflow(page);
-});
-
-test("dialogs pass axe: New space, Add me, sharing by link off", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/settings/spaces?hosted=1");
-  await page.waitForLoadState("networkidle");
-  await page.getByRole("button", { name: "New space" }).click();
-  await expect(page.getByRole("dialog", { name: "New space" })).toBeVisible();
-  await settle(page);
-  let v = await axeRun(page);
-  expect(v, v.join("\n")).toEqual([]);
-  await page.keyboard.press("Escape");
-  await page.goto("/settings/spaces?hosted=1&space=SpCliNpQrSt4uVwX");
-  // The admin's no-role view of Clients.
-  await page.getByRole("heading", { name: "Clients" }).first().waitFor();
-  v = await axeRun(page);
-  expect(v, v.join("\n")).toEqual([]);
-  await noOverflow(page);
-  await page.getByRole("button", { name: "Add me to this space" }).click();
-  await expect(page.getByRole("alertdialog")).toContainText(
-    "Add yourself to Clients?",
-  );
-  await settle(page);
-  v = await axeRun(page);
-  expect(v, v.join("\n")).toEqual([]);
-  await page.keyboard.press("Escape");
-  await page.getByRole("switch", { name: "Sharing by link" }).click();
-  await expect(page.getByRole("alertdialog")).toContainText(
-    "Links already shared keep working.",
-  );
-  await settle(page);
-  v = await axeRun(page);
-  expect(v, v.join("\n")).toEqual([]);
-});
-
-test("keyboard: open a space from the list, add a group, change its role", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/settings/spaces?hosted=1");
-  await page.waitForLoadState("networkidle");
-  // The sidebar's Spaces section also has an Engineering link: use the page's list.
-  await page
-    .getByRole("list", { name: "Spaces" })
-    .getByRole("link", { name: /Engineering/ })
-    .focus();
-  await page.keyboard.press("Enter");
-  await page.getByRole("heading", { level: 2, name: "Engineering" }).waitFor();
-  const detail = await axeRun(page);
-  expect(detail, detail.join("\n")).toEqual([]);
-  await noOverflow(page);
-  const box = page.getByRole("combobox", { name: "Add a group" });
-  await box.focus();
-  await page.keyboard.type("sa");
-  await page.getByRole("option", { name: /sales@example.com/ }).waitFor();
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Enter");
-  const sales = page.getByRole("row", { name: /sales@example.com/ });
-  await expect(sales).toBeVisible();
-  const role = sales.getByRole("combobox", {
-    name: "Role for sales@example.com",
+async function paid(
+  page: Page,
+  scene: "empty" | "twin" | "viewer" | "retry" | "normal" = "normal",
+) {
+  const handlers = createHandlers({
+    hosted: true,
+    flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
   });
-  await role.focus();
-  await page.keyboard.press("Enter");
-  await page.getByRole("option", { name: "Editor" }).focus();
-  await page.keyboard.press("Enter");
-  await expect(role).toHaveText("Editor");
+  let fail = scene === "retry";
+  await page.route("**/api/v1/**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (
+      fail &&
+      url.pathname === R.folders &&
+      url.searchParams.get("spaceId") === eng
+    ) {
+      return route.fulfill({
+        status: 404,
+        json: { error: { code: "not_found", message: "Not found" } },
+      });
+    }
+    const response = await getResponse(
+      handlers,
+      new Request(url, {
+        method: req.method(),
+        headers: { ...req.headers(), Authorization: "Bearer mock" },
+        body: req.postData() ?? undefined,
+      }),
+    );
+    if (response?.ok && url.pathname === R.me) {
+      const me = (await response.json()) as Me;
+      me.instance.hosted = true;
+      me.instance.plan = "paid";
+      me.instance.features = ["spaces"];
+      if (scene === "empty") me.spaces = [];
+      if (scene === "twin")
+        me.spaces = me.spaces?.map((s) => ({ ...s, name: "Research Notes" }));
+      if (scene === "viewer")
+        me.spaces = me.spaces?.map((s) => ({ ...s, myRole: "viewer" }));
+      return route.fulfill({ json: me });
+    }
+    return route.fulfill({
+      status: response?.status ?? 404,
+      contentType: response?.headers.get("content-type") ?? "application/json",
+      body: (await response?.text()) ?? "",
+    });
+  });
+  return () => {
+    fail = false;
+  };
+}
+
+test("paid empty workspace has only the personal tree and no setup prompt", async ({
+  page,
+}) => {
+  await paid(page, "empty");
+  await page.goto("/?mock=off");
+  await expect(
+    page
+      .getByRole("navigation", { name: "My Artifacts" })
+      .getByRole("link", { name: "Q4 Launch" }),
+  ).toBeVisible();
+  await expect(shared(page)).toHaveCount(0);
+  await expect(
+    page.getByText(/Set up spaces|No spaces yet|Team folders/i),
+  ).toHaveCount(0);
 });
 
-test("add people dialog", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/settings/spaces?hosted=1&space=SpEngNpQrSt2uVwX");
-  await page.waitForLoadState("networkidle");
-  const card = page.getByRole("region", { name: "People" });
-  await expect(card.getByText("Bob Builder")).toBeVisible();
-  await card.scrollIntoViewIfNeeded();
-  let v = await axeRun(page);
-  expect(v, v.join("\n")).toEqual([]);
+test("saved settings link drops stale selection and opens Library", async ({
+  page,
+  baseURL,
+}) => {
+  await paid(page);
+  await page.goto(`/settings/spaces?mock=off&space=${eng}`);
+  await expect(page).toHaveURL(`${baseURL}/`);
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Library" }),
+  ).toBeVisible();
+});
+
+test("shared root links, expansion, deep links and loose files", async ({
+  page,
+}) => {
+  await paid(page);
+  await page.goto("/?mock=off");
+  const nav = shared(page);
+  await nav.getByRole("button", { name: "Expand Engineering" }).click();
+  await expect(page).toHaveURL(/\?mock=off$/);
+  await expect(nav.getByRole("button", { name: "Expand Exec" })).toHaveCount(0);
+  const root = nav.getByRole("link", { name: "Engineering" });
+  await root.click();
+  await expect(root).toHaveAttribute("aria-current", "page");
+  await expect(
+    page.getByRole("link", { name: "Meeting notes" }).first(),
+  ).toBeVisible();
+  await nav.getByRole("link", { name: "RFCs" }).click();
+  await expect(page).toHaveURL(/\/f\/FldSpaceRfcs0005$/);
+  await page.goto("/f/FldSpaceRfcs0005?mock=off");
+  await expect(nav.getByRole("link", { name: "RFCs" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(
+    page
+      .getByRole("navigation", { name: "Breadcrumb" })
+      .getByRole("link", { name: "Engineering" }),
+  ).toHaveAttribute("href", `/?space=${eng}`);
+  const violations = await axeRun(page);
+  expect(violations).toEqual([]);
   await noOverflow(page);
-  await card.getByRole("button", { name: "Add people" }).click();
-  const d = page.getByRole("dialog", { name: "Add people to Engineering" });
-  await d.getByRole("combobox", { name: "People" }).fill("da");
-  await page.getByRole("option", { name: /Dan Contractor/ }).click();
-  await settle(page);
-  v = await axeRun(page);
-  expect(v, v.join("\n")).toEqual([]);
+});
+
+test("same names on a phone keep distinct destinations and navigation closes the drawer", async ({
+  page,
+}) => {
+  await paid(page, "twin");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/?mock=off");
+  await page.locator("[data-slot=sidebar-trigger]").first().click();
+  const roots = shared(page).getByRole("link", { name: "Research Notes" });
+  await expect(roots).toHaveCount(2);
+  await expect(roots.nth(1)).toHaveAttribute("href", `/?space=${exec}`);
+  await expect(
+    page
+      .getByRole("navigation", { name: "My Artifacts" })
+      .getByRole("link", { name: "Research Notes" }),
+  ).toHaveAttribute("href", "/f/FldResearch00003");
+  await roots.first().click();
+  await expect(page).toHaveURL(new RegExp(`space=${eng}`));
+  await expect(shared(page)).toBeHidden();
+  await expect(
+    page.getByRole("heading", { name: "Research Notes" }),
+  ).toBeVisible();
+  await noOverflow(page);
+});
+
+test("a viewer can open a root without creation controls", async ({ page }) => {
+  await paid(page, "viewer");
+  await page.goto(`/?mock=off&space=${exec}`);
+  await expect(page.getByText("View only", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", {
+      name: /New folder|Upload files|Create artifact/,
+    }),
+  ).toHaveCount(0);
+  await expect(
+    shared(page).getByRole("button", { name: "Expand Exec" }),
+  ).toHaveCount(0);
+});
+
+test("a failed subtree retries without navigating", async ({ page }) => {
+  const recover = await paid(page, "retry");
+  await page.goto("/?mock=off");
+  const retry = shared(page).getByRole("button", { name: "Retry" });
+  await expect(retry).toBeVisible();
+  recover();
+  await retry.click();
+  await expect(
+    shared(page).getByRole("button", { name: "Expand Engineering" }),
+  ).toBeVisible();
+  await expect(page).toHaveURL(/\?mock=off$/);
+});
+
+test("the open root can load without blocking its sibling or showing a speculative chevron", async ({
+  page,
+}) => {
+  await paid(page);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/v1/folders?*", async (route) => {
+    if (new URL(route.request().url()).searchParams.get("spaceId") === eng)
+      await gate;
+    await route.fallback();
+  });
+  await page.goto(`/?mock=off&space=${eng}`);
+  const nav = shared(page);
+  try {
+    await expect(
+      nav.getByRole("status", { name: "Loading folders" }),
+    ).toHaveCount(1);
+    await expect(
+      nav.getByRole("button", { name: "Expand Engineering" }),
+    ).toHaveCount(0);
+    await expect(nav.getByRole("link", { name: "Exec" })).toHaveAttribute(
+      "href",
+      `/?space=${exec}`,
+    );
+  } finally {
+    release();
+  }
+  await expect(
+    nav.getByRole("button", { name: "Expand Engineering" }),
+  ).toBeVisible();
+  await expect(
+    nav.getByRole("status", { name: "Loading folders" }),
+  ).toHaveCount(0);
 });

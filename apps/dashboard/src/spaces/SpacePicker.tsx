@@ -1,4 +1,4 @@
-// The "Space" select in the upload dialog (Design D4, 2026-10-22): Personal
+// The top-level folder select in the upload dialog (Design D4, 2026-10-22): Personal
 // first, then the shared spaces you can publish to, by name. Spaces you can't
 // publish to are hidden (canPublishTo); a capped caller gets none.
 import {
@@ -15,7 +15,7 @@ import { sharedSpaceName } from "./label";
 export function SpacePicker({
   value,
   onChange,
-  label = "Space",
+  label = "Folder",
   help,
   disabled,
   size = "sm",
@@ -42,8 +42,8 @@ export function SpacePicker({
   const helpText =
     help ??
     (value && value === personalSpaceId
-      ? "Only you can see it until you share it or move it to a space."
-      : "People in this space get access by their role.");
+      ? "Only you can see it until you share it or move it to a shared folder."
+      : "People in this shared folder get access by their role.");
   return (
     <div>
       <span
@@ -58,7 +58,7 @@ export function SpacePicker({
           size={size}
           className="w-full text-[length:var(--oa-text-sm)]"
         >
-          <SelectValue placeholder="Choose a space" />
+          <SelectValue placeholder="Choose a folder" />
         </SelectTrigger>
         <SelectContent position="popper">
           {options.map((o) => (
