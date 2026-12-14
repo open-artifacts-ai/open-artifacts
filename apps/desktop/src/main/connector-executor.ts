@@ -143,10 +143,14 @@ export function proxyTarget(
   // Electron can return /var/... while the CLI sees /private/var/...
   // Canonicalize only the trusted home, never a path from the config.
   const profile = opts.env.homeDir;
-  const canonical =
-    (opts.platform ?? process.platform) === "darwin"
-      ? realpathSync.native(profile)
-      : profile;
+  let canonical = profile;
+  if ((opts.platform ?? process.platform) === "darwin") {
+    try {
+      canonical = realpathSync.native(profile);
+    } catch {
+      // A missing profile has no canonical alias. Keep exact path checks.
+    }
+  }
   const home = path.join(profile, ".oa-bus");
   const same = (a: unknown, b: string) =>
     typeof a === "string" &&
@@ -211,11 +215,28 @@ export function bundledProxy(id: ConnectorId, base: Record<string, unknown>) {
   };
 }
 
-function matchingSetup(
+// A Desktop enrollment can serve new apps and reconnect its own proxies.
+// Existing HTTP clients keep their own OAuth transport.
+export function setupEntry(
   id: ConnectorId,
-  entry: Record<string, unknown>,
+  item: DetectedConnector | undefined,
   opts: DetectConnectorsOptions,
+  enrolledByDesktop: boolean,
+  attempt: string,
 ) {
+  const useProxy =
+    id === "claude-desktop" ||
+    (enrolledByDesktop &&
+      (item?.status === "installed" || item?.desktopManaged));
+  return withAttempt(
+    useProxy && opts.desktopEntry
+      ? bundledProxy(id, opts.desktopEntry)
+      : { url: opts.mcpUrl },
+    attempt,
+  );
+}
+
+function setupMarker(entry: Record<string, unknown>) {
   const remote = entry?.serverUrl ?? entry?.url;
   const candidate =
     entry?.command !== undefined
@@ -223,11 +244,78 @@ function matchingSetup(
       : typeof remote === "string"
         ? URL.parse(remote)?.searchParams.get("oa_setup")
         : null;
-  const marker =
-    typeof candidate === "string" &&
+  return typeof candidate === "string" &&
     /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(candidate)
-      ? candidate
-      : undefined;
+    ? candidate
+    : undefined;
+}
+
+// Only replace a command that Desktop itself could have written. A moved
+// install must have a matching executable and runtime in the same package.
+// Never follow paths from the file or accept extra flags, env or options.
+function isDesktopProxy(
+  id: ConnectorId,
+  entry: Record<string, unknown>,
+  opts: Pick<DetectConnectorsOptions, "platform" | "env" | "desktopEntry">,
+) {
+  const { command, args } = entry;
+  if (typeof command !== "string" || !Array.isArray(args)) return false;
+  const [script, , , , origin] = args;
+  if (
+    typeof origin !== "string" ||
+    !/^https?:\/\//.test(origin) ||
+    URL.parse(origin)?.origin !== origin
+  )
+    return false;
+  const current = opts.desktopEntry;
+  const windows = (opts.platform ?? process.platform) === "win32";
+  const path = windows ? win32 : posix;
+  if (
+    command !== current?.command ||
+    !Array.isArray(current.args) ||
+    script !== current.args[0]
+  ) {
+    if (!path.isAbsolute(command)) return false;
+    const dir = path.dirname(command);
+    const root = windows ? dir : path.dirname(dir);
+    if (
+      (!windows && path.basename(root) !== "Contents") ||
+      command !==
+        (windows
+          ? path.join(root, "Open Artifacts.exe")
+          : path.join(root, "MacOS", "Open Artifacts")) ||
+      script !==
+        path.join(
+          root,
+          windows ? "resources" : "Resources",
+          "runtime",
+          "oa-bus.mjs",
+        )
+    )
+      return false;
+  }
+  return deepEqualJson(
+    entry,
+    withAttempt(
+      bundledProxy(id, {
+        command,
+        args: [script, "mcp", "open-artifacts", "--instance", origin],
+        env: {
+          ELECTRON_RUN_AS_NODE: "1",
+          OA_BUS_HOME: path.join(opts.env.homeDir, ".oa-bus"),
+        },
+      }),
+      setupMarker(entry),
+    ),
+  );
+}
+
+function matchingSetup(
+  id: ConnectorId,
+  entry: Record<string, unknown>,
+  opts: DetectConnectorsOptions,
+) {
+  const marker = setupMarker(entry);
   const expectedUrl = marker
     ? `${opts.mcpUrl}?oa_setup=${marker}`
     : opts.mcpUrl;
@@ -261,6 +349,7 @@ export interface DetectedConnector {
   readonly category: ConnectorCategory;
   readonly detected: boolean;
   readonly attempt?: string;
+  readonly desktopManaged?: true;
   readonly backup?: boolean;
   readonly status:
     | "settings_added"
@@ -299,6 +388,7 @@ export interface MergeTomlMcpOptions {
 }
 
 export interface ConnectConnectorOptions {
+  desktopEntry?: Record<string, unknown>;
   platform?: NodeJS.Platform;
   env: ConnectorPathEnv;
   serverName?: string;
@@ -1418,6 +1508,7 @@ export function detectConnectors(
       }
     });
     let attempt: string | undefined;
+    let desktopManaged = false;
     let damaged = false;
     let status: DetectedConnector["status"] = installed
       ? "installed"
@@ -1435,6 +1526,8 @@ export function detectConnectors(
             const entry = servers[SERVER] as Record<string, unknown>;
             const match = matchingSetup(def.id, entry, opts);
             attempt = match?.marker;
+            if (entry?.command !== undefined)
+              desktopManaged = isDesktopProxy(def.id, entry, opts);
             if (!match) status = "needs_reconnect";
             else if (
               !attempt &&
@@ -1459,6 +1552,7 @@ export function detectConnectors(
       category: def.category,
       detected: status !== "not_installed",
       ...(attempt ? { attempt } : {}),
+      ...(desktopManaged ? { desktopManaged: true as const } : {}),
       status,
       configPath,
     };
@@ -1586,7 +1680,8 @@ export async function connectConnector(
         assertNoPlaintextSecrets(entry);
       } else if (
         current?.command !== undefined &&
-        !deepEqualJson(current, entry)
+        !deepEqualJson(current, entry) &&
+        !isDesktopProxy(id, current, opts)
       ) {
         throw new Error("Existing command");
       }

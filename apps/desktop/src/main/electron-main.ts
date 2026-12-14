@@ -28,14 +28,13 @@ import { applicationMenu } from "./app-menu.ts";
 import { createAppProtocolHandler } from "./app-protocol.ts";
 import { createBusSupervisor } from "./bus-supervisor.ts";
 import {
-  bundledProxy,
   type ConnectConnectorResult,
   connectConnector,
   connectorClipboardText,
   detectConnectors,
   disconnectConnector,
   reviewDamage,
-  withAttempt,
+  setupEntry,
 } from "./connector-executor.ts";
 import {
   ConnectorReceipts,
@@ -1801,17 +1800,11 @@ export async function bootElectronDesktop(
           return fail("stopped");
         if (runtimeRef.connectorSession() !== session) return fail("changed");
         const attempt = randomUUID();
-        // Use the enrollment issued with this sign-in for new clients.
-        // Never silently switch an existing HTTP client or borrow an
-        // unrelated CLI account for apps that support their own OAuth.
-        const useProxy =
-          id === "claude-desktop" ||
-          (item?.status === "installed" &&
-            busSupervisor?.enrolledByDesktop?.(origin));
-        const entry = withAttempt(
-          useProxy && options.desktopEntry
-            ? bundledProxy(id, options.desktopEntry)
-            : { url: options.mcpUrl },
+        const entry = setupEntry(
+          id,
+          item,
+          options,
+          busSupervisor?.enrolledByDesktop?.(origin) === true,
           attempt,
         );
         const registration = await runtimeRef

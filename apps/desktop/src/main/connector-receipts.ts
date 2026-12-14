@@ -149,7 +149,7 @@ export class ConnectorReceipts {
         void poll();
       }
     }
-    return rows.map(({ attempt, ...row }) => ({
+    return rows.map(({ attempt, desktopManaged: _managed, ...row }) => ({
       ...row,
       status: attempt
         ? (receiptStatus(this.result, origin, row.id, attempt) ??
