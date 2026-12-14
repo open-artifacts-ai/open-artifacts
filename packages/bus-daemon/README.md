@@ -31,10 +31,11 @@ reachable by name. See `packages/shared/CONTRACT.md`, Version-gating.
   session claiming another session's ref or an outer session being claimed
   from inside a nested one. It does not stop a hostile process running as the
   same user.
-- **Revoke.** Only the hub's answer revokes: a `4403` close, or `401` at the
-  upgrade (CONTRACT §GET /hub). A `403` (a WAF or a proxy) or any other
-  refusal is retried with backoff. The revoked marker names the refused token
-  by its sha256, so a newer token `login` saved since is never blocked by it.
+- **Revoke.** Only the hub's `401` answer at the upgrade revokes (CONTRACT
+  §GET /hub); a `4403` close frame reconnects so `/bus/connect` decides. A
+  `403` (a WAF or a proxy) or any other refusal is retried with backoff. The
+  revoked marker names the refused token by its sha256, so a newer token
+  `login` saved since is never blocked by it.
 
 ## Ref binding (#1608)
 

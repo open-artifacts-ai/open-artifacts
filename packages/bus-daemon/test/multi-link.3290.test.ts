@@ -34,7 +34,7 @@ const HASH_C = "c".repeat(64);
 const SID = "s3290multi";
 
 async function fakeHub() {
-  const { wss, url } = await wsServer();
+  const { wss, url, rejectUpgrades } = await wsServer();
   const raw: string[] = [];
   let sock: WebSocket | undefined;
   wss.on("connection", (ws) => {
@@ -55,6 +55,10 @@ async function fakeHub() {
     send: (f: object) =>
       (sock as WebSocket).send(JSON.stringify({ v: 1, ...f })),
     close: (code: number) => (sock as WebSocket).close(code),
+    revoke: (code = 4403) => {
+      rejectUpgrades(401);
+      (sock as WebSocket).close(code);
+    },
   };
 }
 type Hub = Awaited<ReturnType<typeof fakeHub>>;
@@ -400,9 +404,12 @@ describe("multi-instance linking (#3290)", () => {
         instance: "nope",
       }),
     ).toEqual({ bound: false, reason: "not_added" });
-    // Revoke B on the wire.
-    s.hubB.close(4403);
-    await vi.waitFor(() => expect(s.h.daemon.hubs.get("b")?.open).toBe(false));
+    // Revoke B on the wire (401 on reconnect after close).
+    s.hubB.revoke();
+    await vi.waitFor(() =>
+      expect(s.logs.some((l) => l.includes("revoked this machine"))).toBe(true),
+    );
+    expect(s.h.daemon.hubs.get("b")?.open).toBe(false);
     expect(
       await daemonLinkProofResult({
         path: s.h.socketPath,

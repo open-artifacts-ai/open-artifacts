@@ -134,6 +134,7 @@ export type BusCloseKind = "access" | "revoked";
  * transient change, since a reconnect clears the clock.
  */
 const ACCESS_REASONS: ReadonlySet<string> = new Set([
+  "token_revoked",
   "space role lowered",
   "removed from space",
   "space mapping lowered",
@@ -251,9 +252,9 @@ export type BusHubRpc = {
   /** Closes the machine's sockets and drains its agents; false when unknown or already revoked. */
   revokeMachine(id: string): Promise<boolean>;
   /**
-   * Records revokedAt, then closes every daemon socket (4403). Returns how
-   * many. "revoked" also starts the offline clock (#1350); the default kind
-   * is busCloseKind(reason).
+   * Records revokedAt, then closes every daemon socket (1012 for transient
+   * "access" changes, 4403 for "revoked"). Returns how many. "revoked" also
+   * starts the offline clock (#1350); the default kind is busCloseKind(reason).
    */
   closeAll(reason: string, kind?: BusCloseKind): Promise<number>;
   /** Closes every socket and deletes all of the hub's storage (erase). */
