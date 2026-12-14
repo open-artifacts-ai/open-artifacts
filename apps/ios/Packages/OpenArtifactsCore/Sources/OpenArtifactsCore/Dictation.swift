@@ -119,7 +119,26 @@ public struct DictationState: Sendable, Equatable {
   /// Add a mention chip ("@Product ") at the start unless it is already there.
   public mutating func mention(_ name: String) {
     let tag = "@\(name)"
-    guard !text.contains(tag) else { return }
+    for range in text.ranges(of: tag) {
+      let before = text[..<range.lowerBound].last
+      let after = text[range.upperBound...].first
+      if before?.isWhitespace != false && after?.isWhitespace != false { return }
+    }
+    prepend(tag)
+  }
+
+  /// A committed voice recipient is identified by its key or member ID.
+  /// A spoken string or a longer handle is never evidence of a prior pick.
+  public mutating func mention(_ target: MentionTarget, in draft: inout CommentDraft) {
+    guard isListening, !draft.recipients.contains(where: { $0.id == target.id }) else { return }
+    draft.update(text)
+    draft.selection = NSRange(location: 0, length: 0)
+    draft.insert(target)
+    prepend(target.token)
+    draft.update(text)
+  }
+
+  private mutating func prepend(_ tag: String) {
     if phase == .listening {
       base = base.isEmpty ? tag : "\(tag) \(base)"
       text = Self.compose(base: base, transcript: transcript)

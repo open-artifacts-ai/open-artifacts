@@ -420,7 +420,11 @@ function Viewer({
     tab?: string;
     thread?: unknown;
     copied?: unknown;
+    embed?: unknown;
   };
+  // Presentation only. Never change framed embed detection, identity or access.
+  const nativeComments = useFlag("mobile.native_comments");
+  const iosReader = chromeless && nativeComments && search.embed === "ios";
   const requestedTab: PanelTab = isPanelTab(search.tab)
     ? search.tab
     : "versions";
@@ -990,6 +994,7 @@ function Viewer({
     showDocSuggestions &&
     (docSuggestions.length > 0 || resolvedSuggestions.length > 0);
   const cmt = useCommentsController({
+    disabled: iosReader,
     artifact,
     version,
     pinned: explicitVersion,
@@ -1438,7 +1443,7 @@ function Viewer({
   );
   const commentsOn =
     cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0);
-  const effectiveCommentsOn = commentsOn || hasDocSuggestions;
+  const effectiveCommentsOn = commentsOn || (!iosReader && hasDocSuggestions);
   // The panel's Comments tab: offered only where comments (or doc suggestions)
   // are on and the list isn't a dialog; a link to it elsewhere falls back to Versions.
   const commentsTab = effectiveCommentsOn && surface !== "dialog";
@@ -1477,6 +1482,7 @@ function Viewer({
         ? commentsTab && tab === "comments"
         : surface === "column" && columnShown;
   openSurface.current = (returnFocusTo) => {
+    if (iosReader) return;
     if (surface === "dialog") {
       setDialogOpener(returnFocusTo ?? null);
       setDialogOpen(true);
@@ -2206,6 +2212,10 @@ function Viewer({
   }, []);
   useEffect(() => {
     if (!el || !src || gone) return;
+    // A frame can still send events after receiving mode "off". Check the
+    // current controller on delivery, including across live flag changes.
+    const frameComments = () =>
+      cmtRef.current.enabled ? cmtRef.current : undefined;
     const b = createBridge({
       iframe: el,
       liveAsks,
@@ -2249,13 +2259,13 @@ function Viewer({
       onEngaged: (on) => {
         fs.current.engaged = on;
       },
-      onCommentSelect: (a) => cmtRef.current.onSelect(a),
-      onCommentPositions: (p, ghost) => cmtRef.current.onPositions(p, ghost),
-      onCommentOpen: (id) => cmtRef.current.onOpen(id),
-      onCommentPin: (p, at) => cmtRef.current.onPin(p, at),
-      onCommentEscape: () => cmtRef.current.onEscape(),
-      onCommentSelection: (has) => cmtRef.current.onSelection(has),
-      onCommentAway: () => cmtRef.current.onAway(),
+      onCommentSelect: (a) => frameComments()?.onSelect(a),
+      onCommentPositions: (p, ghost) => frameComments()?.onPositions(p, ghost),
+      onCommentOpen: (id) => frameComments()?.onOpen(id),
+      onCommentPin: (p, at) => frameComments()?.onPin(p, at),
+      onCommentEscape: () => frameComments()?.onEscape(),
+      onCommentSelection: (has) => frameComments()?.onSelection(has),
+      onCommentAway: () => frameComments()?.onAway(),
       onAskSlots: askSlots.report,
       onPdfText: (t) => fxRef.current.onPdfText(t),
       onThumb: (b) => fxRef.current.onThumb(b),
@@ -3059,7 +3069,7 @@ function Viewer({
             </>
           )}
           {/* Before the frame in the DOM (it floats, fixed), so Tab and screen readers reach Comments and Exit before the artifact. */}
-          {chromeless && (
+          {chromeless && !iosReader && (
             <FullScreenEscape
               artifact={artifact}
               live={
@@ -3105,7 +3115,10 @@ function Viewer({
               gone={gone !== null}
             />
           )}
-          <div className="oa-vbody">
+          <div
+            className="oa-vbody"
+            data-oa-ios-version={iosReader ? version : undefined}
+          >
             {isDoc && shown && (
               <div className="oa-vmain">
                 <DocEditor
