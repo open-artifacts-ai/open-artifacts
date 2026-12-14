@@ -1129,7 +1129,8 @@ export function AskSlots({
         width: frameSize?.w ?? frame.clientWidth,
         height: frameSize?.h ?? frame.clientHeight,
       }}
-      className="pointer-events-none absolute z-20 overflow-hidden"
+      // Above the iframe, below the narrow SidePanel (z-10) and pin composer (z-20).
+      className="pointer-events-none absolute z-9 overflow-hidden"
     >
       {reported.map((r) => {
         if (r.kind)
