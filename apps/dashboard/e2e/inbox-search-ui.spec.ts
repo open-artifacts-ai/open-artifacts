@@ -628,7 +628,9 @@ for (const vp of [
       await capture("settled-empty");
       caughtUp = true;
       await list.getByRole("button", { name: "Clear filters" }).click();
-      await expect(list.getByText("Nothing is waiting on you.")).toBeVisible();
+      const empty = list.locator("[data-inbox-empty]");
+      await expect(empty).toBeVisible();
+      await expect(empty).toHaveText("Nothing is waiting on you.");
       await capture("settled-zero");
 
       // Catch even a transient remount between typing and the response.

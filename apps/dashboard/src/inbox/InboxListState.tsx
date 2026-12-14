@@ -77,9 +77,6 @@ export function InboxEmpty({
             <CircleCheck size={20} />
           </span>
           <h3>{title}</h3>
-          {scope === "needs_you" && (
-            <p>You are caught up on asks, approvals, and mentions.</p>
-          )}
         </>
       )}
     </div>

@@ -876,6 +876,10 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     expect(document.querySelector("[data-inbox-loading]")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await screen.findByRole("heading", { name: "Nothing is waiting on you." });
+    expect(document.querySelector("[data-inbox-empty]")).toHaveTextContent(
+      /^Nothing is waiting on you\.$/,
+    );
+    expect(screen.getByRole("tab", { name: /Updates/ })).toHaveTextContent("2");
     expect(document.querySelector("[data-inbox-stream]")).not.toHaveAttribute(
       "aria-busy",
     );
