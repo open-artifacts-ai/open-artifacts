@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.502.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.3...v0.502.0) (2026-12-14)
+
+
+### Features
+
+* **desktop:** start with workspace creation and return directly to AI setup ([#4820](https://github.com/open-artifacts-ai/open-artifacts/issues/4820)) ([72c7bc3](https://github.com/open-artifacts-ai/open-artifacts/commit/72c7bc3c651aebad4b8d0d8630d9216376f92d78))
+
+
+### Bug Fixes
+
+* **inbox:** remove web and desktop swipe-to-snooze and its flag ([#4797](https://github.com/open-artifacts-ai/open-artifacts/issues/4797)) ([c05f52f](https://github.com/open-artifacts-ai/open-artifacts/commit/c05f52f0aee6405b9ffbb7627af7fca078bcf121))
+
 ## [0.501.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.2...v0.501.3) (2026-12-14)
 
 
