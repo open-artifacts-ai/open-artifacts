@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.502.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.502.0...v0.502.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **dashboard:** unify hosted folder navigation and retire Spaces ([#4822](https://github.com/open-artifacts-ai/open-artifacts/issues/4822)) ([d7be7a4](https://github.com/open-artifacts-ai/open-artifacts/commit/d7be7a426c71e7b3dd1e7fb4c1a1ed59094f159a))
+* **desktop:** overhaul 1-click AI setup, helper detection and competitor parity ([#4778](https://github.com/open-artifacts-ai/open-artifacts/issues/4778)) ([#4785](https://github.com/open-artifacts-ai/open-artifacts/issues/4785)) ([1fc6b6d](https://github.com/open-artifacts-ai/open-artifacts/commit/1fc6b6d60b3f02d4f036286f792822d16ec22204))
+
 ## [0.502.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.3...v0.502.0) (2026-12-14)
 
 
