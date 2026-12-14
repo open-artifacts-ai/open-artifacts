@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.492.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.492.0...v0.492.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **dashboard:** keep Readable link compact with one focus outline ([#4740](https://github.com/open-artifacts-ai/open-artifacts/issues/4740)) ([#4745](https://github.com/open-artifacts-ai/open-artifacts/issues/4745)) ([16e8724](https://github.com/open-artifacts-ai/open-artifacts/commit/16e8724145799b7a33b6995c42e8914891b2769b))
+
 ## [0.492.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.491.0...v0.492.0) (2026-12-14)
 
 
