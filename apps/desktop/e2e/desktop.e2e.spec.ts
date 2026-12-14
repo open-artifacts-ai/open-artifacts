@@ -1735,16 +1735,23 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           });
           expect(labelLines).toBe(1);
         }
-        await reader.press("End");
+        // On macOS the first End can leave the newly focused reader at 0.
+        // Retry the key only until scrolling starts, then let it settle.
+        await expect
+          .poll(async () => {
+            const top = await reader.evaluate((node) => node.scrollTop);
+            if (top === 0) await offline.keyboard.press("End");
+            return top;
+          })
+          .toBeGreaterThan(0);
+        // At 125% display scaling the rounded heights can leave a 1.4px gap.
         await expect
           .poll(() =>
-            reader.evaluate(
-              (node) =>
-                node.scrollTop > 0 &&
-                node.scrollHeight - node.clientHeight - node.scrollTop < 1,
+            reader.evaluate((node) =>
+              Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop),
             ),
           )
-          .toBe(true);
+          .toBeLessThanOrEqual(2);
         expect(
           await offline.evaluate(
             () =>
