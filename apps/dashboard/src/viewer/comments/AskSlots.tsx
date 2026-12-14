@@ -349,7 +349,7 @@ function AskSlotCard({
           ?.querySelector<HTMLButtonElement>(
             `[data-ask-slot-option="${CSS.escape(optionId)}"]`,
           )
-          ?.focus(),
+          ?.focus({ preventScroll: true }),
     );
   };
 
