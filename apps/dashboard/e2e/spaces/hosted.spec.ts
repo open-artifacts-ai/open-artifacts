@@ -190,16 +190,15 @@ test("Move: the manager moves a personal artifact into the space; the viewer can
   await expect(v.getByRole("button", { name: "Move" })).toHaveCount(0);
 });
 
-// #2009: with directory sync off there is no Directory page or tab; the
-// not-connected header and the admin's "only the owner" copy are covered by
-// test/directory.test.tsx on a Business install that hasn't connected yet.
-test("Directory: with sync off, an admin lands on Connections and sees no Directory tab", async ({
+// #2009, #4838: with settings.directory off by default there is no Directory
+// page or tab; an admin visiting /settings/directory lands cleanly on Profile.
+test("Directory: with settings.directory off, an admin lands on Profile and sees no Directory tab", async ({
   browser,
 }) => {
   const { admin } = await world(browser);
   const page = admin.page;
   await page.goto("/settings/directory");
-  await page.waitForURL(/\/settings\/connections$/);
+  await page.waitForURL(/\/settings\/profile$/);
   await expect(
     page
       .getByRole("navigation", { name: "Settings sections" })

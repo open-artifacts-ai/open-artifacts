@@ -55,6 +55,7 @@ import {
   R,
   type RelinkAgentBody,
   resolveDataWriters,
+  SETTINGS_DIRECTORY_FLAG,
   SearchHitSchema,
   type Settings,
   type SettingsPatch,
@@ -726,6 +727,7 @@ const errorContext = (qc: QueryClient): ErrorContext => {
     cap: me?.auth?.cap ?? null,
     ...billingContext(me),
     onDirectoryPage: location.pathname.startsWith(DIRECTORY_SETTINGS),
+    directoryHidden: me?.flags[SETTINGS_DIRECTORY_FLAG] !== true,
   };
 };
 

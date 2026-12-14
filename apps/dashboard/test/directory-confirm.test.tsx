@@ -2,13 +2,36 @@
 // copy): a pre-Google dialog with no count, then pending_confirm asks "Add N
 // people?" before anyone is added. Confirm, Cancel, an expired confirmation
 // (409) and nothing pending (404).
-import { R } from "@oa/shared";
+import { type Me, R, SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
-import { calls, installHarness, mountHosted } from "./harness";
+import {
+  calls,
+  installHarness,
+  mountHosted as mountHostedDefault,
+} from "./harness";
 
 installHarness();
+
+const mountHosted: typeof mountHostedDefault = (
+  path,
+  opts = true,
+  me,
+  overrides = [],
+) =>
+  mountHostedDefault(
+    path,
+    opts,
+    (m) => {
+      const next: Me = {
+        ...m,
+        flags: { ...m.flags, [SETTINGS_DIRECTORY_FLAG]: true },
+      };
+      return me ? me(next) : next;
+    },
+    overrides,
+  );
 
 const EXPIRES = "2026-10-26T15:30:00.000Z";
 const BASE = {

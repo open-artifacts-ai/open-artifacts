@@ -1,4 +1,8 @@
-import { LABS_EARLY_ACCESS_FLAG, type Role } from "@oa/shared";
+import {
+  LABS_EARLY_ACCESS_FLAG,
+  type Role,
+  SETTINGS_DIRECTORY_FLAG,
+} from "@oa/shared";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { FlaskConical } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
@@ -143,6 +147,7 @@ export function SettingsLayout() {
   const agentsConsolidated = useFlag("agents.consolidated_view");
   const preferences = usePreferencesAvailable();
   const labs = useFlag(LABS_EARLY_ACCESS_FLAG);
+  const directoryEnabled = useFlag(SETTINGS_DIRECTORY_FLAG);
   // cloud#862 Slice 3 (Design of Record zM5vcdAGCiDCTQP8): the owner's tab.
   const invites = useReferralsOn();
   const login = useLoginSettings(
@@ -166,8 +171,11 @@ export function SettingsLayout() {
             role &&
             t.roles.includes(role) &&
             (t.to !== "/settings/preferences" || preferences) &&
-            // #2009: no tab while directory sync is off (Solo, or Team that never synced).
-            (!t.directory || (directory && shownDirectoryMode(me) !== "off")) &&
+            // #2009, #4838: no tab while settings.directory or directory sync is off.
+            (!t.directory ||
+              (directoryEnabled &&
+                directory &&
+                shownDirectoryMode(me) !== "off")) &&
             // A hosted install with no billing answer still shows the tab: Plan says paid plans open soon (#2326).
             (!t.plan || me?.instance.billing || me?.instance.hosted) &&
             (!t.bus || machines === "full" || machines === "revoke") &&

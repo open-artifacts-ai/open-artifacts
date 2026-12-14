@@ -154,6 +154,8 @@ export type ErrorContext = {
   refused?: "invite" | "spaces";
   /** The error shows on the Directory page itself. */
   onDirectoryPage?: boolean;
+  /** Settings > Directory is hidden behind `settings.directory` (Refs #4838). */
+  directoryHidden?: boolean;
 };
 
 /**
@@ -278,6 +280,7 @@ export const errorLink = (
 ): { label: string; to: string } | null =>
   e instanceof ApiClientError &&
   e.code === "directory_sync_off" &&
-  !ctx?.onDirectoryPage
+  !ctx?.onDirectoryPage &&
+  !ctx?.directoryHidden
     ? { label: "Open directory settings", to: DIRECTORY_SETTINGS }
     : null;

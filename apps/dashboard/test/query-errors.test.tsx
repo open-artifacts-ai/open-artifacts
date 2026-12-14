@@ -1,6 +1,6 @@
 // A query error never reads as "no results": each list says it couldn't load,
 // with Retry, instead of an empty list or "No matching …".
-import { R, viewerPath } from "@oa/shared";
+import { R, SETTINGS_DIRECTORY_FLAG, viewerPath } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
@@ -55,9 +55,12 @@ it("GroupPicker: a failed search says so, not No matching groups", async () => {
 // -- Part 3: the sweep
 
 it("Restricted groups: a failed list says so", async () => {
-  mountHosted("/settings/directory", true, undefined, [
-    notFound(R.restrictedGroups),
-  ]);
+  mountHosted(
+    "/settings/directory",
+    true,
+    (m) => ({ ...m, flags: { ...m.flags, [SETTINGS_DIRECTORY_FLAG]: true } }),
+    [notFound(R.restrictedGroups)],
+  );
   const card = await region("Restricted groups");
   expect(await within(card).findByRole("alert")).toHaveTextContent(
     "Couldn't load restricted groups.",
