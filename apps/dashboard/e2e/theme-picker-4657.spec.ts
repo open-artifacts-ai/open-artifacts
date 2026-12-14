@@ -103,6 +103,7 @@ test("the palette and Profile sync in both directions across tabs", async ({
     await tab.goto(url);
     await expect(radio(tab, "System")).toBeChecked();
   }
+  await page.getByRole("switch", { name: "Keyboard shortcuts" }).click();
   await page.keyboard.press("Control+k");
   const dialog = page.getByRole("dialog", { name: "Command palette" });
   await dialog.getByRole("combobox").fill("toggle");

@@ -48,6 +48,7 @@ import { isEmbed } from "../embed";
 import { CheckingSession } from "../handoff/Handoff";
 import { useCpuSignals } from "../layout/cpu";
 import { SyncedPill } from "../layout/DesktopWorkspace";
+import { frameChord, usePaletteEnabled } from "../layout/shortcuts";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { isMember } from "../library/MemberGetStarted";
 import { NotFound } from "../pages/NotFound";
@@ -439,6 +440,13 @@ function Viewer({
       })) as never,
     });
   const bridge = useRef<Bridge | null>(null);
+  const shortcuts = usePaletteEnabled();
+  const shortcutsRef = useRef(shortcuts);
+  useEffect(() => {
+    if (shortcutsRef.current === shortcuts) return;
+    shortcutsRef.current = shortcuts;
+    bridge.current?.setShortcuts(shortcuts);
+  }, [shortcuts]);
   // #2426 B: where the page's `[data-oa-ask]` slots are, as the frame last said.
   const liveAsks = useFlag("asks.phase2");
   const [askSlots] = useState(createAskSlotStore);
@@ -2278,7 +2286,14 @@ function Viewer({
       onSlideState: (state) => setSlideReport({ frame: el, state }),
       onSlideEscape: () => slideEscape.current(),
       // #4513: Cmd/Ctrl+K pressed inside the page's frame (no-op unless the palette is mounted).
+      shortcutsEnabled: shortcutsRef.current,
       onPaletteOpen: () => openPalette(el),
+      onNavigationChord: (key) => {
+        // A sandbox can construct its own messages. Require recent input and
+        // share the viewer's navigation limit with links and open requests.
+        if (navigator.userActivation?.isActive && navLimit())
+          frameChord(el, key);
+      },
     });
     bridge.current = b;
     return () => {

@@ -1,16 +1,23 @@
-import { APP_COMMAND_PALETTE_FLAG, INBOX_SEARCH_V2_FLAG } from "@oa/shared";
+import {
+  APP_COMMAND_PALETTE_FLAG,
+  INBOX_SEARCH_V2_FLAG,
+  listenForChords,
+  shortcutsBlocked,
+} from "@oa/shared";
 import { useEffect, useSyncExternalStore } from "react";
 import { useFlag } from "../api/useFlag";
 import { navItems } from "../palette/groups";
+
+export { shortcutsBlocked };
 
 const KEY = "oa:shortcuts";
 const CHANGE = "oa:shortcuts-changed";
 
 function readEnabled() {
   try {
-    return localStorage.getItem(KEY) !== "off";
+    return localStorage.getItem(KEY) === "on";
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -26,9 +33,19 @@ function subscribe(notify: () => void) {
   };
 }
 
+function usePreference() {
+  return useSyncExternalStore(subscribe, readEnabled, () => false);
+}
+
+export function usePaletteEnabled() {
+  const rollout = useFlag(APP_COMMAND_PALETTE_FLAG);
+  const enabled = usePreference();
+  return rollout && enabled;
+}
+
 export function useShortcutsEnabled() {
   const rollout = useFlag(APP_COMMAND_PALETTE_FLAG);
-  const enabled = useSyncExternalStore(subscribe, readEnabled, () => true);
+  const enabled = usePreference();
   // Before rollout, keep the existing Inbox and Library shortcuts.
   return !rollout || enabled;
 }
@@ -44,41 +61,12 @@ export function setShortcutsEnabled(enabled: boolean) {
   return true;
 }
 
-const EDITABLE =
-  'input, textarea, select, [contenteditable], [role="textbox"], .ProseMirror, .tiptap, .cm-editor, .CodeMirror';
-const OVERLAY = [
-  "dialog[open]",
-  '[role="dialog"]',
-  '[role="alertdialog"]',
-  '[aria-modal="true"]',
-  '[role="menu"]',
-  '[role="listbox"]',
-  '[data-slot="popover-content"]',
-  "[data-inbox-save-popover]",
-  "[data-chip-popover]",
-  "[data-bottom-sheet]",
-  '[data-radix-popper-content-wrapper] [data-state="open"]:not([role="tooltip"])',
-].join(", ");
+const FRAME_CHORD = "oa:frame-chord";
 
-export function shortcutsBlocked(target: EventTarget | null) {
-  if (
-    (target instanceof Element && target.closest(EDITABLE)) ||
-    document.activeElement?.closest(EDITABLE)
-  )
-    return true;
-  if (
-    typeof CSS !== "undefined" &&
-    CSS.supports?.("selector(:popover-open)") &&
-    document.querySelector(":popover-open")
-  )
-    return true;
-  return Array.from(document.querySelectorAll(OVERLAY)).some(
-    (el) =>
-      !el.closest(
-        '[hidden], [aria-hidden="true"], [data-state="closed"], dialog:not([open])',
-      ) &&
-      (el.checkVisibility?.() ?? true),
-  );
+/** The frame supplies only the key. The active layout owns access and routing. */
+export function frameChord(frame: HTMLIFrameElement, key: string) {
+  if (document.activeElement === frame && !shortcutsBlocked(frame))
+    window.dispatchEvent(new CustomEvent(FRAME_CHORD, { detail: key }));
 }
 
 /** Capture the second key before a focused Library card can interpret S as Share. */
@@ -93,44 +81,18 @@ export function listenForNavigation(
     decisionsEnabled,
     memoryEnabled: false,
   });
-  let until = 0;
-  const reset = () => {
-    until = 0;
-  };
-  const keydown = (e: KeyboardEvent) => {
-    const key = e.key.toUpperCase();
-    const now = performance.now();
-    const pending = now < until;
-    reset();
-    if (
-      (!pending && key !== "G") ||
-      e.defaultPrevented ||
-      e.repeat ||
-      e.isComposing ||
-      e.metaKey ||
-      e.ctrlKey ||
-      e.altKey ||
-      e.shiftKey ||
-      shortcutsBlocked(e.target)
-    )
-      return;
-    if (key === "G") {
-      until = now + 800;
-      return;
-    }
+  const follow = (key: string) => {
     const match = destinations.find((item) => item.shortcut?.[1] === key);
-    if (!match?.href) return;
-    e.preventDefault();
-    e.stopPropagation();
+    if (!match?.href) return false;
     go(match.href);
+    return true;
   };
-  window.addEventListener("keydown", keydown, true);
-  window.addEventListener("blur", reset);
-  window.addEventListener("pointerdown", reset, true);
+  const stop = listenForChords(follow, true);
+  const fromFrame = (e: Event) => follow((e as CustomEvent<string>).detail);
+  window.addEventListener(FRAME_CHORD, fromFrame);
   return () => {
-    window.removeEventListener("keydown", keydown, true);
-    window.removeEventListener("blur", reset);
-    window.removeEventListener("pointerdown", reset, true);
+    stop();
+    window.removeEventListener(FRAME_CHORD, fromFrame);
   };
 }
 
@@ -139,16 +101,15 @@ export function useNavigationShortcuts(
   bus: boolean,
   navigate: (options: { href: string }) => void,
 ) {
-  const rollout = useFlag(APP_COMMAND_PALETTE_FLAG);
-  const enabled = useShortcutsEnabled();
+  const enabled = usePaletteEnabled();
   const decisions = useFlag("asks.phase2");
   const search = useFlag(INBOX_SEARCH_V2_FLAG);
   useEffect(() => {
-    if (member && rollout && enabled)
+    if (member && enabled)
       return listenForNavigation(
         (href) => navigate({ href }),
         bus,
         decisions && search,
       );
-  }, [member, rollout, enabled, bus, decisions, search, navigate]);
+  }, [member, enabled, bus, decisions, search, navigate]);
 }
