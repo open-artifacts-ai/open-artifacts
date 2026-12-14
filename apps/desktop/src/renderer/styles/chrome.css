@@ -190,8 +190,23 @@ summary:focus-visible {
   background: transparent;
   color: var(--oa-text-2);
 }
+/* Navigation v1 applies only to the Desktop bar with history controls. */
 .oa-titlebar:has(.oa-history) {
+  --oa-chrome: #f7f8fa;
+  --oa-divider: #e1e5ec;
+  --oa-text: #15181c;
+  --oa-text-2: #464e59;
+  --oa-sunken: #e9ecf1;
+  --oa-accent: #2350d0;
   background: var(--oa-chrome);
+}
+[data-theme="dark"] .oa-titlebar:has(.oa-history) {
+  --oa-chrome: #14171d;
+  --oa-divider: #262c37;
+  --oa-text: #edf0f6;
+  --oa-text-2: #b4bdcc;
+  --oa-sunken: #12151b;
+  --oa-accent: #7f9cff;
 }
 .oa-history button:enabled {
   cursor: pointer;
@@ -281,6 +296,10 @@ summary:focus-visible {
   min-width: 0;
   flex: 1;
   overflow: hidden;
+}
+
+.oa-tab-strip button:focus-visible {
+  outline-offset: -2px;
 }
 
 .oa-tab-home {
@@ -1656,23 +1675,19 @@ summary:focus-visible {
   .oa-tab-more.oa-more-compact-only {
     display: inline-flex;
   }
-  .oa-win:has(.oa-solo-body.recovery) :is(.oa-titlebar, .oa-tb-left) {
-    gap: 10px;
-  }
-  .oa-win:has(.oa-solo-body.recovery) .oa-titlebar {
-    padding: 0 14px;
-  }
-  .oa-win:has(.oa-solo-body.recovery) .oa-home-compact {
-    display: none;
-  }
-  .oa-win:has(.oa-solo-body.recovery) .oa-home-desktop {
-    display: inline;
-  }
-  .oa-titlebar[data-failed-tab] .oa-tab-sep {
-    display: block;
-  }
-  .oa-titlebar[data-failed-tab] .oa-tab.active {
-    display: inline-flex;
+  /* Keep Home and the failed title readable with the picker and close
+     button both visible. Use the normal compact window-control insets. */
+  .oa-titlebar[data-failed-tab] {
+    .oa-tab-strip,
+    .oa-tab-btn,
+    .oa-tab.active {
+      gap: 4px;
+    }
+    .oa-tab.active {
+      display: inline-flex;
+      min-width: 88px;
+      padding: 0 6px;
+    }
   }
   /* Leave the strip's full width for the failed page at rest. The
      existing tab picker stays reachable by pointer and keyboard. */
@@ -1697,6 +1712,19 @@ summary:focus-visible {
   .oa-titlebar.seamless .oa-tb-left,
   .oa-titlebar.titled .oa-tb-left {
     gap: 10px;
+  }
+  .oa-win:has(.oa-solo-body.recovery) .oa-titlebar:not([data-failed-tab]) {
+    gap: 10px;
+    padding: 0 14px;
+    .oa-tb-left {
+      gap: 10px;
+    }
+    .oa-home-compact {
+      display: none;
+    }
+    .oa-home-desktop {
+      display: inline;
+    }
   }
   .oa-solo-stage {
     min-height: 520px;

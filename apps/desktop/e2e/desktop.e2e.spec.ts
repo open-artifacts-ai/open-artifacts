@@ -296,6 +296,10 @@ async function startMockServer({
       return;
     }
 
+    if (parsed.pathname === "/a/offline") {
+      res.destroy();
+      return;
+    }
     if (frames && parsed.pathname === "/") {
       // As in shellCsp, the widget is frameable by Chromium but is not
       // the artifact host. Desktop itself must stop it before any request.
@@ -1119,6 +1123,62 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         );
         await expect(home).toHaveURL(/\/a\/memo$/);
       }
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("#4659 compact recovery keeps Home, Artifact and the focused picker visible", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-recovery-tabs-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const chrome = await getChromeWindow(app);
+      await signInToMock(app, chrome, mock.origin);
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]?.setContentSize(390, 800),
+      );
+      await expect
+        .poll(() => chrome.evaluate(() => window.innerWidth))
+        .toBe(390);
+      const open = (path: string) =>
+        chrome.evaluate(async (url) => {
+          await window.oaDesktop?.tabs.open(url);
+        }, mock.origin + path);
+      await open("/a/first");
+      await open("/a/second");
+      const home = chrome.locator(".oa-tab-home");
+      await home.click();
+      await expect(home.locator(".oa-home-compact")).toHaveText(
+        "Open Artifacts",
+      );
+      await open("/a/offline");
+      const bar = chrome.locator(".oa-titlebar[data-failed-tab]");
+      const tab = bar.locator(".oa-tab.active");
+      const picker = bar.locator(".oa-tab-more");
+      await expect(bar.locator(".oa-home-compact")).toHaveText("Home");
+      await expect(tab.locator(".oa-tab-lbl")).toHaveText("Artifact");
+      await expect(bar.locator(".oa-tab-sep")).toBeHidden();
+      await chrome.evaluate(() => document.fonts.ready);
+      await home.focus();
+      await chrome.keyboard.press("Tab");
+      await chrome.keyboard.press("Tab");
+      await chrome.keyboard.press("Tab");
+      await expect(picker).toBeFocused();
+      await expect(picker).toHaveCSS("outline-offset", "-2px");
+      await expect(picker.locator(".oa-more-compact")).toHaveText("+2 ▾");
+      await tab.hover();
+      await expect(tab.locator(".oa-tab-close")).not.toHaveCSS("opacity", "0");
+      expect((await tab.boundingBox())?.width).toBeGreaterThanOrEqual(88);
+      const widths = await bar
+        .locator(".oa-tab-strip,.oa-home-compact,.oa-tab.active .oa-tab-lbl")
+        .evaluateAll((els) => els.map((el) => el.scrollWidth - el.clientWidth));
+      expect(widths).toEqual([0, 0, 0]);
     } finally {
       await app.close();
       await mock.close();

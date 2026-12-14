@@ -52,10 +52,11 @@ export function inboxVisit(history: RouterHistory) {
 }
 
 export function useRestoreInboxScroll(ready: boolean) {
-  const { history } = useRouter();
-  const visit = inboxVisit(history);
+  const history = useRouter({ warn: false })?.history;
+  const visit = history && inboxVisit(history);
   useEffect(() => {
-    if (!ready || !visit || history.location.href !== visit.href) return;
+    if (!ready || !history || !visit || history.location.href !== visit.href)
+      return;
     // Wait for populated rows and the layout's route-change scroll reset.
     const frame = requestAnimationFrame(() => {
       const main = document.getElementById("oa-main");

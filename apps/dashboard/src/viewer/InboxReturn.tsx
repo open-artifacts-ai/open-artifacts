@@ -5,7 +5,8 @@ import { inboxVisit } from "../inbox/inboxHistory";
 import "./inboxReturn.css";
 
 export function InboxReturn({ children }: { children?: ReactNode }) {
-  const { history } = useRouter();
+  const history = useRouter({ warn: false })?.history;
+  if (!history) return children ?? null;
   const visit = inboxVisit(history);
   if (!visit) return children ?? null;
   return (

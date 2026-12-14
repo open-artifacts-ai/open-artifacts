@@ -204,7 +204,11 @@ export function Titlebar({
                   : snapshot.homeTab.title}
             </span>
             <span className="oa-home-compact">
-              {suppressActiveTab ? "← Workspace" : "Open Artifacts"}
+              {suppressActiveTab
+                ? "← Workspace"
+                : failedTab
+                  ? "Home"
+                  : "Open Artifacts"}
             </span>
           </button>
 
