@@ -1861,6 +1861,19 @@ summary:focus-visible {
   }
 }
 
+/* Keep the recovery picker, Settings and Windows caption buttons at full size. */
+@media (max-width: 480px) {
+  .oa-titlebar[data-os="win"][data-failed-tab] {
+    padding-inline: 4px;
+    gap: 2px;
+    .oa-tb-left,
+    .oa-tb-right,
+    .oa-tab-strip {
+      gap: 2px;
+    }
+  }
+}
+
 /* Bound the native panel so only its list scrolls beneath the titlebar. */
 .oa-win:has(.oa-agents, .oa-folder-panel) {
   height: 100vh;
