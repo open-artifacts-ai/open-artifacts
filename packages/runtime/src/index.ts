@@ -303,7 +303,7 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
     installSlideFrame(bridge.nonce, opts.signal);
   if (kind === "html" && bridge.nonce && !bridge.raw)
     installDesignFrame(bridge.nonce, opts.signal);
-  if (kind === "html" && bridge.nonce && !bridge.raw)
+  if (bridge.nonce && !bridge.raw)
     installPaletteRelay(bridge.nonce, opts.signal);
   const themeCbs = new Set<(t: Theme) => void>();
   const subs = new Map<string, Set<(e: ChangeEvent) => void>>();

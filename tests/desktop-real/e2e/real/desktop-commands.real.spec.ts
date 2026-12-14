@@ -458,3 +458,51 @@ for (const [theme, staleScale] of [
     }
   });
 }
+
+test("workspace Cmd/Ctrl+K opens the palette after Profile opt-in", async () => {
+  const target = resolveTarget();
+  test.skip(target.kind !== "local", "Uses a disposable local workspace");
+  const leg = await openBrowserLeg(target);
+  const desktop = await launchDesktop(target);
+  try {
+    await signIn(desktop, target, leg);
+    const view = await workspaceView(desktop, target);
+    await assertRealDashboard(view, target);
+    await view.goto(`${target.origin}/settings/profile`);
+    const toggle = view.getByRole("switch", { name: "Keyboard shortcuts" });
+    await expect(toggle).not.toBeChecked();
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    const press = () =>
+      desktop.app.evaluate(({ webContents }) => {
+        const profile = webContents
+          .getAllWebContents()
+          .find((w: { getURL(): string }) =>
+            w.getURL().includes("/settings/profile"),
+          );
+        if (!profile) throw Error("Missing Profile");
+        profile.focus();
+        for (const type of ["keyDown", "keyUp"] as const) {
+          profile.sendInputEvent({
+            type,
+            keyCode: "K",
+            modifiers: [process.platform === "darwin" ? "meta" : "control"],
+          });
+        }
+      });
+    const quick = desktop.chrome.getByRole("dialog", { name: "Quick Open" });
+    const palette = view.getByRole("dialog", { name: "Command palette" });
+    await press();
+    await expect(palette).toBeVisible();
+    await expect(quick).toHaveCount(0);
+    await view.keyboard.press("Escape");
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    await press();
+    await expect(quick).toBeVisible();
+    await expect(palette).toHaveCount(0);
+  } finally {
+    await desktop.close();
+    await leg.dispose();
+  }
+});

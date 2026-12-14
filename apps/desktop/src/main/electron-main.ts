@@ -848,7 +848,7 @@ export async function bootElectronDesktop(
   let trayDestroyed = false;
   let trayHost: DesktopTrayHost | undefined;
   let popover: ReturnType<typeof createTrayWindow> | undefined;
-  function shortcut(event: unknown, input: unknown) {
+  function shortcut(event: unknown, input: unknown, workspace = false) {
     const key = input as {
       type: string;
       control: boolean;
@@ -884,7 +884,9 @@ export async function bootElectronDesktop(
             f: "find",
           } as Record<string, string | undefined>
         )[name];
-    if (!action) return;
+    // Give the workspace first refusal on Cmd/Ctrl+K (palette or Insert Link).
+    // If unhandled, File > Quick Open's native accelerator still runs.
+    if (!action || (workspace && action === "quick-open")) return;
     (event as { preventDefault(): void }).preventDefault();
     if (!key.isAutoRepeat) runCommand(action);
   }
@@ -941,7 +943,9 @@ export async function bootElectronDesktop(
       : host.command(action);
     void result.catch(() => notice("Unable to complete this action."));
   }
-  mainWindow.webContents.on?.("before-input-event", shortcut);
+  mainWindow.webContents.on?.("before-input-event", (event, input) =>
+    shortcut(event, input),
+  );
 
   if (Tray && Menu && nativeImage) {
     const iconName =
@@ -1237,7 +1241,9 @@ export async function bootElectronDesktop(
     },
     createView: (prefs): HostWebContentsViewAdapter => {
       const view = new WebContentsView({ webPreferences: prefs });
-      view.webContents.on("before-input-event", shortcut);
+      view.webContents.on("before-input-event", (event, input) =>
+        shortcut(event, input, true),
+      );
       view.webContents.on("before-input-event", onHistoryKey);
       const wc = view.webContents;
       const valid = () => !!runtimeRef?.isWorkspace(wc);
