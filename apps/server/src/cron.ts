@@ -1,3 +1,4 @@
+import { planOf } from "@oa/shared";
 import { sharingGate, withBrokerProps } from "./auth/broker-transport.js";
 import { usageTick } from "./billing/creators.js";
 import { planNow, withPlanScope } from "./billing/features.js";
@@ -335,6 +336,18 @@ async function run(
   }
   if (event.cron === RECOVERY_CRON) {
     const at = event.scheduledTime ?? Date.now();
+    const freeDailySlot = inDailySlot(at) && planOf(env.PLAN) === "free";
+    if (freeDailySlot) {
+      // Preserve main's Free daily-only winning tick, using the owned claim.
+      // A non-winning tick may still run its ordinary recovery children.
+      frame.daily = runDailyMaintenance(env, at, false);
+      const result = await frame.daily;
+      if (result.claim) {
+        ctx.waitUntil(frame.daily.then(() => undefined));
+        return;
+      }
+      frame.daily = undefined;
+    }
     // The bounded, windowed lost index and thumbnail sweep (two
     // indexed reads when there is nothing to recover).
     tickMaintenance(env, ctx, frame, "reindex-tick", at);
@@ -344,7 +357,7 @@ async function run(
     // when there are none).
     // #2953: then, in the same task, the first-comment scan (one read once finished).
     tickMaintenance(env, ctx, frame, "bus-comments", at);
-    if (!inDailySlot(at)) return;
+    if (!inDailySlot(at) || freeDailySlot) return;
     daily(env, ctx, at, frame);
     return;
   }
