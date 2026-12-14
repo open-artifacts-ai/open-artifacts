@@ -3,7 +3,7 @@
 // OA Product's and OA Design's (screens v7, tab 1 and "Attaching"), word for
 // word. #3007: a picked picture is downscaled in the browser only when it is
 // past the limits (see shrink.ts); metadata is the server's job either way.
-import { TriangleAlert, X } from "lucide-react";
+import { ImageIcon, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   PICTURE_BYTES_MAX,
@@ -248,8 +248,13 @@ export const filesOf = (dt: DataTransfer | null): File[] =>
 export const hasFiles = (dt: DataTransfer | null) =>
   !!dt && [...dt.types].includes("Files");
 
-/** The 56px thumbnails in the box, each with remove; progress and failure on the tile. */
-export function AttachedThumbs({ d }: { d: PictureDrawer }) {
+type DrawerProps = {
+  d: PictureDrawer;
+  shelfNote?: boolean;
+  disabled?: boolean;
+};
+/** The shelf adds a filename alongside each thumbnail. */
+export function AttachedThumbs({ d, shelfNote, disabled }: DrawerProps) {
   if (d.items.length === 0) return null;
   return (
     <ul className="m-0 flex list-none flex-wrap gap-2 p-0" data-attached="">
@@ -266,8 +271,11 @@ export function AttachedThumbs({ d }: { d: PictureDrawer }) {
           <img
             src={x.preview}
             alt={PICTURE_WORDS.open(i + 1, d.items.length)}
-            className={`size-full object-cover ${x.status === "uploading" ? "opacity-70" : ""} ${x.status === "failed" ? "opacity-30" : ""}`}
+            className={`size-full object-cover ${x.status === "uploading" ? "opacity-70" : ""} ${!shelfNote && x.status === "failed" ? "opacity-30" : ""}`}
           />
+          {shelfNote && (
+            <span className="min-w-0 flex-1 truncate">{x.name}</span>
+          )}
           {x.status === "uploading" && (
             <span
               aria-hidden="true"
@@ -277,7 +285,7 @@ export function AttachedThumbs({ d }: { d: PictureDrawer }) {
               }}
             />
           )}
-          {x.status === "failed" && (
+          {!shelfNote && x.status === "failed" && (
             // Design: an icon on the tile; the red line below has the words.
             <span className="absolute inset-0 grid place-items-center text-destructive">
               <TriangleAlert className="size-5" aria-hidden="true" />
@@ -286,6 +294,7 @@ export function AttachedThumbs({ d }: { d: PictureDrawer }) {
           )}
           <button
             type="button"
+            disabled={disabled}
             aria-label={PICTURE_WORDS.remove(x.name)}
             onClick={() => d.remove(x.key)}
             className="absolute top-0 right-0 grid size-6 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0"
@@ -304,8 +313,8 @@ export function AttachedThumbs({ d }: { d: PictureDrawer }) {
 export function PictureNotes({
   d,
   needWords,
-}: {
-  d: PictureDrawer;
+  shelfNote,
+}: DrawerProps & {
   needWords: boolean;
 }) {
   if (d.notes.length === 0 && d.failed === 0 && !needWords) return null;
@@ -329,7 +338,9 @@ export function PictureNotes({
           className={`m-0 rounded-md bg-[var(--oa-danger-soft)] px-2.5 py-1.5 text-destructive ${TXT}`}
           data-picture-note=""
         >
-          {PICTURE_WORDS.failed(d.failed)[0]}
+          {shelfNote
+            ? "Picture upload failed. "
+            : PICTURE_WORDS.failed(d.failed)[0]}
           <button
             type="button"
             onClick={d.retry}
@@ -337,7 +348,7 @@ export function PictureNotes({
           >
             {PICTURE_WORDS.tryAgain}
           </button>
-          {PICTURE_WORDS.failed(d.failed)[1]}
+          {!shelfNote && PICTURE_WORDS.failed(d.failed)[1]}
         </p>
       )}
       {needWords && (
@@ -353,7 +364,7 @@ export function PictureNotes({
 }
 
 /** The picture button: opens the system chooser (photo library, camera or files on a phone). */
-export function AttachButton({ d }: { d: PictureDrawer }) {
+export function AttachButton({ d, shelfNote, disabled }: DrawerProps) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
@@ -362,24 +373,29 @@ export function AttachButton({ d }: { d: PictureDrawer }) {
         aria-label={PICTURE_WORDS.add}
         title={PICTURE_WORDS.add}
         data-attach-picture=""
+        disabled={disabled}
         onClick={() => input.current?.click()}
         className="inline-grid size-[30px] flex-none cursor-pointer place-items-center rounded-lg border border-border bg-background p-0 text-muted-foreground hover:text-foreground max-[600px]:before:absolute max-[600px]:before:-inset-[7px] max-[600px]:relative"
       >
-        <svg
-          viewBox="0 0 24 24"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="3" y="5" width="18" height="14" rx="2" />
-          <circle cx="9" cy="10" r="1.6" />
-          <path d="M4 18l5-5 4 4 3-3 4 4" />
-        </svg>
+        {shelfNote ? (
+          <ImageIcon size={18} strokeWidth={1.75} aria-hidden="true" />
+        ) : (
+          <svg
+            viewBox="0 0 24 24"
+            width="16"
+            height="16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="5" width="18" height="14" rx="2" />
+            <circle cx="9" cy="10" r="1.6" />
+            <path d="M4 18l5-5 4 4 3-3 4 4" />
+          </svg>
+        )}
       </button>
       <input
         ref={input}

@@ -1475,6 +1475,7 @@ export function commentError(
   e: unknown,
   capped = false,
   ctx?: ErrorContext,
+  fallback = "Couldn't post your comment. Try again.",
 ): string {
   if (e instanceof TooManyMentions)
     return `Mention at most ${MENTIONS_MAX} agents or people in one comment.`;
@@ -1490,9 +1491,8 @@ export function commentError(
   if (isPlanRefusal(code))
     return planOutsider(ctx)
       ? cappedCopy("comment")
-      : errorCopy(e, "Couldn't post your comment. Try again.", ctx);
-  if (isBillingDown(code))
-    return errorCopy(e, "Couldn't post your comment. Try again.", ctx);
+      : errorCopy(e, fallback, ctx);
+  if (isBillingDown(code)) return errorCopy(e, fallback, ctx);
   switch (code) {
     case "rate_limited":
       return e instanceof ApiClientError && e.retryAfter
@@ -1516,7 +1516,7 @@ export function commentError(
     case "comments_signed_in_only":
       return "Log in to comment.";
     default:
-      return "Couldn't post your comment. Try again.";
+      return fallback;
   }
 }
 

@@ -3496,7 +3496,9 @@ export function MentionMenu({
   onMentionOwner,
   unnamedCount = 0,
   anchorRef,
+  shelfNote = false,
 }: {
+  shelfNote?: boolean;
   id: string;
   matches: readonly ArtifactAgent[];
   /** Kept for caller compatibility; every own row with a machine now shows it (#3143). */
@@ -3520,10 +3522,27 @@ export function MentionMenu({
   useLayoutEffect(() => {
     const el = anchorRef?.current;
     if (!el) return;
+    const shelf = shelfNote ? el.closest(".shelf-write") : null;
     const place = () => {
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) return;
       const vv = window.visualViewport;
+      if (shelf) {
+        // Anchor to the whole card, including the toolbar, even when a
+        // short visual viewport would make the usual picker flip upward.
+        const top = Math.min(
+          r.bottom + 6,
+          shelf.getBoundingClientRect().bottom,
+        );
+        const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+        setPos({
+          top,
+          left: r.left,
+          width: r.width,
+          maxHeight: Math.min(230, Math.max(0, bottom - top - 8)),
+        });
+        return;
+      }
       setPos(
         mentionMenuPos(r, {
           innerWidth: window.innerWidth,
@@ -3542,6 +3561,10 @@ export function MentionMenu({
     if (typeof ResizeObserver === "function") {
       ro = new ResizeObserver(place);
       ro.observe(el);
+      if (shelf) {
+        ro.observe(shelf);
+        if (shelf.parentElement) ro.observe(shelf.parentElement);
+      }
       if (sheet) ro.observe(sheet);
     }
     sheet?.addEventListener("transitionend", place);
@@ -3554,7 +3577,13 @@ export function MentionMenu({
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [anchorRef]);
+  }, [anchorRef, shelfNote]);
+  useLayoutEffect(() => {
+    if (!shelfNote) return;
+    document
+      .getElementById(`${id}-${active}`)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [shelfNote, id, active]);
   // #3939: one line a row — face (presence on the agent), `@handle`, then the
   // name (people) or the app and machine (agents). People first, then agents.
   const pickerMeta = (
@@ -3739,7 +3768,10 @@ export function MentionMenu({
             {!isUnknown(a) && <PresenceDot on={isOnline(a)} />}
           </span>
         )}
-        <b className="shrink-0 font-semibold whitespace-nowrap">@{a.name}</b>
+        <b className="shrink-0 font-semibold whitespace-nowrap">
+          {(!shelfNote || isPerson) && "@"}
+          {a.name}
+        </b>
         <span
           className={`min-w-0 flex-1 truncate text-[length:var(--oa-text-xs)] ${MUTED}`}
         >
@@ -3844,6 +3876,9 @@ export function MentionMenu({
         </p>
       ) : (
         <>
+          {shelfNote && (
+            <div className="shelf-picker-label">People and agents</div>
+          )}
           {recentEnd > 0 && group("Recent", 0, recentEnd)}
           {peopleEnd > recentEnd && group("People", recentEnd, peopleEnd)}
           {roleFrom < sessionFrom && group("Roles", roleFrom, sessionFrom)}
@@ -3868,7 +3903,7 @@ export function MentionMenu({
           </a>
         </div>
       )}
-      {matches.length > 0 && (
+      {!shelfNote && matches.length > 0 && (
         <div
           data-oa-picker-keys=""
           className={`mt-1 flex items-center gap-1.5 border-t border-border bg-[var(--oa-surface-2)] px-2.5 py-1.5 text-[11px] ${MUTED}`}
