@@ -262,6 +262,10 @@ const WIDENS: Readonly<Record<string, string>> = {
     "updates signature party/request status on decline, not access",
   "esigning/service.ts:withdrawSignatureRequest":
     "updates signature request status on withdraw, not access",
+  // #4730: these two helpers only transition Ask workflow state. A move
+  // still runs the guarded folder mutation and revocation outbox.
+  "db/ask-effects.ts:expireEffects": "expires pending confirmations",
+  "db/ask-effects.ts:saveEffectResult": "records an immutable answer receipt",
   // #1499: MCP folder move confirmation card workflow status, never user/artifact access.
   "page-reads/folder-move-confirm.ts:markFolderMoveConfirmStatus":
     "updates folder move confirmation card status, not access",

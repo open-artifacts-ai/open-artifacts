@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.495.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.495.0...v0.495.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **desktop:** update the real workspace matrix for two Inbox tabs and decision history ([#4762](https://github.com/open-artifacts-ai/open-artifacts/issues/4762)) ([b3dc105](https://github.com/open-artifacts-ai/open-artifacts/commit/b3dc105e5c6aaa7d02250b28526b4d1f690c1832))
+
+## [0.495.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.494.0...v0.495.0) (2026-12-14)
+
+
+### Features
+
+* **asks:** add unified ask_effects table and AskEffectRegistry ([#4730](https://github.com/open-artifacts-ai/open-artifacts/issues/4730) Phase 1) ([#4744](https://github.com/open-artifacts-ai/open-artifacts/issues/4744)) ([b079854](https://github.com/open-artifacts-ai/open-artifacts/commit/b079854879128ec697d52199511dfa27498cdbf8))
+
 ## [0.494.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.493.0...v0.494.0) (2026-12-14)
 
 

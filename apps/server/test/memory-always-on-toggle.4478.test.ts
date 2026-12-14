@@ -80,13 +80,59 @@ const row = (id: string) =>
 const pendingCount = async (id: string) =>
   (
     await env.DB.prepare(
-      "select count(*) as n from memory_always_on_proposals where artifact_id = ? and status = 'pending'",
+      "select count(*) as n from memory_ask_proposals where artifact_id = ? and status = 'pending'",
     )
       .bind(id)
       .first<{ n: number }>()
   )?.n;
 
+async function makeLegacy(proposalId: string) {
+  await env.DB.batch([
+    env.DB.prepare(
+      "insert into memory_always_on_proposals select * from memory_ask_proposals where id=?",
+    ).bind(proposalId),
+    env.DB.prepare("delete from ask_effects where id=?").bind(proposalId),
+  ]);
+}
+
 describe("#4478 Always-on toggle", () => {
+  it("adopts a pending legacy proposal and replays its exact receipt", async () => {
+    const { user, cookie } = await person("legacy4730");
+    const saved = await save(user, `legacy-${tag}`);
+    const made = await toggle(cookie, saved.id, true);
+    const { proposal: p } = (await made.json()) as MemoryAlwaysOnToggleOutput;
+    if (!p) throw new Error("missing proposal");
+    await makeLegacy(p.proposalId);
+    expect(await pendingCount(saved.id)).toBe(1);
+    const confirm = () =>
+      api(
+        app,
+        R.commentAnswer(saved.id, p.threadId, p.commentId),
+        cookie,
+        {
+          method: "POST",
+          body: { optionId: MEMORY_ALWAYS_ON_CONFIRM_PREFIX + p.proposalId },
+        },
+        ON,
+      );
+    const first = await confirm();
+    expect(first.status, await first.clone().text()).toBe(200);
+    expect(await first.json()).toMatchObject({
+      memoryAlwaysOn: { alwaysOn: true },
+      ask: { irreversible: true },
+    });
+    expect(await pendingCount(saved.id)).toBe(0);
+    const receipt = await env.DB.prepare(
+      "select result_json from ask_effects where id=? and status='committed'",
+    )
+      .bind(p.proposalId)
+      .first<string>("result_json");
+    expect(await (await confirm()).json()).toMatchObject(
+      JSON.parse(receipt ?? "null").result,
+    );
+    expect((await row(saved.id))?.v).toBe(1);
+  });
+
   it("owner demotes an Always-on memory at once, in Global and in a project, with an audit row", async () => {
     const { user, cookie } = await person("d1");
     for (const extra of [{}, { project: KEY }]) {
@@ -227,11 +273,34 @@ describe("#4478 Always-on toggle", () => {
     expect(await versionOf()).toBe(v1);
     expect(await pendingCount(saved.id)).toBe(1);
     const cards = await env.DB.prepare(
-      "select count(*) as n from memory_always_on_proposals where artifact_id = ?",
+      "select count(*) as n from memory_ask_proposals where artifact_id = ?",
     )
       .bind(saved.id)
       .first<{ n: number }>();
     expect(cards?.n).toBe(1);
+  });
+
+  it("withdraws a legacy proposal before the first pick without changing its legacy row", async () => {
+    const { user, cookie } = await person("withdraw4730");
+    const saved = await save(user, `withdraw-${tag}`);
+    const { proposal } = (await (
+      await toggle(cookie, saved.id, true)
+    ).json()) as MemoryAlwaysOnToggleOutput;
+    if (!proposal) throw new Error("missing proposal");
+    await makeLegacy(proposal.proposalId);
+    expect((await toggle(cookie, saved.id, false)).status).toBe(200);
+    expect(await pendingCount(saved.id)).toBe(0);
+    expect(
+      await env.DB.prepare(`select e.status, e.ask_artifact_id, e.target_artifact_id, p.status as legacy
+        from ask_effects e join memory_always_on_proposals p on p.id=e.id where e.id=?`)
+        .bind(proposal.proposalId)
+        .first(),
+    ).toEqual({
+      status: "cancelled",
+      ask_artifact_id: saved.id,
+      target_artifact_id: saved.id,
+      legacy: "pending",
+    });
   });
 
   it("Remove from Always-on on a pending item withdraws the proposal and its Ask card", async () => {
@@ -245,7 +314,7 @@ describe("#4478 Always-on toggle", () => {
     expect(res.status).toBe(200);
     expect(await pendingCount(saved.id)).toBe(0);
     const st = await env.DB.prepare(
-      "select status from memory_always_on_proposals where id = ?",
+      "select status from memory_ask_proposals where id = ?",
     )
       .bind(made.proposal?.proposalId)
       .first<{ status: string }>();
