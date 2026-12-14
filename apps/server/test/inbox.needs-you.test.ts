@@ -1,6 +1,15 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { type Inbox, type Me, type Member, newId, R } from "@oa/shared";
+import {
+  DESKTOP_APP_FLAG,
+  DesktopFeedSchema,
+  type Inbox,
+  InboxSearchResponseSchema,
+  type Me,
+  type Member,
+  newId,
+  R,
+} from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
@@ -24,7 +33,7 @@ import {
 import { deleteShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { hubOf } from "./bus/helpers.js";
-import { api, login, viewerProof } from "./helpers.js";
+import { api, login, requestCallerFor, viewerProof } from "./helpers.js";
 
 // #2512 S1: GET R.meInbox, the Needs-you list from the asks index.
 
@@ -215,6 +224,96 @@ describe("GET R.meInbox: Needs you", () => {
     expect(await mine(me, gone)).toHaveLength(1);
     await deleteShare(E, owner.member, gone, me.email);
     expect(await mine(me, gone)).toEqual([]);
+  });
+
+  async function crowded(u: U, count: number, snoozed: boolean) {
+    const id = await mkArtifact([u]);
+    const now = Date.now();
+    const rows = Array.from({ length: count }, (_, n) =>
+      new Date(now - (count - n) * 1000).toISOString(),
+    );
+    await E.DB.prepare(
+      `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, question, asker, asked_at, confirm)
+       select ?1, 'thread-' || key, 'ask-' || key, ?2, 1, 'Question', ?3, value, 0 from json_each(?4)`,
+    )
+      .bind(
+        id,
+        u.userId,
+        JSON.stringify({ kind: "user", ref: owner.userId }),
+        JSON.stringify(rows),
+      )
+      .run();
+    if (snoozed)
+      await E.DB.prepare(
+        `insert into inbox_later (user_id, item_id, until, used, created_at)
+         select ?1, 'ask:ask-' || key, ?2 + (500 - key) * 60000, 1, ?2 from json_each(?3)`,
+      )
+        .bind(u.userId, now, JSON.stringify(rows))
+        .run();
+    return id;
+  }
+
+  it("keeps an active and then newly due ask visible behind 401 snoozes across inbox surfaces", async () => {
+    const u = await mk("i-many-snoozes");
+    const id = await crowded(u, 401, true);
+    const t = await ask(id, [u]);
+    const key = `ask:${t.comments[0]?.id}`;
+    const badge = (await (await api(app, R.me, u.cookie)).json()) as Me;
+    expect(badge.inbox?.needsYou).toBe(1);
+    const box = await inbox(u);
+    expect(box.needsYou.map((i) => i.id)).toEqual([key]);
+    expect(box.counts.needsYou).toBe(1);
+    expect(box.later).toHaveLength(200);
+    expect(box.later[0]?.id).toBe("ask:ask-400");
+    const search = await api(app, `${R.inboxSearch}?scope=needs_you`, u.cookie);
+    expect(
+      InboxSearchResponseSchema.parse(await search.json()).items.map(
+        (i) => i.id,
+      ),
+    ).toEqual([key]);
+    const feed = await api(
+      app,
+      R.desktopFeed,
+      u.cookie,
+      {},
+      { ...E, FLAG_OVERRIDES: `${DESKTOP_APP_FLAG}=true` },
+    );
+    const desktop = DesktopFeedSchema.parse(await feed.json());
+    expect(desktop.counts.asks).toBe(1);
+    expect(desktop.items.map((i) => i.id)).toEqual([key]);
+    await E.DB.prepare(
+      "insert into inbox_later (user_id,item_id,until,used,created_at) values (?,?,?,1,?)",
+    )
+      .bind(u.userId, key, Date.now() - 1, Date.now())
+      .run();
+    expect((await inbox(u)).needsYou).toMatchObject([
+      { id: key, backFromLater: true },
+    ]);
+  });
+
+  it("selects recent approvals and returned asks ahead of 410 older ordinary asks", async () => {
+    const u = await mk("i-many-plain");
+    const id = await crowded(u, 410, false);
+    const approval = await ask(id, [u]);
+    const due = await ask(id, [u]);
+    const approvalId = approval.comments[0]?.id;
+    const dueKey = `ask:${due.comments[0]?.id}`;
+    await E.DB.prepare(
+      "update artifact_asks set confirm=1 where artifact_id=? and comment_id=?",
+    )
+      .bind(id, approvalId)
+      .run();
+    await E.DB.prepare(
+      "insert into inbox_later (user_id,item_id,until,used,created_at) values (?,?,?,1,?)",
+    )
+      .bind(u.userId, dueKey, Date.now() - 1, Date.now())
+      .run();
+    const box = await inbox(u);
+    expect(box.needsYou).toHaveLength(200);
+    expect(box.needsYou.slice(0, 2)).toMatchObject([
+      { id: dueKey, backFromLater: true },
+      { id: `ask:${approvalId}`, urgency: "approval" },
+    ]);
   });
 
   it("orders waiting, then approval, then plain, oldest first in each", async () => {
@@ -553,7 +652,7 @@ describe("GET R.meInbox: Needs you", () => {
         });
       },
     }) as Env;
-    const caller = callerOf(u.member);
+    const caller = requestCallerFor(callerOf(u.member));
     if (caller.kind !== "user") throw new Error("no caller");
     expect(await needsYou(broken, caller)).toEqual([]);
     const row = await E.DB.prepare(
