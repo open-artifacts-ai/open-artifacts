@@ -699,6 +699,7 @@ async function captureSettings(
             x,
             y,
             paintedDark,
+            panel: webContents.getURL() === "about:blank",
             png: image.toPNG({ scaleFactor: 1 }).toString("base64"),
           };
         }),
@@ -706,12 +707,18 @@ async function captureSettings(
       return frames.every((f) => f.paintedDark === dark) ? frames : [];
     }, theme === "dark");
   let frames: Awaited<ReturnType<typeof capture>> = [];
+  // A transition's finished promise runs before the compositor necessarily
+  // presents its last frame. Require the actual Settings view to settle.
+  let previous: string | undefined;
   await expect
     .poll(async () => {
       frames = await capture();
-      return frames.length;
+      const panel = frames.find((frame) => frame.panel)?.png;
+      const stable = !!panel && panel === previous;
+      previous = panel;
+      return frames.length === 3 && stable;
     })
-    .toBe(3);
+    .toBe(true);
   const bytes = await desktop.chrome.evaluate(async (images) => {
     const canvas = new OffscreenCanvas(innerWidth, innerHeight);
     const ctx = canvas.getContext("2d");
@@ -793,9 +800,8 @@ async function snapshots(
       if (label === "settings-connected" && width === 390)
         await page.locator(".oa-try-card").scrollIntoViewIfNeeded();
       else await page.locator(".sections").scrollIntoViewIfNeeded();
-      // capturePage can land halfway through a theme transition even
-      // after the underlying document has repainted. Wait for the actual
-      // CSS transitions, excluding persistent activity indicators.
+      // Wait for finite animations in each view, including transitions
+      // created by the opener in the Settings portal's other JS realm.
       await Promise.all(
         [desktop.chrome, settings.view, page].map((surface) =>
           surface.evaluate(async () => {
@@ -803,7 +809,9 @@ async function snapshots(
             await Promise.allSettled(
               document
                 .getAnimations()
-                .filter((a) => a instanceof CSSTransition)
+                .filter((a) =>
+                  Number.isFinite(a.effect?.getComputedTiming().endTime),
+                )
                 .map((a) => a.finished),
             );
           }),
