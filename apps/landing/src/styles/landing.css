@@ -4575,11 +4575,6 @@ svg {
     padding: 0 6px;
   }
 }
-@media (min-width: 761px) and (max-width: 819px) {
-  .bar .nav a[href="#signatures"] {
-    display: none;
-  }
-}
 @media (max-width: 425px) {
   .hero .btn {
     font-size: 12px;

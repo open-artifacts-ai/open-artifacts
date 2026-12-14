@@ -46,7 +46,7 @@ for (const width of [1440, 390]) {
       expect(
         await page.locator('.try, .notes-d, a[href*="/releases"]').count(),
       ).toBe(0);
-      expect(await page.locator('a[href="/pricing"]').count()).toBe(2);
+      expect(await page.locator('a[href="/pricing"]').count()).toBe(3);
       await page.locator(".hero-top [data-theme-toggle]").click();
       const other = colorScheme === "light" ? "dark" : "light";
       expect(await page.evaluate(() => localStorage.getItem("oa-theme"))).toBe(
@@ -97,7 +97,18 @@ for (const width of [1440, 390]) {
           errors.push(msg.text());
       });
       await page.goto(base.href);
-      await page.locator(".hero-top .nav-price").click();
+      await page.locator("#asks").evaluate((el) => el.scrollIntoView());
+      await page.locator("#bar.on").waitFor();
+      const stickyPricing = page.locator('#bar a[href="/pricing"]');
+      expect(await stickyPricing.textContent()).toBe("Pricing");
+      if (width === 1440) {
+        await stickyPricing.click();
+      } else {
+        expect(
+          await stickyPricing.evaluate((el) => getComputedStyle(el).display),
+        ).toBe("none");
+        await page.locator(".hero-top .nav-price").click();
+      }
       await page.waitForURL(/\/pricing\/?$/);
       await page.evaluate(() => document.fonts.ready);
       expect(await page.locator("html").getAttribute("data-theme")).toBe(
