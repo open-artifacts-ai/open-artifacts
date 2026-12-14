@@ -284,16 +284,158 @@ export interface ExchangeDesktopAuthCodeOptions {
   readonly code: string;
   readonly codeVerifier: string;
   readonly redirectUri: string;
+  readonly enrollMachine?: boolean;
   readonly allowDevHttp?: boolean;
   readonly fetchFn?: typeof fetch;
 }
 
+export interface DesktopWebSessionCookie {
+  readonly name: "__Host-oa_session" | "oa_session";
+  readonly value: string;
+  readonly path: "/";
+  readonly httpOnly: true;
+  readonly secure: boolean;
+  readonly sameSite: "lax" | "strict" | "no_restriction";
+  readonly maxAgeSeconds?: number;
+}
+
 export interface ExchangeDesktopAuthCodeResult {
+  readonly busMachine?: unknown;
+  readonly tokenId?: string;
   readonly sessionToken: string;
   readonly instanceOrigin: string;
+  readonly webSessionCookie?: DesktopWebSessionCookie;
 }
 
 const DESKTOP_TOKEN_PATH = "/auth/desktop/token";
+const MAX_COOKIE_VALUE_LENGTH = 2048;
+const INTEGER_RE = /^-?\d+$/;
+
+function isLoopbackHost(hostname: string): boolean {
+  return (
+    hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]"
+  );
+}
+
+function getSetCookieHeaders(headers: Headers): string[] {
+  const maybeGetSetCookie = (
+    headers as Headers & { getSetCookie?: () => string[] }
+  ).getSetCookie;
+  if (typeof maybeGetSetCookie === "function") {
+    return maybeGetSetCookie.call(headers);
+  }
+  const single = headers.get("set-cookie");
+  return single ? [single] : [];
+}
+
+/**
+ * Strictly parses an interactive web session `Set-Cookie` header emitted by
+ * `POST /auth/desktop/token`, rejecting missing `HttpOnly`/`Secure`/`Path=/`,
+ * any `Domain` attribute (host-only enforcement), expired cookies, or wrong
+ * cookie names for the target origin.
+ */
+function parseDesktopWebSessionCookie(
+  headers: Headers,
+  instanceOrigin: string,
+  allowDevHttp: boolean,
+): DesktopWebSessionCookie | undefined {
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(instanceOrigin);
+  } catch {
+    return undefined;
+  }
+
+  let expectedName: "__Host-oa_session" | "oa_session";
+  if (parsedOrigin.protocol === "https:") {
+    expectedName = "__Host-oa_session";
+  } else if (
+    allowDevHttp &&
+    parsedOrigin.protocol === "http:" &&
+    isLoopbackHost(parsedOrigin.hostname)
+  ) {
+    expectedName = "oa_session";
+  } else {
+    return undefined;
+  }
+
+  for (const rawHeader of getSetCookieHeaders(headers)) {
+    const parts = rawHeader.split(";").map((part) => part.trim());
+    const first = parts[0] ?? "";
+    const eqIdx = first.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const name = first.slice(0, eqIdx).trim();
+    const value = first.slice(eqIdx + 1).trim();
+    if (name !== expectedName) continue;
+    if (
+      !value ||
+      value.length > MAX_COOKIE_VALUE_LENGTH ||
+      CONTROL_CHAR_RE.test(value)
+    ) {
+      continue;
+    }
+
+    let httpOnly = false;
+    let secure = false;
+    let path: string | undefined;
+    let hasDomain = false;
+    let sameSite: DesktopWebSessionCookie["sameSite"] = "lax";
+    let maxAgeSeconds: number | undefined;
+    let invalidAttr = false;
+
+    for (const attr of parts.slice(1)) {
+      if (!attr) continue;
+      const attrEq = attr.indexOf("=");
+      const attrName = (attrEq >= 0 ? attr.slice(0, attrEq) : attr)
+        .trim()
+        .toLowerCase();
+      const attrVal = attrEq >= 0 ? attr.slice(attrEq + 1).trim() : "";
+
+      if (attrName === "httponly") {
+        httpOnly = true;
+      } else if (attrName === "secure") {
+        secure = true;
+      } else if (attrName === "domain") {
+        hasDomain = true;
+      } else if (attrName === "path") {
+        path = attrVal;
+      } else if (attrName === "samesite") {
+        const lower = attrVal.toLowerCase();
+        if (lower === "lax") sameSite = "lax";
+        else if (lower === "strict") sameSite = "strict";
+        else if (lower === "none") sameSite = "no_restriction";
+        else invalidAttr = true;
+      } else if (attrName === "max-age") {
+        if (!INTEGER_RE.test(attrVal)) {
+          invalidAttr = true;
+        } else {
+          const seconds = Number(attrVal);
+          if (!Number.isSafeInteger(seconds) || seconds <= 0) {
+            invalidAttr = true;
+          } else {
+            maxAgeSeconds = seconds;
+          }
+        }
+      }
+    }
+
+    if (invalidAttr || hasDomain || !httpOnly || path !== "/") continue;
+    if (expectedName === "__Host-oa_session" && !secure) continue;
+    if (sameSite === "no_restriction" && !secure) continue;
+
+    return {
+      name: expectedName,
+      value,
+      path: "/",
+      httpOnly: true,
+      secure,
+      sameSite,
+      ...(maxAgeSeconds !== undefined ? { maxAgeSeconds } : {}),
+    };
+  }
+
+  return undefined;
+}
 
 /**
  * Exchanges a single-use OAuth authorization code + PKCE `codeVerifier` for a real desktop
@@ -318,6 +460,7 @@ export async function exchangeDesktopAuthCode(
     code,
     code_verifier: codeVerifier,
     redirect_uri: redirectUri,
+    ...(opts.enrollMachine ? { bus_machine_label: "Desktop" } : {}),
   });
 
   const doFetch = opts.fetchFn ?? fetch;
@@ -357,8 +500,22 @@ export async function exchangeDesktopAuthCode(
     throw new Error("Desktop PKCE token exchange returned no session token");
   }
 
+  const webSessionCookie = parseDesktopWebSessionCookie(
+    res.headers,
+    normalizedOrigin,
+    opts.allowDevHttp === true,
+  );
+
   return {
     sessionToken: token,
+    ...(typeof obj.token_id === "string" &&
+    /^[1-9A-HJ-NP-Za-km-z]{16}$/.test(obj.token_id)
+      ? { tokenId: obj.token_id }
+      : {}),
+    ...(opts.enrollMachine && obj.bus_machine
+      ? { busMachine: obj.bus_machine }
+      : {}),
     instanceOrigin: normalizedOrigin,
+    ...(webSessionCookie ? { webSessionCookie } : {}),
   };
 }

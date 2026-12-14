@@ -1,6 +1,5 @@
 import {
   INBOX_SEARCH_DEFAULT_LIMIT,
-  type InboxBulkBody,
   type InboxBulkResponse,
   InboxBulkResponseSchema,
   type InboxFacetKind,
@@ -16,23 +15,24 @@ import {
   type InboxSearchResponse,
   InboxSearchResponseSchema,
   type InboxSearchScope,
+  type InboxSearchSort,
+  parseInboxQuery,
   R,
 } from "@oa/shared";
 import {
-  keepPreviousData,
   useMutation,
   useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { inboxKey } from "../foryou/api";
 import { ApiClientError, api } from "./client";
-import { qk } from "./queries";
+import { beginTriage, type TriageInput } from "./inbox-optimistic";
 
 export type InboxSearchParams = {
   q: string;
   scope: InboxSearchScope;
   group: InboxSearchGroup;
+  sort?: InboxSearchSort;
   page: number;
   limit?: number;
   splitLiveAway?: boolean;
@@ -48,6 +48,8 @@ export const inboxSearchKeys = {
   all: ["inbox-search"] as const,
   lists: () => ["inbox-search", "list"] as const,
   search: (p: InboxSearchParams) => ["inbox-search", "list", p] as const,
+  pages: (p: Omit<InboxSearchParams, "page">) =>
+    ["inbox-search", "list", "pages", p] as const,
   allFacets: () => ["inbox-search", "facets"] as const,
   facets: (p: InboxFacetsParams) => ["inbox-search", "facets", p] as const,
   filters: () => ["inbox-search", "filters"] as const,
@@ -58,6 +60,7 @@ export function buildInboxSearchUrl(params: InboxSearchParams): string {
   if (params.q) sp.set("q", params.q);
   sp.set("scope", params.scope);
   sp.set("group", params.group);
+  if (params.sort && params.sort !== "newest") sp.set("sort", params.sort);
   sp.set("page", String(params.page));
   sp.set("limit", String(params.limit ?? INBOX_SEARCH_DEFAULT_LIMIT));
   if (params.splitLiveAway !== undefined) {
@@ -84,7 +87,13 @@ export function useInboxSearch(params: InboxSearchParams, enabled: boolean) {
     queryFn: ({ signal }) =>
       api.get(buildInboxSearchUrl(params), InboxSearchResponseSchema, signal),
     enabled,
-    placeholderData: keepPreviousData,
+    // Preserve page transitions, but never show Snoozed results under All or vice versa.
+    placeholderData: (previous) =>
+      previous?.scope === params.scope &&
+      previous.parsed.filters.is.includes("snoozed") ===
+        parseInboxQuery(params.q).filters.is.includes("snoozed")
+        ? previous
+        : undefined,
     staleTime: 10_000,
     retry: (count, err) =>
       !(err instanceof ApiClientError && err.status < 500) && count < 1,
@@ -242,14 +251,17 @@ export function useDeleteInboxFilter() {
  */
 export function useInboxBulkTriage() {
   const qc = useQueryClient();
-  return useMutation<InboxBulkResponse, unknown, InboxBulkBody>({
-    mutationFn: (body) =>
+  return useMutation<
+    InboxBulkResponse,
+    unknown,
+    TriageInput,
+    ReturnType<typeof beginTriage>
+  >({
+    mutationFn: ({ undoItems: _undoItems, ...body }) =>
       api.send("POST", R.inboxBulk, body, InboxBulkResponseSchema),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
-      void qc.invalidateQueries({ queryKey: inboxSearchKeys.allFacets() });
-      void qc.invalidateQueries({ queryKey: inboxKey });
-      void qc.invalidateQueries({ queryKey: qk.me, exact: true });
-    },
+    onMutate: (body) => beginTriage(qc, inboxSearchKeys.lists(), body),
+    onSuccess: (res, _body, ctx) => ctx.reconcile(res),
+    onError: (_error, _body, ctx) => ctx?.reconcile(),
+    onSettled: (_res, _error, _body, ctx) => ctx?.finish(),
   });
 }

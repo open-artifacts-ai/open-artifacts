@@ -62,6 +62,20 @@ export const StreamHealthSchema = z.strictObject({
 });
 export type StreamHealth = z.infer<typeof StreamHealthSchema>;
 
+/** Most streams the Settings list reports (one health call each). */
+export const STREAM_LIST_MAX = 50;
+
+/** One row of GET /api/v1/streams: a stream the caller holds a live key for. */
+export const StreamListItemSchema = z.strictObject({
+  name: StreamNameSchema,
+  /** Live write-only keys for this stream. */
+  keys: z.number().int().min(1),
+  /** Producer health; null when the stream hub could not be read. */
+  health: StreamHealthSchema.nullable(),
+});
+export type StreamListItem = z.infer<typeof StreamListItemSchema>;
+export const StreamListSchema = z.array(StreamListItemSchema);
+
 export const StreamHealthInputSchema = z.strictObject({
   stream: StreamNameSchema.describe(
     "Name of the live telemetry stream to inspect (lowercase alphanumeric, dots, dashes, underscores; 1-64 chars).",
@@ -83,3 +97,53 @@ export const StreamViewerWireSchema = z.union([
   }),
 ]);
 export type StreamViewerWire = z.infer<typeof StreamViewerWireSchema>;
+
+/**
+ * `oa-bus keys create --scope stream --name <stream>` (#3998 Slice 3b). A bus
+ * machine token may only open a pending request; a person approves it in a
+ * browser, and only then is the key minted. The machine token never mints.
+ */
+export const StreamKeyRequestInputSchema = z.strictObject({
+  stream: StreamNameSchema,
+  /** The key's label in Settings; the approver can change it. */
+  label: z.string().min(1).max(80).optional(),
+});
+export type StreamKeyRequestInput = z.infer<typeof StreamKeyRequestInputSchema>;
+
+export const StreamKeyRequestCreatedSchema = z.strictObject({
+  /** The polling secret: only the CLI holds it (the server keeps its hash). */
+  pollSecret: z.string(),
+  /** What the person compares with the terminal, e.g. "K7M4-9Q2P". */
+  userCode: z.string(),
+  /** The instance's own approval page for this request. */
+  approveUrl: z.string(),
+  /** ISO time the request lapses (about 10 minutes). */
+  expiresAt: z.string(),
+  /** Seconds to wait between polls. */
+  intervalSec: z.number().int().positive(),
+});
+export type StreamKeyRequestCreated = z.infer<
+  typeof StreamKeyRequestCreatedSchema
+>;
+
+export const StreamKeyPollInputSchema = z.strictObject({
+  pollSecret: z.string().min(16).max(128),
+});
+export type StreamKeyPollInput = z.infer<typeof StreamKeyPollInputSchema>;
+
+/** Poll answer. `key` is present exactly once, on the claim. */
+export const StreamKeyPollResultSchema = z.discriminatedUnion("status", [
+  z.strictObject({ status: z.literal("pending") }),
+  z.strictObject({
+    status: z.literal("approved"),
+    key: z.string(),
+    stream: StreamNameSchema,
+    keyId: z.string(),
+  }),
+  z.strictObject({ status: z.literal("denied") }),
+  z.strictObject({ status: z.literal("expired") }),
+  z.strictObject({ status: z.literal("failed"), reason: z.string() }),
+  /** The key was already handed over (a second claim gets nothing). */
+  z.strictObject({ status: z.literal("claimed") }),
+]);
+export type StreamKeyPollResult = z.infer<typeof StreamKeyPollResultSchema>;

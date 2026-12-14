@@ -2,17 +2,6 @@ import type { Format } from "@oa/shared";
 import { eq, type SQL, sql } from "drizzle-orm";
 import { artifacts } from "../db/schema.js";
 
-/** #3828: marks the chat column to be pinned in SQL (coalesce(chat, comments)). */
-export const PIN_CHAT = Symbol("pin-chat");
-/**
- * The pin itself, run in the same UPDATE as the comments change: only a chat
- * still unset on a page whose STORED comments are on (an on-to-off change)
- * takes its effective value (on). An off-to-off update leaves chat unset, so
- * it keeps following comments. SET reads the row's old values.
- */
-export const PIN_CHAT_SQL =
-  "chat = case when chat is null and comments = 1 then 1 else chat end";
-
 export const slidesFilterConditions = (
   format?: Format,
   slidesEnabled = true,

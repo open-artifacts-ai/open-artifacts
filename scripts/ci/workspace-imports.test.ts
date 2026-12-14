@@ -330,13 +330,26 @@ describe("test-affected.sh", () => {
       ls,
       "pnpm run test:prep",
       "pnpm exec vitest run",
-      "pnpm -r --if-present --filter ...[HEAD] --filter !@oa/server --filter !@oa/dashboard test",
+      "pnpm -r --if-present --filter ...[HEAD] --filter !@oa/server --filter !@oa/dashboard --filter !open-artifacts test",
     ]);
     // Only server + dashboard: rest-2 runs the root suite and no package.
     expect(runWith(["@oa/server", "@oa/dashboard"], "rest-2").log).toEqual([
       ls,
       "pnpm run test:prep",
       "pnpm exec vitest run",
+    ]);
+    // Non-workspace files (e.g. apps/ios/**) match the root package "open-artifacts";
+    // rest-2 must not invoke `pnpm -r test` on it (root `test` recurses unsharded).
+    expect(runWith(["open-artifacts"], "rest-2").log).toEqual([
+      ls,
+      "pnpm run test:prep",
+      "pnpm exec vitest run",
+    ]);
+    expect(runWith(["open-artifacts", "@oa/shared"], "rest-2").log).toEqual([
+      ls,
+      "pnpm run test:prep",
+      "pnpm exec vitest run",
+      "pnpm -r --if-present --filter ...[HEAD] --filter !@oa/server --filter !@oa/dashboard --filter !open-artifacts test",
     ]);
     // Only server + shared: rest-1 skips @oa/dashboard.
     expect(runWith(["@oa/server", "@oa/shared"], "rest-1").log).toEqual([ls]);

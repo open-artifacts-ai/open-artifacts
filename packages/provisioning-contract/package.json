@@ -34,6 +34,11 @@
       "import": "./dist/optouts.js",
       "default": "./dist/optouts.js"
     },
+    "./members": {
+      "types": "./dist/members.d.ts",
+      "import": "./dist/members.js",
+      "default": "./dist/members.js"
+    },
     "./alerts": {
       "types": "./dist/alerts.d.ts",
       "import": "./dist/alerts.js",

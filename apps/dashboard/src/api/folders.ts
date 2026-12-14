@@ -3,18 +3,24 @@ import {
   AccessChangePreviewSchema,
   type ArtifactSummary,
   ArtifactSummarySchema,
+  type AudienceFilter,
   type Folder,
+  type FolderChildren,
   FolderChildrenSchema,
+  type FolderDetail,
   FolderDetailSchema,
   FolderSchema,
   type FolderShareInput,
+  type Format,
   InheritedSharesSchema,
+  type ListSort,
   type MakeFolderInput,
   type MergeFolderInput,
   type MergeFolderResult,
   MergeFolderResultSchema,
   type MoveArtifactFolderInput,
   type MoveFolderInput,
+  type Page,
   PageSchema,
   R,
   type Share,
@@ -27,6 +33,7 @@ import {
 import {
   useInfiniteQuery,
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -34,9 +41,10 @@ import { useEffect, useRef } from "react";
 import { z } from "zod";
 import { hasAccessChanges } from "../folders/accessSummary";
 import { api } from "./client";
+import { mapMatching, mapPages, useOptimisticMutation } from "./optimistic";
 import { qk } from "./queries";
 import { shouldRetry } from "./queryClient";
-import { useFlag } from "./useFlag";
+import { useFlagState } from "./useFlag";
 
 const FolderPageSchema = PageSchema(FolderSchema);
 const TrashFolderResultSchema = z.object({ pages: z.number().int() });
@@ -71,6 +79,8 @@ export const fk = {
   detail: (id: string) => ["folders", "detail", id] as const,
   childrenAll: ["folders", "children"] as const,
   children: (id: string) => ["folders", "children", id] as const,
+  /** #4329: all subfolders of a folder (every page), for the upload Folder picker. */
+  pickerChildren: (id: string) => ["folders", "picker", id] as const,
   shares: (id: string) => ["folders", "shares", id] as const,
   inheritedShares: (id: string) =>
     ["folders", "shares", id, "inherited"] as const,
@@ -101,7 +111,10 @@ const withQuery = (
  */
 function useFolderQueryGate() {
   const qc = useQueryClient();
-  const foldersEnabled = useFlag("folders.enabled");
+  // No folder request until /me says on, and none on 401/error: the flag's
+  // compiled default is on (GA), so useFlag's pre-/me fallback would fire
+  // folder calls on a kill-switched install before /me lands.
+  const foldersEnabled = useFlagState("folders.enabled") === true;
   const foldersEnabledRef = useRef(foldersEnabled);
   foldersEnabledRef.current = foldersEnabled;
   const prevFoldersEnabledRef = useRef(foldersEnabled);
@@ -181,14 +194,38 @@ export function useFolder(
   });
 }
 
+/** #4382: folder children filter/sort params matching Library operator parity. */
+export type FolderChildrenOpts = {
+  enabled?: boolean;
+  limit?: number;
+  format?: Format;
+  audience?: AudienceFilter;
+  agent?: string;
+  sort?: ListSort;
+  asks?: "for_me";
+};
+
 /** Direct children of a folder (subfolders then pages). */
 export function useFolderChildren(
   id: string | undefined,
-  opts: { enabled?: boolean; limit?: number } = {},
+  opts: FolderChildrenOpts = {},
 ) {
   const { foldersEnabled, retry, guard } = useFolderQueryGate();
   const enabled = foldersEnabled && Boolean(id) && (opts.enabled ?? true);
-  const queryKey = fk.children(id ?? "");
+  // #4382: filters, sort and asks each partition the cache under the children prefix.
+  const hasFilter = Boolean(
+    opts.format || opts.audience || opts.agent || opts.sort || opts.asks,
+  );
+  const filterKey = [
+    opts.format ?? "",
+    opts.audience ?? "",
+    opts.agent ?? "",
+    opts.sort ?? "",
+    opts.asks ?? "",
+  ].join("|");
+  const queryKey = hasFilter
+    ? [...fk.children(id ?? ""), filterKey]
+    : fk.children(id ?? "");
   return useInfiniteQuery({
     enabled,
     retry,
@@ -200,6 +237,11 @@ export function useFolderChildren(
           withQuery(R.folderChildren(id as string), {
             cursor: pageParam,
             limit: opts.limit ?? 100,
+            format: opts.format,
+            audience: opts.audience,
+            agent: opts.agent,
+            sort: opts.sort,
+            asks: opts.asks,
           }),
           FolderChildrenSchema,
           signal,
@@ -207,6 +249,122 @@ export function useFolderChildren(
       ),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
+}
+
+/** One row of the upload dialog's Folder picker (#4329). */
+export type FolderPickerOption = {
+  id: string;
+  name: string;
+  /** 0 for a top-level folder. */
+  indent: number;
+  /** "Parent / Child" names from the top, for the row's tooltip. */
+  path: string;
+};
+
+/** Folders the picker expands; past this, deeper folders are not listed. */
+export const FOLDER_PICKER_MAX = 200;
+
+/** Children per request when listing a folder's subfolders. */
+const PICKER_CHILDREN_PAGE = 100;
+
+/**
+ * #4329: every non-sealed folder of a space, depth first (each folder followed
+ * by its subfolders, by name), for the upload dialog's Folder picker. Built
+ * from the top-level list and each folder's children, as they arrive; a sealed
+ * Memory folder takes no uploads, so it and what is under it are left out.
+ * `pending` is the top-level list's state: children fill in after it.
+ */
+export function useFolderPickerOptions(
+  spaceId: string | undefined,
+  opts: { enabled?: boolean } = {},
+) {
+  const qc = useQueryClient();
+  const { foldersEnabled, retry, guard } = useFolderQueryGate();
+  const enabled = foldersEnabled && (opts.enabled ?? true);
+  const topQ = useTopFolders(spaceId, { enabled });
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = topQ;
+  useEffect(() => {
+    if (enabled && hasNextPage && !isFetchingNextPage) void fetchNextPage();
+  }, [enabled, hasNextPage, isFetchingNextPage, fetchNextPage]);
+
+  const live = (list: Folder[]) => list.filter((f) => f.kind !== "sealed");
+  const top = live(topQ.data?.pages.flatMap((p) => p.items) ?? []);
+  // Breadth first, so the cap cuts the deepest folders, not whole branches.
+  // Each answer re-renders this hook, which then queues the next level.
+  const kidsOf = new Map<string, Folder[]>();
+  const expand: string[] = [];
+  const queue = top.map((f) => f.id);
+  // A folder reached twice (a duplicate across pages) is expanded once.
+  const queued = new Set(queue);
+  while (queue.length > 0 && expand.length < FOLDER_PICKER_MAX) {
+    const id = queue.shift() as string;
+    expand.push(id);
+    const kids = qc.getQueryData<Folder[]>(fk.pickerChildren(id));
+    if (!kids) continue;
+    kidsOf.set(id, live(kids));
+    for (const k of live(kids)) {
+      if (queued.has(k.id)) continue;
+      queued.add(k.id);
+      queue.push(k.id);
+    }
+  }
+  const branches = useQueries({
+    queries: expand.map((id) => ({
+      enabled,
+      retry,
+      queryKey: fk.pickerChildren(id),
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        guard(async () => {
+          // Children come folders first, then pages. A page that is not
+          // all folders means the folders ran out: never page through the
+          // artifacts that follow.
+          const all: Folder[] = [];
+          let cursor: string | undefined;
+          for (;;) {
+            const page = await api.get(
+              withQuery(R.folderChildren(id), {
+                cursor,
+                limit: PICKER_CHILDREN_PAGE,
+              }),
+              FolderChildrenSchema,
+              signal,
+            );
+            all.push(...page.folders);
+            const moreFolders =
+              page.folders.length === PICKER_CHILDREN_PAGE &&
+              page.items.length === 0;
+            cursor = page.nextCursor ?? undefined;
+            if (!cursor || !moreFolders) return all;
+          }
+        }),
+    })),
+  });
+
+  const options: FolderPickerOption[] = [];
+  const seen = new Set<string>();
+  const walk = (list: Folder[], indent: number, parent: string) => {
+    for (const f of list) {
+      if (seen.has(f.id)) continue;
+      seen.add(f.id);
+      const path = parent ? `${parent} / ${f.name}` : f.name;
+      options.push({ id: f.id, name: f.name, indent, path });
+      walk(kidsOf.get(f.id) ?? [], indent + 1, path);
+    }
+  };
+  walk(top, 0, "");
+
+  return {
+    options,
+    pending: enabled && topQ.isPending,
+    isError: topQ.isError,
+    // Preserve the existing picker contract. Project links need to distinguish
+    // a failed branch from a successfully loaded empty collection.
+    incomplete: branches.some((q) => !q.data && q.isError),
+    retryMissing: () => {
+      if (topQ.isError) void topQ.refetch();
+      for (const q of branches) if (!q.data && q.isError) void q.refetch();
+    },
+  };
 }
 
 /** Direct shares on a folder. */
@@ -295,12 +453,53 @@ export function useCreateFolder() {
 
 /** Rename a folder. */
 export function useRenameFolder() {
-  const qc = useQueryClient();
-  return useMutation({
+  return useOptimisticMutation({
+    scope: "folder-names",
     mutationFn: ({ id, name }: { id: string; name: string }) =>
       api.send("PATCH", R.folder(id), { name }, FolderSchema),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: fk.all });
+    edit: (edit, { id, name }) => {
+      const matches = (item: { id: string }) => item.id === id;
+      const rename = (rows: Folder[], result?: Folder) =>
+        mapMatching(rows, matches, (row) => ({
+          ...row,
+          ...(result ?? { name }),
+        }));
+      edit<FolderDetail>(
+        ["folders", "detail"],
+        (folder, result) => {
+          const breadcrumb = mapMatching(folder.breadcrumb, matches, (row) => ({
+            ...row,
+            name: result?.name ?? name,
+          }));
+          if (!matches(folder) && breadcrumb === folder.breadcrumb)
+            return folder;
+          return {
+            ...folder,
+            ...(matches(folder) && (result ?? { name })),
+            breadcrumb,
+          };
+        },
+        true,
+      );
+      edit<{ pages: Page<Folder>[] } | Page<Folder>>(
+        ["folders", "top"],
+        (data, result) =>
+          mapPages<Page<Folder>>(data, (page) => {
+            const items = rename(page.items, result);
+            return items === page.items ? page : { ...page, items };
+          }),
+        true,
+      );
+      edit<{ pages: FolderChildren[] } | FolderChildren>(
+        fk.childrenAll,
+        (data, result) =>
+          mapPages<FolderChildren>(data, (page) => {
+            const folders = rename(page.folders, result);
+            return folders === page.folders ? page : { ...page, folders };
+          }),
+        true,
+      );
+      edit<Folder[]>(["folders", "picker"], rename, true);
     },
   });
 }
@@ -358,12 +557,21 @@ export function usePutFolderShare(folderId: string) {
 /** Remove a direct folder share. */
 export function useDeleteFolderShare(folderId: string) {
   const qc = useQueryClient();
-  return useMutation({
+  return useOptimisticMutation({
+    scope: `folder-shares:${folderId}`,
     mutationFn: (email: string) =>
       api.send("DELETE", R.folderShare(folderId, email), undefined),
+    edit: (edit, email) =>
+      edit<Share[]>(fk.shares(folderId), (rows) =>
+        rows.filter((s) => s.email !== email),
+      ),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: fk.shares(folderId) });
-      void qc.invalidateQueries({ queryKey: fk.all });
+      // Only direct shares are known locally. The server computes inherited access.
+      void qc.invalidateQueries({
+        queryKey: fk.all,
+        predicate: (q) =>
+          q.queryKey[1] !== "shares" || q.queryKey[3] === "inherited",
+      });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
     },

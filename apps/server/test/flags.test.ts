@@ -1,5 +1,5 @@
 // The Workers-safe runtime-flag evaluator (#3947): offline zero-fetch mode,
-// FLAG_OVERRIDES + FEATURES=page_chat, primary->secondary failover, malformed
+// FLAG_OVERRIDES, primary->secondary failover, malformed
 // and timeout fail-closed behaviour, the in-memory + edge cache with SWR, and
 // the /me payload (booleans only, no rule or secret leakage).
 import { env } from "cloudflare:workers";
@@ -24,9 +24,7 @@ import {
   resetFlagsMemoryCache,
   runtimeFlags,
 } from "../src/flags/index.js";
-import { publish } from "../src/services/artifacts.js";
-import { getUser } from "../src/services/users.js";
-import { api, fetchAndWait, login } from "./helpers.js";
+import { fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();
 
@@ -34,7 +32,6 @@ const E = (over: Record<string, unknown> = {}): Env =>
   ({
     ...(env as object),
     // Deterministic defaults; override the fields each test cares about.
-    FEATURES: undefined,
     QUONFIG_SDK_KEY: undefined,
     QUONFIG_ENV: undefined,
     FLAG_OVERRIDES: undefined,
@@ -52,10 +49,11 @@ const user = {
   email: "owner@example.com",
 };
 
+// A rollout flag (compiled default off), so "fails closed" reads as false.
 const snap = (folders: boolean): FlagSnapshot => ({
   configs: [
     {
-      key: "folders.enabled",
+      key: "agents.consolidated_view",
       type: "feature_flag",
       valueType: "bool",
       default: {
@@ -96,7 +94,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
     expect(out).toEqual({ ...DEFAULT_RUNTIME_FLAGS });
   });
 
-  it("applies FLAG_OVERRIDES and the legacy FEATURES=page_chat fallback", async () => {
+  it("applies FLAG_OVERRIDES", async () => {
     let calls = 0;
     const fetchImpl = (async () => {
       calls++;
@@ -104,8 +102,8 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
     }) as unknown as typeof fetch;
     const out = await runtimeFlags(
       E({
-        FLAG_OVERRIDES: "folders.enabled=true, comments.ask_cards_v2",
-        FEATURES: "page_chat",
+        // A GA kill-switch (=false) and a bare key that turns a rollout flag on.
+        FLAG_OVERRIDES: "folders.enabled=false, agents.consolidated_view",
       }),
       user,
       undefined,
@@ -115,56 +113,60 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
     expect(out).toEqual({
       "docs.enabled": false,
       "design.enabled": false,
+      "design.html_artboards": false,
       "slides.enabled": false,
       "slides.manual_edit": false,
-      "folders.enabled": true,
-      "comments.page_chat": true,
+      "folders.enabled": false,
       "comments.ask_cards_v2": true,
-      "agents.consolidated_view": false,
+      "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
-      "artifacts.pdf_export": false,
+      "artifacts.pdf_export": true,
       "artifacts.streams": false,
-      "asks.phase2": false,
+      "asks.phase2": true,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
-      "docs.suggesting_and_ask_bar": false,
-      "inbox.search_v2": false,
+      "docs.suggesting_and_ask_bar": true,
+      "inbox.search_v2": true,
       "artifacts.inline_edit": false,
-      "library.header_v2": false,
-      "library.dnd_context_menu": false,
+      "library.header_v2": true,
+      "library.dnd_context_menu": true,
       "memory.enabled": false,
       "analytics.mcp_tracking": false,
       "labs.early_access": false,
       "desktop.app": false,
       "desktop.local_sync": false,
+      "library.pins": false,
+      "artifacts.attachments": false,
+      "share.panel_v2": false,
+      "sharing.cross_instance": false,
+      "artifacts.relink_agent": false,
+      "docs.images": false,
+      "onboarding.inspiration_v1": false,
+      "artifacts.react_runtime": false,
+      "mobile.apns_push": false,
+      "viewer.top_nav_v2": false,
+      "app.command_palette": false,
+      "billing.referral_invites": false,
+      "inbox.swipe_snooze": false,
+      "folders.project_links": false,
+      "asks.undo_send": false,
+      "settings.theme_picker": false,
     });
   });
 });
 
 describe("finalizeFlags / offlineFlags", () => {
-  it("keeps FLAG_OVERRIDES above the evaluation and ORs in legacy page_chat", () => {
+  it("keeps FLAG_OVERRIDES above the evaluation", () => {
     const out = finalizeFlags(E({ FLAG_OVERRIDES: "folders.enabled=false" }), {
       ...DEFAULT_RUNTIME_FLAGS,
       "slides.enabled": false,
       "folders.enabled": true,
     });
     expect(out["folders.enabled"]).toBe(false);
-    expect(out["comments.page_chat"]).toBe(false);
   });
 
-  it("legacy FEATURES=page_chat turns comments.page_chat on even when overridden off", () => {
-    const out = finalizeFlags(
-      E({ FLAG_OVERRIDES: "comments.page_chat=false", FEATURES: "page_chat" }),
-      { ...DEFAULT_RUNTIME_FLAGS },
-    );
-    expect(out["comments.page_chat"]).toBe(true);
-  });
-
-  it("offlineFlags is the compiled defaults plus the env fallbacks", () => {
+  it("offlineFlags is the compiled defaults without overrides", () => {
     expect(offlineFlags(E({}))).toEqual({ ...DEFAULT_RUNTIME_FLAGS });
-    expect(
-      offlineFlags(E({ FEATURES: "page_chat" }))["comments.page_chat"],
-    ).toBe(true);
   });
 });
 
@@ -241,7 +243,6 @@ describe("online evaluation", () => {
       },
     );
     expect(out["folders.enabled"]).toBe(true);
-    expect(out["comments.page_chat"]).toBe(false);
   });
 
   it("uses meta.environment for environment rules when QUONFIG_ENV is unset", async () => {
@@ -291,7 +292,7 @@ describe("online evaluation", () => {
       "https://primary.quonfig.com/api/v2/configs",
       "https://secondary.quonfig.com/api/v2/configs",
     ]);
-    expect(out["folders.enabled"]).toBe(true);
+    expect(out["agents.consolidated_view"]).toBe(true);
   });
 
   it("fails closed to compiled defaults on malformed envelopes", async () => {
@@ -363,7 +364,7 @@ describe("caching and stale-while-revalidate", () => {
         now,
       },
     );
-    expect(out["folders.enabled"]).toBe(true);
+    expect(out["agents.consolidated_view"]).toBe(true);
     expect(calls).toBe(0);
   });
 
@@ -395,7 +396,7 @@ describe("caching and stale-while-revalidate", () => {
         now,
       },
     );
-    expect(first["folders.enabled"]).toBe(true);
+    expect(first["agents.consolidated_view"]).toBe(true);
     // The cold-path cache write is waitUntil'd too (#3948); await and clear it
     // so the stale-read step below sees only its own refresh.
     expect(pending.length).toBe(1);
@@ -416,7 +417,7 @@ describe("caching and stale-while-revalidate", () => {
       },
     );
     // The stale value is served immediately, and a refresh was scheduled.
-    expect(stale["folders.enabled"]).toBe(true);
+    expect(stale["agents.consolidated_view"]).toBe(true);
     expect(pending.length).toBe(1);
     await pending[0];
 
@@ -431,7 +432,7 @@ describe("caching and stale-while-revalidate", () => {
         now,
       },
     );
-    expect(fresh["folders.enabled"]).toBe(false);
+    expect(fresh["agents.consolidated_view"]).toBe(false);
   });
 
   it("allowStale: false serves fresh TTL cache, awaits refresh when expired, and fails closed if refresh fails", async () => {
@@ -462,7 +463,7 @@ describe("caching and stale-while-revalidate", () => {
       ctx,
       { fetchImpl, cache, now, allowStale: false },
     );
-    expect(first["folders.enabled"]).toBe(true);
+    expect(first["agents.consolidated_view"]).toBe(true);
     expect(calls).toBe(1);
     await Promise.all(pending.splice(0));
 
@@ -474,7 +475,7 @@ describe("caching and stale-while-revalidate", () => {
       ctx,
       { fetchImpl, cache, now, allowStale: false },
     );
-    expect(withinTtl["folders.enabled"]).toBe(true);
+    expect(withinTtl["agents.consolidated_view"]).toBe(true);
     expect(calls).toBe(1);
 
     // Past TTL and upstream flipped to false: MUST await refresh and NEVER serve stale true.
@@ -486,7 +487,7 @@ describe("caching and stale-while-revalidate", () => {
       ctx,
       { fetchImpl, cache, now, allowStale: false },
     );
-    expect(afterFlip["folders.enabled"]).toBe(false);
+    expect(afterFlip["agents.consolidated_view"]).toBe(false);
     expect(calls).toBe(2);
     await Promise.all(pending.splice(0));
 
@@ -499,7 +500,7 @@ describe("caching and stale-while-revalidate", () => {
       ctx,
       { fetchImpl, cache: fakeCache(), now, allowStale: false },
     );
-    expect(seeded["folders.enabled"]).toBe(true);
+    expect(seeded["agents.consolidated_view"]).toBe(true);
     await Promise.all(pending.splice(0));
 
     t = 65_000;
@@ -510,7 +511,7 @@ describe("caching and stale-while-revalidate", () => {
       ctx,
       { fetchImpl, cache: fakeCache(), now, allowStale: false },
     );
-    expect(failClosed["folders.enabled"]).toBe(false);
+    expect(failClosed["agents.consolidated_view"]).toBe(false);
   });
 
   it("cachedRuntimeFlags never fetches over HTTP on cold or expired caches and serves fresh memory/edge cache", async () => {
@@ -556,7 +557,7 @@ describe("caching and stale-while-revalidate", () => {
         user,
         { cache, now },
       );
-      expect(fromEdge["folders.enabled"]).toBe(true);
+      expect(fromEdge["agents.consolidated_view"]).toBe(true);
       expect(fetchSpy).not.toHaveBeenCalled();
 
       // Within TTL -> served from memory cache even with an empty edge cache.
@@ -566,7 +567,7 @@ describe("caching and stale-while-revalidate", () => {
         user,
         { cache: fakeCache(), now },
       );
-      expect(fromMem["folders.enabled"]).toBe(true);
+      expect(fromMem["agents.consolidated_view"]).toBe(true);
       expect(fetchSpy).not.toHaveBeenCalled();
 
       // Past 30s TTL -> fails closed to offlineFlags with zero fetches (no SWR).
@@ -576,7 +577,7 @@ describe("caching and stale-while-revalidate", () => {
         user,
         { cache, now },
       );
-      expect(expired["folders.enabled"]).toBe(false);
+      expect(expired["agents.consolidated_view"]).toBe(false);
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
@@ -640,14 +641,14 @@ describe("cache key isolation (#3948)", () => {
       undefined,
       { fetchImpl, cache },
     );
-    expect(a["folders.enabled"]).toBe(true);
+    expect(a["agents.consolidated_view"]).toBe(true);
     const b = await runtimeFlags(
       E({ QUONFIG_SDK_KEY: keyB }),
       user,
       undefined,
       { fetchImpl, cache },
     );
-    expect(b["folders.enabled"]).toBe(false);
+    expect(b["agents.consolidated_view"]).toBe(false);
     // Back to A: still its own snapshot, no collision with B.
     const a2 = await runtimeFlags(
       E({ QUONFIG_SDK_KEY: keyA }),
@@ -655,45 +656,7 @@ describe("cache key isolation (#3948)", () => {
       undefined,
       { fetchImpl, cache },
     );
-    expect(a2["folders.enabled"]).toBe(true);
-  });
-});
-
-describe("comments.page_chat single source of truth (#3948)", () => {
-  it("FLAG_OVERRIDES enables /api/v1/me and the chat route without FEATURES", async () => {
-    const { cookie, userId } = await login("pagechat@example.com", "owner");
-    const member = await getUser(env, userId);
-    if (!member) throw new Error("no user");
-    const page = await publish(
-      env,
-      member as never,
-      {
-        title: "page chat",
-        format: "html",
-        content: "<p>x</p>",
-        comments: true,
-      } as never,
-      null,
-      undefined,
-      "create",
-    );
-    const e = E({
-      ENVIRONMENT: "dev",
-      FEATURES: undefined,
-      FLAG_OVERRIDES: "comments.page_chat=true",
-    });
-    const me = await fetchAndWait(
-      app,
-      new Request(`http://app.localhost${R.me}`, {
-        headers: { "x-oa-request": "1", cookie },
-      }),
-      e,
-    );
-    expect(me.status).toBe(200);
-    const body = (await me.json()) as { flags: Record<string, boolean> };
-    expect(body.flags["comments.page_chat"]).toBe(true);
-    const chat = await api(app, R.chat(page.id), cookie, { method: "GET" }, e);
-    expect(chat.status).toBe(200);
+    expect(a2["agents.consolidated_view"]).toBe(true);
   });
 });
 
@@ -707,8 +670,7 @@ describe("GET /api/v1/me flags payload", () => {
       }),
       E({
         ENVIRONMENT: "dev",
-        FEATURES: "page_chat",
-        FLAG_OVERRIDES: "folders.enabled",
+        FLAG_OVERRIDES: "agents.consolidated_view, comments.ask_cards_v2=false",
       }),
     );
     expect(r.status).toBe(200);
@@ -717,28 +679,44 @@ describe("GET /api/v1/me flags payload", () => {
     expect(me.flags).toEqual({
       "docs.enabled": false,
       "design.enabled": false,
+      "design.html_artboards": false,
       "slides.enabled": false,
       "slides.manual_edit": false,
       "folders.enabled": true,
-      "comments.page_chat": true,
       "comments.ask_cards_v2": false,
-      "agents.consolidated_view": false,
+      "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
-      "artifacts.pdf_export": false,
+      "artifacts.pdf_export": true,
       "artifacts.streams": false,
-      "asks.phase2": false,
+      "asks.phase2": true,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
-      "docs.suggesting_and_ask_bar": false,
-      "inbox.search_v2": false,
+      "docs.suggesting_and_ask_bar": true,
+      "inbox.search_v2": true,
       "artifacts.inline_edit": false,
-      "library.header_v2": false,
-      "library.dnd_context_menu": false,
+      "library.header_v2": true,
+      "library.dnd_context_menu": true,
       "memory.enabled": false,
       "analytics.mcp_tracking": false,
       "labs.early_access": false,
       "desktop.app": false,
       "desktop.local_sync": false,
+      "library.pins": false,
+      "artifacts.attachments": false,
+      "share.panel_v2": false,
+      "sharing.cross_instance": false,
+      "artifacts.relink_agent": false,
+      "docs.images": false,
+      "onboarding.inspiration_v1": false,
+      "artifacts.react_runtime": false,
+      "mobile.apns_push": false,
+      "viewer.top_nav_v2": false,
+      "app.command_palette": false,
+      "billing.referral_invites": false,
+      "inbox.swipe_snooze": false,
+      "folders.project_links": false,
+      "asks.undo_send": false,
+      "settings.theme_picker": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());
@@ -757,7 +735,7 @@ describe("evaluateSnapshot reachability", () => {
       undefined,
       buildFlagContexts(E({}), user),
     );
-    expect(flags["folders.enabled"]).toBe(true);
+    expect(flags["agents.consolidated_view"]).toBe(true);
     expect(flags satisfies RuntimeFlags).toBeTruthy();
   });
 });

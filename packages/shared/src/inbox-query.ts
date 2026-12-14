@@ -51,6 +51,7 @@ export const INBOX_QUERY_QUALIFIERS = [
   "agent",
   "page",
   "folder",
+  "project",
   "updated",
   "before",
   "after",
@@ -68,6 +69,10 @@ const QUALIFIER_ALIASES: Readonly<Record<string, InboxQueryQualifier>> = {
   page: "page",
   artifact: "page",
   folder: "folder",
+  project: "project",
+  ns: "project",
+  namespace: "project",
+  repo: "project",
   updated: "updated",
   before: "before",
   after: "after",
@@ -195,6 +200,8 @@ export const ParsedInboxFiltersSchema = z.object({
   notPage: z.array(z.string()),
   folder: z.array(z.string()),
   notFolder: z.array(z.string()),
+  project: z.array(z.string()),
+  notProject: z.array(z.string()),
   updated: z.array(InboxDateFilterSchema),
   notUpdated: z.array(InboxDateFilterSchema),
   before: z.array(InboxDateValueSchema),
@@ -680,6 +687,8 @@ function emptyFilters(): ParsedInboxFilters {
     notPage: [],
     folder: [],
     notFolder: [],
+    project: [],
+    notProject: [],
     updated: [],
     notUpdated: [],
     before: [],
@@ -863,6 +872,18 @@ export function parseInboxQuery(input: string): ParsedInboxQuery {
           });
           break;
         }
+        case "project": {
+          if (rt.negated) filters.notProject.push(trimmedVal);
+          else filters.project.push(trimmedVal);
+          tokens.push({
+            kind: "qualifier",
+            qualifier: "project",
+            value: trimmedVal,
+            negated: rt.negated,
+            raw: rt.raw,
+          });
+          break;
+        }
         case "updated": {
           const df = parseDateFilter(trimmedVal);
           if (!df) {
@@ -967,7 +988,21 @@ export type InboxSearchScope = z.infer<typeof InboxSearchScopeSchema>;
 export const InboxSearchGroupSchema = z.enum(["date", "page"]);
 export type InboxSearchGroup = z.infer<typeof InboxSearchGroupSchema>;
 
-export const InboxFacetKindSchema = z.enum(["page", "folder", "from"]);
+export const INBOX_SEARCH_SORT_VALUES = [
+  "newest",
+  "oldest",
+  "priority",
+  "unread",
+] as const;
+export const InboxSearchSortSchema = z.enum(INBOX_SEARCH_SORT_VALUES);
+export type InboxSearchSort = z.infer<typeof InboxSearchSortSchema>;
+
+export const InboxFacetKindSchema = z.enum([
+  "page",
+  "folder",
+  "from",
+  "project",
+]);
 export type InboxFacetKind = z.infer<typeof InboxFacetKindSchema>;
 
 const QueryInt = (fallback: number, min: number, max: number) =>
@@ -987,6 +1022,7 @@ export const InboxSearchQuerySchema = z.object({
   q: z.string().default(""),
   scope: InboxSearchScopeSchema.default("all"),
   group: InboxSearchGroupSchema.default("date"),
+  sort: InboxSearchSortSchema.default("newest"),
   page: QueryInt(1, 1, INBOX_SEARCH_MAX_PAGE),
   limit: QueryInt(INBOX_SEARCH_DEFAULT_LIMIT, 1, INBOX_SEARCH_MAX_LIMIT),
   splitLiveAway: QueryOptionalBool,
@@ -1021,10 +1057,25 @@ export type InboxSearchDecisionMeta = z.infer<
   typeof InboxSearchDecisionMetaSchema
 >;
 
+export const InboxSearchProjectRefSchema = z.object({
+  namespace: z.string(),
+  label: z.string(),
+});
+export type InboxSearchProjectRef = z.infer<typeof InboxSearchProjectRefSchema>;
+
 export const InboxSearchItemSchema = InboxItemSchema.safeExtend({
   scope: z.enum(["needs_you", "updates", "decisions"]),
   folder: InboxSearchFolderRefSchema.nullable(),
+  project: InboxSearchProjectRefSchema.nullable(),
   snoozed: z.boolean(),
+  snoozedUntil: z.string().nullable().optional(),
+  canWithdraw: z.boolean().optional(),
+  withdrawTarget: z
+    .object({
+      threadId: z.string(),
+      commentId: z.string(),
+    })
+    .optional(),
   agentState: z.enum(["live", "away"]).nullable(),
   agentHarness: z.string().nullable(),
   liveBucket: z.enum(["live", "away"]).optional(),
@@ -1060,6 +1111,7 @@ export const InboxSearchResponseSchema = z.object({
   hasMore: z.boolean(),
   scope: InboxSearchScopeSchema,
   group: InboxSearchGroupSchema,
+  sort: InboxSearchSortSchema.optional(),
   parsed: ParsedInboxQuerySchema,
   splitLiveAway: InboxSplitLiveAwaySchema.optional(),
 });
@@ -1071,6 +1123,10 @@ export const InboxFacetItemSchema = z.object({
   count: z.number().int().min(1),
   id: z.string().optional(),
   actorKind: CommentAuthorSchema.shape.kind.optional(),
+  /** #4358: `page` facets only. Folder name of the page, or null when unfiled. */
+  folder: z.string().nullable().optional(),
+  /** #4358: `page` facets only. Newest matching item's timestamp on the page. */
+  latestAt: z.string().optional(),
 });
 export type InboxFacetItem = z.infer<typeof InboxFacetItemSchema>;
 
@@ -1078,5 +1134,7 @@ export const InboxFacetsResponseSchema = z.object({
   kind: InboxFacetKindSchema,
   q: z.string(),
   facets: z.array(InboxFacetItemSchema).max(INBOX_FACETS_LIMIT),
+  /** #4358: `page` facets only. Distinct pages in scope before the needle filter. */
+  indexed: z.number().int().min(0).optional(),
 });
 export type InboxFacetsResponse = z.infer<typeof InboxFacetsResponseSchema>;

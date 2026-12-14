@@ -3,6 +3,8 @@ import {
   and,
   desc,
   eq,
+  gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -19,9 +21,13 @@ import {
   inboxLater,
   shares,
   spaces,
+  versions,
 } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { logWarn } from "../log.js";
+import type { StoredActor } from "../runtime/comments-store.js";
+import { pushOn } from "../services/web-push.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
@@ -54,7 +60,11 @@ export type InboxSearchUpdateRow = {
 };
 
 type UserCaller = Extract<RequestCaller, { kind: "user" }>;
-type ReadOpts = { excludeMemory?: boolean };
+type ReadOpts = {
+  excludeMemory?: boolean;
+  /** Unread rows only (the Updates tab's default view, #4550). */
+  unreadOnly?: boolean;
+};
 
 /**
  * ACL-scoped update rows for `who` (up to MAX_SEARCH_UPDATES, newest first),
@@ -95,7 +105,8 @@ export async function readInboxUpdateRows(
         listFilterSql(who, "all"),
         opts?.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
-        eq(inboxItems.level, "update"),
+        or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
+        opts?.unreadOnly ? isNull(inboxItems.readAt) : undefined,
         isNull(artifacts.deletedAt),
         inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
       ),
@@ -103,58 +114,6 @@ export async function readInboxUpdateRows(
     .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
     .limit(MAX_SEARCH_UPDATES);
   return rows as InboxSearchUpdateRow[];
-}
-
-export type InboxMentionRef = {
-  id: string;
-  artifactId: string;
-  threadId: string | null;
-  commentId: string | null;
-  agentName: string | null;
-};
-
-/**
- * Looks up `(artifactId, threadId, commentId, agentName)` for specific
- * `needs_you` mention items owned by `who`, so guest/read-capped inbox search
- * can project them through the comment view (`guest: true`) instead of falling
- * back to lossy text redaction.
- */
-export async function readInboxMentionRefs(
-  env: Env,
-  who: UserCaller,
-  itemIds: readonly string[],
-): Promise<Map<string, InboxMentionRef>> {
-  requestCallerOf(who);
-  const out = new Map<string, InboxMentionRef>();
-  const unique = [...new Set(itemIds)];
-  if (unique.length === 0) return out;
-
-  const rows = await pageDb(env)
-    .select({
-      id: inboxItems.id,
-      artifactId: inboxItems.artifactId,
-      threadId: inboxItems.threadId,
-      commentId: inboxItems.commentId,
-      agentName: inboxItems.agentName,
-    })
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(shares, callerShareOn(who))
-    .where(
-      and(
-        commentsReadableSql(who),
-        eq(artifacts.comments, 1),
-        listFilterSql(who, "all"),
-        eq(inboxItems.userId, who.user.id),
-        isNull(artifacts.deletedAt),
-        sql`${inboxItems.id} in (select value from json_each(${JSON.stringify(unique)}))`,
-      ),
-    );
-  for (const r of rows) {
-    out.set(r.id, r as InboxMentionRef);
-  }
-  return out;
 }
 
 /**
@@ -219,6 +178,212 @@ export async function readVisibleFoldersForPages(
     if (refs) out.set(pf.artifactId, refs);
   }
   return out;
+}
+
+export type InboxProjectRef = { namespace: string; label: string };
+
+/**
+ * #4264 / #4593: batch-read project namespace for a set of artifact IDs.
+ * Priority: the artifact's explicit linked agent identity (#4286 relink),
+ * then the newest version that carries a non-null agent identity (the bus
+ * session that proved the publish). Returns artifactId → {namespace, label}
+ * where label is the short basename of the namespace (last segment after `/`).
+ */
+export async function readProjectsForPages(
+  env: Env,
+  who: UserCaller,
+  artifactIds: readonly string[],
+): Promise<Map<string, InboxProjectRef>> {
+  requestCallerOf(who);
+  const unique = [...new Set(artifactIds)];
+  if (unique.length === 0) return new Map();
+  const db = pageDb(env);
+  const rows = await db
+    .select({
+      id: artifacts.id,
+      linked: artifacts.linkedAgentIdentity,
+      latest: sql<string | null>`(
+        select ${versions.agentIdentity} from ${versions}
+        where ${versions.artifactId} = ${artifacts.id}
+          and ${versions.agentIdentity} is not null
+        order by ${versions.version} desc limit 1
+      )`,
+    })
+    .from(artifacts)
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        sql`${artifacts.id} in (select value from json_each(${JSON.stringify(unique)}))`,
+        readableSql(who),
+        isNull(artifacts.deletedAt),
+      ),
+    );
+  const out = new Map<string, InboxProjectRef>();
+  for (const row of rows) {
+    const ref = projectRefOf(row.linked) ?? projectRefOf(row.latest);
+    if (ref) out.set(row.id, ref);
+  }
+  return out;
+}
+
+function projectRefOf(json: string | null): InboxProjectRef | null {
+  if (!json) return null;
+  try {
+    return inboxProjectRef(JSON.parse(json)?.namespace);
+  } catch {
+    return null;
+  }
+}
+
+export function inboxProjectRef(namespace: unknown): InboxProjectRef | null {
+  if (typeof namespace !== "string" || !namespace.trim()) return null;
+  const label = namespace.slice(namespace.lastIndexOf("/") + 1);
+  return label ? { namespace, label } : null;
+}
+
+/**
+ * #4600: a decided item's actor is the answerer. Read the original asker
+ * for both open and decided asks in one batch, scoped to the recipient and
+ * the exact (page, comment) pair. A teammate's bus project stays private.
+ */
+export async function readInboxAskAgents(
+  env: Env,
+  who: UserCaller,
+  asks: readonly [string, string][],
+  opts?: ReadOpts,
+) {
+  requestCallerOf(who);
+  const out = new Map<string, { identityId: string; namespace?: string }>();
+  if (!asks.length) return out;
+  const rows = await pageDb(env)
+    .select({
+      artifactId: artifactAsks.artifactId,
+      commentId: artifactAsks.commentId,
+      asker: artifactAsks.asker,
+    })
+    .from(artifactAsks)
+    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        sql`(${artifactAsks.artifactId}, ${artifactAsks.commentId}) in
+        (select json_extract(value, '$[0]'), json_extract(value, '$[1]') from json_each(${JSON.stringify(asks)}))`,
+        eq(artifactAsks.addressee, who.user.id),
+        sql`json_valid(${artifactAsks.asker})`,
+        eq(artifacts.comments, 1),
+        isNull(artifacts.deletedAt),
+        commentsReadableSql(who),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+      ),
+    );
+  for (const row of rows) {
+    if (!row.asker) continue;
+    const actor = JSON.parse(row.asker) as StoredActor;
+    if (
+      actor?.kind === "user" &&
+      actor.ref === who.user.id &&
+      actor.agent?.identity?.identityId
+    )
+      out.set(`${row.artifactId}:${row.commentId}`, actor.agent.identity);
+  }
+  return out;
+}
+
+/**
+ * #4420: count of open asks addressed to the user, excluding snoozed/later,
+ * matching needsYou semantics for the Decisions badge.
+ */
+export async function countOpenDecisionsForUser(
+  env: Env,
+  who: UserCaller,
+  opts?: ReadOpts,
+): Promise<number> {
+  requestCallerOf(who);
+  const now = Date.now();
+  const r = await pageDb(env)
+    .select({ n: sql<number>`count(distinct ${artifactAsks.commentId})` })
+    .from(artifactAsks)
+    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+    .where(
+      and(
+        listFilterSql(who, "all", false, undefined, undefined, true),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+        eq(artifactAsks.addressee, who.user.id),
+        eq(artifactAsks.open, 1),
+        sql`${artifacts.deletedAt} is null and ${artifacts.comments} = 1`,
+        sql`${artifactAsks.question} is not null and ${artifactAsks.asker} is not null and ${artifactAsks.askedAt} is not null`,
+        sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${now})`,
+      ),
+    );
+  return r[0]?.n ?? 0;
+}
+
+/** The unique (user, item) join partitions asks before either list is capped. */
+export async function readInboxAskRows(
+  env: Env,
+  who: UserCaller,
+  now: number,
+  limit: number,
+  opts?: ReadOpts & { activeOnly?: boolean },
+) {
+  requestCallerOf(who);
+  const query = (snoozed: boolean) =>
+    pageDb(env)
+      .select({
+        artifactId: artifactAsks.artifactId,
+        title: artifacts.title,
+        threadId: artifactAsks.threadId,
+        commentId: artifactAsks.commentId,
+        question: artifactAsks.question,
+        asker: artifactAsks.asker,
+        askedAt: artifactAsks.askedAt,
+        confirm: artifactAsks.confirm,
+        until: inboxLater.until,
+      })
+      .from(artifactAsks)
+      .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+      .leftJoin(
+        inboxLater,
+        and(
+          eq(inboxLater.userId, who.user.id),
+          eq(inboxLater.itemId, sql`'ask:' || ${artifactAsks.commentId}`),
+        ),
+      )
+      .where(
+        and(
+          listFilterSql(who, "all", false, undefined, undefined, true),
+          opts?.excludeMemory ? notSealedPageSql() : undefined,
+          eq(artifactAsks.addressee, who.user.id),
+          eq(artifactAsks.open, 1),
+          isNull(artifacts.deletedAt),
+          eq(artifacts.comments, 1),
+          isNotNull(artifactAsks.question),
+          isNotNull(artifactAsks.asker),
+          isNotNull(artifactAsks.askedAt),
+          snoozed
+            ? gt(inboxLater.until, now)
+            : or(isNull(inboxLater.until), lte(inboxLater.until, now)),
+        ),
+      )
+      .orderBy(
+        ...(snoozed
+          ? [inboxLater.until]
+          : [
+              desc(isNotNull(inboxLater.until)),
+              sql`case when ${artifactAsks.confirm} = 1 then 0 else 1 end`,
+            ]),
+        artifactAsks.askedAt,
+        artifactAsks.commentId,
+      )
+      // Keep the existing active lookahead for live waiting agents.
+      .limit(snoozed ? limit : limit * 2);
+  const [active, later] = await Promise.all([
+    query(false),
+    opts?.activeOnly ? [] : query(true),
+  ]);
+  return [...active, ...later];
 }
 
 export type InboxDecisionActorHint = {
@@ -634,7 +799,7 @@ export async function readInboxBulkTargetsByArtifact(
               isNotNull(artifactAsks.asker),
               isNotNull(artifactAsks.askedAt),
               opts.action === "snooze"
-                ? sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId})`
+                ? sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${nowMs})`
                 : undefined,
               isMuteAgent
                 ? sql`json_valid(${artifactAsks.asker}) and json_type(${artifactAsks.asker}, '$.agent.identity.identityId') = 'text' and length(json_extract(${artifactAsks.asker}, '$.agent.identity.identityId')) > 0 and not exists (select 1 from inbox_mutes m where m.user_id = ${who.user.id} and m.kind = 'agent' and m.target_id = json_extract(${artifactAsks.asker}, '$.agent.identity.identityId'))`
@@ -664,7 +829,7 @@ export async function readInboxBulkTargetsByArtifact(
               eq(heldRequests.receiverId, who.user.id),
               sql`(${heldRequests.quietUntil} is null or ${heldRequests.quietUntil} <= ${nowMs})`,
               sql`exists (select 1 from held_request_items hri where hri.request_id = ${heldRequests.id} and hri.state = 'held' and hri.expires_at > ${nowMs})`,
-              sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'request:' || ${heldRequests.id})`,
+              sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'request:' || ${heldRequests.id} and l.until > ${nowMs})`,
             ),
           )
           .orderBy(heldRequests.lastAt)
@@ -685,13 +850,7 @@ export async function readInboxBulkTargetsByArtifact(
           eq(inboxItems.userId, who.user.id),
           eq(inboxItems.artifactId, artifactId),
           ...(opts.action === "snooze"
-            ? canReadComments
-              ? [
-                  eq(inboxItems.level, "needs_you"),
-                  isNull(inboxItems.readAt),
-                  sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id})`,
-                ]
-              : [sql`0`]
+            ? [sql`0`]
             : [
                 canReadComments
                   ? inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])
@@ -704,15 +863,7 @@ export async function readInboxBulkTargetsByArtifact(
               ]),
         ),
       )
-      .orderBy(
-        ...(opts.action === "snooze"
-          ? [desc(inboxItems.createdAt), desc(inboxItems.id)]
-          : [
-              sql`case when exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id} and l.until > ${nowMs}) then 1 else 0 end asc`,
-              desc(inboxItems.createdAt),
-              desc(inboxItems.id),
-            ]),
-      )
+      .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
       .limit(limit),
   ]);
 
@@ -760,6 +911,48 @@ export async function readInboxBulkTargetsByArtifact(
   }
 
   return { readable: true, items };
+}
+
+/** One atomic D1 batch (at most INBOX_BULK_MAX_ITEMS), one wake-up alarm. */
+export async function recordInboxLaterKeys(
+  env: Env,
+  who: UserCaller,
+  keys: readonly string[],
+  until: number,
+  now: number,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<Set<string>> {
+  requestCallerOf(who);
+  const userId = who.user.id;
+  if (!keys.length) return new Set();
+  const insert = env.DB.prepare(
+    `insert into inbox_later (user_id, item_id, until, used, created_at) values (?, ?, ?, 1, ?)
+     on conflict(user_id, item_id) do update set
+       until = excluded.until, created_at = excluded.created_at, pushed_at = null`,
+  );
+  const results = await env.DB.batch(
+    keys.map((key) => insert.bind(userId, key, until, now)),
+  );
+  const changed = new Set(
+    keys.filter((_, i) => (results[i]?.meta.changes ?? 0) > 0),
+  );
+  if (changed.size && pushOn(env)) {
+    // A failed alarm must not report a committed write as a refusal.
+    const schedule = async () => {
+      try {
+        await env.ARTIFACT_RUNTIME.getByName(`push:${userId}`).pushEvent(
+          userId,
+          undefined,
+          until,
+        );
+      } catch (error) {
+        logWarn("inbox_later_push_failed", error);
+      }
+    };
+    if (ctx) ctx.waitUntil(schedule());
+    else await schedule();
+  }
+  return changed;
 }
 
 /**
@@ -846,7 +1039,7 @@ export async function readInboxUnreadUpdatesPage(
         listFilterSql(who, "all"),
         opts?.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
-        eq(inboxItems.level, "update"),
+        or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
         isNull(inboxItems.readAt),
         isNull(artifacts.deletedAt),
         inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
@@ -870,10 +1063,70 @@ export async function readInboxUnreadUpdatesPage(
 }
 
 /**
- * Marks caller-owned unread `level = 'update'` inbox items for an artifact
- * (optionally narrowed to specific thread IDs and a `seenThrough` watermark)
+ * #4270: the unread rows an agent wrote to `who`: a reply in a thread they
+ * typed in (kind reply) and a personal @-mention,
+ * for the desktop feed. Readable pages with comments on only, as the inbox
+ * lists them. `from` keeps rows created at or after that time (ms). The
+ * newest `limit` rows, returned oldest first.
+ */
+export async function readAgentInboxItems(
+  env: Env,
+  who: UserCaller,
+  opts: { from?: number; limit: number; excludeMemory?: boolean },
+): Promise<InboxSearchUpdateRow[]> {
+  requestCallerOf(who);
+  const rows = (await pageDb(env)
+    .select({
+      id: inboxItems.id,
+      kind: inboxItems.kind,
+      artifactId: inboxItems.artifactId,
+      title: artifacts.title,
+      threadId: inboxItems.threadId,
+      commentId: inboxItems.commentId,
+      actor: inboxItems.actor,
+      excerpt: inboxItems.excerpt,
+      agentName: inboxItems.agentName,
+      createdAt: inboxItems.createdAt,
+      readAt: inboxItems.readAt,
+    })
+    .from(inboxItems)
+    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        readableSql(who),
+        commentsReadableSql(who),
+        eq(artifacts.comments, 1),
+        listFilterSql(who, "all"),
+        opts.excludeMemory ? notSealedPageSql() : undefined,
+        eq(inboxItems.userId, who.user.id),
+        isNull(inboxItems.readAt),
+        isNull(artifacts.deletedAt),
+        or(
+          and(eq(inboxItems.kind, "reply"), eq(inboxItems.level, "update")),
+          // Exclude @-mentions of the person's agent, regardless of level.
+          and(
+            eq(inboxItems.kind, "mention"),
+            sql`${inboxItems.key} like 'person:%'`,
+          ),
+        ),
+        // Written by an agent: the stored actor carries its agent.
+        sql`json_type(${inboxItems.actor}, '$.agent') = 'object'`,
+        opts.from !== undefined
+          ? gte(inboxItems.createdAt, opts.from)
+          : undefined,
+      ),
+    )
+    .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
+    .limit(opts.limit)) as InboxSearchUpdateRow[];
+  return rows.reverse();
+}
+
+/**
+ * Mark only shares on a page open, or conversation items for the specified threads
  * as read. Enforces current artifact read ACL before touching `inbox_items`
- * or returning counts. Never touches another user's rows or `needs_you` items.
+ * or returning counts. Never touches another user's rows.
  * Returns how many rows changed.
  */
 export async function markArtifactInboxUpdatesRead(
@@ -924,8 +1177,11 @@ export async function markArtifactInboxUpdatesRead(
   const baseCond = and(
     eq(inboxItems.userId, who.user.id),
     eq(inboxItems.artifactId, target.artifactId),
-    eq(inboxItems.level, "update"),
+    or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
     isNull(inboxItems.readAt),
+    threads === null
+      ? eq(inboxItems.kind, "share")
+      : inArray(inboxItems.kind, ["mention", "comment", "reply"]),
     readableGuard,
     seenThroughMs !== null
       ? lte(inboxItems.createdAt, seenThroughMs)

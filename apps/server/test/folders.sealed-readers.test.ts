@@ -24,7 +24,7 @@ import { search } from "../src/services/search.js";
 import { listTrash } from "../src/services/trash.js";
 import { getUser } from "../src/services/users.js";
 import { insertFolder, strayOnSealed } from "./folder-fixtures.js";
-import { login, runIndex } from "./helpers.js";
+import { login, requestCallerFor, runIndex } from "./helpers.js";
 
 // #1499, the security review's second BLOCK, item 1: a page in a sealed folder
 // (memory) lists only for the owner of its personal space, in EVERY list
@@ -182,13 +182,18 @@ describe("search", () => {
 
 describe("the inbox", () => {
   it("an ask addressed to a non-owner on the sealed page is neither listed nor counted; the same ask on an open page is", async () => {
-    const items = await needsYou(E, callerOf(ed.member) as never);
+    const items = await needsYou(
+      E,
+      requestCallerFor(callerOf(ed.member)) as never,
+    );
     const ids = items.map((i) => i.artifact?.id);
     expect(ids).toContain(open[0]);
     expect(ids).not.toContain(sealedPage);
     expect(JSON.stringify(items)).not.toContain("memory");
     // The count reads the same filter: only the open page's ask.
-    expect(await needsYouCount(E, callerOf(ed.member) as never)).toBe(1);
+    expect(
+      (await needsYouCount(E, callerOf(ed.member) as never)).needsYou,
+    ).toBe(1);
     // The owner's own Memory is still theirs: an ask to the owner would list.
   });
 });

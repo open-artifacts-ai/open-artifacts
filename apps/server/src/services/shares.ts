@@ -46,7 +46,11 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { revokeAllGrants } from "../mcp/oauth-api.js";
-import { inheritedShares, listInheritedShares } from "../page-reads/index.js";
+import {
+  enqueueXShare,
+  inheritedShares,
+  listInheritedShares,
+} from "../page-reads/index.js";
 import { closeRuntimeSockets, revokeUserLive } from "../runtime/revoke.js";
 import { audit, userActor } from "./audit.js";
 import { apiFormat } from "./doc-format.js";
@@ -64,6 +68,9 @@ import { getSettings } from "./members.js";
 import { outsideAddress, outsideSharingOn } from "./outside.js";
 import { guestRecipients, shareReach } from "./reach.js";
 import { memberIdOfEmail } from "./teammates.js";
+import { shownEffectiveName } from "./users.js";
+import { deliveryStates, drainSharing } from "./xshare-out.js";
+import { sharingEnabled } from "./xshare-transport.js";
 
 export const MAX_SHARES = 200;
 
@@ -115,6 +122,9 @@ export async function listShares(
       ustatus: users.status,
       rm: users.restrictedManual,
       rs: users.restrictedSync,
+      uname: users.name,
+      udisplayName: users.displayName,
+      uhandle: users.handle,
     })
     .from(shares)
     .leftJoin(users, eq(users.email, shares.email))
@@ -136,9 +146,11 @@ export async function listShares(
       },
       cfg,
     ) !== null;
+  const delivery = await deliveryStates(env, user, id);
   const directShares = await Promise.all(
     rows.map(async (r) => ({
       ...toShare(r),
+      ...(delivery.has(r.email) ? { delivery: delivery.get(r.email) } : {}),
       ...((await isGuest(r.email, r.orgRole)) ? { guest: true } : {}),
       ...(viewOnly(r) && !isCommenterRole(r.role) ? { viewOnly: true } : {}),
       // #2577: the id of an existing team member; none for an outsider or a guest.
@@ -152,6 +164,16 @@ export async function listShares(
         })
           ? r.uid
           : null,
+      // #4281: effective display name and @handle for known users.
+      name:
+        r.uid !== null
+          ? shownEffectiveName({
+              name: r.uname ?? "",
+              displayName: r.udisplayName ?? null,
+              email: r.email,
+            })
+          : null,
+      handle: r.uhandle ?? null,
     })),
   );
   return directShares;
@@ -255,6 +277,9 @@ export async function putShare(
       "outside_sharing_off",
       "Sharing with people outside is off. An owner can turn it on in Settings → Instance.",
     );
+  const crossInstance =
+    outsideAddress(env, email) && (await sharingEnabled(env, user));
+  const grant = newId();
   const now = Date.now();
   // One atomic statement: a new email is inserted only while under the cap;
   // updating an existing share bypasses it, and the same role is a no-op.
@@ -293,7 +318,7 @@ export async function putShare(
       now,
       MAX_SHARES,
       stored.canComment,
-      newId(),
+      grant,
     ),
     shareAudit(
       env,
@@ -316,6 +341,9 @@ export async function putShare(
     env.DB.prepare(
       "DELETE FROM legacy_viewer_comments WHERE artifact_id = ? AND email = ?",
     ).bind(id, email),
+    ...(crossInstance
+      ? [enqueueXShare(env, grant, id, email, user.email, now)]
+      : []),
   ]);
   // No row back: unchanged (already at this role) or refused at the cap.
   const row =
@@ -335,6 +363,8 @@ export async function putShare(
   // broadcastComments immediately (#4201).
   if (res?.results[0] && !created && role !== "editor")
     await closeRuntimeSockets(env, [id], "share narrowed");
+  if (crossInstance && res?.results[0])
+    await inBackground(ctx, drainSharing(env));
   // A guest deactivated when their last share went comes back on a new one
   // (same row: their history and name are intact). After the insert, so a
   // concurrent cleanup either sees this share or is undone here.
@@ -690,6 +720,7 @@ export async function deleteShare(
   // socket authorized before it is refused on accept (P3 T7). Not the
   // person's presence: their sockets on other artifacts are unaffected.
   await closeRuntimeSockets(env, [id], "share revoked");
+  await inBackground(ctx, drainSharing(env));
   // Best effort: the share is already gone, and that is what the caller asked.
   // A guest left with no share is deactivated, which revokes their presence.
   const log = { artifactId: id, actorId: user.id };

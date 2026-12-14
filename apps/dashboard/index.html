@@ -14,6 +14,8 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Artifacts" />
     <meta name="color-scheme" content="light dark" />
+    <!-- #4657: parser-blocking, before the background or app CSS. Hash pinned in shellCsp. -->
+    <script id="oa-theme">try{const theme=localStorage.getItem("oa:theme");if(theme==="light"||theme==="dark")document.documentElement.dataset.theme=theme}catch{}</script>
     <!-- Never white (#693): the theme background from the first byte, before any CSS loads.
          Same values as --oa-bg (packages/ui tokens); [data-theme] on <html> wins. -->
     <style>

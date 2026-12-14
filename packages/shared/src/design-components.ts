@@ -28,7 +28,11 @@ export type DesignComponentSource = {
   layout: Field<
     readonly {
       id: string;
-      boards: readonly { id: string; elements: readonly RawLayer[] }[];
+      boards: readonly {
+        id: string;
+        kind?: string | undefined;
+        elements: readonly RawLayer[];
+      }[];
     }[]
   >;
   elements: Readonly<Record<string, Field<string | null>>>;
@@ -303,7 +307,12 @@ function indexDesignComponents(source: DesignComponentSource) {
     "pages",
     "design_component_expansion_limit",
   );
-  checkLimit(boards.length, 12, "boards", "design_component_expansion_limit");
+  checkLimit(
+    boards.filter(({ kind }) => kind !== "html").length,
+    12,
+    "boards",
+    "design_component_expansion_limit",
+  );
   const authoredCount = [...definitions.values()].reduce(
     (count, { nodes }) => count + nodes.length,
     definitions.size,

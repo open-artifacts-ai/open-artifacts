@@ -1,10 +1,32 @@
+import { newMachineLabel, newMachineToken } from "@oa/bus-protocol";
 import { AUTH, DESKTOP_APP_FLAG, newId, newPat } from "@oa/shared";
 import type { Context } from "hono";
+import { getCookie } from "hono/cookie";
 import { canConnect } from "../auth/agents.js";
-import { callerOf, capOfCaller, suspendedMember } from "../auth/authz.js";
+import {
+  callerOf,
+  capOfCaller,
+  isInteractiveAuthMethod,
+  suspendedMember,
+} from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
+import {
+  isLinkOnlyProvider,
+  providerGeneration,
+} from "../auth/provider-sessions.js";
+import {
+  isSessionRevoked,
+  readSession,
+  type SessionProvider,
+  sessionCookie,
+  sessionCookieName,
+  signSession,
+} from "../auth/session.js";
+import { busConfigRefusal } from "../bus/cap.js";
+import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { readCapped } from "../http/body.js";
+import { appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import {
   checkFormCsrf,
@@ -16,18 +38,78 @@ import {
 import { CONSENT_TEMPLATE } from "../mcp/consent-template.js";
 import { fillTemplate } from "../mcp/template.js";
 import { ipKey } from "../runtime/routes.js";
-import { audit, userActor } from "../services/audit.js";
+import { audit, auditText, userActor } from "../services/audit.js";
+import { busOn, MAX_ACTIVE_MACHINES } from "../services/bus.js";
 import { getSettings } from "../services/members.js";
-import { getUser } from "../services/users.js";
+import { getUser, getUserWithEpoch } from "../services/users.js";
 import { b64urlEncode, sameKey, sha256Hex } from "../util/crypto.js";
 import { utf8Decoder, utf8Encoder } from "../util/text.js";
 import type { AppType } from "./index.js";
 
 export const DESKTOP_AUTHORIZE_PATH = "/auth/desktop/authorize";
 export const DESKTOP_TOKEN_PATH = "/auth/desktop/token";
+/**
+ * #4270: the token exchange's optional form field. Present (any value): the
+ * Desktop app asks for this machine to be enrolled on the bus, under this
+ * name (cleaned as the device flow cleans `machine_label`).
+ */
+export const DESKTOP_BUS_MACHINE_LABEL_PARAM = "bus_machine_label";
 
-const CLIENT_NAME = "Open Artifacts Desktop";
-const TOKEN_LABEL = "Open Artifacts Desktop";
+/**
+ * #4270: `bus_machine` of the token exchange's answer. Exactly what the bus
+ * daemon reads from `machine.json` (packages/bus-daemon/src/config.ts
+ * `Config`), so the app writes it as that file: no `oa-bus install`, no
+ * approval page. `machine_token` is shown once, here; only its hash is kept.
+ */
+export interface DesktopBusMachine {
+  readonly hub: string;
+  readonly machine_id: string;
+  readonly label: string;
+  readonly machine_token: string;
+}
+
+/**
+ * #4270: `bus_machine_error` of the token exchange's answer, when a machine
+ * was asked for and none was made. The sign-in itself still succeeded.
+ * - `unsupported_client`: only the Desktop client enrolls a machine.
+ * - `bus_off`: this instance has no bus.
+ * - `plan_capped`: the member's plan allows no new bus configuration (#1299).
+ * - `machine_limit`: the member is at the active machine limit.
+ */
+export type DesktopBusMachineError =
+  | "unsupported_client"
+  | "bus_off"
+  | "plan_capped"
+  | "machine_limit";
+
+type DesktopClient = "desktop" | "ios";
+
+interface ClientCopy {
+  readonly name: string;
+  readonly label: string;
+  readonly app: string;
+}
+
+const CLIENTS: Record<DesktopClient, ClientCopy> = {
+  desktop: {
+    name: "Open Artifacts Desktop",
+    label: "Open Artifacts Desktop",
+    app: "Open Artifacts Desktop",
+  },
+  ios: {
+    name: "Open Artifacts for iPhone",
+    label: "Open Artifacts for iPhone",
+    app: "the Open Artifacts app",
+  },
+};
+
+function clientFromStored(raw: string | null | undefined): DesktopClient {
+  return raw === "ios" ? "ios" : "desktop";
+}
+
+function restart(copy: ClientCopy): string {
+  return `Start signing in again from ${copy.app}.`;
+}
 const CONSENT_SCOPE = "desktop-oauth";
 const CONSENT_TTL_MS = 5 * 60 * 1000;
 const CODE_TTL_MS = 2 * 60 * 1000;
@@ -42,6 +124,17 @@ const CODE_RE = /^[A-Za-z0-9_-]{32,128}$/;
 const VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in redirect_uri
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+// #4270: the machine of a desktop sign-in. Only in the batch that made the
+// token (?6, checked unrevoked and the member's own), for an active member
+// under the machine cap: the same floor the device flow's redeem keeps.
+const ENROLL_MACHINE = `insert into bus_machines
+  (id, user_id, label, token_hash, created_at, desktop_token_id)
+  select ?1, ?2, ?3, ?4, ?5, ?6
+  where exists (select 1 from tokens t
+      where t.id = ?6 and t.user_id = ?2 and t.revoked_at is null)
+    and exists (select 1 from users u where u.id = ?2 and u.status = 'active')
+    and (select count(*) from bus_machines m
+      where m.user_id = ?2 and m.revoked_at is null) < ?7`;
 const CONSENT_RL_PREFIX = "desktop:consent:u:";
 const TOKEN_RL_PREFIX = "desktop:token:ip:";
 
@@ -108,14 +201,22 @@ function redirectNoStore(location: string): Response {
   });
 }
 
-function tokenJson(status: number, body: Record<string, unknown>): Response {
+function tokenJson(
+  status: number,
+  body: Record<string, unknown>,
+  setCookie?: string,
+): Response {
+  const headers = new Headers({
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    pragma: "no-cache",
+  });
+  if (setCookie) {
+    headers.append("set-cookie", setCookie);
+  }
   return new Response(JSON.stringify(body), {
     status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      pragma: "no-cache",
-    },
+    headers,
   });
 }
 
@@ -148,11 +249,81 @@ interface DesktopAuthRow {
   redirect_uri: string;
   code_challenge: string;
   state: string;
+  session_meta?: string | null;
+  client?: string | null;
+}
+
+interface DesktopSessionMeta {
+  p: SessionProvider;
+  t?: string;
+  h?: string;
+  g?: string;
+  a?: number;
+  m?: 1;
+  e: number;
+  s: string;
+}
+
+function canMintWebSessionProvider(
+  env: Pick<Env, "ENVIRONMENT">,
+  provider: string,
+): provider is SessionProvider {
+  return (
+    isInteractiveAuthMethod(provider) ||
+    (env.ENVIRONMENT === "dev" && (provider === "dev" || provider === "test"))
+  );
+}
+
+function parseDesktopSessionMeta(
+  env: Pick<Env, "ENVIRONMENT">,
+  raw: string | null | undefined,
+): DesktopSessionMeta | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (typeof obj.p !== "string" || !canMintWebSessionProvider(env, obj.p)) {
+    return null;
+  }
+  if (obj.t !== undefined && (typeof obj.t !== "string" || !obj.t)) return null;
+  if (obj.h !== undefined && (typeof obj.h !== "string" || !obj.h)) return null;
+  if (obj.g !== undefined && (typeof obj.g !== "string" || !obj.g)) return null;
+  if (
+    obj.a !== undefined &&
+    (typeof obj.a !== "number" || !Number.isFinite(obj.a))
+  ) {
+    return null;
+  }
+  if (obj.m !== undefined && obj.m !== 1) return null;
+  if (typeof obj.e !== "number" || !Number.isSafeInteger(obj.e) || obj.e < 0) {
+    return null;
+  }
+  if (typeof obj.s !== "string" || !obj.s) return null;
+
+  return {
+    p: obj.p,
+    ...(obj.t !== undefined ? { t: obj.t } : {}),
+    ...(obj.p === "google" && obj.h !== undefined ? { h: obj.h } : {}),
+    ...(isLinkOnlyProvider(obj.p) && obj.g !== undefined ? { g: obj.g } : {}),
+    ...(obj.a !== undefined ? { a: obj.a } : {}),
+    ...(obj.m === 1 ? { m: 1 as const } : {}),
+    e: obj.e,
+    s: obj.s,
+  };
 }
 
 /**
  * Mounts `/auth/desktop/authorize` (GET/POST) and `/auth/desktop/token` (POST).
  * All routes are gated fail-closed by Quonfig flag `desktop.app` via `ROUTE_POLICY`.
+ * #4270: the exchange also enrolls the machine on the bus when the Desktop app
+ * asks (`bus_machine_label`), answering `bus_machine` or `bus_machine_error`.
  * Reuses `CONSENT_TEMPLATE` verbatim (DoR: `design/screens/oauth-consent.html`, Task D4).
  */
 export function mountDesktopAuth(app: AppType): void {
@@ -162,8 +333,16 @@ export function mountDesktopAuth(app: AppType): void {
     const codeChallenge = c.req.query("code_challenge") ?? "";
     const state = c.req.query("state") ?? "";
     const redirect = validateDesktopRedirectUri(c.req.query("redirect_uri"));
+    const clientParam = c.req.query("client");
+    const clientValid =
+      clientParam === undefined ||
+      clientParam === "desktop" ||
+      clientParam === "ios";
+    const client: DesktopClient = clientParam === "ios" ? "ios" : "desktop";
+    const copy = CLIENTS[client];
 
     if (
+      !clientValid ||
       responseType !== "code" ||
       codeChallengeMethod !== "S256" ||
       !CODE_CHALLENGE_RE.test(codeChallenge) ||
@@ -171,8 +350,8 @@ export function mountDesktopAuth(app: AppType): void {
       !redirect
     ) {
       return messagePage(
-        `Can't connect ${CLIENT_NAME}`,
-        "Invalid sign-in parameters. Start signing in again from Open Artifacts Desktop.",
+        `Can't connect ${copy.name}`,
+        `Invalid sign-in parameters. ${restart(copy)}`,
         400,
       );
     }
@@ -187,7 +366,7 @@ export function mountDesktopAuth(app: AppType): void {
 
     if (!canAuthorizeDesktop(user)) {
       return messagePage(
-        `Can't connect ${CLIENT_NAME}`,
+        `Can't connect ${copy.name}`,
         "Ask an admin of this workspace for member access, then try connecting again.",
         403,
       );
@@ -200,7 +379,7 @@ export function mountDesktopAuth(app: AppType): void {
     ) {
       return messagePage(
         "Too many requests",
-        "Wait a minute, then start signing in again from Open Artifacts Desktop.",
+        `Wait a minute, then start signing in again from ${copy.app}.`,
         429,
       );
     }
@@ -215,8 +394,8 @@ export function mountDesktopAuth(app: AppType): void {
       ).bind(now),
       c.env.DB.prepare(
         `insert into desktop_auth_codes
-          (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at)
-         values (?1, 'consent', ?2, ?3, ?4, ?5, ?6, ?7)`,
+          (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at, client)
+         values (?1, 'consent', ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
       ).bind(
         handleHash,
         user.id,
@@ -225,6 +404,7 @@ export function mountDesktopAuth(app: AppType): void {
         state,
         now,
         now + CONSENT_TTL_MS,
+        client,
       ),
     ]);
 
@@ -235,7 +415,7 @@ export function mountDesktopAuth(app: AppType): void {
 
     // Verbatim reuse of CONSENT_TEMPLATE (DoR: design/screens/oauth-consent.html, Task D4).
     const page = fillTemplate(CONSENT_TEMPLATE, {
-      client_name: CLIENT_NAME,
+      client_name: copy.name,
       redirect_host: redirect.redirectHost,
       user_email: user.email,
       instance_name: settings.name,
@@ -251,7 +431,7 @@ export function mountDesktopAuth(app: AppType): void {
   app.post(DESKTOP_AUTHORIZE_PATH, async (c: Context<AppEnv>) => {
     if (c.req.header("sec-fetch-site") === "cross-site") {
       return messagePage(
-        `Can't connect ${CLIENT_NAME}`,
+        `Can't connect ${CLIENTS.desktop.name}`,
         "Cross-site request.",
         403,
       );
@@ -270,7 +450,11 @@ export function mountDesktopAuth(app: AppType): void {
     try {
       rawBody = await readCapped(c, MAX_FORM_BYTES);
     } catch {
-      return messagePage(`Can't connect ${CLIENT_NAME}`, "Invalid form.", 400);
+      return messagePage(
+        `Can't connect ${CLIENTS.desktop.name}`,
+        "Invalid form.",
+        400,
+      );
     }
 
     const params = new URLSearchParams(utf8Decoder.decode(rawBody));
@@ -294,7 +478,7 @@ export function mountDesktopAuth(app: AppType): void {
     const pending = await c.env.DB.prepare(
       `delete from desktop_auth_codes
        where token_hash = ?1 and kind = 'consent' and user_id = ?2 and expires_at > ?3
-       returning user_id, redirect_uri, code_challenge, state`,
+       returning user_id, redirect_uri, code_challenge, state, client`,
     )
       .bind(handleHash, user.id, now)
       .first<DesktopAuthRow>();
@@ -307,6 +491,8 @@ export function mountDesktopAuth(app: AppType): void {
       );
     }
 
+    const copy = CLIENTS[clientFromStored(pending.client)];
+
     if (decision !== "approve") {
       return redirectNoStore(
         `${pending.redirect_uri}?error=access_denied&state=${encodeURIComponent(pending.state)}`,
@@ -317,24 +503,52 @@ export function mountDesktopAuth(app: AppType): void {
     if (!freshUser) {
       return messagePage(
         "Logged out",
-        "Your session ended. Start signing in again from Open Artifacts Desktop.",
+        `Your session ended. ${restart(copy)}`,
         401,
       );
     }
     if (!canAuthorizeDesktop(freshUser)) {
       return messagePage(
-        `Can't connect ${CLIENT_NAME}`,
+        `Can't connect ${copy.name}`,
         "Ask an admin of this workspace for member access, then try connecting again.",
         403,
       );
+    }
+
+    let sessionMetaJson: string | null = null;
+    if (c.req.header("authorization") === undefined) {
+      const browserSession = await readSession(
+        c.env,
+        getCookie(c, sessionCookieName(c.env)),
+        now,
+      );
+      if (
+        browserSession &&
+        browserSession.uid === freshUser.id &&
+        canMintWebSessionProvider(c.env, browserSession.p)
+      ) {
+        const meta: DesktopSessionMeta = {
+          p: browserSession.p,
+          ...(browserSession.t !== undefined ? { t: browserSession.t } : {}),
+          ...(browserSession.p === "google" && browserSession.h !== undefined
+            ? { h: browserSession.h }
+            : {}),
+          ...(browserSession.g !== undefined ? { g: browserSession.g } : {}),
+          ...(browserSession.a !== undefined ? { a: browserSession.a } : {}),
+          ...(browserSession.m === 1 ? { m: 1 as const } : {}),
+          e: browserSession.e,
+          s: browserSession.sid,
+        };
+        sessionMetaJson = JSON.stringify(meta);
+      }
     }
 
     const code = randomToken();
     const codeHash = await sha256Hex(code);
     await c.env.DB.prepare(
       `insert into desktop_auth_codes
-        (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at)
-       values (?1, 'code', ?2, ?3, ?4, ?5, ?6, ?7)`,
+        (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at, session_meta, client)
+       values (?1, 'code', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
     )
       .bind(
         codeHash,
@@ -344,6 +558,8 @@ export function mountDesktopAuth(app: AppType): void {
         pending.state,
         now,
         now + CODE_TTL_MS,
+        sessionMetaJson,
+        pending.client ?? null,
       )
       .run();
 
@@ -373,6 +589,8 @@ export function mountDesktopAuth(app: AppType): void {
     const redirect = validateDesktopRedirectUri(
       params.get("redirect_uri") ?? undefined,
     );
+    // #4270: null when the app did not ask for a bus machine.
+    const busMachineLabel = params.get(DESKTOP_BUS_MACHINE_LABEL_PARAM);
 
     if (
       grantType !== "authorization_code" ||
@@ -391,7 +609,7 @@ export function mountDesktopAuth(app: AppType): void {
     const row = await c.env.DB.prepare(
       `delete from desktop_auth_codes
        where token_hash = ?1 and kind = 'code' and expires_at > ?2
-       returning user_id, redirect_uri, code_challenge, state`,
+       returning user_id, redirect_uri, code_challenge, state, session_meta, client`,
     )
       .bind(codeHash, now)
       .first<DesktopAuthRow>();
@@ -409,8 +627,11 @@ export function mountDesktopAuth(app: AppType): void {
       return tokenJson(400, { error: "invalid_grant" });
     }
 
-    const user = await getUser(c.env, row.user_id);
-    if (!user || !canAuthorizeDesktop(user)) {
+    const userWithEpoch = await getUserWithEpoch(c.env, row.user_id, {
+      cookie: true,
+    });
+    const user = userWithEpoch?.user ?? null;
+    if (!user || !userWithEpoch || !canAuthorizeDesktop(user)) {
       return tokenJson(403, { error: "access_denied" });
     }
 
@@ -419,26 +640,80 @@ export function mountDesktopAuth(app: AppType): void {
       return tokenJson(404, { error: "not_found" });
     }
 
+    const client = clientFromStored(row.client);
+    const tokenLabel = CLIENTS[client].label;
     const tokenId = newId();
     const pat = newPat();
     const patHash = await sha256Hex(pat);
-    const [insertRes] = await c.env.DB.batch([
+
+    // #4270 (product ruling of 2026-12-13): signing in to Open Artifacts
+    // Desktop enrolls this machine on the bus. The person just approved this
+    // app in their browser session, and only the app that started that
+    // sign-in holds the PKCE verifier, so the exchange stands in for the
+    // /bus/approve page. The machine is tied to the token minted here:
+    // revoking that token (sign-out) revokes it (routes/tokens.ts).
+    let busMachine: DesktopBusMachine | undefined;
+    let busMachineError: DesktopBusMachineError | undefined;
+    if (busMachineLabel !== null) {
+      if (client !== "desktop") busMachineError = "unsupported_client";
+      else if (!busOn(c.env)) busMachineError = "bus_off";
+      else if (busConfigRefusal(user)) busMachineError = "plan_capped";
+      else
+        busMachine = {
+          hub: appOrigin(c.env),
+          machine_id: newId(),
+          label: newMachineLabel(busMachineLabel),
+          machine_token: newMachineToken(),
+        };
+    }
+
+    const [insertRes, , machineRes] = await c.env.DB.batch([
       c.env.DB.prepare(
         `insert into tokens (id, user_id, label, token_hash, created_at, scope)
          select ?1, ?2, ?3, ?4, ?5, 'full'
          where (select count(*) from tokens where user_id = ?2 and revoked_at is null) < ?6
            and exists (select 1 from users where id = ?2 and status = 'active')`,
-      ).bind(tokenId, user.id, TOKEN_LABEL, patHash, now, MAX_ACTIVE_TOKENS),
+      ).bind(tokenId, user.id, tokenLabel, patHash, now, MAX_ACTIVE_TOKENS),
       audit(
         c.env,
         "token.create",
         { type: "token", id: tokenId },
         userActor(user.id),
         {
-          detail: { label: TOKEN_LABEL, scope: "full" },
+          detail: { label: tokenLabel, scope: "full" },
           when: { sql: "changes() > 0", args: [] },
         },
       ),
+      ...(busMachine
+        ? [
+            c.env.DB.prepare(ENROLL_MACHINE).bind(
+              busMachine.machine_id,
+              user.id,
+              busMachine.label,
+              await sha256Hex(busMachine.machine_token),
+              now,
+              tokenId,
+              MAX_ACTIVE_MACHINES,
+            ),
+            // machine.approve, as the device flow's redeem records it: in the
+            // batch that makes the machine and only when it did. Label and
+            // ids only, never the token.
+            audit(
+              c.env,
+              "machine.approve",
+              { type: "bus_machine", id: busMachine.machine_id },
+              userActor(user.id),
+              {
+                detail: {
+                  label: auditText(busMachine.label),
+                  via: "desktop_sign_in",
+                  tokenId,
+                },
+                when: { sql: "changes() > 0", args: [] },
+              },
+            ),
+          ]
+        : []),
     ]);
 
     if (!insertRes || insertRes.meta.changes === 0) {
@@ -452,11 +727,54 @@ export function mountDesktopAuth(app: AppType): void {
       });
     }
 
-    return tokenJson(200, {
-      token_type: "Bearer",
-      session_token: pat,
-      access_token: pat,
-      token_id: tokenId,
-    });
+    // The token was made and the member is active (the same batch), so a
+    // machine insert that made no row was stopped by the cap.
+    if (busMachine && !machineRes?.meta.changes) {
+      busMachine = undefined;
+      busMachineError = "machine_limit";
+    }
+
+    let webSessionSetCookie: string | undefined;
+    const sessionMeta = parseDesktopSessionMeta(c.env, row.session_meta);
+    if (sessionMeta) {
+      try {
+        const generationOk =
+          !isLinkOnlyProvider(sessionMeta.p) ||
+          (sessionMeta.g !== undefined &&
+            sessionMeta.g === (await providerGeneration(c.env, sessionMeta.p)));
+        const epochOk = sessionMeta.e === userWithEpoch.sessionEpoch;
+        const notRevoked = !(await isSessionRevoked(c.env, sessionMeta.s));
+        if (generationOk && epochOk && notRevoked) {
+          const webSession = await signSession(c.env, user.id, now, {
+            provider: sessionMeta.p,
+            epoch: userWithEpoch.sessionEpoch,
+            ...(sessionMeta.g !== undefined
+              ? { linkGeneration: sessionMeta.g }
+              : {}),
+            ...(sessionMeta.t !== undefined ? { tenant: sessionMeta.t } : {}),
+            ...(sessionMeta.h !== undefined ? { hd: sessionMeta.h } : {}),
+            ...(sessionMeta.a !== undefined ? { authAt: sessionMeta.a } : {}),
+            ...(sessionMeta.m === 1 ? { rowCode: true } : {}),
+          });
+          webSessionSetCookie = sessionCookie(webSession, c.env);
+        }
+      } catch {
+        // Fail closed on disabled link-only provider / invalid session meta:
+        // return the minted PAT without emitting a web session cookie.
+      }
+    }
+
+    return tokenJson(
+      200,
+      {
+        token_type: "Bearer",
+        session_token: pat,
+        access_token: pat,
+        token_id: tokenId,
+        ...(busMachine ? { bus_machine: busMachine } : {}),
+        ...(busMachineError ? { bus_machine_error: busMachineError } : {}),
+      },
+      webSessionSetCookie,
+    );
   });
 }

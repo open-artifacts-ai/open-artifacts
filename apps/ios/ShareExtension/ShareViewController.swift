@@ -1,0 +1,129 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import OpenArtifactsCore
+
+/// The Share Extension's entry point: reads the shared item, then shows the
+/// SwiftUI sheet (DoR screen 6).
+final class ShareViewController: UIViewController {
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .clear
+    let model = ShareModel(close: { [weak self] in
+      self?.extensionContext?.completeRequest(returningItems: nil)
+    })
+    let host = UIHostingController(rootView: ShareSheetView(model: model).tint(OA.accent))
+    host.view.backgroundColor = .clear
+    addChild(host)
+    host.view.frame = view.bounds
+    host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    view.addSubview(host.view)
+    host.didMove(toParent: self)
+
+    let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
+      .flatMap { $0.attachments ?? [] }
+    let pageTitle = (extensionContext?.inputItems.first as? NSExtensionItem)?.attributedContentText?.string
+    Task { await model.start { try await SharedItemLoader.load(providers, pageTitle: pageTitle) } }
+  }
+}
+
+/// Turns NSItemProviders into a SharedItem (first supported one wins).
+/// Files are size-checked before they are read, so a huge file can't push
+/// the extension past its memory limit.
+@MainActor
+enum SharedItemLoader {
+  static func load(_ providers: [NSItemProvider], pageTitle: String?) async throws -> SharedItem? {
+    // Files and images first (Photos, Files, Mail), then links, then text.
+    for p in providers {
+      if p.hasItemConformingToTypeIdentifier(UTType.pdf.identifier),
+         let item = try await file(p, type: .pdf, fallbackName: "Shared.pdf") { return item }
+      if p.hasItemConformingToTypeIdentifier(UTType.image.identifier),
+         let item = try await image(p) { return item }
+      if let md = UTType(filenameExtension: "md"), md != .plainText,
+         p.hasItemConformingToTypeIdentifier(md.identifier),
+         let item = try await file(p, type: md, fallbackName: "Shared.md") { return item }
+      if p.hasItemConformingToTypeIdentifier(UTType.html.identifier),
+         let item = try await file(p, type: .html, fallbackName: "Shared.html") { return item }
+    }
+    for p in providers where p.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+      if let url = await loadURL(p), url.scheme == "https" || url.scheme == "http" {
+        return .url(url, title: pageTitle?.trimmingCharacters(in: .whitespacesAndNewlines))
+      }
+    }
+    for p in providers where p.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+      if let text = await loadText(p), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+           url.scheme == "https", url.host != nil {
+          return .url(url, title: pageTitle)
+        }
+        return .text(text)
+      }
+    }
+    return nil
+  }
+
+  /// A copied file: its size checked, then its bytes and a clean name.
+  private struct Loaded: Sendable {
+    let data: Data
+    let lastPathComponent: String
+  }
+
+  private static func readFile(_ p: NSItemProvider, type: UTType) async throws -> Loaded? {
+    let result: Result<Loaded?, ShareError> = await withCheckedContinuation { c in
+      _ = p.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
+        guard let url else { return c.resume(returning: .success(nil)) }
+        // The URL is only valid inside this callback: check, then read here.
+        do {
+          try ShareComposer.checkSize(try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        } catch let e as ShareError {
+          return c.resume(returning: .failure(e))
+        } catch {
+          return c.resume(returning: .success(nil))
+        }
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+          return c.resume(returning: .success(nil))
+        }
+        c.resume(returning: .success(Loaded(data: data, lastPathComponent: url.lastPathComponent)))
+      }
+    }
+    return try result.get()
+  }
+
+  private static func file(_ p: NSItemProvider, type: UTType, fallbackName: String) async throws -> SharedItem? {
+    let suggested = p.suggestedName
+    guard let loaded = try await readFile(p, type: type) else { return nil }
+    let ext = type.preferredFilenameExtension ?? (fallbackName as NSString).pathExtension
+    let name = ShareComposer.filename(suggested: suggested ?? loaded.lastPathComponent, ext: ext, fallback: fallbackName)
+    return .file(
+      data: loaded.data, filename: name,
+      contentType: type.preferredMIMEType ?? ShareComposer.contentType(for: fallbackName)
+    )
+  }
+
+  /// PNG, JPEG and GIF as they are; HEIC and others transcoded to JPEG.
+  private static func image(_ p: NSItemProvider) async throws -> SharedItem? {
+    for type in [UTType.png, .jpeg, .gif] where p.hasItemConformingToTypeIdentifier(type.identifier) {
+      if let item = try await file(p, type: type, fallbackName: "Photo.\(type.preferredFilenameExtension ?? "jpg")") {
+        return item
+      }
+    }
+    let suggested = p.suggestedName
+    guard let loaded = try await readFile(p, type: .image),
+          let image = UIImage(data: loaded.data),
+          let jpeg = image.jpegData(compressionQuality: 0.88) else { return nil }
+    let name = ShareComposer.filename(suggested: suggested ?? loaded.lastPathComponent, ext: "jpg", fallback: "Photo.jpg")
+    return .file(data: jpeg, filename: name, contentType: "image/jpeg")
+  }
+
+  private static func loadURL(_ p: NSItemProvider) async -> URL? {
+    await withCheckedContinuation { c in
+      _ = p.loadObject(ofClass: URL.self) { url, _ in c.resume(returning: url) }
+    }
+  }
+
+  private static func loadText(_ p: NSItemProvider) async -> String? {
+    await withCheckedContinuation { c in
+      _ = p.loadObject(ofClass: String.self) { text, _ in c.resume(returning: text) }
+    }
+  }
+}

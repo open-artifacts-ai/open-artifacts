@@ -5,6 +5,8 @@ import {
   type DesignResolvedNode,
   DOC_ENTRY,
   designArtboardPreset,
+  designHtmlFilePath,
+  designHtmlServedPath,
   type GetArtifactResult,
   type ListQuery,
   projectDesignComponents,
@@ -32,6 +34,10 @@ import {
   softDelete,
   undelete,
 } from "../../services/artifacts.js";
+import {
+  attachmentsFor,
+  withAttachmentFields,
+} from "../../services/attachments.js";
 import { listComments } from "../../services/comments.js";
 import {
   commitDesign,
@@ -50,12 +56,14 @@ import {
 } from "../../services/folder-read.js";
 import {
   isFoldersEnabled,
+  isProjectLinksEnabled,
   makeFolder,
   renameFolder,
   restoreFolder,
   suggestFolders,
   trashFolder,
 } from "../../services/folders.js";
+import { withImportKeys } from "../../services/import-keys.js";
 import {
   findInText,
   htmlToText,
@@ -73,6 +81,7 @@ import {
 } from "../../services/shares.js";
 import { publishableSpaces, spacesOn } from "../../services/spaces.js";
 import { captureDesignBoard } from "../../services/thumbs.js";
+import { appendUploadChunk } from "../../services/upload-chunks.js";
 import { createUpload } from "../../services/uploads.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
@@ -169,12 +178,27 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     "design_create",
     toolConfig("design_create", sp),
     (input) =>
-      guard(async () =>
-        ok(
+      guard(async () => {
+        if (
+          (input.folderId !== undefined ||
+            input.folderPath !== undefined ||
+            input.autoFile !== undefined) &&
+          !(await isProjectLinksEnabled(env, t.caller, t.exec))
+        )
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text" as const,
+                text: "Project filing for Designs is not enabled on this instance.",
+              },
+            ],
+          };
+        return ok(
           "Created Design",
           await createDesign(env, t.caller, input, t.agentNow(), t.exec),
-        ),
-      ),
+        );
+      }),
   );
   server.registerTool(
     "design_inspect",
@@ -238,6 +262,10 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
               size,
               t.caller,
               contentViewer(env, user.id, t.sessionEpoch),
+              board.src
+                ? (designHtmlServedPath(native, board.src) ??
+                    designHtmlFilePath(board.src))
+                : undefined,
             );
           }
           properties = {
@@ -405,6 +433,21 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       }),
   );
 
+  server.registerTool(
+    "append_upload_chunk",
+    toolConfig("append_upload_chunk", sp),
+    (input) =>
+      guard(async () => {
+        const r = await appendUploadChunk(env, user, input, t.exec);
+        return ok(
+          r.complete
+            ? `Upload ${r.uploadId} is complete (${r.receivedBytes} bytes): publish_artifact with files: { "<path>": { uploadId: "${r.uploadId}" } }.`
+            : `Chunk ${r.index} stored (${r.receivedBytes} bytes so far). Send chunk ${r.nextIndex} next.`,
+          r,
+        );
+      }),
+  );
+
   server.registerTool("get_artifact", toolConfig("get_artifact", sp), (input) =>
     guard(async () => {
       // #3165: sinceVersion cannot combine with find or view.
@@ -442,6 +485,11 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         input.includeContent &&
         docsAvailable(env);
       if (!file && !virtualLiveDocJson) throw notFound();
+      // #4363: attachmentOnly, readable parents and the page's attachments
+      // as this caller may see them, while artifacts.attachments is on.
+      await withAttachmentFields(env, caller, artifact, t.exec);
+      await withImportKeys(env, caller, [artifact], t.exec);
+      const attachments = await attachmentsFor(env, caller, input.id, t.exec);
       const out: GetArtifactResult = { artifact, version };
       if (
         virtualLiveDocJson ||
@@ -524,6 +572,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           contentViewer(env, user.id, t.sessionEpoch, capOfCaller(caller)),
         );
       }
+      if (attachments) out.attachments = attachments;
       const what =
         out.content !== undefined
           ? input.sinceVersion !== undefined
@@ -794,7 +843,17 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
           return foldersOffResult();
-        const r = await suggestFolders(env, caller, input);
+        // #4591: rank the linked project folder first, by the VERIFIED bus namespace.
+        const ns = t.agentNow()?.identity?.namespace;
+        const r = await suggestFolders(
+          env,
+          caller,
+          input,
+          ns !== undefined &&
+            (await isProjectLinksEnabled(t.env, t.caller, t.exec))
+            ? { linkedNamespace: ns }
+            : {},
+        );
         const top = r.suggestions[0];
         const summary = top
           ? `Suggested ${plural(r.suggestions.length, "folder")}: top match "${top.path}" (${top.folder.id}, score ${top.score})`

@@ -74,6 +74,29 @@ const nodes: Record<string, NodeSpec> = {
   // Inline smart chip (#4142 Slice 3): @Agent, @Person, Doc/Artifact link, or Date.
   // Suggestion tracking lives in node attrs (not marks) because y-prosemirror
   // only preserves marks on Y.XmlText, never on inline Y.XmlElement atoms.
+  docImage: {
+    group: "block",
+    atom: true,
+    selectable: true,
+    draggable: true,
+    attrs: {
+      src: { default: null, validate: validateDocImageSrc },
+      alt: { default: null, validate: validateDocImageText },
+      caption: { default: null, validate: validateDocImageText },
+      width: { default: "fit", validate: validateDocImageWidth },
+      imageId: { default: null, validate: validateDocImageId },
+      // Tracked suggestions on the node itself (#4400 S3), like smartChip:
+      // y-prosemirror keeps marks only on text. `caption` suggestions carry
+      // the proposed value in `pendingCaption` ("" clears the caption).
+      suggestionType: { default: null, validate: validateImageSuggestionType },
+      suggestionId: { default: null, validate: validateNullableSuggestionId },
+      authorId: { default: null, validate: validateNullableAuthorId },
+      authorName: { default: "", validate: validateAuthorName },
+      authorKind: { default: "user", validate: validateAuthorKind },
+      createdAt: { default: "", validate: validateCreatedAt },
+      pendingCaption: { default: null, validate: validateDocImageText },
+    },
+  },
   smartChip: {
     inline: true,
     group: "inline",
@@ -161,6 +184,37 @@ const AUTHOR_ID_RE = /^[\x21-\x7e]{1,128}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it rejects
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
+const DOC_IMAGE_WIDTH_VALUES = ["fit", "wide", "full"];
+const DOC_IMAGE_ID_RE = /^[\w-]{1,64}$/;
+
+function validateDocImageSrc(value: unknown): void {
+  if (value !== null && (typeof value !== "string" || value.length > 2048))
+    throw new RangeError("Invalid docImage src");
+}
+
+function validateDocImageText(value: unknown): void {
+  if (
+    value !== null &&
+    (typeof value !== "string" ||
+      value.length > 500 ||
+      CONTROL_CHARS_RE.test(value))
+  )
+    throw new RangeError("Invalid docImage text attribute");
+}
+
+function validateDocImageWidth(value: unknown): void {
+  if (!DOC_IMAGE_WIDTH_VALUES.includes(value as string))
+    throw new RangeError("Invalid docImage width");
+}
+
+function validateDocImageId(value: unknown): void {
+  if (
+    value !== null &&
+    (typeof value !== "string" || !DOC_IMAGE_ID_RE.test(value))
+  )
+    throw new RangeError("Invalid docImage imageId");
+}
+
 /** Valid suggestionId for suggestionInsert / suggestionDelete marks (#4142). */
 export function isAllowedSuggestionId(value: unknown): value is string {
   return typeof value === "string" && SUGGESTION_ID_RE.test(value);
@@ -216,6 +270,14 @@ function validateCreatedAt(value: unknown): void {
 }
 
 export const SMART_CHIP_NODE = "smartChip" as const;
+export const DOC_IMAGE_NODE = "docImage" as const;
+
+/** Plain-text label for a docImage in suggestion cards: its alt text, else "image". */
+export function docImageLabel(attrs: Record<string, unknown>): string {
+  const alt = typeof attrs.alt === "string" ? attrs.alt.trim() : "";
+  if (alt) return alt;
+  return "image";
+}
 
 export type SmartChipKind = "agent" | "person" | "artifact" | "date";
 
@@ -405,6 +467,17 @@ function validateIsoDate(value: unknown): void {
 function validateChipSuggestionType(value: unknown): void {
   if (value !== null && value !== "insert" && value !== "delete") {
     throw new RangeError("Invalid smartChip suggestionType");
+  }
+}
+
+function validateImageSuggestionType(value: unknown): void {
+  if (
+    value !== null &&
+    value !== "insert" &&
+    value !== "delete" &&
+    value !== "caption"
+  ) {
+    throw new RangeError("Invalid docImage suggestionType");
   }
 }
 

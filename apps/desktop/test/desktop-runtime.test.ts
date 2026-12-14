@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -76,6 +77,11 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     >();
     const sentEvents: Array<{ channel: string; payload: unknown }> = [];
     const openedExternalUrls: string[] = [];
+    const restartCalls: string[] = [];
+    let releaseRestart: () => void = () => {};
+    const restartGate = new Promise<void>((resolve) => {
+      releaseRestart = resolve;
+    });
     const revealedPaths: string[] = [];
     const encryptedStore = new Map<string, Buffer>();
     const createdViews: Array<{
@@ -205,153 +211,202 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         configPath: null,
         changed: true,
       }),
+      restartConnectorAppFn: async (id) => {
+        restartCalls.push(id);
+        await restartGate;
+        return { ok: true, id };
+      },
     });
 
-    runtime.start();
-    expect(busStart).toHaveBeenCalledTimes(1);
-    expect(createdViews[0]?.prefs.partition).toBe(PARTITION_SERVERS);
-    expect(createdViews[0]?.prefs.preload).toBeUndefined();
-    expect(createdViews[0]?.bounds).toEqual({
-      x: 0,
-      y: 40,
-      width: 1280,
-      height: 800,
-    });
+    try {
+      runtime.start();
+      expect(busStart).not.toHaveBeenCalled();
+      expect(createdViews[0]?.prefs.partition).toBe(PARTITION_SERVERS);
+      expect(createdViews[0]?.prefs.preload).toBeUndefined();
+      expect(createdViews[0]?.bounds).toEqual({
+        x: 0,
+        y: 40,
+        width: 1280,
+        height: 800,
+      });
 
-    // Local preview uses isolated partition with zero preload.
-    runtime.tabManager.openLocalPreview(
-      "http://127.0.0.1:43111/preview.html",
-      "Offline Spec",
-    );
-    const localView = createdViews[1];
-    expect(localView?.prefs.partition).toBe(PARTITION_LOCAL_PAGES);
-    expect(localView?.prefs.preload).toBeUndefined();
+      // Local preview uses isolated partition with zero preload.
+      runtime.tabManager.openLocalPreview(
+        "http://127.0.0.1:43111/preview.html",
+        "Offline Spec",
+      );
+      const localView = createdViews[1];
+      expect(localView?.prefs.partition).toBe(PARTITION_LOCAL_PAGES);
+      expect(localView?.prefs.preload).toBeUndefined();
 
-    // Window controls dispatch to host window.
-    await ipcHandlers.get("window:minimize")?.(VALID_EVENT, {});
-    await ipcHandlers.get("window:maximize")?.(VALID_EVENT, {});
-    await ipcHandlers.get("window:close")?.(VALID_EVENT, {});
-    expect(minimize).toHaveBeenCalledTimes(1);
-    expect(maximize).toHaveBeenCalledTimes(1);
-    expect(close).toHaveBeenCalledTimes(1);
+      // Window controls dispatch to host window.
+      await ipcHandlers.get("window:minimize")?.(VALID_EVENT, {});
+      await ipcHandlers.get("window:maximize")?.(VALID_EVENT, {});
+      await ipcHandlers.get("window:close")?.(VALID_EVENT, {});
+      expect(minimize).toHaveBeenCalledTimes(1);
+      expect(maximize).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
 
-    // View visibility hides/shows active WebContentsView so chrome overlays are never occluded.
-    await ipcHandlers.get("app:set-view-visible")?.(VALID_EVENT, {
-      visible: false,
-    });
-    expect(createdViews.every((v) => !v.visible)).toBe(true);
-    await ipcHandlers.get("app:set-view-visible")?.(VALID_EVENT, {
-      visible: true,
-    });
-    expect(createdViews.some((v) => v.visible)).toBe(true);
+      // View visibility hides/shows active WebContentsView so chrome overlays are never occluded.
+      await ipcHandlers.get("app:set-view-visible")?.(VALID_EVENT, {
+        visible: false,
+      });
+      expect(createdViews.every((v) => !v.visible)).toBe(true);
+      await ipcHandlers.get("app:set-view-visible")?.(VALID_EVENT, {
+        visible: true,
+      });
+      expect(createdViews.some((v) => v.visible)).toBe(true);
 
-    // Auth sign-in encrypts token in safeStorage without leaking raw token over IPC.
-    await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
-      instanceOrigin: "https://open-artifacts.app",
-    });
-    const authStatus = await ipcHandlers.get("auth:status")?.(VALID_EVENT, {});
-    expect(authStatus).toEqual({
-      signedIn: true,
-      instanceOrigin: "https://open-artifacts.app",
-    });
-    expect(JSON.stringify(authStatus)).not.toContain("tok_live_secret");
+      // Auth sign-in encrypts token in safeStorage without leaking raw token over IPC.
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: "https://open-artifacts.app",
+      });
+      const authStatus = await ipcHandlers.get("auth:status")?.(
+        VALID_EVENT,
+        {},
+      );
+      expect(authStatus).toEqual({
+        signedIn: true,
+        instanceOrigin: "https://open-artifacts.app",
+      });
+      expect(busStart).toHaveBeenCalledWith(
+        "https://open-artifacts.app",
+        undefined,
+        undefined,
+      );
+      expect(JSON.stringify(authStatus)).not.toContain("tok_live_secret");
 
-    // Pick & scan local folder via @oa/local-sync: counts memo.md and flags .env.local as skipped.
-    const picked = (await ipcHandlers.get("folders:pick-and-add")?.(
-      VALID_EVENT,
-      {},
-    )) as {
-      canceled: boolean;
-      folder: {
-        id: string;
-        syncedCount: number;
-        skippedFiles: Array<{ path: string; reason: string }>;
+      // Pick & scan local folder via @oa/local-sync: counts memo.md and flags .env.local as skipped.
+      const picked = (await ipcHandlers.get("folders:pick-and-add")?.(
+        VALID_EVENT,
+        {},
+      )) as {
+        canceled: boolean;
+        folder: {
+          id: string;
+          syncedCount: number;
+          skippedFiles: Array<{ path: string; reason: string }>;
+        };
       };
-    };
-    expect(picked.canceled).toBe(false);
-    expect(picked.folder.syncedCount).toBe(1);
-    expect(picked.folder.skippedFiles).toEqual([
-      expect.objectContaining({ path: ".env.local" }),
-    ]);
+      expect(picked.canceled).toBe(false);
+      expect(picked.folder.syncedCount).toBe(1);
+      expect(picked.folder.skippedFiles).toEqual([
+        {
+          path: ".env.local",
+          reason: "Skipped for safety (contains secrets or system files)",
+        },
+      ]);
 
-    // Reveal resolves path strictly by folderId from store (never from renderer).
-    await ipcHandlers.get("folders:reveal")?.(VALID_EVENT, {
-      folderId: picked.folder.id,
-    });
-    expect(revealedPaths).toEqual([syncFolder]);
+      // Reveal resolves path strictly by folderId from store (never from renderer).
+      await ipcHandlers.get("folders:reveal")?.(VALID_EVENT, {
+        folderId: picked.folder.id,
+      });
+      expect(revealedPaths).toEqual([realpathSync.native(syncFolder)]);
 
-    // Pause, resume, retry, and non-destructive unlink keep disk files untouched.
-    await ipcHandlers.get("folders:pause")?.(VALID_EVENT, {
-      folderId: picked.folder.id,
-    });
-    let listed = (await ipcHandlers.get("folders:list")?.(
-      VALID_EVENT,
-      {},
-    )) as Array<{ id: string; status: string }>;
-    expect(listed[0]?.status).toBe("paused");
+      // Pause, resume, retry, and non-destructive unlink keep disk files untouched.
+      await ipcHandlers.get("folders:pause")?.(VALID_EVENT, {
+        folderId: picked.folder.id,
+      });
+      let listed = (await ipcHandlers.get("folders:list")?.(
+        VALID_EVENT,
+        {},
+      )) as Array<{ id: string; status: string }>;
+      expect(listed[0]?.status).toBe("paused");
 
-    await ipcHandlers.get("folders:resume")?.(VALID_EVENT, {
-      folderId: picked.folder.id,
-    });
-    listed = (await ipcHandlers.get("folders:list")?.(
-      VALID_EVENT,
-      {},
-    )) as Array<{ id: string; status: string }>;
-    // Local scan with 1 file pending D2 remote upload reports honest "syncing" (not fake "synced").
-    expect(listed[0]?.status).toBe("syncing");
+      await ipcHandlers.get("folders:resume")?.(VALID_EVENT, {
+        folderId: picked.folder.id,
+      });
+      listed = (await ipcHandlers.get("folders:list")?.(
+        VALID_EVENT,
+        {},
+      )) as Array<{ id: string; status: string }>;
+      // Local scan with 1 file pending D2 remote upload reports honest "syncing" (not fake "synced").
+      expect(listed[0]?.status).toBe("syncing");
 
-    await ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
-      folderId: picked.folder.id,
-    });
-    await ipcHandlers.get("folders:remove")?.(VALID_EVENT, {
-      folderId: picked.folder.id,
-    });
-    expect(existsSync(join(syncFolder, "memo.md"))).toBe(true);
-    expect(await ipcHandlers.get("folders:list")?.(VALID_EVENT, {})).toEqual(
-      [],
-    );
+      await ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
+        folderId: picked.folder.id,
+      });
+      await ipcHandlers.get("folders:remove")?.(VALID_EVENT, {
+        folderId: picked.folder.id,
+      });
+      expect(existsSync(join(syncFolder, "memo.md"))).toBe(true);
+      expect(await ipcHandlers.get("folders:list")?.(VALID_EVENT, {})).toEqual(
+        [],
+      );
 
-    // Connector docs opens strictly pinned static HTTPS URL.
-    await ipcHandlers.get("connectors:open-docs")?.(VALID_EVENT, {
-      connectorId: "claude-desktop",
-    });
-    expect(openedExternalUrls).toContain(CONNECTOR_DOCS_URLS["claude-desktop"]);
+      // Connector docs opens strictly pinned static HTTPS URL.
+      await ipcHandlers.get("connectors:open-docs")?.(VALID_EVENT, {
+        connectorId: "claude-desktop",
+      });
+      expect(openedExternalUrls).toContain(
+        CONNECTOR_DOCS_URLS["claude-desktop"],
+      );
 
-    // Quit guard on dirty tab hides view, pushes app:quit-guard, handles cancel & quit-anyway.
-    const tab = runtime.tabManager.openTab(
-      "https://open-artifacts.app/a/spec",
-      "Launch Spec",
-    );
-    runtime.tabManager.markTabDirty(tab.id, true);
-    const guardDecision = await runtime.handleCloseAttempt();
-    expect(guardDecision.action).toBe("prompt");
-    expect(sentEvents.some((e) => e.channel === "app:quit-guard")).toBe(true);
-    expect(createdViews.every((v) => !v.visible)).toBe(true);
+      // Restart runs once per app: a second click while it is quitting joins the first.
+      const restartHandler = ipcHandlers.get("connectors:restart-app");
+      const firstRestart = restartHandler?.(VALID_EVENT, {
+        connectorId: "claude-desktop",
+      });
+      const secondRestart = restartHandler?.(VALID_EVENT, {
+        connectorId: "claude-desktop",
+      });
+      releaseRestart();
+      expect(await firstRestart).toEqual({ ok: true, id: "claude-desktop" });
+      expect(await secondRestart).toEqual({ ok: true, id: "claude-desktop" });
+      expect(restartCalls).toEqual(["claude-desktop"]);
+      // Done: the next click starts a new restart.
+      await restartHandler?.(VALID_EVENT, { connectorId: "claude-desktop" });
+      expect(restartCalls).toEqual(["claude-desktop", "claude-desktop"]);
+      // The renderer can name a connector, never an app or a path.
+      await expect(
+        (async () =>
+          restartHandler?.(VALID_EVENT, {
+            connectorId: "/Applications/Calculator.app",
+          }))(),
+      ).rejects.toThrow();
+      expect(restartCalls).toHaveLength(2);
 
-    await ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
-      decision: "cancel",
-    });
-    expect(quitNow).not.toHaveBeenCalled();
+      // Quit guard on dirty tab hides view, pushes app:quit-guard, handles cancel & quit-anyway.
+      const tab = runtime.tabManager.openTab(
+        "https://open-artifacts.app/a/spec",
+        "Launch Spec",
+      );
+      runtime.tabManager.markTabDirty(tab.id, true);
+      const guardDecision = await ipcHandlers.get("app:quit")?.(
+        VALID_EVENT,
+        {},
+      );
+      expect(guardDecision).toMatchObject({ action: "prompt" });
+      expect(sentEvents.some((e) => e.channel === "app:quit-guard")).toBe(true);
+      expect(createdViews.every((v) => !v.visible)).toBe(true);
 
-    // Tray open-workspace focuses window; quit-anyway stops bus & quits cleanly.
-    await runtime.handleTrayAction("open-workspace");
-    expect(focusWindow).toHaveBeenCalledTimes(1);
-    expect(trayMenuUpdated).toBeGreaterThan(0);
+      await ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+        decision: "cancel",
+      });
+      expect(quitNow).not.toHaveBeenCalled();
 
-    await ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
-      decision: "quit-anyway",
-    });
-    expect(busStop).toHaveBeenCalledTimes(1);
-    expect(quitNow).toHaveBeenCalledTimes(1);
+      // Tray open-workspace focuses window; quit-anyway stops bus & quits cleanly.
+      await runtime.handleTrayAction("open-workspace");
+      expect(focusWindow).toHaveBeenCalledTimes(2);
+      expect(trayMenuUpdated).toBeGreaterThan(0);
 
-    // Concurrent/repeated stop & quit-anyway are idempotent (never double-close SQLite).
-    expect(() => runtime.stop()).not.toThrow();
-    await expect(
-      ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+      await ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
         decision: "quit-anyway",
-      }),
-    ).resolves.toBeDefined();
-    expect(busStop).toHaveBeenCalledTimes(1);
+      });
+      expect(busStop).toHaveBeenCalledTimes(1);
+      expect(quitNow).toHaveBeenCalledTimes(1);
+
+      // Concurrent/repeated stop & quit-anyway are idempotent (never double-close SQLite).
+      expect(() => runtime.stop()).not.toThrow();
+      await expect(
+        ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+          decision: "quit-anyway",
+        }),
+      ).resolves.toBeDefined();
+      expect(busStop).toHaveBeenCalledTimes(1);
+    } finally {
+      runtime.stop();
+    }
   });
 
   it("handles missing synced folders without breaking list/tray, rejects duplicates cleanly, persists custom instance origin, and gates restartToUpdate behind quit guard", async () => {
@@ -499,6 +554,13 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       "synced",
     );
     expect(() => first.runtime.refreshTrayMenu()).not.toThrow();
+
+    // A host with no way to restart an AI app refuses, so the screen asks the person.
+    expect(
+      await first.ipcHandlers.get("connectors:restart-app")?.(VALID_EVENT, {
+        connectorId: "claude-desktop",
+      }),
+    ).toEqual({ ok: false, id: "claude-desktop", reason: "unsupported" });
 
     // restartToUpdate is blocked when a tab is dirty, then runs clean stop() + restart when clean.
     const tab = first.runtime.tabManager.openTab(
@@ -717,6 +779,12 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       {},
     )) as { folder: { id: string; status: string } };
     expect(offPicked.folder.status).toBe("syncing");
+    expect(
+      await off.ipcHandlers.get("folders:newDoc")?.(VALID_EVENT, {
+        folderId: offPicked.folder.id,
+      }),
+    ).toEqual({ ok: false });
+    expect(existsSync(join(syncFolder, "Untitled.md"))).toBe(false);
     await off.ipcHandlers.get("folders:resume")?.(VALID_EVENT, {
       folderId: offPicked.folder.id,
     });
@@ -725,6 +793,9 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     });
     await Promise.resolve();
     await Promise.resolve();
+    expect(
+      await off.ipcHandlers.get("app:status")?.(VALID_EVENT, {}),
+    ).toMatchObject({ localSyncEnabled: false });
     expect(off.getListCalls()).toBe(0);
     expect(off.published).toHaveLength(0);
     off.runtime.stop();
@@ -744,6 +815,11 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       auth: "Bearer tok_live_d2b1",
     });
 
+    await vi.waitFor(async () => {
+      expect(
+        await on.ipcHandlers.get("app:status")?.(VALID_EVENT, {}),
+      ).toMatchObject({ localSyncEnabled: true });
+    });
     const onPicked = (await on.ipcHandlers.get("folders:pick-and-add")?.(
       VALID_EVENT,
       {},
@@ -777,6 +853,14 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       expect(appStatus.offline).toBe(true);
     });
 
+    const read = (artifactId: string) =>
+      on.ipcHandlers.get("app:read-cached-doc")?.(VALID_EVENT, { artifactId });
+    expect(
+      await on.ipcHandlers.get("app:cached-docs")?.(VALID_EVENT, {}),
+    ).toEqual([{ artifactId: "art_1", name: "memo.md", folder: "Team Notes" }]);
+    expect(await read("art_1")).toBe("# Team Memo\n");
+    expect(await read("other")).toBeNull();
+    await expect(read("../memo.md")).rejects.toThrow();
     // Back online -> retry recovers offline === false.
     on.setOffline(false);
     await on.ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
@@ -813,6 +897,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     // Sign-out stops live sync engine cleanly so further retries make zero remote calls or watchers.
     const callsBeforeSignOut = on.getListCalls();
     await on.ipcHandlers.get("auth:sign-out")?.(VALID_EVENT, {});
+    expect(await read("art_1")).toBeNull();
     expect(on.watcherClosers.every((fn) => fn.mock.calls.length > 0)).toBe(
       true,
     );
@@ -833,7 +918,9 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     on.runtime.stop();
   });
 
-  it("stops live sync synchronously before storing a new PAT on origin switch and never leaks PAT across origins", async () => {
+  function createWorkspaceRuntime() {
+    const onNavigation =
+      vi.fn<NonNullable<HostWebContentsViewAdapter["onNavigation"]>>();
     const dataDir = makeTempDir("oa-desktop-switch-");
     const folderA = join(dataDir, "workspace-a");
     mkdirSync(folderA, { recursive: true });
@@ -865,7 +952,14 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
+        if (
+          url === "https://a.example.com/api/v1/folders" &&
+          init?.method === "POST"
+        ) {
+          return Response.json({ id: "workspaceA" }, { status: 201 });
+        }
         if (url.startsWith("https://a.example.com/api/v1/artifacts")) {
+          expect(new URL(url).searchParams.get("folderId")).toBe("workspaceA");
           if (init?.signal) aListSignals.push(init.signal);
           await new Promise<void>((resolve) => {
             releaseAList = resolve;
@@ -915,6 +1009,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       },
       createView: (): HostWebContentsViewAdapter => ({
         loadURL: vi.fn(),
+        onNavigation,
         onWillNavigate: () => {},
         onWillRedirect: () => {},
         onWillFrameNavigate: () => {},
@@ -970,8 +1065,60 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       },
     });
 
+    const setCacheSession = vi.spyOn(runtime.syncStore, "setCacheSession");
+    runtime.start();
+    return {
+      runtime,
+      ipcHandlers,
+      setCacheSession,
+      onNavigation,
+      watcherClosers,
+      fetchLog,
+      aListSignals,
+      releaseAList: () => releaseAList?.(),
+      releaseBFlag: () => releaseBFlag?.(),
+      hasPendingList: () => releaseAList !== null,
+      hasSeenBFlag: () => bFlagSeen,
+    };
+  }
+
+  it("revokes cached Docs when the active workspace redirects to login", async () => {
+    const { runtime, ipcHandlers, setCacheSession, onNavigation } =
+      createWorkspaceRuntime();
     try {
-      runtime.start();
+      const instanceOrigin = "https://a.example.com";
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin,
+      });
+      await vi.waitFor(() =>
+        expect(setCacheSession).toHaveBeenCalledWith(
+          instanceOrigin,
+          expect.any(String),
+        ),
+      );
+      expect(setCacheSession).not.toHaveBeenCalledWith(instanceOrigin, null);
+      const [navigate] = onNavigation.mock.calls[0];
+      navigate(`${instanceOrigin}/auth/login`, "");
+      expect(setCacheSession).toHaveBeenLastCalledWith(instanceOrigin, null);
+    } finally {
+      runtime.stop();
+    }
+  });
+
+  it("stops live sync synchronously before storing a new PAT on origin switch and never leaks PAT across origins", async () => {
+    const {
+      runtime,
+      ipcHandlers,
+      setCacheSession,
+      watcherClosers,
+      fetchLog,
+      aListSignals,
+      releaseAList,
+      releaseBFlag,
+      hasPendingList,
+      hasSeenBFlag,
+    } = createWorkspaceRuntime();
+    try {
       await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
         instanceOrigin: "https://a.example.com",
       });
@@ -984,10 +1131,14 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       await ipcHandlers.get("folders:pick-and-add")?.(VALID_EVENT, {});
       // Wait until Origin A's real HTTP client has an in-flight /api/v1/artifacts request.
       await vi.waitFor(() => {
-        expect(releaseAList).not.toBeNull();
+        expect(hasPendingList()).toBe(true);
       });
       expect(watcherClosers.length).toBe(1);
 
+      expect(setCacheSession).not.toHaveBeenCalledWith(
+        "https://a.example.com",
+        null,
+      );
       // Switch to Origin B while Origin A's request is in flight and B's flag check stays pending.
       await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
         instanceOrigin: "https://b.example.com",
@@ -997,14 +1148,18 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       // Origin A's watcher MUST already be closed and its in-flight signal aborted.
       expect(watcherClosers[0]?.mock.calls.length).toBeGreaterThanOrEqual(1);
       expect(aListSignals[0]?.aborted).toBe(true);
+      expect(setCacheSession).toHaveBeenLastCalledWith(
+        "https://a.example.com",
+        null,
+      );
 
       // Even when Origin A's in-flight HTTP response resolves AFTER tok_B is stored,
       // Origin A must NEVER send any follow-up request with tok_B.
-      (releaseAList as (() => void) | null)?.();
+      releaseAList();
       await vi.waitFor(() => {
-        expect(bFlagSeen).toBe(true);
+        expect(hasSeenBFlag()).toBe(true);
       });
-      (releaseBFlag as (() => void) | null)?.();
+      releaseBFlag();
       await vi.waitFor(() => {
         expect(
           fetchLog.some(
@@ -1602,6 +1757,537 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     } finally {
       runtime.stop();
       vi.useRealTimers();
+    }
+  });
+
+  it("loads persisted custom instance origin on startup and navigates Home tab on custom-server sign-in", async () => {
+    const dataDir = makeTempDir("oa-desktop-home-nav-");
+    const ipcHandlers = new Map<
+      string,
+      (event: IpcInvokeEvent, payload: unknown) => Promise<unknown>
+    >();
+    const encryptedStore = new Map<string, Buffer>();
+    const loadedUrlsByView: string[][] = [];
+    let persistedOrigin: string | null = "https://artifacts.example.com";
+
+    const runtime = createDesktopRuntime({
+      homeUrl: "https://open-artifacts.app/",
+      allowedInstanceOrigins: ["https://open-artifacts.app"],
+      syncDbPath: join(dataDir, "sync.sqlite"),
+      localSyncEnabled: false,
+      ipcMain: {
+        handle(channel, handler) {
+          ipcHandlers.set(channel, handler);
+        },
+      },
+      windowHost: {
+        minimize: vi.fn(),
+        maximize: vi.fn(),
+        close: vi.fn(),
+        focus: vi.fn(),
+        getContentBounds: () => ({ width: 1200, height: 800 }),
+        sendToChrome: vi.fn(),
+      },
+      createView: (): HostWebContentsViewAdapter => {
+        const urls: string[] = [];
+        loadedUrlsByView.push(urls);
+        return {
+          loadURL: (url) => {
+            urls.push(url);
+          },
+          onWillNavigate: () => {},
+          onWillRedirect: () => {},
+          onWillFrameNavigate: () => {},
+          setWindowOpenHandler: () => {},
+          setBounds: () => {},
+          setVisible: () => {},
+          destroy: () => {},
+        };
+      },
+      dialog: {
+        showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+      },
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
+        decryptString: (buf) => buf.toString("utf8").replace(/^enc:/, ""),
+      },
+      tokenStore: {
+        get: (k) => encryptedStore.get(k) ?? null,
+        set: (k, v) => encryptedStore.set(k, v),
+        delete: (k) => encryptedStore.delete(k),
+      },
+      instanceConfigStore: {
+        getInstanceOrigin: () => persistedOrigin,
+        setInstanceOrigin: (origin) => {
+          persistedOrigin = origin;
+        },
+      },
+      shell: {
+        openExternal: vi.fn(),
+        showItemInFolder: vi.fn(),
+      },
+      appHost: {
+        quitNow: vi.fn(),
+        restartToUpdate: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      signInRunner: async (origin) => ({
+        sessionToken: "tok_custom_server",
+        instanceOrigin: origin,
+      }),
+      detectConnectorsFn: async () => [],
+      connectConnectorFn: async (id) => ({
+        ok: true,
+        id,
+        status: "connected",
+        configPath: null,
+        changed: true,
+      }),
+    });
+
+    try {
+      // Persisted custom origin overrides default homeUrl on cold start.
+      expect(loadedUrlsByView[0]).toEqual(["https://artifacts.example.com/"]);
+      expect(runtime.tabManager.getTabBarSnapshot().homeTab.url).toBe(
+        "https://artifacts.example.com/",
+      );
+
+      // Signing in to another custom server immediately navigates the Home view there.
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: "https://acme.open-artifacts.app",
+      });
+      expect(persistedOrigin).toBe("https://acme.open-artifacts.app");
+      expect(loadedUrlsByView[0]).toEqual([
+        "https://artifacts.example.com/",
+        "https://acme.open-artifacts.app/",
+      ]);
+      expect(runtime.tabManager.getTabBarSnapshot().homeTab.url).toBe(
+        "https://acme.open-artifacts.app/",
+      );
+    } finally {
+      runtime.stop();
+    }
+  });
+  it("never commits a sign-in that was cancelled, superseded or signed out while it was in flight", async () => {
+    type RunnerResult = {
+      tokenId?: string;
+      sessionToken: string;
+      instanceOrigin: string;
+      webSessionCookie?: {
+        name: "oa_session";
+        value: string;
+        path: "/";
+        httpOnly: true;
+        secure: boolean;
+        sameSite: "lax";
+      };
+    };
+    const raceCookie = {
+      name: "oa_session",
+      value: "c",
+      path: "/",
+      httpOnly: true,
+      secure: true,
+      sameSite: "lax",
+    } as const;
+    const makeHarness = (options?: {
+      loadHome?: (url: string) => Promise<void>;
+      hasWebSession?: () => Promise<boolean>;
+    }) => {
+      const dataDir = makeTempDir("oa-desktop-signin-race-");
+      const ipcHandlers = new Map<
+        string,
+        (event: IpcInvokeEvent, payload: unknown) => Promise<unknown>
+      >();
+      const encryptedStore = new Map<string, Buffer>();
+      const loadedUrls: string[] = [];
+      let persistedOrigin: string | null = null;
+      const pendingRunners: Array<{
+        origin: string;
+        resolve: (value: RunnerResult) => void;
+      }> = [];
+      const sendToChrome = vi.fn();
+      const installedCookies: string[] = [];
+      const clearedCookies: string[] = [];
+      let releaseCookieInstall: (() => void) | null = null;
+      let holdCookieInstall = false;
+      let cookieInstallStarted: (() => void) | null = null;
+      const cancelSignIn = vi.fn();
+      const revokeSession = vi.fn().mockResolvedValue(undefined);
+
+      const runtime = createDesktopRuntime({
+        homeUrl: "https://open-artifacts.app/",
+        allowedInstanceOrigins: ["https://open-artifacts.app"],
+        syncDbPath: join(dataDir, "sync.sqlite"),
+        localSyncEnabled: false,
+        ipcMain: {
+          handle(channel, handler) {
+            ipcHandlers.set(channel, handler);
+          },
+        },
+        windowHost: {
+          minimize: vi.fn(),
+          maximize: vi.fn(),
+          close: vi.fn(),
+          focus: vi.fn(),
+          getContentBounds: () => ({ width: 1200, height: 800 }),
+          sendToChrome,
+        },
+        createView: (): HostWebContentsViewAdapter => ({
+          loadURL: (url) => {
+            loadedUrls.push(url);
+            return options?.loadHome?.(url);
+          },
+          onWillNavigate: () => {},
+          onWillRedirect: () => {},
+          onWillFrameNavigate: () => {},
+          setWindowOpenHandler: () => {},
+          setBounds: () => {},
+          setVisible: () => {},
+          destroy: () => {},
+        }),
+        dialog: {
+          showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+        },
+        safeStorage: {
+          isEncryptionAvailable: () => true,
+          encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
+          decryptString: (buf) => buf.toString("utf8").replace(/^enc:/, ""),
+        },
+        tokenStore: {
+          get: (k) => encryptedStore.get(k) ?? null,
+          set: (k, v) => encryptedStore.set(k, v),
+          delete: (k) => encryptedStore.delete(k),
+        },
+        instanceConfigStore: {
+          getInstanceOrigin: () => persistedOrigin,
+          setInstanceOrigin: (origin) => {
+            persistedOrigin = origin;
+          },
+        },
+        shell: {
+          openExternal: vi.fn(),
+          showItemInFolder: vi.fn(),
+        },
+        appHost: {
+          quitNow: vi.fn(),
+          restartToUpdate: vi.fn().mockResolvedValue({ ok: true }),
+        },
+        signInRunner: (origin) =>
+          new Promise<RunnerResult>((resolve) => {
+            pendingRunners.push({ origin, resolve });
+          }),
+        cancelSignIn,
+        revokeSession,
+        hasWebSession: options?.hasWebSession,
+        onInstallSessionCookie: async (origin) => {
+          installedCookies.push(origin);
+          if (holdCookieInstall) {
+            const started = cookieInstallStarted;
+            await new Promise<void>((resolve) => {
+              releaseCookieInstall = resolve;
+              started?.();
+            });
+          }
+        },
+        onClearSessionCookies: async (origin) => {
+          clearedCookies.push(origin);
+        },
+        detectConnectorsFn: async () => [],
+        connectConnectorFn: async (id) => ({
+          ok: true,
+          id,
+          status: "connected",
+          configPath: null,
+          changed: true,
+        }),
+      });
+
+      const invoke = (channel: string, payload: unknown) => {
+        const handler = ipcHandlers.get(channel);
+        if (!handler) throw new Error(`no handler for ${channel}`);
+        return handler(VALID_EVENT, payload);
+      };
+
+      return {
+        runtime,
+        invoke,
+        encryptedStore,
+        loadedUrls,
+        pendingRunners,
+        sendToChrome,
+        installedCookies,
+        clearedCookies,
+        cancelSignIn,
+        revokeSession,
+        getPersistedOrigin: () => persistedOrigin,
+        holdNextCookieInstall: () => {
+          holdCookieInstall = true;
+          return new Promise<void>((resolve) => {
+            cookieInstallStarted = resolve;
+          });
+        },
+        releaseCookieInstall: () => releaseCookieInstall?.(),
+      };
+    };
+
+    const expectNothingCommitted = (h: ReturnType<typeof makeHarness>) => {
+      expect(h.encryptedStore.size).toBe(0);
+      expect(h.getPersistedOrigin()).toBeNull();
+      expect(h.loadedUrls).toEqual(["https://open-artifacts.app/"]);
+      expect(h.sendToChrome).not.toHaveBeenCalledWith("app:state-changed", {});
+    };
+
+    // Cancelled while the browser hand-off is still in flight.
+    const cancelled = makeHarness();
+    try {
+      const attempt = cancelled.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://acme.open-artifacts.app",
+      });
+      const rejected = expect(attempt).rejects.toThrow(
+        /Sign-in failed: cancelled/,
+      );
+      await expect(
+        cancelled.invoke("auth:cancel-sign-in", {}),
+      ).resolves.toEqual({ ok: true });
+      expect(cancelled.cancelSignIn).toHaveBeenCalledTimes(1);
+      cancelled.pendingRunners[0]?.resolve({
+        sessionToken: "tok_cancelled",
+        tokenId: "C".repeat(16),
+        instanceOrigin: "https://acme.open-artifacts.app",
+        webSessionCookie: raceCookie,
+      });
+      await rejected;
+      expect(cancelled.revokeSession).toHaveBeenCalledWith(
+        "https://acme.open-artifacts.app",
+        "C".repeat(16),
+        "tok_cancelled",
+      );
+      expect(cancelled.installedCookies).toEqual([]);
+      expectNothingCommitted(cancelled);
+    } finally {
+      cancelled.runtime.stop();
+    }
+
+    // Superseded by a newer attempt: the older result arrives late and is dropped.
+    const superseded = makeHarness();
+    try {
+      const first = superseded.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://acme.open-artifacts.app",
+      });
+      const firstRejected = expect(first).rejects.toThrow(
+        /Sign-in failed: cancelled/,
+      );
+      const second = superseded.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://artifacts.example.com",
+      });
+      superseded.pendingRunners[0]?.resolve({
+        sessionToken: "tok_first",
+        instanceOrigin: "https://acme.open-artifacts.app",
+      });
+      await firstRejected;
+      expectNothingCommitted(superseded);
+
+      superseded.pendingRunners[1]?.resolve({
+        sessionToken: "tok_second",
+        instanceOrigin: "https://artifacts.example.com",
+      });
+      await expect(second).resolves.toEqual({
+        ok: true,
+        instanceOrigin: "https://artifacts.example.com",
+      });
+      expect(superseded.getPersistedOrigin()).toBe(
+        "https://artifacts.example.com",
+      );
+      expect(
+        [...superseded.encryptedStore.values()].map((b) => b.toString("utf8")),
+      ).toEqual(["enc:tok_second"]);
+    } finally {
+      superseded.runtime.stop();
+    }
+
+    // Cancelled while the web session cookie is being installed: the cookie is removed again.
+    const midCookie = makeHarness();
+    try {
+      const installStarted = midCookie.holdNextCookieInstall();
+      const attempt = midCookie.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://acme.open-artifacts.app",
+      });
+      const rejected = expect(attempt).rejects.toThrow(
+        /Sign-in failed: cancelled/,
+      );
+      midCookie.pendingRunners[0]?.resolve({
+        sessionToken: "tok_mid_cookie",
+        instanceOrigin: "https://acme.open-artifacts.app",
+        webSessionCookie: raceCookie,
+      });
+      await installStarted;
+      await midCookie.invoke("auth:cancel-sign-in", {});
+      midCookie.releaseCookieInstall();
+      await rejected;
+      expect(midCookie.installedCookies).toEqual([
+        "https://acme.open-artifacts.app",
+      ]);
+      expect(midCookie.clearedCookies).toEqual([
+        "https://acme.open-artifacts.app",
+      ]);
+      expectNothingCommitted(midCookie);
+    } finally {
+      midCookie.runtime.stop();
+    }
+
+    // A cookie is needed to load Home, but Cancel must undo it even if Home hangs.
+    for (const action of ["cancel", "replace", "sign-out"] as const) {
+      let started!: () => void;
+      const loading = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      let finish!: () => void;
+      const blocked = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const instanceOrigin = "https://open-artifacts.app";
+      const duringHome = makeHarness({
+        hasWebSession: async () => true,
+        loadHome: async () => {
+          if (duringHome.loadedUrls.length === 1) {
+            started();
+            await blocked;
+          }
+        },
+      });
+      try {
+        const attempt = duringHome.invoke("auth:start-sign-in", {
+          instanceOrigin,
+        });
+        const rejected = expect(attempt).rejects.toThrow(
+          /Sign-in failed: cancelled/,
+        );
+        duringHome.pendingRunners[0]?.resolve({
+          sessionToken: "first",
+          instanceOrigin,
+          webSessionCookie: raceCookie,
+        });
+        await loading;
+        expect(duringHome.encryptedStore.size).toBe(0);
+        expect(duringHome.getPersistedOrigin()).toBeNull();
+        if (action === "replace") {
+          const second = duringHome.invoke("auth:start-sign-in", {
+            instanceOrigin,
+          });
+          duringHome.pendingRunners[1]?.resolve({
+            sessionToken: "second",
+            instanceOrigin,
+            webSessionCookie: { ...raceCookie, value: "next" },
+          });
+          await second;
+        } else if (action === "sign-out") {
+          await duringHome.invoke("auth:sign-out", {});
+        } else {
+          await duringHome.invoke("auth:cancel-sign-in", {});
+        }
+        expect(duringHome.clearedCookies).toEqual([instanceOrigin]);
+        finish();
+        await rejected;
+        expect(duringHome.clearedCookies).toEqual([instanceOrigin]);
+        expect([...duringHome.encryptedStore.values()].map(String)).toEqual(
+          action === "replace" ? ["enc:second"] : [],
+        );
+        expect(duringHome.getPersistedOrigin()).toBe(
+          action === "replace" ? instanceOrigin : null,
+        );
+      } finally {
+        finish();
+        duringHome.runtime.stop();
+      }
+    }
+
+    // Back during the second Home navigation keeps the previous workspace alive.
+    let ready!: () => void;
+    let resume!: () => void;
+    const loadingNext = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const waiting = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const oldOrigin = "https://open-artifacts.app";
+    const nextOrigin = "https://second.open-artifacts.app";
+    const switcher = makeHarness({
+      hasWebSession: async () => true,
+      loadHome: async (url) => {
+        if (url === `${nextOrigin}/`) {
+          ready();
+          await waiting;
+        }
+      },
+    });
+    try {
+      const login = (origin: string, index: number) => {
+        const attempt = switcher.invoke("auth:start-sign-in", {
+          instanceOrigin: origin,
+        });
+        switcher.pendingRunners[index]?.resolve({
+          instanceOrigin: origin,
+          sessionToken: `token${index}`,
+          tokenId: `id${index}`,
+          webSessionCookie: raceCookie,
+        });
+        return attempt;
+      };
+      await login(oldOrigin, 0);
+      switcher.runtime.tabManager.openTab(`${oldOrigin}/a/keep`);
+      const before = switcher.runtime.tabManager.getTabBarSnapshot();
+      const cancelled = expect(login(nextOrigin, 1)).rejects.toThrow(
+        /cancelled/,
+      );
+      await loadingNext;
+      await switcher.invoke("auth:cancel-sign-in", {});
+      resume();
+      await cancelled;
+      expect(switcher.runtime.tabManager.getTabBarSnapshot()).toEqual(before);
+      expect(switcher.getPersistedOrigin()).toBe(oldOrigin);
+      expect(switcher.clearedCookies).toEqual([nextOrigin]);
+      expect(switcher.revokeSession).toHaveBeenCalledWith(
+        nextOrigin,
+        "id1",
+        "token1",
+      );
+      await login(nextOrigin, 2);
+      expect(switcher.runtime.tabManager.listTabs()).toMatchObject([
+        { url: `${nextOrigin}/` },
+      ]);
+      expect(switcher.getPersistedOrigin()).toBe(nextOrigin);
+      expect(switcher.clearedCookies).toEqual([nextOrigin, oldOrigin]);
+      expect(switcher.revokeSession).toHaveBeenCalledWith(
+        oldOrigin,
+        "id0",
+        "token0",
+      );
+    } finally {
+      resume();
+      switcher.runtime.stop();
+    }
+
+    // Signed out while a sign-in is in flight.
+    const signedOut = makeHarness();
+    try {
+      const attempt = signedOut.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://acme.open-artifacts.app",
+      });
+      const rejected = expect(attempt).rejects.toThrow(
+        /Sign-in failed: cancelled/,
+      );
+      await signedOut.invoke("auth:sign-out", {});
+      signedOut.pendingRunners[0]?.resolve({
+        sessionToken: "tok_after_sign_out",
+        instanceOrigin: "https://acme.open-artifacts.app",
+      });
+      await rejected;
+      expect(signedOut.encryptedStore.size).toBe(0);
+      expect(signedOut.getPersistedOrigin()).toBeNull();
+    } finally {
+      signedOut.runtime.stop();
     }
   });
 });

@@ -26,6 +26,7 @@ import {
   embedUserWords,
   RECALL_DIMENSIONS,
   RECALL_METADATA_INDEXES,
+  RECALL_MIN_SCORE,
   RECALL_MODEL,
   RECALL_PAUSE_KEY,
   recallMode,
@@ -35,6 +36,7 @@ import {
 import { fuseRanks, listUserDecisions } from "../src/services/user-words.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
+import { storeSignoff } from "./legacy-signoff.js";
 import { close, connect, textOf, tool } from "./mcp-helpers.js";
 import {
   embedText,
@@ -99,11 +101,11 @@ afterEach(async () => {
     .run();
 });
 
-const pub = async () =>
+const pub = async (member = owner.member) =>
   (
     await publish(
       E,
-      owner.member,
+      member,
       {
         title: "doc",
         format: "html",
@@ -228,6 +230,32 @@ describe("recall by meaning", () => {
     expect(kw.entries.map((e: { text: string }) => e.text)).toEqual([
       "saffron for the paella",
     ]);
+  });
+
+  it("combines a keyword and a semantic hit, rejecting near misses below the calibrated cutoff", async () => {
+    const id = await pub();
+    const keyword = await say(owner, id, "launch");
+    const related = await say(owner, id, "release");
+    const noise = await say(owner, id, "unrelated");
+    await drain();
+    const hits = [
+      { id: await currentVector(related), score: 0.76 },
+      { id: await currentVector(noise), score: 0.7544 },
+    ];
+    expect(RECALL_MIN_SCORE).toBe(0.76);
+    const vectors = {
+      ...index,
+      query: async () => ({ matches: hits, count: hits.length }),
+    };
+    const c = await client(owner, withRecall(E, ai, vectors));
+    const r = await find(c, { artifactId: id, q: "launch" });
+    expect(r.entries.map((e) => e.commentId).sort()).toEqual(
+      [keyword, related].sort(),
+    );
+    hits.shift();
+    expect((await find(c, { artifactId: id, q: "narwhal" })).entries).toEqual(
+      [],
+    );
   });
 
   it("2: another user's words never come back, even when the index ignores its filter", async () => {
@@ -421,7 +449,6 @@ describe("recall by meaning", () => {
     const one = await post(ask(["me"]));
     await decide(id, one, { optionId: "wide" });
     const group = await post({
-      shape: "signoff",
       question: "Release review?",
       to: [{ key: "me" }],
       options: [
@@ -429,6 +456,7 @@ describe("recall by meaning", () => {
         { id: "not_yet", label: "Not yet" },
       ],
     });
+    await storeSignoff(E, id, group.commentId);
     await decide(id, group, { optionId: "ready" });
     await drain();
     const mine = await find(asker, { artifactId: id, q: "design" });
@@ -479,7 +507,7 @@ describe("recall by meaning", () => {
     const id = await pub();
     await env.DB.prepare(
       `insert into user_words(artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,keywords,guest_keywords,eligible,asker)
-       values(?,?,?,?,?,?,?,?,?,?,'[]','[]',0,null)`,
+       values(?,?,?,?,?,?,?,?,?,?,'["privatehandle","patching"]','["agent","patching"]',0,null)`,
     )
       .bind(
         id,
@@ -494,6 +522,16 @@ describe("recall by meaning", () => {
         "ask agent about patching",
       )
       .run();
+    const guest = {
+      kind: "user" as const,
+      user: { ...owner.member, role: "guest" as const },
+    };
+    const guestSearch = (q: string) =>
+      listUserDecisions(E, guest, null, { artifactId: id, q });
+    expect((await guestSearch("privatehandle absent")).entries).toEqual([]);
+    expect((await guestSearch("agent absent")).entries[0]?.text).toBe(
+      "ask agent about patching",
+    );
     const before = ai.documents().length;
     await drain();
     const sent = ai.documents().slice(before).join("\n");
@@ -549,6 +587,61 @@ describe("keyword fallback", () => {
       q: "what did we decide about bandaids",
     });
     expect(nat.entries.map((e) => e.commentId)).toEqual([one, both]);
+  });
+
+  it("ranks rare evidence ahead of repeated question words, folds inflections and keeps literals", async () => {
+    const id = await pub();
+    const flight = await say(owner, id, "TestFlight beta distribution");
+    const pin = await say(owner, id, "Keep the pinned header");
+    const flags = await say(owner, id, "Experimental features");
+    const lit = await say(owner, id, "IT");
+    await say(owner, id, "build");
+    for (let n = 0; n < 6; n++) {
+      await say(
+        owner,
+        id,
+        `What goes into the first build? Who should be able to switch on the build? ${n}`,
+      );
+    }
+    const c = await client(owner, E);
+    const top = async (q: string) =>
+      (await find(c, { artifactId: id, q })).entries[0]?.commentId;
+    expect(await top("What goes into the first TestFlight build?")).toBe(
+      flight,
+    );
+    expect(
+      await top("Who should be able to switch on experimental features?"),
+    ).toBe(flags);
+    // A one-word document wins length and recency, but loses on IDF.
+    expect(await top("build TestFlight")).toBe(flight);
+    expect(await top("pin toolbar")).toBe(pin);
+    expect(await top("IT")).toBe(lit);
+    expect(await top("What should we do about narwhals?")).toBeUndefined();
+    await say(owner, id, "pin");
+    expect(
+      (await find(c, { artifactId: id, q: "pinned" })).entries.map(
+        (e) => e.text,
+      ),
+    ).toContain("pin");
+  });
+
+  it("excludes revoked rows from document frequency as well as results", async () => {
+    const visible = await pub();
+    const revoked = await pub();
+    for (const id of [visible, revoked]) {
+      await putShare(E, owner.member, id, {
+        email: reader.email,
+        role: "commenter",
+      });
+    }
+    await say(reader, visible, "alpha");
+    const newer = await say(reader, visible, "beta");
+    await say(reader, revoked, "beta");
+    await deleteShare(E, owner.member, revoked, reader.email);
+    const c = await client(reader, E);
+    const r = await find(c, { q: "alpha beta" });
+    expect(r.entries.map((e) => e.text)).toEqual(["beta", "alpha"]);
+    expect(r.entries[0]?.commentId).toBe(newer);
   });
 
   it("10: an AI error falls back to keywords; a quota error pauses until 00:00 UTC", async () => {
@@ -1267,6 +1360,18 @@ describe("fuseRanks", () => {
       ]).map((x) => x.commentId),
     ).toEqual(["a", "c", "b"]);
   });
+  it("keeps a top hit above two weak ranks", () => {
+    const top = h("top", "2026-01-02");
+    const tail = h("tail", "2026-01-03");
+    const fillers = (key: string) =>
+      Array.from({ length: 20 }, (_, i) => h(key + i, "2026-01-01"));
+    expect(
+      fuseRanks([
+        [top, ...fillers("k"), tail],
+        [...fillers("v"), tail],
+      ])[0],
+    ).toBe(top);
+  });
   it("breaks ties newest first, then by key", () => {
     const old = h("x", "2026-01-01");
     const newer = h("y", "2026-01-02");
@@ -1336,72 +1441,68 @@ describe("cron wiring", () => {
 });
 
 describe("recall and Memory pages (#1217)", () => {
-  // A sealed hit and a visible control say the same words; the token must find
-  // only the control, before ranking and pagination, in either mode.
-  async function pair() {
-    const root = await createSealedFolder(E, owner.userId, null, "Memory");
-    const sealed = await createSealedPage(E, owner.member, root.id, {
+  // Use a fresh user per mode. Earlier tests have matching words whose
+  // tied vector scores would make the control's rank depend on random IDs.
+  async function pair(user: U) {
+    const root = await createSealedFolder(E, user.userId, null, "Memory");
+    const sealed = await createSealedPage(E, user.member, root.id, {
       title: "Memory",
       format: "markdown",
       content: "private rules",
       comments: "everyone",
     } as never);
-    const control = await pub();
+    const control = await pub(user.member);
     const words = "bandaids on top of bandaids";
-    await say(owner, sealed.id, words);
-    await say(owner, control, words);
+    await say(user, sealed.id, words);
+    const visible = [
+      await say(user, control, words),
+      await say(user, control, "more bandaids"),
+    ];
     await drain();
-    return { sealed: sealed.id, control };
+    return { sealed: sealed.id, control, visible };
   }
   const pages = (r: Found) =>
     r.entries.map((e) => (e as Entry & { url: string }).url);
 
   it("hybrid: the token's meaning and keyword candidates leave the sealed hit out; the session keeps it", async () => {
-    const { sealed, control } = await pair();
-    const via = await find(await client(owner), { q: "bandaids" });
+    const user = await mk("rc-memory-hybrid");
+    const { sealed, control, visible } = await pair(user);
+    const c = await client(user);
+    const via = await find(c, { q: "bandaids" });
     expect(via.recall).toBe("hybrid");
     expect(pages(via).some((u) => u.includes(sealed))).toBe(false);
     expect(pages(via).some((u) => u.includes(control))).toBe(true);
-    const byMeaning = await find(await client(owner), { q: "patching things" });
+    const q = "patching things";
+    const byMeaning = await find(c, { q });
     expect(byMeaning.recall).toBe("hybrid");
     expect(pages(byMeaning).some((u) => u.includes(sealed))).toBe(false);
-    expect(pages(byMeaning).some((u) => u.includes(control))).toBe(true);
-    // Page one hit at a time: the sealed row never takes a slot or a cursor.
-    const seen: string[] = [];
-    let cursor: string | undefined;
-    for (let n = 0; n < 12; n++) {
-      const p = await find(await client(owner), {
-        q: "patching things",
-        limit: 1,
-        ...(cursor ? { cursor } : {}),
-      });
-      seen.push(...pages(p));
-      if (!p.nextCursor) break;
-      cursor = p.nextCursor;
-    }
-    expect(seen.some((u) => u.includes(control))).toBe(true);
-    expect(seen.some((u) => u.includes(sealed))).toBe(false);
-    // Control: the session service (no flag) finds both.
-    const open = await listUserDecisions(
-      bound(),
-      callerOf(owner.member),
-      null,
-      {
-        q: "patching things",
-      } as never,
+    expect(byMeaning.entries.map((e) => e.commentId).sort()).toEqual(
+      visible.sort(),
     );
+    // Two visible hits mean exactly two full pages and one cursor.
+    const first = await find(c, { q, limit: 1 });
+    expect(first.entries).toEqual(byMeaning.entries.slice(0, 1));
+    expect(first.nextCursor).toBeTruthy();
+    const last = await find(c, { q, limit: 1, cursor: first.nextCursor });
+    expect(last.entries).toEqual(byMeaning.entries.slice(1));
+    expect(last.nextCursor).toBeNull();
+    // Control: the session service (no flag) finds both.
+    const open = await listUserDecisions(bound(), callerOf(user.member), null, {
+      q,
+    });
     const urls = open.entries.map((e) => e.url);
     expect(urls.some((u) => u.includes(sealed))).toBe(true);
     expect(urls.some((u) => u.includes(control))).toBe(true);
   });
 
   it("keyword only: the same", async () => {
-    const { sealed, control } = await pair();
-    const via = await find(await client(owner, E), { q: "bandaids" });
+    const user = await mk("rc-memory-keyword");
+    const { sealed, control } = await pair(user);
+    const via = await find(await client(user, E), { q: "bandaids" });
     expect(via.recall).toBe("keyword");
     expect(pages(via).some((u) => u.includes(sealed))).toBe(false);
     expect(pages(via).some((u) => u.includes(control))).toBe(true);
-    const open = await listUserDecisions(E, callerOf(owner.member), null, {
+    const open = await listUserDecisions(E, callerOf(user.member), null, {
       q: "bandaids",
     } as never);
     expect(open.entries.some((e) => e.url.includes(sealed))).toBe(true);

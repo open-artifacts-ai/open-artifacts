@@ -2,6 +2,7 @@
 // tested in memory.guard.test.ts). Like mcp.write-tools.3593.test.ts, it fails until a
 // new tool or write route is classified.
 import {
+  AttachArtifactInputSchema,
   PlaceAskBodySchema,
   PublishInputSchema,
   SitePutSchema,
@@ -18,6 +19,7 @@ import {
 import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
 import { READ_TOOLS } from "../src/mcp/write-tools.js";
 import artifacts from "../src/routes/artifacts.ts?raw";
+import attachments from "../src/routes/attachments.ts?raw";
 import comments from "../src/routes/comments.ts?raw";
 import sites from "../src/routes/sites.ts?raw";
 import uploads from "../src/routes/uploads.ts?raw";
@@ -66,6 +68,9 @@ const idPaths = (schema: Z, prefix = "", depth = 0): string[] => {
 /** Id-like input fields that name no artifact the tool writes, with the reason. */
 const IGNORED_ID_FIELDS: Record<string, string> = {
   "add_comment.ask.options.id": "the id of an answer option, not an artifact",
+  "design_create.pages.id": "a page in the new Design",
+  "design_create.pages.boards.id": "an artboard in the new Design",
+  "design_create.pages.boards.elements.id": "a layer in the new Design",
   "design_apply.changes.value.id":
     "a page id inside the target Design's layout, not an artifact",
   "design_apply.changes.value.boards.id":
@@ -165,30 +170,66 @@ describe("memory guard tool classification (#1218)", () => {
       if ("exempt" in e) expect(e.exempt.length).toBeGreaterThan(10);
   });
 
-  it("guards comments, chat, asks, data and uploads on a memory item", () => {
+  it("guards asks, data and uploads on a memory item", () => {
     for (const t of [
-      "add_comment",
-      "edit_comment",
-      "resolve_comment",
-      "post_chat",
-      "withdraw_ask",
       "place_ask",
       "remove_ask_slot",
       "artifact_data_set",
       "artifact_data_update",
       "artifact_data_delete",
       "create_upload",
+      "create_comment_picture",
       "edit_doc",
       "design_apply",
       "design_undo",
-    ])
+    ]) {
       expect(MEMORY_GUARD_TOOLS[t], t).toHaveProperty("targets");
+      expect(MEMORY_GUARD_TOOLS[t], t).not.toHaveProperty("thread");
+    }
+  });
+
+  // #4333: a memory item's comment thread is not its content.
+  it("classifies comment thread writes as thread writes, each thread field a target", () => {
+    const THREAD_TOOLS = [
+      "add_comment",
+      "edit_comment",
+      "resolve_comment",
+      "react_to_comment",
+      "withdraw_ask",
+    ];
+    for (const t of THREAD_TOOLS) {
+      const e = MEMORY_GUARD_TOOLS[t];
+      expect(e, t).toHaveProperty("thread");
+      if (!e || !("thread" in e) || !e.thread) continue;
+      expect(e.thread.page, t).toBe("id");
+      for (const f of [e.thread.page, ...e.thread.crossPage])
+        expect(e.targets, `${t} ${f}`).toContain(f);
+    }
+    expect(
+      Object.entries(MEMORY_GUARD_TOOLS)
+        .filter(([, e]) => "thread" in e)
+        .map(([k]) => k)
+        .sort(),
+    ).toEqual([...THREAD_TOOLS].sort());
   });
 });
 
 it("classifies Design creates separately from existing-artifact writes and reads", () => {
-  expect(MEMORY_GUARD_TOOLS.design_create).toHaveProperty("exempt");
-  expect(MEMORY_GUARD_ROUTES["POST /api/v1/design"]).toHaveProperty("exempt");
+  expect(
+    memoryTargets("tool", "design_create", { input: { folderId: "folder" } }),
+  ).toEqual(["folder"]);
+  expect(
+    memoryTargets("route", "POST /api/v1/design", {
+      body: { folderId: "folder" },
+    }),
+  ).toEqual(["folder"]);
+  expect(MEMORY_GUARD_TOOLS.design_create).toHaveProperty("folderPaths", [
+    "folderPath",
+  ]);
+  expect(MEMORY_GUARD_ROUTES["POST /api/v1/design"]).toHaveProperty(
+    "folderPaths",
+    ["body.folderPath"],
+  );
   expect(READ_TOOLS.has("design_inspect")).toBe(true);
   expect(MEMORY_GUARD_TOOLS).not.toHaveProperty("design_inspect");
   for (const name of ["design_apply", "design_undo"]) {
@@ -209,6 +250,8 @@ it("classifies Design creates separately from existing-artifact writes and reads
 /** The body schema of each body-targeted route; a body target with no entry fails. */
 const BODY_SCHEMAS: Record<string, Z> = {
   "POST /api/v1/artifacts": PublishInputSchema,
+  "POST /api/v1/design": schemaOf("design_create"),
+  "POST /api/v1/artifacts/:id/attachments": AttachArtifactInputSchema,
   "POST /api/v1/uploads": schemaOf("create_upload"),
   "PUT /api/v1/artifacts/:id/ask-slots/:key": PlaceAskBodySchema,
   "PUT /api/v1/sites/:host": SitePutSchema,
@@ -257,16 +300,22 @@ describe("memory guard route classification (#1218)", () => {
     // find it spent and answer 400. Map each body-target route to its source.
     const SOURCE: Record<string, string> = {
       "POST /api/v1/artifacts": artifacts,
+      "POST /api/v1/design": artifacts,
+      "POST /api/v1/artifacts/:id/attachments": attachments,
       "PUT /api/v1/artifacts/:id/ask-slots/:key": comments,
       "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
         comments,
+      "POST /api/v1/artifacts/:id/comments": comments,
+      "POST /api/v1/artifacts/:id/comments/:threadId/replies": comments,
       "POST /api/v1/uploads": uploads,
       "PUT /api/v1/sites/:host": sites,
     };
     const withBody = Object.entries(MEMORY_GUARD_ROUTES)
       .filter(
         ([, e]) =>
-          "targets" in e && e.targets.some((t) => t.startsWith("body.")),
+          "targets" in e &&
+          (e.targets.some((t) => t.startsWith("body.")) ||
+            Boolean(e.thread?.slot?.startsWith("body."))),
       )
       .map(([k]) => k);
     // A new body-target route must be added to SOURCE, and so be checked here.
@@ -280,8 +329,6 @@ describe("memory guard route classification (#1218)", () => {
 
   it("guards the memory-specific writes on a memory item", () => {
     for (const k of [
-      "POST /api/v1/artifacts/:id/comments",
-      "POST /api/v1/artifacts/:id/chat",
       "PUT /api/v1/artifacts/:id/ask-slots/:key",
       "PUT /api/v1/artifacts/:id/data",
       "POST /api/v1/artifacts/:id/doc/ops",
@@ -293,8 +340,37 @@ describe("memory guard route classification (#1218)", () => {
       "PUT /api/v1/artifacts/:id/shares",
       "POST /api/v1/uploads",
       "PATCH /api/v1/artifacts/:id",
-    ])
+      "DELETE /api/v1/artifacts/:id",
+    ]) {
       expect(MEMORY_GUARD_ROUTES[k], k).toHaveProperty("targets");
+      expect(MEMORY_GUARD_ROUTES[k], k).not.toHaveProperty("thread");
+    }
+  });
+
+  // #4333: the REST twins of the MCP thread writes, and only those.
+  it("classifies the REST comment thread writes as thread writes on param.id", () => {
+    const THREAD_ROUTES = [
+      "POST /api/v1/artifacts/:id/comments",
+      "POST /api/v1/artifacts/:id/comments/:threadId/replies",
+      "PATCH /api/v1/artifacts/:id/comments/:threadId",
+      "PATCH /api/v1/artifacts/:id/comments/:threadId/comments/:commentId",
+      "POST /api/v1/artifacts/:id/comments/:threadId/:commentId/reactions",
+      "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw",
+    ];
+    for (const k of THREAD_ROUTES) {
+      const e = MEMORY_GUARD_ROUTES[k];
+      expect(e, k).toHaveProperty("thread");
+      if (!e || !("thread" in e) || !e.thread) continue;
+      expect(e.thread.page, k).toBe("param.id");
+      for (const f of [e.thread.page, ...e.thread.crossPage])
+        expect(e.targets, `${k} ${f}`).toContain(f);
+    }
+    expect(
+      Object.entries(MEMORY_GUARD_ROUTES)
+        .filter(([, e]) => "thread" in e)
+        .map(([k]) => k)
+        .sort(),
+    ).toEqual([...THREAD_ROUTES].sort());
   });
 });
 
@@ -325,8 +401,52 @@ describe("bulk member routes (#1218)", () => {
 describe("memoryTargets (#1218)", () => {
   it("tool with id", () => {
     expect(
-      memoryTargets("tool", "add_comment", { input: { id: "A1" } }),
+      memoryTargets("tool", "delete_artifact", { input: { id: "A1" } }),
     ).toEqual(["A1"]);
+  });
+  it("a thread write on one page names nothing to guard (#4333)", () => {
+    expect(
+      memoryTargets("tool", "add_comment", { input: { id: "A1" } }),
+    ).toEqual([]);
+    for (const t of ["resolve_comment", "edit_comment", "react_to_comment"])
+      expect(memoryTargets("tool", t, { input: { id: "A1" } }), t).toEqual([]);
+    expect(
+      memoryTargets("route", "POST /api/v1/artifacts/:id/comments", {
+        params: { id: "A1" },
+      }),
+    ).toEqual([]);
+  });
+  it("a thread write that places its ask in a slot guards the thread page, like place_ask", () => {
+    for (const ask of [{ slot: "k" }, { slot: "k", replaces: "c1" }])
+      expect(
+        memoryTargets("tool", "add_comment", { input: { id: "A1", ask } }),
+      ).toEqual(["A1"]);
+    // An empty or non-string slot names no slot.
+    for (const slot of ["", null, 3])
+      expect(
+        memoryTargets("tool", "add_comment", {
+          input: { id: "A1", ask: { slot } },
+        }),
+      ).toEqual([]);
+    for (const route of [
+      "POST /api/v1/artifacts/:id/comments",
+      "POST /api/v1/artifacts/:id/comments/:threadId/replies",
+    ]) {
+      expect(
+        memoryTargets("route", route, {
+          params: { id: "A1" },
+          body: { ask: { slot: "k" } },
+        }),
+        route,
+      ).toEqual(["A1"]);
+      expect(
+        memoryTargets("route", route, {
+          params: { id: "A1" },
+          body: { ask: {} },
+        }),
+        route,
+      ).toEqual([]);
+    }
   });
   it("tool with an optional id left out names nothing", () => {
     expect(
@@ -354,6 +474,7 @@ describe("memoryTargets (#1218)", () => {
     ).toEqual(["A1"]);
   });
   it("tool with a nested field path", () => {
+    // A cross-page replace names both pages, the thread page included.
     expect(
       memoryTargets("tool", "add_comment", {
         input: {
@@ -364,15 +485,26 @@ describe("memoryTargets (#1218)", () => {
         },
       }),
     ).toEqual(["A1", "M1"]);
-    // The same-page string form of `replaces` names no second artifact.
+    // The same-page string form of `replaces` names no second artifact, nor
+    // does an object form naming the thread page itself.
     expect(
       memoryTargets("tool", "add_comment", {
         input: { id: "A1", ask: { replaces: "c1" } },
       }),
-    ).toEqual(["A1"]);
+    ).toEqual([]);
+    expect(
+      memoryTargets("tool", "add_comment", {
+        input: {
+          id: "A1",
+          ask: {
+            replaces: { artifactId: "A1", threadId: "t", commentId: "c" },
+          },
+        },
+      }),
+    ).toEqual([]);
     expect(
       memoryTargets("tool", "add_comment", { input: { id: "A1", ask: null } }),
-    ).toEqual(["A1"]);
+    ).toEqual([]);
   });
   it("route param", () => {
     expect(
@@ -405,7 +537,7 @@ describe("memoryTargets (#1218)", () => {
     expect(new Set(viaRoute)).toEqual(new Set(viaTool));
     expect(viaRoute).toHaveLength(2);
   });
-  it("withdraw names its replacement artifact on MCP and REST, and only the source without one", () => {
+  it("withdraw names its replacement artifact on MCP and REST, and nothing without one", () => {
     const route =
       "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw";
     const ref = { artifactId: "M1", threadId: "t", commentId: "c" };
@@ -426,8 +558,8 @@ describe("memoryTargets (#1218)", () => {
       memoryTargets("tool", "withdraw_ask", {
         input: { id: "A1", threadId: "t", commentId: "c" },
       }),
-    ).toEqual(["A1"]);
-    expect(memoryTargets("route", route, { params, body: {} })).toEqual(["A1"]);
+    ).toEqual([]);
+    expect(memoryTargets("route", route, { params, body: {} })).toEqual([]);
   });
   it("ignores non-string values", () => {
     expect(

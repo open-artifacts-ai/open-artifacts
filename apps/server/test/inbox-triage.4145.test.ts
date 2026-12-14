@@ -2,6 +2,10 @@
 // `inbox.search_v2` (fail-closed 404 when off, authn/CSRF/session/cross-user/ACL
 // isolation, validation, 50-filter cap, all 4 bulk actions by itemIds and
 // artifactId, 50-item bulk cap, and per-user rate limiting).
+import {
+  createExecutionContext,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   INBOX_BULK_MAX_ITEMS,
@@ -14,7 +18,7 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
@@ -22,6 +26,7 @@ import type { Env } from "../src/env.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { readInboxAskForSnoozeNotice } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
+import * as notices from "../src/services/comment-agents.js";
 import { addThread, type CommentWho } from "../src/services/comments.js";
 import { awayItem } from "../src/services/inbox-away.js";
 import {
@@ -34,7 +39,7 @@ import { listMutes } from "../src/services/inbox-mutes.js";
 import { DEFAULT_PREFS } from "../src/services/notification-prefs.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, deferred, login } from "./helpers.js";
 
 const app = createApp();
 const E = env as unknown as Env;
@@ -42,6 +47,8 @@ const E_ON = {
   ...E,
   FLAG_OVERRIDES: "inbox.search_v2=true",
 } as Env;
+// Kill-switch: inbox.search_v2 is GA (default on), so off must be explicit.
+const E_OFF = { ...E, FLAG_OVERRIDES: "inbox.search_v2=false" } as Env;
 const tag = newId().slice(0, 6).toLowerCase();
 
 type U = {
@@ -155,14 +162,16 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
           p.path,
           auth,
           { method: p.method, ...(p.body ? { body: p.body } : {}) },
-          E,
+          E_OFF,
         );
         expect(res.status, `${p.method} ${p.path} (auth=${!!auth})`).toBe(404);
       }
     }
 
     // Existing /api/v1/me/inbox stays untouched.
-    expect((await api(app, R.meInbox, alice.cookie, {}, E)).status).toBe(200);
+    expect((await api(app, R.meInbox, alice.cookie, {}, E_OFF)).status).toBe(
+      200,
+    );
   });
 
   // ------------------------------------------------ Authn, CSRF, PAT, Guest
@@ -735,7 +744,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       skipped: 1,
     });
 
-    // 3. Action "snooze" by itemIds: snooze askA ("4h") + mentionA ("next_week") + update commentA2 (skipped!)
+    // 3. Action "snooze" by itemIds: only askA is eligible
     const snoozeIdsRes = await api(
       app,
       R.inboxBulk,
@@ -755,8 +764,9 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     expect(InboxBulkResponseSchema.parse(await snoozeIdsRes.json())).toEqual({
       ok: true,
       action: "snooze",
-      updated: 2,
-      skipped: 1,
+      updated: 1,
+      updatedIds: [`ask:${askA.commentId}`],
+      skipped: 2,
     });
 
     // Verify askA appears in is:snoozed search
@@ -774,9 +784,9 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     expect(
       snoozedSearch.items.some((i) => i.id === `ask:${askA.commentId}`),
     ).toBe(true);
-    expect(snoozedSearch.items.some((i) => i.id === mentionAId)).toBe(true);
+    expect(snoozedSearch.items.some((i) => i.id === mentionAId)).toBe(false);
 
-    // Second snooze on already-snoozed askA -> skipped (once-only later semantics)
+    // An explicit target can change its active wake time.
     const snoozeRepeat = await api(
       app,
       R.inboxBulk,
@@ -794,11 +804,11 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     expect(InboxBulkResponseSchema.parse(await snoozeRepeat.json())).toEqual({
       ok: true,
       action: "snooze",
-      updated: 0,
-      skipped: 1,
+      updated: 1,
+      skipped: 0,
     });
 
-    // 4. Action "done" by itemIds: marks commentA2 & snoozed mentionA done, clearing mentionA's inbox_later row,
+    // 4. Action "done" by itemIds: marks commentA2 & mentionA done,
     //    and leaves open askA untouched (open=1)!
     const doneIdsRes = await api(
       app,
@@ -855,7 +865,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     expect(InboxBulkResponseSchema.parse(await snoozeArtRes.json())).toEqual({
       ok: true,
       action: "snooze",
-      updated: 3,
+      updated: 2,
       skipped: 0,
     });
 
@@ -1200,6 +1210,97 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
   });
 
   // ------------------------------------------------ Codex v1 regression tests
+  it("commits one D1 batch before responding and delivers one alarm and all ask notices in waitUntil", async () => {
+    const owner = await mk("batch");
+    const page = await mkPage(owner, "Batch");
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const ask = await mkAsk(page, owner, `Question ${i}?`, {
+        kind: "user",
+        id: owner.userId,
+        agent: {
+          name: "BatchBot",
+          version: null,
+          identity: {
+            identityId: `batch-${tag}`,
+            namespace: "ns",
+            kind: "claude-code",
+            name: "BatchBot",
+          },
+        },
+      });
+      ids.push(`ask:${ask.commentId}`);
+    }
+    const release = deferred<void>();
+    const pushEvent = vi.fn(() => release.promise);
+    const notice = vi
+      .spyOn(notices, "notifyAskLater")
+      .mockImplementation(() => release.promise);
+    const batch = vi.spyOn(E.DB, "batch");
+    const env = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        get: E.ARTIFACT_RUNTIME.get.bind(E.ARTIFACT_RUNTIME),
+        idFromName: E.ARTIFACT_RUNTIME.idFromName.bind(E.ARTIFACT_RUNTIME),
+        getByName: (name: string) =>
+          name === `push:${owner.userId}`
+            ? { pushEvent }
+            : E.ARTIFACT_RUNTIME.getByName(name),
+      },
+    } as unknown as Env;
+    const ctx = createExecutionContext();
+    const post = (itemIds = ids) =>
+      app.fetch(
+        new Request(`http://app.localhost${R.inboxBulk}`, {
+          method: "POST",
+          headers: {
+            cookie: owner.cookie,
+            "x-oa-request": "1",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ action: "snooze", itemIds, until: "1h" }),
+        }),
+        env,
+        ctx,
+      );
+    try {
+      const response = await post();
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ updated: 6, skipped: 0 });
+      expect(
+        batch.mock.calls.filter(([statements]) => statements.length === 6),
+      ).toHaveLength(1);
+      const rows = await E.DB.prepare(
+        "select item_id, until from inbox_later where user_id=?",
+      )
+        .bind(owner.userId)
+        .all();
+      expect(rows.results.map((r) => r.item_id).sort()).toEqual(
+        [...ids].sort(),
+      );
+      expect(pushEvent).toHaveBeenCalledExactlyOnceWith(
+        owner.userId,
+        undefined,
+        rows.results[0]?.until,
+      );
+      expect(await (await post(["ask:missing"])).json()).toMatchObject({
+        updated: 0,
+        skipped: 1,
+      });
+      expect(pushEvent).toHaveBeenCalledTimes(1);
+      expect(notice.mock.calls.length).toBeLessThanOrEqual(4);
+      release.resolve();
+      await waitOnExecutionContext(ctx);
+      expect(notice.mock.calls.map((args) => `ask:${args[4]}`).sort()).toEqual(
+        [...ids].sort(),
+      );
+    } finally {
+      release.resolve();
+      batch.mockRestore();
+      notice.mockRestore();
+    }
+  });
+
   it("scopes snooze notice lookup by (artifactId, threadId, commentId) and rechecks caller readability", async () => {
     const noticeOwner = await mk("s2-notice-owner");
     const noticeReader = await mk("s2-notice-reader");
@@ -1444,7 +1545,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     });
   });
 
-  it("artifact snooze excludes already-snoozed asks before the 50-item cap so eligible mentions are snoozed", async () => {
+  it("artifact snooze ignores personal mentions even after 50 already-snoozed asks", async () => {
     const snzUser = await mk("s2-snz50");
     const snzPage = await mkPage(snzUser, "50 Snoozed Asks + Mentions Page");
     const now = Date.now();
@@ -1502,13 +1603,13 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     ]);
 
     const mentionRows = await E.DB.prepare(
-      "select id from inbox_items where user_id = ?1 and artifact_id = ?2 and level = 'needs_you'",
+      "select id from inbox_items where user_id = ?1 and artifact_id = ?2 and level = 'update' and kind = 'mention'",
     )
       .bind(snzUser.userId, snzPage)
       .all<{ id: string }>();
     expect(mentionRows.results).toHaveLength(2);
 
-    // Artifact snooze MUST skip the 50 already-snoozed asks before LIMIT 50 and snooze both eligible mentions
+    // Artifact snooze MUST skip the 50 already-snoozed asks before LIMIT 50 and ignore both mentions
     const snzRes = await api(
       app,
       R.inboxBulk,
@@ -1523,7 +1624,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     expect(InboxBulkResponseSchema.parse(await snzRes.json())).toEqual({
       ok: true,
       action: "snooze",
-      updated: 2,
+      updated: 0,
       skipped: 0,
     });
 
@@ -1533,7 +1634,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       )
         .bind(snzUser.userId, `mention:${row.id}`)
         .first<{ until: number }>();
-      expect(laterRow).not.toBeNull();
+      expect(laterRow).toBeNull();
     }
 
     // Second call with everything already snoozed returns updated: 0 cleanly

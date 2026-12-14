@@ -67,7 +67,7 @@ describe("email templates", () => {
     expect(m.text).toContain("new@x.com");
   });
 
-  it("a member invite carries the v3 </> Code banner, plain web/mobile chat section, and starter prompt; a guest's doesn't (#2632)", () => {
+  it("a member invite carries the v4 </> Code banner (warm light), plain web/mobile chat section, and starter prompt; a guest's doesn't (#2632)", () => {
     const line =
       "Set up Open Artifacts for me: follow https://app.example.com/llms.txt";
     const starterPrompt =
@@ -77,20 +77,23 @@ describe("email templates", () => {
       "Option 1 (Recommended): Paste in Claude Desktop's </> Code mode",
     );
     expect(m.text).toContain(
-      "Click </> at top-left of Claude Desktop (not Chat), pick any folder like Documents",
+      "Click </> at top-left (not Chat) and pick any folder like Documents, then paste:",
     );
     expect(m.text).toContain(line);
     expect(m.html).toContain(line.replace(/\//g, "/<wbr>"));
     expect(m.html).toContain(
       "Option 1 (Recommended): Paste in Claude Desktop's &lt;/&gt; Code mode",
     );
+    expect(m.html).toContain("Click <strong");
     expect(m.html).toContain(
-      "Click &lt;/&gt; at top-left (not Chat) → pick any folder like Documents",
+      "&lt;/&gt;</strong> at top-left (not Chat) and pick any folder like",
     );
-    expect(m.html).toContain(
-      '<span role="img" aria-label="Chat (do not paste here)">&#128172;</span>',
-    );
+    expect(m.html).toContain("&#128172;");
     expect(m.html).not.toContain(">Chat<");
+    expect(m.html).toContain("background-color:#FAF9F5");
+    expect(m.html).toContain("#D97757");
+    expect(m.html).not.toContain("#22C55E");
+    expect(m.html).not.toContain("#1F1F1D");
     for (const part of [m.text, m.html]) {
       expect(part).not.toContain("setup-->");
       expect(part).not.toMatch(/chat connector/i);

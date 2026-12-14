@@ -1,0 +1,249 @@
+.ask-undo-actions {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  button {
+    min-height: 26px;
+    font-size: 13px;
+    text-underline-offset: 2px;
+  }
+  [data-change-answer] {
+    min-width: 60px;
+    justify-content: flex-start;
+  }
+  @media (max-width: 850px) {
+    gap: 5px;
+    button {
+      min-height: 40px;
+    }
+  }
+}
+
+.ask-undo-editor {
+  flex-basis: 100%;
+  display: grid;
+  gap: 5px;
+  textarea {
+    font: inherit;
+    color: var(--oa-text);
+    background: var(--oa-surface);
+    border: 1px solid var(--oa-border);
+    border-radius: 7px;
+    min-height: 72px;
+    padding: 8px;
+    resize: vertical;
+  }
+  button {
+    height: auto;
+    font-weight: 550;
+    border: 1px solid var(--oa-border);
+    border-radius: 8px;
+    padding: 7px 12px;
+    color: var(--oa-text);
+    background: var(--oa-surface);
+    &:hover {
+      background: var(--oa-sunken);
+    }
+    &[type="submit"] {
+      color: var(--oa-accent-text);
+      border-color: var(--oa-accent);
+      background: var(--oa-accent);
+    }
+  }
+}
+
+/* #4672, v2. Both actions share the same fixed-width target. */
+.ask-undo {
+  display: grid;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--oa-text-2);
+  container-type: inline-size;
+  &:empty {
+    display: none;
+  }
+  .count {
+    display: flex;
+    align-items: center;
+    white-space: nowrap;
+    gap: 8px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 550;
+    min-height: 20px;
+  }
+  .dial {
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  .dial:after {
+    content: "";
+    height: 9px;
+    width: 9px;
+    border-radius: 50%;
+  }
+  button {
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+  .feedback {
+    padding: 9px 10px;
+    border-radius: 7px;
+    background: var(--oa-surface-2);
+    font-size: 13px;
+    color: var(--oa-text-2);
+    line-height: 1.5;
+  }
+  .feedback.warn {
+    background: var(--oa-warning-soft);
+    color: var(--oa-warning);
+  }
+  .feedback.fail {
+    background: var(--oa-danger-soft);
+    color: var(--oa-danger);
+  }
+  .snack {
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 46px;
+    padding: 2px 6px 2px 14px;
+    color: #fafbff;
+    background: #262a31;
+    box-shadow: 0 2px 6px #10141d18;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+  .snack > :first-child {
+    margin-right: auto;
+  }
+  .snack button {
+    color: inherit;
+    min-height: 40px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: 13px;
+    white-space: nowrap;
+    font-weight: 550;
+  }
+  .snack button.recall {
+    width: 85px;
+    color: #a6cdff;
+    font-weight: 650;
+  }
+  .snack button:hover {
+    background: #ffffff15;
+  }
+  .snack button:focus-visible {
+    outline-color: #a6cdff;
+    outline-offset: -2px;
+  }
+  .snack .dial:after {
+    background: #262a31;
+  }
+  .snack.sent {
+    padding-inline-start: 0;
+    background: transparent;
+    color: var(--oa-text-2);
+    box-shadow: none;
+  }
+  .snack.sent .recall {
+    color: var(--oa-accent-fg);
+  }
+  .sent button:hover {
+    background: var(--oa-sunken);
+  }
+  .sent button:focus-visible {
+    outline-color: var(--oa-accent-fg);
+  }
+  @media (max-width: 850px) {
+    .snack {
+      gap: 2px;
+      padding: 2px 3px 2px 10px;
+    }
+    .snack button {
+      min-height: 44px;
+      padding: 0 5px;
+    }
+    .count {
+      gap: 6px;
+    }
+  }
+  @container (max-width: 310px) {
+    .count {
+      gap: 5px;
+    }
+    .snack {
+      gap: 2px;
+      padding: 2px 3px 2px 10px;
+    }
+    .snack button {
+      padding: 0 5px;
+    }
+  }
+  @container (max-width: 285px) {
+    .snack .dial {
+      display: none;
+    }
+    .snack button,
+    .snack {
+      font-size: 12px;
+    }
+    .snack button.recall {
+      width: 74px;
+    }
+  }
+  @container (max-width: 230px) {
+    .snack {
+      flex-wrap: wrap;
+    }
+    .count {
+      width: 100%;
+    }
+  }
+}
+
+/* Only paired links use the label width. Keep Change's 60px hit area. */
+[data-ask-decided-links]:has(.ask-undo-actions > .dot) {
+  container-type: inline-size;
+}
+.ask-undo-actions:has(> .dot) {
+  column-gap: 8px;
+  row-gap: 0;
+  .dot {
+    pointer-events: none;
+  }
+  button {
+    padding-inline: 0;
+  }
+  [data-change-answer] {
+    min-width: 0;
+    position: relative;
+    width: max-content;
+    padding: 0;
+    &::after {
+      content: "";
+      position: absolute;
+      inset-block: 0;
+      left: 50%;
+      width: 60px;
+      transform: translateX(-50%);
+    }
+  }
+  @container (max-width: 215px) {
+    flex-direction: column;
+    align-items: flex-start;
+    .dot {
+      display: none;
+    }
+  }
+}

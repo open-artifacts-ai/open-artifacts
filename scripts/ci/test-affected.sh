@@ -90,6 +90,11 @@ while IFS= read -r p; do
     server=true
   elif [ "$p" = @oa/dashboard ]; then
     dashboard=true
+  elif [ "$p" = open-artifacts ]; then
+    # Root tests already run via `pnpm exec vitest run` in rest-2; running the
+    # root package via `pnpm -r test` executes its `test` script, which runs
+    # every workspace package unsharded.
+    :
   else
     others=$((others + 1))
   fi
@@ -127,7 +132,7 @@ case "$shard" in
     pnpm run test:prep
     pnpm exec vitest run
     if [ "$others" -gt 0 ]; then
-      pnpm -r --if-present --filter "...[$BASE_SHA]" --filter '!@oa/server' --filter '!@oa/dashboard' test
+      pnpm -r --if-present --filter "...[$BASE_SHA]" --filter '!@oa/server' --filter '!@oa/dashboard' --filter '!open-artifacts' test
     fi
     ;;
 esac

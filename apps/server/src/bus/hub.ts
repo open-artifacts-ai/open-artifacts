@@ -88,7 +88,11 @@ import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
 import { INDEX_REPORT_MS, socketIndexStub } from "../runtime/presence.js";
-import { type AgentIdentity, NAMES_OF_MAX } from "../services/agent-usage.js";
+import {
+  type AgentIdentity,
+  NAMES_OF_MAX,
+  shortMachine,
+} from "../services/agent-usage.js";
 import { noteMemberFirst } from "../services/analytics.js";
 import {
   type BusCloseKind,
@@ -4582,7 +4586,7 @@ const LEGACY_COMMENT_TEXT_RE =
 function legacyCommentTargetFromCkey(
   ckey: string,
 ): { artifactId: string; kind: string | null } | null {
-  if (!ckey || ckey.startsWith("chat:") || ckey.startsWith("gh:")) return null;
+  if (!ckey || ckey.startsWith("gh:")) return null;
   const parts = ckey.split(":");
   if (parts.length < 2) return null;
   const artifactId = parts[0] ?? "";
@@ -4638,7 +4642,7 @@ type NoticeAuthzCache = {
 /**
  * #4201: returns the artifact id (or "" to fail closed) when a queued notice
  * belongs to comments/asks and must pass live comments.read + comments === 1
- * before replay; null for non-comment notices (e.g. version changed, chat, github).
+ * before replay; null for non-comment notices (e.g. version changed, github).
  * Handles both current notices (meta/ack/foldRef) and legacy queued rows whose
  * meta, ack, and foldRef are all null via coalesceKey and stored text markers.
  */
@@ -4666,7 +4670,7 @@ function commentNoticeTarget(
   }
   if (r.foldRef) return { artifactId: r.foldRef, kind: inferredKind };
   if (legacyFromCkey) return legacyFromCkey;
-  if (r.ckey.startsWith("chat:") || r.ckey.startsWith("gh:")) return null;
+  if (r.ckey.startsWith("gh:")) return null;
   if (LEGACY_COMMENT_TEXT_RE.test(r.text)) {
     const artifactId =
       extractArtifactIdFromNoticeText(r.text) ?? (isId(r.ckey) ? r.ckey : "");
@@ -4761,6 +4765,21 @@ function noticeFrame(
       ? { sent_at: new Date(sentAt).toISOString() }
       : {}),
   };
+}
+
+type SessionIdentityRow = AgentIdentity & { label: string | null };
+
+// Only the short label travels with the verified session. Never send a
+// machine id, domain or internal row id to the version writer.
+function sessionIdentity({
+  identityId,
+  namespace,
+  name,
+  kind,
+  label,
+}: SessionIdentityRow): AgentIdentity {
+  const machine = label && shortMachine(label);
+  return { identityId, namespace, name, kind, ...(machine ? { machine } : {}) };
 }
 
 /** #1752: tries (and the base wait, ms) to settle a comment target after an ack. */
@@ -5961,9 +5980,10 @@ export class BusHub extends DurableObject<Env> {
    */
   async agentByProof(hash: string): Promise<AgentIdentity | null> {
     if (!LinkProofHashSchema.safeParse(hash).success) return null;
-    const found = one<AgentIdentity>(
+    const found = one<SessionIdentityRow>(
       this.ctx.storage.sql,
-      `select a.identity_id as identityId, a.namespace, a.name, a.kind
+      `select a.identity_id as identityId, a.namespace, a.name, a.kind,
+              (select label from machines where id = a.machine_id) as label
         from agent_proofs p join agents a on a.id = p.agent_id
        where p.hash = ? and a.org_id = ? and a.identity_id is not null
          and (a.live = 1 or (a.away_since is not null and a.away_since > ?))
@@ -5993,7 +6013,7 @@ export class BusHub extends DurableObject<Env> {
             where agent_id = (select agent_id from agent_proofs where hash = ?1))`,
         hash,
       );
-    return found ?? asGuest;
+    return found ? sessionIdentity(found) : asGuest;
   }
 
   #nativeWaiters = new Map<string, Set<(reason: "up" | "gone") => void>>();
@@ -6024,9 +6044,15 @@ export class BusHub extends DurableObject<Env> {
     why?: "unbound" | "closed" | "revoked" | "ambiguous" | "away" | "other";
   } {
     const sql = this.ctx.storage.sql;
-    const rows = all<AgentIdentity & { id: string; identityId: string | null }>(
+    const rows = all<
+      Omit<SessionIdentityRow, "identityId"> & {
+        id: string;
+        identityId: string | null;
+      }
+    >(
       sql,
-      `select a.id, a.identity_id as identityId, a.namespace, a.name, a.kind
+      `select a.id, a.identity_id as identityId, a.namespace, a.name, a.kind,
+              (select label from machines where id = a.machine_id) as label
          from agents a
         where a.org_id = ? and a.kind = ? and a.native_ref = ? and a.live = 1
           and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)
@@ -6054,12 +6080,7 @@ export class BusHub extends DurableObject<Env> {
           )?.identityId ?? minted;
       }
       return {
-        identity: {
-          identityId,
-          namespace: hit.namespace,
-          name: hit.name,
-          kind: hit.kind,
-        },
+        identity: sessionIdentity({ ...hit, identityId }),
       };
     }
     // #3593: no live row. A row closed into away less than PROOF_AWAY_GRACE_MS
@@ -6675,9 +6696,10 @@ export class BusHub extends DurableObject<Env> {
       OWNER_ORG_ID,
       graceAfter,
     );
-    const id = one<AgentIdentity>(
+    const id = one<SessionIdentityRow>(
       this.ctx.storage.sql,
-      `select a.identity_id as identityId, a.namespace, a.name, a.kind
+      `select a.identity_id as identityId, a.namespace, a.name, a.kind,
+              (select label from machines where id = a.machine_id) as label
            from agents a
           where a.machine_id = ? and a.native_ref = ? and a.kind = 'codex'
             and (a.live = 1 or (a.away_since is not null and a.away_since > ?))
@@ -6690,7 +6712,10 @@ export class BusHub extends DurableObject<Env> {
       OWNER_ORG_ID,
     );
     if (!id) logInfo("bus_codex_check_none", { reason: "no_agent" });
-    return { identity: id, reason: id ? "attested" : "no_agent" };
+    return {
+      identity: id ? sessionIdentity(id) : null,
+      reason: id ? "attested" : "no_agent",
+    };
   }
 
   /**
@@ -6755,81 +6780,6 @@ export class BusHub extends DurableObject<Env> {
     return "unbound";
   }
 
-  /** Translate a picker row from this owner's roster into a durable chat binding. */
-  async chatBinding(
-    selection: string,
-  ): Promise<string | { error: "unlinked" } | null> {
-    const sql = this.ctx.storage.sql;
-    if (selection.startsWith("role:")) {
-      const role = one<{
-        id: string;
-        agentId: string | null;
-        holderRowId: string | null;
-        identityId: string | null;
-        revokedAt: number | null;
-      }>(
-        sql,
-        `select r.id,
-                r.agent_id as agentId,
-                a.id as holderRowId,
-                a.identity_id as identityId,
-                m.revoked_at as revokedAt
-           from roles r
-           left join agents a on a.org_id = r.org_id and a.id = r.agent_id
-           left join machines m on m.id = a.machine_id
-          where r.org_id = ? and r.id = ?`,
-        OWNER_ORG_ID,
-        selection.slice(5),
-      );
-      if (!role) return null;
-      if (role.agentId !== null) {
-        if (!role.holderRowId || role.revokedAt !== null) return null;
-        if (role.identityId === null) return { error: "unlinked" };
-      }
-      return selection;
-    }
-    const agent = one<{ identity: string | null }>(
-      sql,
-      `select a.identity_id as identity from agents a join machines m on m.id = a.machine_id
-       where a.org_id = ? and a.id = ? and m.revoked_at is null`,
-      OWNER_ORG_ID,
-      selection,
-    );
-    if (!agent) return null;
-    if (agent.identity === null) return { error: "unlinked" };
-    return agent.identity;
-  }
-
-  /** Resolve the page owner's selected session or role in this hub only. */
-  async chatTarget(ref: string) {
-    const role = ref.startsWith("role:");
-    const row = one<{
-      namespace: string;
-      name: string;
-      identityId: string;
-      machineId: string;
-      live: number;
-    }>(
-      this.ctx.storage.sql,
-      `select ${role ? "r.namespace" : "a.namespace"} as namespace, ${role ? "r.name" : "a.name"} as name, a.identity_id as identityId, a.machine_id as machineId, a.live
-         from agents a join machines m on m.id = a.machine_id
-         ${role ? "join roles r on r.org_id = a.org_id and r.agent_id = a.id" : ""}
-         where a.org_id = ? and m.revoked_at is null and a.identity_id is not null
-           and ${role ? "r.id" : "a.identity_id"} = ?
-         order by a.live desc, a.updated_at desc limit 1`,
-      OWNER_ORG_ID,
-      role ? ref.slice(5) : ref,
-    );
-    if (!row) return null;
-    const socket = row.live === 1 && liveSocket(this.ctx, row.machineId);
-    return {
-      namespace: row.namespace,
-      name: row.name,
-      identityId: row.identityId,
-      answering: !!socket && noticeGated(socket),
-    };
-  }
-
   /**
    * #1890: the identity of the agent at (namespace, name) in this member's own
    * hub, live or away, or null. Returns ONLY the opaque identity id and the
@@ -6854,7 +6804,7 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /**
-   * #1889: the current bus name of each agent identity in `identityIds`, from
+   * #1889: current name and namespace for each identity in `identityIds`, from
    * this member's own hub only (an id of another member's agent is not here,
    * so it returns nothing). Includes holding intervals for dated authorship.
    * A purged session can have intervals without a current name. At most
@@ -6867,29 +6817,29 @@ export class BusHub extends DurableObject<Env> {
     ].slice(0, NAMES_OF_MAX);
     if (ids.length === 0) return [];
     const rows = this.ctx.storage.sql
-      .exec<{ identityId: string; name: string }>(
-        `select identity_id as identityId, name from agents
+      .exec<{ identityId: string; name: string; namespace: string }>(
+        `select identity_id as identityId, name, namespace from agents
          where org_id = ? and identity_id in (${ids.map(() => "?").join(",")})
          order by live desc, updated_at desc, rowid desc`,
         OWNER_ORG_ID,
         ...ids,
       )
       .toArray();
-    const names = new Map<string, string>();
+    const agents = new Map<string, AgentNameRow>();
     for (const row of rows)
-      if (!names.has(row.identityId)) names.set(row.identityId, row.name);
+      if (!agents.has(row.identityId)) agents.set(row.identityId, row);
     const out: AgentNameRow[] = [];
     for (const identityId of ids) {
-      const name = names.get(identityId);
+      const agent = agents.get(identityId);
       const intervals = roleIntervals(
         this.ctx.storage.sql,
         OWNER_ORG_ID,
         identityId,
       );
-      if (name || intervals.length)
+      if (agent || intervals.length)
         out.push({
           identityId,
-          ...(name && { name }),
+          ...agent,
           ...(intervals.length && { intervals }),
         });
     }
@@ -11896,7 +11846,7 @@ export class BusHub extends DurableObject<Env> {
         ))
     )
       return "dropped";
-    if (!roleId && !forwarded && n.kind !== "chat") {
+    if (!roleId && !forwarded) {
       // An address-only answer cannot cross a Free. Older senders may omit
       // the ask time, in which case the asker cannot be established either.
       if (

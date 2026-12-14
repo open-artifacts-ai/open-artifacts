@@ -1,8 +1,10 @@
 import { type CommentReactionEmoji, stripNameControls } from "@oa/shared";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { callerOf } from "../auth/authz.js";
 import { artifactAsks, artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { logWarn } from "../log.js";
 import type {
   LatestActivity,
   StoredActor,
@@ -10,8 +12,11 @@ import type {
   StoredList,
   StoredThread,
 } from "../runtime/comments-store.js";
+import { notificationOption } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
+import { latestPicks, rowPeople } from "../services/asks.js";
 import type { CommentStatus } from "../services/comment-rules.js";
+import { getUser } from "../services/users.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
@@ -24,6 +29,73 @@ import {
 import { type PageProof, pageOf } from "./proof.js";
 import { notSealedPageSql, sealedArtifactIds } from "./sealed.js";
 import { storeCall } from "./store-call.js";
+
+export async function retractAskPick(
+  env: Env,
+  proof: PageProof<"comments.write">,
+  input: Parameters<ReturnType<typeof runtimeStub>["commentsRetract"]>[0],
+  viewer: import("../services/comments.js").CommentViewer,
+) {
+  const page = pageOf(proof, "comments.write");
+  const result = await storeCall(() =>
+    runtimeStub(env, page).commentsRetract(input),
+  );
+  // Mirror the DO in Needs you. Other voters and held requests stay closed.
+  // Like answer writes, a failed index update is repaired by reconcileAsks.
+  const { ask, author } = result.comment;
+  if (ask) {
+    const voters = new Set(latestPicks(ask.history ?? []).map((p) => p.by.ref));
+    const decider = ask.decider ?? author.ref;
+    const waiting = rowPeople(ask.to, decider, 0).filter(
+      (id) => id === decider || !voters.has(id),
+    );
+    await pageDb(env)
+      .update(artifactAsks)
+      .set({ answered: 0, open: 1 })
+      .where(
+        and(
+          eq(artifactAsks.artifactId, page),
+          eq(artifactAsks.commentId, input.commentId),
+          eq(artifactAsks.held, 0),
+          inArray(artifactAsks.addressee, waiting),
+        ),
+      )
+      .run()
+      .catch((e) =>
+        logWarn("asks_index_failed", e, { op: "retract", artifactId: page }),
+      );
+  }
+  // Use the ordinary masked thread read for the response, including any
+  // newer pick that raced this write. Never release raw comment data.
+  return release(env, page, proof, result, async ({ comment, decision }) => {
+    const { askingAddress, listThread } = await import(
+      "../services/comments.js"
+    );
+    const { threads } = await listThread(
+      env,
+      page,
+      viewer,
+      input.threadId,
+      undefined,
+      { commentIds: new Set([input.commentId]) },
+    );
+    const current = threads[0]?.comments[0];
+    if (!current) throw new ApiError("not_found", "Not found");
+    const asker =
+      author.kind === "user" &&
+      !current.ask?.answer &&
+      !current.ask?.picks?.some((p) => p.by.me)
+        ? await askingAddress(
+            env,
+            page,
+            input.threadId,
+            author,
+            comment.createdAt,
+          )
+        : null;
+    return { comment: current, decision, asker, askerId: author.ref };
+  });
+}
 
 // Comment threads live in the page's runtime Durable Object, outside D1, so
 // no statement can hold both the check and the words. The rule instead: the
@@ -153,6 +225,7 @@ export async function reserveAskAnswerLock(
     canDecide: boolean;
     requireUnedited: boolean;
     requireUnanswered?: boolean;
+    deferredOption?: string;
     allowIdempotentSameOption?: boolean;
     returnOnLockConflict?: boolean;
   },
@@ -213,6 +286,35 @@ export async function releaseAskAnswerLock(
   await runtimeStub(env, artifactId)
     .commentsAnswerRelease({ commentId, lockId })
     .catch(() => {});
+}
+
+/** After push eligibility checks, release only the explicit option id.
+ * An edited or abbreviated question cannot authorize a one-tap answer. */
+export async function apnsApprovalOption(
+  env: Env,
+  userId: string,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  question: string,
+): Promise<string | undefined> {
+  const thread = await storeCall(() =>
+    runtimeStub(env, artifactId).commentsGet(threadId),
+  );
+  const c = thread.comments.find((c) => c.id === commentId);
+  if (
+    thread.status !== "open" ||
+    !c?.ask ||
+    c.deleted ||
+    c.editedAt ||
+    (c.ask.decider ?? c.author.ref) !== userId ||
+    c.ask.question !== question
+  )
+    return;
+  const user = await getUser(env, userId);
+  if (!user) return;
+  await recheck(env, artifactId, callerOf(user), "comments.enabled");
+  return notificationOption(c.ask);
 }
 
 /**

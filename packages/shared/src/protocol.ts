@@ -428,6 +428,8 @@ export const ArtifactToShellSchema = z.union([
             y: z.number().finite().min(-100_000).max(100_000),
             width: z.number().finite().min(0).max(100_000),
             height: z.number().finite().min(0).max(100_000),
+            clipTop: z.number().finite().min(0).max(100_000).optional(),
+            clipBottom: z.number().finite().min(0).max(100_000).optional(),
           }),
         }),
       )

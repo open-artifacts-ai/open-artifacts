@@ -31,6 +31,7 @@
   --oa-danger-soft: #fbe7e3;
   --oa-warning: #8a5a00;
   --oa-warning-soft: #fbf0d9;
+  --oa-amber: #d97706;
   --oa-me: #7a5600;
   --oa-me-soft: #fde9a6;
   --oa-highlight: #fffaeb;
@@ -95,6 +96,7 @@
     --oa-danger-soft: #3a1e1a;
     --oa-warning: #e7b44f;
     --oa-warning-soft: #352914;
+    --oa-amber: #f59e0b;
     --oa-me: #ffe08a;
     --oa-me-soft: #5a4510;
     --oa-highlight: #262113;
@@ -133,6 +135,7 @@
   --oa-danger-soft: #3a1e1a;
   --oa-warning: #e7b44f;
   --oa-warning-soft: #352914;
+  --oa-amber: #f59e0b;
   --oa-me: #ffe08a;
   --oa-me-soft: #5a4510;
   --oa-highlight: #262113;

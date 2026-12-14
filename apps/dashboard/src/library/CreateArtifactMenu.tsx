@@ -84,7 +84,8 @@ const STARTER_SLIDES_HTML = `<!doctype html>
 <title>Untitled slides</title>
 <style>
   :root { color-scheme: light dark; --bg: #ffffff; --fg: #15181c; --muted: #5f6670; --accent: #ea580c; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #17191d; --fg: #e9ebee; --muted: #9097a1; --accent: #fb923c; } }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #17191d; --fg: #e9ebee; --muted: #9097a1; --accent: #fb923c; } }
+  :root[data-theme="dark"] { --bg: #17191d; --fg: #e9ebee; --muted: #9097a1; --accent: #fb923c; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
   main { height: 100%; display: grid; place-items: center; padding: 8vw; text-align: center; }
@@ -227,8 +228,8 @@ function useIsPhoneViewport(maxWidth = 520): boolean {
 }
 
 type MenuItemDef = {
-  id: "doc" | "slides" | "design" | "upload" | "folder";
-  group: "primary" | "secondary";
+  id: "doc" | "slides" | "design" | "upload" | "folder" | "browse-examples";
+  group: "primary" | "secondary" | "tertiary";
   iconClass: "doc" | "slides" | "design" | "util";
   icon: ReactNode;
   name: string;
@@ -386,76 +387,84 @@ export function useCreateDesign({
   };
 }
 
-function useCreateArtifactItems(
-  props: CreateArtifactMenuSharedProps,
-  onSelectClose: () => void,
+/**
+ * Creates a blank Doc (in the target space and folder when given) and opens it.
+ * Shared by the + New menus and the command palette (#4513). A needs_paid
+ * instance never creates: it calls `props.onGate` or `openGate` instead.
+ */
+export function useCreateDoc(
+  props: Pick<
+    CreateArtifactMenuSharedProps,
+    "docs" | "spaceId" | "folderId" | "onGate"
+  >,
+  openGate: () => void = () => {},
 ) {
-  const slidesEnabled = useFlag("slides.enabled");
   const docsEnabled = useFlag("docs.enabled");
-  const foldersEnabled = useFlag("folders.enabled");
-  const designEnabled = useOptionalFlag("design.enabled");
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [itemBusy, setBusy] = useState(false);
-  const [docsGateOpen, setDocsGateOpen] = useState(false);
-  const {
-    createDesign,
-    busy: designBusy,
-    pendingFolderConfirm,
-    setPendingFolderConfirm,
-  } = useCreateDesign(props);
-  const busy = itemBusy || designBusy;
-  const canCreateArtifacts = props.canCreateArtifacts !== false;
-
-  const createDoc = useCallback(async () => {
-    if (props.docs === "needs_paid") {
-      if (props.onGate) {
-        props.onGate();
-        toast({
-          title: "New doc is off on this instance. The note says why.",
-          tone: "warning",
-        });
-      } else {
-        setDocsGateOpen(true);
+  const [busy, setBusy] = useState(false);
+  const createDoc = useCallback(
+    async (title = "Untitled") => {
+      if (props.docs === "needs_paid") {
+        if (props.onGate) {
+          props.onGate();
+          toast({
+            title: "New doc is off on this instance. The note says why.",
+            tone: "warning",
+          });
+        } else {
+          openGate();
+        }
+        return;
       }
-      return;
-    }
-    if (!docsEnabled || props.docs !== "on") return;
-    if (busy) return;
-    setBusy(true);
-    try {
-      const made = await api.send(
-        "POST",
-        R.artifacts,
-        {
-          format: "doc",
-          title: "Untitled",
-          content: "",
-          ...(props.spaceId ? { spaceId: props.spaceId } : {}),
-          ...(props.folderId ? { folderId: props.folderId } : {}),
-        },
-        PublishResultSchema,
-      );
-      void qc.invalidateQueries({ queryKey: ["artifacts"] });
-      if (props.folderId) void qc.invalidateQueries({ queryKey: ["folders"] });
-      markFresh(made.id);
-      await navigate({ to: `/a/${made.id}` } as never);
-      toast({
-        title: "Type a title, then press Enter to start writing.",
-        tone: "neutral",
-        id: NEW_DOC_TOAST,
-      });
-    } catch (e) {
-      toast({
-        title: "Couldn't create the doc.",
-        description: e instanceof Error ? e.message : undefined,
-        tone: "danger",
-      });
-    } finally {
-      setBusy(false);
-    }
-  }, [busy, docsEnabled, navigate, props, qc]);
+      if (!docsEnabled || props.docs !== "on") return;
+      if (busy) return;
+      setBusy(true);
+      try {
+        const made = await api.send(
+          "POST",
+          R.artifacts,
+          {
+            format: "doc",
+            title,
+            content: "",
+            ...(props.spaceId ? { spaceId: props.spaceId } : {}),
+            ...(props.folderId ? { folderId: props.folderId } : {}),
+          },
+          PublishResultSchema,
+        );
+        void qc.invalidateQueries({ queryKey: ["artifacts"] });
+        if (props.folderId)
+          void qc.invalidateQueries({ queryKey: ["folders"] });
+        markFresh(made.id);
+        await navigate({ to: `/a/${made.id}` } as never);
+        toast({
+          title: "Type a title, then press Enter to start writing.",
+          tone: "neutral",
+          id: NEW_DOC_TOAST,
+        });
+      } catch (e) {
+        toast({
+          title: "Couldn't create the doc.",
+          description: e instanceof Error ? e.message : undefined,
+          tone: "danger",
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, docsEnabled, navigate, openGate, props, qc],
+  );
+  return { createDoc, busy };
+}
 
+/** Creates a starter Slides deck and opens it (shared with the command palette, #4513). */
+export function useCreateSlides(
+  props: Pick<CreateArtifactMenuSharedProps, "spaceId" | "folderId">,
+) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
   const createSlides = useCallback(async () => {
     if (busy) return;
     setBusy(true);
@@ -497,6 +506,30 @@ function useCreateArtifactItems(
       setBusy(false);
     }
   }, [busy, navigate, props.folderId, props.spaceId, qc]);
+  return { createSlides, busy };
+}
+
+function useCreateArtifactItems(
+  props: CreateArtifactMenuSharedProps,
+  onSelectClose: () => void,
+) {
+  const slidesEnabled = useFlag("slides.enabled");
+  const docsEnabled = useFlag("docs.enabled");
+  const foldersEnabled = useFlag("folders.enabled");
+  const designEnabled = useOptionalFlag("design.enabled");
+  const [docsGateOpen, setDocsGateOpen] = useState(false);
+  const { createDoc, busy: docBusy } = useCreateDoc(props, () =>
+    setDocsGateOpen(true),
+  );
+  const { createSlides, busy: slidesBusy } = useCreateSlides(props);
+  const {
+    createDesign,
+    busy: designBusy,
+    pendingFolderConfirm,
+    setPendingFolderConfirm,
+  } = useCreateDesign(props);
+  const busy = docBusy || slidesBusy || designBusy;
+  const canCreateArtifacts = props.canCreateArtifacts !== false;
 
   const primaryItems = useMemo<MenuItemDef[]>(() => {
     if (!canCreateArtifacts) return [];
@@ -609,9 +642,45 @@ function useCreateArtifactItems(
     return `New ${names.join(", ")}...`;
   }, [primaryItems]);
 
+  const inspirationEnabled = useFlag("onboarding.inspiration_v1");
+
+  const tertiaryItems = useMemo<MenuItemDef[]>(() => {
+    if (!inspirationEnabled) return [];
+    return [
+      {
+        id: "browse-examples",
+        group: "tertiary",
+        iconClass: "util",
+        icon: (
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="10" />
+            <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+          </svg>
+        ),
+        name: "Browse examples",
+        hint: "Templates",
+        onSelect: () => {
+          onSelectClose();
+          document.dispatchEvent(new CustomEvent("oa-open-browse-examples"));
+        },
+      },
+    ];
+  }, [inspirationEnabled, onSelectClose]);
+
   return {
     primaryItems,
     secondaryItems,
+    tertiaryItems,
     busy,
     tooltipTitle,
     docsGateOpen,
@@ -624,6 +693,7 @@ function useCreateArtifactItems(
 function CreateArtifactMenuList({
   primaryItems,
   secondaryItems,
+  tertiaryItems = [],
   folderName,
   mobile = false,
   busy = false,
@@ -632,6 +702,7 @@ function CreateArtifactMenuList({
 }: {
   primaryItems: readonly MenuItemDef[];
   secondaryItems: readonly MenuItemDef[];
+  tertiaryItems?: readonly MenuItemDef[];
   folderName?: string;
   mobile?: boolean;
   busy?: boolean;
@@ -741,6 +812,11 @@ function CreateArtifactMenuList({
         <hr className="oa-cm-sep" />
       )}
       {secondaryItems.map(renderItem)}
+      {tertiaryItems.length > 0 &&
+        (secondaryItems.length > 0 || primaryItems.length > 0) && (
+          <hr className="oa-cm-sep" />
+        )}
+      {tertiaryItems.map(renderItem)}
       {folderName && (
         <div className="oa-cm-folder-foot" data-create-folder-context="">
           <FolderSvg />
@@ -989,6 +1065,7 @@ export function CreateArtifactSheet({
   const {
     primaryItems,
     secondaryItems,
+    tertiaryItems,
     busy,
     docsGateOpen,
     setDocsGateOpen,
@@ -1043,6 +1120,7 @@ export function CreateArtifactSheet({
             <CreateArtifactMenuList
               primaryItems={primaryItems}
               secondaryItems={secondaryItems}
+              tertiaryItems={tertiaryItems}
               folderName={sharedProps.folderName}
               mobile
               busy={busy}
@@ -1099,6 +1177,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
   const {
     primaryItems,
     secondaryItems,
+    tertiaryItems,
     busy,
     tooltipTitle,
     docsGateOpen,
@@ -1285,6 +1364,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
             <CreateArtifactMenuList
               primaryItems={primaryItems}
               secondaryItems={secondaryItems}
+              tertiaryItems={tertiaryItems}
               folderName={sharedProps.folderName}
               busy={busy}
               onEscape={closeAndReturnFocus}

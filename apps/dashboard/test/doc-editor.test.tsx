@@ -22,6 +22,7 @@ import * as Y from "yjs";
 import { Toaster, toast } from "../src/layout/toast";
 import { CaretActivity, FLAG_MS, renderCaret } from "../src/viewer/doc/cursors";
 import { DocEditor, DocState, STATUS_TEXT } from "../src/viewer/doc/DocEditor";
+import { DocImagePasteDrop } from "../src/viewer/doc/DocImageNode";
 import { isDocArtifact, setMockDoc } from "../src/viewer/doc/docMock";
 import {
   contentExtensions,
@@ -621,6 +622,52 @@ describe("DocEditor", () => {
     outsider: false,
   };
 
+  it("routes an image quote to the page composer independently of live text anchors", async () => {
+    const providers = fakeProviders();
+    const image = vi.fn();
+    const selection = vi.fn();
+    let imageComment: { current: ((quote: string) => void) | null } | undefined;
+    const configure = DocImagePasteDrop.configure.bind(DocImagePasteDrop);
+    const spy = vi
+      .spyOn(DocImagePasteDrop, "configure")
+      .mockImplementation((options) => {
+        imageComment = options?.onCommentRef;
+        return configure(options);
+      });
+    try {
+      const view = render(
+        <DocEditor
+          {...base}
+          canEdit
+          canComment
+          makeProvider={providers.make}
+          onCommentImage={image}
+          onCommentSelection={selection}
+        />,
+      );
+      act(() => providers.made.last?.connect(false));
+      await screen.findByRole("toolbar");
+      const prose = document.querySelector(".ProseMirror");
+      const quote = "> ![R2 flow](oa-doc-image://img_ready)\n\n";
+      act(() => imageComment?.current?.(quote));
+      expect(image).toHaveBeenCalledWith(quote);
+      expect(selection).not.toHaveBeenCalled();
+      view.rerender(
+        <DocEditor
+          {...base}
+          canEdit
+          canComment
+          makeProvider={providers.make}
+          onCommentSelection={selection}
+        />,
+      );
+      expect(imageComment?.current).toBeNull();
+      expect(document.querySelector(".ProseMirror")).toBe(prose);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("renders all 500 legal thread highlights while idle and removes changed threads", async () => {
     const providers = fakeProviders();
     const quotes = Array.from(
@@ -699,7 +746,9 @@ describe("DocEditor", () => {
   it("is not editable before the room's hello, even when the page says it can edit", async () => {
     const p = fakeProviders();
     render(<DocEditor {...base} canEdit makeProvider={p.make} />);
-    await screen.findByRole("textbox", { name: "Plan" });
+    await settle(10);
+    // Before hello the loading skeleton is showing; the editor exists but is hidden.
+    expect(document.querySelector("[data-loading]")).toBeTruthy();
     expect(screen.queryByRole("toolbar")).toBeNull();
     expect(
       document.querySelector(".ProseMirror")?.getAttribute("contenteditable"),
@@ -742,6 +791,7 @@ describe("DocEditor", () => {
   it("is not editable and has no toolbar when the viewer cannot edit", async () => {
     const p = fakeProviders();
     render(<DocEditor {...base} canEdit={false} makeProvider={p.make} />);
+    act(() => p.made.last?.connect());
     await screen.findByRole("textbox", { name: "Plan" });
     expect(screen.queryByRole("toolbar")).toBeNull();
     expect(
@@ -903,7 +953,7 @@ describe("DocEditor", () => {
         makeProvider={p.make}
       />,
     );
-    act(() => p.made.last?.connect(false));
+    act(() => p.made.last?.connect());
     await screen.findByRole("toolbar");
     const page = document.querySelector(".oa-doc-page");
     expect(page).not.toBeNull();
@@ -1047,8 +1097,8 @@ describe("DocEditor", () => {
     act(() => focusBodyRef.current?.());
     expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
 
-    // As soon as the room grants editing (even before full sync), focus lands in the body.
-    act(() => p.made.last?.connect(false));
+    // Once the room syncs and grants editing, focus lands in the body.
+    act(() => p.made.last?.connect());
     await screen.findByRole("toolbar");
     await waitFor(() =>
       expect(document.querySelector(".ProseMirror")).toHaveFocus(),
@@ -1646,12 +1696,10 @@ describe("DocEditor", () => {
         onStatus={(s) => seen.push(s)}
       />,
     );
-    // Initial connection before socket opens reports connecting.
-    expect(seen.at(-1)).toBe("connecting");
-    // Connected (syncing) and synced stay quiet: no "saving" or "saved".
-    act(() => p.made.last?.connect(false));
-    await screen.findByRole("toolbar");
+    // The "connecting" label is gated behind LOADER_DELAY_MS on initial load;
+    // before that, status is null (quiet).
     expect(seen.at(-1)).toBeNull();
+    // Connected (syncing) and synced stay quiet: no "saving" or "saved".
     act(() => p.made.last?.connect());
     expect(seen.at(-1)).toBeNull();
     // Typing while connected stays quiet (no Saving… / Saved flicker).

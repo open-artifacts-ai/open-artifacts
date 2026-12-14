@@ -33,7 +33,9 @@ export type MemoryCredential =
       issuedAt?: number;
     }
   | { kind: "pat"; tokenId: string; scope: TokenScope }
-  | { kind: "machine"; machineId: string };
+  | { kind: "machine"; machineId: string }
+  /** The MCP gateway's hosted sign-in (cloud #849 Slice 3): a grant id from the gateway, never a token. */
+  | { kind: "gateway_grant"; grantId: string };
 
 /**
  * SQL predicate fragment `{ sql, params }` embedded directly into D1 write
@@ -192,6 +194,14 @@ function buildCredentialGuardSql(
       params: [cred.machineId, userId],
     };
   }
+  if (cred.kind === "gateway_grant") {
+    // Like a machine token: main /mcp only, never /memory/mcp.
+    if (!allowWorkspace) return { sql: "0", params: [] };
+    return {
+      sql: `exists (select 1 from gateway_grants gg where gg.grant_id = ? and gg.user_id = ? and gg.revoked_at is null)`,
+      params: [cred.grantId, userId],
+    };
+  }
   if (cred.kind === "pat") {
     if (!allowReadOnlyPat && cred.scope === "read") {
       return { sql: "0", params: [] };
@@ -272,6 +282,12 @@ async function verifyMemoryCredential(
   opts?: MemoryReadCredentialOptions,
 ): Promise<Member> {
   const allowWorkspace = opts?.allowWorkspace === true;
+  if (cred.kind === "gateway_grant" && !allowWorkspace) {
+    throw new ApiError(
+      "unauthorized",
+      "Gateway grants are not authorized for /memory/mcp.",
+    );
+  }
   if (cred.kind === "machine" && !allowWorkspace) {
     throw new ApiError(
       "unauthorized",
@@ -296,6 +312,19 @@ async function verifyMemoryCredential(
       .first<{ ok: number }>();
     if (!live) {
       throw new ApiError("unauthorized", "Your machine token was revoked.");
+    }
+    return row.user;
+  }
+
+  if (cred.kind === "gateway_grant") {
+    const live = await env.DB.prepare(
+      `select 1 as ok from gateway_grants
+        where grant_id = ?1 and user_id = ?2 and revoked_at is null`,
+    )
+      .bind(cred.grantId, userId)
+      .first<{ ok: number }>();
+    if (!live) {
+      throw new ApiError("unauthorized", "Your gateway grant was revoked.");
     }
     return row.user;
   }

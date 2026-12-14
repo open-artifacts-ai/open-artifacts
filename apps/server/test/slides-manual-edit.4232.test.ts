@@ -593,4 +593,102 @@ describe("manual slides edit API (#4232 slice 1)", () => {
     );
     expect(badAnchorRes.status).toBe(400);
   });
+
+  it("Slice 3: tracked slide edits ride on note threads for commenters, refused on non-slides pages and incomplete anchors", async () => {
+    const slideEdit = {
+      op: "text",
+      label: "Title box",
+      before: "Architecture of Color",
+      after: "The Invisible Architecture of Color.",
+    };
+    const anchor = {
+      kind: "note",
+      suggestionId: "ss-0123abcd",
+      slideId: "cover",
+      elementId: "cover-el-1",
+      slideEdit,
+    };
+
+    // A commenter suggests: 201 and the anchor round-trips intact.
+    const posted = await sendReq(
+      BOTH_ON_ENV,
+      R.comments(slideArtifactId),
+      commenter.cookie,
+      {
+        method: "POST",
+        body: { anchor, body: "Suggested edit on Slide 1 · Title box" },
+      },
+    );
+    expect(posted.status).toBe(201);
+    const thread = (await posted.json()) as {
+      id: string;
+      anchor: Record<string, unknown>;
+    };
+    expect(thread.anchor).toEqual(anchor);
+
+    // The commenter can withdraw (resolve) it; the owner can reopen and resolve.
+    const withdraw = await sendReq(
+      BOTH_ON_ENV,
+      R.commentThread(slideArtifactId, thread.id),
+      commenter.cookie,
+      { method: "PATCH", body: { status: "resolved" } },
+    );
+    expect(withdraw.status).toBe(200);
+
+    // A viewer cannot suggest.
+    const asViewer = await sendReq(
+      BOTH_ON_ENV,
+      R.comments(slideArtifactId),
+      viewer.cookie,
+      {
+        method: "POST",
+        body: { anchor, body: "Viewer suggestion" },
+      },
+    );
+    expect(asViewer.status).toBe(404);
+
+    // Not a slides page: 400 invalid_anchor.
+    const onHtml = await sendReq(
+      BOTH_ON_ENV,
+      R.comments(htmlArtifactId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { anchor, body: "Wrong page" },
+      },
+    );
+    expect(onHtml.status).toBe(400);
+    expect(
+      ((await onHtml.json()) as { error?: { code?: string } }).error?.code,
+    ).toBe("invalid_anchor");
+
+    // Missing elementId or suggestionId: 400 invalid_anchor.
+    for (const partial of [
+      { ...anchor, elementId: undefined },
+      { ...anchor, suggestionId: undefined },
+    ]) {
+      const res = await sendReq(
+        BOTH_ON_ENV,
+        R.comments(slideArtifactId),
+        owner.cookie,
+        { method: "POST", body: { anchor: partial, body: "Incomplete" } },
+      );
+      expect(res.status).toBe(400);
+    }
+
+    // A raw-HTML payload is refused by the schema.
+    const htmlPayload = await sendReq(
+      BOTH_ON_ENV,
+      R.comments(slideArtifactId),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          anchor: { ...anchor, slideEdit: { ...slideEdit, html: "<b>x</b>" } },
+          body: "HTML payload",
+        },
+      },
+    );
+    expect(htmlPayload.status).toBe(400);
+  });
 });

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeEmail } from "@oa/auth-core";
 import {
   type AccessLevel,
+  ARTIFACT_ATTACHMENTS_FLAG,
   type CapReason,
   DATA_EDITORS_ONLY_MESSAGE,
   type Member,
@@ -14,7 +15,6 @@ import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { type EffectivePlan, planError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
-import type { artifacts } from "../db/schema.js";
 import {
   directoryMembers,
   orgGroupMappings,
@@ -22,11 +22,13 @@ import {
   spaces,
 } from "../db/schema.js";
 import type { Env } from "../env.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import type { AppEnv } from "../http/middleware.js";
 import {
   accessQuery,
   inheritedCommentAccessSql,
+  inheritsAttachmentRead,
   levelSql,
   listFilterSql,
   notSealedPageSql,
@@ -83,7 +85,7 @@ export type Caller =
       cap?: CapReason | null;
     }
   | { kind: "anonymous" };
-export type ArtifactRow = typeof artifacts.$inferSelect;
+export type ArtifactRow = AccessRows[number]["a"];
 
 // "manager" (hosted M1 contract) is never produced yet; P3 sets its semantics.
 const RANK: Record<AccessLevel, number> = {
@@ -234,6 +236,12 @@ export type Access = {
   sealed: boolean;
   spaceRank: number;
   allMembersRole: SpaceRole | null;
+  /**
+   * #4363: viewer access inherited from a parent the caller can read (an
+   * attachment-only page, one hop). Reads only: `can` allows READ actions
+   * and nothing else (CanCtx.inheritedRead). Absent for every other access.
+   */
+  inherited?: true;
 };
 const prefetched = new AsyncLocalStorage<Map<string, Access | null>>();
 const accessKey = (c: Caller, id: string, opts: { allowDeleted?: boolean }) =>
@@ -267,7 +275,45 @@ async function loadAccess(
   artifactId: string,
   opts: { allowDeleted?: boolean },
 ): Promise<Access | null> {
-  return accessOf(c, await accessQuery(env, c, artifactId), opts);
+  const rows = await accessQuery(env, c, artifactId);
+  return accessOf(c, rows, opts) ?? (await inheritedAccess(env, c, rows));
+}
+
+/**
+ * #4363: read-only access to an attachment-only page through a live,
+ * unarchived parent the caller can read (page-reads/attachments.ts), for a
+ * caller with no access of their own. Never for a trashed or sealed page,
+ * never for a Library page (attachment_only 0), and only while
+ * `artifacts.attachments` is on (fail closed). The level is viewer and the
+ * access is marked `inherited`, so `can` allows reads only.
+ */
+async function inheritedAccess(
+  env: Env,
+  c: Caller,
+  rows: AccessRows,
+): Promise<Access | null> {
+  const row = rows[0];
+  if (
+    !row ||
+    row.a.attachmentOnly !== 1 ||
+    row.a.deletedAt != null ||
+    row.sealed
+  )
+    return null;
+  const flags = await runtimeFlags(env, flagUserOf(c));
+  if (flags[ARTIFACT_ATTACHMENTS_FLAG] !== true) return null;
+  if (!(await inheritsAttachmentRead(env, c, row.a.id))) return null;
+  return {
+    level: "viewer",
+    artifact: row.a,
+    personal: row.kind !== "shared",
+    shareRole: null,
+    commenterPath: false,
+    sealed: false,
+    spaceRank: 0,
+    allMembersRole: null,
+    inherited: true,
+  };
 }
 
 export type AccessRows = Awaited<ReturnType<typeof accessQuery>>;
@@ -568,6 +614,8 @@ export function accessCtx(
       r.artifact.visibility,
       r.spaceRank,
     ),
+    // #4363: access inherited through an attachment's parent reads only.
+    ...(r.inherited ? { inheritedRead: true } : {}),
   };
 }
 

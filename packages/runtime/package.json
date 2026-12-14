@@ -7,7 +7,8 @@
     "node": ">=22"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./inline-edit": "./src/inline-edit.ts"
   },
   "scripts": {
     "build": "vite build --mode snapshot && vite build --mode schemas && vite build && node scripts/check-size.mjs",

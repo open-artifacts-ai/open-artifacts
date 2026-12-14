@@ -72,9 +72,9 @@ export type Plan = {
   format: Format;
   language: string | null;
   /**
-   * No `format` and the entry's name implies none: the bytes decide. Text is
-   * `code` (language "text"); anything else is unsupported_format. An
-   * uploaded entry is checked in materialize.
+   * Neither the caller nor the entry name specifies a format. Text defaults
+   * to code until an existing artifact can supply its text format. Other
+   * bytes are unsupported_format, including uploads checked in materialize.
    */
   byBytes?: true;
 };
@@ -249,10 +249,14 @@ export function planDesignFiles(
   entry: string,
   files: Record<string, string>,
   retainedRenderBytes = 0,
+  /** HTML Artboard bytes in the source: stored in the source and again as served files (#4246). */
+  htmlBytes = 0,
+  /** Content-addressed HTML files written with this plan, bounded by the HTML caps instead of the render budget. */
+  blobBytes = 0,
 ): Plan {
   return planInlineFiles(
     { entry, files, format: "design" },
-    DESIGN_RENDER_BYTES - retainedRenderBytes,
+    DESIGN_RENDER_BYTES - retainedRenderBytes + 3 * htmlBytes + blobBytes,
     (path) =>
       new ApiError("too_large", "Rendered Design exceeds 256 KiB.", {
         path,
@@ -334,6 +338,7 @@ function planInlineFiles(
       entry,
       format,
       language,
+      ...(byBytes ? { byBytes: true as const } : {}),
     };
   }
 

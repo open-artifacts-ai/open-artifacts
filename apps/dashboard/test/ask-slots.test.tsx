@@ -12,7 +12,14 @@ import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { events, installHarness, mount, server } from "./harness";
 
-type Rect = { x: number; y: number; width: number; height: number };
+type Rect = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  clipTop?: number;
+  clipBottom?: number;
+};
 type Opts = {
   iframe: HTMLIFrameElement;
   url: string;
@@ -121,7 +128,18 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-describe("ask cards in page slots (#2426 B)", () => {
+describe("ask cards in page slots (#2426 B, kill-switch: asks.phase2 off)", () => {
+  // asks.phase2 is GA; this describe covers the Phase 1 read-only summary
+  // cards that the kill-switch restores.
+  beforeEach(() => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json(me);
+      }),
+    );
+  });
   it("draws a card only for a key the server returned, and closes the rest", async () => {
     serve([slot("launch-day")]);
     mount(viewerPath(OWNED));
@@ -1590,10 +1608,9 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
     resolveRefetch();
   });
 
-  it("renders weigh-in and sign-off picks optimistically on inline AskSlots and rolls back on error (#4190)", async () => {
+  it("renders weigh-in picks optimistically on inline AskSlots and rolls back on error (#4190)", async () => {
     enablePhase2();
     let resolveWeigh!: (res: Response) => void;
-    let resolveSignoff!: (res: Response) => void;
     const me = { kind: "user" as const, id: "me", name: "Me", me: true };
     const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
     serve([
@@ -1624,13 +1641,6 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
             resolveWeigh = r;
           }),
       ),
-      http.post(
-        `*${R.commentAnswer(HOME, "t-signoff-slot", "c-signoff-slot")}`,
-        () =>
-          new Promise<Response>((r) => {
-            resolveSignoff = r;
-          }),
-      ),
     );
 
     mount(viewerPath(OWNED));
@@ -1652,24 +1662,17 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
       ).toHaveTextContent("✓ Your view: Yes, Friday"),
     );
 
-    // Sign-off click immediately shows "✓ Ready" before POST resolves.
-    fireEvent.click(
-      within(card("signoff-slot") as HTMLElement).getByRole("button", {
-        name: "Ready",
-      }),
-    );
-    await waitFor(() =>
-      expect(
-        within(card("signoff-slot") as HTMLElement).getByRole("button", {
-          name: "✓ Ready",
-        }),
-      ).toBeDisabled(),
-    );
+    // #4510: a stored sign-off slot offers no Ready or Not yet button.
+    const retired = card("signoff-slot") as HTMLElement;
+    expect(
+      within(retired).queryByRole("button", { name: /Ready|Not yet/ }),
+    ).toBeNull();
+    expect(retired.querySelector("[data-ask-slot-option]")).toBeNull();
+    expect(retired.textContent).toContain("Sign-off (retired)");
 
-    // Errors roll both back cleanly.
+    // Errors roll the weigh-in back cleanly.
     await act(async () => {
       resolveWeigh(new HttpResponse(null, { status: 500 }));
-      resolveSignoff(new HttpResponse(null, { status: 500 }));
     });
     await waitFor(() =>
       expect(
@@ -1679,16 +1682,6 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
     expect(
       card("weigh-slot")?.querySelector("[data-ask-slot-weighed]"),
     ).toBeNull();
-    await waitFor(() =>
-      expect(
-        card("signoff-slot")?.querySelector("[data-ask-slot-error]"),
-      ).not.toBeNull(),
-    );
-    expect(
-      within(card("signoff-slot") as HTMLElement).getByRole("button", {
-        name: "Ready",
-      }),
-    ).toBeEnabled();
   });
 
   it("scopes disabled:opacity-100 strictly to sending state on inline weigh-in slots", async () => {
@@ -1786,5 +1779,269 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
     expect(yesBtn()).toBeDisabled();
     expect(yesBtn().className).not.toContain("disabled:opacity-100");
     expect(yesBtn().className).toContain("disabled:opacity-60");
+  });
+});
+
+describe("withdraw ask on placed cards (#4401)", () => {
+  const enablePhase2 = () => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": true };
+        return HttpResponse.json(me);
+      }),
+    );
+  };
+  const meAuthor = { kind: "user" as const, id: "me", name: "Me", me: true };
+
+  it("shows Withdraw on same-page ask authored by the current user", async () => {
+    enablePhase2();
+    serve([slot("mine", { author: meAuthor })]);
+    mount(viewerPath(OWNED));
+    await report(["mine"]);
+    const el = await waitFor(() => {
+      const c = card("mine");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+    expect(
+      within(el).getByRole("button", { name: "Withdraw" }),
+    ).toBeInTheDocument();
+  });
+
+  it("hides Withdraw when the ask is not authored by me", async () => {
+    enablePhase2();
+    serve([slot("other")]);
+    mount(viewerPath(OWNED));
+    await report(["other"]);
+    const el = await waitFor(() => {
+      const c = card("other");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+    expect(within(el).queryByRole("button", { name: "Withdraw" })).toBeNull();
+  });
+
+  it("hides Withdraw on a cross-page card even when authored by me", async () => {
+    enablePhase2();
+    serve([
+      slot("cross", {
+        author: meAuthor,
+        home: { artifactId: HOME, title: "Other page" },
+      }),
+    ]);
+    mount(viewerPath(OWNED));
+    await report(["cross"]);
+    const el = await waitFor(() => {
+      const c = card("cross");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+    expect(within(el).queryByRole("button", { name: "Withdraw" })).toBeNull();
+  });
+
+  it("two-step confirm and cancel reverts on slot card", async () => {
+    enablePhase2();
+    serve([slot("mine", { author: meAuthor })]);
+    mount(viewerPath(OWNED));
+    await report(["mine"]);
+    const el = await waitFor(() => {
+      const c = card("mine");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+    fireEvent.click(within(el).getByRole("button", { name: "Withdraw" }));
+    expect(within(el).getByText("Withdraw ask?")).toBeInTheDocument();
+    expect(
+      within(el).getByRole("button", { name: "Withdraw" }),
+    ).toBeInTheDocument();
+    fireEvent.click(within(el).getByRole("button", { name: "Cancel" }));
+    expect(within(el).queryByText("Withdraw ask?")).toBeNull();
+    expect(
+      within(el).getByRole("button", { name: "Withdraw" }),
+    ).toBeInTheDocument();
+  });
+
+  it("confirming Withdraw calls POST .../withdraw and the slot disappears", async () => {
+    enablePhase2();
+    let withdrawn = false;
+    const currentSlot = () =>
+      slot("mine", {
+        author: meAuthor,
+        ask: ask(
+          withdrawn
+            ? { withdrawn: { at: "2026-11-05T11:00:00Z" }, closed: true }
+            : {},
+        ),
+      });
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, () =>
+        HttpResponse.json([currentSlot()]),
+      ),
+      http.post(`*${R.commentWithdraw(OWNED, "t-mine", "c-mine")}`, () => {
+        withdrawn = true;
+        return HttpResponse.json({
+          id: "c-mine",
+          body: "Ship it Friday?",
+          author: meAuthor,
+          createdAt: "2026-11-05T10:00:00Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: currentSlot().ask,
+        });
+      }),
+    );
+    mount(viewerPath(OWNED));
+    await report(["mine"]);
+    const el = await waitFor(() => {
+      const c = card("mine");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+    fireEvent.click(within(el).getByRole("button", { name: "Withdraw" }));
+    fireEvent.click(within(el).getByRole("button", { name: "Withdraw" }));
+    await waitFor(() => expect(card("mine")).toBeNull());
+    await waitFor(() => expect(sizes()).toContainEqual(["mine", 0]));
+  });
+
+  it("shows inline error on withdraw failure", async () => {
+    enablePhase2();
+    serve([slot("mine", { author: meAuthor })]);
+    server.use(
+      http.post(`*${R.commentWithdraw(OWNED, "t-mine", "c-mine")}`, () =>
+        HttpResponse.json(
+          { error: { code: "forbidden", message: "Not allowed" } },
+          { status: 403 },
+        ),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    await report(["mine"]);
+    const el = await waitFor(() => {
+      const c = card("mine");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+    fireEvent.click(within(el).getByRole("button", { name: "Withdraw" }));
+    fireEvent.click(within(el).getByRole("button", { name: "Withdraw" }));
+    await waitFor(() =>
+      expect(within(el).getByRole("alert")).toBeInTheDocument(),
+    );
+  });
+});
+
+describe("clip-path from iframe sticky/fixed occlusion (#4373)", () => {
+  it("applies clip-path: inset(...) when clipTop > 0", async () => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json(me);
+      }),
+    );
+    serve([slot("clipped")]);
+    mount(viewerPath(OWNED));
+    await act(async () => {
+      await waitFor(() => expect(opts.length).toBeGreaterThan(0));
+      opts.at(-1)?.onHello();
+      opts.at(-1)?.onAskSlots?.([
+        {
+          key: "clipped",
+          rect: { x: 20, y: 100, width: 400, height: 180, clipTop: 30 },
+        },
+      ]);
+    });
+    await waitFor(() => expect(card("clipped")).not.toBeNull());
+    expect(card("clipped")?.style.clipPath).toBe("inset(30px 0px 0px 0px)");
+    expect(card("clipped")?.style.visibility).toBe("visible");
+    expect(card("clipped")?.style.pointerEvents).toBe("auto");
+  });
+
+  it("applies clip-path: inset(...) with both clipTop and clipBottom", async () => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json(me);
+      }),
+    );
+    serve([slot("both")]);
+    mount(viewerPath(OWNED));
+    await act(async () => {
+      await waitFor(() => expect(opts.length).toBeGreaterThan(0));
+      opts.at(-1)?.onHello();
+      opts.at(-1)?.onAskSlots?.([
+        {
+          key: "both",
+          rect: {
+            x: 20,
+            y: 100,
+            width: 400,
+            height: 180,
+            clipTop: 20,
+            clipBottom: 15,
+          },
+        },
+      ]);
+    });
+    await waitFor(() => expect(card("both")).not.toBeNull());
+    expect(card("both")?.style.clipPath).toBe("inset(20px 0px 15px 0px)");
+  });
+
+  it("hides fully occluded card when clipTop + clipBottom >= height - 1", async () => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json(me);
+      }),
+    );
+    serve([slot("hidden")]);
+    mount(viewerPath(OWNED));
+    await act(async () => {
+      await waitFor(() => expect(opts.length).toBeGreaterThan(0));
+      opts.at(-1)?.onHello();
+      opts.at(-1)?.onAskSlots?.([
+        {
+          key: "hidden",
+          rect: {
+            x: 20,
+            y: 100,
+            width: 400,
+            height: 120,
+            clipTop: 120,
+          },
+        },
+      ]);
+    });
+    await waitFor(() => expect(card("hidden")).not.toBeNull());
+    expect(card("hidden")?.style.visibility).toBe("hidden");
+    expect(card("hidden")?.style.pointerEvents).toBe("none");
+  });
+
+  it("clears clip-path when clipTop and clipBottom are both 0 or absent", async () => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json(me);
+      }),
+    );
+    serve([slot("unclipped")]);
+    mount(viewerPath(OWNED));
+    await act(async () => {
+      await waitFor(() => expect(opts.length).toBeGreaterThan(0));
+      opts.at(-1)?.onHello();
+      opts.at(-1)?.onAskSlots?.([
+        {
+          key: "unclipped",
+          rect: { x: 20, y: 100, width: 400, height: 180 },
+        },
+      ]);
+    });
+    await waitFor(() => expect(card("unclipped")).not.toBeNull());
+    expect(card("unclipped")?.style.clipPath).toBe("");
+    expect(card("unclipped")?.style.visibility).toBe("visible");
   });
 });

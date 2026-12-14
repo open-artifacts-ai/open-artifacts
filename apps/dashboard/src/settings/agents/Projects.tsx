@@ -10,6 +10,7 @@ import {
   TableRow,
   useIsMobile,
 } from "@oa/ui/shadcn";
+import { type LinkQuery, useProjectLinks } from "../../api/projectLinks";
 import { useBusAgents, useBusLinks, useBusRoles } from "../../api/queries";
 import { shortDate } from "../../bus/format";
 import { LinksCard, linkedTo } from "../../bus/Links";
@@ -24,6 +25,8 @@ import {
 import { BusLink, LINK } from "../../bus/nav";
 import { RoleHolder } from "../../bus/RoleHolder";
 import { LIVE_DOWN } from "../../bus/ui";
+import { LinkLoadError } from "../../folders/ProjectLinkStates";
+import { FilesInto, FullName } from "../../folders/ProjectLinks";
 import { LoadError } from "../../layout/LoadError";
 import { Notice } from "../../layout/Notice";
 import { muted, SettingsCard, STACK } from "../ui";
@@ -55,7 +58,9 @@ function NamespacePage({
   roles,
   links,
   base,
+  destinations,
 }: {
+  destinations: LinkQuery | null;
   ns: string;
   agents: BusAgent[];
   roles: BusRole[] | undefined;
@@ -98,6 +103,7 @@ function NamespacePage({
             </span>
           </Notice>
         )}
+        <LinkLoadError query={destinations} />
         <dl className="m-0 grid grid-cols-[160px_minmax(0,1fr)] items-center gap-x-[var(--oa-space-4)] gap-y-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] max-[600px]:grid-cols-[minmax(0,1fr)] max-[600px]:gap-y-[4px]">
           <dt className="text-muted-foreground">
             {p.kind === "repo" ? "Full path" : "From"}
@@ -111,6 +117,19 @@ function NamespacePage({
           >
             {p.kind === "repo" ? ns : listOf(machines)}
           </dd>
+          {destinations && (
+            <>
+              <dt className="text-muted-foreground">Files into</dt>
+              <dd className="m-0 min-w-0">
+                <FilesInto
+                  detail
+                  namespace={ns}
+                  label={name}
+                  query={destinations}
+                />
+              </dd>
+            </>
+          )}
         </dl>
         {globals && <p className={`m-0 ${muted}`}>{globals}</p>}
         {linked.length > 0 && (
@@ -171,6 +190,7 @@ export function Projects({
   const agents = useBusAgents();
   const roles = useBusRoles();
   const links = useBusLinks();
+  const destinations = useProjectLinks();
   const stacked = useIsMobile();
   if (agents.isPending) return <p className={`m-0 ${muted}`}>Loading…</p>;
   if (agents.isError)
@@ -192,6 +212,7 @@ export function Projects({
         roles={roles.data?.live ? roles.data.roles : undefined}
         links={links.data?.live ? links.data.links : []}
         base={base}
+        destinations={destinations}
       />
     );
   const rail = buildRail(list);
@@ -204,6 +225,10 @@ export function Projects({
       where: `Folder on ${listOf(n.machines)}`,
     })),
   ];
+  const filesInto = (row: { ns: string; label: string }) =>
+    destinations && (
+      <FilesInto namespace={row.ns} label={row.label} query={destinations} />
+    );
   if (rows.length === 0)
     return (
       <p className={`m-0 ${muted}`}>
@@ -218,22 +243,36 @@ export function Projects({
         title="Projects"
         subtitle="Where your agents started. A code repository gives its name to the project. Any other folder uses the folder name."
       >
+        <LinkLoadError query={destinations} />
         {stacked ? (
-          <ul aria-label="Namespaces" className="m-0 list-none p-0">
+          <ul
+            aria-label="Namespaces"
+            className={
+              destinations
+                ? "project-mobile m-0 list-none p-0"
+                : "m-0 list-none p-0"
+            }
+          >
             {rows.map((n) => (
               <li
                 key={n.ns}
                 className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-[var(--oa-space-3)] gap-y-[2px] border-b py-[var(--oa-space-3)] text-[length:var(--oa-text-sm)] last:border-b-0"
               >
                 <span className="min-w-0">
-                  <BusLink
-                    to={base}
-                    search={{ ns: n.ns }}
-                    title={n.ns}
-                    className={`${LINK} font-medium`}
-                  >
-                    {n.label}
-                  </BusLink>
+                  <FullName text={destinations ? n.ns : undefined}>
+                    <BusLink
+                      to={base}
+                      search={{ ns: n.ns }}
+                      title={n.ns}
+                      className={
+                        destinations
+                          ? "project-name block truncate"
+                          : `${LINK} font-medium`
+                      }
+                    >
+                      {n.label}
+                    </BusLink>
+                  </FullName>
                 </span>
                 <span className="justify-self-end text-right tabular-nums">
                   {n.total}
@@ -241,16 +280,32 @@ export function Projects({
                     <span className={muted}> · {n.live} live</span>
                   )}
                 </span>
-                <span className={`min-w-0 ${muted}`}>{n.where}</span>
+                <span
+                  className={`min-w-0 ${muted} ${destinations ? "col-span-full truncate" : ""}`}
+                >
+                  {n.where}
+                </span>
+                {destinations && (
+                  <div className="col-span-full flex items-center justify-between gap-2 text-[12.5px]">
+                    <span className="shrink-0 text-muted-foreground">
+                      Files into
+                    </span>
+                    {filesInto(n)}
+                  </div>
+                )}
               </li>
             ))}
           </ul>
         ) : (
-          <Table aria-label="Namespaces">
+          <Table
+            aria-label="Namespaces"
+            className={destinations ? "project-table table-fixed" : undefined}
+          >
             <TableHeader>
               <TableRow>
                 <TableHead>Namespace</TableHead>
                 <TableHead>In</TableHead>
+                {destinations && <TableHead>Files into</TableHead>}
                 <TableHead className="text-right">Agents</TableHead>
                 <TableHead className="text-right">Live</TableHead>
               </TableRow>
@@ -259,18 +314,23 @@ export function Projects({
               {rows.map((n) => (
                 <TableRow key={n.ns}>
                   <TableCell className="font-medium">
-                    <BusLink
-                      to={base}
-                      search={{ ns: n.ns }}
-                      title={n.ns}
-                      className={LINK}
-                    >
-                      {n.label}
-                    </BusLink>
+                    <FullName text={destinations ? n.ns : undefined}>
+                      <BusLink
+                        to={base}
+                        search={{ ns: n.ns }}
+                        title={n.ns}
+                        className={
+                          destinations ? "project-name block truncate" : LINK
+                        }
+                      >
+                        {n.label}
+                      </BusLink>
+                    </FullName>
                   </TableCell>
                   <TableCell className="text-muted-foreground">
                     {n.where}
                   </TableCell>
+                  {destinations && <TableCell>{filesInto(n)}</TableCell>}
                   <TableCell className="text-right tabular-nums">
                     {n.total}
                   </TableCell>

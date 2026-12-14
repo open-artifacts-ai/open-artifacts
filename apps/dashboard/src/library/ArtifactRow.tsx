@@ -9,6 +9,7 @@ import type {
 } from "react";
 import { useFlag } from "../api/useFlag";
 import { LibraryAsks } from "../foryou/waiting";
+import { SyncedPill } from "../layout/DesktopWorkspace";
 import { SpaceMarker } from "../spaces/SpaceMarker";
 import { AppLink } from "./AppLink";
 import { Snippet } from "./Snippet";
@@ -69,6 +70,7 @@ export function ArtifactRow({
   showSpace = false,
   meId,
   selecting = false,
+  showSync = false,
   selected = false,
   onToggleSelect,
   draggable,
@@ -93,6 +95,7 @@ export function ArtifactRow({
   meId?: string;
   /** When true, clicking the row/title toggles selection instead of navigating. */
   selecting?: boolean;
+  showSync?: boolean;
   /** Renders the selected accent outline (Section 5 DoR). */
   selected?: boolean;
   /** Called when the row/title is clicked while selecting. */
@@ -156,6 +159,7 @@ export function ArtifactRow({
             <AppLink
               className={`${TITLE_LINK} min-w-0 max-w-full truncate`}
               href={`/a/${a.id}`}
+              draggable={draggable ? false : undefined}
               onClick={(e) => {
                 e.preventDefault();
                 onToggleSelect?.(e.shiftKey);
@@ -193,9 +197,11 @@ export function ArtifactRow({
               <AppLink
                 className={`${TITLE_LINK} min-w-0 max-w-full truncate`}
                 href={`/a/${a.id}`}
+                draggable={draggable ? false : undefined}
               >
                 {a.title}
               </AppLink>
+              {showSync && <SyncedPill artifactId={a.id} />}
               <LibraryAsks a={a} />
               {a.lastAgent && (
                 <span className={`truncate ${META}`}>{a.lastAgent.name}</span>

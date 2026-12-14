@@ -1,4 +1,10 @@
 import type { ShareRole } from "@oa/shared";
+import {
+  askRef,
+  expireEffects,
+  MOVE_CANCEL,
+  MOVE_CONFIRM,
+} from "../db/ask-effects.js";
 import type { Env } from "../env.js";
 import { shownEffectiveName } from "../services/users.js";
 import {
@@ -55,7 +61,7 @@ export type FolderMoveConfirmRow = {
   confirmToken: string;
   previewBody: string;
   previewQuestion: string;
-  status: "pending" | "confirmed" | "cancelled";
+  status: "pending" | "confirmed" | "cancelled" | "expired";
   createdAt: number;
   expiresAt: number;
 };
@@ -293,30 +299,24 @@ export async function recordFolderMoveConfirm(
     expiresAt: number;
   },
 ): Promise<void> {
+  const { id, actorId, createdAt, expiresAt, ...payload } = row;
   await env.DB.batch([
+    expireEffects(env, createdAt),
     env.DB.prepare(
-      `delete from folder_move_confirms
-       where (status <> 'pending' and expires_at < ?)
-          or (status = 'pending' and expires_at < ?)`,
-    ).bind(row.createdAt - 24 * 60 * 60_000, row.createdAt),
-    env.DB.prepare(
-      `insert into folder_move_confirms
-         (id, comment_id, ask_artifact_id, thread_id, actor_id, action, item_id, destination_id, confirm_token, preview_body, preview_question, status, created_at, expires_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      `insert into ask_effects
+         (id,ask_ref,kind,actor_id,ask_artifact_id,target_artifact_id,confirm_option_id,cancel_option_id,payload_json,created_at,expires_at)
+       values (?,?,'folder_move',?,?,?,?,?,?,?,?)`,
     ).bind(
-      row.id,
-      row.commentId,
+      id,
+      askRef(row.askArtifactId, row.threadId, row.commentId),
+      actorId,
       row.askArtifactId,
-      row.threadId,
-      row.actorId,
-      row.action,
-      row.itemId,
-      row.destinationId,
-      row.confirmToken,
-      row.previewBody,
-      row.previewQuestion,
-      row.createdAt,
-      row.expiresAt,
+      row.action === "artifact.move_folder" ? row.itemId : null,
+      MOVE_CONFIRM + id,
+      MOVE_CANCEL,
+      JSON.stringify(payload),
+      createdAt,
+      expiresAt,
     ),
   ]);
 }
@@ -336,14 +336,14 @@ export async function findFolderMoveConfirmByCard(
 ): Promise<FolderMoveConfirmRow | null> {
   if (id !== undefined) {
     return env.DB.prepare(
-      `select ${CONFIRM_COLS} from folder_move_confirms
+      `select ${CONFIRM_COLS} from folder_move_asks
        where id = ? and comment_id = ? and ask_artifact_id = ? and thread_id = ?`,
     )
       .bind(id, commentId, askArtifactId, threadId)
       .first<FolderMoveConfirmRow>();
   }
   return env.DB.prepare(
-    `select ${CONFIRM_COLS} from folder_move_confirms
+    `select ${CONFIRM_COLS} from folder_move_asks
      where comment_id = ? and ask_artifact_id = ? and thread_id = ?`,
   )
     .bind(commentId, askArtifactId, threadId)
@@ -356,9 +356,9 @@ export async function markFolderMoveConfirmStatus(
   status: "confirmed" | "cancelled",
 ): Promise<boolean> {
   const res = await env.DB.prepare(
-    "update folder_move_confirms set status = ? where id = ? and status = 'pending'",
+    "update ask_effects set status = ?, decided_at=? where kind='folder_move' and id = ? and status = 'pending'",
   )
-    .bind(status, id)
+    .bind(status === "confirmed" ? "committed" : status, Date.now(), id)
     .run();
   return (res.meta?.changes ?? 0) > 0;
 }
@@ -378,17 +378,17 @@ export async function cancelFolderMoveConfirm(
   if (!parsed) return markFolderMoveConfirmStatus(env, id, "cancelled");
   const results = await env.DB.batch([
     env.DB.prepare(
-      "update folder_move_confirms set status = 'cancelled' where id = ? and status = 'pending'",
-    ).bind(id),
+      "update ask_effects set status = 'cancelled', decided_at=? where kind='folder_move' and id = ? and status = 'pending'",
+    ).bind(Date.now(), id),
     env.DB.prepare(
       `delete from confirm_effects
        where token_id = ?
-         and exists (select 1 from folder_move_confirms where id = ? and status = 'cancelled')`,
+         and exists (select 1 from folder_move_asks where id = ? and status = 'cancelled')`,
     ).bind(parsed.tokenId, id),
     env.DB.prepare(
       `delete from confirm_effect_members
        where token_id = ?
-         and exists (select 1 from folder_move_confirms where id = ? and status = 'cancelled')`,
+         and exists (select 1 from folder_move_asks where id = ? and status = 'cancelled')`,
     ).bind(parsed.tokenId, id),
   ]);
   return (results[0]?.meta?.changes ?? 0) > 0;
@@ -412,7 +412,7 @@ export async function readActorMovePreviews(
     const chunk = commentIds.slice(i, i + 50);
     const { results } = await env.DB.prepare(
       `select comment_id as commentId, preview_body as previewBody, preview_question as previewQuestion
-       from folder_move_confirms
+       from folder_move_asks
        where actor_id = ? and comment_id in (${chunk.map(() => "?").join(",")})`,
     )
       .bind(actorId, ...chunk)

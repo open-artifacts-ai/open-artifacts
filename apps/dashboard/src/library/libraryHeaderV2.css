@@ -270,7 +270,7 @@
   justify-content: space-between;
   gap: 8px 12px;
   border-bottom: 1px solid var(--oa-divider);
-  padding-bottom: 0;
+  padding-bottom: 12px;
   min-width: 0;
   position: relative;
 }
@@ -338,6 +338,29 @@
   gap: 6px;
   flex: none;
   position: relative;
+}
+
+/* When scope tabs occupy the left side, align the active tab underline flush
+   with the bottom divider while keeping 12px breathing room below the right
+   controls (#4391, #4449). */
+.libv2-toolbar-row:has(.libv2-scope-tabs) {
+  padding-bottom: 0;
+  align-items: stretch;
+}
+
+.libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-scope-tabs {
+  align-items: stretch;
+}
+
+.libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-toolbar-right {
+  padding-bottom: 12px;
+  align-self: center;
+}
+
+.libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-scope-tab {
+  display: inline-flex;
+  align-items: flex-start;
+  padding: 5px 0 14px;
 }
 
 .libv2-cnt-badge {
@@ -472,6 +495,96 @@
 .libv2-upload-pop {
   width: min(340px, calc(100vw - 28px));
   padding: 14px;
+}
+
+/* #4391: Popover header with filter count + Clear all. */
+.libv2-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--oa-divider);
+  margin-bottom: 2px;
+}
+
+.libv2-pop-head-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--oa-text);
+}
+
+.libv2-pop-clear {
+  border: 0;
+  background: transparent;
+  color: var(--oa-accent-fg);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+
+.libv2-pop-clear:hover:not(:disabled) {
+  background: var(--oa-accent-soft);
+}
+
+.libv2-pop-clear:disabled {
+  color: var(--oa-text-muted);
+  opacity: 0.45;
+  cursor: default;
+  background: transparent;
+}
+
+.libv2-pop-clear:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 1px;
+}
+
+/* #4391: Active filter pills inside the popover. */
+.libv2-pop-active-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.libv2-pop-active-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid color-mix(in srgb, var(--oa-accent) 36%, transparent);
+}
+
+.libv2-pop-active-pill-lbl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.libv2-pop-active-pill-rm {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 1px;
+  font-weight: 700;
+  line-height: 1;
+  border-radius: 999px;
+  font-size: 13px;
+}
+
+.libv2-pop-active-pill-rm:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 1px;
 }
 
 .libv2-pop-sec {
@@ -704,6 +817,116 @@
   color: var(--oa-warning);
 }
 
+/* #4339: "Needs my answer" in the Filter popover (DoR 5Lw3HREA7YQTeYdD, State 4). */
+.libv2-needs-toggle {
+  --libv2-warn-line: var(
+    --oa-warning-border,
+    color-mix(in srgb, var(--oa-warning) 55%, var(--oa-border))
+  );
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  color: var(--oa-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.libv2-needs-toggle:hover {
+  border-color: var(--libv2-warn-line);
+}
+
+.libv2-needs-toggle:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.libv2-needs-toggle[aria-pressed="true"] {
+  border-color: var(--libv2-warn-line);
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+  font-weight: 600;
+}
+
+.libv2-needs-cnt {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+  border: 1px solid var(--libv2-warn-line);
+}
+
+.libv2-needs-toggle[aria-pressed="true"] .libv2-needs-cnt {
+  background: var(--oa-warning);
+  color: var(--oa-bg);
+  border-color: transparent;
+}
+
+/* The Filter trigger while "Needs my answer" is on. */
+.libv2-btn-warn-soft,
+.libv2-btn-warn-soft:hover:not(:disabled) {
+  border-color: var(
+    --oa-warning-border,
+    color-mix(in srgb, var(--oa-warning) 55%, var(--oa-border))
+  );
+  background: var(--oa-surface);
+  color: var(--oa-warning);
+}
+
+.libv2-btn-warn-soft .libv2-cnt-badge {
+  background: var(--oa-warning);
+  color: var(--oa-bg);
+}
+
+.libv2-popover-narrow {
+  width: min(256px, calc(100vw - 28px));
+}
+
+.libv2-needs-empty {
+  border-color: var(--oa-divider);
+  padding: 36px 18px;
+}
+
+.libv2-needs-empty h2 {
+  font-size: 14.5px;
+}
+
+.libv2-needs-empty p {
+  color: var(--oa-text-muted);
+  max-width: 42ch;
+}
+
+.libv2-needs-empty .libv2-btn {
+  margin-top: 4px;
+  height: 32px;
+  border-radius: 7px;
+}
+
+.libv2-needs-empty-ic {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--oa-success-soft);
+  color: var(--oa-success);
+  display: grid;
+  place-items: center;
+  margin-bottom: 2px;
+}
+
 .libv2-drop-target {
   border: 1.5px dashed var(--oa-border-strong);
   border-radius: 9px;
@@ -933,6 +1156,11 @@
     gap: 6px;
   }
 
+  /* #4339: with the Filter trigger the actions wrap below a readable title. */
+  .libv2-folder-header[data-asks-filter] .libv2-folder-title-wrap {
+    min-width: min(100%, 180px);
+  }
+
   .libv2-folder-icon {
     width: 16px;
     height: 16px;
@@ -969,5 +1197,152 @@
     min-height: 36px;
     padding: 6px 9px;
     font-size: max(16px, 1rem);
+  }
+}
+
+/* #4372: calm "Everything is organized in your folders" Library root state
+   (Design of Record NMA6WY4FvwqGdMzC). */
+.libv2-organized-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 32px 20px;
+  border-radius: 12px;
+  border: 1px dashed var(--oa-border);
+  background: var(--oa-surface);
+}
+
+.libv2-organized-ic {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--oa-success-soft);
+  color: var(--oa-success-fg);
+  display: grid;
+  place-items: center;
+  margin-bottom: 10px;
+}
+
+.libv2-organized-title {
+  margin: 0 0 5px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+
+.libv2-organized-desc {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--oa-text-muted);
+  max-width: 44ch;
+  line-height: 1.45;
+}
+
+.libv2-organized-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.libv2-organized-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text-2);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.libv2-organized-btn:hover {
+  background: var(--oa-sunken);
+  color: var(--oa-text);
+}
+
+.libv2-organized-btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.libv2-kbd-inline {
+  font-family: var(--oa-font-mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--oa-sunken);
+  border: 1px solid var(--oa-divider);
+  color: var(--oa-text-muted);
+}
+
+@media (max-width: 640px) {
+  .libv2-organized-empty {
+    padding: 26px 16px;
+  }
+}
+
+/* #4507: below 640px the tabs take a full-width row and the operator bar
+   (Select, Filter | Sort, Grid|List) a second one, so nothing squeezes the
+   operators (DoR 5qXBmHGMEiRrwBzY + 4iiRE7vCrYKPip3c). */
+@media (max-width: 640px) {
+  .libv2-sort-prefix {
+    display: none;
+  }
+
+  .libv2-toolbar-row {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .libv2-toolbar-row .libv2-scope-tabs {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+
+  .libv2-toolbar-row:has(.libv2-scope-tabs) {
+    align-items: center;
+  }
+
+  .libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-scope-tabs {
+    align-items: stretch;
+  }
+
+  .libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-toolbar-right {
+    padding-bottom: 12px;
+  }
+
+  .libv2-toolbar-right {
+    flex: 1 1 100%;
+    width: 100%;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .libv2-toolbar-right .libv2-sort-trigger {
+    margin-left: auto;
+  }
+
+  .libv2-toolbar-right .libv2-seg {
+    height: 28px;
+    box-sizing: border-box;
+    align-items: stretch;
+    padding: 0;
+    gap: 0;
+    border: 0;
+    box-shadow: inset 0 0 0 1px var(--oa-divider);
+  }
+
+  .libv2-toolbar-right .libv2-seg .libv2-seg-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: 6px;
   }
 }

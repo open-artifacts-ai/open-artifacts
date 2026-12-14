@@ -1,6 +1,7 @@
 import {
   DESIGN_ARTBOARD_MAX_SIZE,
   DESIGN_ARTBOARD_MIN_SIZE,
+  DESIGN_HTML_LIVE_FRAMES,
   DESIGN_POSITION_LIMIT,
   type DesignAppearance,
   type DesignLayerPlacement,
@@ -41,6 +42,56 @@ export function artboardRects(artboards: Artboard[]) {
     nextX = Math.max(nextX, rect.x + rect.width + 64);
     return rect;
   });
+}
+
+/**
+ * The HTML Artboards that may hold a live frame: those within the viewport plus
+ * a 50% margin, nearest the viewport centre first, capped at `max`. The active
+ * board is always live.
+ */
+export function liveHtmlArtboards(
+  boards: { id: string; rect: ArtboardRect }[],
+  view: Camera & { width: number; height: number },
+  activeId?: string,
+  max = DESIGN_HTML_LIVE_FRAMES,
+): Set<string> {
+  const left = -view.width * 0.5;
+  const right = view.width * 1.5;
+  const top = -view.height * 0.5;
+  const bottom = view.height * 1.5;
+  const centre = { x: view.width / 2, y: view.height / 2 };
+  const screen = ({ id, rect }: { id: string; rect: ArtboardRect }) => {
+    const x = rect.x * view.scale + view.x;
+    const y = rect.y * view.scale + view.y;
+    const width = rect.width * view.scale;
+    const height = rect.height * view.scale;
+    return { id, x, y, width, height };
+  };
+  const near = boards
+    .map(screen)
+    .filter(
+      (b) =>
+        b.id !== activeId &&
+        b.x < right &&
+        b.x + b.width > left &&
+        b.y < bottom &&
+        b.y + b.height > top,
+    )
+    .map((b) => ({
+      id: b.id,
+      distance: Math.hypot(
+        b.x + b.width / 2 - centre.x,
+        b.y + b.height / 2 - centre.y,
+      ),
+    }))
+    .sort((a, b) => a.distance - b.distance);
+  const live = new Set<string>();
+  if (activeId && boards.some(({ id }) => id === activeId)) live.add(activeId);
+  for (const { id } of near) {
+    if (live.size >= max) break;
+    live.add(id);
+  }
+  return live;
 }
 
 export function fitArtboards(

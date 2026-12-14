@@ -54,7 +54,9 @@ test.describe("flag OFF (fail closed)", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(`/a/${LANDING}?mock=doc`);
+    await page.goto(
+      `/a/${LANDING}?mock=doc&flags=docs.suggesting_and_ask_bar=false`,
+    );
     await expect(page.locator(".ProseMirror")).toBeVisible();
     await expect(page.getByRole("toolbar")).toBeVisible();
     await expect(page.locator("[data-doc-mode]")).toHaveCount(0);

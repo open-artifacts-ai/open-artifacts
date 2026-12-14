@@ -36,7 +36,17 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
-import { RadioIcon, Settings } from "lucide-react";
+import {
+  Archive,
+  FolderOpen,
+  Inbox as InboxIcon,
+  LayoutGrid,
+  RadioIcon,
+  Settings,
+  Share,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import {
   type ChangeEvent,
   type DragEvent,
@@ -61,7 +71,14 @@ import { isEmbed, isFullPath } from "../embed";
 import { FolderDndProvider, useFolderDnd } from "../folders/FolderDndContext";
 import { FolderNameDialog } from "../folders/FolderNameDialog";
 import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
+import {
+  MEMORY_DRAG_TYPE,
+  useMemoryGlobalDrag,
+} from "../folders/memoryDragStore";
+import { useMemoryPendingCount } from "./useMemoryPendingCount";
+import "../folders/folderTree.css";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
+import { Handoff, OpenInApp } from "../handoff/Handoff";
 import { LibraryContextMenuProvider } from "../library/ContextMenu";
 import {
   CreateArtifactMenu,
@@ -71,8 +88,11 @@ import { canMeCreate } from "../library/NewDoc";
 import { SearchBox } from "../library/SearchBox";
 import { EdgePanel } from "../pages/Edge";
 import { NotPublic } from "../pages/NotPublic";
+import { PaletteHost } from "../palette/CommandPalette";
+import { usePaletteCreateHost } from "../palette/usePaletteCreateHost";
 import { useDeparted } from "../settings/departed";
 import { MEASURE } from "../settings/ui";
+import { useIncoming } from "../sharing/useIncoming";
 import { useUploadSpace } from "../spaces/SpacePicker";
 import { SpaceSwitcher } from "../spaces/SpaceSwitcher";
 import { useCurrentSpace } from "../spaces/useCurrentSpace";
@@ -82,59 +102,37 @@ import { UploadDialog } from "../upload/UploadDialog";
 import { GUEST } from "../viewer/guest";
 import { ATTENTION, AttentionDot } from "./AttentionDot";
 import { CpuBanner } from "./CpuBanner";
+import { DesktopSidebar } from "./DesktopSidebar";
+import {
+  DesktopWorkspaceProvider,
+  useDesktopWorkspace,
+} from "./DesktopWorkspace";
 import { DisplayNamePrompt } from "./DisplayNamePrompt";
 import { GuestSharesBanner } from "./GuestSharesBanner";
 import { PlanBanner } from "./PlanBanner";
 import { PlanChip } from "./PlanChip";
 import { QuotaBanner } from "./QuotaBanner";
 import { SyncBanner, SyncDot, syncDot } from "./SyncBanner";
+import { useNavigationShortcuts } from "./shortcuts";
 import { Toaster, toast } from "./toast";
 import { UpdateBanner } from "./UpdateBanner";
 import { UpdateChip, UpdateDot } from "./UpdateChip";
 import { UserAvatar } from "./UserAvatar";
 import { instanceUpdate, shouldNudge } from "./update";
 
-const icon = (d: string) => (
-  <svg
-    viewBox="0 0 16 16"
-    width="16"
-    height="16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.5"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <path d={d} />
-  </svg>
-);
+// #4525: every rail icon is a Lucide icon at one weight: 16px, stroke 1.75 on
+// Lucide's 24px grid (about 1.2px rendered), like the folder icons below.
+const RAIL_ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 const I = {
-  inbox: icon(
-    "M2.5 9.5V4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v5.5M2.5 9.5h3l1 2h3l1-2h3M2.5 9.5V12a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V9.5",
-  ),
-  decisions: icon("M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM5.5 8l1.8 1.8 3.2-3.6"),
-  lib: icon("M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"),
-  share: icon("M10.5 5.5 13 8l-2.5 2.5M13 8H5a3 3 0 0 0-3 3"),
-  archive: icon("M2 3h12v3H2zM3.5 6v7h9V6M6 8h4"),
-  trash: icon("M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 7v4M9.5 7v4"),
-  // #1293: Lucide "radio", at the other icons' 16px and 1.5px stroke.
-  agents: (
-    <RadioIcon
-      size={16}
-      strokeWidth={1.5}
-      absoluteStrokeWidth
-      aria-hidden="true"
-    />
-  ),
-  gear: (
-    <Settings
-      size={16}
-      strokeWidth={1.5}
-      absoluteStrokeWidth
-      aria-hidden="true"
-    />
-  ),
+  inbox: <InboxIcon {...RAIL_ICON} />,
+  lib: <LayoutGrid {...RAIL_ICON} />,
+  share: <Share {...RAIL_ICON} />,
+  archive: <Archive {...RAIL_ICON} />,
+  trash: <Trash2 {...RAIL_ICON} />,
+  // #1293: Lucide "radio".
+  agents: <RadioIcon {...RAIL_ICON} />,
+  gear: <Settings {...RAIL_ICON} />,
+  memory: <Sparkles {...RAIL_ICON} className="oa-memory-icon" />,
 };
 
 /** Routes that render without the app shell (edge pages, viewer owns its chrome). */
@@ -159,8 +157,14 @@ const publicRoute = (raw: string) => {
 export function AppLayout() {
   return (
     <>
-      <Layout />
+      <DesktopWorkspaceProvider>
+        <Handoff>
+          <Layout />
+        </Handoff>
+      </DesktopWorkspaceProvider>
       <Toaster />
+      {/* #4513: Cmd+K / Ctrl+K, only while app.command_palette is on. */}
+      <PaletteHost />
       {/* #2512 slice 3: a notification clicked while the app is open opens its page here. */}
       <NotificationOpen />
     </>
@@ -204,10 +208,15 @@ function Layout() {
   }, [anonymous, dead, redirect, loc.pathname, loc.searchStr]);
 
   const navigate = useNavigate();
+  useNavigationShortcuts(
+    !embed && state.status === "authed" && state.me.user.role !== "guest",
+    state.status === "authed" && canUseBus(state.me),
+    navigate,
+  );
   const guestHome =
     state.status === "authed" &&
     state.me.user.role === "guest" &&
-    ["/", "/inbox", "/decisions", "/mine", "/team"].includes(path);
+    ["/", "/inbox", "/mine", "/team"].includes(path);
   useEffect(() => {
     if (guestHome) void navigate({ to: "/shared" as string, replace: true });
   }, [guestHome, navigate]);
@@ -328,6 +337,20 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
   const triggerUploadFiles = useCallback(() => {
     fileInputRef.current?.click();
   }, []);
+
+  // #4513: the palette creates where the + New menu would (flag off: nothing registers).
+  usePaletteCreateHost({
+    docs: canCreateArtifacts ? me?.instance.docs : undefined,
+    canCreateArtifacts,
+    canCreateFolder,
+    spaceId: targetSpaceId,
+    folderId: targetFolder?.id,
+    folderName: targetFolder?.name,
+    onUploadFiles:
+      canCreate && canCreateArtifacts ? triggerUploadFiles : undefined,
+    onNewFolder:
+      canCreate && canCreateFolder ? () => setNewFolderOpen(true) : undefined,
+  });
 
   const openMobileCreate = useCallback(
     (triggerEl: HTMLButtonElement | null) => {
@@ -603,8 +626,11 @@ function Link({
   icon,
   label,
   count,
+  countLabel,
+  countTone,
   attention,
   rootDropSpaceId,
+  memoryGlobalDrop,
   action,
 }: {
   to: string;
@@ -612,10 +638,15 @@ function Link({
   icon: ReactNode;
   label: string;
   count?: number;
+  /** Names what `count` counts (e.g. "pending approval"); read out and shown as a tooltip. */
+  countLabel?: string;
+  countTone?: "warning";
   /** A lasting dot: a sync tone (D13 B) wins over true (something there needs an admin). */
   attention?: boolean | "warning" | "danger" | null;
   /** When set and DnD is enabled, allows dropping artifacts here to move them to the root of that space. */
   rootDropSpaceId?: string;
+  /** #4441: this item is the Global drop target while a project memory is dragged. */
+  memoryGlobalDrop?: boolean;
   /** Optional inline action rendered on the right edge of the sidebar row (e.g. Library [+]). */
   action?: ReactNode;
 }) {
@@ -626,6 +657,32 @@ function Link({
     reason?: string;
   } | null>(null);
   const canDropRoot = dnd.enabled && Boolean(rootDropSpaceId);
+  const memDrag = useMemoryGlobalDrag();
+  const memTarget = Boolean(memoryGlobalDrop && memDrag);
+  const [memOver, setMemOver] = useState(false);
+  // A drag that ends without dragleave/drop must not leave the ring on.
+  useEffect(() => {
+    if (!memTarget) setMemOver(false);
+  }, [memTarget]);
+  const memHandlers = memTarget
+    ? {
+        onDragOver: (e: DragEvent<HTMLLIElement>) => {
+          if (!e.dataTransfer.types.includes(MEMORY_DRAG_TYPE)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          if (!memOver) setMemOver(true);
+        },
+        onDragLeave: (e: DragEvent<HTMLLIElement>) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          setMemOver(false);
+        },
+        onDrop: (e: DragEvent<HTMLLIElement>) => {
+          e.preventDefault();
+          setMemOver(false);
+          memDrag?.drop(e.dataTransfer.getData(MEMORY_DRAG_TYPE));
+        },
+      }
+    : {};
   const dropInfo = canDropRoot
     ? {
         folderId: null,
@@ -636,7 +693,7 @@ function Link({
     : null;
   const activeDrop = canDropRoot && dnd.dragging ? dropState : null;
   const handleDragOver = (e: DragEvent<HTMLLIElement>) => {
-    if (!dropInfo || !dnd.isDragging()) return;
+    if (!dropInfo || !dnd.ownsDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     const res = dnd.validateDrop(dropInfo);
@@ -656,7 +713,7 @@ function Link({
     setDropState(null);
   };
   const handleDrop = (e: DragEvent<HTMLLIElement>) => {
-    if (!dropInfo || !dnd.isDragging()) return;
+    if (!dropInfo || !dnd.ownsDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     setDropState(null);
@@ -664,21 +721,28 @@ function Link({
   };
   return (
     <SidebarMenuItem
-      data-drop-target={canDropRoot ? "root" : undefined}
-      data-drop-state={activeDrop?.kind}
+      data-drop-target={
+        canDropRoot ? "root" : memTarget ? "memory-global" : undefined
+      }
+      data-drop-state={
+        activeDrop?.kind ?? (memTarget && memOver ? "valid" : undefined)
+      }
       onDragOver={canDropRoot ? handleDragOver : undefined}
       onDragLeave={canDropRoot ? handleDragLeave : undefined}
       onDrop={canDropRoot ? handleDrop : undefined}
+      {...memHandlers}
       className={
-        canDropRoot
-          ? `oa-dnd-tree-row${
-              activeDrop?.kind === "valid"
-                ? " oa-dnd-tree-over"
-                : activeDrop?.kind === "invalid"
-                  ? " oa-dnd-tree-invalid"
-                  : ""
-            }`
-          : undefined
+        memTarget
+          ? `oa-dnd-tree-row oa-mem-rail-target${memOver ? " oa-dnd-tree-over" : ""}`
+          : canDropRoot
+            ? `oa-dnd-tree-row${
+                activeDrop?.kind === "valid"
+                  ? " oa-dnd-tree-over"
+                  : activeDrop?.kind === "invalid"
+                    ? " oa-dnd-tree-invalid"
+                    : ""
+              }`
+            : undefined
       }
     >
       <SidebarMenuButton
@@ -701,10 +765,17 @@ function Link({
           )}
           {!activeDrop && count !== undefined && count > 0 && (
             <span
-              data-inbox-count=""
-              className="ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
+              data-inbox-count={countLabel ? undefined : ""}
+              data-nav-count={countLabel ? "" : undefined}
+              title={countLabel ? `${count} ${countLabel}` : undefined}
+              className={
+                countTone === "warning"
+                  ? "ml-auto rounded-full bg-[var(--oa-warning-soft)] px-1.5 py-px text-[11px] font-semibold tabular-nums text-[var(--oa-warning)]"
+                  : "ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
+              }
             >
               {count}
+              {countLabel && <span className="sr-only"> {countLabel}</span>}
             </span>
           )}
           {typeof attention === "string" ? (
@@ -751,6 +822,7 @@ function Sidebar({
   const on = (p: string) => path === p || path.startsWith(`${p}/`);
   const go = useGo();
   const home = guest ? "/shared" : "/";
+  const { count: pendingShares } = useIncoming(me, "sidebar");
   const { space } = useSearch({ strict: false }) as { space?: string };
   const inSpace = Boolean(space) && hasFeature(me, "spaces");
   const update = instanceUpdate(me);
@@ -758,8 +830,19 @@ function Sidebar({
   const departed = useDeparted(me).people;
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
-  const asksPhase2 = useFlag("asks.phase2");
-  const { activeFolderId, ancestorIds } = useActiveFolderPath(path);
+  const { bridge: desktop } = useDesktopWorkspace();
+  const { isMobile, setOpenMobile } = useSidebar();
+  const memoryEnabled = useFlag("memory.enabled");
+  const memoryPending = useMemoryPendingCount(memoryEnabled);
+  const { activeFolderId, activeFolder, ancestorIds } =
+    useActiveFolderPath(path);
+  // #4478: inside a project memory folder the project nests under Memory (DoR gpKtJnQuMzsioG8k, State 4).
+  const memoryProject =
+    memoryEnabled &&
+    activeFolder?.kind === "sealed" &&
+    activeFolder.parentId !== null
+      ? activeFolder
+      : undefined;
   return (
     <ShSidebar variant="inset">
       <SidebarHeader
@@ -772,6 +855,16 @@ function Sidebar({
           href={home}
           name={me?.instance.name || "Open Artifacts"}
         />
+        {desktop && !guest && isMobile && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => setOpenMobile(false)}
+          >
+            Done
+          </Button>
+        )}
       </SidebarHeader>
       {/* The phone sheet has no inset container, so it takes the desktop's
           8px itself. */}
@@ -801,6 +894,9 @@ function Sidebar({
                       }
                       icon={I.lib}
                       label="Library"
+                      count={pendingShares}
+                      countLabel="pending cross-instance shares"
+                      countTone="warning"
                       rootDropSpaceId={
                         foldersEnabled && me && !hasFeature(me, "spaces")
                           ? (me.personalSpaceId ?? me.user.id)
@@ -839,21 +935,48 @@ function Sidebar({
                         count={me.inbox?.needsYou}
                       />
                     )}
-                    {asksPhase2 && me && (
+                    {desktop ? (
+                      <DesktopSidebar bridge={desktop} />
+                    ) : (
+                      canUseBus(me) && (
+                        <Link
+                          to="/agents"
+                          active={on("/agents")}
+                          icon={I.agents}
+                          label="Agents"
+                        />
+                      )
+                    )}
+                    {memoryEnabled && (
                       <Link
-                        to="/decisions"
-                        active={on("/decisions")}
-                        icon={I.decisions}
-                        label="Decisions"
+                        to="/memory"
+                        active={on("/memory")}
+                        icon={I.memory}
+                        label="Memory"
+                        memoryGlobalDrop
+                        count={memoryPending}
+                        countLabel="pending approval"
                       />
                     )}
-                    {canUseBus(me) && (
-                      <Link
-                        to="/agents"
-                        active={on("/agents")}
-                        icon={I.agents}
-                        label="Agents"
-                      />
+                    {memoryProject && (
+                      <SidebarMenuItem data-memory-rail-project="">
+                        <SidebarMenuButton
+                          asChild
+                          isActive
+                          className="pl-[22px]"
+                        >
+                          <a
+                            href={`/f/${memoryProject.id}`}
+                            aria-current="page"
+                            onClick={(e) => go(e, `/f/${memoryProject.id}`)}
+                          >
+                            <FolderOpen {...RAIL_ICON} />
+                            <span title={memoryProject.name}>
+                              {memoryProject.name}
+                            </span>
+                          </a>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
                     )}
                   </>
                 )}
@@ -867,12 +990,10 @@ function Sidebar({
             <SidebarGroup>
               <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
               <SidebarGroupContent>
-                <SidebarMenu>
-                  <FolderTree
-                    activeFolderId={activeFolderId}
-                    ancestorIds={ancestorIds}
-                  />
-                </SidebarMenu>
+                <FolderTree
+                  activeFolderId={activeFolderId}
+                  ancestorIds={ancestorIds}
+                />
               </SidebarGroupContent>
             </SidebarGroup>
           </nav>
@@ -938,6 +1059,7 @@ function TopBar({ me }: { me: Me | null }) {
         }}
       >
         <PlanChip me={me} />
+        <OpenInApp />
         <ForYouBell />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

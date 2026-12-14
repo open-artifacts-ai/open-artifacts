@@ -257,7 +257,8 @@ const REPLACE_OP = [{ op: "replace", quote: "Friday", with: "Monday" }];
 
 describe("flag OFF (docs.suggesting_and_ask_bar = false): fail closed", () => {
   it("rejects edit_doc({ suggest: true }) over REST, MCP, and DocRoom.applyOps while keeping direct edits unchanged", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
+      `docs.enabled,${DOCS_SUGGESTING_FLAG}=false`;
     const { id, stub } = await mkDoc();
 
     // REST suggest: true fails closed with 403 feature_disabled for Owner, Editor, Commenter.

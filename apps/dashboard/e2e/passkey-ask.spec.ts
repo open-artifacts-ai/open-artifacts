@@ -1,10 +1,13 @@
 // #2263, #2864: asks never start a passkey prompt (no passkey on asks for now), on the mock API.
+// Written for the pre-v2 cards: comments.ask_cards_v2 is GA, so the spec pins it off.
 import { expect, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page
 
 async function open(page: Page, query = "") {
-  await page.goto(`/a/${ID}?mock=asks${query}`);
+  await page.goto(
+    `/a/${ID}?mock=asks&flags=comments.ask_cards_v2=false${query}`,
+  );
   // The Comments pane opens by itself; asks for the reader sit behind one button.
   await page
     .getByRole("button", { name: /ask for you$/ })

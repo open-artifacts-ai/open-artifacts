@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  DESKTOP_FEED_CURSOR_MAX,
+  DesktopFeedQuerySchema,
+  DesktopFeedSchema,
   INBOX_READ_MAX_THREADS,
   InboxMuteBodySchema,
   InboxMutesSchema,
@@ -305,6 +308,60 @@ describe("InboxReadBodySchema thread limit", () => {
         artifactId: "a1",
         threadId: "th-501",
         threadIds: maxIds,
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("desktop feed contract (#4270)", () => {
+  const ask = {
+    id: "ask:c1",
+    kind: "ask",
+    artifact: { id: "a1", title: "Plan" },
+    actor: { kind: "agent", name: "scout", me: false },
+    text: "Ship it today?",
+    href: "/a/a1?thread=t1",
+    createdAt: "2026-11-14T00:00:00Z",
+  };
+  const feed = { items: [ask], cursor: "abc", counts: { asks: 1 } };
+
+  it("parses an ask, a reply and a mention", () => {
+    for (const kind of ["ask", "reply", "mention"])
+      expect(
+        DesktopFeedSchema.safeParse({ ...feed, items: [{ ...ask, kind }] })
+          .success,
+        kind,
+      ).toBe(true);
+    expect(DesktopFeedSchema.safeParse({ ...feed, items: [] }).success).toBe(
+      true,
+    );
+  });
+
+  it("refuses another kind, a page-less item, an off-site link and a missing cursor", () => {
+    const bad = [
+      { ...feed, items: [{ ...ask, kind: "share" }] },
+      { ...feed, items: [{ ...ask, artifact: null }] },
+      {
+        ...feed,
+        items: [{ ...ask, href: "https://artifacts.example.com/a/a1" }],
+      },
+      { ...feed, items: [{ ...ask, href: "//artifacts.example.com/a/a1" }] },
+      { items: [ask], counts: { asks: 1 } },
+      { ...feed, counts: { asks: -1 } },
+    ];
+    for (const b of bad)
+      expect(DesktopFeedSchema.safeParse(b).success).toBe(false);
+  });
+
+  it("the query takes no cursor or one of bounded length", () => {
+    expect(DesktopFeedQuerySchema.safeParse({}).success).toBe(true);
+    expect(DesktopFeedQuerySchema.safeParse({ since: "abc" }).success).toBe(
+      true,
+    );
+    expect(DesktopFeedQuerySchema.safeParse({ since: "" }).success).toBe(false);
+    expect(
+      DesktopFeedQuerySchema.safeParse({
+        since: "a".repeat(DESKTOP_FEED_CURSOR_MAX + 1),
       }).success,
     ).toBe(false);
   });

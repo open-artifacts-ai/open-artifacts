@@ -113,6 +113,10 @@ describe("AppLayout", () => {
 
   it("shows the quota banner with QUOTA_MESSAGE", async () => {
     await mount("quota");
-    expect(await screen.findByText(QUOTA_MESSAGE)).toBeInTheDocument();
+    // The layout swaps from its loading shell to the /me error view, and both
+    // draw the banner: assert it on the settled view, not the first paint.
+    await waitFor(() =>
+      expect(screen.getByText(QUOTA_MESSAGE)).toBeInTheDocument(),
+    );
   });
 });

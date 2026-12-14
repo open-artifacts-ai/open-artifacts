@@ -25,6 +25,7 @@ import {
   accessLevels,
   callerOf,
   capOfCaller,
+  meetsLevel,
 } from "../auth/authz.js";
 import { can, capsReads } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
@@ -33,10 +34,12 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
 import type { StoredActor } from "../runtime/comments-store.js";
+import { apnsDeviceUsers, apnsTargets, sendApnsRecorded } from "./apns.js";
 import { itemExcerpt } from "./inbox-items.js";
 import { mutedSet } from "./inbox-mutes.js";
 import { getSettings } from "./members.js";
 import { getPrefs, pauseState, quietState } from "./notification-prefs.js";
+import { deliverTo } from "./push-devices.js";
 import { getUser } from "./users.js";
 import { pushEndpointOk, pushKeysOk, pushOn, sendPush } from "./web-push.js";
 
@@ -274,7 +277,12 @@ export async function sendTestPush(
       .bind(s.id)
       .run();
   }
-  return { sent, devices: subs.length };
+  // #4453: the member's iPhones, when APNs is on for them (none otherwise).
+  const phones = await apnsTargets(env, userId);
+  for (const d of phones) {
+    if ((await sendApnsRecorded(env, d, payload, now)).sent) sent++;
+  }
+  return { sent, devices: subs.length + phones.length };
 }
 
 // ------------------------------------------------------------------ queue
@@ -326,15 +334,30 @@ async function recipients(
   everything = false,
 ): Promise<Recipient[]> {
   const marks = ids.map((_, i) => `?${i + 1}`).join(",");
+  const level = `coalesce(n.interrupt, case when n.needs_you_browser = 0 then 'none' else 'mentions' end) ${everything ? "= 'everything'" : "<> 'none'"}`;
+  // #4453: members with an iPhone and APNs on count as having a device, and an
+  // iPhone's last send counts toward the bundle. Empty (no extra query) when
+  // the flag is off or the secrets are missing: the statement below is then
+  // exactly today's.
+  const phones = [...(await apnsDeviceUsers(env, ids))];
+  const withPhones = phones.length > 0;
   const { results } = await env.DB.prepare(
     `select p.user_id as id,
        (select max(send_after) from push_pending q where q.user_id = p.user_id and q.kind <> 'update') as waiting,
-       (select max(last_sent_at) from push_subscriptions s where s.user_id = p.user_id) as last
-     from (select distinct user_id from push_subscriptions where user_id in (${marks})) p
+       ${
+         withPhones
+           ? "(select max(t) from (select max(last_sent_at) as t from push_subscriptions s where s.user_id = p.user_id union all select max(last_sent_at) from apns_devices a where a.user_id = p.user_id and (a.token_id is null or exists (select 1 from tokens tk where tk.id = a.token_id and tk.revoked_at is null))))"
+           : "(select max(last_sent_at) from push_subscriptions s where s.user_id = p.user_id)"
+       } as last
+     from (${
+       withPhones
+         ? `select user_id from push_subscriptions where user_id in (${marks}) union select value from json_each(?${ids.length + 1})`
+         : `select distinct user_id from push_subscriptions where user_id in (${marks})`
+     }) p
      left join notification_prefs n on n.user_id = p.user_id
-     where coalesce(n.interrupt, case when n.needs_you_browser = 0 then 'none' else 'mentions' end) ${everything ? "= 'everything'" : "<> 'none'"}`,
+     where ${level}`,
   )
-    .bind(...ids)
+    .bind(...ids, ...(withPhones ? [JSON.stringify(phones)] : []))
     .all<Recipient>();
   return results;
 }
@@ -480,7 +503,7 @@ export async function queueAskPush(
 
 // ------------------------------------------------------------------ drain
 
-type Pending = {
+export type Pending = {
   id: string;
   user_id: string;
   key: string;
@@ -495,6 +518,7 @@ type Pending = {
   created_at: number;
   /** Set at send time: the ask is an open approval (artifact_asks.confirm). */
   approval?: boolean;
+  canDecide?: boolean;
 };
 
 type Sub = {
@@ -720,10 +744,12 @@ async function stillWanted(
   const caller = callerOf(user);
   const readable = new Set<string>();
   const commentsReadable = new Set<string>();
+  const editable = new Set<string>();
   for (const id of new Set(rows.map((r) => r.artifact_id).filter(Boolean))) {
     const [lvl] = await accessLevels(env, [caller], id);
     if (lvl?.artifact) {
       readable.add(id);
+      if (meetsLevel(lvl.level, "editor")) editable.add(id);
       if (
         lvl.artifact.comments === 1 &&
         can(lvl.level, "comments.read", accessCtx(caller, lvl))
@@ -775,7 +801,8 @@ async function stillWanted(
   if (asks.length > 0) {
     const { results } = await stmt(
       env.DB,
-      `select comment_id, question, confirm from artifact_asks
+      `select comment_id, question, confirm, l.until from artifact_asks a
+        left join inbox_later l on l.user_id = a.addressee and l.item_id = 'ask:' || a.comment_id
         where addressee = ?1 and open = 1 and comment_id in (select value from json_each(?2))`,
     )
       .bind(userId, JSON.stringify(asks.map(cid)))
@@ -783,15 +810,20 @@ async function stillWanted(
         comment_id: string;
         question: string | null;
         confirm: number | null;
+        until: number | null;
       }>();
-    for (const r of results)
-      open.set(r.comment_id, {
+    // Snoozing supersedes the original push and any earlier reminder still
+    // held for quiet hours, a pause or the bundle.
+    for (const r of results) {
+      const key = `ask:${r.comment_id}`;
+      open.set(r.until === null ? key : `later:${key}:${r.until}`, {
         question: r.question ?? "",
         approval: r.confirm === 1,
       });
+    }
   }
   // A mention waits on its own item (#2781): it must still exist for this member,
-  // be an unread Needs-you mention and, if new, not be put off (its return is
+  // be an unread personal mention and, if new, not be put off (its return is
   // what tells them then). A back-from-Later one is found by the original
   // per-member item id, and must still be on the same page and thread.
   const byKey = new Map<string, MentionItem>();
@@ -803,7 +835,7 @@ async function stillWanted(
       `select i.id as id, i.key as key, i.excerpt as excerpt, i.artifact_id as artifact_id, i.thread_id as thread_id,
               exists (select 1 from inbox_later l where l.user_id = i.user_id and l.item_id = 'mention:' || i.id) as deferred
          from inbox_items i
-        where i.user_id = ?1 and i.kind = 'mention' and i.level = 'needs_you' and i.key like 'person:%' and i.read_at is null
+        where i.user_id = ?1 and i.kind = 'mention' and i.key like 'person:%' and i.read_at is null
           and (i.key in (select value from json_each(?2)) or i.id in (select value from json_each(?3)))`,
     )
       .bind(
@@ -893,12 +925,13 @@ async function stillWanted(
       if (!m || m.artifact_id !== r.artifact_id) continue;
       out.push({ ...r, excerpt: m.excerpt, thread_id: m.thread_id ?? "" });
     } else if (r.kind === "ask" || r.kind === "later") {
-      const a = open.get(cid(r));
+      const a = open.get(r.key);
       if (a === undefined) continue;
       out.push({
         ...r,
         excerpt: a.question ? itemExcerpt(a.question) : r.excerpt,
         approval: a.approval,
+        canDecide: editable.has(r.artifact_id),
       });
     }
   }
@@ -991,8 +1024,10 @@ async function drainMember(
     .bind(userId, now, JSON.stringify(live.map((r) => r.id)))
     .all<{ id: string }>();
   const claimedIds = new Set(claimed.results.map((r) => r.id));
-  if (subs.length === 0 || claimedIds.size === 0) {
-    drops.no_device = subs.length === 0 ? claimedIds.size : 0;
+  // #4453: the member's iPhones, when APNs is on for them (none otherwise).
+  const phones = await apnsTargets(env, userId);
+  if (subs.length + phones.length === 0 || claimedIds.size === 0) {
+    drops.no_device = subs.length + phones.length === 0 ? claimedIds.size : 0;
     logDrops(userId, drops);
     return 0;
   }
@@ -1008,7 +1043,11 @@ async function drainMember(
   const muteKept = due.length;
   let ok = 0;
   let removed = 0;
-  for (const [idx, s] of subs.entries()) {
+  const devices = [
+    ...subs.map((s) => ({ web: s }) as const),
+    ...phones.map((p) => ({ phone: p }) as const),
+  ];
+  for (const [idx, device] of devices.entries()) {
     // #4201: recheck live eligibility before every device send so a downgrade
     // or comments-off switch (initial or mid-drain) stops further deliveries.
     due = await stillWanted(env, userId, due, now);
@@ -1021,18 +1060,27 @@ async function drainMember(
       break;
     }
     // Every enrolled device gets it; one device's failure never stops the others.
-    let r: Awaited<ReturnType<typeof sendPush>>;
+    const s = "web" in device ? device.web : undefined;
+    let r: Awaited<ReturnType<typeof deliverTo>>;
     try {
-      r = await sendPush(
+      r = await deliverTo(
         env,
-        s,
+        device,
         pushPayload(due, prefs.lockScreenDetail, title),
         now,
+        prefs.lockScreenDetail && due.length === 1 ? due[0] : undefined,
       );
     } catch (e) {
-      logWarn("push_send_failed", e, { subscription: s.id });
+      logWarn("push_send_failed", e, { subscription: s?.id });
       continue;
     }
+    // An iPhone: Apple's answer is already recorded on its row (APNs never throws).
+    if (typeof r === "object" && "phone" in r) {
+      if (r.phone.sent) ok++;
+      if (r.phone.removed) removed++;
+      continue;
+    }
+    if (!s) continue;
     if (typeof r === "object" && r.providerBody === null) {
       ok++;
       await stmt(
@@ -1166,7 +1214,7 @@ export async function queueLaterReturns(
 }
 
 /**
- * A person @mentioned the member (#2770): a Needs-you push, like an ask. The
+ * A person @mentioned the member (#2770): an Update that interrupts like an ask. The
  * same send-time checks (the item still exists, the page is still readable),
  * mutes (the page only: the mentioner is a person), quiet hours, bundling and
  * lock-screen detail. Stored as an "ask" row with the item's own key.

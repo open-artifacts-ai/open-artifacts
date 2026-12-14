@@ -109,10 +109,15 @@ for (const { width, theme } of [
     );
 
     // What interrupts you: three choices, asks and @-mentions by default.
-    const mentions = page.getByRole("radio", { name: /Asks and @-mentions/ });
+    await expect(
+      page.getByRole("region", { name: "Notify me about" }),
+    ).toContainText(
+      "Controls what sends push notifications. Asks show in Inbox > Needs you; @-mentions, replies, and shares show in Updates.",
+    );
+    const mentions = page.getByRole("radio", { name: /^Asks and @-mentions/ });
     await expect(mentions).toBeChecked();
     await expect(
-      page.getByRole("radio", { name: /Everything for me/ }),
+      page.getByRole("radio", { name: /^Everything for me/ }),
     ).toBeVisible();
     await expect(page.getByRole("radio", { name: /^Nothing/ })).toBeVisible();
 

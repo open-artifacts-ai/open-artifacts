@@ -29,7 +29,13 @@ for (const colorScheme of ["light", "dark"] as const) {
     page.on("console", (msg) => {
       if (/content.security.policy/i.test(msg.text())) errors.push(msg.text());
     });
-    for (const path of ["/", "/docs/setup/", "/privacy/", "/terms/"]) {
+    for (const path of [
+      "/",
+      "/download/",
+      "/docs/setup/",
+      "/privacy/",
+      "/terms/",
+    ]) {
       const response = await page.goto(new URL(path, base).href);
       expect(response?.status()).toBe(200);
       expect(await response?.headerValue("content-security-policy")).toContain(

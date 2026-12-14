@@ -51,11 +51,12 @@ export async function piArtifactsPeer(
   return undefined;
 }
 
+/** The host's answer, or undefined when it gave none (error, timeout, cut off). */
 function exchange(
   socketPath: string,
   signal?: AbortSignal,
   headers?: Record<string, string>,
-): Promise<string | undefined> {
+): Promise<{ status: number; body: string } | undefined> {
   return new Promise((resolve) => {
     const req = request(
       {
@@ -74,7 +75,7 @@ function exchange(
           body += chunk;
           if (body.length > 128) res.destroy();
         });
-        res.on("end", () => resolve(res.statusCode === 200 ? body : undefined));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
         res.on("close", () => resolve(undefined));
         res.on("error", () => resolve(undefined));
       },
@@ -83,6 +84,13 @@ function exchange(
     req.end();
   });
 }
+
+/**
+ * #4463: `proof` when the host bound it; `refused` when the host answered and
+ * did not bind (400, 403, 409); neither when no answer came in time or the
+ * host's daemon gave it none (503).
+ */
+export type PiBind = { proof?: string; refused?: boolean };
 
 /**
  * The public session generation pins both halves of this exchange across /new
@@ -94,9 +102,10 @@ export async function bindPiArtifacts(
   origin: string,
   proofFor: (key: string) => string,
   signal?: AbortSignal,
-): Promise<string | undefined> {
-  const generation = await exchange(peer.socket, signal);
-  if (!generation || !/^[a-f0-9]{64}$/.test(generation)) return undefined;
+): Promise<PiBind> {
+  const gen = await exchange(peer.socket, signal);
+  const generation = gen?.status === 200 ? gen.body : undefined;
+  if (!generation || !/^[a-f0-9]{64}$/.test(generation)) return {};
   const proof = proofFor(`${peer.kind}:${generation}`);
   const hash = createHash("sha256").update(proof).digest("hex");
   const salt = randomBytes(8).toString("hex");
@@ -114,7 +123,10 @@ export async function bindPiArtifacts(
       "oa-pid": String(process.pid),
       "oa-fd": String(fd),
     });
-    return bound === "bound" ? proof : undefined;
+    if (bound?.status === 200 && bound.body === "bound") return { proof };
+    // #4463: no answer or 503 (the daemon gave the host none) is not a refusal.
+    if (!bound || bound.status >= 500) return {};
+    return { refused: true };
   } finally {
     closeSync(fd);
     unlinkSync(marker);

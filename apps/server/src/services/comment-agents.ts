@@ -26,6 +26,7 @@ import { logInfo } from "../log.js";
 import type { StoredAgent, StoredIdentity } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { appKindOf, productOf, shownName } from "./agent-display.js";
+import { shortMachine } from "./agent-usage.js";
 import { busView } from "./bus.js";
 import { deliverNotice, newDeliveryScope } from "./bus-delivery.js";
 import {
@@ -147,9 +148,7 @@ function sessionsOf(agents: readonly BusAgent[]): Map<string, BusAgent> {
   return m;
 }
 
-/** The short machine name: a host label loses its domain ("laptop.tail.ts.net" is "laptop"). */
-export const shortMachine = (label: string): string | null =>
-  label.split(".")[0]?.trim() || null;
+export { shortMachine };
 
 /** The short project folder or repo name from a bus namespace (#3143). */
 export const shortFolder = (namespace: string): string | null => {
@@ -331,17 +330,22 @@ export async function viewerRosterAgents(
   const own = await viewerAgents(env, artifactId, viewerId);
   if (!own) return [];
   const out: RosterAgent[] = [];
-  for (const address of own.addresses)
-    out.push(
-      await rosterEntry(
-        artifactId,
-        viewerId,
-        address,
-        own.sessions.get(addrKey(address)),
-        true,
-        null,
-      ),
+  for (const address of own.addresses) {
+    const agent = own.sessions.get(addrKey(address));
+    const entry = await rosterEntry(
+      artifactId,
+      viewerId,
+      address,
+      agent,
+      true,
+      null,
     );
+    // A held role can replace the routing name. Match the public session
+    // alias on POST too, without exposing private takeover addresses.
+    if (agent?.role && agent.sessionName && !agent.privateSessionName)
+      entry.session = agent.sessionName;
+    out.push(entry);
+  }
   return sortRoster([...out, ...own.unrepresentedRoles]).slice(
     0,
     OWN_AGENTS_MAX,
@@ -726,7 +730,12 @@ export async function notifyAskPick(
   ownWords?: string,
   workChoice = false,
   pictureSummary?: string,
-  outcome: "answered" | "signed_off" | "weighed_in" = "answered",
+  outcome:
+    | "answered"
+    | "signed_off"
+    | "weighed_in"
+    | "retracted"
+    | "vote_retracted" = "answered",
   /** #3797: when the decision was made (the answer's `at`). With it, a decision notice is recorded and its delivery read back on the ask. */
   decidedAt?: string,
 ): Promise<void> {
@@ -734,7 +743,11 @@ export async function notifyAskPick(
   if (targets.length === 0) return;
   const url = appOrigin(env) + viewerPath(artifactId);
   const scope = newDeliveryScope();
-  const kind = outcome === "weighed_in" ? "weighed_in" : "answered";
+  const retracting = outcome === "retracted" || outcome === "vote_retracted";
+  const kind =
+    outcome === "weighed_in" || outcome === "vote_retracted"
+      ? "weighed_in"
+      : "answered";
   const deadline = Date.now() + budgetMs;
   for (const [i, to] of targets.entries()) {
     if (Date.now() > deadline) {
@@ -774,24 +787,28 @@ export async function notifyAskPick(
           ? { toIdentity: to.identityId }
           : {}),
       ...(to.originAt !== undefined ? { originAt: to.originAt } : {}),
-      text:
-        commentNoticeText(
-          kind,
-          version,
-          url,
-          { threadId, commentId, artifactId },
-          fromYourUser,
-          ownWords,
-          undefined,
-          workChoice,
-          pictureSummary,
-        ) +
-        (outcome === "signed_off"
-          ? " Everyone is Ready. This sign-off records readiness only."
-          : ""),
+      text: retracting
+        ? (outcome === "retracted"
+            ? "The user retracted their pick. This ask is open again. Stop acting on the previous choice and wait for a new decision."
+            : "A participant retracted their weigh-in. Disregard that vote and wait for the decider.") +
+          ` ${url} (threadId ${threadId}, commentId ${commentId}). Read the current ask with list_comments.`
+        : commentNoticeText(
+            kind,
+            version,
+            url,
+            { threadId, commentId, artifactId },
+            fromYourUser,
+            ownWords,
+            undefined,
+            workChoice,
+            pictureSummary,
+          ) +
+          (outcome === "signed_off"
+            ? " Everyone is Ready. This sign-off records readiness only."
+            : ""),
       // Replace any held weigh-in with the decision. Agent removal also withdraws this key.
       coalesceKey: `${artifactId}:${commentId}:answered`,
-      ...(kind === "answered"
+      ...(kind === "answered" && !retracting
         ? { notBefore: Date.now() + ANSWER_WINDOW_MS }
         : {}),
       threadId,

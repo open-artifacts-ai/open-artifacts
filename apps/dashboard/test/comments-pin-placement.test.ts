@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { besideWidth, placeBeside } from "../src/viewer/comments/pinPlacement";
 
 const frame = { w: 940, h: 700 };
-const box = { w: 320, h: 180 };
+const box = { w: 380, h: 180 };
 const inside = (p: { left: number; top: number }) =>
   p.left >= 8 &&
   p.top >= 8 &&

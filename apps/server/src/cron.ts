@@ -1,5 +1,5 @@
 import { planOf } from "@oa/shared";
-import { withBrokerProps } from "./auth/broker-transport.js";
+import { sharingGate, withBrokerProps } from "./auth/broker-transport.js";
 import { sweepLoginCodes } from "./auth/codes.js";
 import { sweepRevokedSessions } from "./auth/session.js";
 import { usageTick } from "./billing/creators.js";
@@ -15,7 +15,11 @@ import type { Env } from "./env.js";
 import { logError, logInfo, logWarn } from "./log.js";
 import { sweepOAuthStore } from "./mcp/oauth-store.js";
 import { sweepUngrantedClients } from "./mcp/registrations.js";
-import { sweepSupersededInlineEditKeys } from "./page-reads/index.js";
+import {
+  embedMemoryPages,
+  reconcileUserWords,
+  sweepSupersededInlineEditKeys,
+} from "./page-reads/index.js";
 import { socketIndexStub } from "./runtime/presence.js";
 import { revokeOutboxBackstop } from "./runtime/revoke-outbox.js";
 import { lapseHeld, reconcileHeld } from "./services/agent-requests.js";
@@ -42,12 +46,21 @@ import {
   githubReadsConfigured,
 } from "./services/github-app.js";
 import { sweepInboxLater } from "./services/inbox-later.js";
+import { memberIndexTick } from "./services/member-index.js";
 import { checkLatestRelease } from "./services/release.js";
 import { sendSetupReminders } from "./services/setup-reminder.js";
 import { directoryMode } from "./services/spaces.js";
 import { clearSuspended, markSuspended } from "./services/suspend.js";
 import { sweepUploads } from "./services/uploads.js";
 import { embedUserWords } from "./services/user-word-recall.js";
+import { drainSharing } from "./services/xshare-out.js";
+
+/** Recorded words and Memory notes not yet embedded (bounded; nothing without the bindings). */
+async function embedRecall(env: Env): Promise<void> {
+  await reconcileUserWords(env);
+  await embedUserWords(env);
+  await embedMemoryPages(env);
+}
 
 /**
  * Platform system jobs (hosted). The platform calls an install's
@@ -121,9 +134,9 @@ export const RESUME_CRON = "oa:resume";
  * system job instead (above); an unknown one is refused (rejects, runs
  * nothing).
  * Self-host (O1): Workers Free allows 5 cron triggers per account, so an
- * install has one, RECOVERY_CRON (every 2 min): each tick runs the lost
- * index and thumbnail sweep, and a tick in the daily slot (03:17 up to 03:30
- * UTC) runs the daily work once that UTC day. DAILY_CRON on self-host claims
+ * install has one, RECOVERY_CRON (every 2 min). One tick in the daily slot
+ * (03:17 up to 03:30 UTC) runs the daily work once that UTC day, replacing
+ * recovery on that tick on Free. DAILY_CRON on self-host claims
  * the same day (claimDaily), so an install still on DAILY_CRON alone runs it
  * daily and one with both triggers runs it once, whichever fires first.
  * Hosted DAILY_CRON (the scheduler's nightly call) runs it every call. Any
@@ -162,7 +175,7 @@ async function run(
       );
       // Recorded words not yet embedded (bounded; nothing without the bindings).
       ctx.waitUntil(
-        embedUserWords(env).catch((e) => logError("cron_task_failed", e)),
+        embedRecall(env).catch((e) => logError("cron_task_failed", e)),
       );
       // Hosted billing: read the tier through this tick's BILLING gate, then
       // the monthly creator report. Both never throw; nothing on a self-hosted
@@ -198,6 +211,10 @@ async function run(
           .catch((e) => logError("cron_task_failed", e))
           .then(() => firstCommentTick(env)),
       );
+      // Hosted: the membership index (cloud #849 Slice 3): the outbox, then
+      // the daily full sync. Inert without the LOGIN gate and its keys; never throws.
+      ctx.waitUntil(memberIndexTick(env));
+      if (sharingGate()) ctx.waitUntil(drainSharing(env));
       const fed = await feedSync(env);
       if (fed === "fed" || fed === "mint_failed")
         logInfo("system_job", { job: "directory-sync", state: fed });
@@ -251,7 +268,13 @@ async function run(
   }
   if (event.cron === RECOVERY_CRON) {
     const at = event.scheduledTime ?? Date.now();
-    // Every tick: the bounded, windowed lost index and thumbnail sweep (two
+    if (inDailySlot(at) && (await claimDaily(env, at))) {
+      daily(env, ctx, Date.now(), false, "slot");
+      // Daily work can use 49 of Free's 50 D1 queries. Even idle recovery
+      // needs at least three, so leave it to the next tick on Free.
+      if (planOf(env.PLAN) === "free") return;
+    }
+    // The bounded, windowed lost index and thumbnail sweep (two
     // indexed reads when there is nothing to recover).
     ctx.waitUntil(
       sweepLostIndexJobs(env, at, "tick").catch((e) =>
@@ -260,7 +283,7 @@ async function run(
     );
     // Recorded words not yet embedded (bounded; nothing without the bindings).
     ctx.waitUntil(
-      embedUserWords(env).catch((e) => logError("cron_task_failed", e)),
+      embedRecall(env).catch((e) => logError("cron_task_failed", e)),
     );
     // #2719: the members a run-version change has not reached yet (one read
     // when there are none).
@@ -270,8 +293,6 @@ async function run(
         .catch((e) => logError("cron_task_failed", e))
         .then(() => firstCommentTick(env)),
     );
-    if (!inDailySlot(at) || !(await claimDaily(env, at))) return;
-    daily(env, ctx, Date.now(), false, "slot");
     return;
   }
   if (env.HOSTED === "1") {
@@ -356,7 +377,7 @@ async function claimDaily(env: Env, at: number): Promise<boolean> {
  * The nightly cron shares ONE invocation's D1 budget (50 on Workers Free, 1000
  * paid) among all its tasks, counted per statement (oauth-store.test.ts
  * "the nightly cron" pins the whole run). Slots:
- *  - NIGHTLY_OTHER_QUERIES: every task outside folders/confirm-effects, 37 worst
+ *  - NIGHTLY_OTHER_QUERIES: every task outside folders/confirm-effects, 36 worst
  *    case with the OAuth sweep at its OAUTH_SWEEP_QUERIES (including
  *    sweepRevokedSessions' 1 bounded delete and sweepSupersededInlineEditKeys'
  *    worst-case 2 statements: 1 SELECT + 1 DELETE when keys are eligible, 1 on
@@ -368,9 +389,9 @@ async function claimDaily(env: Env, at: number): Promise<boolean> {
  *    the purge's writes armed. A night with nothing to purge leaves the
  *    backstop 10: one drain run of 8 plus its 2 fixed checks.
  * Whatever a task cannot start stays queued and resumes the next night.
- * Free: 37 + 2 + 11 = 50.
+ * Free: 36 + 2 + 11 = 49.
  */
-export const NIGHTLY_OTHER_QUERIES = 37;
+export const NIGHTLY_OTHER_QUERIES = 36;
 export const NIGHTLY_FOLDER_QUERIES = { free: 11, paid: 900 } as const;
 export const NIGHTLY_BUDGET = { free: 50, paid: 1000 } as const;
 
@@ -404,7 +425,6 @@ function daily(
       sweepUploads(env, now),
       sweepSupersededInlineEditKeys(env, now),
       sweepPictures(env, now),
-      sweepPictures(env, now, "chat_pictures"),
       sweepInboxLater(env, now),
       sweepEmailEvents(env, now),
       sweepUngrantedClients(env, now),

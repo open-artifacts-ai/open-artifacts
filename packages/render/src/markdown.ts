@@ -1,5 +1,6 @@
 import { isSafeUrl } from "@oa/shared";
 import MarkdownIt from "markdown-it";
+import imageRule from "markdown-it/lib/rules_inline/image.mjs";
 import footnote from "markdown-it-footnote";
 import taskLists from "markdown-it-task-lists";
 import { COPY_BUTTON } from "./code";
@@ -11,6 +12,28 @@ const md = new MarkdownIt({ html: false, linkify: true, typographer: false })
   .use(taskLists, { enabled: false, label: false })
   .use(footnote);
 md.validateLink = isSafeUrl;
+
+/**
+ * #4263: a raster data: URL, and only this exact shape: lowercase scheme, one of
+ * four raster types, `;base64,` and a padded base64 payload that matches in
+ * full. Never svg+xml or text/html, whatever the case, whitespace or params.
+ */
+export const RASTER_DATA_URL =
+  /^data:image\/(?:png|jpeg|gif|webp);base64,(?=[A-Za-z0-9+/])(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+let rasterDataImages = false;
+// Only the image rule may accept a raster data: URL, and only when the page
+// asked for it (oa-data-images). Links, references and autolinks keep isSafeUrl.
+const imageValidate = (url: string): boolean =>
+  isSafeUrl(url) || (rasterDataImages && RASTER_DATA_URL.test(url));
+md.inline.ruler.at("image", (state, silent) => {
+  const prev = state.md.validateLink;
+  state.md.validateLink = imageValidate;
+  try {
+    return imageRule(state, silent);
+  } finally {
+    state.md.validateLink = prev;
+  }
+});
 
 /** Fences above this, or past the per-document budget, render as escaped plain <pre>. */
 export const FENCE_HIGHLIGHT_MAX_BYTES = 64 * 1024;
@@ -207,7 +230,32 @@ export async function prepareMarkdown(src: string): Promise<void> {
  * Markdown to .oa-doc HTML. Raw HTML is escaped and unsafe URLs are dropped.
  * Fences are highlighted when prepareMarkdown has loaded their grammar.
  */
-export function renderMarkdown(src: string): string {
+export function renderMarkdown(
+  src: string,
+  opts: { rasterDataImages?: boolean } = {},
+): string {
   const env: Env = { frontmatterEndLine: countFrontmatterLines(src) };
-  return `<article class="oa-doc">${md.render(src, env)}</article>`;
+  rasterDataImages = opts.rasterDataImages === true;
+  try {
+    return `<article class="oa-doc">${md.render(src, env)}</article>`;
+  } finally {
+    rasterDataImages = false;
+  }
+}
+
+/**
+ * A Markdown entry in a subdirectory (docs/readme.md) is shown from the bundle
+ * root, so its relative image paths (![a](img.png)) would resolve against the
+ * root. Point each at the entry's own directory instead. Absolute, scheme,
+ * protocol-relative and fragment URLs are left alone.
+ */
+export function resolveRelativeImages(
+  root: ParentNode,
+  entryUrl: string,
+): void {
+  for (const img of root.querySelectorAll("img[src]")) {
+    const src = img.getAttribute("src") ?? "";
+    if (src === "" || /^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(src)) continue;
+    img.setAttribute("src", new URL(src, entryUrl).href);
+  }
 }

@@ -17,3 +17,10 @@ declare module "markdown-it-footnote" {
   const footnote: MarkdownIt.PluginSimple;
   export default footnote;
 }
+
+declare module "markdown-it/lib/rules_inline/image.mjs" {
+  import type { RuleInline } from "markdown-it/lib/parser_inline.mjs";
+
+  const image: RuleInline;
+  export default image;
+}

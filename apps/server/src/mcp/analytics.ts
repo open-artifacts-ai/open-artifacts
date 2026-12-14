@@ -108,6 +108,7 @@ export function authKindOf(
   if (credential?.kind === "machine" || agent?.via?.kind === "machine")
     return "linked_proxy";
   if (credential?.kind === "pat" || agent?.via?.kind === "token") return "pat";
+  // A gateway grant is an OAuth grant held by the MCP gateway: "oauth".
   return "oauth";
 }
 

@@ -1,3 +1,4 @@
+import { parseFlagOverrides } from "../../../packages/shared/src/flags.ts";
 import {
   normalizeVar,
   TUNABLES,
@@ -26,6 +27,21 @@ export function parseVarFlags(
     const why = value === "" ? undefined : t.check(value);
     if (why)
       throw new Error(`invalid --var ${name}=${JSON.stringify(value)}: ${why}`);
+    if (name === "FLAG_OVERRIDES" && value !== "") {
+      const parsed = parseFlagOverrides(value);
+      const unknown: string[] = [];
+      for (const part of value.split(",")) {
+        const item = part.trim();
+        if (!item) continue;
+        const eq = item.indexOf("=");
+        const key = (eq === -1 ? item : item.slice(0, eq)).trim();
+        if (!Object.hasOwn(parsed, key)) unknown.push(key);
+      }
+      if (unknown.length > 0)
+        throw new Error(
+          `invalid --var FLAG_OVERRIDES=${JSON.stringify(value)}: unknown runtime flag key(s): ${unknown.join(", ")}`,
+        );
+    }
     out[name] = normalizeVar(name, value);
   }
   return out;

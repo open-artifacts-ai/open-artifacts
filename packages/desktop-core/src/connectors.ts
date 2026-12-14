@@ -11,7 +11,7 @@ import {
   readFileSync,
   renameSync,
   unlinkSync,
-  writeSync,
+  writeFileSync,
 } from "node:fs";
 import { dirname, posix, win32 } from "node:path";
 
@@ -23,14 +23,18 @@ export const CONNECTOR_IDS = [
   "codex",
   "antigravity",
   "chatgpt",
-  "pi",
-  "opencode",
-  "hermes",
+  "gemini",
 ] as const;
 
+export type ConnectorAction =
+  | "review"
+  | "cancel"
+  | "repair"
+  | "show-backup"
+  | "check";
 export type ConnectorId = (typeof CONNECTOR_IDS)[number];
 
-export type ConnectorDocsId = ConnectorId | "gemini";
+export type ConnectorDocsId = ConnectorId;
 
 export const CONNECTOR_DOCS_URLS: Readonly<Record<ConnectorDocsId, string>> =
   Object.freeze({
@@ -42,9 +46,6 @@ export const CONNECTOR_DOCS_URLS: Readonly<Record<ConnectorDocsId, string>> =
     codex: "https://open-artifacts.com/docs/connectors/codex",
     antigravity: "https://open-artifacts.com/docs/connectors/antigravity",
     chatgpt: "https://open-artifacts.com/docs/connectors/chatgpt",
-    pi: "https://open-artifacts.com/docs/connectors/pi",
-    opencode: "https://open-artifacts.com/docs/connectors/opencode",
-    hermes: "https://open-artifacts.com/docs/connectors/hermes",
     gemini: "https://open-artifacts.com/docs/connectors/gemini",
   });
 
@@ -58,8 +59,7 @@ export type ConnectorConfigFormat =
   | "json-mcpServers"
   | "json-servers"
   | "toml"
-  | "remote-mcp"
-  | "bus-managed";
+  | "remote-mcp";
 
 export interface ConnectorDefinition {
   readonly id: ConnectorId;
@@ -128,28 +128,12 @@ export const CONNECTOR_REGISTRY: readonly ConnectorDefinition[] = [
     logoKey: "chatgpt",
   },
   {
-    id: "pi",
-    displayName: "Pi",
-    category: "cli-harness",
-    configFormat: "bus-managed",
-    supportsOneClick: true,
-    logoKey: "pi",
-  },
-  {
-    id: "opencode",
-    displayName: "OpenCode",
-    category: "cli-harness",
-    configFormat: "bus-managed",
-    supportsOneClick: true,
-    logoKey: "opencode",
-  },
-  {
-    id: "hermes",
-    displayName: "Hermes",
-    category: "cli-harness",
-    configFormat: "bus-managed",
-    supportsOneClick: true,
-    logoKey: "hermes",
+    id: "gemini",
+    displayName: "Gemini",
+    category: "web-app",
+    configFormat: "remote-mcp",
+    supportsOneClick: false,
+    logoKey: "gemini",
   },
 ] as const;
 
@@ -275,6 +259,8 @@ export function resolveConnectorConfigPath(
       if (platform === "win32") {
         return pathApi.join(requireAppData(), "Code", "User", "mcp.json");
       }
+      if (platform === "linux")
+        return pathApi.join(homeDir, ".config", "Code", "User", "mcp.json");
       return null;
 
     case "cursor":
@@ -287,12 +273,13 @@ export function resolveConnectorConfigPath(
       return pathApi.join(homeDir, ".codex", "config.toml");
 
     case "antigravity":
-      return pathApi.join(homeDir, ".gemini", "antigravity", "mcp_config.json");
+      // Antigravity reads its user-level servers from here (`agy mcp add`
+      // writes it); ~/.gemini/antigravity/mcp_config.json is the older path
+      // it no longer reads.
+      return pathApi.join(homeDir, ".gemini", "config", "mcp_config.json");
 
     case "chatgpt":
-    case "pi":
-    case "opencode":
-    case "hermes":
+    case "gemini":
       return null;
   }
 }
@@ -511,27 +498,56 @@ function lstatOrNull(path: string) {
 }
 
 /**
- * Atomically writes a connector configuration file, creating a single one-time `.oa-backup`
+ * Atomically writes a connector config. Desktop supplies the expected bytes and a unique backup suffix,
  * preserving the user's original pre-OA config via `O_NOFOLLOW` + `O_CREAT | O_EXCL` + `fchmodSync`,
  * fsyncing both backup and temp fds before atomic rename, and refusing symlinks or directories.
  */
 export function writeConnectorConfigAtomic(
   targetPath: string,
   nextRaw: string,
-  opts: { backupSuffix?: string; platform?: NodeJS.Platform } = {},
+  opts: {
+    expectedRaw?: string | null;
+    onBackupVerified?: (path: string) => void;
+    backupSuffix?: string;
+    platform?: NodeJS.Platform;
+  } = {},
 ): void {
   const platform = opts.platform ?? process.platform;
   const backupSuffix = opts.backupSuffix ?? ".oa-backup";
+  if (!/^\.[a-zA-Z0-9._-]+$/.test(backupSuffix))
+    throw new Error("Invalid backup suffix");
   const oNoFollow = fsConstants.O_NOFOLLOW ?? 0;
+  const verify = (path: string, expected: string | Buffer) => {
+    const file = openSync(
+      path,
+      fsConstants.O_RDONLY | oNoFollow | fsConstants.O_NONBLOCK,
+    );
+    try {
+      const st = fstatSync(file);
+      return (
+        st.isFile() &&
+        st.nlink === 1 &&
+        st.size === Buffer.byteLength(expected) &&
+        readFileSync(file).equals(Buffer.from(expected))
+      );
+    } finally {
+      closeSync(file);
+    }
+  };
   const targetStat = lstatOrNull(targetPath);
   if (targetStat?.isSymbolicLink()) {
     throw new SymlinkRefusedError(
       `Refusing to write connector config through symlink: ${targetPath}`,
     );
   }
-  if (targetStat?.isDirectory()) {
+  if (
+    opts.expectedRaw !== undefined &&
+    Boolean(targetStat) !== (opts.expectedRaw !== null)
+  )
+    throw new Error("Config changed");
+  if (targetStat && (!targetStat.isFile() || targetStat.nlink !== 1)) {
     throw new Error(
-      `Refusing to overwrite directory at connector config path: ${targetPath}`,
+      `Refusing to overwrite directory or unsafe file at connector config path: ${targetPath}`,
     );
   }
 
@@ -541,6 +557,9 @@ export function writeConnectorConfigAtomic(
     ...(platform !== "win32" ? { mode: 0o700 } : {}),
   });
 
+  const parentStat = lstatSync(parent);
+  if (!parentStat.isDirectory())
+    throw new SymlinkRefusedError("Unsafe connector directory");
   if (targetStat?.isFile()) {
     const backupPath = `${targetPath}${backupSuffix}`;
     const existingBackupStat = lstatOrNull(backupPath);
@@ -549,18 +568,32 @@ export function writeConnectorConfigAtomic(
         `Refusing to use backup symlink: ${backupPath}`,
       );
     }
+    if (existingBackupStat && opts.expectedRaw !== undefined)
+      throw new Error("Backup collision");
     if (!existingBackupStat) {
       let srcFd: number | undefined;
       let originalBytes: Buffer;
       try {
         srcFd = openSync(targetPath, fsConstants.O_RDONLY | oNoFollow);
         const fdStat = fstatSync(srcFd);
-        if (!fdStat.isFile()) {
+        if (
+          !fdStat.isFile() ||
+          fdStat.nlink !== 1 ||
+          fdStat.dev !== targetStat.dev ||
+          fdStat.ino !== targetStat.ino ||
+          fdStat.size !== targetStat.size
+        ) {
           throw new Error(
             `Refusing to back up non-regular connector config: ${targetPath}`,
           );
         }
         originalBytes = readFileSync(srcFd);
+        if (
+          opts.expectedRaw !== undefined &&
+          (opts.expectedRaw === null ||
+            !originalBytes.equals(Buffer.from(opts.expectedRaw)))
+        )
+          throw new Error("Config changed");
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === "ELOOP") {
           throw new SymlinkRefusedError(
@@ -582,8 +615,21 @@ export function writeConnectorConfigAtomic(
             oNoFollow,
           platform !== "win32" ? 0o600 : 0o666,
         );
-        writeSync(backupFd, originalBytes);
+        writeFileSync(backupFd, originalBytes);
         fsyncSync(backupFd);
+        if (opts.onBackupVerified) {
+          const backup = lstatSync(backupPath);
+          const opened = fstatSync(backupFd);
+          if (
+            !backup.isFile() ||
+            backup.nlink !== 1 ||
+            backup.ino !== opened.ino ||
+            backup.dev !== opened.dev ||
+            !verify(backupPath, originalBytes)
+          )
+            throw new Error("Backup verification failed");
+          opts.onBackupVerified(backupPath);
+        }
         if (platform !== "win32") fchmodSync(backupFd, 0o600);
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
@@ -595,7 +641,7 @@ export function writeConnectorConfigAtomic(
             `Refusing to use backup symlink: ${backupPath}`,
           );
         }
-        if (code !== "EEXIST") throw err;
+        if (code !== "EEXIST" || opts.expectedRaw !== undefined) throw err;
       } finally {
         if (backupFd !== undefined) closeSync(backupFd);
       }
@@ -613,15 +659,34 @@ export function writeConnectorConfigAtomic(
         oNoFollow,
       platform !== "win32" ? 0o600 : 0o666,
     );
-    writeSync(fd, nextRaw, undefined, "utf8");
+    writeFileSync(fd, nextRaw, "utf8");
     fsyncSync(fd);
     if (platform !== "win32") fchmodSync(fd, 0o600);
     closeSync(fd);
     fd = undefined;
-    if (lstatOrNull(targetPath)?.isSymbolicLink()) {
+    const latestParent = lstatSync(parent);
+    if (
+      !latestParent.isDirectory() ||
+      latestParent.dev !== parentStat.dev ||
+      latestParent.ino !== parentStat.ino
+    )
+      throw new SymlinkRefusedError("Connector directory changed");
+    const latest = lstatOrNull(targetPath);
+    if (
+      latest?.isSymbolicLink() ||
+      latest?.dev !== targetStat?.dev ||
+      latest?.ino !== targetStat?.ino ||
+      latest?.ctimeMs !== targetStat?.ctimeMs
+    ) {
       throw new SymlinkRefusedError(
         `Refusing to write connector config through symlink: ${targetPath}`,
       );
+    }
+    if (opts.onBackupVerified && opts.expectedRaw != null) {
+      if (!verify(targetPath + backupSuffix, opts.expectedRaw))
+        throw new Error("Backup verification failed");
+      if (!verify(tmpPath, nextRaw) || !verify(targetPath, opts.expectedRaw))
+        throw new Error("Config changed");
     }
     renameSync(tmpPath, targetPath);
   } catch (err) {

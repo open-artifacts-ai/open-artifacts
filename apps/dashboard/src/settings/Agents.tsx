@@ -1,6 +1,8 @@
 import {
   isMemoryResource,
   R,
+  STREAM_NAME_RE,
+  STREAMS_FLAG,
   type TokenCreated,
   TokenCreatedSchema,
   TokenCreateInputSchema,
@@ -47,6 +49,7 @@ import {
 } from "./AgentSetupCard";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { GoogleWorkspaceRow } from "./GoogleWorkspaceRow";
+import { StreamsCard } from "./Streams";
 import { saveTokenCommand, snippets, tokenFile } from "./snippets";
 import { Switch } from "./spaces/Switch";
 import {
@@ -442,21 +445,58 @@ function OAuthClients() {
   );
 }
 
+/** Live check of the stream name field, with the same pattern the server uses. */
+function streamNameCheck(
+  raw: string,
+): { ok: true } | { ok: false; msg: string } {
+  const t = raw.trim();
+  if (!t)
+    return { ok: false, msg: "Enter a stream name (e.g. ci-build-logs)." };
+  if (!STREAM_NAME_RE.test(t))
+    return {
+      ok: false,
+      msg: "Use 1 to 64 lowercase letters, digits, dots, hyphens, or underscores.",
+    };
+  return { ok: true };
+}
+
+/** The copied command: the key is never in it (the CLI reads OA_STREAM_KEY). */
+const streamRunCommand = (name: string) =>
+  `oa-bus stream ${name} --run "npm test -- --json"`;
+
 /** The token lives only in this component's state; closing clears it. */
-function CreateDialog({ onClose }: { onClose: () => void }) {
+function CreateDialog({
+  onClose,
+  streamName: initialStream,
+}: {
+  onClose: () => void;
+  /** Opens on "Stream write-only" with this name filled in ("" for none): the streams card. */
+  streamName?: string;
+}) {
   const state = useMe();
   const mcpUrl = state.status === "authed" ? state.me.instance.mcpUrl : null;
   const readonlyTokensOn = useFlag("auth.readonly_tokens");
+  const streamsOn = useFlag(STREAMS_FLAG);
   const qc = useQueryClient();
   const [label, setLabel] = useState("");
-  const [scope, setScope] = useState<TokenScope>("full");
+  const [scope, setScope] = useState<TokenScope>(
+    streamsOn && initialStream !== undefined ? "stream" : "full",
+  );
+  const [streamName, setStreamName] = useState(initialStream ?? "");
+  const stream = streamsOn && scope === "stream";
+  const streamCheck = streamNameCheck(streamName);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<TokenCreated | null>(null);
   const submit = async () => {
     if (busy) return;
+    if (stream && !streamCheck.ok) return;
     const parsed = TokenCreateInputSchema.safeParse(
-      readonlyTokensOn ? { label, scope } : { label },
+      stream
+        ? { label, scope: "stream", streamName: streamName.trim() }
+        : readonlyTokensOn
+          ? { label, scope: scope === "stream" ? "full" : scope }
+          : { label },
     );
     if (!parsed.success) return setError("Enter a label (1–80 characters).");
     setError(null);
@@ -483,11 +523,26 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
       wide
       stickyFooter
       blockOutside={!!created}
-      title={created ? "Token created" : "Create token"}
-      description={
+      title={
         created
-          ? undefined
-          : "Tokens act as you. Give it a label so you can recognize it."
+          ? created.scope === "stream"
+            ? "Stream key created"
+            : "Token created"
+          : "Create token"
+      }
+      description={
+        created ? (
+          created.scope === "stream" ? (
+            <>
+              Write-only access scoped strictly to stream{" "}
+              <code>{created.streamName}</code>.
+            </>
+          ) : undefined
+        ) : streamsOn ? (
+          "Give this key a label and choose the narrowest access scope it needs."
+        ) : (
+          "Tokens act as you. Give it a label so you can recognize it."
+        )
       }
       footer={
         created ? (
@@ -497,14 +552,50 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
             <Button variant="outline" disabled={busy} onClick={onClose}>
               Cancel
             </Button>
-            <Button disabled={busy} onClick={() => void submit()}>
+            <Button
+              disabled={busy || (stream && !streamCheck.ok)}
+              onClick={() => void submit()}
+            >
               {busy ? "Creating…" : "Create"}
             </Button>
           </>
         )
       }
     >
-      {created ? (
+      {created?.scope === "stream" && created.streamName ? (
+        <div className="grid gap-[var(--oa-space-3)]">
+          <p
+            role="alert"
+            className="m-0 rounded-lg bg-[var(--oa-warning-soft)] px-3 py-[10px] text-[length:var(--oa-text-sm)] text-[var(--oa-warning)]"
+          >
+            <strong>You will not see this key again.</strong> Store it securely;
+            it cannot read artifacts, comments, or settings.
+          </p>
+          <CodeBlock copy={created.token} label="Copy key">
+            <code className="oa-token block min-w-0 flex-1 p-[var(--oa-space-3)] font-mono text-[length:var(--oa-text-xs)] break-all">
+              {created.token}
+            </code>
+          </CodeBlock>
+          <div className="grid gap-[var(--oa-space-1)]">
+            <span className="text-[length:var(--oa-text-xs)] font-semibold text-muted-foreground">
+              Start streaming from your terminal
+            </span>
+            <Code
+              code={streamRunCommand(created.streamName)}
+              label="Copy command"
+              wrap
+            />
+            <p className={`m-0 ${muted}`}>
+              Set the key in <code>OA_STREAM_KEY</code> first; the command never
+              takes it as an argument. Artifacts declaring{" "}
+              <code>
+                capabilities: {"{"} streams: ["{created.streamName}"] {"}"}
+              </code>{" "}
+              receive live frames automatically.
+            </p>
+          </div>
+        </div>
+      ) : created ? (
         <div className="grid gap-[var(--oa-space-3)]">
           <p role="alert">You won't see this again.</p>
           <CodeBlock copy={created.token} label="Copy token">
@@ -541,10 +632,13 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
           <Input
             aria-label="Label"
             autoComplete="off"
+            placeholder={
+              streamsOn ? "e.g. MacBook Pro · ci-build-logs" : undefined
+            }
             value={label}
             onChange={(e) => setLabel(e.target.value)}
           />
-          {readonlyTokensOn && (
+          {(readonlyTokensOn || streamsOn) && (
             <div className="grid gap-[var(--oa-space-1)]">
               <span className="text-[length:var(--oa-text-xs)] font-medium text-muted-foreground">
                 Access
@@ -563,18 +657,71 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
                 >
                   Full access
                 </ToggleGroupItem>
-                <ToggleGroupItem
-                  value="read"
-                  className="h-[30px] px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
-                >
-                  Read only
-                </ToggleGroupItem>
+                {readonlyTokensOn && (
+                  <ToggleGroupItem
+                    value="read"
+                    className="h-[30px] px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
+                  >
+                    Read only
+                  </ToggleGroupItem>
+                )}
+                {streamsOn && (
+                  <ToggleGroupItem
+                    value="stream"
+                    className="h-[30px] px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
+                  >
+                    Stream write-only
+                  </ToggleGroupItem>
+                )}
               </ToggleGroup>
               <p className={muted}>
-                {scope === "read"
-                  ? "Can only read artifacts, versions, comments, and live data. Cannot publish, edit, share, or delete."
-                  : "Can read, publish, comment, share, and delete artifacts as you."}
+                {stream
+                  ? "Write-only push access to one named telemetry stream. Cannot read or write artifacts, comments, memory, or settings."
+                  : scope === "read"
+                    ? "Can only read artifacts, versions, comments, and live data. Cannot publish, edit, share, or delete."
+                    : "Can read, publish, comment, share, and delete artifacts as you."}
               </p>
+            </div>
+          )}
+          {stream && (
+            <div className="grid gap-[var(--oa-space-1)]">
+              <label
+                htmlFor="oa-stream-name"
+                className="text-[length:var(--oa-text-xs)] font-semibold text-muted-foreground"
+              >
+                Stream name
+              </label>
+              <Input
+                id="oa-stream-name"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="ci-build-logs"
+                value={streamName}
+                aria-invalid={!streamCheck.ok}
+                aria-describedby="oa-stream-name-help"
+                onChange={(e) => setStreamName(e.target.value)}
+              />
+              <span
+                id="oa-stream-name-help"
+                role={streamCheck.ok ? undefined : "alert"}
+                className={
+                  streamCheck.ok
+                    ? muted
+                    : "text-[length:var(--oa-text-xs)] font-medium text-[var(--oa-danger)]"
+                }
+              >
+                {streamCheck.ok ? (
+                  <>
+                    Matches{" "}
+                    <code>
+                      capabilities: {"{"} streams: ["{streamName.trim()}"] {"}"}
+                    </code>{" "}
+                    in your artifact.
+                  </>
+                ) : (
+                  streamCheck.msg
+                )}
+              </span>
             </div>
           )}
           {error && (
@@ -588,7 +735,7 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-function Tokens() {
+function Tokens({ onCreate }: { onCreate: () => void }) {
   const state = useMe();
   const hosted = state.status === "authed" && Boolean(state.me.instance.hosted);
   const frozen = useFrozen();
@@ -596,7 +743,6 @@ function Tokens() {
   const revoke = useRevokeToken();
   const githubReads = useToggleTokenGithubReads();
   const confirmLast = useConfirmLastRevoke();
-  const [creating, setCreating] = useState(false);
   const [target, setTarget] = useState<{ id: string; label: string } | null>(
     null,
   );
@@ -614,7 +760,7 @@ function Tokens() {
               variant="outline"
               size="sm"
               className="text-[length:var(--oa-text-sm)]"
-              onClick={() => setCreating(true)}
+              onClick={onCreate}
             >
               Create token
             </Button>
@@ -641,6 +787,16 @@ function Tokens() {
                   Read only
                 </span>
               )}
+              {t.scope === "stream" && (
+                <>
+                  <span className="rounded-full bg-[var(--oa-accent-soft)] px-2 py-0.5 text-[length:var(--oa-text-xs)] font-semibold text-[var(--oa-accent-fg)]">
+                    Stream: {t.streamName}
+                  </span>
+                  <span className="rounded-full border border-border px-2 py-0.5 text-[length:var(--oa-text-xs)] text-muted-foreground">
+                    Write-only
+                  </span>
+                </>
+              )}
               <span className={muted}>Created {when(t.createdAt)}</span>
               <span className={muted}>
                 Last used {t.lastUsedAt ? when(t.lastUsedAt) : "Never"}
@@ -656,41 +812,42 @@ function Tokens() {
               >
                 Revoke
               </Button>
-              {canToggleGithubReads && t.scope !== "read" && (
-                <div className="grid basis-full gap-[2px]">
-                  <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
-                    <Switch
-                      id={`${t.id}-gh-reads`}
-                      label={`GitHub repo reads for ${t.label}`}
-                      describedBy={`${t.id}-gh-reads-help`}
-                      checked={Boolean(t.githubReads)}
-                      disabled={
-                        frozen ||
-                        (githubReads.isPending &&
-                          githubReads.variables?.id === t.id)
-                      }
-                      onChange={(next) =>
-                        githubReads.mutate({ id: t.id, githubReads: next })
-                      }
-                    />
-                    <label
-                      htmlFor={`${t.id}-gh-reads`}
-                      className="cursor-pointer text-[length:var(--oa-text-xs)] font-medium whitespace-nowrap text-foreground select-none"
-                    >
-                      GitHub repo reads
-                    </label>
+              {canToggleGithubReads &&
+                t.scope !== "read" &&
+                t.scope !== "stream" && (
+                  <div className="grid basis-full gap-[2px]">
+                    <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
+                      <Switch
+                        id={`${t.id}-gh-reads`}
+                        label={`GitHub repo reads for ${t.label}`}
+                        describedBy={`${t.id}-gh-reads-help`}
+                        checked={Boolean(t.githubReads)}
+                        disabled={
+                          frozen ||
+                          (githubReads.isPending &&
+                            githubReads.variables?.id === t.id)
+                        }
+                        onChange={(next) =>
+                          githubReads.mutate({ id: t.id, githubReads: next })
+                        }
+                      />
+                      <label
+                        htmlFor={`${t.id}-gh-reads`}
+                        className="cursor-pointer text-[length:var(--oa-text-xs)] font-medium whitespace-nowrap text-foreground select-none"
+                      >
+                        GitHub repo reads
+                      </label>
+                    </div>
+                    <span id={`${t.id}-gh-reads-help`} className={muted}>
+                      Lets this token read pull requests, checks, files and
+                      diffs in the connected GitHub repositories you can read.
+                    </span>
                   </div>
-                  <span id={`${t.id}-gh-reads-help`} className={muted}>
-                    Lets this token read pull requests, checks, files and diffs
-                    in the connected GitHub repositories you can read.
-                  </span>
-                </div>
-              )}
+                )}
             </li>
           ))}
         </ul>
       )}
-      {creating && <CreateDialog onClose={() => setCreating(false)} />}
       {target && (
         <Confirm
           title={`Revoke "${target.label}"?`}
@@ -700,6 +857,29 @@ function Tokens() {
         />
       )}
     </SettingsCard>
+  );
+}
+
+/** The tokens card and the streams card (#3998) share one create dialog. */
+function TokensAndStreams() {
+  const [creating, setCreating] = useState(false);
+  // A stream's "New key" opens the dialog on that stream's name.
+  const [newStream, setNewStream] = useState<string | undefined>();
+  const open = (streamName?: string) => {
+    setNewStream(streamName);
+    setCreating(true);
+  };
+  return (
+    <>
+      <Tokens onCreate={() => open()} />
+      <StreamsCard onCreate={open} />
+      {creating && (
+        <CreateDialog
+          streamName={newStream}
+          onClose={() => setCreating(false)}
+        />
+      )}
+    </>
   );
 }
 
@@ -745,7 +925,7 @@ export function Connections() {
         </SettingsCard>
       )}
       <OAuthClients />
-      <Tokens />
+      <TokensAndStreams />
       {/* A rare leftover: last, after what people come here for (Design). */}
       <GoogleWorkspaceRow />
     </div>

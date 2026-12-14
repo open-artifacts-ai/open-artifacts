@@ -8,6 +8,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import {
   ApprovedFromSchema,
   AUTH,
+  DESKTOP_APP_FLAG,
   MCP_PATH,
   MEMORY_FLAG,
   MEMORY_MCP_PATH,
@@ -33,6 +34,7 @@ import { orgCan } from "../auth/policy.js";
 import { isStorageFailure } from "../db/storage-failure.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
+import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { jsonBody, readCappedRequest } from "../http/body.js";
 import { ApiError, errorJson } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -69,6 +71,7 @@ import {
   formatMemoryReaches,
   memoryConsentSummary,
 } from "../services/memory.js";
+import { noteReferralStep } from "../services/referral-qualify.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import {
   type McpTrackingState,
@@ -244,7 +247,14 @@ async function apiFetch(
     let alwaysOn: Awaited<ReturnType<typeof loadPerUserAlwaysOn>> = [];
     if (endpoint === MEMORY_MCP_PATH) {
       try {
-        alwaysOn = await loadPerUserAlwaysOn(env, capped, user, ctx, oauthCred);
+        alwaysOn = await loadPerUserAlwaysOn(
+          env,
+          capped,
+          user,
+          ctx,
+          oauthCred,
+          link.identity?.namespace,
+        );
       } catch (e) {
         if (e instanceof ApiError && e.code === "unauthorized") {
           return mcpUnauthorized(env, e.message, endpoint);
@@ -291,6 +301,7 @@ async function apiFetch(
           return server;
         },
         endpoint,
+        flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
       )(capped, env, ctx),
     );
     if (analyticsReq && (res.status === 400 || res.status === 403)) {
@@ -319,6 +330,7 @@ async function apiFetch(
       );
       // #2479: an agent connected (first time for this member; a no-op unless analytics is on).
       await noteMemberFirst(env, user.id, "agent_connected", ctx);
+      noteReferralStep(env, user.id, "connected_agent", ctx);
     }
     return res;
   }
@@ -742,9 +754,11 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
     const clientName = clientNameOf(details.clientName, details.clientId);
     const csrfToken = await consentCsrf(c.env, user.id, consent.handle);
     if (isMemoryTarget) {
-      const reaches = formatMemoryReaches(
-        await memoryConsentSummary(c.env, user.id),
-      );
+      const [summary, alwaysOnLimit] = await Promise.all([
+        memoryConsentSummary(c.env, user.id),
+        resolveMemoryAlwaysOnLimit(c.env, user, execCtx(c)),
+      ]);
+      const reaches = formatMemoryReaches(summary, alwaysOnLimit.limit);
       const page = fillTemplate(
         MEMORY_CONSENT_TEMPLATE,
         {

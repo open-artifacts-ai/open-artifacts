@@ -1,7 +1,10 @@
+import { useEffect, useState } from "react";
 import {
   buildTrayMenuModel,
   type TrayMenuState,
 } from "../../main/tray-menu.ts";
+import type { TrayBridge } from "../../preload/tray.ts";
+import { displayConfigPath } from "../connector-outcomes.ts";
 import type { DesktopOs } from "../types.ts";
 import { OaMark } from "./Icons.tsx";
 
@@ -12,177 +15,190 @@ export interface TrayPopoverProps {
   onAction: (itemId: string) => void;
 }
 
-function statusPillClass(status: TrayMenuState["syncStatus"]): string {
-  if (status === "synced") return "oa-pill ok";
-  if (status === "syncing") return "oa-pill acc";
-  return "oa-pill warn";
-}
+const labels = {
+  synced: "Synced",
+  syncing: "Syncing",
+  paused: "Paused",
+  offline: "Offline",
+  error: "Error",
+};
 
-function statusPillLabel(status: TrayMenuState["syncStatus"]): string {
-  if (status === "synced") return "Synced";
-  if (status === "syncing") return "Syncing";
-  if (status === "paused") return "Paused";
-  return "Offline";
-}
-
-/**
- * Frosted native Menu Bar (macOS) / System Tray (Windows 11) popover rendered
- * directly from `buildTrayMenuModel()`, matching Edge-States Companion DoR v2 #4.
- */
 export function TrayPopover({
   os,
-  trayState,
+  trayState: state,
   decisionPreview,
   onAction,
 }: TrayPopoverProps) {
-  const model = buildTrayMenuModel({
-    ...trayState,
-    platform: os === "win" ? "win32" : "darwin",
-  });
-  const kQuick = os === "mac" ? "⌘K" : "Ctrl+K";
-  const kQuit = os === "mac" ? "⌘Q" : "Alt+F4";
-  const primaryFolder = trayState.folders[0];
-
-  const hasDecisions = trayState.pendingDecisions > 0;
-  const decisionItem = model.find((i) => i.id === "needs-decision");
-  const pauseItem = model.find((i) => i.id === "toggle-pause");
-
+  const { syncStatus, folders, decisions } = state;
+  const signedIn = state.signedIn !== false;
+  const decision = buildTrayMenuModel(state).find(
+    (item) => item.id === "needs-decision",
+  );
+  const mac = os === "mac";
+  function row(id: string, label: string, hint?: string) {
+    return (
+      <button
+        type="button"
+        className="oa-pop-item"
+        onClick={() => onAction(id)}
+      >
+        <span>{label}</span>
+        {hint && (
+          <span
+            className={
+              id.startsWith("pause:") ? "oa-tray-count" : "oa-kbd-mini"
+            }
+          >
+            {hint}
+          </span>
+        )}
+      </button>
+    );
+  }
   return (
     <div
       className="oa-popover tray-pop"
+      data-os={os}
       role="dialog"
-      aria-label="Open Artifacts menu bar"
+      aria-label={
+        mac ? "Open Artifacts menu bar" : "Open Artifacts system tray"
+      }
     >
-      <div
-        style={{
-          padding: "12px 14px",
-          borderBottom: "1px solid var(--oa-divider)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-        }}
-      >
-        <h1
-          style={{
-            margin: 0,
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 8,
-            fontWeight: 700,
-            fontSize: 13,
-          }}
-        >
+      <header>
+        <h1>
           <OaMark size={16} />
           Open Artifacts
         </h1>
-        <span className={statusPillClass(trayState.syncStatus)}>
+        <span
+          className={
+            "oa-pill " +
+            (!signedIn
+              ? ""
+              : syncStatus === "synced"
+                ? "ok"
+                : syncStatus === "syncing"
+                  ? "acc"
+                  : syncStatus === "error"
+                    ? "err"
+                    : "warn")
+          }
+        >
           <span className="oa-dot" />
-          {statusPillLabel(trayState.syncStatus)}
+          {!signedIn
+            ? "Signed out"
+            : state.localSyncEnabled === false && syncStatus === "synced"
+              ? "Connected"
+              : labels[syncStatus]}
         </span>
-      </div>
-
-      <div className="oa-pop-list" role="menu" aria-label="Open Artifacts menu">
-        {hasDecisions && decisionItem && (
+      </header>
+      <div className="oa-pop-list">
+        {signedIn && decision && (
           <>
             <button
               type="button"
-              role="menuitem"
               className="oa-pop-item hi"
-              onClick={() => onAction(decisionItem.id)}
+              onClick={() => onAction(decision.id)}
             >
-              <span>{decisionItem.label}</span>
+              <span>{decision.label}</span>
               <span className="oa-pill acc">Open</span>
             </button>
-            {decisionPreview && (
-              <div
-                style={{
-                  padding: "2px 10px 4px",
-                  fontSize: 11.5,
-                  color: "var(--oa-text-muted)",
-                }}
-              >
-                {decisionPreview}
-              </div>
-            )}
-            <div className="oa-pop-sep" />
-          </>
-        )}
-
-        <button
-          type="button"
-          role="menuitem"
-          className="oa-pop-item"
-          onClick={() => onAction("open-workspace")}
-        >
-          <span>Open Workspace</span>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          className="oa-pop-item"
-          onClick={() => onAction("quick-open")}
-        >
-          <span>Quick Open</span>
-          <span className="oa-kbd-mini">{kQuick}</span>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          className="oa-pop-item"
-          onClick={() => onAction("new-doc")}
-        >
-          <span>New Doc</span>
-        </button>
-
-        {primaryFolder && (
-          <>
-            <div className="oa-pop-sep" />
-            <div
-              style={{
-                padding: "4px 10px 2px",
-                fontSize: 10.5,
-                fontWeight: 700,
-                color: "var(--oa-text-muted)",
-                textTransform: "uppercase",
-              }}
-            >
-              Synced · {primaryFolder.displayName}
+            <div className="oa-tray-decisions">
+              {decisions?.map((item) => (
+                <button
+                  type="button"
+                  key={item.id}
+                  title={item.question}
+                  onClick={() => onAction(`decision:${item.id}`)}
+                >
+                  {item.title}
+                </button>
+              )) ?? decisionPreview}
             </div>
-            {pauseItem && (
-              <button
-                type="button"
-                role="menuitem"
-                className="oa-pop-item"
-                onClick={() => onAction(pauseItem.id)}
-              >
-                <span>{pauseItem.label}</span>
-                <span style={{ fontSize: 11.5, color: "var(--oa-text-muted)" }}>
-                  {primaryFolder.fileCount} files
-                </span>
-              </button>
-            )}
+            <div className="oa-pop-sep" />
           </>
         )}
-
-        <div className="oa-pop-sep" />
-        <button
-          type="button"
-          role="menuitem"
-          className="oa-pop-item"
-          onClick={() => onAction("settings")}
-        >
-          <span>Settings...</span>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          className="oa-pop-item"
-          onClick={() => onAction("quit")}
-        >
-          <span>Quit Open Artifacts</span>
-          <span className="oa-kbd-mini">{kQuit}</span>
-        </button>
+        {row("open-workspace", signedIn ? "Open Workspace" : "Sign in")}
+        {signedIn && (
+          <>
+            {row("quick-open", "Quick Open", mac ? "⌘K" : "Ctrl+K")}
+            {row("new-doc", "New Doc")}
+            {row("agents", "Agents")}
+            {state.localSyncEnabled !== false &&
+              folders.map((folder) => (
+                <div key={folder.folderId}>
+                  <div className="oa-pop-sep" />
+                  <button
+                    type="button"
+                    className="oa-tray-folder"
+                    onClick={() => onAction(`folder:${folder.folderId}`)}
+                  >
+                    {labels[folder.status ?? syncStatus]} ·{" "}
+                    {displayConfigPath(folder.displayName)}
+                  </button>
+                  {row(
+                    `pause:${folder.folderId}`,
+                    folder.paused ? "Resume sync" : "Pause sync",
+                    folder.fileCount +
+                      (folder.fileCount === 1 ? " file" : " files"),
+                  )}
+                </div>
+              ))}
+            <div className="oa-pop-sep" />
+            {row("settings", "Settings...")}
+          </>
+        )}
+        {row("quit", "Quit Open Artifacts", mac ? "⌘Q" : "Alt+F4")}
       </div>
     </div>
+  );
+}
+
+export function TrayApp({ bridge }: { bridge: TrayBridge }) {
+  const [state, setState] = useState<TrayMenuState>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    document.documentElement.classList.add("oa-tray-root");
+    const theme = matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => {
+      document.documentElement.dataset.theme = theme.matches ? "dark" : "light";
+    };
+    sync();
+    theme.addEventListener("change", sync);
+    const stop = bridge.observe(setState);
+    void bridge.request("read").then((s) => setState((old) => old ?? s));
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) void bridge.request(entry.contentRect.height);
+    });
+    observer.observe(document.body);
+    function handleEscape(e: KeyboardEvent) {
+      if (e.key === "Escape") void bridge.request("dismiss");
+    }
+    window.addEventListener("keydown", handleEscape);
+    return () => {
+      stop();
+      observer.disconnect();
+      window.removeEventListener("keydown", handleEscape);
+      theme.removeEventListener("change", sync);
+    };
+  }, [bridge]);
+  if (!state) return null;
+  return (
+    <>
+      <TrayPopover
+        os={/Win/i.test(navigator.platform) ? "win" : "mac"}
+        trayState={state}
+        onAction={(id) => {
+          setError("");
+          void bridge
+            .request(id)
+            .catch(() => setError("Could not complete the action. Try again."));
+        }}
+      />
+      {error && (
+        <div className="oa-banner err" role="alert">
+          {error}
+        </div>
+      )}
+    </>
   );
 }

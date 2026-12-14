@@ -4,6 +4,8 @@ import {
   FormatSchema,
   InboxSearchGroupSchema,
   InboxSearchScopeSchema,
+  InboxSearchSortSchema,
+  LABS_EARLY_ACCESS_FLAG,
   OwnerIdsSchema,
   type Role,
   SearchQuerySchema,
@@ -20,16 +22,23 @@ import {
   useSearch,
 } from "@tanstack/react-router";
 import { hasFeature } from "./api/contract";
+import { useTopFolders } from "./api/folders";
 import { useFlagState } from "./api/useFlag";
 import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
 import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
-import { DecisionsPage } from "./decisions/DecisionsPage";
 import { FolderView } from "./folders/FolderView";
+import { MemoryOnboarding } from "./folders/MemoryOnboarding";
+import { Preferences } from "./handoff/Handoff";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
-import { type InboxUrlSearch, normalizePageParam } from "./inbox/searchModel";
+import { trackInboxVisits } from "./inbox/inboxHistory";
+import {
+  type InboxUrlSearch,
+  legacyDecisionsSearch,
+  normalizePageParam,
+} from "./inbox/searchModel";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
 import { Archived } from "./library/Archived";
@@ -46,6 +55,7 @@ import { Connections } from "./settings/Agents";
 import { AuditLog, AuditLogNoAccess } from "./settings/AuditLog";
 import { AgentsSettings } from "./settings/agents/AgentsSettings";
 import { Directory } from "./settings/Directory";
+import { ExperimentalSettings } from "./settings/ExperimentalSettings";
 import { Instance } from "./settings/Instance";
 import { Integrations, type IntegrationsSearch } from "./settings/Integrations";
 import { Login } from "./settings/Login";
@@ -108,7 +118,10 @@ const library = (path: string, scope: Scope) =>
         ...(via.success && { agentVia: via.data }),
         ...(str(s.space) && { space: str(s.space) }),
         ...(audience.success && { audience: audience.data }),
-        ...(s.filter === "needs_answer" && { filter: s.filter }),
+        // #4339: ?asks=for_me; the older ?filter=needs_answer reads as it.
+        ...((s.asks === "for_me" || s.filter === "needs_answer") && {
+          asks: "for_me" as const,
+        }),
         ...(sort && { sort }),
         ...(view && { view }),
       };
@@ -197,24 +210,75 @@ function FolderRoute() {
   return <FolderView key={folderId} folderId={folderId} />;
 }
 
-const folder = createRoute({
-  getParentRoute: () => root,
-  path: "/f/$folderId",
-  validateSearch: (s: Record<string, unknown>) => {
-    const view = parseLibraryView(s.view);
-    return {
-      ...(view && { view }),
-    };
-  },
-  component: FolderRoute,
-});
+/** #4384: /memory route, gated behind memory.enabled (fail closed when off). */
+function MemoryRoute() {
+  const on = useFlagState("memory.enabled");
+  const topQ = useTopFolders(undefined, { enabled: on === true });
+  if (on === null) return null;
+  if (!on) return <NotFound />;
+  const sealed = topQ.data?.pages
+    .flatMap((p) => p.items)
+    .find((f) => f.kind === "sealed");
+  if (topQ.isPending)
+    return (
+      <div className="mx-auto max-w-[960px] p-6" aria-busy="true">
+        <div
+          className="oa-ft-shimmer-line"
+          style={{ width: 160, height: 22 }}
+        />
+        <div
+          className="oa-ft-shimmer-line mt-4"
+          style={{ width: "60%", height: 14 }}
+        />
+      </div>
+    );
+  if (sealed) return <FolderView key={sealed.id} folderId={sealed.id} />;
+  return <MemoryOnboarding />;
+}
+const memory = route("/memory", MemoryRoute);
 
-const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates", "decisions"]);
+const folder = (path: string) =>
+  createRoute({
+    getParentRoute: () => root,
+    path,
+    validateSearch: (s: Record<string, unknown>) => {
+      const format = FormatSchema.safeParse(s.format);
+      const view = parseLibraryView(s.view);
+      const sort =
+        s.sort === "updated" || s.sort === "created" || s.sort === "title"
+          ? s.sort
+          : undefined;
+      const audience = AudienceFilterSchema.safeParse(s.audience);
+      return {
+        ...(format.success && { format: format.data }),
+        ...(str(s.agent) && { agent: str(s.agent) }),
+        ...(audience.success && { audience: audience.data }),
+        ...(sort && { sort }),
+        ...(view && { view }),
+        // #4339 / #4382: "Needs my answer" and full Library filters at every folder depth.
+        ...(s.asks === "for_me" && { asks: "for_me" as const }),
+      };
+    },
+    component: FolderRoute,
+  });
+
+const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates"]);
 const inbox = createRoute({
   getParentRoute: () => root,
   path: "/inbox",
+  beforeLoad: ({ location }) => {
+    const raw = location.search as Record<string, unknown>;
+    if (raw.tab === "decisions" || raw.scope === "decisions") {
+      throw redirect({
+        to: "/inbox",
+        search: legacyDecisionsSearch(raw),
+        replace: true,
+      });
+    }
+  },
   validateSearch: (s: Record<string, unknown>): InboxUrlSearch => {
     const scope = InboxSearchScopeSchema.safeParse(s.scope);
+    const sort = InboxSearchSortSchema.safeParse(s.sort);
     const group = InboxSearchGroupSchema.safeParse(s.group);
     const page = normalizePageParam(s.page);
     return {
@@ -222,6 +286,7 @@ const inbox = createRoute({
         INBOX_TABS.has(s.tab as InboxTab) && { tab: s.tab as InboxTab }),
       ...(typeof s.q === "string" && s.q.length > 0 && { q: s.q }),
       ...(scope.success && { scope: scope.data }),
+      ...(sort.success && { sort: sort.data }),
       ...(group.success && { group: group.data }),
       ...(page !== undefined && { page }),
     };
@@ -232,15 +297,15 @@ const inbox = createRoute({
   },
 });
 
-/** #2456 Phase 2 Slice A: dedicated Decisions view, gated behind Quonfig `asks.phase2`. */
 const decisions = createRoute({
   getParentRoute: () => root,
   path: "/decisions",
-  component: function DecisionsRoute() {
-    const on = useFlagState("asks.phase2");
-    if (on === null) return null;
-    if (!on) return <NotFound />;
-    return <DecisionsPage />;
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: "/inbox",
+      search: legacyDecisionsSearch(search as Record<string, unknown>),
+      replace: true,
+    } as never);
   },
 });
 
@@ -260,6 +325,8 @@ const search = createRoute({
     updatedSince: str(s.updatedSince),
     updatedBefore: str(s.updatedBefore),
     sort: SearchQuerySchema.shape.sort.safeParse(s.sort).data,
+    // #4339: "Needs my answer".
+    asks: s.asks === "for_me" ? ("for_me" as const) : undefined,
     ...(str(s.space) && { space: str(s.space) }),
     ...(str(s.folderId) && { folderId: str(s.folderId) }),
   }),
@@ -487,6 +554,23 @@ function ConnectionsRoute() {
     </Gate>
   );
 }
+/**
+ * #4308: Settings > Experimental. Not found while labs.early_access is off
+ * (the API 404s too); with it on, owners and admins only, as Instance.
+ */
+function ExperimentalRoute() {
+  const on = useFlagState(LABS_EARLY_ACCESS_FLAG);
+  if (on === null) return null;
+  if (!on) return <NotFound />;
+  return (
+    <Gate
+      allow={ADMINS}
+      redirects={{ guest: "/shared", member: "/settings/connections" }}
+    >
+      <ExperimentalSettings />
+    </Gate>
+  );
+}
 const settings = createRoute({
   getParentRoute: () => root,
   id: "settings",
@@ -598,9 +682,12 @@ const routeTree = root.addChildren([
   // #3997, #4296: readable links. The `@` prefix keeps it off every other
   // two-segment path; the server has already gated it on artifacts.slug_urls.
   route("/@{$handle}/$slug", SlugRoute),
-  folder,
+  folder("/f/$folderId"),
+  folder("/folders/$folderId"),
+  memory,
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
+    gated("/settings/preferences", [...ADMINS, "member"], "/", Preferences),
     gated("/settings/notifications", [...ADMINS, "member"], "/", Notifications),
     // #2864: no passkey UI, so Security is gone; old links land on Profile.
     createRoute({
@@ -636,6 +723,11 @@ const routeTree = root.addChildren([
       component: AgentsSettingsRoute,
     }),
     gated("/settings/instance", ADMINS, "/settings/connections", Instance),
+    createRoute({
+      getParentRoute: () => settings,
+      path: "/settings/experimental",
+      component: ExperimentalRoute,
+    }),
     integrations,
     // Owners and admins, also while the plan locks the instance.
     gated("/settings/plan", ADMINS, "/settings/connections", Plan),
@@ -683,8 +775,8 @@ const routeTree = root.addChildren([
   route("*", NotFound),
 ]);
 
-export const createAppRouter = (history?: RouterHistory) =>
-  createRouter({
+export const createAppRouter = (history?: RouterHistory) => {
+  const app = createRouter({
     routeTree,
     history,
     parseSearch,
@@ -692,6 +784,9 @@ export const createAppRouter = (history?: RouterHistory) =>
     // A page that throws renders this in the layout's outlet, never a blank app.
     defaultErrorComponent: RenderError,
   });
+  if (app.history) trackInboxVisits(app.history);
+  return app;
+};
 
 export const router = createAppRouter();
 

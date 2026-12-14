@@ -185,8 +185,29 @@ describe("a page that leaves a space leaves its folder", () => {
       createdBy: own.id,
     });
     const p = await mkPage(own.id, f.id);
+    // #4263: the successor already holds the same importKey on another page;
+    // the transfer drops the key instead of failing on the unique index.
+    const key = `claude:${tag}:transfer`;
+    const mine = await mkPage(own.id, null);
+    const theirs = await mkPage(successor.id, null);
+    for (const [pid, k] of [
+      [p, key],
+      [theirs, key],
+      [mine, `${key}:kept`],
+    ] as const)
+      await env.DB.prepare("update artifacts set import_key = ? where id = ?")
+        .bind(k, pid)
+        .run();
     const h = held();
     await transferArtifact(ON, own.m, p, successor.id, h.ctx);
+    const keyOf = (pid: string) =>
+      env.DB.prepare("select import_key k from artifacts where id = ?")
+        .bind(pid)
+        .first<{ k: string | null }>()
+        .then((r) => r?.k);
+    expect(await keyOf(p)).toBeNull();
+    expect(await keyOf(theirs)).toBe(key);
+    expect(await keyOf(mine)).toBe(`${key}:kept`);
     expect(await pageOf(p)).toMatchObject({
       f: null,
       v: null,

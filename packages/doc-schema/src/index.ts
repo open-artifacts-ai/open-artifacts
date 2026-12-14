@@ -8,6 +8,8 @@ export {
 } from "./markdown.ts";
 export {
   cleanChipMentionName,
+  DOC_IMAGE_NODE,
+  docImageLabel,
   docSchema,
   formatSmartChipDate,
   isAllowedArtifactId,
@@ -35,6 +37,7 @@ export {
   applyRejectSuggestion,
   type CommenterValidationResult,
   extractSuggestions,
+  type ImageSuggestionInfo,
   isSuggestionMark,
   projectDocWithoutAuthor,
   SUGGESTION_DELETE_MARK,

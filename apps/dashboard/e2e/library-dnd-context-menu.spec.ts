@@ -7,7 +7,7 @@ import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
 const FLAGS_ON = "flags=folders.enabled,library.dnd_context_menu";
-const FLAGS_OFF = "flags=folders.enabled";
+const FLAGS_OFF = "flags=folders.enabled,library.dnd_context_menu=false";
 const SHOTS_DIR = process.env.OA_4194_SHOTS_DIR;
 const MOCK_HTML = "/tmp/mock-4194-dnd-menu.html";
 
@@ -219,6 +219,8 @@ test.describe("library.dnd_context_menu ON: Desktop 1280px", () => {
           .filter({ hasText: /Undid move/i })
           .first(),
       ).toBeVisible();
+      // #4372: moving hid the card from unfiled Library root; wait for Undo to restore it.
+      await expect(page.locator(cardSel)).toBeVisible();
 
       // 2. Drag onto shared folder (Q4 Launch, shared with bob@example.com) -> AccessPreviewBox modal!
       await dispatchDragPhase(

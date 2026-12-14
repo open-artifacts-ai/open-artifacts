@@ -1,14 +1,26 @@
 import {
   isId,
+  R,
   STREAM_ACTION_RE,
+  STREAM_LIST_MAX,
   STREAM_MAX_ALLOWLIST_ACTIONS,
   StreamActionBodySchema,
+  type StreamListItem,
   StreamNameSchema,
 } from "@oa/shared";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { accessCtx, authorize, caller, requireUser } from "../auth/authz.js";
+import {
+  accessCtx,
+  authorize,
+  caller,
+  interactiveSession,
+  requireUser,
+} from "../auth/authz.js";
 import { can, capsOf } from "../auth/policy.js";
+import { getDb } from "../db/client.js";
+import { streamKeys } from "../db/schema.js";
 import { cappedJson } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -253,5 +265,43 @@ export function mountStreams(app: AppType): void {
     if (!stub) throw new ApiError("not_found", "Not found");
     const health = await stub.health(name);
     return c.json(health);
+  });
+
+  // Settings list (#3998 S3a): the streams the caller holds a live key for,
+  // each with its hub health. One grouped query, then one DO call per stream
+  // in parallel (bounded by STREAM_LIST_MAX). Browser session only.
+  app.get(R.streams, async (c) => {
+    const who = caller(c);
+    if (!(await streamsOn(c.env, who, execCtx(c)))) {
+      throw new ApiError("not_found", "Not found");
+    }
+    const user = requireUser(c);
+    if (c.var.tokenId || !interactiveSession(c)) {
+      throw new ApiError("forbidden", "Browser session required");
+    }
+    const rows = await getDb(c.env)
+      .select({
+        name: streamKeys.streamName,
+        keys: sql<number>`count(*)`,
+      })
+      .from(streamKeys)
+      .where(and(eq(streamKeys.userId, user.id), isNull(streamKeys.revokedAt)))
+      .groupBy(streamKeys.streamName)
+      .orderBy(streamKeys.streamName)
+      .limit(STREAM_LIST_MAX);
+    const out: StreamListItem[] = await Promise.all(
+      rows.map(async (r) => {
+        let health = null;
+        try {
+          health =
+            (await streamHubStub(c.env, user.id, r.name)?.health(r.name)) ??
+            null;
+        } catch {
+          health = null;
+        }
+        return { name: r.name, keys: Number(r.keys), health };
+      }),
+    );
+    return c.json(out);
   });
 }

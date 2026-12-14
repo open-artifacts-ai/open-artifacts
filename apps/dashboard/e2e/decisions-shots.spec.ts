@@ -29,10 +29,11 @@ for (const w of [1280]) {
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");
       const rows = page.locator("[data-decision]");
-      await expect(rows).toHaveCount(10);
+      await expect(rows).toHaveCount(9);
       // Newest decision first; the composer and "Show resolved" are gone.
       await expect(rows.first()).toContainText("Waiting on you");
-      await expect(rows.nth(1)).toContainText("Split");
+      // #4510: the stored sign-off that was row 2 is no longer listed.
+      await expect(rows.filter({ hasText: /Split|sign-?off/i })).toHaveCount(0);
       await expect(page.getByText(/^Show resolved/)).toHaveCount(0);
       await expect(page.locator("[data-send-hint]")).toBeHidden();
       await expect(
@@ -58,7 +59,7 @@ for (const w of [1280]) {
         .locator("[data-decision-thread]")
         .getByRole("button", { name: "Decisions" })
         .click();
-      await expect(rows).toHaveCount(10);
+      await expect(rows).toHaveCount(9);
     });
   }
 }

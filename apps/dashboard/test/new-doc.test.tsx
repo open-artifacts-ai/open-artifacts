@@ -7,12 +7,14 @@ import { calls, events, installHarness, mount, server } from "./harness";
 
 installHarness();
 
+// The legacy header's New doc button (kill-switch: library.header_v2 off);
+// v2's New menu is in create-artifact-menu.test.tsx.
 const useDocs = (docs?: "on" | "needs_paid") =>
   server.use(
     ...createHandlers({
       events,
       docs,
-      flags: { "docs.enabled": docs === "on" },
+      flags: { "library.header_v2": false, "docs.enabled": docs === "on" },
     }),
     ...events.handlers,
   );

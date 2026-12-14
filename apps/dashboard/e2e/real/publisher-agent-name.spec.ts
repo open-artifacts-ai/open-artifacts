@@ -199,7 +199,8 @@ test("linked OAuth publish shows agent name (not raw OAuth client string) in Tit
     await expect(libCard).not.toContainText(RAW_OAUTH_CLIENT);
 
     // Selecting the displayed renamed agent in Library Agent filter must keep the page visible.
-    await ownerPage.getByRole("combobox", { name: "Agent" }).click();
+    // library.header_v2 is GA: the Agent picker lives in the header's Filter popover.
+    await ownerPage.locator("[data-library-filter-trigger]").click();
     const [filteredOwnerRes] = await Promise.all([
       ownerPage.waitForResponse(
         (r) =>
@@ -207,7 +208,12 @@ test("linked OAuth publish shows agent name (not raw OAuth client string) in Tit
           new URL(r.url()).searchParams.get("agent") === shownName &&
           r.status() === 200,
       ),
-      ownerPage.getByRole("option", { name: shownName, exact: true }).click(),
+      ownerPage
+        .locator("[data-library-filter-popover] [data-agent-option]", {
+          hasText: shownName,
+        })
+        .first()
+        .click(),
     ]);
     expect(filteredOwnerRes.status()).toBe(200);
     await expect(libCard).toBeVisible();
@@ -229,7 +235,7 @@ test("linked OAuth publish shows agent name (not raw OAuth client string) in Tit
       const mateCard = matePage.locator("article", { hasText: title });
       await expect(mateCard).toBeVisible();
       await expect(mateCard).toContainText(shownName);
-      await matePage.getByRole("combobox", { name: "Agent" }).click();
+      await matePage.locator("[data-library-filter-trigger]").click();
       const [filteredMateRes] = await Promise.all([
         matePage.waitForResponse(
           (r) =>
@@ -237,7 +243,12 @@ test("linked OAuth publish shows agent name (not raw OAuth client string) in Tit
             new URL(r.url()).searchParams.get("agent") === shownName &&
             r.status() === 200,
         ),
-        matePage.getByRole("option", { name: shownName, exact: true }).click(),
+        matePage
+          .locator("[data-library-filter-popover] [data-agent-option]", {
+            hasText: shownName,
+          })
+          .first()
+          .click(),
       ]);
       expect(filteredMateRes.status()).toBe(200);
       await expect(mateCard).toBeVisible();

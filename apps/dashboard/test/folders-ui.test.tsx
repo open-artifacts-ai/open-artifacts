@@ -1,5 +1,5 @@
 import { DEFAULT_RUNTIME_FLAGS, R } from "@oa/shared";
-import { createHandlers } from "@oa/shared/mocks";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -11,7 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fk,
   useDeleteFolderShare,
@@ -40,16 +40,51 @@ installHarness();
 const openDropdown = (btn: HTMLElement) =>
   fireEvent.pointerDown(btn, { button: 0, pointerType: "mouse" });
 
-function enableFolders(opts: { hosted?: boolean } = {}) {
+function enableFolders(
+  opts: {
+    hosted?: boolean;
+    flags?: Partial<typeof DEFAULT_RUNTIME_FLAGS>;
+  } = {},
+) {
   const handlers = createHandlers({
     hosted: Boolean(opts.hosted),
-    flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+    flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true, ...opts.flags },
   });
   server.use(...handlers);
 }
 
+/** Kill-switch: folders.enabled is GA (on by default); pin it off. */
+const foldersOff = <M extends { flags: typeof DEFAULT_RUNTIME_FLAGS }>(
+  m: M,
+) => ({
+  ...m,
+  flags: { ...m.flags, "folders.enabled": false },
+});
+
+/** Serves /me with folders.enabled pinned off (kill-switch). */
+const pinFoldersOff = () =>
+  server.use(
+    http.get("*/api/v1/me", () => HttpResponse.json(foldersOff(fixtures.me))),
+  );
+
 describe("Folders UI (#1499 Slice 1 PR 5)", () => {
-  describe("when folders.enabled is false (default)", () => {
+  it("folders.enabled on by default (GA): the first folder request waits for /me", async () => {
+    const order: string[] = [];
+    server.events.on("response:mocked", ({ request }) => {
+      if (new URL(request.url).pathname === R.me) order.push("me:done");
+    });
+    server.events.on("request:start", ({ request }) => {
+      if (new URL(request.url).pathname === R.folders) order.push("folders");
+    });
+    mount("/");
+    await waitFor(() => expect(order).toContain("folders"));
+    expect(order.indexOf("me:done")).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf("me:done")).toBeLessThan(order.indexOf("folders"));
+  });
+
+  describe("when folders.enabled is false (kill-switch)", () => {
+    beforeEach(pinFoldersOff);
+
     it("renders zero folder UI on Library and fires zero /api/v1/folders calls", async () => {
       mount("/");
       await screen.findByRole("heading", { level: 1, name: "Library" });
@@ -78,7 +113,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
 
     it("keeps Spaces rail label untouched and renders no transition banner on hosted installs", async () => {
       localStorage.removeItem(TEAM_FOLDERS_BANNER_KEY);
-      mountHosted("/");
+      mountHosted("/", true, foldersOff);
       await screen.findByRole("heading", { level: 1, name: "Library" });
       const spacesNav = await screen.findByRole("navigation", {
         name: "Spaces",
@@ -138,7 +173,8 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("creates and renames a folder via single-field dialogs and opens the New menu", async () => {
-      enableFolders();
+      // The legacy FolderView New dropdown; v2's CreateArtifactMenu is covered elsewhere.
+      enableFolders({ flags: { "library.header_v2": false } });
       mount("/f/FldQ4Launch00001");
 
       await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
@@ -380,7 +416,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("row-only Editor on another person's My Artifacts folder sees NO Rename/Move/Share/Trash/New/Move-to-folder controls", async () => {
-      enableFolders();
+      enableFolders({ flags: { "library.dnd_context_menu": false } });
       const sharedFolderId = "FldSharedRowOnly1";
       server.use(
         http.get(`*${R.folder(sharedFolderId)}`, () =>
@@ -647,7 +683,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       await screen.findByRole("link", { name: "Folder Page 2" });
     });
 
-    it("locks SpacePicker and displays folder badge in UploadDialog when opened from a folder", async () => {
+    it("preselects the open folder in UploadDialog's Folder picker, Space left changeable (#4329)", async () => {
       enableFolders({ hosted: true });
       const file = new File(["# hello"], "notes.md", {
         type: "text/markdown",
@@ -663,16 +699,19 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       const dlg = await screen.findByRole("dialog", {
         name: "Create artifact",
       });
-      expect(within(dlg).getByText(/Uploading to/i)).toBeInTheDocument();
-      expect(within(dlg).getByText("Q4 Launch")).toBeInTheDocument();
+      expect(within(dlg).queryByText(/Uploading to/i)).not.toBeInTheDocument();
+      expect(
+        within(dlg).getByRole("combobox", { name: "Folder" }),
+      ).toHaveTextContent("Q4 Launch");
       expect(
         within(dlg).getByText("Inherits access from Q4 Launch."),
       ).toBeInTheDocument();
       expect(
         within(dlg).queryByText(/Only you can see it/i),
       ).not.toBeInTheDocument();
-      const spaceTrigger = within(dlg).getByRole("combobox");
-      expect(spaceTrigger).toBeDisabled();
+      expect(
+        within(dlg).getByRole("combobox", { name: "Space" }),
+      ).toBeEnabled();
     });
 
     it("cancels scheduled folder query retries when folders.enabled flips false mid-session", async () => {
@@ -753,7 +792,10 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("shows Move to folder and New folder for plan-capped personal owner, hides Move to folder on sealed pages", async () => {
-      enableFolders({ hosted: true });
+      enableFolders({
+        hosted: true,
+        flags: { "library.dnd_context_menu": false },
+      });
       const sealedArt = {
         ...arts[0],
         id: "ArtSealed0000001",
@@ -821,7 +863,11 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         auth: m.auth
           ? { ...m.auth, readOnly: true, cap: "plan" as const }
           : m.auth,
-        flags: { ...m.flags, "folders.enabled": true },
+        flags: {
+          ...m.flags,
+          "folders.enabled": true,
+          "library.dnd_context_menu": false,
+        },
       });
       const cappedPersonalForMe = (userId: string) => ({
         ...cappedPersonalArt,
@@ -1523,7 +1569,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       const router = mount("/f/FldQ4Launch00001");
 
       await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
-      const group = screen.getByRole("group", { name: "Folder layout" });
+      const group = screen.getByRole("group", { name: "View layout" });
       const gridBtn = within(group).getByRole("button", { name: "Grid view" });
       const listBtn = within(group).getByRole("button", { name: "List view" });
 
@@ -1536,8 +1582,9 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         );
       });
       const folderGrid = document.querySelector(".lib-card")?.parentElement;
-      expect(folderGrid?.className).toContain("max-[600px]:grid-cols-1");
-      expect(folderGrid?.className).not.toContain("max-[600px]:grid-cols-2");
+      // #4507: the same two-column phone grid Library uses.
+      expect(folderGrid?.className).toContain("max-[600px]:grid-cols-2");
+      expect(folderGrid?.className).not.toContain("max-[600px]:grid-cols-1");
       expect(document.querySelectorAll(".lib-row")).toHaveLength(0);
       expect(
         document.querySelector("[data-library-list-header]"),
@@ -1653,8 +1700,8 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         name: "Loading folder contents",
       });
       expect(gridStatus.className).toContain("grid");
-      expect(gridStatus.className).toContain("max-[600px]:grid-cols-1");
-      expect(gridStatus.className).not.toContain("max-[600px]:grid-cols-2");
+      expect(gridStatus.className).toContain("max-[600px]:grid-cols-2");
+      expect(gridStatus.className).not.toContain("max-[600px]:grid-cols-1");
       expect(gridStatus.querySelectorAll(".h-\\[180px\\]")).toHaveLength(6);
 
       // List skeleton when ?view=list: 3 row-height placeholders in a flex-col list container.
@@ -1670,7 +1717,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("#4193: renders compact 38px subfolder chips with size-6 overflow menu and long-name truncation matching Library", async () => {
-      enableFolders();
+      enableFolders({ flags: { "library.dnd_context_menu": false } });
       server.use(
         http.get(`*${R.folderChildren("FldQ4Launch00001")}`, () =>
           HttpResponse.json({
@@ -1776,9 +1823,9 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         );
       });
 
-      // Exactly one Select button exists and it sits inline inside [data-folder-actions] with zero extra row at rest.
+      // #4382: Select sits in Row 2 LibraryToolbarV2 ([data-library-toolbar-v2]) alongside Filter/Sort/View.
       const actions = document.querySelector(
-        "[data-folder-actions]",
+        "[data-library-toolbar-v2]",
       ) as HTMLElement;
       expect(actions).toBeTruthy();
       const allSelectBtns = screen.getAllByRole("button", { name: "Select" });
@@ -1864,7 +1911,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       });
 
       const actions = document.querySelector(
-        "[data-folder-actions]",
+        "[data-library-toolbar-v2]",
       ) as HTMLElement;
       fireEvent.click(within(actions).getByRole("button", { name: "Select" }));
       const bar = screen.getByRole("group", { name: "Selection actions" });
@@ -1951,7 +1998,8 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("#4193: root Library selection bar remains untouched (no Folder View bar class, ml-auto Cancel, or outlined Delete)", async () => {
-      enableFolders();
+      // The legacy root bar; v2's outlined Delete is #4252 P3 in library-header-v2.test.tsx.
+      enableFolders({ flags: { "library.header_v2": false } });
       mount("/");
       await screen.findByRole("heading", { level: 1, name: "Library" });
       fireEvent.click(await screen.findByRole("button", { name: "Select" }));
@@ -2291,6 +2339,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("#4198 / #4223: /search?q=...&folderId=... and /f/:folderId fail closed with zero folder chip or folder requests when folders.enabled is off", async () => {
+      pinFoldersOff();
       const folderCalls: string[] = [];
       const searchCalls: string[] = [];
       server.events.on("request:start", ({ request }) => {

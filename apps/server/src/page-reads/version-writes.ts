@@ -4,13 +4,17 @@ import {
   DESIGN_ELEMENT_HISTORY_LIMIT,
   DESIGN_SOURCE,
   DesignComponentError,
+  DesignHtmlBlobPathSchema,
   dataWritersWarning,
+  designHtmlBlobs,
+  designHtmlInlineBytes,
   type Format,
   type Member,
   newId,
   type PublishResult,
   projectDesignComponents,
   resolveDataWriters,
+  validateDesignHtmlArtboards,
   viewerPath,
 } from "@oa/shared";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
@@ -60,6 +64,7 @@ import {
 import { audit, userActor } from "../services/audit.js";
 import { restoreDocVersion } from "../services/doc-edit.js";
 import {
+  apiFormat,
   docPlanInput,
   docsUnavailable,
   notConvertible,
@@ -82,6 +87,7 @@ import {
   refuseMemoryCaps,
   refuseMemoryShape,
 } from "../services/memory-shape.js";
+import { noteReferralStep } from "../services/referral-qualify.js";
 import { isSlidesEnabled } from "../services/slides.js";
 import {
   assignArtifactSlug,
@@ -89,8 +95,10 @@ import {
   isSlugUrlsEnabled,
 } from "../services/slugs.js";
 import { requireSpaces } from "../services/spaces.js";
+import { MAX_ATTACHMENTS_PER_PAGE } from "./attachments.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { callerNow, sameUserSql } from "./guard.js";
+import { artifactByImportKey } from "./import-keys.js";
 import { clearMemoryAlwaysOnStmts, versionWrittenGuard } from "./memory.js";
 import {
   isScopeCap,
@@ -106,11 +114,7 @@ import {
   nativeSnapshot,
 } from "./native-state.js";
 import { authorizePage, type PageProof } from "./proof.js";
-import {
-  clearPreviousSlidesBodyStmt,
-  PIN_CHAT,
-  PIN_CHAT_SQL,
-} from "./slide-writes.js";
+import { clearPreviousSlidesBodyStmt } from "./slide-writes.js";
 import { seedSearchStmt, syncTitleStmt } from "./version-statement-api.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
@@ -316,6 +320,9 @@ export function allocateVersion(
     "updated_at = ?",
     "last_agent_name = ?",
     "last_agent_version = ?",
+    "linked_agent_identity = null",
+    "linked_agent_user_id = null",
+    "linked_agent_updated_at = null",
   ];
   const vals: unknown[] = [
     a.now,
@@ -328,11 +335,6 @@ export function allocateVersion(
     ...(a.extra ?? []),
   ];
   for (const [col, v] of extra) {
-    if (v === PIN_CHAT) {
-      // #3828: atomic, so an explicit chat setting made meanwhile is kept.
-      sets.push(PIN_CHAT_SQL);
-      continue;
-    }
     sets.push(`${col} = ?`);
     vals.push(v);
   }
@@ -371,6 +373,7 @@ export function allocateVersion(
               namespace: a.agent.identity.namespace,
               name: a.agent.identity.name,
               kind: a.agent.identity.kind,
+              machine: a.agent.identity.machine,
             })
           : a.agent?.[lateVersion]
             ? JSON.stringify({
@@ -430,6 +433,22 @@ type DesignWrite = {
  * still unconsumed, evaluated before the consume statement), so a lost race
  * writes nothing: 404 if the artifact is gone, 409 if an upload was used.
  */
+/** Same files by path, size, type and content digest (digest-less entries never match). */
+function sameContent(a: ManifestEntry[], b: ManifestEntry[]): boolean {
+  if (a.length !== b.length) return false;
+  const old = new Map(a.map((e) => [e.path, e]));
+  return b.every((e) => {
+    const o = old.get(e.path);
+    return (
+      o !== undefined &&
+      e.digest !== undefined &&
+      o.digest === e.digest &&
+      o.size === e.size &&
+      o.contentType === e.contentType
+    );
+  });
+}
+
 export async function publishNative(
   env: Env,
   user: Member,
@@ -528,6 +547,8 @@ export async function publishNative(
   let id: string;
   let create = true;
   let reserved = false;
+  /** #4363: the reservation's attachTo (create_upload), re-checked below. */
+  let attachIntent: { parentId: string; label: string | null } | null = null;
   let capabilities = CAPS;
   /** An existing artifact's sharing before this publish (#681). */
   let prior: { visibility: string; dataWriters: DataWriters } = {
@@ -561,9 +582,57 @@ export async function publishNative(
   let prevOwnerId = user.id;
   let prevTitle: string | null = null;
   let prevSlug: string | null = null;
-  /** #3828: the existing page's chat follows its comments setting (null chat). */
-  let followsComments = false;
   const newComments = commentsSettingOf(input.comments);
+  // #4263 importKey: refused while artifacts.react_runtime is off; a key this
+  // owner already bound publishes a new version of that artifact.
+  const importKey = input.importKey;
+  let importHit: string | null = null;
+  if (importKey !== undefined) {
+    if (design)
+      throw new ApiError("bad_request", "importKey is not for Design.", {
+        path: "importKey",
+        reason: "not_for_design",
+      });
+    const { requireImportKeys } = await import("../services/import-keys.js");
+    await requireImportKeys(env, callerOf(user), ctx);
+    const hit = await artifactByImportKey(env, user.id, importKey);
+    if (hit?.trashed)
+      throw new ApiError(
+        "conflict",
+        `importKey belongs to ${hit.id}, which is in the trash. Restore it with undelete_artifact, then publish again.`,
+        { path: "importKey", reason: "import_key_trashed", id: hit.id },
+      );
+    if (hit) {
+      if (input.id !== undefined && input.id !== hit.id) {
+        // A fresh create_upload reservation of this owner (no page yet) with
+        // a held key lands as a new version of the key's artifact: its
+        // uploads move there, so the chunks are not sent again.
+        const res = await db
+          .prepare(
+            `select 1 from reserved_artifacts r where r.id = ? and r.user_id = ?
+               and not exists (select 1 from artifacts a where a.id = r.id)`,
+          )
+          .bind(input.id, user.id)
+          .first();
+        if (res)
+          await db
+            .prepare(
+              "update uploads set artifact_id = ? where artifact_id = ? and user_id = ? and consumed = 0",
+            )
+            .bind(hit.id, input.id, user.id)
+            .run();
+        else
+          throw new ApiError(
+            "conflict",
+            `importKey already belongs to ${hit.id}. Publish with id ${hit.id} (create_upload with artifactId ${hit.id} for uploads) to add a version, or use another importKey.`,
+            { path: "importKey", reason: "import_key_taken", id: hit.id },
+          );
+      }
+      importHit = hit.id;
+      input = { ...input, id: hit.id };
+      mode = "any";
+    }
+  }
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
     id = design?.creationId ?? newId();
@@ -622,6 +691,12 @@ export async function publishNative(
           "Slides are disabled on this install.",
         );
       create = false;
+      if (importKey !== undefined && importHit === null)
+        throw new ApiError(
+          "bad_request",
+          "importKey binds when an artifact is created. Leave id out (or use a reserved id) to create it, or drop importKey to publish a version.",
+          { path: "importKey", reason: "import_key_on_existing" },
+        );
       prevOwnerId = a.ownerId;
       prevTitle = a.title;
       prevSlug = a.slug;
@@ -640,16 +715,21 @@ export async function publishNative(
           "bad_request",
           "This artifact has no Design properties.",
         );
-      // #3828: a page that follows its comments setting keeps its chat when the
-      // owner turns comments off: pin the effective value in the same update.
-      if (a.chat === null) followsComments = true;
+      // Ambiguous entries already default to code. Only ordinary HTML and
+      // Markdown share its text checks. Slides also store HTML on disk.
+      if (plan?.byBytes) {
+        const current = apiFormat(a.format, a.doc, a.nativeDesign, a.slides);
+        if (current === "html" || current === "markdown") {
+          plan.format = current;
+          plan.language = null;
+        }
+      }
       const sharing =
         input.visibility !== undefined ||
         input.capabilities !== undefined ||
         input.dataWriters !== undefined ||
         input.allowAnonymousWrites !== undefined ||
-        input.comments !== undefined ||
-        input.chat !== undefined;
+        input.comments !== undefined;
       if (sharing && !can(level, "visibility", canCtx(who, a)))
         throw new ApiError("bad_request", "only the owner can change sharing");
       // #3998: stream hubs are scoped to artifact.ownerId, so only the artifact's
@@ -716,10 +796,12 @@ export async function publishNative(
       if (mode === "version") throw notFound();
       const r = await db
         .prepare(
-          "select 1 from reserved_artifacts where id = ? and user_id = ?",
+          "select attach_to, attach_label from reserved_artifacts where id = ? and user_id = ?",
         )
         .bind(id, user.id)
-        .first();
+        .first<{ attach_to: string | null; attach_label: string | null }>();
+      if (r?.attach_to)
+        attachIntent = { parentId: r.attach_to, label: r.attach_label };
       if (!r) {
         if (mode === "create")
           throw new ApiError(
@@ -845,6 +927,29 @@ export async function publishNative(
       input.visibility,
     );
   }
+  // #4591: a new page from a linked project files into that project's folder
+  // when no explicit folder was given (folderId and folderPath win above) and
+  // before autoFile. The namespace is the bus link's PROVEN identity on this
+  // call (agent.identity, set only from a verified link proof), never a field
+  // the request supplied. A trashed, sealed or unwritable folder is "no link":
+  // the page falls through to autoFile or Unfiled. A new version (id given) is
+  // not `create`, so it never moves a page.
+  if (
+    create &&
+    inFolder === null &&
+    !opts.sealedFolderId &&
+    spaceId === user.id &&
+    !attachIntent &&
+    agent?.identity?.namespace
+  ) {
+    const { isProjectLinksEnabled, linkedFolderFor } = await import(
+      "../services/folders.js"
+    );
+    if (await isProjectLinksEnabled(env, callerOf(user), ctx)) {
+      const linked = await linkedFolderFor(env, user, agent.identity.namespace);
+      if (linked) inFolder = linked.id;
+    }
+  }
   // #1499 Slice 2A: opt-in smart auto-filing into the best matching non-sealed
   // folder in `spaceId` when no explicit folder was provided. Never files into
   // sealed folders; gracefully stays at root if no confident match exists.
@@ -888,6 +993,36 @@ export async function publishNative(
     (isGuestRole(user.role) || capOfCaller(callerOf(user)) !== null)
   )
     throw notFound();
+  // #4363: validate attachTo BEFORE writing to R2 (materialize) so a revoked
+  // parent, full parent, sealed folder, or disabled flag fails closed without
+  // leaving orphaned R2 objects or silently dropping attachment_only = 1.
+  let attach: { parentId: string; label: string | null } | null = null;
+  if (attachIntent && create && !design) {
+    if (opts.sealedFolderId)
+      throw new ApiError(
+        "sealed_folder",
+        "Memory pages can't hold attachments or be attached",
+      );
+    const { editableParent, requireAttachments } = await import(
+      "../services/attachments.js"
+    );
+    const who = callerOf(user);
+    await requireAttachments(env, who, ctx);
+    await editableParent(env, who, attachIntent.parentId);
+    const held = await db
+      .prepare(
+        "select count(*) as n from artifact_attachments where parent_artifact_id = ?",
+      )
+      .bind(attachIntent.parentId)
+      .first<{ n: number }>();
+    if ((held?.n ?? 0) >= MAX_ATTACHMENTS_PER_PAGE)
+      throw new ApiError(
+        "conflict",
+        `A page can hold up to ${MAX_ATTACHMENTS_PER_PAGE} attachments.`,
+        { reason: "attachment_limit", limit: MAX_ATTACHMENTS_PER_PAGE },
+      );
+    attach = attachIntent;
+  }
   if (restoredFrom === undefined) await requireFreeStorage(env, 1);
   mark();
   const { manifest, written, uploadIds } = await (design
@@ -897,6 +1032,31 @@ export async function publishNative(
     presenterNotes: input.presenterNotes,
   });
   mark();
+  // #4263: an importKey re-publish of byte-identical content (same entry,
+  // format and per-file digests, no title or visibility change) writes no
+  // version: the existing one is the answer, so a rerun adds none.
+  if (importHit !== null && !create && !design && uploadIds.length === 0) {
+    const cur = await db
+      .prepare(
+        `select v.entry, v.manifest, ${VERSION_FORMAT_STORAGE}
+         from versions v join artifacts a on a.id = v.artifact_id
+         where v.artifact_id = ? and v.version = ?`,
+      )
+      .bind(id, seen)
+      .first<{ entry: string; manifest: string } & VersionFormatStorage>();
+    const same =
+      cur !== null &&
+      (input.title === undefined || input.title === prevTitle) &&
+      (input.visibility === undefined ||
+        input.visibility === prior.visibility) &&
+      cur.entry === plan.entry &&
+      decodeVersionFormat(cur) === plan.format &&
+      sameContent(JSON.parse(cur.manifest) as ManifestEntry[], manifest);
+    if (same) {
+      if (written.length) await later(ctx, env.FILES.delete(written));
+      return { id, version: seen, url: appOrigin(env) + viewerPath(id) };
+    }
+  }
   // The inline content is in R2 now: drop the plan's copies so they don't
   // stay reachable through the D1 batch and enqueue awaits below.
   plan.files.length = 0;
@@ -976,8 +1136,8 @@ export async function publishNative(
       db
         .prepare(
           `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, slides, created_at, updated_at, folder_id)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, native_design, slides, created_at, updated_at, folder_id, attachment_only, import_key)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
            }${folderIn ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${opts.sealedFolderId ? sealedKindRaw("f") : "f.kind = 'normal'"})` : ""}${skipCreateWg ? "" : guard}${reservationGuard}`,
         )
@@ -998,14 +1158,14 @@ export async function publishNative(
           newComments.comments === false ? 0 : 1,
           // #2080: new artifacts default to signed-in people.
           newComments.commenters ?? "signed-in",
-          // #3828: null follows the comments setting; true/false is the page's own.
-          input.chat === undefined ? null : input.chat ? 1 : 0,
           asDoc ? 1 : 0,
           storage.nativeDesign,
           plan.format === "slides" ? 1 : 0,
           now,
           now,
           folderIn,
+          attach ? 1 : 0,
+          importKey ?? null,
           ...(links ? [spaceId] : []),
           ...role.params,
           ...(folderIn ? [folderIn, spaceId] : []),
@@ -1013,6 +1173,30 @@ export async function publishNative(
           ...(reservationGuard ? [id, user.id] : []),
         ),
     );
+    // #4363: the link to the parent, only once the page row exists and while
+    // the parent is live (the edit check ran above).
+    if (attach)
+      stmts.push(
+        db
+          .prepare(
+            `insert into artifact_attachments (id, parent_artifact_id, attached_artifact_id, label, position, attached_by, created_at)
+               select ?, ?, ?, ?, coalesce((select max(x.position) + 1 from artifact_attachments x where x.parent_artifact_id = ?), 0), ?, ?
+               where exists (select 1 from artifacts where id = ?)
+                 and exists (select 1 from artifacts p where p.id = ? and p.deleted_at is null)
+               on conflict (parent_artifact_id, attached_artifact_id) do nothing`,
+          )
+          .bind(
+            newId(),
+            attach.parentId,
+            id,
+            attach.label,
+            attach.parentId,
+            user.id,
+            new Date(now).toISOString(),
+            id,
+            attach.parentId,
+          ),
+      );
     if (reserved)
       stmts.push(
         db
@@ -1040,18 +1224,6 @@ export async function publishNative(
             : 0,
       ],
       ["comment_access", newComments.commenters],
-      [
-        "chat",
-        input.chat !== undefined
-          ? input.chat
-            ? 1
-            : 0
-          : newComments.comments === false
-            ? followsComments
-              ? PIN_CHAT
-              : undefined
-            : undefined,
-      ],
       // Kept in step for one release (#681): a rollback reads it.
       [
         "allow_anonymous_writes",
@@ -1266,6 +1438,16 @@ export async function publishNative(
       if (version === undefined) throw e;
     }
     if (isScopeCap(e)) throw scopeFullRefusal("this version");
+    if (
+      importKey !== undefined &&
+      (msg.includes("artifacts.import_key") ||
+        msg.includes("idx_artifacts_owner_import_key"))
+    )
+      throw new ApiError(
+        "conflict",
+        "importKey was claimed by another publish at the same time. Publish again: it will add a version to that artifact.",
+        { path: "importKey", reason: "import_key_taken" },
+      );
     if (msg.includes("UNIQUE constraint failed: artifacts.id"))
       throw new ApiError(
         "conflict",
@@ -1349,6 +1531,11 @@ export async function publishNative(
   if (opts.beforeStatements?.length && opts.onBeforeResults && res) {
     opts.onBeforeResults(res.slice(0, opts.beforeStatements.length));
   }
+  // #4354: an edit of a memory item outside save_memory rejected its pending
+  // always-on proposals in the batch (`clearMemoryAlwaysOnStmts` at `now`);
+  // withdraw their Ask cards too. save_memory (`afterStatements`) does its own.
+  if (sealedPage && !create && !opts.afterStatements)
+    await withdrawStaleMemoryCards(env, id, now);
   if (create) {
     if (await isSlugUrlsEnabled(env, user, ctx)) {
       await assignArtifactSlug(env, user.id, id, input.title ?? "Untitled");
@@ -1392,6 +1579,7 @@ export async function publishNative(
   // #2479: the first page each member publishes (not the seeded Welcome or the
   // provisioner's self-test, which share its title); a no-op unless analytics is on.
   if (create) await noteMemberFirst(env, user.id, "first_page_published", ctx);
+  if (create) noteReferralStep(env, user.id, "published_artifact", ctx);
   logPublishTiming(env, id, create, at);
   const warning = dataWritersWarning({
     visibility: visibility ?? prior.visibility,
@@ -1555,6 +1743,38 @@ export async function restoreVersionWithOpts(
             },
           );
         const native = { ...target.native, elements };
+        const { htmlBoardSignature, htmlDisabled } = await import(
+          "../services/design.js"
+        );
+        const { isDesignHtmlArtboardsEnabled } = await import(
+          "../services/design-enabled.js"
+        );
+        // Restore must not add or remove HTML Artboards while the flag is off.
+        if (
+          htmlBoardSignature(current.native) !== htmlBoardSignature(native) &&
+          !(await isDesignHtmlArtboardsEnabled(env, who, ctx))
+        )
+          throw htmlDisabled();
+        const htmlIssue = validateDesignHtmlArtboards(native, {
+          allowOrphans: true,
+        });
+        if (htmlIssue)
+          throw new ApiError(
+            "bad_request",
+            "This version's HTML Artboards are incomplete.",
+            htmlIssue,
+          );
+        const held = new Map(files.map((file) => [file.path, file]));
+        for (const path of designHtmlBlobs(native.html?.value).keys()) {
+          const file = held.get(path);
+          const sha = path.slice("design/artboards/".length, -".html".length);
+          if (!file || (file.digest !== undefined && file.digest !== sha))
+            throw new ApiError(
+              "bad_request",
+              "This version's HTML Artboards are incomplete.",
+              { reason: "design_html_file_missing", path },
+            );
+        }
         try {
           projectDesignComponents(native);
         } catch (error) {
@@ -1568,7 +1788,8 @@ export async function restoreVersionWithOpts(
         const retainedRenderBytes = files.reduce(
           (bytes, file) =>
             file.path === DESIGN_SOURCE ||
-            file.path.startsWith("design/assets/")
+            file.path.startsWith("design/assets/") ||
+            DesignHtmlBlobPathSchema.safeParse(file.path).success
               ? bytes
               : bytes + file.size,
           0,
@@ -1579,6 +1800,7 @@ export async function restoreVersionWithOpts(
             [DESIGN_SOURCE]: JSON.stringify({ ...target, native }, null, 2),
           },
           retainedRenderBytes,
+          designHtmlInlineBytes(native.html?.value),
         );
         for (const file of files) {
           if (file.path !== DESIGN_SOURCE)
@@ -1719,6 +1941,8 @@ export async function restoreVersionWithOpts(
     }
     throw sealed ? memoryShapeRefusal() : notFound();
   }
+  // #4354: the restore rejected the item's pending always-on proposals.
+  if (sealed) await withdrawStaleMemoryCards(env, id, now);
   // #1292: a restore is a new version, so followers hear `changed`.
   await later(
     ctx,
@@ -1746,4 +1970,19 @@ export async function publishOrdinary(
   opts: { noCreator?: boolean; sealedFolderId?: string } = {},
 ): Promise<PublishResult> {
   return await publishNative(env, user, input, agent, ctx, mode, opts);
+}
+
+/**
+ * #4354: withdraws the Ask cards of the memory always-on proposals a write on
+ * `artifactId` rejected at `decidedAt`. Never throws.
+ */
+async function withdrawStaleMemoryCards(
+  env: Env,
+  artifactId: string,
+  decidedAt: number,
+): Promise<void> {
+  const { withdrawRejectedMemoryAlwaysOnCards } = await import(
+    "../services/memory-always-on.js"
+  );
+  await withdrawRejectedMemoryAlwaysOnCards(env, artifactId, decidedAt);
 }

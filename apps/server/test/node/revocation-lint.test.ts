@@ -138,6 +138,12 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
  * to close. Each entry says why; a stale entry fails the test below.
  */
 const WIDENS: Readonly<Record<string, string>> = {
+  "auth/xshare.ts:sharingMember":
+    "a read of the active local member's restriction flags",
+  "page-reads/xshare.ts:liveGrant":
+    "a read of restrictions on the existing grant and sender",
+  "services/xshare-in.ts:receiveNote":
+    "remote display role only, no sockets or local permissions. Each file needs a fresh grant from the source",
   // #2520: the invite box's preview reads whether the address belongs to a
   // removed person (status = 'removed' in a select); it writes nothing.
   "services/login.ts:reachFor": "a read: the removed-address preview",
@@ -163,6 +169,10 @@ const WIDENS: Readonly<Record<string, string>> = {
   // #1499: member erase deletes a person's sealed folders. A sealed folder
   // takes no share row (the writers refuse it), so the delete closes no one.
   "page-reads/sealed.ts:purgeSealed": "sealed folders hold no share rows",
+  // #4591: the UPDATE itself requires no previous folder and rejects
+  // shared destinations. No inherited grant can be lost.
+  "page-reads/folder-project-links.ts:backfillProjectLink":
+    "unfiled pages only, same personal space, direct shares unchanged",
   // P3 T10: the transfer successor predicate reads restricted_* (no write).
   "services/spaces.ts:SUCCESSOR": "a read: the successor predicate",
   // #1499 PR 4: read-only SQL fragments that inspect user status/restrictions
@@ -252,6 +262,10 @@ const WIDENS: Readonly<Record<string, string>> = {
     "updates signature party/request status on decline, not access",
   "esigning/service.ts:withdrawSignatureRequest":
     "updates signature request status on withdraw, not access",
+  // #4730: these two helpers only transition Ask workflow state. A move
+  // still runs the guarded folder mutation and revocation outbox.
+  "db/ask-effects.ts:expireEffects": "expires pending confirmations",
+  "db/ask-effects.ts:saveEffectResult": "records an immutable answer receipt",
   // #1499: MCP folder move confirmation card workflow status, never user/artifact access.
   "page-reads/folder-move-confirm.ts:markFolderMoveConfirmStatus":
     "updates folder move confirmation card status, not access",

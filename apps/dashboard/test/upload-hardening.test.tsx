@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/api/client";
+import { DRAG_SILENCE_MS } from "../src/upload/DropZone";
 import {
   UploadValidationError,
   uploadArtifact,
@@ -242,7 +243,7 @@ describe("drag over the viewer", () => {
     await findVisibleToast("No files to upload");
   });
 
-  it("clears a stuck overlay after 400 ms without dragover, or on pointer activity", async () => {
+  it("clears a stuck overlay after the dragover silence, or on pointer activity", async () => {
     vi.useFakeTimers();
     try {
       mount("/");
@@ -257,14 +258,20 @@ describe("drag over the viewer", () => {
           });
           window.dispatchEvent(e);
         });
+      // #4332: the overlay is hidden, never unmounted, so read visibility.
+      const overlayText = () =>
+        screen.getByText(/Drop files to create an artifact/);
       enter();
       expect(document.documentElement).toHaveClass("oa-file-drag");
+      // A pause past the old 400ms no longer clears it (#4332).
       act(() => void vi.advanceTimersByTime(401));
+      expect(overlayText()).toBeVisible();
+      act(() => void vi.advanceTimersByTime(DRAG_SILENCE_MS));
       expect(document.documentElement).not.toHaveClass("oa-file-drag");
-      expect(screen.queryByText(/Drop files/)).toBeNull();
+      expect(overlayText()).not.toBeVisible();
       enter();
       fireEvent.mouseMove(window);
-      expect(screen.queryByText(/Drop files/)).toBeNull();
+      expect(overlayText()).not.toBeVisible();
     } finally {
       vi.useRealTimers();
     }

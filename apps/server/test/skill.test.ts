@@ -11,7 +11,10 @@ import {
 } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPat } from "../src/auth/pat.js";
-import { type FlagCache, resetFlagsMemoryCache } from "../src/flags/index.js";
+import {
+  type FlagCache,
+  resetFlagsMemoryCache,
+} from "../src/flags/index.js";
 import {
   coreFormatHabits,
   docFormatLine,
@@ -41,7 +44,6 @@ import {
   SKILL_TEMPLATE_NO_SPACES,
 } from "../src/mcp/skill.generated.js";
 import {
-  applyDocTools,
   applyFeatureGates,
   busLine,
   FOLLOW_PR_LINE,
@@ -128,6 +130,10 @@ function toolSections(md: string): Map<string, string> {
   }
   return out;
 }
+
+// GA flags that change what the skill advertises default on; "all off" must
+// set their kill-switch explicitly.
+const GA_SKILL_OFF = "folders.enabled=false,docs.suggesting_and_ask_bar=false";
 
 describe("skill.md drift", () => {
   it("enforces terse chat, Open Artifacts page-for-detail, and 140-char non-user output", async () => {
@@ -285,7 +291,7 @@ describe("skill.md drift", () => {
       // The skill documents the exact tool set tools/list offers in both
       // folders.enabled=false and folders.enabled=true so clients never hit a
       // tools/list vs /skill/tools.md refetch loop.
-      const offEnv = E({ FEATURES, FLAG_OVERRIDES: "" });
+      const offEnv = E({ FEATURES, FLAG_OVERRIDES: GA_SKILL_OFF });
       const cOff = await connect(pat, { env: offEnv });
       const { tools: offTools } = await cOff.listTools();
       await cOff.close();
@@ -659,6 +665,40 @@ describe("skill.md drift", () => {
     expect(plainSent.status).toBe(200);
   });
 
+  it("the plain ETag changes with BUS_HUB at the same VERSION (#1486)", () => {
+    const on = E();
+    const off = E({ BUS_HUB: undefined });
+    expect(busOn(on)).toBe(true);
+    expect(busOn(off)).toBe(false);
+    expect(skillEtag(on)).not.toBe(skillEtag(off));
+    expect(skillEtag(on)).toContain(`"${VERSION}-`);
+    expect(skillEtag(off)).toContain(`"${VERSION}-`);
+    // The agents part renders busLine too.
+    expect(skillPartEtag("agents", on)).not.toBe(skillPartEtag("agents", off));
+  });
+
+  it("a bus-off ETag 200s once BUS_HUB is bound, 304s while unchanged (#1486)", async () => {
+    const offE = E({ BUS_HUB: undefined });
+    const offRes = await get(`${APP}/skill.md`, {}, offE);
+    const offEtag = offRes.headers.get("etag") ?? "";
+    expect(offEtag).not.toBe("");
+    const offMd = await offRes.text();
+
+    const unchanged = await get(
+      `${APP}/skill.md`,
+      { headers: { "if-none-match": offEtag } },
+      offE,
+    );
+    expect(unchanged.status).toBe(304);
+
+    const flipped = await get(`${APP}/skill.md`, {
+      headers: { "if-none-match": offEtag },
+    });
+    expect(flipped.status).toBe(200);
+    expect(flipped.headers.get("etag")).not.toBe(offEtag);
+    expect(await flipped.text()).not.toBe(offMd);
+  });
+
   it.each([
     ["the hub is unbound", { BUS_HUB: undefined }],
     ["the install is hosted", { HOSTED: "1" }],
@@ -692,6 +732,18 @@ describe("skill.md drift", () => {
       );
     },
   );
+
+  it("teaches the signed upload before attaching comment and ask pictures", () => {
+    for (const doc of [
+      SKILL_PART_TEMPLATES.files,
+      SKILL_PART_TEMPLATES_NO_SPACES.files,
+      TOOL_DEFS.find((t) => t.name === "add_comment")?.description,
+    ]) {
+      expect(doc).toMatch(
+        /create_comment_picture.*curl .*?-X PUT.*HTTP 200.*pictures: .*picture: \{ pictureId \}/,
+      );
+    }
+  });
 
   it("every tool example passes its input schema", () => {
     for (const t of TOOL_DEFS) {
@@ -987,8 +1039,19 @@ describe("GET /skill.md", () => {
     expect(r.headers.get("x-content-type-options")).toBe("nosniff");
     expect(r.headers.get("set-cookie")).toBeNull();
     const etag = r.headers.get("etag");
-    // Spaces off (the default test env), docs on: the no-spaces template's hash with -docs.
-    expect(etag).toBe(skillEtag(E(), undefined, { "docs.enabled": true }));
+    // Spaces off; stored Docs and BUS_HUB remain part of the ETag.
+    // Runtime creation and GA format gates change bytes independently.
+    const base = `"${VERSION}-free-docs-bus-nospaces-${SKILL_HASH_NO_SPACES}"`;
+    expect(etag?.startsWith(`"${VERSION}-free-docs-bus-nospaces-`)).toBe(true);
+    expect(etag).toMatch(/-free-docs-bus-nospaces-[0-9a-f]+"$/);
+    expect(etag).not.toBe(base);
+    const offEnv = E({ FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled=false` });
+    const off = await get(`${APP}/skill.md`, {}, offEnv);
+    expect(off.headers.get("etag")).toBe(
+      skillEtag(offEnv, undefined, await skillRuntimeFlags(offEnv)),
+    );
+    expect(off.headers.get("etag")).not.toBe(etag);
+    expect(await off.text()).toContain("New Docs creation is off");
     const nm = await get(`${APP}/skill.md`, {
       headers: { "if-none-match": etag ?? "" },
     });
@@ -1298,6 +1361,30 @@ describe("core size, short instructions, and on-demand parts (#3169)", () => {
 });
 
 describe("import skill part and MCP resource (#1627)", () => {
+  it.each([false, true])(
+    "keeps Docs rollout out of import guidance and its React %s ETag",
+    async (react) => {
+      const read = (docs: boolean) =>
+        get(
+          `${APP}/skill/import.md`,
+          {},
+          E({
+            FLAG_OVERRIDES: `artifacts.react_runtime=${react},docs.enabled=${docs}`,
+          }),
+        );
+      const on = await read(true);
+      const off = await read(false);
+      expect(on.status).toBe(200);
+      expect(off.status).toBe(200);
+      expect(on.headers.get("etag")).toBe(off.headers.get("etag"));
+      const onText = await on.text();
+      const offText = await off.text();
+      expect(offText).toBe(onText);
+      expect(offText).not.toContain("New Docs creation is off");
+      expect(offText.includes("/_oa/react-v1/")).toBe(react);
+    },
+  );
+
   it("covers past-chat discovery, dedupe skip, private publishing, versions, unreachable fallback and React working pages", async () => {
     const md = await skillPart("import");
     expect(md).toContain("past-chat search");
@@ -1319,6 +1406,78 @@ describe("import skill part and MCP resource (#1627)", () => {
     expect(await skillPart("import", E({ FEATURES: "spaces" }))).toContain(
       "list_spaces",
     );
+  });
+
+  it("v2 teaches sandbox-safe storage, SVG and placeholder rules, anti-truncation and a pre-publish checklist (#4263)", async () => {
+    const md = await skillPart("import");
+    expect(md).toContain("window.openArtifacts.storage");
+    expect(md).toContain("capabilities: { storage: true }");
+    expect(md).toContain("capabilities: { db: true }");
+    expect(md).toContain("SecurityError");
+    expect(md).not.toContain("replace it with `localStorage`");
+    expect(md).not.toMatch(/replace it with `localStorage`/);
+    expect(md).toContain("window.fs.readFile");
+    expect(md).toContain('<input type="file">');
+    expect(md).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(md).toContain("<foreignObject>");
+    expect(md).toContain("/api/placeholder/");
+    expect(md).toContain("blob:");
+    expect(md).toContain("Never publish a partial copy");
+    expect(md).toContain("Before every publish, check");
+    expect(md).not.toContain("\u2014");
+    expect(md).not.toMatch(/<!--\/?if:/);
+  });
+
+  it("flag off: import skill keeps the ESM recipe and never mentions the first-party runtime or chunked upload (#4263)", async () => {
+    const md = await skillPart(
+      "import",
+      E({ FLAG_OVERRIDES: "artifacts.react_runtime=false" }),
+    );
+    expect(md).not.toContain("/_oa/react-v1/");
+    expect(md).not.toContain("importKey: ");
+    expect(md).not.toContain("importKey");
+    expect(md).not.toContain("chunked upload");
+    expect(md).toContain("react/jsx-runtime");
+    expect(md).toContain('data-type="module" data-presets="react,typescript"');
+    expect(md).toContain("openArtifacts.theme");
+    expect(md).toContain("--muted-foreground");
+    expect(md).toContain("esm.sh");
+    expect(await skillPart("import")).toBe(md);
+  });
+
+  it("flag on: import skill teaches the /_oa/react-v1/ wrapper, the pre-bundled libraries, ESM fallbacks and importKey (#4263)", async () => {
+    const e = E({ FLAG_OVERRIDES: "artifacts.react_runtime" });
+    const md = await skillPart("import", e);
+    expect(md).toContain(
+      '<script type="module" src="/_oa/react-v1/boot.js"></script>',
+    );
+    expect(md).toContain('<script type="text/oa-jsx">');
+    for (const lib of [
+      "react-dom/client",
+      "react/jsx-runtime",
+      "lucide-react",
+      "recharts",
+      "clsx",
+      "tailwind-merge",
+      "@/lib/utils",
+      "@/components/ui/<name>",
+      "18.3.1",
+      "d3",
+      "three",
+      "katex",
+    ])
+      expect(md, lib).toContain(lib);
+    expect(md).toContain("importKey");
+    expect(md).toContain("Where `publish_artifact` accepts `importKey`");
+    expect(md).toContain("chunked upload");
+    // TODO(#4425): the library list above mirrors the runtime package at
+    // packages/react-runtime; once that PR lands, derive the list from it.
+    expect(md).not.toContain("@babel/standalone");
+    expect(md).not.toContain("\u2014");
+    expect(md).not.toMatch(/<!--\/?if:/);
+    const r = await get(`${APP}/skill/import.md`, {}, e);
+    const off = await get(`${APP}/skill/import.md`);
+    expect(r.headers.get("etag")).not.toBe(off.headers.get("etag"));
   });
 
   it("registers openartifacts://docs/import on MCP when skill is enabled and hides it when SKILL_MD=off", async () => {
@@ -1380,7 +1539,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const offEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
     });
     const core = await skill(offEnv);
     const files = await skillPart("files", offEnv);
@@ -1414,11 +1573,15 @@ describe("flag-aware format selection & collaboration habits", () => {
   });
 
   it("slides.enabled ON: advertises Native Slides without advertising disabled Docs or Folders, with distinct ETag", async () => {
-    const offEnv = E({ PLAN: "paid", DOCS_PREVIEW: "", FLAG_OVERRIDES: "" });
+    const offEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
+    });
     const slidesEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "slides.enabled",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},slides.enabled`,
     });
     const core = await skill(slidesEnv);
     const files = await skillPart("files", slidesEnv);
@@ -1479,11 +1642,15 @@ describe("flag-aware format selection & collaboration habits", () => {
   });
 
   it("folders.enabled ON: advertises folderId and suggest_folder without advertising disabled Slides or Docs", async () => {
-    const offEnv = E({ PLAN: "paid", DOCS_PREVIEW: "", FLAG_OVERRIDES: "" });
+    const offEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
+    });
     const foldersEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "folders.enabled",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},folders.enabled`,
     });
     const core = await skill(foldersEnv);
     const files = await skillPart("files", foldersEnv);
@@ -1506,12 +1673,12 @@ describe("flag-aware format selection & collaboration habits", () => {
     const docsOnlyEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "docs.enabled",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled`,
     });
     const docsSuggestEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "docs.enabled,docs.suggesting_and_ask_bar",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled,docs.suggesting_and_ask_bar`,
     });
 
     const coreNoSuggest = await skill(docsOnlyEnv);
@@ -1540,7 +1707,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const suggestWithoutDocs = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "docs.suggesting_and_ask_bar",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.suggesting_and_ask_bar`,
     });
     const coreClosed = await skill(suggestWithoutDocs);
     const filesClosed = await skillPart("files", suggestWithoutDocs);
@@ -1556,7 +1723,11 @@ describe("flag-aware format selection & collaboration habits", () => {
     );
     const pat = (await createPat(env, u.userId, "flags")).token;
 
-    const offEnv = E({ PLAN: "paid", DOCS_PREVIEW: "", FLAG_OVERRIDES: "" });
+    const offEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
+    });
     const cOff = await connect(pat, { env: offEnv });
     try {
       const insOff = cOff.getInstructions() ?? "";
@@ -1620,7 +1791,11 @@ describe("flag-aware format selection & collaboration habits", () => {
   });
 
   it("/skill/tools.md gates slides docs, folder tools, and edit_doc suggest: true strictly on their flags", async () => {
-    const offEnv = E({ PLAN: "paid", DOCS_PREVIEW: "", FLAG_OVERRIDES: "" });
+    const offEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
+    });
     const toolsOff = await skillPart("tools", offEnv);
     const offMap = toolSections(toolsOff);
 
@@ -1657,7 +1832,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const slidesEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "slides.enabled",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},slides.enabled`,
     });
     const toolsSlides = await skillPart("tools", slidesEnv);
     const slidesMap = toolSections(toolsSlides);
@@ -1683,7 +1858,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const foldersEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "folders.enabled",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},folders.enabled`,
     });
     const toolsFolders = await skillPart("tools", foldersEnv);
     const foldersMap = toolSections(toolsFolders);
@@ -1709,12 +1884,12 @@ describe("flag-aware format selection & collaboration habits", () => {
     const docsOnlyEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "docs.enabled",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled`,
     });
     const docsSuggestEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "docs.enabled,docs.suggesting_and_ask_bar",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled,docs.suggesting_and_ask_bar`,
     });
     const editOff = toolSections(await skillPart("tools", docsOnlyEnv)).get(
       "edit_doc",
@@ -1845,7 +2020,7 @@ describe("flag-aware format selection & collaboration habits", () => {
       [
         "all-off",
         "",
-        "",
+        GA_SKILL_OFF,
         { docs: false, docSuggest: false, slides: false, folders: false },
       ],
       [

@@ -344,8 +344,19 @@ describe("picking an option on an ask shows at once", () => {
     c.querySelector<HTMLButtonElement>(
       `[data-option="${id}"]`,
     ) as HTMLButtonElement;
+  // comments.ask_cards_v2 is GA; tests asserting the legacy card's copy
+  // ("You picked A", Send, "1 of 2 Ready") pin the kill-switch off.
+  const askCardsV2Off = () =>
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "comments.ask_cards_v2": false };
+        return HttpResponse.json(me);
+      }),
+    );
 
   it("shows the pick immediately before the server answers, then reconciles directly from the POST response", async () => {
+    askCardsV2Off();
     let answer: ReturnType<typeof pick> | undefined;
     let resolvePost!: (res: Response) => void;
     let getCount = 0;
@@ -445,6 +456,7 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("changing a pick renders immediately and rolls back to prior pick with error on failure", async () => {
+    askCardsV2Off();
     let resolvePost!: (res: Response) => void;
     serve(() => ask(pick("b")));
     server.use(
@@ -528,94 +540,8 @@ describe("picking an option on an ask shows at once", () => {
     expect(c.querySelector("[data-weigh-names]")).toBeNull();
   });
 
-  it("sign-off Ready and Not yet render immediately before POST resolves and roll back on error", async () => {
-    let resolvePost!: (res: Response) => void;
-    const me = {
-      kind: "user" as const,
-      id: fixtures.me.user.id,
-      name: "Me",
-      me: true,
-    };
-    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
-    const signoffThread = () =>
-      ask(undefined, {
-        shape: "signoff",
-        signoffState: "waiting",
-        canSignOff: true,
-        to: [me, sam],
-        options: [
-          { id: "ready", label: "Ready" },
-          { id: "not_yet", label: "Not yet" },
-        ],
-        picks: [
-          {
-            by: sam,
-            optionId: "ready",
-            at: "2026-11-12T10:30:00Z",
-            typed: true,
-          },
-        ],
-      });
-    serve(signoffThread);
-    server.use(
-      http.post(
-        answerPath,
-        () =>
-          new Promise<Response>((r) => {
-            resolvePost = r;
-          }),
-      ),
-    );
-    mount(viewerPath(OWNED));
-    const c = await col();
-    const readyBtn = await within(c).findByRole("button", { name: "Ready" });
-    fireEvent.click(readyBtn);
-    // Final signer clicking Ready immediately shows Everyone is Ready before POST resolves.
-    await waitFor(() =>
-      expect(within(c).getByText(/Everyone is Ready/)).toBeInTheDocument(),
-    );
-    expect(within(c).getByText(/2 of 2 Ready/)).toBeInTheDocument();
-    expect(within(c).getByRole("button", { name: "Ready" })).toBeDisabled();
-
-    // Server error rolls back cleanly to 1 of 2 Ready and re-enables Ready.
-    await act(async () => {
-      resolvePost(new HttpResponse(null, { status: 500 }));
-    });
-    expect(await within(c).findByRole("alert")).toHaveTextContent(
-      "Couldn't send your answer. Try again.",
-    );
-    await waitFor(() =>
-      expect(within(c).getByText(/1 of 2 Ready/)).toBeInTheDocument(),
-    );
-    expect(within(c).getByRole("button", { name: "Ready" })).toBeEnabled();
-
-    // Not yet with reason: closes form and shows Split + reason immediately, then rolls back on error.
-    fireEvent.click(within(c).getByRole("button", { name: "Not yet" }));
-    fireEvent.change(within(c).getByLabelText("What needs to change?"), {
-      target: { value: "Fix mobile layout" },
-    });
-    fireEvent.click(within(c).getByRole("button", { name: "Send reason" }));
-    await waitFor(() =>
-      expect(
-        within(c).getByText(/Not yet — Fix mobile layout/),
-      ).toBeInTheDocument(),
-    );
-    expect(within(c).getByText(/Split/)).toBeInTheDocument();
-
-    await act(async () => {
-      resolvePost(new HttpResponse(null, { status: 409 }));
-    });
-    expect(await within(c).findByRole("alert")).toHaveTextContent(
-      "The agent already closed this ask, so it can't be changed.",
-    );
-    expect(within(c).queryByText(/Not yet — Fix mobile layout/)).toBeNull();
-    // Form reopens with the typed reason preserved.
-    expect(within(c).getByLabelText("What needs to change?")).toHaveValue(
-      "Fix mobile layout",
-    );
-  });
-
   it("own-words answer renders green decided box immediately and rolls back on error", async () => {
+    askCardsV2Off();
     let resolvePost!: (res: Response) => void;
     serve(() => ask());
     server.use(
@@ -661,6 +587,7 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("rapid pick changes keep the newest pick and never corrupt rollback with stale responses", async () => {
+    askCardsV2Off();
     const pending: Array<(res: Response) => void> = [];
     let currentAnswer: ReturnType<typeof pick> | undefined;
     server.use(
@@ -863,6 +790,7 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("a 409 shows the answer the server has, not ours", async () => {
+    askCardsV2Off();
     let answer: ReturnType<typeof pick> | undefined;
     serve(() => ask(answer));
     server.use(
@@ -1477,7 +1405,7 @@ describe("picking an option on an ask shows at once", () => {
     expect(rolledLive?.ask.answer?.optionId).toBe("a");
   });
 
-  it("updates Decisions accurately for sign-off Not yet + reason, partial Ready, and weigh-ins with Decisions GET blocked", async () => {
+  it("updates Decisions accurately for weigh-ins with Decisions GET blocked", async () => {
     const qc = new QueryClient();
     qc.invalidateQueries = vi.fn(() => Promise.resolve());
     qc.setQueryData(qk.me, fixtures.me);
@@ -1489,19 +1417,6 @@ describe("picking an option on an ask shows at once", () => {
     };
     const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
 
-    const signoffAsk: NonNullable<Comment["ask"]> = {
-      shape: "signoff",
-      signoffState: "waiting",
-      canSignOff: true,
-      question: "Ready to ship?",
-      options: [
-        { id: "ready", label: "Ready" },
-        { id: "not_yet", label: "Not yet" },
-      ],
-      to: [me, sam],
-      picks: [],
-      closed: false,
-    };
     const weighAsk: NonNullable<Comment["ask"]> = {
       role: "weigh",
       decider: sam,
@@ -1514,16 +1429,6 @@ describe("picking an option on an ask shows at once", () => {
       picks: [],
       closed: false,
     };
-    const signoffThread: CommentThread = {
-      ...note("t-so", [
-        {
-          ...mine("c-so", "Ready to ship?"),
-          author: { kind: "agent", id: "u1", name: "OA Product", me: false },
-          can: { edit: false, delete: false },
-          ask: signoffAsk,
-        },
-      ]),
-    };
     const weighThread: CommentThread = {
       ...note("t-w", [
         {
@@ -1534,22 +1439,9 @@ describe("picking an option on an ask shows at once", () => {
         },
       ]),
     };
-    qc.setQueryData(commentsKey(OWNED), list([signoffThread, weighThread]));
+    qc.setQueryData(commentsKey(OWNED), list([weighThread]));
     qc.setQueryData<DecisionsList>(decisionsKey, {
       items: [
-        {
-          id: "ask:c-so",
-          status: "open",
-          artifact: { id: OWNED, title: "Landing page" },
-          threadId: "t-so",
-          commentId: "c-so",
-          question: "Ready to ship?",
-          answer: null,
-          actor: { kind: "agent", id: "u1", name: "OA Product", me: false },
-          decidedByMe: false,
-          at: "2026-11-12T10:00:00Z",
-          href: `/a/${OWNED}?thread=t-so`,
-        },
         {
           id: "ask:c-w",
           status: "open",
@@ -1566,16 +1458,8 @@ describe("picking an option on an ask shows at once", () => {
       ],
     });
 
-    const pendingSignoff: Array<(res: Response) => void> = [];
     const pendingWeigh: Array<(res: Response) => void> = [];
     server.use(
-      http.post(
-        `*${R.commentAnswer(OWNED, "t-so", "c-so")}`,
-        () =>
-          new Promise<Response>((r) => {
-            pendingSignoff.push(r);
-          }),
-      ),
       http.post(
         `*${R.commentAnswer(OWNED, "t-w", "c-w")}`,
         () =>
@@ -1590,102 +1474,7 @@ describe("picking an option on an ask shows at once", () => {
       ),
     });
 
-    // 1. Sign-off "Not yet" with reason -> Decisions updates immediately and on settlement.
-    act(() => {
-      result.current.mutate({
-        thread: "t-so",
-        comment: "c-so",
-        optionId: "not_yet",
-        reason: "Fix mobile layout",
-      });
-    });
-    await waitFor(() => expect(pendingSignoff).toHaveLength(1));
-    expect(
-      qc
-        .getQueryData<DecisionsList>(decisionsKey)
-        ?.items.find((i) => i.commentId === "c-so"),
-    ).toMatchObject({
-      status: "decided",
-      answer: "Not yet — Fix mobile layout",
-      decidedByMe: true,
-    });
-    const settledNotYet: Comment = {
-      ...(signoffThread.comments[0] as Comment),
-      ask: {
-        ...signoffAsk,
-        signoffState: "waiting",
-        picks: [
-          {
-            by: me,
-            optionId: "not_yet",
-            reason: "Fix mobile layout",
-            at: "2026-11-12T11:00:00Z",
-            typed: true,
-          },
-        ],
-      },
-    };
-    await act(async () => {
-      pendingSignoff[0]?.(HttpResponse.json(settledNotYet));
-    });
-    await waitFor(() =>
-      expect(
-        qc
-          .getQueryData<DecisionsList>(decisionsKey)
-          ?.items.find((i) => i.commentId === "c-so")?.at,
-      ).toBe("2026-11-12T11:00:00Z"),
-    );
-    expect(
-      qc
-        .getQueryData<DecisionsList>(decisionsKey)
-        ?.items.find((i) => i.commentId === "c-so"),
-    ).toMatchObject({
-      status: "decided",
-      answer: "Not yet — Fix mobile layout",
-      decidedByMe: true,
-    });
-
-    // 2. Partial sign-off "Ready" (other signer still pending) -> Decisions updates to "Ready".
-    act(() => {
-      result.current.mutate({
-        thread: "t-so",
-        comment: "c-so",
-        optionId: "ready",
-      });
-    });
-    await waitFor(() => expect(pendingSignoff).toHaveLength(2));
-    const settledReady: Comment = {
-      ...(signoffThread.comments[0] as Comment),
-      ask: {
-        ...signoffAsk,
-        signoffState: "waiting",
-        picks: [
-          {
-            by: me,
-            optionId: "ready",
-            at: "2026-11-12T11:05:00Z",
-            typed: true,
-          },
-        ],
-      },
-    };
-    await act(async () => {
-      pendingSignoff[1]?.(HttpResponse.json(settledReady));
-    });
-    await waitFor(() =>
-      expect(
-        qc
-          .getQueryData<DecisionsList>(decisionsKey)
-          ?.items.find((i) => i.commentId === "c-so"),
-      ).toMatchObject({
-        status: "decided",
-        answer: "Ready",
-        decidedByMe: true,
-        at: "2026-11-12T11:05:00Z",
-      }),
-    );
-
-    // 3. Weigh-in removes the open Decisions entry (matching server indexWeighed) and restores it on error.
+    // Weigh-in removes the open Decisions entry (matching server indexWeighed) and restores it on error.
     act(() => {
       result.current.mutate({
         thread: "t-w",

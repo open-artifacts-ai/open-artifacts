@@ -8,10 +8,12 @@ import type { Anchor } from "../anchor.js";
 import {
   AnswerBodySchema,
   type ArtifactAgent,
+  ASK_RETRACT_MS,
   anchorInputSchema,
   type Comment,
   type CommentAuthor,
   type CommentThread,
+  isImmediateAsk,
   ReplyBodySchema,
   type ThreadAgent,
 } from "../comments.js";
@@ -131,6 +133,7 @@ const THREAD_AGENTS: ThreadAgent[] = [
 type Deps = {
   artifacts: ArtifactSummary[];
   me: {
+    flags?: { "asks.undo_send"?: boolean };
     user: { id: string; name: string | null; email: string };
   };
   err: (code: ErrorCode, message: string) => Response;
@@ -2320,6 +2323,37 @@ export function createCommentMock({
       if (!art(params.id)) return err("not_found", "Not found");
       return HttpResponse.json(MOCK_AGENTS);
     }),
+    http.delete(answer, ({ params, request }) => {
+      if (!me.flags?.["asks.undo_send"]) return err("not_found", "Not found");
+      const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
+      if (bad) return bad;
+      const c = list(String(params.id))
+        .find((t) => t.id === params.tid)
+        ?.comments.find((x) => x.id === params.cid);
+      if (!c?.ask) return err("not_found", "Not found");
+      const a = c.ask;
+      const mine = a.answer ?? a.picks?.find((p) => p.by.me);
+      if (!mine?.by.me || !mine.typed)
+        return err("forbidden", "Only the person who picked can unsend.");
+      if (
+        a.closed ||
+        a.withdrawn ||
+        a.replacedBy ||
+        a.confirm ||
+        isImmediateAsk(a) ||
+        a.options.some((o) => o.action) ||
+        new URL(request.url).searchParams.get("at") !== mine.at
+      )
+        return err("conflict", "Cannot unsend");
+      if (Date.now() - Date.parse(mine.at) > ASK_RETRACT_MS)
+        return err("retract_window_expired", "Too late to unsend");
+      a.answer = undefined;
+      a.answerDelivery = undefined;
+      a.canAddToAnswer = undefined;
+      a.picks = a.picks?.filter((p) => !p.by.me);
+      emit(String(params.id), open(String(params.id)));
+      return HttpResponse.json(c);
+    }),
     http.post(answer, async ({ params, request }) => {
       const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
       if (bad) return bad;
@@ -2333,6 +2367,26 @@ export function createCommentMock({
       const j = AnswerBodySchema.safeParse(
         await request.json().catch(() => null),
       );
+      if (j.success && j.data.addToAnswer && j.data.ownWords) {
+        const a = c.ask;
+        if (!a.canAddToAnswer || a.answer?.at !== j.data.addToAnswer)
+          return err("conflict", "This answer changed");
+        const prior = a.answer;
+        a.answer = {
+          ...prior,
+          yes: false,
+          at: iso(),
+          startedFromOptionId: prior.startedFromOptionId ?? prior.optionId,
+          optionId: undefined,
+          ownWords: {
+            text: [prior.ownWords?.text, j.data.ownWords.text]
+              .filter(Boolean)
+              .join("\n"),
+          },
+        };
+        emit(String(params.id), open(String(params.id)));
+        return HttpResponse.json(c);
+      }
       if (!j.success || !c.ask.options.some((o) => o.id === j.data.optionId))
         return err("bad_request", "Unknown option");
       // #2864: no ask needs a passkey; a typed pick is the answer.
@@ -2370,7 +2424,16 @@ export function createCommentMock({
       }
       // #2381: a weigh-in is kept beside the decision, never the decision.
       c.ask.picks = [...(c.ask.picks ?? []).filter((p) => !p.by.me), pick];
-      if (c.ask.role !== "weigh") c.ask.answer = { ...pick, yes: c.author.me };
+      if (c.ask.role !== "weigh") {
+        c.ask.answer = { ...pick, yes: c.author.me };
+        if (
+          me.flags?.["asks.undo_send"] &&
+          !isImmediateAsk(c.ask) &&
+          !c.ask.confirm &&
+          !c.ask.options.some((o) => o.action)
+        )
+          c.ask.canAddToAnswer = true;
+      }
       emit(String(params.id), open(String(params.id)));
       return HttpResponse.json(c);
     }),
@@ -2449,6 +2512,21 @@ export function createCommentMock({
         return HttpResponse.json(c);
       },
     ),
+    http.post(`${A}/:tid/comments/:cid/withdraw`, async ({ params }) => {
+      const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
+      if (bad) return bad;
+      const t = list(String(params.id)).find((x) => x.id === params.tid);
+      const c = t?.comments.find((x) => x.id === params.cid);
+      if (!c?.ask) return err("not_found", "Not found");
+      if (!c.author.me)
+        return err("forbidden", "Only the person who asked can withdraw it");
+      if (c.ask.answer) return err("conflict", "That ask is answered");
+      if (c.ask.withdrawn) return HttpResponse.json(c);
+      c.ask.withdrawn = { at: iso() };
+      c.ask.closed = true;
+      emit(String(params.id), open(String(params.id)));
+      return HttpResponse.json(c);
+    }),
     http.get(base, async ({ params, request }) => {
       await delay(0);
       const bad = guard(params.id);

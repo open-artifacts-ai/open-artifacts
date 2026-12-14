@@ -7,6 +7,8 @@ import {
   InboxSearchGroupSchema,
   type InboxSearchScope,
   InboxSearchScopeSchema,
+  type InboxSearchSort,
+  InboxSearchSortSchema,
   parseInboxQuery,
 } from "@oa/shared";
 import type { InboxTab } from "./InboxPage";
@@ -16,6 +18,7 @@ export type InboxUrlSearch = {
   q?: string;
   scope?: InboxSearchScope;
   group?: InboxSearchGroup;
+  sort?: InboxSearchSort;
   page?: number;
 };
 
@@ -23,19 +26,18 @@ export type InboxSearchState = {
   q: string;
   scope: InboxSearchScope;
   group: InboxSearchGroup;
+  sort: InboxSearchSort;
   page: number;
 };
 
 export type InboxViewDef = {
   id: Extract<InboxSearchScope, "needs_you" | "updates">;
   label: string;
-  legacyTab: Extract<InboxTab, "needs-you" | "updates">;
 };
 
-/** Flat Inbox v2/v3 tabs: Needs you & Updates only (Decisions stays once in AppLayout sidebar). */
 export const INBOX_VIEWS: readonly InboxViewDef[] = [
-  { id: "needs_you", label: "Needs you", legacyTab: "needs-you" },
-  { id: "updates", label: "Updates", legacyTab: "updates" },
+  { id: "needs_you", label: "Needs you" },
+  { id: "updates", label: "Updates" },
 ] as const;
 
 export type InboxPresetDef = {
@@ -68,22 +70,56 @@ export const INBOX_PRESETS: readonly InboxPresetDef[] = [
     scope: "needs_you",
   },
   {
-    id: "mentions",
-    label: "Mentions",
-    query: "type:mention",
-    scope: "all",
-  },
-  {
     id: "snoozed",
     label: "Snoozed",
     query: "is:snoozed",
     scope: "needs_you",
   },
+  { id: "unread", label: "Unread", query: "is:unread", scope: "updates" },
+  {
+    id: "mentions",
+    label: "Mentions",
+    query: "type:mention",
+    scope: "updates",
+  },
+  { id: "replies", label: "Replies", query: "type:reply", scope: "updates" },
 ] as const;
+
+// Mentions and replies only live in Updates. Use positive qualifiers so
+// negated filters and quoted text leave the selected tab alone.
+export function scopeForQuery(
+  scope: InboxSearchScope,
+  q: string,
+): InboxSearchScope {
+  if (scope !== "needs_you") return scope;
+  const { type, is } = parseInboxQuery(q).filters;
+  if (isHistoryFilter(is)) return scope;
+  return type.includes("mention") || type.includes("reply") ? "updates" : scope;
+}
+
+// Keep the user's text and independent filters when changing tabs.
+export function queryForTab(raw: string) {
+  const tokens = parseInboxQuery(raw).tokens.filter(
+    (t) =>
+      t.kind !== "qualifier" ||
+      ![
+        "is:open",
+        "is:decided",
+        "is:changed",
+        "is:approval",
+        "is:snoozed",
+        "is:unread",
+        "type:mention",
+        "type:reply",
+        "type:ask",
+        "agent:live",
+      ].includes(`${t.qualifier}:${t.value.toLowerCase()}`),
+  );
+  return formatInboxQuery({ tokens });
+}
 
 export function tabToScope(tab?: InboxTab): InboxSearchScope {
   if (tab === "updates") return "updates";
-  if (tab === "decisions") return "decisions";
   return "needs_you";
 }
 
@@ -107,19 +143,24 @@ export function resolveInboxSearchState(
   const group: InboxSearchGroup = groupParsed.success
     ? groupParsed.data
     : "date";
+  const sortParsed = InboxSearchSortSchema.safeParse(search.sort);
+  const sort: InboxSearchSort = sortParsed.success ? sortParsed.data : "newest";
   const page = normalizePageParam(search.page) ?? 1;
   const q = typeof search.q === "string" ? search.q : "";
-  return { q, scope, group, page };
+  return { q, scope: scopeForQuery(scope, q), group, sort, page };
 }
 
 export function toInboxUrlSearch(
-  state: InboxSearchState,
+  state: Omit<InboxSearchState, "sort"> & { sort?: InboxSearchSort },
 ): Record<string, string | number> {
   const out: Record<string, string | number> = {};
   const trimmedQ = state.q.trim();
   if (trimmedQ) out.q = trimmedQ;
-  if (state.scope !== "needs_you") out.scope = state.scope;
+  if (state.scope !== "needs_you") {
+    out.scope = state.scope;
+  }
   if (state.group !== "date") out.group = state.group;
+  if (state.sort && state.sort !== "newest") out.sort = state.sort;
   if (state.page > 1) out.page = state.page;
   return out;
 }
@@ -329,6 +370,7 @@ export type AutocompleteContext =
         | "agent"
         | "page"
         | "folder"
+        | "project"
         | "updated"
         | "before"
         | "after";
@@ -345,6 +387,7 @@ const QUALIFIER_ALIAS_MAP: Record<
   | "agent"
   | "page"
   | "folder"
+  | "project"
   | "updated"
   | "before"
   | "after"
@@ -358,6 +401,10 @@ const QUALIFIER_ALIAS_MAP: Record<
   page: "page",
   artifact: "page",
   folder: "folder",
+  project: "project",
+  ns: "project",
+  namespace: "project",
+  repo: "project",
   updated: "updated",
   before: "before",
   after: "after",
@@ -417,7 +464,10 @@ export function getAutocompleteContext(
       if (val.startsWith('"') || val.startsWith("'")) val = val.slice(1);
       if (val.endsWith('"') || val.endsWith("'")) val = val.slice(0, -1);
       const facetKind: InboxFacetKind | null =
-        mapped === "page" || mapped === "folder" || mapped === "from"
+        mapped === "page" ||
+        mapped === "folder" ||
+        mapped === "from" ||
+        mapped === "project"
           ? mapped
           : null;
       return {
@@ -471,6 +521,7 @@ const QUALIFIER_KEY_SPECS: readonly {
     description: "Folder name or none",
     requiresFolders: true,
   },
+  { key: "project:", description: "Project / namespace" },
   { key: "updated:", description: "Time window (24h, 7d, today…)" },
   { key: "-", description: "Exclude a qualifier or word" },
 ];
@@ -489,12 +540,12 @@ const QUICK_FILTER_SPECS: readonly {
 
 const STATIC_VALUES: Readonly<Record<string, readonly StaticSpec[]>> = {
   is: [
+    { value: "decided", description: "Settled decisions" },
+    { value: "changed", description: "Changed decisions" },
     { value: "open", description: "Open items waiting on you" },
     { value: "unread", description: "Unread items" },
     { value: "approval", description: "Approval & gate asks" },
     { value: "waiting", description: "Blocked agents waiting" },
-    { value: "decided", description: "Settled decisions" },
-    { value: "changed", description: "Changed decisions" },
     { value: "snoozed", description: "Snoozed for later" },
   ],
   type: [
@@ -534,6 +585,7 @@ const STATIC_VALUES: Readonly<Record<string, readonly StaticSpec[]>> = {
     { value: "me", description: "Items from you" },
   ],
   folder: [{ value: "none", description: "Pages without a folder" }],
+  project: [],
 };
 
 export function getStaticSuggestions(
@@ -708,4 +760,55 @@ export function writePinnedSavedFilterIds(
   } catch {
     // Ignore restricted/quota storage failures cleanly.
   }
+}
+
+/** Split a chip label such as `page:"Q4 Roadmap"` into its key and value parts. */
+export function chipParts(label: string): { key: string; value: string } {
+  const colon = label.indexOf(":");
+  if (colon <= 0) return { key: "", value: label };
+  return { key: label.slice(0, colon), value: label.slice(colon + 1) };
+}
+
+// Keep the source tab in the URL. Only the API request spans both tabs.
+export function isDecisionSearch(q: string): boolean {
+  return isHistoryFilter(parseInboxQuery(q).filters.is);
+}
+
+function isHistoryFilter(is: readonly string[]): boolean {
+  return is.includes("decided") || is.includes("changed");
+}
+
+// Both legacy entry points search past decisions. Rebuild from parsed tokens
+// so quoted prose and negated filters aren't mistaken for status qualifiers.
+export function legacyDecisionsSearch(
+  raw: Record<string, unknown>,
+): InboxUrlSearch {
+  const { tokens, filters } = parseInboxQuery(
+    typeof raw.q === "string" ? raw.q : "",
+  );
+  const rest = formatInboxQuery({
+    tokens: tokens.filter(
+      (t) =>
+        t.kind !== "qualifier" ||
+        t.qualifier !== "is" ||
+        t.negated ||
+        !["open", "decided"].includes(t.value.toLowerCase()),
+    ),
+  });
+  const changed = raw.filter === "changed" && !filters.is.includes("changed");
+  const page =
+    typeof raw.page === "string" ? raw.page.trim().slice(0, 200) : "";
+  return {
+    q: [
+      "is:decided",
+      changed && "is:changed",
+      rest,
+      page &&
+        !/^\d+$/.test(page) &&
+        !filters.page.includes(page) &&
+        formatQualifierToken("page", page),
+    ]
+      .filter(Boolean)
+      .join(" "),
+  };
 }

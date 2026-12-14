@@ -247,8 +247,9 @@ describe("agentCatalog pure helpers (#4163)", () => {
   });
 });
 
-describe("Library header v2 flag OFF (fail closed)", () => {
+describe("Library header v2 flag OFF (kill-switch, fail closed)", () => {
   it("preserves legacy Library header, stacked filters, and fires zero v2 queries", async () => {
+    withHeaderV2({ "library.header_v2": false });
     mount("/");
     // Wait for /me to resolve (legacy Who can see & tabs mount after /me loads).
     expect(
@@ -316,7 +317,7 @@ describe("Library header v2 flag ON (#4163)", () => {
     ).toBeVisible();
     expect(within(tablist).queryByRole("tab", { name: "Team" })).toBeNull();
 
-    // No active filter chips or count badge initially.
+    // #4391: Zero extra pill row below toolbar — no chip strip in DOM, no count badge initially.
     expect(document.querySelector("[data-active-filter-chips]")).toBeNull();
     expect(document.querySelector("[data-filter-count]")).toBeNull();
 
@@ -380,7 +381,7 @@ describe("Library header v2 flag ON (#4163)", () => {
     expect(within(pop).getByRole("button", { name: "Team" })).toBeVisible();
   });
 
-  it("syncs Filter popover selections (Format, Visibility, Needs your answer) to URL & active chips", async () => {
+  it("syncs Filter popover selections to URL & active pills inside popover (#4391 zero-row)", async () => {
     withHeaderV2();
     const router = mount("/");
     const firstTitle = arts[0]?.title ?? "";
@@ -389,31 +390,46 @@ describe("Library header v2 flag ON (#4163)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
     const pop = await screen.findByLabelText("Filter Library");
 
-    // Pick HTML format + Only me visibility + Needs your answer toggle.
+    // Pick HTML format + Only me visibility + Needs my answer toggle.
     fireEvent.click(within(pop).getByRole("button", { name: "HTML" }));
     fireEvent.click(within(pop).getByRole("button", { name: "Only me" }));
-    fireEvent.click(within(pop).getByLabelText(/Needs your answer/));
+    fireEvent.click(
+      within(pop).getByRole("button", { name: /Needs my answer/ }),
+    );
 
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({
         format: "html",
         audience: "only_me",
-        filter: "needs_answer",
+        asks: "for_me",
       });
     });
 
-    // Badge shows 3 active filters; chip strip renders all 3 removable chips + Clear all.
+    // Badge shows 3 active filters on the Filter button.
     expect(document.querySelector("[data-filter-count]")?.textContent).toBe(
       "3",
     );
-    const strip = screen.getByRole("region", { name: "Active filters" });
-    expect(strip).toHaveTextContent("Format: HTML");
-    expect(strip).toHaveTextContent("Visibility: Only me");
-    expect(strip).toHaveTextContent("Needs your answer");
 
-    // Remove individual chip -> URL updates immediately.
+    // #4391: Zero extra pill row below toolbar — no [data-active-filter-chips] in the DOM.
+    expect(document.querySelector("[data-active-filter-chips]")).toBeNull();
+
+    // Active pills render INSIDE the popover with individual remove buttons.
+    const pills = pop.querySelector("[data-popover-active-filters]");
+    expect(pills).not.toBeNull();
+    expect(pills).toHaveTextContent("Format: HTML");
+    expect(pills).toHaveTextContent("Visibility: Only me");
+    expect(pills).toHaveTextContent("Needs my answer");
+
+    // Popover header shows "Filters (3)" and "Clear all" button.
+    const head = pop.querySelector("[data-filter-popover-head]");
+    expect(head).not.toBeNull();
+    expect(head).toHaveTextContent("Filters (3)");
+    const clearAll = within(pop).getByRole("button", { name: "Clear all" });
+    expect(clearAll).not.toBeDisabled();
+
+    // Remove individual pill inside popover -> URL updates immediately.
     fireEvent.click(
-      within(strip).getByRole("button", { name: "Remove Format: HTML" }),
+      within(pop).getByRole("button", { name: "Remove Format: HTML" }),
     );
     await waitFor(() => {
       expect(router.state.location.search).not.toHaveProperty("format");
@@ -422,14 +438,17 @@ describe("Library header v2 flag ON (#4163)", () => {
       );
     });
 
-    // Clear all removes remaining chips and badge.
-    fireEvent.click(within(strip).getByRole("button", { name: "Clear all" }));
+    // Clear all inside popover removes remaining filters and badge.
+    fireEvent.click(clearAll);
     await waitFor(() => {
-      expect(document.querySelector("[data-active-filter-chips]")).toBeNull();
       expect(document.querySelector("[data-filter-count]")).toBeNull();
       expect(router.state.location.search).not.toHaveProperty("audience");
-      expect(router.state.location.search).not.toHaveProperty("filter");
+      expect(router.state.location.search).not.toHaveProperty("asks");
     });
+
+    // Popover header "Clear all" is disabled when no filters active.
+    const clearAllAfter = pop.querySelector("[data-clear-all]");
+    expect(clearAllAfter).toHaveAttribute("disabled");
   });
 
   it("renders unified Agent picker with harness logos, role/session names, and live search", async () => {
@@ -478,14 +497,13 @@ describe("Library header v2 flag ON (#4163)", () => {
     expect(within(pop).getByText("OA Code")).toBeVisible();
     expect(within(pop).queryByText("Design")).toBeNull();
 
-    // Selecting an agent syncs ?agent= to URL and renders active chip.
+    // Selecting an agent syncs ?agent= to URL and renders active pill inside popover.
     fireEvent.click(within(pop).getByRole("button", { name: /OA Code/ }));
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({ agent: "OA Code" });
     });
-    expect(
-      screen.getByRole("region", { name: "Active filters" }),
-    ).toHaveTextContent("Agent: OA Code");
+    const agentPills = pop.querySelector("[data-popover-active-filters]");
+    expect(agentPills).toHaveTextContent("Agent: OA Code");
 
     // Searching with zero matches shows clean empty message.
     fireEvent.change(search, { target: { value: "zzznomatch" } });

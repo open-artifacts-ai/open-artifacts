@@ -12,7 +12,6 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  watch,
   writeFileSync,
 } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
@@ -25,7 +24,7 @@ import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
 import { jsoncValue } from "@oa/bus-adapter-mcp-json";
 import { saveInstance } from "@oa/bus-daemon";
 import { build } from "esbuild";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parse } from "../src/index.ts";
 import {
   type AdapterDeps,
@@ -67,18 +66,27 @@ function setup(opts: { env?: Record<string, string>; busHome?: string } = {}) {
   };
 }
 
-function ownershipProcess(...args: string[]) {
-  return spawn(
-    process.execPath,
-    [
-      fileURLToPath(
-        new URL("../node_modules/jiti/lib/jiti-cli.mjs", import.meta.url),
-      ),
+// Compile once before taking the lock. Both contenders start in Node without
+// racing two cold TypeScript loaders against the test timeout.
+async function buildOwnershipProcess(home: string) {
+  const outfile = join(home, "agy-ownership.mjs");
+  await build({
+    entryPoints: [
       fileURLToPath(new URL("./fixtures/agy-ownership.ts", import.meta.url)),
-      ...args,
     ],
-    { stdio: ["ignore", "ignore", "inherit"] },
-  );
+    outfile,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    mainFields: ["module", "main"],
+    banner: {
+      js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+    },
+  });
+  return (busHome: string) =>
+    spawn(process.execPath, [outfile, home, busHome], {
+      stdio: ["ignore", "ignore", "inherit"],
+    });
 }
 
 const put = (path: string, text: string) => {
@@ -293,44 +301,40 @@ describe("Antigravity pages entry (agy S5)", () => {
     const second = join(h, "second-bus");
     await installAdapters(deps);
     await installAdapters({ ...deps, busHome: second });
+    const ownershipProcess = await buildOwnershipProcess(h);
     const children: ReturnType<typeof spawn>[] = [];
     const done: Promise<void>[] = [];
     try {
       await withAgyConfigLock(h, async () => {
-        const watcher = watch(h);
-        try {
-          const queued = new Promise<void>((resolve, reject) => {
-            watcher.once("error", reject);
-            watcher.on("change", () => {
-              if (
-                readdirSync(h).filter((f) =>
-                  f.startsWith(".oa-bus-agy-ticket."),
-                ).length === 3
-              )
-                resolve();
-            });
-          });
-          for (const bus of [join(h, ".oa-bus"), second]) {
-            const child = ownershipProcess(h, bus);
-            children.push(child);
-            done.push(
-              once(child, "exit").then(([code]) => {
-                expect(code).toBe(0);
-              }),
-            );
-          }
-          // An early exit means an uninstall bypassed the held lock.
-          await Promise.race([
-            queued,
-            ...done.map((p) =>
-              p.then(() => {
-                throw Error("uninstall escaped the config lock");
-              }),
-            ),
-          ]);
-        } finally {
-          watcher.close();
+        for (const bus of [join(h, ".oa-bus"), second]) {
+          const child = ownershipProcess(bus);
+          children.push(child);
+          done.push(
+            once(child, "exit").then(([code]) => {
+              expect(code).toBe(0);
+            }),
+          );
         }
+        // The parent holds its ticket until both children queue. Check that
+        // state directly, even where directory watches are unavailable.
+        const queued = vi.waitFor(
+          () => {
+            const tickets = readdirSync(h).filter((f) =>
+              f.startsWith(".oa-bus-agy-ticket."),
+            );
+            expect(tickets).toHaveLength(3);
+          },
+          { timeout: 15_000 },
+        );
+        // An early exit means an uninstall bypassed the held lock.
+        await Promise.race([
+          queued,
+          ...done.map((p) =>
+            p.then(() => {
+              throw Error("uninstall escaped the config lock");
+            }),
+          ),
+        ]);
       });
       await Promise.all(done);
       expect(existsSync(file) ? entry(read(file)) : undefined).toBeUndefined();

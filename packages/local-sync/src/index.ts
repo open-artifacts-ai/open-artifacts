@@ -15,6 +15,7 @@ export {
   type SyncDecision,
   writeConflictCopySafe,
 } from "./conflict-policy.ts";
+export { diskIdentity } from "./path-utils.ts";
 export {
   createHttpRemoteSyncClient,
   DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
@@ -27,6 +28,7 @@ export {
   DEFAULT_MAX_SCAN_DEPTH,
   DEFAULT_MAX_SCAN_ENTRIES,
   DEFAULT_MAX_SKIPPED,
+  describeSkip,
   type FolderScanResult,
   isWindowsReservedName,
   LocalSafetyError,
@@ -41,14 +43,17 @@ export {
 } from "./safety.ts";
 export {
   type AddFolderInput,
+  type FolderArtifact,
   openSyncStateStore,
   type SyncedFileRecord,
   type SyncedFileState,
   type SyncedFolderRecord,
+  type SyncPrompt,
   type SyncStateStore,
 } from "./state-store.ts";
 export {
   createFolderSyncEngine,
+  FOLDER_UNAVAILABLE,
   type FolderSyncEngine,
   type FolderSyncEngineOptions,
   type FolderSyncPassResult,

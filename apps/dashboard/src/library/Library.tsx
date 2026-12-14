@@ -42,6 +42,8 @@ import {
   useCanSetUpAgent,
 } from "../settings/AgentSetupCard";
 import { copyText } from "../settings/ui";
+import { PendingBadge, Shared } from "../sharing/Shared";
+import { useIncoming } from "../sharing/useIncoming";
 import { sharedSpaceName } from "../spaces/label";
 import { useUploadSpace } from "../spaces/SpacePicker";
 import { isHostedSolo } from "../spaces/solo";
@@ -55,19 +57,25 @@ import {
   isMultiMemberWorkspace,
   type LibrarySort,
 } from "./agentCatalog";
+import { BrowseExamplesGallery } from "./BrowseExamplesGallery";
 import { folderCanForSpace } from "./ContextMenu";
 import { CreateArtifactMenu } from "./CreateArtifactMenu";
 import { Filters } from "./Filters";
 import { FirstSetupAsk } from "./FirstSetupAsk";
 import { GetStarted } from "./GetStarted";
+import { InspirationShelf } from "./InspirationShelf";
+import { InviteStrip } from "./InviteStrip";
 import { LibraryIcon } from "./icons";
+import { LibraryCreationCluster } from "./LibraryCreationCluster";
 import {
   LibraryEmptyMatchV2,
   LibraryErrorV2,
+  LibraryOrganizedEmpty,
   LibraryToolbarV2,
 } from "./LibraryHeaderV2";
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
+import { NeedsMyAnswerEmpty, needsCount, readAsksParam } from "./NeedsMyAnswer";
 import { NewDesign } from "./NewDesign";
 import { DocsGate, NewDocButton, useCanCreate, useGate } from "./NewDoc";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
@@ -187,13 +195,25 @@ export function Library({ scope }: { scope: Scope }) {
     audience?: AudienceFilter;
     view?: LibraryView;
     sort?: LibrarySort;
+    asks?: string;
     filter?: string;
   };
   const designEnabled = useFlag("design.enabled");
   const format = s.format === "design" && !designEnabled ? undefined : s.format;
   const headerV2 = useFlag("library.header_v2");
-  // The root route passes unvalidated params through: a stale filter value is none.
-  const filter = s.filter === "needs_answer" ? s.filter : undefined;
+  const inspirationEnabled = useFlag("onboarding.inspiration_v1");
+  const [galleryOpen, setGalleryOpen] = useState(false);
+
+  useEffect(() => {
+    if (!inspirationEnabled) return;
+    const handler = () => setGalleryOpen(true);
+    document.addEventListener("oa-open-browse-examples", handler);
+    return () =>
+      document.removeEventListener("oa-open-browse-examples", handler);
+  }, [inspirationEnabled]);
+  // The root route passes unvalidated params through: a stale filter value is
+  // none. #4339: ?asks=for_me (the older ?filter=needs_answer reads as it).
+  const asks = readAsksParam(s);
   const audienceParsed = AudienceFilterSchema.safeParse(s.audience);
   const audience = audienceParsed.success ? audienceParsed.data : undefined;
   const sort: LibrarySort =
@@ -215,14 +235,26 @@ export function Library({ scope }: { scope: Scope }) {
       search: (prev: Record<string, unknown>) => ({ ...prev, ...patch }),
     } as never);
 
+  const foldersEnabled = useFlag("folders.enabled");
+  const filtered = Boolean(format || agent || agentVia || asks || audience);
+  const guest = me.status === "authed" && me.me.user.role === "guest";
+  // #4372: the unfiltered Library root (the views that draw the Folders strip)
+  // lists only unfiled pages; a filter, Shared with me, Team, a guest's home
+  // and Search stay cross-folder.
+  const unfiled =
+    foldersEnabled &&
+    !filtered &&
+    !guest &&
+    (scope === "all" || scope === "mine");
   const q = useLibraryQuery({
     scope,
+    unfiled: unfiled || undefined,
     format,
     agent,
     agentVia,
     space: space?.id,
     audience,
-    filter,
+    asks,
     sort: headerV2 && sort !== "updated" ? sort : undefined,
   });
   // A space-scoped 404: the caller's role in it is gone (or the space is), and
@@ -285,8 +317,11 @@ export function Library({ scope }: { scope: Scope }) {
   }
   const agents = [...seenAgents.current].sort();
   const authedMe = me.status === "authed" ? me.me : null;
-  const guest = authedMe?.user.role === "guest";
   const meId = authedMe?.user.id;
+  const incoming = useIncoming(
+    !space && !filtered && scope === "shared" ? authedMe : null,
+    "library",
+  );
   const org = authedMe?.instance.name ?? "";
   // #4163: Q2 multi-member workspace check + unified Agent catalog (ONLY when flag is on).
   const workspaceTier =
@@ -347,8 +382,11 @@ export function Library({ scope }: { scope: Scope }) {
       agent: undefined,
       agentVia: undefined,
       audience: undefined,
+      asks: undefined,
       filter: undefined,
     });
+  const setAsks = (next: "for_me" | undefined) =>
+    set({ asks: next, filter: undefined });
   // Guests and restricted (capped) members can't create anywhere, nor can
   // anyone on an unpaid Solo (publishing is paused for the owner too).
   const canCreate = useCanCreate();
@@ -359,7 +397,6 @@ export function Library({ scope }: { scope: Scope }) {
   // stays readable in the empty text.
   const frozen = useFrozen();
   const sentinel = useSentinel(q);
-  const foldersEnabled = useFlag("folders.enabled");
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const dnd = useFolderDnd();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -371,7 +408,7 @@ export function Library({ scope }: { scope: Scope }) {
     agent,
     agentVia,
     audience,
-    filter,
+    asks,
     headerV2 ? sort : undefined,
   ]);
   const [selecting, setSelecting] = useState(false);
@@ -390,7 +427,6 @@ export function Library({ scope }: { scope: Scope }) {
     }
   }, [selecting, hasManageableItems]);
 
-  const filtered = Boolean(format || agent || agentVia || filter || audience);
   const canPublishHere =
     personal || myRole === "editor" || myRole === "manager";
   // Personal-root folder creation is permitted for the personal owner even under a plan cap
@@ -410,7 +446,9 @@ export function Library({ scope }: { scope: Scope }) {
     (scope === "all" || scope === "mine");
   const topFoldersQ = useTopFolders(space?.id, { enabled: showTopFolders });
   const topFolders = showTopFolders
-    ? (topFoldersQ.data?.pages.flatMap((p) => p.items) ?? [])
+    ? (topFoldersQ.data?.pages.flatMap((p) => p.items) ?? []).filter(
+        (f) => f.kind !== "sealed",
+      )
     : [];
   const uploadSpace = useUploadSpace(space?.id);
   const noAgents = me.status === "authed" && !canConnectAgents(me.me);
@@ -469,6 +507,15 @@ export function Library({ scope }: { scope: Scope }) {
     scope === "all" &&
     !showRevoked;
 
+  // #4372: "Search all artifacts" focuses the header search, else opens Search.
+  const focusSearch = () => {
+    const box = document.querySelector<HTMLInputElement>(
+      "input[data-library-search]",
+    );
+    if (box && box.offsetParent !== null) box.focus();
+    else go("/search", {});
+  };
+
   const results = (
     <>
       {showDocsGate && <DocsGate gateRef={gate.ref} />}
@@ -483,6 +530,8 @@ export function Library({ scope }: { scope: Scope }) {
           <MemberGetStarted />
           {/* #2577: asked once, after the first agent is connected. */}
           <FirstSetupAsk />
+          {/* cloud#862: the owner's invites, under Get started. */}
+          <InviteStrip />
         </>
       )}
       {!headerV2 && me.status === "authed" && !guest && (
@@ -498,9 +547,9 @@ export function Library({ scope }: { scope: Scope }) {
           format={format}
           agent={agent}
           agents={agents}
-          waiting={filter}
+          waiting={asks ? "needs_answer" : undefined}
           hasAudience={Boolean(audience)}
-          onWaiting={(filter) => set({ filter })}
+          onWaiting={(next) => setAsks(next ? "for_me" : undefined)}
           via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
           view={view}
           onFormat={(format) => set({ format })}
@@ -510,6 +559,15 @@ export function Library({ scope }: { scope: Scope }) {
             writeStoredLibraryView(v);
             set({ view: v });
           }}
+        />
+      )}
+      {incoming.enabled && meId && (
+        <Shared
+          key={meId}
+          uid={meId}
+          view={view}
+          incoming={incoming}
+          localEmpty={q.isSuccess && items.length === 0}
         />
       )}
       {q.isError &&
@@ -549,22 +607,32 @@ export function Library({ scope }: { scope: Scope }) {
         </div>
       )}
       {q.isSuccess &&
+        !incoming.enabled &&
         items.length === 0 &&
         topFolders.length === 0 &&
-        (headerV2 && filtered ? (
+        (inspirationEnabled &&
+        !filtered &&
+        !space &&
+        scope === "all" &&
+        !showRevoked ? (
+          <InspirationShelf
+            onUploadFiles={() => libraryFilePickerRef.current?.click()}
+          />
+        ) : headerV2 && asks && !format && !agent && !agentVia && !audience ? (
+          <NeedsMyAnswerEmpty
+            where={spaceName ?? "Library"}
+            onClear={() => setAsks(undefined)}
+          />
+        ) : headerV2 && filtered ? (
           <LibraryEmptyMatchV2
-            title={
-              filter === "needs_answer"
-                ? "No asks need your answer."
-                : "No artifacts match these filters"
-            }
+            title="No artifacts match these filters"
             onClear={clearAllFilters}
           />
         ) : (
           <Empty
             icon={<LibraryIcon />}
             title={
-              filter === "needs_answer"
+              asks
                 ? "No asks need your answer."
                 : filtered
                   ? "No artifacts match these filters"
@@ -688,6 +756,19 @@ export function Library({ scope }: { scope: Scope }) {
           )}
         </div>
       )}
+      {q.isSuccess &&
+        unfiled &&
+        topFolders.length > 0 &&
+        items.length === 0 && <LibraryOrganizedEmpty onSearch={focusSearch} />}
+      {/* #4372 (DoR NMA6WY4FvwqGdMzC, state 2): root pages under Folders. */}
+      {unfiled && topFolders.length > 0 && items.length > 0 && (
+        <h2
+          className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase"
+          data-library-unfiled-heading=""
+        >
+          Unfiled artifacts
+        </h2>
+      )}
       {items.length > 0 && (
         <LibraryItems
           key={selectionResetKey}
@@ -742,47 +823,41 @@ export function Library({ scope }: { scope: Scope }) {
               </p>
             )}
           </div>
-          <div className="libv2-actions">
-            {/* No standalone New Design here: it lives under + New (Design of
-                Record r46pc5wLrD73YuFX; Leo: "it should be under +New"). */}
-            {canCreateFolder && (
-              <button
-                type="button"
-                className="libv2-btn libv2-btn-mob-icon"
-                aria-label="New folder"
-                onClick={() => setNewFolderOpen(true)}
-              >
-                <FolderPlus className="size-[14px]" aria-hidden="true" />
-                <span className="libv2-mob-hide">New folder</span>
-              </button>
-            )}
-            {guest ? (
-              // #2632: where a member would publish, a guest learns how to.
-              <GuestPublishNote />
-            ) : (
+          <LibraryCreationCluster
+            canCreateFolder={canCreateFolder}
+            onNewFolder={() => setNewFolderOpen(true)}
+            upload={
+              guest ? (
+                // #2632: where a member would publish, a guest learns how to.
+                <GuestPublishNote />
+              ) : (
+                (!space || canPublishHere) && (
+                  <DropZone
+                    button
+                    compact
+                    allowed={canCreate}
+                    spaceId={uploadSpace}
+                    filePickerRef={libraryFilePickerRef}
+                  />
+                )
+              )
+            }
+            menu={
+              /* Shared Create Artifact Menu (DoR v2 Vi3h2zUWV3yYwz5R); hidden in read-only spaces (Design D4). */
+              canCreate &&
               (!space || canPublishHere) && (
-                <DropZone
-                  button
-                  compact
-                  allowed={canCreate}
+                <CreateArtifactMenu
+                  trigger="header"
+                  docs={docs}
                   spaceId={uploadSpace}
-                  filePickerRef={libraryFilePickerRef}
+                  canCreateFolder={canCreateFolder}
+                  onGate={showDocsGate ? gate.show : undefined}
+                  onUploadFiles={() => libraryFilePickerRef.current?.click()}
+                  onNewFolder={() => setNewFolderOpen(true)}
                 />
               )
-            )}
-            {/* Shared Create Artifact Menu (DoR v2 Vi3h2zUWV3yYwz5R); hidden in read-only spaces (Design D4). */}
-            {canCreate && (!space || canPublishHere) && (
-              <CreateArtifactMenu
-                trigger="header"
-                docs={docs}
-                spaceId={uploadSpace}
-                canCreateFolder={canCreateFolder}
-                onGate={showDocsGate ? gate.show : undefined}
-                onUploadFiles={() => libraryFilePickerRef.current?.click()}
-                onNewFolder={() => setNewFolderOpen(true)}
-              />
-            )}
-          </div>
+            }
+          />
         </div>
       ) : (
         <div className={BAR}>
@@ -844,6 +919,7 @@ export function Library({ scope }: { scope: Scope }) {
       >
         {headerV2 ? (
           <LibraryToolbarV2
+            pendingShares={incoming.count}
             authedMember={me.status === "authed" && !guest}
             inSpace={Boolean(space)}
             multiMember={multiMember}
@@ -851,7 +927,12 @@ export function Library({ scope }: { scope: Scope }) {
             audience={audience}
             agent={agent}
             via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
-            waiting={filter}
+            asks={asks}
+            needsCount={
+              q.isSuccess
+                ? needsCount(items, Boolean(q.hasNextPage))
+                : undefined
+            }
             sort={sort}
             view={view}
             agentCatalog={agentCatalog}
@@ -860,7 +941,7 @@ export function Library({ scope }: { scope: Scope }) {
             onFormat={(format) => set({ format })}
             onAudience={(next) => set({ audience: next })}
             onAgent={(next) => set({ agent: next, agentVia: undefined })}
-            onWaiting={(next) => set({ filter: next })}
+            onAsks={setAsks}
             onClearAll={clearAllFilters}
             onSort={(next) =>
               set({ sort: next === "updated" ? undefined : next })
@@ -895,6 +976,7 @@ export function Library({ scope }: { scope: Scope }) {
                   className="h-full flex-none px-0 text-[length:var(--oa-text-sm)] group-data-[orientation=horizontal]/tabs:after:bottom-0 group-data-[orientation=horizontal]/tabs:after:h-[2px] focus-visible:outline-offset-[-2px]"
                 >
                   {t.label}
+                  {t.id === "shared" && <PendingBadge count={incoming.count} />}
                 </TabsTrigger>
               ))}
             </TabsList>
@@ -911,6 +993,9 @@ export function Library({ scope }: { scope: Scope }) {
           spaceId={space?.id}
           onClose={() => setNewFolderOpen(false)}
         />
+      )}
+      {inspirationEnabled && galleryOpen && (
+        <BrowseExamplesGallery onClose={() => setGalleryOpen(false)} />
       )}
     </section>
   );

@@ -1,4 +1,5 @@
 import {
+  DOC_IMAGE_NODE,
   docSchema,
   type ImportChange,
   isAllowedHref,
@@ -536,6 +537,11 @@ function assertSuggestTargetClean(doc: PMNode, from: number, to: number): void {
       }
       return true;
     }
+    if (node.type.name === DOC_IMAGE_NODE && node.attrs.suggestionType) {
+      throw invalid(
+        "The quoted text overlaps an existing pending suggestion. Target prose outside pending suggestions.",
+      );
+    }
     if (node.isText && node.marks.some(isSuggestionMark)) {
       throw invalid(
         "The quoted text overlaps an existing pending suggestion. Target prose outside pending suggestions.",
@@ -605,6 +611,10 @@ function assertMarkedBlocksNonEmpty(fragment: Fragment): void {
   }
   let sawTextblock = false;
   fragment.forEach((node) => {
+    if (node.type.name === DOC_IMAGE_NODE) {
+      sawTextblock = true;
+      return;
+    }
     if (node.isTextblock) {
       sawTextblock = true;
       if (!hasMarkableContent(node.content)) {
@@ -648,6 +658,17 @@ function markFragmentInsert(
         node.type.create({
           ...node.attrs,
           suggestionType: "insert",
+          ...attrs,
+        }),
+      );
+      return;
+    }
+    if (node.type.name === DOC_IMAGE_NODE) {
+      out.push(
+        node.type.create({
+          ...node.attrs,
+          suggestionType: "insert",
+          pendingCaption: null,
           ...attrs,
         }),
       );

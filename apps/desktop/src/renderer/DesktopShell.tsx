@@ -1,4 +1,4 @@
-import type { ConnectorId } from "@oa/desktop-core";
+import type { ConnectorId, DesktopLoadError } from "@oa/desktop-core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { TrayMenuState } from "../main/tray-menu.ts";
@@ -6,23 +6,42 @@ import { ConnectorsPanel } from "./components/ConnectorsPanel.tsx";
 import { OnboardingConnectView } from "./components/OnboardingConnectView.tsx";
 import { QuickOpenModal } from "./components/QuickOpenModal.tsx";
 import { QuitGuardDialog } from "./components/QuitGuardDialog.tsx";
+import {
+  KeychainUnavailableView,
+  LaunchOfflineCard,
+  SessionExpiredView,
+  TabFailedCard,
+} from "./components/RecoveryViews.tsx";
 import { SignInView } from "./components/SignInView.tsx";
 import { SyncedFolderPanel } from "./components/SyncedFolderPanel.tsx";
 import { Titlebar } from "./components/Titlebar.tsx";
 import { TrayPopover } from "./components/TrayPopover.tsx";
 import { UpdatePopover } from "./components/UpdatePopover.tsx";
 import { useDismissablePopover } from "./hooks/useDialogFocusTrap.ts";
+import type { NativeChrome } from "./native-chrome.ts";
 import type {
+  BusState,
   ConnectorItemState,
   DesktopOs,
   DesktopTheme,
   QuickOpenItem,
   SignInMode,
+  SoloRecovery,
   SyncedFolderState,
   UpdateBannerState,
 } from "./types.ts";
 
+function hostOfUrl(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+}
+
 export type DesktopChromeScreen =
+  | "settings"
+  | "switch"
   | "signin"
   | "onboarding"
   | "workspace"
@@ -33,15 +52,42 @@ export type DesktopChromeScreen =
 export interface DesktopShellProps {
   os: DesktopOs;
   theme: DesktopTheme;
+  /** Set when the operating system draws the window buttons itself (macOS Electron window). */
+  nativeChrome?: NativeChrome;
   screen: DesktopChromeScreen;
+  settingsView?: React.ReactNode;
+  onSettings?: () => void;
+  quickOpenRequest?: number;
   signInMode?: SignInMode;
   signInServerError?: string | null;
-  signInCustomUrl?: string;
+  signInWorkspaceInput?: string;
+  signInWaitingOrigin?: string | null;
   workspaceHost?: string;
+  /** The saved workspace as an origin; Session Expired signs in to it again. */
+  workspaceOrigin?: string;
+  /**
+   * A recovery card that takes the place of Sign In (DoR v11 #7). Needs
+   * `screen="signin"`; Session Expired also needs `workspaceOrigin`.
+   */
+  soloRecovery?: SoloRecovery | null;
+  /** The signed-in workspace cannot be reached; Home shows Launch Offline. */
+  workspaceUnreachable?: boolean;
+  /** What failed when the workspace could not be reached (Launch Offline). */
+  workspaceLoadError?: DesktopLoadError;
+  /** The last workspace or keychain "Try again" failed. */
+  authRetryFailed?: boolean;
+  /** The tab whose last "Try again" failed. */
+  retryFailedTabId?: string | null;
   mcpUrl?: string;
   selectedFolderPath?: string | null;
+  localSyncEnabled?: boolean;
   offline?: boolean;
+  busState?: BusState;
+  onDisconnectConnector?: (id: ConnectorId) => void;
+  onCopyConnector?: (id?: ConnectorId) => Promise<unknown>;
+  onDownloadConnector?: (id: ConnectorId) => void;
   liveAgentCount?: number;
+  folderStatuses?: readonly SyncedFolderState["status"][];
   tabSnapshot: TabBarSnapshot;
   overflowOpenDefault?: boolean;
   updateState?: UpdateBannerState;
@@ -51,14 +97,23 @@ export interface DesktopShellProps {
   quitGuardDirtyTabs?: readonly DesktopTabSummary[];
   connectors?: readonly ConnectorItemState[];
   activeFolder?: SyncedFolderState;
+  duplicateFolder?: boolean;
+  onDismissDuplicate?: () => void;
+  thumbnail?: (folderId: string, artifactId: string) => Promise<string | null>;
+  readDoc?: (id: string) => Promise<string | null>;
+  onOpenArtifact?: (id: string) => void;
+  onPauseFolder?: (id: string) => void;
+  onLocateFolder?: (id: string) => Promise<unknown>;
   unlinkConfirmOpenDefault?: boolean;
   trayState?: TrayMenuState;
   trayDecisionPreview?: string;
-  onStartCloudSignIn?: () => void;
+  onStartSignIn?: (origin: string) => void;
+  onReopenBrowser?: (origin: string) => void;
   onCancelSignIn?: () => void;
-  onSubmitCustomOrigin?: (origin: string) => void;
+  onSignInWorkspaceInputChange?: (value: string) => void;
+  onSignInModeChange?: (mode: SignInMode) => void;
   onClearSignInError?: () => void;
-  onConnectConnector?: (id: ConnectorId) => void;
+  onConnectConnector?: import("./components/ConnectorSetup.tsx").OnSetup;
   onRedetectConnectors?: () => void;
   onUpdateAllConnectors?: () => void;
   onRestartApp?: (id: ConnectorId) => void;
@@ -67,12 +122,20 @@ export interface DesktopShellProps {
   onImportFiles?: () => void;
   onUseCustomServer?: () => void;
   onRevealFolder?: (folderId: string) => void;
-  onNewDocInFolder?: (folderId: string) => void;
+  onNewDocInFolder?: (folderId: string) => unknown;
   onResumeFolder?: (folderId: string) => void;
   onRetryFolder?: (folderId: string) => void;
   onConfirmUnlink?: (folderId: string) => void;
+  onHistory?: (direction: "back" | "forward") => void;
   onActivateTab?: (tabId: string) => void;
   onCloseTab?: (tabId: string) => void;
+  /** "Try again" on Launch Offline and Keychain Unavailable. */
+  onRetryAuth?: () => void;
+  /** "Try again" on Tab Failed. */
+  onRetryTab?: (tabId: string) => void;
+  onSignInAgain?: () => void;
+  /** "Switch workspace": signs out and opens Sign In. */
+  onSwitchWorkspace?: () => void;
   onSelectQuickOpen?: (id: string) => void;
   onRestartToUpdate?: () => void;
   onCancelQuitGuard?: () => void;
@@ -82,27 +145,47 @@ export interface DesktopShellProps {
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
   onWindowClose?: () => void;
-  onViewVisibleChange?: (visible: boolean) => void;
+  onViewVisibleChange?: (
+    visible: boolean,
+    tabBackdrop: boolean,
+  ) => Promise<string | undefined>;
 }
 
 /**
  * Top-level privileged Chrome renderer shell (`oa-app://chrome`) orchestrating
  * Sign-In, 1-Click Connect Onboarding, Multi-Tab Titlebar + Overflow + Auto-Update,
  * Agents & Connections, Synced Folder Edge States, Spotlight Quick Open, Quit Guard,
- * and Tray Popover strictly per DoR v6 (`nfjrqptjXWYuWGpH`) + Companion DoR v2 (`8JEC9LSv77PPVd8a`).
+ * and Tray Popover strictly per DoR v6 (`nfjrqptjXWYuWGpH`) + Companion DoR v4 (`8JEC9LSv77PPVd8a`).
  */
 export function DesktopShell({
   os,
   theme,
+  nativeChrome = null,
   screen,
-  signInMode = "default",
+  settingsView,
+  onSettings,
+  quickOpenRequest,
+  signInMode = "input",
   signInServerError = null,
-  signInCustomUrl = "",
+  signInWorkspaceInput,
+  signInWaitingOrigin = null,
   workspaceHost = "open-artifacts.app",
+  workspaceOrigin = "",
+  soloRecovery = null,
+  workspaceUnreachable = false,
+  workspaceLoadError,
+  authRetryFailed = false,
+  retryFailedTabId = null,
   mcpUrl = "https://open-artifacts.app/mcp",
   selectedFolderPath = null,
+  localSyncEnabled = false,
   offline = false,
+  busState,
+  onDisconnectConnector,
+  onDownloadConnector,
+  onCopyConnector,
   liveAgentCount = 0,
+  folderStatuses,
   tabSnapshot,
   overflowOpenDefault = false,
   updateState = { status: "idle" },
@@ -112,12 +195,21 @@ export function DesktopShell({
   quitGuardDirtyTabs,
   connectors = [],
   activeFolder,
+  duplicateFolder,
+  onDismissDuplicate,
+  onOpenArtifact,
+  onPauseFolder,
+  onLocateFolder,
+  thumbnail,
+  readDoc,
   unlinkConfirmOpenDefault = false,
   trayState,
   trayDecisionPreview,
-  onStartCloudSignIn,
+  onStartSignIn,
+  onReopenBrowser,
   onCancelSignIn,
-  onSubmitCustomOrigin,
+  onSignInWorkspaceInputChange,
+  onSignInModeChange,
   onClearSignInError,
   onConnectConnector,
   onRedetectConnectors,
@@ -132,8 +224,13 @@ export function DesktopShell({
   onResumeFolder,
   onRetryFolder,
   onConfirmUnlink,
+  onHistory,
   onActivateTab,
   onCloseTab,
+  onRetryAuth,
+  onRetryTab,
+  onSignInAgain,
+  onSwitchWorkspace,
   onSelectQuickOpen,
   onRestartToUpdate,
   onCancelQuitGuard,
@@ -152,6 +249,9 @@ export function DesktopShell({
   );
   const [overflowOpen, setOverflowOpen] = useState(overflowOpenDefault);
   const [quickOpen, setQuickOpen] = useState(quickOpenDefault);
+  useEffect(() => {
+    if (quickOpenRequest) setQuickOpen(true);
+  }, [quickOpenRequest]);
   const [showQuitGuard, setShowQuitGuard] = useState(
     Boolean(quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0),
   );
@@ -166,9 +266,20 @@ export function DesktopShell({
     !overflowOpen &&
     !showQuitGuard;
 
+  const [backdrop, setBackdrop] = useState<string>();
+  const showBackdrop = screen === "workspace" && overflowOpen && !showQuitGuard;
   useEffect(() => {
-    onViewVisibleChange?.(webviewVisible);
-  }, [webviewVisible, onViewVisibleChange]);
+    let current = true;
+    setBackdrop(undefined);
+    const result = onViewVisibleChange?.(webviewVisible, showBackdrop);
+    if (showBackdrop)
+      void result?.then((image) => {
+        if (current) setBackdrop(image);
+      });
+    return () => {
+      current = false;
+    };
+  }, [webviewVisible, showBackdrop, onViewVisibleChange]);
 
   useDismissablePopover(
     updatePopoverOpen && updateState.status !== "idle",
@@ -193,6 +304,25 @@ export function DesktopShell({
   }, [theme, os]);
 
   useEffect(() => {
+    if (nativeChrome) {
+      document.documentElement.setAttribute("data-native-chrome", nativeChrome);
+    } else {
+      document.documentElement.removeAttribute("data-native-chrome");
+    }
+  }, [nativeChrome]);
+
+  useEffect(() => {
+    if (
+      screen === "signin" ||
+      screen === "onboarding" ||
+      screen === "settings" ||
+      screen === "switch"
+    ) {
+      setQuickOpen(false);
+      setOverflowOpen(false);
+      setUpdatePopoverOpen(false);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         if (showQuitGuard) return;
@@ -205,39 +335,73 @@ export function DesktopShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showQuitGuard]);
+  }, [screen, showQuitGuard]);
+
+  if (screen === "settings" || screen === "switch") return settingsView;
+  if (screen === "signin" && soloRecovery === "keychain_unavailable") {
+    return (
+      <main className="oa-solo-main" data-os={os} data-theme={theme}>
+        <KeychainUnavailableView
+          os={os}
+          theme={theme}
+          retryFailed={authRetryFailed}
+          onRetry={onRetryAuth}
+          onWindowMinimize={onWindowMinimize}
+          onWindowMaximize={onWindowMaximize}
+          onWindowClose={onWindowClose}
+        />
+      </main>
+    );
+  }
+
+  if (screen === "signin" && soloRecovery === "expired" && workspaceOrigin) {
+    return (
+      <main className="oa-solo-main" data-os={os} data-theme={theme}>
+        <SessionExpiredView
+          os={os}
+          theme={theme}
+          workspaceOrigin={workspaceOrigin}
+          onSignInAgain={onSignInAgain}
+          onSwitchWorkspace={onSwitchWorkspace}
+          onWindowMinimize={onWindowMinimize}
+          onWindowMaximize={onWindowMaximize}
+          onWindowClose={onWindowClose}
+        />
+      </main>
+    );
+  }
 
   if (screen === "signin") {
     return (
-      <main
-        style={{
-          minHeight: "100vh",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 16,
-        }}
-        data-os={os}
-        data-theme={theme}
-      >
+      <main className="oa-solo-main" data-os={os} data-theme={theme}>
         <SignInView
           os={os}
           theme={theme}
           mode={localSignInMode}
-          initialCustomUrl={signInCustomUrl}
+          workspaceInput={signInWorkspaceInput}
+          waitingOrigin={signInWaitingOrigin}
           serverError={signInServerError}
-          onModeChange={setLocalSignInMode}
-          onClearError={onClearSignInError}
-          onStartCloudSignIn={() => {
-            setLocalSignInMode("waiting");
-            onStartCloudSignIn?.();
+          onWorkspaceInputChange={onSignInWorkspaceInputChange}
+          onModeChange={(nextMode) => {
+            setLocalSignInMode(nextMode);
+            onSignInModeChange?.(nextMode);
           }}
-          onReopenBrowser={() => onStartCloudSignIn?.()}
+          onClearError={onClearSignInError}
+          onStartSignIn={(origin) => {
+            setLocalSignInMode("waiting");
+            onStartSignIn?.(origin);
+          }}
+          onReopenBrowser={(origin) => {
+            if (onReopenBrowser) {
+              onReopenBrowser(origin);
+            } else {
+              onStartSignIn?.(origin);
+            }
+          }}
           onCancelSignIn={() => {
-            setLocalSignInMode("default");
+            setLocalSignInMode("cancelled");
             onCancelSignIn?.();
           }}
-          onSubmitCustomOrigin={(origin) => onSubmitCustomOrigin?.(origin)}
           onWindowMinimize={onWindowMinimize}
           onWindowMaximize={onWindowMaximize}
           onWindowClose={onWindowClose}
@@ -248,33 +412,26 @@ export function DesktopShell({
 
   if (screen === "onboarding") {
     return (
-      <main
-        style={{
-          minHeight: "100vh",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 16,
-        }}
-        data-os={os}
-        data-theme={theme}
-      >
+      <main className="oa-solo-main" data-os={os} data-theme={theme}>
         <OnboardingConnectView
           os={os}
           theme={theme}
           workspaceHost={workspaceHost}
           mcpUrl={mcpUrl}
           selectedFolderPath={selectedFolderPath}
+          localSyncEnabled={localSyncEnabled}
           connectors={connectors}
-          onConnect={(id) => onConnectConnector?.(id)}
+          onConnect={(id, action) => onConnectConnector?.(id, action)}
           onPickFolder={() => onPickFolder?.()}
           onImportFiles={onImportFiles}
           onUseCustomServer={onUseCustomServer}
           onOpenWorkspace={() => onActivateTab?.(tabSnapshot.homeTab.id)}
-          onCopyMcpUrl={(url) => {
-            void navigator.clipboard?.writeText(url);
-          }}
+          onCopyMcpUrl={() => void onCopyConnector?.("chatgpt").catch(() => {})}
           onRedetect={() => onRedetectConnectors?.()}
+          onRestartApp={onRestartApp}
+          onCopyManualSnippet={(id) =>
+            void onCopyConnector?.(id).catch(() => {})
+          }
           onWindowMinimize={onWindowMinimize}
           onWindowMaximize={onWindowMaximize}
           onWindowClose={onWindowClose}
@@ -306,17 +463,49 @@ export function DesktopShell({
     );
   }
 
+  // Recovery & Offline (DoR v11 #7): the main process hides the page of a
+  // tab that failed to load, and one of these cards shows in its place.
+  const homeTab = tabSnapshot.homeTab;
+  const homeUnreachable = workspaceUnreachable || homeTab.loadFailed === true;
+  const activeTab =
+    tabSnapshot.activeTabId === homeTab.id
+      ? homeTab
+      : [...tabSnapshot.visibleTabs, ...tabSnapshot.overflowTabs].find(
+          (tab) => tab.id === tabSnapshot.activeTabId,
+        );
+  // Native panels suppress the active tab. Updates, workspace connectivity
+  // and folder trouble still take priority over the bus in the titlebar.
+  const busOfflineInTitlebar =
+    (busState === "error" || busState === "offline") &&
+    updateState.status !== "ready" &&
+    updateState.status !== "downloading" &&
+    !homeUnreachable &&
+    !offline &&
+    !folderStatuses?.some(
+      (status) => status === "paused" || status === "error",
+    );
+  const showLaunchOffline = activeTab === homeTab && homeUnreachable;
+  const failedTab =
+    activeTab && activeTab !== homeTab && activeTab.loadFailed
+      ? activeTab
+      : null;
+
   return (
     <div className="oa-win" data-os={os} data-theme={theme}>
       <Titlebar
         os={os}
         snapshot={tabSnapshot}
+        onSettings={screen === "workspace" ? onSettings : undefined}
         suppressActiveTab={screen !== "workspace"}
         offline={offline}
+        busOffline={busOfflineInTitlebar}
+        unreachable={homeUnreachable}
         liveAgentCount={liveAgentCount}
+        folderStatuses={folderStatuses}
         updateState={updateState}
         overflowOpenDefault={overflowOpenDefault}
         updateTriggerRef={updateTriggerRef}
+        onHistory={onHistory}
         onActivateTab={(tabId) => onActivateTab?.(tabId)}
         onCloseTab={(tabId) => onCloseTab?.(tabId)}
         onToggleUpdatePopover={() => setUpdatePopoverOpen((prev) => !prev)}
@@ -348,7 +537,7 @@ export function DesktopShell({
           <ConnectorsPanel
             theme={theme}
             connectors={connectors}
-            onConnect={(id) => onConnectConnector?.(id)}
+            onConnect={(id, action) => onConnectConnector?.(id, action)}
             onRedetect={() => onRedetectConnectors?.()}
             onRetryAllFailed={
               onConnectConnector
@@ -377,13 +566,12 @@ export function DesktopShell({
                 : undefined)
             }
             onRestartApp={onRestartApp}
-            onCopyManualSnippet={(_id, snippet) => {
-              void navigator.clipboard?.writeText(snippet);
-            }}
-            onAddProjectFolder={onPickFolder}
-            onCopyMcpConfig={() => {
-              void navigator.clipboard?.writeText(mcpUrl);
-            }}
+            busOfflineInTitlebar={busOfflineInTitlebar}
+            onDisconnect={onDisconnectConnector}
+            onCopy={onCopyConnector}
+            onDownload={onDownloadConnector}
+            busState={busState}
+            mcpUrl={mcpUrl}
             onOpenDocs={onOpenDocs}
           />
         )}
@@ -391,7 +579,16 @@ export function DesktopShell({
         {screen === "folder" &&
           (activeFolder ? (
             <SyncedFolderPanel
+              key={activeFolder.id}
               os={os}
+              workspaceHost={workspaceHost}
+              duplicate={duplicateFolder}
+              onDismissDuplicate={onDismissDuplicate}
+              thumbnail={thumbnail}
+              readDoc={readDoc}
+              onOpenArtifact={onOpenArtifact}
+              onPause={onPauseFolder}
+              onLocate={onLocateFolder}
               folder={activeFolder}
               unlinkConfirmOpenDefault={unlinkConfirmOpenDefault}
               onReveal={onRevealFolder}
@@ -428,7 +625,37 @@ export function DesktopShell({
             </section>
           ))}
 
-        {screen === "workspace" && (
+        {screen === "workspace" && showLaunchOffline && (
+          <>
+            <h1 className="oa-sr-only">Open Artifacts Workspace</h1>
+            <LaunchOfflineCard
+              workspaceHost={workspaceHost || hostOfUrl(homeTab.url)}
+              url={(workspaceLoadError ?? homeTab.loadError)?.url}
+              code={(workspaceLoadError ?? homeTab.loadError)?.code}
+              retryFailed={authRetryFailed}
+              onRetry={onRetryAuth}
+              onSwitchWorkspace={onSwitchWorkspace}
+            />
+          </>
+        )}
+
+        {screen === "workspace" && failedTab && (
+          <>
+            <h1 className="oa-sr-only">Open Artifacts Workspace</h1>
+            <TabFailedCard
+              tabUrl={failedTab.url}
+              url={failedTab.loadError?.url}
+              code={failedTab.loadError?.code}
+              retryFailed={retryFailedTabId === failedTab.id}
+              onRetry={onRetryTab ? () => onRetryTab(failedTab.id) : undefined}
+              onCloseTab={
+                onCloseTab ? () => onCloseTab(failedTab.id) : undefined
+              }
+            />
+          </>
+        )}
+
+        {screen === "workspace" && !showLaunchOffline && !failedTab && (
           <>
             <h1 className="oa-sr-only">Open Artifacts Workspace</h1>
             <div
@@ -442,7 +669,11 @@ export function DesktopShell({
                 border: 0,
                 background: "var(--oa-surface)",
               }}
-            />
+            >
+              {showBackdrop && backdrop && (
+                <img className="oa-tab-backdrop" alt="" src={backdrop} />
+              )}
+            </div>
           </>
         )}
       </main>

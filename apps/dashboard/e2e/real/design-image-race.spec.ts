@@ -22,9 +22,12 @@ for (const scenario of [
   }) => {
     const imagePath = `design/assets/${createHash("sha256").update(webp).digest("hex")}.webp`;
     await page.goto("/");
-    await page.getByRole("button", { name: "New Design" }).click();
-    await page.getByLabel("Name", { exact: true }).fill("Image selection race");
-    await page.getByRole("button", { name: "Create Design" }).click();
+    await page
+      .locator(
+        '[data-library-header-v2] [data-create-artifact-trigger="header"]',
+      )
+      .click();
+    await page.locator('[data-create-item="design"]').click();
     await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
     const id = new URL(page.url()).pathname.split("/")[2];
     await page

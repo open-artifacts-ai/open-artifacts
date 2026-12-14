@@ -1,9 +1,48 @@
-import type { ConnectorId } from "@oa/desktop-core";
+import type { ConnectorId, DesktopAuthIssue } from "@oa/desktop-core";
 
 export type DesktopOs = "mac" | "win";
 export type DesktopTheme = "light" | "dark";
 
+/**
+ * A recovery card that takes the whole window (Recovery & Offline, Edge-States
+ * Companion DoR v11 #7). The other two recovery cards sit inside the shell.
+ */
+export type SoloRecovery = Extract<
+  DesktopAuthIssue,
+  "expired" | "keychain_unavailable"
+>;
+
+export type BusState =
+  | "running"
+  | "offline"
+  | "stopped"
+  | "starting"
+  | "restarting"
+  | "error";
+
 export type ConnectorUiStatus =
+  | "unreadable"
+  | "settings_added"
+  | "checking"
+  | "checking_request"
+  | "auth"
+  | "timeout"
+  | "wrong"
+  | "starting"
+  | "retrying"
+  | "stopped"
+  | "confirm"
+  | "backup"
+  | "repairing"
+  | "copyfail"
+  | "changed"
+  | "restored"
+  | "restorefail"
+  | "installed"
+  | "config_error"
+  | "needs_reconnect"
+  | "connecting"
+  | "disconnecting"
   | "connected"
   | "not_installed"
   | "update_available"
@@ -12,6 +51,7 @@ export type ConnectorUiStatus =
   | "remote_only";
 
 export interface ConnectorItemState {
+  readonly backup?: boolean;
   readonly id: ConnectorId | "gemini";
   readonly displayName: string;
   readonly subtitle?: string;
@@ -20,6 +60,9 @@ export interface ConnectorItemState {
   readonly status: ConnectorUiStatus;
   readonly note?: string;
   readonly manualSnippet?: string;
+  /** A Restart click could not restart the app; the person has to. */
+  readonly restartFailed?: boolean;
+  readonly disconnectFailed?: boolean;
 }
 
 export type UpdateBannerState =
@@ -40,7 +83,13 @@ export interface SkippedFileEntry {
   readonly reason: string;
 }
 
+export type FolderArtifact = import("@oa/local-sync").FolderArtifact;
 export interface SyncedFolderState {
+  readonly artifacts?: readonly FolderArtifact[];
+  readonly errorMessage?: string;
+  readonly syncOff?: boolean;
+  readonly nextRetryAt?: number;
+  readonly queuedEditCount?: number;
   readonly id: string;
   readonly name: string;
   readonly localPath: string;
@@ -61,4 +110,4 @@ export interface QuickOpenItem {
   readonly badge?: string;
 }
 
-export type SignInMode = "default" | "waiting" | "custom";
+export type SignInMode = "input" | "waiting" | "error" | "cancelled";

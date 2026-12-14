@@ -2,10 +2,11 @@ import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   ForgetMemoryInputSchema,
   LoadMemoryInputSchema,
+  MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
   MEMORY_MCP_PATH,
   type Member,
+  MemoryOnlySearchInputSchema,
   MemoryReadInputSchema,
-  MemorySearchInputSchema,
   QUOTA_MESSAGE,
   type RuntimeFlags,
   SaveMemoryInputSchema,
@@ -14,6 +15,7 @@ import {
 import { withAccessCache } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { offlineFlags } from "../flags/index.js";
+import { memoryAlwaysOnCeiling } from "../flags/memory-limit.js";
 import { ApiError, isD1QuotaError, isStorageFailure } from "../http/errors.js";
 import { logError } from "../log.js";
 import type { RequestCaller } from "../page-reads/index.js";
@@ -37,6 +39,7 @@ import {
 import {
   type AlwaysOnItem,
   memoryInstructions,
+  renderAlwaysOn,
   selectHotAlwaysOn,
 } from "./memory-instructions.js";
 import { isMemoryEnabled } from "./oauth-api.js";
@@ -60,7 +63,7 @@ export type MemoryMcpContext = {
   /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
   flags?: RuntimeFlags;
   /** Per-request always-on rules loaded strictly for this user; never cached across users. */
-  alwaysOn?: readonly AlwaysOnItem[];
+  alwaysOn?: readonly (AlwaysOnItem & { project?: string })[];
   /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
   analyticsState?: McpTrackingState;
 };
@@ -100,10 +103,19 @@ export async function loadPerUserAlwaysOn(
   user: Pick<Member, "id" | "role" | "email">,
   ctx?: Pick<ExecutionContext, "waitUntil">,
   credential?: MemoryCredential,
-): Promise<AlwaysOnItem[]> {
+  /** #4446: the caller's verified bus namespace; its project's Always-on rules load too. */
+  busNamespace?: string,
+): Promise<(AlwaysOnItem & { project?: string })[]> {
   if (!(await wantsMemoryInstructions(req))) return [];
   if (!(await isMemoryEnabled(env, ctx, user))) return [];
-  return await loadAlwaysOnForInstructions(env, user.id, ctx, { credential });
+  // #4336: budget at the install ceiling, never a workspace override lowered
+  // below usage, so lowering the limit never stops an existing rule loading.
+  const maxChars = await memoryAlwaysOnCeiling(env, user, ctx);
+  return await loadAlwaysOnForInstructions(env, user.id, ctx, {
+    credential,
+    maxChars,
+    busNamespace,
+  });
 }
 
 function memoryErrorResult(e: unknown): CallToolResult {
@@ -180,8 +192,36 @@ function memoryResult(
  * `memory_search`, `memory_read`) gated behind Quonfig `memory.enabled`.
  */
 export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
-  const hotAlwaysOn = selectHotAlwaysOn(ctx.alwaysOn ?? []);
-  const instructions = memoryInstructions({ alwaysOn: hotAlwaysOn });
+  // #4336: `ctx.alwaysOn` was budgeted at the install ceiling when loaded
+  // (loadPerUserAlwaysOn); the hard max here only keeps a bad value bounded.
+  const maxChars = MEMORY_ALWAYS_ON_LIMIT_BOUNDS.hardMax;
+  const loaded = ctx.alwaysOn ?? [];
+  const projectKey = loaded.find((i) => i.project !== undefined)?.project;
+  const hotAlwaysOn = selectHotAlwaysOn(
+    loaded.filter((i) => i.project === undefined),
+    maxChars,
+  );
+  const hotProject =
+    projectKey === undefined
+      ? undefined
+      : {
+          key: projectKey,
+          // One budget per session: the project fits in what Global left.
+          alwaysOn: selectHotAlwaysOn(
+            loaded.filter((i) => i.project === projectKey),
+            Math.max(
+              0,
+              maxChars -
+                renderAlwaysOn(hotAlwaysOn, maxChars).length -
+                (hotAlwaysOn.length > 0 ? 1 : 0),
+            ),
+          ),
+        };
+  const instructions = memoryInstructions({
+    alwaysOn: hotAlwaysOn,
+    ...(hotProject ? { project: hotProject } : {}),
+    maxChars,
+  });
   const server = new McpServer(
     { name: "open-artifacts-memory", version: VERSION },
     {
@@ -221,12 +261,15 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     }
   };
 
+  // #4447: the caller's verified bus session namespace (auto-default for project key).
+  const busNamespace = ctx.agent?.identity?.namespace;
+
   server.registerTool(
     "load_memory",
     {
       title: "Load Memory",
       description:
-        "Load your owner's shared memory: L0 always-on global rules, L1 global index (titles, summaries, provenance sources), and full project memory when `project` is passed.",
+        "Load your owner's shared memory: L0 always-on global rules, L1 global index (titles, summaries, provenance sources), and full project memory (including the project's own always-on rules, which also load into session instructions when your verified bus namespace exactly matches the project key). When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace (e.g. `github.com/org/repo`). Pass `project` explicitly to override or to query a different project. A short name like `open-artifacts` resolves to the full key when unambiguous.",
       inputSchema: LoadMemoryInputSchema,
       annotations: {
         title: "Load Memory",
@@ -241,6 +284,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       runTool("load_memory", async () => {
         const res = await loadMemory(ctx.env, ctx.user, input, ctx.exec, {
           credential: ctx.credential,
+          busNamespace,
         });
         const projCount = res.project?.items.length ?? 0;
         const summary = res.project
@@ -255,7 +299,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     {
       title: "Save Memory",
       description:
-        "Save or update a private markdown memory item in global or project scope. Supports optional `sources` provenance pointers and optional `ttl` (seconds). Setting `alwaysOn: true` (global only) creates a pending tap-confirm Ask card for the owner rather than silently activating the rule. Enforces `expectedVersion` (`version_conflict`), close-match detection (`similar_exists`), and hard size caps (`too_large`, `memory_full`).",
+        "Save or update a private markdown memory item in global or project scope. When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace; pass `project` explicitly to override. A short name like `open-artifacts` resolves to the full key when unambiguous. Supports optional `sources` provenance pointers and optional `ttl` (seconds). Setting `alwaysOn: true` (disables project auto-default: pass `project` to put the rule in a project, where it loads only in that project's sessions) creates a pending tap-confirm Ask card for the owner rather than silently activating the rule. Enforces `expectedVersion` (`version_conflict`), close-match detection (`similar_exists`), and hard size caps (`too_large`, `memory_full`).",
       inputSchema: SaveMemoryInputSchema,
       annotations: {
         title: "Save Memory",
@@ -291,7 +335,12 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
           input,
           agent,
           ctx.exec,
-          { caller: ctx.caller, credential: ctx.credential, writeGuard },
+          {
+            caller: ctx.caller,
+            credential: ctx.credential,
+            writeGuard,
+            busNamespace,
+          },
         );
         const summary = res.alwaysOnProposal
           ? `Saved memory ${res.id} v${res.version} (${res.scope}). Always-on stays off until confirmed on the Ask card: ${res.alwaysOnProposal.url}`
@@ -349,8 +398,8 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     {
       title: "Search Memory",
       description:
-        "Search your owner's private sealed Memory folder (global and project memory notes) using FTS5. Strictly private to Memory; never reaches shared pages or team workspaces. Returns ranked snippets and exact pointers to pass to `memory_read`.",
-      inputSchema: MemorySearchInputSchema,
+        "Search your owner's private sealed Memory folder (global and project memory notes) by meaning and keywords. Only the `memory` scope is available on this connection; it never reaches shared pages, team workspaces, threads or decisions (use the main MCP connection for those). `recall` is `hybrid` when meaning search worked and `keyword` when it fell back to keywords. Returns ranked snippets and exact pointers to pass to `memory_read`.",
+      inputSchema: MemoryOnlySearchInputSchema,
       annotations: {
         title: "Search Memory",
         readOnlyHint: true,

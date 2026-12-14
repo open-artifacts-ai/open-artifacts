@@ -11,6 +11,7 @@ export {
   CONNECTOR_DOCS_URLS,
   CONNECTOR_IDS,
   CONNECTOR_REGISTRY,
+  type ConnectorAction,
   type ConnectorCategory,
   type ConnectorConfigFormat,
   type ConnectorDefinition,
@@ -27,7 +28,11 @@ export {
 } from "./connectors.ts";
 export {
   DESKTOP_IPC_CHANNELS,
+  type DesktopAuthIssue,
+  type DesktopAuthStatus,
   type DesktopIpcChannel,
+  type DesktopLoadError,
+  type DesktopTabLoadState,
   type IpcSenderFrame,
   IpcValidationError,
   isAllowedIpcChannel,
@@ -37,6 +42,7 @@ export {
 export {
   APP_SCHEME,
   CHROME_ORIGIN_HOST,
+  contentOriginsFromCsp,
   DEEP_LINK_SCHEME,
   type DesktopZone,
   decideNavigation,
@@ -61,3 +67,5 @@ export {
   sanitizeBusEnv,
   verifyContainedPath,
 } from "./runtime-spawn.ts";
+export type { DesktopSidebarState, WorkspaceBridge } from "./workspace.ts";
+export { resolveWorkspaceLink, type WorkspaceLink } from "./workspace-link.ts";

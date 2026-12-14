@@ -2,6 +2,7 @@ import {
   ANON_ID_HEADER,
   DataNameSchema,
   DataQuerySchema,
+  DOC_STATE_HEADERS,
   DOCS_SUGGESTING_FLAG,
   dataDocTooLargeMessage,
   dataLimits,
@@ -42,6 +43,7 @@ import { planNow } from "../billing/features.js";
 import { refuseViewOnly } from "../billing/plan.js";
 import {
   DOC_FLAG_USER_HEADER,
+  DOC_MAX_BYTES,
   DOC_NAMED_HEADER,
   DOC_ROLE_HEADER,
   DOC_VERSION_HEADER,
@@ -51,7 +53,8 @@ import {
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { cappedJson, readCapped } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
-import { type AppEnv, execCtx } from "../http/middleware.js";
+import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
+import { readDocState } from "../page-reads/index.js";
 import type { AppType } from "../routes/index.js";
 import { hidesAgents } from "../services/artifacts.js";
 import { docsUnavailable } from "../services/doc-format.js";
@@ -77,6 +80,7 @@ const DOC = `${COL}/:doc`;
 const SUBSCRIBE = `${ART}/data-subscribe`;
 const EVENTS = `${ART}/events`;
 const DOC_SOCKET = `${ART}/doc`;
+const DOC_STATE = `${ART}/doc/state`;
 const COUNT = `${ART}/data-count/:col`;
 const ANON_ID = `${ART}/anon-id`;
 const STORAGE = `${ART}/storage`;
@@ -700,6 +704,33 @@ export function mountRuntime(app: AppType): void {
           },
         },
       );
+  });
+
+  // The doc's live Yjs state over REST (#4270), served by the DocRoom DO: for
+  // a client that keeps its own replica (the desktop app's folder sync) and
+  // reads without holding the room socket. A new transport, never new access:
+  // the same checks as the socket above (access 404, a doc, docs available),
+  // for signed-in callers only, and only while desktop.local_sync is on (the
+  // policy gate answers 401 and 404 before this runs). Read-only: writes go
+  // through the socket, where the room checks every update.
+  app.get(DOC_STATE, async (c) => {
+    const artifactId = c.req.param("id") ?? "";
+    if (!isId(artifactId)) throw new ApiError("not_found", "Not found");
+    const res = await readDocState(
+      c.env,
+      requestCaller(c),
+      artifactId,
+      c.req.query("sv"),
+    );
+    return new Response(res.update as Uint8Array<ArrayBuffer>, {
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Cache-Control": "no-store",
+        [DOC_STATE_HEADERS.version]: String(res.version),
+        [DOC_STATE_HEADERS.bytes]: String(res.bytes),
+        [DOC_STATE_HEADERS.cap]: String(DOC_MAX_BYTES),
+      },
+    });
   });
 
   app.get(STORAGE, async (c) => {

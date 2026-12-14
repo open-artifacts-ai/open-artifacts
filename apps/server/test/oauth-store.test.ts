@@ -5,6 +5,7 @@ import {
   NIGHTLY_BUDGET,
   NIGHTLY_FOLDER_QUERIES,
   NIGHTLY_OTHER_QUERIES,
+  RECOVERY_CRON,
   scheduled,
 } from "../src/cron.js";
 import { oauthApi, revokeAllGrants } from "../src/mcp/oauth-api.js";
@@ -382,16 +383,15 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * With the lapse's 5 that makes 30 on the merged tree. The GitHub delivery/event
  * sweep (sweepGithubData, #2619) adds 3: its batch deletes of expired
  * github_deliveries, old github_events, and expired github_read_cache, making 33.
- * The chat-picture sweep (#3625) adds one query for expired reservations.
- * The revoked-session sweep (#3874) adds one bounded delete query, making 35.
+ * The revoked-session sweep (#3874) adds one bounded delete query, making 34.
  * The inline-edit superseded-key sweep (#4143) adds 1 query on an idle night
  * and 2 worst case (SELECT + DELETE when keys are eligible), making
- * NIGHTLY_OTHER_QUERIES = 37 worst case (36 idle). The folder lifecycle (#1499)
+ * NIGHTLY_OTHER_QUERIES = 36 worst case (35 idle). The folder lifecycle (#1499)
  * adds 4 on an idle night: purgeFolders' one leaf select (1), the outbox
  * backstop's one empty check (1), and sweepConfirmEffects' two deletes (2),
- * making 40 idle.
+ * making 39 idle.
  * Worst case on Free, with work for every one of them, is the slots of cron.ts:
- * 37 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (11) = 50.
+ * 36 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (11) = 49.
  */
 const NIGHTLY_QUERIES = NIGHTLY_OTHER_QUERIES - 1 + 4;
 
@@ -941,7 +941,7 @@ describe("#769 and revocation", () => {
   });
 
   /** One nightly run on Free (d1 mode, the OAuth backlog too) with its D1 counted. */
-  async function nightlyRun() {
+  async function nightlyRun(day: number) {
     const n = OAUTH_SWEEP_QUERIES * 1000 + 1;
     await env.DB.prepare(
       "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
@@ -959,10 +959,11 @@ describe("#769 and revocation", () => {
       .mockImplementation(async () => new Response("", { status: 429 }));
     try {
       await scheduled(
-        {} as ScheduledController,
-        inMode("d1", { DB: c.db }),
+        { cron: RECOVERY_CRON, scheduledTime: Date.UTC(2026, 0, day, 3, 18) },
+        inMode("d1", { DB: c.db, PLAN: "free" }),
         ctx,
       );
+      expect(waits).toHaveLength(1);
       const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
       expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
     } finally {
@@ -1018,12 +1019,12 @@ describe("#769 and revocation", () => {
       NIGHTLY_OTHER_QUERIES +
         CONFIRM_SWEEP_QUERIES +
         NIGHTLY_FOLDER_QUERIES.free,
-    ).toBe(NIGHTLY_BUDGET.free);
+    ).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
     await seedFolderWork();
     const trashed = () =>
       count("select count(*) n from folders where deleted_at is not null");
     const before = await trashed();
-    const c = await nightlyRun();
+    const c = await nightlyRun(1);
     expect(c.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
     // The purge took one level (its slot), the rest waits for tomorrow.
     expect(before - (await trashed())).toBe(1);
@@ -1047,7 +1048,7 @@ describe("#769 and revocation", () => {
     )
       .bind(Date.now())
       .run();
-    const c = await nightlyRun();
+    const c = await nightlyRun(2);
     expect(c.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
     // One run of DRAIN_TARGETS.free (40) closed what it could; the rest stays.
     expect(await count("select count(*) n from revoke_outbox")).toBeGreaterThan(
@@ -1085,9 +1086,11 @@ describe("D1 queries per invocation", () => {
     }
     const c = countingDb(env.DB);
     await revokeAllGrants(inMode("d1", { DB: c.db }) as never, user);
-    // 2 snapshot reads (grants, tokens) and 2 batched tombstone writes.
+    // 2 snapshot reads (grants, tokens) and 2 batched tombstone writes, plus
+    // the two statements (batched) that end the MCP gateway's grants for this
+    // user: the revoked_at update and the per-user cutoff upsert (#849).
     expect(c.sqls.length).toBeLessThanOrEqual(50);
-    expect(c.sqls.length).toBe(4);
+    expect(c.sqls.length).toBe(6);
     const left = await env.DB.prepare(
       "select count(*) n from oauth_kv where (key like ? or key like ?) and (expires_at is null or expires_at > ?)",
     )

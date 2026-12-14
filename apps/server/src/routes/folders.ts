@@ -1,11 +1,14 @@
 import {
   FolderChildrenQuerySchema,
+  FolderProjectBackfillInputSchema,
+  FolderProjectLinkInputSchema,
   FolderShareInputSchema,
   isId,
   MakeFolderInputSchema,
   type Member,
   MergeFolderInputSchema,
   MoveFolderInputSchema,
+  ProjectNamespaceSchema,
   R,
   RenameFolderInputSchema,
   SuggestFolderInputSchema,
@@ -15,6 +18,7 @@ import {
 import type { Context } from "hono";
 import { callerOf, interactiveSession, requireUser } from "../auth/authz.js";
 import { isSealedKind } from "../auth/sealed.js";
+import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -26,14 +30,19 @@ import {
   listTopFolders,
 } from "../services/folder-read.js";
 import {
+  backfillProjectLink,
   deleteFolderShare,
+  deleteProjectLink,
   isFoldersEnabled,
+  isProjectLinksEnabled,
   listFolderInheritedShares,
   listFolderShares,
+  listProjectLinks,
   makeFolder,
   mergeFolder,
   moveFolder,
   putFolderShare,
+  putProjectLink,
   renameFolder,
   restoreFolder,
   suggestFolders,
@@ -41,6 +50,7 @@ import {
   undoMergeFolder,
 } from "../services/folders.js";
 import { memoryFolderMeta } from "../services/memory.js";
+import { withPins } from "../services/pins.js";
 import type { AppType } from "./index.js";
 
 // The folders API (#1499 slice 1, PR 3). Literal paths so Hono infers the
@@ -84,7 +94,55 @@ function query<T>(
   return r.data;
 }
 
+/**
+ * #4591: the owner-scoped link routes. Off (`folders.project_links` or
+ * `folders.enabled`) they 404; a PAT or OAuth token cannot write (a cookie
+ * session only), as with the folder sharing writes.
+ */
+async function projectLinksUser(c: Context<AppEnv>, write: boolean) {
+  const user = requireUser(c);
+  if (!(await isProjectLinksEnabled(c.env, callerOf(user), execCtx(c))))
+    throw notFound();
+  if (write && !interactiveSession(c))
+    throw new ApiError(
+      "human_session_required",
+      "Linking projects to folders requires an interactive browser session.",
+    );
+  return user;
+}
+
 export function mountFolders(app: AppType): void {
+  app.get(R.folderProjectLinks, async (c) => {
+    const user = await projectLinksUser(c, false);
+    return c.json(await listProjectLinks(c.env, user));
+  });
+
+  app.put(R.folderProjectLinks, async (c) => {
+    const user = await projectLinksUser(c, true);
+    const body = await jsonBody(c, FolderProjectLinkInputSchema);
+    if (!isId(body.folderId)) throw notFound();
+    return c.json(
+      await putProjectLink(c.env, user, body.namespace, body.folderId),
+    );
+  });
+
+  app.delete(R.folderProjectLinks, async (c) => {
+    const user = await projectLinksUser(c, true);
+    const ns = ProjectNamespaceSchema.safeParse(c.req.query("namespace"));
+    if (!ns.success)
+      throw new ApiError("bad_request", "Invalid namespace", ns.error.issues);
+    await deleteProjectLink(c.env, user, ns.data);
+    return c.body(null, 204);
+  });
+
+  app.post(R.folderProjectBackfill, async (c) => {
+    const user = await projectLinksUser(c, true);
+    const body = await jsonBody(c, FolderProjectBackfillInputSchema);
+    return c.json(
+      await backfillProjectLink(c.env, user, body.namespace, body.folderId),
+    );
+  });
+
   app.get(R.folders, async (c) => {
     const user = requireUser(c);
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
@@ -147,7 +205,14 @@ export function mountFolders(app: AppType): void {
       excludeMemory: await excludeMemory(c, user),
     });
     if (isSealedKind(detail.kind)) {
-      detail.memory = await memoryFolderMeta(c.env, user.id, detail);
+      // #4336: the meter (and every open proposal card) shows the
+      // workspace's effective Always-on limit.
+      const { limit } = await resolveMemoryAlwaysOnLimit(
+        c.env,
+        user,
+        execCtx(c),
+      );
+      detail.memory = await memoryFolderMeta(c.env, user.id, detail, limit);
     }
     return c.json(detail);
   });
@@ -166,11 +231,16 @@ export function mountFolders(app: AppType): void {
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
       throw notFound();
     const q = query(c, FolderChildrenQuerySchema);
-    return c.json(
-      await listFolderChildren(c.env, callerOf(user), idParam(c), q, {
-        excludeMemory: await excludeMemory(c, user),
-      }),
+    const children = await listFolderChildren(
+      c.env,
+      callerOf(user),
+      idParam(c),
+      q,
+      { excludeMemory: await excludeMemory(c, user) },
     );
+    // #3929: `pinned` and `pinnedAt` on each page while library.pins is on.
+    await withPins(c.env, callerOf(user), children.items, execCtx(c));
+    return c.json(children);
   });
 
   app.post(`${FOLDER}/trash`, async (c) => {

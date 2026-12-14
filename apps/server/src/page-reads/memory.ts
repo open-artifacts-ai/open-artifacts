@@ -20,6 +20,7 @@ import {
   newId,
   PLAN_STALE_MS,
   type ProjectKey,
+  ProjectKeySchema,
   parseTier,
   type SaveMemoryInput,
   SaveMemoryInputSchema,
@@ -42,7 +43,9 @@ import {
   planError,
   refuseViewOnly,
 } from "../billing/plan.js";
+import { adoptPendingMemoryEffects } from "../db/ask-effects.js";
 import type { Env } from "../env.js";
+import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { ApiError } from "../http/errors.js";
 import {
   type MemoryCredential,
@@ -283,11 +286,12 @@ export function clearMemoryAlwaysOnStmts(
           where artifact_id = ? and always_on = 1${guard}`,
       )
       .bind(artifactId, ...guardParams),
+    adoptPendingMemoryEffects(db, artifactId),
     db
       .prepare(
-        `update memory_always_on_proposals
-            set status = 'rejected', decided_at = ?
-          where artifact_id = ? and status = 'pending'${guard}`,
+        `update ask_effects
+            set status = 'cancelled', decided_at = ?
+          where kind = 'memory_always_on' and target_artifact_id = ? and status = 'pending'${guard}`,
       )
       .bind(now, artifactId, ...guardParams),
   ];
@@ -535,7 +539,7 @@ async function scopeItems(
             coalesce(mm.hit_count, 0) as hitCount,
             mm.expires_at as expiresAt,
             exists (
-              select 1 from memory_always_on_proposals p
+              select 1 from memory_ask_proposals p
                where p.artifact_id = a.id and p.status = 'pending'
             ) as alwaysOnPending
        from artifacts a
@@ -652,55 +656,114 @@ export type LoadedAlwaysOnItem = {
   createdAt: number;
   lastUsedAt: number | null;
   hitCount: number;
+  /** #4446: set only on a project's own rule: the project key the session resolved to. Global rules omit it. */
+  project?: string;
 };
 
 /**
- * Loads THIS user's active, non-expired always-on global memory items for
+ * Loads THIS user's active, non-expired always-on memory items for
  * per-request `/memory/mcp` instructions (never cached across users).
- * Orders hot/recent first, keeps items within the 1,500-char L0 budget,
- * and records L0 hit/usage tracking.
+ * Orders hot/recent first, keeps items within the L0 budget, and records L0
+ * hit/usage tracking. The budget is `opts.maxChars`: the install ceiling
+ * (#4336), never a workspace override lowered below usage, so lowering the
+ * limit never stops an existing rule from loading. Defaults to
+ * `MEMORY_LIMITS.alwaysOnChars`.
+ *
+ * #4446 scope rule: Global Always-on rules load in every session. A project's
+ * Always-on rules load only when the session's verified bus namespace EXACTLY
+ * equals that project's key (no short-name suffix guess, unlike load_memory).
+ * One budget per session: Global loads first, then the project's rules in the
+ * room left under `maxChars`, so a session never loads more than `maxChars` of
+ * rules in total. Write-time checks (confirm, move) keep Global plus any one
+ * project within the limit; this cap is only a backstop.
  */
 export async function loadAlwaysOnForInstructions(
   env: Env,
   userId: string,
   ctx?: Ctx,
-  opts?: { credential?: MemoryCredential },
+  opts?: {
+    credential?: MemoryCredential;
+    maxChars?: number;
+    busNamespace?: string;
+  },
 ): Promise<LoadedAlwaysOnItem[]> {
+  const maxChars = opts?.maxChars ?? MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS;
   const root = await sealedRoot(env, userId);
   if (!root) {
     await recheckLiveMemoryAccess(env, userId, opts?.credential);
     return [];
   }
   const now = Date.now();
-  const items = (await scopeItems(env, userId, root.id))
-    .filter((i) => i.alwaysOn === 1 && isLiveItem(i, now))
-    .sort(hotOrder);
-  if (items.length === 0) {
+  const alwaysOnOf = (items: ScopeItem[]) =>
+    items.filter((i) => i.alwaysOn === 1 && isLiveItem(i, now)).sort(hotOrder);
+  const globalItems = alwaysOnOf(await scopeItems(env, userId, root.id));
+  let projectKey: string | undefined;
+  let projectItems: ScopeItem[] = [];
+  const rawProject = normalizeBusNamespace(opts?.busNamespace);
+  if (rawProject !== undefined) {
+    // Instructions are pushed into the session unasked, so the verified bus
+    // namespace must EXACTLY equal a project key. No short-name or suffix
+    // guess (load_memory still resolves those): no match loads Global only.
+    const pf = await projectFolder(env, userId, rawProject);
+    if (pf) {
+      projectKey = rawProject;
+      projectItems = alwaysOnOf(await scopeItems(env, userId, pf.folderId));
+    }
+  }
+  if (globalItems.length === 0 && projectItems.length === 0) {
     await recheckLiveMemoryAccess(env, userId, opts?.credential);
     return [];
   }
-  const bodies = await Promise.all(items.map((i) => readBody(env, i.manifest)));
+  const readAll = (items: ScopeItem[]) =>
+    Promise.all(items.map((i) => readBody(env, i.manifest)));
+  const [globalBodies, projectBodies] = await Promise.all([
+    readAll(globalItems),
+    readAll(projectItems),
+  ]);
   // Re-verify live credential/grant & member eligibility AFTER reading R2/D1
   // content and BEFORE touching usage or releasing L0 instructions.
   await recheckLiveMemoryAccess(env, userId, opts?.credential);
-  const selected: LoadedAlwaysOnItem[] = [];
-  let chars = 0;
-  for (let idx = 0; idx < items.length; idx++) {
-    const it = items[idx] as ScopeItem;
-    const body = bodies[idx] as string;
-    const lineLen = `- ${it.title}: ${body}`.length;
-    const sep = selected.length > 0 ? 1 : 0;
-    if (chars + sep + lineLen > MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS) continue;
-    chars += sep + lineLen;
-    selected.push({
-      id: it.id,
-      title: it.title,
-      body,
-      createdAt: it.createdAt,
-      lastUsedAt: it.lastUsedAt,
-      hitCount: it.hitCount,
-    });
-  }
+  const fit = (
+    items: ScopeItem[],
+    bodies: string[],
+    room: number,
+    project?: string,
+  ): { selected: LoadedAlwaysOnItem[]; chars: number } => {
+    const selected: LoadedAlwaysOnItem[] = [];
+    let chars = 0;
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx] as ScopeItem;
+      const body = bodies[idx] as string;
+      const lineLen = `- ${it.title}: ${body}`.length;
+      const sep = selected.length > 0 ? 1 : 0;
+      if (chars + sep + lineLen > room) continue;
+      chars += sep + lineLen;
+      selected.push({
+        id: it.id,
+        title: it.title,
+        body,
+        createdAt: it.createdAt,
+        lastUsedAt: it.lastUsedAt,
+        hitCount: it.hitCount,
+        ...(project !== undefined ? { project } : {}),
+      });
+    }
+    return { selected, chars };
+  };
+  // One budget per session: Global first, then the project in what is left.
+  // Write-time checks keep Global + project within the limit, so this cap is a
+  // backstop (a limit lowered below usage), never the normal way rules drop.
+  const globalFit = fit(globalItems, globalBodies, maxChars);
+  const projectRoom = Math.max(
+    0,
+    maxChars - globalFit.chars - (globalFit.chars > 0 ? 1 : 0),
+  );
+  const selected = [
+    ...globalFit.selected,
+    ...(projectKey !== undefined
+      ? fit(projectItems, projectBodies, projectRoom, projectKey).selected
+      : []),
+  ];
   if (selected.length > 0) {
     await touchMemoryUsage(
       env,
@@ -713,14 +776,72 @@ export async function loadAlwaysOnForInstructions(
   return selected;
 }
 
+/**
+ * #4447: validates and normalizes a verified bus session namespace before it
+ * can be used as an automatic `project` default. Empty or non-ProjectKey
+ * namespaces are ignored so they never bypass schema validation.
+ */
+function normalizeBusNamespace(ns: string | undefined): string | undefined {
+  if (!ns) return undefined;
+  const normalized = ns.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return ProjectKeySchema.safeParse(normalized).success
+    ? normalized
+    : undefined;
+}
+
+/**
+ * #4447: resolves a `project` key the caller passed (or auto-defaulted from
+ * the bus namespace) into the canonical key stored in `memory_projects`.
+ *
+ * 1. Exact match → use it.
+ * 2. No exact match AND the key contains no `/` → look for a unique
+ *    `memory_projects.key` owned by this user whose last segment matches
+ *    (case-insensitive `key like '%/' || lower(?)` with an exact suffix check).
+ *    Exactly one hit → use that full key. Zero or ≥2 → keep the literal
+ *    (the caller will get "no project memory" or an error, never a wrong project).
+ * 3. `undefined` input → returns `undefined` (global scope).
+ */
+async function resolveProjectKey(
+  env: Env,
+  userId: string,
+  project: string | undefined,
+): Promise<string | undefined> {
+  if (project === undefined) return undefined;
+  // page-read-ok: not-page-data the caller's own project-key existence check; no page row or words
+  const exact = await env.DB.prepare(
+    `select 1 as ok from memory_projects where user_id = ?1 and key = ?2`,
+  )
+    .bind(userId, project)
+    .first<{ ok: number }>();
+  if (exact) return project;
+  if (project.includes("/")) return project;
+  const lower = project.toLowerCase();
+  // page-read-ok: not-page-data the caller's own project-key suffix lookup; no page row or words
+  const { results } = await env.DB.prepare(
+    `select key from memory_projects
+      where user_id = ?1 and key like '%/' || ?2
+      and lower(substr(key, length(key) - length(?2))) = '/' || ?2`,
+  )
+    .bind(userId, lower)
+    .all<{ key: string }>();
+  // Unambiguous: exactly one project ends with this short name.
+  if (results.length === 1) return (results[0] as { key: string }).key;
+  // Ambiguous (0 or ≥2): keep the literal — the caller gets "no project memory".
+  return project;
+}
+
 export async function loadMemory(
   env: Env,
   user: Member,
   input: LoadMemoryInput,
   ctx?: Ctx,
-  opts?: { credential?: MemoryCredential },
+  opts?: { credential?: MemoryCredential; busNamespace?: string },
 ): Promise<LoadMemoryOutput> {
-  const { project } = parse<LoadMemoryInput>(LoadMemoryInputSchema, input);
+  const parsed = parse<LoadMemoryInput>(LoadMemoryInputSchema, input);
+  const rawProject =
+    parsed.project ?? normalizeBusNamespace(opts?.busNamespace);
+  const project = await resolveProjectKey(env, user.id, rawProject);
   const now = Date.now();
   const root = await sealedRoot(env, user.id);
   const out: LoadMemoryOutput = {
@@ -847,6 +968,12 @@ const capItems = (items: ScopeItem[]): MemoryCapItem[] =>
 
 export type SaveMemoryCoreResult = {
   output: SaveMemoryOutput;
+  /**
+   * #4354: an edit's D1 batch time, the `decided_at` it stamped on every
+   * pending always-on proposal it rejected, so the caller can withdraw those
+   * now-stale Ask cards in the Comments DO.
+   */
+  supersededAt?: number;
   alwaysOnConfirmNeeded?: {
     artifactId: string;
     version: number;
@@ -906,10 +1033,11 @@ function buildMemoryMetaStmts(
   ];
   if (args.rejectPending) {
     stmts.push(
+      adoptPendingMemoryEffects(env.DB, args.artifactId),
       env.DB.prepare(
-        `update memory_always_on_proposals
-            set status = 'rejected', decided_at = ?
-          where artifact_id = ? and user_id = ? and status = 'pending'
+        `update ask_effects
+            set status = 'cancelled', decided_at = ?
+          where kind = 'memory_always_on' and target_artifact_id = ? and actor_id = ? and status = 'pending'
             and ${artExists} and (${args.guard.sql})`,
       ).bind(
         args.now,
@@ -924,18 +1052,24 @@ function buildMemoryMetaStmts(
 }
 
 /**
- * Refuses if an always-on candidate exceeds the L0 block budget that keeps the
- * complete `/memory/mcp` instructions (preamble + L0 rules) within 1,500 chars.
+ * Refuses if an always-on candidate exceeds the workspace's effective
+ * Always-on limit (#4336: the Quonfig ceiling or the Settings > Experimental
+ * override, `MEMORY_LIMITS.alwaysOnChars` by default). Over the limit
+ * already (it was lowered below usage), every new rule is refused until
+ * rules are trimmed or the limit is raised; existing rules are never touched.
  */
 async function checkAlwaysOnCap(
   env: Env,
+  user: Pick<Member, "id" | "role" | "email">,
   existingItems: readonly ScopeItem[],
   candidateTitle: string,
   candidateBody: string,
   replacingId: string | undefined,
   now: number,
+  /** #4446: the scope folder the rule would live in; one budget per session. */
+  folderId: string,
 ): Promise<void> {
-  const maxBlockChars = MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS;
+  const { limit: maxBlockChars } = await resolveMemoryAlwaysOnLimit(env, user);
   const candidateLen = `- ${candidateTitle}: ${candidateBody}`.length;
   if (candidateLen > maxBlockChars) {
     throw new ApiError(
@@ -947,7 +1081,19 @@ async function checkAlwaysOnCap(
   const active = existingItems.filter(
     (i) => i.alwaysOn === 1 && i.id !== replacingId && isLiveItem(i, now),
   );
-  if (active.length === 0) return;
+  const totals = await alwaysOnScopeTotals(env, user.id, {
+    excludeArtifactId: replacingId,
+    now,
+  });
+  const reserve = alwaysOnReserveChars(alwaysOnOtherScope(totals, folderId));
+  if (active.length === 0) {
+    if (candidateLen + reserve <= maxBlockChars) return;
+    throw new ApiError(
+      "memory_full",
+      `Always-on memory would be ${candidateLen + reserve} of ${maxBlockChars} characters, because a session loads Global rules and one project's rules together. Trim ${folderId === totals.rootId ? "your largest project's" : "Global"} Always-on rules first.`,
+      { totalChars: candidateLen + reserve, limit: maxBlockChars, coldest: [] },
+    );
+  }
   const bodies = await Promise.all(
     active.map((i) => readBody(env, i.manifest)),
   );
@@ -963,7 +1109,7 @@ async function checkAlwaysOnCap(
     (sum, m, idx) => sum + m.chars + (idx > 0 ? 1 : 0),
     0,
   );
-  const totalChars = existingChars + 1 + candidateLen;
+  const totalChars = existingChars + 1 + candidateLen + reserve;
   if (totalChars <= maxBlockChars) return;
   const coldest = [...measured]
     .sort(
@@ -1129,10 +1275,37 @@ export async function saveMemoryCore(
   rawInput: SaveMemoryInput,
   agent: AgentAttr | null,
   ctx?: Ctx,
-  opts?: { writeGuard?: MemoryWriteGuard; credential?: MemoryCredential },
+  opts?: {
+    writeGuard?: MemoryWriteGuard;
+    credential?: MemoryCredential;
+    busNamespace?: string;
+  },
 ): Promise<SaveMemoryCoreResult> {
   const input = parse<SaveMemoryInput>(SaveMemoryInputSchema, rawInput);
-  const { project, id, title, summary, body, alwaysOn, sources, ttl } = input;
+  const { id, title, summary, body, alwaysOn, sources, ttl } = input;
+  // #4447: auto-default from bus namespace when project is omitted, unless
+  // alwaysOn is set (an Always-on change targets a project only when `project`
+  // is passed explicitly, #4446) or we are updating an existing global item by
+  // id without specifying project.
+  const validBusNs = normalizeBusNamespace(opts?.busNamespace);
+  let rawProject: string | undefined;
+  if (input.project !== undefined) {
+    rawProject = input.project;
+  } else if (alwaysOn !== undefined) {
+    rawProject = undefined;
+  } else if (id !== undefined && validBusNs !== undefined) {
+    const [existing, root] = await Promise.all([
+      memoryItem(env, user.id, id),
+      sealedRoot(env, user.id),
+    ]);
+    rawProject =
+      existing && root && existing.folderId === root.id
+        ? undefined
+        : validBusNs;
+  } else {
+    rawProject = validBusNs;
+  }
+  const project = await resolveProjectKey(env, user.id, rawProject);
   const bytes = utf8(title) + utf8(summary) + utf8(body);
   if (bytes > MEMORY_LIMITS.itemBytes)
     throw new ApiError(
@@ -1189,10 +1362,18 @@ export async function saveMemoryCore(
     // requesting alwaysOn: true OR editing an already-active always-on rule
     // (unless demoting with alwaysOn: false) requires human tap confirmation.
     const needsAlwaysOnConfirm =
-      scope === "global" &&
-      (alwaysOn === true || (alwaysOn === undefined && it.alwaysOn === 1));
+      alwaysOn === true || (alwaysOn === undefined && it.alwaysOn === 1);
     if (needsAlwaysOnConfirm) {
-      await checkAlwaysOnCap(env, existingItems, title, body, id, now);
+      await checkAlwaysOnCap(
+        env,
+        user,
+        existingItems,
+        title,
+        body,
+        id,
+        now,
+        folderId,
+      );
     }
     const nextSources =
       sources !== undefined
@@ -1205,6 +1386,7 @@ export async function saveMemoryCore(
     try {
       const expectedVersion = input.expectedVersion as number;
       let capturedPriorSummary: string | null | undefined;
+      let supersededAt: number | undefined;
       // Clear always_on = 0 and reject any superseded pending proposal ATOMICALLY
       // inside publish's single D1 batch (never after publishing new text),
       // gated by the #3895 live member + credential writeGuard.
@@ -1234,8 +1416,9 @@ export async function saveMemoryCore(
                 },
               }
             : {}),
-          afterStatements: ({ now: batchNow, manifest }) =>
-            buildMemoryMetaStmts(env, {
+          afterStatements: ({ now: batchNow, manifest }) => {
+            supersededAt = batchNow;
+            return buildMemoryMetaStmts(env, {
               artifactId: id,
               userId: user.id,
               alwaysOn: 0,
@@ -1248,11 +1431,13 @@ export async function saveMemoryCore(
                 newVersion: expectedVersion + 1,
                 manifest,
               }),
-            }),
+            });
+          },
         },
       );
       const parsedSources = parseStoredSources(nextSources);
       return {
+        ...(supersededAt !== undefined ? { supersededAt } : {}),
         output: {
           id,
           version: r.version,
@@ -1346,7 +1531,7 @@ export async function saveMemoryCore(
   const storedSources =
     sources && sources.length > 0 ? JSON.stringify(sources) : null;
   const expiresAt = typeof ttl === "number" ? now + ttl * 1000 : null;
-  const needsAlwaysOnConfirm = scope === "global" && alwaysOn === true;
+  const needsAlwaysOnConfirm = alwaysOn === true;
 
   let folderId = "";
   let made: Awaited<ReturnType<typeof createSealedPage>> | undefined;
@@ -1365,7 +1550,16 @@ export async function saveMemoryCore(
       : [];
     caps(existingItems);
     if (needsAlwaysOnConfirm) {
-      await checkAlwaysOnCap(env, existingItems, title, body, undefined, now);
+      await checkAlwaysOnCap(
+        env,
+        user,
+        existingItems,
+        title,
+        body,
+        undefined,
+        now,
+        folderId,
+      );
     }
     if (!input.confirmNew && planned.folderExists) {
       const m = await closeMatches(env, user.id, folderId, title, summary);
@@ -1467,10 +1661,89 @@ export async function saveMemory(
   return (await saveMemoryCore(env, user, rawInput, agent, ctx, opts)).output;
 }
 
+/**
+ * #4478: the owner's own memory row as the row menu's Always-on toggle needs
+ * it: the live text to re-save and the project key it lives under (undefined
+ * for Global). Null for a page that is not the caller's own live memory, so a
+ * non-owner reads the same not-found as a missing id.
+ */
+export async function memoryItemForAlwaysOnToggle(
+  env: Env,
+  userId: string,
+  id: string,
+): Promise<{
+  id: string;
+  version: number;
+  title: string;
+  summary: string;
+  body: string;
+  alwaysOn: boolean;
+  pending: boolean;
+  project?: string;
+} | null> {
+  const it = await memoryItem(env, userId, id);
+  if (!it) return null;
+  const items = await scopeItems(env, userId, it.folderId);
+  const row = items.find((i) => i.id === id);
+  if (!row || !isLiveItem(row, Date.now())) return null;
+  // page-read-ok: not-page-data the caller's own project-to-folder map (key only)
+  const proj = await env.DB.prepare(
+    "select key from memory_projects where user_id = ?1 and folder_id = ?2",
+  )
+    .bind(userId, it.folderId)
+    .first<{ key: string }>();
+  return {
+    id,
+    version: row.version,
+    title: row.title,
+    summary: row.summary,
+    body: await readBody(env, row.manifest),
+    alwaysOn: row.alwaysOn === 1,
+    pending: row.alwaysOnPending === 1,
+    ...(proj ? { project: proj.key } : {}),
+  };
+}
+
+/**
+ * #4478: the safety demote for the row menu's Remove from Always-on. One guarded
+ * D1 batch: clears `always_on`, rejects the item's pending proposals, and writes
+ * the audit row (`auditStmt`, built by the caller from the guard's condition).
+ * It is gated on live membership only (no create entitlement, caps, new version
+ * or expectedVersion), so an owner on a view-only or lapsed plan, or in a scope
+ * already over cap, can still turn off a rule that loads into sessions.
+ * Returns the batch time (the `decided_at` of the rejected proposals) so the
+ * caller can withdraw their Ask cards.
+ */
+export async function demoteMemoryAlwaysOn(
+  env: Env,
+  userId: string,
+  id: string,
+  auditStmt: (when: { sql: string; args: unknown[] }) => D1PreparedStatement,
+): Promise<number> {
+  const guard = liveMemoryMemberGuard(env, userId);
+  const at = Date.now();
+  const when = {
+    sql: `exists (select 1 from artifacts da where da.id = ? and da.space_id = ? and da.deleted_at is null) and ${guard.sql}`,
+    params: [id, userId, ...guard.params],
+  };
+  // The audit row is last and carries the same condition, so it exists only if
+  // the guard held when the batch ran.
+  const results = await env.DB.batch([
+    ...clearMemoryAlwaysOnStmts(env.DB, id, at, when),
+    auditStmt({ sql: when.sql, args: when.params }),
+  ]);
+  if (!results[results.length - 1]?.meta.changes)
+    throw new ApiError("unauthorized", "Your membership is no longer valid.");
+  return at;
+}
+
 export type MemoryConsentSummary = {
   globalItems: number;
   alwaysOnCount: number;
   alwaysOnChars: number;
+  /** #4446: the most Always-on text one session loads: Global plus the largest project (one budget). */
+  sessionAlwaysOnChars?: number;
+  sessionAlwaysOnCount?: number;
   projectCount: number;
   projectNames: string[];
   projectItems: number;
@@ -1480,7 +1753,10 @@ const pluralCount = (n: number, one: string, many: string) =>
   n === 1 ? `1 ${one}` : `${n.toLocaleString("en-US")} ${many}`;
 
 /** Formats live "What it reaches" summary values for MEMORY_CONSENT_TEMPLATE (#3846). */
-export function formatMemoryReaches(summary: MemoryConsentSummary): {
+export function formatMemoryReaches(
+  summary: MemoryConsentSummary,
+  alwaysOnLimit: number = MEMORY_LIMITS.alwaysOnChars,
+): {
   reaches_state: "empty" | "populated";
   global_label: string;
   global_summary: string;
@@ -1510,7 +1786,9 @@ export function formatMemoryReaches(summary: MemoryConsentSummary): {
   return {
     reaches_state: "populated",
     global_label: "Global memory",
-    global_summary: `${pluralCount(summary.globalItems, "item", "items")} · ${summary.alwaysOnCount.toLocaleString("en-US")} always-on (${summary.alwaysOnChars.toLocaleString("en-US")} / ${MEMORY_LIMITS.alwaysOnChars.toLocaleString("en-US")} chars)`,
+    // #4446: a session loads Global plus its project's rules under one limit,
+    // so report the real per-session maximum (Global + the largest project).
+    global_summary: `${pluralCount(summary.globalItems, "item", "items")} · ${(summary.sessionAlwaysOnCount ?? summary.alwaysOnCount).toLocaleString("en-US")} always-on (${(summary.sessionAlwaysOnChars ?? summary.alwaysOnChars).toLocaleString("en-US")} / ${alwaysOnLimit.toLocaleString("en-US")} chars in the biggest session)`,
     projects_label: `Project folders (${summary.projectCount.toLocaleString("en-US")})`,
     projects_summary: `${projectList} · ${pluralCount(summary.projectItems, "item", "items")}`,
     reaches_guard: "Does not reach your shared artifacts, folders, or spaces.",
@@ -1569,13 +1847,137 @@ export async function memoryConsentSummary(
     name: string;
     itemCount: number;
   }[];
+  const session = sessionAlwaysOnMax(
+    await alwaysOnScopeTotals(env, userId, { now }),
+  );
   return {
     globalItems,
     alwaysOnCount,
     alwaysOnChars,
+    sessionAlwaysOnChars: session.chars,
+    sessionAlwaysOnCount: session.count,
     projectCount: projects.length,
     projectNames: projects.map((p) => p.name),
     projectItems: projects.reduce((sum, p) => sum + (p.itemCount ?? 0), 0),
+  };
+}
+
+/**
+ * #4446: the Always-on text a session loads that would sit beside the memory
+ * `artifactId`, with that memory itself left out: its own scope's other rules
+ * plus the scope that loads with it (Global beside a project, the largest
+ * project beside Global). The Ask card snapshot of the one session budget.
+ */
+export async function alwaysOnSessionCharsFor(
+  env: Env,
+  userId: string,
+  artifactId: string,
+): Promise<number> {
+  // page-read-ok: own-rows the candidate memory's own folder id; reads no page words
+  const row = await env.DB.prepare(
+    "select folder_id as folderId from artifacts where id = ?1 and space_id = ?2",
+  )
+    .bind(artifactId, userId)
+    .first<{ folderId: string | null }>();
+  const folderId = row?.folderId ?? "";
+  const totals = await alwaysOnScopeTotals(env, userId, {
+    excludeArtifactId: artifactId,
+  });
+  const own =
+    folderId === totals.rootId
+      ? totals.global
+      : (totals.projects.get(folderId) ?? { chars: 0, count: 0 });
+  const other = alwaysOnOtherScope(totals, folderId);
+  return own.chars + (own.chars > 0 && other.chars > 0 ? 1 : 0) + other.chars;
+}
+
+export type AlwaysOnScopeChars = { chars: number; count: number };
+
+export type AlwaysOnScopeTotals = {
+  rootId: string | null;
+  global: AlwaysOnScopeChars;
+  /** Each project folder's own live Always-on chars (rule lengths plus newlines between rules). */
+  projects: Map<string, AlwaysOnScopeChars>;
+};
+
+/**
+ * #4446 one-budget rule: a session loads Global Always-on first, then the one
+ * matching project's, and never more than the workspace limit in total. So the
+ * live totals of every scope are needed together. `excludeArtifactId` leaves
+ * one memory out of every scope (the candidate being confirmed or moved).
+ */
+export async function alwaysOnScopeTotals(
+  env: Env,
+  userId: string,
+  opts?: { excludeArtifactId?: string; now?: number },
+): Promise<AlwaysOnScopeTotals> {
+  const root = await sealedRoot(env, userId);
+  const empty: AlwaysOnScopeTotals = {
+    rootId: root?.id ?? null,
+    global: { chars: 0, count: 0 },
+    projects: new Map(),
+  };
+  if (!root) return empty;
+  const now = opts?.now ?? Date.now();
+  // page-read-ok: own-rows always-on char sums per sealed Memory folder of the caller; reads no page words
+  const { results } = await env.DB.prepare(
+    `select a.folder_id as folderId, count(*) as n,
+            coalesce(sum(coalesce(mm.always_on_chars, 0)), 0) as raw
+       from artifacts a
+       join memory_meta mm on mm.artifact_id = a.id
+       join folders f on f.id = a.folder_id and (f.id = ?3 or f.parent_id = ?3)
+      where a.space_id = ?1 and a.deleted_at is null
+        and ${EFFECTIVE_ALWAYS_ON_SQL}
+        and (mm.expires_at is null or mm.expires_at > ?2)
+        and a.id <> ?4
+      group by a.folder_id`,
+  )
+    .bind(userId, now, root.id, opts?.excludeArtifactId ?? "")
+    .all<{ folderId: string; n: number; raw: number }>();
+  for (const row of results) {
+    const scope = { chars: row.raw + (row.n - 1), count: row.n };
+    if (row.folderId === root.id) empty.global = scope;
+    else empty.projects.set(row.folderId, scope);
+  }
+  return empty;
+}
+
+/** The largest project scope, by chars (an empty scope when no project has Always-on rules). */
+export function largestAlwaysOnProject(
+  totals: AlwaysOnScopeTotals,
+): AlwaysOnScopeChars {
+  let best: AlwaysOnScopeChars = { chars: 0, count: 0 };
+  for (const p of totals.projects.values()) if (p.chars > best.chars) best = p;
+  return best;
+}
+
+/**
+ * The Always-on text that loads in a session TOGETHER with a rule in
+ * `folderId`: a Global rule shares sessions with the largest project, a
+ * project rule with Global.
+ */
+export function alwaysOnOtherScope(
+  totals: AlwaysOnScopeTotals,
+  folderId: string,
+): AlwaysOnScopeChars {
+  return folderId === totals.rootId
+    ? largestAlwaysOnProject(totals)
+    : totals.global;
+}
+
+/** Chars a scope's rules must leave free for `other` (its one newline separator included). */
+export const alwaysOnReserveChars = (other: AlwaysOnScopeChars): number =>
+  other.chars > 0 ? other.chars + 1 : 0;
+
+/** The most Always-on text any session can load: Global plus the largest project. */
+export function sessionAlwaysOnMax(
+  totals: AlwaysOnScopeTotals,
+): AlwaysOnScopeChars {
+  const p = largestAlwaysOnProject(totals);
+  const g = totals.global;
+  return {
+    chars: g.chars + p.chars + (g.chars > 0 && p.chars > 0 ? 1 : 0),
+    count: g.count + p.count,
   };
 }
 
@@ -1588,40 +1990,12 @@ export async function memoryFolderMeta(
   env: Env,
   userId: string,
   folder: { id: string; parentId: string | null },
+  /** #4336: the workspace's effective Always-on limit (resolveMemoryAlwaysOnLimit). */
+  alwaysOnLimit: number = MEMORY_LIMITS.alwaysOnChars,
 ): Promise<FolderMemoryMeta> {
   const scope = folder.parentId === null ? "global" : "project";
   const bytesLimit =
     scope === "global" ? MEMORY_LIMITS.globalBytes : MEMORY_LIMITS.projectBytes;
-
-  if (scope === "project") {
-    // page-read-ok: own-rows byte and item counts for the caller's own sealed project memory folder; reads no page words
-    const stats = await env.DB.prepare(
-      `select count(*) as itemCount,
-              coalesce(sum(${ITEM_BYTES_SQL}), 0) as bytes
-         from artifacts a
-         join versions v on v.artifact_id = a.id and v.version = a.current_version
-        where a.folder_id = ?1 and a.space_id = ?2 and a.deleted_at is null`,
-    )
-      .bind(folder.id, userId)
-      .first<{ itemCount: number; bytes: number }>();
-    // page-read-ok: not-page-data the caller's own project key for this sealed subfolder; reads no page words
-    const proj = await env.DB.prepare(
-      `select key from memory_projects where user_id = ?1 and folder_id = ?2`,
-    )
-      .bind(userId, folder.id)
-      .first<{ key: string }>();
-    return {
-      scope,
-      alwaysOnCount: 0,
-      alwaysOnChars: 0,
-      alwaysOnLimit: MEMORY_LIMITS.alwaysOnChars,
-      itemCount: stats?.itemCount ?? 0,
-      itemLimit: MEMORY_LIMITS.scopeItems,
-      bytes: stats?.bytes ?? 0,
-      bytesLimit,
-      ...(proj?.key ? { projectKey: proj.key } : {}),
-    };
-  }
 
   const now = Date.now();
   // page-read-ok: own-rows byte, always-on, and char metadata for the caller's own sealed Memory root; reads no page words
@@ -1629,7 +2003,13 @@ export async function memoryFolderMeta(
     `select a.id as id,
             ${ITEM_BYTES_SQL} as bytes,
             case when ${EFFECTIVE_ALWAYS_ON_SQL} and (mm.expires_at is null or mm.expires_at > ?3) then 1 else 0 end as alwaysOn,
-            mm.always_on_chars as alwaysOnChars
+            mm.always_on_chars as alwaysOnChars,
+            (select p.ask_artifact_id from memory_ask_proposals p
+              where p.artifact_id = a.id and p.status = 'pending'
+              order by p.created_at desc, p.id desc limit 1) as pendingAskArtifactId,
+            (select p.thread_id from memory_ask_proposals p
+              where p.artifact_id = a.id and p.status = 'pending'
+              order by p.created_at desc, p.id desc limit 1) as pendingAskThreadId
        from artifacts a
        join versions v on v.artifact_id = a.id and v.version = a.current_version
        left join memory_meta mm on mm.artifact_id = a.id
@@ -1641,6 +2021,8 @@ export async function memoryFolderMeta(
       bytes: number;
       alwaysOn: number;
       alwaysOnChars: number | null;
+      pendingAskArtifactId: string | null;
+      pendingAskThreadId: string | null;
     }>();
 
   const itemCount = itemRows.length;
@@ -1662,10 +2044,52 @@ export async function memoryFolderMeta(
         ? { chars: row.alwaysOnChars }
         : {}),
       bytes: rowBytes,
+      ...(row.pendingAskArtifactId
+        ? {
+            alwaysOnPending: true,
+            pendingAskArtifactId: row.pendingAskArtifactId,
+            pendingAskThreadId: row.pendingAskThreadId ?? undefined,
+          }
+        : {}),
     };
   }
-  const alwaysOnChars =
+  if (scope === "project") {
+    // page-read-ok: not-page-data the caller's own project key for this sealed subfolder; reads no page words
+    const proj = await env.DB.prepare(
+      `select key from memory_projects where user_id = ?1 and folder_id = ?2`,
+    )
+      .bind(userId, folder.id)
+      .first<{ key: string }>();
+    // #4446: project folders carry the per-item map too, so a memory moved
+    // here keeps its Pending approval / Always-on state. One budget per
+    // session: the meter counts this project's rules plus Global's.
+    const totals = await alwaysOnScopeTotals(env, userId, { now });
+    const other = alwaysOnOtherScope(totals, folder.id);
+    const own = alwaysOnCount > 0 ? alwaysOnCharsRaw + (alwaysOnCount - 1) : 0;
+    return {
+      scope,
+      alwaysOnCount,
+      alwaysOnChars: own + (own > 0 && other.chars > 0 ? 1 : 0) + other.chars,
+      alwaysOnOtherChars: other.chars,
+      alwaysOnLimit,
+      itemCount,
+      itemLimit: MEMORY_LIMITS.scopeItems,
+      bytes,
+      bytesLimit,
+      ...(proj?.key ? { projectKey: proj.key } : {}),
+      items,
+    };
+  }
+
+  const ownChars =
     alwaysOnCount > 0 ? alwaysOnCharsRaw + (alwaysOnCount - 1) : 0;
+  // #4446: one budget per session, so Global's meter also holds the largest
+  // project's rules (the most that can load beside Global).
+  const otherChars = largestAlwaysOnProject(
+    await alwaysOnScopeTotals(env, userId, { now }),
+  ).chars;
+  const alwaysOnChars =
+    ownChars + (ownChars > 0 && otherChars > 0 ? 1 : 0) + otherChars;
 
   // page-read-ok: own-rows per-project subfolder counts and keys under the caller's own Memory root; reads no page words
   const { results: subRows } = await env.DB.prepare(
@@ -1676,7 +2100,10 @@ export async function memoryFolderMeta(
             coalesce((select sum(${ITEM_BYTES_SQL})
                         from artifacts a
                         join versions v on v.artifact_id = a.id and v.version = a.current_version
-                       where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null), 0) as bytes
+                       where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null), 0) as bytes,
+            (select count(distinct a.id) from artifacts a
+               join memory_ask_proposals p on p.artifact_id = a.id and p.status = 'pending'
+              where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null) as pendingCount
        from folders f
        left join memory_projects mp on mp.folder_id = f.id and mp.user_id = ?1
       where f.space_id = ?1 and f.parent_id = ?2 and f.kind = 'sealed' and f.deleted_at is null
@@ -1688,6 +2115,7 @@ export async function memoryFolderMeta(
       projectKey: string | null;
       itemCount: number;
       bytes: number;
+      pendingCount: number;
     }>();
 
   const subfolders: Record<string, MemoryScopeStats> = {};
@@ -1698,6 +2126,9 @@ export async function memoryFolderMeta(
       bytes: row.bytes ?? 0,
       bytesLimit: MEMORY_LIMITS.projectBytes,
       ...(row.projectKey ? { projectKey: row.projectKey } : {}),
+      ...(row.pendingCount > 0
+        ? { alwaysOnPendingCount: row.pendingCount }
+        : {}),
     };
   }
 
@@ -1705,7 +2136,8 @@ export async function memoryFolderMeta(
     scope,
     alwaysOnCount,
     alwaysOnChars,
-    alwaysOnLimit: MEMORY_LIMITS.alwaysOnChars,
+    alwaysOnOtherChars: otherChars,
+    alwaysOnLimit,
     itemCount,
     itemLimit: MEMORY_LIMITS.scopeItems,
     bytes,
@@ -1722,7 +2154,15 @@ export async function forgetMemory(
   user: Member,
   rawInput: ForgetMemoryInput,
   ctx?: Ctx,
-  opts?: { writeGuard?: MemoryWriteGuard },
+  opts?: {
+    writeGuard?: MemoryWriteGuard;
+    /**
+     * #4354: the forget batch's time, the `decided_at` it stamps on the
+     * pending always-on proposals it rejects, so the caller can withdraw
+     * their Ask cards once it commits.
+     */
+    onBatchAt?: (at: number) => void;
+  },
 ): Promise<ForgetMemoryOutput> {
   const input = parse<ForgetMemoryInput>(ForgetMemoryInputSchema, rawInput);
   const it = await memoryItem(env, user.id, input.id);
@@ -1737,23 +2177,27 @@ export async function forgetMemory(
   await softDelete(env, user, input.id, ctx, {
     expectedVersion: input.expectedVersion,
     writeGuard: guard,
-    extraStatements: (at: number) => [
-      env.DB.prepare(
-        `update memory_always_on_proposals
-            set status = 'rejected', decided_at = ?1
-          where artifact_id = ?2 and user_id = ?3 and status = 'pending'
+    extraStatements: (at: number) => {
+      opts?.onBatchAt?.(at);
+      return [
+        adoptPendingMemoryEffects(env.DB, input.id),
+        env.DB.prepare(
+          `update ask_effects
+            set status = 'cancelled', decided_at = ?1
+          where kind = 'memory_always_on' and target_artifact_id = ?2 and actor_id = ?3 and status = 'pending'
             and exists (select 1 from artifacts where id = ?2 and deleted_at = ?1 and owner_id is ?3)`,
-      ).bind(at, input.id, user.id),
-      ...(reason
-        ? [
-            env.DB.prepare(
-              `insert into memory_forgets (artifact_id, user_id, reason, at)
+        ).bind(at, input.id, user.id),
+        ...(reason
+          ? [
+              env.DB.prepare(
+                `insert into memory_forgets (artifact_id, user_id, reason, at)
                select ?1, ?2, ?3, ?4
                 where exists (select 1 from artifacts where id = ?1 and deleted_at = ?4 and owner_id is ?2)`,
-            ).bind(input.id, user.id, reason, at),
-          ]
-        : []),
-    ],
+              ).bind(input.id, user.id, reason, at),
+            ]
+          : []),
+      ];
+    },
   });
   return { id: input.id, deleted: true };
 }

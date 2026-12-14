@@ -70,6 +70,8 @@ export type AppVariables = {
   tokenId: string | null;
   /** PAT scope ("full" or "read") when authenticated by Bearer PAT, else null (#3997). */
   tokenScope: TokenScope | null;
+  /** The one stream a "stream" PAT may produce (#3998), else null. */
+  tokenStream: string | null;
   /** Set once the session has been read (the policy gate may read it first). */
   sessionResolved?: boolean;
   renewal?: { session: Session; at: number };
@@ -235,7 +237,8 @@ function shellCsp(env: Env, ancestors: string): string {
     : "";
   return [
     "default-src 'self'",
-    `script-src 'self'${widget}`,
+    // Only the pre-paint theme script in dashboard/index.html (#4657).
+    `script-src 'self' 'sha256-N5rJxW9xbLcq843LZruRRHVSDG/j/0J0eGtbnbTKAFo='${widget}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self'",
@@ -384,6 +387,18 @@ export const session = (): MiddlewareHandler<AppEnv> => async (c, next) => {
   }
 };
 
+const STREAM_PRODUCER_PATH = /^\/api\/v1\/streams\/([^/]+)\/producer$/;
+
+/** True for GET /api/v1/streams/<name>/producer with `name` the key's own stream. */
+function isOwnStreamProducer(
+  c: Context<AppEnv>,
+  streamName: string | null,
+): boolean {
+  if (!streamName || c.req.method !== "GET") return false;
+  const m = STREAM_PRODUCER_PATH.exec(c.req.path);
+  return m?.[1] === streamName;
+}
+
 /** Reads the session once per request (idempotent); see `session()`. */
 export async function resolveSession(c: Context<AppEnv>): Promise<void> {
   if (c.get("sessionResolved")) return;
@@ -392,6 +407,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
   c.set("tokenLabel", null);
   c.set("tokenId", null);
   c.set("tokenScope", null);
+  c.set("tokenStream", null);
   c.set("authMethod", null);
   c.set("sessionExp", null);
   c.set("sessionIat", null);
@@ -410,6 +426,14 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
       ctx = undefined;
     }
     const pat = await verifyPat(c.env, bearer[1] ?? "", ctx);
+    // #3998: a stream key is write-only and bound to one stream. Refused here,
+    // before any user is set, on every route (public ones too) except the
+    // producer socket of its own stream.
+    if (pat?.scope === "stream" && !isOwnStreamProducer(c, pat.streamName))
+      throw new ApiError(
+        "insufficient_scope",
+        "This API key can only produce its own stream and does not allow this operation",
+      );
     const row = pat ? await getUserWithEpoch(c.env, pat.userId) : null;
     // Review item 34: a restricted member's PAT is refused on REST, as at
     // /mcp. Only restricted: a guest's PAT keeps today's capped, read-only
@@ -419,6 +443,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
       c.set("tokenLabel", pat.label);
       c.set("tokenId", pat.tokenId);
       c.set("tokenScope", pat.scope);
+      c.set("tokenStream", pat.streamName);
       c.set("authMethod", "pat");
       setCred({ kind: "pat", id: pat.tokenId });
       c.set("sessionEpoch", row.sessionEpoch);
@@ -659,6 +684,10 @@ const CAPPED_ALLOWED: readonly (readonly [string, RegExp])[] = [
   ["POST", /^\/api\/v1\/artifacts\/[^/]+\/data\/[^/]+\/query$/],
   // #3996: minting a PDF download link is a read-shaped POST for any viewer.
   ["POST", /^\/api\/v1\/artifacts\/[^/]+\/pdf$/],
+  // #3929: a person's own Library pins (every role pins what it can list;
+  // the route needs a browser session and, to pin, a page in their lists).
+  ["POST", /^\/api\/v1\/artifacts\/[^/]+\/pin$/],
+  ["DELETE", /^\/api\/v1\/artifacts\/[^/]+\/pin$/],
   ["DELETE", /^\/api\/v1\/tokens\/[^/]+$/],
   ["DELETE", /^\/api\/v1\/oauth-clients\/[^/]+$/],
   // #1291: revoking one's own bus machine (the route checks ownership).
@@ -686,6 +715,10 @@ const CAPPED_ALLOWED: readonly (readonly [string, RegExp])[] = [
  * restricted member stays read-only.
  */
 const PLAN_CAP_SHARING: readonly (readonly [string, RegExp])[] = [
+  ["POST", /^\/api\/v1\/xshare\/home\/confirm$/],
+  ["POST", /^\/api\/v1\/xshare\/inbox\/[^/]+\/(accept|hide|block|open)$/],
+  ["PUT", /^\/api\/v1\/xshare\/inbox\/[^/]+\/network$/],
+  ["DELETE", /^\/api\/v1\/xshare\/network\/[^/]+$/],
   ["PUT", /^\/api\/v1\/artifacts\/[^/]+\/shares$/],
   ["DELETE", /^\/api\/v1\/artifacts\/[^/]+\/shares\/[^/]+$/],
   ["PATCH", /^\/api\/v1\/artifacts\/[^/]+$/],

@@ -35,7 +35,7 @@ const snapshot: FlagSnapshot = {
       },
     },
     {
-      key: "comments.page_chat",
+      key: "design.enabled",
       default: {
         rules: [
           {

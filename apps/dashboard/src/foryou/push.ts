@@ -10,6 +10,8 @@
  * - A notification opens its item's same-origin path; the app checks it again.
  */
 import {
+  type ApnsDevices,
+  ApnsDevicesSchema,
   PushKeySchema,
   type PushSubscriptionPatchBody,
   type PushSubscriptions,
@@ -411,6 +413,41 @@ export const usePushSubscriptions = (enabled = true) =>
     queryFn: ({ signal }) =>
       api.get(R.mePushSubscriptions, PushSubscriptionsSchema, signal),
   });
+
+export const apnsKey = ["apns-devices"] as const;
+
+/** #4453: the member's iPhones (Apple Push), read only while `mobile.apns_push` is on. */
+export const useApnsDevices = (enabled: boolean) =>
+  useQuery({
+    enabled,
+    queryKey: apnsKey,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      try {
+        return await api.get(R.meApnsDevices, ApnsDevicesSchema, signal);
+      } catch (e) {
+        // The flag can be on before the APNS secrets are set: GET is 404.
+        if (e instanceof ApiClientError && e.status === 404)
+          return { items: [] } satisfies ApnsDevices;
+        throw e;
+      }
+    },
+  });
+
+/** Removes one iPhone; its row goes from the list on success. */
+export const useRemoveApnsDevice = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      api.send("DELETE", R.meApnsDevice(id), undefined),
+    onSuccess: (_r, id) =>
+      qc.setQueryData<ApnsDevices>(
+        apnsKey,
+        (cur) => cur && { items: cur.items.filter((x) => x.id !== id) },
+      ),
+    onError: () => qc.invalidateQueries({ queryKey: apnsKey }),
+  });
+};
 
 /** This browser's own row in the list, by the id it kept (undefined: not subscribed). */
 export const thisSubscription = (

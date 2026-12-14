@@ -36,7 +36,8 @@ const OFF = {
   ...(env as object),
   PLAN: "paid",
   FEATURES: "spaces",
-  FLAG_OVERRIDES: undefined,
+  // Kill-switch: folders are GA (default on), so off must be explicit.
+  FLAG_OVERRIDES: "folders.enabled=false",
 } as Env;
 
 const db = () => getDb(env);

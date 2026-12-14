@@ -5,12 +5,13 @@
  */
 import {
   BusRoleProposalDecidedSchema,
+  InboxBulkResponseSchema,
   type InboxMute,
   type InboxMuteBody,
   InboxMuteSchema,
   type InboxMutes,
   InboxMutesSchema,
-  InboxReadResultSchema,
+  type InboxSnoozeUntil,
   type Me,
   type NotificationPrefs,
   NotificationPrefsSchema,
@@ -29,6 +30,7 @@ import { api } from "../api/client";
 import { DashboardMeSchema } from "../api/contract";
 import { errorCopy } from "../api/errorCopy";
 import { qk } from "../api/queries";
+import { decisionsKey } from "../decisions/api";
 import { toast } from "../layout/toast";
 import {
   type List as Inbox,
@@ -183,7 +185,20 @@ function editPages(
   return { deltaNeeds, deltaUnread };
 }
 
-function invalidateAllInbox(qc: QueryClient) {
+export function invalidateAllInbox(qc: QueryClient, snoozeChanged = false) {
+  if (snoozeChanged) {
+    // Invalidating alone leaves old rows visible when reopening a cached
+    // filter or page while its refetch is pending.
+    for (const queryKey of [
+      inboxSearchListsKey,
+      inboxSearchFacetsKey,
+      inboxKey,
+      decisionsKey,
+    ]) {
+      qc.removeQueries({ queryKey, type: "inactive" });
+    }
+    void qc.invalidateQueries({ queryKey: decisionsKey });
+  }
   void qc.invalidateQueries({ queryKey: inboxKey });
   void qc.invalidateQueries({ queryKey: inboxSearchListsKey });
   void qc.invalidateQueries({ queryKey: inboxSearchFacetsKey });
@@ -198,7 +213,7 @@ const useEdit = <V, T>(
   send: (v: V) => Promise<T>,
   edit?: (page: Inbox, v: V) => Inbox,
   failed?: (e: unknown) => void,
-  opts?: { clearAllUnread?: boolean },
+  opts?: { clearAllUnread?: boolean; snoozeChanged?: boolean },
 ) => {
   const qc = useQueryClient();
   return useMutation({
@@ -221,7 +236,7 @@ const useEdit = <V, T>(
       failed?.(e);
     },
     onSettled: () => {
-      invalidateAllInbox(qc);
+      invalidateAllInbox(qc, opts?.snoozeChanged);
     },
   });
 };
@@ -233,16 +248,6 @@ const readNow = (x: InboxItem) =>
 export const failedToast = (e: unknown) =>
   toast({ title: errorCopy(e, "Couldn't save that."), tone: "danger" });
 
-export const useMarkRead = () =>
-  useEdit(
-    (ids: string[]) => api.send("POST", R.meInboxRead, { ids }),
-    (p, ids) => ({
-      ...p,
-      updates: p.updates.map((x) => (ids.includes(x.id) ? readNow(x) : x)),
-    }),
-    failedToast,
-  );
-
 export const useReadAll = () =>
   useEdit(
     () => api.send("POST", R.meInboxReadAll, undefined),
@@ -250,76 +255,6 @@ export const useReadAll = () =>
     failedToast,
     { clearAllUnread: true },
   );
-
-const threadParamOf = (href: string): string | null => {
-  try {
-    return new URL(href, "https://x.invalid").searchParams.get("thread");
-  } catch {
-    return null;
-  }
-};
-
-/**
- * Marks unread comment/reply updates read for a viewed artifact (and optional
- * visible thread IDs) when viewing the artifact page. Refetches inbox and `/me`
- * queries when the server cleared at least one item or when the client
- * optimistically decremented cached unread counts (so a stale cache returning
- * `read: 0` still reconciles the badge).
- */
-export const useMarkArtifactUpdatesRead = () => {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: (v: {
-      artifactId: string;
-      threadId?: string;
-      threadIds?: string[];
-      seenThrough?: string;
-    }) => api.send("POST", R.meInboxRead, v, InboxReadResultSchema),
-    onMutate: async (v) => {
-      await qc.cancelQueries({ queryKey: inboxKey });
-      const prev: [QueryKey, Pages | undefined][] = qc.getQueriesData<Pages>({
-        queryKey: inboxKey,
-      });
-      const me = qc.getQueryData<Me>(qk.me);
-      const threadSet =
-        v.threadId !== undefined || v.threadIds !== undefined
-          ? new Set([
-              ...(v.threadId ? [v.threadId] : []),
-              ...(v.threadIds ?? []),
-            ])
-          : null;
-      const cutoff =
-        v.seenThrough !== undefined ? Date.parse(v.seenThrough) : null;
-      const { deltaUnread } = editPages(qc, (p) => ({
-        ...p,
-        updates: p.updates.map((x) => {
-          if (x.readAt !== null || x.artifact?.id !== v.artifactId) return x;
-          if (threadSet) {
-            const tid = threadParamOf(x.href);
-            if (!tid || !threadSet.has(tid)) return x;
-          }
-          if (cutoff !== null && !Number.isNaN(cutoff)) {
-            const itemAt = Date.parse(x.createdAt);
-            if (!Number.isNaN(itemAt) && itemAt > cutoff) return x;
-          }
-          return readNow(x);
-        }),
-      }));
-      return { prev, me, optimisticRead: Math.max(0, -deltaUnread) };
-    },
-    onError: (_e, _v, ctx) => {
-      if (ctx?.prev) {
-        for (const [key, data] of ctx.prev) qc.setQueryData(key, data);
-      }
-      if (ctx?.me) qc.setQueryData(qk.me, ctx.me);
-    },
-    onSuccess: (res, _v, ctx) => {
-      if (res === undefined || res.read > 0 || (ctx?.optimisticRead ?? 0) > 0) {
-        invalidateAllInbox(qc);
-      }
-    },
-  });
-};
 
 /** The browser's IANA zone, so "morning" is 08:00 where the person is (#2762). */
 const laterBody = (
@@ -329,7 +264,7 @@ const laterBody = (
   return timeZone ? { until, timeZone } : { until };
 };
 
-/** Put off once: the server answers the deferred item, which joins Later. A failure puts the row back and says so. */
+/** Put off: the server answers the deferred item, which joins Later. A failure puts the row back and says so. */
 export const useLater = () => {
   const qc = useQueryClient();
   return useEdit(
@@ -349,8 +284,118 @@ export const useLater = () => {
     },
     (p, v) => ({ ...p, needsYou: p.needsYou.filter((x) => x.id !== v.id) }),
     failedToast,
+    { snoozeChanged: true },
   );
 };
+
+/**
+ * #4554: when a snooze ends, as the server reckons it (inbox-bulk's presets),
+ * on this browser's clock. Only for the row's place until the refetch.
+ */
+export function snoozeUntilEstimate(
+  until: InboxSnoozeUntil,
+  now = Date.now(),
+): string {
+  const at = new Date(now);
+  const eight = (days: number) => {
+    const t = new Date(at);
+    t.setDate(t.getDate() + days);
+    t.setHours(8, 0, 0, 0);
+    return t.toISOString();
+  };
+  switch (until) {
+    case "hour":
+    case "1h":
+      return new Date(now + 60 * 60_000).toISOString();
+    case "4h":
+      return new Date(now + 4 * 60 * 60_000).toISOString();
+    case "tomorrow":
+      return eight(1);
+    case "morning":
+      return at.getHours() < 8 ? eight(0) : eight(1);
+    case "next_week":
+      return eight((8 - at.getDay()) % 7 || 7);
+    default:
+      return until;
+  }
+}
+
+/** A bulk write that changed nothing (the item was already handled): a failure here. */
+class NothingChanged extends Error {}
+
+const bulkOne = async (
+  body:
+    | { action: "snooze"; until: InboxSnoozeUntil; id: string }
+    | { action: "unsnooze"; id: string },
+) => {
+  const res = await api.send(
+    "POST",
+    R.inboxBulk,
+    body.action === "snooze"
+      ? {
+          action: "snooze",
+          until: body.until,
+          itemIds: [body.id],
+          timeZone: browserTimeZone(),
+        }
+      : { action: "unsnooze", itemIds: [body.id] },
+    InboxBulkResponseSchema,
+  );
+  if (!res || res.updated === 0) throw new NothingChanged();
+  return res;
+};
+
+/**
+ * #4554 swipe left to snooze: one Needs you row (or a Later row
+ * moving to a new time) goes to Later at once; a failure puts it back.
+ */
+export const useSnoozeItem = () =>
+  useEdit(
+    (v: { id: string; until: InboxSnoozeUntil }) =>
+      bulkOne({ action: "snooze", until: v.until, id: v.id }),
+    (p, v) => {
+      const it = [...p.needsYou, ...p.later].find((x) => x.id === v.id);
+      if (!it) return p;
+      const { backFromLater: _b, ...rest } = it;
+      const moved: InboxItem = {
+        ...rest,
+        later: { until: snoozeUntilEstimate(v.until), used: true },
+      };
+      return {
+        ...p,
+        needsYou: p.needsYou.filter((x) => x.id !== v.id),
+        later: [...p.later.filter((x) => x.id !== v.id), moved].sort((a, b) =>
+          (a.later?.until ?? "") < (b.later?.until ?? "") ? -1 : 1,
+        ),
+      };
+    },
+    (e) =>
+      e instanceof NothingChanged
+        ? toast({ title: "Couldn't snooze this.", tone: "danger" })
+        : failedToast(e),
+    { snoozeChanged: true },
+  );
+
+/** #4554 Wake now: a Later row returns to the top of Needs you at once. */
+export const useWakeItem = () =>
+  useEdit(
+    (v: { id: string }) => bulkOne({ action: "unsnooze", id: v.id }),
+    (p, v) => {
+      const it = p.later.find((x) => x.id === v.id);
+      if (!it) return p;
+      const { later: _l, backFromLater: _b, ...rest } = it;
+      return {
+        ...p,
+        needsYou: [rest, ...p.needsYou.filter((x) => x.id !== v.id)],
+        later: p.later.filter((x) => x.id !== v.id),
+      };
+    },
+    (e) =>
+      e instanceof NothingChanged
+        ? toast({ title: "Couldn't wake this.", tone: "danger" })
+        : failedToast(e),
+    { snoozeChanged: true },
+  );
 
 /** A mute stops push only: the row stays. */
 export const useMute = () => {
@@ -411,7 +456,10 @@ export const useSavePrefs = () => {
     onError: (_e, _p, ctx) => {
       if (ctx?.prev) qc.setQueryData(prefsKey, ctx.prev);
     },
-    onSuccess: (p) => qc.setQueryData(prefsKey, p),
+    onSuccess: (p, _v, ctx) => {
+      qc.setQueryData(prefsKey, p);
+      if (ctx?.prev?.interrupt !== p.interrupt) invalidateAllInbox(qc);
+    },
   });
 };
 

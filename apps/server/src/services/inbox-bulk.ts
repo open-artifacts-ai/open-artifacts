@@ -1,6 +1,6 @@
 // #4145 Slice 2: Bulk inbox triage ("done" | "read" | "snooze" | "mute_source")
 // targeting bounded itemIds (1..50) or an ACL-checked artifactId (capped at 50).
-// Reuses existing inbox-items (markRead), inbox-later (recordLater / laterUntil),
+// Reuses existing inbox-items (markRead), inbox-later (laterUntil),
 // inbox (tellAsker), inbox-mutes (addMute / mutedSet), and page-reads ACL queries.
 import {
   INBOX_BULK_MAX_ITEMS,
@@ -19,6 +19,7 @@ import {
   readInboxAskForSnoozeNotice,
   readInboxBulkTargetsByArtifact,
   readInboxBulkTargetsByIds,
+  recordInboxLaterKeys,
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { receiverCanOpen } from "./agent-requests.js";
@@ -26,7 +27,7 @@ import { notifyAskLater } from "./comment-agents.js";
 import { askingAddress } from "./comments.js";
 import { awayItem } from "./inbox-away.js";
 import { markRead } from "./inbox-items.js";
-import { laterUntil, laterWhen, recordLater } from "./inbox-later.js";
+import { laterUntil, laterWhen } from "./inbox-later.js";
 import { addMute, mutedSet } from "./inbox-mutes.js";
 import { instantAt, wall } from "./zone-time.js";
 
@@ -112,9 +113,6 @@ function laterKeyOf(target: InboxBulkTarget): string | null {
   if (target.kind === "ask" || target.kind === "request") {
     return target.id;
   }
-  if (target.kind === "inbox_item" && target.inboxLevel === "needs_you") {
-    return `mention:${target.id}`;
-  }
   return null;
 }
 
@@ -157,7 +155,11 @@ export async function bulkTriageInbox(
   env: Env,
   who: MeCaller,
   body: InboxBulkBody,
-  opts?: { excludeMemory?: boolean; nowMs?: number },
+  opts?: {
+    excludeMemory?: boolean;
+    nowMs?: number;
+    ctx?: Pick<ExecutionContext, "waitUntil">;
+  },
 ): Promise<InboxBulkResponse> {
   const nowMs = opts?.nowMs ?? Date.now();
 
@@ -215,9 +217,14 @@ export async function bulkTriageInbox(
       return applyReadOrDone(env, who, body.action, res.items, []);
     }
 
+    if (body.action === "unsnooze") {
+      return applyUnsnooze(env, who, res.items, res.items.length);
+    }
+
     // body.action === "snooze"
     return applySnooze(env, who, res.items, res.items.length, {
       untilMs: snoozeUntilMs,
+      ctx: opts?.ctx,
       zone: snoozeZone,
       nowMs,
       excludeMemory: opts?.excludeMemory,
@@ -235,6 +242,7 @@ export async function bulkTriageInbox(
     const seen = new Set<string>();
     const targets: InboxBulkTarget[] = [];
     const requestedAwayIds: string[] = [];
+    let unresolvedCount = 0;
     for (const id of requestedIds) {
       if (seen.has(id)) continue;
       seen.add(id);
@@ -244,6 +252,7 @@ export async function bulkTriageInbox(
       }
       const t = resolvedMap.get(id);
       if (t) targets.push(t);
+      else unresolvedCount += 1;
     }
     const validAwayIds: string[] = [];
     if (requestedAwayIds.length > 0) {
@@ -261,6 +270,9 @@ export async function bulkTriageInbox(
       targets,
       validAwayIds,
     );
+    if (unresolvedCount > 0) {
+      result.skipped += unresolvedCount;
+    }
     return {
       ok: true,
       action: body.action,
@@ -280,10 +292,23 @@ export async function bulkTriageInbox(
     }
     return applySnooze(env, who, targets, requestedIds.length, {
       untilMs: snoozeUntilMs,
+      ctx: opts?.ctx,
       zone: snoozeZone,
       nowMs,
       excludeMemory: opts?.excludeMemory,
     });
+  }
+
+  if (body.action === "unsnooze") {
+    const seen = new Set<string>();
+    const targets: InboxBulkTarget[] = [];
+    for (const id of requestedIds) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const t = resolvedMap.get(id);
+      if (t) targets.push(t);
+    }
+    return applyUnsnooze(env, who, targets, requestedIds.length);
   }
 
   // body.action === "mute_source" (itemIds mode)
@@ -338,61 +363,93 @@ async function applySnooze(
   who: MeCaller,
   targets: readonly InboxBulkTarget[],
   totalRequested: number,
-  at: { untilMs: number; zone: string; nowMs: number; excludeMemory?: boolean },
+  at: {
+    untilMs: number;
+    zone: string;
+    nowMs: number;
+    excludeMemory?: boolean;
+    ctx?: Pick<ExecutionContext, "waitUntil">;
+  },
 ): Promise<InboxBulkResponse> {
-  let updated = 0;
-  const when = laterWhen(at.untilMs, at.nowMs, at.zone);
-
-  for (const t of targets) {
-    // Only open Needs-you items (asks, live held requests, unread personal mentions) can snooze.
-    if (
-      t.kind === "inbox_item" &&
-      (t.inboxLevel !== "needs_you" || t.readAt !== null)
-    ) {
-      continue;
-    }
-    if (
-      t.kind === "request" &&
-      !(await receiverCanOpen(env, who, t.artifactId))
-    ) {
-      continue;
-    }
-    const key = laterKeyOf(t);
-    if (!key) continue;
-
-    const inserted = await recordLater(
-      env,
-      who.user.id,
-      key,
-      at.untilMs,
-      at.nowMs,
-    );
-    if (!inserted) continue;
-
-    updated += 1;
-    if (t.kind === "ask") {
-      await notifySnoozedAsk(
-        env,
-        who,
-        {
-          artifactId: t.artifactId,
-          threadId: t.threadId,
-          commentId: t.commentId,
-        },
-        {
-          until: at.untilMs,
-          when,
-        },
-        { excludeMemory: at.excludeMemory },
-      );
-    }
+  const candidates = await Promise.all(
+    targets.map(async (target) => {
+      if (target.kind === "inbox_item" && target.readAt !== null) return null;
+      if (
+        target.kind === "request" &&
+        !(await receiverCanOpen(env, who, target.artifactId))
+      )
+        return null;
+      const key = laterKeyOf(target);
+      return key ? { key, target } : null;
+    }),
+  );
+  const eligible = candidates.filter((c) => c !== null);
+  const written = await recordInboxLaterKeys(
+    env,
+    who,
+    eligible.map((c) => c.key),
+    at.untilMs,
+    at.nowMs,
+    at.ctx,
+  );
+  const changed = eligible
+    .filter((c) => written.has(c.key))
+    .map((c) => c.target);
+  const asks = changed.filter((t) => t.kind === "ask");
+  if (asks.length) {
+    const deliver = async () => {
+      const time = {
+        until: at.untilMs,
+        when: laterWhen(at.untilMs, at.nowMs, at.zone),
+      };
+      // Bound the number of concurrent notice lookups and Bus calls per Worker.
+      const width = 4;
+      for (let i = 0; i < asks.length; i += width) {
+        await Promise.allSettled(
+          asks.slice(i, i + width).map((ask) =>
+            notifySnoozedAsk(env, who, ask, time, {
+              excludeMemory: at.excludeMemory,
+            }),
+          ),
+        );
+      }
+    };
+    if (at.ctx) at.ctx.waitUntil(deliver());
+    else await deliver();
   }
-
+  const updated = written.size;
   return {
     ok: true,
     action: "snooze",
     updated,
+    // Partial Undo must never wake a skipped item.
+    ...(updated && updated < totalRequested
+      ? { updatedIds: changed.map((t) => t.id) }
+      : {}),
     skipped: Math.max(0, totalRequested - updated),
+  };
+}
+
+async function applyUnsnooze(
+  env: Env,
+  who: MeCaller,
+  targets: readonly InboxBulkTarget[],
+  totalRequested: number,
+): Promise<InboxBulkResponse> {
+  const keysToRemove: string[] = [];
+  for (const t of targets) {
+    const key = laterKeyOf(t);
+    if (key) keysToRemove.push(key);
+  }
+  const cleared =
+    keysToRemove.length > 0
+      ? await clearInboxLaterKeys(env, who, keysToRemove)
+      : 0;
+  return {
+    ok: true,
+    action: "unsnooze",
+    updated: cleared,
+    skipped: Math.max(0, totalRequested - cleared),
   };
 }
 

@@ -40,13 +40,27 @@ describe("desktop IPC contract", () => {
       { url: "app://evil/index.html", isMainFrame: true },
       { url: "app://desktop:8080/index.html", isMainFrame: true },
       { url: "app://user@desktop/index.html", isMainFrame: true },
-      { url: "https://artifacts.leourbina.com/", isMainFrame: true },
+      { url: "https://artifacts.example.com/", isMainFrame: true },
       { url: "app://desktop/index.html", isMainFrame: false },
     ]) {
       expect(() =>
         validateIpcRequest("app:status", {}, { sender: badSender }),
       ).toThrow(IpcValidationError);
     }
+  });
+
+  it("only retries a tab by its opaque ID, never a renderer-supplied URL", () => {
+    const payload = { tabId: "tab_home" };
+    expect(
+      validateIpcRequest("tabs:retry", payload, { sender: VALID_SENDER }),
+    ).toEqual(payload);
+    expect(() =>
+      validateIpcRequest(
+        "tabs:retry",
+        { ...payload, url: "https://other.example.com/" },
+        { sender: VALID_SENDER },
+      ),
+    ).toThrow(IpcValidationError);
   });
 
   it("rejects unknown channels with IpcValidationError", () => {
@@ -131,17 +145,17 @@ describe("desktop IPC contract", () => {
   });
 
   it("restricts tabs:open to allowedInstanceOrigins and validates auth:start-sign-in", () => {
-    const allowed = ["https://artifacts.leourbina.com"];
+    const allowed = ["https://artifacts.example.com"];
     expect(
       validateIpcRequest(
         "tabs:open",
         {
-          url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
+          url: "https://artifacts.example.com/a/JhfiJFgc8fvNAGmq",
         },
         { sender: VALID_SENDER, allowedInstanceOrigins: allowed },
       ),
     ).toEqual({
-      url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
+      url: "https://artifacts.example.com/a/JhfiJFgc8fvNAGmq",
     });
 
     // Rejects arbitrary HTTPS origins not in allowedInstanceOrigins (prevents loadURL bypass).
@@ -157,7 +171,7 @@ describe("desktop IPC contract", () => {
     expect(() =>
       validateIpcRequest(
         "tabs:open",
-        { url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq" },
+        { url: "https://artifacts.example.com/a/JhfiJFgc8fvNAGmq" },
         { sender: VALID_SENDER },
       ),
     ).toThrow(IpcValidationError);
@@ -165,8 +179,8 @@ describe("desktop IPC contract", () => {
     for (const badUrl of [
       "file:///etc/passwd",
       "javascript:alert(1)",
-      "https://user:pass@artifacts.leourbina.com/a/1",
-      "http://artifacts.leourbina.com/a/1",
+      "https://user:pass@artifacts.example.com/a/1",
+      "http://artifacts.example.com/a/1",
     ]) {
       expect(() =>
         validateIpcRequest(
@@ -196,6 +210,7 @@ describe("desktop IPC contract", () => {
 
   it("validates Slice 2b-2 host window, folder sync, connector docs, quit decision, and view visibility channels fail-closed", () => {
     for (const emptyCh of [
+      "auth:cancel-sign-in",
       "window:minimize",
       "window:maximize",
       "window:close",
@@ -212,6 +227,8 @@ describe("desktop IPC contract", () => {
       "folders:reveal",
       "folders:pause",
       "folders:resume",
+      "folders:newDoc",
+      "folders:locate",
       "folders:retry",
     ] as const) {
       expect(
@@ -230,6 +247,13 @@ describe("desktop IPC contract", () => {
       ).toThrow(IpcValidationError);
     }
 
+    expect(() =>
+      validateIpcRequest(
+        "folders:thumbnail",
+        { folderId: "fld_Q4Board", artifactId: "../outside" },
+        { sender: VALID_SENDER },
+      ),
+    ).toThrow(IpcValidationError);
     expect(
       validateIpcRequest(
         "connectors:open-docs",
@@ -251,6 +275,56 @@ describe("desktop IPC contract", () => {
         { sender: VALID_SENDER },
       ),
     ).toThrow(IpcValidationError);
+
+    // Copy accepts only a known id or an empty request for manual JSON.
+    expect(
+      validateIpcRequest(
+        "connectors:copy",
+        { connectorId: "gemini" },
+        { sender: VALID_SENDER },
+      ),
+    ).toEqual({ connectorId: "gemini" });
+    for (const payload of [
+      { text: "untrusted" },
+      { connectorId: "/tmp/config" },
+      { connectorId: "cursor", path: "/tmp/config" },
+    ]) {
+      expect(() =>
+        validateIpcRequest("connectors:copy", payload, {
+          sender: VALID_SENDER,
+        }),
+      ).toThrow(IpcValidationError);
+    }
+
+    // Restart takes a known connector id and nothing else: no path, no app name.
+    expect(
+      validateIpcRequest(
+        "connectors:restart-app",
+        { connectorId: "claude-desktop" },
+        { sender: VALID_SENDER },
+      ),
+    ).toEqual({ connectorId: "claude-desktop" });
+    for (const bad of [
+      { connectorId: "/Applications/Calculator.app" },
+      { connectorId: "gemini" },
+      {
+        connectorId: "claude-desktop",
+        appPath: "/Applications/Calculator.app",
+      },
+      {},
+    ]) {
+      for (const channel of [
+        "connectors:restart-app",
+        "connectors:download",
+        "connectors:connect",
+        "connectors:disconnect",
+      ] as const)
+        expect(() =>
+          validateIpcRequest(channel, bad, {
+            sender: VALID_SENDER,
+          }),
+        ).toThrow(IpcValidationError);
+    }
 
     for (const decision of [
       "cancel",

@@ -113,7 +113,7 @@ describe("the predicate", () => {
 describe("refuseMemoryWrite fed by memoryTargets", () => {
   const withTargets = Object.entries(MEMORY_GUARD_TOOLS).filter(
     ([, e]) => "targets" in e,
-  ) as [string, { targets: readonly string[] }][];
+  ) as [string, { targets: readonly string[]; thread?: { page: string } }][];
 
   it("covers at least one tool", () => {
     expect(withTargets.length).toBeGreaterThan(0);
@@ -132,6 +132,11 @@ describe("refuseMemoryWrite fed by memoryTargets", () => {
           else o = o[k] = {} as Record<string, unknown>;
         });
         const ids = memoryTargets("tool", name, { input });
+        // #4333: a thread write's own page alone names nothing to guard.
+        if (entry.thread?.page === path) {
+          expect(ids, `${name} ${path}`).toEqual([]);
+          continue;
+        }
         expect(ids, `${name} ${path}`).toEqual([mem]);
         await expect(
           refuseMemoryWrite(E, owner.userId, ids),
@@ -203,6 +208,7 @@ describe("MCP over a PAT", () => {
       ["restore_version", { id: mem, version: 1 }],
       ["undelete_artifact", { id: trashed }],
       ["create_upload", { artifactId: mem, path: "a.txt", size: 1 }],
+      ["create_comment_picture", { id: mem, type: "image/png", bytes: 1 }],
       [
         "add_comment",
         {

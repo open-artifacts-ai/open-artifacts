@@ -186,7 +186,10 @@ it("a space created with Add me shows in the creator's sidebar (shared mock)", a
     target: { value: "Launch crew" },
   });
   fireEvent.click(within(d).getByRole("button", { name: "Create space" }));
-  const spaces = await screen.findByRole("navigation", { name: "Spaces" });
+  // folders.enabled (GA): shared spaces list under Team folders.
+  const spaces = await screen.findByRole("navigation", {
+    name: "Team folders",
+  });
   expect(
     await within(spaces).findByRole("link", { name: "Launch crew" }),
   ).toBeVisible();

@@ -16,6 +16,7 @@ import { Badge, Button } from "@oa/ui/shadcn";
 import { useMutation } from "@tanstack/react-query";
 import { api } from "../api/client";
 import { errorCopy } from "../api/errorCopy";
+import { useReferralsOn } from "../api/referrals";
 import { useRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { Notice } from "../layout/Notice";
@@ -23,6 +24,7 @@ import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { businessContactHref } from "./businessContact";
 import { formatDate, formatShortDate } from "./date";
+import { InvitesSection } from "./Invites";
 import { type Column, PlanCompare } from "./PlanCompare";
 import { muted, SettingsCard, STACK } from "./ui";
 
@@ -160,7 +162,9 @@ const PILL: Record<Status["tone"], string> = {
 };
 
 export function Plan() {
-  useDocumentTitle("Plan and billing");
+  // cloud#862 Slice 3: the owner's invites live on this page too.
+  const invites = useReferralsOn();
+  useDocumentTitle(invites ? "Plan & Invites" : "Plan and billing");
   const state = useMe();
   const redirect = useRedirect();
   // Checkout and the portal answer a Stripe-hosted URL; we only open it.
@@ -184,6 +188,7 @@ export function Plan() {
     const hosted = state.status === "authed" && state.me.instance.hosted;
     return (
       <div className={STACK}>
+        {invites && hosted && <InvitesSection noBilling />}
         <p className={muted}>
           {hosted
             ? "Paid plans open soon. We'll email you before anything changes."
@@ -354,6 +359,8 @@ export function Plan() {
           </a>
         </p>
       </SettingsCard>
+      {/* Design, 2026-12-12: under the plan card, above the comparison. */}
+      {invites && <InvitesSection noBilling={false} />}
       <PlanCompare
         contactHref={businessContactHref(me)}
         column={column}

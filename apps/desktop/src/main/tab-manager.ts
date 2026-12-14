@@ -1,4 +1,6 @@
 import {
+  contentOriginsFromCsp,
+  type DesktopTabLoadState,
   type DesktopZone,
   decideNavigation,
   decideWindowOpen,
@@ -13,21 +15,30 @@ export const DEFAULT_MAX_VISIBLE_TABS = 5;
 export const DEFAULT_MAX_EXTERNAL_OPENS = 5;
 export const DEFAULT_EXTERNAL_OPEN_WINDOW_MS = 10_000;
 
+export interface FrameNavigation {
+  preventDefault(): void;
+  url: string;
+  isMainFrame: boolean;
+}
+
 export interface WebContentsViewAdapter {
-  loadURL(url: string): void;
+  readonly navigationHistory?: {
+    canGoBack(): boolean;
+    canGoForward(): boolean;
+    goBack(): void;
+    goForward(): void;
+    clear(): void;
+  };
+  loadURL(url: string): void | Promise<void>;
+  onTitle?(handler: (title: string) => void): void;
+  onLoadFailure?(handler: (code: string) => void): void;
+  /** Empty CSP for a new document without a policy, null for same-document changes. */
+  onNavigation?(handler: (url: string, csp: string | null) => void): void;
   onWillNavigate(
     handler: (event: { preventDefault: () => void }, url: string) => void,
   ): void;
-  onWillRedirect(
-    handler: (event: { preventDefault: () => void }, url: string) => void,
-  ): void;
-  onWillFrameNavigate(
-    handler: (details: {
-      preventDefault: () => void;
-      url: string;
-      isMainFrame: boolean;
-    }) => void,
-  ): void;
+  onWillRedirect(handler: (details: FrameNavigation) => void): void;
+  onWillFrameNavigate(handler: (details: FrameNavigation) => void): void;
   setWindowOpenHandler(
     handler: (details: { url: string; disposition: WindowOpenDisposition }) => {
       action: "deny";
@@ -40,7 +51,9 @@ export type WebContentsViewFactory = (
   webPreferences: HardenedWebPreferences,
 ) => WebContentsViewAdapter;
 
-export interface DesktopTabSummary {
+export interface DesktopTabSummary extends DesktopTabLoadState {
+  readonly canGoBack?: boolean;
+  readonly canGoForward?: boolean;
   readonly id: string;
   readonly url: string;
   readonly title: string;
@@ -63,6 +76,12 @@ export type QuitGuardDecision =
 
 export interface TabManagerOptions {
   homeUrl: string;
+  deferHomeLoad?: boolean;
+  workspacePreloadPath?: string;
+  onTabsChanged?: () => void;
+  openWorkspaceTab?: (url: string, documentOrigin: string) => boolean;
+  onLoadStateChanged?: () => void;
+  onLoginRedirect?: (origin: string) => void;
   allowedInstanceOrigins: readonly string[] | (() => readonly string[]);
   allowDevHttp?: boolean;
   localPreviewOrigin?: string;
@@ -79,6 +98,16 @@ export interface TabManagerOptions {
 export interface TabManager {
   openTab(url: string, title?: string): DesktopTabSummary;
   openLocalPreview(url: string, title?: string): DesktopTabSummary;
+  resetSession(): void;
+  prepareHome(url: string): {
+    loaded: Promise<boolean>;
+    discard(): void;
+    commit(): void;
+  };
+  navigateHome(url: string): Promise<DesktopTabSummary>;
+  openExternally(tabId: string): boolean;
+  retryTab(tabId: string): Promise<boolean>;
+  navigateHistory(direction: "back" | "forward"): boolean;
   activateTab(tabId: string): boolean;
   closeTab(tabId: string): boolean;
   markTabDirty(tabId: string, dirty: boolean): void;
@@ -92,12 +121,14 @@ export interface TabManager {
 
 interface InternalTab {
   readonly id: string;
-  readonly url: string;
-  readonly title: string;
+  url: string;
+  title: string;
   readonly zone: Exclude<DesktopZone, "chrome">;
   readonly pinned: boolean;
   dirty: boolean;
-  readonly view: WebContentsViewAdapter;
+  view: WebContentsViewAdapter | null;
+  failureCode?: string;
+  loadId?: number;
 }
 
 function toSummary(t: InternalTab): DesktopTabSummary {
@@ -108,6 +139,23 @@ function toSummary(t: InternalTab): DesktopTabSummary {
     zone: t.zone,
     pinned: t.pinned,
     dirty: t.dirty,
+    canGoBack:
+      t.zone === "server" &&
+      !t.failureCode &&
+      !!t.view?.navigationHistory?.canGoBack(),
+    canGoForward:
+      t.zone === "server" &&
+      !t.failureCode &&
+      !!t.view?.navigationHistory?.canGoForward(),
+    ...(t.failureCode
+      ? {
+          loadFailed: true,
+          loadError: {
+            url: t.url.split(/[?#]/, 1)[0] ?? "",
+            code: t.failureCode,
+          },
+        }
+      : {}),
   };
 }
 
@@ -129,7 +177,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
 
   const externalOpenTimestamps: number[] = [];
-  const openExternalRateLimited = (url: string): void => {
+  const openExternalRateLimited = (url: string): boolean => {
     const current = now();
     while (
       externalOpenTimestamps.length > 0 &&
@@ -138,10 +186,11 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       externalOpenTimestamps.shift();
     }
     if (externalOpenTimestamps.length >= maxExternalOpens) {
-      return;
+      return false;
     }
     externalOpenTimestamps.push(current);
     opts.openExternal(url);
+    return true;
   };
 
   const getNormalizedAllowed = (): string[] => {
@@ -163,46 +212,91 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   // Validate initial origins eagerly at construction time.
   getNormalizedAllowed();
 
-  const wireGuards = (
-    view: WebContentsViewAdapter,
-    zone: Exclude<DesktopZone, "chrome">,
-  ): void => {
-    const applyNav = (
-      preventDefault: () => void,
-      targetUrl: string,
-      isMainFrame: boolean,
-      isRedirect: boolean,
-    ): void => {
+  const wireGuards = (view: WebContentsViewAdapter, tab: InternalTab): void => {
+    const { zone } = tab;
+    let documentOrigin: string | undefined;
+    let contentOrigins: string[] = [];
+    if (zone === "server") {
+      view.onTitle?.((raw) => {
+        const title = raw.trim().slice(0, 256);
+        if (
+          tab.view !== view ||
+          !tabs.includes(tab) ||
+          !title ||
+          title === tab.title
+        )
+          return;
+        tab.title = title;
+        opts.onTabsChanged?.();
+      });
+      view.onNavigation?.((raw, csp) => {
+        if (tab.view !== view || (!tabs.includes(tab) && tab !== candidate))
+          return;
+        const url = URL.parse(raw);
+        if (csp !== null) {
+          documentOrigin =
+            url &&
+            (url.protocol === "https:" || url.protocol === "http:") &&
+            !url.username &&
+            !url.password
+              ? url.origin
+              : undefined;
+          contentOrigins =
+            documentOrigin && getNormalizedAllowed().includes(documentOrigin)
+              ? contentOriginsFromCsp(csp, { allowDevHttp })
+              : [];
+        }
+        if (
+          url &&
+          url.origin === new URL(tab.url).origin &&
+          (url.pathname === "/auth/login" || url.pathname === "/sign-in")
+        ) {
+          if (tab === candidate) tab.failureCode = "ERR_FAILED";
+          else opts.onLoginRedirect?.(url.origin);
+          return;
+        }
+        if (
+          url &&
+          url.origin === documentOrigin &&
+          getNormalizedAllowed().includes(url.origin) &&
+          !url.username &&
+          !url.password
+        ) {
+          tab.url = url.href;
+          if (tab !== candidate) opts.onTabsChanged?.();
+        }
+      });
+    }
+    const applyNav = (details: FrameNavigation, isRedirect: boolean): void => {
+      const allowedInstanceOrigins = getNormalizedAllowed();
       const decision = decideNavigation({
         sourceZone: zone,
-        targetUrl,
-        allowedInstanceOrigins: getNormalizedAllowed(),
+        targetUrl: details.url,
+        allowedInstanceOrigins,
+        allowedContentOrigins:
+          documentOrigin && allowedInstanceOrigins.includes(documentOrigin)
+            ? contentOrigins
+            : [],
         allowDevHttp,
         localPreviewOrigin: opts.localPreviewOrigin,
-        isMainFrame,
+        isMainFrame: details.isMainFrame,
         isRedirect,
       });
       if (decision.action === "allow") return;
-      preventDefault();
+      details.preventDefault();
       if (decision.action === "open-external") {
         openExternalRateLimited(decision.url);
       }
     };
 
     view.onWillNavigate((e, url) => {
-      applyNav(() => e.preventDefault(), url, true, false);
-    });
-    view.onWillRedirect((e, url) => {
-      applyNav(() => e.preventDefault(), url, true, true);
-    });
-    view.onWillFrameNavigate((details) => {
       applyNav(
-        () => details.preventDefault(),
-        details.url,
-        details.isMainFrame,
+        { preventDefault: () => e.preventDefault(), url, isMainFrame: true },
         false,
       );
     });
+    view.onWillRedirect((details) => applyNav(details, true));
+    view.onWillFrameNavigate((details) => applyNav(details, false));
     view.setWindowOpenHandler((details) => {
       const decision = decideWindowOpen({
         targetUrl: details.url,
@@ -210,6 +304,12 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         disposition: details.disposition,
       });
       if (decision.action === "open-external") {
+        if (
+          documentOrigin &&
+          new URL(decision.url).origin === documentOrigin &&
+          opts.openWorkspaceTab?.(decision.url, documentOrigin)
+        )
+          return { action: "deny" };
         openExternalRateLimited(decision.url);
       }
       // Never spawn secondary Electron popups.
@@ -227,21 +327,18 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   };
 
   const homeUrl = assertAllowedServerUrl(opts.homeUrl);
-  const homeView = opts.createView(webPreferencesForZone("server"));
-  wireGuards(homeView, "server");
-  homeView.loadURL(homeUrl);
-
-  const homeTab: InternalTab = {
+  let homeTab: InternalTab = {
     id: "tab_home",
     url: homeUrl,
     title: "Workspace",
     zone: "server",
     pinned: true,
     dirty: false,
-    view: homeView,
+    view: null,
   };
 
   const tabs: InternalTab[] = [homeTab];
+  let candidate: InternalTab | undefined;
   let activeTabId = homeTab.id;
   let seq = 1;
   let inFlightQuit: Promise<QuitGuardDecision> | null = null;
@@ -249,12 +346,77 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   const findTab = (id: string): InternalTab | undefined =>
     tabs.find((t) => t.id === id);
 
+  const setFailure = (tab: InternalTab, detail?: string) => {
+    // Never pass a raw exception, credential or redirect URL to chrome.
+    const code =
+      detail === undefined
+        ? undefined
+        : detail === "RENDER_PROCESS_GONE"
+          ? detail
+          : (/^(?:net::)?(ERR_[A-Z0-9_]+)\b/.exec(detail)?.[1] ?? "ERR_FAILED");
+    if (tab === candidate) {
+      tab.failureCode = code;
+      return;
+    }
+    if (!tabs.includes(tab) || tab.failureCode === code) return;
+    tab.failureCode = code;
+    opts.onLoadStateChanged?.();
+  };
+
+  const loadTab = async (tab: InternalTab): Promise<boolean> => {
+    // Defer Home creation as well as navigation. An empty native child
+    // must not cover Sign In or hold up the first renderer.
+    if (!tab.view) {
+      tab.view = opts.createView(
+        webPreferencesForZone(tab.zone, {
+          workspacePreloadPath:
+            tab.zone === "server" ? opts.workspacePreloadPath : undefined,
+        }),
+      );
+      wireGuards(tab.view, tab);
+      const source = tab.view;
+      source.onLoadFailure?.((code) => {
+        if (tab.view === source) setFailure(tab, code);
+      });
+    }
+    const id = (tab.loadId ?? 0) + 1;
+    tab.loadId = id;
+    try {
+      await tab.view.loadURL(tab.url);
+    } catch (error) {
+      // A replacement navigation aborts its predecessor.
+      if (
+        id === tab.loadId &&
+        (error as { errno?: number } | null)?.errno !== -3
+      )
+        setFailure(tab, error instanceof Error ? error.message : "ERR_FAILED");
+      return false;
+    }
+    if (tab === candidate) return !tab.failureCode && id === tab.loadId;
+    if (id !== tab.loadId || !tabs.includes(tab)) return false;
+    setFailure(tab);
+    return true;
+  };
+
+  function resetSession() {
+    for (const tab of tabs) {
+      tab.loadId = (tab.loadId ?? 0) + 1;
+      tab.view?.destroy();
+      tab.view = null;
+    }
+    tabs.splice(1);
+    homeTab.title = "Workspace";
+    homeTab.url = homeUrl;
+    homeTab.dirty = false;
+    homeTab.failureCode = undefined;
+    activeTabId = homeTab.id;
+  }
+
+  if (!opts.deferHomeLoad) void loadTab(homeTab);
+
   return {
     openTab(rawUrl: string, title = "Artifact"): DesktopTabSummary {
       const url = assertAllowedServerUrl(rawUrl);
-      const view = opts.createView(webPreferencesForZone("server"));
-      wireGuards(view, "server");
-      view.loadURL(url);
       const tab: InternalTab = {
         id: `tab_${seq++}`,
         url,
@@ -262,10 +424,11 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         zone: "server",
         pinned: false,
         dirty: false,
-        view,
+        view: null,
       };
       tabs.push(tab);
       activeTabId = tab.id;
+      void loadTab(tab);
       return toSummary(tab);
     },
 
@@ -284,9 +447,6 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       if (decision.action !== "allow") {
         throw new Error(`Disallowed local preview URL: ${decision.reason}`);
       }
-      const view = opts.createView(webPreferencesForZone("local-page"));
-      wireGuards(view, "local-page");
-      view.loadURL(decision.url);
       const tab: InternalTab = {
         id: `tab_local_${seq++}`,
         url: decision.url,
@@ -294,11 +454,85 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         zone: "local-page",
         pinned: false,
         dirty: false,
-        view,
+        view: null,
       };
       tabs.push(tab);
       activeTabId = tab.id;
+      void loadTab(tab);
       return toSummary(tab);
+    },
+
+    // Load the next workspace behind Settings with the usual frame guards.
+    // Back must leave even the current Home view and unsaved tabs untouched.
+    prepareHome(rawUrl) {
+      const next: InternalTab = {
+        id: homeTab.id,
+        url: assertAllowedServerUrl(rawUrl),
+        title: "Workspace",
+        zone: "server",
+        pinned: true,
+        dirty: false,
+        view: null,
+      };
+      candidate = next;
+      return {
+        loaded: loadTab(next),
+        discard() {
+          if (candidate !== next) return;
+          candidate = undefined;
+          next.view?.destroy();
+          next.view = null;
+        },
+        commit() {
+          if (candidate !== next || !next.view)
+            throw new Error("Cancelled switch");
+          candidate = undefined;
+          resetSession();
+          homeTab = next;
+          tabs[0] = next;
+        },
+      };
+    },
+    resetSession,
+    async navigateHome(rawUrl: string): Promise<DesktopTabSummary> {
+      const url = assertAllowedServerUrl(rawUrl);
+      homeTab.url = url;
+      activeTabId = homeTab.id;
+      if (await loadTab(homeTab)) {
+        // Home is reused across sign-ins. Never traverse into a previous session.
+        homeTab.view?.navigationHistory?.clear();
+        opts.onTabsChanged?.();
+      }
+      return toSummary(homeTab);
+    },
+
+    openExternally(tabId: string) {
+      const tab = findTab(tabId);
+      if (!tab?.failureCode || tab.zone !== "server") return false;
+      const origin = normalizeInstanceOrigin(tab.url, { allowDevHttp });
+      if (!getNormalizedAllowed().includes(origin)) return false;
+      return openExternalRateLimited(tab.url);
+    },
+
+    async retryTab(tabId: string) {
+      const tab = findTab(tabId);
+      if (!tab?.failureCode) return false;
+      if (tab.zone === "server") assertAllowedServerUrl(tab.url);
+      return loadTab(tab);
+    },
+
+    navigateHistory(direction) {
+      const history = tabs.find((t) => t.id === activeTabId)?.view
+        ?.navigationHistory;
+      if (!history) return false;
+      if (direction === "back") {
+        if (!history.canGoBack()) return false;
+        history.goBack();
+      } else {
+        if (!history.canGoForward()) return false;
+        history.goForward();
+      }
+      return true;
     },
 
     activateTab(tabId: string): boolean {
@@ -314,7 +548,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       const target = tabs[idx] as InternalTab;
       if (target.pinned) return false;
       tabs.splice(idx, 1);
-      target.view.destroy();
+      target.view?.destroy();
       if (activeTabId === tabId) {
         activeTabId = tabs[Math.max(0, idx - 1)]?.id ?? homeTab.id;
       }

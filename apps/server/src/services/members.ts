@@ -81,6 +81,7 @@ import {
 } from "./audit.js";
 import { wipeUserBus } from "./bus.js";
 import { revokeUserGithubFollows } from "./github.js";
+import { memberIndexReady } from "./member-index.js";
 import { invitedByKey, purgeSeededWelcome } from "./onboarding.js";
 import { OUTSIDE_SHARING_KEY, outsideSharingOn } from "./outside.js";
 import { inviteReach, waysOf } from "./reach.js";
@@ -1194,6 +1195,7 @@ const ERASE_WIPES = [
   // #1218: the words they gave for forgetting a memory item (the users row
   // stays, so the cascade never fires), plus memory metadata and proposals.
   `delete from memory_forgets where user_id = ?1`,
+  `delete from ask_effects where actor_id = ?1`,
   `delete from memory_always_on_proposals where user_id = ?1`,
   `delete from memory_meta where user_id = ?1`,
   ERASE_USER_WORDS_SQL,
@@ -1207,6 +1209,11 @@ const ERASE_WIPES = [
   `delete from artifact_ask_slots where placed_by = ?1`,
   // #4296: an erased user's old @handles no longer lead to them.
   `delete from user_handle_redirects where user_id = ?1`,
+  // #3929: their Library pins (the users row stays, so no cascade fires).
+  `delete from user_artifact_pins where user_id = ?1`,
+  // #4363: the links they made stay (the pages' editors own them); only the
+  // maker's id goes (the users row stays, so ON DELETE SET NULL never fires).
+  `update artifact_attachments set attached_by = null where attached_by = ?1`,
   // The users_personal_space trigger copied their name or address into it.
   `update spaces set name = '' where id = ?1 and kind = 'personal'`,
 ].map((w) => `${w} and ${ERASABLE}`);
@@ -1332,6 +1339,14 @@ export async function eraseMember(
     await checkNothingLeft(env, id);
     throw active();
   }
+  // The erase update queued their real old address for the membership index
+  // (trigger member_index_upd). Where no index is kept (not hosted, or not
+  // ready) nothing will ever drain it, so it must not outlive the erase; where
+  // it is kept, the drain removes the address from the index and clears it.
+  if (!memberIndexReady(env))
+    await stmt(env.DB, "delete from member_index_outbox where email = ?1")
+      .bind(row.email)
+      .run();
   try {
     // Belt and braces: the removal already revoked them, and the row is
     // refused everywhere; a KV grant this misses is still refused.
@@ -1358,7 +1373,7 @@ const KEY = {
 // Per-user notice dismissals (services/notices.ts USER_NOTICE_PREFIX, one
 // row per member who dismissed) stay out: notices.ts reads the caller's own.
 const SETTINGS_ALL =
-  "select key, value from settings where substr(key, 1, 12) <> 'notice_user:'";
+  "select key, value from settings where substr(key, 1, 12) <> 'notice_user:' and substr(key, 1, 16) <> 'gateway_revoked:'";
 
 /** Every install-wide settings row (one prepared D1 statement); /me also
  * reads the latest-release row from it, so that costs no extra query. */

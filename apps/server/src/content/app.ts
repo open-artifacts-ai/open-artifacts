@@ -7,6 +7,7 @@ import {
   isId,
   normalizePath,
   PDF_EXPORT_FLAG,
+  REACT_RUNTIME_FLAG,
   type Role,
   viewerPath,
 } from "@oa/shared";
@@ -29,6 +30,7 @@ import { ApiError, appOrigin, toErrorResponse } from "../http/errors.js";
 import { CONTENT_CSP } from "../http/middleware.js";
 import { cancelUnreadOnRefusal } from "../http/unread-body.js";
 import { injectRuntime, PRINT_STYLE_TAG } from "./inject.js";
+import { isReactRuntimePath, serveReactRuntime } from "./react-runtime.js";
 import {
   CAPTURE_HEADER,
   type ContentViewer,
@@ -37,6 +39,7 @@ import {
   verifyCapture,
   verifyContentToken,
 } from "./signing.js";
+import { frameHeaders, serveFrame } from "./xshare.js";
 
 type ManifestEntry = {
   path: string;
@@ -343,6 +346,19 @@ async function isPrintCssEnabled(
   return flags[PDF_EXPORT_FLAG];
 }
 
+/** #4263: `artifacts.react_runtime`, which also lets Markdown show raster data: images. */
+async function isReactRuntimeOn(
+  c: Context<CEnv>,
+  viewer: ContentViewer | null,
+): Promise<boolean> {
+  const flags = await runtimeFlags(
+    c.env,
+    { id: viewer?.uid ?? "anon", role: "guest", email: "" },
+    contentExecCtx(c),
+  );
+  return flags[REACT_RUNTIME_FLAG] === true;
+}
+
 /**
  * Static renderer page for markdown/code/pdf/image; only escaped metadata
  * inline. An image page also carries oa-content-type (the entry's served
@@ -357,6 +373,7 @@ function renderPage(
   language: string | null,
   printCss = false,
   origin = "",
+  dataImages = false,
 ) {
   // An image page names the served type of its one file (the entry).
   const kind = format === "image" ? imageKind(entry) : null;
@@ -375,7 +392,7 @@ function renderPage(
 <meta name="oa-entry" content="${esc(entry)}">
 <meta name="oa-format" content="${esc(format)}">
 <meta name="oa-language" content="${esc(language ?? "")}">
-${imageMeta}${runtimeTag}${printCss ? PRINT_STYLE_TAG : ""}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
+${dataImages ? '<meta name="oa-data-images" content="1">\n' : ""}${imageMeta}${runtimeTag}${printCss ? PRINT_STYLE_TAG : ""}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
 </head><body></body></html>
 `;
 }
@@ -650,9 +667,10 @@ async function serve(
     return serveFile(c, e, cache, e.contentType, mode === "dl", false, viewer);
   }
   if (format !== "html" && format !== "design" && format !== "slides") {
-    const [oa, printCss] = await Promise.all([
+    const [oa, printCss, dataImages] = await Promise.all([
       loadOa(c.env),
       isPrintCssEnabled(c, viewer),
+      isReactRuntimeOn(c, viewer),
     ]);
     const page = renderPage(
       oa,
@@ -661,6 +679,7 @@ async function serve(
       data.language,
       printCss,
       appOrigin(c.env),
+      format === "markdown" && dataImages,
     );
     return new Response(page ?? RENDERER_MISSING, {
       status: page ? 200 : 503,
@@ -724,6 +743,12 @@ contentApp.use(
       c.res.ok &&
       PUBLIC.test(new URL(c.req.url).pathname);
     h.delete("Set-Cookie");
+    // Remote frames must never inherit the local artifact sandbox or CORS,
+    // including errors and HEAD responses.
+    if (new URL(c.req.url).pathname.startsWith("/xv1/")) {
+      frameHeaders(c.env, h);
+      return;
+    }
     // An image artifact's file keeps IMAGE_CSP (serveFile); everything else
     // gets the artifact sandbox. frame-ancestors on both.
     const own = c.res.ok && h.get("Content-Security-Policy") === IMAGE_CSP;
@@ -758,6 +783,12 @@ contentApp.all("/robots.txt", methodNotAllowed);
 // fallback would otherwise answer every miss with index.html).
 contentApp.get("/_oa/*", async (c) => {
   const path = new URL(c.req.url).pathname;
+  // #4263: the versioned React runtime has its own manifest and flag gate.
+  if (isReactRuntimePath(path)) {
+    const served = await serveReactRuntime(c.env, path, contentExecCtx(c));
+    if (!served) throw notFound();
+    return served;
+  }
   let name: string;
   try {
     name = decodeURIComponent(path.slice("/_oa/".length));
@@ -781,6 +812,8 @@ contentApp.get("/_oa/*", async (c) => {
 // Raw pathname: Hono's param decoding is bypassed so we decode exactly once.
 contentApp.get("*", (c) => {
   const p = new URL(c.req.url).pathname;
+  if (p.startsWith("/xv1/"))
+    return serveFrame(c.env, c.req.raw, contentExecCtx(c));
   const s = SIGNED.exec(p);
   if (s) return serve(c, s[2] ?? "", s[3] ?? "", s[4] ?? "", s[1] ?? "");
   const q = PUBLIC.exec(p);

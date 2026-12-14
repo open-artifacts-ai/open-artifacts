@@ -310,17 +310,23 @@ export function createFolderMock(d: FolderMockDeps) {
    */
   const childrenPage = (f: Rec, req: Request, filtered = false) => {
     // GET R.artifacts?folderId carries the list's other filters too: only the page window counts here.
-    const q = query(req, FolderChildrenQuerySchema, ["cursor", "limit"]);
+    const q = query(req, FolderChildrenQuerySchema, [
+      "cursor",
+      "limit",
+      "asks",
+    ]);
     if (q.error) return q.error;
     const start = q.data.cursor ? Number(q.data.cursor.replace(/^o/, "")) : 0;
     if (!Number.isInteger(start) || start < 0)
       return d.err("bad_request", "Invalid cursor", { path: "cursor" });
     const { kids, pages } = children(f);
     const params = new URL(req.url).searchParams;
+    // #4339: asks=for_me lists only matching direct pages, no subfolders.
+    const asksOnly = params.get("asks") === "for_me";
     const all: (Folder | ArtifactSummary)[] = [
-      ...kids.map(view),
+      ...(asksOnly ? [] : kids.map(view)),
       ...pages
-        .filter((a) => !filtered || rules.filter(a, params))
+        .filter((a) => (!filtered && !asksOnly) || rules.filter(a, params))
         .map((a) => rules.decorate(a, req)),
     ];
     const slice = all.slice(start, start + q.data.limit);
@@ -899,6 +905,9 @@ export function createFolderMock(d: FolderMockDeps) {
     /** Files a new page in a folder. */
     file: (artifactId: string, folderId: string) =>
       pageFolder.set(artifactId, folderId),
+    /** #4372: the page's folder id (the server's `folder_id`), else null. */
+    folderIdOf: (artifactId: string): string | null =>
+      pageFolder.get(artifactId) ?? null,
     /** Binds the handlers' page decoration and list filter (once they exist). */
     bind: (r: FolderPageRules) => {
       rules = r;
@@ -1057,7 +1066,10 @@ export function createFolderMock(d: FolderMockDeps) {
       );
     },
     /** Seeds realistic folders, subfolders, filed pages, inherited shares, and a trashed folder for mock mode. */
-    seedDemo: (sharedSpaceIds: string[] = []) => {
+    seedDemo: (
+      sharedSpaceIds: string[] = [],
+      seed: { filePages?: boolean } = {},
+    ) => {
       if (folders.length > 0) return;
       const now = iso();
       const personalId = d.meId();
@@ -1129,8 +1141,10 @@ export function createFolderMock(d: FolderMockDeps) {
           !d.hidden(a.id) &&
           (a.space === undefined || a.space.id === personalId),
       );
-      if (livePersonal[0]) pageFolder.set(livePersonal[0].id, q4.id);
-      if (livePersonal[1]) pageFolder.set(livePersonal[1].id, specs.id);
+      if (seed.filePages !== false) {
+        if (livePersonal[0]) pageFolder.set(livePersonal[0].id, q4.id);
+        if (livePersonal[1]) pageFolder.set(livePersonal[1].id, specs.id);
+      }
       // Optional shared space folder when hosted spaces are active.
       const firstShared = sharedSpaceIds[0];
       if (firstShared && d.space(firstShared)) {

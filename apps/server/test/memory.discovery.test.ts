@@ -196,19 +196,19 @@ describe("inbox", () => {
     expect(pagesOf(viaToken)).toContain(normalId);
     expect(pagesOf(viaToken)).not.toContain(memId);
     expect(JSON.stringify(viaToken)).not.toContain("Sealed question");
-    expect(viaToken.needsYou.map((i) => i.kind).sort()).toEqual([
-      "ask",
+    expect(viaToken.needsYou.map((i) => i.kind)).toEqual(["ask"]);
+    expect(viaToken.updates.map((i) => i.kind).sort()).toEqual([
+      "comment",
       "mention",
     ]);
-    expect(viaToken.updates).toHaveLength(1);
     const viaSession = await get(cookie);
     expect(pagesOf(viaSession)).toContain(memId);
     expect(pagesOf(viaSession)).toContain(normalId);
     // The badge on /me counts the same rows.
     const meOf = async (auth: string) =>
       ((await (await api(app, R.me, auth)).json()) as Me).inbox;
-    expect(await meOf(token)).toMatchObject({ needsYou: 2, unreadUpdates: 1 });
-    expect(await meOf(cookie)).toMatchObject({ needsYou: 4, unreadUpdates: 2 });
+    expect(await meOf(token)).toMatchObject({ needsYou: 1, unreadUpdates: 2 });
+    expect(await meOf(cookie)).toMatchObject({ needsYou: 2, unreadUpdates: 4 });
   });
 });
 

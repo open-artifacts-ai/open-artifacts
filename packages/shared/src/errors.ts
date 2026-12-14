@@ -79,13 +79,17 @@ export const ERROR_CODES = [
   "plan_limit",
   "billing_unavailable",
   "no_billing_customer",
+  // Referral invites (open-artifacts-cloud#862 Slice 3).
+  "referrals_unavailable",
+  "invites_used",
+  "self_invite",
+  "already_invited",
+  "invite_not_pending",
   // Comments (#682).
   "invalid_anchor",
   "invalid_body",
   "anchor_not_in_version",
   "comments_off",
-  /** #3624: the page turned its chat off (or its comments off, when chat follows them). */
-  "chat_off",
   "comments_signed_in_only",
   "forbidden",
   "business_contact_only",
@@ -102,6 +106,7 @@ export const ERROR_CODES = [
   "already_replaced",
   "replaced",
   "withdrawn",
+  "retract_window_expired",
   "slot_taken",
   // Publish with expectedVersion or edits (#1216, #1540).
   "version_conflict",
@@ -129,6 +134,8 @@ export const ERROR_CODES = [
   // E-signing (#4005).
   "human_session_required",
   "esigning_unavailable",
+  // Library pins (#3929).
+  "pin_limit_reached",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -249,7 +256,7 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   query_too_large: 400,
   /** A bus follow() past FOLLOW_LIMIT follows for one member (#1292): unfollow first. */
   follow_limit: 409,
-  /** POST R.meInboxLater on an item already deferred once. */
+  /** Older servers refused a second deferral. */
   later_used: 409,
   /** GET R.mePushKey on a server with no push key configured. */
   push_unavailable: 404,
@@ -267,12 +274,21 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   billing_unavailable: 503,
   /** R.billingPortal on a plan with no Stripe customer (provisioned or comped): there is no portal to open. */
   no_billing_customer: 409,
+  /** R.referrals* while the platform can't be reached, answers something unknown, or has no invites for this instance. */
+  referrals_unavailable: 503,
+  /** POST R.referralInvites with all six invites used. */
+  invites_used: 409,
+  /** POST R.referralInvites to the owner's own address. */
+  self_invite: 400,
+  /** POST R.referralInvites to an address with a live invite already. */
+  already_invited: 409,
+  /** POST R.referralRevoke on an invite someone already signed up with, or one already revoked. */
+  invite_not_pending: 409,
   /** Comments (#682). */
   invalid_anchor: 400,
   invalid_body: 400,
   anchor_not_in_version: 422,
   comments_off: 403,
-  chat_off: 403,
   /** #2080: a signed-out caller wrote a comment where only signed-in people may. */
   comments_signed_in_only: 403,
   forbidden: 403,
@@ -300,6 +316,7 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   replaced: 409,
   /** #2511: the ask was withdrawn, so it takes no more picks. */
   withdrawn: 409,
+  retract_window_expired: 409,
   /** #2536: the requested ask slot key is already occupied on this page. */
   slot_taken: 409,
   /** Publish with an expectedVersion that is no longer current, or an edits publish whose base version was replaced first (#1216, #1540); details { currentVersion }. Nothing is published. */
@@ -334,6 +351,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   human_session_required: 403,
   /** E-signing (#4005): signing keys are not configured for this environment. */
   esigning_unavailable: 503,
+  /** Library pins (#3929): MAX_PINS_PER_FOLDER pins already in this folder (or the Library root); details PinLimitDetails. */
+  pin_limit_reached: 409,
 };
 
 /**

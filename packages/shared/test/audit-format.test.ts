@@ -285,6 +285,20 @@ describe("actor how line and Done by", () => {
       "OA Design, an agent of Maya Chen, on Claude Code",
     );
 
+    const gwEvt = baseEvent({
+      actor: {
+        kind: "user",
+        id: "u1",
+        email: "maya@acme.com",
+        cred: { kind: "gateway_grant", id: "g1" },
+      },
+      display: { actorName: "Maya Chen" },
+    });
+    expect(formatAuditHow(gwEvt)).toBe("through an agent (MCP gateway)");
+    expect(formatAuditDoneBy(gwEvt)).toBe(
+      "An agent of Maya Chen, through the MCP gateway",
+    );
+
     const tokenEvt = baseEvent({
       actor: {
         kind: "user",

@@ -18,15 +18,16 @@ import {
   PushSubscribeBodySchema,
   type PushSubscriptions,
 } from "../inbox.js";
+import { InboxBulkBodySchema } from "../inbox-triage.js";
 import { R } from "../routes.js";
 import { MOCK_HELD_ID } from "./agent-asks.js";
 import { FOR_YOU_ASK } from "./comments.js";
 
 /**
- * mixed: two need you (a waiting ask, a mention) and two updates.
+ * mixed: two need you (a waiting ask, a held request) and two updates.
  * calm: nothing needs you; "While you were away" and two updates.
  * empty: nothing at all (first time).
- * back: the mention is back from Later.
+ * back: the request is back from Later.
  * handover: one role handover card (#3132; pair with bus, its proposal is the bus fixture's).
  * held: one held request of someone else asking your agent (#2577; pair with agentAsks).
  * error: as mixed, but the list itself fails to load (the bell still counts).
@@ -99,27 +100,21 @@ export function createForYouMock(d: Deps): {
     createdAt: ago(4 * MIN),
     readAt: null,
   };
-  /** Design v10: a mention that needs you, with Open and Later. */
-  const mention = (back: boolean): InboxItem =>
-    ({
-      id: "itm:mention1",
-      level: "needs_you",
-      kind: "mention",
-      artifact: page(d.otherId, "Pricing table"),
-      actor: person("Sam Rivera"),
-      text: "Sam Rivera mentioned you",
-      // #2570 (contract v7, PROVISIONAL): the comment's quote on a mention.
-      excerpt: "Can you check the yearly numbers?",
-      href: `/a/${d.otherId}`,
-      createdAt: ago(back ? 26 * 60 * MIN : 20 * MIN),
-      readAt: null,
-      ...(back
-        ? {
-            backFromLater: true as const,
-            later: { until: ago(MIN), used: true as const },
-          }
-        : {}),
-    }) as InboxItem;
+  const pendingRequest = (back: boolean): InboxItem => ({
+    id: `request:${MOCK_HELD_ID}`,
+    level: "needs_you",
+    kind: "request",
+    urgency: "approval",
+    artifact: page(d.otherId, "Pricing table"),
+    actor: person("Sam Rivera"),
+    text: "Sam Rivera wants to ask your agent",
+    href: `/a/${d.otherId}`,
+    createdAt: ago(back ? 26 * 60 * MIN : 20 * MIN),
+    readAt: null,
+    ...(back
+      ? { backFromLater: true, later: { until: ago(MIN), used: true } }
+      : {}),
+  });
   const update = (
     id: string,
     kind: InboxItem["kind"],
@@ -146,7 +141,7 @@ export function createForYouMock(d: Deps): {
   let later: InboxItem[] = [];
   let updates: InboxItem[] = [];
   if (d.variant === "mixed" || d.variant === "error") {
-    needsYou = [ask, mention(false)];
+    needsYou = [ask, pendingRequest(false)];
     updates = [
       update(
         "itm:reply1",
@@ -208,7 +203,7 @@ export function createForYouMock(d: Deps): {
       ),
     ];
   }
-  if (d.variant === "back") needsYou = [mention(true)];
+  if (d.variant === "back") needsYou = [pendingRequest(true)];
   if (d.variant === "handover")
     needsYou = [
       {
@@ -343,7 +338,9 @@ export function createForYouMock(d: Deps): {
             seenThrough !== undefined ? Date.parse(seenThrough) : null;
           updates = updates.map((x) => {
             if (x.readAt !== null || x.artifact?.id !== artifactId) return x;
+            if (!filterThreads && x.kind !== "share") return x;
             if (filterThreads) {
+              if (!["mention", "comment", "reply"].includes(x.kind)) return x;
               const t = new URL(x.href, "https://x.invalid").searchParams.get(
                 "thread",
               );
@@ -370,10 +367,9 @@ export function createForYouMock(d: Deps): {
       http.post("*/api/v1/me/inbox/:id/later", async ({ request, params }) => {
         const p = InboxLaterBodySchema.safeParse(await request.json());
         if (!p.success) return d.err("bad_request", "Invalid body");
-        const it = needsYou.find((x) => x.id === params.id);
+        const it = [...needsYou, ...later].find((x) => x.id === params.id);
         if (!it) return d.err("not_found", "Not found");
-        if (it.later || it.backFromLater)
-          return d.err("later_used", "Already put off once");
+        const { backFromLater: _back, ...rest } = it;
         // "morning": 08:00 the next day (the server uses prefs.timeZone).
         const t = new Date(now());
         if (p.data.until === "hour") t.setTime(now() + 60 * MIN);
@@ -382,12 +378,65 @@ export function createForYouMock(d: Deps): {
           t.setHours(8, 0, 0, 0);
         }
         const moved: InboxItem = {
-          ...it,
+          ...rest,
           later: { until: t.toISOString(), used: true },
         };
         needsYou = needsYou.filter((x) => x !== it);
-        later = [...later, moved];
+        later = [...later.filter((x) => x !== it), moved];
         return HttpResponse.json(moved);
+      }),
+      // #4554 swipe left to snooze: snooze and unsnooze by id (asks, held
+      // requests; the bulk route's other actions are the Inbox's).
+      http.post(`*${R.inboxBulk}`, async ({ request }) => {
+        const p = InboxBulkBodySchema.safeParse(await request.json());
+        if (!p.success) return d.err("bad_request", "Invalid body");
+        const b = p.data;
+        if (b.action !== "snooze" && b.action !== "unsnooze")
+          return d.err("bad_request", "Not in this mock");
+        const ids = new Set(b.itemIds ?? []);
+        const ok = (x: InboxItem) =>
+          ids.has(x.id) && (x.kind === "ask" || x.kind === "request");
+        let updated = 0;
+        if (b.action === "snooze") {
+          const hour = now() + 60 * MIN;
+          const t =
+            b.until === "1h" || b.until === "hour"
+              ? new Date(hour)
+              : b.until === "4h"
+                ? new Date(now() + 4 * 60 * MIN)
+                : Number.isNaN(Date.parse(b.until))
+                  ? (() => {
+                      const x = new Date(now());
+                      x.setDate(x.getDate() + 1);
+                      x.setHours(8, 0, 0, 0);
+                      return x;
+                    })()
+                  : new Date(b.until);
+          const moving = [...needsYou, ...later].filter(ok);
+          updated = moving.length;
+          needsYou = needsYou.filter((x) => !moving.includes(x));
+          later = [
+            ...later.filter((x) => !ok(x)),
+            ...moving.map(({ backFromLater: _back, ...x }) => ({
+              ...x,
+              later: { until: t.toISOString(), used: true as const },
+            })),
+          ];
+        } else {
+          const waking = later.filter(ok);
+          updated = waking.length;
+          later = later.filter((x) => !waking.includes(x));
+          needsYou = [
+            ...waking.map(({ later: _l, ...x }) => x as InboxItem),
+            ...needsYou,
+          ];
+        }
+        return HttpResponse.json({
+          ok: true,
+          action: b.action,
+          updated,
+          skipped: ids.size - updated,
+        });
       }),
       http.get(`*${R.meNotificationPrefs}`, () => HttpResponse.json(prefs)),
       http.put(`*${R.meNotificationPrefs}`, async ({ request }) => {

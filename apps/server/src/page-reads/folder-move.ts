@@ -16,9 +16,10 @@ import {
 } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { orgCan } from "../auth/policy.js";
-import { isSealedKind } from "../auth/sealed.js";
+import { isSealedKind, sealedKindRaw } from "../auth/sealed.js";
 import { featuresOf, scopedPlan } from "../billing/features.js";
 import type { Env } from "../env.js";
+import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { ApiError } from "../http/errors.js";
 import { withRevokeDrain } from "../runtime/revoke-outbox.js";
 import { getSummary } from "../services/artifacts.js";
@@ -44,6 +45,12 @@ import {
   type FolderLifecycleRow,
   MAX_FOLDER_DEPTH,
 } from "./folders-lifecycle.js";
+import {
+  alwaysOnOtherScope,
+  alwaysOnReserveChars,
+  alwaysOnScopeTotals,
+  EFFECTIVE_ALWAYS_ON_SQL,
+} from "./memory.js";
 
 /**
  * #1499 slice 1, PR 4: Same-space folder move (`POST /api/v1/folders/:id/move`)
@@ -502,8 +509,8 @@ export async function moveFolder(
         ...(opts.confirmBindingId
           ? [
               env.DB.prepare(
-                "update folder_move_confirms set status = 'confirmed' where id = ? and status = 'pending'",
-              ).bind(opts.confirmBindingId),
+                "update ask_effects set status = 'committed', decided_at=? where kind='folder_move' and id = ? and status = 'pending' and expires_at > ?",
+              ).bind(now, opts.confirmBindingId, now),
               prepFrag(
                 env,
                 q`insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at)
@@ -530,6 +537,55 @@ export async function moveFolder(
     .first<FolderLifecycleRow>();
   if (!updated) throw notFound();
   return updated;
+}
+
+/**
+ * #4446 move rule: one Always-on budget per session (Global plus the one
+ * project loaded with it), and a move keeps a rule Always-on. So a move of an
+ * active Always-on rule is refused with `memory_full` when it would not fit the
+ * workspace's effective limit next to the rules that load with it (into Global:
+ * Global plus the largest project; into project P: Global plus P); nothing is
+ * demoted by a move. A rule that is only Pending approval, or not Always-on,
+ * moves freely: the budget is checked when the owner approves it.
+ */
+async function requireAlwaysOnRoom(
+  env: Env,
+  user: Member,
+  artifactId: string,
+  destId: string | null,
+): Promise<void> {
+  if (destId === null) return;
+  const now = Date.now();
+  // page-read-ok: own-rows the moved memory's own always-on state; reads no page words
+  const mine = await env.DB.prepare(
+    `select coalesce(mm.always_on_chars, 0) as chars
+       from artifacts a
+       join memory_meta mm on mm.artifact_id = a.id
+      where a.id = ?1 and ${EFFECTIVE_ALWAYS_ON_SQL}
+        and (mm.expires_at is null or mm.expires_at > ?2)`,
+  )
+    .bind(artifactId, now)
+    .first<{ chars: number }>();
+  if (!mine) return;
+  const [totals, { limit }] = await Promise.all([
+    alwaysOnScopeTotals(env, user.id, { excludeArtifactId: artifactId, now }),
+    resolveMemoryAlwaysOnLimit(env, user),
+  ]);
+  // One budget per session: the rule must fit beside the scope that loads with
+  // it (Global beside the largest project, a project beside Global).
+  const dest =
+    destId === totals.rootId
+      ? totals.global
+      : (totals.projects.get(destId) ?? { chars: 0, count: 0 });
+  const reserve = alwaysOnReserveChars(alwaysOnOtherScope(totals, destId));
+  const total = dest.chars + (dest.count > 0 ? 1 : 0) + mine.chars + reserve;
+  if (total > limit) {
+    throw new ApiError(
+      "memory_full",
+      `Moving this Always-on rule would put a session at ${total} of ${limit} Always-on characters (Global and one project load together). Trim a rule there, or remove this rule from Always-on, first.`,
+      { totalChars: total, limit },
+    );
+  }
 }
 
 /**
@@ -569,15 +625,16 @@ export async function moveArtifactFolder(
   await requireMoveAuthority(env, who, user, spaceId, access.personal);
 
   // Check if the page currently sits in a sealed folder.
+  let sourceSealed = false;
   if (artifact.folderId) {
     const cur = await env.DB.prepare("select kind from folders where id = ?")
       .bind(artifact.folderId)
       .first<{ kind: string }>();
-    if (cur && isSealedKind(cur.kind))
-      throw sealedRefusal("page cannot be moved");
+    if (cur && isSealedKind(cur.kind)) sourceSealed = true;
   }
 
   const destId = input.folderId;
+  let destSealed = false;
   if (destId !== null) {
     const destAccess = await readFolderWithPlanLift(
       env,
@@ -595,13 +652,61 @@ export async function moveArtifactFolder(
         reason: "folder_space_mismatch",
       });
     }
-    if (isSealedKind(destFolder.kind)) throw sealedRefusal("takes nothing in");
+    if (isSealedKind(destFolder.kind)) {
+      destSealed = true;
+    }
+    if (!destSealed && sourceSealed)
+      throw sealedRefusal("page cannot be moved");
+    if (destSealed && !sourceSealed) throw sealedRefusal("takes nothing in");
     if (destFolder.deletedAt !== null) throw parentInTrash();
+  } else if (sourceSealed) {
+    throw sealedRefusal("page cannot be moved");
   }
+
+  // Owner memory-internal move: both source and dest are sealed folders in the
+  // caller's own personal space. Skip the preview/confirm flow — no visibility
+  // change is possible (sealed folders have no shares).
+  const isMemoryMove =
+    sourceSealed && destSealed && access.personal && spaceId === user.id;
+  if (sourceSealed && !isMemoryMove)
+    throw sealedRefusal("page cannot be moved");
+  if (destSealed && !isMemoryMove) throw sealedRefusal("takes nothing in");
 
   // No-op: already in this folder (a confirmToken issued for another source is stale).
   if ((artifact.folderId ?? null) === destId) {
     if (input.confirmToken) throw previewStale();
+    return getSummary(env, who, artifactId);
+  }
+
+  if (isMemoryMove) {
+    const oldFolderId = artifact.folderId ?? null;
+    await requireAlwaysOnRoom(env, user, artifactId, destId);
+    const result = await env.DB.prepare(
+      `update artifacts set folder_id = ?1, deleted_via = null
+         where id = ?2 and space_id = ?3 and deleted_at is null
+           and folder_id is ?4
+           and exists (select 1 from folders sf where sf.id = ?4 and ${sealedKindRaw("sf")} and sf.space_id = ?3)
+           and exists (select 1 from folders df where df.id = ?1 and ${sealedKindRaw("df")} and df.space_id = ?3 and df.deleted_at is null)`,
+    )
+      .bind(destId, artifactId, spaceId, oldFolderId)
+      .run();
+    if (!result.meta.changes) throw previewStale();
+    await env.DB.batch([
+      // #4446: Always-on and any pending Always-on proposal are properties of the
+      // memory, not of its folder, so a move (Global to project, project to
+      // Global, project to project) leaves both untouched. A project's rules
+      // load only in that project's sessions (see memoryInstructions).
+      audit(
+        env,
+        "artifact.move",
+        { type: "artifact", id: artifactId },
+        userActor(user.id),
+        {
+          spaceId,
+          detail: { fromFolderId: oldFolderId, toFolderId: destId },
+        },
+      ),
+    ]);
     return getSummary(env, who, artifactId);
   }
 
@@ -723,8 +828,8 @@ export async function moveArtifactFolder(
         ...(opts.confirmBindingId
           ? [
               env.DB.prepare(
-                "update folder_move_confirms set status = 'confirmed' where id = ? and status = 'pending'",
-              ).bind(opts.confirmBindingId),
+                "update ask_effects set status = 'committed', decided_at=? where kind='folder_move' and id = ? and status = 'pending' and expires_at > ?",
+              ).bind(now, opts.confirmBindingId, now),
               prepFrag(
                 env,
                 q`insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at)

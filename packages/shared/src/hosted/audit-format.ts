@@ -55,9 +55,11 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "artifact.delete": "pages",
   "artifact.undelete": "pages",
   "artifact.purge": "pages",
+  "artifact.agent_relinked": "pages",
   "folder.make": "pages",
   "folder.rename": "pages",
   "folder.move": "pages",
+  "memory.always_on_change": "pages",
   "folder.merge": "pages",
   "folder.merge_undo": "pages",
   "folder.share": "sharing",
@@ -131,6 +133,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "site.delete": "security",
   "settings.change": "security",
   "settings.early_access_updated": "security",
+  "settings.memory_always_on_limit_updated": "security",
   "features.change": "security",
 
   // Plan
@@ -274,6 +277,7 @@ export function formatAuditHow(e: AuditEvent): string {
     const agent = str(e.display?.credLabel) ?? str(e.display?.credClient);
     return agent ? `through their agent ${agent}` : "through an agent";
   }
+  if (cred?.kind === "gateway_grant") return "through an agent (MCP gateway)";
   if (cred?.kind === "pat") {
     const label = str(e.display?.credLabel);
     return label ? `through token ${label}` : "through a token";
@@ -306,6 +310,8 @@ export function formatAuditDoneBy(e: AuditEvent): string {
     if (label || client) return `${label ?? client}, an agent of ${actor}`;
     return `An agent of ${actor}`;
   }
+  if (cred?.kind === "gateway_grant")
+    return `An agent of ${actor}, through the MCP gateway`;
   if (cred?.kind === "pat") {
     const label = str(e.display?.credLabel);
     return label
@@ -532,11 +538,21 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
       ? `Permanently deleted ${title}`
       : "Permanently deleted a page from Trash";
   },
+  "artifact.agent_relinked": (e) => {
+    const agent = str(e.detail?.agent);
+    return agent
+      ? `Relinked ${pageName(e)} to ${agent}`
+      : `Unlinked the agent from ${pageName(e)}`;
+  },
 
   // Folders (#1499): names are not stored in the row, so the sentence says "a folder".
   "folder.make": () => "Made a folder",
   "folder.rename": () => "Renamed a folder",
   "folder.move": () => "Moved a folder",
+  "memory.always_on_change": (e) =>
+    e.detail?.to === "off"
+      ? "Removed a memory from Always-on"
+      : "Proposed a memory for Always-on",
   "folder.merge": () => "Merged a folder",
   "folder.merge_undo": () => "Undid a folder merge",
   "folder.share": (e) => {
@@ -875,6 +891,12 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   },
   "features.change": () => "Changed enabled workspace features",
   "settings.early_access_updated": () => "Updated Early Access features",
+  "settings.memory_always_on_limit_updated": (e) => {
+    const to = num(e.detail?.to);
+    return to !== null
+      ? `Set the Always-on memory limit to ${to.toLocaleString("en-US")} characters`
+      : "Reset the Always-on memory limit to the default";
+  },
 
   // Plan
   "plan.change": (e) => {

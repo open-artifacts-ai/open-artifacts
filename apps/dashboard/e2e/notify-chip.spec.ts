@@ -204,11 +204,7 @@ for (const scheme of ["light", "dark"] as const)
       test("a pin", async ({ page }, info) => {
         await serveImage(page);
         await page.goto(`/a/${ID}?mock=pins&pageagent=own`);
-        await commentsButton(page, width).click();
-        await page.getByRole("button", { name: "Pin", exact: true }).click();
-        // On a phone the list is a sheet: close it to tap the page (pin mode stays).
-        if (width === 390)
-          await page.getByRole("button", { name: "Close comments" }).click();
+        // #4375: image artifacts are pin-only — clicking the image drops a pin directly without toggling Pin mode.
         const img = page.frameLocator("iframe.oa-vframe").getByAltText("chart");
         await img.click({ position: { x: 120, y: 90 } });
         const box = page.getByRole("textbox", { name: "Add a comment" });

@@ -10,6 +10,7 @@ import {
   harnessSkills,
   parseFeatures,
   parseHarness,
+  REACT_RUNTIME_FLAG,
   type RuntimeFlags,
 } from "@oa/shared";
 import type { Context } from "hono";
@@ -111,6 +112,7 @@ export function formatFeaturesOf(
     docSuggest: docs && flags[DOCS_SUGGESTING_FLAG] === true,
     slides: flags["slides.enabled"] === true,
     folders: flags["folders.enabled"] === true,
+    reactRuntime: flags[REACT_RUNTIME_FLAG] === true,
   };
 }
 
@@ -151,7 +153,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(slides|folders|docSuggest)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(slides|folders|docSuggest|reactRuntime)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -172,7 +174,7 @@ export const applyFeatureGates = (
     (
       _,
       neg: string,
-      flag: "slides" | "folders" | "docSuggest",
+      flag: "slides" | "folders" | "docSuggest" | "reactRuntime",
       inner: string,
     ) => {
       const on = Boolean(features[flag]);
@@ -367,10 +369,10 @@ export async function renderSkillPart(
     ? (flags ?? (await skillRuntimeFlags(env)))
     : {};
   const features = formatFeaturesOf(env, resolvedFlags);
-  // These parts deliberately do not evaluate rollout flags or vary their cache.
-  // Omit creation-state guidance rather than treating unknown flags as off.
-  if (!flagAware) delete features.docCreation;
-  const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}`;
+  // Only files/tools describe Docs creation. Import varies by React runtime,
+  // so it must not append Docs state outside its ETag's feature identity.
+  if (!flagAware || part === "import") delete features.docCreation;
+  const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const tpl = spaces
@@ -391,7 +393,8 @@ type EtagEnv = Pick<
  * ETag: version, plan and the template's hash (a git-less build keeps one
  * VERSION across template changes), plus the data-doc limit when
  * DATA_DOC_BYTES overrides the plan's, and "nospaces-" (with that
- * template's hash) without the spaces feature. The host is fixed per deploy.
+ * template's hash) without the spaces feature, and "-bus" with the bus on
+ * (#1486: busLine changes the bytes). The host is fixed per deploy.
  * A harness render adds a hash of its note, so a table or wording change is a
  * new ETag rather than a 304 under the same VERSION.
  */
@@ -405,14 +408,16 @@ export const skillEtag = (
   const hosted = env.HOSTED === "1" ? "-hosted" : "";
   const spaces = spacesIn(env);
   const baseHash = spaces ? SKILL_HASH : SKILL_HASH_NO_SPACES;
-  const note = harnessNote(harness, busOn(env));
+  const on = busOn(env);
+  const note = harnessNote(harness, on);
   const docs = docsAvailable(env) ? "-docs" : "";
+  const bus = on ? "-bus" : "";
   const features = formatFeaturesOf(env, flags ?? offlineFlags(env as Env));
   const hash = hasRuntimeFormatFlag(features)
     ? fnv(`${baseHash}\0${coreFormatHabits(features)}`)
     : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;
-  return `"${VERSION}-${plan}${doc}${hosted}${docs}-${tpl}${note ? `-${fnv(note)}` : ""}"`;
+  return `"${VERSION}-${plan}${doc}${hosted}${docs}${bus}-${tpl}${note ? `-${fnv(note)}` : ""}"`;
 };
 
 /** ETag for GET /skill/<part>.md (#3169). */
@@ -429,20 +434,25 @@ export const skillPartEtag = (
     ? SKILL_PART_HASHES[part]
     : SKILL_PART_HASHES_NO_SPACES[part];
   const docs = docsAvailable(env) ? "-docs" : "";
+  const bus = busOn(env) ? "-bus" : "";
   const flagAware = isFlagAwarePart(part);
   const features = flagAware
     ? formatFeaturesOf(env, flags ?? offlineFlags(env as Env))
     : {};
   const hash =
-    flagAware && hasRuntimeFormatFlag(features)
-      ? fnv(
-          part === "files"
-            ? `${baseHash}\0${docFormatLine(Boolean(features.docs), Boolean(features.docSuggest), features.docCreation !== false)}\0${slidesFormatLine(Boolean(features.slides))}\0${foldersPublishingLine(Boolean(features.folders))}`
-            : `${baseHash}\0tools\0${flagMemoKey(features)}`,
-        )
-      : baseHash;
+    part === "import"
+      ? features.reactRuntime
+        ? fnv(`${baseHash}\0react-runtime`)
+        : baseHash
+      : flagAware && hasRuntimeFormatFlag(features)
+        ? fnv(
+            part === "files"
+              ? `${baseHash}\0${docFormatLine(Boolean(features.docs), Boolean(features.docSuggest), features.docCreation !== false)}\0${slidesFormatLine(Boolean(features.slides))}\0${foldersPublishingLine(Boolean(features.folders))}`
+              : `${baseHash}\0tools\0${flagMemoKey(features)}`,
+          )
+        : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;
-  return `"${VERSION}-${plan}${doc}${hosted}${docs}-${part}-${tpl}"`;
+  return `"${VERSION}-${plan}${doc}${hosted}${docs}${bus}-${part}-${tpl}"`;
 };
 
 const serveMarkdown = async (

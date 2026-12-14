@@ -1,425 +1,321 @@
 import type { ConnectorId } from "@oa/desktop-core";
-import { type ReactNode, useCallback, useRef, useState } from "react";
-import { useDismissablePopover } from "../hooks/useDialogFocusTrap.ts";
-import type { ConnectorItemState, DesktopTheme } from "../types.ts";
+import { useState } from "react";
+import { displayConfigPath } from "../connector-outcomes.ts";
+import type { BusState, ConnectorItemState, DesktopTheme } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
-import { UiIcon } from "./Icons.tsx";
+import { connectorSetup, type OnSetup } from "./ConnectorSetup.tsx";
+import { renderNoteWithCodePath } from "./NoteWithPath.tsx";
 
 export interface ConnectorsPanelProps {
   theme: DesktopTheme;
   connectors: readonly ConnectorItemState[];
-  onConnect: (id: ConnectorId) => void;
+  busState?: BusState;
+  mcpUrl?: string;
+  busOfflineInTitlebar?: boolean;
+  onConnect: OnSetup;
+  onDisconnect?: (id: ConnectorId) => void;
   onRedetect: () => void;
   onUpdateAll?: () => void;
   onRetryAllFailed?: () => void;
   onRestartApp?: (id: ConnectorId) => void;
-  onCopyManualSnippet?: (id: ConnectorId, snippet: string) => void;
-  onAddProjectFolder?: () => void;
-  onCopyMcpConfig?: () => void;
-  onOpenDocs?: (id: ConnectorId | "gemini") => void;
+  onOpenDocs?: (id: ConnectorId) => void;
+  onCopy?: (id?: ConnectorId) => Promise<unknown>;
+  onDownload?: (id: ConnectorId) => void;
 }
 
-function statusPill(item: ConnectorItemState) {
-  switch (item.status) {
-    case "connected":
-      return <span className="oa-pill ok">Up to date</span>;
-    case "restart_needed":
-      return <span className="oa-pill warn">Restart needed</span>;
-    case "update_available":
-      return <span className="oa-pill warn">Update available</span>;
-    case "failed":
-      return <span className="oa-pill err">Setup failed</span>;
-    case "remote_only":
-      return <span className="oa-pill acc">Remote MCP</span>;
-    default:
-      return <span className="oa-pill">Not installed</span>;
-  }
-}
+const pills = {
+  connected: ["ok", "Connected"],
+  installed: ["", "Not connected"],
+  not_installed: ["", "Not installed"],
+  needs_reconnect: ["warn", "Needs reconnect"],
 
-function renderNoteWithCodePath(
-  note: string,
-  configPath: string | null,
-): ReactNode {
-  if (!configPath || !note.includes(configPath)) {
-    return note;
-  }
-  const idx = note.indexOf(configPath);
-  return (
-    <>
-      {note.slice(0, idx)}
-      <code>{configPath}</code>
-      {note.slice(idx + configPath.length)}
-    </>
-  );
-}
+  update_available: ["warn", "Update available"],
+  failed: ["err", "Setup failed"],
+  remote_only: ["acc", "Web app"],
+  connecting: ["acc", "Connecting…"],
+  disconnecting: ["acc", "Disconnecting…"],
+} as const;
 
-/**
- * Agents & Connections panel matching Primary DoR v6 Screen 6 and
- * Edge-States Companion DoR v2 #2a (Restart needed & Setup failed ResultNotes).
- */
+const busLabels = {
+  running: "Helper connected",
+  starting: "Helper starting…",
+  restarting: "Helper restarting…",
+  offline: "Reconnecting to your workspace…",
+  stopped: "Helper stopped",
+  error: "Check this computer’s enrollment and sign in again.",
+};
+
 export function ConnectorsPanel({
   theme,
   connectors,
+  busState,
+  mcpUrl,
+  busOfflineInTitlebar,
   onConnect,
+  onDisconnect,
   onRedetect,
   onUpdateAll,
   onRetryAllFailed,
   onRestartApp,
-  onCopyManualSnippet,
-  onAddProjectFolder,
-  onCopyMcpConfig,
-  onOpenDocs,
+
+  onDownload,
+  onCopy,
 }: ConnectorsPanelProps) {
-  const detected = connectors.filter((c) => c.detected);
-  const notDetected = connectors.filter((c) => !c.detected);
-  const failedCount = detected.filter((c) => c.status === "failed").length;
-  const updateCount = detected.filter(
+  const [notice, setNotice] = useState("");
+  const busOffline = busState === "offline" || busState === "error";
+  const local = connectors.filter((c) => c.status !== "remote_only");
+  const detected = local.filter((c) => c.detected);
+  const missing = local.filter((c) => !c.detected);
+  const remote = connectors.filter((c) => c.status === "remote_only");
+  const failed = detected.filter((c) => c.status === "failed").length;
+  const updates = detected.filter(
     (c) => c.status === "update_available",
   ).length;
-  const [openMenuId, setOpenMenuId] = useState<ConnectorItemState["id"] | null>(
-    null,
-  );
-  const menuContainerRef = useRef<HTMLDivElement | null>(null);
-  const closeMenu = useCallback(() => setOpenMenuId(null), []);
-
-  useDismissablePopover(openMenuId !== null, menuContainerRef, closeMenu);
-
+  async function copy(id?: ConnectorId) {
+    try {
+      if (!onCopy) return;
+      await onCopy(id);
+      setNotice("Copied to clipboard");
+    } catch {
+      setNotice("Could not copy. Check clipboard access and try again.");
+    }
+  }
+  function row(item: ConnectorItemState) {
+    const { id, status, displayName } = item;
+    const setup = connectorSetup(
+      item,
+      mcpUrl ? (URL.parse(mcpUrl)?.host ?? "your workspace") : "your workspace",
+      onConnect,
+      onRestartApp,
+    );
+    const [tone, label] = pills[status as keyof typeof pills] ?? ["", ""];
+    const web = status === "remote_only";
+    const path = item.configPath ? displayConfigPath(item.configPath) : null;
+    const busy = status === "connecting" || status === "disconnecting";
+    const wired = [
+      "connected",
+      "settings_added",
+      "restart_needed",
+      "auth",
+      "checking",
+      "wrong",
+      "timeout",
+      "needs_reconnect",
+    ].includes(status);
+    const note = setup && !item.disconnectFailed ? undefined : item.note;
+    const action =
+      status === "failed"
+        ? "Retry"
+        : status === "needs_reconnect"
+          ? "Reconnect"
+          : status === "update_available"
+            ? "Update"
+            : "Connect";
+    return (
+      <div
+        key={id}
+        tabIndex={-1}
+        data-setup-row={id}
+        className="oa-agent-row"
+        aria-busy={busy}
+      >
+        <div className="oa-agent-head">
+          <span className="oa-agent-ico">
+            <ConnectorMark id={id} size={19} theme={theme} />
+          </span>
+          <div className="oa-agent-info">
+            <div className="oa-agent-name">
+              <span>{displayName}</span>
+              {setup?.pill ?? (
+                <span className={`oa-pill ${tone}`}>{label}</span>
+              )}
+            </div>
+            <div className="oa-agent-path">
+              {web
+                ? id === "chatgpt"
+                  ? "Add a connector in ChatGPT Settings using your workspace link."
+                  : "Paste your workspace link in Gemini’s remote MCP setup."
+                : (path ?? item.subtitle)}
+            </div>
+          </div>
+          <div className="oa-agent-actions">
+            {web ? (
+              <button
+                type="button"
+                className="oa-btn sm"
+                disabled={!mcpUrl || !onCopy}
+                onClick={() => void copy(id)}
+              >
+                Copy connection link
+              </button>
+            ) : setup && !wired ? null : busy ? (
+              <span role="status" className="oa-sr-only">
+                {label}
+              </span>
+            ) : (
+              <>
+                {wired ? (
+                  <button
+                    type="button"
+                    className="oa-btn ghost sm"
+                    disabled={!onDisconnect}
+                    onClick={() => onDisconnect?.(id)}
+                  >
+                    Disconnect
+                  </button>
+                ) : null}
+                {!wired && (
+                  <button
+                    type="button"
+                    className="oa-btn accent sm"
+                    onClick={() => onConnect(id)}
+                  >
+                    {action}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+        {setup?.note}
+        {note && (
+          <div
+            className={
+              "oa-banner " +
+              (status === "failed" || item.disconnectFailed
+                ? "err"
+                : status === "restart_needed"
+                  ? "warn"
+                  : "ok")
+            }
+            role={
+              status === "failed" || item.disconnectFailed ? "alert" : "status"
+            }
+          >
+            <span>{renderNoteWithCodePath(note, path)}</span>
+            {status === "failed" && item.manualSnippet && (
+              <button
+                type="button"
+                className="oa-btn sm"
+                disabled={!onCopy}
+                onClick={() => void copy(id)}
+              >
+                Copy MCP config
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+  const missingList = missing.map((item) => (
+    <div key={item.id} className="oa-agent-head">
+      <ConnectorMark id={item.id} size={18} theme={theme} />
+      <div className="oa-agent-info oa-agent-name">
+        {item.displayName}
+        <span className="oa-pill">Not installed</span>
+      </div>
+      <button
+        type="button"
+        className="oa-btn sm"
+        disabled={!onDownload}
+        onClick={() => onDownload?.(item.id)}
+      >
+        Download {item.displayName}
+      </button>
+    </div>
+  ));
   return (
     <section
-      className="oa-panel-body"
+      className="oa-panel-body oa-agents"
       data-theme={theme}
       aria-label="Agents and Connections"
     >
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-        }}
-      >
+      <div className="oa-agent-toolbar">
         <div>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: 18,
-              fontWeight: 700,
-              letterSpacing: "-0.02em",
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-            }}
-          >
-            <span>Agents &amp; Connections</span>
-            <span className="oa-pill ok">{detected.length} detected</span>
-          </h1>
-          <div style={{ fontSize: 12.5, color: "var(--oa-text-2)" }}>
-            1-click connect for detected AI apps on this computer
-          </div>
+          <h1>Connect your AI apps</h1>1-click setup for AI tools on this
+          computer and web apps
+          {busState && (
+            <div className="oa-agent-bus" role="status">
+              {!busOfflineInTitlebar && (
+                <span
+                  className={`oa-pill ${busState === "running" ? "ok" : busState === "error" ? "err" : "warn"}`}
+                >
+                  <span className="oa-dot" />
+                  {busOffline ? "Helper offline" : busLabels[busState]}
+                </span>
+              )}
+              {busOffline && busLabels[busState]}
+            </div>
+          )}
         </div>
-
-        <div style={{ display: "flex", gap: 8 }}>
+        <div className="oa-agent-actions">
           <button type="button" className="oa-btn sm" onClick={onRedetect}>
             Re-detect
           </button>
-          {failedCount > 0 ? (
+          {failed > 0 ? (
             <button
               type="button"
               className="oa-btn accent sm"
-              disabled={!onRetryAllFailed}
               onClick={onRetryAllFailed}
             >
-              Retry failed ({failedCount})
+              Retry failed ({failed})
             </button>
-          ) : updateCount > 0 ? (
-            <button
-              type="button"
-              className="oa-btn dark sm"
-              disabled={!onUpdateAll}
-              onClick={onUpdateAll}
-            >
-              Update All ({updateCount})
+          ) : updates > 0 ? (
+            <button type="button" className="oa-btn sm" onClick={onUpdateAll}>
+              Update All ({updates})
             </button>
           ) : null}
         </div>
       </div>
-
-      <div className="oa-agent-list">
-        {detected.map((item) => {
-          const shortRestartLabel =
-            item.id === "claude-desktop"
-              ? "Restart Claude"
-              : `Restart ${item.displayName}`;
-
-          return (
-            <div className="oa-agent-row" key={item.id}>
-              <div className="oa-agent-head">
-                <span className="oa-agent-ico">
-                  <ConnectorMark id={item.id} size={19} theme={theme} />
-                </span>
-                <div className="oa-agent-info">
-                  <div className="oa-agent-name">
-                    <span>{item.displayName}</span>
-                    {statusPill(item)}
-                  </div>
-                  <div className="oa-agent-path">
-                    {item.configPath ??
-                      item.subtitle ??
-                      "Detected on this computer"}
-                    {item.status === "connected" ? " · Connected" : ""}
-                  </div>
-                </div>
-
-                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                  {item.status === "restart_needed" && (
-                    <button
-                      type="button"
-                      className="oa-btn sm"
-                      disabled={!onRestartApp || item.id === "gemini"}
-                      onClick={() => {
-                        if (item.id !== "gemini") onRestartApp?.(item.id);
-                      }}
-                    >
-                      {shortRestartLabel}
-                    </button>
-                  )}
-                  {item.status === "failed" && (
-                    <button
-                      type="button"
-                      className="oa-btn accent sm"
-                      disabled={item.id === "gemini"}
-                      onClick={() => {
-                        if (item.id !== "gemini") onConnect(item.id);
-                      }}
-                    >
-                      Retry
-                    </button>
-                  )}
-                  {item.status === "update_available" && (
-                    <button
-                      type="button"
-                      className="oa-btn accent sm"
-                      disabled={item.id === "gemini"}
-                      onClick={() => {
-                        if (item.id !== "gemini") onConnect(item.id);
-                      }}
-                    >
-                      Update
-                    </button>
-                  )}
-                  {item.status === "not_installed" && (
-                    <button
-                      type="button"
-                      className="oa-btn accent sm"
-                      disabled={item.id === "gemini"}
-                      onClick={() => {
-                        if (item.id !== "gemini") onConnect(item.id);
-                      }}
-                    >
-                      Connect
-                    </button>
-                  )}
-                  {item.status === "connected" && (
-                    <button
-                      type="button"
-                      className="oa-btn sm"
-                      disabled={item.id === "gemini"}
-                      onClick={() => {
-                        if (item.id !== "gemini") onConnect(item.id);
-                      }}
-                    >
-                      Repair
-                    </button>
-                  )}
-                  <div
-                    ref={openMenuId === item.id ? menuContainerRef : undefined}
-                    style={{ position: "relative" }}
-                  >
-                    <button
-                      type="button"
-                      className="oa-btn sm icon-only"
-                      aria-label={`More options for ${item.displayName}`}
-                      aria-haspopup="menu"
-                      aria-expanded={openMenuId === item.id}
-                      disabled={
-                        item.id === "gemini" && !onCopyMcpConfig && !onOpenDocs
-                      }
-                      onClick={() =>
-                        setOpenMenuId((prev) =>
-                          prev === item.id ? null : item.id,
-                        )
-                      }
-                    >
-                      <UiIcon name="dots" size={13} />
-                    </button>
-                    {openMenuId === item.id && (
-                      <div
-                        className="oa-popover row-menu-pop"
-                        role="menu"
-                        aria-label={`${item.displayName} options`}
-                      >
-                        <div className="oa-pop-list">
-                          {item.id !== "gemini" && (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="oa-pop-item"
-                              onClick={() => {
-                                closeMenu();
-                                onConnect(item.id as ConnectorId);
-                              }}
-                            >
-                              {item.status === "connected"
-                                ? "Repair connection"
-                                : "Reconnect"}
-                            </button>
-                          )}
-                          {onCopyMcpConfig && (
-                            <button
-                              type="button"
-                              role="menuitem"
-                              className="oa-pop-item"
-                              onClick={() => {
-                                closeMenu();
-                                onCopyMcpConfig();
-                              }}
-                            >
-                              Copy MCP config
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="oa-pop-item"
-                            disabled={!onOpenDocs}
-                            onClick={() => {
-                              closeMenu();
-                              onOpenDocs?.(item.id);
-                            }}
-                          >
-                            View setup docs
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {item.status === "restart_needed" && item.note && (
-                <div className="oa-banner warn" role="status">
-                  <span>
-                    {renderNoteWithCodePath(item.note, item.configPath)}
-                  </span>
-                </div>
-              )}
-
-              {item.status === "failed" && item.note && (
-                <div className="oa-banner err" role="alert">
-                  <span>
-                    {renderNoteWithCodePath(item.note, item.configPath)}
-                  </span>
-                  {item.manualSnippet && item.id !== "gemini" && (
-                    <button
-                      type="button"
-                      className="oa-btn sm"
-                      disabled={!onCopyManualSnippet}
-                      onClick={() =>
-                        onCopyManualSnippet?.(
-                          item.id as ConnectorId,
-                          item.manualSnippet as string,
-                        )
-                      }
-                    >
-                      Copy config manually
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {item.status === "connected" && item.note && (
-                <div className="oa-banner ok" role="status">
-                  <span>
-                    {renderNoteWithCodePath(item.note, item.configPath)}
-                  </span>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {notDetected.length > 0 && (
+      {detected.length ? (
+        <>
+          <h2>Detected on this computer</h2>
+          <div className="oa-agent-list">{detected.map(row)}</div>
+        </>
+      ) : (
+        <div className="oa-agent-row">
+          <strong>No desktop AI apps found on this computer</strong>
+          Try a web app or use manual setup below. After installing an app,
+          choose Re-detect.
+        </div>
+      )}
+      {remote.length > 0 && (
+        <>
+          <h2>Web &amp; Remote MCP</h2>
+          <div className="oa-agent-list">{remote.map(row)}</div>
+        </>
+      )}
+      {missing.length > 0 && (
         <details className="oa-details-box">
           <summary>
-            Not detected ({notDetected.length}) ·{" "}
-            {notDetected.map((c) => c.displayName).join(", ")}
+            Not detected ({missing.length})
+            {detected.length > 0 &&
+              ` · ${missing.map((item) => item.displayName).join(", ")}`}
           </summary>
-          <div className="oa-details-inner">
-            {notDetected.map((item) => (
-              <div className="oa-sp-row" key={item.id}>
-                <span
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 10,
-                  }}
-                >
-                  <ConnectorMark id={item.id} size={16} theme={theme} />
-                  <strong>{item.displayName}</strong>
-                </span>
-                <button
-                  type="button"
-                  className="oa-btn sm"
-                  disabled={!onOpenDocs}
-                  onClick={() => onOpenDocs?.(item.id)}
-                >
-                  Docs
-                </button>
-              </div>
-            ))}
-          </div>
+          <div className="oa-details-inner">{missingList}</div>
         </details>
       )}
-
-      <div
-        style={{
-          borderRadius: 10,
-          border: "1px solid var(--oa-divider)",
-          background: "var(--oa-surface-2)",
-          padding: "11px 14px",
-          display: "flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
-          fontSize: 12,
-        }}
-      >
-        <span>
-          <strong>Other agents &amp; skill folders:</strong> Global{" "}
-          <code>~/.agents/skills</code> synced · or copy MCP config
-        </span>
-        <div style={{ display: "flex", gap: 6 }}>
+      <details className="oa-details-box">
+        <summary>Other AI apps (Manual MCP)</summary>
+        <div className="oa-details-inner">
+          Add this server to your app’s MCP configuration, then authorize your
+          workspace when prompted.
           <button
             type="button"
             className="oa-btn sm"
-            disabled={!onAddProjectFolder}
-            onClick={onAddProjectFolder}
-          >
-            Add project folder...
-          </button>
-          <button
-            type="button"
-            className="oa-btn sm"
-            disabled={!onCopyMcpConfig}
-            onClick={onCopyMcpConfig}
+            disabled={!mcpUrl || !onCopy}
+            onClick={() => void copy()}
           >
             Copy MCP config
           </button>
         </div>
-      </div>
+      </details>
+      {notice && (
+        <div role="status" className="oa-agent-notice">
+          {notice}
+        </div>
+      )}
     </section>
   );
 }

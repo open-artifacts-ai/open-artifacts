@@ -502,6 +502,40 @@ describe("a failing index write", () => {
   });
 });
 
+describe("a stored sign-off waits on no one (#4510)", () => {
+  it("is closed in the index on the next comments read, and keeps its votes", async () => {
+    const id = await mkArtifact();
+    const t = await ask(id, [reader]);
+    const cid = t.comments[0]?.id as string;
+    await runInDurableObject(
+      runtimeStub(E, id) as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_i, state) => {
+        state.storage.sql.exec(
+          "update comment_asks set shape = 'signoff' where comment_id = ?",
+          cid,
+        );
+      },
+    );
+    // Before the read, the index (written when it was posted) still counts it.
+    expect(await countFor(reader, id)).toBe(1);
+    type Me = { inbox?: { needsYou: number; openDecisions: number } };
+    const meOf = async () =>
+      ((await (await api(app, R.me, reader.cookie)).json()) as Me).inbox;
+    const before = await meOf();
+    const l = (await (
+      await api(app, R.comments(id), reader.cookie)
+    ).json()) as CommentList;
+    expect(l.threads[0]?.comments[0]?.ask?.shape).toBe("signoff");
+    expect(await countFor(reader, id)).toBeUndefined();
+    expect(await countFor(owner, id)).toBeUndefined();
+    const after = await meOf();
+    expect(after?.needsYou).toBe((before?.needsYou ?? 0) - 1);
+    expect(after?.openDecisions).toBe((before?.openDecisions ?? 0) - 1);
+    // The row stays (closed), so the record is not lost.
+    expect((await rows(id)).every((r) => r.open === 0)).toBe(true);
+  });
+});
+
 describe("review fixes", () => {
   it("comments off hides the badge and the match; on brings them back", async () => {
     const id = await mkArtifact();

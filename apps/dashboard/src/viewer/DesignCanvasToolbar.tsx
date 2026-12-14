@@ -16,17 +16,20 @@ import {
 } from "@oa/ui/shadcn";
 import {
   Circle,
+  Code2,
   Copy,
   Frame,
   Hand,
+  MapPin,
   MoreHorizontal,
   MousePointer2,
+  Play,
   Shapes,
   Square,
   Trash2,
   Type,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { DesignToolHint, designIcon } from "./DesignWorkspaceControls";
 import type { Artboard } from "./designGeometry";
 
@@ -42,6 +45,7 @@ export function DesignCanvasToolbar({
   addElementDisabled,
   hand,
   setHand,
+  chrome,
 }: {
   selectedArtboard?: string;
   addArtboard?: (device: Artboard["device"]) => Promise<void>;
@@ -61,6 +65,21 @@ export function DesignCanvasToolbar({
   addElementDisabled: boolean;
   hand: boolean;
   setHand: (value: boolean) => void;
+  /** HTML artboard chrome: labelled pill buttons plus the zoom, Present and Ask slots. */
+  chrome?: {
+    zoom: ReactNode;
+    onPresent?: () => void;
+    /** Edit source for the selected HTML Artboard (#4539). */
+    editSource?: {
+      onToggle: () => void;
+      active: boolean;
+      disabled: boolean;
+      title?: string;
+    };
+    ask?: ReactNode;
+    /** #4540: the Pin tool, for a viewer who may comment. */
+    pin?: { on: boolean; set: (on: boolean) => void };
+  };
 }) {
   const insertTrigger = useRef<HTMLButtonElement>(null);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
@@ -88,21 +107,39 @@ export function DesignCanvasToolbar({
     >
       <fieldset
         aria-label="Canvas tools"
-        className="flex min-w-0 max-w-full items-center gap-1 border-0 p-0"
+        className={`flex items-center gap-1 border-0 p-0${chrome ? " shrink-0" : " min-w-0 max-w-full"}`}
       >
-        <Button
-          size="icon"
-          variant={hand ? "ghost" : "secondary"}
-          className="group/tool relative size-10 aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
-          aria-label="Select"
-          title="Select (V)"
-          aria-keyshortcuts="V"
-          aria-pressed={!hand}
-          onClick={() => setHand(false)}
-        >
-          <MousePointer2 {...designIcon} />
-          <DesignToolHint>Select (V)</DesignToolHint>
-        </Button>
+        {chrome ? (
+          <button
+            type="button"
+            className="oa-fb-btn"
+            data-design-tool="select"
+            title="Select (V)"
+            aria-keyshortcuts="V"
+            aria-pressed={!hand && !chrome.pin?.on}
+            onClick={() => {
+              chrome.pin?.set(false);
+              setHand(false);
+            }}
+          >
+            <MousePointer2 {...designIcon} aria-hidden="true" />
+            <span className="oa-fb-label">Select</span>
+          </button>
+        ) : (
+          <Button
+            size="icon"
+            variant={hand ? "ghost" : "secondary"}
+            className="group/tool relative size-10 aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
+            aria-label="Select"
+            title="Select (V)"
+            aria-keyshortcuts="V"
+            aria-pressed={!hand}
+            onClick={() => setHand(false)}
+          >
+            <MousePointer2 {...designIcon} />
+            <DesignToolHint>Select (V)</DesignToolHint>
+          </Button>
+        )}
         {(addArtboard || addElement) && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -228,20 +265,91 @@ export function DesignCanvasToolbar({
               </DropdownMenuContent>
             </DropdownMenu>
           ))}
-        <Button
-          size="icon"
-          variant={hand ? "secondary" : "ghost"}
-          className="group/tool relative size-10 aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
-          aria-label="Pan Canvas"
-          aria-pressed={hand}
-          title="Pan Canvas (H, Escape to exit)"
-          aria-keyshortcuts="H"
-          onClick={() => setHand(true)}
-        >
-          <Hand {...designIcon} />
-          <DesignToolHint>Pan Canvas (H)</DesignToolHint>
-        </Button>
+        {chrome ? (
+          <button
+            type="button"
+            className="oa-fb-btn"
+            data-design-tool="hand"
+            title="Pan Canvas (H, Escape to exit)"
+            aria-label="Pan Canvas"
+            aria-keyshortcuts="H"
+            aria-pressed={hand}
+            onClick={() => setHand(true)}
+          >
+            <Hand {...designIcon} aria-hidden="true" />
+            <span className="oa-fb-label">Hand</span>
+          </button>
+        ) : (
+          <Button
+            size="icon"
+            variant={hand ? "secondary" : "ghost"}
+            className="group/tool relative size-10 aria-pressed:bg-[var(--oa-accent-soft)] aria-pressed:text-[var(--oa-accent-fg)]"
+            aria-label="Pan Canvas"
+            aria-pressed={hand}
+            title="Pan Canvas (H, Escape to exit)"
+            aria-keyshortcuts="H"
+            onClick={() => setHand(true)}
+          >
+            <Hand {...designIcon} />
+            <DesignToolHint>Pan Canvas (H)</DesignToolHint>
+          </Button>
+        )}
+        {chrome?.pin && (
+          <button
+            type="button"
+            className="oa-fb-btn"
+            data-design-tool="pin"
+            title="Pin a comment (Escape to exit)"
+            aria-label="Pin"
+            aria-pressed={chrome.pin.on}
+            onClick={() => {
+              setHand(false);
+              chrome.pin?.set(true);
+            }}
+          >
+            <MapPin {...designIcon} aria-hidden="true" />
+            <span className="oa-fb-label">Pin</span>
+          </button>
+        )}
       </fieldset>
+      {chrome && (
+        <>
+          <span className="oa-fb-sep" aria-hidden="true" />
+          {chrome.zoom}
+          {chrome.onPresent && (
+            <button
+              type="button"
+              className="oa-fb-btn"
+              data-design-tool="present"
+              onClick={chrome.onPresent}
+            >
+              <Play {...designIcon} aria-hidden="true" />
+              <span className="oa-fb-label">Present</span>
+            </button>
+          )}
+          {chrome.editSource && (
+            <button
+              type="button"
+              className="oa-fb-btn"
+              data-design-tool="edit-source"
+              aria-pressed={chrome.editSource.active}
+              disabled={chrome.editSource.disabled}
+              aria-label="Edit source"
+              title={chrome.editSource.title ?? "Edit source"}
+              onClick={chrome.editSource.onToggle}
+            >
+              <Code2 {...designIcon} aria-hidden="true" />
+              <span className="oa-fb-label">Edit source</span>
+            </button>
+          )}
+          {chrome.ask && (
+            <>
+              <span className="oa-fb-sep" aria-hidden="true" />
+              {chrome.ask}
+            </>
+          )}
+        </>
+      )}
       {selectedArtboard && (duplicateArtboard || deleteArtboard) && (
         <div className="flex items-center gap-1">
           <span className="mx-0.5 h-5 w-px bg-border" aria-hidden="true" />

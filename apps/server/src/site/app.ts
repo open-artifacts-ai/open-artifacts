@@ -6,6 +6,10 @@
 // no-store on 404 and errors). Mode 1 serves one multi-file HTML artifact.
 // Mode 2 (the hub) is site/hub.ts.
 import { publicServableRaw } from "../auth/authz.js";
+import {
+  isReactRuntimePath,
+  serveReactRuntime,
+} from "../content/react-runtime.js";
 import type { Env } from "../env.js";
 import { type Site, siteByHost } from "../services/sites.js";
 import { ARTIFACT_SANDBOX_CSP, IMAGE_CSP, siteHeaders } from "./csp.js";
@@ -215,6 +219,20 @@ export const siteApp = {
     _ctx: ExecutionContext,
   ): Promise<Response> {
     const url = new URL(req.url);
+    // #4263: the first-party React runtime, served before the site lookup (it
+    // is the same bytes for every site); flag off, a plain 404 like any miss.
+    if (
+      isReactRuntimePath(url.pathname) &&
+      (req.method === "GET" || req.method === "HEAD")
+    ) {
+      const served = await serveReactRuntime(
+        env,
+        url.pathname,
+        _ctx,
+        siteHeaders(),
+      );
+      return served ?? notFound();
+    }
     const host = url.hostname.toLowerCase().replace(/\.$/, "");
     // Live: a host that was removed stops serving on this request.
     const site = await siteByHost(env, host);

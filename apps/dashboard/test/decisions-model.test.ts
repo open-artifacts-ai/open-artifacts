@@ -1,5 +1,6 @@
 import type { Comment, CommentAuthor, CommentThread } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import { needsMe } from "../src/viewer/comments/askState";
 import { decisionsOf, weighIns } from "../src/viewer/comments/decisionsModel";
 
 const person = (id: string, name: string, me = false): CommentAuthor => ({
@@ -51,8 +52,23 @@ const makeThread = (
   ...over,
 });
 
+describe("a stored sign-off waits on no one (#4510)", () => {
+  const open = makeThread("so", {
+    shape: "signoff",
+    signoffState: "waiting",
+    canSignOff: true,
+    to: [me, maya],
+  });
+  it("is not Needs you and is not a Decisions row, so the tab count matches its rows", () => {
+    const ask = open.comments[0]?.ask as NonNullable<Comment["ask"]>;
+    expect(needsMe(ask)).toBe(false);
+    const rows = decisionsOf([open, makeThread("plain", { to: [me, maya] })]);
+    expect(rows.map((d) => d.id)).toEqual(["c-plain"]);
+  });
+});
+
 describe("decisionsModel (#3799, #3802)", () => {
-  it("sorts waiting-on-me first, then other open asks and open splits, then decided rows newest first", () => {
+  it("sorts waiting-on-me first, then other open asks, then decided rows newest first", () => {
     const decidedOld = makeThread("decided-old", {
       decider: maya,
       closed: true,
@@ -112,9 +128,9 @@ describe("decisionsModel (#3799, #3802)", () => {
       splitSignoff,
       waitingMe,
     ]);
+    // #4510: the stored sign-off is not listed.
     expect(out.map((d) => [d.id, d.kind])).toEqual([
       ["c-waiting-me", "waiting"],
-      ["c-split", "signoff"],
       ["c-open-other", "waiting"],
       ["c-decided-new", "decision"],
       ["c-decided-old", "decision"],
@@ -151,7 +167,7 @@ describe("decisionsModel (#3799, #3802)", () => {
     ]);
   });
 
-  it("excludes withdrawn, withdrawn split sign-offs, replaced-unanswered, and resolved-unanswered asks while keeping resolved decisions", () => {
+  it("excludes withdrawn, stored sign-offs (#4510), replaced-unanswered, and resolved-unanswered asks while keeping resolved decisions", () => {
     const withdrawn = makeThread("withdrawn", {
       withdrawn: { at: "2026-11-05T11:00:00Z" },
     });

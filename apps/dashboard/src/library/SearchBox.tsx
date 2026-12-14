@@ -1,10 +1,12 @@
-import { hasSearchCriteria } from "@oa/shared";
+import { APP_COMMAND_PALETTE_FLAG, hasSearchCriteria } from "@oa/shared";
 import { Input } from "@oa/ui/shadcn";
 import { useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useFolder } from "../api/folders";
 import { useFlag } from "../api/useFlag";
 import { folderIdFromPath } from "../folders/FolderTree";
+import { shortcutsBlocked, useShortcutsEnabled } from "../layout/shortcuts";
+import { PaletteHint } from "../palette/PaletteHint";
 import { useCurrentSpace } from "../spaces/useCurrentSpace";
 
 export const SEARCH_DEBOUNCE_MS = 250;
@@ -49,6 +51,8 @@ export function SearchBox() {
   const locationParams = new URLSearchParams(searchStr);
   const urlQ = onSearch ? (locationParams.get("q") ?? "") : "";
   const foldersEnabled = useFlag("folders.enabled");
+  // #4513: the Cmd+K hint; off, nothing below changes.
+  const paletteOn = useFlag(APP_COMMAND_PALETTE_FLAG);
   const pathFolderId = foldersEnabled
     ? decodeSegment(folderIdFromPath(pathname))
     : undefined;
@@ -138,6 +142,28 @@ export function SearchBox() {
 
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const input = useRef<HTMLInputElement>(null);
+  const shortcutsEnabled = useShortcutsEnabled();
+  // #4372: "/" focuses the search box when no editable control has focus.
+  useEffect(() => {
+    if (!shortcutsEnabled) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key !== "/" ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.defaultPrevented
+      )
+        return;
+      if (e.isComposing || shortcutsBlocked(e.target)) return;
+      const el = input.current;
+      if (!el || el.offsetParent === null) return;
+      e.preventDefault();
+      el.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [shortcutsEnabled]);
   const folderReturnSearch = useRef<{
     folderId: string;
     search: Record<string, unknown>;
@@ -217,13 +243,15 @@ export function SearchBox() {
     setUnscoped(null);
     input.current?.focus();
   };
+  const showHint = paletteOn && !value && !canRestoreFolderScope;
   const inputStyle =
-    (scopeName && inset) || (canRestoreFolderScope && rightInset)
+    (scopeName && inset) || (canRestoreFolderScope && rightInset) || showHint
       ? {
           ...(scopeName && inset ? { paddingLeft: inset } : {}),
           ...(canRestoreFolderScope && rightInset
             ? { paddingRight: rightInset }
             : {}),
+          ...(showHint ? { paddingRight: phone ? 30 : 54 } : {}),
         }
       : undefined;
   return (
@@ -262,6 +290,7 @@ export function SearchBox() {
       <Input
         ref={input}
         type="search"
+        data-library-search=""
         aria-label={scopeName ? `Search in ${scopeName}` : "Search artifacts"}
         placeholder={
           scopeName
@@ -298,6 +327,7 @@ export function SearchBox() {
           );
         }}
       />
+      {showHint && <PaletteHint phone={phone} />}
       {canRestoreFolderScope && (
         <button
           ref={restoreBtn}

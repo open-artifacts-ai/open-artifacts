@@ -213,15 +213,6 @@ export type BusHubRpc = {
   ): Promise<
     "unbound" | "closed" | "unlinked" | "revoked" | "daemon_offline" | "other"
   >;
-  chatBinding(
-    selection: string,
-  ): Promise<string | { error: "unlinked" } | null>;
-  chatTarget(ref: string): Promise<{
-    namespace: string;
-    name: string;
-    identityId: string;
-    answering: boolean;
-  } | null>;
   /** #1890: the identity id and kind of this member's agent at the address (live or away), else null. */
   identityOf(
     namespace: string,
@@ -749,6 +740,82 @@ export async function revokeBusMachine(
     );
   }
   return true;
+}
+
+// #4270: a desktop sign-in enrolls one machine, tied to the token it minted
+// (bus_machines.desktop_token_id). The bound is a ceiling, not a page.
+const DESKTOP_MACHINES_MAX = 10;
+const DESKTOP_MACHINES = `select id, label from bus_machines
+  where desktop_token_id = ?1 and user_id = ?2 and revoked_at is null
+  order by created_at limit ?3`;
+// Only once that token is revoked, so it lands in the batch that revokes it
+// and never on a revoke that changed nothing of the caller's.
+const REVOKE_WITH_TOKEN = `update bus_machines set revoked_at = ?3
+  where id = ?1 and user_id = ?2 and revoked_at is null and desktop_token_id = ?4
+    and exists (select 1 from tokens t
+      where t.id = ?4 and t.user_id = ?2 and t.revoked_at is not null)`;
+
+/** A machine a desktop sign-in enrolled, as its token's revoke needs it. */
+export type DesktopMachine = { id: string; label: string };
+
+/** The member's live machines that the desktop sign-in of token `tokenId` enrolled (#4270). */
+export async function desktopMachinesOfToken(
+  env: Pick<Env, "DB">,
+  userId: string,
+  tokenId: string,
+): Promise<DesktopMachine[]> {
+  const r = await stmt(env.DB, DESKTOP_MACHINES)
+    .bind(tokenId, userId, DESKTOP_MACHINES_MAX)
+    .all<DesktopMachine>();
+  return r.results;
+}
+
+/**
+ * #4270: statements for the batch that revokes token `tokenId`, placed after
+ * its revoke: each machine that sign-in enrolled is revoked in D1 (its token
+ * is refused at once) with its machine.revoke audit row, and only when the
+ * token is revoked. Close their sockets with closeDesktopMachines after.
+ */
+export function revokeDesktopMachinesWithToken(
+  env: Env,
+  userId: string,
+  tokenId: string,
+  machines: readonly DesktopMachine[],
+  now: number,
+): D1PreparedStatement[] {
+  return machines.flatMap((m) => [
+    stmt(env.DB, REVOKE_WITH_TOKEN).bind(m.id, userId, now, tokenId),
+    audit(
+      env,
+      "machine.revoke",
+      { type: "bus_machine", id: m.id },
+      userActor(userId),
+      {
+        when: { sql: "changes() > 0", args: [] },
+        detail: { label: auditText(m.label), via: "desktop_sign_out" },
+      },
+    ),
+  ]);
+}
+
+/**
+ * #4270: closes the sockets of machines revokeDesktopMachinesWithToken
+ * revoked, on the member's BusHub (as revokeBusMachine does; the D1 revoke
+ * there is a no-op now). Never throws: the tokens are already refused, and a
+ * hub that could not be reached drops the socket at its next authz.
+ */
+export async function closeDesktopMachines(
+  env: Env,
+  userId: string,
+  machines: readonly DesktopMachine[],
+): Promise<void> {
+  for (const m of machines) {
+    try {
+      await revokeBusMachine(env, userId, m.id);
+    } catch (e) {
+      logError("bus_desktop_machine_close_failed", e);
+    }
+  }
 }
 
 /** Whether `userId` has a machine that ever connected (so a BusHub may exist). */

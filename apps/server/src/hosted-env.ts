@@ -58,6 +58,18 @@ export function validateHostedEnv(env: Partial<Env>): string[] {
     }
   }
 
+  // The membership index (cloud #849 Slice 3) reports through the same signed
+  // gate: a hash key with no signing key could never sync.
+  if (nonEmpty(e.MEMBER_HASH_KEY)) {
+    if (!nonEmpty(e.BROKER_SIGNING_KEY)) {
+      errors.push("MEMBER_HASH_KEY requires BROKER_SIGNING_KEY");
+    } else if (!isEd25519Pkcs8(e.BROKER_SIGNING_KEY.trim())) {
+      errors.push(
+        "MEMBER_HASH_KEY requires BROKER_SIGNING_KEY to be a valid PKCS#8 Ed25519 key",
+      );
+    }
+  }
+
   const authBrokerOrigin = nonEmpty(e.AUTH_BROKER_URL)
     ? parseHttpsOrigin(e.AUTH_BROKER_URL)
     : null;

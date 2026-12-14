@@ -54,6 +54,7 @@ import {
   cookieOf,
   E,
   googleCookie,
+  HAS_SHARING_GATE,
   HOSTED_RUN,
   io,
   mismatchHealth,
@@ -493,6 +494,10 @@ const STREAM_SURFACES = new Set([
 /** #1218: memory.enabled defaults to false; its /mcp L2 tools fail closed (404). */
 const MEMORY_OFF = true;
 const MEMORY_SURFACES = new Set(["mcp memory_search", "mcp memory_read"]);
+/** #4478: with memory.enabled off, the Always-on toggle route answers 404 to everyone. */
+const MEMORY_OFF_ROUTES = new Set([
+  "POST /api/v1/artifacts/:id/memory-always-on",
+]);
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
   "POST /api/v1/bus/roles",
@@ -635,7 +640,9 @@ describe("artifact surfaces, dataWriters editors (#681)", () => {
  * route while the bus is off (BUS_OFF_ROUTES).
  */
 const switchedOff = (route: string) => {
+  if (!HAS_SHARING_GATE && route.includes(" /api/v1/xshare/")) return true;
   if (BUS_OFF && BUS_OFF_ROUTES.has(route)) return true;
+  if (MEMORY_OFF && MEMORY_OFF_ROUTES.has(route)) return true;
   const p = ROUTE_POLICY[route];
   return !!p && "org" in p && !!p.offWhen && featuresOf(E).includes(p.offWhen);
 };
@@ -1021,9 +1028,15 @@ describe("scripts/authz-probe.ts against this world (read-only cells)", () => {
     ...SURFACES.filter((s) => !s.mutates && !notOffered(s)).map((s) => s.name),
     // realOnly: no refusal mode holds in this world (the instance routes
     // above run them for real).
-    // A switched-off route is the instance routes' deny for everyone.
+    // A switched-off route is the instance routes' deny for everyone, as is
+    // a hosted-only route off hosted (the probe script can't tell a hosted
+    // install; the instance routes above check that deny).
     ...ORG_SURFACES.filter(
-      (s) => !s.mutates && !s.realOnly && !switchedOff(s.route),
+      (s) =>
+        !s.mutates &&
+        !s.realOnly &&
+        !switchedOff(s.route) &&
+        !(s.hostedOnly && E.HOSTED !== "1"),
     ).map((s) => s.route),
     ...SPACE_SURFACES.filter((s) => !s.mutates).map((s) => s.name),
   ];
@@ -1261,7 +1274,6 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
   const SIGNED = [
     "PUT /api/v1/uploads/:uploadId",
     "PUT /api/v1/artifacts/:id/pictures/:pictureId",
-    "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId",
   ];
   const routes = Object.keys(ROUTE_POLICY).filter(
     (k) => WRITE.test(k) && !SIGNED.includes(k),

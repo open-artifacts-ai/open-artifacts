@@ -276,11 +276,6 @@ describe("mobile text-field zoom guard (#3438, #3448)", () => {
 
   it.each([
     {
-      file: "apps/dashboard/src/viewer/comments/chat/chat.css",
-      selectors: [".oa-chat .inp input", ".oa-chat .inp textarea"],
-      declaration: /font-size:\s*max\(16px,\s*1rem\)/,
-    },
-    {
       file: "apps/dashboard/src/viewer/comments/passAsk.css",
       selectors: [".pass-reason"],
       declaration: /font-size:\s*max\(16px,\s*1rem\)/,

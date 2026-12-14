@@ -3,6 +3,7 @@ import {
   type ArtifactSummary,
   type Capabilities,
   type CommentThread,
+  DESIGN_HTML_ARTBOARDS_FLAG,
   DOCS_SUGGESTING_FLAG,
   INBOX_READ_MAX_THREADS,
   INLINE_EDIT_FLAG,
@@ -35,19 +36,25 @@ import {
 import { ApiClientError } from "../api/client";
 import { isSending } from "../api/comments";
 import { useEsigningFlag } from "../api/esigning";
+import { useMarkArtifactUpdatesRead } from "../api/inbox-read";
 import { firstName } from "../api/myOnboarding";
+import { useConfirmedData } from "../api/optimistic";
 import { qk, useArtifact, useVersionInfo } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { isEmbed } from "../embed";
-import { useMarkArtifactUpdatesRead } from "../foryou/api";
+import { CheckingSession } from "../handoff/Handoff";
 import { useCpuSignals } from "../layout/cpu";
+import { SyncedPill } from "../layout/DesktopWorkspace";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { isMember } from "../library/MemberGetStarted";
 import { NotFound } from "../pages/NotFound";
 import { NotPublic } from "../pages/NotPublic";
+import { openPalette } from "../palette/store";
+import { ViewerPaletteActions } from "../palette/useViewerPaletteActions";
+import { BacklinkBar } from "./attachments/BacklinkBar";
 import {
   createBridge,
   type ReportedAskSlot,
@@ -76,12 +83,11 @@ import {
 import {
   CommentsProvider,
   canReadComments,
-  emptyChatDraft,
   type Held,
-  type HeldChatDraft,
   type PanelView,
   useCommentsController,
 } from "./comments/useComments";
+import { pinOuterScroll } from "./comments/viewport";
 import { CommentsResizer, useCommentsWidthVar } from "./commentsWidth";
 import {
   DesignCanvas,
@@ -89,6 +95,12 @@ import {
   useDesignSnapshot,
 } from "./DesignCanvas";
 import { useDesignViewport } from "./DesignWorkspaceControls";
+import {
+  type DesignPickedMode,
+  designCanEdit,
+  designModeFor,
+  designModePill,
+} from "./designMode";
 import { type DesignSelection, liveDesignSelection } from "./designSelection";
 import { DocEditor, type DocLabel, DocState } from "./doc/DocEditor";
 import { DocModeSwitcher } from "./doc/DocModeSwitcher";
@@ -144,9 +156,15 @@ import { SlidesErrorBanner } from "./slides/SlidesErrorBanner";
 import { SlidesFilmstrip } from "./slides/SlidesFilmstrip";
 import { SlidesNotesDrawer } from "./slides/SlidesNotesDrawer";
 import { SlidesVisualCanvas } from "./slides/SlidesVisualCanvas";
-import { parseSlideCanvas } from "./slides/slideCanvasHtml";
+import {
+  nextCanvasPaletteColor,
+  parseSlideCanvas,
+} from "./slides/slideCanvasHtml";
+import { buildSlideEdit } from "./slides/slideSuggestions";
+import { useSlideSuggestions } from "./slides/useSlideSuggestions";
 import { useSlidesEditor } from "./slides/useSlidesEditor";
 import { TitleBar } from "./TitleBar";
+import { TopNavV2 } from "./TopNavV2";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
 import { prefetchContentUrl, useContentUrl } from "./useContentUrl";
 import { useDesignCommit, useDesignCommitState } from "./useDesignCommit";
@@ -309,9 +327,9 @@ function Viewer({
   colState,
   activeState,
   viewState,
-  chatTextState,
   slot,
   newer = false,
+  onLatest,
   gone = null,
   onFrame,
   onReady,
@@ -353,12 +371,11 @@ function Viewer({
   colState: [boolean | null, (v: boolean | null) => void];
   /** #3999: active thread id, kept by the shell across version swaps so open reply composers survive v1 -> v2. */
   activeState?: Held<string | null>;
-  /** #3821: the side panel's tab and the chat box's unsent words, kept by the shell across version swaps. */
   viewState: Held<PanelView>;
-  chatTextState: HeldChatDraft;
   /** The live-version chip (title bar) or pill (/full); only on the shown layer. */
   slot?: ReactNode;
   newer?: boolean;
+  onLatest?: () => void;
   gone?: Gone | null;
   /** Registers this frame's state (hello, touched) for the safe-swap rule. */
   onFrame?: (s: FrameState) => void;
@@ -446,7 +463,14 @@ function Viewer({
     (!explicitVersion || effectiveSessionVer === artifact.currentVersion
       ? artifact.format
       : undefined);
+  const attachmentsEnabled = useFlag("artifacts.attachments");
+  const topNavV2 = useFlag("viewer.top_nav_v2");
+  // #4514: a rotation must not leave the document scrolled, with the top bar above the screen.
+  useEffect(() => pinOuterScroll(), []);
   const designEnabled = useFlag("design.enabled");
+  const htmlArtboardsOn = useFlag(DESIGN_HTML_ARTBOARDS_FLAG);
+  const [pickedDesignMode, setPickedDesignMode] =
+    useState<DesignPickedMode>("editing");
   const design = fmt === "design" && designEnabled;
   const slides = fmt === "slides" && slidesOn;
   const slidesManualEditOn = slides && slidesManualEditFlag;
@@ -506,8 +530,14 @@ function Viewer({
       ? fullPath(artifact.id)
       : viewerPath(artifact.id, explicitVersion ? version : undefined),
   );
+  const [asksOnly, setAsksOnly] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const shareLink =
+    topNavV2 && search.panel === "open" && requestedTab === "share";
   const panelOpen =
-    search.panel === "open" && !(native && requestedTab === "properties");
+    !shareLink &&
+    search.panel === "open" &&
+    !(native && requestedTab === "properties");
   const [selection, setSelection] = designSelection;
   const locateElement = (element: string) => {
     if (!native) return;
@@ -516,6 +546,14 @@ function Viewer({
       boards.some(({ id }) => id === boardId),
     );
     if (page) setSelection({ page: page.id, element, focus: true });
+  };
+  // #4540: an artboard pin's card brings its board into view.
+  const locateArtboard = (artboard: string) => {
+    if (!native) return;
+    const page = native.layout.value.find(({ boards }) =>
+      boards.some(({ id }) => id === artboard),
+    );
+    if (page) setSelection({ page: page.id, artboard, focus: true });
   };
   const can = useCan(artifact);
   const [readingSlides, setReadingSlides] = useState(false);
@@ -819,7 +857,8 @@ function Viewer({
   ]);
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
-  const surface = useSurface(chromeless);
+  const legacySurface = useSurface(chromeless);
+  const surface = topNavV2 && !chromeless ? "panel" : legacySurface;
   const [colOpen, setColOpen] = colState;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogOpener, setDialogOpener] = useState<HTMLElement | null>(null);
@@ -952,6 +991,7 @@ function Viewer({
     contentHash: versionInfo?.contentHash ?? null,
     getBridge,
     locateElement,
+    locateArtboard,
     openSurface: (returnFocusTo) => openSurface.current(returnFocusTo),
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
     besideOk: surface !== "dialog",
@@ -962,8 +1002,6 @@ function Viewer({
     suspendSelection: anyEditActive,
     activeState,
     viewState,
-    chatTextState,
-    hasDocSuggestions,
   });
 
   // #4232: Manual Slides editing behind Quonfig `slides.manual_edit` (requires `slides.enabled`).
@@ -1119,6 +1157,9 @@ function Viewer({
     },
     [sendSlideCommand],
   );
+  const pendingSelectElRef = useRef<string | null>(null);
+  const selectSlideRef = useRef(selectSlide);
+  selectSlideRef.current = selectSlide;
 
   const handleSlideAdd = useCallback(() => {
     const nextIdx = slidesEditor.addSlide();
@@ -1158,30 +1199,82 @@ function Viewer({
         Math.max(0, slidesEditor.deck.slides.length - 1),
       )
     : 0;
+  // #4232 Slice 3: Suggesting mode posts tracked slide edits as note threads
+  // and shows them in the shared Comments & Suggestions rail.
+  const slideSuggestions = useSlideSuggestions({
+    artifactId: artifact.id,
+    guest: cmt.guest,
+    enabled: slidesEditorEnabled && canReadCmt && cmt.enabled,
+    canEdit: slideCanEdit,
+    canComment: slideCanComment,
+    viewerId: meId ?? null,
+    threads: cmt.threads,
+    editor: slidesEditor,
+    onFocus: (index, elementId) => {
+      if (index !== safeSlideIdx) {
+        pendingSelectElRef.current = elementId;
+        selectSlideRef.current(index);
+      } else {
+        setSelectedCanvasElId(elementId);
+      }
+    },
+  });
+  const slideSuggesting =
+    slideSuggestions.context !== null &&
+    slideCanComment &&
+    effectiveSlideMode === "suggesting";
   const showVisualCanvas =
     slides &&
     slidesEditorEnabled &&
-    slideCanEdit &&
-    effectiveSlideMode === "editing" &&
+    ((slideCanEdit && effectiveSlideMode === "editing") || slideSuggesting) &&
     !presentingSlides &&
     !readingSlides &&
     !slideSourceMode;
+  const canvasDeck = slideSuggesting
+    ? (slideSuggestions.preview?.deck ?? null)
+    : slidesEditor.deck;
+  const canvasHtml = slideSuggesting
+    ? (slideSuggestions.preview?.html ?? null)
+    : slidesEditor.deckHtml;
   const currentSlideCanvas = useMemo(
     () =>
       showVisualCanvas
-        ? parseSlideCanvas(
-            slidesEditor.deck,
-            slidesEditor.deckHtml,
-            safeSlideIdx,
-            { usedIds: slidesEditor.usedElementIds },
-          )
+        ? parseSlideCanvas(canvasDeck, canvasHtml, safeSlideIdx, {
+            usedIds: slidesEditor.usedElementIds,
+          })
         : null,
     [
       showVisualCanvas,
+      canvasDeck,
+      canvasHtml,
+      slidesEditor.usedElementIds,
+      safeSlideIdx,
+    ],
+  );
+  /** Suggesting mode: turn a canvas change into a tracked suggestion against the real deck. */
+  const suggestCanvasChange = useCallback(
+    (elementId: string, change: Parameters<typeof buildSlideEdit>[1]): void => {
+      const real = parseSlideCanvas(
+        slidesEditor.deck,
+        slidesEditor.deckHtml,
+        safeSlideIdx,
+        { usedIds: slidesEditor.usedElementIds },
+      );
+      const el = real?.elements.find((e) => e.id === elementId);
+      if (!real || !el) return;
+      void slideSuggestions.suggest(
+        real.slideId,
+        elementId,
+        change.op,
+        buildSlideEdit(el, change),
+      );
+    },
+    [
       slidesEditor.deck,
       slidesEditor.deckHtml,
       slidesEditor.usedElementIds,
       safeSlideIdx,
+      slideSuggestions.suggest,
     ],
   );
   const visualCanvasActive = showVisualCanvas && currentSlideCanvas !== null;
@@ -1199,7 +1292,10 @@ function Viewer({
   const activeSlideIdForSelection = currentSlideCanvas?.slideId ?? null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: clear selection strictly when slide or canvas availability changes
   useEffect(() => {
-    setSelectedCanvasElId(null);
+    // A suggestion card focused on another slide selects its element there (#4232).
+    const pendingEl = pendingSelectElRef.current;
+    pendingSelectElRef.current = null;
+    setSelectedCanvasElId(pendingEl);
   }, [activeSlideIdForSelection, visualCanvasActive]);
 
   const handleCanvasAddText = useCallback(() => {
@@ -1214,17 +1310,43 @@ function Viewer({
 
   const handleCanvasCycleColor = useCallback(() => {
     if (!selectedCanvasElement) return;
+    if (slideSuggesting) {
+      const el = selectedCanvasElement;
+      suggestCanvasChange(el.id, {
+        op: "color",
+        color: nextCanvasPaletteColor(
+          el.kind === "shape" ? (el.fill ?? el.color) : el.color,
+        ),
+      });
+      return;
+    }
     slidesEditor.cycleElementColor(safeSlideIdx, selectedCanvasElement.id);
-  }, [slidesEditor.cycleElementColor, safeSlideIdx, selectedCanvasElement]);
+  }, [
+    slidesEditor.cycleElementColor,
+    safeSlideIdx,
+    selectedCanvasElement,
+    slideSuggesting,
+    suggestCanvasChange,
+  ]);
 
   const handleCanvasDeleteElement = useCallback(() => {
     if (!selectedCanvasElement) return;
+    if (slideSuggesting) {
+      suggestCanvasChange(selectedCanvasElement.id, { op: "delete" });
+      return;
+    }
     const res = slidesEditor.deleteElement(
       safeSlideIdx,
       selectedCanvasElement.id,
     );
     if (res) setSelectedCanvasElId(res.selectedElementId);
-  }, [slidesEditor.deleteElement, safeSlideIdx, selectedCanvasElement]);
+  }, [
+    slidesEditor.deleteElement,
+    safeSlideIdx,
+    selectedCanvasElement,
+    slideSuggesting,
+    suggestCanvasChange,
+  ]);
 
   const slideEditBusy =
     slidesManualEditOn &&
@@ -1271,21 +1393,24 @@ function Viewer({
         ),
   );
   const commentsOn =
-    cmt.chatEnabled ||
-    (cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0));
+    cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0);
   const effectiveCommentsOn = commentsOn || hasDocSuggestions;
   // The panel's Comments tab: offered only where comments (or doc suggestions)
   // are on and the list isn't a dialog; a link to it elsewhere falls back to Versions.
   const commentsTab = effectiveCommentsOn && surface !== "dialog";
   // Not state: a drag would re-render the whole viewer on every pointermove.
   const rootRef = viewerElement;
-  useCommentsWidthVar(rootRef);
+  useCommentsWidthVar(rootRef, topNavV2);
   const tab: PanelTab = !authed
     ? "comments"
-    : (requestedTab === "comments" && !commentsTab) ||
-        (requestedTab === "properties" && (!design || native))
-      ? "versions"
-      : requestedTab;
+    : topNavV2 &&
+        ((requestedTab === "attachments" && !attachmentsEnabled) ||
+          (requestedTab === "comments" && !commentsTab))
+      ? "details"
+      : (requestedTab === "comments" && !commentsTab) ||
+          (requestedTab === "properties" && (!design || native))
+        ? "versions"
+        : requestedTab;
   const propertiesToggle =
     design && authed && gone === null
       ? {
@@ -1328,8 +1453,11 @@ function Viewer({
   formatRef.current = vformat;
   const slidesOnRef = useRef(slidesOn);
   slidesOnRef.current = slidesOn;
-  const latest = useRef({ artifact, viewer, theme });
-  latest.current = { artifact, viewer, theme };
+  // A pending Share edit must never grant the frame new capabilities.
+  const confirmed =
+    useConfirmedData<ArtifactSummary>(qk.artifact(artifact.id)) ?? artifact;
+  const latest = useRef({ artifact: confirmed, viewer, theme });
+  latest.current = { artifact: confirmed, viewer, theme };
   // #2287: the Welcome page may ask how far the checklist is; the bridge
   // answers only the owner, and (#2632) a member, on their own Welcome.
   const member = isMember(role);
@@ -1448,17 +1576,21 @@ function Viewer({
   const caps = artifact.capabilities;
   const live = caps.db || caps.viewer || caps.storage;
   const compactDesign = useDesignViewport();
-  const designMode = explicitVersion
-    ? "pinned"
-    : shown &&
-        authed &&
-        can.edit &&
-        !gone &&
-        !chromeless &&
-        !readOnly &&
-        !(design && compactDesign)
-      ? "current"
-      : "read-only";
+  const designCanEditBase = designCanEdit({
+    shown,
+    authed,
+    canEdit: can.edit,
+    gone: !!gone,
+    chromeless: !!chromeless,
+    readOnly: !!readOnly,
+    compact: !!(design && compactDesign),
+  });
+  const designMode = designModeFor({
+    explicitVersion: !!explicitVersion,
+    canEditBase: designCanEditBase,
+    compact: !!(design && compactDesign),
+    picked: htmlArtboardsOn ? pickedDesignMode : "editing",
+  });
   const designCommit = useDesignCommit(
     artifact.id,
     designMode,
@@ -1476,6 +1608,14 @@ function Viewer({
   const isDoc =
     isDocArtifact(artifact) &&
     !(explicitVersion && version !== artifact.currentVersion);
+  const docSync =
+    isDoc && authed && role !== "guest" ? (
+      <SyncedPill
+        artifactId={artifact.id}
+        doc
+        workspaceFolderName={artifact.folder?.name}
+      />
+    ) : null;
   const print = useCallback(() => {
     if (!isDoc) return bridge.current?.print();
     const root = rootRef.current;
@@ -2079,6 +2219,8 @@ function Viewer({
       onInteracted: touch,
       onSlideState: (state) => setSlideReport({ frame: el, state }),
       onSlideEscape: () => slideEscape.current(),
+      // #4513: Cmd/Ctrl+K pressed inside the page's frame (no-op unless the palette is mounted).
+      onPaletteOpen: () => openPalette(el),
     });
     bridge.current = b;
     return () => {
@@ -2119,10 +2261,9 @@ function Viewer({
 
   useEffect(() => bridge.current?.setTheme(theme), [theme]);
   // Access settings changed under an open frame (Share): the bridge follows.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: these fields are the trigger
   useEffect(() => {
-    bridge.current?.setArtifact(artifact);
-  }, [artifact.capabilities, artifact.dataWriters, artifact.visibility]);
+    bridge.current?.setArtifact(confirmed);
+  }, [confirmed]);
 
   const asks = useMemo(() => {
     const all = [...cmt.ordered, ...cmt.orphans];
@@ -2190,7 +2331,44 @@ function Viewer({
   );
   const meState = useMe();
   const meInbox = meState.status === "authed" ? meState.me.inbox : undefined;
-  const { mutateAsync: markThreadsReadAsync } = useMarkArtifactUpdatesRead();
+  const { mutateAsync: markThreadsReadAsync, mutate: markSharedPageRead } =
+    useMarkArtifactUpdatesRead();
+  const [foreground, setForeground] = useState(!document.hidden);
+  useEffect(() => {
+    const sync = () => setForeground(!document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
+  // No thread IDs means only this person's share notices. Preloaded version
+  // layers, embedded previews and background tabs are not page opens.
+  const openedShare = useRef<string | null>(null);
+  const viewing =
+    authed &&
+    shown &&
+    foreground &&
+    !isEmbed() &&
+    !signedOut &&
+    !content.notFound &&
+    gone === null;
+  useEffect(() => {
+    if (
+      !viewing ||
+      !meInbox?.unreadUpdates ||
+      !(isDoc || url || native) ||
+      openedShare.current === artifact.id
+    )
+      return;
+    openedShare.current = artifact.id;
+    markSharedPageRead({ artifactId: artifact.id });
+  }, [
+    artifact.id,
+    viewing,
+    meInbox?.unreadUpdates,
+    isDoc,
+    url,
+    native,
+    markSharedPageRead,
+  ]);
   useEffect(() => {
     if (!wantThread) {
       threadDone.current = null;
@@ -2218,7 +2396,7 @@ function Viewer({
       window.location.hash.startsWith("#thread-")
     ) {
       window.history.replaceState(
-        null,
+        window.history.state,
         "",
         `${window.location.pathname}${window.location.search}`,
       );
@@ -2255,9 +2433,7 @@ function Viewer({
   useEffect(() => {
     if (markRetryTick < 0) return;
     if (
-      !authed ||
-      !shown ||
-      !meInbox ||
+      !viewing ||
       !listShown ||
       cmt.loading ||
       cmt.error ||
@@ -2265,7 +2441,7 @@ function Viewer({
     ) {
       return;
     }
-    if (meInbox.unreadUpdates === 0 && !pendingThreadLink.current) return;
+    if (!meInbox?.unreadUpdates && !pendingThreadLink.current) return;
     const sig = `${artifact.id}|${displayedThreadsSig(serverDisplayedThreads)}`;
     if (
       markedThreadsSig.current === sig ||
@@ -2327,8 +2503,7 @@ function Viewer({
       }
     })();
   }, [
-    authed,
-    shown,
+    viewing,
     meInbox,
     listShown,
     cmt.loading,
@@ -2389,7 +2564,6 @@ function Viewer({
   // #1732: while text is selected the button is the same action as the bar.
   const commentsButton = listButton && {
     ...listButton,
-    chatOnly: !cmt.enabled && !hasDocSuggestions,
     selecting: cmt.hasSelection,
     onClick: cmt.hasSelection ? cmt.commentOnSelection : listButton.onClick,
   };
@@ -2398,16 +2572,21 @@ function Viewer({
     commentsOn && asks
       ? {
           count: asks.count,
-          // #2486 / #4019: on desktop wide (`column`), the toolbar always keeps "N asks for you"
-          // (closed or open). Only in the tight mid-width panel or open phone sheet does the open
-          // comments list take over the single pill while showing the Comments tab.
+          // #4066: single-placement pill — when the comments surface is open on
+          // the Comments tab (side panel, wide column, or mobile dialog), the
+          // pill lives inside that header and hides from the title bar.
           inPanel:
-            ((surface === "panel" && panelOpen && tab === "comments") ||
+            ((panelOpen && tab === "comments") ||
+              (surface === "column" && columnShown) ||
               (surface === "dialog" && dialogOpen)) &&
             cmt.view === "comments",
           onClick: () => {
             const id = nextAskFor(cmt, cmt.active, { includeSelf: true });
             if (!id) return;
+            if (topNavV2) {
+              setAsksOnly(true);
+              cmt.setShowResolved(false);
+            }
             openSurface.current();
             cmt.reveal(id);
           },
@@ -2482,7 +2661,32 @@ function Viewer({
   };
   return (
     <CommentsProvider value={cmt}>
-      <DocSuggestionsProvider value={docSuggestionsCtx}>
+      {/* #4513: the palette lists this page's own actions first (nothing with the flag off). */}
+      <ViewerPaletteActions
+        artifact={artifact}
+        version={effectiveVersion}
+        canExport={authed && role !== "guest"}
+        onShare={
+          !chromeless &&
+          authed &&
+          role !== "guest" &&
+          (can.share || can.setVisibility)
+            ? () => (topNavV2 ? setShareOpen(true) : setPanel(true, "share"))
+            : undefined
+        }
+        onVersions={
+          !chromeless && authed
+            ? () => setPanel(!(panelOpen && tab === "versions"), "versions")
+            : undefined
+        }
+        onToggleComments={
+          !chromeless && listButton ? listButton.onClick : undefined
+        }
+        commentCount={listButton ? totalCommentsOpen : undefined}
+      />
+      <DocSuggestionsProvider
+        value={docSuggestionsCtx ?? slideSuggestions.context}
+      >
         <div
           ref={viewerElement}
           className="oa-viewer"
@@ -2499,90 +2703,234 @@ function Viewer({
           </p>
           {!chromeless && (
             <>
-              {role === "guest" && authed ? (
-                <GuestBar
-                  sender={artifact.sharedBy?.name ?? null}
-                  hosted={hosted}
-                />
+              {topNavV2 ? (
+                <>
+                  {role === "guest" && authed && (
+                    <GuestBar
+                      sender={artifact.sharedBy?.name ?? null}
+                      hosted={hosted}
+                    />
+                  )}
+                  <TopNavV2
+                    docSync={docSync}
+                    onPrint={print}
+                    meId={meId ?? null}
+                    org={org}
+                    outsider={authed && role === "guest"}
+                    artifact={artifact}
+                    version={effectiveVersion}
+                    explicitVersion={explicitVersion}
+                    authed={authed}
+                    inlineEdit={
+                      canInlineEdit
+                        ? {
+                            active: anyEditActive,
+                            onToggle: togglePenEdit,
+                            disabled: anyEditFlushing,
+                          }
+                        : undefined
+                    }
+                    viewer={viewer}
+                    shareOpen={shown && (shareOpen || shareLink)}
+                    onShare={(open) => {
+                      setShareOpen(open);
+                      if (!open && shareLink) setPanel(false);
+                    }}
+                    usedCaps={usedCaps}
+                    onInfo={() => setPanel(true, "details")}
+                    filesOpen={panelOpen && tab === "attachments"}
+                    onLatest={onLatest}
+                    versionsOpen={panelOpen && tab === "versions"}
+                    onVersions={() =>
+                      setPanel(!(panelOpen && tab === "versions"), "versions")
+                    }
+                    properties={native ? undefined : propertiesToggle}
+                    live={
+                      isDoc &&
+                      (docStatus || versionNote) && (
+                        <DocState label={docStatus} note={versionNote} />
+                      )
+                    }
+                    newer={newer && effectiveVersion < newest}
+                    gone={gone !== null}
+                    docMode={
+                      isDoc && showDocSuggestions && shown ? (
+                        <DocModeSwitcher
+                          mode={effectiveDocMode}
+                          canEdit={
+                            docCanEdit &&
+                            docRoomRole !== "read" &&
+                            docRoomRole !== "suggest"
+                          }
+                          canComment={docCanComment && docRoomRole !== "read"}
+                          onChange={setPickedDocMode}
+                          disabled={gone !== null}
+                        />
+                      ) : showSlideModeSwitcher ? (
+                        <DocModeSwitcher
+                          surface="slides"
+                          mode={effectiveSlideMode}
+                          canEdit={slideCanEdit}
+                          canComment={slideCanComment}
+                          onChange={handleSlideModeChange}
+                          disabled={gone !== null}
+                        />
+                      ) : design && designModePill(htmlArtboardsOn, shown) ? (
+                        <DocModeSwitcher
+                          surface="design"
+                          suggesting={false}
+                          mode={
+                            designMode === "current" ? "editing" : "viewing"
+                          }
+                          canEdit={designCanEditBase && !explicitVersion}
+                          canComment={cmt.canComment}
+                          onChange={(m) =>
+                            setPickedDesignMode(
+                              m === "viewing" ? "viewing" : "editing",
+                            )
+                          }
+                          disabled={gone !== null}
+                        />
+                      ) : undefined
+                    }
+                    comments={commentsButton}
+                    asks={asksButton}
+                    onAttachments={
+                      attachmentsEnabled && authed
+                        ? () =>
+                            setPanel(
+                              !(panelOpen && tab === "attachments"),
+                              "attachments",
+                            )
+                        : undefined
+                    }
+                    titleReadOnly={docTitleReadOnly}
+                    freshTitle={freshDoc}
+                    onFreshTitleEnter={
+                      isDoc && shown
+                        ? () => {
+                            dismissToast(NEW_DOC_TOAST);
+                            docFocusRef.current?.();
+                          }
+                        : undefined
+                    }
+                    onRequestSignatures={
+                      esigningOn && authed && can.edit && !readOnly
+                        ? () => setRequestSignOpen(true)
+                        : undefined
+                    }
+                  />
+                </>
               ) : (
-                <Crumbs title={artifact.title} />
+                <>
+                  {role === "guest" && authed ? (
+                    <GuestBar
+                      sender={artifact.sharedBy?.name ?? null}
+                      hosted={hosted}
+                    />
+                  ) : (
+                    <Crumbs title={artifact.title} />
+                  )}
+                  <TitleBar
+                    docSync={docSync}
+                    onPrint={print}
+                    meId={meId ?? null}
+                    org={org}
+                    outsider={authed && role === "guest"}
+                    artifact={artifact}
+                    version={effectiveVersion}
+                    explicitVersion={explicitVersion}
+                    authed={authed}
+                    inlineEdit={
+                      canInlineEdit
+                        ? {
+                            active: anyEditActive,
+                            onToggle: togglePenEdit,
+                            disabled: anyEditFlushing,
+                          }
+                        : undefined
+                    }
+                    onShare={() => setPanel(true, "share")}
+                    versionsOpen={panelOpen && tab === "versions"}
+                    onVersions={() =>
+                      setPanel(!(panelOpen && tab === "versions"), "versions")
+                    }
+                    properties={native ? undefined : propertiesToggle}
+                    live={
+                      <>
+                        {slot}
+                        {isDoc && (docStatus || versionNote) && (
+                          <DocState label={docStatus} note={versionNote} />
+                        )}
+                      </>
+                    }
+                    newer={newer && effectiveVersion < newest}
+                    gone={gone !== null}
+                    docMode={
+                      isDoc && showDocSuggestions && shown ? (
+                        <DocModeSwitcher
+                          mode={effectiveDocMode}
+                          canEdit={
+                            docCanEdit &&
+                            docRoomRole !== "read" &&
+                            docRoomRole !== "suggest"
+                          }
+                          canComment={docCanComment && docRoomRole !== "read"}
+                          onChange={setPickedDocMode}
+                          disabled={gone !== null}
+                        />
+                      ) : showSlideModeSwitcher ? (
+                        <DocModeSwitcher
+                          surface="slides"
+                          mode={effectiveSlideMode}
+                          canEdit={slideCanEdit}
+                          canComment={slideCanComment}
+                          onChange={handleSlideModeChange}
+                          disabled={gone !== null}
+                        />
+                      ) : design && designModePill(htmlArtboardsOn, shown) ? (
+                        <DocModeSwitcher
+                          surface="design"
+                          suggesting={false}
+                          mode={
+                            designMode === "current" ? "editing" : "viewing"
+                          }
+                          canEdit={designCanEditBase && !explicitVersion}
+                          canComment={cmt.canComment}
+                          onChange={(m) =>
+                            setPickedDesignMode(
+                              m === "viewing" ? "viewing" : "editing",
+                            )
+                          }
+                          disabled={gone !== null}
+                        />
+                      ) : undefined
+                    }
+                    comments={commentsButton}
+                    asks={asksButton}
+                    titleReadOnly={docTitleReadOnly}
+                    freshTitle={freshDoc}
+                    onFreshTitleEnter={
+                      isDoc && shown
+                        ? () => {
+                            dismissToast(NEW_DOC_TOAST);
+                            docFocusRef.current?.();
+                          }
+                        : undefined
+                    }
+                    onRequestSignatures={
+                      esigningOn && authed && can.edit && !readOnly
+                        ? () => setRequestSignOpen(true)
+                        : undefined
+                    }
+                  />
+                </>
               )}
-              <TitleBar
-                onPrint={print}
-                meId={meId ?? null}
-                org={org}
-                outsider={authed && role === "guest"}
-                artifact={artifact}
-                version={effectiveVersion}
-                explicitVersion={explicitVersion}
-                authed={authed}
-                inlineEdit={
-                  canInlineEdit
-                    ? {
-                        active: anyEditActive,
-                        onToggle: togglePenEdit,
-                        disabled: anyEditFlushing,
-                      }
-                    : undefined
-                }
-                onShare={() => setPanel(true, "share")}
-                versionsOpen={panelOpen && tab === "versions"}
-                onVersions={() =>
-                  setPanel(!(panelOpen && tab === "versions"), "versions")
-                }
-                properties={native ? undefined : propertiesToggle}
-                live={
-                  <>
-                    {slot}
-                    {isDoc && (docStatus || versionNote) && (
-                      <DocState label={docStatus} note={versionNote} />
-                    )}
-                  </>
-                }
-                newer={newer && effectiveVersion < newest}
-                gone={gone !== null}
-                docMode={
-                  isDoc && showDocSuggestions && shown ? (
-                    <DocModeSwitcher
-                      mode={effectiveDocMode}
-                      canEdit={
-                        docCanEdit &&
-                        docRoomRole !== "read" &&
-                        docRoomRole !== "suggest"
-                      }
-                      canComment={docCanComment && docRoomRole !== "read"}
-                      onChange={setPickedDocMode}
-                      disabled={gone !== null}
-                    />
-                  ) : showSlideModeSwitcher ? (
-                    <DocModeSwitcher
-                      surface="slides"
-                      mode={effectiveSlideMode}
-                      canEdit={slideCanEdit}
-                      canComment={slideCanComment}
-                      onChange={handleSlideModeChange}
-                      disabled={gone !== null}
-                    />
-                  ) : undefined
-                }
-                comments={commentsButton}
-                asks={asksButton}
-                titleReadOnly={docTitleReadOnly}
-                freshTitle={freshDoc}
-                onFreshTitleEnter={
-                  isDoc && shown
-                    ? () => {
-                        dismissToast(NEW_DOC_TOAST);
-                        docFocusRef.current?.();
-                      }
-                    : undefined
-                }
-                onRequestSignatures={
-                  esigningOn && authed && can.edit && !readOnly
-                    ? () => setRequestSignOpen(true)
-                    : undefined
-                }
-              />
+              {attachmentsEnabled &&
+                artifact.attachedTo &&
+                artifact.attachedTo.length > 0 && (
+                  <BacklinkBar artifact={artifact} />
+                )}
               {canInlineEdit && (
                 <InlineEditBanner
                   active={anyEditActive}
@@ -2629,6 +2977,7 @@ function Viewer({
                 <GuestOffer hosted={hosted} onDismiss={offer.dismiss} />
               )}
               {explicitVersion &&
+                (!topNavV2 || chromeless) &&
                 gone === null &&
                 version < Math.max(artifact.currentVersion, newest) && (
                   <OlderBanner
@@ -2747,6 +3096,14 @@ function Viewer({
                     cmt.draft && "anchor" in cmt.draft ? cmt.draft.anchor : null
                   }
                   onSelectThread={(threadId) => cmt.onOpen(threadId)}
+                  onCommentImage={
+                    cmt.canComment && commentsOn
+                      ? (quote) => {
+                          quoteToNote(artifact.id, quote);
+                          openSurface.current();
+                        }
+                      : undefined
+                  }
                   onCommentSelection={
                     cmt.canComment && commentsOn
                       ? (anchor) => {
@@ -2902,6 +3259,17 @@ function Viewer({
                             : undefined
                         }
                       />
+                      {slideSuggesting && slideSuggestions.postError && (
+                        <SlidesErrorBanner
+                          error={{
+                            kind: "suggestion",
+                            message: slideSuggestions.postError,
+                          }}
+                          onRetry={slideSuggestions.clearPostError}
+                          onKeepMine={slideSuggestions.clearPostError}
+                          onReloadLatest={slideSuggestions.clearPostError}
+                        />
+                      )}
                       <div
                         className="oa-slides-stage-area"
                         hidden={readingSlides}
@@ -2932,7 +3300,20 @@ function Viewer({
                               selectedCanvasElement?.id ?? null
                             }
                             onSelectElement={setSelectedCanvasElId}
+                            suggesting={slideSuggesting}
                             onMoveElement={(elId, x, y) => {
+                              if (slideSuggesting) {
+                                const el = currentSlideCanvas.elements.find(
+                                  (e) => e.id === elId,
+                                );
+                                if (el) {
+                                  suggestCanvasChange(elId, {
+                                    op: "box",
+                                    box: { x, y, w: el.w, h: el.h },
+                                  });
+                                }
+                                return;
+                              }
                               slidesEditor.moveElement(
                                 safeSlideIdx,
                                 elId,
@@ -2941,6 +3322,10 @@ function Viewer({
                               );
                             }}
                             onResizeElement={(elId, box) => {
+                              if (slideSuggesting) {
+                                suggestCanvasChange(elId, { op: "box", box });
+                                return;
+                              }
                               slidesEditor.resizeElement(
                                 safeSlideIdx,
                                 elId,
@@ -2948,6 +3333,13 @@ function Viewer({
                               );
                             }}
                             onEditElementText={(elId, nextText) => {
+                              if (slideSuggesting) {
+                                suggestCanvasChange(elId, {
+                                  op: "text",
+                                  text: nextText,
+                                });
+                                return;
+                              }
                               slidesEditor.updateElementText(
                                 safeSlideIdx,
                                 elId,
@@ -2955,6 +3347,10 @@ function Viewer({
                               );
                             }}
                             onDeleteElement={(elId) => {
+                              if (slideSuggesting) {
+                                suggestCanvasChange(elId, { op: "delete" });
+                                return;
+                              }
                               const res = slidesEditor.deleteElement(
                                 safeSlideIdx,
                                 elId,
@@ -3057,8 +3453,21 @@ function Viewer({
                                     : selectedCanvasElement.color
                                   : null
                               }
-                              onAddText={handleCanvasAddText}
-                              onAddShape={handleCanvasAddShape}
+                              canvasTools={
+                                effectiveSlideMode === "editing"
+                                  ? slideCanEdit
+                                  : visualCanvasActive && slideSuggesting
+                              }
+                              onAddText={
+                                slideSuggesting
+                                  ? undefined
+                                  : handleCanvasAddText
+                              }
+                              onAddShape={
+                                slideSuggesting
+                                  ? undefined
+                                  : handleCanvasAddShape
+                              }
                               onCycleColor={handleCanvasCycleColor}
                               onDeleteElement={handleCanvasDeleteElement}
                               onToggleNotes={() =>
@@ -3239,7 +3648,7 @@ function Viewer({
               columnShown &&
               !panelOpen) ||
               (panelOpen && (authed || commentsTab) && !chromeless)) && (
-              <CommentsResizer />
+              <CommentsResizer flat={topNavV2} />
             )}
             {effectiveCommentsOn &&
               surface === "column" &&
@@ -3252,6 +3661,8 @@ function Viewer({
               )}
             {panelOpen && (authed || commentsTab) && !chromeless && (
               <SidePanel
+                flat={topNavV2}
+                onLatest={!explicitVersion ? onLatest : undefined}
                 artifact={artifact}
                 version={version}
                 authed={authed}
@@ -3259,6 +3670,9 @@ function Viewer({
                   commentsTab ? (
                     <CompactComments value={surface === "panel"}>
                       <CommentsBody
+                        flat={topNavV2}
+                        asksOnly={topNavV2 && asksOnly}
+                        setAsksOnly={setAsksOnly}
                         textFormat={textFormat}
                         onDisplayedThreads={handleDisplayedThreads}
                       />
@@ -3287,6 +3701,7 @@ function Viewer({
                 }
                 tab={tab}
                 usedCaps={usedCaps}
+                attachmentsEnabled={attachmentsEnabled}
                 onTab={(t) => setPanel(true, t)}
                 onClose={() => setPanel(false)}
                 returnFocus={
@@ -3357,11 +3772,9 @@ function ArtifactShell({
   const designState = useState<DesignEditorState>({ draft: {} });
   const designCommitState = useDesignCommitState();
   const designSelection = useState<DesignSelection>({});
-  // #3821: so do the panel's tab (Comments, Decisions, Chat) and the chat box's
-  // unsent words; without this a new version reopened on Comments.
+  // Keep the selected tab and active thread across version swaps.
   const viewState = useState<PanelView>("comments");
   const activeState = useState<string | null>(null);
-  const chatTextState = useState(emptyChatDraft);
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
   const prefetched = useRef(false);
@@ -3395,7 +3808,9 @@ function ArtifactShell({
     },
     [],
   );
+  const topNavV2 = useFlag("viewer.top_nav_v2");
   const live = useLiveVersions({
+    manual: topNavV2 && !chromeless,
     id,
     data,
     explicit: v,
@@ -3476,6 +3891,7 @@ function ArtifactShell({
   if (toLogin) return null;
   if (status === 404 && authed && !lost) return <NotFound />;
   if (q.error && !data) return <ErrorPanel onRetry={() => void q.refetch()} />;
+  if (!chromeless && me.status === "loading") return <CheckingSession />;
   if (!data || me.status === "loading")
     return <div className="oa-viewer" aria-busy="true" />;
   // A doc has no frame to hold on an old version: it follows the latest, so
@@ -3547,7 +3963,6 @@ function ArtifactShell({
               designSelection={designSelection}
               activeState={activeState}
               viewState={viewState}
-              chatTextState={chatTextState}
               authed={authed}
               anonymous={me.status === "anonymous"}
               readOnly={authed && me.me.auth?.readOnly === true}
@@ -3564,6 +3979,7 @@ function ArtifactShell({
               shown={shown}
               slot={shown ? slot : undefined}
               newer={shown && newer}
+              onLatest={live.held ? live.view : live.jumpToLatest}
               gone={live.gone}
               onFrame={(s) => frames.current.set(n, s)}
               onReady={() => live.ready(n)}

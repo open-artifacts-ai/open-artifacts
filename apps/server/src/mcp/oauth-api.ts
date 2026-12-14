@@ -11,6 +11,7 @@ import {
   MEMORY_MCP_PATH,
   normalizeHost,
 } from "@oa/shared";
+import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { logWarn } from "../log.js";
@@ -203,6 +204,12 @@ export async function lookupUserGrant(
   return g && g.id === grantId && g.userId === userId ? g : null;
 }
 
+/** settings key holding the time (ms) a user's gateway grants were last all revoked. */
+export const gatewayCutoffKey = (userId: string): string =>
+  `gateway_revoked:${userId}`;
+const GATEWAY_CUTOFF_WRITE = `insert into settings (key, value) values (?1, ?2)
+  on conflict (key) do update set value = max(cast(value as integer), cast(excluded.value as integer))`;
+
 /** Runtime batch bounds for `revokeAllGrants`; tests may override and restore in finally. */
 export const revokeGrantBounds = {
   maxPages: MAX_GRANT_PAGES,
@@ -223,6 +230,21 @@ export async function revokeAllGrants(
   env: Env,
   userId: string,
 ): Promise<{ complete: boolean }> {
+  // The MCP gateway's grants for this user (cloud #849 Slice 3) are D1 rows,
+  // not KV grants: every revocation path comes through here, so they end too.
+  // Plus a per-user cutoff: a grant that never called this install has no row
+  // to update, and must not come back live on its first call.
+  const at = Date.now();
+  await env.DB.batch([
+    stmt(
+      env.DB,
+      "update gateway_grants set revoked_at = ?1 where user_id = ?2 and revoked_at is null",
+    ).bind(at, userId),
+    stmt(env.DB, GATEWAY_CUTOFF_WRITE).bind(
+      gatewayCutoffKey(userId),
+      String(at),
+    ),
+  ]);
   // One store for every page: its cache and batched deletes keep a large
   // revocation within D1's per-invocation query limit.
   const oauth = oauthApi(env);

@@ -148,7 +148,7 @@ function InteractiveArtifactItem({
   return view === "grid" ? (
     <ArtifactCard {...props} showSelectedCue={showSelectedCue} />
   ) : (
-    <ArtifactRow {...props} />
+    <ArtifactRow showSync {...props} />
   );
 }
 
@@ -173,6 +173,7 @@ export function LibraryItems({
   currentFolderId?: string | null;
   currentFolderName?: string | null;
   folderSealed?: boolean;
+  /** Legacy (library.header_v2 off) FolderView only: one full-width column on phones. */
   mobileSingleColumn?: boolean;
   /** When provided, selection mode is controlled externally (e.g. LibraryToolbarV2 or FolderView header Select/Done) with zero standalone Select row at rest. */
   selecting?: boolean;
@@ -345,7 +346,7 @@ export function LibraryItems({
           onSuccess: (failed) => {
             if (!selected || failed.some((f) => f.id === a.id)) return;
             setInternalSelected((prev) => {
-              if (!prev || !prev.has(a.id)) return prev;
+              if (!prev?.has(a.id)) return prev;
               const next = new Map(prev);
               next.delete(a.id);
               return next;
@@ -511,7 +512,7 @@ export function LibraryItems({
                           if (!selected || failed.some((f) => f.id === a.id))
                             return;
                           setInternalSelected((prev) => {
-                            if (!prev || !prev.has(a.id)) return prev;
+                            if (!prev?.has(a.id)) return prev;
                             const next = new Map(prev);
                             next.delete(a.id);
                             return next;
@@ -612,7 +613,8 @@ export function LibraryItems({
                   );
                   return;
                 }
-                if (e.metaKey || e.ctrlKey || e.altKey) return;
+                if (!ctx.shortcutsEnabled || e.metaKey || e.ctrlKey || e.altKey)
+                  return;
                 if (e.key === "m" || e.key === "M") {
                   if (isSelected && picked.length > 1 && canMoveBatch(picked)) {
                     e.preventDefault();
@@ -668,7 +670,7 @@ export function LibraryItems({
             }
           />
         ) : (
-          <ArtifactRow key={a.id} {...props} />
+          <ArtifactRow showSync key={a.id} {...props} />
         );
       })}
     </div>

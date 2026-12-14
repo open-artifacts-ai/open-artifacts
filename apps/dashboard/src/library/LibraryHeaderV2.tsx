@@ -1,6 +1,7 @@
 // #4163: Simplified 1-row Library toolbar, single Filter popover (desktop) /
 // bottom sheet (390px phone), active removable filter chips, and unified
 // searchable Agent picker (#3984). Gated behind Quonfig `library.header_v2`.
+
 import type { AudienceFilter, Format } from "@oa/shared";
 import {
   DropdownMenu,
@@ -18,15 +19,22 @@ import {
   TabsList,
   TabsTrigger,
 } from "@oa/ui/shadcn";
+import { FolderCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useFlag } from "../api/useFlag";
 import { AppMark } from "../bus/AgentApp";
+import { PendingBadge } from "../sharing/Shared";
 import { PartyFace, PresenceDot } from "../viewer/comments/AuthorFace";
 import {
   filterAgentCatalog,
   type LibrarySort,
   type UnifiedAgentEntry,
 } from "./agentCatalog";
+import {
+  type AsksParam,
+  NEEDS_MY_ANSWER,
+  NeedsMyAnswerSection,
+} from "./NeedsMyAnswer";
 import type { Scope } from "./useLibraryQuery";
 import { ViewToggle } from "./ViewToggle";
 import "./libraryHeaderV2.css";
@@ -251,6 +259,7 @@ function UnifiedAgentRow({
 }
 
 export type LibraryToolbarV2Props = {
+  pendingShares?: number;
   /** Signed in and not a guest: show scope tabs and visibility/agent/asks filters. */
   authedMember: boolean;
   /** Inside a space: hide Team scope tab. */
@@ -261,7 +270,10 @@ export type LibraryToolbarV2Props = {
   audience: AudienceFilter | undefined;
   agent: string | undefined;
   via: { label: string } | undefined;
-  waiting: "needs_answer" | undefined;
+  /** #4339: "Needs my answer" (`?asks=for_me`). */
+  asks: AsksParam | undefined;
+  /** Shown pages waiting on the caller ("3", "3+"), on the popover toggle. */
+  needsCount?: string;
   sort: LibrarySort;
   view: "grid" | "list";
   agentCatalog: readonly UnifiedAgentEntry[];
@@ -271,7 +283,7 @@ export type LibraryToolbarV2Props = {
   onFormat: (f: Format | undefined) => void;
   onAudience: (a: AudienceFilter | undefined) => void;
   onAgent: (a: string | undefined) => void;
-  onWaiting: (w: "needs_answer" | undefined) => void;
+  onAsks: (a: AsksParam | undefined) => void;
   onClearAll: () => void;
   onSort: (s: LibrarySort) => void;
   onView: (v: "grid" | "list") => void;
@@ -279,10 +291,14 @@ export type LibraryToolbarV2Props = {
   canSelect?: boolean;
   selecting?: boolean;
   onSelectingChange?: (next: boolean) => void;
+  /** #4382: replaces scope tabs with a custom left element (e.g. folder item count). */
+  leftElement?: React.ReactNode;
+  /** Accessible name for the Filter popover (defaults to "Filter Library"). */
+  filterPopoverLabel?: string;
 };
 
 type ActiveChip = {
-  key: "format" | "audience" | "agent" | "waiting";
+  key: "format" | "audience" | "agent" | "asks";
   label: string;
   remove: () => void;
 };
@@ -346,11 +362,11 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
       remove: () => p.onAgent(undefined),
     });
   }
-  if (p.waiting === "needs_answer") {
+  if (p.asks) {
     activeChips.push({
-      key: "waiting",
-      label: "Needs your answer",
-      remove: () => p.onWaiting(undefined),
+      key: "asks",
+      label: NEEDS_MY_ANSWER,
+      remove: () => p.onAsks(undefined),
     });
   }
 
@@ -361,45 +377,85 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
   const showTeamTab = p.multiMember && !p.inSpace;
   const tabs = SCOPE_TABS.filter((t) => t.id !== "team" || showTeamTab);
 
+  const activeSummary = activeChips.map((c) => c.label).join(", ");
+
   const filterPanelBody = (mobile: boolean) => (
     <>
       {mobile && (
         <>
           <div className="libv2-sheet-handle" aria-hidden="true" />
-          <div className="flex items-center justify-between gap-2">
+          <div className="libv2-pop-head" data-filter-popover-head="">
             <SheetTitle className="m-0 text-[13.5px] font-semibold">
-              Filter Library
+              Filters{activeCount > 0 ? ` (${activeCount})` : ""}
             </SheetTitle>
             <button
               type="button"
-              className="libv2-btn libv2-btn-ghost libv2-btn-xs"
+              className="libv2-pop-clear"
+              disabled={activeCount === 0}
               onClick={() => {
                 setAgentQuery("");
                 p.onClearAll();
               }}
             >
-              Reset
+              Clear all
             </button>
           </div>
         </>
       )}
 
+      {!mobile && (
+        <div className="libv2-pop-head" data-filter-popover-head="">
+          <span className="libv2-pop-head-title">
+            Filters{activeCount > 0 ? ` (${activeCount})` : ""}
+          </span>
+          <button
+            type="button"
+            className="libv2-pop-clear"
+            disabled={activeCount === 0}
+            data-clear-all=""
+            onClick={() => {
+              setAgentQuery("");
+              p.onClearAll();
+            }}
+          >
+            Clear all
+          </button>
+        </div>
+      )}
+
+      {activeCount > 0 && (
+        <fieldset
+          className="libv2-pop-active-pills m-0 border-0 p-0"
+          data-popover-active-filters=""
+          aria-label="Active filters"
+        >
+          {activeChips.map((chip) => (
+            <span key={chip.key} className="libv2-pop-active-pill">
+              <span className="libv2-pop-active-pill-lbl">{chip.label}</span>
+              <button
+                type="button"
+                className="libv2-pop-active-pill-rm"
+                aria-label={`Remove ${chip.label}`}
+                onClick={chip.remove}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </fieldset>
+      )}
+
+      {p.authedMember && (
+        <NeedsMyAnswerSection
+          on={Boolean(p.asks)}
+          count={p.needsCount}
+          onToggle={() => p.onAsks(p.asks ? undefined : "for_me")}
+        />
+      )}
+
       <div className="libv2-pop-sec">
         <div className="libv2-pop-lbl">
           <span>Format</span>
-          {!mobile && (
-            <button
-              type="button"
-              className="libv2-btn libv2-btn-ghost libv2-btn-xs"
-              style={{ height: 20, padding: "0 5px", fontSize: 11 }}
-              onClick={() => {
-                setAgentQuery("");
-                p.onClearAll();
-              }}
-            >
-              Reset
-            </button>
-          )}
         </div>
         <fieldset
           className="libv2-opt-chips m-0 border-0 p-0"
@@ -513,50 +569,8 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
         </div>
       )}
 
-      {p.authedMember && (
-        <label className="libv2-check-row" data-needs-answer-toggle="">
-          <span className="libv2-check-row-left">
-            <input
-              type="checkbox"
-              checked={p.waiting === "needs_answer"}
-              onChange={(e) =>
-                p.onWaiting(e.target.checked ? "needs_answer" : undefined)
-              }
-            />
-            <span>
-              <strong>Needs your answer</strong>
-            </span>
-          </span>
-          <span className="libv2-pill-warn">Open asks</span>
-        </label>
-      )}
-
       {mobile && (
         <>
-          <div className="libv2-pop-sec">
-            <div className="libv2-pop-lbl">
-              <span>Sort &amp; Layout</span>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <fieldset
-                className="libv2-opt-chips m-0 border-0 p-0"
-                aria-label="Sort"
-              >
-                {SORT_OPTIONS.map((o) => (
-                  <button
-                    key={o.value}
-                    type="button"
-                    className="libv2-opt-chip"
-                    aria-pressed={p.sort === o.value}
-                    onClick={() => p.onSort(o.value)}
-                  >
-                    {o.label}
-                  </button>
-                ))}
-              </fieldset>
-              <ViewToggle view={p.view} onView={p.onView} />
-            </div>
-          </div>
           <SheetClose asChild>
             <button
               type="button"
@@ -575,7 +589,12 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
       type="button"
       data-library-filter-trigger=""
       aria-expanded={filterOpen}
-      className={`libv2-btn libv2-btn-xs${activeCount > 0 ? " libv2-btn-accent-soft" : ""}`}
+      title={
+        activeCount > 0
+          ? `Active filters: ${activeSummary}`
+          : "Filter artifacts"
+      }
+      className={`libv2-btn libv2-btn-xs${p.asks ? " libv2-btn-warn-soft" : activeCount > 0 ? " libv2-btn-accent-soft" : ""}`}
     >
       <FilterFunnelIcon />
       <span>Filter</span>
@@ -591,137 +610,111 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
   );
 
   return (
-    <>
-      <div className="libv2-toolbar-row" data-library-toolbar-v2="">
-        {p.authedMember ? (
-          <TabsList
-            variant="line"
-            aria-label="Library scope"
-            className="libv2-scope-tabs h-auto justify-start overflow-y-visible rounded-none bg-transparent p-0"
-          >
-            {tabs.map((t) => (
-              <TabsTrigger
-                key={t.id}
-                value={t.id}
-                className="libv2-scope-tab h-auto rounded-none border-0 bg-transparent shadow-none"
-              >
-                {t.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        ) : (
-          <span className="flex-1" />
-        )}
-
-        <div className="libv2-toolbar-right">
-          {p.canSelect && p.onSelectingChange && (
-            <button
-              type="button"
-              data-library-select-trigger=""
-              aria-pressed={Boolean(p.selecting)}
-              className={`libv2-btn libv2-btn-xs${p.selecting ? " libv2-btn-accent-soft libv2-select-done" : ""}`}
-              onClick={() => p.onSelectingChange?.(!p.selecting)}
-            >
-              {p.selecting ? "Done" : "Select"}
-            </button>
-          )}
-          {isPhone ? (
-            <Sheet open={filterOpen} onOpenChange={setFilterOpen}>
-              <SheetTrigger asChild>{filterTrigger}</SheetTrigger>
-              <SheetContent
-                side="bottom"
-                showCloseButton={false}
-                className="libv2-sheet-host border-0 bg-transparent p-0 shadow-none"
-                data-library-filter-popover=""
-              >
-                <div className="libv2-sheet">{filterPanelBody(true)}</div>
-              </SheetContent>
-            </Sheet>
-          ) : (
-            <Popover open={filterOpen} onOpenChange={setFilterOpen}>
-              <PopoverTrigger asChild>{filterTrigger}</PopoverTrigger>
-              <PopoverContent
-                align="end"
-                sideOffset={6}
-                collisionPadding={12}
-                className="libv2-popover-host w-auto border-0 bg-transparent p-0 shadow-none"
-                aria-label="Filter Library"
-                data-library-filter-popover=""
-              >
-                <div className="libv2-popover">{filterPanelBody(false)}</div>
-              </PopoverContent>
-            </Popover>
-          )}
-
-          {!isPhone && (
-            <>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="libv2-btn libv2-btn-xs"
-                    data-library-sort-trigger=""
-                  >
-                    <span>Sort: {sortLabel}</span>
-                    <span aria-hidden="true" className="text-[10px] opacity-75">
-                      ▾
-                    </span>
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {SORT_OPTIONS.map((o) => (
-                    <DropdownMenuItem
-                      key={o.value}
-                      data-sort-option={o.value}
-                      onSelect={() => p.onSort(o.value)}
-                    >
-                      <span className="flex w-full items-center justify-between gap-4">
-                        <span>{o.label}</span>
-                        {p.sort === o.value && (
-                          <span aria-hidden="true">✓</span>
-                        )}
-                      </span>
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-
-              <ViewToggle view={p.view} onView={p.onView} />
-            </>
-          )}
-        </div>
-      </div>
-
-      {activeCount > 0 && (
-        <section
-          className="libv2-chip-strip"
-          aria-label="Active filters"
-          data-active-filter-chips=""
+    <div className="libv2-toolbar-row" data-library-toolbar-v2="">
+      {p.leftElement !== undefined ? (
+        p.leftElement
+      ) : p.authedMember ? (
+        <TabsList
+          variant="line"
+          aria-label="Library scope"
+          className="libv2-scope-tabs h-auto justify-start overflow-y-visible rounded-none bg-transparent p-0"
         >
-          {activeChips.map((chip) => (
-            <span key={chip.key} className="libv2-active-chip">
-              <span className="libv2-active-chip-lbl">{chip.label}</span>
-              <button
-                type="button"
-                className="libv2-active-chip-rm"
-                aria-label={`Remove ${chip.label}`}
-                onClick={chip.remove}
-              >
-                ×
-              </button>
-            </span>
+          {tabs.map((t) => (
+            <TabsTrigger
+              key={t.id}
+              value={t.id}
+              className="libv2-scope-tab h-auto rounded-none border-0 bg-transparent shadow-none"
+            >
+              {t.label}
+              {t.id === "shared" && (
+                <PendingBadge count={p.pendingShares ?? 0} />
+              )}
+            </TabsTrigger>
           ))}
+        </TabsList>
+      ) : (
+        <span className="flex-1" />
+      )}
+
+      <div className="libv2-toolbar-right">
+        {p.canSelect && p.onSelectingChange && (
           <button
             type="button"
-            className="libv2-btn libv2-btn-ghost libv2-btn-xs"
-            style={{ height: 24 }}
-            onClick={p.onClearAll}
+            data-library-select-trigger=""
+            aria-pressed={Boolean(p.selecting)}
+            className={`libv2-btn libv2-btn-xs${p.selecting ? " libv2-btn-accent-soft libv2-select-done" : ""}`}
+            onClick={() => p.onSelectingChange?.(!p.selecting)}
           >
-            Clear all
+            {p.selecting ? "Done" : "Select"}
           </button>
-        </section>
-      )}
-    </>
+        )}
+        {isPhone ? (
+          <Sheet open={filterOpen} onOpenChange={setFilterOpen}>
+            <SheetTrigger asChild>{filterTrigger}</SheetTrigger>
+            <SheetContent
+              side="bottom"
+              showCloseButton={false}
+              className="libv2-sheet-host border-0 bg-transparent p-0 shadow-none"
+              data-library-filter-popover=""
+            >
+              <div className="libv2-sheet">{filterPanelBody(true)}</div>
+            </SheetContent>
+          </Sheet>
+        ) : (
+          <Popover open={filterOpen} onOpenChange={setFilterOpen}>
+            <PopoverTrigger asChild>{filterTrigger}</PopoverTrigger>
+            <PopoverContent
+              align="end"
+              sideOffset={6}
+              collisionPadding={12}
+              className="libv2-popover-host w-auto border-0 bg-transparent p-0 shadow-none"
+              aria-label={p.filterPopoverLabel ?? "Filter Library"}
+              data-library-filter-popover=""
+            >
+              <div className="libv2-popover">{filterPanelBody(false)}</div>
+            </PopoverContent>
+          </Popover>
+        )}
+
+        {/* #4507: Sort and Grid | List stay inline at every width (DoR 5qXBmHGMEiRrwBzY); the phone sheet only holds filters. */}
+        <>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-xs libv2-sort-trigger"
+                data-library-sort-trigger=""
+                aria-label={`Sort: ${sortLabel}`}
+              >
+                <span>
+                  <span className="libv2-sort-prefix">Sort: </span>
+                  {sortLabel}
+                </span>
+                <span aria-hidden="true" className="text-[10px] opacity-75">
+                  ▾
+                </span>
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {SORT_OPTIONS.map((o) => (
+                <DropdownMenuItem
+                  key={o.value}
+                  data-sort-option={o.value}
+                  onSelect={() => p.onSort(o.value)}
+                >
+                  <span className="flex w-full items-center justify-between gap-4">
+                    <span>{o.label}</span>
+                    {p.sort === o.value && <span aria-hidden="true">✓</span>}
+                  </span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <ViewToggle view={p.view} onView={p.onView} />
+        </>
+      </div>
+    </div>
   );
 }
 
@@ -762,8 +755,8 @@ export function LibraryEmptyMatchV2({
     <div className="libv2-state-card" data-library-empty-v2="">
       <h2>{title}</h2>
       <p>
-        Try removing an active filter chip or reset all filters to return to the
-        full Library.
+        Try adjusting your filters or clear all filters to return to the full
+        Library.
       </p>
       <button
         type="button"
@@ -772,6 +765,39 @@ export function LibraryEmptyMatchV2({
       >
         Clear filters
       </button>
+    </div>
+  );
+}
+
+/**
+ * #4372 (Design of Record NMA6WY4FvwqGdMzC): the unfiltered Library root with
+ * folders but no unfiled pages. Sits below the Folders strip.
+ */
+export function LibraryOrganizedEmpty({ onSearch }: { onSearch: () => void }) {
+  return (
+    <div className="libv2-organized-empty" data-library-organized-empty="">
+      <div className="libv2-organized-ic">
+        <FolderCheck size={20} strokeWidth={1.9} aria-hidden="true" />
+      </div>
+      <h3 className="libv2-organized-title">
+        Everything is organized in your folders
+      </h3>
+      <p className="libv2-organized-desc">
+        Unfiled artifacts added to Library root appear here. Open a folder above
+        or search across all folders anytime.
+      </p>
+      <div className="libv2-organized-actions">
+        <button
+          type="button"
+          className="libv2-organized-btn"
+          onClick={onSearch}
+        >
+          Search all artifacts{" "}
+          <span className="libv2-kbd-inline" aria-hidden="true">
+            /
+          </span>
+        </button>
+      </div>
     </div>
   );
 }

@@ -346,6 +346,16 @@ describe("#4299 project-root T3 Code threads", () => {
     expect(r).toEqual({ ok: true, cwd: later, source: "project" });
   });
 
+  it("skips the runtime probe while no T3 agents are live", async () => {
+    const w = await t3World();
+    const isRunning = vi.fn(() => true);
+    const h = await daemonHarness({
+      t3code: { t3codeHome: w.t3Home, busHome: w.busHome, isRunning },
+    });
+    h.daemon.syncNow();
+    expect(isRunning).not.toHaveBeenCalled();
+  });
+
   it("registers the thread under the project's namespace, not ~/.claude's", async () => {
     const w = await t3World();
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

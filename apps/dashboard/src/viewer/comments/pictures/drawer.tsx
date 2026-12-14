@@ -64,10 +64,7 @@ let seq = 0;
 const megabytes = (b: number) => Math.round(b / (1024 * 1024));
 
 /** The comment box's pictures: what is attached, and the notes to show. */
-export function usePictureDrawer(
-  artifactId: string,
-  kind: "chat" | "comment" = "comment",
-) {
+export function usePictureDrawer(artifactId: string) {
   const [items, setItems] = useState<Attached[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
   const live = useRef(new Map<string, AbortController>());
@@ -107,10 +104,7 @@ export function usePictureDrawer(
           bytes: blob.size,
           sha256: await sha256(blob),
         };
-        const up =
-          kind === "chat"
-            ? await requestUpload(artifactId, meta, kind)
-            : await requestUpload(artifactId, meta);
+        const up = await requestUpload(artifactId, meta);
         await putBytes(
           up.url,
           blob,
@@ -141,20 +135,14 @@ export function usePictureDrawer(
         live.current.delete(key);
       }
     },
-    [artifactId, kind, patch, refuse],
+    [artifactId, patch, refuse],
   );
 
   const add = useCallback(
     async (files: Iterable<File>) => {
       const next: string[] = [];
-      const unsupported =
-        kind === "chat"
-          ? "Choose a PNG, JPEG, GIF, WebP or HEIC photo."
-          : PICTURE_WORDS.notPicture;
-      const tooMany =
-        kind === "chat"
-          ? "A message can hold up to four photos."
-          : PICTURE_WORDS.tooMany;
+      const unsupported = PICTURE_WORDS.notPicture;
+      const tooMany = PICTURE_WORDS.tooMany;
       let room = PICTURES_MAX - count.current;
       for (const f of files) {
         // OA Product: never ignored silently.
@@ -208,7 +196,7 @@ export function usePictureDrawer(
       }
       setNotes(next);
     },
-    [kind, upload, patch, refuse],
+    [upload, patch, refuse],
   );
 
   const remove = (key: string) => {
