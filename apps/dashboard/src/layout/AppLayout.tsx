@@ -280,6 +280,8 @@ function Layout() {
 
 function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
   const { setOpenMobile } = useSidebar();
+  // The sidebar and mobile trigger share one set of transfer summary requests.
+  const hasDeparted = useDeparted(me).people.length > 0;
   const { space: currentSpace } = useCurrentSpace();
   const { spaces, personalSpaceId, cap } = useHosted();
   const uploadSpace = useUploadSpace(currentSpace?.id);
@@ -402,6 +404,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
       </a>
       <Sidebar
         me={me}
+        hasDeparted={hasDeparted}
         path={path}
         canCreate={canCreate}
         canCreateArtifacts={canCreateArtifacts}
@@ -421,7 +424,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
       header. Below 768px it is full-bleed and the page scrolls. */}
       <div className="relative flex w-full min-w-0 flex-1 flex-col bg-[var(--oa-bg)] md:m-[var(--oa-space-2)] md:ml-0 md:h-[calc(100svh-2*var(--oa-space-2))] md:rounded-[var(--oa-radius-lg)] md:border md:border-[var(--oa-border)] md:peer-data-[state=collapsed]:ml-[var(--oa-space-2)]">
         <header className="sticky top-0 z-[5] flex h-12 flex-none items-center gap-[10px] border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-bg)] px-[var(--oa-space-5)] max-md:px-[var(--oa-space-3)] md:static md:rounded-t-[calc(var(--oa-radius-lg)-1px)]">
-          <MenuTrigger me={me} />
+          <MenuTrigger me={me} hasDeparted={hasDeparted} />
           <TopBar me={me} />
         </header>
         {/* Focusable (not tabbable) so the keyboard can scroll it. Positioned
@@ -519,15 +522,20 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
 /** Opens/collapses the sidebar. On phones, an update (Design's A) puts a dot
     on it; so does anything that lights Settings: sync trouble (D13 B) or
     departed people with artifacts to transfer. */
-function MenuTrigger({ me }: { me: Me | null }) {
+function MenuTrigger({
+  me,
+  hasDeparted,
+}: {
+  me: Me | null;
+  hasDeparted: boolean;
+}) {
   const { isMobile } = useSidebar();
   const update = instanceUpdate(me);
   const sync = syncDot(me);
-  const departed = useDeparted(me).people.length > 0;
   const dot = isMobile && shouldNudge(update);
   // A sync tone wins; departed people alone get the accent.
   const settingsTone =
-    isMobile && !dot ? (sync ?? (departed ? "accent" : null)) : null;
+    isMobile && !dot ? (sync ?? (hasDeparted ? "accent" : null)) : null;
   return (
     <span className="relative inline-flex">
       {/* Settings' dot keeps the trigger's name and describes it instead:
@@ -790,6 +798,7 @@ function Link({
 
 function Sidebar({
   me,
+  hasDeparted,
   path,
   canCreate,
   canCreateArtifacts,
@@ -803,6 +812,7 @@ function Sidebar({
   onOpenMobileCreate,
 }: {
   me: Me | null;
+  hasDeparted: boolean;
   path: string;
   canCreate: boolean;
   canCreateArtifacts: boolean;
@@ -832,8 +842,6 @@ function Sidebar({
     sharedRoots.has(space) &&
     ["/", "/mine", "/shared", "/team"].includes(path);
   const update = instanceUpdate(me);
-  // Departed people with artifacts to transfer (org admins, every install).
-  const departed = useDeparted(me).people;
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
   const { bridge: desktop } = useDesktopWorkspace();
@@ -1050,7 +1058,7 @@ function Sidebar({
                       active={path.startsWith("/settings")}
                       icon={I.gear}
                       label="Settings"
-                      attention={sync ?? departed.length > 0}
+                      attention={sync ?? hasDeparted}
                     />
                   </SidebarMenu>
                 </SidebarGroupContent>
