@@ -317,6 +317,16 @@ struct PrefsTests {
     "timeZone": "America/New_York", "lockScreenDetail": false,
   ]
 
+  @Test("push levels leave asks in Needs you and other activity in Updates")
+  func pushCopy() {
+    #expect(NotifyLevel.summary == "Controls what sends push notifications. Asks show in Inbox > Needs you; @-mentions, replies, and shares show in Updates.")
+    #expect(NotifyLevel.displayOrder.map(\.detail) == [
+      "Asks, @-mentions, replies in threads I'm part of, and shares.",
+      "Asks, and when a person or agent @-mentions you. Other replies and shares stay silent in Updates.",
+      "No push notifications. Asks still show in Inbox > Needs you; @-mentions, replies, and shares stay in Updates.",
+    ])
+  }
+
   @Test("decode, labels and PUT body keep quietHours")
   func roundTrip() async throws {
     let t = MockHTTPTransport()

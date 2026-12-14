@@ -412,17 +412,17 @@ function Level({ prefs }: { prefs: NotificationPrefs }) {
     {
       value: "everything",
       title: "Everything for me",
-      line: "Asks, @-mentions, replies in threads I’m part of, and shares.",
+      line: "Asks, @-mentions, replies in threads I'm part of, and shares.",
     },
     {
       value: "mentions",
       title: "Asks and @-mentions",
-      line: "Asks, and when a person or agent @-mentions you. Other replies and shares go to Updates.",
+      line: "Asks, and when a person or agent @-mentions you. Other replies and shares stay silent in Updates.",
     },
     {
       value: "none",
       title: "Nothing (Inbox only)",
-      line: "No push notifications. Asks and @-mentions still show in Inbox > Needs you.",
+      line: "No push notifications. Asks still show in Inbox > Needs you; @-mentions, replies, and shares stay in Updates.",
     },
   ] as const;
   return (
@@ -431,11 +431,12 @@ function Level({ prefs }: { prefs: NotificationPrefs }) {
         Notify me about
       </b>
       <p className={`m-0 mt-0.5 mb-2 ${MUTED_SM}`}>
-        Controls what shows up in{" "}
-        <b className="font-medium text-[var(--oa-text)]">
-          Inbox&nbsp;&gt;&nbsp;Needs you
-        </b>{" "}
-        and sends notifications.
+        Controls what sends push notifications. Asks show in{" "}
+        <b className="whitespace-nowrap font-medium text-[var(--oa-text)]">
+          Inbox &gt; Needs you
+        </b>
+        ; @-mentions, replies, and shares show in{" "}
+        <b className="font-medium text-[var(--oa-text)]">Updates</b>.
       </p>
       <div className="grid gap-1">
         {options.map((o) => (

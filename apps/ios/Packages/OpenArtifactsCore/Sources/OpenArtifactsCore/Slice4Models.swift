@@ -197,6 +197,8 @@ public enum NotifyLevel: String, CaseIterable, Sendable {
   /// Studio v4 uses the same three account-wide choices as the web app.
   public static let displayOrder: [NotifyLevel] = [.everything, .mentions, .none]
 
+  public static let summary = "Controls what sends push notifications. Asks show in Inbox > Needs you; @-mentions, replies, and shares show in Updates."
+
   public var title: String {
     switch self {
     case .everything: "Everything for me"
@@ -208,8 +210,8 @@ public enum NotifyLevel: String, CaseIterable, Sendable {
   public var detail: String {
     switch self {
     case .everything: "Asks, @-mentions, replies in threads I'm part of, and shares."
-    case .mentions: "Asks, and when a person or agent @-mentions you. Other replies and shares go to Updates."
-    case .none: "No push notifications. Asks and @-mentions still show in Inbox > Needs you."
+    case .mentions: "Asks, and when a person or agent @-mentions you. Other replies and shares stay silent in Updates."
+    case .none: "No push notifications. Asks still show in Inbox > Needs you; @-mentions, replies, and shares stay in Updates."
     }
   }
 }

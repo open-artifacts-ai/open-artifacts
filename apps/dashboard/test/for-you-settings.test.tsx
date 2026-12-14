@@ -131,8 +131,8 @@ describe("Settings › Notifications (step 3)", () => {
     await page();
     await banner("Off on this computer");
     expect(await level(/^Asks and @-mentions/)).toBeChecked();
-    expect(level(/Everything for me/)).toBeDefined();
-    expect(level(/^Nothing/)).toBeDefined();
+    expect(await level(/Everything for me/)).not.toBeChecked();
+    expect(await level(/^Nothing/)).not.toBeChecked();
     expect(
       screen.getByRole("region", { name: "Your devices" }),
     ).toBeInTheDocument();
@@ -149,7 +149,17 @@ describe("Settings › Notifications (step 3)", () => {
     // The matrix is gone: no "In Open Artifacts" or "This browser" columns.
     expect(screen.queryByText("In Open Artifacts")).toBeNull();
     expect(screen.queryByText("This browser")).toBeNull();
-    expect(screen.getByText(/Controls what shows up in/i)).toBeInTheDocument();
+    const levels = screen.getByRole("region", { name: "Notify me about" });
+    expect(levels).toHaveTextContent(
+      "Controls what sends push notifications. Asks show in Inbox > Needs you; @-mentions, replies, and shares show in Updates.",
+    );
+    for (const detail of [
+      "Asks, @-mentions, replies in threads I'm part of, and shares.",
+      "Asks, and when a person or agent @-mentions you. Other replies and shares stay silent in Updates.",
+      "No push notifications. Asks still show in Inbox > Needs you; @-mentions, replies, and shares stay in Updates.",
+    ]) {
+      expect(within(levels).getByText(detail)).toBeInTheDocument();
+    }
     expect(
       screen.queryByText("Everything always lands in your Inbox."),
     ).toBeNull();
