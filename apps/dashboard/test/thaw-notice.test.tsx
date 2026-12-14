@@ -1,5 +1,9 @@
 // #2150: what group sync puts back after Team to Business: the one-time sync banner.
-import type { InstanceDirectory, Me } from "@oa/shared";
+import {
+  type InstanceDirectory,
+  type Me,
+  SETTINGS_DIRECTORY_FLAG,
+} from "@oa/shared";
 import {
   cleanup,
   fireEvent,
@@ -10,9 +14,32 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlanCompare } from "../src/settings/PlanCompare";
-import { calls, installHarness, mountHosted } from "./harness";
+import {
+  calls,
+  installHarness,
+  mountHosted as mountHostedDefault,
+} from "./harness";
 
 installHarness();
+
+const mountHosted: typeof mountHostedDefault = (
+  path,
+  opts = true,
+  me,
+  overrides = [],
+) =>
+  mountHostedDefault(
+    path,
+    opts,
+    (m) => {
+      const next: Me = {
+        ...m,
+        flags: { ...m.flags, [SETTINGS_DIRECTORY_FLAG]: true },
+      };
+      return me ? me(next) : next;
+    },
+    overrides,
+  );
 globalThis.ResizeObserver ??= class {
   observe() {}
   unobserve() {}
@@ -132,6 +159,16 @@ describe("thaw banner (Members)", () => {
     expect(note("Directory sync is back on")).toBeNull();
     cleanup();
     mount(T, "/");
+    await screen.findByRole("main");
+    expect(note("Directory sync is back on")).toBeNull();
+  });
+
+  it("hidden when settings.directory is off (default, Refs #4838)", async () => {
+    mountHostedDefault(
+      MEMBERS,
+      { billing: BUSINESS },
+      dir({ lastThaw: T }, "business"),
+    );
     await screen.findByRole("main");
     expect(note("Directory sync is back on")).toBeNull();
   });

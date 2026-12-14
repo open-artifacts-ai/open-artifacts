@@ -99,6 +99,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "folders.bulk_mcp_move": false,
       "asks.undo_send": false,
       "settings.theme_picker": false,
+      "settings.directory": false,
     });
   });
 

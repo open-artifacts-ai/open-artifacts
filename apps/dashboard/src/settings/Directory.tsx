@@ -4,7 +4,7 @@
 // then the connection with Disconnect last. Copy: build spec t6cjQuskQ6zrZaJd
 // v5. Losing sync never cuts access, so `staleAt` is never shown.
 
-import { HELD_SNOOZE_REASON_MAX, R } from "@oa/shared";
+import { HELD_SNOOZE_REASON_MAX, R, SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
 import { displayName } from "@oa/ui";
 import {
   AlertDialog,
@@ -47,6 +47,7 @@ import {
   useSnoozeHeld,
   useUnsnoozeHeld,
 } from "../api/queries";
+import { useFlagState } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { LoadError } from "../layout/LoadError";
 import { Modal } from "../layout/Modal";
@@ -1138,16 +1139,22 @@ function Reauth() {
 const isReauth = (e: unknown) =>
   e instanceof ApiClientError && e.code === "reauth_required";
 
-/** #2009: directory sync off (Solo, or Team that never synced) has no page; an old link lands on Connections. */
+/** #2009, #4838: flag off lands on Profile; sync off lands on Connections. */
 export function Directory() {
   const state = useMe();
+  const directoryEnabled = useFlagState(SETTINGS_DIRECTORY_FLAG);
   const off =
     state.status === "authed" && shownDirectoryMode(state.me) === "off";
   const navigate = useNavigate();
   useEffect(() => {
-    if (off) void navigate({ to: "/settings/connections", replace: true });
-  }, [off, navigate]);
-  if (state.status !== "authed" || off) return null;
+    if (directoryEnabled === false) {
+      void navigate({ to: "/settings/profile", replace: true });
+    } else if (directoryEnabled === true && off) {
+      void navigate({ to: "/settings/connections", replace: true });
+    }
+  }, [directoryEnabled, off, navigate]);
+  if (state.status !== "authed" || directoryEnabled !== true || off)
+    return null;
   return <DirectoryPage />;
 }
 

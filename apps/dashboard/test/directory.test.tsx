@@ -1,21 +1,40 @@
 // Hosted P4 Tasks 17 and 18: /settings/directory, Design D12 B (status first),
 // copy from the build spec t6cjQuskQ6zrZaJd v5 (lost sync freezes access, no
 // deadline: staleAt is never shown).
-import { type Me, R } from "@oa/shared";
+import { type Me, R, SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { installClock, settle } from "./clock";
 import {
   calls,
   findVisibleToast,
   installHarness,
   lastClient,
-  mountHosted,
+  mountHosted as mountHostedDefault,
 } from "./harness";
 
 installHarness();
 installClock();
+
+const mountHosted: typeof mountHostedDefault = (
+  path,
+  opts = true,
+  me,
+  overrides = [],
+) =>
+  mountHostedDefault(
+    path,
+    opts,
+    (m) => {
+      const next: Me = {
+        ...m,
+        flags: { ...m.flags, [SETTINGS_DIRECTORY_FLAG]: true },
+      };
+      return me ? me(next) : next;
+    },
+    overrides,
+  );
 
 const asAdmin = (m: Me): Me => ({ ...m, user: { ...m.user, role: "admin" } });
 
@@ -1350,4 +1369,42 @@ it("Team that never synced: no Directory tab", async () => {
     expect(router.state.location.pathname).toBe("/settings/connections"),
   );
   expect((await tabs()).some((t) => t.startsWith("Directory"))).toBe(false);
+});
+
+describe("settings.directory flag off (default, Refs #4838)", () => {
+  it("hides the Directory tab on hosted Business when the flag is off", async () => {
+    mountHostedDefault("/settings/profile", {
+      ...plan("business"),
+      unhealthy: true,
+    } as never);
+    expect((await tabs()).some((t) => t.startsWith("Directory"))).toBe(false);
+    expect(screen.queryByRole("status", { name: "Directory sync" })).toBeNull();
+    expect(screen.queryByRole("alert", { name: "Directory sync" })).toBeNull();
+  });
+
+  it.each(["owner", "admin", "member"] as const)(
+    "redirects %s from /settings/directory to /settings/profile without fetching /api/v1/directory",
+    async (role) => {
+      const sent = calls("GET");
+      const router = mountHostedDefault("/settings/directory", true, (m) => ({
+        ...m,
+        user: { ...m.user, role },
+      }));
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/settings/profile"),
+      );
+      expect(sent.some((c) => c.path.startsWith(R.directory))).toBe(false);
+      expect(
+        screen.queryByRole("button", { name: "Connect Google Workspace" }),
+      ).toBeNull();
+    },
+  );
+
+  it("redirects guests from /settings/directory to /shared when the flag is off", async () => {
+    const router = mountHostedDefault("/settings/directory", true, (m) => ({
+      ...m,
+      user: { ...m.user, role: "guest" },
+    }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/shared"));
+  });
 });

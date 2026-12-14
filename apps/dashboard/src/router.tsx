@@ -8,6 +8,7 @@ import {
   LABS_EARLY_ACCESS_FLAG,
   OwnerIdsSchema,
   type Role,
+  SETTINGS_DIRECTORY_FLAG,
   SearchQuerySchema,
   SignInViaSchema,
 } from "@oa/shared";
@@ -549,6 +550,38 @@ function ExperimentalRoute() {
     </Gate>
   );
 }
+/**
+ * Settings > Directory: hidden behind `settings.directory` (Refs #4838).
+ * While off, redirect cleanly to `/settings/profile` (guests go to `/shared`)
+ * without mounting Directory or calling `/api/v1/directory`.
+ */
+function DirectoryRoute() {
+  const on = useFlagState(SETTINGS_DIRECTORY_FLAG);
+  if (on === null) return null;
+  if (!on) {
+    return (
+      <Gate
+        allow={[]}
+        redirects={{
+          guest: "/shared",
+          member: "/settings/profile",
+          owner: "/settings/profile",
+          admin: "/settings/profile",
+        }}
+      >
+        {null}
+      </Gate>
+    );
+  }
+  return (
+    <Gate
+      allow={ADMINS}
+      redirects={{ guest: "/shared", member: "/settings/connections" }}
+    >
+      <Directory />
+    </Gate>
+  );
+}
 const settings = createRoute({
   getParentRoute: () => root,
   id: "settings",
@@ -684,7 +717,11 @@ const routeTree = root.addChildren([
         throw redirect({ to: "/", replace: true, search: {} } as never);
       },
     }),
-    gated("/settings/directory", ADMINS, "/settings/connections", Directory),
+    createRoute({
+      getParentRoute: () => settings,
+      path: "/settings/directory",
+      component: DirectoryRoute,
+    }),
     createRoute({
       getParentRoute: () => settings,
       path: "/settings/connections",
