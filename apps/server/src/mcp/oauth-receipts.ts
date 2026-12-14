@@ -11360,8 +11360,8 @@ export function postCutoffGrantDemandStatement(
     from users u where u.id=?1 and ${policy}
   ) insert into settings(key,value)
     select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured
-    union all select 'oauth:gateway-cutoff:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),cast(?3 as text) from captured
-    union all select 'gateway_revoked:'||?1,cast(?3 as text) from captured where 1
+    union all select 'oauth:gateway-cutoff:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),cast(cast(?3 as integer) as text) from captured
+    union all select 'gateway_revoked:'||?1,cast(cast(?3 as integer) as text) from captured where 1
     on conflict(key) do update set value=cast(max(cast(settings.value as integer),cast(excluded.value as integer)) as text)
       where excluded.key='gateway_revoked:'||?1`).bind(
     input.userId,
@@ -11785,8 +11785,8 @@ export async function requireCompletedIdentityResetGrants(
       where u.id=?1 and u.role<>'owner' and (u.role<>'admin' or a.role='owner')
     ) insert into settings(key,value)
       select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured
-      union all select 'oauth:gateway-cutoff:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),cast(?4 as text) from captured
-      union all select 'gateway_revoked:'||?1,cast(?4 as text) from captured where 1
+      union all select 'oauth:gateway-cutoff:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),cast(cast(?4 as integer) as text) from captured
+      union all select 'gateway_revoked:'||?1,cast(cast(?4 as integer) as text) from captured where 1
       on conflict(key) do update set value=case when excluded.key='gateway_revoked:'||?1
         then cast(max(cast(settings.value as integer),cast(excluded.value as integer)) as text) else excluded.value end
         where excluded.key='gateway_revoked:'||?1 or
