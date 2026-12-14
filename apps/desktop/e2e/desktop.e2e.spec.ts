@@ -2222,45 +2222,74 @@ async function openTray(app: ElectronApplication, win: Page) {
   return tray;
 }
 
-test("A4 first tray open from Settings runs Quick Open, then outside focus dismisses the tray", async () => {
-  const mock = await startMockServer();
-  const userDataDir = mkdtempSync(join(tmpdir(), "oa-first-tray-"));
-  const app = await launchDesktopForTest({
-    homeOrigin: mock.origin,
-    userDataDir,
-  });
-  try {
-    await app.evaluate(({ Notification }) => {
-      Notification.isSupported = () => false;
+// AppKit's first-show blur is intermittent and only occurs on a fresh launch.
+const firstOpens = process.platform === "darwin" ? 3 : 1;
+for (let run = 1; run <= firstOpens; run++) {
+  test(`A4 first tray open from Settings runs Quick Open, then outside focus dismisses the tray (launch ${run})`, async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-first-tray-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
     });
-    const win = await getChromeWindow(app);
-    await signInToMock(app, win, mock.origin);
-    await win.getByRole("button", { name: "Desktop Settings" }).click();
-    await expect(
-      win.getByRole("heading", { name: "Desktop Settings" }),
-    ).toBeVisible();
-    const tray = await openTray(app, win);
-    await tray.getByText("Quick Open").click();
-    const quick = win.getByRole("dialog", { name: "Quick Open" });
-    await expect(quick).toBeVisible();
-    await win.keyboard.press("Escape");
-    await expect(quick).toBeHidden();
+    try {
+      await app.evaluate(({ Notification }) => {
+        Notification.isSupported = () => false;
+      });
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      await win.getByRole("button", { name: "Desktop Settings" }).click();
+      await expect(
+        win.getByRole("heading", { name: "Desktop Settings" }),
+      ).toBeVisible();
+      const tray = await openTray(app, win);
+      const popup = await app.browserWindow(tray);
+      // Observe the first 55 frames without a screenshot, click or second toggle.
+      // An immediate click can pass before AppKit finishes the key-window change.
+      const stayedVisible = await tray.evaluate(
+        () =>
+          new Promise<boolean>((resolve) => {
+            let frames = 0;
+            const hidden = () => resolve(false);
+            if (document.hidden) return hidden();
+            document.addEventListener("visibilitychange", hidden, {
+              once: true,
+            });
+            function sample() {
+              if (document.hidden) return hidden();
+              if (++frames < 55) return requestAnimationFrame(sample);
+              document.removeEventListener("visibilitychange", hidden);
+              resolve(true);
+            }
+            requestAnimationFrame(sample);
+          }),
+      );
+      expect(stayedVisible).toBe(true);
+      expect(await popup.evaluate((w) => w.isVisible())).toBe(true);
+      if (process.platform === "darwin") {
+        expect(await popup.evaluate((w) => w.isFocused())).toBe(true);
+      }
+      await tray.getByText("Quick Open").click();
+      const quick = win.getByRole("dialog", { name: "Quick Open" });
+      await expect(quick).toBeVisible();
+      await win.keyboard.press("Escape");
+      await expect(quick).toBeHidden();
 
-    await openTray(app, win);
-    const popup = await app.browserWindow(tray);
-    const main = await app.browserWindow(win);
-    await main.evaluate((w) => w.focus());
-    await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(false);
-    await expect(
-      tray.evaluate(() => window.oaTray?.request("quick-open")),
-    ).rejects.toThrow("Invalid tray action");
-    await expect(quick).toBeHidden();
-  } finally {
-    await app.close();
-    await mock.close();
-    rmSync(userDataDir, { recursive: true, force: true });
-  }
-});
+      await openTray(app, win);
+      const main = await app.browserWindow(win);
+      await main.evaluate((w) => w.focus());
+      await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(false);
+      await expect(
+        tray.evaluate(() => window.oaTray?.request("quick-open")),
+      ).rejects.toThrow("Invalid tray action");
+      await expect(quick).toBeHidden();
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+}
 
 test("A4 live tray stays alive on close, opens decisions and Docs, routes a native reply and restores", async () => {
   const mock = await startMockServer();

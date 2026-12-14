@@ -133,6 +133,7 @@ export interface ElectronModuleLike {
   clipboard?: { writeText(text: string): void };
   app: {
     isPackaged?: boolean;
+    isActive?(): boolean;
     requestSingleInstanceLock?(): boolean;
     setAsDefaultProtocolClient?(
       protocol: string,
@@ -168,6 +169,7 @@ export interface ElectronModuleLike {
     loadURL(url: string): Promise<void>;
     hide?(): void;
     isVisible?(): boolean;
+    isFocused?(): boolean;
     isMinimized?(): boolean;
     restore?(): void;
     setBounds?(rect: Rect): void;

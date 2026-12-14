@@ -51,7 +51,9 @@ export function createTrayWindow(
   let state: TrayMenuState | undefined;
   let desired: number | undefined;
   let painted = false;
-  let requested = false;
+  let loaded = false;
+  let phase: "hidden" | "opening" | "shown" = "hidden";
+  let recovery: NodeJS.Immediate | undefined;
   const url = "app://desktop/#tray";
   function position() {
     const screen = e.screen;
@@ -69,22 +71,42 @@ export function createTrayWindow(
       ),
     );
   }
-  function hide() {
-    requested = false;
-    popup?.hide?.();
+  function cancelRecovery() {
+    if (recovery) clearImmediate(recovery);
+    recovery = undefined;
   }
-  // The renderer can report its size before the native window is ready.
-  // Show once per request, after both signals, never on a later resize.
+  function hide() {
+    cancelRecovery();
+    const visible = phase === "shown";
+    phase = "hidden";
+    if (visible) popup?.hide?.();
+  }
+  if (mac) {
+    // AppKit can resign the key panel before naming its successor. A real
+    // focus transfer takes precedence over any queued panel recovery.
+    e.app.on("browser-window-focus", (_event, target) => {
+      if (phase === "shown" && target !== popup) hide();
+    });
+    e.app.on("did-resign-active", hide);
+  }
   function showWhenReady() {
-    if (!popup || !requested || !painted || desired === undefined) return;
-    requested = false;
+    if (
+      !popup ||
+      phase !== "opening" ||
+      !loaded ||
+      !painted ||
+      desired === undefined
+    )
+      return;
     position();
+    phase = "shown";
+    // On macOS show() already makes the panel key. Don't order it front twice.
     popup.show();
-    popup.focus();
+    if (!mac && phase === "shown") popup.focus();
   }
   function toggle() {
-    if (requested || popup?.isVisible?.()) return hide();
-    requested = true;
+    if (phase !== "hidden") return hide();
+    phase = "opening";
     poll();
     if (popup) return showWhenReady();
     const win = new e.BrowserWindow({
@@ -108,14 +130,36 @@ export function createTrayWindow(
       painted = true;
       showWhenReady();
     });
-    win.on("blur", hide);
+    win.on("focus", cancelRecovery);
+    win.on("blur", () => {
+      if (phase !== "shown") return;
+      if (!mac || !e.app.isActive?.()) return hide();
+      // Let AppKit finish dispatching focus events on this turn. Only
+      // reclaim an orphaned key panel while our app still owns focus.
+      cancelRecovery();
+      recovery = setImmediate(() => {
+        recovery = undefined;
+        if (popup !== win || phase !== "shown") return;
+        if (!e.app.isActive?.() || !win.isVisible?.()) return hide();
+        if (!win.isFocused?.()) win.focus();
+      });
+    });
     win.on("closed", () => {
+      cancelRecovery();
       popup = undefined;
+      phase = "hidden";
+      loaded = false;
       desired = undefined;
       painted = false;
-      requested = false;
     });
-    void win.loadURL(url).catch(() => win.close());
+    void win.loadURL(url).then(
+      () => {
+        if (popup !== win) return;
+        loaded = true;
+        showWhenReady();
+      },
+      () => win.close(),
+    );
   }
   tray.on?.("click", toggle);
   tray.on?.("right-click", toggle);
@@ -131,16 +175,17 @@ export function createTrayWindow(
     if (data === "read") return state;
     if (data === "dismiss") return hide();
     if (typeof data === "number" && Number.isFinite(data) && data >= 80) {
-      desired = data;
-      if (popup.isVisible?.()) position();
+      const height = Math.ceil(data);
+      if (height === desired) return;
+      desired = height;
+      if (phase === "shown") position();
       else showWhenReady();
       return;
     }
     if (
       typeof data !== "string" ||
       !state ||
-      !painted ||
-      desired === undefined ||
+      phase !== "shown" ||
       !popup.isVisible?.()
     )
       throw new Error("Invalid tray action");
