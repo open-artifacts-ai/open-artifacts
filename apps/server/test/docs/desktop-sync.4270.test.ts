@@ -651,7 +651,8 @@ describe(`GET .../doc/state (${DESKTOP_LOCAL_SYNC_FLAG})`, () => {
           },
           closed,
         );
-        expect(create.status).toBe(404);
+        expect(create.status).toBe(400);
+        expect((await errOf(create)).code).toBe("docs_unavailable");
         expect((await state(id, stranger.token, closed)).status).toBe(404);
         expect((await state(id, null, closed)).status).toBe(401);
       } finally {

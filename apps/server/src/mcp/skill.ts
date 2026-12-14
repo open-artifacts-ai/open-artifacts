@@ -369,9 +369,9 @@ export async function renderSkillPart(
     ? (flags ?? (await skillRuntimeFlags(env)))
     : {};
   const features = formatFeaturesOf(env, resolvedFlags);
-  // Only files/tools describe Docs creation. Import varies by React runtime,
-  // so it must not append Docs state outside its ETag's feature identity.
-  if (!flagAware || part === "import") delete features.docCreation;
+  // Neutral parts do not evaluate rollout flags or vary their cache.
+  // Keep creation guidance only in the flag-aware files/tools/import parts.
+  if (!flagAware) delete features.docCreation;
   const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
@@ -441,8 +441,8 @@ export const skillPartEtag = (
     : {};
   const hash =
     part === "import"
-      ? features.reactRuntime
-        ? fnv(`${baseHash}\0react-runtime`)
+      ? features.reactRuntime || (features.docs && features.docCreation === false)
+        ? fnv(`${baseHash}\0${features.reactRuntime ? "react-runtime" : ""}\0${features.docCreation === false ? "creation-off" : ""}`)
         : baseHash
       : flagAware && hasRuntimeFormatFlag(features)
         ? fnv(

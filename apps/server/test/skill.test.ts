@@ -1304,7 +1304,7 @@ describe("core size, short instructions, and on-demand parts (#3169)", () => {
       expect(r.headers.get("x-content-type-options")).toBe("nosniff");
       expect(r.headers.get("set-cookie")).toBeNull();
       const etag = r.headers.get("etag") ?? "";
-      expect(etag).toBe(skillPartEtag(p, E(), { "docs.enabled": true }));
+      expect(etag).toBe(skillPartEtag(p, E(), await skillRuntimeFlags(E())));
       const md = await r.text();
       expect(md.startsWith("# Open Artifacts (app.localhost): "), p).toBe(true);
       expect(md, p).toContain(`Back to core skill: ${ORIGIN}/skill.md`);
@@ -1362,7 +1362,7 @@ describe("core size, short instructions, and on-demand parts (#3169)", () => {
 
 describe("import skill part and MCP resource (#1627)", () => {
   it.each([false, true])(
-    "keeps Docs rollout out of import guidance and its React %s ETag",
+    "keeps import Docs guidance and its React %s ETag consistent",
     async (react) => {
       const read = (docs: boolean) =>
         get(
@@ -1376,11 +1376,12 @@ describe("import skill part and MCP resource (#1627)", () => {
       const off = await read(false);
       expect(on.status).toBe(200);
       expect(off.status).toBe(200);
-      expect(on.headers.get("etag")).toBe(off.headers.get("etag"));
+      expect(on.headers.get("etag")).not.toBe(off.headers.get("etag"));
       const onText = await on.text();
       const offText = await off.text();
-      expect(offText).toBe(onText);
-      expect(offText).not.toContain("New Docs creation is off");
+      expect(offText).toContain("New Docs creation is off.");
+      expect(onText).not.toContain("New Docs creation is off.");
+      expect(offText.replace("\nNew Docs creation is off.\n", "")).toBe(onText);
       expect(offText.includes("/_oa/react-v1/")).toBe(react);
     },
   );
