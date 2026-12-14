@@ -229,6 +229,38 @@ export function configureInfoPlist(plistPath, version) {
     MAC_APPLE_EVENTS_USAGE,
   );
 
+  execFileSync(
+    "/usr/bin/plutil",
+    [
+      "-replace",
+      "CFBundleDocumentTypes",
+      "-json",
+      JSON.stringify([
+        {
+          CFBundleTypeName: "Open Artifacts document",
+          CFBundleTypeRole: "Viewer",
+          LSHandlerRank: "Alternate",
+          CFBundleTypeExtensions: [
+            "md",
+            "markdown",
+            "html",
+            "htm",
+            "pdf",
+            "csv",
+            "txt",
+            "png",
+            "jpg",
+            "jpeg",
+            "gif",
+            "webp",
+            "svg",
+          ],
+        },
+      ]),
+      plistPath,
+    ],
+    { stdio: "pipe" },
+  );
   const urlTypesJson = JSON.stringify([
     {
       CFBundleURLName: MAC_APP_NAME,
@@ -356,7 +388,7 @@ function ensureBuiltDist(desktopRoot) {
   if (
     existsSync(mainEntry) &&
     existsSync(preloadEntry) &&
-    existsSync(join(desktopRoot, "dist", "preload", "workspace.cjs")) &&
+    existsSync(join(desktopRoot, "dist", "main", "workspace.js")) &&
     existsSync(join(desktopRoot, "dist", "preload", "tray.cjs")) &&
     existsSync(rendererHtml)
   ) {
@@ -432,8 +464,8 @@ export async function packageMacApp(opts = {}) {
     join(appDir, "dist", "preload", "entry.cjs"),
   );
   copyFileSync(
-    join(desktopRoot, "dist", "preload", "workspace.cjs"),
-    join(appDir, "dist", "preload", "workspace.cjs"),
+    join(desktopRoot, "dist", "main", "workspace.js"),
+    join(appDir, "dist", "main", "workspace.js"),
   );
   copyFileSync(
     join(desktopRoot, "dist", "preload", "tray.cjs"),

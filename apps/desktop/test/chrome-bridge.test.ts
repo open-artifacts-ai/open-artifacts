@@ -97,6 +97,7 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.folders.retry("fld_1");
     await bridge.app.status();
     await bridge.app.settings("read");
+    await bridge.app.workspace({ action: "import" });
     await bridge.app.checkUpdates();
     await bridge.app.restartToUpdate();
     await bridge.app.submitQuitDecision("cancel");
@@ -106,7 +107,9 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.window.close();
 
     const invokedChannels = new Set(calls.map((c) => c.channel));
+    expect(invokedChannels.has("app:drop")).toBe(false);
     for (const ch of DESKTOP_IPC_CHANNELS) {
+      if (ch === "app:drop") continue;
       expect(invokedChannels.has(ch)).toBe(true);
     }
 

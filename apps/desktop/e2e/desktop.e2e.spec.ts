@@ -1267,6 +1267,73 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("P32 restores active workspace tabs, P34 guards close and quit, and sign-out forgets them", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-tabs-"));
+    const launch = () =>
+      launchDesktopForTest({ homeOrigin: mock.origin, userDataDir });
+    let app = await launch();
+    try {
+      const first = await getChromeWindow(app);
+      await signInToMock(app, first, mock.origin);
+      const urls = ["one", "two", "three", "four", "five"].map(
+        (id) => `${mock.origin}/a/${id}`,
+      );
+      for (const url of urls) await deliverLink(app, "open-url", url);
+      const target = urls[1] as string;
+      await deliverLink(app, "open-url", target);
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
+      await app.evaluate(({ session }) =>
+        session.fromPartition("persist:oa-servers").cookies.flushStore(),
+      );
+      await app.close();
+      app = await launch();
+      const chrome = await getChromeWindow(app);
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
+      const list = () =>
+        chrome.evaluate(async () => {
+          const snapshot =
+            (await window.oaDesktop?.tabs.list()) as TabBarSnapshot;
+          return [...snapshot.visibleTabs, ...snapshot.overflowTabs].map(
+            (t) => t.url,
+          );
+        });
+      expect(await list()).toEqual(urls);
+      const page = app
+        .context()
+        .pages()
+        .find((p) => p.url() === target);
+      if (!page) throw Error("Restored page missing");
+      await page.evaluate(() =>
+        window.addEventListener("beforeunload", (event) =>
+          event.preventDefault(),
+        ),
+      );
+      const menu = (action: string) =>
+        app.evaluate(
+          ({ Menu }, id) =>
+            Menu.getApplicationMenu()?.getMenuItemById(id)?.click(),
+          `oa-${action}`,
+        );
+      await menu("quit");
+      const guard = chrome.getByRole("dialog");
+      await expect(guard).toContainText("before quitting");
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([]);
+      await guard.getByText("Cancel").click();
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
+      await menu("close");
+      await expect(guard).toContainText("closing this tab");
+      await guard.getByText("Close anyway").click();
+      await expect.poll(list).toEqual(urls.filter((url) => url !== target));
+      await chrome.evaluate(() => window.oaDesktop?.auth.signOut());
+      expect(existsSync(join(userDataDir, "workspace-tabs.json"))).toBe(false);
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("P37 restores a hidden window, reuses exact tabs and rejects unsafe handoffs", async () => {
     const mock = await startMockServer();
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-links-"));

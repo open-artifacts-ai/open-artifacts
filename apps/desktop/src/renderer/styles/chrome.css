@@ -1111,6 +1111,7 @@ summary:focus-visible {
   display: contents;
 }
 .oa-sp-label {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 8px;

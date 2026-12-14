@@ -3,6 +3,7 @@ import type { DesktopTabSummary } from "../../main/tab-manager.ts";
 import { useDialogFocusTrap } from "../hooks/useDialogFocusTrap.ts";
 
 export interface QuitGuardDialogProps {
+  closingTab?: boolean;
   dirtyTabs: readonly DesktopTabSummary[];
   initialRemainingSeconds?: number;
   remainingSeconds?: number;
@@ -17,6 +18,7 @@ export interface QuitGuardDialogProps {
  */
 export function QuitGuardDialog({
   dirtyTabs,
+  closingTab,
   initialRemainingSeconds,
   remainingSeconds,
   autoCountdown = true,
@@ -54,7 +56,10 @@ export function QuitGuardDialog({
         aria-modal="true"
         aria-labelledby="oa-quit-guard-title"
       >
-        <h2 id="oa-quit-guard-title">Finish saving edits before quitting?</h2>
+        <h2 id="oa-quit-guard-title">
+          Finish saving edits before{" "}
+          {closingTab ? "closing this tab" : "quitting"}?
+        </h2>
 
         <div style={{ display: "grid", gap: 6 }}>
           {dirtyTabs.map((tab) => (
@@ -84,16 +89,15 @@ export function QuitGuardDialog({
                 <span className="oa-tab-lbl">{tab.title}</span>
               </span>
               <span style={{ fontSize: 11.5, color: "var(--oa-text-muted)" }}>
-                Syncing...
+                Unsaved
               </span>
             </div>
           ))}
         </div>
 
         <p>
-          Open Artifacts is flushing your latest edits to the cloud. Wait a
-          moment to finish syncing, or quit now (offline edits stay cached
-          locally for next launch).
+          Wait for your edits to finish saving, then try again. Unsaved changes
+          may be lost if you continue.
         </p>
 
         <div className="oa-dialog-actions">
@@ -101,7 +105,7 @@ export function QuitGuardDialog({
             Cancel
           </button>
           <button type="button" className="oa-btn sm" onClick={onQuitAnyway}>
-            Quit anyway
+            {closingTab ? "Close" : "Quit"} anyway
           </button>
           <button
             type="button"

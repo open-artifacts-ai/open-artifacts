@@ -2,6 +2,7 @@ import type {
   ConnectorDocsId,
   ConnectorId,
   DesktopIpcChannel,
+  WorkspaceAction,
 } from "@oa/desktop-core";
 
 export type ChromeInvokeFn = (
@@ -84,6 +85,7 @@ export interface ChromeDesktopApi {
     readonly retry?: (folderId: string) => Promise<unknown>;
   };
   readonly app: {
+    readonly workspace?: (request: WorkspaceAction) => Promise<unknown>;
     readonly cachedDocs?: () => Promise<CachedDoc[]>;
     readonly readCachedDoc?: (artifactId: string) => Promise<string | null>;
     readonly quit?: () => Promise<unknown>;
@@ -235,6 +237,8 @@ export function createChromeBridge(
         }),
     }),
     app: Object.freeze({
+      workspace: (request: WorkspaceAction) =>
+        invoke("app:workspace-action", request),
       cachedDocs: () => invoke("app:cached-docs", {}) as Promise<CachedDoc[]>,
       readCachedDoc: (artifactId: string) =>
         invoke("app:read-cached-doc", {
@@ -267,6 +271,19 @@ export function createChromeBridge(
         subscribe("app:state-changed", listener),
     }),
   });
+}
+
+// Only the isolated chrome preload can translate a genuine OS drop into paths.
+export function deliverDrop(
+  ipc: IpcRendererLike,
+  event: DragEvent,
+  pathFor: (file: File) => string,
+) {
+  if (!event.isTrusted || !event.dataTransfer?.files.length) return;
+  event.preventDefault();
+  const paths = Array.from(event.dataTransfer.files, pathFor).filter(Boolean);
+  if (paths.length)
+    void ipc.invoke("app:drop", { paths }).catch(() => undefined);
 }
 
 /**

@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import {
   APP_SCHEME,
   CHROME_ORIGIN_HOST,
+  contentOriginsFromCsp,
   DEEP_LINK_SCHEME,
   decideNavigation,
   type HardenedWebPreferences,
@@ -19,6 +20,8 @@ import {
   verifyContainedPath,
   webPreferencesForZone,
 } from "@oa/desktop-core";
+import { desktopRelease, REPO_URL } from "@oa/shared";
+import { applicationMenu } from "./app-menu.ts";
 import { createAppProtocolHandler } from "./app-protocol.ts";
 import { createBusSupervisor } from "./bus-supervisor.ts";
 import {
@@ -47,10 +50,13 @@ import {
   type LoopbackOAuthSession,
   startLoopbackOAuthSession,
 } from "./oauth-loopback.ts";
+import { pageCommand, presenterUrl } from "./page-commands.ts";
 import { sessionRevocations } from "./session-revocation.ts";
 import type { FrameNavigation } from "./tab-manager.ts";
+import { tabSession } from "./tab-session.ts";
 import { createTrayWindow, type Rect } from "./tray-window.ts";
 import { createWorkspaceBus } from "./workspace-bus.ts";
+import { workspaceDocument } from "./workspace-document.ts";
 
 const DEFAULT_HOME_URL = "https://open-artifacts.app/";
 
@@ -113,6 +119,7 @@ export interface ElectronTrayLike {
 
 export interface ElectronModuleLike {
   screen?: {
+    getAllDisplays?(): { workArea: Rect }[];
     getDisplayMatching(rect: Rect): { workArea: Rect };
     getCursorScreenPoint(): { x: number; y: number };
   };
@@ -171,6 +178,8 @@ export interface ElectronModuleLike {
     hide?(): void;
     isVisible?(): boolean;
     isFocused?(): boolean;
+    getBounds?(): Rect;
+    destroy?(): void;
     setBounds?(rect: Rect): void;
     minimize(): void;
     isMinimized(): boolean;
@@ -217,13 +226,29 @@ export interface ElectronModuleLike {
         send(channel: string): void;
       };
       navigationHistory?: HostWebContentsViewAdapter["navigationHistory"];
+      executeJavaScript?(
+        source: string,
+        userGesture?: boolean,
+      ): Promise<unknown>;
+      reload?(): void;
+      setZoomLevel?(level: number): void;
+      getZoomLevel?(): number;
+      findInPage?(query: string): void;
+      stopFindInPage?(action: string): void;
+      printToPDF?(options: { printBackground: boolean }): Promise<Buffer>;
       capturePage?(): Promise<{ toDataURL(): string }>;
       isDestroyed(): boolean;
       loadURL(url: string): Promise<void>;
       on(event: string, listener: (...args: unknown[]) => void): void;
       setWindowOpenHandler(
-        handler: (details: { url: string; disposition: string }) => {
-          action: "deny";
+        handler: (details: {
+          url: string;
+          disposition: string;
+          features?: string;
+          postBody?: unknown;
+        }) => {
+          action: "deny" | "allow";
+          overrideBrowserWindowOptions?: Record<string, unknown>;
         },
       ): void;
       close?(): void;
@@ -245,6 +270,11 @@ export interface ElectronModuleLike {
     ): void;
   };
   dialog: {
+    showSaveDialog?(opts: {
+      title: string;
+      defaultPath: string;
+      filters: { name: string; extensions: string[] }[];
+    }): Promise<{ canceled: boolean; filePath?: string }>;
     showMessageBox(opts: {
       type: "info";
       message: string;
@@ -531,6 +561,25 @@ export async function bootElectronDesktop(
 
   let activeDeepLinkHandler: ((deepLinkUrl: string) => void) | null = null;
   let startupLink: string | undefined;
+  let startupFile: string | undefined;
+  let receiveFile: ((path: string) => void) | undefined;
+  function routeFile(path: string) {
+    if (receiveFile) receiveFile(path);
+    else startupFile = path;
+  }
+  app.on("open-file", (event, path) => {
+    (event as { preventDefault(): void }).preventDefault();
+    if (typeof path === "string") routeFile(path);
+  });
+  const argvFile = (argv: unknown[]) =>
+    platform === "win32"
+      ? argv
+          .slice(isPackaged ? 1 : 2)
+          .find(
+            (arg): arg is string =>
+              typeof arg === "string" && /^[a-z]:[\\/]/i.test(arg),
+          )
+      : undefined;
   let receiveLink: ((url: string) => void) | undefined;
   let focusWindow: (() => void) | undefined;
   const isProtocolLink = (arg: unknown): arg is string =>
@@ -557,8 +606,14 @@ export async function bootElectronDesktop(
   app.on("second-instance", (_event, argv) => {
     const link = Array.isArray(argv) && argv.find(isProtocolLink);
     if (link) routeDeepLink(link);
-    else focusWindow?.();
+    else {
+      const file = Array.isArray(argv) && argvFile(argv);
+      if (file) routeFile(file);
+      else focusWindow?.();
+    }
   });
+  const file = argvFile(process.argv);
+  if (file) routeFile(file);
   const initialLink = process.argv.find(isProtocolLink);
   if (initialLink) routeDeepLink(initialLink);
 
@@ -733,38 +788,81 @@ export async function bootElectronDesktop(
     )
       return;
     const name = key.key.toLowerCase();
-    if (
-      key.shift
-        ? name !== "m"
-        : !(
-            name === "," ||
-            name === "w" ||
-            (platform === "darwin" && name === "q")
-          )
-    )
-      return;
+    const action = key.shift
+      ? name === "m"
+        ? "tray"
+        : name === "i"
+          ? "import"
+          : name === "s"
+            ? "pick-folder"
+            : undefined
+      : (
+          {
+            ",": "settings",
+            w: "close",
+            k: "quick-open",
+            q: platform === "darwin" ? "quit" : undefined,
+            t: "new-tab",
+            n: "new-doc",
+            f: "find",
+          } as Record<string, string | undefined>
+        )[name];
+    if (!action) return;
     (event as { preventDefault(): void }).preventDefault();
-    if (key.isAutoRepeat || !runtimeRef) return;
-    if (name === "m") popover?.toggle();
-    else if (name === ",") void runtimeRef.handleTrayAction("settings");
-    else if (name === "q") void runtimeRef.handleCloseAttempt();
-    else {
-      const tabs = runtimeRef.tabManager;
-      const active = tabs.getTabBarSnapshot();
-      // Never discard a dirty view or turn Close Tab into Quit.
-      if (
-        active.activeTabId === active.homeTab.id ||
-        active.dirtyTabIds.includes(active.activeTabId)
-      ) {
+    if (!key.isAutoRepeat) runCommand(action);
+  }
+  function runCommand(action: string) {
+    const host = runtimeRef;
+    if (!host) return;
+    if (action === "tray") {
+      popover?.toggle();
+      return;
+    }
+    if (action === "back" || action === "forward") {
+      host.navigateHistory(action);
+      return;
+    }
+    if (action === "close") {
+      const snapshot = host.tabManager.getTabBarSnapshot();
+      if (snapshot.activeTabId === snapshot.homeTab.id) {
         mainWindow.hide?.();
         return;
       }
-      tabs.closeTab(active.activeTabId);
-      mainWindow.webContents.send("app:state-changed", {
-        tabs: tabs.getTabBarSnapshot(),
+      void host.closeTab(snapshot.activeTabId).then((closed) => {
+        if (closed && !host.tabManager.getTabBarSnapshot().visibleTabs.length)
+          mainWindow.hide?.();
       });
-      if (!tabs.getTabBarSnapshot().visibleTabs.length) mainWindow.hide?.();
+      return;
     }
+    if (action === "issue") {
+      void shell.openExternal(`${REPO_URL}/issues/new`);
+      return;
+    }
+    if (action === "logs") {
+      void desktopSettings(
+        electron,
+        platform,
+        homeDir,
+        join(resourcesDir, busEntryRelPath),
+      )("logs").catch(() => notice("Could not open logs."));
+      return;
+    }
+    if (action === "updates") {
+      void checkUpdates().catch(() =>
+        notice("Unable to check for updates. Please try again later."),
+      );
+      return;
+    }
+    const result = [
+      "settings",
+      "new-doc",
+      "quick-open",
+      "toggle-pause",
+      "quit",
+    ].includes(action)
+      ? host.handleTrayAction(action)
+      : host.command(action);
+    void result.catch(() => notice("Unable to complete this action."));
   }
   mainWindow.webContents.on?.("before-input-event", shortcut);
 
@@ -912,9 +1010,47 @@ export async function bootElectronDesktop(
       },
     );
 
+  const sourcePath = join(here, "workspace.js");
+  const source = existsSync(sourcePath) ? readFileSync(sourcePath, "utf8") : "";
+  const notice = (message: string) => {
+    void dialog
+      .showMessageBox({ type: "info", message, detail: "", buttons: ["OK"] })
+      .catch(() => {});
+  };
+  // Use the same complete, stable promotion as the download page. This
+  // command checks availability only and never downloads or executes code.
+  async function checkUpdates() {
+    const release = await desktopRelease();
+    const version = app.getVersion?.();
+    if (!release || !version) {
+      notice(
+        "No stable release information is available. Please try again later.",
+      );
+      return { status: "unavailable" };
+    }
+    const choice = await dialog.showMessageBox({
+      type: "info",
+      message:
+        release.version === version
+          ? "Open Artifacts is up to date"
+          : "Open Artifacts Desktop",
+      detail: `Installed ${version} · Latest stable ${release.version}`,
+      buttons: ["OK", "Release Notes"],
+    });
+    if (
+      choice &&
+      typeof choice === "object" &&
+      "response" in choice &&
+      choice.response === 1
+    )
+      await shell.openExternal(release.notes);
+    return { status: "checked", version: release.version };
+  }
   const runtime = createDesktopRuntime({
     homeUrl: resolvedHomeUrl,
-    workspacePreloadPath: join(here, "../preload/workspace.cjs"),
+    tabSession: tabSession(join(userDataDir, "workspace-tabs.json")),
+    homeDir,
+    notice,
     readAgentCount: async (origin) => {
       const response = await electron.session
         ?.fromPartition(PARTITION_SERVERS)
@@ -983,9 +1119,137 @@ export async function bootElectronDesktop(
       const view = new WebContentsView({ webPreferences: prefs });
       view.webContents.on("before-input-event", shortcut);
       view.webContents.on("before-input-event", onHistoryKey);
+      const wc = view.webContents;
+      const valid = () => !!runtimeRef?.isWorkspace(wc);
+      const document = workspaceDocument(
+        wc,
+        source,
+        platform === "darwin",
+        valid,
+      );
+      let presenter: InstanceType<typeof BrowserWindow> | undefined;
+      const invalidate = () => {
+        document.reset();
+        presenter?.destroy?.();
+        presenter = undefined;
+      };
+      wc.on("did-navigate", invalidate);
+      wc.on("did-create-window", (child, details) => {
+        const win = child as InstanceType<typeof BrowserWindow>;
+        const url = (details as { url: string }).url;
+        if (!valid() || !presenterUrl(wc.mainFrame.url, url)) {
+          win.destroy?.();
+          return;
+        }
+        presenter?.destroy?.();
+        presenter = win;
+        win.on("closed", () => {
+          if (presenter === win) presenter = undefined;
+        });
+        win.webContents.setWindowOpenHandler?.(() => ({ action: "deny" }));
+        const origin = new URL(url).origin;
+        let content: string[] = [];
+        win.webContents.on?.("did-navigate", (_, committed) => {
+          const policy = pendingPolicies.get(win.webContents);
+          pendingPolicies.delete(win.webContents);
+          content =
+            committed === url && policy?.url === url.split("#")[0]
+              ? contentOriginsFromCsp(policy.csp, { allowDevHttp })
+              : [];
+        });
+        function guard(event: unknown, isRedirect: boolean) {
+          const nav = event as FrameNavigation;
+          if (nav.isMainFrame) {
+            if (isRedirect) nav.preventDefault();
+            return;
+          }
+          if (
+            !valid() ||
+            decideNavigation({
+              sourceZone: "server",
+              targetUrl: nav.url,
+              allowedInstanceOrigins: [origin],
+              allowedContentOrigins: content,
+              allowDevHttp,
+              isMainFrame: false,
+              isRedirect,
+            }).action !== "allow"
+          )
+            nav.preventDefault();
+        }
+        win.webContents.on?.("will-redirect", (event) => guard(event, true));
+        win.webContents.on?.("will-frame-navigate", (event) =>
+          guard(event, false),
+        );
+        win.webContents.on?.("will-navigate", (event, target) => {
+          // Chromium also emits this for the initial window.open navigation.
+          if (valid() && win === presenter && target === url) return;
+          (event as { preventDefault(): void }).preventDefault();
+          if (
+            !valid() ||
+            win !== presenter ||
+            win.webContents.mainFrame?.url !== url
+          )
+            return;
+          if (target === new URL("/__desktop/swap", url).href) {
+            const displays = electron.screen?.getAllDisplays?.() ?? [];
+            const here = mainWindow.getBounds?.(),
+              there = win.getBounds?.();
+            if (displays.length < 2 || !here || !there) {
+              notice("Connect a second display to swap screens.");
+              return;
+            }
+            const current = electron.screen?.getDisplayMatching(here).workArea;
+            const other = displays.find(
+              (d) => d.workArea.x !== current?.x || d.workArea.y !== current?.y,
+            );
+            if (current && other) {
+              mainWindow.setBounds?.(other.workArea);
+              win.setBounds?.(current);
+            }
+          }
+          if (target === new URL("/__desktop/end", url).href) {
+            void wc
+              .executeJavaScript?.(
+                'window.dispatchEvent(new Event("oa-end-presenter"))',
+              )
+              .catch(() => {});
+            win.destroy?.();
+          }
+        });
+      });
       view.setVisible(false);
       mainWindow.contentView.addChildView(view);
       return {
+        invalidate,
+        notifyWorkspace: document.notify,
+        command: (action, query) =>
+          pageCommand(wc, dialog, valid, action, query),
+        // A non-destructive probe keeps other tabs alive if one Doc vetoes
+        // close. Dispatch in the top document only, never in artifact frames.
+        blocksClose: wc.executeJavaScript
+          ? async (waitForSave) => {
+              if (wc.isDestroyed()) return false;
+              const blocked =
+                '!window.dispatchEvent(new Event("beforeunload",{cancelable:true}))';
+              return (
+                (await wc.executeJavaScript?.(
+                  waitForSave
+                    ? `(()=>{
+                const blocked=()=>${blocked};
+                if(!blocked())return false;
+                return new Promise(resolve=>{
+                  const signal=AbortSignal.timeout(3000);
+                  signal.addEventListener("abort",()=>resolve(true),{once:true});
+                  window.addEventListener("oa-doc-unblocked",()=>resolve(blocked()),{once:true,signal});
+                });
+              })()`
+                    : blocked,
+                )) !== false
+              );
+            }
+          : undefined,
+        onBlocked: (handler) => wc.on("will-prevent-unload", handler),
         workspaceContents:
           prefs.partition === PARTITION_SERVERS ? view.webContents : undefined,
         captureBackdrop: async () =>
@@ -1041,8 +1305,29 @@ export async function bootElectronDesktop(
           );
         },
         setWindowOpenHandler: (handler) => {
-          view.webContents.setWindowOpenHandler((details) =>
-            handler(
+          view.webContents.setWindowOpenHandler((details) => {
+            if (
+              valid() &&
+              !details.features &&
+              !details.postBody &&
+              presenterUrl(wc.mainFrame.url, details.url)
+            ) {
+              return {
+                action: "allow",
+                overrideBrowserWindowOptions: {
+                  title: "Presenter",
+                  width: 1100,
+                  height: 760,
+                  minWidth: 390,
+                  minHeight: 540,
+                  autoHideMenuBar: true,
+                  webPreferences: webPreferencesForZone("server"),
+                },
+              };
+            }
+            if (URL.parse(details.url)?.pathname.endsWith("/presenter"))
+              return { action: "deny" };
+            return handler(
               details as {
                 url: string;
                 disposition:
@@ -1053,12 +1338,13 @@ export async function bootElectronDesktop(
                   | "save-to-disk"
                   | "other";
               },
-            ),
-          );
+            );
+          });
         },
         setBounds: (bounds) => view.setBounds(bounds),
         setVisible: (visible) => view.setVisible(visible),
         destroy: () => {
+          invalidate();
           mainWindow.contentView.removeChildView(view);
           view.webContents.close?.();
         },
@@ -1081,6 +1367,7 @@ export async function bootElectronDesktop(
       showItemInFolder: (fullPath) => shell.showItemInFolder(fullPath),
     },
     appHost: {
+      checkUpdates,
       quitNow: () => {
         quitting = true;
         app.quit();
@@ -1289,33 +1576,7 @@ export async function bootElectronDesktop(
   runtimeRef = runtime;
   const mac = platform === "darwin";
   Menu?.setApplicationMenu?.(
-    Menu.buildFromTemplate([
-      ...(mac ? [{ role: "appMenu" }] : []),
-      { role: "fileMenu" },
-      { role: "editMenu" },
-      { role: "viewMenu" },
-      {
-        label: "History",
-        submenu: [
-          {
-            id: "oa-back",
-            label: "Back",
-            accelerator: mac ? "Cmd+[" : "Alt+Left",
-            enabled: false,
-            click: () => runtime.navigateHistory("back"),
-          },
-          {
-            id: "oa-forward",
-            label: "Forward",
-            accelerator: mac ? "Cmd+]" : "Alt+Right",
-            enabled: false,
-            click: () => runtime.navigateHistory("forward"),
-          },
-        ],
-      },
-      { role: "windowMenu" },
-      { role: "help" },
-    ]),
+    Menu.buildFromTemplate(applicationMenu(mac, runCommand)),
   );
   mainWindow.on("app-command", (_, command) => {
     if (command === "browser-backward") runtime.navigateHistory("back");
@@ -1357,6 +1618,8 @@ export async function bootElectronDesktop(
   });
 
   await mainWindow.loadURL(`${APP_SCHEME}//${CHROME_ORIGIN_HOST}/`);
+  receiveFile = runtime.openFile;
+  if (startupFile) receiveFile(startupFile);
   receiveLink = runtime.handleWorkspaceLink;
   if (startupLink) {
     receiveLink(startupLink);

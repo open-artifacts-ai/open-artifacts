@@ -13,6 +13,8 @@ directories:
 files:
   - package.json
   - dist/main/electron-main.mjs
+  - dist/main/workspace.js
+  - dist/preload/tray.cjs
   - dist/preload/entry.cjs
   - dist/renderer/**/*
 
@@ -23,6 +25,11 @@ extraResources:
     to: assets
   - from: resources/icons
     to: icons
+
+fileAssociations:
+  - ext: [md, markdown, html, htm, pdf, csv, txt, png, jpg, jpeg, gif, webp, svg]
+    name: Open Artifacts document
+    role: Viewer
 
 protocols:
   - name: Open Artifacts

@@ -13,6 +13,7 @@ export * from "./design-html-store.js";
 export * from "./design-image.js";
 export * from "./design-measured.js";
 export * from "./design-surface.js";
+export * from "./desktop-release.js";
 export * from "./doc-frames.js";
 export * from "./errors.js";
 export * from "./flags.js";

@@ -130,7 +130,7 @@ export function registerWorkspaceIpc(opts: {
   }
 
   let picking = false;
-  opts.ipcMain.handle("workspace:request", async (event, payload) => {
+  const dispatch = async (event: IpcInvokeEvent, payload: unknown) => {
     const origin = authorize(event);
     const parsed = request.safeParse(payload);
     if (!parsed.success) throw new Error("Invalid workspace request");
@@ -191,5 +191,7 @@ export function registerWorkspaceIpc(opts: {
         }
       }
     }
-  });
+  };
+  opts.ipcMain.handle("workspace:request", dispatch);
+  return dispatch;
 }

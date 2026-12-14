@@ -1089,6 +1089,41 @@ function Viewer({
       ? slidesEditor.notes
       : null;
 
+  // The desktop Window menu uses the same audience state and one-use
+  // presenter channel as the toolbar. No desktop API is exposed here.
+  const menuPresenter = useRef(false);
+  useEffect(() => {
+    if (!slides || !can.edit || !navigator.userAgent.includes("Electron/"))
+      return;
+    if (menuPresenter.current && presentingSlides) {
+      menuPresenter.current = false;
+      openPresenter();
+    }
+    const start = (event: Event) => {
+      event.preventDefault();
+      if (presentingSlides) openPresenter();
+      else {
+        menuPresenter.current = true;
+        if (slideCanEdit) void slidesEditor.flush();
+        togglePresentation();
+      }
+    };
+    window.addEventListener("oa-open-presenter", start);
+    window.addEventListener("oa-end-presenter", stopPresentation);
+    return () => {
+      window.removeEventListener("oa-open-presenter", start);
+      window.removeEventListener("oa-end-presenter", stopPresentation);
+    };
+  }, [
+    slides,
+    can.edit,
+    slideCanEdit,
+    slidesEditor,
+    presentingSlides,
+    openPresenter,
+    togglePresentation,
+    stopPresentation,
+  ]);
   // Keep selectedSlideIdx synced with iframe player state and honor pending goto after deck reload.
   useEffect(() => {
     const reported = slideReport?.frame === el ? slideReport?.state : undefined;

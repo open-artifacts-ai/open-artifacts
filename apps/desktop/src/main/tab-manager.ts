@@ -30,6 +30,8 @@ export interface WebContentsViewAdapter {
     clear(): void;
   };
   loadURL(url: string): void | Promise<void>;
+  blocksClose?(waitForSave: boolean): Promise<boolean>;
+  onBlocked?(handler: () => void): void;
   onTitle?(handler: (title: string) => void): void;
   onLoadFailure?(handler: (code: string) => void): void;
   /** Empty CSP for a new document without a policy, null for same-document changes. */
@@ -77,7 +79,6 @@ export type QuitGuardDecision =
 export interface TabManagerOptions {
   homeUrl: string;
   deferHomeLoad?: boolean;
-  workspacePreloadPath?: string;
   onTabsChanged?: () => void;
   openWorkspaceTab?: (url: string, documentOrigin: string) => boolean;
   onLoadStateChanged?: () => void;
@@ -116,6 +117,8 @@ export interface TabManager {
   requestQuit(opts?: {
     flushDirty?: (dirtyTabs: readonly DesktopTabSummary[]) => Promise<void>;
     timeoutMs?: number;
+    tabId?: string;
+    waitForSave?: boolean;
   }): Promise<QuitGuardDecision>;
 }
 
@@ -214,6 +217,12 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
 
   const wireGuards = (view: WebContentsViewAdapter, tab: InternalTab): void => {
     const { zone } = tab;
+    view.onBlocked?.(() => {
+      if (tab.view === view && tabs.includes(tab)) {
+        tab.dirty = true;
+        opts.onTabsChanged?.();
+      }
+    });
     let documentOrigin: string | undefined;
     let contentOrigins: string[] = [];
     if (zone === "server") {
@@ -341,7 +350,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   let candidate: InternalTab | undefined;
   let activeTabId = homeTab.id;
   let seq = 1;
-  let inFlightQuit: Promise<QuitGuardDecision> | null = null;
+  const pendingChecks = new Map<string, Promise<QuitGuardDecision>>();
 
   const findTab = (id: string): InternalTab | undefined =>
     tabs.find((t) => t.id === id);
@@ -367,12 +376,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     // Defer Home creation as well as navigation. An empty native child
     // must not cover Sign In or hold up the first renderer.
     if (!tab.view) {
-      tab.view = opts.createView(
-        webPreferencesForZone(tab.zone, {
-          workspacePreloadPath:
-            tab.zone === "server" ? opts.workspacePreloadPath : undefined,
-        }),
-      );
+      tab.view = opts.createView(webPreferencesForZone(tab.zone));
       wireGuards(tab.view, tab);
       const source = tab.view;
       source.onLoadFailure?.((code) => {
@@ -579,14 +583,55 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     },
 
     requestQuit(quitOpts = {}): Promise<QuitGuardDecision> {
-      if (inFlightQuit) return inFlightQuit;
+      const key = quitOpts.tabId ?? "all";
+      const running = pendingChecks.get(key);
+      if (running) return running;
       const run = async (): Promise<QuitGuardDecision> => {
-        const getDirty = () => tabs.filter((t) => t.dirty).map(toSummary);
+        const targets = tabs.filter(
+          (t) => !quitOpts.tabId || t.id === quitOpts.tabId,
+        );
+        const getDirty = () =>
+          targets.filter((t) => tabs.includes(t) && t.dirty).map(toSummary);
+        // Probe all documents concurrently without destroying clean tabs if
+        // another tab vetoes quit. A hung renderer must never imply consent.
+        const checks = targets.filter((t) => t.view?.blocksClose);
+        if (checks.length) {
+          let expired = false;
+          let deadline: unknown;
+          try {
+            await Promise.race([
+              Promise.all(
+                checks.map(async (t) => {
+                  const view = t.view;
+                  t.dirty = true;
+                  try {
+                    const dirty = await view?.blocksClose?.(
+                      !!quitOpts.waitForSave,
+                    );
+                    if (!expired && view === t.view) t.dirty = dirty !== false;
+                  } catch {
+                    /* Leave the guard up if the renderer disappeared. */
+                  }
+                }),
+              ),
+              new Promise<void>((resolve) => {
+                deadline = schedule(
+                  resolve,
+                  quitOpts.timeoutMs ?? QUIT_FLUSH_TIMEOUT_MS,
+                );
+              }),
+            ]);
+          } finally {
+            expired = true;
+            clear(deadline);
+          }
+          opts.onTabsChanged?.();
+        }
         const initialDirty = getDirty();
         if (initialDirty.length === 0) {
           return { action: "proceed" };
         }
-        if (!quitOpts.flushDirty) {
+        if (checks.length || !quitOpts.flushDirty) {
           return { action: "prompt", dirtyTabs: initialDirty };
         }
 
@@ -619,10 +664,9 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
           ? { action: "proceed" }
           : { action: "prompt", dirtyTabs: remaining };
       };
-      inFlightQuit = run().finally(() => {
-        inFlightQuit = null;
-      });
-      return inFlightQuit;
+      const task = run().finally(() => pendingChecks.delete(key));
+      pendingChecks.set(key, task);
+      return task;
     },
   };
 }
