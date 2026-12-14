@@ -10,10 +10,12 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  type WriteStream,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import {
   APP,
@@ -22,6 +24,7 @@ import {
   PORT,
   portBusy,
 } from "../../../../apps/dashboard/e2e/real/fixtures.ts";
+import { realTimeout } from "./timeouts.ts";
 
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const SERVER = join(ROOT, "apps/server");
@@ -65,6 +68,18 @@ function walkConfig(): Record<string, unknown> {
   return cfg;
 }
 
+export function removeServerDir(dir: string) {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  } catch (error) {
+    // Windows can retain a Miniflare cache lock even after taskkill /T.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (process.platform !== "win32" || (code !== "EBUSY" && code !== "EPERM"))
+      throw error;
+    console.warn(`desktop real walk: Windows still holds ${dir} (${code})`);
+  }
+}
+
 /** Builds, migrates and starts the server; resolves to its teardown once /healthz answers. */
 export async function startRealServer(): Promise<() => Promise<void>> {
   if (await portBusy(PORT)) throw inUse(PORT);
@@ -97,7 +112,9 @@ export async function startRealServer(): Promise<() => Promise<void>> {
   const state = join(dir, "state");
   const logPath = join(dir, "wrangler.log");
   let child: ChildProcess | undefined;
+  let log: WriteStream | undefined;
   let exited = false;
+  let closed = false;
   // The group (wrangler and workerd), only while wrangler is alive: once it
   // has exited its group id may be reused, so a signal could hit something else.
   const kill = (signal: NodeJS.Signals = "SIGTERM") => {
@@ -120,6 +137,27 @@ export async function startRealServer(): Promise<() => Promise<void>> {
   };
   const onExit = () => kill();
   process.once("exit", onExit);
+  const stop = async () => {
+    try {
+      // Unlike exit, close also waits for descendants to release the pipes.
+      // Keep draining both pipes into the log until then.
+      if (child && !closed) {
+        kill();
+        try {
+          await once(child, "close", { signal: AbortSignal.timeout(10_000) });
+        } catch (error) {
+          if (!(error instanceof Error && error.name === "AbortError"))
+            throw error;
+          kill("SIGKILL");
+          await once(child, "close", { signal: AbortSignal.timeout(10_000) });
+        }
+      }
+    } finally {
+      process.removeListener("exit", onExit);
+      if (log) await finished(log.end());
+      removeServerDir(dir);
+    }
+  };
   const logged = () => {
     try {
       return readFileSync(logPath, "utf8");
@@ -172,7 +210,13 @@ export async function startRealServer(): Promise<() => Promise<void>> {
       },
     );
     const proc = child;
-    const log = createWriteStream(logPath, { flags: "a" });
+    proc.once("exit", () => {
+      exited = true;
+    });
+    proc.once("close", () => {
+      closed = true;
+    });
+    log = createWriteStream(logPath, { flags: "a" });
     proc.stdout?.pipe(log, { end: false });
     proc.stderr?.pipe(log, { end: false });
     // Ours, not whatever else answers on PORT: wrangler says it bound the
@@ -184,6 +228,7 @@ export async function startRealServer(): Promise<() => Promise<void>> {
         clearTimeout(deadline);
         proc.stdout?.off("data", onData);
         proc.off("exit", onGone);
+        proc.off("error", done);
         if (err) reject(err);
         else resolve();
       };
@@ -195,43 +240,22 @@ export async function startRealServer(): Promise<() => Promise<void>> {
         seen += chunk.toString("utf8");
         if (seen.includes(marker)) done();
       };
-      const onGone = () => {
-        exited = true;
-        done(notStarted());
-      };
+      const onGone = () => done(notStarted());
       const deadline = setTimeout(() => done(notStarted()), 120_000);
       proc.stdout?.on("data", onData);
       proc.once("exit", onGone);
-    });
-    proc.on("exit", () => {
-      exited = true;
+      proc.once("error", done);
     });
     const health = await fetch(`${APP}/healthz`, {
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(realTimeout()),
     }).catch(() => undefined);
     if (!health?.ok || exited)
       throw new Error(
         `desktop real walk: wrangler dev is not healthy after Ready\n${logged()}`,
       );
-    return async () => {
-      const gone = exited
-        ? Promise.resolve(true)
-        : once(proc, "exit", { signal: AbortSignal.timeout(10_000) }).then(
-            () => true,
-            () => false,
-          );
-      kill();
-      // Still up after SIGTERM: kill the whole group (workerd too) while the
-      // group is certainly still ours.
-      if (!(await gone)) kill("SIGKILL");
-      process.removeListener("exit", onExit);
-      log.end();
-      rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
-    };
+    return stop;
   } catch (e) {
-    kill("SIGKILL");
-    process.removeListener("exit", onExit);
-    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    await stop();
     throw e;
   }
 }

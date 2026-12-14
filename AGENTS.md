@@ -102,7 +102,10 @@ A builder's PR for UI names the design of record for what it changes and lists e
   Quonfig (default `false`), (2) enable it on `artifacts.leourbina.com` only
   (`install.host` in `["artifacts.leourbina.com"]` -> `true`), and (3) add it
   to the Flagged Features tracker (`pCjSJZKaRbqxkPqe`) with an Ask card for
-  testing and rollout sign-off.
+  testing and rollout sign-off. (4) Whenever any flag flips ON globally in
+  production, immediately file a cleanup issue due seven days after the flip
+  (`flip_date + 7 days`) to remove the flag guard from the code and retire
+  the flag in Quonfig.
 - **Prefer optimistic updates in the frontend.** Interactive frontend mutations (such as Ask card picks, triage actions, toggles, and renames) should update the UI optimistically on click, reconcile directly from the mutation response in `onSuccess`, and roll back cleanly with visible error feedback on server refusal or network error; never spoof server-verified security/action confirmations (Leo's directive of 2026-12-09).
 - **Clean up git worktrees when done.** Every agent that creates a git worktree
   (feature, review, proof, or overlay) must remove it as soon as the work is

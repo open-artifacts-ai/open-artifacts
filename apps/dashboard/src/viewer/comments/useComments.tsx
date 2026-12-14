@@ -285,12 +285,15 @@ export function useCommentsController({
   locateElement,
   locateArtboard,
   shown = true,
+  disabled = false,
   suspendSelection = false,
   activeState,
   viewState,
 }: {
   /** #4143: suspend text-selection comment triggers while inline editing is active. */
   suspendSelection?: boolean;
+  /** A native host owns reading, composing and displaying comments. */
+  disabled?: boolean;
   shown?: boolean;
   activeState?: Held<string | null>;
   viewState?: Held<PanelView>;
@@ -323,7 +326,8 @@ export function useCommentsController({
   // asks, and receives no comment marks or panel.
   const mayRead = canReadComments(artifact);
   // Absent `comments`: a server without them (older than #1496): nothing to show.
-  const wanted = artifact.comments === true && mayRead && !isEmbed();
+  const wanted =
+    !disabled && artifact.comments === true && mayRead && !isEmbed();
   const q = useThreads(id, wanted, !authed);
   // A 404 or comments_off from the list means comments are unavailable here:
   // no panel, no column, no badge and no error. The query stays enabled, so a
@@ -371,7 +375,7 @@ export function useCommentsController({
   const [hello, setHello] = useState(0);
   const [selected, setSelected] = useState(false);
 
-  const mayComment = canComment(artifact, authed, readOnly);
+  const mayComment = !disabled && canComment(artifact, authed, readOnly);
   // #1657: an image opens in Pin mode and a pdf in Select (spec 6); the
   // reader's choice, once made, holds for this view.
   // #4375: images are always-on pin — the toggle is hidden and pin mode
