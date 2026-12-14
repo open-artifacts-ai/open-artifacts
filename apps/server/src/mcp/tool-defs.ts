@@ -47,6 +47,7 @@ import {
   MemoryReadInputSchema,
   MemorySearchInputSchema,
   MoveArtifactFolderToolInputSchema,
+  MoveArtifactsFolderToolInputSchema,
   MoveFolderToolInputSchema,
   PlaceAskInputSchema,
   PublishToolInputNeedPaidSchema,
@@ -420,6 +421,20 @@ export const TOOL_DEFS = [
     },
     description:
       "Open Artifacts: Preview moving a page into a folder (or to the top level with folderId: null) within the same space, showing who newly gains or loses access, and post an ask confirmation card for the user. Pass askArtifactId (a comment-enabled page in the same space) when comments are off on the moved page. Recipient and path details on the card are visible only to the requesting user. Nothing moves until the user confirms on the card in an interactive browser session. Owner of My Artifacts, or a manager of the shared space.",
+  },
+  {
+    name: "move_artifacts_folder",
+    inputSchema: MoveArtifactsFolderToolInputSchema,
+    example: { ids: [ID], folderId: "9Kd3mXc7KpR4tWbZ" },
+    annotations: {
+      title: "Move Artifacts to Folder",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      "Open Artifacts: Preview moving 1–500 pages within the same space to folderId (null for top level). Duplicate ids count once. One private preview on a confirmation Ask shows the destination, sample titles and access changes. Pass askArtifactId to host it on a comment-enabled page in the same space, otherwise the first page with comments enabled hosts it. Nothing moves until the requester confirms in a browser. Requires bulk folder moves enabled. Owner of My Artifacts, or a manager of the shared space.",
   },
   {
     name: "move_folder",
@@ -1053,6 +1068,14 @@ export const NO_SPACES_TEXT: Readonly<
     },
   ],
   move_artifact_folder: [
+    { from: " within the same space", to: "" },
+    { from: " in the same space", to: "" },
+    {
+      from: " Owner of My Artifacts, or a manager of the shared space.",
+      to: "",
+    },
+  ],
+  move_artifacts_folder: [
     { from: " within the same space", to: "" },
     { from: " in the same space", to: "" },
     {

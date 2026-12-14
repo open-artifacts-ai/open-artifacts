@@ -19,12 +19,15 @@ import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import {
+  bulkMoveSchema,
+  cancelFolderMoveConfirm,
+  commitBulkFolderMove,
   MEMORY_ALWAYS_ON_DISCARD_PREFIX,
   MEMORY_ALWAYS_ON_REJECT_PREFIX,
   type MemoryAlwaysOnProposalRow,
 } from "../page-reads/index.js";
 import { executeFolderMove } from "./folder-move-confirm.js";
-import { isFoldersEnabled } from "./folders.js";
+import { isBulkMoveEnabled, isFoldersEnabled } from "./folders.js";
 import {
   executeMemoryDecision,
   readDiscardResult,
@@ -181,6 +184,46 @@ const memory: Handler<z.infer<typeof memorySchema>> = async (
 });
 
 export const AskEffectRegistry = {
+  bulk_folder_move: register({
+    schema: card.extend({
+      action: z.literal("artifact.bulk_move_folder"),
+      snapshot: bulkMoveSchema,
+      confirmToken: z.string(),
+      previewBody: z.string(),
+      previewQuestion: z.string(),
+    }),
+    cardRef,
+    check: async (env, c) => {
+      if (!(await isBulkMoveEnabled(env, callerOf(c.user), c.ctx)))
+        throw new ApiError(
+          "not_found",
+          "Bulk folder moves are not enabled on this instance.",
+        );
+    },
+    execute: async (env, c, e) => ({
+      move: await commitBulkFolderMove(
+        env,
+        c.user,
+        e.payload.snapshot,
+        e.payload.confirmToken,
+        e.id,
+        c.ctx,
+      ),
+    }),
+    cancel: async (env, _c, e) => {
+      if (
+        e.status !== "cancelled" &&
+        !(await cancelFolderMoveConfirm(
+          env,
+          e.id,
+          e.payload.confirmToken,
+          "bulk_folder_move",
+        ))
+      )
+        conflict();
+      return { move: { cancelled: true } };
+    },
+  }),
   folder_move: register({
     schema: moveSchema,
     cardRef,

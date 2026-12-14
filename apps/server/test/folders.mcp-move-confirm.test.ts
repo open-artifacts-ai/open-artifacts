@@ -2649,3 +2649,443 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     ).toBe(card.confirmOptionId);
   });
 });
+
+describe("MCP move_artifacts_folder (#4771)", () => {
+  const bulk = {
+    ...ON,
+    FLAG_OVERRIDES: "folders.enabled=true,folders.bulk_mcp_move=true",
+  } as Env;
+  const name = "move_artifacts_folder";
+  async function request(
+    ids: string[],
+    folderId: string | null,
+    askArtifactId?: string,
+    bindings = bulk,
+  ) {
+    const client = await connectClient(ownerPat, bindings);
+    const response = await tool(client, name, { ids, folderId, askArtifactId });
+    expect(response.isError, textOf(response)).toBeFalsy();
+    const { card } = response.structuredContent as Pick<
+      MovePreviewResult,
+      "card"
+    >;
+    if (!card) throw new Error("Missing bulk move card");
+    const bound = await readAskCardBrowser(owner.cookie, card);
+    return {
+      client,
+      response,
+      card,
+      ...bound,
+      confirm: () =>
+        answerCard(
+          bound.answerPath,
+          bound.confirmOptionId,
+          owner.cookie,
+          bindings,
+        ),
+    };
+  }
+  async function inFolder(ids: string[], folderId: string | null) {
+    return env.DB.prepare(
+      "select count(*) as n from artifacts where id in (select value from json_each(?)) and folder_id is ?",
+    )
+      .bind(JSON.stringify(ids), folderId)
+      .first<number>("n");
+  }
+
+  it.each([418, 500])(
+    "moves %i pages once in one browser decision with at most 80 binds per statement",
+    async (size) => {
+      const dest = await makeFolderApi(owner.cookie, {
+        name: `Bulk ${size} ${tag}`,
+      });
+      if (size === 500)
+        await shareFolderConfirmed(
+          owner.cookie,
+          dest.id,
+          alice.email,
+          "viewer",
+        );
+      const host = await makePageApi(owner.cookie, { title: `Host ${size}` });
+      const ids = Array.from({ length: size }, () => newId());
+      await env.DB.prepare(`insert into artifacts(id,owner_id,space_id,title,format,visibility,created_at,updated_at)
+      select value,?1,?1,'Item ' || key,'html','private',1,1 from json_each(?2)`)
+        .bind(owner.userId, JSON.stringify(ids))
+        .run();
+      const binds: number[] = [];
+      const DB = new Proxy(env.DB, {
+        get(db, key) {
+          if (key === "prepare")
+            return (sql: string) =>
+              new Proxy(db.prepare(sql), {
+                get(stmt, k) {
+                  if (k === "bind")
+                    return (...args: unknown[]) => {
+                      binds.push(args.length);
+                      return stmt.bind(...args);
+                    };
+                  const v = Reflect.get(stmt, k);
+                  return typeof v === "function" ? v.bind(stmt) : v;
+                },
+              });
+          const v = Reflect.get(db, key);
+          return typeof v === "function" ? v.bind(db) : v;
+        },
+      });
+      const result = await request(ids, dest.id, host.id, {
+        ...bulk,
+        DB,
+      } as Env);
+      expect(result.comment.body).toContain(
+        `Move ${size} pages to ${dest.name}`,
+      );
+      expect(result.comment.body).toContain(
+        `Item 0\n- Item 1\n- Item 2\n- Item 3\n+ ${size - 4} more`,
+      );
+      if (size === 500) {
+        expect(result.comment.body).toContain(
+          "1 person will gain viewer access on 500 pages",
+        );
+        expect(result.confirmAction).toBe("share");
+      } else {
+        expect(result.comment.body).toContain("No access changes");
+        expect(result.confirmAction).toBeUndefined();
+      }
+      const list = await api(app, R.comments(host.id), owner.cookie, {}, bulk);
+      expect(((await list.json()) as CommentList).threads).toHaveLength(1);
+      expect(await inFolder(ids, null)).toBe(size);
+      expect(
+        (
+          await answerCard(
+            result.answerPath,
+            result.confirmOptionId,
+            ownerPat,
+            bulk,
+          )
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await answerCard(
+            result.answerPath,
+            result.confirmOptionId,
+            owner.cookie,
+            ON,
+          )
+        ).status,
+      ).toBe(404);
+      expect(await inFolder(ids, null)).toBe(size);
+      const res = await result.confirm();
+      expect(res.status, await res.clone().text()).toBe(200);
+      const receipt = { move: { movedCount: size, skippedCount: 0 } };
+      expect(await res.json()).toMatchObject(receipt);
+      expect(await inFolder(ids, dest.id)).toBe(size);
+      expect(await (await result.confirm()).json()).toMatchObject(receipt);
+      const effects = await env.DB.prepare(
+        "select status,result_json from ask_effects where ask_artifact_id=? and kind='bulk_folder_move'",
+      )
+        .bind(host.id)
+        .all<{ status: string; result_json: string }>();
+      expect(effects.results).toHaveLength(1);
+      expect(effects.results[0]?.status).toBe("committed");
+      expect(
+        JSON.parse(effects.results[0]?.result_json ?? "null").result,
+      ).toEqual(receipt);
+      expect(
+        await env.DB.prepare(
+          "select count(*) as n from audit_events where action='artifact.move' and target_id in (select value from json_each(?))",
+        )
+          .bind(JSON.stringify(ids))
+          .first("n"),
+      ).toBe(size);
+      expect(Math.max(...binds)).toBeGreaterThanOrEqual(50);
+      expect(Math.max(...binds)).toBeLessThanOrEqual(80);
+    },
+  );
+  it("fails closed with either flag off and requires a bounded nonempty list and a comment-enabled host", async () => {
+    const page = await makePageApi(owner.cookie, {
+      title: "No comments",
+      comments: false,
+    });
+    for (const flags of [
+      "folders.enabled=false,folders.bulk_mcp_move=true",
+      "folders.enabled=true",
+    ]) {
+      const disabled = await connectClient(ownerPat, {
+        ...bulk,
+        FLAG_OVERRIDES: flags,
+      } as Env);
+      const result = await tool(disabled, name, {
+        ids: [page.id],
+        folderId: null,
+      });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain("not enabled");
+    }
+    const c = await connectClient(ownerPat, bulk);
+    for (const ids of [[], Array.from({ length: 501 }, () => newId())])
+      expect((await tool(c, name, { ids, folderId: null })).isError).toBe(true);
+    const off = await tool(c, name, { ids: [page.id], folderId: null });
+    expect(textOf(off)).toContain("comments_off");
+    const host = await makePageApi(owner.cookie, { title: "Separate host" });
+    expect((await request([page.id], null, host.id)).card.artifactId).toBe(
+      host.id,
+    );
+  });
+
+  it("deduplicates in order, previews distinct gains and losses privately, and rejects stale grants", async () => {
+    const source = await makeFolderApi(owner.cookie, { name: `Old ${tag}` });
+    const dest = await makeFolderApi(owner.cookie, { name: `Secret ${tag}` });
+    await shareFolderConfirmed(owner.cookie, source.id, alice.email, "editor");
+    await shareFolderConfirmed(owner.cookie, dest.id, bob.email, "viewer");
+    const first = await makePageApi(owner.cookie, {
+      title: "First",
+      comments: false,
+    });
+    const second = await makePageApi(owner.cookie, {
+      title: "Second",
+      folderId: source.id,
+    });
+    const third = await makePageApi(owner.cookie, {
+      title: "Third",
+      folderId: source.id,
+    });
+    const result = await request(
+      [first.id, second.id, first.id, third.id],
+      dest.id,
+    );
+    expect(result.card.artifactId).toBe(second.id);
+    expect(result.confirmAction).toBe("share");
+    expect(result.comment.body).toContain("Move 3 pages");
+    expect(result.comment.body).toContain("- First\n- Second\n- Third");
+    expect(result.comment.body).toContain(
+      "1 person will gain viewer access on 3 pages",
+    );
+    expect(result.comment.body).toContain(
+      "1 person will lose access on 2 pages",
+    );
+    const other = await readAskCardBrowser(alice.cookie, result.card);
+    const mcp = await readAskCard(result.client, result.card);
+    for (const data of [other.comment, mcp.comment, result.response]) {
+      const json = JSON.stringify(data);
+      for (const secret of [
+        dest.name,
+        "First",
+        "gain viewer access",
+        "confirmToken",
+      ])
+        expect(json).not.toContain(secret);
+    }
+    expect(
+      (
+        await answerCard(
+          result.answerPath,
+          result.confirmOptionId,
+          alice.cookie,
+          bulk,
+        )
+      ).status,
+    ).toBe(403);
+    await shareFolderConfirmed(owner.cookie, dest.id, editor.email, "editor");
+    const stale = await result.confirm();
+    expect((await errOf(stale)).code).toBe("preview_stale");
+    expect(await inFolder([first.id, second.id, third.id], dest.id)).toBe(0);
+    expect(
+      (await readAskCard(result.client, result.card)).comment.ask?.answer,
+    ).toBeUndefined();
+  });
+
+  it("skips deleted, trashed and already filed pages and confirms a move to the top level", async () => {
+    const folder = await makeFolderApi(owner.cookie, {
+      name: `Remove inherited access ${tag}`,
+    });
+    await shareFolderConfirmed(owner.cookie, folder.id, alice.email, "viewer");
+    const pages = [];
+    for (const title of ["Keep", "Delete", "Trash", "Already"])
+      pages.push(
+        await makePageApi(owner.cookie, { title, folderId: folder.id }),
+      );
+    const ids = pages.map((p) => p.id);
+    const result = await request(ids, null);
+    expect(result.comment.body).toContain("top level");
+    expect(result.comment.body).toContain("lose access on 4 pages");
+    await env.DB.batch([
+      env.DB.prepare("delete from artifacts where id=?").bind(ids[1]),
+      env.DB.prepare("update artifacts set deleted_at=1 where id=?").bind(
+        ids[2],
+      ),
+      env.DB.prepare("update artifacts set folder_id=null where id=?").bind(
+        ids[3],
+      ),
+    ]);
+    const response = await result.confirm();
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toMatchObject({
+      move: { movedCount: 1, skippedCount: 3 },
+    });
+    expect(await inFolder(ids, null)).toBe(2);
+    expect(await inFolder(ids, folder.id)).toBe(1);
+  });
+
+  it.each(["cancel", "withdraw"])(
+    "%s leaves every page in place and blocks later confirmation",
+    async (action) => {
+      const dest = await makeFolderApi(owner.cookie, {
+        name: `${action} ${tag}`,
+      });
+      const a = await makePageApi(owner.cookie, { title: "A" });
+      const b = await makePageApi(owner.cookie, { title: "B" });
+      const ids = [a.id, b.id];
+      const result = await request(ids, dest.id);
+      if (action === "cancel") {
+        const response = await answerCard(
+          result.answerPath,
+          result.cancelOptionId,
+          owner.cookie,
+          bulk,
+        );
+        expect(response.status, await response.clone().text()).toBe(200);
+      } else {
+        const { artifactId: id, threadId, commentId } = result.card;
+        const response = await tool(result.client, "withdraw_ask", {
+          id,
+          threadId,
+          commentId,
+        });
+        expect(response.isError, textOf(response)).toBeFalsy();
+      }
+      expect((await result.confirm()).ok).toBe(false);
+      expect(await inFolder(ids, null)).toBe(2);
+    },
+  );
+
+  it("rejects foreign, cross-space, sealed and trashed targets before posting", async () => {
+    const c = await connectClient(ownerPat, bulk);
+    const page = await makePageApi(owner.cookie, { title: "Personal" });
+    const foreign = await makePageApi(alice.cookie, { title: "Foreign" });
+    const shared = await makePageApi(owner.cookie, {
+      title: "Team",
+      spaceId: sharedSpaceId,
+    });
+    const sealed = await createSealedFolder(
+      bulk,
+      owner.userId,
+      null,
+      `Memory-${tag}`,
+    );
+    const member = await getUser(env, owner.userId);
+    if (!member) throw new Error("Missing owner");
+    const memory = await createSealedPage(bulk, member, sealed.id, {
+      title: "Rule",
+      format: "markdown",
+      content: "# Private",
+    } as never);
+    const folder = await makeFolderApi(owner.cookie, { name: `Trash ${tag}` });
+    const pending = await request([page.id], folder.id);
+    await env.DB.prepare("update folders set deleted_at=1 where id=?")
+      .bind(folder.id)
+      .run();
+    expect((await pending.confirm()).ok).toBe(false);
+    for (const [input, code] of [
+      [{ ids: [page.id, foreign.id], folderId: null }, "not_found"],
+      [{ ids: [page.id, shared.id], folderId: null }, "bad_request"],
+      [
+        { ids: [page.id], folderId: null, askArtifactId: shared.id },
+        "bad_request",
+      ],
+      [{ ids: [page.id, memory.id], folderId: null }, "memory_folder"],
+      [{ ids: [page.id], folderId: sealed.id }, "memory_folder"],
+      [
+        { ids: [page.id], folderId: null, askArtifactId: memory.id },
+        "memory_folder",
+      ],
+      [{ ids: [page.id], folderId: folder.id }, "parent_in_trash"],
+    ] as const) {
+      const result = await tool(c, name, input);
+      expect(result.isError, textOf(result)).toBe(true);
+      expect(textOf(result)).toContain(code);
+    }
+    const asEditor = await connectClient(editorPat, bulk);
+    expect(
+      textOf(await tool(asEditor, name, { ids: [shared.id], folderId: null })),
+    ).toContain("move_needs_share_right");
+    expect(await inFolder([page.id], null)).toBe(1);
+  });
+  it("rechecks Manager authority even if the actor can still edit the host", async () => {
+    const page = await makePageApi(owner.cookie, {
+      title: "Shared",
+      spaceId: sharedSpaceId,
+    });
+    const dest = await makeFolderApi(owner.cookie, {
+      name: `Shared destination ${tag}`,
+      spaceId: sharedSpaceId,
+    });
+    const result = await request([page.id], dest.id);
+    const setRole = (role: string) =>
+      env.DB.prepare(
+        "update space_members set role=? where space_id=? and user_id=?",
+      )
+        .bind(role, sharedSpaceId, owner.userId)
+        .run();
+    await setRole("editor");
+    try {
+      const response = await result.confirm();
+      expect((await errOf(response)).code).toBe("move_needs_share_right");
+      expect(await inFolder([page.id], null)).toBe(1);
+    } finally {
+      await setRole("manager");
+    }
+  });
+
+  it("rolls back earlier chunks and the receipt when the final page changes after preflight", async () => {
+    const dest = await makeFolderApi(owner.cookie, { name: `Race ${tag}` });
+    const host = await makePageApi(owner.cookie, { title: "Race host" });
+    const ids = Array.from({ length: 51 }, () => newId());
+    await env.DB.prepare(`insert into artifacts(id,owner_id,space_id,title,format,visibility,created_at,updated_at)
+      select value,?1,?1,'Item ' || key,'html','private',1,1 from json_each(?2)`)
+      .bind(owner.userId, JSON.stringify(ids))
+      .run();
+    const result = await request(ids, dest.id, host.id);
+    let committing = false;
+    const DB = new Proxy(env.DB, {
+      get(db, key) {
+        if (key === "prepare")
+          return (sql: string) => {
+            if (sql.includes("update artifacts set folder_id"))
+              committing = true;
+            return db.prepare(sql);
+          };
+        if (key === "batch")
+          return async (statements: D1PreparedStatement[]) => {
+            if (committing) {
+              committing = false;
+              await db
+                .prepare(
+                  "update artifacts set current_version=current_version+1 where id=?",
+                )
+                .bind(ids.at(-1))
+                .run();
+            }
+            return db.batch(statements);
+          };
+        const v = Reflect.get(db, key);
+        return typeof v === "function" ? v.bind(db) : v;
+      },
+    });
+    const response = await answerCard(
+      result.answerPath,
+      result.confirmOptionId,
+      owner.cookie,
+      { ...bulk, DB } as Env,
+    );
+    expect((await errOf(response)).code).toBe("preview_stale");
+    expect(await inFolder(ids, null)).toBe(51);
+    expect(
+      await env.DB.prepare(
+        "select status,result_json from ask_effects where ask_artifact_id=?",
+      )
+        .bind(host.id)
+        .first(),
+    ).toEqual({ status: "pending", result_json: null });
+  });
+});

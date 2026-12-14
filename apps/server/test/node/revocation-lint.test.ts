@@ -126,6 +126,7 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   "page-reads/folder-shares.ts:putFolderShare": "outbox",
   "page-reads/folder-shares.ts:deleteFolderShare": "outbox",
   "page-reads/folder-move.ts:moveFolder": "outbox",
+  "page-reads/folder-move.ts:commitBulkFolderMove": "outbox",
   "page-reads/folder-move.ts:moveArtifactFolder": "outbox",
   // #1499 PR 5: folder merge and undo-merge write revoke_outbox before
   // mutating share_rows, folders.parent_id/deleted_at, folder_paths or artifacts.folder_id.

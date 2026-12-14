@@ -1864,6 +1864,17 @@ export const SURFACES: readonly Surface[] = [
     "data",
   ),
   mcp(
+    "move_artifacts_folder",
+    "move",
+    tool(
+      "move_artifacts_folder",
+      (id) => ({ ids: [id], folderId: null }),
+      (o) => !o.isError,
+      (o) => /^(folder_add_owner_only|move_needs_share_right)\b/.test(o.text),
+    ),
+    "data",
+  ),
+  mcp(
     "suggest_folder",
     "reach",
     tool("suggest_folder", () => ({ title: "Roadmap" })),
