@@ -1,4 +1,4 @@
-import { FOLDER_PROJECT_LINKS_FLAG } from "@oa/shared";
+import { BULK_MCP_MOVE_FLAG, FOLDER_PROJECT_LINKS_FLAG } from "@oa/shared";
 import type { Caller } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
@@ -15,6 +15,15 @@ export const isFoldersEnabled = async (
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<boolean> =>
   (await runtimeFlags(env, flagUserOf(caller), ctx))["folders.enabled"];
+
+export async function isBulkMoveEnabled(
+  env: Env,
+  caller: Caller,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<boolean> {
+  const flags = await runtimeFlags(env, flagUserOf(caller), ctx);
+  return flags["folders.enabled"] && flags[BULK_MCP_MOVE_FLAG];
+}
 
 /**
  * #4591: folders linked to agent projects run only while `folders.project_links`

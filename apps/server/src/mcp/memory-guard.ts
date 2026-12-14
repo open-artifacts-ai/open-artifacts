@@ -154,6 +154,7 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   trash_folder: { targets: ["id"] },
   restore_folder: { targets: ["id"] },
   move_artifact_folder: { targets: ["id", "folderId", "askArtifactId"] },
+  move_artifacts_folder: { targets: ["ids", "folderId", "askArtifactId"] },
   move_folder: { targets: ["id", "parentId", "askArtifactId"] },
   bus_role_propose: {
     exempt: "proposes a bus role for the caller's own hub; names no artifact",
@@ -423,12 +424,12 @@ export function memoryTargets(
       entry.thread.slot !== undefined && named(entry.thread.slot) !== undefined;
     if (!cross && !slotted) threadPage = page;
   }
-  const ids: string[] = [];
+  const ids = new Set<string>();
   for (const t of entry.targets) {
-    const v = named(t);
-    if (v === undefined || ids.includes(v)) continue;
-    if (threadPage !== undefined && v === threadPage) continue;
-    ids.push(v);
+    const values = kind === "tool" ? valueAt(args.input, t) : named(t);
+    for (const v of Array.isArray(values) ? values : [values]) {
+      if (typeof v === "string" && v && v !== threadPage) ids.add(v);
+    }
   }
-  return ids;
+  return [...ids];
 }

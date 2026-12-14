@@ -125,6 +125,7 @@ export const FOLDER_GATED_TOOLS: readonly string[] = [
   "trash_folder",
   "restore_folder",
   "move_artifact_folder",
+  "move_artifacts_folder",
   "move_folder",
   "suggest_folder",
 ];

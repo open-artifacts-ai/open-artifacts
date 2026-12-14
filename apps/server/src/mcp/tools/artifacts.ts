@@ -47,6 +47,7 @@ import {
 import { toFolder } from "../../services/folder-access.js";
 import {
   requestArtifactFolderMove,
+  requestBulkFolderMove,
   requestFolderMove,
 } from "../../services/folder-move-confirm.js";
 import {
@@ -55,6 +56,7 @@ import {
   openFolderRead,
 } from "../../services/folder-read.js";
 import {
+  isBulkMoveEnabled,
   isFoldersEnabled,
   isProjectLinksEnabled,
   makeFolder,
@@ -797,6 +799,38 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         return ok(
           `Preview ready to move "${r.item.label}" to ${r.item.to}. ${accessNote} Confirm on the ask card at ${r.card?.url ?? viewUrl(env, input.id)} to execute the move.`,
           r,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "move_artifacts_folder",
+    toolConfig("move_artifacts_folder", sp),
+    (input) =>
+      guard(async () => {
+        if (!(await isBulkMoveEnabled(env, caller, t.exec))) {
+          if (!(await isFoldersEnabled(env, caller, t.exec)))
+            return foldersOffResult();
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text" as const,
+                text: "Bulk folder moves are not enabled on this instance.",
+              },
+            ],
+          };
+        }
+        const result = await requestBulkFolderMove(
+          env,
+          user,
+          input,
+          t.agentNow(),
+          caller,
+        );
+        return ok(
+          `Nothing moved. Review the private preview for ${plural(result.count, "page")} and confirm in your browser at ${result.card.url}`,
+          result,
         );
       }),
   );

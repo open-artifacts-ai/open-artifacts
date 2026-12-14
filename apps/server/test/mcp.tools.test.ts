@@ -1471,6 +1471,7 @@ describe("MCP tool annotations (#4216)", () => {
       "add_comment",
       "edit_doc",
       "move_artifact_folder",
+      "move_artifacts_folder",
       "move_folder",
     ]);
     const expectedIdempotentWrites = new Set([

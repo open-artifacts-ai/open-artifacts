@@ -20,6 +20,7 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "trash_folder",
   "restore_folder",
   "move_artifact_folder",
+  "move_artifacts_folder",
   "move_folder",
   "restore_version",
   "edit_doc",

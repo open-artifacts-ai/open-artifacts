@@ -273,6 +273,9 @@ export {
   type MoveOpts,
   type MovePreviewSnapshot,
   moveArtifactFolder,
+  bulkMoveSchema,
+  previewBulkFolderMove,
+  commitBulkFolderMove,
   moveFolder,
 } from "./folder-move.js";
 export {
@@ -283,6 +286,7 @@ export {
   decodeFolderPathLabel,
   discardConfirmTokenEffect,
   type FolderMoveAction,
+  type MoveCardAction,
   type FolderMoveConfirmRow,
   findFolderMoveConfirmByCard,
   markFolderMoveConfirmStatus,

@@ -95,6 +95,7 @@ function q(strings: TemplateStringsArray, ...vals: unknown[]): Frag {
 const raw = (sql: string): Frag => ({ sql, params: [] });
 
 export type ConfirmOp =
+  | { action: "artifact.bulk_move_folder"; actorId: string; snapshot: string }
   | {
       action: "folder.share";
       actorId: string;
@@ -165,6 +166,8 @@ export const ROLE_RANK: Record<ShareRole, number> = {
 };
 
 const canonicalOpJson = (op: ConfirmOp): string => {
+  if (op.action === "artifact.bulk_move_folder")
+    return JSON.stringify([op.action, op.actorId, op.snapshot]);
   if (op.action === "folder.share") {
     return JSON.stringify([
       op.action,
@@ -1312,20 +1315,29 @@ export function folderMergeEffectSql(args: {
  * before, after)` for moving live page `artifactId` within `spaceId` from
  * `oldFolderId` to `newFolderId`.
  */
-export function artifactMoveEffectSql(args: {
-  env: Env;
-  artifactId: string;
-  spaceId: string;
-  oldFolderId: string | null;
-  newFolderId: string | null;
-  now?: number;
-  plan?: EffectivePlan | null;
-}): EffectParts {
-  const { env, artifactId, spaceId, oldFolderId, newFolderId } = args;
+export function artifactMoveEffectSql(
+  args: {
+    env: Env;
+    spaceId: string;
+    newFolderId: string | null;
+    now?: number;
+    plan?: EffectivePlan | null;
+  } & (
+    | { artifactId: string; oldFolderId: string | null }
+    | { pages: readonly { id: string; folderId: string | null }[] }
+  ),
+): EffectParts {
+  const { env, spaceId, newFolderId } = args;
   const now = args.now ?? Date.now();
   const cfg = authConfig(env);
   const planCtx = planSqlCtxOf(env, args.plan);
-  const oldF = oldFolderId ?? "";
+  // One bound JSON value even for 500 pages. Each page keeps its own
+  // source and grantees, including direct grants that mask inherited ones.
+  const pages =
+    "pages" in args
+      ? args.pages
+      : [{ id: args.artifactId, folderId: args.oldFolderId }];
+  const sources = JSON.stringify(pages.map((p) => [p.id, p.folderId ?? ""]));
   const newF = newFolderId ?? "";
   const guestsRo = cfg.guestsReadOnly ? 1 : 0;
   const domainsJson = JSON.stringify(cfg.domains);
@@ -1355,18 +1367,19 @@ export function artifactMoveEffectSql(args: {
   const directComm = (emailCol: string) =>
     `exists (select 1 from shares s where s.artifact_id = a.id and s.email = ${emailCol} and (${DIRECT_SHARE_ROLE}) = 'commenter')`;
 
-  const pCte = q`with cfg as (
-    select ${artifactId} as artifact_id, ${spaceId} as space_id, ${oldF} as old_f, ${newF} as new_f, ${planCtx.ownerEmail} as owner_email
-  ),
+  const sourceRows = q`select json_extract(value,'$[0]') as artifact_id, ${spaceId} as space_id,
+    json_extract(value,'$[1]') as old_f, ${newF} as new_f, ${planCtx.ownerEmail} as owner_email
+    from json_each(${sources})`;
+  const pCte = q`with cfg as materialized (${sourceRows}),
   p_emails as (
-    select distinct sr.grantee_id as email from cfg
+    select distinct cfg.artifact_id, sr.grantee_id as email from cfg
     join artifacts a on a.id = cfg.artifact_id and a.space_id = cfg.space_id
     join folder_paths fp on fp.folder_id = cfg.old_f or fp.folder_id = cfg.new_f
     join folders af on af.id = fp.ancestor_id and (af.deleted_at is null or a.deleted_at is not null) and af.space_id = cfg.space_id
     join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email'
   ),
   p as (
-    select pe.email,
+    select pe.artifact_id, pe.email,
       case when u.id is not null then 'u:' || u.id else 'e:' || pe.email end as principal,
       ${raw(USER_STATE_EXPR("u"))} as user_state,
       ${raw(CAP_EXPR("u", guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} as cap,
@@ -1374,7 +1387,7 @@ export function artifactMoveEffectSql(args: {
       case when sp.kind <> 'shared' and sp.id = u.id then 1 else 0 end as own_personal,
       case when sp.kind <> 'shared' then 1 else 0 end as personal,
       ${raw(SPACE_RANK_EXPR("u", "sp"))} as space_rank
-    from cfg join spaces sp on sp.id = cfg.space_id join p_emails pe left join users u on u.email = pe.email
+    from cfg join spaces sp on sp.id = cfg.space_id join p_emails pe on pe.artifact_id = cfg.artifact_id left join users u on u.email = pe.email
   )`;
 
   const pageInner = `select p.principal, a.id as rid,
@@ -1387,7 +1400,7 @@ export function artifactMoveEffectSql(args: {
     a.visibility as v,
     case when a.data_writers = 'viewers' and a.allow_anonymous_writes = 1 then 'viewers' else 'editors' end as dw,
     p.is_team as tm, p.cap, 0 as sl, p.user_state as u
-    from cfg cross join p
+    from cfg join p on p.artifact_id = cfg.artifact_id
     join artifacts a on a.id = cfg.artifact_id and a.space_id = cfg.space_id`;
 
   const guestInFolder = (fCol: string) =>
@@ -1397,8 +1410,7 @@ export function artifactMoveEffectSql(args: {
     or exists (select 1 from shares s join users gu on gu.email = s.email where s.artifact_id = a.id and gu.role = 'guest'))`;
 
   const deliveryFrag = q`with cfg as (
-    select ${artifactId} as artifact_id, ${spaceId} as space_id, ${oldF} as old_f, ${newF} as new_f,
-      ${now} as now_ms, ${domainsJson} as domains_json, ${planCtx.ownerEmail} as owner_email
+    select *, ${now} as now_ms, ${domainsJson} as domains_json from (${sourceRows})
   )
   select principal, 'delivery' as resource_kind, resource_id, before, after from (
     select
