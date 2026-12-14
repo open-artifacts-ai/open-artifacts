@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.504.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.504.0...v0.504.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **dashboard:** hide redundant Spaces controls in personal-only workspaces ([#4836](https://github.com/open-artifacts-ai/open-artifacts/issues/4836)) ([2f93d1a](https://github.com/open-artifacts-ai/open-artifacts/commit/2f93d1a80a73bd1336cd570feef0f67cc1c06fc7))
+
 ## [0.504.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.503.0...v0.504.0) (2026-12-14)
 
 
