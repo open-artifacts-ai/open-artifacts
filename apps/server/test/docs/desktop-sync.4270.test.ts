@@ -32,6 +32,7 @@ import { api, errOf, fetchAndWait, login } from "../helpers.js";
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
 const savedPlan = (env as { PLAN?: string }).PLAN;
+const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 
 /** The Worker's env with these runtime flags on (the rest at their defaults). */
@@ -168,7 +169,7 @@ beforeAll(async () => {
 });
 afterAll(() => {
   (env as { PLAN?: string }).PLAN = savedPlan;
-  DOC_SWITCH.creation = false;
+  DOC_SWITCH.creation = savedDocSwitch;
 });
 
 const PLAN_MD = "# Plan\n\nShip the desktop app.\n";

@@ -19,6 +19,7 @@ const app = createApp();
 let owner: { cookie: string; userId: string };
 let client: Client;
 
+const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 const savedPlan = (env as { PLAN?: string }).PLAN;
 beforeAll(async () => {
@@ -29,7 +30,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   (env as { PLAN?: string }).PLAN = savedPlan;
-  DOC_SWITCH.creation = false;
+  DOC_SWITCH.creation = savedDocSwitch;
   await close(client);
 });
 

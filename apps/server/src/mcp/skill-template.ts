@@ -12,7 +12,7 @@ import {
   secretRules,
   secretSnippet,
 } from "./skill-common.ts";
-import { descriptionFor, TOOL_DEFS } from "./tool-defs.ts";
+import { descriptionFor, TOOL_DEFS, toolConfig } from "./tool-defs.ts";
 
 /** Tokens skill.ts fills at request time (one pass, memoized per isolate). */
 export const SKILL_TOKENS = [
@@ -144,7 +144,7 @@ const toolCount = (spaces: boolean) => {
 };
 export const TOOL_COUNT_RE = /@@tools:(\d+):(\d+)@@/g;
 
-type ToolFlagName = "slides" | "folders" | "docSuggest";
+type ToolFlagName = "docs" | "slides" | "folders" | "docSuggest";
 
 /** Wraps an exact substring in build-time flag markers; throws if TOOL_DEFS drifts. */
 function gateText(
@@ -167,9 +167,9 @@ function gateText(
 }
 
 /**
- * Applies runtime-flag gating markers to a tool's description and parameter
- * line in /skill/tools.md so disabled features (slides, folders, doc
- * suggesting) are never advertised when their Quonfig flag is off.
+ * Applies install-capability and runtime-flag gating markers to a tool's
+ * description and parameter line in /skill/tools.md so disabled features
+ * (docs, slides, folders, doc suggesting) are never advertised when off.
  */
 function gatedToolCopy(
   name: string,
@@ -187,6 +187,7 @@ function gatedToolCopy(
         "publish_artifact.description",
         "The",
       );
+      p = gateText(p, "docs", '|"doc"', "publish_artifact.params(docs)");
       p = gateText(p, "slides", '|"slides"', "publish_artifact.params(slides)");
       p = gateText(
         p,
@@ -214,6 +215,7 @@ function gatedToolCopy(
         ", `folderId?` string",
         "list_artifacts.params(folderId)",
       );
+      p = gateText(p, "docs", '|"doc"', "list_artifacts.params(docs)");
       p = gateText(p, "slides", '|"slides"', "list_artifacts.params(slides)");
       break;
     case "search_artifacts":
@@ -274,7 +276,7 @@ const tools = (spaces: boolean): string =>
       const { desc, paramLine } = gatedToolCopy(
         t.name,
         descriptionFor(t.name, spaces).replace(/^Open Artifacts: /, ""),
-        params(t.inputSchema),
+        params(toolConfig(t.name, spaces, true).inputSchema),
       );
       const section = `### ${t.name}
 

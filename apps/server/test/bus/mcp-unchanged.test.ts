@@ -36,6 +36,7 @@ describe("/mcp is unchanged by the bus", () => {
     const u = await member();
     const pat = (await createPat(env, u.userId, "agent")).token;
     const off = await surface(pat, E({ BUS_HUB: undefined }));
+    const offPaid = await surface(pat, E({ BUS_HUB: undefined, PLAN: "paid" }));
     const on = await surface(pat, E());
     const hosted = await surface(pat, E({ HOSTED: "1" }));
     expect(on.without).toBe(off.tools);
@@ -43,8 +44,9 @@ describe("/mcp is unchanged by the bus", () => {
       "bus_role_propose",
     ]);
     expect(on.instructions).toBe(off.instructions);
-    expect(hosted.tools).toBe(off.tools);
-    expect(hosted.instructions).toBe(off.instructions);
+    // Hosted installs run paid plan features (e.g. edit_doc when DOC_SWITCH.creation is on).
+    expect(hosted.tools).toBe(offPaid.tools);
+    expect(hosted.instructions).toBe(offPaid.instructions);
     // A member with a live bus machine sees the same surface.
     const m = await machine("live", u.userId);
     const d = await daemon(m.token);
