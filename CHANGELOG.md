@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.503.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.502.1...v0.503.0) (2026-12-14)
+
+
+### Features
+
+* **desktop:** support dev-only OA_DESKTOP_HEADLESS=1 for non-intrusive E2E ([#4787](https://github.com/open-artifacts-ai/open-artifacts/issues/4787)) ([d2017d9](https://github.com/open-artifacts-ai/open-artifacts/commit/d2017d94b4d252fe8e19b3924aaacf2ed37018d6))
+
+
+### Bug Fixes
+
+* apply paid Worker limits on hosted and hide unavailable GitHub MCP tools ([#4829](https://github.com/open-artifacts-ai/open-artifacts/issues/4829)) ([26ca844](https://github.com/open-artifacts-ai/open-artifacts/commit/26ca844231a6256a1aedce714fcc067545cc178c))
+
 ## [0.502.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.502.0...v0.502.1) (2026-12-14)
 
 
