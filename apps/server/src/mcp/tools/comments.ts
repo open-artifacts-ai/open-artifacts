@@ -1,6 +1,10 @@
 import { Buffer } from "node:buffer";
 import type { McpServer } from "@modelcontextprotocol/server";
-import type { CommentThread, Comment as CommentView } from "@oa/shared";
+import {
+  type CommentThread,
+  type Comment as CommentView,
+  newId,
+} from "@oa/shared";
 import { canCtx, capOfCaller } from "../../auth/authz.js";
 import { can, capsReads, isGuestRole } from "../../auth/policy.js";
 import { ApiError } from "../../http/errors.js";
@@ -24,7 +28,10 @@ import {
   withdrawAsk,
 } from "../../services/comments.js";
 import { isOutsideMember } from "../../services/mention-guards.js";
-import { mentionedHandles } from "../../services/person-handles.js";
+import {
+  mentionedHandles,
+  mentionTokens,
+} from "../../services/person-handles.js";
 import { listUserDecisions } from "../../services/user-words.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
@@ -228,7 +235,9 @@ function compact(
     ...(status ? { status } : {}),
     ...(c?.ask ? { askId: c.id } : {}),
     ...(c?.askedBy ? { askedBy: c.askedBy } : {}),
-    ...(c?.people?.length ? { mentions: c.people } : {}),
+    ...(c?.mentions?.length || c?.people?.length
+      ? { mentions: commentForTool(c).mentions }
+      : {}),
     ...(c?.notice ? { notice: c.notice } : {}),
     ...(gone.length ? { notReached: gone } : {}),
   };
@@ -445,19 +454,36 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   server.registerTool("add_comment", toolConfig("add_comment"), (i) =>
     guard(async () => {
       const { artifact, viewer, who } = await open(i.id, "comments.write");
-      const labels =
+      const canMention =
         !viewer.guest &&
         !viewer.capped &&
-        !(await isOutsideMember(env, t.user.id))
-          ? await mentionedHandles(env, i.body, i.id)
-          : {};
+        !(await isOutsideMember(env, t.user.id));
+      if (!canMention && i.mentions?.length)
+        throw new ApiError("forbidden", "Only team members can mention here.");
+      const tokens = canMention ? mentionTokens(i.body) : [];
+      const labels = tokens.length
+        ? await mentionedHandles(env, tokens, i.id)
+        : {};
+      // Keep human handles working and avoid silently notifying two parties.
+      const people = new Set(Object.values(labels));
+      const names = tokens
+        .filter((token) => !people.has(token))
+        .map((token) => token.replace(/\.+$/, ""))
+        .filter((name) => name && !people.has(name));
+      const targets = names.length > 0 || !!i.mentions?.length;
+      const threadId = i.threadId ?? newId();
       const extras = {
+        mentions: i.mentions,
         people: Object.keys(labels),
         personLabels: labels,
         pictures: i.pictures,
         ...(i.ask ? { ask: i.ask } : {}),
       };
       const opts = {
+        ...(targets ? { siblingMentions: { names, threadId } } : {}),
+        ...(targets && !i.threadId
+          ? { preallocatedIds: { threadId, commentId: newId() } }
+          : {}),
         moderator: viewer.moderator === true,
         after: {
           version: artifact.currentVersion,

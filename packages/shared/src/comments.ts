@@ -891,6 +891,8 @@ export type GetCommentPictureInput = z.infer<
 export const AddCommentInputSchema = z.strictObject({
   id: IdSchema,
   body: z.string(),
+  /** Explicit agent or role keys from this page's roster. */
+  mentions: z.array(KeyRefSchema).max(MENTIONS_MAX).optional(),
   pictures: pictureRefs,
   threadId: IdSchema.optional(),
   anchor: anchorInputSchema.optional(),

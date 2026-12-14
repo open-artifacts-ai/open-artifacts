@@ -330,17 +330,22 @@ export async function viewerRosterAgents(
   const own = await viewerAgents(env, artifactId, viewerId);
   if (!own) return [];
   const out: RosterAgent[] = [];
-  for (const address of own.addresses)
-    out.push(
-      await rosterEntry(
-        artifactId,
-        viewerId,
-        address,
-        own.sessions.get(addrKey(address)),
-        true,
-        null,
-      ),
+  for (const address of own.addresses) {
+    const agent = own.sessions.get(addrKey(address));
+    const entry = await rosterEntry(
+      artifactId,
+      viewerId,
+      address,
+      agent,
+      true,
+      null,
     );
+    // A held role can replace the routing name. Match the public session
+    // alias on POST too, without exposing private takeover addresses.
+    if (agent?.role && agent.sessionName && !agent.privateSessionName)
+      entry.session = agent.sessionName;
+    out.push(entry);
+  }
   return sortRoster([...out, ...own.unrepresentedRoles]).slice(
     0,
     OWN_AGENTS_MAX,
