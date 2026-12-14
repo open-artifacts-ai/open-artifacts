@@ -236,14 +236,13 @@ async function checkAxe(page: Page) {
   expect(violations, violations.join("\n")).toEqual([]);
 }
 
-async function mockTriageEnv(page: Page, gate?: Promise<void>) {
-  let items: InboxSearchItem[] = structuredClone([
-    LIVE_1,
-    LIVE_2,
-    LIVE_3,
-    AWAY_1,
-    AWAY_2,
-  ]);
+async function mockTriageEnv(
+  page: Page,
+  gate?: Promise<void>,
+  seed: InboxSearchItem[] = [LIVE_1, LIVE_2, LIVE_3, AWAY_1, AWAY_2],
+  withdrawOutcome: "success" | "partial" | "error" = "success",
+) {
+  let items = structuredClone(seed);
   let savedFilters: InboxSavedFilter[] = structuredClone(SEED_FILTERS);
   const bulkCalls: InboxBulkBody[] = [];
 
@@ -403,6 +402,27 @@ async function mockTriageEnv(page: Page, gate?: Promise<void>) {
       const body = req.postDataJSON() as InboxBulkBody;
       bulkCalls.push(body);
       await gate;
+      if (body.action === "withdraw" && body.itemIds) {
+        if (withdrawOutcome === "error")
+          return route.fulfill({
+            status: 500,
+            json: { error: { code: "internal", message: "Withdrawal failed" } },
+          });
+        const updatedIds =
+          withdrawOutcome === "partial"
+            ? body.itemIds.slice(0, 1)
+            : body.itemIds;
+        items = items.filter((i) => !updatedIds.includes(i.id));
+        return route.fulfill({
+          json: {
+            ok: true,
+            action: body.action,
+            updated: updatedIds.length,
+            skipped: body.itemIds.length - updatedIds.length,
+            updatedIds,
+          },
+        });
+      }
       if (body.action === "done" && body.itemIds) {
         const drop = new Set(body.itemIds);
         items = items.filter((i) => !drop.has(i.id));
@@ -436,11 +456,114 @@ async function mockTriageEnv(page: Page, gate?: Promise<void>) {
   return { bulkCalls };
 }
 
+function withdrawAsks(count: number) {
+  const decision = LIVE_1.decision;
+  if (!decision) throw new Error("Missing ask fixture");
+  return Array.from({ length: count }, (_, i) => {
+    const commentId = `c_${i + 1}`,
+      threadId = `t_${i + 1}`;
+    return {
+      ...LIVE_1,
+      id: `ask:${commentId}`,
+      canWithdraw: true,
+      withdrawTarget: { threadId, commentId },
+      decision: {
+        ...decision,
+        threadId,
+        commentId,
+        question: `Publish draft ${i + 1}?`,
+      },
+    };
+  });
+}
+
 for (const vp of [
   { width: 1280, height: 800, label: "desktop-1280" },
   { width: 390, height: 844, label: "mobile-390" },
 ]) {
   for (const theme of ["light", "dark"] as const) {
+    for (const outcome of ["success", "partial", "error"] as const) {
+      test(`scrolled bulk withdraw keeps pending and ${outcome} visible at ${vp.label} ${theme}`, async ({
+        page,
+      }) => {
+        await page.clock.setFixedTime(FIXED_NOW);
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        const asks = withdrawAsks(20);
+        let release = () => {};
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const { bulkCalls } = await mockTriageEnv(page, gate, asks, outcome);
+        await page.goto("/inbox?mock=off");
+        const rows = page.locator("[data-inbox-row-checkbox]");
+        await expect(rows).toHaveCount(20);
+        const scrollToRow12 = () =>
+          rows
+            .nth(11)
+            .evaluate((el) =>
+              el.scrollIntoView({ block: "center", behavior: "instant" }),
+            );
+        await scrollToRow12();
+        await expect(
+          page.locator("[data-inbox-triage-bar]"),
+        ).not.toBeInViewport();
+        await rows.nth(11).check();
+        if (outcome === "partial") await rows.nth(12).check();
+        await page.locator("[data-inbox-bulk-withdraw]").click();
+        const feedback = page.locator("[data-withdrawal]");
+        const checkFeedback = async (state: string) => {
+          await expect(feedback).toHaveAttribute("data-withdrawal", state);
+          await expect(feedback).toBeInViewport({ ratio: 1 });
+          // Intersection alone doesn't detect a sticky header covering the banner.
+          await expect
+            .poll(() =>
+              feedback.evaluate((el) => {
+                const { top, left, width } = el.getBoundingClientRect();
+                return el.contains(
+                  document.elementFromPoint(left + width / 2, top + 1),
+                );
+              }),
+            )
+            .toBe(true);
+        };
+        try {
+          await page.locator("[data-inbox-bulk-confirm]").click();
+          await expect(rows).toHaveCount(outcome === "partial" ? 18 : 19);
+          await checkFeedback("pending");
+          // The result must also reveal itself if the user kept browsing.
+          await scrollToRow12();
+          await expect(feedback).not.toBeInViewport();
+        } finally {
+          release();
+        }
+        await checkFeedback(outcome);
+        await saveShot(page, `withdraw-${outcome}-${vp.label}-${theme}`);
+        await expect(rows).toHaveCount(outcome === "error" ? 20 : 19);
+        if (outcome === "error") {
+          const retry = feedback.getByRole("button", { name: "Retry" });
+          await expect(retry).toBeInViewport({ ratio: 1 });
+          const dismiss = feedback.getByRole("button", { name: "Dismiss" });
+          const right = await retry.evaluate(
+            (el) => el.getBoundingClientRect().right,
+          );
+          const left = await dismiss.evaluate(
+            (el) => el.getBoundingClientRect().left,
+          );
+          expect(left - right).toBe(3);
+          await expect(feedback).toHaveCSS(
+            "column-gap",
+            vp.width === 390 ? "5px" : "8px",
+          );
+          await retry.click();
+          await expect(page.locator("[data-inbox-bulk-bar]")).toContainText(
+            "Withdraw 1 ask?",
+          );
+        }
+        expect(bulkCalls).toHaveLength(1);
+      });
+    }
+
     test(`safe checkbox target and pending snooze at ${vp.label} ${theme}`, async ({
       page,
     }) => {
@@ -789,3 +912,146 @@ test("keyboard shortcuts (j -> x -> e, j -> h) work outside inputs and ignore ty
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-inbox-shortcuts-popover]")).toBeHidden();
 });
+
+async function failedWithdrawalDuringMomentum(
+  page: Page,
+  rejectAt: "bottom" | "scrollend",
+) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let rejectPost = () => {};
+  const gate = new Promise<void>((resolve) => {
+    rejectPost = resolve;
+  });
+  await mockTriageEnv(page, gate, withdrawAsks(24), "error");
+  await page.goto("/inbox?mock=off");
+  const rows = page.locator("[data-inbox-row-checkbox]");
+  await expect(rows).toHaveCount(24);
+  await rows.nth(11).check();
+  await page.locator("[data-inbox-bulk-withdraw]").click();
+  await page.locator("[data-inbox-bulk-confirm]").click();
+  await expect(rows).toHaveCount(23);
+  await page.mouse.move(180, 420);
+
+  const gesture = await page.evaluateHandle(async () => {
+    await document.fonts.ready;
+    await new Promise<void>((resolve) => {
+      document.addEventListener("scrollend", () => resolve(), { once: true });
+      window.scrollTo({
+        top: document.documentElement.scrollHeight - innerHeight - 240,
+        behavior: "instant",
+      });
+    });
+    const bottomEnd = new Promise<void>((resolve) => {
+      const atBottom = () => {
+        if (scrollY + innerHeight < document.documentElement.scrollHeight - 1)
+          return;
+        document.removeEventListener("scrollend", atBottom);
+        resolve();
+      };
+      document.addEventListener("scrollend", atBottom);
+    });
+    const revealEnd = new Promise<number>((resolve) => {
+      const onEnd = () => {
+        const banner = document.querySelector('[data-withdrawal="error"]');
+        if (!banner) return;
+        document.removeEventListener("scrollend", onEnd);
+        resolve(banner.getBoundingClientRect().top);
+      };
+      document.addEventListener("scrollend", onEnd);
+    });
+    return { bottomEnd, revealEnd };
+  });
+  try {
+    if (rejectAt === "scrollend") {
+      // Control both legs of the gesture independently of OS wheel timing.
+      await page.evaluate(() =>
+        window.scrollBy({ top: 1600, behavior: "instant" }),
+      );
+      await gesture.evaluate((g) => g.bottomEnd);
+    } else {
+      // Native wheel race: reject as soon as we hit bottom, without waiting
+      // for an end event or suppressing any native momentum.
+      await page.mouse.wheel(0, 1600);
+      await page.waitForFunction(
+        () =>
+          window.scrollY + innerHeight >=
+          document.documentElement.scrollHeight - 1,
+      );
+    }
+  } finally {
+    rejectPost();
+  }
+  const retry = page.getByRole("button", { name: "Retry" });
+  const top = await gesture.evaluate((g) => g.revealEnd);
+  if (rejectAt === "scrollend") expect(top).toBeCloseTo(56, 0);
+  await expect(retry).toBeInViewport({ ratio: 1 });
+  return retry;
+}
+
+// Reproduce the compositor continuing the same gesture without another input.
+// Measure the second scrollend in capture, before the document can re-reveal.
+async function resumeMomentum(page: Page) {
+  const top = await page.locator('[data-withdrawal="error"]').evaluate(
+    (banner) =>
+      new Promise<number>((resolve) => {
+        window.addEventListener(
+          "scrollend",
+          () => resolve(banner.getBoundingClientRect().top),
+          { capture: true, once: true },
+        );
+        window.scrollBy({ top: 184, behavior: "instant" });
+      }),
+  );
+  expect(top).toBeCloseTo(-128, 0);
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`withdraw Retry survives two scrollend events during wheel momentum at 390px ${theme}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    const retry = await failedWithdrawalDuringMomentum(page, "scrollend");
+    await resumeMomentum(page);
+    await expect(retry).toBeInViewport({ ratio: 1 });
+  });
+
+  test(`withdraw Retry allows a fresh native wheel at 390px ${theme}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    const retry = await failedWithdrawalDuringMomentum(page, "bottom");
+    // Wait for the new wheel to finish, not just a transient offscreen frame.
+    const manual = await retry.evaluateHandle((button) => {
+      const end = new Promise<void>((resolve) => {
+        const onEnd = () => {
+          if (button.getBoundingClientRect().bottom >= 0) return;
+          document.removeEventListener("scrollend", onEnd);
+          resolve();
+        };
+        document.addEventListener("scrollend", onEnd);
+      });
+      return { end };
+    });
+    await page.mouse.wheel(0, 800);
+    await manual.evaluate((g) => g.end);
+    await expect(retry).not.toBeInViewport();
+  });
+}
+
+for (const input of ["touchstart", "pointerdown", "keydown"]) {
+  test(`new ${input} cancels the withdraw momentum reveal`, async ({
+    page,
+  }) => {
+    const retry = await failedWithdrawalDuringMomentum(page, "scrollend");
+    if (input === "keydown") await page.keyboard.press("Shift");
+    else if (input === "pointerdown") {
+      // Click the gutter so the pointer doesn't open or select a row.
+      await page.mouse.click(8, 420);
+    } else
+      await page.evaluate(() =>
+        document.dispatchEvent(new TouchEvent("touchstart", { bubbles: true })),
+      );
+    await resumeMomentum(page);
+    await expect(retry).not.toBeInViewport();
+  });
+}
