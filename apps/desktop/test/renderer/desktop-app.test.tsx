@@ -17,8 +17,9 @@ import { DesktopShell } from "../../src/renderer/DesktopShell.tsx";
 describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => {
   it("starts cleanly on Sign-In with an empty Workspace address input when no bridge is present", () => {
     render(<DesktopApp />);
-    expect(screen.getByText("Sign in to Open Artifacts")).toBeInTheDocument();
-    const input = screen.getByLabelText(/Workspace address/i);
+    expect(screen.getByText("Welcome to Open Artifacts")).toBeVisible();
+    fireEvent.click(screen.getByText("Sign in"));
+    const input = screen.getByLabelText(/Workspace name or website/i);
     expect(input).toHaveValue("");
     expect(
       screen.getByRole("button", { name: "Continue in browser" }),
@@ -182,9 +183,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
           screen.getByRole("button", { name: "Continue in browser" }),
         );
       });
-      expect(
-        screen.getByText("Waiting for sign-in in your browser..."),
-      ).toBeVisible();
+      expect(screen.getByText("Finish signing in")).toBeVisible();
       await act(async () => finishSignIn());
       // The flag resolves after app:status but before the first connector scan.
       localSyncEnabled = true;
@@ -238,8 +237,8 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
-
-    const input = screen.getByLabelText(/Workspace address/i);
+    fireEvent.click(screen.getByText("Sign in"));
+    const input = screen.getByLabelText(/Workspace name or website/i);
     fireEvent.change(input, {
       target: { value: "https://artifacts.internal.local" },
     });
@@ -252,48 +251,41 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     await waitFor(() => {
       expect(
-        screen.getByText(/Could not reach an Open Artifacts workspace at/),
+        screen.getByText(/We couldn’t reach this workspace/),
       ).toBeInTheDocument();
     });
-    expect(
-      screen.getByRole("button", { name: "Try again in browser" }),
-    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
 
     // Typing a hosted slug clears the error banner immediately and resolves to https://acme.open-artifacts.app.
-    fireEvent.change(screen.getByLabelText(/Workspace address/i), {
+    fireEvent.change(screen.getByLabelText(/Workspace name or website/i), {
       target: { value: "acme" },
     });
     expect(
-      screen.queryByText(/Could not reach an Open Artifacts workspace at/),
+      screen.queryByText(/We couldn’t reach this workspace/),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByText("https://acme.open-artifacts.app"),
+      screen.getByText("You’ll sign in at acme.open-artifacts.app."),
     ).toBeInTheDocument();
 
     // Click Continue -> enters waiting -> click Cancel -> enters cancelled and ignores stale rejection.
     fireEvent.click(
       screen.getByRole("button", { name: "Continue in browser" }),
     );
-    expect(
-      screen.getByText(/Waiting for sign-in in your browser/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Finish signing in/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(cancelSignIn).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("status")).toHaveTextContent(
-      /Browser sign-in was cancelled or timed out/,
-    );
+    expect(screen.getByText("Sign-in cancelled")).toBeVisible();
 
     // Rejecting the cancelled first IPC promise must NOT overwrite the cancelled state with an error banner.
     rejectPending(new Error("ECONNREFUSED"));
     await Promise.resolve();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      /Browser sign-in was cancelled or timed out/,
-    );
+    expect(screen.getByText("Sign-in cancelled")).toBeVisible();
     expect(
-      screen.queryByText(/Could not reach an Open Artifacts workspace at/),
+      screen.queryByText(/We couldn’t reach this workspace/),
     ).not.toBeInTheDocument();
 
-    // Timeout error from main process transitions cleanly to the cancelled status banner.
+    // Retry returns to the saved name before the next browser attempt.
+    fireEvent.click(screen.getByText("Try again"));
     fireEvent.click(
       screen.getByRole("button", { name: "Continue in browser" }),
     );
@@ -301,9 +293,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       "https://acme.open-artifacts.app",
     );
     await waitFor(() => {
-      expect(screen.getByRole("status")).toHaveTextContent(
-        /Browser sign-in was cancelled or timed out/,
-      );
+      expect(screen.getByText("Sign-in cancelled")).toBeVisible();
     });
   });
 
@@ -575,7 +565,8 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
-    fireEvent.change(screen.getByLabelText(/Workspace address/i), {
+    fireEvent.click(screen.getByText("Sign in"));
+    fireEvent.change(screen.getByLabelText(/Workspace name or website/i), {
       target: { value: "acme" },
     });
     fireEvent.click(
@@ -683,7 +674,8 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     const { container, unmount } = render(<DesktopApp bridge={bridge} />);
     await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
-    fireEvent.change(screen.getByLabelText(/Workspace address/i), {
+    fireEvent.click(screen.getByText("Sign in"));
+    fireEvent.change(screen.getByLabelText(/Workspace name or website/i), {
       target: { value: "acme" },
     });
     fireEvent.click(
@@ -896,12 +888,12 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByLabelText(/Workspace address/i)).toHaveValue(
+      expect(screen.getByLabelText(/Workspace name or website/i)).toHaveValue(
         "artifacts.example.com",
       );
     });
     expect(
-      screen.getByText("https://artifacts.example.com"),
+      screen.getByText("You’ll sign in at artifacts.example.com."),
     ).toBeInTheDocument();
 
     fireEvent.click(
@@ -933,11 +925,12 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByLabelText(/Workspace address/i)).toHaveValue("acme");
+      expect(screen.getByLabelText(/Workspace name or website/i)).toHaveValue(
+        "acme",
+      );
     });
     expect(
-      screen.getByText("https://acme.open-artifacts.app"),
+      screen.getByText("You’ll sign in at acme.open-artifacts.app."),
     ).toBeInTheDocument();
-    expect(screen.getByText("Hosted workspace")).toBeInTheDocument();
   });
 });
