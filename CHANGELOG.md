@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.502.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.3...v0.502.0) (2026-12-14)
+
+
+### Features
+
+* **desktop:** start with workspace creation and return directly to AI setup ([#4820](https://github.com/open-artifacts-ai/open-artifacts/issues/4820)) ([72c7bc3](https://github.com/open-artifacts-ai/open-artifacts/commit/72c7bc3c651aebad4b8d0d8630d9216376f92d78))
+
+
+### Bug Fixes
+
+* **inbox:** remove web and desktop swipe-to-snooze and its flag ([#4797](https://github.com/open-artifacts-ai/open-artifacts/issues/4797)) ([c05f52f](https://github.com/open-artifacts-ai/open-artifacts/commit/c05f52f0aee6405b9ffbb7627af7fca078bcf121))
+
+## [0.501.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.2...v0.501.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* **desktop:** refresh the macOS Dock icon and verify packaged artwork on upgrade ([#4783](https://github.com/open-artifacts-ai/open-artifacts/issues/4783)) ([1e07247](https://github.com/open-artifacts-ai/open-artifacts/commit/1e07247f798ab71950fc0c7676d46035e198597c))
+
+## [0.501.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.1...v0.501.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **dashboard:** remove unapproved top-bar PlanChip ([#4811](https://github.com/open-artifacts-ai/open-artifacts/issues/4811)) ([7b8cf27](https://github.com/open-artifacts-ai/open-artifacts/commit/7b8cf277a8c72bcf61681551efb32b4b795e2407))
+
 ## [0.501.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.0...v0.501.1) (2026-12-14)
 
 

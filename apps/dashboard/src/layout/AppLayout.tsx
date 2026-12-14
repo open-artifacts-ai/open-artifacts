@@ -110,7 +110,6 @@ import {
 import { DisplayNamePrompt } from "./DisplayNamePrompt";
 import { GuestSharesBanner } from "./GuestSharesBanner";
 import { PlanBanner } from "./PlanBanner";
-import { PlanChip } from "./PlanChip";
 import { QuotaBanner } from "./QuotaBanner";
 import { SyncBanner, SyncDot, syncDot } from "./SyncBanner";
 import { useNavigationShortcuts } from "./shortcuts";
@@ -1058,7 +1057,6 @@ function TopBar({ me }: { me: Me | null }) {
           alignItems: "center",
         }}
       >
-        <PlanChip me={me} />
         <OpenInApp />
         <ForYouBell />
         <DropdownMenu>

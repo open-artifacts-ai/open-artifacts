@@ -748,17 +748,20 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       .startSignIn(origin)
       .then(() => {
         if (signInAttemptRef.current !== attemptId) return;
-        setWorkspaceOrigin(origin);
         setConnectorOutcomes({});
         setSelectedFolderId(undefined);
         setSignInWaitingOrigin(null);
-        setSignInMode("input");
-        return refreshState("onboarding");
+        setSignInMode("opening");
+        return refreshState("onboarding").finally(() => {
+          if (signInAttemptRef.current === attemptId) setSignInMode("input");
+        });
       })
       .catch((err: unknown) => {
         if (signInAttemptRef.current !== attemptId) return;
         const msg = err instanceof Error ? err.message : String(err ?? "");
-        if (/\b(cancelled|canceled|timeout|timed out)\b/i.test(msg)) {
+        if (/\bexpired\b/i.test(msg)) {
+          setSignInMode("expired");
+        } else if (/\b(cancelled|canceled|timeout|timed out)\b/i.test(msg)) {
           setSignInMode("cancelled");
           setSignInError(null);
         } else {
@@ -1119,7 +1122,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
                 ? (signInError ?? "Sign-in failed. Try again.")
                 : signInMode === "cancelled"
                   ? "Sign-in cancelled."
-                  : null
+                  : signInMode === "expired"
+                    ? "This link has expired. Sign in again."
+                    : null
             }
             onSwitch={openSwitch}
             onCancel={cancelSwitch}
