@@ -65,6 +65,7 @@ import { contentPath, uploadQuery } from "./authz/foreign.ts";
 import {
   type Cred,
   contentUnlisted,
+  hiddenToolAnswer,
   ORG_SURFACES,
   ORG_WRITES,
   type OrgTarget,
@@ -509,8 +510,9 @@ const BUS_OFF_ROUTES = new Set([
   "PUT /api/v1/bus/reach",
   "DELETE /api/v1/bus/reach/:id",
 ]);
-/** A surface this world doesn't offer: a bus tool while the bus is off, or a stream surface while artifacts.streams is off. */
+/** Skip ordinary policy cases for unavailable features. Hidden tools are probed separately. */
 const notOffered = (s: Surface) =>
+  (HOSTED_RUN && s.offeredTool?.startsWith("github_")) ||
   (BUS_OFF && BUS_TOOL_SURFACES.has(s.name)) ||
   (STREAMS_OFF && STREAM_SURFACES.has(s.name)) ||
   (MEMORY_OFF && MEMORY_SURFACES.has(s.name));
@@ -684,6 +686,23 @@ describe("instance routes", () => {
       SLOW,
     );
   });
+});
+
+describe.runIf(HOSTED_RUN)("GitHub MCP tools on hosted", () => {
+  it.each(
+    SURFACES.flatMap((s) =>
+      s.offeredTool?.startsWith("github_") ? [s.offeredTool] : [],
+    ),
+  )(
+    "%s is unavailable to every caller",
+    async (name) => {
+      for (const who of CALLERS)
+        expect(await hiddenToolAnswer(io, BASE, w.creds[who], name), who).toBe(
+          "unknown_tool",
+        );
+    },
+    SLOW,
+  );
 });
 
 // The bus tool, while the bus is off: never allowed. A caller MCP admits

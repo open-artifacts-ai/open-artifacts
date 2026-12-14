@@ -32,6 +32,7 @@ import {
   type ReplacesRef,
   type CommentThread as Thread,
   type ThreadAgent,
+  type WorkerPlanEnv,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import {
@@ -376,7 +377,7 @@ export type CheckedAnchor = { anchor: Anchor; version: number };
  * (#1735). Other formats get the schema check only.
  */
 export async function checkAnchor(
-  env: Pick<Env, "DB" | "FILES" | "PLAN">,
+  env: Pick<Env, "DB" | "FILES"> & WorkerPlanEnv,
   a: Pick<ArtifactRow, "id" | "format" | "currentVersion">,
   raw: unknown,
   /** Runs before the version's file is read: the caller's rate limit, so a refused quote still counts. */

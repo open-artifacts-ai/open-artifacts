@@ -65,9 +65,8 @@ export type Surface = {
    */
   mutates?: "data" | "access";
   /**
-   * An MCP tool the install offers only conditionally (edit_doc, with docs
-   * on). scripts/authz-probe.ts runs the surface only where tools/list shows
-   * it; the local matrix opens the switch, so it always runs there.
+   * An MCP tool offered only when the instance supports it. The live probe
+   * checks that hidden tools are also uncallable.
    */
   offeredTool?: string;
   probe(
@@ -597,7 +596,9 @@ const mcp = (
   action: SurfaceAction,
   probe: Surface["probe"],
   mutates?: Surface["mutates"],
-  offeredTool?: string,
+  offeredTool: string | undefined = name.startsWith("github_")
+    ? name
+    : undefined,
 ): Surface => ({
   ...(offeredTool ? { offeredTool } : {}),
   name: `mcp ${name}`,

@@ -13,7 +13,6 @@ import {
   callWorker,
   connect,
   E,
-  GITHUB_TOOLS,
   SPACES_TOOLS,
   TOOLS,
 } from "./mcp-helpers.js";
@@ -78,7 +77,7 @@ describe("MCP surface is vendor-neutral", () => {
       });
       const { tools } = await c.listTools();
       expect(tools.map(({ name }) => name).sort()).toEqual(
-        [...names, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
+        [...names, ...BUS_TOOLS].sort(),
       );
       for (const t of tools) expect(JSON.stringify(t)).not.toMatch(VENDOR);
       const instructions = c.getInstructions() ?? "";
