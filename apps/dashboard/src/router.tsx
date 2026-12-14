@@ -64,8 +64,6 @@ import { Notifications } from "./settings/Notifications";
 import { Plan } from "./settings/Plan";
 import { Profile } from "./settings/Profile";
 import { Gate, SettingsLayout } from "./settings/SettingsLayout";
-import { canAdminSpaces } from "./settings/spaces/access";
-import { Spaces } from "./settings/spaces/Spaces";
 import { Usage } from "./settings/Usage";
 import { Trash } from "./trash/Trash";
 import { Diff } from "./viewer/Diff";
@@ -521,26 +519,6 @@ const gated = (
       </Gate>
     ),
   });
-/** Hosted only; org admins and members who manage a space. Guests go to /shared. */
-function SpacesRoute() {
-  const state = useMe();
-  if (state.status !== "authed") return null;
-  const role = state.me.user.role;
-  const ok = canAdminSpaces(state.me);
-  return (
-    <Gate
-      allow={ok ? [role] : []}
-      redirects={{
-        guest: "/shared",
-        member: "/settings/connections",
-        owner: "/settings/connections",
-        admin: "/settings/connections",
-      }}
-    >
-      <Spaces />
-    </Gate>
-  );
-}
 /** Revoke-only with nothing to revoke: no Connections page, so Profile, the first tab. */
 function ConnectionsRoute() {
   const none = useNoAgentsPage();
@@ -702,7 +680,9 @@ const routeTree = root.addChildren([
     createRoute({
       getParentRoute: () => settings,
       path: "/settings/spaces",
-      component: SpacesRoute,
+      beforeLoad: () => {
+        throw redirect({ to: "/", replace: true, search: {} } as never);
+      },
     }),
     gated("/settings/directory", ADMINS, "/settings/connections", Directory),
     createRoute({

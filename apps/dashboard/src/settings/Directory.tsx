@@ -502,8 +502,8 @@ function StatusHeader({
           </p>
         )}
         <p>
-          Connect your Google Workspace so space access follows your Google
-          groups.
+          Connect your Google Workspace so shared folder access follows your
+          Google groups.
         </p>
         <p className={muted}>
           Read-only access to your users, groups, domains and admin activity
@@ -522,11 +522,11 @@ function StatusHeader({
         <p>
           {sync.lastSuccessAt ? (
             <>
-              Space memberships were kept as of <At iso={sync.lastSuccessAt} />{" "}
-              and are managed manually.
+              Shared folder memberships were kept as of{" "}
+              <At iso={sync.lastSuccessAt} /> and are managed manually.
             </>
           ) : (
-            "Space memberships are managed manually."
+            "Shared folder memberships are managed manually."
           )}
         </p>
         <UpgradeLine />
@@ -880,7 +880,7 @@ function HeldRow({
                 : `Google no longer lists ${h.wouldRemove} of the ${h.members} people in ${h.email}.`}{" "}
               {restricted
                 ? `Applying this lifts the restriction for ${people(h.wouldRemove)}.`
-                : `Applying this takes away what ${h.name} gives them in spaces, within a minute. Their artifacts stay where they are.`}
+                : `Applying this takes away what ${h.name} gives them in shared folders, within a minute. Their artifacts stay where they are.`}
             </p>
             <p>
               If this looks wrong, fix the group in Google Admin and leave it
@@ -964,7 +964,7 @@ function RestrictedRow({ g }: { g: RestrictedGroup }) {
               {g.memberCount === null
                 ? "Its members get"
                 : `${people(g.memberCount)} ${g.memberCount === 1 ? "gets" : "get"}`}{" "}
-              back the roles their spaces and groups give them. Anyone
+              back the roles their shared folders and groups give them. Anyone
               restricted manually stays restricted.
             </p>
           }

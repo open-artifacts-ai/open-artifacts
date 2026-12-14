@@ -364,6 +364,7 @@ export function UploadDialog({
         )}
         {spaces && (
           <SpacePicker
+            label="Top-level folder"
             value={space}
             onChange={onSpaceChange}
             disabled={busy}

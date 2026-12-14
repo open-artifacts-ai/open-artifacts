@@ -35,7 +35,7 @@ import { svg } from "../viewer/SlowNotice";
 
 /** RetryIcon, turning the other way. */
 const RestoreIcon = svg("M3 3.5v3h3M3 6.5A5 5 0 1 1 2.6 10");
-// Radix items can't hold "", so "All spaces" travels as a sentinel.
+// Radix items can't hold "", so "All folders" travels as a sentinel.
 const ALL = "__all";
 const DAY = 86_400_000;
 /** The countdown turns to the warning color at this many days or fewer. */
@@ -264,13 +264,13 @@ export function Trash() {
     .filter((s) => s.kind === "shared" && s.myRole === "manager")
     .sort((a, b) => a.name.localeCompare(b.name));
   const options = [
-    { value: ALL, label: "All spaces" },
+    { value: ALL, label: "All folders" },
     ...(personalSpaceId ? [{ value: personalSpaceId, label: "Personal" }] : []),
     ...managed.map((s) => ({ value: s.id, label: s.name })),
   ];
   // A spaceId from a link that isn't listed still reads as itself.
   if (spaceId && !options.some((o) => o.value === spaceId))
-    options.push({ value: spaceId, label: "This space" });
+    options.push({ value: spaceId, label: "This shared folder" });
 
   const onRestore = (item: TrashItem) => {
     mark(item.id, true);
@@ -337,7 +337,7 @@ export function Trash() {
         <h1 className={H1}>Trash</h1>
         <p className="mt-[2px] mb-0 text-[length:var(--oa-text-sm)] text-muted-foreground">
           {spacesOn
-            ? "Your deleted artifacts, and those in spaces you manage. Each is deleted for good 30 days after it was deleted."
+            ? "Your deleted artifacts, and those in shared folders you manage. Each is deleted for good 30 days after it was deleted."
             : "Your deleted artifacts. Each is deleted for good 30 days after it was deleted."}
         </p>
       </div>
@@ -353,7 +353,7 @@ export function Trash() {
             }
           >
             <SelectTrigger
-              aria-label="Space"
+              aria-label="Folder"
               size="sm"
               className="min-w-[140px] text-[length:var(--oa-text-sm)]"
             >

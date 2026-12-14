@@ -97,12 +97,14 @@ A builder's PR for UI names the design of record for what it changes and lists e
   ship tests covering both flag-off and flag-on behavior. Staging/dev flag
   toggles are autonomous; production flag flips require Leo's explicit pick on
   an ask card (Leo's directive of 2026-12-05).
-- **Feature Flag Runbook (standing rule, 2026-12-11).** Whenever any new
+- **Feature Flag Runbook (standing rule, 2026-12-11; dogfood host updated to `hq.open-artifacts.app` 2026-12-14).** Whenever any new
   feature ships behind a Quonfig flag, immediately: (1) create the flag in
-  Quonfig (default `false`), (2) enable it on `artifacts.leourbina.com` only
-  (`install.host` in `["artifacts.leourbina.com"]` -> `true`), and (3) add it
-  to the Flagged Features tracker (`pCjSJZKaRbqxkPqe`) with an Ask card for
-  testing and rollout sign-off. (4) Whenever any flag flips ON globally in
+  Quonfig (default `false`), (2) enable it on `hq.open-artifacts.app` and
+  `artifacts.leourbina.com` (`install.host` in `["hq.open-artifacts.app", "artifacts.leourbina.com"]` -> `true`), and (3) add it
+  to the Flagged Features tracker on `hq.open-artifacts.app` (`9sjRjcLewkcsCsnD`) with an Ask card for
+  testing and rollout sign-off.
+- **Publish Open Artifacts work to `hq.open-artifacts.app` (repo override, 2026-12-14).** For all work in `open-artifacts` and `open-artifacts-cloud` (specs, plans, proofs, reviews, Ask cards, trackers, and OA project memories), publish to `hq.open-artifacts.app` (this repo is mapped to `hq` via `oa-bus use hq`) so we dogfood our hosted product daily. Global `~/.claude/CLAUDE.md` and `~/.gemini/GEMINI.md` remain pointed at `artifacts.leourbina.com` for personal/non-OA projects.
+- **Verify UI changes in both hosted (`HOSTED=1`) and self-hosted modes.** Whenever a PR changes dashboard/desktop UI or server flags/capabilities that affect UI, test and compare both hosted (`HOSTED=1`) and self-hosted modes so hosted workspaces never drift from self-hosted. (4) Whenever any flag flips ON globally in
   production, immediately file a cleanup issue due seven days after the flip
   (`flip_date + 7 days`) to remove the flag guard from the code and retire
   the flag in Quonfig.

@@ -113,7 +113,7 @@ it("an admin restricts Bob manually: confirm, then PUT, then the badge", async (
   const d = screen.getByRole("alertdialog");
   expect(d).toHaveTextContent("Restrict Bob Builder?");
   expect(d).toHaveTextContent(
-    "Bob will only be able to view, in every space and in their personal space. They can't publish, edit, share or write live data, from the app or any AI agent. Their artifacts stay where they are.",
+    "Bob will only be able to view, in shared folders and in My Artifacts. They can't publish, edit, share or write live data, from the app or any AI agent. Their artifacts stay where they are.",
   );
   fireEvent.click(within(d).getByRole("button", { name: "Restrict" }));
   await waitFor(() =>
@@ -186,7 +186,7 @@ it("lifting a manual-only restriction says they get their roles back", async () 
   );
   await choose("Bob Builder", "Lift manual restriction…");
   expect(screen.getByRole("alertdialog")).toHaveTextContent(
-    "Bob gets back the roles their spaces and groups give them.",
+    "Bob gets back the roles their shared folders and groups give them.",
   );
 });
 

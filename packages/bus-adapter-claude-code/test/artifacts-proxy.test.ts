@@ -86,6 +86,40 @@ describe("ArtifactsMcpProxy (#3995)", () => {
     );
   });
 
+  it.each([
+    ["claude-code", "Claude Code"],
+    ["codex", "codex-mcp-client"],
+    ["cursor", "cursor-vscode"],
+    ["vscode", "Visual Studio Code"],
+    ["antigravity", "Google Antigravity"],
+  ] as const)(
+    "only tags the configured %s peer after initialization",
+    async (desktopClient, name) => {
+      const seen: string[] = [];
+      const desktopAttempt = crypto.randomUUID();
+      const proxy = new ArtifactsMcpProxy({
+        instance: "https://artifacts.example.com",
+        desktopClient,
+        desktopAttempt,
+        tokens: new SingleFlightTokenStore({
+          getToken: () => "oa_machine_11111111111111111111111111111111",
+        }),
+        fetch: async (input, init) => {
+          expect(new URL(String(input)).searchParams.get("oa_setup")).toBe(
+            desktopAttempt,
+          );
+          seen.push(JSON.parse(String(init?.body)).params.clientInfo.name);
+          return jsonRpcResponse({});
+        },
+      });
+      await proxy.desktopInitialized("claude-ai");
+      await proxy.desktopInitialized(undefined);
+      expect(seen).toEqual([]);
+      await proxy.desktopInitialized(name);
+      expect(seen).toEqual([desktopClient]);
+    },
+  );
+
   it("handles concurrent proxy calls from multiple sessions without invalidating tokens", async () => {
     const seenCalls: Array<{
       method: string;

@@ -288,3 +288,22 @@ describe("check-landing-dist", () => {
     expect(lines.length).toBeLessThanOrEqual(22);
   });
 });
+
+it("checks both v10 browser links and probes the same URL as Get started", () => {
+  const url = "https://app.example.com/sign-up";
+  const page = (closer: string) =>
+    `<html data-landing="v10"><head><meta charset="utf-8"></head><body>
+      <a href="#get">Get started</a><a href="${url}">Get started</a>
+      <a href="${url}">Open in your browser</a>${closer}</body></html>`;
+  put("index.html", page(`<a href="${url}">Open in your browser</a>`));
+  expect(run(dir).code).toBe(0);
+  expect(signupUrlInDist(dir)).toBe(url);
+  for (const bad of [
+    "",
+    '<a href="/pricing">Open in your browser</a>',
+    '<a href="https://elsewhere.example/">Open in your browser</a>',
+  ]) {
+    put("index.html", page(bad));
+    expect(run(dir).code).toBe(1);
+  }
+});

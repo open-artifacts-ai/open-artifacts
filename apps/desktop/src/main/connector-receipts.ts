@@ -2,6 +2,27 @@ import type { ConnectorId } from "@oa/desktop-core";
 import type { DetectedConnector } from "./connector-executor.ts";
 import type { DesktopRuntime } from "./desktop-runtime.ts";
 
+// A failed registration used to leave a marker in the file that the
+// server could never verify. Only write it after the server echoes it.
+export function registeredAttempt(
+  raw: unknown,
+  origin: string,
+  id: ConnectorId,
+  attempt: string,
+) {
+  return (
+    !!raw &&
+    typeof raw === "object" &&
+    "origin" in raw &&
+    raw.origin === origin &&
+    "connections" in raw &&
+    Array.isArray(raw.connections) &&
+    raw.connections.some(
+      (r) => r?.client === id && r.attempt === attempt && r.state === "added",
+    )
+  );
+}
+
 // Only main sees attempt ids. Treat the response as untrusted and never
 // promote a row on the strength of the local config or a different receipt.
 export function receiptStatus(
@@ -50,8 +71,12 @@ export class ConnectorReceipts {
     this.key = "";
     this.result = undefined;
   }
-  missing(origin: string, id: ConnectorId, attempt: string) {
-    const value = this.result;
+  missing(
+    origin: string,
+    id: ConnectorId,
+    attempt: string,
+    value = this.result,
+  ) {
     return (
       !!value &&
       typeof value === "object" &&
@@ -71,7 +96,11 @@ export class ConnectorReceipts {
   ) {
     const session = runtime.connectorSession();
     const active = rows.filter((row) => row.attempt);
-    const key = JSON.stringify([session, origin, active.map((r) => r.attempt)]);
+    const key = JSON.stringify([
+      session,
+      origin,
+      active.map((r) => [r.id, r.attempt]),
+    ]);
     if (this.key !== key) {
       this.reset();
       if (session !== null && active.length) {
@@ -94,7 +123,12 @@ export class ConnectorReceipts {
             return;
           const states = (value: unknown) =>
             active.map(
-              (r) => r.attempt && receiptStatus(value, origin, r.id, r.attempt),
+              (r) =>
+                r.attempt &&
+                (receiptStatus(value, origin, r.id, r.attempt) ??
+                  (value && this.missing(origin, r.id, r.attempt, value)
+                    ? "missing"
+                    : undefined)),
             );
           const next = states(result);
           const previous = states(this.result);
@@ -115,10 +149,13 @@ export class ConnectorReceipts {
         void poll();
       }
     }
-    return rows.map(({ attempt, ...row }) => ({
+    return rows.map(({ attempt, desktopManaged: _managed, ...row }) => ({
       ...row,
       status: attempt
-        ? (receiptStatus(this.result, origin, row.id, attempt) ?? row.status)
+        ? (receiptStatus(this.result, origin, row.id, attempt) ??
+          (this.missing(origin, row.id, attempt)
+            ? ("settings_added" as const)
+            : row.status))
         : row.status,
     }));
   }

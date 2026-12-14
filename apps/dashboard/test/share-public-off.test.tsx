@@ -53,7 +53,7 @@ const open = (overrides: HttpHandler[] = []) => {
 };
 const group = () => screen.findByRole("radiogroup", { name: "General access" });
 const REASON =
-  "Sharing by link is off for Exec. A space manager can turn it on.";
+  "Sharing by link is off for Exec. A folder manager can turn it on.";
 
 // Radix Select needs these in jsdom.
 Element.prototype.hasPointerCapture ??= () => false;
@@ -102,7 +102,7 @@ it("no space (self-hosted): the Share panel is unchanged", async () => {
   expect(
     within(g).getByRole("radio", { name: "Anyone with the link" }),
   ).toBeEnabled();
-  expect(screen.queryByText(/A space manager can turn it on\./)).toBeNull();
+  expect(screen.queryByText(/A folder manager can turn it on\./)).toBeNull();
 });
 
 it("a public-on space: Public is available and no reason shows", async () => {
@@ -113,7 +113,7 @@ it("a public-on space: Public is available and no reason shows", async () => {
   expect(
     within(g).getByRole("radio", { name: "Anyone with the link" }),
   ).toBeEnabled();
-  expect(screen.queryByText(/A space manager can turn it on\./)).toBeNull();
+  expect(screen.queryByText(/A folder manager can turn it on\./)).toBeNull();
 });
 
 it("a 403 public_links_off from a stale tab shows the copy and keeps the old visibility", async () => {
@@ -132,7 +132,7 @@ it("a 403 public_links_off from a stale tab shows the copy and keeps the old vis
   );
   fireEvent.click(screen.getByRole("button", { name: "Save visibility" }));
   await findVisibleToast(
-    "Sharing by link is off for this space. A space manager can turn it on.",
+    "Sharing by link is off for this shared folder. A folder manager can turn it on.",
   );
   expect(screen.queryByText("server text")).toBeNull();
   await waitFor(() =>
