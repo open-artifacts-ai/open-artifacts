@@ -382,10 +382,21 @@ function startCli(home: string) {
   );
 }
 
-async function connectedCli(root: string) {
+async function connectedCli(root: string, pid: number | undefined) {
+  if (!pid) throw new Error("The shared CLI daemon did not start.");
   await expect
-    .poll(async () => (await probeWorkspaceDaemon(root).catch(() => null))?.hub)
-    .toBe("connected");
+    .poll(
+      () =>
+        probeWorkspaceDaemon(root).catch((error: unknown) => {
+          if (error instanceof Error && error.name === "DaemonSilentError")
+            return null;
+          throw error;
+        }),
+      {
+        timeout: 30000,
+      },
+    )
+    .toMatchObject({ hub: "connected", pid });
 }
 
 async function closeCli(shared?: ChildProcess) {
@@ -441,7 +452,7 @@ for (const existing of [false, true]) {
         put(main, primary);
         if (existing) {
           shared = startCli(home);
-          await connectedCli(root);
+          await connectedCli(root, shared.pid);
         }
         const clients = ["claude-code", "cursor", "vscode"] as const;
         const section = (id: string) =>
@@ -954,7 +965,7 @@ test("a real CLI-enrolled daemon stays running through all eight setups and sign
     });
     put(path, original);
     shared = startCli(home);
-    await connectedCli(root);
+    await connectedCli(root, shared.pid);
     const apps = CONNECTOR_REGISTRY.filter((app) => app.supportsOneClick);
     expect(apps).toHaveLength(8);
     const old = {
@@ -1098,9 +1109,7 @@ test("a real CLI-enrolled daemon stays running through all eight setups and sign
       desktop.chrome.getByText("Welcome to Open Artifacts"),
     ).toBeVisible();
     expect(readFileSync(path, "utf8") === original).toBe(true);
-    await expect
-      .poll(() => probeWorkspaceDaemon(root), { timeout: 30000 })
-      .toMatchObject({ pid: shared.pid, hub: "connected" });
+    await connectedCli(root, shared.pid);
     expect(existsSync(join(root, "revoked"))).toBe(false);
   } finally {
     await closeCli(shared);

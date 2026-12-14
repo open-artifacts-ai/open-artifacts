@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { DaemonSilentError } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { machineSlot, saveMachine } from "../src/main/bus-profile.ts";
 import {
@@ -110,6 +111,7 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
       expect(await start()).toBe("error");
       inspect.mockResolvedValueOnce({ ...reply, machine_id: "C".repeat(16) });
       expect(await start()).toBe("error");
+      inspect.mockRejectedValueOnce(new DaemonSilentError("busy pipe"));
       expect(await start()).toBe("running");
       expect(bus.getStatus()).toMatchObject({ pid: 89, hubConnected: true });
       expect(JSON.stringify(bus.getStatus())).not.toContain("oa_machine");
@@ -142,7 +144,12 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     }
   });
 
-  it.each(["unavailable", "stopped before probe", "stopped during probe"])(
+  it.each([
+    "unavailable",
+    "persistent silence",
+    "stopped before probe",
+    "stopped during probe",
+  ])(
     "leaves an owned helper retryable after %s without polling a stopped child",
     async (failure) => {
       vi.useFakeTimers();
@@ -183,8 +190,20 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
         bus.start(machine.hub, machine);
         await vi.advanceTimersByTimeAsync(0);
         expect(bus.getStatus().state).toBe("running");
+        inspect.mockRejectedValueOnce(new DaemonSilentError("busy pipe"));
+        await bus.recheck?.();
+        expect(bus.getStatus()).toMatchObject({
+          state: "running",
+          hubConnected: true,
+          pid: 101,
+        });
+        expect(supervisor.stop).not.toHaveBeenCalled();
+        inspect.mockClear();
         if (failure === "unavailable")
           inspect.mockRejectedValueOnce(new Error("lost IPC"));
+        else if (failure === "persistent silence")
+          for (let i = 0; i < 3; i++)
+            inspect.mockRejectedValueOnce(new DaemonSilentError("stalled"));
         else if (failure === "stopped before probe") running = false;
         else
           inspect.mockImplementationOnce(async () => {
@@ -193,8 +212,12 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
           });
         await bus.recheck?.();
         expect(bus.getStatus().state).toBe(
-          failure === "unavailable" ? "error" : "stopped",
+          failure === "unavailable" || failure === "persistent silence"
+            ? "error"
+            : "stopped",
         );
+        if (failure === "persistent silence")
+          expect(inspect).toHaveBeenCalledTimes(3);
         expect(running).toBe(false);
         inspect.mockClear();
         await bus.recheck?.();

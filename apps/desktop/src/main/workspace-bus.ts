@@ -6,6 +6,7 @@ import {
   socketDirProblem,
 } from "@oa/bus-adapter-claude-code";
 import {
+  DaemonSilentError,
   daemonStatus,
   readPipeSecret,
   verifyPipeStatusProof,
@@ -99,7 +100,9 @@ export async function probeWorkspaceDaemon(
       path,
       attachInstance,
       nonce,
-      timeoutMs: 1500,
+      // Cold Windows named pipes and the first roster refresh can exceed the
+      // Unix status budget. No connector or stdio probe waits on this call.
+      timeoutMs: process.platform === "win32" ? 5000 : 1500,
     });
     if (secret && !verifyPipeStatusProof(secret, nonce, reply.proof))
       throw new Error("Unverified bus");
@@ -269,10 +272,29 @@ export function createWorkspaceBus(
       set({ ...current, hubConnected: false });
       return true;
     }
+    // A listener accepted the request. A delayed response must not start a
+    // competing daemon or kill a healthy one while its hub is reconnecting.
+    // Retry with fresh status challenges. Never retry a failed identity check.
+    async function readStatus(name?: string) {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await inspect(home, name);
+        } catch (error) {
+          if (
+            !(error instanceof DaemonSilentError) ||
+            attempt >= 2 ||
+            id !== generation ||
+            !matches()
+          )
+            throw error;
+          set({ ...status, state: "starting", hubConnected: false });
+        }
+      }
+    }
     async function check() {
       if (id !== generation || childStopped()) return;
       if (!matches()) throw new Error("Enrollment changed");
-      const reply = await inspect(home, expected.name);
+      const reply = await readStatus(expected.name);
       if (id !== generation || childStopped()) return;
       const current = processBus.getStatus();
       if (
@@ -330,7 +352,7 @@ export function createWorkspaceBus(
     async function begin() {
       await stopping;
       if (id !== generation) return;
-      const live = await inspect(home);
+      const live = await readStatus();
       if (id !== generation) return;
       if (!matches()) throw new Error("Enrollment changed");
       if (live) {
