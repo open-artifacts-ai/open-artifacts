@@ -108,6 +108,7 @@ import { PlanBanner } from "./PlanBanner";
 import { PlanChip } from "./PlanChip";
 import { QuotaBanner } from "./QuotaBanner";
 import { SyncBanner, SyncDot, syncDot } from "./SyncBanner";
+import { useNavigationShortcuts } from "./shortcuts";
 import { Toaster, toast } from "./toast";
 import { UpdateBanner } from "./UpdateBanner";
 import { UpdateChip, UpdateDot } from "./UpdateChip";
@@ -198,6 +199,11 @@ function Layout() {
   }, [anonymous, dead, redirect, loc.pathname, loc.searchStr]);
 
   const navigate = useNavigate();
+  useNavigationShortcuts(
+    !embed && state.status === "authed" && state.me.user.role !== "guest",
+    state.status === "authed" && canUseBus(state.me),
+    navigate,
+  );
   const guestHome =
     state.status === "authed" &&
     state.me.user.role === "guest" &&

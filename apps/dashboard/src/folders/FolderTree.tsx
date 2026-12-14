@@ -287,7 +287,7 @@ function FolderBranch({
       openFolderMenu(anchorFromElement(e.currentTarget), e.currentTarget);
       return;
     }
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!ctx.shortcutsEnabled || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "F2" && can.rename) {
       e.preventDefault();
       dnd.openRailFolderDialog({ kind: "rename", folder });
