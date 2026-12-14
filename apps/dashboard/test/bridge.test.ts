@@ -1704,6 +1704,7 @@ describe("the frame can't change the bridge's artifact", () => {
         "setCommentsMode",
         "setInlineEditMode",
         "setInlineEditRemoteFocus",
+        "setShortcuts",
         "setTheme",
         "slide",
       ].sort(),
@@ -1886,6 +1887,7 @@ it("relays a frame's Cmd/Ctrl+K as palette.open only from the active sandboxed l
     theme: "light",
     onPdfText: vi.fn(),
     onThumb: vi.fn(),
+    shortcutsEnabled: true,
     onPaletteOpen,
   });
   live.push(bridge);
@@ -1898,4 +1900,43 @@ it("relays a frame's Cmd/Ctrl+K as palette.open only from the active sandboxed l
   expect(onPaletteOpen).not.toHaveBeenCalled();
   send(open);
   expect(onPaletteOpen).toHaveBeenCalledOnce();
+});
+
+it("accepts only opted-in navigation keys from the current sandboxed load", () => {
+  const onNavigationChord = vi.fn();
+  const bridge = createBridge({
+    iframe,
+    url: URL_,
+    artifact: ART,
+    version: 1,
+    viewer: VIEWER,
+    theme: "light",
+    onPdfText: vi.fn(),
+    onThumb: vi.fn(),
+    onNavigationChord,
+  });
+  live.push(bridge);
+  const chord = { oa: 1, type: "shortcuts.navigate", protocol: 1, key: "L" };
+  send(chord);
+  bridge.setShortcuts(true);
+  send({ oa: 1, type: "hello", protocol: PROTOCOL_VERSION, kind: "html" });
+  expect(post).toHaveBeenCalledWith(
+    { oa: 1, type: "shortcuts.set", protocol: 1, enabled: true },
+    "*",
+  );
+  send(chord, { source: window });
+  send(chord, { origin: "https://content.test" });
+  send({ ...chord, nonce: "stale" }, { raw: true });
+  send({ ...chord, protocol: 2 });
+  send({ ...chord, key: "X" });
+  send({ ...chord, href: "/settings" });
+  expect(onNavigationChord).not.toHaveBeenCalled();
+  send(chord);
+  bridge.setShortcuts(false);
+  expect(post).toHaveBeenLastCalledWith(
+    { oa: 1, type: "shortcuts.set", protocol: 1, enabled: false },
+    "*",
+  );
+  send(chord);
+  expect(onNavigationChord.mock.calls).toEqual([["L"]]);
 });

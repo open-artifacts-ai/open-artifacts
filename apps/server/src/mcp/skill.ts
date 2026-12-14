@@ -1,7 +1,6 @@
 // GET /skill.md on the app host: this instance's Agent Skill, from the
 // pre-rendered template (skill.generated.ts) with its tokens filled in. One
-// regex pass, memoized per isolate (APP_HOST, PLAN and VERSION are constant
-// per deploy): no D1, no session, no Zod or Markdown work per request.
+// regex pass, memoized by host, limits and enabled features: no D1, no session, no Zod or Markdown work per request.
 import {
   DOCS_SUGGESTING_FLAG,
   dataDocLimit,
@@ -25,6 +24,7 @@ import { type AppEnv, execCtx } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
 import { docsAvailable } from "../services/docs-available.js";
 import { githubReadsConfigured } from "../services/github-app.js";
+import { BoundedMemo } from "../util/bounded-memo.js";
 import { VERSION } from "../version.gen.js";
 import {
   coreFormatHabits,
@@ -149,7 +149,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(slides|folders|docSuggest|reactRuntime|github)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|slides|folders|docSuggest|reactRuntime|github)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -166,7 +166,13 @@ export const applyFeatureGates = (
     (
       _,
       neg: string,
-      flag: "slides" | "folders" | "docSuggest" | "reactRuntime" | "github",
+      flag:
+        | "docs"
+        | "slides"
+        | "folders"
+        | "docSuggest"
+        | "reactRuntime"
+        | "github",
       inner: string,
     ) => {
       const on = Boolean(features[flag]);
@@ -245,7 +251,7 @@ export const harnessNote = (
   return `This copy is for one harness: here \`${busToolName("list_agents")}\` is list_agents and \`${busToolName("send_message")}\` is send_message.\n\n`;
 };
 
-const memo = new Map<string, string>();
+const memo = new BoundedMemo<string>();
 
 /** FNV-1a, 32 bits: a short, stable suffix for an ETag. */
 const fnv = (s: string): string => {

@@ -1,10 +1,11 @@
 // The prices and the words around them, in one place so Billing can adjust the
 // rounding and the "billed yearly" wording without touching the page markup.
-// The page opens on Yearly: the per-month figure first, the yearly total under it.
+// The original home opens on Yearly: the per-month figure first, the yearly total under it.
 
 export type Plan = {
   name: string;
   blurb: string;
+  detail: string;
   /** Monthly price in dollars (billed monthly), or null for a free plan. */
   monthly: number | null;
   /** Yearly total in dollars, or null for a free plan. */
@@ -20,6 +21,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
   {
     name: "Solo",
     blurb: "You and your agents",
+    detail: "Free for 30 days. No card needed.",
     monthly: 1,
     yearly: 10,
     perCreator: false,
@@ -29,6 +31,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
   {
     name: "Team",
     blurb: "Invite your team",
+    detail: "Start a 30-day free trial when you invite someone.",
     monthly: 10,
     yearly: 100,
     perCreator: true,
@@ -38,6 +41,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
   {
     name: "Business",
     blurb: "Controls for your company",
+    detail: "Google group sync and 400 days of audit history.",
     monthly: 25,
     yearly: 250,
     perCreator: true,
@@ -47,6 +51,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
   {
     name: "Self-host",
     blurb: "In your own account",
+    detail: "Run Open Artifacts on your own Cloudflare account.",
     monthly: null,
     yearly: null,
     perCreator: false,
@@ -95,3 +100,61 @@ export function priceStrings(
     unit: WORDS.unit(p.perCreator),
   };
 }
+
+// Which plans include a row: Solo, Team, Business, Self-host. "S" is a feature
+// that is not there yet and shows "Soon"; a string shows a plan-specific limit.
+const Y = true,
+  N = false,
+  S = "soon";
+type Cell = boolean | "soon" | string;
+export const PLAN_GROUPS: {
+  name: string;
+  rows: [string, [Cell, Cell, Cell, Cell], string?][];
+}[] = [
+  {
+    name: "Work with agents",
+    rows: [
+      ["Artifacts, versions and restore", [Y, Y, Y, Y]],
+      ["Comments and @-mentions", [Y, Y, Y, Y]],
+      [
+        "Live apps, dashboards and polls",
+        [Y, Y, Y, Y],
+        "Live artifacts (polls, checklists, trackers)",
+      ],
+      [
+        "Agents that work together",
+        [Y, Y, Y, Y],
+        "Agents that work together (the bus)",
+      ],
+      [
+        "Asks and saved decisions",
+        [Y, Y, Y, Y],
+        "Asks: your agent asks, you pick",
+      ],
+      [
+        "Decision history on each page",
+        [Y, Y, Y, Y],
+        "Decisions kept on every page",
+      ],
+      ["Teammates can weigh in", [N, Y, Y, Y], "Teammates decide and weigh in"],
+    ],
+  },
+  {
+    name: "People",
+    rows: [
+      ["Share with anyone", [Y, Y, Y, Y], "Share with anyone, viewers free"],
+      ["Invite members", [N, Y, Y, Y], "Invite people as members"],
+      ["Shared folders", [N, Y, Y, Y]],
+      ["Company login", [N, Y, Y, Y]],
+    ],
+  },
+  {
+    name: "Admin and security",
+    rows: [
+      ["External sharing controls", [Y, Y, Y, Y], "Outside-sharing controls"],
+      ["Google group sync", [N, N, Y, Y]],
+      ["Audit log", [N, "30 days", "400 days", "400 days"]],
+      ["Custom domain", [N, N, S, Y]],
+    ],
+  },
+];

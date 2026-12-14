@@ -127,16 +127,17 @@ describe("enforcement", () => {
     },
   );
 
-  // Doc-gated tools are not offered while the switch is off (here); the matrix covers them.
+  // Doc-gated tools (edit_doc) are offered when docs are available (PLAN=paid).
   const artifactTools = Object.entries(TOOL_POLICY).filter(
     ([name, p]) => "artifact" in p && !docToolOff(name),
   );
   it.each(artifactTools)("a non-member's %s → not_found", async (name) => {
     const c = await connect(strangerPat, {
-      env: E({ FLAG_OVERRIDES: `${ESIGNING_FLAG}=true` }),
+      env: E({ PLAN: "paid", FLAG_OVERRIDES: `${ESIGNING_FLAG}=true` }),
     });
     const args: Record<string, unknown> = { id };
     const requestId = "d61fb5cd-0291-4d37-ad8c-e2bd3565e95b";
+    if (name === "edit_doc") args.ops = [{ op: "delete", quote: "x" }];
     if (name === "design_apply")
       Object.assign(args, {
         requestId,

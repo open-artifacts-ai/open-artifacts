@@ -6,10 +6,10 @@
   "scripts": {
     "version:emit": "node --experimental-strip-types scripts/emit-version.ts",
     "version:pin": "node --experimental-strip-types scripts/emit-version.ts --pin",
-    "gen": "pnpm --filter @oa/bundle --filter @oa/provisioning-contract build && pnpm run version:emit && node --experimental-strip-types scripts/emit-tool-manifest.ts && node --experimental-strip-types scripts/emit-skill.ts && node --experimental-strip-types scripts/emit-upgrade.ts",
+    "gen": "pnpm --filter @oa/bundle --filter @oa/provisioning-contract build && pnpm run version:emit && node --experimental-strip-types scripts/emit-tool-manifest.ts && node --experimental-strip-types scripts/emit-skill.ts && node --experimental-strip-types scripts/emit-upgrade.ts && node scripts/emit-workspace-migrations.mjs",
     "build": "pnpm run gen && pnpm run version:pin && node --experimental-strip-types scripts/emit-consent-template.ts && node --experimental-strip-types scripts/emit-bus-templates.ts && node --experimental-strip-types scripts/emit-email-templates.ts && pnpm --filter @oa/dashboard run --if-present build && pnpm --filter @oa/render build --if-present && pnpm --filter @oa/runtime build --if-present && pnpm --filter @oa/react-runtime build --if-present && node scripts/assemble-assets.mjs && node scripts/check-worker-size.mjs",
     "dev": "echo \"@oa/server dev: placeholder\"",
-    "test": "pnpm run gen && pnpm --filter @oa/provisioning-contract build && vitest run --exclude \"test/smoke/**\" --passWithNoTests && vitest run -c vitest.node.config.ts && vitest run -c vitest.xt.config.ts",
+    "test": "pnpm run gen && pnpm --filter @oa/provisioning-contract build && vitest run --exclude \"test/smoke/**\" --passWithNoTests && vitest run -c vitest.node.config.ts && vitest run -c vitest.xt.config.ts && vitest run -c vitest.multitenant.config.ts",
     "test:authz": "pnpm run gen && vitest run -c vitest.authz.config.ts",
     "test:authz:hosted": "pnpm run gen && vitest run -c vitest.authz-hosted.config.ts",
     "test:authz-probe": "node --experimental-strip-types scripts/authz-probe.ts",

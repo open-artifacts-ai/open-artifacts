@@ -558,7 +558,7 @@ export function mountComments(app: AppType): void {
     const cached =
       !cacheable || bypassCache
         ? null
-        : getCachedAskSlotsEntries(id, c.var.user.id);
+        : getCachedAskSlotsEntries(id, c.var.user.id, Date.now(), c.env);
     if (cached !== null) {
       // #4201: re-verify live comments.read access on the displayed page AND
       // every home traversed (initial, intermediate replacements, and final home).
@@ -577,7 +577,8 @@ export function mountComments(app: AppType): void {
     if (view === "list") return liveAskList(c, id, who, c.var.user.id);
     const slots = await slotsOfPage(c.env, id);
     if (!slots.length) {
-      if (cacheable) setCachedAskSlots(id, c.var.user.id, []);
+      if (cacheable)
+        setCachedAskSlots(id, c.var.user.id, [], Date.now(), undefined, c.env);
       return c.json([]);
     }
     const placerNames = await userDisplayNames(
@@ -726,7 +727,14 @@ export function mountComments(app: AppType): void {
       return c.json(filtered);
     }
     if (cacheable)
-      setCachedAskSlots(id, c.var.user.id, filtered, Date.now(), homesByKey);
+      setCachedAskSlots(
+        id,
+        c.var.user.id,
+        filtered,
+        Date.now(),
+        homesByKey,
+        c.env,
+      );
     return c.json(filtered);
   });
 

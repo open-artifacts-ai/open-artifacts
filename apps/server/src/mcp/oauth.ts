@@ -45,6 +45,7 @@ import {
   messagePage,
   sessionUser,
 } from "../http/pages.js";
+import { installCache } from "../install-cache.js";
 import { logError, logWarn } from "../log.js";
 import type { AppType } from "../routes/index.js";
 import { ipKey } from "../runtime/routes.js";
@@ -344,7 +345,9 @@ async function apiFetch(
  */
 const validatorFailures = new WeakMap<object, unknown>();
 
-const resourceServers = new Map<string, OAuthResourceServer<Env, GrantProps>>();
+const resourceServersFor = installCache(
+  () => new Map<string, OAuthResourceServer<Env, GrantProps>>(),
+);
 
 /**
  * One OAuth resource server per endpoint (built once per isolate and
@@ -357,6 +360,7 @@ export function resourceServer(
   endpoint: McpEndpoint,
 ): OAuthResourceServer<Env, GrantProps> {
   const resource = mcpResource(env, endpoint);
+  const resourceServers = resourceServersFor(env);
   let rs = resourceServers.get(resource);
   if (!rs) {
     rs = new OAuthResourceServer<Env, GrantProps>({
@@ -398,7 +402,7 @@ export function resourceServer(
   authServer(warm, true);
   resourceServer(warm, MCP_PATH);
   resourceServer(warm, MEMORY_MCP_PATH);
-  resourceServers.clear();
+  resourceServersFor().clear();
 }
 
 /**

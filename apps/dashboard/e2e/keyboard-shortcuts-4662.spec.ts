@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
 const flags =
@@ -16,6 +18,13 @@ test("all five chords, including Decided search and Settings from a focused card
   page,
 }) => {
   await page.goto(`/settings/profile${flags}`);
+  await expect(toggle(page)).not.toBeChecked();
+  await expect(toggle(page)).toHaveAccessibleDescription(
+    /Cmd\/Ctrl\+K for the command palette/,
+  );
+  await chord(page, "i");
+  await expect(page).toHaveURL(/\/settings\/profile\?/);
+  await toggle(page).click();
   await expect(toggle(page)).toBeChecked();
   await page.keyboard.press("Control+k");
   await expect(nav(page).locator("kbd")).toHaveText([
@@ -31,7 +40,9 @@ test("all five chords, including Decided search and Settings from a focused card
     "S",
   ]);
   await page.keyboard.press("Escape");
+  await page.keyboard.down("Shift");
   await chord(page, "i");
+  await page.keyboard.up("Shift");
   await expect(page).toHaveURL(/\/inbox$/);
   await expect(page.locator("[data-inbox-shortcuts-trigger]")).toBeVisible();
   await chord(page, "d");
@@ -50,6 +61,7 @@ test("all five chords, including Decided search and Settings from a focused card
 test("expiry, inputs, open popovers, palette and unavailable destinations", async ({
   page,
 }) => {
+  await page.addInitScript(() => localStorage.setItem("oa:shortcuts", "on"));
   await page.clock.install();
   await page.goto("/inbox?flags=app.command_palette,asks.phase2=false");
   const help = page.locator("[data-inbox-shortcuts-trigger]");
@@ -88,11 +100,12 @@ test("expiry, inputs, open popovers, palette and unavailable destinations", asyn
   await expect(page).toHaveURL(/\/inbox/);
 });
 
-test("persists immediately across tabs, removes hints and disables Inbox keys while keeping Cmd/Ctrl+K and Esc", async ({
+test("persists immediately across tabs, removes hints and disables both Inbox keys and Cmd/Ctrl+K", async ({
   page,
   context,
 }) => {
   await page.goto(`/settings/profile${flags}`);
+  await toggle(page).click();
   await expect(toggle(page)).toBeChecked();
   const inbox = await context.newPage();
   await inbox.goto(`/inbox${flags}`);
@@ -120,13 +133,14 @@ test("persists immediately across tabs, removes hints and disables Inbox keys wh
   await expect(inbox).toHaveURL(start);
   for (const mod of ["Control", "Meta"]) {
     await inbox.keyboard.press(`${mod}+k`);
-    await expect(nav(inbox).getByRole("option")).toHaveCount(5);
-    await expect(nav(inbox).locator("kbd")).toHaveCount(0);
-    await inbox.keyboard.press("Escape");
     await expect(palette(inbox)).toBeHidden();
   }
   await toggle(page).click();
   await expect(help).toBeVisible();
+  await inbox.keyboard.press("Meta+k");
+  await expect(palette(inbox)).toBeVisible();
+  await inbox.keyboard.press("Escape");
+  await expect(palette(inbox)).toBeHidden();
   await chord(inbox, "s");
   await expect(inbox).toHaveURL(/\/settings\/profile$/);
 });
@@ -135,9 +149,11 @@ test("disabled Library shortcuts preserve menu navigation, dismissal and normal 
   page,
 }) => {
   await page.goto(`/settings/profile${flags}`);
-  await toggle(page).click();
   await expect(toggle(page)).not.toBeChecked();
   await page.goto(`/${flags}`);
+  await expect(
+    page.getByRole("button", { name: "Open command palette" }),
+  ).toHaveCount(0);
   const card = page.locator("article.lib-card[draggable=true]").nth(2);
   const chip = page.locator('[data-folder-chip="FldResearch00003"]');
   const menu = page.locator("[data-ctx-menu]");
@@ -171,8 +187,8 @@ for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await page.emulateMedia({ colorScheme });
       await page.goto(`/settings/profile${flags}`);
-      for (const enabled of [true, false]) {
-        if (!enabled) await toggle(page).click();
+      for (const enabled of [false, true]) {
+        if (enabled) await toggle(page).click();
         await expect(toggle(page)).toHaveAttribute(
           "aria-checked",
           String(enabled),
@@ -185,10 +201,14 @@ for (const width of [1280, 390]) {
           ),
         ).toBe(0);
         await page.keyboard.press("Control+k");
+        if (!enabled) {
+          await expect(palette(page)).toHaveCount(0);
+          continue;
+        }
         await expect(nav(page).getByRole("option")).toHaveCount(5);
         const keys = nav(page).locator("kbd");
-        await expect(keys).toHaveCount(enabled ? 10 : 0);
-        if (enabled) await expect(keys.first()).toBeVisible();
+        await expect(keys).toHaveCount(10);
+        await expect(keys.first()).toBeVisible();
         expect(
           await page.evaluate(
             () => document.documentElement.scrollWidth - innerWidth,
@@ -200,3 +220,87 @@ for (const width of [1280, 390]) {
     });
   }
 }
+
+test("focused sandbox respects Profile changes and relays complete G chords and Cmd/Ctrl+K", async ({
+  page,
+  context,
+}) => {
+  const dist = join(process.cwd(), "../../packages/runtime/dist");
+  const manifest = JSON.parse(
+    readFileSync(join(dist, "runtime.manifest.json"), "utf8"),
+  );
+  await context.route("https://content.example.com/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.startsWith("/_oa/")) {
+      const file = path.endsWith("/runtime.js")
+        ? manifest["src/index.ts"].file
+        : path.split("/").pop();
+      return route.fulfill({
+        contentType: "text/javascript",
+        path: join(dist, file),
+      });
+    }
+    return route.fulfill({
+      contentType: "text/html",
+      body: `<!doctype html><meta name="oa-format" content="html">
+        <script>
+          window.addEventListener("message", e => {
+            if (e.data?.type === "shortcuts.set") document.body.dataset.keys = e.data.enabled;
+          });
+        </script>
+        <script src="/_oa/runtime.js"></script>
+        <button>Read</button><input><div contenteditable="true">Write</div>
+        <script>window.openArtifacts.ready.then(() => document.body.dataset.ready = "yes");</script>`,
+    });
+  });
+  const url = `/a/Cd5fGhJkLm6nPqRs${flags}`;
+  const frame = page.frameLocator("iframe.oa-vframe");
+  const read = frame.getByRole("button", { name: "Read" });
+  const profile = await context.newPage();
+  await profile.goto(`/settings/profile${flags}`);
+  await page.goto(url);
+  await expect(frame.locator("body")).toHaveAttribute("data-ready", "yes");
+  await read.click();
+  await chord(page, "i");
+  await page.keyboard.press("Control+k");
+  await expect(palette(page)).toBeHidden();
+  await expect(page).toHaveURL(/\/a\//);
+  await toggle(profile).click();
+  await expect(frame.locator("body")).toHaveAttribute("data-keys", "true");
+  for (const target of [
+    frame.locator("input"),
+    frame.locator("[contenteditable]"),
+  ]) {
+    await target.click();
+    await chord(page, "i");
+  }
+  await expect(frame.locator("input")).toHaveValue("gi");
+  await expect(frame.locator("[contenteditable]")).toContainText("gi");
+  for (const mod of ["Control", "Meta"]) {
+    await read.click();
+    await page.keyboard.press(`${mod}+k`);
+    await expect(palette(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(palette(page)).toBeHidden();
+  }
+  await toggle(profile).click();
+  await expect(frame.locator("body")).toHaveAttribute("data-keys", "false");
+  await read.click();
+  await chord(page, "l");
+  await page.keyboard.press("Meta+k");
+  await expect(palette(page)).toBeHidden();
+  await toggle(profile).click();
+  for (const [key, destination] of [
+    ["l", /\/$/],
+    ["i", /\/inbox$/],
+    ["a", /\/agents$/],
+  ] as const) {
+    if (key !== "l") await page.goto(url);
+    await expect(frame.locator("body")).toHaveAttribute("data-keys", "true");
+    await read.click();
+    if (key === "i") await page.keyboard.down("Shift");
+    await chord(page, key);
+    await page.keyboard.up("Shift");
+    await expect(page).toHaveURL(destination);
+  }
+});

@@ -1,5 +1,4 @@
-// The space marker on a card or row (Design D3, Spaces A): the space's name,
-// or "Personal" for the caller's own, shown only in the cross-space Library.
+// Only shared roots need a marker in the cross-space Library.
 // Also the interim visibility hints (Design, 2026-10-22): Team is everyone at
 // the org who isn't a guest; Private in a shared space is the space's people.
 import type { Visibility } from "@oa/shared";
@@ -11,7 +10,6 @@ import {
   TooltipTrigger,
 } from "@oa/ui/shadcn";
 import type { SpaceRef } from "../api/contract";
-import { useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { META } from "../library/ui";
 import { sharedSpaceName } from "./label";
@@ -60,23 +58,14 @@ export function VisibilityWithHint({
   );
 }
 
-/** The chip: the space's name, "Personal" for mine, nothing for someone else's personal space. */
 export function SpaceMarker({ space }: { space?: SpaceRef }) {
-  const { personalSpaceId } = useHosted();
-  if (!space) return null;
-  const label =
-    space.kind === "shared"
-      ? sharedSpaceName(space.name)
-      : space.id === personalSpaceId
-        ? "Personal"
-        : null;
-  if (!label) return null;
+  if (space?.kind !== "shared") return null;
   return (
     <span
       data-space-marker=""
       className={`inline-flex max-w-[160px] items-center truncate rounded-sm bg-[var(--oa-surface-2)] px-[6px] py-[1px] ${META}`}
     >
-      {label}
+      {sharedSpaceName(space.name)}
     </span>
   );
 }

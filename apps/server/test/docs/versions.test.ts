@@ -25,6 +25,7 @@ import { api, login, runIndex } from "../helpers.js";
 const app = createApp();
 let owner: { cookie: string; userId: string };
 let other: { cookie: string; userId: string };
+const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 const savedPlan = (env as { PLAN?: string }).PLAN;
 beforeAll(async () => {
@@ -34,7 +35,7 @@ beforeAll(async () => {
 });
 afterAll(() => {
   (env as { PLAN?: string }).PLAN = savedPlan;
-  DOC_SWITCH.creation = false;
+  DOC_SWITCH.creation = savedDocSwitch;
 });
 
 const T0 = 1_800_000_000_000;

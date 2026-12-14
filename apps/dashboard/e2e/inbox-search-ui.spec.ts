@@ -600,6 +600,9 @@ for (const vp of [
       await page.clock.setFixedTime(FIXED_NOW);
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.addInitScript(() =>
+        localStorage.setItem("oa:shortcuts", "on"),
+      );
       const { searchCalls } = await mockInboxEnv(page, {
         searchV2: true,
         palette: true,

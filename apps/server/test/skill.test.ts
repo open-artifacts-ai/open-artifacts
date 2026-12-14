@@ -1175,11 +1175,12 @@ it("teaches client checksums and exact-byte uploads in the files skill part", ()
 
 describe("edit_doc in the skill is per install (#2578)", () => {
   const open = async <T>(f: () => Promise<T>): Promise<T> => {
+    const prev = DOC_SWITCH.creation;
     DOC_SWITCH.creation = true;
     try {
       return await f();
     } finally {
-      DOC_SWITCH.creation = false;
+      DOC_SWITCH.creation = prev;
     }
   };
   const count = (md: string) =>
@@ -1193,6 +1194,13 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       const setupMd = await skillPart("setup", free);
       expect(toolSections(toolsMd).has("edit_doc")).toBe(false);
       expect(toolsMd).not.toContain("doc-tool");
+      expect(toolsMd).not.toContain("<!--if:");
+      expect(toolSections(toolsMd).get("publish_artifact")).not.toMatch(
+        /`format\?`[^,]*?"doc"/,
+      );
+      expect(toolSections(toolsMd).get("list_artifacts")).not.toMatch(
+        /`format\?`[^,]*?"doc"/,
+      );
       expect(setupMd).not.toContain("@@tools");
       expect(Number(count(setupMd))).toBe(
         TOOL_DEFS.length - GITHUB_TOOLS.length - 1 - 1,
@@ -1213,6 +1221,13 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         const setupMd = await skillPart("setup", e);
         expect(toolSections(toolsMd).has("edit_doc")).toBe(true);
         expect(toolsMd).not.toContain("doc-tool");
+        expect(toolsMd).not.toContain("<!--if:");
+        expect(toolSections(toolsMd).get("publish_artifact")).toMatch(
+          /`format\?`[^,]*?"doc"/,
+        );
+        expect(toolSections(toolsMd).get("list_artifacts")).toMatch(
+          /`format\?`[^,]*?"doc"/,
+        );
         expect(Number(count(setupMd))).toBe(
           TOOL_DEFS.length - GITHUB_TOOLS.length - 1,
         );
@@ -1240,6 +1255,91 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         [...toolSections(await skillPart("tools", E(over))).keys()].sort(),
       ).toEqual(tools.map((t) => t.name).sort());
     });
+  });
+
+  it("publish_artifact and list_artifacts format enums in /skill/tools.md match MCP tools/list across hosted, paid, free, and switch-off", async () => {
+    const u = await login(
+      `skill-doc-enum-${newId().slice(0, 6).toLowerCase()}@x.com`,
+    );
+    const pat = (await createPat(env, u.userId, "s")).token;
+    const formatEnumInSection = (section: string | undefined): string[] => {
+      const line =
+        (section ?? "")
+          .split("\n")
+          .find((l) => l.startsWith("Parameters (? = optional): ")) ?? "";
+      const m = /`format\?` ([^,]+)/.exec(line);
+      return [...(m?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((x) => x[1] ?? "");
+    };
+    const formatEnumInTool = (
+      tools: Awaited<
+        ReturnType<Awaited<ReturnType<typeof connect>>["listTools"]>
+      >["tools"],
+      name: string,
+    ): string[] => {
+      const props = tools.find((t) => t.name === name)?.inputSchema
+        .properties as Record<string, { enum?: string[] }> | undefined;
+      return props?.format?.enum ?? [];
+    };
+
+    const checkParity = async (
+      label: string,
+      over: Record<string, string>,
+      expectDoc: boolean,
+    ) => {
+      // With slides.enabled on, the full format enum in /skill/tools.md matches tools/list 1:1.
+      const envWithSlides = E({
+        ...over,
+        FLAG_OVERRIDES: "slides.enabled",
+      });
+      const c = await connect(pat, { env: envWithSlides });
+      try {
+        const { tools } = await c.listTools();
+        const sections = toolSections(await skillPart("tools", envWithSlides));
+        for (const name of ["publish_artifact", "list_artifacts"] as const) {
+          const mcpFormats = formatEnumInTool(tools, name);
+          const skillFormats = formatEnumInSection(sections.get(name));
+          expect(mcpFormats.includes("doc"), `${label} mcp ${name}`).toBe(
+            expectDoc,
+          );
+          expect(skillFormats, `${label} ${name}`).toEqual(mcpFormats);
+        }
+      } finally {
+        await c.close();
+      }
+      // With default flags (slides off), doc presence still matches docsAvailable while slides stays omitted.
+      const defaultEnv = E({ ...over, FLAG_OVERRIDES: GA_SKILL_OFF });
+      const defaultSections = toolSections(
+        await skillPart("tools", defaultEnv),
+      );
+      for (const name of ["publish_artifact", "list_artifacts"] as const) {
+        const skillFormats = formatEnumInSection(defaultSections.get(name));
+        expect(skillFormats.includes("doc"), `${label} default ${name}`).toBe(
+          expectDoc,
+        );
+        expect(
+          skillFormats.includes("slides"),
+          `${label} default ${name}`,
+        ).toBe(false);
+      }
+    };
+
+    await open(async () => {
+      await checkParity("hosted", { PLAN: "free", HOSTED: "1" }, true);
+      await checkParity("paid", { PLAN: "paid", HOSTED: "" }, true);
+      await checkParity("free", { PLAN: "free", HOSTED: "" }, false);
+    });
+
+    const prev = DOC_SWITCH.creation;
+    DOC_SWITCH.creation = false;
+    try {
+      await checkParity(
+        "switch-off hosted",
+        { PLAN: "paid", HOSTED: "1" },
+        false,
+      );
+    } finally {
+      DOC_SWITCH.creation = prev;
+    }
   });
 });
 
@@ -1529,7 +1629,7 @@ describe("import skill part and MCP resource (#1627)", () => {
 describe("flag-aware format selection & collaboration habits", () => {
   it("all optional flags OFF: includes HTML and Ask cards, omits Docs, Slides, and Folders", async () => {
     const offEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: GA_SKILL_OFF,
     });
@@ -1566,12 +1666,12 @@ describe("flag-aware format selection & collaboration habits", () => {
 
   it("slides.enabled ON: advertises Native Slides without advertising disabled Docs or Folders, with distinct ETag", async () => {
     const offEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: GA_SKILL_OFF,
     });
     const slidesEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: `${GA_SKILL_OFF},slides.enabled`,
     });
@@ -1595,7 +1695,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const offEtag = skillEtag(offEnv);
     const slidesEtag = skillEtag(slidesEnv);
     expect(slidesEtag).not.toBe(offEtag);
-    expect(slidesEtag).not.toMatch(/-f[a-z]+-/);
+    expect(slidesEtag).not.toMatch(/-f(?:ds|sl|fo)+-/);
     expect(skillPartEtag("files", slidesEnv)).not.toBe(
       skillPartEtag("files", offEnv),
     );
@@ -1635,12 +1735,12 @@ describe("flag-aware format selection & collaboration habits", () => {
 
   it("folders.enabled ON: advertises folderId and suggest_folder without advertising disabled Slides or Docs", async () => {
     const offEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: GA_SKILL_OFF,
     });
     const foldersEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: `${GA_SKILL_OFF},folders.enabled`,
     });
@@ -1716,7 +1816,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const pat = (await createPat(env, u.userId, "flags")).token;
 
     const offEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: GA_SKILL_OFF,
     });
@@ -1784,7 +1884,7 @@ describe("flag-aware format selection & collaboration habits", () => {
 
   it("/skill/tools.md gates slides docs, folder tools, and edit_doc suggest: true strictly on their flags", async () => {
     const offEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: GA_SKILL_OFF,
     });
@@ -1822,7 +1922,7 @@ describe("flag-aware format selection & collaboration habits", () => {
 
     // slides.enabled ON: adds Slides docs/params without enabling folders or edit_doc.
     const slidesEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: `${GA_SKILL_OFF},slides.enabled`,
     });
@@ -1848,7 +1948,7 @@ describe("flag-aware format selection & collaboration habits", () => {
 
     // folders.enabled ON: drops disabled note on all 8 folder tools + adds folder params without exposing Slides.
     const foldersEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: `${GA_SKILL_OFF},folders.enabled`,
     });
@@ -1905,7 +2005,7 @@ describe("flag-aware format selection & collaboration habits", () => {
 
     // Install values containing inline flag markers are never stripped.
     const hostWithMarkers =
-      "h.example.com\n\n<!--if:!folders-->keep<!--/if:!folders-->\n<!--if:slides-->keep2<!--/if:slides-->";
+      "h.example.com\n\n<!--if:!folders-->keep<!--/if:!folders-->\n<!--if:slides-->keep2<!--/if:slides-->\n<!--if:docs-->keep3<!--/if:docs-->";
     const safeMd = await renderSkillPart("tools", {
       APP_HOST: hostWithMarkers,
       ENVIRONMENT: "production",

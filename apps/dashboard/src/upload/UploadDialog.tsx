@@ -16,7 +16,7 @@ import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useHosted } from "../auth/permissions";
 import { sharedSpaceName } from "../spaces/label";
-import { SpacePicker } from "../spaces/SpacePicker";
+import { publishTargets, SpacePicker } from "../spaces/SpacePicker";
 import "./upload.css";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
@@ -54,8 +54,10 @@ export function UploadDialog({
   /** #1499: display name of that folder, until the folder list loads. */
   folderName?: string;
 }) {
-  const { features, personalSpaceId, spaces: sharedSpaces } = useHosted();
+  const hosted = useHosted();
+  const { features, personalSpaceId, spaces: sharedSpaces } = hosted;
   const spaces = features.includes("spaces");
+  const targets = publishTargets(hosted);
   const foldersOn = useFlag("folders.enabled");
   const [space, setSpace] = useState<string | undefined>(
     initialSpace ?? (folderId ? (personalSpaceId ?? undefined) : undefined),
@@ -71,7 +73,7 @@ export function UploadDialog({
       : undefined;
   const sharedName = shared ? sharedSpaceName(shared.name) : undefined;
   // Copy from the Design of Record: Personal files at the Library root.
-  const spaceName = sharedName ?? (spaces ? "Personal" : "Library");
+  const spaceName = sharedName ?? (targets.hasChoice ? "Personal" : "Library");
   const rootLabel = `None (${sharedName ?? "Library"} root)`;
   const folderList = useFolderPickerOptions(shared?.id, {
     enabled: foldersOn,
@@ -362,8 +364,9 @@ export function UploadDialog({
             />
           </div>
         )}
-        {spaces && (
+        {targets.hasChoice && (
           <SpacePicker
+            targets={targets}
             label="Top-level folder"
             value={space}
             onChange={onSpaceChange}
@@ -388,7 +391,7 @@ export function UploadDialog({
             pending={folderList.pending || folderList.isError}
             note={resetNote}
             help={
-              !spaces && targetFolderName
+              !targets.hasChoice && targetFolderName
                 ? `Inherits access from ${targetFolderName}.`
                 : undefined
             }

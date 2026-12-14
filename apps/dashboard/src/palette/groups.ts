@@ -4,6 +4,7 @@ import {
   type ArtifactSummary,
   type Folder,
   type Format,
+  NAV_SHORTCUT,
   viewerPath,
 } from "@oa/shared";
 import type { PaletteProviderItem } from "./desktop";
@@ -86,14 +87,6 @@ export const formatIcon = (f: Format): IconName => FMT_ICON[f] ?? "doc";
 export const formatVisible = (f: Format, a: PaletteAccess): boolean =>
   (f !== "slides" || a.slidesEnabled) && (f !== "design" || a.designEnabled);
 
-export const NAV_SHORTCUT: Record<string, string[]> = {
-  library: ["G", "L"],
-  inbox: ["G", "I"],
-  decisions: ["G", "D"],
-  agents: ["G", "A"],
-  settings: ["G", "S"],
-};
-
 /** Go-to rows. Guests only get their shared home; flags and roles gate the rest. */
 export function navItems(
   a: Pick<
@@ -101,7 +94,6 @@ export function navItems(
     "guest" | "canUseBus" | "decisionsEnabled" | "memoryEnabled"
   >,
   inboxNeedsYou?: number,
-  shortcutsEnabled = true,
 ): PaletteItem[] {
   const go = (
     id: string,
@@ -110,7 +102,7 @@ export function navItems(
     href: string,
   ): PaletteItem => ({
     id: `nav-${id}`,
-    shortcut: shortcutsEnabled ? NAV_SHORTCUT[id] : undefined,
+    shortcut: NAV_SHORTCUT[id],
     kind: "nav",
     icon: "nav",
     title,

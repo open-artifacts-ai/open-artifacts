@@ -7,6 +7,7 @@
 import type { Context } from "hono";
 import type { Env } from "../env.js";
 import type { AppEnv } from "../http/middleware.js";
+import { BoundedMemo } from "../util/bounded-memo.js";
 import { VERSION } from "../version.gen.js";
 import { skillEnabled } from "./skill.js";
 import {
@@ -24,7 +25,7 @@ type UpgradeEnv = Pick<
   "APP_HOST" | "ENVIRONMENT" | "SKILL_MD" | "WORKER_NAME"
 >;
 
-const memo = new Map<string, string>();
+const memo = new BoundedMemo<string>();
 
 /** The upgrade skill for this instance. */
 export async function renderUpgrade(env: UpgradeEnv): Promise<string> {

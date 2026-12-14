@@ -49,7 +49,7 @@ import {
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as Y from "yjs";
-import type { Env } from "../env.js";
+import { type Env, objectName } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { logError } from "../log.js";
 import { docImageExists } from "../page-reads/index.js";
@@ -795,7 +795,7 @@ export class DocRoom extends DurableObject<Env> {
     actor: string,
     authzAt: number,
   ): Promise<boolean> {
-    const id = this.ctx.id.name;
+    const id = objectName(this.ctx, this.env);
     const p = presenceStub(this.env, actor.slice(actor.indexOf(":") + 1));
     if (!p || !id) return true;
     try {
@@ -1781,7 +1781,7 @@ export class DocRoom extends DurableObject<Env> {
   // ------------------------------------------------------------ versions
 
   private artifactId(): string {
-    const id = this.ctx.id.name;
+    const id = objectName(this.ctx, this.env);
     if (!id) throw new Error("DocRoom needs a named id");
     return id;
   }

@@ -29,6 +29,7 @@ export default defineConfig({
       "test/**/*.cpu.test.ts",
       "test/code-cpu/**",
       "test/node/**",
+      "test/multitenant/**",
       // Node-only xt helpers (fs); run by vitest.xt.config.ts.
       "test/xt/*.node.test.ts",
       // The authz matrix runs in its own required CI job (vitest.authz.config.ts).

@@ -14,6 +14,7 @@ import {
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
+import { installCache } from "../install-cache.js";
 import { logWarn } from "../log.js";
 import { oauthEnv } from "./oauth-store.js";
 import { issuerOrigin, mcpResource } from "./server.js";
@@ -105,7 +106,9 @@ export function authServerOptions(
   };
 }
 
-const authServers = new Map<string, OAuthAuthorizationServer<Env>>();
+const authServersFor = installCache(
+  () => new Map<string, OAuthAuthorizationServer<Env>>(),
+);
 
 /** This install's authorization server, built once per isolate, (APP_HOST, ENVIRONMENT) and memory-flag state. */
 export function authServer(
@@ -113,6 +116,7 @@ export function authServer(
   memoryEnabled = false,
 ): OAuthAuthorizationServer<Env> {
   const key = `${env.APP_HOST}|${env.ENVIRONMENT}|${memoryEnabled ? "1" : "0"}`;
+  const authServers = authServersFor(env);
   let s = authServers.get(key);
   if (!s) {
     s = new OAuthAuthorizationServer<Env>(

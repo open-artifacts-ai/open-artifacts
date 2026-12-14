@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { LIMITS, STREAM_NAME_RE } from "@oa/shared";
-import type { Env } from "../env.js";
+import { type Env, objectName } from "../env.js";
 import { logError } from "../log.js";
 import {
   type BusCloseKind,
@@ -230,7 +230,7 @@ export class UserPresence extends DurableObject<Env> {
 
   /** True for the revoke outbox drainer (REVOKE_DRAINER, #1499). */
   private get isDrainer(): boolean {
-    return this.ctx.id.name === REVOKE_DRAINER;
+    return objectName(this.ctx, this.env) === REVOKE_DRAINER;
   }
 
   private drainerOnly(): void {
@@ -317,7 +317,7 @@ export class UserPresence extends DurableObject<Env> {
 
   /** True for the install-wide socket index (INSTALL_INDEX). */
   private get isIndex(): boolean {
-    return this.ctx.id.name === INSTALL_INDEX;
+    return objectName(this.ctx, this.env) === INSTALL_INDEX;
   }
 
   /**
@@ -325,7 +325,7 @@ export class UserPresence extends DurableObject<Env> {
    * it was addressed by), null for the install index (every socket).
    */
   private get target(): string | null {
-    const id = this.ctx.id.name;
+    const id = objectName(this.ctx, this.env);
     if (!id) throw new Error("UserPresence needs a named id");
     return id === INSTALL_INDEX || id === REVOKE_DRAINER ? null : `u:${id}`;
   }

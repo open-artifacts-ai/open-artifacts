@@ -19,6 +19,7 @@ import {
   BusMachinesSchema,
   type BusRolePut,
   BusRoleSchema,
+  type BusRoles,
   type BusRolesClearedAcknowledge,
   BusRolesClearedSchema,
   BusRolesSchema,
@@ -78,7 +79,12 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useCallback } from "react";
 import { z } from "zod";
+import {
+  filterBusRoles,
+  usePendingRoleProposals,
+} from "../foryou/pendingRoleProposals";
 import { toast } from "../layout/toast";
 import { ApiClientError, api } from "./client";
 import {
@@ -593,13 +599,20 @@ export const useBusAgents = (enabled = true) =>
     refetchInterval: BUS_POLL_MS,
   });
 /** The caller's role addresses and the newest proposals (GET R.busRoles); polled while visible. */
-export const useBusRoles = (enabled = true) =>
-  useQuery({
+export const useBusRoles = (enabled = true) => {
+  const pending = usePendingRoleProposals();
+  const select = useCallback(
+    (data: BusRoles) => filterBusRoles(data, pending),
+    [pending],
+  );
+  return useQuery({
     enabled,
     queryKey: qk.busRoles,
     queryFn: ({ signal }) => api.get(R.busRoles, BusRolesSchema, signal),
+    select,
     refetchInterval: BUS_POLL_MS,
   });
+};
 /** The roles the #3933 migration cleared from session names (GET R.busRolesCleared); polled while visible. */
 export const useBusRolesCleared = (enabled = true) =>
   useQuery({

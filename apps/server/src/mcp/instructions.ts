@@ -9,6 +9,7 @@ import {
   mcpBodyLimit,
   type Plan,
 } from "@oa/shared";
+import { BoundedMemo } from "../util/bounded-memo.ts";
 
 export const RUNTIME_DOC_URI = "openartifacts://docs/runtime";
 
@@ -324,7 +325,7 @@ export const renderSections = (
     (k) => `${heading(SECTIONS[k].title)}\n${SECTIONS[k].body(p)}`,
   ).join("\n\n");
 
-const memo = new Map<string, string>();
+const memo = new BoundedMemo<string>();
 
 /**
  * The full runtime guide for `plan`, served as the RUNTIME_DOC_URI resource
