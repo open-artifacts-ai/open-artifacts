@@ -50,7 +50,6 @@ export {
   MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
   MEMORY_ALWAYS_ON_DISCARD_PREFIX,
   MEMORY_ALWAYS_ON_REJECT_PREFIX,
-  memoryAlwaysOnDecision,
 } from "./memory-always-on.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil"> | undefined;

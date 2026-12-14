@@ -80,13 +80,55 @@ const row = (id: string) =>
 const pendingCount = async (id: string) =>
   (
     await env.DB.prepare(
-      "select count(*) as n from memory_always_on_proposals where artifact_id = ? and status = 'pending'",
+      "select count(*) as n from memory_ask_proposals where artifact_id = ? and status = 'pending'",
     )
       .bind(id)
       .first<{ n: number }>()
   )?.n;
 
 describe("#4478 Always-on toggle", () => {
+  it("adopts a pending legacy proposal and replays its exact receipt", async () => {
+    const { user, cookie } = await person("legacy4730");
+    const saved = await save(user, `legacy-${tag}`);
+    const made = await toggle(cookie, saved.id, true);
+    const { proposal: p } = (await made.json()) as MemoryAlwaysOnToggleOutput;
+    if (!p) throw new Error("missing proposal");
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into memory_always_on_proposals select * from memory_ask_proposals where id=?",
+      ).bind(p.proposalId),
+      env.DB.prepare("delete from ask_effects where id=?").bind(p.proposalId),
+    ]);
+    expect(await pendingCount(saved.id)).toBe(1);
+    const confirm = () =>
+      api(
+        app,
+        R.commentAnswer(saved.id, p.threadId, p.commentId),
+        cookie,
+        {
+          method: "POST",
+          body: { optionId: MEMORY_ALWAYS_ON_CONFIRM_PREFIX + p.proposalId },
+        },
+        ON,
+      );
+    const first = await confirm();
+    expect(first.status, await first.clone().text()).toBe(200);
+    expect(await first.json()).toMatchObject({
+      memoryAlwaysOn: { alwaysOn: true },
+      ask: { irreversible: true },
+    });
+    expect(await pendingCount(saved.id)).toBe(0);
+    const receipt = await env.DB.prepare(
+      "select result_json from ask_effects where id=? and status='committed'",
+    )
+      .bind(p.proposalId)
+      .first<string>("result_json");
+    expect(await (await confirm()).json()).toMatchObject(
+      JSON.parse(receipt ?? "null").result,
+    );
+    expect((await row(saved.id))?.v).toBe(1);
+  });
+
   it("owner demotes an Always-on memory at once, in Global and in a project, with an audit row", async () => {
     const { user, cookie } = await person("d1");
     for (const extra of [{}, { project: KEY }]) {
@@ -227,7 +269,7 @@ describe("#4478 Always-on toggle", () => {
     expect(await versionOf()).toBe(v1);
     expect(await pendingCount(saved.id)).toBe(1);
     const cards = await env.DB.prepare(
-      "select count(*) as n from memory_always_on_proposals where artifact_id = ?",
+      "select count(*) as n from memory_ask_proposals where artifact_id = ?",
     )
       .bind(saved.id)
       .first<{ n: number }>();
@@ -245,7 +287,7 @@ describe("#4478 Always-on toggle", () => {
     expect(res.status).toBe(200);
     expect(await pendingCount(saved.id)).toBe(0);
     const st = await env.DB.prepare(
-      "select status from memory_always_on_proposals where id = ?",
+      "select status from memory_ask_proposals where id = ?",
     )
       .bind(made.proposal?.proposalId)
       .first<{ status: string }>();

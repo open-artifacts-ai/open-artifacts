@@ -4,7 +4,6 @@ import {
   ASK_QUESTION_MAX,
   COMMENT_BODY_MAX,
   type Folder,
-  isId,
   type Member,
   type MoveArtifactFolderToolInput,
   type MoveFolderToolInput,
@@ -12,8 +11,11 @@ import {
   type ShareRole,
   viewerPath,
 } from "@oa/shared";
-import { authorize, callerOf, withAccessCache } from "../auth/authz.js";
-import { isGuestRole } from "../auth/policy.js";
+import { authorize, withAccessCache } from "../auth/authz.js";
+import {
+  MOVE_CANCEL as CANCEL_OPTION_ID,
+  MOVE_CONFIRM as CONFIRM_PREFIX,
+} from "../db/ask-effects.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
@@ -24,8 +26,8 @@ import {
   cancelFolderMoveConfirm,
   decodeFolderPathLabel,
   discardConfirmTokenEffect,
+  type FolderMoveConfirmRow,
   findFolderMoveConfirmByCard,
-  isAskUnanswered,
   type MovePreviewSnapshot,
   moveArtifactFolder,
   moveFolder,
@@ -38,10 +40,6 @@ import {
 import type { AgentAttr } from "./agent-usage.js";
 import { addThread, type CommentWho, withdrawAsk } from "./comments.js";
 import { toFolder } from "./folder-access.js";
-import { isFoldersEnabled } from "./folders.js";
-
-const CONFIRM_PREFIX = "confirm_folder_move_";
-const CANCEL_OPTION_ID = "cancel_folder_move";
 
 const REDACTED_MOVE_CARD_BODY =
   "Folder move confirmation requested. Access preview and destination details are visible only to the requesting user.";
@@ -376,7 +374,7 @@ async function attachConfirmCard(args: {
   try {
     // Store only a redacted, non-PII placeholder in the shared comment thread
     // (DO, inbox, emails, ask index). The full recipient names, emails, roles
-    // and folder paths are persisted in `folder_move_confirms` and hydrated on
+    // and folder paths are persisted in `ask_effects` and hydrated on
     // read strictly for `actorId`.
     const thread = await addThread(
       env,
@@ -400,7 +398,11 @@ async function attachConfirmCard(args: {
           to: [{ key: user.id }],
         },
       },
-      { moderator: true, after: { version: askArtifact.currentVersion } },
+      {
+        irreversible: true,
+        moderator: true,
+        after: { version: askArtifact.currentVersion },
+      },
     );
     const first = thread.comments[0];
     if (!first?.ask) throw new Error("Missing folder move confirmation card");
@@ -683,140 +685,33 @@ export type FolderMoveCommitResult =
   | { kind: "folder"; folder: Folder }
   | { kind: "artifact" | "folder"; alreadyCompleted: true };
 
-/**
- * Called by `POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer`.
- * Only server-created bindings in `folder_move_confirms` can authorize a move;
- * option labels and comment authors alone can be imitated by ordinary MCP
- * comment tools.
- */
-export async function folderMoveDecision(
+/** Called only under the registry's answer reservation. The D1 batch can
+ * have succeeded even if the worker lost the reply before saving a receipt. */
+export async function executeFolderMove(
   env: Env,
-  artifactId: string,
-  threadId: string,
-  commentId: string,
-  pick: string | { ownWords: string; addToAnswer?: string },
-  user: Member | null | undefined,
-  interactive: boolean,
+  user: Member,
+  row: FolderMoveConfirmRow,
+  cancel: boolean,
   ctx?: Ctx,
-): Promise<
-  | {
-      mode: "confirm" | "cancel";
-      requireUnanswered?: boolean;
-      run: () => Promise<FolderMoveCommitResult>;
-    }
-  | undefined
-> {
-  const row = await findFolderMoveConfirmByCard(
-    env,
-    artifactId,
-    threadId,
-    commentId,
-  );
-  if (!row) {
-    if (typeof pick === "string" && pick.startsWith(CONFIRM_PREFIX)) {
-      const confirmId = pick.slice(CONFIRM_PREFIX.length);
-      if (isId(confirmId)) {
-        if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
-          throw new ApiError("not_found", "Not found");
-        throw new ApiError(
-          "conflict",
-          "This card has no matching folder move request. Request a fresh move preview before confirming.",
-        );
-      }
-    }
-    return undefined;
-  }
-
-  if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
-    throw new ApiError("not_found", "Not found");
-
-  if (
-    !interactive ||
-    !user ||
-    isGuestRole(user.role) ||
-    row.actorId !== user.id
-  ) {
-    throw new ApiError(
-      "human_session_required",
-      "Only the requesting person's interactive session can respond to this move confirmation.",
-    );
-  }
-
-  const confirmOptionId = `${CONFIRM_PREFIX}${row.id}`;
-  if (
-    typeof pick !== "string" ||
-    (pick !== CANCEL_OPTION_ID && pick !== confirmOptionId)
-  ) {
-    throw new ApiError(
-      "bad_request",
-      "Folder move confirmation cards can only be answered by choosing Confirm move or Cancel move.",
-    );
-  }
-
-  if (pick === CANCEL_OPTION_ID) {
-    if (row.status === "cancelled") {
-      if (await isAskUnanswered(env, artifactId, threadId, commentId)) {
-        return {
-          mode: "cancel",
-          requireUnanswered: true,
-          run: async () => ({ cancelled: true }),
-        };
-      }
+): Promise<FolderMoveCommitResult> {
+  if (cancel) {
+    if (
+      row.status !== "cancelled" &&
+      !(await cancelFolderMoveConfirm(env, row.id, row.confirmToken))
+    )
       throw new ApiError(
         "conflict",
         "This move confirmation is no longer pending.",
       );
-    }
-    if (row.status !== "pending")
-      throw new ApiError(
-        "conflict",
-        "This move confirmation is no longer pending.",
-      );
+    return { cancelled: true };
+  }
+  if (row.status === "confirmed") {
     return {
-      mode: "cancel",
-      run: async () => {
-        const cancelled = await cancelFolderMoveConfirm(
-          env,
-          row.id,
-          row.confirmToken,
-        );
-        if (!cancelled) {
-          throw new ApiError(
-            "conflict",
-            "This move confirmation is no longer pending.",
-          );
-        }
-        return { cancelled: true };
-      },
+      kind: row.action === "artifact.move_folder" ? "artifact" : "folder",
+      alreadyCompleted: true,
     };
   }
-
-  if (row.status === "confirmed") {
-    if (await isAskUnanswered(env, artifactId, threadId, commentId)) {
-      const kind =
-        row.action === "artifact.move_folder" ? "artifact" : "folder";
-      return {
-        mode: "confirm",
-        requireUnanswered: true,
-        run: async () => ({ kind, alreadyCompleted: true }),
-      };
-    }
-    throw new ApiError("conflict", "This move has already been completed.");
-  }
-  if (row.status !== "pending") {
-    throw new ApiError(
-      "conflict",
-      "This move confirmation is no longer pending.",
-    );
-  }
   const now = Date.now();
-  if (now > row.expiresAt) {
-    throw new ApiError(
-      "preview_stale",
-      "This move preview has expired. Request a new move preview and try again.",
-    );
-  }
-
   // Preflight staleness & authority check BEFORE answerAsk mutates the Ask
   // card, so a stale preview returns 409 preview_stale without falsely
   // marking the card as confirmed. Step 2 still enforces the atomic in-batch
@@ -831,66 +726,61 @@ export async function folderMoveDecision(
     now,
   );
 
-  return {
-    mode: "confirm",
-    run: async () => {
-      try {
-        if (row.action === "artifact.move_folder") {
-          const moved = await withAccessCache(() =>
-            moveArtifactFolder(
-              env,
-              user,
-              row.itemId,
-              { folderId: row.destinationId, confirmToken: row.confirmToken },
-              { interactive, confirmBindingId: row.id },
-              ctx,
-            ),
-          );
-          if ("preview" in moved) {
-            throw new ApiError(
-              "preview_stale",
-              "Access changed since the preview. Review the updated preview and try again.",
-            );
-          }
-          return { kind: "artifact", artifact: moved };
-        }
-        const moved = await withAccessCache(() =>
-          moveFolder(
-            env,
-            user,
-            row.itemId,
-            { parentId: row.destinationId, confirmToken: row.confirmToken },
-            { interactive, confirmBindingId: row.id },
-            ctx,
-          ),
+  try {
+    if (row.action === "artifact.move_folder") {
+      const moved = await withAccessCache(() =>
+        moveArtifactFolder(
+          env,
+          user,
+          row.itemId,
+          { folderId: row.destinationId, confirmToken: row.confirmToken },
+          { interactive: true, confirmBindingId: row.id },
+          ctx,
+        ),
+      );
+      if ("preview" in moved) {
+        throw new ApiError(
+          "preview_stale",
+          "Access changed since the preview. Review the updated preview and try again.",
         );
-        if ("preview" in moved) {
-          throw new ApiError(
-            "preview_stale",
-            "Access changed since the preview. Review the updated preview and try again.",
-          );
-        }
-        return { kind: "folder", folder: toFolder(moved) };
-      } catch (err) {
-        if (err instanceof ApiError && err.code === "preview_stale") {
-          const latest = await findFolderMoveConfirmByCard(
-            env,
-            artifactId,
-            threadId,
-            commentId,
-            row.id,
-          );
-          if (latest && latest.status !== "pending") {
-            throw new ApiError(
-              "conflict",
-              latest.status === "confirmed"
-                ? "This move has already been completed."
-                : "This move confirmation is no longer pending.",
-            );
-          }
-        }
-        throw err;
       }
-    },
-  };
+      return { kind: "artifact", artifact: moved };
+    }
+    const moved = await withAccessCache(() =>
+      moveFolder(
+        env,
+        user,
+        row.itemId,
+        { parentId: row.destinationId, confirmToken: row.confirmToken },
+        { interactive: true, confirmBindingId: row.id },
+        ctx,
+      ),
+    );
+    if ("preview" in moved) {
+      throw new ApiError(
+        "preview_stale",
+        "Access changed since the preview. Review the updated preview and try again.",
+      );
+    }
+    return { kind: "folder", folder: toFolder(moved) };
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "preview_stale") {
+      const latest = await findFolderMoveConfirmByCard(
+        env,
+        row.askArtifactId,
+        row.threadId,
+        row.commentId,
+        row.id,
+      );
+      if (latest && latest.status !== "pending") {
+        throw new ApiError(
+          "conflict",
+          latest.status === "confirmed"
+            ? "This move has already been completed."
+            : "This move confirmation is no longer pending.",
+        );
+      }
+    }
+    throw err;
+  }
 }

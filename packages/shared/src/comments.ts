@@ -210,6 +210,8 @@ export type MemoryProposalMeta = z.infer<typeof MemoryProposalMetaSchema>;
 /** An ask on a comment (#1535). `closed` means the thread is resolved. */
 export const CommentAskSchema = z
   .object({
+    /** A server effect cannot be undone by retracting the pick (#4672). */
+    irreversible: z.literal(true).optional(),
     question: z.string().min(1).max(ASK_QUESTION_MAX),
     shape: z.literal("signoff").optional(),
     /** #3846: present only on structured agent-proposed always-on global memory rule asks. */

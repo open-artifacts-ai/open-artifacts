@@ -13,6 +13,7 @@ import {
   callerOf,
   isInteractiveAuthMethod,
 } from "../auth/authz.js";
+import { askRef, KEEP_UNSENT, SEND_PREFIX } from "../db/ask-effects.js";
 import { getDb } from "../db/client.js";
 import {
   signatureEvents,
@@ -425,6 +426,19 @@ export async function createSignatureRequest(
 
   if (confirmation) {
     const card = await confirmation({ requestId, version, contentHash });
+    stmts.push(
+      env.DB.prepare(
+        `insert into ask_effects (id,ask_ref,kind,actor_id,confirm_option_id,cancel_option_id,payload_json,created_at)
+       select id,?,'signing_send_invites',owner_id,?,?,json_object('requestId',id),?
+       from signature_requests where id=?`,
+      ).bind(
+        askRef(artifactId, card.threadId, card.commentId),
+        SEND_PREFIX + requestId,
+        KEEP_UNSENT,
+        now,
+        requestId,
+      ),
+    );
     stmts.push(
       env.DB.prepare(
         `INSERT INTO signature_events (id, request_id, event_type, actor_id, actor_kind, metadata_json, created_at)

@@ -1784,6 +1784,7 @@ const commentOfRaw = (
       ? {
           ask: {
             question: maskBody(c.ask.question, pairs),
+            ...(c.ask.irreversible ? { irreversible: true as const } : {}),
             options: c.ask.options.map((o) => ({
               ...o,
               label: maskBody(o.label, pairs),
@@ -2490,6 +2491,8 @@ export type ExtrasOpts = {
   ownWordsMirror?: boolean;
   /** #3846/#1218: server-authored metadata for an always-on global memory proposal card. */
   memoryProposal?: MemoryProposalMeta;
+  /** Internal only. Set before the card is visible to the client. */
+  irreversible?: true;
   /** #1218: server-preallocated thread & root comment IDs so D1 bindings exist BEFORE the DO card becomes answerable. */
   preallocatedIds?: { threadId: string; commentId: string };
 };
@@ -3119,6 +3122,7 @@ async function resolveExtras(
           : undefined;
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
+      ...(opts.irreversible ? { irreversible: true as const } : {}),
       ...(opts.memoryProposal ? { memoryProposal: opts.memoryProposal } : {}),
       question: askIn.question,
       options: askIn.options.sort(
@@ -4262,6 +4266,7 @@ export async function answerAsk(
   beforeCommit?: {
     requireUnedited: boolean;
     requireUnanswered?: boolean;
+    deferredOption?: string;
     allowIdempotentSameOption?: boolean;
     onLockConflict?: () => Promise<boolean>;
     run: () => Promise<void>;
@@ -4273,6 +4278,10 @@ export async function answerAsk(
   if (viewer.guest === true || (await guestWho(env, who)))
     throw new ApiError("forbidden", "Only the people asked can answer");
   const { ask, held } = await storedAsk(env, artifactId, threadId, commentId);
+  // A DO card can become visible just before its D1 binding commits. Never
+  // accept an ordinary (unlocked) answer in that window or after binding loss.
+  if (ask.irreversible && !beforeCommit)
+    throw new ApiError("conflict", "This confirmation is not available.");
   // #2577: an ask held for this person's agents is not theirs to answer blind:
   // their agent or token reads a placeholder, so it cannot pick on it.
   if (
@@ -4321,6 +4330,7 @@ export async function answerAsk(
         rate: rateKeyOf(who),
         canDecide: caps.canDecide,
         requireUnedited: beforeCommit.requireUnedited,
+        deferredOption: beforeCommit.deferredOption,
         ...(beforeCommit.requireUnanswered ? { requireUnanswered: true } : {}),
         ...(beforeCommit.allowIdempotentSameOption
           ? { allowIdempotentSameOption: true }

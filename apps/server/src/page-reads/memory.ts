@@ -287,7 +287,7 @@ export function clearMemoryAlwaysOnStmts(
       .bind(artifactId, ...guardParams),
     db
       .prepare(
-        `update memory_always_on_proposals
+        `update memory_ask_proposals
             set status = 'rejected', decided_at = ?
           where artifact_id = ? and status = 'pending'${guard}`,
       )
@@ -537,7 +537,7 @@ async function scopeItems(
             coalesce(mm.hit_count, 0) as hitCount,
             mm.expires_at as expiresAt,
             exists (
-              select 1 from memory_always_on_proposals p
+              select 1 from memory_ask_proposals p
                where p.artifact_id = a.id and p.status = 'pending'
             ) as alwaysOnPending
        from artifacts a
@@ -1032,7 +1032,7 @@ function buildMemoryMetaStmts(
   if (args.rejectPending) {
     stmts.push(
       env.DB.prepare(
-        `update memory_always_on_proposals
+        `update memory_ask_proposals
             set status = 'rejected', decided_at = ?
           where artifact_id = ? and user_id = ? and status = 'pending'
             and ${artExists} and (${args.guard.sql})`,
@@ -2001,10 +2001,10 @@ export async function memoryFolderMeta(
             ${ITEM_BYTES_SQL} as bytes,
             case when ${EFFECTIVE_ALWAYS_ON_SQL} and (mm.expires_at is null or mm.expires_at > ?3) then 1 else 0 end as alwaysOn,
             mm.always_on_chars as alwaysOnChars,
-            (select p.ask_artifact_id from memory_always_on_proposals p
+            (select p.ask_artifact_id from memory_ask_proposals p
               where p.artifact_id = a.id and p.status = 'pending'
               order by p.created_at desc, p.id desc limit 1) as pendingAskArtifactId,
-            (select p.thread_id from memory_always_on_proposals p
+            (select p.thread_id from memory_ask_proposals p
               where p.artifact_id = a.id and p.status = 'pending'
               order by p.created_at desc, p.id desc limit 1) as pendingAskThreadId
        from artifacts a
@@ -2099,7 +2099,7 @@ export async function memoryFolderMeta(
                         join versions v on v.artifact_id = a.id and v.version = a.current_version
                        where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null), 0) as bytes,
             (select count(distinct a.id) from artifacts a
-               join memory_always_on_proposals p on p.artifact_id = a.id and p.status = 'pending'
+               join memory_ask_proposals p on p.artifact_id = a.id and p.status = 'pending'
               where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null) as pendingCount
        from folders f
        left join memory_projects mp on mp.folder_id = f.id and mp.user_id = ?1
@@ -2178,7 +2178,7 @@ export async function forgetMemory(
       opts?.onBatchAt?.(at);
       return [
         env.DB.prepare(
-          `update memory_always_on_proposals
+          `update memory_ask_proposals
             set status = 'rejected', decided_at = ?1
           where artifact_id = ?2 and user_id = ?3 and status = 'pending'
             and exists (select 1 from artifacts where id = ?2 and deleted_at = ?1 and owner_id is ?3)`,

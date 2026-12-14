@@ -40,7 +40,6 @@ import {
   isGuestRole,
   type PolicyAction,
 } from "../auth/policy.js";
-import { signingInviteDecision } from "../esigning/confirm.js";
 import { runtimeFlags } from "../flags/index.js";
 import { JSON_BODY_MAX, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
@@ -59,6 +58,7 @@ import { readAnonId, resolveAnonId } from "../runtime/anon-id.js";
 import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import { apnsConfig, apnsFlagOn } from "../services/apns.js";
+import { prepareAskEffect } from "../services/ask-effects.js";
 import {
   getCachedAskSlotsEntries,
   placeAskSlot,
@@ -87,8 +87,6 @@ import {
   takeBackAsk,
   withdrawAsk,
 } from "../services/comments.js";
-import { folderMoveDecision } from "../services/folder-move-confirm.js";
-import { memoryAlwaysOnDecision } from "../services/memory.js";
 import { mentionCandidates } from "../services/mention-candidates.js";
 import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
 import { putShare } from "../services/shares.js";
@@ -1062,26 +1060,7 @@ export function mountComments(app: AppType): void {
       short: viewer.short ?? "",
       rate: guestRate(c),
     };
-    const sendInvites = await signingInviteDecision(
-      c.env,
-      id,
-      threadId,
-      commentId,
-      pick,
-      c.var.user,
-      interactiveSession(c),
-    );
-    const commitFolderMove = await folderMoveDecision(
-      c.env,
-      id,
-      threadId,
-      commentId,
-      pick,
-      c.var.user,
-      interactiveSession(c),
-      execCtx(c),
-    );
-    const commitMemoryAlwaysOn = await memoryAlwaysOnDecision(
+    const effect = await prepareAskEffect(
       c.env,
       id,
       threadId,
@@ -1106,76 +1085,9 @@ export function mountComments(app: AppType): void {
       throw new ApiError("not_found", "Not found");
     if (
       notificationApproval &&
-      (!interactiveSession(c) ||
-        typeof pick !== "string" ||
-        sendInvites ||
-        commitFolderMove ||
-        commitMemoryAlwaysOn)
+      (!interactiveSession(c) || typeof pick !== "string" || effect)
     )
       throw new ApiError("conflict", "Open the page to answer this ask.");
-    if (commitMemoryAlwaysOn) {
-      let memoryAlwaysOn:
-        | Awaited<ReturnType<typeof commitMemoryAlwaysOn.run>>
-        | undefined;
-      const out = await answerAsk(
-        c.env,
-        id,
-        threadId,
-        commentId,
-        who,
-        viewer,
-        pick,
-        { version: artifact.currentVersion, ctx: execCtx(c) },
-        { interactive: interactiveSession(c), assertion: raw.data.assertion },
-        caps,
-        raw.data.reason,
-        {
-          requireUnedited: commitMemoryAlwaysOn.action === "confirm",
-          requireUnanswered: true,
-          allowIdempotentSameOption: true,
-          ...(commitMemoryAlwaysOn.isAlreadyCommitted
-            ? { onLockConflict: commitMemoryAlwaysOn.isAlreadyCommitted }
-            : {}),
-          run: async () => {
-            memoryAlwaysOn = await commitMemoryAlwaysOn.run();
-          },
-        },
-      );
-      return c.json({
-        ...out,
-        memoryAlwaysOn:
-          memoryAlwaysOn ?? (await commitMemoryAlwaysOn.idempotentResult()),
-      });
-    }
-    if (commitFolderMove) {
-      // Check editedAt and commit the folder/page move inside answerAsk BEFORE
-      // persisting or announcing the answer in the DO, so an edited card or a
-      // stale/concurrent change never leaves a recorded "Confirm move" answer.
-      let move: Awaited<ReturnType<typeof commitFolderMove.run>> | undefined;
-      const out = await answerAsk(
-        c.env,
-        id,
-        threadId,
-        commentId,
-        who,
-        viewer,
-        pick,
-        { version: artifact.currentVersion, ctx: execCtx(c) },
-        { interactive: interactiveSession(c), assertion: raw.data.assertion },
-        caps,
-        raw.data.reason,
-        {
-          requireUnedited: commitFolderMove.mode === "confirm",
-          ...(commitFolderMove.requireUnanswered
-            ? { requireUnanswered: true }
-            : {}),
-          run: async () => {
-            move = await commitFolderMove.run();
-          },
-        },
-      );
-      return c.json({ ...out, move });
-    }
     const out = await answerAsk(
       c.env,
       id,
@@ -1194,24 +1106,9 @@ export function mountComments(app: AppType): void {
       // #2381: a decider must edit the page; a guest-role member's pick is marked.
       caps,
       raw.data.reason,
+      effect?.beforeCommit,
     );
-    if (sendInvites) {
-      // The recipient list is the original server-authored body. An edited
-      // list can never authorize delivery to the original recipients.
-      const answer = out.ask?.answer;
-      if (
-        out.editedAt ||
-        !answer?.typed ||
-        !answer.yes ||
-        answer.optionId !== pick
-      )
-        throw new ApiError(
-          "conflict",
-          "The original signing confirmation card requires your direct approval.",
-        );
-      return c.json({ ...out, invitations: await sendInvites() });
-    }
-    return c.json(out);
+    return c.json(effect ? { ...out, ...(await effect.result()) } : out);
   });
 
   // #2381: the asker's own user takes the decision back.

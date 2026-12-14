@@ -1267,7 +1267,7 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
       .first<{ ao: number }>();
     expect(metaOff?.ao).toBe(0);
     const propOff = await env.DB.prepare(
-      "select status from memory_always_on_proposals where id = ?",
+      "select status from memory_ask_proposals where id = ?",
     )
       .bind(prop.proposalId)
       .first<{ status: string }>();
@@ -1550,7 +1550,7 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     ).rejects.toMatchObject({ code: "unauthorized" });
     expect(
       await countRows(
-        "select 1 from memory_always_on_proposals where artifact_id = ?",
+        "select 1 from memory_ask_proposals where artifact_id = ?",
         saved3.output.id,
       ),
     ).toBe(0);
@@ -1915,7 +1915,7 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
       .first<{ ao: number }>();
     expect(metaAfterRace?.ao).toBe(0);
     const propAfterRace = await env.DB.prepare(
-      "select status from memory_always_on_proposals where id = ?",
+      "select status from memory_ask_proposals where id = ?",
     )
       .bind(proposalRow.id)
       .first<{ status: string }>();
@@ -3799,7 +3799,7 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
         1,
     ).toBeLessThanOrEqual(MEMORY_LIMITS.alwaysOnChars);
     const propBState = await env.DB.prepare(
-      `select status from memory_always_on_proposals where id = ?1`,
+      `select status from memory_ask_proposals where id = ?1`,
     )
       .bind(propB?.id)
       .first<{ status: string }>();
@@ -4420,7 +4420,7 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
     expect(meta?.always_on ?? 0).toBe(0);
     expect(meta?.always_on_chars ?? null).toBeNull();
     const propRow = await env.DB.prepare(
-      "select status from memory_always_on_proposals where id = ?1",
+      "select status from memory_ask_proposals where id = ?1",
     )
       .bind(prop?.id)
       .first<{ status: string }>();
@@ -4805,7 +4805,7 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
                       capturedThreadId = a.threadId ?? "";
                       capturedCommentId = a.commentId ?? "";
                       const existing = await env.DB.prepare(
-                        `select id, status from memory_always_on_proposals
+                        `select id, status from memory_ask_proposals
                           where thread_id = ?1 and comment_id = ?2`,
                       )
                         .bind(capturedThreadId, capturedCommentId)
@@ -4884,7 +4884,7 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
     ).rejects.toThrow();
 
     const orphan = await env.DB.prepare(
-      `select count(*) as n from memory_always_on_proposals
+      `select count(*) as n from memory_ask_proposals
         where user_id = ?1 and title = 'DO Failure Rule'`,
     )
       .bind(member.id)
@@ -5611,7 +5611,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
     // D1 binding MUST still exist (NOT blindly deleted!)
     const row = await env.DB.prepare(
       `select id, artifact_id as artifactId, status
-         from memory_always_on_proposals
+         from memory_ask_proposals
         where user_id = ?1 and thread_id = ?2 and comment_id = ?3`,
     )
       .bind(member.id, capturedThreadId, capturedCommentId)
@@ -5809,7 +5809,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       .first<{ deletedAt: number | null }>();
     expect(artRow?.deletedAt).toBeNull();
     const propRow = await env.DB.prepare(
-      "select status from memory_always_on_proposals where id = ?1",
+      "select status from memory_ask_proposals where id = ?1",
     )
       .bind(p1.proposalId)
       .first<{ status: string }>();
@@ -6286,7 +6286,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
 
     // Confirm D1 proposal row shows status = 'discarded' and draft is trashed
     const propRow = await env.DB.prepare(
-      "select status from memory_always_on_proposals where id = ?1",
+      "select status from memory_ask_proposals where id = ?1",
     )
       .bind(p1.proposalId)
       .first<{ status: string }>();
@@ -6470,7 +6470,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
 
     // Finding (c): D1 persisted reverted_version = 3 and replaying the discard returns EXACT version: 3!
     const propRow = await env.DB.prepare(
-      "select status, reverted_version as revertedVersion from memory_always_on_proposals where id = ?1",
+      "select status, reverted_version as revertedVersion from memory_ask_proposals where id = ?1",
     )
       .bind(p2.proposalId)
       .first<{ status: string; revertedVersion: number | null }>();
@@ -6624,7 +6624,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       expect(readIntact.body).toBe("v2 saved regular body");
     }
     const propAfter = await env.DB.prepare(
-      "select status from memory_always_on_proposals where id = ?1",
+      "select status from memory_ask_proposals where id = ?1",
     )
       .bind(p.proposalId)
       .first<{ status: string }>();
@@ -6771,7 +6771,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
     });
 
     const propRow = await env.DB.prepare(
-      "select status, discarded_artifact as discardedArtifact from memory_always_on_proposals where id = ?1",
+      "select status, discarded_artifact as discardedArtifact from memory_ask_proposals where id = ?1",
     )
       .bind(p1.proposalId)
       .first<{ status: string; discardedArtifact: number }>();
@@ -6838,7 +6838,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
     });
 
     const propRowB = await env.DB.prepare(
-      "select status, discarded_artifact as discardedArtifact from memory_always_on_proposals where id = ?1",
+      "select status, discarded_artifact as discardedArtifact from memory_ask_proposals where id = ?1",
     )
       .bind(p1b.proposalId)
       .first<{ status: string; discardedArtifact: number }>();
@@ -7338,7 +7338,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
     if (!pPatch) throw new Error("expected pPatch");
 
     const pPatchRow = await env.DB.prepare(
-      "select prior_summary as priorSummary, proposed_summary as proposedSummary from memory_always_on_proposals where id = ?1",
+      "select prior_summary as priorSummary, proposed_summary as proposedSummary from memory_ask_proposals where id = ?1",
     )
       .bind(pPatch.proposalId)
       .first<{
@@ -7725,7 +7725,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
     if (!p) throw new Error("missing proposal");
 
     const propBefore = await env.DB.prepare(
-      "select prior_summary as priorSummary from memory_always_on_proposals where id = ?",
+      "select prior_summary as priorSummary from memory_ask_proposals where id = ?",
     )
       .bind(p.proposalId)
       .first<{ priorSummary: string | null }>();
@@ -7921,7 +7921,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
     // reverted_version NULL (interrupted, NOT finalized as no-op!).
     const midProposal = await env.DB.prepare(
       `select status, discarded_artifact as discardedArtifact, reverted_version as revertedVersion
-         from memory_always_on_proposals where id = ?1`,
+         from memory_ask_proposals where id = ?1`,
     )
       .bind(p2.proposalId)
       .first<{
@@ -7977,7 +7977,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
 
     const finalProposal = await env.DB.prepare(
       `select status, discarded_artifact as discardedArtifact, reverted_version as revertedVersion
-         from memory_always_on_proposals where id = ?1`,
+         from memory_ask_proposals where id = ?1`,
     )
       .bind(p2.proposalId)
       .first<{
@@ -8196,7 +8196,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
     // Proposal MUST stay unfinalized (discarded_artifact IS NULL), and artifact still live.
     const midP1 = await env.DB.prepare(
       `select status, discarded_artifact as discardedArtifact, reverted_version as revertedVersion
-         from memory_always_on_proposals where id = ?1`,
+         from memory_ask_proposals where id = ?1`,
     )
       .bind(p1.proposalId)
       .first<{
@@ -8319,7 +8319,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
     // Proposal MUST stay unfinalized (discarded_artifact IS NULL, reverted_version IS NULL).
     const midP2 = await env.DB.prepare(
       `select status, discarded_artifact as discardedArtifact, reverted_version as revertedVersion
-         from memory_always_on_proposals where id = ?1`,
+         from memory_ask_proposals where id = ?1`,
     )
       .bind(p2.proposalId)
       .first<{
@@ -8429,7 +8429,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       v: 1,
     });
     const v1Prop = await env.DB.prepare(
-      "select discarded_artifact as discardedArtifact from memory_always_on_proposals where id = ?1",
+      "select discarded_artifact as discardedArtifact from memory_ask_proposals where id = ?1",
     )
       .bind(p1.proposalId)
       .first<{ discardedArtifact: number | null }>();
@@ -8539,7 +8539,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
     ).toBe(0);
     const v2Prop = await env.DB.prepare(
       `select discarded_artifact as discardedArtifact, reverted_version as revertedVersion
-         from memory_always_on_proposals where id = ?1`,
+         from memory_ask_proposals where id = ?1`,
     )
       .bind(p2.proposalId)
       .first<{
@@ -8717,7 +8717,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
 
     const v1Prop = await env.DB.prepare(
       `select discarded_artifact as discardedArtifact, reverted_version as revertedVersion
-         from memory_always_on_proposals where id = ?1`,
+         from memory_ask_proposals where id = ?1`,
     )
       .bind(p1.proposalId)
       .first<{
@@ -8824,7 +8824,7 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
     // Proposal MUST stay finalized at discarded_artifact=0, reverted_version=null.
     const v2Prop = await env.DB.prepare(
       `select discarded_artifact as discardedArtifact, reverted_version as revertedVersion
-         from memory_always_on_proposals where id = ?1`,
+         from memory_ask_proposals where id = ?1`,
     )
       .bind(p2.proposalId)
       .first<{
