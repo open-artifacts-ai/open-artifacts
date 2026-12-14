@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.501.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.0...v0.501.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **desktop:** stabilize Windows real-workspace CI ([#4808](https://github.com/open-artifacts-ai/open-artifacts/issues/4808)) ([1b90a51](https://github.com/open-artifacts-ai/open-artifacts/commit/1b90a517ababf19148fdf0dd71498b9b28e06ac8))
+
 ## [0.501.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.500.0...v0.501.0) (2026-12-14)
 
 
