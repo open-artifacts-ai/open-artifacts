@@ -1,7 +1,9 @@
 import { DesktopFeedQuerySchema, R } from "@oa/shared";
 import { interactiveSession, requireUser } from "../auth/authz.js";
+import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { requestCaller } from "../http/middleware.js";
+import { desktopConnections, desktopQuery } from "../mcp/desktop-connection.js";
 import { desktopFeedOf } from "../services/desktop-feed.js";
 import type { AppType } from "./index.js";
 
@@ -9,6 +11,23 @@ import type { AppType } from "./index.js";
 DesktopFeedQuerySchema.safeParse({});
 
 export function mountDesktopFeed(app: AppType): void {
+  app.post(R.desktopConnections, async (c) => {
+    const user = requireUser(c);
+    const body = await jsonBody(c, desktopQuery);
+    const token = c.var.tokenId;
+    if (c.var.authMethod !== "pat" || c.var.tokenScope !== "full" || !token)
+      throw new ApiError("forbidden", "Desktop sign-in required");
+    c.header("Cache-Control", "no-store");
+    return c.json(
+      await desktopConnections(
+        c.env,
+        token,
+        user.id,
+        new URL(c.req.url).origin,
+        body,
+      ),
+    );
+  });
   // #4270: the desktop app's feed: the caller's open asks and the unread
   // replies and mentions an agent wrote to them, read with the app's token.
   // Off (Quonfig desktop.app) the route policy answers 404 before any sign-in

@@ -282,15 +282,11 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     expect(screen.queryByText(/Choose|local folder|Private/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Switch workspace" }));
     expect(onUseCustomServer).toHaveBeenCalledOnce();
-    expect(screen.getByText("1 app needs attention")).toBeVisible();
-    const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent(
-      "~/Library/Application Support/Code/User/mcp.json",
-    );
-    const retry = screen.getByRole("button", { name: "Re-detect apps" });
-    expect(alert).toContainElement(retry);
-    fireEvent.click(retry);
-    expect(onRedetect).toHaveBeenCalledOnce();
+    expect(screen.getByText("Needs attention")).toBeVisible();
+    expect(screen.getByText(/Nothing was changed/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Review repair" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    expect(onRedetect).not.toHaveBeenCalled();
   });
 
   it("renders 2-column 1-click connect, triggers connect & folder pick, and renders zero-apps fallback", () => {
@@ -467,13 +463,9 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
       ],
       [["connected", "connected"], "All 2 AI apps connected", "ok"],
       [["connected"], "1 AI app connected", "ok"],
-      [
-        ["restart_needed", "failed", "connected"],
-        "1 restart · 1 failed",
-        "warn",
-      ],
-      [["restart_needed", "connected"], "1 restart needed", "warn"],
-      [["failed", "failed", "connected"], "2 setup failed", "err"],
+      [["restart_needed", "failed", "connected"], "1 of 3 connected", "acc"],
+      [["restart_needed", "connected"], "1 of 2 connected", "acc"],
+      [["failed", "failed", "connected"], "1 of 3 connected", "acc"],
     ];
     const ids = ["claude-desktop", "cursor", "vscode"] as const;
     for (const [statuses, text, tone] of cases) {
@@ -494,7 +486,7 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     const { container } = renderOnboarding(
       [
         app("claude-desktop", "Claude Desktop & Code", "restart_needed", {
-          note: "Connected. Restart Claude Desktop once for Open Artifacts tools to appear.",
+          note: "Quit and reopen Claude Desktop to finish setup.",
         }),
         app("cursor", "Cursor", "failed", {
           configPath: "/Users/leo/.cursor/mcp.json",
@@ -510,8 +502,8 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     const rows = container.querySelectorAll(".oa-ob-row");
     expect(rows).toHaveLength(4);
 
-    expect(rows[0]?.querySelector(".oa-ob-note.warn")).toHaveTextContent(
-      "Restart needed: Restart Claude once for Open Artifacts tools to appear.",
+    expect(rows[0]?.querySelector(".oa-ob-note.tip")).toHaveTextContent(
+      "Quit and reopen Claude Desktop & Code to finish setup.",
     );
     fireEvent.click(screen.getByRole("button", { name: "Restart" }));
     expect(onRestartApp).toHaveBeenCalledWith("claude-desktop");
@@ -590,7 +582,7 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
         note: "Couldn't restart automatically. Quit and reopen Claude Desktop to finish connecting.",
       }),
     ]);
-    const note = container.querySelector(".oa-ob-note.warn");
+    const note = container.querySelector(".oa-ob-note.tip");
     expect(note).toHaveTextContent(
       "Couldn't restart automatically. Quit and reopen Claude Desktop to finish connecting.",
     );

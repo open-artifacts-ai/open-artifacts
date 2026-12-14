@@ -937,6 +937,8 @@ summary:focus-visible {
 /* Onboarding 2-Col Grid */
 /* 1-Click Connect onboarding card (Edge-States Companion DoR v7) */
 .oa-onboard-body {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   padding: 26px 28px 22px;
   display: grid;
   gap: 16px;
@@ -952,7 +954,7 @@ summary:focus-visible {
 
 .oa-onboard-cols {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: 14px;
 }
 
@@ -1008,6 +1010,7 @@ summary:focus-visible {
 }
 
 .oa-ob-name {
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1027,10 +1030,10 @@ summary:focus-visible {
   font-size: 11.5px;
   padding: 6px 9px;
   border-radius: 7px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 
@@ -1946,5 +1949,69 @@ summary:focus-visible {
   }
   .oa-agents .oa-agent-info {
     flex: 1 1 0;
+  }
+}
+
+.oa-setup-actions {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.oa-ob-note .oa-setup-actions .oa-btn {
+  color: var(--oa-text);
+}
+.oa-ob-note .oa-btn.accent {
+  color: var(--oa-accent-text);
+}
+.oa-ob-note.tip {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+.oa-ob-row:focus-within {
+  box-shadow: inset 2px 0 var(--oa-accent);
+}
+.oa-onboard-workspace strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oa-ob-row.live .oa-ob-row-top {
+  min-height: 28px;
+}
+.oa-setup-spin {
+  width: 11px;
+  height: 11px;
+  border: 1.6px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: oa-setup-turn 0.85s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .oa-setup-spin {
+    animation: none;
+  }
+}
+@keyframes oa-setup-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (max-width: 560px) {
+  .oa-onboard-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .oa-ob-row-top {
+    row-gap: 6px;
+  }
+}
+@media (max-width: 360px) {
+  .oa-onboard-body {
+    padding: 17px 13px;
+  }
+  .onboard-full .oa-solo-footer {
+    padding: 10px 13px;
   }
 }

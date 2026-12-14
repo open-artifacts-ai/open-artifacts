@@ -26,6 +26,12 @@ export const CONNECTOR_IDS = [
   "gemini",
 ] as const;
 
+export type ConnectorAction =
+  | "review"
+  | "cancel"
+  | "repair"
+  | "show-backup"
+  | "check";
 export type ConnectorId = (typeof CONNECTOR_IDS)[number];
 
 export type ConnectorDocsId = ConnectorId;
@@ -501,6 +507,7 @@ export function writeConnectorConfigAtomic(
   nextRaw: string,
   opts: {
     expectedRaw?: string | null;
+    onBackupVerified?: (path: string) => void;
     backupSuffix?: string;
     platform?: NodeJS.Platform;
   } = {},
@@ -510,6 +517,23 @@ export function writeConnectorConfigAtomic(
   if (!/^\.[a-zA-Z0-9._-]+$/.test(backupSuffix))
     throw new Error("Invalid backup suffix");
   const oNoFollow = fsConstants.O_NOFOLLOW ?? 0;
+  const verify = (path: string, expected: string | Buffer) => {
+    const file = openSync(
+      path,
+      fsConstants.O_RDONLY | oNoFollow | fsConstants.O_NONBLOCK,
+    );
+    try {
+      const st = fstatSync(file);
+      return (
+        st.isFile() &&
+        st.nlink === 1 &&
+        st.size === Buffer.byteLength(expected) &&
+        readFileSync(file).equals(Buffer.from(expected))
+      );
+    } finally {
+      closeSync(file);
+    }
+  };
   const targetStat = lstatOrNull(targetPath);
   if (targetStat?.isSymbolicLink()) {
     throw new SymlinkRefusedError(
@@ -593,6 +617,19 @@ export function writeConnectorConfigAtomic(
         );
         writeFileSync(backupFd, originalBytes);
         fsyncSync(backupFd);
+        if (opts.onBackupVerified) {
+          const backup = lstatSync(backupPath);
+          const opened = fstatSync(backupFd);
+          if (
+            !backup.isFile() ||
+            backup.nlink !== 1 ||
+            backup.ino !== opened.ino ||
+            backup.dev !== opened.dev ||
+            !verify(backupPath, originalBytes)
+          )
+            throw new Error("Backup verification failed");
+          opts.onBackupVerified(backupPath);
+        }
         if (platform !== "win32") fchmodSync(backupFd, 0o600);
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
@@ -644,6 +681,12 @@ export function writeConnectorConfigAtomic(
       throw new SymlinkRefusedError(
         `Refusing to write connector config through symlink: ${targetPath}`,
       );
+    }
+    if (opts.onBackupVerified && opts.expectedRaw != null) {
+      if (!verify(targetPath + backupSuffix, opts.expectedRaw))
+        throw new Error("Backup verification failed");
+      if (!verify(tmpPath, nextRaw) || !verify(targetPath, opts.expectedRaw))
+        throw new Error("Config changed");
     }
     renameSync(tmpPath, targetPath);
   } catch (err) {

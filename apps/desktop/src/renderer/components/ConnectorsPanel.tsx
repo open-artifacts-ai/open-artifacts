@@ -3,6 +3,7 @@ import { useState } from "react";
 import { displayConfigPath } from "../connector-outcomes.ts";
 import type { BusState, ConnectorItemState, DesktopTheme } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
+import { connectorSetup, type OnSetup } from "./ConnectorSetup.tsx";
 import { renderNoteWithCodePath } from "./NoteWithPath.tsx";
 
 export interface ConnectorsPanelProps {
@@ -11,7 +12,7 @@ export interface ConnectorsPanelProps {
   busState?: BusState;
   mcpUrl?: string;
   busOfflineInTitlebar?: boolean;
-  onConnect: (id: ConnectorId) => void;
+  onConnect: OnSetup;
   onDisconnect?: (id: ConnectorId) => void;
   onRedetect: () => void;
   onUpdateAll?: () => void;
@@ -27,8 +28,7 @@ const pills = {
   installed: ["", "Not connected"],
   not_installed: ["", "Not installed"],
   needs_reconnect: ["warn", "Needs reconnect"],
-  config_error: ["err", "Config parse error"],
-  restart_needed: ["warn", "Restart needed"],
+
   update_available: ["warn", "Update available"],
   failed: ["err", "Setup failed"],
   remote_only: ["acc", "Web app"],
@@ -37,11 +37,11 @@ const pills = {
 } as const;
 
 const busLabels = {
-  running: "Bus connected",
-  starting: "Bus starting…",
-  restarting: "Bus restarting…",
+  running: "Helper connected",
+  starting: "Helper starting…",
+  restarting: "Helper restarting…",
   offline: "Reconnecting to your workspace…",
-  stopped: "Bus stopped",
+  stopped: "Helper stopped",
   error: "Check this computer’s enrollment and sign in again.",
 };
 
@@ -57,7 +57,7 @@ export function ConnectorsPanel({
   onUpdateAll,
   onRetryAllFailed,
   onRestartApp,
-  onOpenDocs,
+
   onDownload,
   onCopy,
 }: ConnectorsPanelProps) {
@@ -82,15 +82,27 @@ export function ConnectorsPanel({
   }
   function row(item: ConnectorItemState) {
     const { id, status, displayName } = item;
-    const [tone, label] = pills[status];
+    const setup = connectorSetup(
+      item,
+      mcpUrl ? (URL.parse(mcpUrl)?.host ?? "your workspace") : "your workspace",
+      onConnect,
+      onRestartApp,
+    );
+    const [tone, label] = pills[status as keyof typeof pills] ?? ["", ""];
     const web = status === "remote_only";
     const path = item.configPath ? displayConfigPath(item.configPath) : null;
     const busy = status === "connecting" || status === "disconnecting";
-    const wired = status === "connected" || status === "restart_needed";
-    const invalid = status === "config_error";
-    const note = invalid
-      ? "Check the file’s syntax and permissions, then choose Re-detect. Your config was left untouched."
-      : item.note;
+    const wired = [
+      "connected",
+      "settings_added",
+      "restart_needed",
+      "auth",
+      "checking",
+      "wrong",
+      "timeout",
+      "needs_reconnect",
+    ].includes(status);
+    const note = setup && !item.disconnectFailed ? undefined : item.note;
     const action =
       status === "failed"
         ? "Retry"
@@ -100,7 +112,13 @@ export function ConnectorsPanel({
             ? "Update"
             : "Connect";
     return (
-      <div key={id} className="oa-agent-row" aria-busy={busy}>
+      <div
+        key={id}
+        tabIndex={-1}
+        data-setup-row={id}
+        className="oa-agent-row"
+        aria-busy={busy}
+      >
         <div className="oa-agent-head">
           <span className="oa-agent-ico">
             <ConnectorMark id={id} size={19} theme={theme} />
@@ -108,7 +126,9 @@ export function ConnectorsPanel({
           <div className="oa-agent-info">
             <div className="oa-agent-name">
               <span>{displayName}</span>
-              <span className={`oa-pill ${tone}`}>{label}</span>
+              {setup?.pill ?? (
+                <span className={`oa-pill ${tone}`}>{label}</span>
+              )}
             </div>
             <div className="oa-agent-path">
               {web
@@ -128,32 +148,13 @@ export function ConnectorsPanel({
               >
                 Copy connection link
               </button>
-            ) : invalid ? (
-              <button
-                type="button"
-                className="oa-btn sm"
-                disabled={!onOpenDocs}
-                onClick={() => onOpenDocs?.(id)}
-              >
-                Setup guide
-              </button>
-            ) : busy ? (
+            ) : setup && !wired ? null : busy ? (
               <span role="status" className="oa-sr-only">
                 {label}
               </span>
             ) : (
               <>
-                {status === "restart_needed" && (
-                  <button
-                    type="button"
-                    className="oa-btn sm"
-                    disabled={!onRestartApp}
-                    onClick={() => onRestartApp?.(id)}
-                  >
-                    Restart {id === "claude-desktop" ? "Claude" : displayName}
-                  </button>
-                )}
-                {wired || status === "needs_reconnect" ? (
+                {wired ? (
                   <button
                     type="button"
                     className="oa-btn ghost sm"
@@ -176,20 +177,19 @@ export function ConnectorsPanel({
             )}
           </div>
         </div>
+        {setup?.note}
         {note && (
           <div
             className={
               "oa-banner " +
-              (invalid || status === "failed" || item.disconnectFailed
+              (status === "failed" || item.disconnectFailed
                 ? "err"
                 : status === "restart_needed"
                   ? "warn"
                   : "ok")
             }
             role={
-              invalid || status === "failed" || item.disconnectFailed
-                ? "alert"
-                : "status"
+              status === "failed" || item.disconnectFailed ? "alert" : "status"
             }
           >
             <span>{renderNoteWithCodePath(note, path)}</span>
@@ -242,7 +242,7 @@ export function ConnectorsPanel({
                   className={`oa-pill ${busState === "running" ? "ok" : busState === "error" ? "err" : "warn"}`}
                 >
                   <span className="oa-dot" />
-                  {busOffline ? "Bus offline" : busLabels[busState]}
+                  {busOffline ? "Helper offline" : busLabels[busState]}
                 </span>
               )}
               {busOffline && busLabels[busState]}

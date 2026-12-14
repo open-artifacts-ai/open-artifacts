@@ -45,7 +45,7 @@ describe("connector outcomes (what the last Connect or Restart click did)", () =
       ),
     ).toEqual({
       status: "restart_needed",
-      note: "Connected. Restart Claude Desktop once for Open Artifacts tools to appear.",
+      note: "Quit and reopen Claude Desktop to finish setup.",
     });
     expect(
       outcomeFromConnectResult(
@@ -149,7 +149,7 @@ describe("connector outcomes (what the last Connect or Restart click did)", () =
     );
 
     expect(shown.map((c) => [c.id, c.status, c.note])).toEqual([
-      ["claude-desktop", "restart_needed", "restart note"],
+      ["claude-desktop", "connected", undefined],
       ["cursor", "failed", "failed note"],
       ["vscode", "not_installed", undefined],
       ["codex", "connected", undefined],

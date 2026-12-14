@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import type { ConnectorAction } from "@oa/desktop-core";
 import {
   CONNECTOR_DOCS_URLS,
   type ConnectorDocsId,
@@ -171,10 +172,15 @@ export interface DesktopRuntimeOptions {
     cookie: DesktopWebSessionCookie,
   ) => Promise<void> | void;
   onClearSessionCookies?: (instanceOrigin: string) => Promise<void> | void;
-  detectConnectorsFn: () => Promise<readonly DetectedConnector[]>;
+  detectConnectorsFn: (
+    refresh?: boolean,
+  ) => Promise<readonly DetectedConnector[]>;
   copyConnectorFn?: (origin: string, id?: ConnectorId) => void;
   disconnectConnectorFn?: (id: ConnectorId) => Promise<ConnectConnectorResult>;
-  connectConnectorFn: (id: ConnectorId) => Promise<ConnectConnectorResult>;
+  connectConnectorFn: (
+    id: ConnectorId,
+    action?: ConnectorAction,
+  ) => Promise<ConnectConnectorResult>;
   /**
    * Quits and reopens an AI app so it loads its new config. Only ever called
    * for an explicit click in the chrome. Without it the request is refused and
@@ -219,6 +225,11 @@ export interface DesktopRuntimeOptions {
 }
 
 export interface DesktopRuntime {
+  connectorSession(): number | null;
+  connectionQuery(
+    origin: string,
+    start?: { client: ConnectorId; attempt: string },
+  ): Promise<unknown>;
   readonly tabManager: TabManager;
   readonly syncStore: SyncStateStore;
   start(): void;
@@ -1397,9 +1408,9 @@ export function createDesktopRuntime(
       },
     },
     connectors: {
-      detect: async () => {
+      detect: async (refresh) => {
         const generation = signInGeneration;
-        const detected = await opts.detectConnectorsFn();
+        const detected = await opts.detectConnectorsFn(refresh);
         const count = detected.filter((c) => c.status === "connected").length;
         if (
           signedInOrigin() &&
@@ -1421,6 +1432,12 @@ export function createDesktopRuntime(
         if (!signedInOrigin() || !opts.disconnectConnectorFn)
           throw new Error("Disconnect unavailable");
         const result = await opts.disconnectConnectorFn(id);
+        notifyStateChanged();
+        return result;
+      },
+      recover: async (id, action) => {
+        if (!signedInOrigin()) throw new Error("Sign in to connect");
+        const result = await opts.connectConnectorFn(id, action);
         notifyStateChanged();
         return result;
       },
@@ -1818,6 +1835,35 @@ export function createDesktopRuntime(
   };
 
   return {
+    connectorSession: () =>
+      !stopped && signedInOrigin() ? signInGeneration : null,
+    async connectionQuery(origin, start) {
+      const generation = signInGeneration;
+      if (origin !== signedInOrigin()) return;
+      const token = await getStoredSessionToken();
+      if (
+        !token ||
+        generation !== signInGeneration ||
+        origin !== signedInOrigin()
+      )
+        return;
+      const response = await (opts.fetchFn ?? fetch)(
+        `${origin}/api/v1/desktop/connections`,
+        {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.timeout(3500),
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ start }),
+        },
+      );
+      const result = response.ok ? await response.json() : undefined;
+      if (generation === signInGeneration && origin === signedInOrigin())
+        return result;
+    },
     tabManager: wrappedTabManager,
     navigateHistory,
     handleWorkspaceLink,

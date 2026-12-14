@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
@@ -116,7 +116,16 @@ export interface DetectedConnector {
   readonly displayName: string;
   readonly category: ConnectorCategory;
   readonly detected: boolean;
+  readonly attempt?: string;
+  readonly backup?: boolean;
   readonly status:
+    | "settings_added"
+    | "restart_needed"
+    | "checking"
+    | "auth"
+    | "timeout"
+    | "wrong"
+    | "unreadable"
     | "installed"
     | "config_error"
     | "needs_reconnect"
@@ -152,6 +161,7 @@ export interface ConnectConnectorOptions {
    * takes no URL server fails without a write.
    */
   entry: Record<string, unknown>;
+  repair?: { digest: string; onBackup: (path: string) => void };
   verifyHandshake?: (
     id: ConnectorId,
     configPath: string | null,
@@ -162,7 +172,11 @@ export type ConnectConnectorResult =
   | {
       ok: true;
       id: ConnectorId;
-      status: "connected" | "restart_needed" | "disconnected";
+      status:
+        | "connected"
+        | "settings_added"
+        | "restart_needed"
+        | "disconnected";
       configPath: string | null;
       changed: boolean;
     }
@@ -1082,6 +1096,7 @@ function commitConfig(
   env: ConnectorPathEnv,
   expectedRaw: string | null,
   nextRaw: string,
+  onBackupVerified?: (path: string) => void,
 ) {
   checkParents(path, env);
   if (Buffer.byteLength(nextRaw) > MAX_CONFIG_READ_BYTES)
@@ -1090,6 +1105,7 @@ function commitConfig(
     throw new Error("Read-only");
   writeConnectorConfigAtomic(path, nextRaw, {
     expectedRaw,
+    onBackupVerified,
     backupSuffix: `.oa-backup-${Date.now()}-${randomBytes(6).toString("hex")}`,
   });
 }
@@ -1107,7 +1123,7 @@ function readRegularConfigNoFollow(configPath: string): string | null {
       `Refusing to read connector config through symlink: ${configPath}`,
     );
   }
-  if (!lstatRes.isFile()) {
+  if (!lstatRes.isFile() || (lstatRes.mode & 0o444) === 0) {
     throw new Error(
       `Connector config path is not a regular file: ${configPath}`,
     );
@@ -1237,6 +1253,8 @@ export function detectConnectors(
         return false;
       }
     });
+    let attempt: string | undefined;
+    let damaged = false;
     let status: DetectedConnector["status"] = installed
       ? "installed"
       : "not_installed";
@@ -1245,16 +1263,34 @@ export function detectConnectors(
         checkParents(configPath, opts.env);
         const raw = readRegularConfigNoFollow(configPath);
         if (raw !== null) {
+          damaged = (lstatSync(configPath).mode & 0o222) !== 0;
           const { servers } = parseServers(def, raw);
+          damaged = false;
           status = "installed";
           if (Object.hasOwn(servers, SERVER)) {
             const entry = servers[SERVER] as Record<string, unknown>;
+            const remote = entry?.serverUrl ?? entry?.url;
+            const candidate =
+              def.id === "claude-desktop"
+                ? (entry?.env as Record<string, unknown>)?.OA_DESKTOP_SETUP
+                : typeof remote === "string"
+                  ? URL.parse(remote)?.searchParams.get("oa_setup")
+                  : null;
+            const marker =
+              typeof candidate === "string" &&
+              /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(candidate)
+                ? candidate
+                : undefined;
+            const expectedUrl = marker
+              ? `${opts.mcpUrl}?oa_setup=${marker}`
+              : opts.mcpUrl;
             const matches =
               def.id === "claude-desktop"
-                ? !!opts.desktopEntry && deepEqualJson(entry, opts.desktopEntry)
+                ? !!opts.desktopEntry &&
+                  deepEqualJson(entry, withAttempt(opts.desktopEntry, marker))
                 : connectorLoadsEntry(def.id, entry) &&
-                  (entry.serverUrl ?? entry.url) === opts.mcpUrl &&
-                  (entry.url === undefined || entry.url === opts.mcpUrl) &&
+                  (entry.serverUrl ?? entry.url) === expectedUrl &&
+                  (entry.url === undefined || entry.url === expectedUrl) &&
                   entry.headers === undefined &&
                   entry.http_headers === undefined &&
                   entry.env_http_headers === undefined &&
@@ -1262,18 +1298,24 @@ export function detectConnectors(
                   entry.auth === undefined &&
                   entry.authorization === undefined &&
                   entry.bearer_token_env_var === undefined;
-            status = matches ? "connected" : "needs_reconnect";
+            if (matches) attempt = marker;
+            status = matches
+              ? def.id === "claude-desktop"
+                ? "restart_needed"
+                : "settings_added"
+              : "needs_reconnect";
           }
         }
       }
     } catch {
-      status = "config_error";
+      status = damaged ? "config_error" : "unreadable";
     }
     return {
       id: def.id,
       displayName: def.displayName,
       category: def.category,
       detected: status !== "not_installed",
+      ...(attempt ? { attempt } : {}),
       status,
       configPath,
     };
@@ -1366,19 +1408,40 @@ export async function connectConnector(
   try {
     checkParents(configPath, opts.env);
     existingRaw = readRegularConfigNoFollow(configPath);
-    if (existingRaw !== null) parseServers(def, existingRaw);
+    if (
+      opts.repair &&
+      (existingRaw === null ||
+        digest(configPath, existingRaw) !== opts.repair.digest)
+    )
+      throw new Error("Config changed");
+    const source = opts.repair ? null : existingRaw;
+    if (source !== null) parseServers(def, source);
     const merged =
       def.configFormat === "toml"
-        ? mergeTomlMcpConfig(existingRaw, { serverName, entry })
-        : mergeJsoncMcpConfigInPlace(existingRaw, {
+        ? mergeTomlMcpConfig(source, { serverName, entry })
+        : mergeJsoncMcpConfigInPlace(source, {
             rootKey:
               def.configFormat === "json-servers" ? "servers" : "mcpServers",
             serverName,
             entry,
           });
+    if (
+      opts.repair &&
+      !deepEqualJson(
+        parseServers(def, merged.nextRaw).servers[serverName],
+        entry,
+      )
+    )
+      throw new Error("Invalid replacement");
     changed = merged.changed;
     if (changed || existingRaw === null) {
-      commitConfig(configPath, opts.env, existingRaw, merged.nextRaw);
+      commitConfig(
+        configPath,
+        opts.env,
+        existingRaw,
+        merged.nextRaw,
+        opts.repair?.onBackup,
+      );
       written = merged.nextRaw;
     }
   } catch (err) {
@@ -1387,12 +1450,15 @@ export async function connectConnector(
       id,
       status: "failed",
       configPath,
-      error:
-        err instanceof Error &&
-        (err.message === "Read-only" ||
-          ["EACCES", "EPERM", "EROFS"].includes(
-            (err as NodeJS.ErrnoException).code ?? "",
-          ))
+      error: opts.repair
+        ? reviewDamage(id, opts) !== opts.repair.digest
+          ? "changed"
+          : "copyfail"
+        : err instanceof Error &&
+            (err.message === "Read-only" ||
+              ["EACCES", "EPERM", "EROFS"].includes(
+                (err as NodeJS.ErrnoException).code ?? "",
+              ))
           ? "Config is read-only."
           : "Failed to update config",
       manualSnippet,
@@ -1407,12 +1473,8 @@ export async function connectConnector(
       !deepEqualJson(parseServers(def, raw).servers[serverName], entry)
     )
       throw new Error("Config verification failed");
-    if (
-      opts.verifyHandshake &&
-      !(await opts.verifyHandshake(id, configPath)).ok
-    )
-      throw new Error("Handshake failed");
   } catch {
+    let restored = false;
     if (written !== null) {
       try {
         checkParents(configPath, opts.env);
@@ -1420,6 +1482,7 @@ export async function connectConnector(
           throw new Error("Concurrent change");
         if (existingRaw !== null) {
           commitConfig(configPath, opts.env, written, existingRaw);
+          restored = readRegularConfigNoFollow(configPath) === existingRaw;
         } else {
           const st = lstatSync(configPath);
           if (!st.isSymbolicLink() && st.isFile()) {
@@ -1427,7 +1490,7 @@ export async function connectConnector(
           }
         }
       } catch {
-        // Best-effort rollback; preserve original handshake error.
+        // Best-effort rollback; report a restore only after read-back.
       }
     }
     return {
@@ -1435,18 +1498,74 @@ export async function connectConnector(
       id,
       status: "failed",
       configPath,
-      error: "Could not verify the connection.",
+      error: opts.repair
+        ? restored
+          ? "restored"
+          : "restorefail"
+        : "Could not verify the connection.",
       manualSnippet,
     };
   }
 
+  // A missing reply never undoes a successful write. The client may
+  // not even be open yet. Detection checks the same receipt on relaunch.
+  const verified = await opts
+    .verifyHandshake?.(id, configPath)
+    .catch(() => null);
   return {
     ok: true,
     id,
-    status: RESTART_REQUIRED_CONNECTORS.has(id)
-      ? "restart_needed"
-      : "connected",
+    status: verified?.ok
+      ? "connected"
+      : RESTART_REQUIRED_CONNECTORS.has(id)
+        ? "restart_needed"
+        : "settings_added",
     configPath,
     changed,
   };
+}
+
+export function withAttempt(entry: Record<string, unknown>, attempt?: string) {
+  if (!attempt) return entry;
+  if (typeof entry.url === "string")
+    return { ...entry, url: `${entry.url}?oa_setup=${attempt}` };
+  return {
+    ...entry,
+    env: { ...(entry.env as object), OA_DESKTOP_SETUP: attempt },
+  };
+}
+
+function digest(path: string, raw: string) {
+  const { dev, ino, ctimeNs } = lstatSync(path, { bigint: true });
+  return createHash("sha256")
+    .update(`${dev}:${ino}:${ctimeNs}:`)
+    .update(raw)
+    .digest("hex");
+}
+
+// Only a readable, writable file which fails parsing can be reviewed.
+// Keep the fingerprint in main, never pass config bytes to the renderer.
+export function reviewDamage(
+  id: ConnectorId,
+  opts: Pick<ConnectConnectorOptions, "platform" | "env">,
+) {
+  try {
+    const path = resolveConnectorConfigPath(
+      id,
+      opts.platform ?? process.platform,
+      opts.env,
+    );
+    if (!path) return;
+    checkParents(path, opts.env);
+    const raw = readRegularConfigNoFollow(path);
+    if (raw === null || (lstatSync(path).mode & 0o222) === 0) return;
+    const def = findConnectorDef(id);
+    try {
+      parseServers(def, raw);
+    } catch {
+      return digest(path, raw);
+    }
+  } catch {
+    /* Unreadable files are retry-only. */
+  }
 }

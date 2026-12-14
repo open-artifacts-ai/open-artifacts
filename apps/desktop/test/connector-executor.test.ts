@@ -181,7 +181,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       env: { ELECTRON_RUN_AS_NODE: "1" },
     };
 
-    // 1. Claude Desktop -> restart_needed after backup-first atomic write + probe pass.
+    // 1. Claude Desktop -> verified after backup-first atomic write + probe pass.
     const claudeRes = await connectConnector("claude-desktop", {
       platform: testPlatform,
       env: hostEnv,
@@ -189,7 +189,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       verifyHandshake: async () => ({ ok: true }),
     });
     expect(claudeRes.ok).toBe(true);
-    expect(claudeRes.status).toBe("restart_needed");
+    expect(claudeRes.status).toBe("connected");
     const claudePath = resolveConnectorConfigPath(
       "claude-desktop",
       testPlatform,
@@ -270,7 +270,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       expect(readFileSync(victim, "utf8")).toBe("safe");
     }
 
-    // 5. Failed live handshake rolls back newly created file (deletes it) and prevents false-positive connected state.
+    // 5. A timeout keeps settings without claiming a connection.
     const antigravityPath = resolveConnectorConfigPath(
       "antigravity",
       testPlatform,
@@ -285,14 +285,9 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
         error: "MCP initialize timed out",
       }),
     });
-    expect(probeFail.ok).toBe(false);
-    expect(probeFail.status).toBe("failed");
-    if (!probeFail.ok) {
-      expect(probeFail.error).toContain("Could not verify");
-    }
-    expect(existsSync(antigravityPath)).toBe(false);
-
-    // 6. Failed live handshake rolls back modified existing config to its exact original contents.
+    expect(probeFail).toMatchObject({ ok: true, status: "settings_added" });
+    expect(existsSync(antigravityPath)).toBe(true);
+    // 6. A rejected handshake preserves the entry and existing comments.
     const claudeCodePath = join(home, ".claude.json");
     const originalClaudeCode =
       '{\n  // Keep existing Claude Code config\n  "mcpServers": {}\n}\n';
@@ -306,9 +301,13 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
         error: "handshake refused",
       }),
     });
-    expect(probeFailExisting.ok).toBe(false);
-    expect(probeFailExisting.status).toBe("failed");
-    expect(readFileSync(claudeCodePath, "utf8")).toBe(originalClaudeCode);
+    expect(probeFailExisting).toMatchObject({
+      ok: true,
+      status: "settings_added",
+    });
+    expect(readFileSync(claudeCodePath, "utf8")).toContain(
+      "Keep existing Claude Code config",
+    );
   });
 });
 
@@ -404,7 +403,7 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
       expect(detect()?.status).toBe("installed");
       expect((await connect()).ok).toBe(true);
       expect(backups()).toEqual([raw]);
-      expect(detect()?.status).toBe("connected");
+      expect(detect()?.status).toBe("settings_added");
       const connected = readFileSync(path, "utf8");
       const stale = connected.replace(MCP_URL, "https://other.example/mcp");
       writeFileSync(path, stale);
@@ -507,7 +506,7 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
         env,
         installedAppPaths: new Set(),
       }).find((c) => c.id === id);
-      expect(row?.status).toBe("connected");
+      expect(row?.status).toBe("settings_added");
     },
   );
 
@@ -584,7 +583,7 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
       entry: { command: "/opt/acme/oa-bridge", args: ["mcp", "stdio"] },
       verifyHandshake: async () => ({ ok: true }),
     });
-    expect(res).toMatchObject({ ok: true, status: "restart_needed" });
+    expect(res).toMatchObject({ ok: true, status: "connected" });
     const servers = parseServers(
       "claude-desktop",
       readFileSync(configPath, "utf8"),
@@ -623,9 +622,9 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
     expect(statusOf("claude-code")).toBe("needs_reconnect");
     expect(statusOf("claude-desktop")).toBe("needs_reconnect");
     // These three do load a bare url.
-    expect(statusOf("antigravity")).toBe("connected");
-    expect(statusOf("cursor")).toBe("connected");
-    expect(statusOf("vscode")).toBe("connected");
+    expect(statusOf("antigravity")).toBe("settings_added");
+    expect(statusOf("cursor")).toBe("settings_added");
+    expect(statusOf("vscode")).toBe("settings_added");
 
     const res = await connectConnector("claude-code", {
       platform: testPlatform,
@@ -637,7 +636,7 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
     expect(
       parseServers("claude-code", readFileSync(claudeCodePath, "utf8")),
     ).toEqual({ "open-artifacts": { type: "http", url: MCP_URL } });
-    expect(statusOf("claude-code")).toBe("connected");
+    expect(statusOf("claude-code")).toBe("settings_added");
   });
 
   it("offers the app's own entry shape as the config to copy when the write fails", async () => {

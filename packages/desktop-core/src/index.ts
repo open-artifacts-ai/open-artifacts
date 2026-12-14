@@ -11,6 +11,7 @@ export {
   CONNECTOR_DOCS_URLS,
   CONNECTOR_IDS,
   CONNECTOR_REGISTRY,
+  type ConnectorAction,
   type ConnectorCategory,
   type ConnectorConfigFormat,
   type ConnectorDefinition,

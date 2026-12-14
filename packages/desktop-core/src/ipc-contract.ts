@@ -41,6 +41,7 @@ export const DESKTOP_IPC_CHANNELS = [
   "auth:retry",
   "connectors:detect",
   "connectors:connect",
+  "connectors:recover",
   "connectors:disconnect",
   "connectors:download",
   "connectors:copy",
@@ -269,7 +270,6 @@ function schemaForChannel(
     case "auth:sign-out":
     case "auth:retry":
     case "auth:status":
-    case "connectors:detect":
     case "connectors:update-all":
     case "folders:pick-and-add":
     case "folders:list":
@@ -297,6 +297,12 @@ function schemaForChannel(
       return TabIdPayload;
     case "auth:start-sign-in":
       return authStartPayloadSchema(allowDevHttp);
+    case "connectors:detect":
+      return z.object({ refresh: z.boolean().optional() }).strict();
+    case "connectors:recover":
+      return ConnectorConnectPayload.extend({
+        action: z.enum(["review", "cancel", "repair", "show-backup", "check"]),
+      });
     case "connectors:connect":
     case "connectors:disconnect":
     case "connectors:download":
