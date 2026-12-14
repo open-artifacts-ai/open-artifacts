@@ -14,6 +14,7 @@ import { logWarn } from "../log.js";
 import {
   countOpenDecisionsForUser,
   type RequestCaller,
+  readInboxAskRows,
   readInboxUnreadUpdatesPage,
   recordInboxLaterKeys,
 } from "../page-reads/index.js";
@@ -117,7 +118,11 @@ export async function needsYouCount(
       ),
     );
   const held = await heldRequestRows(env, caller, opts).catch(() => []);
-  const away = await laterRows(env, caller.user.id);
+  const away = await laterRows(
+    env,
+    caller.user.id,
+    held.map((h) => `request:${h.id}`),
+  );
   const shown = held.filter((h) => (away.get(`request:${h.id}`) ?? 0) <= now);
   // #3132: handover cards (a hub that can't be read adds none).
   const roles = await roleItems(env, caller).catch(() => [] as InboxItem[]);
@@ -146,35 +151,6 @@ export async function openDecisionsCount(
 }
 
 export { unreadUpdateCount };
-
-type Row = {
-  artifactId: string;
-  title: string;
-  threadId: string;
-  commentId: string;
-  question: string | null;
-  asker: string | null;
-  askedAt: string | null;
-  confirm: number | null;
-};
-
-const readRows = (env: Env, caller: Me, opts?: InboxOpts): Promise<Row[]> =>
-  getDb(env)
-    .select({
-      artifactId: artifactAsks.artifactId,
-      title: artifacts.title,
-      threadId: artifactAsks.threadId,
-      commentId: artifactAsks.commentId,
-      question: artifactAsks.question,
-      asker: artifactAsks.asker,
-      askedAt: artifactAsks.askedAt,
-      confirm: artifactAsks.confirm,
-    })
-    .from(artifactAsks)
-    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
-    .where(forMe(caller, opts))
-    .orderBy(artifactAsks.askedAt)
-    .limit(NEEDS_YOU_MAX * 2);
 
 /** Rows to repair: mine and open, but never filled in (written before #2512). */
 const unfilled = (
@@ -212,8 +188,9 @@ const iso = (s: string): string => {
  */
 export async function needsYou(
   env: Env,
-  caller: Me,
-  opts?: InboxOpts,
+  caller: Extract<RequestCaller, { kind: "user" }>,
+  opts?: InboxOpts & { activeOnly?: boolean },
+  now = Date.now(),
 ): Promise<InboxItem[]> {
   const viewer: CommentViewer = {
     userId: caller.user.id,
@@ -246,9 +223,9 @@ export async function needsYou(
       }),
     );
   }
-  const rows = await readRows(env, caller, opts);
+  const rows = await readInboxAskRows(env, caller, now, NEEDS_YOU_MAX, opts);
   const ready = rows.filter(
-    (r): r is Row & { question: string; asker: string; askedAt: string } =>
+    (r): r is typeof r & { question: string; asker: string; askedAt: string } =>
       r.question !== null && r.asker !== null && r.askedAt !== null,
   );
   const actors = ready.map((r) => JSON.parse(r.asker) as StoredActor);
@@ -287,11 +264,18 @@ export async function needsYou(
       href: `${viewerPath(r.artifactId)}?thread=${encodeURIComponent(r.threadId)}`,
       createdAt: iso(r.askedAt),
       readAt: null,
+      ...(r.until === null
+        ? {}
+        : {
+            later: { until: new Date(r.until).toISOString(), used: true },
+            ...(r.until <= now ? { backFromLater: true } : {}),
+          }),
       rank: urgency === "waiting" ? 0 : urgency === "approval" ? 1 : 2,
     };
   });
   items.sort(
     (a, b) =>
+      Number(!!b.backFromLater) - Number(!!a.backFromLater) ||
       a.rank - b.rank ||
       (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0) ||
       (a.id < b.id ? -1 : 1),
@@ -299,11 +283,15 @@ export async function needsYou(
   // One item per ask: a person can hold the row twice only as asked and decider, which the key collapses.
   const seen = new Set<string>();
   const out: InboxItem[] = [];
+  let active = 0;
   for (const { rank: _rank, ...item } of items) {
     if (seen.has(item.id)) continue;
     seen.add(item.id);
+    if (!item.later || item.backFromLater) {
+      if (active >= NEEDS_YOU_MAX) continue;
+      active++;
+    }
     out.push(item);
-    if (out.length >= NEEDS_YOU_MAX) break;
   }
   return out;
 }
@@ -468,13 +456,14 @@ export async function roleItems(env: Env, caller: Me): Promise<InboxItem[]> {
 /** The whole inbox response: Needs you (asks, held requests and handovers) and one page of Updates. */
 export async function inboxOf(
   env: Env,
-  caller: Me,
+  caller: Extract<RequestCaller, { kind: "user" }>,
   cursor?: string,
   opts?: InboxOpts,
 ): Promise<Inbox> {
+  const now = Date.now();
   const [asks, requests, roles, failures, page, unread, awayRow] =
     await Promise.all([
-      needsYou(env, caller, opts),
+      needsYou(env, caller, opts, now),
       heldRequestItems(env, caller, opts).catch((e) => {
         logWarn("inbox_held_requests_failed", e);
         return [] as InboxItem[];
@@ -518,12 +507,19 @@ export async function inboxOf(
   // #2762: put-off items sit in Later until their time, then return on top,
   // marked backFromLater until their next snooze.
   // A failed read must not silently return every snoozed item as active.
-  const away = await laterRows(env, caller.user.id);
-  const now = Date.now();
+  const away = await laterRows(
+    env,
+    caller.user.id,
+    requests.map((r) => r.id),
+  );
   const laterList: InboxItem[] = [];
   const back: InboxItem[] = [];
   const rest: InboxItem[] = [];
   for (const i of ordered) {
+    if (i.later) {
+      (i.backFromLater ? back : laterList).push(i);
+      continue;
+    }
     const until = away.get(i.id);
     if (until === undefined) rest.push(i);
     else if (until > now)

@@ -102,13 +102,18 @@ import { UploadDialog } from "../upload/UploadDialog";
 import { GUEST } from "../viewer/guest";
 import { ATTENTION, AttentionDot } from "./AttentionDot";
 import { CpuBanner } from "./CpuBanner";
-import { DesktopSidebar, useWorkspaceBridge } from "./DesktopSidebar";
+import { DesktopSidebar } from "./DesktopSidebar";
+import {
+  DesktopWorkspaceProvider,
+  useDesktopWorkspace,
+} from "./DesktopWorkspace";
 import { DisplayNamePrompt } from "./DisplayNamePrompt";
 import { GuestSharesBanner } from "./GuestSharesBanner";
 import { PlanBanner } from "./PlanBanner";
 import { PlanChip } from "./PlanChip";
 import { QuotaBanner } from "./QuotaBanner";
 import { SyncBanner, SyncDot, syncDot } from "./SyncBanner";
+import { useNavigationShortcuts } from "./shortcuts";
 import { Toaster, toast } from "./toast";
 import { UpdateBanner } from "./UpdateBanner";
 import { UpdateChip, UpdateDot } from "./UpdateChip";
@@ -152,9 +157,11 @@ const publicRoute = (raw: string) => {
 export function AppLayout() {
   return (
     <>
-      <Handoff>
-        <Layout />
-      </Handoff>
+      <DesktopWorkspaceProvider>
+        <Handoff>
+          <Layout />
+        </Handoff>
+      </DesktopWorkspaceProvider>
       <Toaster />
       {/* #4513: Cmd+K / Ctrl+K, only while app.command_palette is on. */}
       <PaletteHost />
@@ -201,6 +208,11 @@ function Layout() {
   }, [anonymous, dead, redirect, loc.pathname, loc.searchStr]);
 
   const navigate = useNavigate();
+  useNavigationShortcuts(
+    !embed && state.status === "authed" && state.me.user.role !== "guest",
+    state.status === "authed" && canUseBus(state.me),
+    navigate,
+  );
   const guestHome =
     state.status === "authed" &&
     state.me.user.role === "guest" &&
@@ -818,7 +830,7 @@ function Sidebar({
   const departed = useDeparted(me).people;
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
-  const desktop = useWorkspaceBridge();
+  const { bridge: desktop } = useDesktopWorkspace();
   const { isMobile, setOpenMobile } = useSidebar();
   const memoryEnabled = useFlag("memory.enabled");
   const memoryPending = useMemoryPendingCount(memoryEnabled);

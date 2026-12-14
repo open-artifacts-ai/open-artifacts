@@ -429,6 +429,7 @@ export function TitleBar({
   properties,
   meId = null,
   onRequestSignatures,
+  docSync,
   docMode,
   inlineEdit,
 }: {
@@ -438,6 +439,7 @@ export function TitleBar({
     onToggle: () => void;
     disabled?: boolean;
   };
+  docSync?: ReactNode;
   /** #4142: Docs Editing / Suggesting / Viewing mode pill (flag-gated). */
   docMode?: ReactNode;
   /** #4005: opens the host-chrome Request Signatures dialog when `artifacts.esigning` is on. */
@@ -896,6 +898,7 @@ export function TitleBar({
             <h1 className={H1}>{artifact.title}</h1>
           </TitleTooltip>
         )}
+        {!phone && !titleEditing && docSync}
         {!hideCompactPills &&
           foldersEnabled &&
           authed &&
@@ -1041,6 +1044,7 @@ export function TitleBar({
           <div className="ml-auto flex flex-none items-center">{docMode}</div>
         )}
       </div>
+      {phone && !titleEditing && docSync}
       <div
         ref={right}
         className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:gap-[6px] [@media(width>600px)]:flex-none"

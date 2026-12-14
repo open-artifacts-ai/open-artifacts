@@ -47,6 +47,7 @@ import { useMe } from "../auth/useMe";
 import { isEmbed } from "../embed";
 import { CheckingSession } from "../handoff/Handoff";
 import { useCpuSignals } from "../layout/cpu";
+import { SyncedPill } from "../layout/DesktopWorkspace";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { isMember } from "../library/MemberGetStarted";
 import { NotFound } from "../pages/NotFound";
@@ -1606,6 +1607,14 @@ function Viewer({
   const isDoc =
     isDocArtifact(artifact) &&
     !(explicitVersion && version !== artifact.currentVersion);
+  const docSync =
+    isDoc && authed && role !== "guest" ? (
+      <SyncedPill
+        artifactId={artifact.id}
+        doc
+        workspaceFolderName={artifact.folder?.name}
+      />
+    ) : null;
   const print = useCallback(() => {
     if (!isDoc) return bridge.current?.print();
     const root = rootRef.current;
@@ -2702,6 +2711,7 @@ function Viewer({
                     />
                   )}
                   <TopNavV2
+                    docSync={docSync}
                     onPrint={print}
                     meId={meId ?? null}
                     org={org}
@@ -2821,6 +2831,7 @@ function Viewer({
                     <Crumbs title={artifact.title} />
                   )}
                   <TitleBar
+                    docSync={docSync}
                     onPrint={print}
                     meId={meId ?? null}
                     org={org}

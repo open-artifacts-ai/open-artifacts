@@ -302,7 +302,7 @@ async function checkAxe(page: Page) {
 
 function buildSearchPayload(
   url: URL,
-  opts?: { paginate?: boolean; forceError?: boolean },
+  opts?: { paginate?: boolean; forceError?: boolean; empty?: boolean },
 ): InboxSearchResponse {
   const q = url.searchParams.get("q") ?? "";
   const scope = (url.searchParams.get("scope") ??
@@ -347,7 +347,7 @@ function buildSearchPayload(
   }
 
   let items: InboxSearchItem[] = [];
-  if (q.includes("empty-query-xyz")) {
+  if (opts?.empty || q.includes("empty-query-xyz")) {
     items = [];
   } else if (scope === "updates") {
     items = q.includes("type:mention")
@@ -527,6 +527,134 @@ for (const vp of [
   { width: 390, height: 844, label: "mobile-390" },
 ]) {
   for (const theme of ["light", "dark"] as const) {
+    test(`#4617 inbox loading and refinement at ${vp.label} ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(FIXED_NOW);
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await mockInboxEnv(page, { searchV2: true });
+
+      const hold = () => {
+        let release = () => {};
+        const promise = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { promise, release };
+      };
+      const initial = hold();
+      const refine = hold();
+      const fromEmpty = hold();
+      const filter = "type:ask folder:platform";
+      const missing = "folder:billing type:ask";
+      const next = "folder:acme";
+      let caughtUp = false;
+      await page.route(`**${R.inboxSearch}**`, async (route) => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("limit") === "1") return route.fallback();
+        const q = url.searchParams.get("q") ?? "";
+        if (!q && !caughtUp) await initial.promise;
+        if (q === filter) await refine.promise;
+        if (q === next) await fromEmpty.promise;
+        await route.fulfill({
+          json: buildSearchPayload(url, {
+            empty: q === missing || (!q && caughtUp),
+          }),
+        });
+      });
+      const list = page.locator(".oa-ib-list-box");
+      const rows = list.locator("[data-inbox-search-row]");
+      const skeletons = list.locator(".oa-ib-skel-row");
+      const spinner = page.locator("[data-inbox-search-spinner]");
+      const bar = list.locator(".oa-ib-refine-bar");
+      const input = page.getByRole("combobox", { name: "Search inbox query" });
+      const capture = async (scene: string) => {
+        await checkNoOverflow(page, vp.width);
+        expect(
+          await list.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBe(0);
+        await saveShot(page, `${scene}${vp.width}${theme}`);
+      };
+      const search = async (q: string) => {
+        const started = page.waitForRequest((req) => {
+          const url = new URL(req.url());
+          return (
+            url.pathname === R.inboxSearch &&
+            url.searchParams.get("q") === q &&
+            url.searchParams.get("limit") !== "1"
+          );
+        });
+        await input.fill(q);
+        await input.blur();
+        await started;
+        await expect(list.locator("[data-inbox-empty]")).toHaveCount(0);
+        await expect(spinner).toHaveCSS("width", "14px");
+        await expect(spinner).toHaveCSS("animation-name", "none");
+        await expect(bar).toHaveCSS("height", "2px");
+        expect(
+          await bar.evaluate(
+            (el) => getComputedStyle(el, "::after").animationName,
+          ),
+        ).toBe("none");
+      };
+
+      await page.goto("/inbox?mock=off");
+      const count = vp.width === 390 ? 4 : 5;
+      await expect(skeletons).toHaveCount(count);
+      await expect(skeletons.first().locator(".oa-ib-sk-title")).toHaveCSS(
+        "animation-name",
+        "none",
+      );
+      await capture("initial");
+      initial.release();
+      await expect(rows.first()).toBeVisible();
+      const previous = await rows.allTextContents();
+      await search(filter);
+      await expect(rows).toHaveText(previous);
+      await expect(list.locator("[data-inbox-stream]")).toHaveCSS(
+        "opacity",
+        "1",
+      );
+      await capture("refining");
+      refine.release();
+      await expect(spinner).toHaveCount(0);
+
+      await page.goto(`/inbox?mock=off&q=${encodeURIComponent(missing)}`);
+      await expect(
+        list.getByRole("heading", {
+          name: `No inbox items match "${missing}"`,
+        }),
+      ).toBeVisible();
+      await capture("settled-empty");
+      caughtUp = true;
+      await list.getByRole("button", { name: "Clear filters" }).click();
+      const empty = list.locator("[data-inbox-empty]");
+      await expect(empty).toBeVisible();
+      await expect(empty).toHaveText("Nothing is waiting on you.");
+      await capture("settled-zero");
+
+      // Catch even a transient remount between typing and the response.
+      await list.evaluate((el) => {
+        new MutationObserver((records) => {
+          for (const record of records)
+            for (const node of record.addedNodes) {
+              if (
+                node instanceof Element &&
+                (node.matches("[data-inbox-empty]") ||
+                  node.querySelector("[data-inbox-empty]"))
+              )
+                el.dataset.flashed = "true";
+            }
+        }).observe(el, { childList: true, subtree: true });
+      });
+      await search(next);
+      await expect(skeletons).toHaveCount(count);
+      await capture("empty-to-search");
+      fromEmpty.release();
+      await expect(rows.first()).toBeVisible();
+      await expect(list).not.toHaveAttribute("data-flashed", "true");
+    });
+
     test(`flag-off parity at ${vp.label} ${theme}`, async ({ page }) => {
       await page.clock.setFixedTime(FIXED_NOW);
       await page.emulateMedia({ colorScheme: theme });
@@ -795,15 +923,13 @@ for (const vp of [
   }
 }
 
-test("pagination, empty zero-match, and error states at desktop 1280 light & dark", async ({
-  page,
-}) => {
-  await page.clock.setFixedTime(FIXED_NOW);
-  await page.setViewportSize({ width: 1280, height: 800 });
-
-  for (const theme of ["light", "dark"] as const) {
+for (const theme of ["light", "dark"] as const) {
+  test(`pagination, empty zero-match, and error states at desktop 1280 ${theme}`, async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(FIXED_NOW);
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: theme });
-    await page.unrouteAll({ behavior: "ignoreErrors" });
     await mockInboxEnv(page, { searchV2: true, paginate: true });
 
     await page.goto("/inbox?mock=off");
@@ -849,8 +975,8 @@ test("pagination, empty zero-match, and error states at desktop 1280 light & dar
       "Couldn't load Inbox.",
     );
     await saveShot(page, `09-error-state-desktop-1280-${theme}`);
-  }
-});
+  });
+}
 
 test("Snoozed to All hides the old results before the new page arrives", async ({
   page,

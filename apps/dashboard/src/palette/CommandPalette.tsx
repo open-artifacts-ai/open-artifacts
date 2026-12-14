@@ -54,6 +54,7 @@ import {
 } from "./store";
 import "./commandPalette.css";
 import { canUseBus } from "../bus/access";
+import { useShortcutsEnabled } from "../layout/shortcuts";
 
 /** Typing waits this long before GET /api/v1/search (#4513). */
 export const PALETTE_DEBOUNCE_MS = 150;
@@ -205,7 +206,10 @@ function Row({
           <span className="oa-cp-time">{relativeTime(item.updatedAt)}</span>
         )}
         {item.shortcut && (
-          <span className="oa-cp-shortcut">
+          <span
+            className="oa-cp-shortcut"
+            data-nav={item.kind === "nav" || undefined}
+          >
             {item.shortcut.map((k) => (
               <kbd key={k} className="oa-cp-kbd">
                 {k}
@@ -241,7 +245,9 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const foldersEnabled = useFlag("folders.enabled");
   const slidesEnabled = useFlag("slides.enabled");
   const memoryEnabled = useFlag("memory.enabled");
-  const decisionsEnabled = useFlag("asks.phase2");
+  const shortcutsEnabled = useShortcutsEnabled();
+  const searchEnabled = useFlag("inbox.search_v2");
+  const decisionsEnabled = useFlag("asks.phase2") && searchEnabled;
   const designEnabled = useOptionalFlag("design.enabled");
   const access: PaletteAccess = {
     guest,
@@ -352,7 +358,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
       loading,
       folders: folders.map(folderItem),
       desktop: desktopRows,
-      nav: navItems(access, me.inbox?.needsYou),
+      nav: navItems(access, me.inbox?.needsYou, shortcutsEnabled),
       quick: quickActionItems(access, {
         newDoc: () => create.newDoc(),
         newSlides: create.newSlides,

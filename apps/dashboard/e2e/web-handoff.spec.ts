@@ -11,19 +11,33 @@ const enabled = `${viewer}?mock=foryou&${flags}&q=a%26b#focus`;
 const ios =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1";
 
+// P56 subscribes to workspace state even in a viewer without a sidebar.
+function installDesktopBridge() {
+  if (window !== window.top) return;
+  Object.defineProperty(window, "oaDesktop", {
+    value: {
+      isDesktop: true,
+      getDesktopSidebarState: async () => ({
+        folders: [],
+        liveAgentCount: 0,
+        connectedAppCount: 0,
+      }),
+      subscribeDesktopSidebarState: () => () => {},
+    },
+  });
+  window.dispatchEvent(new Event("oa-desktop-ready"));
+}
+
 async function capture(
   page: Page,
   opts: { auto?: boolean; native?: boolean } = {},
 ) {
+  if (opts.native) await page.addInitScript(installDesktopBridge);
   await page.addInitScript(
     ({ pref, opts }) => {
       if (window !== window.top) return;
       if (opts.auto && localStorage.getItem(pref) === null)
         localStorage.setItem(pref, "true");
-      if (opts.native)
-        Object.defineProperty(window, "oaDesktop", {
-          value: { isDesktop: true },
-        });
       const click = HTMLAnchorElement.prototype.click;
       HTMLAnchorElement.prototype.click = function () {
         if (this.protocol === "open-artifacts:") {
@@ -370,10 +384,7 @@ test("a bridge arriving before session resolution suppresses both auto-open and 
   await expect(page.locator(".oa-viewer").getByLabel("Loading")).toBeVisible();
   await expect(openApp(page)).toHaveCount(0);
   expect(await launches(page)).toEqual([]);
-  await page.evaluate(() => {
-    Object.defineProperty(window, "oaDesktop", { value: { isDesktop: true } });
-    window.dispatchEvent(new Event("oa-desktop-ready"));
-  });
+  await page.evaluate(installDesktopBridge);
   release();
   await expect(
     page.getByRole("heading", { name: "Landing page" }).first(),

@@ -252,6 +252,7 @@ const API = [
   "readDocState",
   "readInboxAskAgents",
   "readInboxAskForSnoozeNotice",
+  "readInboxAskRows",
   "readInboxBulkTargetsByArtifact",
   "readInboxBulkTargetsByIds",
   "readInboxDecisionActors",

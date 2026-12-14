@@ -278,6 +278,7 @@ function makeSearchResponse(
 }
 
 function setupMock(opts?: {
+  palette?: boolean;
   searchV2?: boolean;
   initialFilters?: InboxSavedFilter[];
   items?: InboxSearchItem[];
@@ -321,6 +322,7 @@ function setupMock(opts?: {
       const me = structuredClone(fixtures.me);
       me.flags[INBOX_SEARCH_V2_FLAG] = searchV2;
       me.flags["folders.enabled"] = true;
+      me.flags["app.command_palette"] = opts?.palette ?? false;
       me.inbox = {
         needsYou: items.filter((i) => i.level === "needs_you" && !i.snoozed)
           .length,
@@ -972,6 +974,41 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
         ) as HTMLInputElement
       ).checked,
     ).toBe(true);
+  });
+
+  it("disabling shortcuts in another tab stops triage on a focused Inbox row", async () => {
+    const { bulkRequests } = setupMock({
+      palette: true,
+      items: [MENTION_1, LIVE_2],
+    });
+    mount("/inbox");
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+    );
+    const row = document.querySelector('[data-inbox-search-row="m_live_1"]');
+    fireEvent.keyDown(window, { key: "j" });
+    expect(row).toHaveAttribute("data-focused", "true");
+    localStorage.setItem("oa:shortcuts", "off");
+    try {
+      fireEvent(
+        window,
+        new StorageEvent("storage", { key: "oa:shortcuts", newValue: "off" }),
+      );
+      expect(
+        document.querySelector("[data-inbox-shortcuts-trigger]"),
+      ).toBeNull();
+      for (const key of ["j", "k", "x", "e", "h", "/", "?"]) {
+        expect(fireEvent.keyDown(window, { key })).toBe(true);
+        expect(row).toHaveAttribute("data-focused", "true");
+      }
+      expect(row).not.toHaveAttribute("data-selected");
+      expect(bulkRequests).toHaveLength(0);
+      expect(document.querySelector("[data-inbox-snooze-menu]")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(row).not.toHaveAttribute("data-focused");
+    } finally {
+      localStorage.removeItem("oa:shortcuts");
+    }
   });
 
   it("supports keyboard shortcuts (j -> x -> e, j -> h) and strictly ignores them while typing in inputs", async () => {
