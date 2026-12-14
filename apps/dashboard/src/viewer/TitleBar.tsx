@@ -60,6 +60,7 @@ import { sharedSpaceName } from "../spaces/label";
 import { CopyDialog } from "./CopyDialog";
 import { useNarrow, usePhone } from "./comments/surfaces";
 import { clearFresh } from "./doc/fresh";
+import { InboxReturn } from "./InboxReturn";
 import { PenIcon } from "./InlineEditBanner";
 import { VersionsDot } from "./LiveChip";
 import {
@@ -844,16 +845,18 @@ export function TitleBar({
         className={`flex items-center gap-2 ${titleEditing ? "min-w-0 max-[768px]:flex-[1_1_100%] min-[768px]:min-w-auto min-[768px]:flex-1" : "min-w-0 max-[600px]:flex-[1_1_100%] [@media(width>600px)]:flex-1"}`}
       >
         {phone && !outsider && (
-          <ShButton
-            variant="ghost"
-            size="icon"
-            className="-ml-1.5 size-8 shrink-0"
-            aria-label="Back"
-            data-back=""
-            onClick={back}
-          >
-            <ArrowLeft aria-hidden="true" className="size-4" />
-          </ShButton>
+          <InboxReturn>
+            <ShButton
+              variant="ghost"
+              size="icon"
+              className="-ml-1.5 size-8 shrink-0"
+              aria-label="Back"
+              data-back=""
+              onClick={back}
+            >
+              <ArrowLeft aria-hidden="true" className="size-4" />
+            </ShButton>
+          </InboxReturn>
         )}
         {iconFormat && (
           <FormatIcon

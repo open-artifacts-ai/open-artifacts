@@ -73,6 +73,7 @@ export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
 }
 
 export interface DesktopWindowHost {
+  updateHistory?(back: boolean, forward: boolean): void;
   minimize(): void;
   maximize(): void;
   close(): void;
@@ -214,6 +215,7 @@ export interface DesktopRuntime {
   start(): void;
   stop(): void;
   handleWindowResize(): void;
+  navigateHistory(direction: "back" | "forward"): boolean;
   handleWorkspaceLink(link: string): void;
   handleCloseAttempt(): Promise<QuitGuardDecision>;
   handleTrayAction(itemId: string): Promise<void>;
@@ -656,9 +658,40 @@ export function createDesktopRuntime(
     opts.appHost.quitNow();
   };
 
+  function activeTab(snapshot = tabManager.getTabBarSnapshot()) {
+    const { activeTabId, homeTab, visibleTabs, overflowTabs } = snapshot;
+    return activeTabId === homeTab.id
+      ? homeTab
+      : (visibleTabs.find((t) => t.id === activeTabId) ??
+          overflowTabs.find((t) => t.id === activeTabId));
+  }
+
+  function historyAvailable(tab: DesktopTabSummary | undefined) {
+    return (
+      viewVisible &&
+      tab &&
+      !tab.loadFailed &&
+      URL.parse(tab.url)?.origin === signedInOrigin()
+    );
+  }
+
+  function updateHistory(tab: DesktopTabSummary | undefined) {
+    const active = historyAvailable(tab) ? tab : undefined;
+    opts.windowHost.updateHistory?.(
+      !!active?.canGoBack,
+      !!active?.canGoForward,
+    );
+  }
+
+  function navigateHistory(direction: "back" | "forward") {
+    return (
+      !!historyAvailable(activeTab()) && tabManager.navigateHistory(direction)
+    );
+  }
+
   const syncBoundsAndVisibility = (): void => {
-    const activeId = tabManager.getTabBarSnapshot().activeTabId;
-    const active = tabManager.listTabs().find((tab) => tab.id === activeId);
+    const active = activeTab();
+    updateHistory(active);
     const bounds = computeContentViewBounds(opts.windowHost.getContentBounds());
     for (const [id, view] of viewsByTabId.entries()) {
       view.setBounds(bounds);
@@ -717,10 +750,10 @@ export function createDesktopRuntime(
   });
 
   function sendTabs() {
-    if (!stopped)
-      opts.windowHost.sendToChrome("app:state-changed", {
-        tabs: tabManager.getTabBarSnapshot(),
-      });
+    if (stopped) return;
+    const tabs = tabManager.getTabBarSnapshot();
+    updateHistory(activeTab(tabs));
+    opts.windowHost.sendToChrome("app:state-changed", { tabs });
   }
   function openWorkspaceTab(url: string, title?: string) {
     wrappedTabManager.openTab(url, title);
@@ -1088,6 +1121,11 @@ export function createDesktopRuntime(
     ipcMain: opts.ipcMain,
     dialog: opts.dialog,
     origin: signedInOrigin,
+    navigateHistory: (sender, direction) => {
+      const activeId = tabManager.getTabBarSnapshot().activeTabId;
+      if (viewsByTabId.get(activeId)?.workspaceContents === sender)
+        navigateHistory(direction);
+    },
     generation: () => signInGeneration,
     contents: workspaceContents,
     state: () => ({
@@ -1131,6 +1169,7 @@ export function createDesktopRuntime(
         notifyStateChanged();
         return closed;
       },
+      navigateHistory,
       activate: (tabId) => {
         const ok = wrappedTabManager.activateTab(tabId);
         notifyStateChanged();
@@ -1582,6 +1621,7 @@ export function createDesktopRuntime(
 
   return {
     tabManager: wrappedTabManager,
+    navigateHistory,
     handleWorkspaceLink,
     syncStore,
     start() {

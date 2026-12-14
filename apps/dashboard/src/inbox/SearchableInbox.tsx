@@ -78,6 +78,7 @@ import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
 import { askerLabel } from "./askerLabel";
 import { InboxTabBar } from "./InboxTabBar";
+import { useRestoreInboxScroll } from "./inboxHistory";
 import {
   type AutocompleteOption,
   activePresetId,
@@ -1418,6 +1419,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const effectiveAwayOpen = awayOpen || explicitlyAway;
 
   const data = searchQuery.data;
+  useRestoreInboxScroll(!!data && !searchQuery.isPlaceholderData);
   const items = data?.items ?? [];
   const splitMeta = data?.splitLiveAway;
   const splitEnabled = splitMeta?.enabled === true;

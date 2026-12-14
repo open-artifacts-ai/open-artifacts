@@ -185,6 +185,8 @@ function parseTabSummary(raw: unknown): DesktopTabSummary | null {
     url: obj.url,
     title: obj.title,
     zone: obj.zone === "local-page" ? "local-page" : "server",
+    canGoBack: obj.canGoBack === true,
+    canGoForward: obj.canGoForward === true,
     pinned: obj.pinned === true,
     dirty: obj.dirty === true,
     ...(obj.loadFailed === true
@@ -1015,6 +1017,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           .remove(folderId)
           .then(() => refreshState())
           .catch(() => undefined);
+      }}
+      onHistory={(direction) => {
+        const action =
+          direction === "back" ? bridge?.tabs.goBack : bridge?.tabs.goForward;
+        void action?.().catch(() => undefined);
       }}
       onActivateTab={handleActivateTab}
       onCloseTab={(tabId) => {

@@ -1036,6 +1036,96 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("#4659 Back and Forward follow the active tab and native menu", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-history-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const chrome = await getChromeWindow(app);
+      await signInToMock(app, chrome, mock.origin);
+      const home = app
+        .context()
+        .pages()
+        .find((p) => p.url() === `${mock.origin}/`);
+      if (!home) throw new Error("Missing Home view");
+      const back = chrome.getByRole("button", { name: "Back", exact: true });
+      const forward = chrome.getByRole("button", {
+        name: "Forward",
+        exact: true,
+      });
+      const menu = () =>
+        app.evaluate(({ Menu }) =>
+          ["oa-back", "oa-forward"].map(
+            (id) => Menu.getApplicationMenu()?.getMenuItemById(id)?.enabled,
+          ),
+        );
+      await expect(back).toBeDisabled();
+      await expect(forward).toBeDisabled();
+      await home.evaluate(() =>
+        history.pushState({}, "", "/inbox?q=board&page=2"),
+      );
+      await expect(back).toBeEnabled();
+      await home.evaluate(() => history.pushState({}, "", "/a/memo"));
+      await expect(home).toHaveURL(/\/a\/memo$/);
+      await back.click();
+      await expect(home).toHaveURL(/\/inbox\?q=board&page=2$/);
+      await expect(forward).toBeEnabled();
+      await expect.poll(menu).toEqual([true, true]);
+      await forward.click();
+      await expect(home).toHaveURL(/\/a\/memo$/);
+      await expect(forward).toBeDisabled();
+      await home.evaluate(() => window.open("/a/other", "_blank") && undefined);
+      await expect(chrome.locator(".oa-tab.active")).toBeVisible();
+      await expect(back).toBeDisabled();
+      await expect.poll(menu).toEqual([false, false]);
+      await chrome.locator(".oa-tab-home").click();
+      await expect.poll(menu).toEqual([true, false]);
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]?.emit(
+          "app-command",
+          {},
+          "browser-backward",
+        ),
+      );
+      await expect(home).toHaveURL(/\/inbox\?q=board&page=2$/);
+      await expect.poll(menu).toEqual([true, true]);
+      await app.evaluate(({ webContents }) => {
+        const target = webContents
+          .getAllWebContents()
+          .find((w: { getURL(): string }) => w.getURL().includes("/inbox?"));
+        if (!target) throw new Error("Missing Inbox");
+        target.focus();
+        const mac = process.platform === "darwin";
+        for (const type of ["keyDown", "keyUp"] as const) {
+          target.sendInputEvent({
+            type,
+            keyCode: mac ? "]" : "Right",
+            modifiers: [mac ? "meta" : "alt"],
+          });
+        }
+      });
+      await expect(home).toHaveURL(/\/a\/memo$/);
+      await expect.poll(menu).toEqual([true, false]);
+      if (process.platform === "darwin") {
+        // Exercise the trusted wheel path in the macOS Electron job.
+        await home.mouse.move(70, 80);
+        await home.mouse.wheel(-120, 0);
+        await expect(home).toHaveURL(/\/inbox\?q=board&page=2$/);
+        await app.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows()[0]?.emit("swipe", {}, "right"),
+        );
+        await expect(home).toHaveURL(/\/a\/memo$/);
+      }
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("P12 opens real tabs, tracks SPA and background titles, and hands other origins to the browser", async () => {
     const mock = await startMockServer();
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-tabs-"));
@@ -1106,9 +1196,9 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows()[0]?.setContentSize(390, 800),
       );
-      await expect(chrome.locator(".oa-tab:visible")).toHaveCount(2);
+      await expect(chrome.locator(".oa-tab:visible")).toHaveCount(0);
       await expect(chrome.locator(".oa-more-compact")).toBeVisible();
-      await expect(chrome.locator(".oa-more-compact")).toHaveText("+4 ▾");
+      await expect(chrome.locator(".oa-more-compact")).toHaveText("+6 ▾");
       await chrome.locator(".oa-tab-more").click();
       const menu = chrome.getByRole("dialog", { name: "Open Tabs (6)" });
       await expect(chrome.locator(".oa-tab-backdrop")).toBeVisible();

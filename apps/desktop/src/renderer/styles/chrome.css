@@ -169,6 +169,47 @@ summary:focus-visible {
   flex: none;
 }
 
+.oa-compact-agents {
+  display: none;
+}
+.oa-history {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+.oa-history button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--oa-text-2);
+}
+.oa-titlebar:has(.oa-history) {
+  background: var(--oa-chrome);
+}
+.oa-history button:enabled {
+  cursor: pointer;
+}
+.oa-history button:disabled {
+  opacity: 0.34;
+}
+.oa-history button:enabled:hover {
+  background: var(--oa-sunken);
+  color: var(--oa-text);
+}
+.oa-history button:enabled:active {
+  background: var(--oa-divider);
+}
+.oa-history button:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: -1px;
+}
 .oa-mac-lights {
   display: inline-flex;
   align-items: center;
@@ -1717,26 +1758,44 @@ summary:focus-visible {
   pointer-events: none;
 }
 @media (max-width: 560px) {
-  /* Edge states v11 §5 keeps two short titles beside pinned Home. */
-  .oa-titlebar[data-multi-tab]:not([data-failed-tab]) {
-    .oa-tb-right .oa-pill.ok {
-      display: none;
-    }
-    .oa-tab:nth-child(3),
-    .oa-tab:nth-child(4),
-    .oa-tab.active {
-      display: inline-flex;
-      padding: 0 6px;
-      gap: 2px;
-    }
-    .oa-tab:nth-child(4):has(~ .oa-tab.active) {
-      display: none;
-    }
-    .oa-tab:not(:hover, :focus-within) .oa-tab-close {
-      opacity: 0;
-      position: absolute;
-      pointer-events: none;
-    }
+  /* #4659 keeps the history pair and a single picker at narrow widths. */
+  .oa-titlebar[data-os="mac"] {
+    padding-left: 14px;
+  }
+  .oa-titlebar .oa-win-ctl button {
+    width: 28px;
+  }
+  .oa-titlebar .oa-tab-strip {
+    gap: 2px;
+  }
+  .oa-titlebar .oa-tab-more {
+    padding: 0 6px;
+    background: transparent;
+    border-color: transparent;
+    font: 400 12px / 1 var(--oa-font-sans);
+    color: var(--oa-text-2);
+  }
+  .oa-titlebar .oa-tab-more:hover {
+    background: var(--oa-sunken);
+  }
+  .oa-titlebar .oa-compact-agents {
+    display: inline;
+  }
+  .oa-titlebar .oa-sync-summary {
+    display: none;
+  }
+  .oa-tab-home {
+    min-width: 0;
+    flex-shrink: 1;
+    padding: 0 6px;
+  }
+  .oa-home-compact {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .oa-tb-right {
+    gap: 4px;
   }
   .oa-popover.tabs-pop {
     left: auto;

@@ -2385,7 +2385,7 @@ function Viewer({
       window.location.hash.startsWith("#thread-")
     ) {
       window.history.replaceState(
-        null,
+        window.history.state,
         "",
         `${window.location.pathname}${window.location.search}`,
       );

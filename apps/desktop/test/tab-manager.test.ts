@@ -56,6 +56,52 @@ class FakeView implements WebContentsViewAdapter {
 }
 
 describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
+  it("uses native history for the active tab only, including same-URL pushes", async () => {
+    const changed = vi.fn();
+    const views: FakeView[] = [];
+    const history = {
+      canGoBack: vi.fn(() => false),
+      canGoForward: vi.fn(() => false),
+      goBack: vi.fn(),
+      goForward: vi.fn(),
+      clear: vi.fn(),
+    };
+    const origin = "https://artifacts.example.com";
+    const manager = createTabManager({
+      homeUrl: `${origin}/`,
+      allowedInstanceOrigins: [origin],
+      openExternal: vi.fn(),
+      onTabsChanged: changed,
+      createView(prefs) {
+        const view = new FakeView(prefs);
+        if (!views.length) Object.assign(view, { navigationHistory: history });
+        views.push(view);
+        return view;
+      },
+    });
+    await manager.navigateHome(`${origin}/`);
+    expect(history.clear).toHaveBeenCalledOnce();
+    expect(manager.navigateHistory("back")).toBe(false);
+    const home = views[0];
+    home?.navigation?.(`${origin}/inbox`, "");
+    changed.mockClear();
+    history.canGoBack.mockReturnValue(true);
+    home?.navigation?.(`${origin}/inbox`, null);
+    expect(changed).toHaveBeenCalledOnce();
+    expect(manager.getTabBarSnapshot().homeTab).toMatchObject({
+      canGoBack: true,
+      canGoForward: false,
+    });
+    expect(manager.navigateHistory("back")).toBe(true);
+    expect(history.goBack).toHaveBeenCalledOnce();
+    history.canGoForward.mockReturnValue(true);
+    manager.openTab(`${origin}/a/other`);
+    expect(manager.navigateHistory("forward")).toBe(false);
+    manager.activateTab(manager.getTabBarSnapshot().homeTab.id);
+    expect(manager.navigateHistory("forward")).toBe(true);
+    expect(history.goForward).toHaveBeenCalledOnce();
+  });
+
   it.each(["server", "local-page"])(
     "tracks and retries a failed %s tab without accepting a new URL",
     async (zone) => {

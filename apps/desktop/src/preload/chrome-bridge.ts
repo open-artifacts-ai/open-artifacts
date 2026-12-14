@@ -46,6 +46,8 @@ export interface ChromeDesktopApi {
     readonly close: (tabId: string) => Promise<unknown>;
     readonly openExternally?: (tabId: string) => Promise<unknown>;
     readonly retry?: (tabId: string) => Promise<unknown>;
+    readonly goBack?: () => Promise<unknown>;
+    readonly goForward?: () => Promise<unknown>;
     readonly activate: (tabId: string) => Promise<unknown>;
   };
   readonly auth: {
@@ -130,6 +132,8 @@ export function createChromeBridge(
 } {
   return Object.freeze({
     tabs: Object.freeze({
+      goBack: () => invoke("tabs:go-back", {}),
+      goForward: () => invoke("tabs:go-forward", {}),
       list: () => invoke("tabs:list", {}),
       open: (url: string) =>
         invoke("tabs:open", { url: clampString(url, MAX_URL_LEN) }),

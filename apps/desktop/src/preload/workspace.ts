@@ -1,6 +1,8 @@
 import type { DesktopSidebarState, WorkspaceBridge } from "@oa/desktop-core";
 import type { ContextBridgeLike, IpcRendererLike } from "./chrome-bridge.ts";
 
+import { installMacHistory } from "./mac-history.ts";
+
 declare const require: (id: string) => {
   contextBridge: ContextBridgeLike;
   ipcRenderer: IpcRendererLike;
@@ -41,6 +43,11 @@ if (
         if (exposed || origin !== location.origin) return;
         contextBridge.exposeInMainWorld("oaDesktop", Object.freeze(api));
         exposed = true;
+        if (process.platform === "darwin") {
+          installMacHistory((direction) => {
+            void request("history", { direction }).catch(() => undefined);
+          });
+        }
         window.dispatchEvent(new Event("oa-desktop-ready"));
       } else if (listeners.size) {
         const state = await read();
