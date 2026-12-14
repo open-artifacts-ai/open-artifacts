@@ -78,7 +78,7 @@ describe("status: instances (#2793 S6, #3328 S1)", () => {
     const blocks = instanceBlocks(ctx, rows);
     expect(blocks[0]).toEqual([
       "Instances",
-      "  main (main)  https://bus.example.com  connected  2 agents",
+      "  main  https://bus.example.com  connected  2 agents",
       "  work  https://work.example.com  revoked  0 agents",
     ]);
     expect(blocks[1]).toEqual([
@@ -102,7 +102,7 @@ describe("status: instances (#2793 S6, #3328 S1)", () => {
     const ctx = ctxWith({ instances: rows }, true);
     expect(instanceBlocks(ctx, rows)[0]).toEqual([
       "Instances",
-      "  main (main)  https://bus.example.com  connected  2 agents",
+      "  main  https://bus.example.com  connected  2 agents",
       "  work  https://work.example.com  connected  0 agents",
       "    guest session: Visitor",
       "    guest session: Evil",

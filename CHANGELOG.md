@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.506.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.505.2...v0.506.0) (2026-12-14)
+
+
+### Features
+
+* **settings:** hide Directory behind settings.directory runtime flag ([#4842](https://github.com/open-artifacts-ai/open-artifacts/issues/4842)) ([2aa6040](https://github.com/open-artifacts-ai/open-artifacts/commit/2aa6040d50e4e935827bd8069869cf7df80189b5))
+
+## [0.505.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.505.1...v0.505.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **bus:** drop redundant (main) label in status instances output ([#4854](https://github.com/open-artifacts-ai/open-artifacts/issues/4854)) ([70de03b](https://github.com/open-artifacts-ai/open-artifacts/commit/70de03b56668ab16e89f80ea46ce0546bf9bf92a))
+
 ## [0.505.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.505.0...v0.505.1) (2026-12-14)
 
 

@@ -58,6 +58,7 @@ describe("runtime flag registry (#3947)", () => {
       "folders.bulk_mcp_move",
       "asks.undo_send",
       "settings.theme_picker",
+      "settings.directory",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),

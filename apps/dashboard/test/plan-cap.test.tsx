@@ -2,8 +2,7 @@
 // like the restricted cap, nothing is hidden, locked admins keep admin reads,
 // and a free-tier promotion refused with plan_limit shows by the member row.
 
-import type { Me } from "@oa/shared";
-import { R } from "@oa/shared";
+import { type Me, R, SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import {
   cleanup,
@@ -210,7 +209,10 @@ it("members: a locked admin sees the list, a notice, and every write control dis
 });
 
 it("directory: a locked admin sees the page; its write controls are disabled", async () => {
-  mountHosted("/settings/directory", LOCKED_BUSINESS, locked("admin"));
+  mountHosted("/settings/directory", LOCKED_BUSINESS, (m) => ({
+    ...locked("admin")(m),
+    flags: { ...m.flags, [SETTINGS_DIRECTORY_FLAG]: true },
+  }));
   expect(
     await screen.findByRole("status", { name: "Sync status" }),
   ).toBeVisible();
@@ -320,7 +322,10 @@ it.each([
   "a Snooze refused with %s toasts the plan copy; the row stays held",
   async (_code, opts, copy) => {
     const posts = calls("POST");
-    mountHosted("/settings/directory", opts, asOwner);
+    mountHosted("/settings/directory", opts, (m) => ({
+      ...asOwner(m),
+      flags: { ...m.flags, [SETTINGS_DIRECTORY_FLAG]: true },
+    }));
     const row = await heldRegion();
     fireEvent.click(within(row).getByRole("button", { name: "Snooze Sales" }));
     fireEvent.click(

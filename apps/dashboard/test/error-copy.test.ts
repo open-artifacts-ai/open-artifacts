@@ -90,6 +90,7 @@ it("directory_sync_off links to directory settings off the Directory page", () =
     to: "/settings/directory",
   });
   expect(errorLink(e, { onDirectoryPage: true })).toBeNull();
+  expect(errorLink(e, { directoryHidden: true })).toBeNull();
   expect(errorCopy(e, "x", { onDirectoryPage: false })).toBe(
     "Directory sync is off, so this isn't available right now.",
   );

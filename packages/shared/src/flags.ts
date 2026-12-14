@@ -86,6 +86,9 @@ import { z } from "zod";
  * strip (open-artifacts-cloud#862 Slice 3): six invites per owner that earn
  * free months. Hosted only, owner only. Off, the `/api/v1/referrals` routes
  * 404 and neither surface renders (fail closed).
+ * `settings.directory`: Settings > Directory tab, `/settings/directory` route,
+ * Google Workspace disconnect row, and directory sync/thaw banners (Refs #4838).
+ * Off by default (fail closed) until `/api/v1/directory/connect` is fixed.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -152,6 +155,9 @@ export const BULK_MCP_MOVE_FLAG = "folders.bulk_mcp_move" as const;
 /** Web Profile appearance picker and persistent palette action (#4657). */
 export const THEME_PICKER_FLAG = "settings.theme_picker" as const;
 
+/** Settings > Directory UI and Google Workspace directory surfaces (Refs #4838). */
+export const SETTINGS_DIRECTORY_FLAG = "settings.directory" as const;
+
 /** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
 
@@ -196,6 +202,7 @@ export const RUNTIME_FLAGS = [
   BULK_MCP_MOVE_FLAG,
   "asks.undo_send",
   THEME_PICKER_FLAG,
+  SETTINGS_DIRECTORY_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -266,6 +273,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [BULK_MCP_MOVE_FLAG]: false,
   "asks.undo_send": false,
   [THEME_PICKER_FLAG]: false,
+  [SETTINGS_DIRECTORY_FLAG]: false,
 };
 
 /**
@@ -315,6 +323,7 @@ export const RuntimeFlagsSchema = z.object({
   [BULK_MCP_MOVE_FLAG]: z.boolean().default(false),
   "asks.undo_send": z.boolean().default(false),
   [THEME_PICKER_FLAG]: z.boolean().default(false),
+  [SETTINGS_DIRECTORY_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -500,6 +509,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [BULK_MCP_MOVE_FLAG]: { tier: "internal" },
   "asks.undo_send": { tier: "internal" },
   [THEME_PICKER_FLAG]: { tier: "internal" },
+  [SETTINGS_DIRECTORY_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

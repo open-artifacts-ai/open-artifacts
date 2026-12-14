@@ -1,13 +1,41 @@
 // Hosted P4 Task 4: the directory sync-health banner (D13 B) and usage_off.
-import type { InstanceDirectory, Me } from "@oa/shared";
-import { R } from "@oa/shared";
+import {
+  type InstanceDirectory,
+  type Me,
+  R,
+  SETTINGS_DIRECTORY_FLAG,
+} from "@oa/shared";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, expect, it, vi } from "vitest";
-import { calls, installHarness, mount, mountHosted } from "./harness";
+import {
+  calls,
+  installHarness,
+  mount,
+  mountHosted as mountHostedDefault,
+} from "./harness";
 
 installHarness();
 afterEach(() => vi.useRealTimers());
+
+const mountHosted: typeof mountHostedDefault = (
+  path,
+  opts = true,
+  me,
+  overrides = [],
+) =>
+  mountHostedDefault(
+    path,
+    opts,
+    (m) => {
+      const next: Me = {
+        ...m,
+        flags: { ...m.flags, [SETTINGS_DIRECTORY_FLAG]: true },
+      };
+      return me ? me(next) : next;
+    },
+    overrides,
+  );
 
 /** 4:10 PM local: the mock's outage began 2 hours earlier, at 2:10 PM today. */
 const at410 = () => {
@@ -368,4 +396,20 @@ it("/settings/usage redirects to /settings/profile under usage_off", async () =>
   await waitFor(() =>
     expect(router.state.location.pathname).toBe("/settings/profile"),
   );
+});
+
+it("settings.directory off (default, Refs #4838): hides SyncBanner, sync dot, and Directory tab", async () => {
+  mountHostedDefault(
+    "/settings/profile",
+    { unhealthy: true, unhealthyState: "auth_failed" },
+    undefined,
+    [noDepartures],
+  );
+  const tabs = await screen.findByRole("navigation", {
+    name: "Settings sections",
+  });
+  expect(within(tabs).queryByRole("link", { name: /Directory/ })).toBeNull();
+  expect(screen.queryByRole("link", { name: /needs attention/ })).toBeNull();
+  expect(screen.queryByRole("alert", { name: "Directory sync" })).toBeNull();
+  expect(screen.queryByRole("status", { name: "Directory sync" })).toBeNull();
 });
