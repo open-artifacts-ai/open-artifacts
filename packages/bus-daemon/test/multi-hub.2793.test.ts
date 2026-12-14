@@ -11,7 +11,14 @@ import type { WebSocket } from "ws";
 import { writeFolders } from "../src/folders.ts";
 import { credentialsFor } from "../src/instances.ts";
 import { writeApprovals } from "../src/namespaces.ts";
-import { daemonHarness, deliverFrame, stopAll, wsServer } from "./helpers.ts";
+import {
+  daemonHarness,
+  deliverFrame,
+  PROBE,
+  probeWs,
+  stopAll,
+  wsServer,
+} from "./helpers.ts";
 
 afterEach(stopAll);
 
@@ -23,11 +30,12 @@ const FUTURE = "2999-01-01T07:00:00Z";
 
 /** A hub that records every upgrade header and every frame the daemon writes. */
 async function fakeHub() {
-  const { wss, url, rejectUpgrades } = await wsServer();
+  const { wss, url, upgradeAttempts, rejectUpgrades } = await wsServer();
   const upgrades: (string | undefined)[] = [];
   const raw: string[] = [];
   let sock: WebSocket | undefined;
   wss.on("connection", (ws, req) => {
+    if (req.url === PROBE) return;
     upgrades.push(req.headers.authorization);
     sock = ws;
     ws.on("message", (d) => {
@@ -40,7 +48,9 @@ async function fakeHub() {
     raw.map((t) => JSON.parse(t) as { type: string; [k: string]: unknown });
   return {
     origin: url.replace(/\/hub$/, ""),
+    url,
     upgrades,
+    upgradeAttempts,
     raw,
     frames,
     of: (type: string) => frames().filter((f) => f.type === type),
@@ -308,6 +318,18 @@ describe("one daemon, two hubs (#2793 S3)", () => {
     await vi.waitFor(() => expect(onRevoked).toHaveBeenCalledOnce());
     process.exitCode = 0;
     expect(existsSync(revokedFile)).toBe(true);
+
+    // Fence both hubs and confirm each saw 3 accepted upgrades + at most 1 rejected 401.
+    await probeWs(hubB.url);
+    await probeWs(
+      `ws://127.0.0.1:${(h.wss.address() as { port: number }).port}/hub`,
+    );
+    expect(hubB.upgradeAttempts.map((a) => a.status)).toEqual([
+      101, 101, 101, 401,
+    ]);
+    expect(h.upgradeAttempts.map((a) => a.status)).toEqual([
+      101, 101, 101, 401,
+    ]);
   });
 
   it("an owner_away command from B is ignored; from main it works", async () => {

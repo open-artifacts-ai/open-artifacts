@@ -31,20 +31,42 @@ export async function closeAll() {
     servers.splice(0).map((s) => new Promise<void>((r) => s.close(() => r()))),
   );
 }
+export type UpgradeAttempt = {
+  path: string | undefined;
+  auth: string | undefined;
+  status: number;
+};
+
 export async function wsServer(
   port = 0,
   http?: RequestListener,
 ): Promise<{
   wss: WebSocketServer;
   url: string;
+  /** Every non-PROBE HTTP upgrade attempt (both accepted 101s and rejected statuses), in order. */
+  upgradeAttempts: UpgradeAttempt[];
   /** Refuse subsequent upgrades (except PROBE) with this HTTP status (e.g. 401), or undefined to accept. */
   rejectUpgrades: (status: number | undefined) => void;
 }> {
   let rejectStatus: number | undefined;
+  const upgradeAttempts: UpgradeAttempt[] = [];
   const verifyClient: VerifyClientCallbackAsync = (info, cb) => {
-    if (rejectStatus !== undefined && info.req.url !== PROBE) {
+    const isProbe = info.req.url === PROBE;
+    if (rejectStatus !== undefined && !isProbe) {
+      upgradeAttempts.push({
+        path: info.req.url,
+        auth: info.req.headers.authorization,
+        status: rejectStatus,
+      });
       cb(false, rejectStatus);
       return;
+    }
+    if (!isProbe) {
+      upgradeAttempts.push({
+        path: info.req.url,
+        auth: info.req.headers.authorization,
+        status: 101,
+      });
     }
     cb(true);
   };
@@ -64,6 +86,7 @@ export async function wsServer(
   return {
     wss,
     url: `ws://127.0.0.1:${(wss.address() as { port: number }).port}/hub`,
+    upgradeAttempts,
     rejectUpgrades: (status) => {
       rejectStatus = status;
     },
@@ -112,7 +135,10 @@ export async function daemonHarness(
   /** #3593: the stub answers `link_bind` with `link_bound`, as the real hub does; false leaves it to the test. */
   hub: { answerLinkBind?: boolean; port?: number; http?: RequestListener } = {},
 ) {
-  const { wss, url, rejectUpgrades } = await wsServer(hub.port, hub.http);
+  const { wss, url, upgradeAttempts, rejectUpgrades } = await wsServer(
+    hub.port,
+    hub.http,
+  );
   const frames: DaemonToHub[] = [];
   /** Called with each frame as it arrives, before `of` can see the next one. */
   const frameListeners = new Set<(f: DaemonToHub) => void>();
@@ -348,6 +374,7 @@ export async function daemonHarness(
       hubSock?.close(code, reason);
     },
     upgrades,
+    upgradeAttempts,
   };
 }
 

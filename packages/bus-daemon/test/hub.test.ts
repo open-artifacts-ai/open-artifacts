@@ -132,7 +132,7 @@ describe("hub connection", () => {
   });
 
   it("stops and reports revocation when close 4403 is followed by HTTP 401 on reconnect (#4833)", async () => {
-    const { wss, url, rejectUpgrades } = await wsServer();
+    const { wss, url, upgradeAttempts, rejectUpgrades } = await wsServer();
     let connections = 0;
     wss.on("connection", (ws, req) => {
       if (req.url === PROBE) return;
@@ -140,27 +140,152 @@ describe("hub connection", () => {
       rejectUpgrades(401);
       ws.close(4403, "revoked");
     });
+    let closed!: () => void;
+    const gotClose = new Promise<void>((r) => {
+      closed = r;
+    });
     let revoked!: () => void;
     const gotRevoked = new Promise<void>((r) => {
       revoked = r;
     });
-    const hub = new HubConnection(
-      opts(url, { backoffMs: () => 0, onRevoked: revoked }),
-    );
-    hub.start();
-    await gotRevoked;
-    expect(hub.reconnecting).toBe(false);
+    const onRevoked = vi.fn(revoked);
     fakeTimers();
     try {
-      // A reconnect timer, if one were set, would fire in this minute.
+      const hub = new HubConnection(
+        opts(url, { backoffMs: () => 20, onClose: closed, onRevoked }),
+      );
+      hub.start();
+      await gotClose;
+      await Promise.resolve(); // close handler scheduled the reconnect timer
+      await vi.advanceTimersByTimeAsync(20);
+      await gotRevoked;
+      expect(onRevoked).toHaveBeenCalledOnce();
+      expect(hub.reconnecting).toBe(false);
+      // A reconnect timer, if one were set after the 401, would fire in this minute.
       await vi.advanceTimersByTimeAsync(60_000);
       await probeWs(url);
       expect(connections).toBe(1);
+      expect(upgradeAttempts.map((a) => a.status)).toEqual([101, 401]);
       hub.stop();
     } finally {
       vi.useRealTimers();
     }
   });
+
+  it.each([4403, 1012])(
+    "repeated hello_ok + immediate %d close backs off exponentially and resets only after stableMs (#4833)",
+    async (closeCode) => {
+      const { wss, url, upgradeAttempts } = await wsServer();
+      let holdOpen = false;
+      let currentWs: WebSocket | undefined;
+      wss.on("connection", (ws, req) => {
+        if (req.url === PROBE) return;
+        currentWs = ws;
+        ws.on("message", (d) => {
+          const msg = JSON.parse(String(d)) as { id: string; type: string };
+          if (msg.type !== "hello") return;
+          ws.send(
+            JSON.stringify({
+              v: 1,
+              id: msg.id,
+              type: "hello_ok",
+              machine_id: "1".repeat(16),
+              machine_label: "laptop",
+              server_version: "1.2.0",
+            }),
+          );
+          if (!holdOpen) ws.close(closeCode, "access changed");
+        });
+      });
+      const helloOkSeen = eventCounter();
+      const closedSeen = eventCounter();
+      const onRevoked = vi.fn();
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      fakeTimers();
+      const hub = new HubConnection(
+        opts(url, {
+          // Exercise defaultBackoff: with Math.random() === 1, delays are 500, 1000, 2000, 4000...
+          backoffMs: undefined,
+          stableMs: 10_000,
+          onFrame: (f) => {
+            if (f.type === "hello_ok") helloOkSeen.hook();
+          },
+          onClose: () => closedSeen.hook(),
+          onRevoked,
+        }),
+      );
+      try {
+        hub.start();
+        // Attempt 0: connect #1 gets hello_ok, immediately closes -> 500 ms backoff.
+        await helloOkSeen.reach(1);
+        await closedSeen.reach(1);
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(499);
+        await probeWs(url);
+        expect(upgradeAttempts).toHaveLength(1);
+
+        // Attempt 1: connect #2 gets hello_ok, immediately closes -> 1000 ms backoff
+        // (would loop at 500 ms if hello_ok wrongly reset backoff).
+        await vi.advanceTimersByTimeAsync(1);
+        await helloOkSeen.reach(2);
+        await closedSeen.reach(2);
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(999);
+        await probeWs(url);
+        expect(upgradeAttempts).toHaveLength(2);
+
+        // Attempt 2: connect #3 gets hello_ok, immediately closes -> 2000 ms backoff.
+        await vi.advanceTimersByTimeAsync(1);
+        await helloOkSeen.reach(3);
+        await closedSeen.reach(3);
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(1999);
+        await probeWs(url);
+        expect(upgradeAttempts).toHaveLength(3);
+
+        // Attempt 3: connect #4 stays open for 9_999 ms (just shy of stableMs), then closes ->
+        // stability timer was cleared on close, so backoff keeps growing (4000 ms).
+        holdOpen = true;
+        await vi.advanceTimersByTimeAsync(1);
+        await helloOkSeen.reach(4);
+        expect(hub.open).toBe(true);
+        await vi.advanceTimersByTimeAsync(9_999);
+        currentWs?.close(closeCode, "access changed");
+        await closedSeen.reach(4);
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(3999);
+        await probeWs(url);
+        expect(upgradeAttempts).toHaveLength(4);
+
+        // Connect #5 stays open past stableMs (10_000 ms) -> backoff resets to attempt 0 (500 ms).
+        await vi.advanceTimersByTimeAsync(1);
+        await helloOkSeen.reach(5);
+        expect(hub.open).toBe(true);
+        await vi.advanceTimersByTimeAsync(10_000);
+        currentWs?.close(closeCode, "access changed");
+        await closedSeen.reach(5);
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(499);
+        await probeWs(url);
+        expect(upgradeAttempts).toHaveLength(5);
+
+        await vi.advanceTimersByTimeAsync(1);
+        await helloOkSeen.reach(6);
+        expect(upgradeAttempts).toHaveLength(6);
+        expect(onRevoked).not.toHaveBeenCalled();
+
+        // Stopping clears pending stability/reconnect timers: no further connects.
+        hub.stop();
+        await vi.advanceTimersByTimeAsync(60_000);
+        await probeWs(url);
+        expect(upgradeAttempts).toHaveLength(6);
+      } finally {
+        hub.stop();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("does not reconnect when stop() lands during a backoff timer", async () => {
     const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -534,7 +659,7 @@ describe("revoke paths: the daemon's marker and whether it reconnects", () => {
   const TOKEN = "oa_machine_SECRETSECRETSECRET";
 
   /** A daemon on an empty temp home: the harness's hub, or `hub` (never answered 101). */
-  async function daemon(hub?: string, backoffMs: () => number = () => 20) {
+  async function daemon(hub?: string, backoffMs?: () => number) {
     const home = mkdtempSync(join(tmpdir(), "ob-rv-"));
     vi.stubEnv("OA_BUS_HOME", home);
     const marker = join(home, "revoked");
@@ -544,7 +669,11 @@ describe("revoke paths: the daemon's marker and whether it reconnects", () => {
       onRevoked.mockImplementation(() => r());
     });
     if (!hub) {
-      const h = await daemonHarness({ revokedFile: marker, onRevoked });
+      const h = await daemonHarness({
+        revokedFile: marker,
+        onRevoked,
+        ...(backoffMs ? { hub: { backoffMs } } : {}),
+      });
       return { h, marker, onRevoked, revoked };
     }
     const tmp = (p: string) => mkdtempSync(join(tmpdir(), p));
@@ -553,7 +682,7 @@ describe("revoke paths: the daemon's marker and whether it reconnects", () => {
       socketPath: join(tmp("ob-d-"), "d.sock"),
       revokedFile: marker,
       onRevoked,
-      hub: { backoffMs },
+      hub: { backoffMs: backoffMs ?? (() => 20) },
       sentFile: join(tmp("ob-sf-"), "sent.json"),
       // #3028: never the real ~/.oa-bus/announced.json.
       announcedFile: join(tmp("ob-an-"), "announced.json"),
@@ -653,19 +782,29 @@ describe("revoke paths: the daemon's marker and whether it reconnects", () => {
   });
 
   it(`a live socket closed with ${LIMITS.revokeCloseCode} followed by HTTP 401 on reconnect is a revoke: marker written, no further reconnect (#4833)`, async () => {
-    const { h, marker, onRevoked, revoked } = await daemon();
+    let backoffScheduled!: () => void;
+    const gotBackoff = new Promise<void>((r) => {
+      backoffScheduled = r;
+    });
+    const { h, marker, onRevoked, revoked } = await daemon(undefined, () => {
+      backoffScheduled();
+      return 20;
+    });
     if (!h) throw new Error("harness expected");
-    h.revoke(LIMITS.revokeCloseCode, "revoked");
-    await revoked;
-    process.exitCode = 0;
-    expect(onRevoked).toHaveBeenCalledOnce();
-    expect(JSON.parse(readFileSync(marker, "utf8")).token_sha256).toBe(
-      tokenHash(TOKEN),
-    );
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      // A reconnect timer, if one were set, would fire in this minute; a probe
-      // upgrade queues behind any connect it began.
+      h.revoke(LIMITS.revokeCloseCode, "revoked");
+      await gotBackoff;
+      await Promise.resolve(); // close handler scheduled the reconnect timer
+      await vi.advanceTimersByTimeAsync(20);
+      await revoked;
+      process.exitCode = 0;
+      expect(onRevoked).toHaveBeenCalledOnce();
+      expect(JSON.parse(readFileSync(marker, "utf8")).token_sha256).toBe(
+        tokenHash(TOKEN),
+      );
+      // A reconnect timer, if one were set after the 401, would fire in this minute;
+      // a probe upgrade queues behind any connect it began.
       await vi.advanceTimersByTimeAsync(60_000);
       const probe = new WebSocket(
         `ws://127.0.0.1:${(h.wss.address() as { port: number }).port}${PROBE}`,
@@ -673,6 +812,8 @@ describe("revoke paths: the daemon's marker and whether it reconnects", () => {
       await new Promise<void>((r) => probe.once("open", () => r()));
       probe.close();
       expect(h.upgrades).toHaveLength(2); // the first link and the probe: no redial
+      // Total HTTP upgrade attempts (including rejected 401s): initial 101 + single rejected 401.
+      expect(h.upgradeAttempts.map((a) => a.status)).toEqual([101, 401]);
     } finally {
       vi.useRealTimers();
     }
