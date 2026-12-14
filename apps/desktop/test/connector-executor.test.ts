@@ -19,13 +19,18 @@ import {
   PlaintextSecretError,
   resolveConnectorConfigPath,
 } from "@oa/desktop-core";
-import { parse as parseToml } from "smol-toml";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  bundledProxy,
   connectConnector,
+  type DetectConnectorsOptions,
   detectConnectors,
   disconnectConnector,
   mergeTomlMcpConfig,
+  proxyTarget,
+  setupEntry,
+  withAttempt,
 } from "../src/main/connector-executor.ts";
 import {
   applyConnectorOutcomes,
@@ -385,6 +390,333 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
     writeFileSync(configPath, raw);
     return configPath;
   }
+
+  it.skipIf(process.platform === "win32")(
+    "ignores a bare macOS Cursor profile and detects the user Applications bundle",
+    () => {
+      const env = makeHome();
+      const profile = join(env.homeDir, ".cursor");
+      const app = join(env.homeDir, "Applications", "Cursor.app");
+      const installedAppPaths = new Set([profile]);
+      const cursor = () =>
+        detectConnectors({
+          env,
+          platform: "darwin",
+          installedAppPaths,
+          mcpUrl: MCP_URL,
+        }).find((row) => row.id === "cursor");
+      expect(cursor()).toMatchObject({
+        detected: false,
+        status: "not_installed",
+      });
+      installedAppPaths.add(app);
+      expect(cursor()).toMatchObject({ detected: true, status: "installed" });
+    },
+  );
+
+  it("uses the supplied macOS home when it cannot be canonicalized", () => {
+    const profile = join(makeHome().homeDir, "absent");
+    expect(
+      proxyTarget(
+        { command: "oa-bus", args: ["mcp-artifacts"] },
+        {
+          env: { homeDir: profile },
+          platform: "darwin",
+          mcpUrl: MCP_URL,
+        },
+      ),
+    ).toBe("primary");
+  });
+
+  function desktopRuntime(home: string, dir: string, origin: string) {
+    const windows = testPlatform === "win32";
+    const root = join(
+      home,
+      dir,
+      ...(windows ? [] : ["Open Artifacts.app", "Contents"]),
+    );
+    return {
+      command: windows
+        ? join(root, "Open Artifacts.exe")
+        : join(root, "MacOS", "Open Artifacts"),
+      args: [
+        join(
+          root,
+          windows ? "resources" : "Resources",
+          "runtime",
+          "oa-bus.mjs",
+        ),
+        "mcp",
+        "open-artifacts",
+        "--instance",
+        origin,
+      ],
+      env: { ELECTRON_RUN_AS_NODE: "1", OA_BUS_HOME: join(home, ".oa-bus") },
+    };
+  }
+
+  it.each([
+    "claude-desktop",
+    "cursor",
+    "vscode",
+    "claude-code",
+    "codex",
+    "antigravity",
+  ] as const)(
+    "%s reconnects a moved Desktop proxy across workspaces and rotates its receipt",
+    async (id) => {
+      const env = makeHome();
+      const old = desktopRuntime(
+        env.homeDir,
+        "previous",
+        "https://old.example",
+      );
+      const desktopEntry = desktopRuntime(
+        env.homeDir,
+        "current",
+        new URL(MCP_URL).origin,
+      );
+      const opts = {
+        platform: testPlatform,
+        env,
+        mcpUrl: MCP_URL,
+        desktopEntry,
+      };
+      const detect = () => detectConnectors(opts).find((row) => row.id === id);
+      const save = (attempt: string) =>
+        connectConnector(id, {
+          ...opts,
+          entry: setupEntry(id, detect(), opts, true, attempt),
+        });
+      const first = await connectConnector(id, {
+        ...opts,
+        entry: withAttempt(bundledProxy(id, old), crypto.randomUUID()),
+      });
+      expect(first.ok).toBe(true);
+      const file = first.configPath as string;
+      const before = readFileSync(file, "utf8");
+      expect(detect()).toMatchObject({
+        status: "needs_reconnect",
+        desktopManaged: true,
+      });
+      const attempt = crypto.randomUUID();
+      if (id !== "claude-desktop") {
+        expect(setupEntry(id, detect(), opts, false, attempt)).toEqual({
+          url: `${MCP_URL}?oa_setup=${attempt}`,
+        });
+      }
+      expect(await save(attempt)).toMatchObject({
+        ok: true,
+        changed: true,
+      });
+      expect(detect()).toMatchObject({ desktopManaged: true, attempt });
+      const backup = readdirSync(dirname(file)).find((f) =>
+        f.includes(".oa-backup-"),
+      );
+      expect(readFileSync(join(dirname(file), backup as string), "utf8")).toBe(
+        before,
+      );
+      const next = crypto.randomUUID();
+      expect((await save(next)).ok).toBe(true);
+      expect(detect()?.attempt).toBe(next);
+      expect(readFileSync(file, "utf8")).not.toContain("old.example");
+    },
+  );
+
+  it("refuses custom commands even when they carry Desktop environment markers", async () => {
+    const env = makeHome();
+    const old = desktopRuntime(env.homeDir, "old", "https://old.example");
+    const desktopEntry = desktopRuntime(
+      env.homeDir,
+      "current",
+      new URL(MCP_URL).origin,
+    );
+    const opts = { platform: testPlatform, env, mcpUrl: MCP_URL, desktopEntry };
+    const proxy = withAttempt(
+      bundledProxy("cursor", old),
+      crypto.randomUUID(),
+    ) as Record<string, unknown>;
+    for (const patch of [
+      { command: "oa-bus" },
+      { command: join(env.homeDir, "my-wrapper") },
+      { args: [join(env.homeDir, "user.js"), ...old.args.slice(1)] },
+      {
+        env: {
+          ...(proxy.env as object),
+          OA_BUS_HOME: join(env.homeDir, "other"),
+        },
+      },
+      { env: { ...(proxy.env as object), OA_DESKTOP_CLIENT: "vscode" } },
+      { env: { ...(proxy.env as object), CUSTOM: "setting" } },
+      { disabled: true },
+    ]) {
+      const raw = JSON.stringify({
+        mcpServers: { "open-artifacts": { ...proxy, ...patch } },
+      });
+      const file = seedConfig("cursor", env, raw);
+      expect(
+        detectConnectors(opts).find((r) => r.id === "cursor")?.desktopManaged,
+      ).toBeFalsy();
+      expect(
+        (
+          await connectConnector("cursor", {
+            ...opts,
+            entry: withAttempt(
+              bundledProxy("cursor", desktopEntry),
+              crypto.randomUUID(),
+            ),
+          })
+        ).ok,
+      ).toBe(false);
+      expect(readFileSync(file, "utf8")).toBe(raw);
+    }
+  });
+
+  it("recognizes the Windows CLI layout without trusting a different home, an adapter or a lookalike", () => {
+    const options = {
+      platform: "win32" as const,
+      env: { homeDir: "C:\\Users\\Sam" },
+      mcpUrl: MCP_URL,
+    };
+    const command = "c:/users/sam/.oa-bus/bin/node.exe";
+    const script = "C:\\Users\\Sam\\.oa-bus\\bin\\dist\\index.js";
+    const origin = new URL(MCP_URL).origin;
+    const args = [script, "mcp-artifacts", "--instance", origin];
+    expect(proxyTarget({ command, args }, options)).toBe(origin);
+    expect(
+      proxyTarget(
+        { command: "oa-bus.cmd", args: ["mcp", "open-artifacts"] },
+        options,
+      ),
+    ).toBe("primary");
+    for (const entry of [
+      { command: "fake.exe", args },
+      { command, args, env: { OA_BUS_HOME: "C:\\Temp" } },
+      { command, args: [script, "mcp", "codex"] },
+      { command, args: [script, "mcp-memory", "--instance", origin] },
+      { command, args: [...args, "--home", "x"] },
+      { command, args, disabled: true },
+      { command, args: [...args.slice(0, 3), MCP_URL] },
+      { command, args, env: { NODE_OPTIONS: "--require x" } },
+    ])
+      expect(proxyTarget(entry, options)).toBeUndefined();
+  });
+
+  it.each([
+    "claude-desktop",
+    "cursor",
+    "vscode",
+    "claude-code",
+    "codex",
+    "antigravity",
+  ] as const)(
+    "%s recognizes live matching proxies, preserves them on Connect and isolates stale/disabled entries",
+    async (id) => {
+      const env = makeHome();
+      const origin = new URL(MCP_URL).origin;
+      const options = {
+        env,
+        platform: testPlatform,
+        mcpUrl: MCP_URL,
+        liveClients: new Set([id]),
+      };
+      const root =
+        id === "vscode"
+          ? "servers"
+          : id === "codex"
+            ? "mcp_servers"
+            : "mcpServers";
+      const save = (entry: Record<string, unknown>) => {
+        const data = { [root]: { "open-artifacts": entry } };
+        return seedConfig(
+          id,
+          env,
+          id === "codex" ? stringifyToml(data) : JSON.stringify(data),
+        );
+      };
+      const entry = {
+        command: "oa-bus",
+        args: ["mcp-artifacts", "--instance", origin],
+        disabled: false,
+      };
+      const file = save(entry);
+      const before = readFileSync(file, "utf8");
+      const detect = (opts: DetectConnectorsOptions = options) =>
+        detectConnectors(opts).find((r) => r.id === id);
+      expect(detect()?.status).toBe("connected");
+      expect(detect({ ...options, liveClients: new Set() })?.status).toBe(
+        "settings_added",
+      );
+      const write = () =>
+        connectConnector(id, {
+          ...options,
+          entry:
+            id === "claude-desktop"
+              ? { command: "electron", args: ["test"] }
+              : { url: MCP_URL },
+        });
+      expect((await write()).ok).toBe(false);
+      expect(readFileSync(file, "utf8")).toBe(before);
+      const attempt = crypto.randomUUID();
+      save({ ...entry, env: { OA_DESKTOP_SETUP: attempt } });
+      expect(detect()).toMatchObject({
+        attempt,
+        status: id === "claude-desktop" ? "restart_needed" : "settings_added",
+      });
+      for (const override of [
+        { args: ["mcp-artifacts", "--instance", "https://elsewhere.test"] },
+        { disabled: true },
+        { command: "lookalike" },
+        { url: MCP_URL },
+        { env: { OA_BUS_HOME: "other" } },
+      ]) {
+        save({ ...entry, ...override });
+        expect(detect()?.status).not.toBe("connected");
+        const original = readFileSync(file, "utf8");
+        expect((await write()).ok).toBe(false);
+        expect(readFileSync(file, "utf8")).toBe(original);
+      }
+      save({ ...entry, args: ["mcp", "open-artifacts"] });
+      expect(detect({ ...options, primaryOrigin: origin })?.status).toBe(
+        "connected",
+      );
+      expect(
+        detect({ ...options, primaryOrigin: "https://other.example" })?.status,
+      ).not.toBe("connected");
+    },
+  );
+
+  it.each(["vscode", "claude-code"] as const)(
+    "upgrades a legacy %s HTTP entry once and preserves its custom settings",
+    async (id) => {
+      const env = makeHome();
+      const options = { env, platform: testPlatform, mcpUrl: MCP_URL };
+      const root = id === "vscode" ? "servers" : "mcpServers";
+      const entry = { url: MCP_URL, type: "http", timeout: 12000 };
+      const raw = JSON.stringify({ [root]: { "open-artifacts": entry } });
+      const file = seedConfig(id, env, raw);
+      const attempt = crypto.randomUUID();
+      const upgrade = () =>
+        connectConnector(id, {
+          ...options,
+          entry: { url: MCP_URL },
+          upgrade: { options, attempt },
+        });
+      expect((await upgrade()).ok).toBe(true);
+      expect(
+        JSON.parse(readFileSync(file, "utf8"))[root]["open-artifacts"],
+      ).toEqual({ ...entry, url: `${MCP_URL}?oa_setup=${attempt}` });
+      expect((await upgrade()).ok).toBe(false);
+      expect(
+        readdirSync(dirname(file)).filter((n) => n.includes("oa-backup")),
+      ).toHaveLength(1);
+      expect(
+        detectConnectors({ ...options, liveClients: new Set([id]) }).find(
+          (r) => r.id === id,
+        ),
+      ).toMatchObject({ attempt, status: "settings_added" });
+    },
+  );
 
   it.each(["cursor", "codex"] as const)(
     "detects all five %s states, refuses corruption, backs up every edit and removes only OA",

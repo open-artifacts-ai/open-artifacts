@@ -35,9 +35,13 @@ import {
   detectConnectors,
   disconnectConnector,
   reviewDamage,
-  withAttempt,
+  setupEntry,
 } from "./connector-executor.ts";
-import { ConnectorReceipts, receiptStatus } from "./connector-receipts.ts";
+import {
+  ConnectorReceipts,
+  receiptStatus,
+  registeredAttempt,
+} from "./connector-receipts.ts";
 import { restartConnectorApp } from "./connector-restart.ts";
 import {
   createDesktopRuntime,
@@ -1042,7 +1046,7 @@ export async function bootElectronDesktop(
           : `~/${path.split(sep).join("/")}`,
     };
   }
-  function claudeDesktopProxy(origin: string) {
+  function desktopProxy(origin: string) {
     try {
       const entry = verifyContainedPath(resourcesDir, busEntryRelPath, {
         platform,
@@ -1057,6 +1061,34 @@ export async function bootElectronDesktop(
       return;
     }
   }
+  let rosterCache:
+    | { session: number; origin: string; roster: unknown; at: number }
+    | undefined;
+  async function readAgentCount(origin: string) {
+    const session = runtimeRef?.connectorSession();
+    const response = await electron.session
+      ?.fromPartition(PARTITION_SERVERS)
+      .fetch?.(new URL("/api/v1/bus/agents", origin).href, {
+        credentials: "include",
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
+      })
+      .catch(() => undefined);
+    const roster = response?.ok
+      ? ((await response.json().catch(() => null)) as {
+          live?: boolean;
+          agents?: { state: string }[];
+        } | null)
+      : null;
+    if (session != null && session === runtimeRef?.connectorSession()) {
+      rosterCache = { session, origin, roster, at: Date.now() };
+      // A reconnect or a change of apps need not change the agent count.
+      mainWindow.webContents.send("app:state-changed", {});
+    }
+    return roster?.live && Array.isArray(roster.agents)
+      ? roster.agents.filter((agent) => agent.state === "live").length
+      : 0;
+  }
   function connectorOptions() {
     const origin = instanceConfigStore.getInstanceOrigin();
     if (!origin) throw new Error("Sign in to configure your apps");
@@ -1064,7 +1096,14 @@ export async function bootElectronDesktop(
       platform,
       env: { homeDir, appData: process.env.APPDATA },
       mcpUrl: `${origin}/mcp`,
-      desktopEntry: claudeDesktopProxy(origin),
+      desktopEntry: desktopProxy(origin),
+      primaryOrigin: busSupervisor?.primaryOrigin?.(),
+      liveClients:
+        rosterCache?.origin === origin &&
+        rosterCache.session === runtimeRef?.connectorSession() &&
+        Date.now() - rosterCache.at < 45000
+          ? busSupervisor?.liveClients?.(origin, rosterCache.roster)
+          : undefined,
       applicationsDir: isPackaged
         ? undefined
         : process.env.OA_DESKTOP_APPLICATIONS_DIR,
@@ -1182,23 +1221,7 @@ export async function bootElectronDesktop(
     tabSession: tabSession(join(userDataDir, "workspace-tabs.json")),
     homeDir,
     notice,
-    readAgentCount: async (origin) => {
-      const response = await electron.session
-        ?.fromPartition(PARTITION_SERVERS)
-        .fetch?.(new URL("/api/v1/bus/agents", origin).href, {
-          credentials: "include",
-          redirect: "error",
-          signal: AbortSignal.timeout(10000),
-        });
-      if (!response?.ok) return 0;
-      const roster = (await response.json()) as {
-        live?: boolean;
-        agents?: { state: string }[];
-      };
-      return roster.live && Array.isArray(roster.agents)
-        ? roster.agents.filter((agent) => agent.state === "live").length
-        : 0;
-    },
+    readAgentCount,
     allowedInstanceOrigins: initialAllowedOrigins,
     allowDevHttp,
     localPreviewOrigin,
@@ -1735,7 +1758,7 @@ export async function bootElectronDesktop(
         connectorClipboardText(
           `${origin}/mcp`,
           id,
-          id === "claude-desktop" ? claudeDesktopProxy(origin) : undefined,
+          id === "claude-desktop" ? desktopProxy(origin) : undefined,
         ),
       );
     },
@@ -1781,8 +1804,9 @@ export async function bootElectronDesktop(
         if (backup?.session === session) shell.showItemInFolder(backup.path);
         return fail("shown");
       }
+      const item = detectConnectors(options).find((r) => r.id === id);
+      if (item?.status === "connected") return fail("checked");
       if (action === "check") {
-        const item = detectConnectors(options).find((r) => r.id === id);
         if (
           (item?.attempt && !receipts.missing(origin, id, item.attempt)) ||
           !["settings_added", "restart_needed"].includes(item?.status ?? "")
@@ -1809,15 +1833,18 @@ export async function bootElectronDesktop(
           return fail("stopped");
         if (runtimeRef.connectorSession() !== session) return fail("changed");
         const attempt = randomUUID();
-        const entry = withAttempt(
-          id === "claude-desktop" && options.desktopEntry
-            ? options.desktopEntry
-            : { url: options.mcpUrl },
+        const entry = setupEntry(
+          id,
+          item,
+          options,
+          busSupervisor?.enrolledByDesktop?.(origin) === true,
           attempt,
         );
-        await runtimeRef
+        const registration = await runtimeRef
           .connectionQuery(origin, { client: id, attempt })
           .catch(() => undefined);
+        if (!registeredAttempt(registration, origin, id, attempt))
+          return fail("unavailable");
         if (runtimeRef.connectorSession() !== session) return fail("changed");
         receipts.reset();
         if (!review) backups.delete(id);
@@ -1825,6 +1852,10 @@ export async function bootElectronDesktop(
           await connectConnector(id, {
             ...options,
             entry,
+            upgrade:
+              action === "check"
+                ? { options, attempt, previous: item?.attempt }
+                : undefined,
             repair:
               action === "repair" && review
                 ? {

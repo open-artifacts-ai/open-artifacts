@@ -1049,6 +1049,7 @@ export type ArtifactsProxyDeps = {
   fetch?: typeof fetch;
   upstreamMs?: number;
   desktopAttempt?: string;
+  desktopClient?: string;
   clientName?: string;
   /** Called when the server rejects the credential with 401 and refresh cannot recover. */
   onRevoked?: (token: string | undefined) => void;
@@ -1140,20 +1141,29 @@ export class ArtifactsMcpProxy {
         : "oa-bus-artifacts-proxy");
   }
 
-  // The startup hello only fetches instructions. Don't tag any traffic
-  // until the stdio peer itself completes MCP initialization.
+  // A startup hello fetches instructions. Tag only after a real stdio
+  // client has initialized and identified itself as the configured app.
   async desktopInitialized(client: string | undefined) {
     const attempt = this.deps.desktopAttempt;
     if (
       !attempt ||
       this.url.pathname !== "/mcp" ||
       !/^[a-f0-9-]{36}$/.test(attempt) ||
-      !client ||
-      !/^claude(?:[ _-]+(?:for[ _-]+)?desktop|[ _-]+ai)$/i.test(client)
+      !client
     )
       return;
+    const target = this.deps.desktopClient ?? "claude-desktop";
+    const names = new Map([
+      ["claude-desktop", /^claude(?:[ _-]+(?:for[ _-]+)?desktop|[ _-]+ai)$/i],
+      ["claude-code", /^claude[ _-]+code\b/i],
+      ["vscode", /^(?:vs\s?code|visual studio code)\b/i],
+      ["cursor", /^cursor(?:$|[\s_-])/i],
+      ["codex", /^codex(?:$|[\s_-])/i],
+      ["antigravity", /^(?:(?:google )?antigravity|agy)(?:$|[\s_-])/i],
+    ]);
+    if (!names.get(target)?.test(client)) return;
     this.url.searchParams.set("oa_setup", attempt);
-    await this.hello(AbortSignal.timeout(3000), "claude-desktop");
+    await this.hello(AbortSignal.timeout(3000), target);
   }
 
   async hello(
