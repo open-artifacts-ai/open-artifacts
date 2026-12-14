@@ -100,8 +100,30 @@ describe("ConnectorsPanel (Variation A v4)", () => {
     expect(await screen.findByText("Copied to clipboard")).toBeVisible();
   });
 
-  it("requires a real proof receipt and keeps the selected agent when another app connects", async () => {
+  it("requires a real proof receipt for full-delivery apps and omits TryItNow for publish-only apps", async () => {
     const onConnect = vi.fn().mockResolvedValue(true);
+    const claudeCode: ConnectorItemState = {
+      id: "claude-code",
+      displayName: "Claude Code",
+      detected: true,
+      status: "connected",
+      localVerified: true,
+      configPath: "~/.claude.json",
+    };
+    const { rerender } = render(
+      <ConnectorsPanel
+        connectors={[
+          { ...claudeDesktop, status: "connected", localVerified: true },
+          { ...cursor, status: "connected", localVerified: true },
+        ]}
+        theme="light"
+        onConnect={onConnect}
+        onRedetect={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText(/Prove publish/)).toBeNull();
+    expect(screen.queryByText("Copy test prompt")).toBeNull();
+
     function panel(proof?: ConnectorItemState["proof"]) {
       return (
         <ConnectorsPanel
@@ -112,9 +134,7 @@ describe("ConnectorsPanel (Variation A v4)", () => {
               localVerified: !!proof,
             },
             {
-              ...cursor,
-              status: "connected",
-              localVerified: true,
+              ...claudeCode,
               proof,
             },
           ]}
@@ -124,25 +144,25 @@ describe("ConnectorsPanel (Variation A v4)", () => {
         />
       );
     }
-    const { rerender } = render(panel());
+    rerender(panel());
     await act(async () => {
       fireEvent.click(screen.getByText("Copy test prompt"));
     });
-    expect(onConnect).toHaveBeenCalledWith("cursor", "prove");
+    expect(onConnect).toHaveBeenCalledWith("claude-code", "prove");
     expect(screen.queryByText(/comment reached/)).toBeNull();
     rerender(panel({ delivered: false }));
     expect(
-      screen.getByText(/Paste the copied prompt into Cursor/),
+      screen.getByText(/Paste the copied prompt into Claude Code/),
     ).toBeVisible();
     rerender(panel({ artifactId: "abc", delivered: false }));
-    expect(screen.getByText(/Published from Cursor/)).toBeVisible();
+    expect(screen.getByText(/Published from Claude Code/)).toBeVisible();
     await act(async () => {
       fireEvent.click(screen.getByText("Open artifact"));
     });
-    expect(onConnect).toHaveBeenCalledWith("cursor", "open-proof");
+    expect(onConnect).toHaveBeenCalledWith("claude-code", "open-proof");
     expect(screen.queryByText(/comment reached/)).toBeNull();
     rerender(panel({ artifactId: "abc", delivered: true }));
-    expect(screen.getByText(/your comment reached Cursor/)).toBeVisible();
+    expect(screen.getByText(/your comment reached Claude Code/)).toBeVisible();
     expect(screen.getByText("2 of 2 connected")).toBeVisible();
   });
 

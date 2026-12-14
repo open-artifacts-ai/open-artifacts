@@ -337,9 +337,7 @@ function TryItNow({
               ? `Published from ${name}. Leave a comment on the page and ask that agent to read it.`
               : proof
                 ? `Paste the copied prompt into ${name}. Waiting for the first artifact…`
-                : delivery.includes(id)
-                  ? `Paste this in ${name}. Open the page it creates and leave a comment. Check for your comment in ${name}.`
-                  : `${name} can publish. After you comment, ask the app to read it. For live delivery, connect a supported agent.`}
+                : `Paste this in ${name}. Open the page it creates and leave a comment. Check for your comment in ${name}.`}
         </span>
         {proof?.artifactId ? (
           <button
@@ -417,14 +415,11 @@ export function ConnectorSetup({
     { label: "Publish and receive comments", apps: ordered(delivery) },
     { label: "Publish only", apps: ordered(publishOnly) },
   ].filter((group) => group.apps.length);
-  const candidates = groups.flatMap((group) => group.apps.filter(verified));
+  const candidates = ordered(delivery).filter(verified);
   const [selected, select] = useState<ConnectorId>();
   const target =
     candidates.find((item) => item.proof && !item.proof.delivered) ??
-    candidates.find(
-      (item) =>
-        item.id === selected && (item.proof || delivery.includes(item.id)),
-    ) ??
+    candidates.find((item) => item.id === selected) ??
     candidates.find((item) => item.proof) ??
     candidates[0];
   useEffect(() => select(target?.id), [target?.id]);
