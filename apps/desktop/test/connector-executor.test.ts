@@ -19,13 +19,15 @@ import {
   PlaintextSecretError,
   resolveConnectorConfigPath,
 } from "@oa/desktop-core";
-import { parse as parseToml } from "smol-toml";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   connectConnector,
+  type DetectConnectorsOptions,
   detectConnectors,
   disconnectConnector,
   mergeTomlMcpConfig,
+  proxyTarget,
 } from "../src/main/connector-executor.ts";
 import {
   applyConnectorOutcomes,
@@ -385,6 +387,152 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
     writeFileSync(configPath, raw);
     return configPath;
   }
+
+  it("recognizes the Windows CLI layout without trusting a different home, an adapter or a lookalike", () => {
+    const options = {
+      platform: "win32" as const,
+      env: { homeDir: "C:\\Users\\Sam" },
+      mcpUrl: MCP_URL,
+    };
+    const command = "c:/users/sam/.oa-bus/bin/node.exe";
+    const script = "C:\\Users\\Sam\\.oa-bus\\bin\\dist\\index.js";
+    const origin = new URL(MCP_URL).origin;
+    const args = [script, "mcp-artifacts", "--instance", origin];
+    expect(proxyTarget({ command, args }, options)).toBe(origin);
+    expect(
+      proxyTarget(
+        { command: "oa-bus.cmd", args: ["mcp", "open-artifacts"] },
+        options,
+      ),
+    ).toBe("primary");
+    for (const entry of [
+      { command: "fake.exe", args },
+      { command, args, env: { OA_BUS_HOME: "C:\\Temp" } },
+      { command, args: [script, "mcp", "codex"] },
+      { command, args: [script, "mcp-memory", "--instance", origin] },
+      { command, args: [...args, "--home", "x"] },
+      { command, args, disabled: true },
+      { command, args: [...args.slice(0, 3), MCP_URL] },
+      { command, args, env: { NODE_OPTIONS: "--require x" } },
+    ])
+      expect(proxyTarget(entry, options)).toBeUndefined();
+  });
+
+  it.each([
+    "claude-desktop",
+    "cursor",
+    "vscode",
+    "claude-code",
+    "codex",
+    "antigravity",
+  ] as const)(
+    "%s recognizes live matching proxies, preserves them on Connect and isolates stale/disabled entries",
+    async (id) => {
+      const env = makeHome();
+      const origin = new URL(MCP_URL).origin;
+      const options = {
+        env,
+        platform: testPlatform,
+        mcpUrl: MCP_URL,
+        liveClients: new Set([id]),
+      };
+      const root =
+        id === "vscode"
+          ? "servers"
+          : id === "codex"
+            ? "mcp_servers"
+            : "mcpServers";
+      const save = (entry: Record<string, unknown>) => {
+        const data = { [root]: { "open-artifacts": entry } };
+        return seedConfig(
+          id,
+          env,
+          id === "codex" ? stringifyToml(data) : JSON.stringify(data),
+        );
+      };
+      const entry = {
+        command: "oa-bus",
+        args: ["mcp-artifacts", "--instance", origin],
+        disabled: false,
+      };
+      const file = save(entry);
+      const before = readFileSync(file, "utf8");
+      const detect = (opts: DetectConnectorsOptions = options) =>
+        detectConnectors(opts).find((r) => r.id === id);
+      expect(detect()?.status).toBe("connected");
+      expect(detect({ ...options, liveClients: new Set() })?.status).toBe(
+        "settings_added",
+      );
+      const write = () =>
+        connectConnector(id, {
+          ...options,
+          entry:
+            id === "claude-desktop"
+              ? { command: "electron", args: ["test"] }
+              : { url: MCP_URL },
+        });
+      expect((await write()).ok).toBe(false);
+      expect(readFileSync(file, "utf8")).toBe(before);
+      const attempt = crypto.randomUUID();
+      save({ ...entry, env: { OA_DESKTOP_SETUP: attempt } });
+      expect(detect()).toMatchObject({
+        attempt,
+        status: id === "claude-desktop" ? "restart_needed" : "settings_added",
+      });
+      for (const override of [
+        { args: ["mcp-artifacts", "--instance", "https://elsewhere.test"] },
+        { disabled: true },
+        { command: "lookalike" },
+        { url: MCP_URL },
+        { env: { OA_BUS_HOME: "other" } },
+      ]) {
+        save({ ...entry, ...override });
+        expect(detect()?.status).not.toBe("connected");
+        const original = readFileSync(file, "utf8");
+        expect((await write()).ok).toBe(false);
+        expect(readFileSync(file, "utf8")).toBe(original);
+      }
+      save({ ...entry, args: ["mcp", "open-artifacts"] });
+      expect(detect({ ...options, primaryOrigin: origin })?.status).toBe(
+        "connected",
+      );
+      expect(
+        detect({ ...options, primaryOrigin: "https://other.example" })?.status,
+      ).not.toBe("connected");
+    },
+  );
+
+  it.each(["vscode", "claude-code"] as const)(
+    "upgrades a legacy %s HTTP entry once and preserves its custom settings",
+    async (id) => {
+      const env = makeHome();
+      const options = { env, platform: testPlatform, mcpUrl: MCP_URL };
+      const root = id === "vscode" ? "servers" : "mcpServers";
+      const entry = { url: MCP_URL, type: "http", timeout: 12000 };
+      const raw = JSON.stringify({ [root]: { "open-artifacts": entry } });
+      const file = seedConfig(id, env, raw);
+      const attempt = crypto.randomUUID();
+      const upgrade = () =>
+        connectConnector(id, {
+          ...options,
+          entry: { url: MCP_URL },
+          upgrade: { options, attempt },
+        });
+      expect((await upgrade()).ok).toBe(true);
+      expect(
+        JSON.parse(readFileSync(file, "utf8"))[root]["open-artifacts"],
+      ).toEqual({ ...entry, url: `${MCP_URL}?oa_setup=${attempt}` });
+      expect((await upgrade()).ok).toBe(false);
+      expect(
+        readdirSync(dirname(file)).filter((n) => n.includes("oa-backup")),
+      ).toHaveLength(1);
+      expect(
+        detectConnectors({ ...options, liveClients: new Set([id]) }).find(
+          (r) => r.id === id,
+        ),
+      ).toMatchObject({ attempt, status: "settings_added" });
+    },
+  );
 
   it.each(["cursor", "codex"] as const)(
     "detects all five %s states, refuses corruption, backs up every edit and removes only OA",

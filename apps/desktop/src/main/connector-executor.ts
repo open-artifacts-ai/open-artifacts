@@ -6,9 +6,18 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  realpathSync,
   unlinkSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import {
+  dirname,
+  isAbsolute,
+  join,
+  posix,
+  relative,
+  sep,
+  win32,
+} from "node:path";
 import {
   assertNoPlaintextSecrets,
   CONNECTOR_REGISTRY,
@@ -111,6 +120,141 @@ function connectorLoadsEntry(id: ConnectorId, value: unknown): boolean {
   return rule ? rule.loads(entry) : hasUrl(entry);
 }
 
+// Recognize only the CLI's actual Pages proxy, never an adapter (mcp
+// codex), memory server, arbitrary script, or a command with extra flags.
+// Do not execute anything from a client config or follow a configured home.
+export function proxyTarget(
+  entry: Record<string, unknown>,
+  opts: DetectConnectorsOptions,
+) {
+  const { command, args, env } = entry;
+  if (
+    typeof command !== "string" ||
+    !Array.isArray(args) ||
+    entry.url !== undefined ||
+    entry.serverUrl !== undefined ||
+    (entry.type !== undefined && entry.type !== "stdio") ||
+    entry.disabled === true ||
+    entry.enabled === false
+  )
+    return;
+  const windows = (opts.platform ?? process.platform) === "win32";
+  const path = windows ? win32 : posix;
+  // Electron can return /var/... while the CLI sees /private/var/...
+  // Canonicalize only the trusted home, never a path from the config.
+  const profile = opts.env.homeDir;
+  const canonical =
+    (opts.platform ?? process.platform) === "darwin"
+      ? realpathSync.native(profile)
+      : profile;
+  const home = path.join(profile, ".oa-bus");
+  const same = (a: unknown, b: string) =>
+    typeof a === "string" &&
+    (windows
+      ? a.replaceAll("/", "\\").toLowerCase() === b.toLowerCase()
+      : a === b ||
+        (canonical !== profile &&
+          b.startsWith(`${profile}/`) &&
+          a === canonical + b.slice(profile.length)));
+  if (
+    env !== undefined &&
+    (!env ||
+      typeof env !== "object" ||
+      Array.isArray(env) ||
+      Object.keys(env).some(
+        (k) =>
+          !["OA_BUS_HOME", "OA_DESKTOP_SETUP", "OA_DESKTOP_CLIENT"].includes(k),
+      ) ||
+      ("OA_BUS_HOME" in env && !same(env.OA_BUS_HOME, home)))
+  )
+    return;
+  const bin = path.join(home, "bin");
+  let tail = args;
+  if (
+    same(command, path.join(bin, windows ? "node.exe" : "node")) &&
+    same(args[0], path.join(bin, "dist", "index.js"))
+  )
+    tail = args.slice(1);
+  else if (
+    !["oa-bus", ...(windows ? ["oa-bus.exe", "oa-bus.cmd"] : [])].some(
+      (name) =>
+        same(command, name) ||
+        same(command, path.join(bin, name)) ||
+        same(command, path.join(opts.env.homeDir, ".local", "bin", name)),
+    )
+  )
+    return;
+  if (tail[0] === "mcp-artifacts") tail = tail.slice(1);
+  else if (tail[0] === "mcp" && tail[1] === "open-artifacts")
+    tail = tail.slice(2);
+  else return;
+  if (tail.length === 0) return "primary";
+  if (
+    tail.length !== 2 ||
+    tail[0] !== "--instance" ||
+    typeof tail[1] !== "string"
+  )
+    return;
+  const target = URL.parse(tail[1]);
+  if (target && (tail[1] === target.origin || tail[1] === `${target.origin}/`))
+    return target.origin;
+}
+
+// A fresh Desktop enrollment can authenticate all six local stdio clients
+// through the same pinned runtime. No machine secret goes into client files.
+export function bundledProxy(id: ConnectorId, base: Record<string, unknown>) {
+  if (id === "claude-desktop") return base;
+  return {
+    ...base,
+    ...(id === "claude-code" || id === "vscode" ? { type: "stdio" } : {}),
+    env: { ...(base.env as object), OA_DESKTOP_CLIENT: id },
+  };
+}
+
+function matchingSetup(
+  id: ConnectorId,
+  entry: Record<string, unknown>,
+  opts: DetectConnectorsOptions,
+) {
+  const remote = entry?.serverUrl ?? entry?.url;
+  const candidate =
+    entry?.command !== undefined
+      ? (entry?.env as Record<string, unknown>)?.OA_DESKTOP_SETUP
+      : typeof remote === "string"
+        ? URL.parse(remote)?.searchParams.get("oa_setup")
+        : null;
+  const marker =
+    typeof candidate === "string" &&
+    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(candidate)
+      ? candidate
+      : undefined;
+  const expectedUrl = marker
+    ? `${opts.mcpUrl}?oa_setup=${marker}`
+    : opts.mcpUrl;
+  const proxy =
+    entry?.command !== undefined ? proxyTarget(entry, opts) : undefined;
+  const matches = proxy
+    ? (proxy === "primary" ? opts.primaryOrigin : proxy) ===
+      new URL(opts.mcpUrl).origin
+    : entry?.command !== undefined
+      ? !!opts.desktopEntry &&
+        deepEqualJson(
+          entry,
+          withAttempt(bundledProxy(id, opts.desktopEntry), marker),
+        )
+      : connectorLoadsEntry(id, entry) &&
+        (entry.serverUrl ?? entry.url) === expectedUrl &&
+        (entry.url === undefined || entry.url === expectedUrl) &&
+        entry.headers === undefined &&
+        entry.http_headers === undefined &&
+        entry.env_http_headers === undefined &&
+        entry.token === undefined &&
+        entry.auth === undefined &&
+        entry.authorization === undefined &&
+        entry.bearer_token_env_var === undefined;
+  return matches ? { marker, proxy } : undefined;
+}
+
 export interface DetectedConnector {
   readonly id: ConnectorId;
   readonly displayName: string;
@@ -140,8 +284,10 @@ export interface DetectConnectorsOptions {
   platform?: NodeJS.Platform;
   env: ConnectorPathEnv;
   mcpUrl: string;
-  // Claude Desktop requires the bundled stdio proxy pinned to this instance.
+  // The bundled stdio proxy pinned to this instance.
   desktopEntry?: Record<string, unknown>;
+  liveClients?: ReadonlySet<string>;
+  primaryOrigin?: string;
   applicationsDir?: string;
   installedAppPaths?: ReadonlySet<string>;
 }
@@ -162,6 +308,12 @@ export interface ConnectConnectorOptions {
    * takes no URL server fails without a write.
    */
   entry: Record<string, unknown>;
+  // Check again may add a receipt marker, but never replace the transport.
+  upgrade?: {
+    options: DetectConnectorsOptions;
+    attempt: string;
+    previous?: string;
+  };
   repair?: { digest: string; onBackup: (path: string) => void };
   verifyHandshake?: (
     id: ConnectorId,
@@ -1247,7 +1399,16 @@ export function detectConnectors(
           : configPath
             ? dirname(configPath)
             : undefined;
-    const installed = [macPath, profile].some((path) => {
+    // A leftover ~/.cursor alone is common after removing the Mac app.
+    const userBundle =
+      bundle && !opts.applicationsDir
+        ? join(opts.env.homeDir, "Applications", bundle)
+        : undefined;
+    const installed = [
+      macPath,
+      userBundle,
+      def.id === "cursor" && bundle ? undefined : profile,
+    ].some((path) => {
       if (!path) return false;
       if (appSet) return appSet.has(path);
       try {
@@ -1272,41 +1433,20 @@ export function detectConnectors(
           status = "installed";
           if (Object.hasOwn(servers, SERVER)) {
             const entry = servers[SERVER] as Record<string, unknown>;
-            const remote = entry?.serverUrl ?? entry?.url;
-            const candidate =
-              def.id === "claude-desktop"
-                ? (entry?.env as Record<string, unknown>)?.OA_DESKTOP_SETUP
-                : typeof remote === "string"
-                  ? URL.parse(remote)?.searchParams.get("oa_setup")
-                  : null;
-            const marker =
-              typeof candidate === "string" &&
-              /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(candidate)
-                ? candidate
-                : undefined;
-            const expectedUrl = marker
-              ? `${opts.mcpUrl}?oa_setup=${marker}`
-              : opts.mcpUrl;
-            const matches =
-              def.id === "claude-desktop"
-                ? !!opts.desktopEntry &&
-                  deepEqualJson(entry, withAttempt(opts.desktopEntry, marker))
-                : connectorLoadsEntry(def.id, entry) &&
-                  (entry.serverUrl ?? entry.url) === expectedUrl &&
-                  (entry.url === undefined || entry.url === expectedUrl) &&
-                  entry.headers === undefined &&
-                  entry.http_headers === undefined &&
-                  entry.env_http_headers === undefined &&
-                  entry.token === undefined &&
-                  entry.auth === undefined &&
-                  entry.authorization === undefined &&
-                  entry.bearer_token_env_var === undefined;
-            if (matches) attempt = marker;
-            status = matches
-              ? def.id === "claude-desktop"
-                ? "restart_needed"
-                : "settings_added"
-              : "needs_reconnect";
+            const match = matchingSetup(def.id, entry, opts);
+            attempt = match?.marker;
+            if (!match) status = "needs_reconnect";
+            else if (
+              !attempt &&
+              (match.proxy || def.id === "claude-code") &&
+              opts.liveClients?.has(def.id)
+            )
+              status = "connected";
+            else
+              status =
+                def.id === "claude-desktop" && attempt
+                  ? "restart_needed"
+                  : "settings_added";
           }
         }
       }
@@ -1370,7 +1510,7 @@ export async function connectConnector(
   const serverName = opts.serverName ?? "open-artifacts";
   const def = findConnectorDef(id);
   const configPath = resolveConnectorConfigPath(id, platform, opts.env);
-  const entry = entryForConnector(id, opts.entry);
+  let entry = entryForConnector(id, opts.entry);
   if (entry === null) {
     // Nothing is written, so there is no file to name and no config to copy.
     assertNoPlaintextSecrets(opts.entry);
@@ -1418,7 +1558,40 @@ export async function connectConnector(
     )
       throw new Error("Config changed");
     const source = opts.repair ? null : existingRaw;
-    if (source !== null) parseServers(def, source);
+    if (source !== null) {
+      const current = parseServers(def, source).servers[serverName] as
+        | Record<string, unknown>
+        | undefined;
+      // Guard the bytes we actually merge, including edits made while a
+      // receipt was being registered. Never replace a user's stdio command.
+      if (opts.upgrade) {
+        const { options, attempt, previous } = opts.upgrade;
+        const match = current && matchingSetup(id, current, options);
+        if (!current || !match || match.marker !== previous)
+          throw new Error("Config changed");
+        // Preserve the exact command, arguments and all app-specific options.
+        // Never include these bytes in a fallback snippet or an IPC reply.
+        if (current.command !== undefined) {
+          entry = withAttempt(current, attempt);
+          if (match.proxy && id !== "claude-desktop")
+            entry.env = { ...(entry.env as object), OA_DESKTOP_CLIENT: id };
+        } else {
+          const url = `${options.mcpUrl}?oa_setup=${attempt}`;
+          entry = {
+            ...current,
+            ...(current.url !== undefined ? { url } : {}),
+            ...(current.serverUrl !== undefined ? { serverUrl: url } : {}),
+          };
+        }
+        assertNoPlaintextSecrets(entry);
+      } else if (
+        current?.command !== undefined &&
+        !deepEqualJson(current, entry)
+      ) {
+        throw new Error("Existing command");
+      }
+    }
+    if (source === null && opts.upgrade) throw new Error("Config changed");
     const merged =
       def.configFormat === "toml"
         ? mergeTomlMcpConfig(source, { serverName, entry })
