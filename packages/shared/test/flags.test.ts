@@ -53,7 +53,6 @@ describe("runtime flag registry (#3947)", () => {
       "viewer.top_nav_v2",
       "app.command_palette",
       "billing.referral_invites",
-      "inbox.swipe_snooze",
       "folders.project_links",
       "folders.bulk_mcp_move",
       "asks.undo_send",

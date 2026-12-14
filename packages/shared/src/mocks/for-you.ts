@@ -18,7 +18,6 @@ import {
   PushSubscribeBodySchema,
   type PushSubscriptions,
 } from "../inbox.js";
-import { InboxBulkBodySchema } from "../inbox-triage.js";
 import { R } from "../routes.js";
 import { MOCK_HELD_ID } from "./agent-asks.js";
 import { FOR_YOU_ASK } from "./comments.js";
@@ -384,59 +383,6 @@ export function createForYouMock(d: Deps): {
         needsYou = needsYou.filter((x) => x !== it);
         later = [...later.filter((x) => x !== it), moved];
         return HttpResponse.json(moved);
-      }),
-      // #4554 swipe left to snooze: snooze and unsnooze by id (asks, held
-      // requests; the bulk route's other actions are the Inbox's).
-      http.post(`*${R.inboxBulk}`, async ({ request }) => {
-        const p = InboxBulkBodySchema.safeParse(await request.json());
-        if (!p.success) return d.err("bad_request", "Invalid body");
-        const b = p.data;
-        if (b.action !== "snooze" && b.action !== "unsnooze")
-          return d.err("bad_request", "Not in this mock");
-        const ids = new Set(b.itemIds ?? []);
-        const ok = (x: InboxItem) =>
-          ids.has(x.id) && (x.kind === "ask" || x.kind === "request");
-        let updated = 0;
-        if (b.action === "snooze") {
-          const hour = now() + 60 * MIN;
-          const t =
-            b.until === "1h" || b.until === "hour"
-              ? new Date(hour)
-              : b.until === "4h"
-                ? new Date(now() + 4 * 60 * MIN)
-                : Number.isNaN(Date.parse(b.until))
-                  ? (() => {
-                      const x = new Date(now());
-                      x.setDate(x.getDate() + 1);
-                      x.setHours(8, 0, 0, 0);
-                      return x;
-                    })()
-                  : new Date(b.until);
-          const moving = [...needsYou, ...later].filter(ok);
-          updated = moving.length;
-          needsYou = needsYou.filter((x) => !moving.includes(x));
-          later = [
-            ...later.filter((x) => !ok(x)),
-            ...moving.map(({ backFromLater: _back, ...x }) => ({
-              ...x,
-              later: { until: t.toISOString(), used: true as const },
-            })),
-          ];
-        } else {
-          const waking = later.filter(ok);
-          updated = waking.length;
-          later = later.filter((x) => !waking.includes(x));
-          needsYou = [
-            ...waking.map(({ later: _l, ...x }) => x as InboxItem),
-            ...needsYou,
-          ];
-        }
-        return HttpResponse.json({
-          ok: true,
-          action: b.action,
-          updated,
-          skipped: ids.size - updated,
-        });
       }),
       http.get(`*${R.meNotificationPrefs}`, () => HttpResponse.json(prefs)),
       http.put(`*${R.meNotificationPrefs}`, async ({ request }) => {

@@ -4,7 +4,6 @@ import {
   INBOX_SAVED_FILTERS_MAX,
   INBOX_SEARCH_DEFAULT_LIMIT,
   INBOX_SEARCH_SORT_VALUES,
-  INBOX_SWIPE_SNOOZE_FLAG,
   type InboxBulkBody,
   type InboxFacetItem,
   type InboxSavedFilter,
@@ -15,7 +14,6 @@ import {
   type InboxSearchPageGroup,
   type InboxSearchScope,
   type InboxSearchSort,
-  type InboxSnoozeUntil,
   parseInboxQuery,
 } from "@oa/shared";
 import { useQueryClient } from "@tanstack/react-query";
@@ -64,11 +62,10 @@ import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { AppMark } from "../bus/AgentApp";
 import { RoleCard } from "../bus/RoleCard";
-import { browserTimeZone, inboxKey, snoozeUntilEstimate } from "../foryou/api";
+import { browserTimeZone, inboxKey } from "../foryou/api";
 import {
   agoText,
   askQuestion,
-  backText,
   safePath,
   waitMs,
   waitText,
@@ -109,7 +106,6 @@ import {
   toInboxUrlSearch,
   writePinnedSavedFilterIds,
 } from "./searchModel";
-import { useSwipe } from "./useSwipe";
 import "./searchable-inbox.css";
 
 const SORT_OPTIONS: readonly {
@@ -453,9 +449,6 @@ function InboxRow({
   onUnsnooze,
   onToggleSnooze,
   onSelectSnooze,
-  swipeOn = false,
-  onSwipeSnooze,
-  onSwipeWake,
   onOpenHref,
   onClickProject,
   rowRef,
@@ -474,10 +467,6 @@ function InboxRow({
   onUnsnooze: (id: string) => void;
   onToggleSnooze: (id: string) => void;
   onSelectSnooze: (preset: BulkSnoozePreset, id: string) => void;
-  /** #4554 inbox.swipe_snooze: rows move under touch and trackpad swipes. */
-  swipeOn?: boolean;
-  onSwipeSnooze?: (id: string, until: InboxSnoozeUntil) => void;
-  onSwipeWake?: (item: InboxSearchItem) => void;
   onOpenHref: (e: MouseEvent, href: string) => void;
   onClickProject?: (label: string) => void;
   rowRef?: (el: HTMLLIElement | null) => void;
@@ -508,28 +497,10 @@ function InboxRow({
     ? harnessDisplayName(item.agentHarness)
     : null;
 
-  // #4554: Needs you rows snooze (1 h, Pick time), snoozed rows wake; updates never move.
-  const swipeKindOk = isSnoozeTarget(item);
-  const snoozable = swipeOn && swipeKindOk && isNeeds && !item.snoozed;
-  const wakeable = swipeOn && swipeKindOk && item.snoozed && !groupedChild;
-  const swipe = useSwipe({
-    enabled: snoozable || wakeable,
-    kind: wakeable ? "wake" : "snooze",
-    onCommit: () =>
-      wakeable ? onSwipeWake?.(item) : onSwipeSnooze?.(item.id, "1h"),
-    picks: SNOOZE_PRESET_OPTIONS.map((o) => ({
-      key: o.value,
-      label: o.label,
-      detail: o.detail,
-      onSelect: () => onSwipeSnooze?.(item.id, o.value),
-    })),
-  });
-
   const rowClass = [
     "oa-ib-row",
     item.scope === "updates" ? "update" : "",
     decided ? "decided" : "",
-    swipe.row.className,
     isNeeds ? "needs" : "",
     isAway ? "muted" : "",
     groupedChild ? "grouped-child" : "",
@@ -542,18 +513,13 @@ function InboxRow({
 
   return (
     <li
-      {...swipe.row}
-      ref={(el) => {
-        swipe.row.ref(el);
-        rowRef?.(el);
-      }}
+      ref={rowRef}
       tabIndex={-1}
       data-inbox-search-row={item.id}
       data-focused={focused ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
       className={rowClass}
     >
-      {swipe.tray}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: the native checkbox handles the keyboard */}
       <label
         className="oa-ib-chk-wrap"
@@ -757,7 +723,7 @@ function InboxRow({
               />
             ) : null;
           })()}
-        {swipeKindOk &&
+        {isSnoozeTarget(item) &&
           (item.snoozed ? (
             <button
               type="button"
@@ -1098,94 +1064,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const updateFilter = useUpdateInboxFilter();
   const deleteFilter = useDeleteInboxFilter();
   const bulkTriage = useInboxBulkTriage();
-  const swipeOn = useFlag(INBOX_SWIPE_SNOOZE_FLAG);
-  const swipeSnooze = useCallback(
-    (id: string, until: InboxSnoozeUntil, again = false) => {
-      bulkTriage
-        .mutateAsync({
-          action: "snooze",
-          until,
-          timeZone: browserTimeZone(),
-          itemIds: [id],
-        })
-        .then(
-          (res) => {
-            if (res.updated === 0) {
-              toast({ title: "Couldn't snooze this.", tone: "danger" });
-              return;
-            }
-            const when = backText(snoozeUntilEstimate(until)).replace(
-              /^Back (at )?/,
-              "",
-            );
-            toast({
-              tone: "neutral",
-              title: `${again ? "Updated to" : "Snoozed until"} ${when}.`,
-              secondary:
-                until === "1h" && !again
-                  ? {
-                      label: "Tomorrow",
-                      onClick: () => swipeSnooze(id, "tomorrow", true),
-                    }
-                  : undefined,
-              action: {
-                label: "Undo",
-                onClick: () =>
-                  void bulkTriage
-                    .mutateAsync({ action: "unsnooze", itemIds: [id] })
-                    .catch((e) =>
-                      toast({ title: formatBulkError(e), tone: "danger" }),
-                    ),
-              },
-            });
-          },
-          (e) => {
-            toast({ title: formatBulkError(e), tone: "danger" });
-          },
-        );
-    },
-    [bulkTriage],
-  );
-  const swipeWake = useCallback(
-    (item: InboxSearchItem) => {
-      const id = item.id;
-      const was = item.snoozedUntil ?? null;
-      bulkTriage.mutateAsync({ action: "unsnooze", itemIds: [id] }).then(
-        (res) => {
-          if (res.updated === 0) {
-            toast({ title: "Couldn't wake this.", tone: "danger" });
-            return;
-          }
-          toast({
-            tone: "neutral",
-            title: "Moved back to Needs you.",
-            action:
-              was && Date.parse(was) > Date.now()
-                ? {
-                    label: "Undo",
-                    onClick: () =>
-                      void bulkTriage
-                        .mutateAsync({
-                          action: "snooze",
-                          until: was,
-                          timeZone: browserTimeZone(),
-                          itemIds: [id],
-                        })
-                        .catch((e) =>
-                          toast({ title: formatBulkError(e), tone: "danger" }),
-                        ),
-                  }
-                : undefined,
-          });
-        },
-        (e) => {
-          toast({ title: formatBulkError(e), tone: "danger" });
-        },
-      );
-    },
-    [bulkTriage],
-  );
-
   const savedFilters = useMemo(
     () =>
       savedFiltersQuery.isError ? [] : (savedFiltersQuery.data?.filters ?? []),
@@ -2747,9 +2625,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         onUnsnooze={handleRowUnsnooze}
         onToggleSnooze={handleToggleRowSnooze}
         onSelectSnooze={handleSelectRowSnooze}
-        swipeOn={swipeOn && !triageDisabled}
-        onSwipeSnooze={swipeSnooze}
-        onSwipeWake={swipeWake}
         onOpenHref={openHref}
         onClickProject={(label) => {
           const tok = formatQualifierToken("project", label);
@@ -3306,7 +3181,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       className={`oa-ib-wrap${hasSelection ? " has-selection" : ""}`}
       data-inbox-page=""
       data-inbox-search-v2=""
-      data-swipe-on={swipeOn ? "" : undefined}
     >
       {/* Row 1: Title + Group Toggle + Quiet ? Shortcuts Popover */}
       <div className="oa-ib-head">
