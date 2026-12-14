@@ -15,6 +15,7 @@ export {
   type SyncDecision,
   writeConflictCopySafe,
 } from "./conflict-policy.ts";
+export { diskIdentity } from "./path-utils.ts";
 export {
   createHttpRemoteSyncClient,
   DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
@@ -42,6 +43,7 @@ export {
 } from "./safety.ts";
 export {
   type AddFolderInput,
+  type FolderArtifact,
   openSyncStateStore,
   type SyncedFileRecord,
   type SyncedFileState,
@@ -51,6 +53,7 @@ export {
 } from "./state-store.ts";
 export {
   createFolderSyncEngine,
+  FOLDER_UNAVAILABLE,
   type FolderSyncEngine,
   type FolderSyncEngineOptions,
   type FolderSyncPassResult,

@@ -227,6 +227,8 @@ describe("desktop IPC contract", () => {
       "folders:reveal",
       "folders:pause",
       "folders:resume",
+      "folders:newDoc",
+      "folders:locate",
       "folders:retry",
     ] as const) {
       expect(
@@ -245,6 +247,13 @@ describe("desktop IPC contract", () => {
       ).toThrow(IpcValidationError);
     }
 
+    expect(() =>
+      validateIpcRequest(
+        "folders:thumbnail",
+        { folderId: "fld_Q4Board", artifactId: "../outside" },
+        { sender: VALID_SENDER },
+      ),
+    ).toThrow(IpcValidationError);
     expect(
       validateIpcRequest(
         "connectors:open-docs",

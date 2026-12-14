@@ -58,7 +58,23 @@ export type SyncPrompt =
   | { kind: "attach" }
   | { kind: "confirm-delete"; artifactIds: string[] };
 
+export interface FolderArtifact {
+  artifactId: string;
+  relPath: string;
+  format: SyncFileKind;
+  version: number | null;
+  syncedAt: number | null;
+  state: SyncedFileState;
+}
+
 export interface SyncStateStore {
+  hasFolderArtifact(
+    origin: string,
+    folderId: string,
+    artifactId: string,
+  ): boolean;
+  listFolderArtifacts(origin: string, folderId: string): FolderArtifact[];
+  locateFolder(origin: string, folderId: string, pickedPath: string): boolean;
   /** Reuse the same Yjs struct IDs if the room accepted an edit but the reply was lost. */
   stageDocUpdate(
     origin: string,
@@ -520,6 +536,20 @@ export function openSyncStateStore(
     WHERE f.instance_origin = ? AND sf.folder_id = ?
     ORDER BY sf.rel_path ASC
   `);
+  // Folder cards need only the mapped rows, never SQLite's potentially large
+  // Yjs blobs or the cached transport errors.
+  const cards = db.prepare(`
+    SELECT s.artifact_id,s.rel_path,s.format,s.base_version,s.sync_state,s.updated_at
+    FROM synced_files s JOIN synced_folders f USING(folder_id)
+    WHERE f.instance_origin=? AND f.folder_id=? AND f.remote_folder_id IS NOT NULL
+      AND s.artifact_id IS NOT NULL
+    ORDER BY s.rel_path COLLATE NOCASE
+  `);
+  const hasCard = db.prepare(`
+    SELECT 1 FROM synced_files s JOIN synced_folders f USING(folder_id)
+    WHERE f.instance_origin=? AND f.folder_id=? AND f.remote_folder_id IS NOT NULL
+      AND s.artifact_id=? AND s.sync_state='synced'
+  `);
   const deleteFileStmt = db.prepare(`
     DELETE FROM synced_files
     WHERE folder_id = ? AND rel_path_key = ?
@@ -803,6 +833,52 @@ export function openSyncStateStore(
       return row ? rowToFile(row) : null;
     },
 
+    hasFolderArtifact(origin, folderId, artifactId) {
+      return !!hasCard.get(
+        normalizeInstanceOrigin(origin),
+        folderId,
+        artifactId,
+      );
+    },
+    listFolderArtifacts(instanceOrigin, folderId) {
+      return cards
+        .all(normalizeInstanceOrigin(instanceOrigin), folderId)
+        .map((row) => ({
+          artifactId: String(row.artifact_id),
+          relPath: String(row.rel_path),
+          format: row.format as SyncFileKind,
+          version: row.base_version as number | null,
+          state: row.sync_state as SyncedFileState,
+          syncedAt: row.sync_state === "synced" ? Number(row.updated_at) : null,
+        }));
+    },
+    locateFolder(instanceOrigin, folderId, pickedPath) {
+      const origin = normalizeInstanceOrigin(instanceOrigin);
+      const rec = requireFolder(origin, folderId);
+      const { rootPath, rootPathKey } = normalizeRootPath(pickedPath, platform);
+      const stat = lstatOrNull(rootPath);
+      // Pointing a mapping at an unrelated directory could propagate deletes.
+      if (
+        !rec.root_id ||
+        !stat?.isDirectory() ||
+        diskIdentity(stat) !== rec.root_id
+      )
+        return false;
+      for (const row of listAllFoldersStmt.all()) {
+        if (row.folder_id === folderId) continue;
+        const other = String(row.root_path_key);
+        if (
+          other === rootPathKey ||
+          isStrictlyInside(other, rootPathKey) ||
+          isStrictlyInside(rootPathKey, other)
+        )
+          return false;
+      }
+      db.prepare(
+        "UPDATE synced_folders SET root_path=?,root_path_key=? WHERE instance_origin=? AND folder_id=?",
+      ).run(rootPath, rootPathKey, origin, folderId);
+      return true;
+    },
     listFiles(instanceOrigin: string, folderId: string): SyncedFileRecord[] {
       const origin = normalizeInstanceOrigin(instanceOrigin);
       const rows = listFilesStmt.all(origin, folderId) as unknown as FileRow[];

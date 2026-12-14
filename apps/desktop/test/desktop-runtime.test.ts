@@ -779,6 +779,12 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       {},
     )) as { folder: { id: string; status: string } };
     expect(offPicked.folder.status).toBe("syncing");
+    expect(
+      await off.ipcHandlers.get("folders:newDoc")?.(VALID_EVENT, {
+        folderId: offPicked.folder.id,
+      }),
+    ).toEqual({ ok: false });
+    expect(existsSync(join(syncFolder, "Untitled.md"))).toBe(false);
     await off.ipcHandlers.get("folders:resume")?.(VALID_EVENT, {
       folderId: offPicked.folder.id,
     });

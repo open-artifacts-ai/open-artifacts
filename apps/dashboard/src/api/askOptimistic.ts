@@ -11,6 +11,10 @@ import type { QueryClient } from "@tanstack/react-query";
 import { isSendingAnswer, myPickOf } from "../viewer/comments/askState";
 
 export type AnswerAskVars = {
+  /** Keep the last confirmed state while the card shows local sending progress. */
+  waitForServer?: boolean;
+  retractAt?: string;
+  keepalive?: boolean;
   thread: string;
   comment: string;
   optionId?: string;

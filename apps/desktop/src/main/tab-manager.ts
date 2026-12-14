@@ -22,6 +22,13 @@ export interface FrameNavigation {
 }
 
 export interface WebContentsViewAdapter {
+  readonly navigationHistory?: {
+    canGoBack(): boolean;
+    canGoForward(): boolean;
+    goBack(): void;
+    goForward(): void;
+    clear(): void;
+  };
   loadURL(url: string): void | Promise<void>;
   onTitle?(handler: (title: string) => void): void;
   onLoadFailure?(handler: (code: string) => void): void;
@@ -45,6 +52,8 @@ export type WebContentsViewFactory = (
 ) => WebContentsViewAdapter;
 
 export interface DesktopTabSummary extends DesktopTabLoadState {
+  readonly canGoBack?: boolean;
+  readonly canGoForward?: boolean;
   readonly id: string;
   readonly url: string;
   readonly title: string;
@@ -98,6 +107,7 @@ export interface TabManager {
   navigateHome(url: string): Promise<DesktopTabSummary>;
   openExternally(tabId: string): boolean;
   retryTab(tabId: string): Promise<boolean>;
+  navigateHistory(direction: "back" | "forward"): boolean;
   activateTab(tabId: string): boolean;
   closeTab(tabId: string): boolean;
   markTabDirty(tabId: string, dirty: boolean): void;
@@ -129,6 +139,14 @@ function toSummary(t: InternalTab): DesktopTabSummary {
     zone: t.zone,
     pinned: t.pinned,
     dirty: t.dirty,
+    canGoBack:
+      t.zone === "server" &&
+      !t.failureCode &&
+      !!t.view?.navigationHistory?.canGoBack(),
+    canGoForward:
+      t.zone === "server" &&
+      !t.failureCode &&
+      !!t.view?.navigationHistory?.canGoForward(),
     ...(t.failureCode
       ? {
           loadFailed: true,
@@ -242,8 +260,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
           url.origin === documentOrigin &&
           getNormalizedAllowed().includes(url.origin) &&
           !url.username &&
-          !url.password &&
-          url.href !== tab.url
+          !url.password
         ) {
           tab.url = url.href;
           if (tab !== candidate) opts.onTabsChanged?.();
@@ -481,7 +498,11 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       const url = assertAllowedServerUrl(rawUrl);
       homeTab.url = url;
       activeTabId = homeTab.id;
-      await loadTab(homeTab);
+      if (await loadTab(homeTab)) {
+        // Home is reused across sign-ins. Never traverse into a previous session.
+        homeTab.view?.navigationHistory?.clear();
+        opts.onTabsChanged?.();
+      }
       return toSummary(homeTab);
     },
 
@@ -498,6 +519,20 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       if (!tab?.failureCode) return false;
       if (tab.zone === "server") assertAllowedServerUrl(tab.url);
       return loadTab(tab);
+    },
+
+    navigateHistory(direction) {
+      const history = tabs.find((t) => t.id === activeTabId)?.view
+        ?.navigationHistory;
+      if (!history) return false;
+      if (direction === "back") {
+        if (!history.canGoBack()) return false;
+        history.goBack();
+      } else {
+        if (!history.canGoForward()) return false;
+        history.goForward();
+      }
+      return true;
     },
 
     activateTab(tabId: string): boolean {

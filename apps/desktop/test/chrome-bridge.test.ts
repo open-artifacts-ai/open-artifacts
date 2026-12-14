@@ -53,6 +53,8 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
       return { ok: true };
     });
 
+    await bridge.tabs.goBack?.();
+    await bridge.tabs.goForward?.();
     await bridge.tabs.list();
     await bridge.tabs.open(
       "https://artifacts.example.com/a/123",
@@ -89,6 +91,9 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.folders.reveal("fld_1");
     await bridge.folders.pause("fld_1");
     await bridge.folders.resume("fld_1");
+    await bridge.folders.thumbnail("fld_1", "art_1");
+    await bridge.folders.newDoc("fld_1");
+    await bridge.folders.locate("fld_1");
     await bridge.folders.retry("fld_1");
     await bridge.app.status();
     await bridge.app.settings("read");

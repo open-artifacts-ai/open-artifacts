@@ -65,7 +65,13 @@ export interface SkippedFileEntry {
   readonly reason: string;
 }
 
+export type FolderArtifact = import("@oa/local-sync").FolderArtifact;
 export interface SyncedFolderState {
+  readonly artifacts?: readonly FolderArtifact[];
+  readonly errorMessage?: string;
+  readonly syncOff?: boolean;
+  readonly nextRetryAt?: number;
+  readonly queuedEditCount?: number;
   readonly id: string;
   readonly name: string;
   readonly localPath: string;

@@ -733,6 +733,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     "comments.write",
     { anon401: COMMENT },
   ),
+  [`DELETE ${ARTS}/comments/:threadId/comments/:commentId/answer`]: art(
+    "comments.write",
+    { anon401: COMMENT },
+  ),
   // #2263: the passkey challenge for a pick; the same rule as the answer.
   [`POST ${ARTS}/comments/:threadId/comments/:commentId/answer/challenge`]: art(
     "comments.write",

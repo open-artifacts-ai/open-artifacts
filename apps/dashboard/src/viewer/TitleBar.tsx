@@ -53,6 +53,7 @@ import { ownAccessLabel, useCan, useHosted } from "../auth/permissions";
 import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { ForYouBell } from "../foryou/ForYou";
 import { useMuteToggle } from "../foryou/muteToggle";
+import { OpenInApp, useHasHandoff } from "../handoff/Handoff";
 import { toast } from "../layout/toast";
 import { canMoveArtifactToFolder } from "../library/LibraryItems";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
@@ -60,6 +61,7 @@ import { sharedSpaceName } from "../spaces/label";
 import { CopyDialog } from "./CopyDialog";
 import { useNarrow, usePhone } from "./comments/surfaces";
 import { clearFresh } from "./doc/fresh";
+import { InboxReturn } from "./InboxReturn";
 import { PenIcon } from "./InlineEditBanner";
 import { VersionsDot } from "./LiveChip";
 import {
@@ -488,6 +490,7 @@ export function TitleBar({
 }) {
   const narrow = useNarrow();
   const phone = usePhone();
+  const handoff = useHasHandoff() && authed;
   const navigate = useNavigate();
   const router = useRouter();
   // #2503: the one-row bar gives way in steps before the title drops below ~10 characters.
@@ -552,6 +555,8 @@ export function TitleBar({
   // temporarily hide secondary inline pills in the title row while editing so
   // the rename input gets comfortable full-row width with zero boundary gap.
   const hideCompactPills = (phone || compactEdit) && titleEditing;
+  const phoneHandoff = phone && handoff && !titleEditing;
+  const compactMode = phoneHandoff && !!docMode;
   // Live data the caller can't change: guests and contractors (D10), and
   // viewers of an editors-only artifact on any install (review item 28).
   const viewOnly = artifact.capabilities.db && !can.dataWrite;
@@ -606,6 +611,7 @@ export function TitleBar({
       !!docMode,
       !!inlineEdit,
       titleEditing,
+      handoff,
       authed,
     ].join("|"),
   );
@@ -632,6 +638,7 @@ export function TitleBar({
       !!docMode,
       !!inlineEdit,
       editingTitle,
+      handoff,
       authed,
     ].join("|"),
   );
@@ -843,21 +850,23 @@ export function TitleBar({
       <div
         ref={left}
         data-editing-title={titleEditing ? "" : undefined}
-        className={`flex items-center gap-2 ${titleEditing ? "min-w-0 max-[768px]:flex-[1_1_100%] min-[768px]:min-w-auto min-[768px]:flex-1" : "min-w-0 max-[600px]:flex-[1_1_100%] [@media(width>600px)]:flex-1"}`}
+        className={`flex items-center ${phoneHandoff ? "gap-1 pr-1.5" : "gap-2"} ${titleEditing ? "min-w-0 max-[768px]:flex-[1_1_100%] min-[768px]:min-w-auto min-[768px]:flex-1" : "min-w-0 max-[600px]:flex-[1_1_100%] [@media(width>600px)]:flex-1"}`}
       >
         {phone && !outsider && (
-          <ShButton
-            variant="ghost"
-            size="icon"
-            className="-ml-1.5 size-8 shrink-0"
-            aria-label="Back"
-            data-back=""
-            onClick={back}
-          >
-            <ArrowLeft aria-hidden="true" className="size-4" />
-          </ShButton>
+          <InboxReturn>
+            <ShButton
+              variant="ghost"
+              size="icon"
+              className="-ml-1.5 size-8 shrink-0"
+              aria-label="Back"
+              data-back=""
+              onClick={back}
+            >
+              <ArrowLeft aria-hidden="true" className="size-4" />
+            </ShButton>
+          </InboxReturn>
         )}
-        {iconFormat && (
+        {iconFormat && !(phone && handoff) && (
           <FormatIcon
             format={iconFormat}
             decorative={iconFormat === "slides"}
@@ -899,6 +908,7 @@ export function TitleBar({
           artifact.folder &&
           (() => {
             const folder = artifact.folder;
+            const folderClass = `inline-flex h-6 flex-none cursor-pointer items-center gap-1 rounded-full border border-border bg-[var(--oa-surface-2)] text-[length:var(--oa-text-xs)] font-medium text-muted-foreground hover:bg-[var(--oa-sunken)] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring ${phoneHandoff ? "w-[38px] justify-center" : "max-w-[160px] px-2"}`;
             return canMoveFolder ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -906,13 +916,15 @@ export function TitleBar({
                     type="button"
                     data-viewer-folder-pill=""
                     aria-label={`Folder: ${folder.name}`}
-                    className="inline-flex h-6 max-w-[160px] flex-none cursor-pointer items-center gap-1 rounded-full border border-border bg-[var(--oa-surface-2)] px-2 text-[length:var(--oa-text-xs)] font-medium text-muted-foreground hover:bg-[var(--oa-sunken)] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                    className={folderClass}
                   >
                     <FolderIcon
                       className="size-3 flex-none"
                       aria-hidden="true"
                     />
-                    <span className="truncate">{folder.name}</span>
+                    {!phoneHandoff && (
+                      <span className="truncate">{folder.name}</span>
+                    )}
                     <ChevronDown
                       className="size-3 flex-none opacity-70"
                       aria-hidden="true"
@@ -939,10 +951,12 @@ export function TitleBar({
                 data-viewer-folder-pill=""
                 aria-label={`Open folder ${folder.name}`}
                 onClick={() => go(`/f/${encodeURIComponent(folder.id)}`)}
-                className="inline-flex h-6 max-w-[160px] flex-none cursor-pointer items-center gap-1 rounded-full border border-border bg-[var(--oa-surface-2)] px-2 text-[length:var(--oa-text-xs)] font-medium text-muted-foreground hover:bg-[var(--oa-sunken)] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                className={folderClass}
               >
                 <FolderIcon className="size-3 flex-none" aria-hidden="true" />
-                <span className="truncate">{folder.name}</span>
+                {!phoneHandoff && (
+                  <span className="truncate">{folder.name}</span>
+                )}
               </button>
             );
           })()}
@@ -1023,7 +1037,13 @@ export function TitleBar({
             }}
           />
         )}
-        {!hideCompactPills && phone && docMode && (
+        {phoneHandoff && (
+          <>
+            <OpenInApp title={artifact.title} />
+            <ForYouBell className="size-8" />
+          </>
+        )}
+        {!hideCompactPills && phone && !phoneHandoff && docMode && (
           <div className="ml-auto flex flex-none items-center">{docMode}</div>
         )}
       </div>
@@ -1033,6 +1053,9 @@ export function TitleBar({
         className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:gap-[6px] [@media(width>600px)]:flex-none"
       >
         {!phone && docMode}
+        {compactMode && (
+          <div className="mx-auto flex flex-none items-center">{docMode}</div>
+        )}
         {pill && (
           <ShButton
             variant="outline"
@@ -1096,7 +1119,7 @@ export function TitleBar({
               // #2503: the first to give way in a tight bar: the icon and count alone; the name stays "Comments, 3 open".
               <span
                 className={
-                  stage >= 1
+                  stage >= 1 || compactMode
                     ? "sr-only"
                     : properties
                       ? "max-[600px]:sr-only"
@@ -1292,7 +1315,8 @@ export function TitleBar({
           </ShButton>
         )}
         {/* #2512: the bell on every screen, last in the bar, at the bar's height. */}
-        {authed && <ForYouBell className="size-8" />}
+        {handoff && !phone && <OpenInApp title={artifact.title} />}
+        {authed && !(phone && handoff) && <ForYouBell className="size-8" />}
       </div>
       <ConfirmDialog
         open={confirm}

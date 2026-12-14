@@ -26,6 +26,8 @@ export interface DesktopTabLoadState {
 }
 
 export const DESKTOP_IPC_CHANNELS = [
+  "tabs:go-back",
+  "tabs:go-forward",
   "tabs:list",
   "tabs:open",
   "tabs:close",
@@ -51,6 +53,9 @@ export const DESKTOP_IPC_CHANNELS = [
   "folders:reveal",
   "folders:pause",
   "folders:resume",
+  "folders:thumbnail",
+  "folders:newDoc",
+  "folders:locate",
   "folders:retry",
   "app:cached-docs",
   "app:read-cached-doc",
@@ -258,6 +263,8 @@ function schemaForChannel(
   allowedInstanceOrigins: readonly string[] | undefined,
 ) {
   switch (channel) {
+    case "tabs:go-back":
+    case "tabs:go-forward":
     case "tabs:list":
     case "auth:cancel-sign-in":
     case "auth:sign-out":
@@ -279,6 +286,10 @@ function schemaForChannel(
     case "app:settings":
       return z.strictObject({
         action: z.enum(["read", "login", "logs", "install", "restart"]),
+      });
+    case "folders:thumbnail":
+      return FolderIdPayload.extend({
+        artifactId: z.string().regex(OPAQUE_ID_RE),
       });
     case "app:read-cached-doc":
       return z.object({ artifactId: z.string().regex(OPAQUE_ID_RE) }).strict();
@@ -304,6 +315,8 @@ function schemaForChannel(
     case "folders:reveal":
     case "folders:pause":
     case "folders:resume":
+    case "folders:newDoc":
+    case "folders:locate":
     case "folders:retry":
       return FolderIdPayload;
     case "app:quit-decision":

@@ -725,7 +725,12 @@ export async function notifyAskPick(
   ownWords?: string,
   workChoice = false,
   pictureSummary?: string,
-  outcome: "answered" | "signed_off" | "weighed_in" = "answered",
+  outcome:
+    | "answered"
+    | "signed_off"
+    | "weighed_in"
+    | "retracted"
+    | "vote_retracted" = "answered",
   /** #3797: when the decision was made (the answer's `at`). With it, a decision notice is recorded and its delivery read back on the ask. */
   decidedAt?: string,
 ): Promise<void> {
@@ -733,7 +738,11 @@ export async function notifyAskPick(
   if (targets.length === 0) return;
   const url = appOrigin(env) + viewerPath(artifactId);
   const scope = newDeliveryScope();
-  const kind = outcome === "weighed_in" ? "weighed_in" : "answered";
+  const retracting = outcome === "retracted" || outcome === "vote_retracted";
+  const kind =
+    outcome === "weighed_in" || outcome === "vote_retracted"
+      ? "weighed_in"
+      : "answered";
   const deadline = Date.now() + budgetMs;
   for (const [i, to] of targets.entries()) {
     if (Date.now() > deadline) {
@@ -773,24 +782,28 @@ export async function notifyAskPick(
           ? { toIdentity: to.identityId }
           : {}),
       ...(to.originAt !== undefined ? { originAt: to.originAt } : {}),
-      text:
-        commentNoticeText(
-          kind,
-          version,
-          url,
-          { threadId, commentId, artifactId },
-          fromYourUser,
-          ownWords,
-          undefined,
-          workChoice,
-          pictureSummary,
-        ) +
-        (outcome === "signed_off"
-          ? " Everyone is Ready. This sign-off records readiness only."
-          : ""),
+      text: retracting
+        ? (outcome === "retracted"
+            ? "The user retracted their pick. This ask is open again. Stop acting on the previous choice and wait for a new decision."
+            : "A participant retracted their weigh-in. Disregard that vote and wait for the decider.") +
+          ` ${url} (threadId ${threadId}, commentId ${commentId}). Read the current ask with list_comments.`
+        : commentNoticeText(
+            kind,
+            version,
+            url,
+            { threadId, commentId, artifactId },
+            fromYourUser,
+            ownWords,
+            undefined,
+            workChoice,
+            pictureSummary,
+          ) +
+          (outcome === "signed_off"
+            ? " Everyone is Ready. This sign-off records readiness only."
+            : ""),
       // Replace any held weigh-in with the decision. Agent removal also withdraws this key.
       coalesceKey: `${artifactId}:${commentId}:answered`,
-      ...(kind === "answered"
+      ...(kind === "answered" && !retracting
         ? { notBefore: Date.now() + ANSWER_WINDOW_MS }
         : {}),
       threadId,

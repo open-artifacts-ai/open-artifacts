@@ -169,6 +169,62 @@ summary:focus-visible {
   flex: none;
 }
 
+.oa-compact-agents {
+  display: none;
+}
+.oa-history {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+.oa-history button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--oa-text-2);
+}
+/* Navigation v1 applies only to the Desktop bar with history controls. */
+.oa-titlebar:has(.oa-history) {
+  --oa-chrome: #f7f8fa;
+  --oa-divider: #e1e5ec;
+  --oa-text: #15181c;
+  --oa-text-2: #464e59;
+  --oa-sunken: #e9ecf1;
+  --oa-accent: #2350d0;
+  background: var(--oa-chrome);
+}
+[data-theme="dark"] .oa-titlebar:has(.oa-history) {
+  --oa-chrome: #14171d;
+  --oa-divider: #262c37;
+  --oa-text: #edf0f6;
+  --oa-text-2: #b4bdcc;
+  --oa-sunken: #12151b;
+  --oa-accent: #7f9cff;
+}
+.oa-history button:enabled {
+  cursor: pointer;
+}
+.oa-history button:disabled {
+  opacity: 0.34;
+}
+.oa-history button:enabled:hover {
+  background: var(--oa-sunken);
+  color: var(--oa-text);
+}
+.oa-history button:enabled:active {
+  background: var(--oa-divider);
+}
+.oa-history button:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: -1px;
+}
 .oa-mac-lights {
   display: inline-flex;
   align-items: center;
@@ -240,6 +296,10 @@ summary:focus-visible {
   min-width: 0;
   flex: 1;
   overflow: hidden;
+}
+
+.oa-tab-strip button:focus-visible {
+  outline-offset: -2px;
 }
 
 .oa-tab-home {
@@ -1047,6 +1107,27 @@ summary:focus-visible {
   background: transparent;
 }
 
+.oa-sp-command {
+  display: contents;
+}
+.oa-sp-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.oa-sp-folder {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oa-sp-label > svg,
+.oa-sp-row > .oa-pill,
+.oa-sp-row > .oa-kbd {
+  flex-shrink: 0;
+}
+
 .oa-sp-row:last-child {
   border-bottom: 0;
 }
@@ -1309,6 +1390,9 @@ summary:focus-visible {
 }
 
 .oa-spotlight {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
   width: 100%;
   max-width: 540px;
   border-radius: 14px;
@@ -1320,7 +1404,12 @@ summary:focus-visible {
     0 0 0 1px rgba(255, 255, 255, 0.22) inset;
 }
 
+.oa-spotlight [role="listbox"] {
+  overflow-y: auto;
+  min-height: 0;
+}
 .oa-spotlight-input-row {
+  flex: none;
   padding: 12px 15px;
   border-bottom: 1px solid var(--oa-divider);
   display: flex;
@@ -1615,23 +1704,19 @@ summary:focus-visible {
   .oa-tab-more.oa-more-compact-only {
     display: inline-flex;
   }
-  .oa-win:has(.oa-solo-body.recovery) :is(.oa-titlebar, .oa-tb-left) {
-    gap: 10px;
-  }
-  .oa-win:has(.oa-solo-body.recovery) .oa-titlebar {
-    padding: 0 14px;
-  }
-  .oa-win:has(.oa-solo-body.recovery) .oa-home-compact {
-    display: none;
-  }
-  .oa-win:has(.oa-solo-body.recovery) .oa-home-desktop {
-    display: inline;
-  }
-  .oa-titlebar[data-failed-tab] .oa-tab-sep {
-    display: block;
-  }
-  .oa-titlebar[data-failed-tab] .oa-tab.active {
-    display: inline-flex;
+  /* Keep Home and the failed title readable with the picker and close
+     button both visible. Use the normal compact window-control insets. */
+  .oa-titlebar[data-failed-tab] {
+    .oa-tab-strip,
+    .oa-tab-btn,
+    .oa-tab.active {
+      gap: 4px;
+    }
+    .oa-tab.active {
+      display: inline-flex;
+      min-width: 88px;
+      padding: 0 6px;
+    }
   }
   /* Leave the strip's full width for the failed page at rest. The
      existing tab picker stays reachable by pointer and keyboard. */
@@ -1656,6 +1741,19 @@ summary:focus-visible {
   .oa-titlebar.seamless .oa-tb-left,
   .oa-titlebar.titled .oa-tb-left {
     gap: 10px;
+  }
+  .oa-win:has(.oa-solo-body.recovery) .oa-titlebar:not([data-failed-tab]) {
+    gap: 10px;
+    padding: 0 14px;
+    .oa-tb-left {
+      gap: 10px;
+    }
+    .oa-home-compact {
+      display: none;
+    }
+    .oa-home-desktop {
+      display: inline;
+    }
   }
   .oa-solo-stage {
     min-height: 520px;
@@ -1717,26 +1815,44 @@ summary:focus-visible {
   pointer-events: none;
 }
 @media (max-width: 560px) {
-  /* Edge states v11 §5 keeps two short titles beside pinned Home. */
-  .oa-titlebar[data-multi-tab]:not([data-failed-tab]) {
-    .oa-tb-right .oa-pill.ok {
-      display: none;
-    }
-    .oa-tab:nth-child(3),
-    .oa-tab:nth-child(4),
-    .oa-tab.active {
-      display: inline-flex;
-      padding: 0 6px;
-      gap: 2px;
-    }
-    .oa-tab:nth-child(4):has(~ .oa-tab.active) {
-      display: none;
-    }
-    .oa-tab:not(:hover, :focus-within) .oa-tab-close {
-      opacity: 0;
-      position: absolute;
-      pointer-events: none;
-    }
+  /* #4659 keeps the history pair and a single picker at narrow widths. */
+  .oa-titlebar[data-os="mac"] {
+    padding-left: 14px;
+  }
+  .oa-titlebar .oa-win-ctl button {
+    width: 28px;
+  }
+  .oa-titlebar .oa-tab-strip {
+    gap: 2px;
+  }
+  .oa-titlebar .oa-tab-more {
+    padding: 0 6px;
+    background: transparent;
+    border-color: transparent;
+    font: 400 12px / 1 var(--oa-font-sans);
+    color: var(--oa-text-2);
+  }
+  .oa-titlebar .oa-tab-more:hover {
+    background: var(--oa-sunken);
+  }
+  .oa-titlebar .oa-compact-agents {
+    display: inline;
+  }
+  .oa-titlebar .oa-sync-summary {
+    display: none;
+  }
+  .oa-tab-home {
+    min-width: 0;
+    flex-shrink: 1;
+    padding: 0 6px;
+  }
+  .oa-home-compact {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .oa-tb-right {
+    gap: 4px;
   }
   .oa-popover.tabs-pop {
     left: auto;
@@ -1746,7 +1862,7 @@ summary:focus-visible {
 }
 
 /* Bound the native panel so only its list scrolls beneath the titlebar. */
-.oa-win:has(.oa-agents) {
+.oa-win:has(.oa-agents, .oa-folder-panel) {
   height: 100vh;
   overflow: hidden;
 }

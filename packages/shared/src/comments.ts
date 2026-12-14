@@ -18,6 +18,26 @@ import {
 export const COMMENT_BODY_MAX = 2000;
 export const COMMENT_GUEST_NAME_MAX = 50;
 
+export const ASK_RETRACT_MS = 5 * 60_000;
+
+/** Server-executed cards use reserved option IDs, even when no option widens access. */
+export function isImmediateAsk(ask: {
+  memoryProposal?: unknown;
+  shape?: string;
+  options: readonly { id: string }[];
+}): boolean {
+  return (
+    !!ask.shape ||
+    !!ask.memoryProposal ||
+    ask.options.some(
+      ({ id }) =>
+        id.startsWith("send_signing_invites_") ||
+        id.startsWith("confirm_folder_move_") ||
+        id.startsWith("confirm_memory_always_on_"),
+    )
+  );
+}
+
 export const CommentAuthorSchema = z.object({
   /**
    * `agent` (#1789): written over MCP or with a token, never a person. The

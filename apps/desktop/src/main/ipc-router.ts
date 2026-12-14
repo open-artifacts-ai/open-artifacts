@@ -54,6 +54,7 @@ export interface DesktopIpcHandlers {
     list(): unknown;
     open(url: string): unknown;
     close(tabId: string): unknown;
+    navigateHistory(direction: "back" | "forward"): boolean;
     activate(tabId: string): unknown;
     openExternally(tabId: string): boolean;
     retry(tabId: string): Promise<boolean>;
@@ -86,6 +87,9 @@ export interface DesktopIpcHandlers {
     reveal(folderId: string): Promise<unknown> | unknown;
     pause(folderId: string): Promise<unknown> | unknown;
     resume(folderId: string): Promise<unknown> | unknown;
+    thumbnail?(folderId: string, artifactId: string): Promise<string | null>;
+    newDoc(folderId: string): Promise<unknown>;
+    locate(folderId: string): Promise<unknown>;
     retry(folderId: string): Promise<unknown> | unknown;
   };
   readonly app: {
@@ -137,6 +141,10 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
     validated: unknown,
   ): Promise<unknown> => {
     switch (channel) {
+      case "tabs:go-back":
+        return opts.tabs.navigateHistory("back");
+      case "tabs:go-forward":
+        return opts.tabs.navigateHistory("forward");
       case "tabs:list":
         return opts.tabs.list();
       case "tabs:open":
@@ -256,6 +264,21 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return opts.folders.pause((validated as { folderId: string }).folderId);
       case "folders:resume":
         return opts.folders.resume(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:thumbnail": {
+        const { folderId, artifactId } = validated as {
+          folderId: string;
+          artifactId: string;
+        };
+        return opts.folders.thumbnail?.(folderId, artifactId) ?? null;
+      }
+      case "folders:newDoc":
+        return opts.folders.newDoc(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:locate":
+        return opts.folders.locate(
           (validated as { folderId: string }).folderId,
         );
       case "folders:retry":

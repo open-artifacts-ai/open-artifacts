@@ -140,6 +140,7 @@ export interface ElectronModuleLike {
       path?: string,
       args?: string[],
     ): boolean;
+    commandLine?: { appendSwitch(name: string, value: string): void };
     whenReady(): Promise<void>;
     setAppUserModelId?(id: string): void;
     getVersion?(): string;
@@ -215,6 +216,7 @@ export interface ElectronModuleLike {
         origin: string;
         send(channel: string): void;
       };
+      navigationHistory?: HostWebContentsViewAdapter["navigationHistory"];
       capturePage?(): Promise<{ toDataURL(): string }>;
       isDestroyed(): boolean;
       loadURL(url: string): Promise<void>;
@@ -271,6 +273,10 @@ export interface ElectronModuleLike {
   };
   Tray?: new (image: unknown) => ElectronTrayLike;
   Menu?: {
+    setApplicationMenu?(menu: unknown): void;
+    getApplicationMenu?(): {
+      getMenuItemById(id: string): { enabled: boolean } | null;
+    } | null;
     buildFromTemplate(
       template: ReadonlyArray<Record<string, unknown>>,
     ): unknown;
@@ -558,6 +564,10 @@ export async function bootElectronDesktop(
 
   if (platform === "win32")
     app.setAppUserModelId?.("com.openartifacts.desktop");
+  // Let Chromium arbitrate trackpad history at the scroll edge, after the
+  // content (including embedded canvases) has had a chance to consume the pan.
+  if (platform === "darwin")
+    app.commandLine?.appendSwitch("overscroll-history-navigation", "1");
   await app.whenReady();
 
   if (isPackaged) {
@@ -594,6 +604,7 @@ export async function bootElectronDesktop(
     minWidth: 390,
     minHeight: 540,
     frame: false,
+    autoHideMenuBar: true,
     titleBarStyle: platform === "darwin" ? "hiddenInset" : "hidden",
     ...(macLights ? { trafficLightPosition: macLights.position } : {}),
     webPreferences: webPreferencesForZone("chrome", {
@@ -673,6 +684,34 @@ export async function bootElectronDesktop(
   ];
 
   let runtimeRef: DesktopRuntime | null = null;
+
+  // A frameless window can deliver keys directly to its focused child view
+  // without dispatching an application menu accelerator.
+  function onHistoryKey(event: unknown, raw: unknown) {
+    const input = raw as {
+      type: string;
+      code: string;
+      alt: boolean;
+      meta: boolean;
+      shift: boolean;
+      control: boolean;
+      isComposing: boolean;
+    };
+    if (
+      input.type !== "keyDown" ||
+      input.isComposing ||
+      input.shift ||
+      input.control
+    )
+      return;
+    const mac = platform === "darwin";
+    if (mac ? !input.meta || input.alt : !input.alt || input.meta) return;
+    const back = input.code === (mac ? "BracketLeft" : "ArrowLeft");
+    if (!back && input.code !== (mac ? "BracketRight" : "ArrowRight")) return;
+    if (runtimeRef?.navigateHistory(back ? "back" : "forward"))
+      (event as { preventDefault(): void }).preventDefault();
+  }
+  mainWindow.webContents.on?.("before-input-event", onHistoryKey);
   let tray: ElectronTrayLike | null = null;
   let trayDestroyed = false;
   let trayHost: DesktopTrayHost | undefined;
@@ -903,6 +942,13 @@ export async function bootElectronDesktop(
     expectedSender: mainWindow.webContents,
     instanceConfigStore,
     windowHost: {
+      updateHistory: (back, forward) => {
+        const menu = Menu?.getApplicationMenu?.();
+        const previous = menu?.getMenuItemById("oa-back");
+        const next = menu?.getMenuItemById("oa-forward");
+        if (previous) previous.enabled = back;
+        if (next) next.enabled = forward;
+      },
       minimize: () => mainWindow.minimize(),
       maximize: () => {
         if (mainWindow.isMaximized()) mainWindow.unmaximize();
@@ -936,6 +982,7 @@ export async function bootElectronDesktop(
     createView: (prefs): HostWebContentsViewAdapter => {
       const view = new WebContentsView({ webPreferences: prefs });
       view.webContents.on("before-input-event", shortcut);
+      view.webContents.on("before-input-event", onHistoryKey);
       view.setVisible(false);
       mainWindow.contentView.addChildView(view);
       return {
@@ -948,6 +995,7 @@ export async function bootElectronDesktop(
           view.webContents.on("page-title-updated", (_event, title) =>
             handler(String(title)),
           ),
+        navigationHistory: view.webContents.navigationHistory,
         loadURL: (url) => view.webContents.loadURL(url),
         onLoadFailure: (handler) => {
           view.webContents.on(
@@ -1239,6 +1287,45 @@ export async function bootElectronDesktop(
   });
 
   runtimeRef = runtime;
+  const mac = platform === "darwin";
+  Menu?.setApplicationMenu?.(
+    Menu.buildFromTemplate([
+      ...(mac ? [{ role: "appMenu" }] : []),
+      { role: "fileMenu" },
+      { role: "editMenu" },
+      { role: "viewMenu" },
+      {
+        label: "History",
+        submenu: [
+          {
+            id: "oa-back",
+            label: "Back",
+            accelerator: mac ? "Cmd+[" : "Alt+Left",
+            enabled: false,
+            click: () => runtime.navigateHistory("back"),
+          },
+          {
+            id: "oa-forward",
+            label: "Forward",
+            accelerator: mac ? "Cmd+]" : "Alt+Right",
+            enabled: false,
+            click: () => runtime.navigateHistory("forward"),
+          },
+        ],
+      },
+      { role: "windowMenu" },
+      { role: "help" },
+    ]),
+  );
+  mainWindow.on("app-command", (_, command) => {
+    if (command === "browser-backward") runtime.navigateHistory("back");
+    if (command === "browser-forward") runtime.navigateHistory("forward");
+  });
+  if (mac)
+    mainWindow.on("swipe", (_, direction) => {
+      if (direction === "left") runtime.navigateHistory("back");
+      if (direction === "right") runtime.navigateHistory("forward");
+    });
 
   mainWindow.on("resize", () => runtime.handleWindowResize());
   mainWindow.on("close", (e) => {

@@ -60,6 +60,9 @@ describe("workspace IPC", () => {
       status: "synced" as const,
       syncedCount: 1,
       pendingCount: 0,
+      serverUnreachable: false,
+      queuedEditCount: 0,
+      nextRetryAt: null,
       skippedFiles: [],
       lastSyncedAt: 1,
       watcherMode: null,
@@ -78,7 +81,14 @@ describe("workspace IPC", () => {
       expect(
         workspaceFolder(
           { ...chrome, status: status === "offline" ? "error" : status },
-          { ...snapshot, status, errorMessage: "/private/device" },
+          {
+            ...snapshot,
+            status,
+            serverUnreachable: status === "offline",
+            queuedEditCount: status === "offline" ? 1 : 0,
+            nextRetryAt: status === "offline" ? 15000 : null,
+            errorMessage: "/private/device",
+          },
         ),
       ).toEqual({
         ...summary,

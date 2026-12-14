@@ -24,6 +24,7 @@ import type {
   ConnectorUiStatus,
   DesktopOs,
   DesktopTheme,
+  FolderArtifact,
   QuickOpenItem,
   SignInMode,
   SkippedFileEntry,
@@ -186,6 +187,8 @@ function parseTabSummary(raw: unknown): DesktopTabSummary | null {
     url: obj.url,
     title: obj.title,
     zone: obj.zone === "local-page" ? "local-page" : "server",
+    canGoBack: obj.canGoBack === true,
+    canGoForward: obj.canGoForward === true,
     pinned: obj.pinned === true,
     dirty: obj.dirty === true,
     ...(obj.loadFailed === true
@@ -263,6 +266,35 @@ function parseSkippedFiles(raw: unknown): SkippedFileEntry[] {
   return out;
 }
 
+function parseArtifacts(raw: unknown): FolderArtifact[] {
+  if (!Array.isArray(raw)) return [];
+  const cards: FolderArtifact[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const { artifactId, relPath, format, version, state, syncedAt } = entry;
+    if (
+      typeof artifactId !== "string" ||
+      !/^[\w-]+$/.test(artifactId) ||
+      typeof relPath !== "string" ||
+      !["doc", "pdf", "image", "html", "docx", "text"].includes(format) ||
+      !["synced", "offline", "pending", "error"].includes(state)
+    )
+      continue;
+    cards.push({
+      artifactId,
+      relPath,
+      format,
+      state,
+      version: Number.isSafeInteger(version) && version > 0 ? version : null,
+      syncedAt:
+        state === "synced" && Number.isFinite(syncedAt) && syncedAt > 0
+          ? syncedAt
+          : null,
+    });
+  }
+  return cards;
+}
+
 function parseFolders(raw: unknown): SyncedFolderState[] {
   if (!Array.isArray(raw)) return [];
   const out: SyncedFolderState[] = [];
@@ -285,7 +317,24 @@ function parseFolders(raw: unknown): SyncedFolderState[] {
       typeof obj.syncedCount === "number" && Number.isFinite(obj.syncedCount)
         ? Math.max(0, Math.floor(obj.syncedCount))
         : 0;
+    const nextRetryAt =
+      typeof obj.nextRetryAt === "number" && Number.isFinite(obj.nextRetryAt)
+        ? obj.nextRetryAt
+        : undefined;
+    const queuedEditCount =
+      typeof obj.queuedEditCount === "number" &&
+      Number.isSafeInteger(obj.queuedEditCount)
+        ? Math.max(0, obj.queuedEditCount)
+        : 0;
     let serverUnreachable: SyncedFolderState["serverUnreachable"];
+    if (obj.serverUnreachable === true) {
+      serverUnreachable = {
+        retryInSeconds: nextRetryAt
+          ? Math.max(0, Math.ceil((nextRetryAt - Date.now()) / 1000))
+          : 0,
+        queuedEdits: queuedEditCount,
+      };
+    }
     if (obj.serverUnreachable && typeof obj.serverUnreachable === "object") {
       const su = obj.serverUnreachable as Record<string, unknown>;
       if (
@@ -307,6 +356,12 @@ function parseFolders(raw: unknown): SyncedFolderState[] {
       syncedCount,
       status,
       skippedFiles: parseSkippedFiles(obj.skippedFiles),
+      artifacts: parseArtifacts(obj.artifacts),
+      syncOff: obj.syncOff === true,
+      errorMessage:
+        typeof obj.errorMessage === "string" ? obj.errorMessage : undefined,
+      nextRetryAt,
+      queuedEditCount,
       serverUnreachable,
     });
   }
@@ -432,6 +487,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     },
     [],
   );
+  const [duplicateId, setDuplicateId] = useState<string>();
   const [selectedFolderId, setSelectedFolderId] = useState<string>();
   const [folders, setFolders] = useState<SyncedFolderState[]>([]);
   const [updateState, setUpdateState] = useState<UpdateBannerState>({
@@ -475,6 +531,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         // An unreachable workspace keeps its session: stay in the shell,
         // where the Home tab shows Launch Offline, and off Sign In.
         if (!auth.signedIn && auth.issue !== "unreachable") {
+          setFolders([]);
+          setDuplicateId(undefined);
+          setSelectedFolderId(undefined);
           setLocalSyncEnabled(false);
           setScreen("signin");
           return;
@@ -584,6 +643,14 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             payload.screen === "settings" ||
             payload.screen === "workspace")
         ) {
+          setDuplicateId(
+            "duplicate" in payload &&
+              payload.duplicate === true &&
+              "folderId" in payload &&
+              typeof payload.folderId === "string"
+              ? payload.folderId
+              : undefined,
+          );
           setSelectedFolderId(
             "folderId" in payload && typeof payload.folderId === "string"
               ? payload.folderId
@@ -648,9 +715,25 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     if (!bridge) return;
     void bridge.folders
       .pickAndAdd()
-      .then(() => refreshState())
+      .then((response) => {
+        if (response && typeof response === "object") {
+          const picked = response as {
+            duplicate?: boolean;
+            folderId?: string;
+            folder?: { id?: string };
+          };
+          const id = picked.duplicate ? picked.folderId : picked.folder?.id;
+          if (typeof id === "string") {
+            setSelectedFolderId(id);
+            setDuplicateId(picked.duplicate ? id : undefined);
+            if (picked.duplicate || screen !== "onboarding")
+              setScreen("folder");
+          }
+        }
+        return refreshState();
+      })
       .catch(() => undefined);
-  }, [bridge, refreshState]);
+  }, [bridge, refreshState, screen]);
 
   const handleRetryAuth = useCallback(() => {
     if (!bridge?.auth.retry || authRetryInFlightRef.current) return;
@@ -743,13 +826,19 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         kind: "action",
         badge: "View",
       },
-      {
-        id: "nav:folder",
-        title: "Synced Folders",
-        subtitle: folders[0]?.localPath ?? "Local folder sync",
-        kind: "folder",
-        badge: folders.length > 0 ? "Synced" : undefined,
-      },
+      ...folders.map(
+        (folder): QuickOpenItem => ({
+          id: `folder:${folder.id}`,
+          title: folder.name,
+          subtitle: folder.localPath,
+          kind: "folder",
+          badge: folder.syncOff
+            ? "Sync off"
+            : folder.serverUnreachable
+              ? "Offline"
+              : folder.status[0].toUpperCase() + folder.status.slice(1),
+        }),
+      ),
       {
         id: "cmd:pick-folder",
         title: "Sync a local folder...",
@@ -779,8 +868,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setScreen("connectors");
         return;
       }
-      if (id === "nav:folder") {
-        setSelectedFolderId(undefined);
+      if (id.startsWith("folder:")) {
+        setSelectedFolderId(id.slice("folder:".length));
+        setDuplicateId(undefined);
         setScreen("folder");
         return;
       }
@@ -839,6 +929,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     setSignInError(null);
     setScreen("settings");
   }
+  const selectedFolder = folders.find((f) => f.id === selectedFolderId);
   const soloRecovery: SoloRecovery | null =
     authIssue === "keychain_unavailable"
       ? "keychain_unavailable"
@@ -917,7 +1008,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       mcpUrl={
         workspaceOrigin ? `${workspaceOrigin.replace(/\/$/, "")}/mcp` : ""
       }
-      selectedFolderPath={folders[0]?.localPath ?? null}
+      selectedFolderPath={selectedFolder?.localPath ?? null}
       offline={offline}
       localSyncEnabled={localSyncEnabled}
       busState={busState}
@@ -928,11 +1019,38 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       quickOpenItems={quickOpenItems}
       quitGuardDirtyTabs={quitGuardDirtyTabs}
       connectors={shownConnectors}
-      activeFolder={
-        selectedFolderId
-          ? folders.find((f) => f.id === selectedFolderId)
-          : folders[0]
+      activeFolder={selectedFolder}
+      duplicateFolder={!!duplicateId && selectedFolderId === duplicateId}
+      onDismissDuplicate={() => setDuplicateId(undefined)}
+      readDoc={bridge?.app.readCachedDoc}
+      thumbnail={localSyncEnabled ? bridge?.folders.thumbnail : undefined}
+      onOpenArtifact={(id) => {
+        if (
+          !bridge ||
+          !workspaceOrigin ||
+          !selectedFolder?.artifacts?.some((card) => card.artifactId === id)
+        )
+          return;
+        void bridge.tabs
+          .open(`${workspaceOrigin}/a/${encodeURIComponent(id)}`)
+          .then(() => {
+            setScreen("workspace");
+            return refreshState();
+          })
+          .catch(() => undefined);
+      }}
+      onNewDocInFolder={localSyncEnabled ? bridge?.folders.newDoc : undefined}
+      onPauseFolder={
+        bridge?.folders.pause
+          ? (id) => {
+              void bridge.folders
+                .pause?.(id)
+                .then(() => refreshState())
+                .catch(() => undefined);
+            }
+          : undefined
       }
+      onLocateFolder={bridge?.folders.locate}
       onStartSignIn={handleStartSignIn}
       onReopenBrowser={handleStartSignIn}
       onCancelSignIn={() => {
@@ -1085,8 +1203,16 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (!bridge) return;
         void bridge.folders
           .remove(folderId)
-          .then(() => refreshState())
+          .then(() => {
+            setScreen("workspace");
+            return refreshState();
+          })
           .catch(() => undefined);
+      }}
+      onHistory={(direction) => {
+        const action =
+          direction === "back" ? bridge?.tabs.goBack : bridge?.tabs.goForward;
+        void action?.().catch(() => undefined);
       }}
       onActivateTab={handleActivateTab}
       onCloseTab={(tabId) => {

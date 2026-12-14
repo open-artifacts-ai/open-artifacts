@@ -55,6 +55,7 @@ import { useCan, useHosted } from "../auth/permissions";
 import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { ForYouBell } from "../foryou/ForYou";
 import { useMuteToggle } from "../foryou/muteToggle";
+import { OpenInApp, useHasHandoff } from "../handoff/Handoff";
 import { toast } from "../layout/toast";
 import { UserAvatar } from "../layout/UserAvatar";
 import { AppLink } from "../library/AppLink";
@@ -63,6 +64,7 @@ import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { useAttachments } from "./attachments/useAttachments";
 import { CopyDialog } from "./CopyDialog";
 import { usePhone } from "./comments/surfaces";
+import { InboxReturn } from "./InboxReturn";
 import { PenIcon } from "./InlineEditBanner";
 import { ACCESS, Share } from "./panels/Share";
 import "./topNavV2.css";
@@ -158,6 +160,7 @@ export function TopNavV2({
   gone?: boolean;
 }) {
   const phone = usePhone();
+  const handoff = useHasHandoff() && authed;
   const navigate = useNavigate();
   const router = useRouter();
   const del = useDeleteArtifact(artifact.id);
@@ -711,6 +714,7 @@ export function TopNavV2({
           className="flex min-w-0 items-center gap-[5px] text-[length:12.5px]"
           aria-label="Breadcrumb"
         >
+          {!outsider && <InboxReturn />}
           {!outsider && (
             <>
               <AppLink
@@ -810,6 +814,7 @@ export function TopNavV2({
 
         <div className="flex shrink-0 items-center gap-[5px]">
           {!phone && live}
+          {handoff && !phone && <OpenInApp title={artifact.title} />}
           {!phone && authed && <ForYouBell className="bell-pill" />}
           {viewer && <UserAvatar {...viewer} />}
         </div>
@@ -885,16 +890,18 @@ export function TopNavV2({
         className="flex flex-col bg-card min-[601px]:hidden"
         data-topnav-mobile=""
       >
-        <div className="mob-row">
+        <div className="mob-row" style={handoff ? { gap: 5 } : undefined}>
           {!outsider && (
-            <button
-              type="button"
-              className="vbtn icon"
-              aria-label="Back"
-              onClick={back}
-            >
-              <ArrowLeft size={15} />
-            </button>
+            <InboxReturn>
+              <button
+                type="button"
+                className="vbtn icon"
+                aria-label="Back"
+                onClick={back}
+              >
+                <ArrowLeft size={15} />
+              </button>
+            </InboxReturn>
           )}
           <div className="mob-title-wrap">
             {/* #4589: one EditableTitle at a time, in whichever bar shows (both are mounted; CSS hides one). */}
@@ -939,6 +946,9 @@ export function TopNavV2({
             >
               {(publisher.person.name ?? "?")[0].toUpperCase()}
             </button>
+          )}
+          {phone && handoff && !editingTitle && (
+            <OpenInApp title={artifact.title} />
           )}
           {phone && authed && <ForYouBell className="bell-pill" />}
         </div>

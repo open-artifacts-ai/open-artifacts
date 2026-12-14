@@ -4,6 +4,7 @@ import {
   FormatSchema,
   InboxSearchGroupSchema,
   InboxSearchScopeSchema,
+  InboxSearchSortSchema,
   LABS_EARLY_ACCESS_FLAG,
   OwnerIdsSchema,
   type Role,
@@ -30,7 +31,9 @@ import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
 import { FolderView } from "./folders/FolderView";
 import { MemoryOnboarding } from "./folders/MemoryOnboarding";
+import { Preferences } from "./handoff/Handoff";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
+import { trackInboxVisits } from "./inbox/inboxHistory";
 import {
   type InboxUrlSearch,
   legacyDecisionsSearch,
@@ -234,29 +237,30 @@ function MemoryRoute() {
 }
 const memory = route("/memory", MemoryRoute);
 
-const folder = createRoute({
-  getParentRoute: () => root,
-  path: "/f/$folderId",
-  validateSearch: (s: Record<string, unknown>) => {
-    const format = FormatSchema.safeParse(s.format);
-    const view = parseLibraryView(s.view);
-    const sort =
-      s.sort === "updated" || s.sort === "created" || s.sort === "title"
-        ? s.sort
-        : undefined;
-    const audience = AudienceFilterSchema.safeParse(s.audience);
-    return {
-      ...(format.success && { format: format.data }),
-      ...(str(s.agent) && { agent: str(s.agent) }),
-      ...(audience.success && { audience: audience.data }),
-      ...(sort && { sort }),
-      ...(view && { view }),
-      // #4339 / #4382: "Needs my answer" and full Library filters at every folder depth.
-      ...(s.asks === "for_me" && { asks: "for_me" as const }),
-    };
-  },
-  component: FolderRoute,
-});
+const folder = (path: string) =>
+  createRoute({
+    getParentRoute: () => root,
+    path,
+    validateSearch: (s: Record<string, unknown>) => {
+      const format = FormatSchema.safeParse(s.format);
+      const view = parseLibraryView(s.view);
+      const sort =
+        s.sort === "updated" || s.sort === "created" || s.sort === "title"
+          ? s.sort
+          : undefined;
+      const audience = AudienceFilterSchema.safeParse(s.audience);
+      return {
+        ...(format.success && { format: format.data }),
+        ...(str(s.agent) && { agent: str(s.agent) }),
+        ...(audience.success && { audience: audience.data }),
+        ...(sort && { sort }),
+        ...(view && { view }),
+        // #4339 / #4382: "Needs my answer" and full Library filters at every folder depth.
+        ...(s.asks === "for_me" && { asks: "for_me" as const }),
+      };
+    },
+    component: FolderRoute,
+  });
 
 const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates", "decisions"]);
 const inbox = createRoute({
@@ -264,6 +268,7 @@ const inbox = createRoute({
   path: "/inbox",
   validateSearch: (s: Record<string, unknown>): InboxUrlSearch => {
     const scope = InboxSearchScopeSchema.safeParse(s.scope);
+    const sort = InboxSearchSortSchema.safeParse(s.sort);
     const group = InboxSearchGroupSchema.safeParse(s.group);
     const page = normalizePageParam(s.page);
     return {
@@ -271,6 +276,7 @@ const inbox = createRoute({
         INBOX_TABS.has(s.tab as InboxTab) && { tab: s.tab as InboxTab }),
       ...(typeof s.q === "string" && s.q.length > 0 && { q: s.q }),
       ...(scope.success && { scope: scope.data }),
+      ...(sort.success && { sort: sort.data }),
       ...(group.success && { group: group.data }),
       ...(page !== undefined && { page }),
     };
@@ -671,10 +677,12 @@ const routeTree = root.addChildren([
   // #3997, #4296: readable links. The `@` prefix keeps it off every other
   // two-segment path; the server has already gated it on artifacts.slug_urls.
   route("/@{$handle}/$slug", SlugRoute),
-  folder,
+  folder("/f/$folderId"),
+  folder("/folders/$folderId"),
   memory,
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
+    gated("/settings/preferences", [...ADMINS, "member"], "/", Preferences),
     gated("/settings/notifications", [...ADMINS, "member"], "/", Notifications),
     // #2864: no passkey UI, so Security is gone; old links land on Profile.
     createRoute({
@@ -762,8 +770,8 @@ const routeTree = root.addChildren([
   route("*", NotFound),
 ]);
 
-export const createAppRouter = (history?: RouterHistory) =>
-  createRouter({
+export const createAppRouter = (history?: RouterHistory) => {
+  const app = createRouter({
     routeTree,
     history,
     parseSearch,
@@ -771,6 +779,9 @@ export const createAppRouter = (history?: RouterHistory) =>
     // A page that throws renders this in the layout's outlet, never a blank app.
     defaultErrorComponent: RenderError,
   });
+  if (app.history) trackInboxVisits(app.history);
+  return app;
+};
 
 export const router = createAppRouter();
 

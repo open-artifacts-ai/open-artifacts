@@ -47,6 +47,8 @@ export interface ChromeDesktopApi {
     readonly close: (tabId: string) => Promise<unknown>;
     readonly openExternally?: (tabId: string) => Promise<unknown>;
     readonly retry?: (tabId: string) => Promise<unknown>;
+    readonly goBack?: () => Promise<unknown>;
+    readonly goForward?: () => Promise<unknown>;
     readonly activate: (tabId: string) => Promise<unknown>;
   };
   readonly auth: {
@@ -73,6 +75,12 @@ export interface ChromeDesktopApi {
     readonly reveal?: (folderId: string) => Promise<unknown>;
     readonly pause?: (folderId: string) => Promise<unknown>;
     readonly resume?: (folderId: string) => Promise<unknown>;
+    readonly thumbnail?: (
+      folderId: string,
+      artifactId: string,
+    ) => Promise<string | null>;
+    readonly newDoc?: (folderId: string) => Promise<unknown>;
+    readonly locate?: (folderId: string) => Promise<unknown>;
     readonly retry?: (folderId: string) => Promise<unknown>;
   };
   readonly app: {
@@ -132,6 +140,8 @@ export function createChromeBridge(
 } {
   return Object.freeze({
     tabs: Object.freeze({
+      goBack: () => invoke("tabs:go-back", {}),
+      goForward: () => invoke("tabs:go-forward", {}),
       list: () => invoke("tabs:list", {}),
       open: (url: string) =>
         invoke("tabs:open", { url: clampString(url, MAX_URL_LEN) }),
@@ -204,6 +214,19 @@ export function createChromeBridge(
         }),
       resume: (folderId: string) =>
         invoke("folders:resume", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      thumbnail: (folderId: string, artifactId: string) =>
+        invoke("folders:thumbnail", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+          artifactId: clampString(artifactId, MAX_ID_LEN),
+        }) as Promise<string | null>,
+      newDoc: (folderId: string) =>
+        invoke("folders:newDoc", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      locate: (folderId: string) =>
+        invoke("folders:locate", {
           folderId: clampString(folderId, MAX_ID_LEN),
         }),
       retry: (folderId: string) =>
