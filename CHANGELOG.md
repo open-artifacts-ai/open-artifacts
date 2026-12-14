@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.506.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.505.2...v0.506.0) (2026-12-14)
+
+
+### Features
+
+* **settings:** hide Directory behind settings.directory runtime flag ([#4842](https://github.com/open-artifacts-ai/open-artifacts/issues/4842)) ([2aa6040](https://github.com/open-artifacts-ai/open-artifacts/commit/2aa6040d50e4e935827bd8069869cf7df80189b5))
+
 ## [0.505.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.505.1...v0.505.2) (2026-12-14)
 
 
