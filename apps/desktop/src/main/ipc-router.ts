@@ -1,3 +1,4 @@
+import type { ConnectorAction } from "@oa/desktop-core";
 import {
   type ConnectorDocsId,
   type ConnectorId,
@@ -72,10 +73,11 @@ export interface DesktopIpcHandlers {
     onSignOut?(): Promise<void> | void;
   };
   readonly connectors: {
-    detect(): Promise<unknown>;
+    detect(refresh?: boolean): Promise<unknown>;
     copy?(connectorId?: ConnectorId): void;
     download?(connectorId: ConnectorId): unknown;
     disconnect?(connectorId: ConnectorId): Promise<unknown>;
+    recover?(id: ConnectorId, action: ConnectorAction): Promise<unknown>;
     connect(connectorId: ConnectorId): Promise<unknown>;
     updateAll(): Promise<unknown>;
     openDocs(connectorId: ConnectorDocsId): Promise<unknown> | unknown;
@@ -200,7 +202,9 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         } satisfies DesktopAuthStatus;
       }
       case "connectors:detect":
-        return opts.connectors.detect();
+        return opts.connectors.detect(
+          (validated as { refresh?: boolean }).refresh,
+        );
       case "connectors:copy":
         if (!opts.connectors.copy) throw new Error("Copy unavailable");
         return opts.connectors.copy(
@@ -216,6 +220,13 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return opts.connectors.disconnect(
           (validated as { connectorId: ConnectorId }).connectorId,
         );
+      case "connectors:recover": {
+        const { connectorId, action } = validated as {
+          connectorId: ConnectorId;
+          action: ConnectorAction;
+        };
+        return opts.connectors.recover?.(connectorId, action);
+      }
       case "connectors:connect":
         return opts.connectors.connect(
           (validated as { connectorId: ConnectorId }).connectorId,

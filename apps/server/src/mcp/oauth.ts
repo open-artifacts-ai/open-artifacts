@@ -8,6 +8,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import {
   ApprovedFromSchema,
   AUTH,
+  DESKTOP_APP_FLAG,
   MCP_PATH,
   MEMORY_FLAG,
   MEMORY_MCP_PATH,
@@ -300,6 +301,7 @@ async function apiFetch(
           return server;
         },
         endpoint,
+        flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
       )(capped, env, ctx),
     );
     if (analyticsReq && (res.status === 400 || res.status === 403)) {

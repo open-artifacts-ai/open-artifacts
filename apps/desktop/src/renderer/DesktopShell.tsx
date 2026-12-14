@@ -116,7 +116,7 @@ export interface DesktopShellProps {
   onSignInWorkspaceInputChange?: (value: string) => void;
   onSignInModeChange?: (mode: SignInMode) => void;
   onClearSignInError?: () => void;
-  onConnectConnector?: (id: ConnectorId) => void;
+  onConnectConnector?: import("./components/ConnectorSetup.tsx").OnSetup;
   onRedetectConnectors?: () => void;
   onUpdateAllConnectors?: () => void;
   onRestartApp?: (id: ConnectorId) => void;
@@ -434,7 +434,7 @@ export function DesktopShell({
           selectedFolderPath={selectedFolderPath}
           localSyncEnabled={localSyncEnabled}
           connectors={connectors}
-          onConnect={(id) => onConnectConnector?.(id)}
+          onConnect={(id, action) => onConnectConnector?.(id, action)}
           onPickFolder={() => onPickFolder?.()}
           onImportFiles={onImportFiles}
           onUseCustomServer={onUseCustomServer}
@@ -550,7 +550,7 @@ export function DesktopShell({
           <ConnectorsPanel
             theme={theme}
             connectors={connectors}
-            onConnect={(id) => onConnectConnector?.(id)}
+            onConnect={(id, action) => onConnectConnector?.(id, action)}
             onRedetect={() => onRedetectConnectors?.()}
             onRetryAllFailed={
               onConnectConnector

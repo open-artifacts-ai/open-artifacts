@@ -21,6 +21,23 @@ export type BusState =
   | "error";
 
 export type ConnectorUiStatus =
+  | "unreadable"
+  | "settings_added"
+  | "checking"
+  | "checking_request"
+  | "auth"
+  | "timeout"
+  | "wrong"
+  | "starting"
+  | "retrying"
+  | "stopped"
+  | "confirm"
+  | "backup"
+  | "repairing"
+  | "copyfail"
+  | "changed"
+  | "restored"
+  | "restorefail"
   | "installed"
   | "config_error"
   | "needs_reconnect"
@@ -34,6 +51,7 @@ export type ConnectorUiStatus =
   | "remote_only";
 
 export interface ConnectorItemState {
+  readonly backup?: boolean;
   readonly id: ConnectorId | "gemini";
   readonly displayName: string;
   readonly subtitle?: string;

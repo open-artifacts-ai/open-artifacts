@@ -101,6 +101,7 @@ export const SHAPE = {
   bus_machine_updates: 10_000,
   bus_device_codes: 500,
   desktop_auth_codes: 500,
+  desktop_connections: 2_000, // #4746: one configured app per sampled token
   login_codes: 2_000,
   revoked_sessions: 5_000, // #3874: revoked browser session tombstones (30-day TTL)
   oauth_kv: 100_000,
@@ -153,6 +154,7 @@ export interface Ctx {
   groups: { id: string; email: string }[];
   /** Bus machine ids already written (bus_machine_updates points at them). */
   busMachines: string[];
+  tokens: { id: string; userId: string }[];
   /** Ids of uploads written and not yet received (upload_chunks point at them). */
   openUploads: string[];
   /** Signature request ids already written (signature_parties/events point at them). */
@@ -1174,8 +1176,10 @@ export const RULES: Record<string, Rule> = {
     row(i, c) {
       const u = c.users[(i * 3) % c.users.length];
       if (!u) return null;
+      const id = c.id("t");
+      c.tokens.push({ id, userId: u.id });
       return {
-        id: c.id("t"),
+        id,
         user_id: u.id,
         label: `token ${i}`,
         token_hash: `${c.id("h")}${i}`,
@@ -1435,6 +1439,29 @@ export const RULES: Record<string, Rule> = {
         user_id: approved && u ? u.id : null,
         approved_at: approved ? c.time() : null,
         denied_at: null,
+      };
+    },
+  },
+  desktop_connections: {
+    rows: (c) => Math.min(c.count("desktop_connections"), c.tokens.length),
+    row(i, c) {
+      const token = c.tokens[i];
+      if (!token) return null;
+      const state = c.weighted({
+        added: 25,
+        checking: 5,
+        verified: 65,
+        auth: 5,
+      });
+      return {
+        token_id: token.id,
+        user_id: token.userId,
+        origin: "https://workspace.example.com",
+        client: c.pick(["cursor", "vscode", "claude-desktop", "codex"]),
+        attempt: c.id("setup"),
+        state,
+        request_id: state === "added" || state === "auth" ? null : c.id("req"),
+        updated_at: c.time(),
       };
     },
   },
@@ -2113,6 +2140,7 @@ function context(scale: number, nativeDesign: boolean): Ctx {
     artifacts: [],
     groups: [],
     busMachines: [],
+    tokens: [],
     signatureRequests: [],
     signatureParties: [],
   };

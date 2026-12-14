@@ -59,6 +59,33 @@ function jsonRpcResponse(result: unknown, status = 200): Response {
 }
 
 describe("ArtifactsMcpProxy (#3995)", () => {
+  it("only tags a Claude Desktop initialization after its stdio handshake", async () => {
+    const attempt = crypto.randomUUID();
+    const seen: string[] = [];
+    const proxy = new ArtifactsMcpProxy({
+      instance: "https://artifacts.example.com",
+      desktopAttempt: attempt,
+      tokens: new SingleFlightTokenStore({
+        getToken: () => "oa_machine_11111111111111111111111111111111",
+      }),
+      fetch: async (input, init) => {
+        seen.push(String(input));
+        if (seen.length > 1)
+          expect(JSON.parse(String(init?.body)).params.clientInfo.name).toBe(
+            "claude-desktop",
+          );
+        return jsonRpcResponse({});
+      },
+    });
+    await proxy.hello();
+    await proxy.desktopInitialized("claude-code");
+    expect(seen).toEqual(["https://artifacts.example.com/mcp"]);
+    await proxy.desktopInitialized("claude-ai");
+    expect(seen[1]).toBe(
+      `https://artifacts.example.com/mcp?oa_setup=${attempt}`,
+    );
+  });
+
   it("handles concurrent proxy calls from multiple sessions without invalidating tokens", async () => {
     const seenCalls: Array<{
       method: string;

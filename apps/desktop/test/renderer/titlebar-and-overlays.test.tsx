@@ -61,7 +61,7 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
       screen.getByRole("button", { name: "Back to workspace" }),
     ).toBeVisible();
     expect(
-      screen.getByText("Bus offline").closest("header"),
+      screen.getByText("Helper offline").closest("header"),
     ).toBeInTheDocument();
     expect(screen.getByText(/Reconnecting to your workspace/)).toBeVisible();
     rerender(
@@ -72,13 +72,13 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
     );
     expect(screen.getByText(/Update ready/)).toBeVisible();
     expect(
-      screen.getByText("Bus offline").closest("section"),
+      screen.getByText("Helper offline").closest("section"),
     ).toBeInTheDocument();
     rerender(
       <DesktopShell {...props} busState="error" folderStatuses={["paused"]} />,
     );
     expect(screen.getByText("1 paused")).toBeVisible();
-    expect(screen.getByText("Bus offline")).toBeVisible();
+    expect(screen.getByText("Helper offline")).toBeVisible();
     expect(screen.getByText(/Check this computer/)).toBeVisible();
   });
   it.each([

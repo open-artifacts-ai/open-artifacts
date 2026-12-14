@@ -1,15 +1,19 @@
 import type { ConnectorItemState } from "./types.ts";
 
-/**
- * What the last Connect or Restart click did to one AI app.
- *
- * Detection only reads config files, so it can tell "connected" from "not
- * connected" and nothing else. A click that ended in "restart the app" or in a
- * failure is remembered here and laid over the detected list, so the screens
- * can show the Restart-needed and Setup-failed rows the designs draw.
- */
+/** Never let a click mint a connection. Only detection can do that. */
 export interface ConnectorOutcome {
   readonly status:
+    | "starting"
+    | "retrying"
+    | "stopped"
+    | "confirm"
+    | "backup"
+    | "repairing"
+    | "copyfail"
+    | "changed"
+    | "restored"
+    | "restorefail"
+    | "checking_request"
     | "restart_needed"
     | "failed"
     | "connected"
@@ -39,7 +43,7 @@ export function restartNeededNote(item: {
   id: string;
   displayName: string;
 }): string {
-  return `Connected. Restart ${restartTargetName(item)} once for Open Artifacts tools to appear.`;
+  return `Quit and reopen ${restartTargetName(item)} to finish setup.`;
 }
 
 export function restartFailedNote(item: {
@@ -75,16 +79,25 @@ export function outcomeFromConnectResult(
     return { status: "restart_needed", note: restartNeededNote(item) };
   }
   if (res.ok === false && res.status === "failed") {
+    switch (res.error) {
+      case "confirm":
+      case "changed":
+      case "copyfail":
+      case "restored":
+      case "restorefail":
+      case "stopped":
+        return { status: res.error };
+      case "cancel":
+      case "checked":
+        return null;
+    }
     return {
       status: "failed",
-      note:
-        res.error === "Bus unavailable"
-          ? "Wait for the bus to connect, then retry Claude Desktop setup."
-          : failedNote(
-              item.displayName,
-              typeof res.configPath === "string" ? res.configPath : null,
-              typeof res.error === "string" ? res.error : "",
-            ),
+      note: failedNote(
+        item.displayName,
+        typeof res.configPath === "string" ? res.configPath : null,
+        typeof res.error === "string" ? res.error : "",
+      ),
       manualSnippet:
         typeof res.manualSnippet === "string" ? res.manualSnippet : undefined,
     };
@@ -118,6 +131,28 @@ export function outcomeFromRestartResult(
   };
 }
 
+/** Forget completed repair prompts once a scan no longer finds damage.
+ * Hiding the prompt alone would resurrect it if the file broke again. */
+export function reconcileRepairs(
+  connectors: readonly ConnectorItemState[],
+  outcomes: ConnectorOutcomes,
+): ConnectorOutcomes {
+  let next: Record<string, ConnectorOutcome> | undefined;
+  for (const { id, status } of connectors) {
+    if (status === "config_error") continue;
+    switch (outcomes[id]?.status) {
+      case "confirm":
+      case "changed":
+      case "copyfail":
+      case "restored":
+      case "restorefail":
+        next ??= { ...outcomes };
+        delete next[id];
+    }
+  }
+  return next ?? outcomes;
+}
+
 /**
  * Lays the remembered outcomes over a freshly detected list.
  *
@@ -131,16 +166,19 @@ export function applyConnectorOutcomes(
   return connectors.map((item) => {
     const outcome = outcomes[item.id];
     if (!outcome || !item.detected) return item;
-    if (item.status === "config_error" && outcome.status !== "failed")
+    // The review reply can arrive after a newer scan.
+    if (outcome.status === "confirm" && item.status !== "config_error")
+      return item;
+    if (
+      outcome.status === "failed" &&
+      ["config_error", "unreadable"].includes(item.status)
+    )
       return item;
     if (outcome.status === "disconnect_failed")
       return { ...item, note: outcome.note, disconnectFailed: true };
-    if (
-      (outcome.status === "restart_needed" || outcome.status === "connected") &&
-      item.status !== "connected"
-    ) {
+    if (outcome.status === "restart_needed" && item.status !== "restart_needed")
       return item;
-    }
+    if (outcome.status === "connected") return item;
     if (outcome.status === "failed" && item.status === "connected") {
       return item;
     }

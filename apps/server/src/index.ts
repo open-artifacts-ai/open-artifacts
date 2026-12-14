@@ -1,5 +1,6 @@
 import { LINK_KIND_HEADER } from "@oa/bus-protocol";
 import {
+  DESKTOP_APP_FLAG,
   MCP_PATH,
   MEMORY_FLAG,
   MEMORY_MCP_PATH,
@@ -25,6 +26,7 @@ import {
   type McpTrackingState,
   trackPreDispatchMcpRejection,
 } from "./mcp/analytics.js";
+import { rejectedSetup } from "./mcp/desktop-connection.js";
 import { guardMcpEntry, linkOrUnlinked } from "./mcp/entry.js";
 import { isGatewayCall, serveGatewayMcp } from "./mcp/gateway-entry.js";
 import {
@@ -276,6 +278,7 @@ async function mcpWithPatUnguarded(
               analyticsState,
             }),
       endpoint,
+      flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
     ).fetch(link.req, {
       // token is deliberately empty: tools never need it, and the SDK must not
       // be able to log or echo the PAT. clientId names the token row instead.
@@ -369,18 +372,22 @@ async function mcpWithMachineUnguarded(
   const analyticsState: McpTrackingState = { handled: false };
   const analyticsReq = mcpTrackingOn(env, flags) ? link.req.clone() : undefined;
   const res = await withCred({ kind: "machine", id: machine.id }, () =>
-    mcpHandler(env, () =>
-      createServer({
-        env,
-        user,
-        sessionEpoch,
-        agent,
-        credential: machineCred,
-        exec: ctx,
-        linkKind: link.linkKind,
-        flags,
-        analyticsState,
-      }),
+    mcpHandler(
+      env,
+      () =>
+        createServer({
+          env,
+          user,
+          sessionEpoch,
+          agent,
+          credential: machineCred,
+          exec: ctx,
+          linkKind: link.linkKind,
+          flags,
+          analyticsState,
+        }),
+      "/mcp",
+      flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
     ).fetch(link.req, {
       authInfo: { token: "", clientId: `machine:${machine.id}`, scopes: [] },
     }),
@@ -507,5 +514,10 @@ async function serve(
       : machine?.[1]
         ? await mcpWithMachine(req, env, ctx, machine[1])
         : await serveAppHost(req, env, ctx, app);
+  if (
+    (res.status === 401 || res.status === 403) &&
+    url.searchParams.has("oa_setup")
+  )
+    ctx.waitUntil(rejectedSetup(env, req).catch(() => {}));
   return withSecurityHeaders(res, appHostOpts(env, req.method, url.pathname));
 }

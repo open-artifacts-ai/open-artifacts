@@ -17,6 +17,7 @@ import {
   outcomeFromConnectError,
   outcomeFromConnectResult,
   outcomeFromRestartResult,
+  reconcileRepairs,
 } from "./connector-outcomes.ts";
 import { type DesktopChromeScreen, DesktopShell } from "./DesktopShell.tsx";
 import { useDialogFocusTrap } from "./hooks/useDialogFocusTrap.ts";
@@ -55,6 +56,12 @@ const EMPTY_TAB_SNAPSHOT: TabBarSnapshot = {
 };
 
 const VALID_CONNECTOR_STATUSES = new Set<ConnectorUiStatus>([
+  "settings_added",
+  "auth",
+  "wrong",
+  "timeout",
+  "checking",
+  "unreadable",
   "connected",
   "not_installed",
   "installed",
@@ -247,6 +254,7 @@ function parseConnectors(raw: unknown): ConnectorItemState[] {
       subtitle: typeof obj.subtitle === "string" ? obj.subtitle : undefined,
       configPath: typeof obj.configPath === "string" ? obj.configPath : null,
       detected: obj.detected === true,
+      backup: obj.backup === true,
       status,
       note: typeof obj.note === "string" ? obj.note : undefined,
       manualSnippet:
@@ -479,7 +487,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [connectorOutcomes, setConnectorOutcomes] = useState<ConnectorOutcomes>(
     {},
   );
-  // Detection cannot see "restart needed" or "failed"; the last click can.
+  const acceptDetection = useCallback((raw: unknown) => {
+    const detected = parseConnectors(raw);
+    setConnectors(detected);
+    setConnectorOutcomes((previous) => reconcileRepairs(detected, previous));
+  }, []);
   const shownConnectors = useMemo(
     () => applyConnectorOutcomes(connectors, connectorOutcomes),
     [connectors, connectorOutcomes],
@@ -595,7 +607,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             prev && failedIds.has(prev) ? prev : null,
           );
         }
-        setConnectors(parseConnectors(connectorsRaw));
+        acceptDetection(connectorsRaw);
         setFolders(parseFolders(foldersRaw));
 
         setBusState(appStatus.busState);
@@ -617,7 +629,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setScreen("signin");
       }
     },
-    [bridge, setQuitGuardDirtyTabs],
+    [bridge, acceptDetection, setQuitGuardDirtyTabs],
   );
 
   useEffect(() => {
@@ -650,6 +662,22 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if ("command" in payload && typeof payload.command === "string") {
           if (!modal.current.importing && !modal.current.guarding)
             setCommand(payload.command);
+          return;
+        }
+        if (
+          "connector" in payload &&
+          typeof payload.connector === "string" &&
+          "phase" in payload
+        ) {
+          const phase = payload.phase;
+          if (
+            phase === "starting" ||
+            phase === "retrying" ||
+            phase === "repairing"
+          )
+            rememberOutcome(payload.connector as ConnectorId, {
+              status: phase,
+            });
           return;
         }
         if ("tabs" in payload) {
@@ -698,7 +726,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       unsubQuit();
       unsubState();
     };
-  }, [bridge, refreshState, setQuitGuardDirtyTabs]);
+  }, [bridge, refreshState, rememberOutcome, setQuitGuardDirtyTabs]);
 
   const workspaceHost = (() => {
     if (!workspaceOrigin) return "";
@@ -1208,39 +1236,46 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             }
           : undefined
       }
-      onConnectConnector={(id: ConnectorId) => {
+      onConnectConnector={(id, action) => {
         if (!bridge) return;
+        // Buttons disappear during progress. Retain the keyboard position
+        // on this row until the confirmation moves focus to Cancel.
+        const row =
+          document.activeElement?.closest<HTMLElement>("[data-setup-row]");
+        if (row?.dataset.setupRow === id && action !== "show-backup")
+          row.focus({ preventScroll: true });
         const item = connectors.find((c) => c.id === id) ?? {
           id,
           displayName: id,
         };
-        rememberOutcome(id, { status: "connecting" });
-        void bridge.connectors
-          .connect(id)
-          .then(
-            (res) => {
-              const result = res as { ok?: boolean; status?: string };
-              rememberOutcome(
-                id,
-                result?.ok && result.status === "connected"
-                  ? {
-                      status: "connected",
-                      note:
-                        id === "codex" || id === "claude-code"
-                          ? "Start a new " +
-                            item.displayName +
-                            " session and authorize Open Artifacts when prompted."
-                          : "Reopen " +
-                            item.displayName +
-                            " and authorize Open Artifacts when prompted.",
-                    }
-                  : outcomeFromConnectResult(res, item),
-              );
-            },
-            () => rememberOutcome(id, outcomeFromConnectError(item)),
-          )
-          .then(() => refreshState())
-          .catch(() => undefined);
+        if (action === "retry") {
+          rememberOutcome(id, null);
+          void refreshState();
+          return;
+        }
+        if (
+          action !== "show-backup" &&
+          action !== "review" &&
+          action !== "cancel"
+        )
+          rememberOutcome(id, {
+            status:
+              action === "repair"
+                ? "backup"
+                : action === "check"
+                  ? "checking_request"
+                  : "connecting",
+          });
+        const request = action
+          ? bridge.connectors.recover?.(id, action)
+          : bridge.connectors.connect(id);
+        void request
+          ?.then(async (res) => {
+            if (action === "show-backup") return;
+            await refreshState();
+            rememberOutcome(id, outcomeFromConnectResult(res, item));
+          })
+          .catch(() => rememberOutcome(id, outcomeFromConnectError(item)));
       }}
       onRestartApp={
         bridge?.connectors.restartApp
@@ -1265,8 +1300,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       onRedetectConnectors={() => {
         if (!bridge) return;
         void bridge.connectors
-          .detect()
-          .then((res) => setConnectors(parseConnectors(res)))
+          .detect(true)
+          .then(acceptDetection)
           .catch(() => undefined);
       }}
       onUpdateAllConnectors={() => {
