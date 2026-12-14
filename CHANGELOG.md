@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.488.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.487.0...v0.488.0) (2026-12-14)
+
+
+### Features
+
+* **asks:** add 5-second Undo send and 5-minute Unsend ([#4672](https://github.com/open-artifacts-ai/open-artifacts/issues/4672)) ([#4717](https://github.com/open-artifacts-ai/open-artifacts/issues/4717)) ([4a1522a](https://github.com/open-artifacts-ai/open-artifacts/commit/4a1522af7486fbdcb9ee5924187c393ed5abe938))
+
 ## [0.487.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.486.0...v0.487.0) (2026-12-14)
 
 
