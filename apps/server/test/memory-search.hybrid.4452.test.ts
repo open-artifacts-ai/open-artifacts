@@ -22,6 +22,7 @@ import {
   memorySearch,
   reconcileUserWords,
 } from "../src/page-reads/index.js";
+import { runMaintenance } from "../src/services/maintenance.js";
 import { publish } from "../src/services/artifacts.js";
 import { indexVersionOrThrow } from "../src/services/search.js";
 import {
@@ -154,7 +155,11 @@ describe("#4452 memory_search hybrid recall", () => {
   it("an edited note is embedded again; a deleted note never answers though its vector is still there; a foreign vector never answers", async () => {
     const c = await mem();
     const id = await save(c, "Plain note", "saffron");
-    await embedMemoryPages(bound());
+    const report = await runMaintenance(bound(), { job: "memory-embed", at: Date.now() });
+    expect(report.complete).toBe(true);
+    expect(report.census.statements).toBeLessThanOrEqual(24);
+    expect(report.census.rejected).toBe(0);
+    expect(report.held).toBe(0);
     const before = index.store.get(`m:${id}`)?.metadata.t as number;
     expect(before).toBeDefined();
     // An edit moves updated_at: the next tick embeds it again.
