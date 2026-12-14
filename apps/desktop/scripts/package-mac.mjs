@@ -316,7 +316,20 @@ function buildIcnsFromPng(pngPath, icnsOutPath, tmpRoot) {
   }
 }
 
-function signTarget(targetPath, identity, entitlementsPath) {
+export function macSigning(env = process.env) {
+  const identity = env.APPLE_SIGNING_IDENTITY?.trim() || "";
+  const profile = env.APPLE_NOTARY_KEYCHAIN_PROFILE?.trim();
+  const keychain = env.APPLE_NOTARY_KEYCHAIN_PATH?.trim();
+  if (!identity && !profile && !keychain) return null;
+  if (!identity || identity === "-" || !profile) {
+    throw new Error(
+      "Developer ID signing requires both an identity and a notary profile",
+    );
+  }
+  return { identity, profile, keychain };
+}
+
+export function codeSignArgs(targetPath, identity, entitlementsPath) {
   const args = ["--force"];
   if (identity) {
     args.push("--options", "runtime", "--timestamp");
@@ -327,7 +340,27 @@ function signTarget(targetPath, identity, entitlementsPath) {
   } else {
     args.push("--sign", "-", targetPath);
   }
-  execFileSync("/usr/bin/codesign", args, { stdio: "inherit" });
+  return args;
+}
+
+function signTarget(targetPath, identity, entitlementsPath) {
+  execFileSync(
+    "/usr/bin/codesign",
+    codeSignArgs(targetPath, identity, entitlementsPath),
+    { stdio: "inherit" },
+  );
+}
+
+export function notaryArgs(dmgPath, { profile, keychain }) {
+  return [
+    "notarytool",
+    "submit",
+    dmgPath,
+    "--keychain-profile",
+    profile,
+    ...(keychain ? ["--keychain", keychain] : []),
+    "--wait",
+  ];
 }
 
 /**
@@ -404,6 +437,7 @@ export async function packageMacApp(opts = {}) {
   if (process.platform !== "darwin") {
     throw new Error("package-mac.mjs must be run on macOS (darwin)");
   }
+  const signing = macSigning();
   const arch = resolveMacArch(opts.arch);
   const target = `darwin-${arch}`;
   const desktopRoot = opts.desktopRoot ?? DESKTOP_ROOT;
@@ -504,7 +538,7 @@ export async function packageMacApp(opts = {}) {
   // Env-gated Developer ID signing (inside-out, no deprecated `--deep`) or ad-hoc local signing.
   // Note: Electron fuses (EnableNodeOptionsEnvironmentVariable=false, EnableNodeCliInspectArguments=false,
   // OnlyLoadAppFromAsar=true, keeping RunAsNode=true per Q2) will be applied before signed release distribution.
-  const identity = process.env.APPLE_SIGNING_IDENTITY?.trim() || "";
+  const identity = signing?.identity || "";
   const entitlementsPath = join(
     desktopRoot,
     "packaging",
@@ -559,20 +593,15 @@ export async function packageMacApp(opts = {}) {
     rmSync(dmgStageDir, { recursive: true, force: true });
   }
 
-  const notaryProfile = process.env.APPLE_NOTARY_KEYCHAIN_PROFILE?.trim();
-  if (identity && notaryProfile) {
+  if (signing) {
     execFileSync(
-      "/usr/bin/xcrun",
-      [
-        "notarytool",
-        "submit",
-        dmgPath,
-        "--keychain-profile",
-        notaryProfile,
-        "--wait",
-      ],
+      "/usr/bin/codesign",
+      ["--force", "--timestamp", "--sign", identity, dmgPath],
       { stdio: "inherit" },
     );
+    execFileSync("/usr/bin/xcrun", notaryArgs(dmgPath, signing), {
+      stdio: "inherit",
+    });
     execFileSync("/usr/bin/xcrun", ["stapler", "staple", dmgPath], {
       stdio: "inherit",
     });
