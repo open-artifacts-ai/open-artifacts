@@ -82,9 +82,9 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
     expect(screen.getByText(/Check this computer/)).toBeVisible();
   });
   it.each([
-    [5, 3, 0],
-    [6, 4, 1],
-    [8, 6, 3],
+    [5, 5, 0],
+    [6, 6, 1],
+    [8, 8, 3],
   ])(
     "counts hidden tabs at both widths with %i artifact tabs",
     (total, compact, desktop) => {
@@ -179,7 +179,7 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
       screen.getByText("+3 ▾", { selector: ".oa-more-desktop" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("+6 ▾", { selector: ".oa-more-compact" }),
+      screen.getByText("+8 ▾", { selector: ".oa-more-compact" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Update ready · v1.4.2")).toBeInTheDocument();
 

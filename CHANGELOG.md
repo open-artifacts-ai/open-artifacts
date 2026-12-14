@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.489.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.488.0...v0.489.0) (2026-12-14)
+
+
+### Features
+
+* **desktop,viewer:** add per-tab Back and Forward and return to Inbox ([#4659](https://github.com/open-artifacts-ai/open-artifacts/issues/4659)) ([#4727](https://github.com/open-artifacts-ai/open-artifacts/issues/4727)) ([72ab82a](https://github.com/open-artifacts-ai/open-artifacts/commit/72ab82ad4ad537d938190ca6d168716ec8855254))
+
+## [0.488.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.487.0...v0.488.0) (2026-12-14)
+
+
+### Features
+
+* **asks:** add 5-second Undo send and 5-minute Unsend ([#4672](https://github.com/open-artifacts-ai/open-artifacts/issues/4672)) ([#4717](https://github.com/open-artifacts-ai/open-artifacts/issues/4717)) ([4a1522a](https://github.com/open-artifacts-ai/open-artifacts/commit/4a1522af7486fbdcb9ee5924187c393ed5abe938))
+
+## [0.487.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.486.0...v0.487.0) (2026-12-14)
+
+
+### Features
+
+* **desktop:** show synced folder pills on Library items and live Docs (P56) ([#4697](https://github.com/open-artifacts-ai/open-artifacts/issues/4697)) ([5f35ed1](https://github.com/open-artifacts-ai/open-artifacts/commit/5f35ed11b2e946e6c7cdbaf3f3c8414bde3d78c4))
+
+
+### Bug Fixes
+
+* **inbox:** filter decision history before capping search results ([#4724](https://github.com/open-artifacts-ai/open-artifacts/issues/4724)) ([0e6f2d0](https://github.com/open-artifacts-ai/open-artifacts/commit/0e6f2d0eda2e23afaa2af2c8f01724716d45ff5f))
+* **inbox:** prevent empty-state flashes while searches settle ([#4617](https://github.com/open-artifacts-ai/open-artifacts/issues/4617)) ([#4713](https://github.com/open-artifacts-ai/open-artifacts/issues/4713)) ([4ab22d4](https://github.com/open-artifacts-ai/open-artifacts/commit/4ab22d462e3204ba1234aea957b7cba4ec2408e7))
+* **inbox:** separate Later and prioritize returned asks and approvals before limits ([#4723](https://github.com/open-artifacts-ai/open-artifacts/issues/4723)) ([4b62ba5](https://github.com/open-artifacts-ai/open-artifacts/commit/4b62ba53719136ec5aa3c5282c8a3e56e559d026))
+
 ## [0.486.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.485.0...v0.486.0) (2026-12-14)
 
 

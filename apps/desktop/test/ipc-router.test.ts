@@ -40,6 +40,7 @@ describe("main-process Desktop IPC router", () => {
           return { id: "tab_1", url, title: "Doc", pinned: false };
         },
         close: () => true,
+        navigateHistory: () => true,
         activate: () => true,
         openExternally: () => false,
         retry: async () => false,
@@ -174,6 +175,7 @@ describe("main-process Desktop IPC router", () => {
         list: () => [],
         open: (url) => ({ id: "t1", url }),
         close: () => true,
+        navigateHistory: () => true,
         activate: () => true,
         openExternally: () => false,
         retry: async () => false,

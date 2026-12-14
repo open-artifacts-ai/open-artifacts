@@ -26,6 +26,8 @@ export interface DesktopTabLoadState {
 }
 
 export const DESKTOP_IPC_CHANNELS = [
+  "tabs:go-back",
+  "tabs:go-forward",
   "tabs:list",
   "tabs:open",
   "tabs:close",
@@ -257,6 +259,8 @@ function schemaForChannel(
   allowedInstanceOrigins: readonly string[] | undefined,
 ) {
   switch (channel) {
+    case "tabs:go-back":
+    case "tabs:go-forward":
     case "tabs:list":
     case "auth:cancel-sign-in":
     case "auth:sign-out":

@@ -17,6 +17,7 @@ import { WaitMark } from "../foryou/waiting";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { MEASURE } from "../settings/ui";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
+import { useRestoreInboxScroll } from "./inboxHistory";
 import { SearchableInbox } from "./SearchableInbox";
 import type { InboxUrlSearch } from "./searchModel";
 
@@ -90,6 +91,7 @@ function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
   const [showLater, setShowLater] = useState(false);
 
   const inbox = list.inbox;
+  useRestoreInboxScroll(!!inbox);
   const updates = useMemo(
     () =>
       inbox

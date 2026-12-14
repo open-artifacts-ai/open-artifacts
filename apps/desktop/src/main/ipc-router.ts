@@ -53,6 +53,7 @@ export interface DesktopIpcHandlers {
     list(): unknown;
     open(url: string): unknown;
     close(tabId: string): unknown;
+    navigateHistory(direction: "back" | "forward"): boolean;
     activate(tabId: string): unknown;
     openExternally(tabId: string): boolean;
     retry(tabId: string): Promise<boolean>;
@@ -135,6 +136,10 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
     validated: unknown,
   ): Promise<unknown> => {
     switch (channel) {
+      case "tabs:go-back":
+        return opts.tabs.navigateHistory("back");
+      case "tabs:go-forward":
+        return opts.tabs.navigateHistory("forward");
       case "tabs:list":
         return opts.tabs.list();
       case "tabs:open":

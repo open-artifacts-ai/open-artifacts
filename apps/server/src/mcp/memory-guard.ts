@@ -305,6 +305,10 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer": {
     targets: ID,
   },
+  "DELETE /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer":
+    {
+      targets: ID,
+    },
   "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer/challenge":
     {
       exempt:

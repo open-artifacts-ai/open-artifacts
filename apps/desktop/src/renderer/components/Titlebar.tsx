@@ -41,6 +41,7 @@ export interface TitlebarProps {
   updateState?: UpdateBannerState;
   overflowOpenDefault?: boolean;
   updateTriggerRef?: RefObject<HTMLButtonElement | null>;
+  onHistory?: (direction: "back" | "forward") => void;
   onActivateTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onToggleUpdatePopover?: () => void;
@@ -67,6 +68,7 @@ export function Titlebar({
   updateState = { status: "idle" },
   overflowOpenDefault = false,
   updateTriggerRef,
+  onHistory,
   onActivateTab,
   onCloseTab,
   onToggleUpdatePopover,
@@ -107,15 +109,12 @@ export function Titlebar({
   const totalArtifactTabs =
     snapshot.visibleTabs.length + snapshot.overflowTabs.length;
   const hiddenCount = totalArtifactTabs - stripTabs.length;
-  const compactHidden = failedTab
-    ? totalArtifactTabs - 1
-    : suppressActiveTab
-      ? totalArtifactTabs
-      : Math.max(0, totalArtifactTabs - 2);
+  const compactHidden = failedTab ? totalArtifactTabs - 1 : totalArtifactTabs;
   const sync = folderStatus(folderStatuses);
   const homeActive =
     !suppressActiveTab && snapshot.activeTabId === snapshot.homeTab.id;
 
+  const current = homeActive ? snapshot.homeTab : activeTab;
   useDismissablePopover(
     overflowOpen && totalArtifactTabs > 0,
     overflowPopoverRef,
@@ -139,6 +138,46 @@ export function Titlebar({
           <span className="oa-ml g" />
         </div>
 
+        <div className="oa-history">
+          {(["back", "forward"] as const).map((direction) => {
+            const back = direction === "back";
+            const label = back ? "Back" : "Forward";
+            const shortcut =
+              os === "mac"
+                ? back
+                  ? "⌘["
+                  : "⌘]"
+                : back
+                  ? "Alt + ←"
+                  : "Alt + →";
+            return (
+              <button
+                type="button"
+                key={direction}
+                aria-label={label}
+                title={`${label}  ${shortcut}`}
+                disabled={!(back ? current?.canGoBack : current?.canGoForward)}
+                onClick={() => onHistory?.(direction)}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.85"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path
+                    d={back ? "M19 12H5m7 7-7-7 7-7" : "M5 12h14m-7-7 7 7-7 7"}
+                  />
+                </svg>
+              </button>
+            );
+          })}
+        </div>
         <nav className="oa-tab-strip" aria-label="Open tabs">
           <button
             type="button"
@@ -146,7 +185,13 @@ export function Titlebar({
             title={
               suppressActiveTab ? "Back to workspace" : snapshot.homeTab.title
             }
-            aria-label={suppressActiveTab ? "Back to workspace" : undefined}
+            aria-label={
+              suppressActiveTab
+                ? "Back to workspace"
+                : totalArtifactTabs
+                  ? "Home"
+                  : undefined
+            }
             aria-current={homeActive ? "page" : undefined}
             onClick={() => onActivateTab(snapshot.homeTab.id)}
           >
@@ -155,13 +200,13 @@ export function Titlebar({
               {suppressActiveTab
                 ? "← Workspace"
                 : totalArtifactTabs
-                  ? "Home"
+                  ? "Open Artifacts"
                   : snapshot.homeTab.title}
             </span>
             <span className="oa-home-compact">
               {suppressActiveTab
                 ? "← Workspace"
-                : totalArtifactTabs
+                : failedTab
                   ? "Home"
                   : "Open Artifacts"}
             </span>
@@ -284,17 +329,20 @@ export function Titlebar({
         ) : (
           <span className="oa-pill ok">
             <span className="oa-dot" />
-            {liveAgentCount > 0 ? (
-              <>
-                <span className="oa-pill-agents">
-                  {liveAgentCount} {liveAgentCount === 1 ? "agent" : "agents"}{" "}
-                  live ·{" "}
-                </span>
-                Synced
-              </>
-            ) : (
-              "Synced"
-            )}
+            <span className="oa-compact-agents">{liveAgentCount}</span>
+            <span className="oa-sync-summary">
+              {liveAgentCount > 0 ? (
+                <>
+                  <span className="oa-pill-agents">
+                    {liveAgentCount} {liveAgentCount === 1 ? "agent" : "agents"}{" "}
+                    live ·{" "}
+                  </span>
+                  Synced
+                </>
+              ) : (
+                "Synced"
+              )}
+            </span>
           </span>
         )}
 

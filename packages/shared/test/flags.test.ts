@@ -55,6 +55,7 @@ describe("runtime flag registry (#3947)", () => {
       "billing.referral_invites",
       "inbox.swipe_snooze",
       "folders.project_links",
+      "asks.undo_send",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),

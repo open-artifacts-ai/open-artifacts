@@ -3441,6 +3441,137 @@ describe("answerDelivery: the decision notice reached the asking agent (#3797)",
       state: "delivered",
     });
 
+  describe("Unsend (#4672)", () => {
+    const unsend = (
+      id: string,
+      t: Thread,
+      user = owner,
+      at?: string,
+      enabled = true,
+    ) =>
+      baseApi(
+        app,
+        R.commentAnswer(id, t.id, t.comments[0]!.id) +
+          (at ? "?at=" + encodeURIComponent(at) : ""),
+        user.cookie,
+        { method: "DELETE" },
+        { ...E, FLAG_OVERRIDES: "asks.undo_send=" + enabled },
+      );
+    const indexed = (id: string, cid: string, u: U) =>
+      E.DB.prepare(
+        "select open, answered from artifact_asks where artifact_id=? and comment_id=? and addressee=?",
+      )
+        .bind(id, cid, u.userId)
+        .first();
+
+    it("reopens a decision, preserves history and other votes, and immediately tells the asker to stop", async () => {
+      const s = await setup();
+      const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));
+      await answer(s.id, t.id, cid, viewer, "compact");
+      await answer(s.id, t.id, cid, owner, "wide");
+      await ack(s.id, cid, sentNotices()[0]?.notice.target);
+      expect((await unsend(s.id, t, owner, undefined, false)).status).toBe(404);
+      expect((await unsend(s.id, t, editor)).status).toBe(403);
+      expect((await unsend(s.id, t, owner, "stale")).status).toBe(409);
+      bus.clear();
+      const res = await unsend(s.id, t);
+      expect(res.status).toBe(200);
+      const a = ((await res.json()) as Comment).ask;
+      expect(a?.answer).toBeUndefined();
+      expect(a?.answerDelivery).toBeUndefined();
+      expect(a?.picks?.map((p) => p.optionId)).toEqual(["compact"]);
+      expect(await indexed(s.id, cid, owner)).toEqual({ open: 1, answered: 0 });
+      expect(await indexed(s.id, cid, viewer)).toEqual({
+        open: 0,
+        answered: 1,
+      });
+      const stored = await runtimeStub(E, s.id).commentsGet(t.id);
+      expect(stored.comments[0]?.ask?.history).toMatchObject([
+        { optionId: "compact" },
+        { optionId: "wide", decision: true },
+        { by: { ref: owner.userId, typed: true }, retracted: true },
+      ]);
+      const notice = sentNotices()[0]?.notice;
+      expect(notice?.text).toContain("Stop acting");
+      expect(notice?.notBefore).toBeUndefined();
+      expect(notice?.to.name).toBe("Claude");
+      expect((await answer(s.id, t.id, cid, owner, "wide")).status).toBe(200);
+    });
+
+    it("removes just my weigh-in across reconciliation and lets me vote again", async () => {
+      const { id } = await setup();
+      const t = await ask(id, [viewer.userId, editor.userId]);
+      const cid = t.comments[0]!.id;
+      await answer(id, t.id, cid, editor, "wide");
+      await answer(id, t.id, cid, viewer, "compact");
+      expect((await unsend(id, t, viewer)).status).toBe(200);
+      expect(
+        (await readAsk(id, viewer, cid))?.picks?.map((p) => p.optionId),
+      ).toEqual(["wide"]);
+      expect(await indexed(id, cid, viewer)).toEqual({ open: 1, answered: 0 });
+      expect(await indexed(id, cid, editor)).toEqual({ open: 0, answered: 1 });
+      expect((await answer(id, t.id, cid, viewer, "compact")).status).toBe(200);
+      expect((await readAsk(id, viewer, cid))?.picks).toHaveLength(2);
+    });
+
+    it.each([300000, 300001])(
+      "checks the server clock at %i ms",
+      async (elapsed) => {
+        const { id } = await setup();
+        const t = await ask(id, [owner.userId]);
+        const cid = t.comments[0]!.id;
+        const a = (
+          (await (await answer(id, t.id, cid, owner, "wide")).json()) as Comment
+        ).ask;
+        await runInDurableObject(
+          runtimeStub(E, id) as unknown as DurableObjectStub<ArtifactRuntime>,
+          (instance) => {
+            instance.now = () => Date.parse(a!.answer!.at) + elapsed;
+          },
+        );
+        const res = await unsend(id, t);
+        expect(res.status).toBe(elapsed === 300000 ? 200 : 409);
+        if (elapsed > 300000)
+          expect((await errOf(res)).code).toBe("retract_window_expired");
+      },
+    );
+
+    it("rejects resolved, replaced, withdrawn, approval and immediate cards", async () => {
+      const { id } = await setup();
+      const newAsk = () => ask(id, [owner.userId]);
+      const closed = await newAsk();
+      await api(app, R.commentThread(id, closed.id), owner.cookie, {
+        method: "PATCH",
+        body: { status: "resolved" },
+      });
+      const old = await newAsk();
+      await ask(id, [owner.userId], { replaces: old.comments[0]!.id });
+      const gone = await newAsk();
+      await api(
+        app,
+        R.commentWithdraw(id, gone.id, gone.comments[0]!.id),
+        owner.cookie,
+        { method: "POST", body: {} },
+      );
+      const blocked = [closed, old, gone];
+      for (const opt of [
+        { id: "yes", action: "deploy" },
+        { id: "confirm_folder_move_" + newId() },
+        { id: "send_signing_invites_" + newId() },
+        { id: "confirm_memory_always_on_" + newId() },
+      ]) {
+        const t = await ask(id, [owner.userId], {
+          options: [{ ...opt, label: "Confirm" }, OPTS[1]],
+        });
+        expect(
+          (await answer(id, t.id, t.comments[0]!.id, owner, "compact")).status,
+        ).toBe(200);
+        blocked.push(t);
+      }
+      for (const t of blocked) expect((await unsend(id, t)).status).toBe(409);
+    });
+  });
+
   it("is absent while the notice is queued, then reads delivered with the ack time", async () => {
     const s = await setup();
     const { t, cid } = await askBy(s, agentOf(owner, "Claude", "ns-owner"));

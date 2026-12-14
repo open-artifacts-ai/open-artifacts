@@ -4,6 +4,7 @@ import {
   FormatSchema,
   InboxSearchGroupSchema,
   InboxSearchScopeSchema,
+  InboxSearchSortSchema,
   LABS_EARLY_ACCESS_FLAG,
   OwnerIdsSchema,
   type Role,
@@ -31,6 +32,7 @@ import { Machines } from "./bus/Machines";
 import { FolderView } from "./folders/FolderView";
 import { MemoryOnboarding } from "./folders/MemoryOnboarding";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
+import { trackInboxVisits } from "./inbox/inboxHistory";
 import {
   type InboxUrlSearch,
   legacyDecisionsSearch,
@@ -274,6 +276,7 @@ const inbox = createRoute({
   },
   validateSearch: (s: Record<string, unknown>): InboxUrlSearch => {
     const scope = InboxSearchScopeSchema.safeParse(s.scope);
+    const sort = InboxSearchSortSchema.safeParse(s.sort);
     const group = InboxSearchGroupSchema.safeParse(s.group);
     const page = normalizePageParam(s.page);
     return {
@@ -281,6 +284,7 @@ const inbox = createRoute({
         INBOX_TABS.has(s.tab as InboxTab) && { tab: s.tab as InboxTab }),
       ...(typeof s.q === "string" && s.q.length > 0 && { q: s.q }),
       ...(scope.success && { scope: scope.data }),
+      ...(sort.success && { sort: sort.data }),
       ...(group.success && { group: group.data }),
       ...(page !== undefined && { page }),
     };
@@ -767,8 +771,8 @@ const routeTree = root.addChildren([
   route("*", NotFound),
 ]);
 
-export const createAppRouter = (history?: RouterHistory) =>
-  createRouter({
+export const createAppRouter = (history?: RouterHistory) => {
+  const app = createRouter({
     routeTree,
     history,
     parseSearch,
@@ -776,6 +780,9 @@ export const createAppRouter = (history?: RouterHistory) =>
     // A page that throws renders this in the layout's outlet, never a blank app.
     defaultErrorComponent: RenderError,
   });
+  if (app.history) trackInboxVisits(app.history);
+  return app;
+};
 
 export const router = createAppRouter();
 
