@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.505.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.505.0...v0.505.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **inbox:** remove RoleCard proposal buttons and refresh SearchableInbox on click ([#4841](https://github.com/open-artifacts-ai/open-artifacts/issues/4841)) ([fbdcc2a](https://github.com/open-artifacts-ai/open-artifacts/commit/fbdcc2ad3305688b0ff6c5e8f0ff5ef211db5bf7))
+
 ## [0.505.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.504.3...v0.505.0) (2026-12-14)
 
 
