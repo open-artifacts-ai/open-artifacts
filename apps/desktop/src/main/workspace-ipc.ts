@@ -79,6 +79,10 @@ export function workspaceFolder(
 }
 
 const request = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("history"),
+    direction: z.enum(["back", "forward"]),
+  }),
   z.strictObject({ action: z.literal("authorize") }),
   z.strictObject({ action: z.literal("state") }),
   z.strictObject({ action: z.literal("agents") }),
@@ -97,6 +101,7 @@ const request = z.discriminatedUnion("action", [
 export function registerWorkspaceIpc(opts: {
   ipcMain: IpcMainAdapter;
   dialog: OpenDialogAdapter;
+  navigateHistory?(sender: unknown, direction: "back" | "forward"): void;
   origin(): string | null;
   generation(): number;
   contents(): Iterable<WorkspaceContents>;
@@ -127,6 +132,8 @@ export function registerWorkspaceIpc(opts: {
     if (!parsed.success) throw new Error("Invalid workspace request");
     const data = parsed.data;
     switch (data.action) {
+      case "history":
+        return opts.navigateHistory?.(event.sender, data.direction);
       case "authorize":
         return origin;
       case "state":

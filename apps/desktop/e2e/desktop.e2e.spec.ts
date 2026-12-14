@@ -296,6 +296,10 @@ async function startMockServer({
       return;
     }
 
+    if (parsed.pathname === "/a/offline") {
+      res.destroy();
+      return;
+    }
     if (frames && parsed.pathname === "/") {
       // As in shellCsp, the widget is frameable by Chromium but is not
       // the artifact host. Desktop itself must stop it before any request.
@@ -1036,6 +1040,152 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("#4659 Back and Forward follow the active tab and native menu", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-history-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const chrome = await getChromeWindow(app);
+      await signInToMock(app, chrome, mock.origin);
+      const home = app
+        .context()
+        .pages()
+        .find((p) => p.url() === `${mock.origin}/`);
+      if (!home) throw new Error("Missing Home view");
+      const back = chrome.getByRole("button", { name: "Back", exact: true });
+      const forward = chrome.getByRole("button", {
+        name: "Forward",
+        exact: true,
+      });
+      const menu = () =>
+        app.evaluate(({ Menu }) =>
+          ["oa-back", "oa-forward"].map(
+            (id) => Menu.getApplicationMenu()?.getMenuItemById(id)?.enabled,
+          ),
+        );
+      await expect(back).toBeDisabled();
+      await expect(forward).toBeDisabled();
+      await home.evaluate(() =>
+        history.pushState({}, "", "/inbox?q=board&page=2"),
+      );
+      await expect(back).toBeEnabled();
+      await home.evaluate(() => history.pushState({}, "", "/a/memo"));
+      await expect(home).toHaveURL(/\/a\/memo$/);
+      await back.click();
+      await expect(home).toHaveURL(/\/inbox\?q=board&page=2$/);
+      await expect(forward).toBeEnabled();
+      await expect.poll(menu).toEqual([true, true]);
+      await forward.click();
+      await expect(home).toHaveURL(/\/a\/memo$/);
+      await expect(forward).toBeDisabled();
+      await home.evaluate(() => window.open("/a/other", "_blank") && undefined);
+      await expect(chrome.locator(".oa-tab.active")).toBeVisible();
+      await expect(back).toBeDisabled();
+      await expect.poll(menu).toEqual([false, false]);
+      await chrome.locator(".oa-tab-home").click();
+      await expect.poll(menu).toEqual([true, false]);
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]?.emit(
+          "app-command",
+          {},
+          "browser-backward",
+        ),
+      );
+      await expect(home).toHaveURL(/\/inbox\?q=board&page=2$/);
+      await expect.poll(menu).toEqual([true, true]);
+      await app.evaluate(({ webContents }) => {
+        const target = webContents
+          .getAllWebContents()
+          .find((w: { getURL(): string }) => w.getURL().includes("/inbox?"));
+        if (!target) throw new Error("Missing Inbox");
+        target.focus();
+        const mac = process.platform === "darwin";
+        for (const type of ["keyDown", "keyUp"] as const) {
+          target.sendInputEvent({
+            type,
+            keyCode: mac ? "]" : "Right",
+            modifiers: [mac ? "meta" : "alt"],
+          });
+        }
+      });
+      await expect(home).toHaveURL(/\/a\/memo$/);
+      await expect.poll(menu).toEqual([true, false]);
+      if (process.platform === "darwin") {
+        // Exercise the trusted wheel path in the macOS Electron job.
+        await home.mouse.move(70, 80);
+        await home.mouse.wheel(-120, 0);
+        await expect(home).toHaveURL(/\/inbox\?q=board&page=2$/);
+        await app.evaluate(({ BrowserWindow }) =>
+          BrowserWindow.getAllWindows()[0]?.emit("swipe", {}, "right"),
+        );
+        await expect(home).toHaveURL(/\/a\/memo$/);
+      }
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("#4659 compact recovery keeps Home, Artifact and the focused picker visible", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-recovery-tabs-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const chrome = await getChromeWindow(app);
+      await signInToMock(app, chrome, mock.origin);
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]?.setContentSize(390, 800),
+      );
+      await expect
+        .poll(() => chrome.evaluate(() => window.innerWidth))
+        .toBe(390);
+      const open = (path: string) =>
+        chrome.evaluate(async (url) => {
+          await window.oaDesktop?.tabs.open(url);
+        }, mock.origin + path);
+      await open("/a/first");
+      await open("/a/second");
+      const home = chrome.locator(".oa-tab-home");
+      await home.click();
+      await expect(home.locator(".oa-home-compact")).toHaveText(
+        "Open Artifacts",
+      );
+      await open("/a/offline");
+      const bar = chrome.locator(".oa-titlebar[data-failed-tab]");
+      const tab = bar.locator(".oa-tab.active");
+      const picker = bar.locator(".oa-tab-more");
+      await expect(bar.locator(".oa-home-compact")).toHaveText("Home");
+      await expect(tab.locator(".oa-tab-lbl")).toHaveText("Artifact");
+      await expect(bar.locator(".oa-tab-sep")).toBeHidden();
+      await chrome.evaluate(() => document.fonts.ready);
+      await home.focus();
+      await chrome.keyboard.press("Tab");
+      await chrome.keyboard.press("Tab");
+      await chrome.keyboard.press("Tab");
+      await expect(picker).toBeFocused();
+      await expect(picker).toHaveCSS("outline-offset", "-2px");
+      await expect(picker.locator(".oa-more-compact")).toHaveText("+2 ▾");
+      await tab.hover();
+      await expect(tab.locator(".oa-tab-close")).not.toHaveCSS("opacity", "0");
+      expect((await tab.boundingBox())?.width).toBeGreaterThanOrEqual(88);
+      const widths = await bar
+        .locator(".oa-tab-strip,.oa-home-compact,.oa-tab.active .oa-tab-lbl")
+        .evaluateAll((els) => els.map((el) => el.scrollWidth - el.clientWidth));
+      expect(widths).toEqual([0, 0, 0]);
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("P12 opens real tabs, tracks SPA and background titles, and hands other origins to the browser", async () => {
     const mock = await startMockServer();
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-tabs-"));
@@ -1106,9 +1256,9 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await app.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows()[0]?.setContentSize(390, 800),
       );
-      await expect(chrome.locator(".oa-tab:visible")).toHaveCount(2);
+      await expect(chrome.locator(".oa-tab:visible")).toHaveCount(0);
       await expect(chrome.locator(".oa-more-compact")).toBeVisible();
-      await expect(chrome.locator(".oa-more-compact")).toHaveText("+4 ▾");
+      await expect(chrome.locator(".oa-more-compact")).toHaveText("+6 ▾");
       await chrome.locator(".oa-tab-more").click();
       const menu = chrome.getByRole("dialog", { name: "Open Tabs (6)" });
       await expect(chrome.locator(".oa-tab-backdrop")).toBeVisible();

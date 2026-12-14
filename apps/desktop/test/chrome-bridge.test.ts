@@ -53,6 +53,8 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
       return { ok: true };
     });
 
+    await bridge.tabs.goBack?.();
+    await bridge.tabs.goForward?.();
     await bridge.tabs.list();
     await bridge.tabs.open(
       "https://artifacts.example.com/a/123",
