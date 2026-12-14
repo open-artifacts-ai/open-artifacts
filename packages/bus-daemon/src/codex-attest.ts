@@ -2064,62 +2064,112 @@ export function devParts(dev: bigint): { major: bigint; minor: bigint } {
   };
 }
 
-/**
- * Linux: /proc/locks has a real lock (`FLOCK`, `POSIX`, `OFDLCK`) on the file
- * (`MAJ:MIN:INODE`, major and minor in hex), AND either column 5 (lock-holder
- * PID) matches `pid` while `pid` has that file open, OR one of `pid`'s open fds
- * for that file carries the lock in `/proc/<pid>/fdinfo/<fd>` (inherited flock
- * or OFD lock where column 5 may be a forked locker or `-1`). Merely having a
- * file open while another process locks it returns false.
- */
-export function holdingLinux(pairs: Hold[], procRoot = "/proc"): boolean[] {
-  const locks = new Map<string, Set<number>>();
+type LinuxLock = { owners: Set<number>; writer?: number };
+
+function linuxFileKey(st: { dev: bigint; ino: bigint }): string {
+  const { major, minor } = devParts(st.dev);
+  return `${major}:${minor}:${st.ino}`;
+}
+
+/** One kernel snapshot per batch. A blocked request has "->" in column 2. */
+function linuxLocks(procRoot: string): Map<string, LinuxLock> {
+  const locks = new Map<string, LinuxLock>();
   try {
     for (const l of readFileSync(join(procRoot, "locks"), "utf8").split("\n")) {
       // `1: FLOCK  ADVISORY  WRITE 1234 08:01:131074 0 EOF`
       const f = l.trim().split(/\s+/);
       if (!REAL_LOCKS.has(f[1] ?? "")) continue;
-      const ownerPid = Number(f[4]);
-      if (!Number.isInteger(ownerPid)) continue;
+      const pid = Number(f[4]);
+      if (!Number.isInteger(pid)) continue;
       const [maj, min, ino] = (f[5] ?? "").split(":");
       if (!maj || !min || !ino) continue;
       if (!/^[0-9a-f]+$/i.test(maj + min) || !/^\d+$/.test(ino)) continue;
       const key = `${BigInt(`0x${maj}`)}:${BigInt(`0x${min}`)}:${ino}`;
-      const set = locks.get(key) ?? new Set<number>();
-      set.add(ownerPid);
-      locks.set(key, set);
+      const lock: LinuxLock = locks.get(key) ?? { owners: new Set() };
+      lock.owners.add(pid);
+      if (
+        pid > 1 &&
+        f[1] === "FLOCK" &&
+        f[2] === "ADVISORY" &&
+        f[3] === "WRITE" &&
+        f[6] === "0" &&
+        f[7] === "EOF"
+      )
+        lock.writer = pid;
+      locks.set(key, lock);
     }
   } catch {
-    return pairs.map(() => false);
+    locks.clear();
   }
-  const fdsOf = new Map<number, Map<string, string[]>>();
+  return locks;
+}
+
+// #4753: non-dumpable Codex processes deny even their own user access to
+// /proc/PID/fd. Only that denial permits the kernel's direct writer proof.
+// A missing directory, an empty listing or an unreadable fdinfo never does.
+function linuxFds(procRoot: string, pid: number): string[] | null {
+  try {
+    return readdirSync(join(procRoot, String(pid), "fd"));
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === "EACCES" || code === "EPERM" ? null : [];
+  }
+}
+
+function protectedCodex(procRoot: string, pid: number): boolean {
+  const dir = join(procRoot, String(pid));
+  try {
+    return (
+      statSync(dir).uid === process.getuid?.() &&
+      readFileSync(join(dir, "comm"), "utf8").trimEnd() === "codex"
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** A direct owner with the file open, or an inherited lock proven by fdinfo. */
+export function holdingLinux(pairs: Hold[], procRoot = "/proc"): boolean[] {
+  return checkLinuxLocks(pairs, procRoot, linuxLocks(procRoot));
+}
+
+function checkLinuxLocks(
+  pairs: Hold[],
+  procRoot: string,
+  locks: Map<string, LinuxLock>,
+): boolean[] {
+  const fdsOf = new Map<number, Map<string, string[]> | null>();
   const openBy = (pid: number) => {
-    let map = fdsOf.get(pid);
-    if (map) return map;
-    map = new Map();
+    const cached = fdsOf.get(pid);
+    if (cached !== undefined) return cached;
+    const fds = linuxFds(procRoot, pid);
+    if (!fds) {
+      fdsOf.set(pid, null);
+      return null;
+    }
+    const map = new Map<string, string[]>();
     const dir = join(procRoot, String(pid), "fd");
-    try {
-      for (const fd of readdirSync(dir))
-        try {
-          const f = statSync(join(dir, fd), { bigint: true });
-          const k = `${f.dev}:${f.ino}`;
-          const list = map.get(k) ?? [];
-          list.push(fd);
-          map.set(k, list);
-        } catch {}
-    } catch {}
+    for (const fd of fds)
+      try {
+        const f = statSync(join(dir, fd), { bigint: true });
+        const k = `${f.dev}:${f.ino}`;
+        const list = map.get(k) ?? [];
+        list.push(fd);
+        map.set(k, list);
+      } catch {}
     fdsOf.set(pid, map);
     return map;
   };
   return pairs.map(({ pid, file }) => {
     try {
       const st = statSync(file, { bigint: true });
-      const { major, minor } = devParts(st.dev);
-      const owners = locks.get(`${major}:${minor}:${st.ino}`);
-      if (!owners) return false;
-      const fds = openBy(pid).get(`${st.dev}:${st.ino}`);
-      if (!fds || fds.length === 0) return false;
-      if (owners.has(pid)) return true;
+      const lock = locks.get(linuxFileKey(st));
+      if (!lock) return false;
+      const open = openBy(pid);
+      if (!open) return lock.writer === pid && protectedCodex(procRoot, pid);
+      const fds = open.get(`${st.dev}:${st.ino}`);
+      if (!fds?.length) return false;
+      if (lock.owners.has(pid)) return true;
       return fds.some((fd) => fdHoldsLock(procRoot, pid, fd, st));
     } catch {
       return false;
@@ -2127,11 +2177,7 @@ export function holdingLinux(pairs: Hold[], procRoot = "/proc"): boolean[] {
   });
 }
 
-/**
- * Linux, no lsof (#2079): every pid with one of `files` open that also holds
- * its lock (the same /proc/locks check admission uses), by file path. An open
- * file without a lock is not a holder. undefined when /proc cannot be read.
- */
+/** Discover holders without lsof, including inherited locks (#2158). */
 export function lockHoldersLinux(
   files: string[],
   procRoot = "/proc",
@@ -2153,14 +2199,14 @@ export function lockHoldersLinux(
     } catch {}
   }
   const pairs: Hold[] = [];
+  const denied = new Set<number>();
   for (const pid of pids) {
-    const dir = join(procRoot, String(pid), "fd");
-    let fds: string[];
-    try {
-      fds = readdirSync(dir);
-    } catch {
+    const fds = linuxFds(procRoot, pid);
+    if (!fds) {
+      denied.add(pid);
       continue;
     }
+    const dir = join(procRoot, String(pid), "fd");
     const seen = new Set<string>();
     for (const fd of fds)
       try {
@@ -2173,7 +2219,19 @@ export function lockHoldersLinux(
           }
       } catch {}
   }
-  const locked = holdingLinux(pairs, procRoot);
+  // Take the kernel snapshot *after* the fd walk. A denied directory adds
+  // only the exact writer as a candidate, subject to the same checks as a hello.
+  const locks = linuxLocks(procRoot);
+  if (denied.size) {
+    for (const file of files) {
+      try {
+        const st = statSync(file, { bigint: true });
+        const pid = locks.get(linuxFileKey(st))?.writer;
+        if (pid && denied.has(pid)) pairs.push({ pid, file });
+      } catch {}
+    }
+  }
+  const locked = checkLinuxLocks(pairs, procRoot, locks);
   const out = new Map<string, number[]>(files.map((f) => [f, []]));
   pairs.forEach((p, i) => {
     if (locked[i]) out.get(p.file)?.push(p.pid);
@@ -2196,8 +2254,7 @@ function fdHoldsLock(
   st: { dev: bigint; ino: bigint },
 ): boolean {
   try {
-    const { major, minor } = devParts(st.dev);
-    const want = `${major}:${minor}:${st.ino}`;
+    const want = linuxFileKey(st);
     return readFileSync(join(procRoot, String(pid), "fdinfo", fd), "utf8")
       .split("\n")
       .some((l) => {

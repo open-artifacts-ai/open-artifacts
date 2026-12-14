@@ -6,6 +6,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import {
   appendFileSync,
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -32,6 +33,7 @@ import {
   darwinWriters,
   devParts,
   holdingFiles,
+  holdingLinux,
   holdsFileLinux,
   type Proc,
   parseLsofLockedHolders,
@@ -1039,6 +1041,82 @@ describe("codex attestation (C26c)", () => {
       new Set(),
     );
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "admits and discovers a Linux Codex writer with a protected fd directory (#4753)",
+    () => {
+      const namespace = "mcp__open_artifacts";
+      const { home, lock } = codexHome({
+        rollout: meta() + call("call_1", namespace),
+      });
+      const proc = mkdtempSync(join(tmpdir(), "ob-proc-"));
+      const fd = join(proc, "100", "fd");
+      mkdirSync(fd, { recursive: true });
+      writeFileSync(join(proc, "100", "comm"), "codex\n");
+      const st = statSync(lock, { bigint: true });
+      const { major, minor } = devParts(st.dev);
+      const key = `${major.toString(16)}:${minor.toString(16)}:${st.ino}`;
+      const writer = `1: FLOCK  ADVISORY  WRITE 100 ${key} 0 EOF\n`;
+      const locks = join(proc, "locks");
+      const check = () =>
+        codexAttestor({
+          home,
+          platform: "linux",
+          procRoot: proc,
+          procs: fakeProcs().procs,
+          namespaces: () => [namespace],
+          holding: (pairs) => holdingLinux(pairs, proc),
+        });
+      writeFileSync(locks, writer);
+      chmodSync(fd, 0);
+      try {
+        // A first hello must prove the writer without a cached discovery.
+        const first = check();
+        expect(first.attestNow(codexHello())).toEqual({
+          ok: true,
+          linkOnly: true,
+          cwd: CWD,
+          pid: 100,
+        });
+        expect(first.attestNow(codexHello()).ok).toBe(false);
+        const a = check();
+        expect(a.heldLocks([THREAD])).toEqual(new Set([THREAD]));
+        const live = [{ thread: THREAD, pid: 100, start: START, cwd: CWD }];
+        expect(a.discover(new Set())).toEqual(live);
+        expect(a.sweep(live, true)).toEqual(new Set([THREAD]));
+        for (const row of [
+          writer.replace(" 100 ", " 101 "),
+          writer.replace(key, `${key}0`),
+          writer.replace("WRITE", "READ"),
+          writer.replace("FLOCK", "OFDLCK"),
+          writer.replace("FLOCK", "POSIX"),
+          writer.replace("FLOCK", "LEASE"),
+          writer.replace("1:", "1: ->"),
+          writer.replace("0 EOF", "0 1"),
+          "",
+        ]) {
+          writeFileSync(locks, row);
+          expect(check().attestNow(codexHello())).toEqual({
+            ok: false,
+            reason: CODEX_REFUSALS.notLoaded,
+          });
+          expect(check().discover(new Set())).toEqual([]);
+          expect(a.sweep(live, true)).toEqual(new Set());
+        }
+        writeFileSync(locks, writer);
+        writeFileSync(join(proc, "100", "comm"), "node\n");
+        expect(holdsFileLinux(100, lock, proc)).toBe(false);
+        expect(check().discover(new Set())).toEqual([]);
+        writeFileSync(join(proc, "100", "comm"), "codex\n");
+      } finally {
+        chmodSync(fd, 0o700);
+      }
+      // A readable, empty fd directory contradicts the owner row.
+      writeFileSync(locks, writer);
+      expect(holdsFileLinux(100, lock, proc)).toBe(false);
+      expect(check().discover(new Set())).toEqual([]);
+    },
+  );
 
   it("reads a Linux holder from /proc/locks by device, inode, and owner PID, and rejects wrong lock-owner PID", async () => {
     const { lock } = codexHome();
