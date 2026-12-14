@@ -663,11 +663,18 @@ async function clientRequest(url: string, client: string, account?: string) {
     }),
   });
 }
-async function openSetup(win: Page) {
+async function openSetup(win: Page, app?: ElectronApplication) {
   await expect(win.locator(".oa-tab-home").first()).toBeVisible();
-  await win.keyboard.press(
-    process.platform === "darwin" ? "Meta+k" : "Control+k",
-  );
+  // After a renderer reload macOS can still be transferring keyboard focus
+  // to the workspace. Use the same command via File > Quick Open there.
+  if (app)
+    await app.evaluate(({ Menu }) =>
+      Menu.getApplicationMenu()?.getMenuItemById("oa-quick-open")?.click(),
+    );
+  else
+    await win.keyboard.press(
+      process.platform === "darwin" ? "Meta+k" : "Control+k",
+    );
   await win
     .getByRole("option", { name: "1-Click Connect Setup" })
     .first()
@@ -3515,7 +3522,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       }
       await clientRequest(url, "cursor");
       await win.reload();
-      await openSetup(win);
+      await openSetup(win, app);
       await expect(cursorRow.getByText(/Finish signing in/)).toBeVisible();
       await expect(count).toHaveText("2 AI apps detected");
       expect(readUrl()).toBe(url);

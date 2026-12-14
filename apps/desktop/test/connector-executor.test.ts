@@ -67,9 +67,9 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     "preserves a connection changed after the scan or confirmation (%j)",
     async (entry) => {
       const homeDir = makeTempDir();
-      const opts = {
+      const opts: DetectConnectorsOptions = {
         env: { homeDir },
-        platform: "darwin" as const,
+        platform: process.platform === "win32" ? "win32" : "darwin",
         mcpUrl: "https://team.example/mcp",
       };
       const file = join(homeDir, ".cursor", "mcp.json");

@@ -72,7 +72,27 @@ async function printPage(wc: Contents, valid: () => boolean) {
   // be stale during print, so match the sheet and iframe to the unscaled
   // canvas and disable its transform only in print media.
   const canvas = "#os-frame.os-frame[data-osd-canvas]";
-  const size = await frame.executeJavaScript(`(()=>{
+  // The viewer marks the iframe painted on hello, before the renderer
+  // fetches the Markdown. Measure only after the same ready signal used by
+  // server PDF export, or the first save can end at the viewport bottom.
+  const size = await frame.executeJavaScript(`(async ()=>{
+    const format = document.querySelector('meta[name="oa-format"]')?.content;
+    const root = document.documentElement;
+    if (["markdown","code","image","pdf"].includes(format) && !root.hasAttribute("data-oa-rendered")) {
+      await new Promise((resolve, reject) => {
+        const observer = new MutationObserver(() => {
+          if (!root.hasAttribute("data-oa-rendered")) return;
+          observer.disconnect();
+          clearTimeout(deadline);
+          resolve();
+        });
+        const deadline = setTimeout(() => {
+          observer.disconnect();
+          reject(new Error("Artifact did not finish rendering"));
+        }, 12000);
+        observer.observe(root, { attributes: true, attributeFilter: ["data-oa-rendered"] });
+      });
+    }
     const deck = document.querySelector("${canvas}");
     if (deck?.querySelector(":scope > .os-page:not([hidden])"))
       return [deck.offsetWidth, deck.offsetHeight, true];
