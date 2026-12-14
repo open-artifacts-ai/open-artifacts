@@ -195,6 +195,14 @@ export async function pageCommand(
       );
       return;
     }
+    case "settings-scope":
+      if (
+        !(await wc.executeJavaScript?.(
+          `!window.dispatchEvent(new CustomEvent("oa-settings",{cancelable:true,detail:${JSON.stringify(query)}}))`,
+        ))
+      )
+        throw new Error();
+      return;
     case "sidebar":
       await wc.executeJavaScript?.(
         "document.querySelector('[data-sidebar=\"trigger\"]')?.click()",

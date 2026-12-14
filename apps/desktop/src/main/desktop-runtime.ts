@@ -2029,7 +2029,31 @@ export function createDesktopRuntime(
       settings: async (action) => {
         const origin = signedInOrigin();
         if (!origin) throw new Error("Sign in to open settings");
-        if (action !== "restart") return opts.settings?.(action);
+        if (
+          action === "profile" ||
+          action === "members" ||
+          action === "return"
+        ) {
+          const tab = activeTab();
+          const view = tab && viewsByTabId.get(tab.id);
+          if (
+            view?.workspaceContents &&
+            isWorkspace(view.workspaceContents) &&
+            view.command
+          ) {
+            try {
+              await view.command("settings-scope", action);
+              return;
+            } catch {
+              /* A workspace running an older dashboard has no listener. */
+            }
+          }
+          if (action !== "return")
+            openWorkspaceTab(origin + "/settings/" + action);
+          return;
+        }
+        if (action !== "restart" && action !== "recheck")
+          return opts.settings?.(action);
         const bus = opts.busSupervisor;
         if (!bus) throw new Error("Bus unavailable");
         const generation = signInGeneration;
@@ -2040,6 +2064,16 @@ export function createDesktopRuntime(
           origin !== signedInOrigin()
         )
           throw new Error("Session changed");
+        await bus.recheck?.();
+        const { state } = bus.getStatus();
+        if (
+          action === "recheck" ||
+          state === "running" ||
+          state === "starting" ||
+          generation !== signInGeneration ||
+          origin !== signedInOrigin()
+        )
+          return;
         await bus.stop();
         if (generation === signInGeneration && origin === signedInOrigin())
           bus.start(origin, undefined, saved.machineId);

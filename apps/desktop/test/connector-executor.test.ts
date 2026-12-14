@@ -60,6 +60,36 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     return dir;
   }
 
+  it.each([
+    { url: "https://another.example/mcp" },
+    { command: "custom", args: ["--keep"] },
+  ])(
+    "preserves a connection changed after the scan or confirmation (%j)",
+    async (entry) => {
+      const homeDir = makeTempDir();
+      const opts = {
+        env: { homeDir },
+        platform: "darwin" as const,
+        mcpUrl: "https://team.example/mcp",
+      };
+      const file = join(homeDir, ".cursor", "mcp.json");
+      mkdirSync(dirname(file));
+      const bytes = JSON.stringify({ mcpServers: { "open-artifacts": entry } });
+      writeFileSync(file, bytes);
+      expect(
+        (
+          await connectConnector("cursor", {
+            ...opts,
+            entry: { url: opts.mcpUrl },
+            onlyIfAbsent: true,
+          })
+        ).ok,
+      ).toBe(false);
+      expect((await disconnectConnector("cursor", opts, opts)).ok).toBe(false);
+      expect(readFileSync(file, "utf8")).toBe(bytes);
+    },
+  );
+
   it("merges Codex TOML configs preserving unrelated tables and sibling mcp_servers, rejecting corrupt TOML & secrets", () => {
     const existing = [
       "# User Codex settings",

@@ -589,7 +589,11 @@ function makeBridge(opts: {
     },
     app: {
       quit: vi.fn().mockResolvedValue({ action: "proceed" }),
-      status: vi.fn().mockResolvedValue({ offline: false, liveAgentCount: 0 }),
+      status: vi.fn().mockResolvedValue({
+        offline: false,
+        liveAgentCount: 0,
+        busStatus: { state: "running", hubConnected: true },
+      }),
       checkUpdates: vi.fn().mockResolvedValue({ status: "idle" }),
       restartToUpdate: vi.fn().mockResolvedValue({ ok: true }),
     },

@@ -245,6 +245,7 @@ export interface WorkspaceBus {
   start(origin: string, machine?: Machine, ownedId?: string): void;
   stop(forget?: boolean): void | Promise<void>;
   getStatus(): BusSupervisorStatus & { hubConnected?: boolean };
+  recheck?(): Promise<void>;
   subscribe?(notify: () => void): void;
   shouldEnroll?(): boolean;
   primaryOrigin?(): string | undefined;
@@ -261,6 +262,7 @@ export function createWorkspaceBus(
   let generation = 0;
   let attached: { origin: string; reply: Reply } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let probeNow: (() => Promise<void>) | undefined;
   let notify = () => {};
   let owner: { origin: string; id: string } | undefined;
   let stopping: Promise<void> | undefined;
@@ -288,6 +290,7 @@ export function createWorkspaceBus(
   }
   function stop(forget = false) {
     generation++;
+    probeNow = undefined;
     attached = undefined;
     clearTimeout(timer);
     const done = processBus.stop();
@@ -337,9 +340,11 @@ export function createWorkspaceBus(
       notify = fn;
     },
     getStatus: () => status,
+    recheck: async () => probeNow?.(),
     stop,
     start(origin, machine, ownedId) {
       const id = ++generation;
+      probeNow = undefined;
       clearTimeout(timer);
       set({ ...status, state: "starting", pid: null, hubConnected: false });
       let owned = false;
@@ -362,6 +367,19 @@ export function createWorkspaceBus(
         if (id === generation)
           set({ ...processBus.getStatus(), hubConnected: false });
       });
+      // A manual check shares the scheduled probe and its identity checks.
+      let pending: Promise<void> | undefined;
+      function poll() {
+        if (id !== generation) return Promise.resolve();
+        if (pending) return pending;
+        clearTimeout(timer);
+        pending = check()
+          .catch(unavailable)
+          .finally(() => {
+            pending = undefined;
+          });
+        return pending;
+      }
       async function check() {
         if (id !== generation) return;
         const before = processBus.getStatus();
@@ -397,7 +415,7 @@ export function createWorkspaceBus(
           set({ ...current, state: "starting", hubConnected: false });
         }
         timer = setTimeout(
-          () => void check().catch(unavailable),
+          () => void poll(),
           status.state === "running" ? 5000 : 500,
         );
         timer.unref();
@@ -409,7 +427,7 @@ export function createWorkspaceBus(
         // A shared daemon can briefly disappear during a CLI upgrade.
         // Re-probe it without signalling it or spawning a competing child.
         if (!owned && attached) {
-          timer = setTimeout(() => void check().catch(unavailable), 5000);
+          timer = setTimeout(() => void poll(), 5000);
           timer.unref();
         }
       }
@@ -441,7 +459,8 @@ export function createWorkspaceBus(
           owned = true;
           processBus.start(matches);
         }
-        await check();
+        probeNow = poll;
+        await poll();
       }
       void begin().catch(unavailable);
     },

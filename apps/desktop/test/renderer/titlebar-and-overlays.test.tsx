@@ -48,39 +48,48 @@ const SNAPSHOT_WITH_OVERFLOW: TabBarSnapshot = {
 };
 
 describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5a, #6)", () => {
-  it("keeps a single workspace action and bus warning when titlebar priorities change", () => {
-    const props = {
-      screen: "connectors",
-      os: "mac",
-      theme: "light",
-      tabSnapshot: SNAPSHOT_WITH_OVERFLOW,
-      busState: "offline",
-    } as const;
-    const { rerender } = render(<DesktopShell {...props} />);
-    expect(
-      screen.getByRole("button", { name: "Back to workspace" }),
-    ).toBeVisible();
-    expect(
-      screen.getByText("Helper offline").closest("header"),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Reconnecting to your workspace/)).toBeVisible();
-    rerender(
-      <DesktopShell
-        {...props}
-        updateState={{ status: "ready", version: "1.2.3", releaseNotes: [] }}
-      />,
-    );
-    expect(screen.getByText(/Update ready/)).toBeVisible();
-    expect(
-      screen.getByText("Helper offline").closest("section"),
-    ).toBeInTheDocument();
-    rerender(
-      <DesktopShell {...props} busState="error" folderStatuses={["paused"]} />,
-    );
-    expect(screen.getByText("1 paused")).toBeVisible();
-    expect(screen.getByText("Helper offline")).toBeVisible();
-    expect(screen.getByText(/Check this computer/)).toBeVisible();
-  });
+  it.each([
+    ["offline", "Checking helper", "Recheck"],
+    ["stopped", "Helper offline", "Start helper"],
+    ["error", "Couldn’t start the helper", "Retry"],
+    ["running", "Helper connected", null],
+    ["starting", "Starting helper", null],
+  ] as const)(
+    "shows %s helper status and keeps titlebar priorities",
+    (busState, heading, action) => {
+      const check = vi.fn();
+      const props = {
+        screen: "workspace",
+        os: "mac",
+        theme: "light",
+        tabSnapshot: SNAPSHOT_WITH_OVERFLOW,
+        busState,
+        onCheckHelper: check,
+      } as const;
+      const { rerender } = render(<DesktopShell {...props} />);
+      expect(screen.queryByTitle("Desktop Settings")).toBeNull();
+      fireEvent.click(screen.getByTitle("Desktop helper"));
+      expect(
+        screen.getByRole("dialog", { name: "Desktop helper" }),
+      ).toHaveTextContent(heading);
+      if (action) {
+        fireEvent.click(screen.getByRole("button", { name: action }));
+        expect(check).toHaveBeenCalledOnce();
+      } else
+        expect(screen.queryByText(/Start helper|Retry|Recheck/)).toBeNull();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      rerender(
+        <DesktopShell
+          {...props}
+          updateState={{ status: "ready", version: "1.2.3", releaseNotes: [] }}
+        />,
+      );
+      expect(screen.getByText(/Update ready/)).toBeVisible();
+      rerender(<DesktopShell {...props} folderStatuses={["paused"]} />);
+      expect(screen.getByText("1 paused")).toBeVisible();
+    },
+  );
   it.each([
     [5, 5, 0],
     [6, 6, 1],
@@ -147,7 +156,9 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
     expect(screen.getByRole("status")).toHaveTextContent("2 errors");
     rerender(<Titlebar {...props} folderStatuses={["error"]} offline />);
     expect(screen.getByText("Offline")).toBeVisible();
-    rerender(<Titlebar {...props} folderStatuses={["synced"]} />);
+    rerender(
+      <Titlebar {...props} busState="running" folderStatuses={["synced"]} />,
+    );
     expect(screen.getByText("Synced")).toBeVisible();
   });
 

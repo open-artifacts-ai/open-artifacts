@@ -111,130 +111,83 @@ describe("ConnectorsPanel (Edge States v11)", () => {
         configPath: null,
       },
     ];
-    const view = render(
-      <ConnectorsPanel {...props} connectors={items} busState="restarting" />,
-    );
-    for (const text of [
-      "Helper restarting…",
-      "✓ Connected",
-      "Not connected",
-      "~/.cursor/mcp.json",
-      "Needs attention",
-      "Switch workspace",
-      "Web & Remote MCP",
-    ])
-      expect(screen.getByText(text)).toBeVisible();
-    expect(screen.queryByText(/Not detected|skills|Add project/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
-    expect(onConnect.mock.calls).toEqual([["cursor"], ["vscode"]]);
-    fireEvent.click(
-      screen.getAllByRole("button", { name: "Disconnect" })[0] as HTMLElement,
-    );
+    const view = render(<ConnectorsPanel {...props} connectors={items} />);
+    const toggle = (name: string) => screen.getByRole("switch", { name });
+    expect(toggle("Cursor")).not.toBeChecked();
+    expect(toggle("Codex")).toBeChecked();
+    expect(toggle("VS Code")).toBeDisabled();
+    fireEvent.click(screen.getByText("Review connection"));
+    expect(screen.getByText(/We won’t replace/)).toBeVisible();
+    fireEvent.click(screen.getByText("Check again"));
+    expect(onConnect).toHaveBeenCalledWith("vscode", "retry");
+    expect(onConnect).not.toHaveBeenCalledWith("vscode");
+    fireEvent.click(toggle("Codex"));
+    expect(onDisconnect).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Cancel"));
+    fireEvent.click(toggle("Codex"));
+    fireEvent.click(screen.getByText("Turn off"));
     expect(onDisconnect).toHaveBeenCalledWith("codex");
-    fireEvent.click(
-      screen.getAllByRole("button", {
-        name: "Copy connection link",
-      })[1] as HTMLElement,
-    );
-    expect(copyConnector).toHaveBeenCalledWith("gemini");
-    fireEvent.click(screen.getByText(/Manual MCP/));
-    fireEvent.click(screen.getByRole("button", { name: "Copy MCP config" }));
-    expect(copyConnector).toHaveBeenLastCalledWith(undefined);
+    fireEvent.click(screen.getByText("Review repair"));
+    expect(onConnect).toHaveBeenCalledWith("claude-code", "review");
+    fireEvent.click(screen.getByText("Copy connection link"));
+    expect(copyConnector).toHaveBeenCalledWith("chatgpt");
     expect(await screen.findByText("Copied to clipboard")).toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: /Back to workspace/ }),
-    ).toBeNull();
+    const helper = vi.fn();
     view.rerender(
       <ConnectorsPanel
         {...props}
-        busState="starting"
+        onHelper={helper}
         connectors={[
-          { ...items[0], status: "connecting" },
-          { ...items[1], status: "disconnecting" },
+          { ...items[0], status: "stopped" },
+          items[1],
+          {
+            ...items[1],
+            id: "vscode",
+            displayName: "VS Code",
+            status: "stopped",
+          },
         ]}
       />,
     );
-    expect(screen.getByText("Helper starting…")).toBeVisible();
-    expect(screen.getByText("Adding settings")).toBeVisible();
-    expect(screen.getAllByText("Disconnecting…")).toHaveLength(2);
-    expect(
-      screen.queryByRole("button", { name: /^(Disco|Co)nnect$/ }),
-    ).toBeNull();
+    expect(screen.getAllByText("Setup paused")).toHaveLength(1);
+    expect(toggle("Codex")).toBeChecked();
+    expect(toggle("Cursor")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Review helper" }));
+    expect(helper).toHaveBeenCalledOnce();
     view.rerender(
       <ConnectorsPanel
         {...props}
-        busState="error"
-        connectors={[
-          ...items,
-          ...connectors.filter(
-            (c) => c.id === "antigravity" || c.id === "claude-desktop",
-          ),
-        ].map((c) => ({
-          ...c,
-          detected: false,
-          status: c.status === "remote_only" ? "remote_only" : "not_installed",
-        }))}
+        connectors={items.filter((c) => !c.detected)}
       />,
     );
-    expect(screen.getByText(/Helper offline/)).toBeVisible();
-    expect(screen.getByText(/No desktop AI apps/)).toBeVisible();
-    const summary = screen.getByText("Not detected (6)");
-    expect(summary.closest("details")).not.toHaveAttribute("open");
-    expect(screen.getByText("Download Cursor")).not.toBeVisible();
-    expect(screen.getByText("Web & Remote MCP")).toBeVisible();
-    expect(screen.getByText(/Manual MCP/)).toBeVisible();
-    fireEvent.click(summary);
-    expect(screen.getByText("Download Cursor")).toBeVisible();
+    expect(screen.getByText("No desktop AI apps found")).toBeVisible();
+    expect(screen.getByText("Web apps")).toBeVisible();
   });
 
-  it("renders restart-needed & setup-failed ResultNotes, manual snippet copy, retry failed, and Not detected accordion", () => {
-    const onConnect = vi.fn();
-    const onRedetect = vi.fn();
-    const onRetryAllFailed = vi.fn();
-    const onCopySnippet = vi.fn().mockResolvedValue(undefined);
-    const onRestartApp = vi.fn();
-    const onOpenDocs = vi.fn();
-
+  it("keeps local setup on while unverified, allows restart, update, manual copy and retry", async () => {
+    const onConnect = vi.fn(),
+      onRedetect = vi.fn(),
+      onRestartApp = vi.fn(),
+      onCopy = vi.fn().mockResolvedValue(undefined);
     render(
       <ConnectorsPanel
         theme="light"
-        connectors={connectors}
-        onConnect={onConnect}
-        onRedetect={onRedetect}
-        onCopy={onCopySnippet}
-        onRetryAllFailed={onRetryAllFailed}
-        onRestartApp={onRestartApp}
-        onOpenDocs={onOpenDocs}
+        {...{ connectors, onConnect, onRedetect, onRestartApp, onCopy }}
       />,
     );
-
-    expect(screen.getByText("Connect your AI apps")).toBeInTheDocument();
-    expect(screen.getByText("Settings added")).toBeInTheDocument();
-    expect(
-      screen.getByText(/Quit and reopen Claude Desktop & Code to finish setup/),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Setup failed")).toBeInTheDocument();
-    const errorCode = screen.getByRole("alert").querySelector("code");
-    expect(errorCode?.textContent).toBe("~/.cursor/mcp.json");
-    expect(
-      screen.getByText(/Not detected \(2\) · codex, Antigravity/),
-    ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    expect(screen.getByRole("switch", { name: /Claude/ })).toBeChecked();
+    expect(screen.getByText("Settings added")).toBeVisible();
+    expect(screen.queryByText("Connected")).toBeNull();
+    fireEvent.click(screen.getByText(/Restart Claude/));
     expect(onRestartApp).toHaveBeenCalledWith("claude-desktop");
-
-    fireEvent.click(
-      within(screen.getByRole("alert")).getByRole("button", {
-        name: "Copy MCP config",
-      }),
-    );
-    expect(onCopySnippet).toHaveBeenCalledWith("cursor");
-
-    fireEvent.click(screen.getByRole("button", { name: "Retry failed (1)" }));
-    expect(onRetryAllFailed).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByRole("button", { name: "Re-detect" }));
+    fireEvent.click(screen.getByText("Update settings"));
+    expect(onConnect).toHaveBeenCalledWith("vscode");
+    fireEvent.click(screen.getByText("Retry"));
+    expect(onConnect).toHaveBeenCalledWith("cursor");
+    fireEvent.click(screen.getByText("Copy config"));
+    expect(onCopy).toHaveBeenCalledWith("cursor");
+    await screen.findByText("Copied to clipboard");
+    fireEvent.click(screen.getByText("Re-detect"));
     expect(onRedetect).toHaveBeenCalledOnce();
   });
 });

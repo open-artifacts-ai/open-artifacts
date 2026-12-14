@@ -608,14 +608,14 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
         detected: true,
         status: configured.has("claude-desktop")
           ? "restart_needed"
-          : "not_installed",
+          : "installed",
       },
       {
         id: "cursor",
         displayName: "Cursor",
         configPath: "/Users/leo/.cursor/mcp.json",
         detected: true,
-        status: configured.has("cursor") ? "connected" : "not_installed",
+        status: configured.has("cursor") ? "connected" : "installed",
       },
     ]);
     const connect = vi.fn().mockImplementation(async (id: string) => {
@@ -698,42 +698,41 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     // Claude Desktop connects but needs a restart to load the tools.
     fireEvent.click(
-      screen.getAllByRole("button", { name: "Connect" })[0] as HTMLElement,
+      screen.getAllByRole("switch", { checked: false })[0] as HTMLElement,
     );
     await waitFor(() =>
       expect(screen.getByText("Settings added")).toBeInTheDocument(),
     );
     expect(connect).toHaveBeenCalledWith("claude-desktop");
-    expect(container.querySelector(".oa-ob-note.tip")).toHaveTextContent(
+    expect(container.querySelector(".sub .sub")).toHaveTextContent(
       "Quit and reopen Claude Desktop to finish setup.",
     );
 
     // Cursor's config cannot be written.
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(screen.getByText("Failed")).toBeInTheDocument());
-    expect(container.querySelector(".oa-ob-note.err")).toHaveTextContent(
+    fireEvent.click(screen.getByRole("switch", { name: "Cursor" }));
+    await waitFor(() =>
+      expect(screen.getByText("Couldn’t connect")).toBeInTheDocument(),
+    );
+    expect(container.querySelector("[role=alert]")).toHaveTextContent(
       "Could not write ~/.cursor/mcp.json (read-only).",
     );
     fireEvent.click(screen.getByRole("button", { name: "Copy config" }));
     expect(copyConnector).toHaveBeenCalledWith("cursor");
 
     // First Restart click: the app would not quit, so the row asks the person.
-    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Restart Claude Desktop" }),
+    );
     await waitFor(() =>
-      expect(container.querySelector(".oa-ob-note.tip")).toHaveTextContent(
-        "Couldn't restart automatically. Quit and reopen Claude Desktop to finish connecting.",
+      expect(container.querySelector(".sub .sub")).toHaveTextContent(
+        "We couldn’t reopen Claude Desktop. Open it yourself, then check again.",
       ),
     );
     expect(restartApp).toHaveBeenCalledWith("claude-desktop");
 
-    // A restart is not a verified MCP call.
-    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
-    await waitFor(() =>
-      expect(screen.queryByText(/Couldn't restart/)).toBeNull(),
-    );
-    expect(restartApp).toHaveBeenCalledTimes(2);
-    expect(screen.getByText("Settings added")).toBeVisible();
-    expect(screen.queryByText("✓ Connected")).toBeNull();
+    // A manual restart still needs a verified sign-in.
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(screen.queryByText("Connected")).toBeNull();
     unmount();
   });
 

@@ -326,7 +326,18 @@ function schemaForChannel(
       });
     case "app:settings":
       return z.strictObject({
-        action: z.enum(["read", "login", "logs", "install", "restart"]),
+        action: z.enum([
+          "read",
+          "login",
+          "logs",
+          "install",
+          "restart",
+          "recheck",
+          "tray",
+          "profile",
+          "members",
+          "return",
+        ]),
       });
     case "folders:thumbnail":
       return FolderIdPayload.extend({

@@ -849,6 +849,8 @@ export async function bootElectronDesktop(
   }
   mainWindow.webContents.on?.("before-input-event", onHistoryKey);
   let tray: ElectronTrayLike | null = null;
+  const trayPreference = join(userDataDir, "quit-on-close");
+  let keepRunning = !existsSync(trayPreference);
   let trayDestroyed = false;
   let trayHost: DesktopTrayHost | undefined;
   let popover: ReturnType<typeof createTrayWindow> | undefined;
@@ -1547,6 +1549,16 @@ export async function bootElectronDesktop(
       platform,
       homeDir,
       join(resourcesDir, busEntryRelPath),
+      (toggle) => {
+        if (!tray) return null;
+        if (toggle) {
+          if (keepRunning)
+            writeFileSync(trayPreference, "", { flag: "wx", mode: 0o600 });
+          else unlinkSync(trayPreference);
+          keepRunning = !keepRunning;
+        }
+        return keepRunning;
+      },
     ),
     notify: ({ title, body, open, snooze }) => {
       const Native = electron.Notification;
@@ -1730,7 +1742,8 @@ export async function bootElectronDesktop(
       );
     },
     disconnectConnectorFn: async (id) => {
-      const result = await disconnectConnector(id, connectorOptions());
+      const options = connectorOptions();
+      const result = await disconnectConnector(id, options, options);
       if (result.ok) {
         reviews.delete(id);
         backups.delete(id);
@@ -1773,6 +1786,12 @@ export async function bootElectronDesktop(
       }
       const item = detectConnectors(options).find((r) => r.id === id);
       if (item?.status === "connected") return fail("checked");
+      if (
+        !action &&
+        item?.status !== "installed" &&
+        item?.status !== "not_installed"
+      )
+        return fail("checked");
       if (action === "check") {
         if (
           (item?.attempt && !receipts.missing(origin, id, item.attempt)) ||
@@ -1819,6 +1838,7 @@ export async function bootElectronDesktop(
           await connectConnector(id, {
             ...options,
             entry,
+            onlyIfAbsent: !action,
             upgrade:
               action === "check"
                 ? { options, attempt, previous: item?.attempt }
@@ -1874,7 +1894,7 @@ export async function bootElectronDesktop(
   mainWindow.on("close", (e) => {
     if (quitting) return;
     (e as { preventDefault: () => void }).preventDefault();
-    if (tray) mainWindow.hide?.();
+    if (tray && keepRunning) mainWindow.hide?.();
     else void runtime.handleCloseAttempt();
   });
   app.on("before-quit", (e) => {

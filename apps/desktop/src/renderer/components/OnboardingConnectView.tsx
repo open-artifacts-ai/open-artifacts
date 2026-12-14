@@ -1,13 +1,17 @@
 import type { ConnectorId } from "@oa/desktop-core";
 import { displayConfigPath } from "../connector-outcomes.ts";
 import type { ConnectorItemState, DesktopOs, DesktopTheme } from "../types.ts";
-import { ConnectorMark } from "./ConnectorMark.tsx";
-import { connectorSetup, type OnSetup } from "./ConnectorSetup.tsx";
+import {
+  ConnectorSwitch,
+  type OnSetup,
+  SetupIssue,
+  type SwitchProps,
+} from "./ConnectorSetup.tsx";
 import { OaMark, UiIcon } from "./Icons.tsx";
-import { renderNoteWithCodePath } from "./NoteWithPath.tsx";
 import { SoloShell } from "./SoloShell.tsx";
 
-export interface OnboardingConnectViewProps {
+export interface OnboardingConnectViewProps
+  extends Pick<SwitchProps, "onDisconnect" | "onHelper" | "offline"> {
   os: DesktopOs;
   theme: DesktopTheme;
   workspaceHost: string;
@@ -100,6 +104,9 @@ export function OnboardingConnectView({
   localSyncEnabled,
   connectors,
   onConnect,
+  onDisconnect,
+  onHelper,
+  offline,
   onPickFolder,
   onImportFiles,
   onUseCustomServer,
@@ -112,7 +119,10 @@ export function OnboardingConnectView({
   onWindowMaximize,
   onWindowClose,
 }: OnboardingConnectViewProps) {
-  const detected = connectors.filter((c) => c.detected);
+  const detected = connectors.filter(
+    (c) => c.detected && c.status !== "remote_only",
+  );
+  const paused = !!offline || detected.some((c) => c.status === "stopped");
   if (detected.length === 0) {
     return (
       <SoloShell
@@ -253,111 +263,52 @@ export function OnboardingConnectView({
                 Connect your AI apps{localSyncEnabled && " & local folders"}
               </h1>
               <div style={{ fontSize: 12.5, color: "var(--oa-text-2)" }}>
-                Zero terminal commands. Works with any AI tool.
+                Turn on the apps you use with {workspaceHost}.
               </div>
             </div>
           </div>
-          {connectionPill(detected)}
+          {offline ? (
+            <span className="oa-pill">Offline</span>
+          ) : (
+            connectionPill(detected)
+          )}
         </div>
 
+        {paused && (
+          <SetupIssue
+            offline={offline}
+            onHelper={onHelper}
+            onRedetect={onRedetect}
+          />
+        )}
         <div className="oa-onboard-cols">
           <div className="oa-onboard-box">
-            <div className="oa-onboard-box-h">
-              {localSyncEnabled && "1. "}Detected AI apps &amp; editors (1-click
-              connect)
+            <div className="oa-onboard-box-h apps">
+              {localSyncEnabled && "1. "}On this computer
+              <button
+                type="button"
+                className="oa-btn sm ghost"
+                onClick={onRedetect}
+              >
+                Re-detect
+              </button>
             </div>
-            <div className="oa-ob-rows">
-              {detected.map((item) => {
-                const inert = item.id === "gemini";
-                const setup = connectorSetup(
-                  item,
-                  workspaceHost,
-                  onConnect,
-                  onRestartApp,
-                );
-                return (
-                  <div
-                    data-setup-row={item.id}
-                    tabIndex={-1}
-                    className={setup ? "oa-ob-row live" : "oa-ob-row"}
-                    key={item.id}
-                  >
-                    <div className="oa-ob-row-top">
-                      <span className="oa-ob-name">
-                        <ConnectorMark id={item.id} size={17} theme={theme} />
-                        <strong>{item.displayName}</strong>
-                        {item.status === "failed" && (
-                          <span className="oa-pill err">Failed</span>
-                        )}
-                        {item.status === "update_available" && (
-                          <span className="oa-pill acc">Update available</span>
-                        )}
-                      </span>
-                      {setup ? (
-                        setup.pill
-                      ) : item.status === "failed" ? (
-                        <button
-                          type="button"
-                          className="oa-btn accent sm"
-                          disabled={inert}
-                          onClick={() => {
-                            if (!inert) onConnect(item.id as ConnectorId);
-                          }}
-                        >
-                          Retry
-                        </button>
-                      ) : item.status === "update_available" ? (
-                        <button
-                          type="button"
-                          className="oa-btn sm"
-                          disabled={inert}
-                          onClick={() => {
-                            if (!inert) onConnect(item.id as ConnectorId);
-                          }}
-                        >
-                          Update
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className={`oa-btn sm${item.id === "claude-desktop" ? " accent" : ""}`}
-                          disabled={inert}
-                          onClick={() => {
-                            if (!inert) onConnect(item.id as ConnectorId);
-                          }}
-                        >
-                          {item.status === "needs_reconnect"
-                            ? "Reconnect"
-                            : "Connect"}
-                        </button>
-                      )}
-                    </div>
-                    {setup?.note}
-                    {item.status === "failed" && item.note && (
-                      <div className="oa-ob-note err" role="alert">
-                        <span>
-                          {renderNoteWithCodePath(item.note, item.configPath)}
-                        </span>
-                        {item.manualSnippet && !inert && (
-                          <button
-                            type="button"
-                            className="oa-btn sm"
-                            disabled={!onCopyManualSnippet}
-                            onClick={() =>
-                              onCopyManualSnippet?.(
-                                item.id as ConnectorId,
-                                item.manualSnippet as string,
-                              )
-                            }
-                          >
-                            Copy config
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+            <div className="oa-ob-rows dsetup">
+              {detected.map((item) => (
+                <ConnectorSwitch
+                  key={item.id}
+                  item={item}
+                  host={workspaceHost}
+                  theme={theme}
+                  paused={paused}
+                  offline={offline}
+                  onConnect={onConnect}
+                  onDisconnect={onDisconnect}
+                  onRedetect={onRedetect}
+                  onRestartApp={onRestartApp}
+                  onCopyManualSnippet={onCopyManualSnippet}
+                />
+              ))}
             </div>
           </div>
 

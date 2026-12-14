@@ -97,6 +97,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     const close = vi.fn();
     const focusWindow = vi.fn();
     const quitNow = vi.fn();
+    const recheck = vi.fn(async () => {});
     const busStart = vi.fn();
     const busStop = vi.fn();
     let trayMenuUpdated = 0;
@@ -189,6 +190,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         },
       },
       busSupervisor: {
+        recheck,
         start: busStart,
         stop: busStop,
         getStatus: () => ({
@@ -275,6 +277,13 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         undefined,
       );
       expect(JSON.stringify(authStatus)).not.toContain("tok_live_secret");
+      // A stale Retry must not stop a helper that is already running.
+      await ipcHandlers.get("app:settings")?.(VALID_EVENT, {
+        action: "restart",
+      });
+      expect(recheck).toHaveBeenCalledOnce();
+      expect(busStop).not.toHaveBeenCalled();
+      expect(busStart).toHaveBeenCalledOnce();
 
       // Pick & scan local folder via @oa/local-sync: counts memo.md and flags .env.local as skipped.
       const picked = (await ipcHandlers.get("folders:pick-and-add")?.(

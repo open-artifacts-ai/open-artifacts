@@ -50,7 +50,17 @@ export interface EncryptedTokenStore {
   delete(key: string): void;
 }
 
-export type SettingsAction = "read" | "login" | "logs" | "install" | "restart";
+export type SettingsAction =
+  | "read"
+  | "login"
+  | "logs"
+  | "install"
+  | "restart"
+  | "recheck"
+  | "tray"
+  | "profile"
+  | "members"
+  | "return";
 export interface DesktopIpcHandlers {
   readonly tabs: {
     list(): unknown;

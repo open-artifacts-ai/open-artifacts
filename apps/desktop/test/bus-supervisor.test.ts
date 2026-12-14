@@ -50,7 +50,7 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     tempDirs.push(dir);
     const resourcesDir = join(dir, "resources");
     const runtimeDir = join(resourcesDir, "runtime");
-    mkdirSync(runtimeDir, { recursive: true });
+    mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
     writeFileSync(join(runtimeDir, "oa-bus.mjs"), "// stub\n");
     return { resourcesDir, entryRelPath: "runtime/oa-bus.mjs" };
   }
@@ -108,6 +108,16 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
       expect(await start()).toBe("running");
       expect(bus.getStatus()).toMatchObject({ pid: 89, hubConnected: true });
       expect(JSON.stringify(bus.getStatus())).not.toContain("oa_machine");
+      await vi.advanceTimersByTimeAsync(0);
+      inspect.mockResolvedValueOnce({ ...reply, hub: "disconnected" });
+      await Promise.all([bus.recheck?.(), bus.recheck?.()]);
+      expect(bus.getStatus()).toMatchObject({
+        state: "running",
+        hubConnected: false,
+      });
+      await bus.recheck?.();
+      expect(bus.getStatus().hubConnected).toBe(true);
+      expect(supervisor.stop).not.toHaveBeenCalled();
       await bus.stop(true);
       expect(readFileSync(path, "utf8")).toBe(JSON.stringify(legacy));
       expect(await start()).toBe("running");

@@ -91,6 +91,7 @@ import { NotPublic } from "../pages/NotPublic";
 import { PaletteHost } from "../palette/CommandPalette";
 import { usePaletteCreateHost } from "../palette/usePaletteCreateHost";
 import { useDeparted } from "../settings/departed";
+import { SettingsReturn } from "../settings/SettingsReturn";
 import { MEASURE } from "../settings/ui";
 import { useIncoming } from "../sharing/useIncoming";
 import { useUploadSpace } from "../spaces/SpacePicker";
@@ -159,7 +160,9 @@ export function AppLayout() {
     <>
       <DesktopWorkspaceProvider>
         <Handoff>
-          <Layout />
+          <SettingsReturn>
+            <Layout />
+          </SettingsReturn>
         </Handoff>
       </DesktopWorkspaceProvider>
       <Toaster />
@@ -611,17 +614,24 @@ function ContentScrollReset({ path }: { path: string }) {
 const useGo = () => {
   const navigate = useNavigate();
   const { setOpenMobile } = useSidebar();
-  return (e: MouseEvent, to: string) => {
+  return (e: MouseEvent, to: string, open?: () => Promise<void>) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
       return;
     e.preventDefault();
     setOpenMobile(false);
+    if (open) {
+      void open().catch(() =>
+        toast({ title: "Desktop action failed", tone: "danger" }),
+      );
+      return;
+    }
     void navigate({ to });
   };
 };
 
 function Link({
   to,
+  open,
   active,
   icon,
   label,
@@ -634,6 +644,7 @@ function Link({
   action,
 }: {
   to: string;
+  open?: () => Promise<void>;
   active: boolean;
   icon: ReactNode;
   label: string;
@@ -754,7 +765,7 @@ function Link({
           href={to}
           aria-current={active ? "page" : undefined}
           aria-label={attention ? `${label}${ATTENTION}` : undefined}
-          onClick={(e) => go(e, to)}
+          onClick={(e) => go(e, to, open)}
         >
           {icon}
           <span>{label}</span>
@@ -830,7 +841,11 @@ function Sidebar({
   const departed = useDeparted(me).people;
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
-  const { bridge: desktop } = useDesktopWorkspace();
+  const { bridge: desktop, sync: localSync } = useDesktopWorkspace();
+  const personalTree = foldersEnabled && !hasFeature(me, "spaces");
+  // SpaceSwitcher already owns the personal tree on hosted workspaces.
+  const spaceTree =
+    foldersEnabled && hasFeature(me, "spaces") && me?.personalSpaceId;
   const { isMobile, setOpenMobile } = useSidebar();
   const memoryEnabled = useFlag("memory.enabled");
   const memoryPending = useMemoryPendingCount(memoryEnabled);
@@ -935,17 +950,13 @@ function Sidebar({
                         count={me.inbox?.needsYou}
                       />
                     )}
-                    {desktop ? (
-                      <DesktopSidebar bridge={desktop} />
-                    ) : (
-                      canUseBus(me) && (
-                        <Link
-                          to="/agents"
-                          active={on("/agents")}
-                          icon={I.agents}
-                          label="Agents"
-                        />
-                      )
+                    {canUseBus(me) && (
+                      <Link
+                        to="/agents"
+                        active={on("/agents")}
+                        icon={I.agents}
+                        label="Agents"
+                      />
                     )}
                     {memoryEnabled && (
                       <Link
@@ -985,19 +996,24 @@ function Sidebar({
           </SidebarGroup>
         </nav>
         <SpaceSwitcher path={path} />
-        {foldersEnabled && me && !guest && !hasFeature(me, "spaces") && (
-          <nav aria-label="My Artifacts">
-            <SidebarGroup>
-              <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
-              <SidebarGroupContent>
-                <FolderTree
-                  activeFolderId={activeFolderId}
-                  ancestorIds={ancestorIds}
-                />
-              </SidebarGroupContent>
-            </SidebarGroup>
-          </nav>
-        )}
+        {me &&
+          !guest &&
+          (personalTree || (desktop && localSync && !spaceTree)) && (
+            <nav aria-label="My Artifacts">
+              <SidebarGroup>
+                <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
+                <SidebarGroupContent>
+                  {personalTree && (
+                    <FolderTree
+                      activeFolderId={activeFolderId}
+                      ancestorIds={ancestorIds}
+                    />
+                  )}
+                  <DesktopSidebar />
+                </SidebarGroupContent>
+              </SidebarGroup>
+            </nav>
+          )}
         {me && !guest && (
           <>
             <SidebarSeparator className="mx-2 my-1" />
@@ -1018,7 +1034,12 @@ function Sidebar({
                       label="Trash"
                     />
                     <Link
-                      to="/settings/members"
+                      to={
+                        sync || departed.length
+                          ? "/settings/members"
+                          : "/settings/profile"
+                      }
+                      open={desktop?.openDesktopSettings}
                       active={path.startsWith("/settings")}
                       icon={I.gear}
                       label="Settings"

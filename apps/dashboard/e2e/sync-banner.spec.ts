@@ -12,7 +12,7 @@ const STATES = [
 ] as const;
 const PAGES = [
   ["library", "/"],
-  ["settings", "/settings/profile"],
+  ["settings", "/settings/members"],
 ] as const;
 
 // One desktop run (backoff, library) and one phone run (a danger state, settings).

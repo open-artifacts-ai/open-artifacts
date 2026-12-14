@@ -398,6 +398,8 @@ export interface ConnectConnectorOptions {
    * takes no URL server fails without a write.
    */
   entry: Record<string, unknown>;
+  /** Initial setup must never replace a config added during registration. */
+  onlyIfAbsent?: boolean;
   // Check again may add a receipt marker, but never replace the transport.
   upgrade?: {
     options: DetectConnectorsOptions;
@@ -1562,6 +1564,7 @@ export function detectConnectors(
 export async function disconnectConnector(
   id: ConnectorId,
   opts: Pick<ConnectConnectorOptions, "platform" | "env">,
+  workspace?: DetectConnectorsOptions,
 ): Promise<ConnectConnectorResult> {
   const def = findConnectorDef(id);
   const configPath = resolveConnectorConfigPath(
@@ -1573,6 +1576,13 @@ export async function disconnectConnector(
     if (!configPath) throw new Error("Unsupported connector");
     checkParents(configPath, opts.env);
     const raw = readRegularConfigNoFollow(configPath);
+    if (raw !== null && workspace) {
+      const entry = parseServers(def, raw).servers[SERVER] as
+        | Record<string, unknown>
+        | undefined;
+      if (entry !== undefined && !matchingSetup(id, entry, workspace))
+        throw new Error("Config changed");
+    }
     const next = raw === null ? null : removeEntry(def, raw);
     if (next !== null && next !== raw)
       commitConfig(configPath, opts.env, raw, next);
@@ -1656,6 +1666,8 @@ export async function connectConnector(
       const current = parseServers(def, source).servers[serverName] as
         | Record<string, unknown>
         | undefined;
+      if (opts.onlyIfAbsent && current !== undefined)
+        throw new Error("Config changed");
       // Guard the bytes we actually merge, including edits made while a
       // receipt was being registered. Never replace a user's stdio command.
       if (opts.upgrade) {

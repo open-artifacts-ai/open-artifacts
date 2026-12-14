@@ -51,6 +51,8 @@ export type ConnectorUiStatus =
   | "remote_only";
 
 export interface ConnectorItemState {
+  /** Last scan, while a local action is in flight. */
+  readonly detectedStatus?: ConnectorUiStatus;
   readonly backup?: boolean;
   readonly id: ConnectorId | "gemini";
   readonly displayName: string;

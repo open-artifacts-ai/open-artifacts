@@ -26,7 +26,7 @@ void bootElectronDesktop(electron, {
     },
     stop() {},
     getStatus() {
-      const ready = starts >= 2 && process.env.TEST_READY === "1";
+      const ready = starts >= 3 && process.env.TEST_READY === "1";
       return {
         state: ready ? "running" : "error",
         pid: null,

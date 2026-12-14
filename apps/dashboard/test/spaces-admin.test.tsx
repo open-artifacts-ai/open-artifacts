@@ -105,7 +105,7 @@ it("an admin sees every shared space by name, never personal ones", async () => 
 });
 
 it("the Spaces tab shows for admins on a hosted instance", async () => {
-  mountHosted("/settings/profile");
+  mountHosted("/settings/members");
   expect(await screen.findByRole("link", { name: "Spaces" })).toHaveAttribute(
     "href",
     "/settings/spaces",
@@ -113,7 +113,7 @@ it("the Spaces tab shows for admins on a hosted instance", async () => {
 });
 
 it("the Spaces tab shows for a member who manages a space", async () => {
-  mountHosted("/settings/profile", true, asManager);
+  mountHosted("/settings/spaces", true, asManager);
   expect(await screen.findByRole("link", { name: "Spaces" })).toBeVisible();
 });
 

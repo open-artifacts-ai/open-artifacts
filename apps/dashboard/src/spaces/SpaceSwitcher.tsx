@@ -26,6 +26,7 @@ import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { type DropTargetInfo, useFolderDnd } from "../folders/FolderDndContext";
 import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
+import { DesktopSidebar } from "../layout/DesktopSidebar";
 import { isOrgAdmin } from "../settings/spaces/access";
 import { sharedSpaceName } from "./label";
 import {
@@ -366,6 +367,7 @@ export function SpaceSwitcher({ path }: { path: string }) {
                   ancestorIds={ancestorIds}
                 />
               </SidebarMenu>
+              <DesktopSidebar />
             </SidebarGroupContent>
           </SidebarGroup>
         </nav>

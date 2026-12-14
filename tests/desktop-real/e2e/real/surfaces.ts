@@ -185,22 +185,33 @@ export const SURFACES: readonly Surface[] = [
       if (variant.viewport === "390")
         await view.getByRole("button", { name: /^Toggle navigation/ }).click();
       const nav = view.getByRole("navigation", { name: "Primary" });
+      const tree = view.getByRole("navigation", { name: "My Artifacts" });
+      await tree.getByRole("button", { name: "Synced Folders" }).click();
+      await expect(tree.getByText("Manage folders")).toBeVisible();
+      await expect(nav.getByText("Sync a folder")).toHaveCount(0);
+      await expect(view.getByText("Desktop Settings")).toHaveCount(0);
+      await nav.getByRole("link", { name: "Agents" }).click();
+      await expect(view).toHaveURL(/\/agents/);
+      await view.getByRole("button", { name: "Connect AI apps" }).click();
       await expect(
-        nav.getByRole("button", { name: /^Synced Folders/ }),
+        desktop.chrome.getByRole("heading", { name: "Connected AI apps" }),
       ).toBeVisible();
-      await expect(
-        nav.getByRole("button", { name: "Sync a folder" }),
-      ).toBeVisible();
-      await nav.getByRole("button", { name: /^Agents/ }).click();
-      await expect(
-        desktop.chrome.getByRole("heading", {
-          name: "Connect your AI apps",
-          exact: true,
-        }),
-      ).toBeVisible();
-      await desktop.chrome
-        .getByRole("button", { name: "Back to workspace", exact: true })
+      await desktop.chrome.getByRole("button", { name: "← Workspace" }).click();
+      await expect(view).toHaveURL(/\/agents/);
+      if (variant.viewport === "390")
+        await view.getByRole("button", { name: /^Toggle navigation/ }).click();
+      await view.getByRole("link", { name: /^Settings/ }).click();
+      const groups = desktop.chrome.getByRole("navigation", {
+        name: "Settings groups",
+      });
+      await groups.getByRole("button", { name: "Account" }).click();
+      await expect(view).toHaveURL(/\/settings\/profile/);
+      await view
+        .getByRole("navigation", { name: "Settings groups" })
+        .getByRole("button", { name: "Desktop" })
         .click();
+      await desktop.chrome.getByRole("button", { name: "← Workspace" }).click();
+      await expect(view).toHaveURL(/\/agents/);
       await expect(
         desktop.chrome.locator("[data-oa-webview-slot]"),
       ).toBeAttached();

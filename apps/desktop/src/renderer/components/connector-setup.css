@@ -1,0 +1,273 @@
+.dsetup {
+  font: 400 13px / 1.46 var(--oa-font-sans);
+  min-width: 0;
+  max-width: 680px;
+  color: var(--oa-text);
+}
+.dsetup * {
+  box-sizing: border-box;
+}
+.dsetup h3 {
+  font-size: 15px;
+  font-weight: 640;
+  margin: 0;
+}
+.dsetup h4 {
+  font-size: 12px;
+  font-weight: 580;
+  margin: 16px 0 5px;
+  color: var(--oa-text-2);
+}
+.dsetup p {
+  margin: 3px 0 0;
+}
+.dsetup .sub,
+.dsetup small {
+  color: var(--oa-text-2);
+  font: 400 12px / 1.45 var(--oa-font-sans);
+  overflow-wrap: anywhere;
+}
+.dsetup .sub {
+  margin-top: 3px;
+}
+.dsetup strong {
+  font-weight: 600;
+}
+.dsetup .chunk,
+.dsetup .s-head,
+.dsetup .line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.dsetup .chunk:not(.connector),
+.dsetup .s-head,
+.dsetup .line {
+  flex-wrap: wrap;
+}
+.dsetup .chunk {
+  padding: 13px 15px;
+}
+.dsetup .logo {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.dsetup .s-head {
+  margin-bottom: 14px;
+}
+.dsetup .grow {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.dsetup .actions,
+.dsetup .sections {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.dsetup .sections {
+  margin: 0 0 19px;
+}
+.dsetup button {
+  cursor: pointer;
+  background: none;
+  color: inherit;
+  padding: 0;
+  border: 0;
+  text-align: left;
+  font: 550 12px var(--oa-font-sans);
+}
+.dsetup button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.dsetup .actions {
+  padding-inline: 3px;
+}
+.dsetup .box {
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface);
+  border-radius: 12px;
+  margin: 8px 0 12px;
+}
+.dsetup .box .chunk + .chunk {
+  border-top: 1px solid var(--oa-divider);
+}
+.dsetup .switch {
+  display: flex;
+  justify-content: flex-start;
+  background: var(--oa-border-strong);
+  align-items: center;
+  width: 38px;
+  height: 22px;
+  border-radius: 14px;
+  padding: 2px;
+  position: relative;
+}
+.dsetup .switch[aria-checked="true"] {
+  justify-content: flex-end;
+  background: var(--oa-accent);
+}
+.dsetup .switch:after {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  background: white;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px #0002;
+}
+.dsetup .switch:before {
+  content: "";
+  position: absolute;
+  inset: -11px -3px;
+}
+.dsetup .switch[aria-busy="true"] {
+  justify-content: center;
+}
+.dsetup .link {
+  color: var(--oa-accent-fg);
+  min-height: 23px;
+}
+.dsetup .btn,
+.dsetup .sections button {
+  background: var(--oa-surface);
+  border-radius: 7px;
+  min-height: 30px;
+  padding: 6px 10px;
+  border: 1px solid var(--oa-border);
+}
+.dsetup .sections button {
+  border-color: transparent;
+  background: transparent;
+  color: var(--oa-text-2);
+}
+.dsetup .sections button[aria-pressed="true"] {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+.dsetup .btn:hover,
+.dsetup .sections button:hover {
+  background: var(--oa-sunken);
+}
+.dsetup .btn.prime {
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+}
+.dsetup .signal {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.dsetup .up {
+  color: var(--oa-success);
+}
+.dsetup .danger,
+.dsetup .down {
+  color: var(--oa-danger);
+}
+.dsetup .confirmBar {
+  padding: 12px;
+  background: var(--oa-surface-2);
+  border-top: 1px solid var(--oa-divider);
+}
+.dsetup .confirmBar .actions {
+  padding: 0;
+  margin-top: 8px;
+}
+.dsetup .connector {
+  padding: 10px 12px;
+  min-height: 64px;
+  gap: 10px;
+}
+.dsetup .connector .actions {
+  flex: none;
+}
+.dsetup .connector .logo img {
+  max-width: 20px;
+}
+.dsetup button:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+.dsetup .loading {
+  display: block;
+  border-radius: 6px;
+  background: var(--oa-sunken);
+  height: 45px;
+  margin: 10px;
+}
+.oa-ob-rows.dsetup {
+  max-height: 450px;
+}
+.oa-titlebar .oa-tb-right > .oa-pill {
+  cursor: pointer;
+}
+.oa-solo-main .oa-win.onboard-wide {
+  min-height: 0;
+  height: 100vh;
+  flex: none;
+}
+.onboard-wide .oa-solo-stage {
+  min-height: 0;
+  overflow: auto;
+  align-items: safe center;
+  padding-block: 12px;
+}
+.onboard-wide .oa-solo-card {
+  flex: none;
+}
+.onboard-wide .oa-onboard-body {
+  overflow-wrap: anywhere;
+}
+.dsetup [data-setup-row]:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: -2px;
+}
+@media (max-width: 640px) {
+  .dsetup .chunk:not(.connector) > .grow {
+    flex-basis: 155px;
+  }
+  .dsetup .btn {
+    min-height: 38px;
+  }
+  .dsetup .connector {
+    padding-inline: 10px;
+  }
+  .oa-ob-rows.dsetup {
+    max-height: none;
+    overflow: visible;
+  }
+}
+.dsetup .up:before {
+  content: "✓";
+  margin-right: 4px;
+}
+.dsetup [data-setup-row] + [data-setup-row] {
+  border-top: 1px solid var(--oa-divider);
+}
+.dsetup fieldset.confirmBar {
+  margin: 0;
+  min-width: 0;
+  border: 0;
+  border-top: 1px solid var(--oa-divider);
+  overflow-wrap: anywhere;
+}
+.oa-onboard-body > .dsetup {
+  margin: -6px 0;
+}
+.oa-onboard-box-h.apps {
+  display: flex;
+  align-items: center;
+  padding: 5px 12px;
+}
+.oa-onboard-box-h.apps button {
+  margin-left: auto;
+  color: var(--oa-accent-fg);
+}

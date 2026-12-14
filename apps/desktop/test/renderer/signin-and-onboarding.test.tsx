@@ -230,7 +230,7 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
       configPath:
         "~/Library/Application Support/Claude/claude_desktop_config.json",
       detected: true,
-      status: "not_installed",
+      status: "installed",
     },
     {
       id: "antigravity",
@@ -246,7 +246,7 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
       subtitle: "Extension + workspace MCP",
       configPath: "~/Library/Application Support/Code/User/mcp.json",
       detected: true,
-      status: "not_installed",
+      status: "installed",
     },
   ];
 
@@ -275,17 +275,15 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     expect(
       screen.getByRole("heading", { name: "Connect your AI apps" }),
     ).toBeVisible();
-    expect(
-      screen.getByText("Detected AI apps & editors (1-click connect)"),
-    ).toBeVisible();
+    expect(screen.getByText("On this computer")).toBeVisible();
     expect(document.querySelectorAll(".oa-onboard-box")).toHaveLength(1);
     expect(screen.queryByText(/Choose|local folder|Private/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Switch workspace" }));
     expect(onUseCustomServer).toHaveBeenCalledOnce();
-    expect(screen.getByText("Needs attention")).toBeVisible();
-    expect(screen.getByText(/Nothing was changed/)).toBeVisible();
+    expect(screen.getByText("Can’t read this app’s settings")).toBeVisible();
+    expect(screen.getByText(/Nothing changed/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Review repair" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Re-detect" })).toBeVisible();
     expect(onRedetect).not.toHaveBeenCalled();
   });
 
@@ -318,7 +316,7 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("1 of 3 connected")).toBeInTheDocument();
 
-    const connectButtons = screen.getAllByRole("button", { name: "Connect" });
+    const connectButtons = screen.getAllByRole("switch", { checked: false });
     fireEvent.click(connectButtons[0] as HTMLElement);
     expect(onConnect).toHaveBeenCalledWith("claude-desktop");
 
@@ -447,9 +445,9 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
       "sm",
     );
     // Rows scroll inside the box so the footer stays in the window.
-    expect(container.querySelectorAll(".oa-ob-rows > .oa-ob-row")).toHaveLength(
-      3,
-    );
+    expect(
+      container.querySelectorAll(".oa-ob-rows > [data-setup-row]"),
+    ).toHaveLength(3);
   });
 
   it("words the count pill for every mix of states", () => {
@@ -499,19 +497,21 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
       { onConnect, onRestartApp, onCopyManualSnippet },
     );
 
-    const rows = container.querySelectorAll(".oa-ob-row");
+    const rows = container.querySelectorAll("[data-setup-row]");
     expect(rows).toHaveLength(4);
 
-    expect(rows[0]?.querySelector(".oa-ob-note.tip")).toHaveTextContent(
+    expect(rows[0]?.querySelector(".sub .sub")).toHaveTextContent(
       "Quit and reopen Claude Desktop & Code to finish setup.",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Restart Claude Desktop/ }),
+    );
     expect(onRestartApp).toHaveBeenCalledWith("claude-desktop");
 
-    expect(
-      rows[1]?.querySelector(".oa-ob-name .oa-pill.err"),
-    ).toHaveTextContent("Failed");
-    const failedNote = rows[1]?.querySelector(".oa-ob-note.err");
+    expect(rows[1]?.querySelector(".signal.down")).toHaveTextContent(
+      "Couldn’t connect",
+    );
+    const failedNote = rows[1]?.querySelector("[role=alert]");
     expect(failedNote).toHaveTextContent(
       "Could not write ~/.cursor/mcp.json (read-only).",
     );
@@ -529,10 +529,10 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     expect(rows[2]).toHaveTextContent("Connected");
     expect(rows[2]?.querySelector(".oa-ob-note")).toBeNull();
 
-    expect(rows[3]?.querySelector(".oa-pill.acc")).toHaveTextContent(
+    expect(rows[3]?.querySelector(".signal")).toHaveTextContent(
       "Update available",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update settings" }));
     expect(onConnect).toHaveBeenCalledWith("vscode");
   });
 
@@ -582,13 +582,12 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
         note: "Couldn't restart automatically. Quit and reopen Claude Desktop to finish connecting.",
       }),
     ]);
-    const note = container.querySelector(".oa-ob-note.tip");
+    const note = container.querySelector(".sub .sub");
     expect(note).toHaveTextContent(
-      "Couldn't restart automatically. Quit and reopen Claude Desktop to finish connecting.",
+      "We couldn’t reopen Claude Desktop & Code. Open it yourself, then check again.",
     );
     expect(note).not.toHaveTextContent("Restart needed:");
-    // No handler from the host: the button is there but cannot be pressed.
-    expect(screen.getByRole("button", { name: "Restart" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled();
   });
 
   it("switches workspace and imports from the second column and footer", () => {

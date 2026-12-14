@@ -6,7 +6,13 @@
 // test/bus.test.tsx, on this page's paths.
 import { type BusAgent, type Me, R } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { agentsLine, appsOf } from "../src/settings/agents/Apps";
@@ -322,6 +328,7 @@ describe("Settings › Agents is closed to anyone the bus pages are closed to", 
         (c) => c.path.startsWith("/api/v1/bus/") && c.path !== R.busMachines,
       ),
     ).toEqual([]);
+    cleanup();
     mount("/settings/profile");
     const tabs = await screen.findByRole("navigation", {
       name: "Settings sections",

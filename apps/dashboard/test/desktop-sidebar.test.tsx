@@ -89,7 +89,8 @@ it.each([true, false])(
 it("offers Agents alone with local sync off", async () => {
   window.oaDesktop = makeBridge().bridge;
   setup(true, false);
-  await screen.findByRole("button", { name: /Agents 3/ });
+  await screen.findByRole("link", { name: "Agents" });
+  expect(screen.queryByText("Synced Folders")).toBeNull();
   expect(screen.queryByText("Sync a folder")).toBeNull();
   await screen.findAllByText("Landing page");
   expect(screen.queryByText("Synced")).toBeNull();
@@ -102,21 +103,38 @@ it("handles delayed sign-in, every folder state, panel actions and live updates"
   act(() => {
     window.dispatchEvent(new Event("oa-desktop-ready"));
   });
-  fireEvent.click(await screen.findByRole("button", { name: /Agents 3/ }));
-  expect(bridge.openAgentsPanel).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole("button", { name: "Desktop Settings" }));
-  expect(bridge.openDesktopSettings).toHaveBeenCalledOnce();
-  expect(screen.queryByRole("link", { name: "Agents" })).toBeNull();
-  expect(screen.getByText("Synced Folders (4)")).toBeVisible();
+  const folders = await screen.findByRole("button", { name: "Synced Folders" });
+  expect(folders.closest("nav")).toHaveAttribute("aria-label", "My Artifacts");
+  expect(screen.queryByText("Desktop Settings")).toBeNull();
+  expect(screen.queryByText("Sync a folder")).toBeNull();
+  fireEvent.click(folders);
   for (const chip of ["14", "Paused", "Error", "Offline"])
     expect(screen.getByText(chip)).toBeVisible();
   fireEvent.click(screen.getByTitle(state.folders[1].name));
   expect(bridge.openSyncedFolders).toHaveBeenCalledWith("b");
-  fireEvent.click(screen.getByText("Sync a folder"));
-  expect(bridge.pickAndAddFolder).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByText("Manage folders"));
+  expect(bridge.openSyncedFolders).toHaveBeenLastCalledWith(undefined);
   act(() => update({ ...state, folders: [], liveAgentCount: 0 }));
-  expect(screen.getByText("Synced Folders (0)")).toBeVisible();
-  expect(screen.getByRole("button", { name: /Agents 0/ })).toBeVisible();
+  expect(screen.queryByTitle(state.folders[1].name)).toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: "Agents" }));
+  const connect = await screen.findByRole("button", {
+    name: "Connect AI apps",
+  });
+  expect(bridge.openAgentsPanel).not.toHaveBeenCalled();
+  fireEvent.click(connect);
+  expect(bridge.openAgentsPanel).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+  expect(bridge.openDesktopSettings).toHaveBeenCalledOnce();
+  act(() => {
+    window.dispatchEvent(new CustomEvent("oa-settings", { detail: "profile" }));
+  });
+  const desktop = await screen.findByRole("button", { name: "Desktop" });
+  expect(screen.getByRole("link", { name: "Account" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  fireEvent.click(desktop);
+  expect(bridge.openDesktopSettings).toHaveBeenCalledTimes(2);
 });
 
 const statuses = [

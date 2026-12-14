@@ -232,7 +232,7 @@ it("shows on Settings pages, inside the settings measure", async () => {
 });
 
 it("the dot sits on Settings and the Directory tab while unhealthy", async () => {
-  mountHosted("/settings/profile", { unhealthy: true });
+  mountHosted("/settings/members", { unhealthy: true });
   expect(
     await screen.findByRole("link", { name: "Settings, needs attention" }),
   ).toHaveAttribute("href", "/settings/members");
@@ -295,7 +295,7 @@ it("a held sweep lights the dot but never raises the banner", async () => {
 });
 
 it("healthy with nothing held: no banner, no dot", async () => {
-  mountHosted("/settings/profile", true, dir({ heldSweeps: 0 }));
+  mountHosted("/settings/members", true, dir({ heldSweeps: 0 }));
   const tabs = await screen.findByRole("navigation", {
     name: "Settings sections",
   });
@@ -331,7 +331,7 @@ it("members see no banner, no dot and no Directory tab", async () => {
 });
 
 it("self-hosted: no banner, no dot, no Directory tab", async () => {
-  mount("/settings/profile");
+  mount("/settings/members");
   const tabs = await screen.findByRole("navigation", {
     name: "Settings sections",
   });
@@ -346,7 +346,7 @@ it("self-hosted: no banner, no dot, no Directory tab", async () => {
 
 it("usage_off hides Usage and never requests it", async () => {
   const seen = calls("GET");
-  mountHosted("/settings/profile");
+  mountHosted("/settings/members");
   await screen.findByRole("navigation", { name: "Settings sections" });
   await screen.findByRole("link", { name: /^Settings/ });
   expect(screen.queryByRole("link", { name: "Usage" })).toBeNull();

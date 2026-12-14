@@ -1,5 +1,4 @@
 import type {
-  ConnectorDocsId,
   ConnectorId,
   DesktopAuthIssue,
   DesktopLoadError,
@@ -398,12 +397,19 @@ function parseUpdateState(raw: unknown): UpdateBannerState {
   return { status: "idle" };
 }
 
+function clearPaused(outcomes: ConnectorOutcomes) {
+  if (!Object.values(outcomes).some((o) => o.status === "stopped"))
+    return outcomes;
+  return Object.fromEntries(
+    Object.entries(outcomes).filter(([, o]) => o.status !== "stopped"),
+  );
+}
 function readBusStatus(raw: unknown): BusState | undefined {
   if (!raw || typeof raw !== "object") return;
   const value = raw as Record<string, unknown>;
   switch (value.state) {
     case "running":
-      return value.hubConnected === false ? "offline" : "running";
+      return value.hubConnected === true ? "running" : "offline";
     case "starting":
       return value.restarts ? "restarting" : "starting";
     case "error":
@@ -449,6 +455,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [os] = useState<DesktopOs>(detectOs);
   const [nativeChrome] = useState(() => detectNativeChrome(os));
   const [theme, setTheme] = useState<DesktopTheme>(detectTheme);
+  const [requestedSection, setRequestedSection] = useState<
+    "apps" | "folders" | "advanced"
+  >();
   const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
   const [importState, setImportState] = useState<ImportState | null>(null);
   const [command, setCommand] = useState("");
@@ -488,6 +497,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     {},
   );
   const acceptDetection = useCallback((raw: unknown) => {
+    if (!Array.isArray(raw)) return;
     const detected = parseConnectors(raw);
     setConnectors(detected);
     setConnectorOutcomes((previous) => reconcileRepairs(detected, previous));
@@ -611,6 +621,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setFolders(parseFolders(foldersRaw));
 
         setBusState(appStatus.busState);
+        if (appStatus.busState === "running") setConnectorOutcomes(clearPaused);
         if (appStatus.offline !== undefined) setOffline(appStatus.offline);
         if (appStatus.liveAgentCount !== undefined) {
           setLiveAgentCount(appStatus.liveAgentCount);
@@ -717,7 +728,17 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
               ? payload.folderId
               : undefined,
           );
-          setScreen(payload.screen);
+          const manage =
+            payload.screen === "folder" &&
+            !("folderId" in payload && payload.folderId);
+          setRequestedSection(
+            manage
+              ? "folders"
+              : payload.screen === "connectors"
+                ? "apps"
+                : undefined,
+          );
+          setScreen(manage ? "settings" : payload.screen);
         }
       }
       void refreshState();
@@ -952,6 +973,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         return;
       }
       if (id === "nav:settings") {
+        setRequestedSection(undefined);
         setScreen("settings");
         return;
       }
@@ -960,6 +982,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         return;
       }
       if (id === "nav:connectors") {
+        setRequestedSection("apps");
         setScreen("connectors");
         return;
       }
@@ -1102,14 +1125,47 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       nativeChrome={nativeChrome}
       screen={screen}
       quickOpenRequest={quickOpenRequest}
-      onSettings={() => setScreen("settings")}
-      settingsView={
+      onAdvanced={() => {
+        setRequestedSection("advanced");
+        setScreen("settings");
+      }}
+      onCheckHelper={async () => {
+        if (!bridge?.app.settings) return;
+        setBusState("starting");
+        try {
+          const status = parseAppStatus(await bridge.app.status());
+          const current = status.busState;
+          if (
+            current !== "running" &&
+            current !== "starting" &&
+            current !== "restarting"
+          )
+            await bridge.app.settings(
+              !status.offline && (current === "stopped" || current === "error")
+                ? "restart"
+                : "recheck",
+            );
+          await refreshState();
+        } catch {
+          setBusState("error");
+        }
+      }}
+      settingsView={(apps, reviewHelper) =>
         bridge && workspaceOrigin ? (
           <SettingsView
             os={os}
             theme={theme}
             origin={workspaceOrigin}
-            bus={busState}
+            section={requestedSection}
+            apps={apps}
+            onHelper={reviewHelper}
+            folders={folders}
+            localSync={localSyncEnabled}
+            onPickFolder={handlePickFolder}
+            onFolder={(id) => {
+              setSelectedFolderId(id);
+              setScreen("folder");
+            }}
             offline={offline || authIssue === "unreachable"}
             bridge={bridge}
             switching={screen === "switch"}
@@ -1304,20 +1360,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           .then(acceptDetection)
           .catch(() => undefined);
       }}
-      onUpdateAllConnectors={() => {
-        if (!bridge) return;
-        void bridge.connectors
-          .updateAll()
-          .then(() => refreshState())
-          .catch(() => undefined);
-      }}
-      onOpenDocs={
-        bridge?.connectors.openDocs
-          ? (id: ConnectorDocsId) => {
-              void bridge.connectors.openDocs?.(id).catch(() => undefined);
-            }
-          : undefined
-      }
       onPickFolder={handlePickFolder}
       onRevealFolder={
         bridge?.folders.reveal

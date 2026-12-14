@@ -1343,7 +1343,7 @@ describe("hosted install with no billing answer", () => {
   });
 
   it("hosted without billing still has the Plan and billing tab", async () => {
-    mountHosted("/settings/profile", true, (m) => {
+    mountHosted("/settings/members", true, (m) => {
       const { billing: _, ...instance } = m.instance;
       return { ...m, instance };
     });

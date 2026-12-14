@@ -2,11 +2,12 @@ import { type RefObject, useCallback, useRef, useState } from "react";
 import type { TabBarSnapshot } from "../../main/tab-manager.ts";
 import { useDismissablePopover } from "../hooks/useDialogFocusTrap.ts";
 import type {
+  BusState,
   DesktopOs,
   SyncedFolderState,
   UpdateBannerState,
 } from "../types.ts";
-import { OaMark, UiIcon } from "./Icons.tsx";
+import { OaMark } from "./Icons.tsx";
 import { TabOverflowPopover } from "./TabOverflowPopover.tsx";
 
 function folderStatus(statuses: readonly SyncedFolderState["status"][] = []) {
@@ -32,8 +33,12 @@ export interface TitlebarProps {
   os: DesktopOs;
   snapshot: TabBarSnapshot;
   suppressActiveTab?: boolean;
+  settingsOpen?: boolean;
   offline: boolean;
-  busOffline?: boolean;
+  busState?: BusState;
+  helperOpen?: boolean;
+  helperTriggerRef?: RefObject<HTMLButtonElement | null>;
+  onHelper?: () => void;
   /** The workspace itself cannot be reached (Launch Offline, DoR v11 #7). */
   unreachable?: boolean;
   liveAgentCount?: number;
@@ -46,7 +51,6 @@ export interface TitlebarProps {
   onCloseTab: (tabId: string) => void;
   onToggleUpdatePopover?: () => void;
   onOverflowOpenChange?: (open: boolean) => void;
-  onSettings?: () => void;
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
   onWindowClose?: () => void;
@@ -61,8 +65,12 @@ export function Titlebar({
   os,
   snapshot,
   suppressActiveTab = false,
+  settingsOpen = false,
   offline,
-  busOffline,
+  busState,
+  helperOpen,
+  helperTriggerRef,
+  onHelper,
   unreachable = false,
   liveAgentCount = 0,
   folderStatuses,
@@ -74,7 +82,6 @@ export function Titlebar({
   onCloseTab,
   onToggleUpdatePopover,
   onOverflowOpenChange,
-  onSettings,
   onWindowMinimize,
   onWindowMaximize,
   onWindowClose,
@@ -218,7 +225,9 @@ export function Titlebar({
 
           {stripTabs.map((tab) => {
             const isActive =
-              !suppressActiveTab && tab.id === snapshot.activeTabId;
+              !suppressActiveTab &&
+              !settingsOpen &&
+              tab.id === snapshot.activeTabId;
             return (
               <div
                 key={tab.id}
@@ -299,17 +308,22 @@ export function Titlebar({
             Downloading {updateState.version} ·{" "}
             {Math.round(updateState.percent)}%
           </button>
-        ) : unreachable ? (
-          <span className="oa-pill err">
+        ) : unreachable || offline ? (
+          <button
+            type="button"
+            className={unreachable ? "oa-pill err" : "oa-pill warn"}
+            ref={helperTriggerRef}
+            title="Desktop helper"
+            aria-expanded={helperOpen}
+            aria-haspopup="dialog"
+            onClick={onHelper}
+          >
             <span className="oa-dot" />
             Offline
-          </span>
-        ) : offline ? (
-          <span className="oa-pill warn">
-            <span className="oa-dot" />
-            Offline
-            <span className="oa-pill-detail"> · auto-syncs on reconnect</span>
-          </span>
+            {!unreachable && (
+              <span className="oa-pill-detail"> · auto-syncs on reconnect</span>
+            )}
+          </button>
         ) : failedTab ? null : sync ? (
           <span
             className={`oa-pill ${sync.tone}`}
@@ -323,42 +337,46 @@ export function Titlebar({
             )}
             {sync.primary}
           </span>
-        ) : busOffline ? (
-          <span className="oa-pill warn">
-            <span className="oa-dot" />
-            Helper offline
-          </span>
         ) : (
-          <span className="oa-pill ok">
-            <span className="oa-dot" />
-            <span className="oa-compact-agents">{liveAgentCount}</span>
-            <span className="oa-sync-summary">
-              {liveAgentCount > 0 ? (
-                <>
-                  <span className="oa-pill-agents">
-                    {liveAgentCount} {liveAgentCount === 1 ? "agent" : "agents"}{" "}
-                    live ·{" "}
-                  </span>
-                  Synced
-                </>
-              ) : (
-                "Synced"
-              )}
-            </span>
-          </span>
-        )}
-
-        {onSettings && (
           <button
             type="button"
-            className="oa-settings-trigger"
-            aria-label="Desktop Settings"
-            title="Desktop Settings"
-            onClick={onSettings}
+            className={`oa-pill ${busState === "running" ? "ok" : "warn"}`}
+            title="Desktop helper"
+            ref={helperTriggerRef}
+            aria-haspopup="dialog"
+            aria-expanded={helperOpen}
+            onClick={onHelper}
           >
-            <UiIcon name="gear" size={15} />
+            <span className="oa-dot" />
+            {busState !== "running" ? (
+              busState === "starting" || busState === "restarting" ? (
+                "Starting helper"
+              ) : busState === "offline" || !busState ? (
+                "Checking helper"
+              ) : (
+                "Helper offline"
+              )
+            ) : (
+              <>
+                <span className="oa-compact-agents">{liveAgentCount}</span>
+                <span className="oa-sync-summary">
+                  {liveAgentCount > 0 ? (
+                    <>
+                      <span className="oa-pill-agents">
+                        {liveAgentCount}{" "}
+                        {liveAgentCount === 1 ? "agent" : "agents"} live ·{" "}
+                      </span>
+                      Synced
+                    </>
+                  ) : (
+                    "Synced"
+                  )}
+                </span>
+              </>
+            )}
           </button>
         )}
+
         <div className="oa-win-ctl">
           <button
             type="button"
