@@ -1159,7 +1159,7 @@ export const useCreateSpace = () =>
   useInvalidating(
     (input: SpaceCreateInput) => api.send("POST", R.spaces, input, SpaceSchema),
     () => [["spaces"], qk.me],
-    "Couldn't create the space.",
+    "Couldn't create the shared folder.",
     // A refused name shows under the field; a plan refusal in the dialog,
     // with its links (#2472): a toast's can't be reached past the dialog.
     (e) => e.status === 400 || e.code === "plan_required",
@@ -1229,7 +1229,7 @@ export const usePatchSpace = (id: string) =>
     (patch: SpacePatchInput) =>
       api.send("PATCH", R.space(id), patch, SpaceSchema),
     () => [["spaces"], qk.me, ["artifacts"]],
-    "Couldn't save the space.",
+    "Couldn't save the shared folder.",
     (e) => e.status === 400,
   );
 /** The page shows space_not_empty itself (the server is the authority for delete). */
@@ -1237,7 +1237,7 @@ export const useDeleteSpace = () =>
   useInvalidating(
     (id: string) => api.send("DELETE", R.space(id), undefined),
     () => [["spaces"], qk.me],
-    "Couldn't delete the space.",
+    "Couldn't delete the shared folder.",
     (e) => e.code === "space_not_empty",
   );
 /** A space's people: `q` (name or email prefix) and `group` narrow it; pages carry `total`. */

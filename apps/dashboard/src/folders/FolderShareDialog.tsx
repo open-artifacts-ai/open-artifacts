@@ -298,7 +298,7 @@ export function FolderShareDialog({
                 </div>
               ) : directRows.length === 0 && inheritedRows.length === 0 ? (
                 <p className="m-0 text-[length:var(--oa-text-sm)] text-muted-foreground">
-                  Only people with access to this space can open this folder.
+                  Only people who already have access can open this folder.
                 </p>
               ) : (
                 <>

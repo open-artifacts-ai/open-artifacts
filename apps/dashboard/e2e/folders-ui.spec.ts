@@ -54,7 +54,7 @@ test("folders.enabled off (kill-switch): zero folder UI, zero folder requests, a
   expect(errs).toEqual([]);
 });
 
-test("folders.enabled off on hosted Spaces: Spaces label untouched, no banner, no folder controls", async ({
+test("folders.enabled off on hosted Spaces: shared links preserved, no banner, no folder controls", async ({
   page,
 }) => {
   const errs = trackErrors(page);
@@ -65,7 +65,9 @@ test("folders.enabled off on hosted Spaces: Spaces label untouched, no banner, n
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/?hosted=1&flags=folders.enabled=false");
   await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
-  await expect(page.getByRole("navigation", { name: "Spaces" })).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "Shared folders" }),
+  ).toBeVisible();
   await expect(
     page.getByRole("navigation", { name: "Team folders" }),
   ).toHaveCount(0);
@@ -173,7 +175,7 @@ for (const scheme of ["light", "dark"] as const) {
     expect(errs).toEqual([]);
   });
 
-  test(`folders.enabled on hosted Spaces (${scheme}): Team folders rail, Inbox, dismissible banner, reload persistence`, async ({
+  test(`folders.enabled on hosted Spaces (${scheme}): shared folders, Inbox and nested links`, async ({
     page,
   }) => {
     const errs = trackErrors(page);
@@ -182,7 +184,7 @@ for (const scheme of ["light", "dark"] as const) {
     await page.goto("/?hosted=1&flags=folders.enabled");
     await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
 
-    // Primary rail keeps Inbox; personal space stays My Artifacts; shared spaces use "Team folders".
+    // Primary rail keeps Inbox; personal space stays My Artifacts; shared spaces use "Shared folders".
     await expect(
       page
         .getByRole("navigation", { name: "Primary" })
@@ -190,42 +192,14 @@ for (const scheme of ["light", "dark"] as const) {
     ).toBeVisible();
     const personalNav = page.getByRole("navigation", { name: "My Artifacts" });
     await expect(
-      personalNav.getByRole("link", { name: "My Artifacts" }),
-    ).toBeVisible();
-    await expect(
       personalNav.getByRole("link", { name: "Q4 Launch" }),
     ).toBeVisible();
-    const teamNav = page.getByRole("navigation", { name: "Team folders" });
-    await expect(teamNav.getByText("Team folders")).toBeVisible();
+    const teamNav = page.getByRole("navigation", { name: "Shared folders" });
+    await expect(teamNav.getByText("Shared folders")).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Spaces" })).toHaveCount(
       0,
     );
 
-    // One-time transition banner renders once with zero overflow at 1280px and 390px.
-    const banner = page
-      .getByRole("status")
-      .filter({ hasText: "Spaces are now team folders" });
-    await expect(banner).toBeVisible();
-    await noOverflow(page);
-
-    await page.setViewportSize({ width: 390, height: 844 });
-    await expect(banner).toBeVisible();
-    await noOverflow(page);
-
-    // Dismiss persists across reload.
-    await banner.getByRole("button", { name: "Dismiss" }).click();
-    await expect(banner).toHaveCount(0);
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await page.reload();
-    await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
-    await expect(
-      page.getByRole("navigation", { name: "Team folders" }),
-    ).toBeVisible();
-    await expect(
-      page
-        .getByRole("navigation", { name: "My Artifacts" })
-        .getByRole("link", { name: "Q4 Launch" }),
-    ).toBeVisible();
     await expect(page.getByText("Spaces are now team folders")).toHaveCount(0);
 
     // Tree auto-expands along active path on direct folder load.

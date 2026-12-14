@@ -69,7 +69,7 @@ export function CopyDialog({
   const spaceHelp = copyShares
     ? spaceId && spaceId === personalSpaceId
       ? "Copies the current people and visibility."
-      : "People in this space also get access by their role."
+      : "People in this shared folder also get access by their role."
     : undefined;
 
   const handleSubmit = async (e: FormEvent) => {
@@ -137,7 +137,7 @@ export function CopyDialog({
     >
       <form
         id={formId}
-        className="grid gap-[var(--oa-space-4)]"
+        className="grid min-w-0 gap-[var(--oa-space-4)]"
         onSubmit={(e) => void handleSubmit(e)}
       >
         <div className="grid gap-1.5">

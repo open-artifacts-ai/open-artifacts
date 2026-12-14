@@ -81,7 +81,7 @@ const POINTS: Record<Column, string[]> = {
   team: [
     "Everything in Solo",
     "Invite people; viewers are free",
-    "Shared spaces and company login",
+    "Shared folders and company login",
     "Audit log (30 days)",
   ],
   business: [
@@ -124,7 +124,7 @@ const GROUPS: { title: string; rows: CompareRow[] }[] = [
         on: ["solo", "team", "business"],
       },
       { row: "Invite people as members", on: ["team", "business"] },
-      { row: "Shared spaces", on: ["team", "business"] },
+      { row: "Shared folders", on: ["team", "business"] },
       { row: "Company login", on: ["team", "business"] },
     ],
   },
