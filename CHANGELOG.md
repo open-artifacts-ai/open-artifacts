@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.498.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.497.1...v0.498.0) (2026-12-14)
+
+
+### Features
+
+* **folders,mcp:** add bulk move_artifacts_folder with single confirmation Ask card ([#4771](https://github.com/open-artifacts-ai/open-artifacts/issues/4771)) ([#4773](https://github.com/open-artifacts-ai/open-artifacts/issues/4773)) ([2953f12](https://github.com/open-artifacts-ai/open-artifacts/commit/2953f12bdbacc34206605d5d3c20590461d21ed7))
+
 ## [0.497.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.497.0...v0.497.1) (2026-12-14)
 
 
