@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import {
   devConfig,
   inUse,
@@ -233,14 +234,16 @@ export async function startRealServer(
     log = createWriteStream(logPath, { flags: "a" });
     proc.stdout?.pipe(log, { end: false });
     proc.stderr?.pipe(log, { end: false });
-    // Ours, not whatever else answers on PORT: wrangler says it bound the
-    // port. Each chunk of its output wakes the check; nothing polls.
+    // Only this child's bind message can release the health check. Playwright
+    // workers can enable color, and Wrangler may log to either pipe. Keep a
+    // separate buffer for each so interleaved writes cannot split the URL.
     const marker = `Ready on http://127.0.0.1:${port}`;
     await new Promise<void>((resolve, reject) => {
-      let seen = "";
+      const seen = { stdout: "", stderr: "" };
       const done = (err?: Error) => {
         clearTimeout(deadline);
-        proc.stdout?.off("data", onData);
+        proc.stdout?.off("data", onOut);
+        proc.stderr?.off("data", onErr);
         proc.off("exit", onGone);
         proc.off("error", done);
         if (err) reject(err);
@@ -248,15 +251,18 @@ export async function startRealServer(
       };
       const notStarted = () =>
         new Error(
-          `desktop real walk: wrangler dev did not start\n${logged() || seen}`,
+          `desktop real walk: wrangler dev did not start\n${logged() || seen.stdout + seen.stderr}`,
         );
-      const onData = (chunk: Buffer) => {
-        seen += chunk.toString("utf8");
-        if (seen.includes(marker)) done();
+      const listen = (pipe: keyof typeof seen) => (chunk: Buffer) => {
+        seen[pipe] += chunk.toString("utf8");
+        if (stripVTControlCharacters(seen[pipe]).includes(marker)) done();
       };
+      const onOut = listen("stdout");
+      const onErr = listen("stderr");
       const onGone = () => done(notStarted());
       const deadline = setTimeout(() => done(notStarted()), 120_000);
-      proc.stdout?.on("data", onData);
+      proc.stdout?.on("data", onOut);
+      proc.stderr?.on("data", onErr);
       proc.once("exit", onGone);
       proc.once("error", done);
     });
