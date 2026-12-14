@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.486.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.485.0...v0.486.0) (2026-12-14)
+
+
+### Features
+
+* **landing:** add the Desktop download page (P64) ([#4719](https://github.com/open-artifacts-ai/open-artifacts/issues/4719)) ([40ad429](https://github.com/open-artifacts-ai/open-artifacts/commit/40ad429c8dc707068a4d77b6cfc8c9a2a92a53e4))
+
 ## [0.485.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.484.0...v0.485.0) (2026-12-14)
 
 
