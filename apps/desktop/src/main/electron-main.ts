@@ -191,7 +191,7 @@ export interface ElectronModuleLike {
     isPackaged?: boolean;
     dock?: {
       hide?(): void;
-      setIcon(image: ElectronNativeImageLike): void;
+      setIcon?(image: ElectronNativeImageLike): void;
     };
     isActive?(): boolean;
     requestSingleInstanceLock?(): boolean;
@@ -732,7 +732,7 @@ export async function bootElectronDesktop(
       ? join(resourcesDir, "icons", "icon.png")
       : join(here, "../../packaging/icons/icon.png");
     const image = nativeImage.createFromPath(path);
-    if (!image.isEmpty?.()) app.dock.setIcon(image);
+    if (!image.isEmpty?.()) app.dock.setIcon?.(image);
   }
 
   const rendererDistDir = opts.rendererDistDir ?? join(here, "../renderer");
