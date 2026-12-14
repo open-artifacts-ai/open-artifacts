@@ -917,47 +917,31 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   } | null>(null);
   const bulkBanner = useRef<HTMLDivElement>(null);
   const withdrawal = bulkNotice?.withdrawal;
-  const scrolling = useRef<EventTarget | null>(null);
   useLayoutEffect(() => {
     const banner = bulkBanner.current;
-    const activeScroll = scrolling.current;
-    scrolling.current = null;
     if (!banner || !withdrawal) return;
 
     const reveal = () =>
       banner.scrollIntoView({ block: "nearest", behavior: "instant" });
     reveal();
-    if (!("onscrollend" in document)) return;
+    if (withdrawal === "pending" || !("onscrollend" in document)) return;
 
+    // A single wheel gesture can emit scrollend before the POST settles,
+    // again for the reveal itself, and again when momentum finally stops.
+    // Keep checking until fresh input, a different notice or unmount.
     const controller = new AbortController();
+    const { signal } = controller;
     const cancel = () => controller.abort();
-    const options = { capture: true, passive: true, signal: controller.signal };
-
-    if (withdrawal === "pending") {
-      // Phones scroll the document, desktop scrolls the main pane. Ignore
-      // independent scrollers such as the horizontal filter strip.
-      const main = banner.closest("#oa-main");
-      const track = (event: Event) => {
-        if (event.target === document || event.target === main)
-          scrolling.current = event.type === "scroll" ? event.target : null;
-      };
-      document.addEventListener("scroll", track, options);
-      document.addEventListener("scrollend", track, options);
-    } else if (activeScroll) {
-      // Momentum can outlive the POST and undo the instant reveal. Recheck
-      // only that gesture. Any new input gives control back to the user.
-      for (const type of ["wheel", "touchstart", "pointerdown", "keydown"])
-        window.addEventListener(type, cancel, options);
-      activeScroll.addEventListener(
-        "scrollend",
-        () => {
-          cancel();
-          // Nearest leaves an already visible banner in place.
-          reveal();
-        },
-        { signal: controller.signal },
-      );
-    }
+    for (const type of ["wheel", "touchstart", "pointerdown", "keydown"])
+      window.addEventListener(type, cancel, {
+        capture: true,
+        passive: true,
+        signal,
+      });
+    document.addEventListener("scrollend", reveal, { signal });
+    banner
+      .closest("#oa-main")
+      ?.addEventListener("scrollend", reveal, { signal });
     return cancel;
   }, [withdrawal]);
 

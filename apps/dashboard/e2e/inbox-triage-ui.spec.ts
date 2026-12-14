@@ -913,7 +913,10 @@ test("keyboard shortcuts (j -> x -> e, j -> h) work outside inputs and ignore ty
   await expect(page.locator("[data-inbox-shortcuts-popover]")).toBeHidden();
 });
 
-async function failedWithdrawalDuringMomentum(page: Page) {
+async function failedWithdrawalDuringMomentum(
+  page: Page,
+  rejectAt: "bottom" | "scrollend",
+) {
   await page.setViewportSize({ width: 390, height: 844 });
   let rejectPost = () => {};
   const gate = new Promise<void>((resolve) => {
@@ -929,10 +932,7 @@ async function failedWithdrawalDuringMomentum(page: Page) {
   await expect(rows).toHaveCount(23);
   await page.mouse.move(180, 420);
 
-  // Headless Chromium can finish a wheel in one frame. Hold scrollend until
-  // the failed POST has revealed Retry, then deliver the remaining delta
-  // without a second input event, just like compositor momentum.
-  const finish = await page.evaluateHandle(async () => {
+  const gesture = await page.evaluateHandle(async () => {
     await document.fonts.ready;
     await new Promise<void>((resolve) => {
       document.addEventListener("scrollend", () => resolve(), { once: true });
@@ -941,61 +941,117 @@ async function failedWithdrawalDuringMomentum(page: Page) {
         behavior: "instant",
       });
     });
-    const hold = (event: Event) => event.stopImmediatePropagation();
-    window.addEventListener("scrollend", hold, true);
-    return () =>
-      new Promise<void>((resolve) => {
-        window.removeEventListener("scrollend", hold, true);
-        document.addEventListener("scrollend", () => resolve(), { once: true });
-        window.scrollBy({ top: 1600 - 240, behavior: "instant" });
-      });
+    const bottomEnd = new Promise<void>((resolve) => {
+      const atBottom = () => {
+        if (scrollY + innerHeight < document.documentElement.scrollHeight - 1)
+          return;
+        document.removeEventListener("scrollend", atBottom);
+        resolve();
+      };
+      document.addEventListener("scrollend", atBottom);
+    });
+    const revealEnd = new Promise<number>((resolve) => {
+      const onEnd = () => {
+        const banner = document.querySelector('[data-withdrawal="error"]');
+        if (!banner) return;
+        document.removeEventListener("scrollend", onEnd);
+        resolve(banner.getBoundingClientRect().top);
+      };
+      document.addEventListener("scrollend", onEnd);
+    });
+    return { bottomEnd, revealEnd };
   });
   try {
-    await page.mouse.wheel(0, 1600);
-    await page.waitForFunction(
-      () =>
-        window.scrollY + innerHeight >=
-        document.documentElement.scrollHeight - 1,
-    );
+    if (rejectAt === "scrollend") {
+      // Control both legs of the gesture independently of OS wheel timing.
+      await page.evaluate(() =>
+        window.scrollBy({ top: 1600, behavior: "instant" }),
+      );
+      await gesture.evaluate((g) => g.bottomEnd);
+    } else {
+      // Native wheel race: reject as soon as we hit bottom, without waiting
+      // for an end event or suppressing any native momentum.
+      await page.mouse.wheel(0, 1600);
+      await page.waitForFunction(
+        () =>
+          window.scrollY + innerHeight >=
+          document.documentElement.scrollHeight - 1,
+      );
+    }
   } finally {
     rejectPost();
   }
   const retry = page.getByRole("button", { name: "Retry" });
+  const top = await gesture.evaluate((g) => g.revealEnd);
+  if (rejectAt === "scrollend") expect(top).toBeCloseTo(56, 0);
   await expect(retry).toBeInViewport({ ratio: 1 });
-  return { retry, finish };
+  return retry;
+}
+
+// Reproduce the compositor continuing the same gesture without another input.
+// Measure the second scrollend in capture, before the document can re-reveal.
+async function resumeMomentum(page: Page) {
+  const top = await page.locator('[data-withdrawal="error"]').evaluate(
+    (banner) =>
+      new Promise<number>((resolve) => {
+        window.addEventListener(
+          "scrollend",
+          () => resolve(banner.getBoundingClientRect().top),
+          { capture: true, once: true },
+        );
+        window.scrollBy({ top: 184, behavior: "instant" });
+      }),
+  );
+  expect(top).toBeCloseTo(-128, 0);
 }
 
 for (const theme of ["light", "dark"] as const) {
-  test(`withdraw Retry survives wheel momentum once at 390px ${theme}`, async ({
+  test(`withdraw Retry survives two scrollend events during wheel momentum at 390px ${theme}`, async ({
     page,
   }) => {
     await page.emulateMedia({ colorScheme: theme });
-    const { retry, finish } = await failedWithdrawalDuringMomentum(page);
-    await finish.evaluate((fn) => fn());
+    const retry = await failedWithdrawalDuringMomentum(page, "scrollend");
+    await resumeMomentum(page);
     await expect(retry).toBeInViewport({ ratio: 1 });
-    await page.evaluate(
-      () =>
-        new Promise<void>((resolve) => {
-          document.addEventListener("scrollend", () => resolve(), {
-            once: true,
-          });
-          window.scrollBy({ top: 800, behavior: "instant" });
-        }),
-    );
+  });
+
+  test(`withdraw Retry allows a fresh native wheel at 390px ${theme}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    const retry = await failedWithdrawalDuringMomentum(page, "bottom");
+    // Wait for the new wheel to finish, not just a transient offscreen frame.
+    const manual = await retry.evaluateHandle((button) => {
+      const end = new Promise<void>((resolve) => {
+        const onEnd = () => {
+          if (button.getBoundingClientRect().bottom >= 0) return;
+          document.removeEventListener("scrollend", onEnd);
+          resolve();
+        };
+        document.addEventListener("scrollend", onEnd);
+      });
+      return { end };
+    });
+    await page.mouse.wheel(0, 800);
+    await manual.evaluate((g) => g.end);
     await expect(retry).not.toBeInViewport();
   });
 }
 
-for (const input of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+for (const input of ["touchstart", "pointerdown", "keydown"]) {
   test(`new ${input} cancels the withdraw momentum reveal`, async ({
     page,
   }) => {
-    const { retry, finish } = await failedWithdrawalDuringMomentum(page);
-    await page.evaluate(
-      (type) => document.dispatchEvent(new Event(type, { bubbles: true })),
-      input,
-    );
-    await finish.evaluate((fn) => fn());
+    const retry = await failedWithdrawalDuringMomentum(page, "scrollend");
+    if (input === "keydown") await page.keyboard.press("Shift");
+    else if (input === "pointerdown") {
+      // Click the gutter so the pointer doesn't open or select a row.
+      await page.mouse.click(8, 420);
+    } else
+      await page.evaluate(() =>
+        document.dispatchEvent(new TouchEvent("touchstart", { bubbles: true })),
+      );
+    await resumeMomentum(page);
     await expect(retry).not.toBeInViewport();
   });
 }
