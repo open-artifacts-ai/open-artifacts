@@ -77,8 +77,8 @@ describe("SoloShell (Companion DoR v5: one card in the real OS window)", () => {
     );
     const signInCard = signIn.container.querySelector(".oa-solo-card");
     expect(signInCard).not.toHaveClass("wide");
-    expect(signInCard).toHaveTextContent("Sign in to Open Artifacts");
-    expect(signInCard).toHaveTextContent("New to Open Artifacts?");
+    expect(signInCard).toHaveTextContent("Welcome to Open Artifacts");
+    expect(signInCard).toHaveTextContent("Already have a workspace?");
     expect(signIn.container.querySelectorAll(".oa-titlebar")).toHaveLength(1);
     expect(
       signIn.container.querySelector(".oa-titlebar"),

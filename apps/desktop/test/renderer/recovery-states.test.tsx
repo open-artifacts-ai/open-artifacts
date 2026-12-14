@@ -371,7 +371,7 @@ describe("Session Expired card", () => {
       "oa-solo-title",
     );
     expect(
-      screen.queryByLabelText(/Workspace address/i),
+      screen.queryByLabelText(/Workspace name or website/i),
     ).not.toBeInTheDocument();
 
     fireEvent.click(
@@ -415,7 +415,7 @@ describe("Session Expired card", () => {
       soloRecovery: "expired",
       workspaceOrigin: "",
     });
-    expect(screen.getByLabelText(/Workspace address/i)).toBeInTheDocument();
+    expect(screen.getByText("Welcome to Open Artifacts")).toBeVisible();
   });
 });
 
@@ -626,7 +626,7 @@ describe("DesktopApp recovery wiring", () => {
       }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText("Sign in to Open Artifacts"),
+      screen.queryByText("Sign in to your workspace"),
     ).not.toBeInTheDocument();
     expect(screen.getByText(HOST)).toHaveClass("oa-pill");
     expect(screen.getByText("Offline")).toHaveClass("oa-pill", "err");
@@ -639,7 +639,7 @@ describe("DesktopApp recovery wiring", () => {
       `Still couldn't reach ${HOST} (checked just now).`,
     );
     expect(
-      screen.queryByText("Sign in to Open Artifacts"),
+      screen.queryByText("Sign in to your workspace"),
     ).not.toBeInTheDocument();
 
     change({ status: SIGNED_IN, tabs: snapshot() });
@@ -678,10 +678,10 @@ describe("DesktopApp recovery wiring", () => {
       await screen.findByRole("button", { name: "Switch workspace" }),
     );
     expect(bridge.auth.signOut).toHaveBeenCalledTimes(1);
-    expect(await screen.findByLabelText(/Workspace address/i)).toHaveValue(
-      "acme",
-    );
-    expect(screen.getByText("Sign in to Open Artifacts")).toBeInTheDocument();
+    expect(
+      await screen.findByLabelText(/Workspace name or website/i),
+    ).toHaveValue("acme");
+    expect(screen.getByText("Sign in to your workspace")).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "Couldn't reach your workspace" }),
     ).not.toBeInTheDocument();
@@ -693,7 +693,9 @@ describe("DesktopApp recovery wiring", () => {
     await waitFor(() =>
       expect(bridge.auth.status.mock.calls.length).toBeGreaterThan(statusCalls),
     );
-    expect(screen.getByLabelText(/Workspace address/i)).toHaveValue("acme");
+    expect(screen.getByLabelText(/Workspace name or website/i)).toHaveValue(
+      "acme",
+    );
   });
 
   it("Switch workspace: a sign-out that fails leaves the card in place", async () => {
@@ -709,7 +711,7 @@ describe("DesktopApp recovery wiring", () => {
       screen.getByRole("heading", { name: "Couldn't reach your workspace" }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByLabelText(/Workspace address/i),
+      screen.queryByLabelText(/Workspace name or website/i),
     ).not.toBeInTheDocument();
   });
 
@@ -802,21 +804,22 @@ describe("DesktopApp recovery wiring", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(ORIGIN)).toBeInTheDocument();
     expect(
-      screen.queryByLabelText(/Workspace address/i),
+      screen.queryByLabelText(/Workspace name or website/i),
     ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
     expect(bridge.auth.startSignIn).toHaveBeenCalledWith(ORIGIN);
+    expect(await screen.findByText(/Finish signing in/)).toBeInTheDocument();
     expect(
-      await screen.findByText(/Waiting for sign-in in/),
-    ).toBeInTheDocument();
-    expect(screen.getByText(ORIGIN).closest(".oa-host-chip")).not.toBeNull();
+      screen.getByText(/Sign in to acme.open-artifacts.app/),
+    ).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(bridge.auth.cancelSignIn).toHaveBeenCalledTimes(1);
-    expect(await screen.findByLabelText(/Workspace address/i)).toHaveValue(
-      "acme",
-    );
+    fireEvent.click(screen.getByText("Try again"));
+    expect(
+      await screen.findByLabelText(/Workspace name or website/i),
+    ).toHaveValue("acme");
     expect(
       screen.queryByRole("heading", { name: "Your session expired" }),
     ).not.toBeInTheDocument();
@@ -830,10 +833,10 @@ describe("DesktopApp recovery wiring", () => {
       await screen.findByRole("button", { name: "Switch workspace" }),
     );
     expect(bridge.auth.signOut).toHaveBeenCalledTimes(1);
-    expect(await screen.findByLabelText(/Workspace address/i)).toHaveValue(
-      "acme",
-    );
-    expect(screen.getByText("Sign in to Open Artifacts")).toBeInTheDocument();
+    expect(
+      await screen.findByLabelText(/Workspace name or website/i),
+    ).toHaveValue("acme");
+    expect(screen.getByText("Sign in to your workspace")).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "Your session expired" }),
     ).not.toBeInTheDocument();
@@ -854,7 +857,7 @@ describe("DesktopApp recovery wiring", () => {
       }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByLabelText(/Workspace address/i),
+      screen.queryByLabelText(/Workspace name or website/i),
     ).not.toBeInTheDocument();
     expect(cardButtons()).toEqual(["Try again"]);
 
@@ -916,9 +919,11 @@ describe("DesktopApp recovery wiring", () => {
     const { bridge } = makeBridge({ status });
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByLabelText(/Workspace address/i)).toHaveValue("acme");
+      expect(screen.getByLabelText(/Workspace name or website/i)).toHaveValue(
+        "acme",
+      );
     });
-    expect(screen.getByText("Sign in to Open Artifacts")).toBeInTheDocument();
+    expect(screen.getByText("Sign in to your workspace")).toBeInTheDocument();
     expect(document.querySelector(".oa-rec-top-row")).not.toBeInTheDocument();
     expect(bridge.tabs.list).not.toHaveBeenCalled();
   });
