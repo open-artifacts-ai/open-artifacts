@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.493.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.492.1...v0.493.0) (2026-12-14)
+
+
+### Features
+
+* **inbox:** replace the Decisions tab with searchable history ([#4666](https://github.com/open-artifacts-ai/open-artifacts/issues/4666)) ([#4739](https://github.com/open-artifacts-ai/open-artifacts/issues/4739)) ([7c1c046](https://github.com/open-artifacts-ai/open-artifacts/commit/7c1c046db9e98bbaa974255c18d45a27230d0b48))
+
 ## [0.492.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.492.0...v0.492.1) (2026-12-14)
 
 
