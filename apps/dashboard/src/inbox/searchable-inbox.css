@@ -1078,6 +1078,7 @@
 }
 
 .oa-ib-bulk-banner[data-withdrawal] {
+  scroll-margin-top: 8px;
   flex-wrap: nowrap;
   justify-content: flex-start;
   padding: 8px 10px;
@@ -1086,6 +1087,13 @@
   border-color: var(--oa-divider);
   font-size: 12.5px;
   line-height: 1.45;
+}
+
+/* Below md the document scrolls beneath AppLayout's sticky h-12 header. */
+@media (width < 48rem) {
+  .oa-ib-bulk-banner[data-withdrawal] {
+    scroll-margin-top: calc(3rem + 8px);
+  }
 }
 
 .oa-ib-bulk-banner[data-withdrawal] > span {
@@ -1102,6 +1110,12 @@
 .oa-ib-bulk-banner[data-withdrawal="success"] {
   background: var(--oa-success-soft);
   color: var(--oa-success);
+}
+
+.oa-ib-bulk-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
 }
 
 .oa-ib-bulk-banner[data-withdrawal] .oa-ib-btn-ghost {

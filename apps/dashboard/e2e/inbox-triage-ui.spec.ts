@@ -236,14 +236,13 @@ async function checkAxe(page: Page) {
   expect(violations, violations.join("\n")).toEqual([]);
 }
 
-async function mockTriageEnv(page: Page, gate?: Promise<void>) {
-  let items: InboxSearchItem[] = structuredClone([
-    LIVE_1,
-    LIVE_2,
-    LIVE_3,
-    AWAY_1,
-    AWAY_2,
-  ]);
+async function mockTriageEnv(
+  page: Page,
+  gate?: Promise<void>,
+  seed: InboxSearchItem[] = [LIVE_1, LIVE_2, LIVE_3, AWAY_1, AWAY_2],
+  withdrawOutcome: "success" | "partial" | "error" = "success",
+) {
+  let items = structuredClone(seed);
   let savedFilters: InboxSavedFilter[] = structuredClone(SEED_FILTERS);
   const bulkCalls: InboxBulkBody[] = [];
 
@@ -403,6 +402,27 @@ async function mockTriageEnv(page: Page, gate?: Promise<void>) {
       const body = req.postDataJSON() as InboxBulkBody;
       bulkCalls.push(body);
       await gate;
+      if (body.action === "withdraw" && body.itemIds) {
+        if (withdrawOutcome === "error")
+          return route.fulfill({
+            status: 500,
+            json: { error: { code: "internal", message: "Withdrawal failed" } },
+          });
+        const updatedIds =
+          withdrawOutcome === "partial"
+            ? body.itemIds.slice(0, 1)
+            : body.itemIds;
+        items = items.filter((i) => !updatedIds.includes(i.id));
+        return route.fulfill({
+          json: {
+            ok: true,
+            action: body.action,
+            updated: updatedIds.length,
+            skipped: body.itemIds.length - updatedIds.length,
+            updatedIds,
+          },
+        });
+      }
       if (body.action === "done" && body.itemIds) {
         const drop = new Set(body.itemIds);
         items = items.filter((i) => !drop.has(i.id));
@@ -441,6 +461,105 @@ for (const vp of [
   { width: 390, height: 844, label: "mobile-390" },
 ]) {
   for (const theme of ["light", "dark"] as const) {
+    for (const outcome of ["success", "partial", "error"] as const) {
+      test(`scrolled bulk withdraw keeps pending and ${outcome} visible at ${vp.label} ${theme}`, async ({
+        page,
+      }) => {
+        await page.clock.setFixedTime(FIXED_NOW);
+        await page.emulateMedia({ colorScheme: theme });
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+        const decision = LIVE_1.decision;
+        if (!decision) throw new Error("Missing ask fixture");
+        const asks = Array.from({ length: 20 }, (_, i) => {
+          const commentId = `c_${i + 1}`,
+            threadId = `t_${i + 1}`;
+          return {
+            ...LIVE_1,
+            id: `ask:${commentId}`,
+            canWithdraw: true,
+            withdrawTarget: { threadId, commentId },
+            decision: {
+              ...decision,
+              threadId,
+              commentId,
+              question: `Publish draft ${i + 1}?`,
+            },
+          };
+        });
+        let release = () => {};
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const { bulkCalls } = await mockTriageEnv(page, gate, asks, outcome);
+        await page.goto("/inbox?mock=off");
+        const rows = page.locator("[data-inbox-row-checkbox]");
+        await expect(rows).toHaveCount(20);
+        const scrollToRow12 = () =>
+          rows
+            .nth(11)
+            .evaluate((el) =>
+              el.scrollIntoView({ block: "center", behavior: "instant" }),
+            );
+        await scrollToRow12();
+        await expect(
+          page.locator("[data-inbox-triage-bar]"),
+        ).not.toBeInViewport();
+        await rows.nth(11).check();
+        if (outcome === "partial") await rows.nth(12).check();
+        await page.locator("[data-inbox-bulk-withdraw]").click();
+        const feedback = page.locator("[data-withdrawal]");
+        const checkFeedback = async (state: string) => {
+          await expect(feedback).toHaveAttribute("data-withdrawal", state);
+          await expect(feedback).toBeInViewport({ ratio: 1 });
+          // Intersection alone doesn't detect a sticky header covering the banner.
+          await expect
+            .poll(() =>
+              feedback.evaluate((el) => {
+                const { top, left, width } = el.getBoundingClientRect();
+                return el.contains(
+                  document.elementFromPoint(left + width / 2, top + 1),
+                );
+              }),
+            )
+            .toBe(true);
+        };
+        try {
+          await page.locator("[data-inbox-bulk-confirm]").click();
+          await expect(rows).toHaveCount(outcome === "partial" ? 18 : 19);
+          await checkFeedback("pending");
+          // The result must also reveal itself if the user kept browsing.
+          await scrollToRow12();
+          await expect(feedback).not.toBeInViewport();
+        } finally {
+          release();
+        }
+        await checkFeedback(outcome);
+        await saveShot(page, `withdraw-${outcome}-${vp.label}-${theme}`);
+        await expect(rows).toHaveCount(outcome === "error" ? 20 : 19);
+        if (outcome === "error") {
+          const retry = feedback.getByRole("button", { name: "Retry" });
+          await expect(retry).toBeInViewport({ ratio: 1 });
+          const dismiss = feedback.getByRole("button", { name: "Dismiss" });
+          const right = await retry.evaluate(
+            (el) => el.getBoundingClientRect().right,
+          );
+          const left = await dismiss.evaluate(
+            (el) => el.getBoundingClientRect().left,
+          );
+          expect(left - right).toBe(3);
+          await expect(feedback).toHaveCSS(
+            "column-gap",
+            vp.width === 390 ? "5px" : "8px",
+          );
+          await retry.click();
+          await expect(page.locator("[data-inbox-bulk-bar]")).toContainText(
+            "Withdraw 1 ask?",
+          );
+        }
+        expect(bulkCalls).toHaveLength(1);
+      });
+    }
+
     test(`safe checkbox target and pending snooze at ${vp.label} ${theme}`, async ({
       page,
     }) => {

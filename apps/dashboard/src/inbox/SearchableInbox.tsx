@@ -41,6 +41,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -914,6 +915,18 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     withdrawal?: "pending" | "success" | "partial" | "error";
     retryIds?: string[];
   } | null>(null);
+  const bulkBanner = useRef<HTMLDivElement>(null);
+  const withdrawal = bulkNotice?.withdrawal;
+  // The selection bar follows the viewport, but feedback sits above the list.
+  // Reveal both the pending notice and its result, even if the user scrolled again.
+  useLayoutEffect(() => {
+    if (withdrawal)
+      bulkBanner.current?.scrollIntoView({
+        block: "nearest",
+        behavior: "instant",
+      });
+  }, [withdrawal]);
+
   const [activeFilterId, setActiveFilterId] = useState<string | null>(null);
   const [filterDialog, setFilterDialog] = useState<FilterDialogState>(null);
   const [savingDialogId, setSavingDialogId] = useState<number | null>(null);
@@ -3829,6 +3842,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
       {bulkNotice && (
         <div
+          ref={bulkBanner}
           role={bulkNotice.kind === "error" ? "alert" : "status"}
           data-inbox-bulk-error={bulkNotice.kind === "error" ? "" : undefined}
           data-inbox-bulk-notice={bulkNotice.kind}
@@ -3839,23 +3853,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             <Clock size={12} aria-hidden="true" />
           )}
           <span>{bulkNotice.message}</span>
-          {bulkNotice.retryIds && (
-            <button
-              type="button"
-              className="oa-ib-btn oa-ib-btn-xs"
-              disabled={triageDisabled}
-              onClick={() => {
-                const ids = withdrawIds.filter((id) =>
-                  bulkNotice.retryIds?.includes(id),
-                );
-                setBulkNotice(null);
-                setSelectedIds(new Set(ids));
-                if (ids.length) setConfirmKey(JSON.stringify([ids, ids]));
-              }}
-            >
-              Retry
-            </button>
-          )}
           {bulkNotice.onUndo && (
             <button
               type="button"
@@ -3869,18 +3866,37 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             </button>
           )}
           {bulkNotice.withdrawal !== "pending" && (
-            <button
-              type="button"
-              aria-label="Dismiss"
-              className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
-              onClick={() => setBulkNotice(null)}
-            >
-              {bulkNotice.withdrawal ? (
-                <X size={14} aria-hidden="true" />
-              ) : (
-                "Dismiss"
+            <div className="oa-ib-bulk-banner-actions">
+              {bulkNotice.retryIds && (
+                <button
+                  type="button"
+                  className="oa-ib-btn oa-ib-btn-xs"
+                  disabled={triageDisabled}
+                  onClick={() => {
+                    const ids = withdrawIds.filter((id) =>
+                      bulkNotice.retryIds?.includes(id),
+                    );
+                    setBulkNotice(null);
+                    setSelectedIds(new Set(ids));
+                    if (ids.length) setConfirmKey(JSON.stringify([ids, ids]));
+                  }}
+                >
+                  Retry
+                </button>
               )}
-            </button>
+              <button
+                type="button"
+                aria-label="Dismiss"
+                className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+                onClick={() => setBulkNotice(null)}
+              >
+                {bulkNotice.withdrawal ? (
+                  <X size={14} aria-hidden="true" />
+                ) : (
+                  "Dismiss"
+                )}
+              </button>
+            </div>
           )}
         </div>
       )}
