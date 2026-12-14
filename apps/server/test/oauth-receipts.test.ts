@@ -4999,7 +4999,7 @@ it("matches canonical post-cutoff SQL eligibility and retains a repeated guest t
         purpose,
       }).run();
       expect(result.meta.changes).toBe(
-        grantCleanupCutoffAllowed(state, purpose) ? 2 : 0,
+        grantCleanupCutoffAllowed(state, purpose) ? 3 : 0,
       );
       if (grantCleanupCutoffAllowed(state, purpose))
         expect(

@@ -7,11 +7,20 @@ import {
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import worker from "../src/index.js";
 import { revokeAllGrants } from "../src/mcp/oauth-api.js";
+import {
+  advanceOwnedUserGrantDemand,
+  postCutoffGrantDemandStatement,
+} from "../src/mcp/oauth-receipts.js";
+import { syncStoreMarkers } from "../src/mcp/oauth-store.js";
+import {
+  maintenanceBudget,
+  withMaintenanceBudget,
+} from "../src/services/maintenance-budget.js";
 import { direct, TEST_BROKER_KEY, uniq } from "./auth-helpers.js";
 import { cachePlan, fakeBilling } from "./billing-helpers.js";
 import { MCP_URL, MEMORY_URL } from "./mcp-helpers.js";
@@ -517,4 +526,162 @@ describe("gateway entry: tools/list parity with a token call", () => {
     expect(names(viaGw)).toEqual(names(viaPat));
     for (const t of LOGIN_DEPENDENT_TOOLS) expect(names(viaGw)).toContain(t);
   });
+});
+
+it("a delayed nullable historical cutoff preserves known and unseen grants minted after restoration", async () => {
+  const u = await member();
+  const t0 = Date.now() + 1000;
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(t0 - 100);
+    const old = propsFor(u.email, { issuedAt: t0 - 100 });
+    expect((await call(toolsList, withBilling(old))).status).toBe(200);
+    vi.setSystemTime(t0);
+    // A supported historical inactive tuple, not a public guest PATCH.
+    await G.DB.batch([
+      G.DB.prepare(
+        "update users set role='guest',status_changed_at=null,session_epoch=session_epoch+1 where id=?",
+      ).bind(u.id),
+      postCutoffGrantDemandStatement(G, {
+        userId: u.id,
+        purpose: "role-guest",
+      }),
+    ]);
+    const demand = await G.DB.prepare(
+      "select key,value from settings where key like 'oauth:cutoff-demand:%' and json_extract(value,'$.cutoff.id')=?",
+    )
+      .bind(u.id)
+      .first<{ key: string; value: string }>();
+    if (!demand) throw new Error("missing real nullable capture");
+    expect(JSON.parse(demand.value).cutoff.changed).toBeNull();
+    const witness = demand.key.replace(
+      "oauth:cutoff-demand:",
+      "oauth:gateway-cutoff:",
+    );
+    expect(
+      await G.DB.prepare("select value from settings where key=?")
+        .bind(witness)
+        .first<string>("value"),
+    ).toBe(String(t0));
+    vi.setSystemTime(t0 + 1000);
+    await G.DB.prepare(
+      "update users set role='member',session_epoch=session_epoch+1 where id=?",
+    )
+      .bind(u.id)
+      .run();
+    const known = propsFor(u.email, { issuedAt: t0 + 1000 });
+    const unseen = propsFor(u.email, { issuedAt: t0 + 1000 });
+    expect((await call(toolsList, withBilling(known))).status).toBe(200);
+    expect(reasonOf(await call(toolsList, withBilling(old))).reason).toBe(
+      "revoked",
+    );
+    vi.setSystemTime(t0 + 2000);
+    await syncStoreMarkers(G, { fresh: true });
+    const budget = maintenanceBudget(G.DB, 35);
+    const step = await withMaintenanceBudget(budget, () =>
+      advanceOwnedUserGrantDemand(G, { demandKey: demand.key }),
+    );
+    expect(step).toMatchObject({
+      admitted: true,
+      value: { outcome: "closed", operationFailed: false },
+    });
+    expect(budget.census.statements).toBeLessThanOrEqual(35);
+    expect(budget.census.rejected).toBe(0);
+    expect(budget.held).toBe(0);
+    expect(
+      await G.DB.prepare("select value from settings where key=?")
+        .bind("gateway_revoked:" + u.id)
+        .first<string>("value"),
+    ).toBe(String(t0));
+    expect(
+      await G.DB.prepare(
+        "select revoked_at from gateway_grants where grant_id=?",
+      )
+        .bind(old.grantId)
+        .first<number>("revoked_at"),
+    ).toBe(t0);
+    expect(
+      await G.DB.prepare(
+        "select revoked_at from gateway_grants where grant_id=?",
+      )
+        .bind(known.grantId)
+        .first<number | null>("revoked_at"),
+    ).toBeNull();
+    expect((await call(toolsList, withBilling(known))).status).toBe(200);
+    expect((await call(toolsList, withBilling(unseen))).status).toBe(200);
+    expect(
+      reasonOf(
+        await call(
+          toolsList,
+          withBilling(propsFor(u.email, { issuedAt: t0 - 1 })),
+        ),
+      ).reason,
+    ).toBe("revoked");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps an origin-unproven legacy nullable demand unresolved instead of inventing a gateway cutoff", async () => {
+  const u = await member();
+  const now = Date.now();
+  const cutoff = {
+    id: u.id,
+    epoch: 1,
+    status: "active",
+    changed: null,
+    role: "guest",
+    erased: null,
+    guestLapsed: 0,
+  };
+  const value = JSON.stringify({ v: 1, purpose: "role-guest", cutoff });
+  const hex = (s: string) =>
+    [...new TextEncoder().encode(s)]
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("")
+      .toUpperCase();
+  const key = "oauth:cutoff-demand:" + hex(u.id) + ":" + hex(value);
+  // Seed the exact older supported format without a per-demand origin witness.
+  await G.DB.batch([
+    G.DB.prepare("insert into settings(key,value) values (?,?)").bind(
+      key,
+      value,
+    ),
+    G.DB.prepare("insert into settings(key,value) values (?,?)").bind(
+      "gateway_revoked:" + u.id,
+      String(now - 1000),
+    ),
+    G.DB.prepare("update users set session_epoch=2 where id=?").bind(u.id),
+  ]);
+  await syncStoreMarkers(G, { fresh: true });
+  const budget = maintenanceBudget(G.DB, 35);
+  const result = await withMaintenanceBudget(budget, () =>
+    advanceOwnedUserGrantDemand(G, { demandKey: key }),
+  );
+  expect(result).toMatchObject({
+    admitted: true,
+    value: { outcome: "unknown", complete: false, operationFailed: false },
+  });
+  expect(
+    await G.DB.prepare("select value from settings where key=?")
+      .bind(key)
+      .first<string>("value"),
+  ).toBe(value);
+  expect(
+    await G.DB.prepare("select value from settings where key=?")
+      .bind("gateway_revoked:" + u.id)
+      .first<string>("value"),
+  ).toBe(String(now - 1000));
+  expect(
+    await G.DB.prepare("select value from settings where key=?")
+      .bind("oauth:control:user:" + u.id)
+      .first<string>("value"),
+  ).toBeNull();
+  expect(
+    (await call(toolsList, withBilling(propsFor(u.email, { issuedAt: now }))))
+      .status,
+  ).toBe(200);
+  expect(budget.census.statements).toBeLessThanOrEqual(35);
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.held).toBe(0);
 });

@@ -8097,6 +8097,22 @@ async function admitUserGrantRetirement(
       demand?.purpose ?? ("purpose" in fixed ? fixed.purpose : undefined);
     if (!cutoff || !purpose || !validUserGrantCutoff(cutoff, purpose))
       return finish();
+    // A historical nullable tuple carries no wall-clock authority. New
+    // captures bind an immutable per-demand timestamp in the same statement.
+    // Legacy status/outbox cutoffs may use their proven status-change time;
+    // role and active identity-reset cutoffs cannot borrow that timestamp.
+    const gatewayCutoffAt = demand
+      ? (demand.gatewayCutoffAt ??
+        (demand.gatewayWitnessMissing &&
+        purpose !== "role-guest" &&
+        purpose !== "identity-reset"
+          ? cutoff.changed
+          : null))
+      : Date.now();
+    if (gatewayCutoffAt === null) {
+      report.outcome = "unknown";
+      return finish();
+    }
     const ckey = controlKey("user", cutoff.id);
     await e.DB.prepare(INIT_CONTROL)
       .bind(ckey, JSON.stringify({ v: 1, generation: newId(), phase: "open" }))
@@ -8305,7 +8321,7 @@ async function admitUserGrantRetirement(
         and not exists(select 1 from settings q where
           q.key>='oauth:cutoff-demand:'||hex(cast(json_extract(?2,'$.userId') as blob))||':'
           and q.key<'oauth:cutoff-demand:'||hex(cast(json_extract(?2,'$.userId') as blob))||';'
-          and case when json_valid(q.value) then coalesce(json_type(q.value,'$.cutoff.epoch')<>'integer' or json_extract(q.value,'$.cutoff.epoch')<json_extract(?2,'$.cutoff.epoch'),1) else 1 end)`
+          and case when json_valid(q.value) then coalesce(json_type(q.value,'$.cutoff.epoch')<>'integer' or json_extract(q.value,'$.cutoff.epoch')<json_extract(?2,'$.cutoff.epoch'),1) else 1 end)${demand.gatewayCutoffAt !== null ? " and exists(select 1 from settings where key=? and value=?)" : ""}`
       : `exists(select 1 from users where id=? and session_epoch=? and status=?
       and status_changed_at is ? and role=? and erased_at is ? and guest_lapsed=?)`;
     let batchFailed = false;
@@ -8317,7 +8333,16 @@ async function admitUserGrantRetirement(
           key,
           value,
           ...(demand
-            ? [demand.key, demand.value]
+            ? [
+                demand.key,
+                demand.value,
+                ...(demand.gatewayCutoffAt !== null
+                  ? [
+                      gatewayDemandCutoffKey(demand.key),
+                      String(demand.gatewayCutoffAt),
+                    ]
+                  : []),
+              ]
             : [
                 cutoff.id,
                 cutoff.epoch,
@@ -8366,18 +8391,18 @@ async function admitUserGrantRetirement(
             and exists(select 1 from settings where key=?5 and value=?6)
           on conflict(key) do update set value=cast(max(cast(settings.value as integer),cast(excluded.value as integer)) as text)`).bind(
           cutoff.id,
-          demand ? (cutoff.changed ?? Date.now()) : Date.now(),
+          gatewayCutoffAt,
           key,
           value,
           ckey,
           closed,
         ),
-        e.DB.prepare(`update gateway_grants set revoked_at=cast((select value from settings where key='gateway_revoked:'||?1) as integer)
-          where user_id=?1 and revoked_at is null
-            and first_seen_at<=cast((select value from settings where key='gateway_revoked:'||?1) as integer)
-            and exists(select 1 from settings where key=?2 and value=?3)
-            and exists(select 1 from settings where key=?4 and value=?5)`).bind(
+        e.DB.prepare(`update gateway_grants set revoked_at=?2
+          where user_id=?1 and revoked_at is null and first_seen_at<=?2
+            and exists(select 1 from settings where key=?3 and value=?4)
+            and exists(select 1 from settings where key=?5 and value=?6)`).bind(
           cutoff.id,
+          gatewayCutoffAt,
           key,
           value,
           ckey,
@@ -11335,6 +11360,7 @@ export function postCutoffGrantDemandStatement(
     from users u where u.id=?1 and ${policy}
   ) insert into settings(key,value)
     select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured
+    union all select 'oauth:gateway-cutoff:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),cast(?3 as text) from captured
     union all select 'gateway_revoked:'||?1,cast(?3 as text) from captured where 1
     on conflict(key) do update set value=cast(max(cast(settings.value as integer),cast(excluded.value as integer)) as text)
       where excluded.key='gateway_revoked:'||?1`).bind(
@@ -11438,6 +11464,8 @@ function validDemandKey(key: unknown): key is string {
     /^oauth:cutoff-demand:[A-F0-9]+:[A-F0-9]+$/.test(key)
   );
 }
+const gatewayDemandCutoffKey = (key: string) =>
+  key.replace("oauth:cutoff-demand:", "oauth:gateway-cutoff:");
 const legacyDemandCompletionKey = (key: string) =>
   key.replace("oauth:cutoff-demand:", "oauth:cutoff-complete:");
 const demandCompletionKey = (key: string, authority: string) =>
@@ -11466,18 +11494,28 @@ async function readCommittedUserDemand(
   const row =
     await e.DB.prepare(`select (select value from settings where key=?) demand,
     (select value from settings where key=?) receipt,
-    (select value from settings where key=?) legacyReceipt`)
+    (select value from settings where key=?) legacyReceipt,
+    (select value from settings where key=?) gatewayCutoff`)
       .bind(
         key,
         demandCompletionKey(key, authority),
         legacyDemandCompletionKey(key),
+        gatewayDemandCutoffKey(key),
       )
       .first<{
         demand: string | null;
         receipt: string | null;
         legacyReceipt: string | null;
+        gatewayCutoff: string | null;
       }>();
   if (!row) throw unavailable();
+  const capturedGatewayAt =
+    row.gatewayCutoff !== null &&
+    /^(0|[1-9][0-9]*)$/.test(row.gatewayCutoff) &&
+    Number.isSafeInteger(Number(row.gatewayCutoff)) &&
+    Number(row.gatewayCutoff) <= 8_640_000_000_000_000
+      ? Number(row.gatewayCutoff)
+      : null;
   let receiptValue = row.receipt,
     receiptKey = demandCompletionKey(key, authority);
   if (receiptValue === null && row.legacyReceipt !== null) {
@@ -11531,10 +11569,20 @@ async function readCommittedUserDemand(
       if (!proof || proof.demand !== null || proof.receipt !== receiptValue)
         throw unavailable();
     }
-    return { ...d, complete: true };
+    return {
+      ...d,
+      gatewayCutoffAt: capturedGatewayAt,
+      gatewayWitnessMissing: row.gatewayCutoff === null,
+      complete: true,
+    };
   }
   if (row.demand === null) throw unavailable(); // absence is never completion
-  return { ...parseUserDemand(key, row.demand), complete: false };
+  return {
+    ...parseUserDemand(key, row.demand),
+    gatewayCutoffAt: capturedGatewayAt,
+    gatewayWitnessMissing: row.gatewayCutoff === null,
+    complete: false,
+  };
 }
 function parseUserDemand(key: string, value: string) {
   const d = JSON.parse(value) as {
@@ -11726,7 +11774,7 @@ export async function requireCompletedIdentityResetGrants(
   const result = await maintenanceUnit(env, 23, async (reserved) => {
     const e = oauthEnv(reserved),
       authority = (await oauthStoreAuthority(e)).authority;
-    const captured = await e.DB.prepare(`with captured as (
+    const capturedRows = await e.DB.prepare(`with captured as (
       select json_object('v',1,'purpose','identity-reset','cutoff',json_object(
         'id',u.id,'epoch',u.session_epoch,'status',u.status,'changed',u.status_changed_at,
         'role',u.role,'erased',u.erased_at,'guestLapsed',u.guest_lapsed,
@@ -11736,11 +11784,19 @@ export async function requireCompletedIdentityResetGrants(
         and a.erased_at is null and a.guest_lapsed=0
       where u.id=?1 and u.role<>'owner' and (u.role<>'admin' or a.role='owner')
     ) insert into settings(key,value)
-      select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured where 1
-      on conflict(key) do update set value=excluded.value where settings.value=excluded.value
+      select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured
+      union all select 'oauth:gateway-cutoff:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),cast(?4 as text) from captured
+      union all select 'gateway_revoked:'||?1,cast(?4 as text) from captured where 1
+      on conflict(key) do update set value=case when excluded.key='gateway_revoked:'||?1
+        then cast(max(cast(settings.value as integer),cast(excluded.value as integer)) as text) else excluded.value end
+        where excluded.key='gateway_revoked:'||?1 or
+          (excluded.key like 'oauth:cutoff-demand:%' and settings.value=excluded.value)
       returning key,value`)
-      .bind(input.userId, input.actorId, input.provider)
-      .first<{ key: string; value: string }>();
+      .bind(input.userId, input.actorId, input.provider, Date.now())
+      .all<{ key: string; value: string }>();
+    const captured = capturedRows.results.find((r) =>
+      r.key.startsWith(demandPrefix(input.userId)),
+    );
     if (!captured) throw unavailable();
     const demand = parseUserDemand(captured.key, captured.value);
     if (!demand.cutoff.reset) throw unavailable();
