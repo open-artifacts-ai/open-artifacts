@@ -29,11 +29,11 @@ const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const MAX_CONFIG_READ_BYTES = 1024 * 1024;
 const RESTART_REQUIRED_CONNECTORS = new Set<ConnectorId>(["claude-desktop"]);
 
-const STATIC_MAC_APP_PATHS: Readonly<Partial<Record<ConnectorId, string>>> = {
-  "claude-desktop": "/Applications/Claude.app",
-  vscode: "/Applications/Visual Studio Code.app",
-  cursor: "/Applications/Cursor.app",
-  antigravity: "/Applications/Antigravity.app",
+const MAC_APP_BUNDLES: Readonly<Partial<Record<ConnectorId, string>>> = {
+  "claude-desktop": "Claude.app",
+  vscode: "Visual Studio Code.app",
+  cursor: "Cursor.app",
+  antigravity: "Antigravity.app",
 };
 
 /**
@@ -142,6 +142,7 @@ export interface DetectConnectorsOptions {
   mcpUrl: string;
   // Claude Desktop requires the bundled stdio proxy pinned to this instance.
   desktopEntry?: Record<string, unknown>;
+  applicationsDir?: string;
   installedAppPaths?: ReadonlySet<string>;
 }
 
@@ -1234,8 +1235,10 @@ export function detectConnectors(
       };
     }
 
-    const macPath =
-      platform === "darwin" ? STATIC_MAC_APP_PATHS[def.id] : undefined;
+    const bundle = platform === "darwin" ? MAC_APP_BUNDLES[def.id] : undefined;
+    const macPath = bundle
+      ? join(opts.applicationsDir ?? "/Applications", bundle)
+      : undefined;
     const profile =
       def.id === "claude-code"
         ? join(opts.env.homeDir, ".claude")

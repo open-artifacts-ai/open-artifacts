@@ -131,6 +131,28 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     ).toThrow();
   });
 
+  it("isolates macOS bundle discovery while retaining home profile detection", () => {
+    const homeDir = makeTempDir();
+    const applicationsDir = join(homeDir, "Applications");
+    const rows = detectConnectors({
+      platform: "darwin",
+      env: { homeDir },
+      mcpUrl: "https://artifacts.example.com/mcp",
+      applicationsDir,
+      installedAppPaths: new Set([
+        join("/Applications", "Antigravity.app"),
+        join(applicationsDir, "Visual Studio Code.app"),
+        join(homeDir, ".codex"),
+      ]),
+    });
+    expect(
+      rows
+        .filter((row) => row.detected)
+        .map((row) => row.id)
+        .sort(),
+    ).toEqual(["codex", "vscode"]);
+  });
+
   it("detects installed apps via static config/app paths, ignores commented mentions, and returns remote_only for ChatGPT", () => {
     const home = makeTempDir();
     mkdirSync(join(home, ".cursor"), { recursive: true });

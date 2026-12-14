@@ -522,6 +522,9 @@ async function launchDesktopForTest(opts: {
   const homeDir = opts.homeDir ?? join(opts.userDataDir, "home");
   mkdirSync(homeDir, { recursive: true });
   env.OA_DESKTOP_HOME_DIR = homeDir;
+  // macOS also detects bundles outside the test home, even without a config.
+  env.OA_DESKTOP_APPLICATIONS_DIR = join(opts.userDataDir, "Applications");
+  mkdirSync(env.OA_DESKTOP_APPLICATIONS_DIR, { recursive: true });
   env.HOME = homeDir;
   env.CFFIXED_USER_HOME = homeDir;
   env.USERPROFILE = homeDir;

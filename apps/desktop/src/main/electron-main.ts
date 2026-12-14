@@ -768,6 +768,9 @@ export async function bootElectronDesktop(
       env: { homeDir, appData: process.env.APPDATA },
       mcpUrl: `${origin}/mcp`,
       desktopEntry: claudeDesktopProxy(origin),
+      applicationsDir: isPackaged
+        ? undefined
+        : process.env.OA_DESKTOP_APPLICATIONS_DIR,
     };
   }
   const receipts = new ConnectorReceipts(() =>
