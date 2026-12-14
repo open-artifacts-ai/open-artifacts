@@ -563,6 +563,30 @@ export function setupChromeWindowGuards(
   webContents.session?.setPermissionCheckHandler?.(() => false);
 }
 
+// Electron may put switches before the unpackaged app entry. It is the
+// first positional argument, not necessarily argv[1]. A packaged executable
+// has no entry argument, so its first positional path is already a file.
+export function windowsFileArgument(
+  argv: readonly unknown[],
+  packaged: boolean,
+) {
+  let skipEntry = !packaged;
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i];
+    if (typeof arg !== "string") continue;
+    if (arg === "-r" || arg === "--require") {
+      i++;
+      continue;
+    }
+    if (arg.startsWith("-")) continue;
+    if (skipEntry) {
+      skipEntry = false;
+      continue;
+    }
+    if (/^[a-z]:[\\/]/i.test(arg)) return arg;
+  }
+}
+
 /**
  * Electron main-process bootstrap binding real Electron primitives (`BrowserWindow`,
  * `WebContentsView`, `protocol.handle("app")`, `ipcMain`, `dialog`, `safeStorage`, `shell`,
@@ -632,14 +656,7 @@ export async function bootElectronDesktop(
     if (typeof path === "string") routeFile(path);
   });
   const argvFile = (argv: unknown[]) =>
-    platform === "win32"
-      ? argv
-          .slice(isPackaged ? 1 : 2)
-          .find(
-            (arg): arg is string =>
-              typeof arg === "string" && /^[a-z]:[\\/]/i.test(arg),
-          )
-      : undefined;
+    platform === "win32" ? windowsFileArgument(argv, isPackaged) : undefined;
   let receiveLink: ((url: string) => void) | undefined;
   let focusWindow: (() => void) | undefined;
   const isProtocolLink = (arg: unknown): arg is string =>
