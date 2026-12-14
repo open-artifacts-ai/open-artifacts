@@ -10,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import {
@@ -20,7 +21,7 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   daemonStatus,
@@ -2655,6 +2656,10 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, file === code ? original : "{}");
     }
+    // Exercise both rollback probes through a /var-style alias even on Linux.
+    const alias = join(userDataDir, "home-alias");
+    symlinkSync(homeDir, alias, "dir");
+    const repairPath = (file: string) => join(alias, relative(homeDir, file));
     chmodSync(code, 0);
     const outDir = join(userDataDir, "main");
     mkdirSync(join(userDataDir, "preload"));
@@ -2763,7 +2768,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await app.evaluate((_, file) => {
         process.env.TEST_REPAIR_FILE = file;
         process.env.TEST_READ_FAILURES = "1";
-      }, code);
+      }, repairPath(code));
       await confirm.click();
       await expect(
         editor.getByText(/original settings were restored/),
@@ -2802,7 +2807,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await app.evaluate((_, file) => {
         process.env.TEST_REPAIR_FILE = file;
         process.env.TEST_READ_FAILURES = "2";
-      }, cursor);
+      }, repairPath(cursor));
       await next.reload();
       await openSetup(next);
       const broken = next.locator(".oa-ob-row", { hasText: "Cursor" });

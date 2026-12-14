@@ -46,13 +46,21 @@ const fs = createRequire(import.meta.url)(
 ) as typeof import("node:fs");
 const rename = fs.renameSync;
 const open = fs.openSync;
+// Electron may spell the same macOS temp directory /var or /private/var.
+function isRepairFile(path: import("node:fs").PathLike) {
+  const expected = process.env.TEST_REPAIR_FILE;
+  if (!expected) return false;
+  try {
+    return fs.realpathSync.native(path) === fs.realpathSync.native(expected);
+  } catch {
+    // Unrelated opens can create files that don't exist yet.
+    return false;
+  }
+}
 let failNextRead = false;
 fs.renameSync = (source, target) => {
   rename(source, target);
-  if (
-    target === process.env.TEST_REPAIR_FILE &&
-    Number(process.env.TEST_READ_FAILURES) > 0
-  ) {
+  if (Number(process.env.TEST_READ_FAILURES) > 0 && isRepairFile(target)) {
     process.env.TEST_READ_FAILURES = String(
       Number(process.env.TEST_READ_FAILURES) - 1,
     );
@@ -60,7 +68,7 @@ fs.renameSync = (source, target) => {
   }
 };
 fs.openSync = (path, flags, mode) => {
-  if (failNextRead && path === process.env.TEST_REPAIR_FILE) {
+  if (failNextRead && isRepairFile(path)) {
     failNextRead = false;
     throw new Error("Simulated read-back failure");
   }
