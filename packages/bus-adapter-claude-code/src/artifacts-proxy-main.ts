@@ -54,6 +54,11 @@ async function serveProxyOnStdio(opts: {
     async (req, extra) =>
       (await opts.proxy.call(req.params, extra.signal)) as { content: never[] },
   );
+  server.oninitialized = () => {
+    void opts.proxy
+      .desktopInitialized(server.getClientVersion()?.name)
+      .catch(() => {});
+  };
   await server.connect(new StdioServerTransport());
 }
 
@@ -95,6 +100,7 @@ export async function startArtifactsProxy(
   });
   const proxy = new ArtifactsMcpProxy({
     instance: expectedOrigin,
+    desktopAttempt: process.env.OA_DESKTOP_SETUP,
     endpoint: "/mcp",
     instanceName: target.name,
     tokens,

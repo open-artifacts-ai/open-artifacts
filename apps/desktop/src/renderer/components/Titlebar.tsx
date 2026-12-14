@@ -326,7 +326,7 @@ export function Titlebar({
         ) : busOffline ? (
           <span className="oa-pill warn">
             <span className="oa-dot" />
-            Bus offline
+            Helper offline
           </span>
         ) : (
           <span className="oa-pill ok">

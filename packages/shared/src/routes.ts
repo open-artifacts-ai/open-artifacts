@@ -34,6 +34,7 @@ export const R = {
   /** GET -> DecisionsList (#2456 Phase 2): the caller's decisions and open asks across pages (gated behind `asks.phase2`). */
   meDecisions: "/api/v1/me/decisions",
   /** GET (?since) -> DesktopFeed (#4270): the caller's open asks and unread agent replies and mentions, for the desktop app's notifications and tray; `since` (the last answer's `cursor`) returns only newer items. Gated behind `desktop.app` (404 when off). */
+  desktopConnections: "/api/v1/desktop/connections",
   desktopFeed: "/api/v1/desktop/feed",
   /** POST InboxReadBody (`{ ids }`, at most 200) -> 204. Marks those items read. */
   meInboxRead: "/api/v1/me/inbox/read",

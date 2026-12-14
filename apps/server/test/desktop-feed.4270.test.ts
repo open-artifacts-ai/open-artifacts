@@ -27,7 +27,15 @@ import { writeInboxItems } from "../src/services/inbox-items.js";
 import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { api, login, requestCallerFor } from "./helpers.js";
-import { close, connect, settle, textOf, tool } from "./mcp-helpers.js";
+import {
+  APP,
+  callWorker,
+  close,
+  connect,
+  settle,
+  textOf,
+  tool,
+} from "./mcp-helpers.js";
 
 const app = createApp();
 const E = env as unknown as Env;
@@ -490,5 +498,73 @@ describe("GET /api/v1/desktop/feed: the cursor (#4270)", () => {
       );
       expect(r.status, bad).toBe(400);
     }
+  });
+});
+
+describe("Desktop MCP receipts (#4746)", () => {
+  const attempt = crypto.randomUUID();
+  const query = (token: string, start?: string, e = E_ON) =>
+    callWorker(
+      new Request(APP + R.desktopConnections, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(
+          start ? { start: { client: "cursor", attempt: start } } : {},
+        ),
+      }),
+      e,
+    );
+  const initialize = (token: string, name: string) =>
+    callWorker(
+      new Request(`${APP}/mcp?oa_setup=${attempt}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 12,
+          method: "initialize",
+          params: {
+            clientInfo: { name, version: "1" },
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+          },
+        }),
+      }),
+      E_ON,
+    );
+  it("requires the flag, a full token, the right app, owner, setup and successful initialize", async () => {
+    expect((await query(me.token, attempt, E_OFF)).status).toBe(404);
+    const res = await query(me.token, attempt);
+    expect(await res.json()).toMatchObject({
+      origin: APP,
+      connections: [{ client: "cursor", attempt, state: "added" }],
+    });
+    const state = async () =>
+      (
+        (await (await query(me.token)).json()) as {
+          connections: { state: string }[];
+        }
+      ).connections[0]?.state;
+    expect(await (await query(mate.token)).json()).toMatchObject({
+      connections: [],
+    });
+    expect((await initialize(me.token, "codex")).status).toBe(200);
+    expect(await state()).toBe("added");
+    expect((await initialize(mate.token, "Cursor")).status).toBe(200);
+    expect(await state()).toBe("wrong");
+    expect((await initialize(me.token, "Cursor")).status).toBe(200);
+    expect(await state()).toBe("verified");
+    expect((await initialize("invalid", "Cursor")).status).toBe(401);
+    expect(await state()).toBe("auth");
+    await query(me.token, crypto.randomUUID());
+    await initialize(me.token, "Cursor");
+    expect(await state()).toBe("added");
   });
 });

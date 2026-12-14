@@ -39,6 +39,27 @@ describe("model- and harness-independent Connector Registry", () => {
     return dir;
   }
 
+  it.each(["backup", "source"])(
+    "stops a repair if the %s changes after backup verification",
+    (which) => {
+      const path = join(makeTempDir(), "config.json");
+      writeFileSync(path, "broken");
+      expect(() =>
+        writeConnectorConfigAtomic(path, "{}", {
+          expectedRaw: "broken",
+          backupSuffix: ".oa-backup-1234",
+          onBackupVerified: (backup) => {
+            expect(readFileSync(backup, "utf8")).toBe("broken");
+            writeFileSync(which === "backup" ? backup : path, "edited");
+          },
+        }),
+      ).toThrow();
+      expect(readFileSync(path, "utf8")).toBe(
+        which === "backup" ? "broken" : "edited",
+      );
+    },
+  );
+
   it("registers supported local and remote connectors including VS Code and Claude Desktop", () => {
     expect(CONNECTOR_IDS).toContain("claude-desktop");
     expect(CONNECTOR_IDS).toContain("vscode");

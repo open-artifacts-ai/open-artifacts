@@ -16,7 +16,7 @@ describe("ConnectorsPanel (Edge States v11)", () => {
         "~/Library/Application Support/Claude/claude_desktop_config.json",
       detected: true,
       status: "restart_needed",
-      note: "Connected. Restart Claude Desktop once for Open Artifacts tools to appear.",
+      note: "Quit and reopen Claude Desktop to finish setup.",
     },
     {
       id: "cursor",
@@ -115,12 +115,12 @@ describe("ConnectorsPanel (Edge States v11)", () => {
       <ConnectorsPanel {...props} connectors={items} busState="restarting" />,
     );
     for (const text of [
-      "Bus restarting…",
-      "Connected",
+      "Helper restarting…",
+      "✓ Connected",
       "Not connected",
       "~/.cursor/mcp.json",
-      "Config parse error",
-      "Needs reconnect",
+      "Needs attention",
+      "Switch workspace",
       "Web & Remote MCP",
     ])
       expect(screen.getByText(text)).toBeVisible();
@@ -155,8 +155,9 @@ describe("ConnectorsPanel (Edge States v11)", () => {
         ]}
       />,
     );
-    expect(screen.getByText("Bus starting…")).toBeVisible();
-    expect(screen.getAllByText(/^(Disco|Co)nnecting…$/)).toHaveLength(4);
+    expect(screen.getByText("Helper starting…")).toBeVisible();
+    expect(screen.getByText("Adding settings")).toBeVisible();
+    expect(screen.getAllByText("Disconnecting…")).toHaveLength(2);
     expect(
       screen.queryByRole("button", { name: /^(Disco|Co)nnect$/ }),
     ).toBeNull();
@@ -176,7 +177,7 @@ describe("ConnectorsPanel (Edge States v11)", () => {
         }))}
       />,
     );
-    expect(screen.getByText(/Bus offline/)).toBeVisible();
+    expect(screen.getByText(/Helper offline/)).toBeVisible();
     expect(screen.getByText(/No desktop AI apps/)).toBeVisible();
     const summary = screen.getByText("Not detected (6)");
     expect(summary.closest("details")).not.toHaveAttribute("open");
@@ -209,11 +210,9 @@ describe("ConnectorsPanel (Edge States v11)", () => {
     );
 
     expect(screen.getByText("Connect your AI apps")).toBeInTheDocument();
-    expect(screen.getByText("Restart needed")).toBeInTheDocument();
+    expect(screen.getByText("Settings added")).toBeInTheDocument();
     expect(
-      screen.getByText(
-        /Restart Claude Desktop once for Open Artifacts tools to appear/,
-      ),
+      screen.getByText(/Quit and reopen Claude Desktop & Code to finish setup/),
     ).toBeInTheDocument();
     expect(screen.getByText("Setup failed")).toBeInTheDocument();
     const errorCode = screen.getByRole("alert").querySelector("code");
@@ -222,7 +221,7 @@ describe("ConnectorsPanel (Edge States v11)", () => {
       screen.getByText(/Not detected \(2\) · codex, Antigravity/),
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Restart Claude" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
     expect(onRestartApp).toHaveBeenCalledWith("claude-desktop");
 
     fireEvent.click(

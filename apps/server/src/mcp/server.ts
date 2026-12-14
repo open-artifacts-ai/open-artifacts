@@ -35,6 +35,7 @@ import { spacesOn } from "../services/spaces.js";
 import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
 import { instrumentMcpServer, type McpTrackingState } from "./analytics.js";
+import { observeDesktopSetup } from "./desktop-connection.js";
 import { INSTRUCTIONS, RUNTIME_DOC, RUNTIME_DOC_URI } from "./instructions.js";
 import type { MemoryCredential } from "./memory-auth.js";
 import {
@@ -509,6 +510,7 @@ export function mcpHandler(
   env: Env,
   factory: () => McpServer,
   route: McpEndpoint = MCP_PATH,
+  desktopUser?: { user: string; ctx: ExecutionContext },
 ) {
   const base = createMcpHandler(factory, {
     route,
@@ -517,11 +519,16 @@ export function mcpHandler(
     maxRequestBodySize: mcpBodyCap(env),
   });
   const callable = (request: Request, envArg: Env, ctx: ExecutionContext) =>
-    base(normalizeMcpExtensionOrigin(request), envArg, ctx);
+    observeDesktopSetup(env, request, desktopUser, async () =>
+      base(normalizeMcpExtensionOrigin(request), envArg, ctx),
+    );
   const handleFetch: ReturnType<typeof createMcpHandler>["fetch"] = (
     request,
     requestOptions,
-  ) => base.fetch(normalizeMcpExtensionOrigin(request), requestOptions);
+  ) =>
+    observeDesktopSetup(env, request, desktopUser, async () =>
+      base.fetch(normalizeMcpExtensionOrigin(request), requestOptions),
+    );
   return Object.assign(callable, {
     fetch: handleFetch,
     notify: base.notify,

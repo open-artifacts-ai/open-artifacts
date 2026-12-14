@@ -1,12 +1,16 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import {
@@ -17,7 +21,7 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   daemonStatus,
@@ -33,6 +37,7 @@ import {
   type Page,
   test,
 } from "@playwright/test";
+import { build } from "vite";
 import { resolveDesktopVersion } from "../scripts/desktop-version.mjs";
 import { ensureElectronBinary } from "../scripts/ensure-electron.mjs";
 import {
@@ -79,6 +84,10 @@ async function startMockServer({
   frames?: { content: string; widget: string };
   secureCookie?: boolean;
 } = {}): Promise<MockServerHandle> {
+  const connections = new Map<
+    string,
+    { client: string; attempt: string; state: string }
+  >();
   const revoked: string[] = [];
   const feedRequests: (string | null)[] = [];
   let localSyncEnabled = false;
@@ -119,6 +128,51 @@ async function startMockServer({
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (
+      parsed.pathname === "/api/v1/desktop/connections" ||
+      parsed.pathname === "/mcp"
+    ) {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString());
+        if (parsed.pathname === "/mcp") {
+          const row = connections.get(body.params.clientInfo.name);
+          const auth = req.headers.authorization;
+          if (row && row.attempt === parsed.searchParams.get("oa_setup")) {
+            row.state = !auth
+              ? "auth"
+              : auth === "Bearer other"
+                ? "wrong"
+                : auth === "Bearer waiting"
+                  ? "checking"
+                  : auth === "Bearer timeout"
+                    ? "timeout"
+                    : "verified";
+          }
+          res.writeHead(auth ? 200 : 401);
+          res.end(
+            JSON.stringify({
+              id: body.id,
+              result: { serverInfo: { name: "workspace" } },
+            }),
+          );
+          return;
+        }
+        if (req.headers.authorization !== "Bearer tok_e2e_live") {
+          res.writeHead(401);
+          res.end();
+          return;
+        }
+        if (body.start)
+          connections.set(body.start.client, { ...body.start, state: "added" });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({ origin, connections: [...connections.values()] }),
+        );
+      });
+      return;
+    }
     if (parsed.pathname === "/auth/desktop/authorize") {
       const redirectUri = parsed.searchParams.get("redirect_uri") ?? "";
       const state = parsed.searchParams.get("state") ?? "";
@@ -518,12 +572,14 @@ async function launchDesktopForTest(opts: {
   /** A throwaway home folder, so connector configs are never the real ones. */
   homeDir?: string;
   withBus?: boolean;
+  onboardingEntry?: string;
   initialLink?: string;
 }): Promise<ElectronApplication> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (typeof v === "string") env[k] = v;
   }
+  env.TEST_DESKTOP_ROOT = DESKTOP_ROOT;
   env.OA_DESKTOP_USER_DATA_DIR = opts.userDataDir;
   env.OA_DESKTOP_HOME_URL = opts.homeOrigin;
   env.OA_DESKTOP_ALLOW_DEV_HTTP = "1";
@@ -532,6 +588,9 @@ async function launchDesktopForTest(opts: {
   const homeDir = opts.homeDir ?? join(opts.userDataDir, "home");
   mkdirSync(homeDir, { recursive: true });
   env.OA_DESKTOP_HOME_DIR = homeDir;
+  // macOS also detects bundles outside the test home, even without a config.
+  env.OA_DESKTOP_APPLICATIONS_DIR = join(opts.userDataDir, "Applications");
+  mkdirSync(env.OA_DESKTOP_APPLICATIONS_DIR, { recursive: true });
   env.HOME = homeDir;
   env.CFFIXED_USER_HOME = homeDir;
   env.USERPROFILE = homeDir;
@@ -541,7 +600,7 @@ async function launchDesktopForTest(opts: {
     electron.launch({
       executablePath: electronBinaryPath,
       args: [
-        DESKTOP_ROOT,
+        opts.onboardingEntry ?? DESKTOP_ROOT,
         ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
         ...(opts.initialLink ? [opts.initialLink] : []),
       ],
@@ -581,6 +640,29 @@ async function signInToMock(
   await expect(win.locator(".oa-tab-home").first()).toBeVisible();
 }
 
+async function clientRequest(url: string, client: string, account?: string) {
+  return fetch(url, {
+    method: "POST",
+    headers: account ? { Authorization: `Bearer ${account}` } : {},
+    body: JSON.stringify({
+      id: 12,
+      jsonrpc: "2.0",
+      method: "initialize",
+      params: { clientInfo: { name: client, version: "1" } },
+    }),
+  });
+}
+async function openSetup(win: Page) {
+  await expect(win.locator(".oa-tab-home").first()).toBeVisible();
+  await win.keyboard.press(
+    process.platform === "darwin" ? "Meta+k" : "Control+k",
+  );
+  await win
+    .getByRole("option", { name: "1-Click Connect Setup" })
+    .first()
+    .click();
+  await expect(win.locator(".oa-onboard-head")).toBeVisible();
+}
 function handoff(url: string) {
   return `open-artifacts://open?url=${encodeURIComponent(url)}`;
 }
@@ -2422,11 +2504,13 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await expect(
         win.getByRole("button", { name: "Switch workspace" }),
       ).toBeVisible();
-      const repair = win.getByRole("alert");
-      await expect(repair).toContainText(".claude.json");
+      const repair = win
+        .locator(".oa-ob-row", { hasText: "Claude Code" })
+        .locator(".oa-ob-note.warn");
+      await expect(repair).toContainText("Nothing was changed.");
       expect(readFileSync(broken, "utf8")).toBe("{broken");
       writeFileSync(broken, "{}");
-      await repair.getByRole("button", { name: "Re-detect apps" }).click();
+      await repair.getByRole("button", { name: "Try again" }).click();
       await expect(repair).toHaveCount(0);
       await expect(
         win
@@ -2443,6 +2527,68 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await expect(win.locator(".oa-tab-home").first()).toBeVisible();
     } finally {
       if (app) await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("#4747 Agents drops a reviewed repair when Re-detect finds an external fix", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-redetect-"));
+    const homeDir = join(userDataDir, "home");
+    const cursor = join(homeDir, ".cursor", "mcp.json");
+    mkdirSync(dirname(cursor), { recursive: true });
+    writeFileSync(cursor, "{broken");
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+      homeDir,
+    });
+    try {
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      const home = app
+        .context()
+        .pages()
+        .find((p) => p.url() === `${mock.origin}/`);
+      if (!home) throw new Error("Missing Home");
+      await home.evaluate(() =>
+        (
+          window as unknown as { oaDesktop: WorkspaceBridge }
+        ).oaDesktop.openAgentsPanel(),
+      );
+      const panel = win.locator(".oa-agents");
+      const row = panel.locator('[data-setup-row="cursor"]');
+      const review = row.getByRole("button", { name: "Review repair" });
+      const confirm = row.getByRole("button", { name: "Back up and repair" });
+      const redetect = panel.getByRole("button", {
+        name: "Re-detect",
+        exact: true,
+      });
+      await review.click();
+      await expect(confirm).toBeVisible();
+
+      const fixed = JSON.stringify({
+        mcpServers: { local: { command: "local" } },
+      });
+      writeFileSync(cursor, fixed);
+      mkdirSync(join(homeDir, ".codex"));
+      await redetect.click();
+      await expect(panel.locator('[data-setup-row="codex"]')).toBeVisible();
+      await expect(confirm).toHaveCount(0);
+      await expect(
+        row.getByRole("button", { name: "Connect", exact: true }),
+      ).toBeVisible();
+      expect(readFileSync(cursor, "utf8")).toBe(fixed);
+      expect(readdirSync(dirname(cursor))).toEqual(["mcp.json"]);
+
+      // Later damage requires a new review, even with the original bytes.
+      writeFileSync(cursor, "{broken");
+      await redetect.click();
+      await expect(review).toBeVisible();
+      await expect(confirm).toHaveCount(0);
+    } finally {
+      await app.close();
       await mock.close();
       rmSync(userDataDir, { recursive: true, force: true });
     }
@@ -2520,12 +2666,42 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await expect(row.getByText("Not connected")).toBeVisible();
       await expect.poll(count).toBe(0);
       await row.getByRole("button", { name: "Connect", exact: true }).click();
-      await expect(row.getByText("Connected", { exact: true })).toBeVisible();
-      expect(JSON.parse(readFileSync(cursor, "utf8")).mcpServers).toEqual({
+      await expect(row.getByText("Settings added")).toBeVisible();
+      const saved = JSON.parse(readFileSync(cursor, "utf8")).mcpServers;
+      expect(saved).toEqual({
         ...sibling,
-        "open-artifacts": { url: `${mock.origin}/mcp` },
+        "open-artifacts": {
+          url: expect.stringContaining(`${mock.origin}/mcp?oa_setup=`),
+        },
       });
+      await expect.poll(count).toBe(0);
+      const url = saved["open-artifacts"].url;
+      await clientRequest(url, "codex", "correct");
+      await row.getByText("Check again").click();
+      await expect(row.getByText("Settings added")).toBeVisible();
+      await expect.poll(count).toBe(0);
+      await clientRequest(url, "cursor", "correct");
+      await row.getByText("Check again").click();
+      await expect(row.getByText("✓ Connected")).toBeVisible();
       await expect.poll(count).toBe(1);
+      await clientRequest(url, "cursor");
+      await panel
+        .getByRole("button", { name: "Re-detect", exact: true })
+        .click();
+      await expect(row.getByText(/Finish signing in/)).toBeVisible();
+      await expect.poll(count).toBe(0);
+      await row.getByRole("button", { name: "Disconnect" }).click();
+      await expect(row.getByText("Not connected")).toBeVisible();
+      await row.getByText("Connect", { exact: true }).click();
+      await expect(row.getByText("Settings added")).toBeVisible();
+      expect(
+        JSON.parse(readFileSync(cursor, "utf8")).mcpServers["open-artifacts"]
+          .url,
+      ).not.toBe(url);
+      await clientRequest(url, "cursor", "correct");
+      await row.getByText("Check again").click();
+      await expect(row.getByText("Settings added")).toBeVisible();
+      await expect.poll(count).toBe(0);
       await row.getByRole("button", { name: "Disconnect" }).click();
       await expect(row.getByText("Not connected")).toBeVisible();
       expect(JSON.parse(readFileSync(cursor, "utf8")).mcpServers).toEqual(
@@ -2583,6 +2759,191 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           }
         })
         .toBe(true);
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("#4747 isolates an unavailable helper and protects settings through recovery", async () => {
+    test.skip(
+      process.platform === "win32",
+      "Uses Unix file modes and a macOS config layout",
+    );
+    const mock = await startMockServer();
+    mock.setLocalSyncFlag(true);
+    const userDataDir = realpathSync(mkdtempSync(join(tmpdir(), "oa-repair-")));
+    const homeDir = join(userDataDir, "home");
+    const support = join(homeDir, "Library/Application Support");
+    const claude = join(support, "Claude/claude_desktop_config.json");
+    const code = join(support, "Code/User/mcp.json");
+    const cursor = join(homeDir, ".cursor/mcp.json");
+    const original = "{broken";
+    for (const file of [claude, code, cursor]) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, file === code ? original : "{}");
+    }
+    // Exercise both rollback probes through a /var-style alias even on Linux.
+    const alias = join(userDataDir, "home-alias");
+    symlinkSync(homeDir, alias, "dir");
+    const repairPath = (file: string) => join(alias, relative(homeDir, file));
+    chmodSync(code, 0);
+    const outDir = join(userDataDir, "main");
+    mkdirSync(join(userDataDir, "preload"));
+    copyFileSync(
+      join(DESKTOP_ROOT, "dist/preload/workspace.cjs"),
+      join(userDataDir, "preload/workspace.cjs"),
+    );
+    await build({
+      root: DESKTOP_ROOT,
+      configFile: false,
+      logLevel: "error",
+      ssr: { noExternal: true },
+      build: {
+        outDir,
+        ssr: join(E2E_DIR, "onboarding-entry.ts"),
+        target: "node22",
+        rollupOptions: {
+          external: ["electron", /^node:/],
+          output: { entryFileNames: "test.mjs", format: "es" },
+        },
+      },
+    });
+    const launch = () =>
+      launchDesktopForTest({
+        homeOrigin: mock.origin,
+        userDataDir,
+        homeDir,
+        withBus: true,
+        onboardingEntry: join(outDir, "test.mjs"),
+      });
+    let app = await launch();
+    try {
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      await openSetup(win);
+      const row = (name: string) =>
+        win.locator(".oa-ob-row", { hasText: name });
+      const helper = row("Claude Desktop");
+      const editor = row("VS Code");
+      const backups = () =>
+        readdirSync(dirname(code)).filter((name) =>
+          name.startsWith("mcp.json.oa-backup-"),
+        );
+      await helper.getByText("Connect", { exact: true }).click();
+      await expect(helper.getByText("Starting helper")).toBeVisible();
+      await expect(editor.getByText(/We couldn’t read/)).toBeVisible();
+      await expect(editor.getByText("Review repair")).toHaveCount(0);
+      await editor.getByRole("button", { name: "Try again" }).click();
+      await expect(
+        row("Cursor").getByText("Connect", { exact: true }),
+      ).toBeEnabled();
+      await expect(helper.getByText("Setup paused")).toBeVisible({
+        timeout: 10000,
+      });
+      expect(readFileSync(claude, "utf8")).toBe("{}");
+      await helper.getByRole("button", { name: "Try again" }).click();
+      await expect(helper.getByText("Starting helper")).toBeVisible();
+      await app.evaluate(() => {
+        process.env.TEST_READY = "1";
+      });
+      await expect(helper.getByText("Settings added")).toBeVisible();
+      const entry = JSON.parse(readFileSync(claude, "utf8")).mcpServers[
+        "open-artifacts"
+      ];
+      expect(entry.env.OA_DESKTOP_SETUP).toMatch(/^[a-f0-9-]{36}$/);
+      await expect(helper.getByText("Restart")).toBeVisible();
+      await expect(win.locator(".oa-onboard-head>.oa-pill")).toHaveText(
+        "3 AI apps detected",
+      );
+      chmodSync(code, 0o600);
+      await editor.getByRole("button", { name: "Try again" }).click();
+      const review = editor.getByText("Review repair", { exact: true });
+      const confirm = editor.getByRole("button", {
+        name: "Back up and repair",
+      });
+      const startReview = () =>
+        editor.getByRole("button", { name: "Review repair" }).click();
+      await startReview();
+      await expect(editor.getByText("Cancel")).toBeFocused();
+      await win.keyboard.press("Escape");
+      await expect(review).toBeVisible();
+      await startReview();
+      await editor.getByText("Cancel").click();
+      await expect(review).toBeVisible();
+      expect(backups()).toEqual([]);
+      expect(readFileSync(code, "utf8")).toBe(original);
+      await startReview();
+      writeFileSync(code, "{external edit");
+      await confirm.click();
+      await expect(editor.getByText("Settings changed")).toBeVisible();
+      expect(readFileSync(code, "utf8")).toBe("{external edit");
+      expect(backups()).toEqual([]);
+      await editor.getByText("Check again").click();
+      await startReview();
+      chmodSync(dirname(code), 0o500);
+      try {
+        await confirm.click();
+        await expect(editor.getByText("Backup failed")).toBeVisible();
+        expect(readFileSync(code, "utf8")).toBe("{external edit");
+        expect(backups()).toEqual([]);
+      } finally {
+        chmodSync(dirname(code), 0o700);
+      }
+      await editor.getByRole("button", { name: "Try again" }).click();
+      await startReview();
+      await app.evaluate((_, file) => {
+        process.env.TEST_REPAIR_FILE = file;
+        process.env.TEST_READ_FAILURES = "1";
+      }, repairPath(code));
+      await confirm.click();
+      await expect(
+        editor.getByText(/original settings were restored/),
+      ).toBeVisible();
+      expect(readFileSync(code, "utf8")).toBe("{external edit");
+      await expect(editor.getByText("Show backup")).toBeVisible();
+      const before = backups();
+      await editor.getByRole("button", { name: "Try again" }).click();
+      await startReview();
+      await confirm.click();
+      await expect(editor.getByText(/Backup saved/)).toBeVisible();
+      await expect(editor.getByText("Show backup")).toBeVisible();
+      await expect(editor.getByText("Settings added")).toBeVisible();
+      const saved = backups().filter((path) => !before.includes(path));
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toMatch(/oa-backup-\d{13}-[a-f0-9]+$/);
+      expect(
+        readFileSync(join(dirname(code), saved[0] as string), "utf8"),
+      ).toBe("{external edit");
+      expect(
+        JSON.parse(readFileSync(code, "utf8")).servers["open-artifacts"].url,
+      ).toContain("?oa_setup=");
+      expect(readFileSync(cursor, "utf8")).toBe("{}");
+      await expect(win.locator(".oa-onboard-body")).not.toContainText(
+        /\b(bus|syntax|permissions)\b/i,
+      );
+      await app.close();
+      app = await launch();
+      const next = await getChromeWindow(app);
+      await expect(next.locator(".oa-tab-home").first()).toBeVisible();
+      await openSetup(next);
+      await expect(next.getByText("Settings added")).toHaveCount(2);
+      await expect(next.getByText("Restart", { exact: true })).toBeVisible();
+      await expect(next.getByText("✓ Connected")).toHaveCount(0);
+      writeFileSync(cursor, "{bad");
+      await app.evaluate((_, file) => {
+        process.env.TEST_REPAIR_FILE = file;
+        process.env.TEST_READ_FAILURES = "2";
+      }, repairPath(cursor));
+      await next.reload();
+      await openSetup(next);
+      const broken = next.locator(".oa-ob-row", { hasText: "Cursor" });
+      await broken.getByRole("button", { name: "Review repair" }).click();
+      await broken.getByRole("button", { name: "Back up and repair" }).click();
+      await expect(broken.getByText(/We couldn’t restore/)).toBeVisible();
+      await expect(broken.getByText("Show backup")).toBeVisible();
+      await expect(broken.getByText(/were restored/)).toHaveCount(0);
     } finally {
       await app.close();
       await mock.close();
@@ -2664,35 +3025,47 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       // Connect Cursor: the real config file in the throwaway home gets the entry.
       const cursorRow = win.locator(".oa-ob-row", { hasText: "Cursor" });
       await cursorRow.getByRole("button", { name: "Connect" }).click();
-      await expect(cursorRow.getByText("Connected")).toBeVisible();
-      const written = JSON.parse(readFileSync(cursorConfig, "utf8")) as {
-        mcpServers?: Record<string, { url?: string }>;
-      };
-      expect(
-        Object.values(written.mcpServers ?? {}).map((entry) => entry.url),
-      ).toContain(`${mock.origin}/mcp`);
-
+      const settings = cursorRow.getByText("Settings added");
+      const check = cursorRow.getByText("Check again");
+      await expect(settings).toBeVisible();
+      const readUrl = () =>
+        JSON.parse(readFileSync(cursorConfig, "utf8")).mcpServers[
+          "open-artifacts"
+        ].url;
+      const url = readUrl();
+      expect(url).toContain(`${mock.origin}/mcp?oa_setup=`);
+      const count = win.locator(".oa-onboard-head > .oa-pill");
+      await expect(count).toHaveText("2 AI apps detected");
+      for (const [account, text] of [
+        [undefined, "Finish signing in"],
+        ["other", "Switch workspace"],
+        ["waiting", "Checking connection"],
+        ["timeout", "No reply yet"],
+        ["correct", "✓ Connected"],
+      ] as const) {
+        const reply = await clientRequest(url, "cursor", account);
+        expect(reply.status).toBe(account ? 200 : 401);
+        if (account !== "timeout") await check.click();
+        await expect(cursorRow.getByText(text, { exact: false })).toBeVisible();
+        await expect(count).toHaveText(
+          account === "correct" ? "1 of 2 connected" : "2 AI apps detected",
+        );
+      }
+      await clientRequest(url, "cursor");
+      await win.reload();
+      await openSetup(win);
+      await expect(cursorRow.getByText(/Finish signing in/)).toBeVisible();
+      await expect(count).toHaveText("2 AI apps detected");
+      expect(readUrl()).toBe(url);
       // Connect Codex: the write fails, and the row says so with a way out.
       const codexRow = win.locator(".oa-ob-row", { hasText: "Codex" });
       mkdirSync(codexConfig);
       await codexRow.getByRole("button", { name: "Connect" }).click();
-      await expect(codexRow.locator(".oa-pill.err")).toHaveText("Failed");
-      await expect(codexRow.locator(".oa-ob-note.err")).toContainText(
-        "Could not write",
-      );
-      await expect(codexRow.locator(".oa-ob-note.err code")).toContainText(
-        "config.toml",
-      );
-      await expect(
-        codexRow.getByRole("button", { name: "Retry" }),
-      ).toBeVisible();
-      await expect(
-        codexRow.getByRole("button", { name: "Copy config" }),
-      ).toBeVisible();
-      await expect(win.locator(".oa-onboard-head > .oa-pill")).toHaveText(
-        "1 setup failed",
-      );
-
+      await expect(codexRow.getByText("Needs attention")).toBeVisible();
+      await expect(codexRow.getByText(/We couldn’t read/)).toBeVisible();
+      await expect(codexRow.getByText("Review repair")).toHaveCount(0);
+      await codexRow.getByRole("button", { name: "Try again" }).click();
+      await expect(codexRow.getByText("Needs attention")).toBeVisible();
       // On to the workspace.
       await win.getByRole("button", { name: /Open Workspace/ }).click();
       await expect(

@@ -2,6 +2,7 @@ import type { ConnectorId } from "@oa/desktop-core";
 import { displayConfigPath } from "../connector-outcomes.ts";
 import type { ConnectorItemState, DesktopOs, DesktopTheme } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
+import { connectorSetup, type OnSetup } from "./ConnectorSetup.tsx";
 import { OaMark, UiIcon } from "./Icons.tsx";
 import { renderNoteWithCodePath } from "./NoteWithPath.tsx";
 import { SoloShell } from "./SoloShell.tsx";
@@ -14,7 +15,7 @@ export interface OnboardingConnectViewProps {
   selectedFolderPath: string | null;
   localSyncEnabled: boolean;
   connectors: readonly ConnectorItemState[];
-  onConnect: (id: ConnectorId) => void;
+  onConnect: OnSetup;
   onPickFolder: () => void;
   onImportFiles?: () => void;
   onUseCustomServer?: () => void;
@@ -60,31 +61,7 @@ function connectionPill(detected: readonly ConnectorItemState[]) {
   const count = (status: ConnectorItemState["status"]) =>
     detected.filter((c) => c.status === status).length;
   const connected = count("connected");
-  const restart = count("restart_needed");
-  const failed = count("failed");
-  const invalid = count("config_error");
   const apps = total === 1 ? "AI app" : "AI apps";
-
-  if (restart > 0 && failed > 0) {
-    return (
-      <span className="oa-pill warn">
-        {restart} restart · {failed} failed
-      </span>
-    );
-  }
-  if (restart > 0) {
-    return <span className="oa-pill warn">{restart} restart needed</span>;
-  }
-  if (failed > 0) {
-    return <span className="oa-pill err">{failed} setup failed</span>;
-  }
-  if (invalid > 0) {
-    return (
-      <span className="oa-pill acc">
-        {invalid === 1 ? "1 app needs" : `${invalid} apps need`} attention
-      </span>
-    );
-  }
   if (connected === total) {
     return (
       <span className="oa-pill ok">
@@ -292,10 +269,19 @@ export function OnboardingConnectView({
             <div className="oa-ob-rows">
               {detected.map((item) => {
                 const inert = item.id === "gemini";
-                const restartName =
-                  item.id === "claude-desktop" ? "Claude" : item.displayName;
+                const setup = connectorSetup(
+                  item,
+                  workspaceHost,
+                  onConnect,
+                  onRestartApp,
+                );
                 return (
-                  <div className="oa-ob-row" key={item.id}>
+                  <div
+                    data-setup-row={item.id}
+                    tabIndex={-1}
+                    className={setup ? "oa-ob-row live" : "oa-ob-row"}
+                    key={item.id}
+                  >
                     <div className="oa-ob-row-top">
                       <span className="oa-ob-name">
                         <ConnectorMark id={item.id} size={17} theme={theme} />
@@ -307,23 +293,8 @@ export function OnboardingConnectView({
                           <span className="oa-pill acc">Update available</span>
                         )}
                       </span>
-                      {item.status === "config_error" ? (
-                        <span className="oa-pill err">Check config</span>
-                      ) : item.status === "connecting" ? (
-                        <span className="oa-pill acc">Connecting…</span>
-                      ) : item.status === "connected" ? (
-                        <span className="oa-pill ok">&#10003; Connected</span>
-                      ) : item.status === "restart_needed" ? (
-                        <button
-                          type="button"
-                          className="oa-btn sm"
-                          disabled={!onRestartApp || inert}
-                          onClick={() => {
-                            if (!inert) onRestartApp?.(item.id as ConnectorId);
-                          }}
-                        >
-                          Restart
-                        </button>
+                      {setup ? (
+                        setup.pill
                       ) : item.status === "failed" ? (
                         <button
                           type="button"
@@ -361,39 +332,7 @@ export function OnboardingConnectView({
                         </button>
                       )}
                     </div>
-                    {item.status === "config_error" && (
-                      <div className="oa-ob-note err" role="alert">
-                        <span>
-                          Check the syntax and permissions of{" "}
-                          {item.configPath ? (
-                            <code>{displayConfigPath(item.configPath)}</code>
-                          ) : (
-                            "the app’s config file"
-                          )}
-                          , then re-detect apps.
-                        </span>
-                        <button
-                          type="button"
-                          className="oa-btn sm"
-                          onClick={onRedetect}
-                        >
-                          Re-detect apps
-                        </button>
-                      </div>
-                    )}
-                    {item.status === "restart_needed" && (
-                      <div className="oa-ob-note warn" role="status">
-                        {item.restartFailed ? (
-                          <span>{item.note}</span>
-                        ) : (
-                          <span>
-                            <strong>Restart needed:</strong> Restart{" "}
-                            {restartName} once for Open Artifacts tools to
-                            appear.
-                          </span>
-                        )}
-                      </div>
-                    )}
+                    {setup?.note}
                     {item.status === "failed" && item.note && (
                       <div className="oa-ob-note err" role="alert">
                         <span>

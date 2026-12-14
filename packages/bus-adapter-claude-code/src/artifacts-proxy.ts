@@ -332,7 +332,7 @@ export function readSafeMachineToken(
   if (!cred) return undefined;
   if (cred.open) {
     const file = name
-      ? join(home, "instances", name + ".json")
+      ? join(home, "instances", `${name}.json`)
       : join(home, "machine.json");
     onWarn?.(`Refusing to use ${file}: credential files must have mode 0600.`);
     return undefined;
@@ -1048,6 +1048,7 @@ export type ArtifactsProxyDeps = {
   tokens: SingleFlightTokenStore;
   fetch?: typeof fetch;
   upstreamMs?: number;
+  desktopAttempt?: string;
   clientName?: string;
   /** Called when the server rejects the credential with 401 and refresh cannot recover. */
   onRevoked?: (token: string | undefined) => void;
@@ -1139,13 +1140,32 @@ export class ArtifactsMcpProxy {
         : "oa-bus-artifacts-proxy");
   }
 
-  async hello(signal?: AbortSignal): Promise<{ instructions?: string }> {
+  // The startup hello only fetches instructions. Don't tag any traffic
+  // until the stdio peer itself completes MCP initialization.
+  async desktopInitialized(client: string | undefined) {
+    const attempt = this.deps.desktopAttempt;
+    if (
+      !attempt ||
+      this.url.pathname !== "/mcp" ||
+      !/^[a-f0-9-]{36}$/.test(attempt) ||
+      !client ||
+      !/^claude(?:[ _-]+(?:for[ _-]+)?desktop|[ _-]+ai)$/i.test(client)
+    )
+      return;
+    this.url.searchParams.set("oa_setup", attempt);
+    await this.hello(AbortSignal.timeout(3000), "claude-desktop");
+  }
+
+  async hello(
+    signal?: AbortSignal,
+    clientName = this.clientName,
+  ): Promise<{ instructions?: string }> {
     const r = (await this.rpc(
       "initialize",
       {
         protocolVersion: "2025-06-18",
         capabilities: {},
-        clientInfo: { name: this.clientName, version: "0.1.0" },
+        clientInfo: { name: clientName, version: "0.1.0" },
       },
       signal,
     )) as { instructions?: unknown };

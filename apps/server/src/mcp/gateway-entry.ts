@@ -11,7 +11,7 @@
 // Honoured only at /mcp (never /memory/mcp), only under HOSTED=1, and only
 // with no Authorization header and no LOGIN prop (the gateway sends neither).
 import { normalizeEmail } from "@oa/auth-core";
-import { MCP_PATH } from "@oa/shared";
+import { DESKTOP_APP_FLAG, MCP_PATH } from "@oa/shared";
 import { z } from "zod";
 import { canConnect } from "../auth/agents.js";
 import {
@@ -190,18 +190,22 @@ async function serveGatewayMcpUnguarded(
   const analyticsState: McpTrackingState = { handled: false };
   const analyticsReq = mcpTrackingOn(env, flags) ? link.req.clone() : undefined;
   const res = await withCred({ kind: "gateway_grant", id: p.grantId }, () =>
-    mcpHandler(env, () =>
-      createServer({
-        env,
-        user,
-        sessionEpoch,
-        agent,
-        credential,
-        exec: ctx,
-        linkKind: link.linkKind,
-        flags,
-        analyticsState,
-      }),
+    mcpHandler(
+      env,
+      () =>
+        createServer({
+          env,
+          user,
+          sessionEpoch,
+          agent,
+          credential,
+          exec: ctx,
+          linkKind: link.linkKind,
+          flags,
+          analyticsState,
+        }),
+      "/mcp",
+      flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
     ).fetch(link.req, {
       authInfo: { token: "", clientId: `gateway:${p.grantId}`, scopes: [] },
     }),

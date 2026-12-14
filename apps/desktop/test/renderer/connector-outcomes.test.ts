@@ -5,6 +5,7 @@ import {
   outcomeFromConnectError,
   outcomeFromConnectResult,
   outcomeFromRestartResult,
+  reconcileRepairs,
 } from "../../src/renderer/connector-outcomes.ts";
 import type { ConnectorItemState } from "../../src/renderer/types.ts";
 
@@ -45,7 +46,7 @@ describe("connector outcomes (what the last Connect or Restart click did)", () =
       ),
     ).toEqual({
       status: "restart_needed",
-      note: "Connected. Restart Claude Desktop once for Open Artifacts tools to appear.",
+      note: "Quit and reopen Claude Desktop to finish setup.",
     });
     expect(
       outcomeFromConnectResult(
@@ -122,6 +123,26 @@ describe("connector outcomes (what the last Connect or Restart click did)", () =
     }
   });
 
+  it("clears only stale repairs and ignores a late review of a valid file", () => {
+    const rows = [
+      item({ id: "cursor", status: "settings_added" }),
+      item({ id: "vscode", status: "config_error" }),
+      item({ id: "codex", status: "installed" }),
+    ];
+    const outcomes = {
+      cursor: { status: "confirm" },
+      vscode: { status: "confirm" },
+      codex: { status: "connecting" },
+    } as const;
+    expect(reconcileRepairs(rows, outcomes)).toEqual({
+      vscode: outcomes.vscode,
+      codex: outcomes.codex,
+    });
+    expect(
+      applyConnectorOutcomes(rows, outcomes).map((row) => row.status),
+    ).toEqual(["settings_added", "confirm", "connecting"]);
+  });
+
   it("lays outcomes over the detected list only while they still hold", () => {
     const outcomes = {
       "claude-desktop": {
@@ -149,7 +170,7 @@ describe("connector outcomes (what the last Connect or Restart click did)", () =
     );
 
     expect(shown.map((c) => [c.id, c.status, c.note])).toEqual([
-      ["claude-desktop", "restart_needed", "restart note"],
+      ["claude-desktop", "connected", undefined],
       ["cursor", "failed", "failed note"],
       ["vscode", "not_installed", undefined],
       ["codex", "connected", undefined],

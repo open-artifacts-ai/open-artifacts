@@ -1,4 +1,5 @@
 import type {
+  ConnectorAction,
   ConnectorDocsId,
   ConnectorId,
   DesktopIpcChannel,
@@ -59,10 +60,14 @@ export interface ChromeDesktopApi {
     readonly status: () => Promise<unknown>;
   };
   readonly connectors: {
-    readonly detect: () => Promise<unknown>;
+    readonly detect: (refresh?: boolean) => Promise<unknown>;
     readonly copy?: (connectorId?: ConnectorId) => Promise<unknown>;
     readonly download?: (connectorId: ConnectorId) => Promise<unknown>;
     readonly disconnect?: (connectorId: ConnectorId) => Promise<unknown>;
+    readonly recover?: (
+      connectorId: ConnectorId,
+      action: ConnectorAction,
+    ) => Promise<unknown>;
     readonly connect: (connectorId: ConnectorId) => Promise<unknown>;
     readonly updateAll: () => Promise<unknown>;
     readonly openDocs?: (connectorId: ConnectorDocsId) => Promise<unknown>;
@@ -167,7 +172,8 @@ export function createChromeBridge(
       retry: () => invoke("auth:retry", {}),
     }),
     connectors: Object.freeze({
-      detect: () => invoke("connectors:detect", {}),
+      detect: (refresh?: boolean) =>
+        invoke("connectors:detect", refresh ? { refresh: true } : {}),
       copy: (connectorId?: ConnectorId) =>
         invoke(
           "connectors:copy",
@@ -182,6 +188,11 @@ export function createChromeBridge(
       disconnect: (connectorId: ConnectorId) =>
         invoke("connectors:disconnect", {
           connectorId: clampString(connectorId, MAX_ID_LEN),
+        }),
+      recover: (connectorId: ConnectorId, action: ConnectorAction) =>
+        invoke("connectors:recover", {
+          connectorId: clampString(connectorId, MAX_ID_LEN),
+          action,
         }),
       connect: (connectorId: ConnectorId) =>
         invoke("connectors:connect", {
