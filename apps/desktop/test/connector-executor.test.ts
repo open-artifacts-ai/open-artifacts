@@ -981,6 +981,28 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
     expect(servers).toHaveProperty("filesystem");
   });
 
+  it.each([
+    ["https://northwind.example/mcp?token=secret", "northwind.example"],
+    ["https://user:secret@northwind.example/mcp", undefined],
+    ["https://northwind.example/private", undefined],
+  ])("only identifies the other workspace by host for %s", (url, host) => {
+    const env = makeHome();
+    seedConfig(
+      "cursor",
+      env,
+      JSON.stringify({ mcpServers: { "open-artifacts": { url } } }),
+    );
+    const row = detectConnectors({
+      env,
+      platform: testPlatform,
+      mcpUrl: MCP_URL,
+      installedAppPaths: new Set(),
+    }).find((c) => c.id === "cursor");
+    expect(row?.status).toBe("needs_reconnect");
+    expect(row?.workspaceHost).toBe(host);
+    expect(JSON.stringify(row)).not.toContain("secret");
+  });
+
   it("does not call an app connected over an entry that app would skip, and Connect repairs it", async () => {
     const env = makeHome();
     const stale = (rootKey: string, entry: Record<string, unknown>) =>

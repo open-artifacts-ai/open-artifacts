@@ -57,6 +57,7 @@ export interface ConnectorItemState {
   readonly id: ConnectorId | "gemini";
   readonly displayName: string;
   readonly subtitle?: string;
+  readonly workspaceHost?: string;
   readonly configPath: string | null;
   readonly detected: boolean;
   readonly status: ConnectorUiStatus;

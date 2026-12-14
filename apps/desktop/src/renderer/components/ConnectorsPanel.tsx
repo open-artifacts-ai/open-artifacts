@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { ConnectorItemState } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
 import {
+  CheckingApps,
   ConnectorSwitch,
   SetupIssue,
   type SwitchProps,
@@ -46,18 +47,26 @@ export function ConnectorsPanel({
         <div className="grow">
           <h3>Connected AI apps</h3>
           <div className="sub">
-            {detected.length
+            {props.checkingApps || detected.length
               ? `Turn on the apps you want to use with ${host}.`
               : "On this computer"}
           </div>
         </div>
-        <button type="button" className="btn" onClick={props.onRedetect}>
+        <button
+          type="button"
+          className="btn"
+          aria-busy={props.checkingApps}
+          disabled={props.checkingApps}
+          onClick={props.onRedetect}
+        >
           Re-detect
         </button>
       </div>
-      {paused && <SetupIssue {...props} />}
+      {!props.checkingApps && paused && <SetupIssue {...props} />}
       <div className="box">
-        {detected.length ? (
+        {props.checkingApps ? (
+          <CheckingApps />
+        ) : detected.length ? (
           detected.map((item) => (
             <ConnectorSwitch
               {...props}

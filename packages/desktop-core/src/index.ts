@@ -68,5 +68,9 @@ export {
   sanitizeBusEnv,
   verifyContainedPath,
 } from "./runtime-spawn.ts";
-export type { DesktopSidebarState, WorkspaceBridge } from "./workspace.ts";
+export type {
+  DesktopSidebarState,
+  SettingsSlot,
+  WorkspaceBridge,
+} from "./workspace.ts";
 export { resolveWorkspaceLink, type WorkspaceLink } from "./workspace-link.ts";

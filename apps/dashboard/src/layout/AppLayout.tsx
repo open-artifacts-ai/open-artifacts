@@ -48,11 +48,13 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  Activity,
   type ChangeEvent,
   type DragEvent,
   type MouseEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -91,7 +93,8 @@ import { NotPublic } from "../pages/NotPublic";
 import { PaletteHost } from "../palette/CommandPalette";
 import { usePaletteCreateHost } from "../palette/usePaletteCreateHost";
 import { useDeparted } from "../settings/departed";
-import { SettingsReturn } from "../settings/SettingsReturn";
+import { SettingsLayout } from "../settings/SettingsLayout";
+import { DesktopScope, SettingsReturn } from "../settings/SettingsReturn";
 import { MEASURE } from "../settings/ui";
 import { useIncoming } from "../sharing/useIncoming";
 import { useUploadSpace } from "../spaces/SpacePicker";
@@ -284,6 +287,9 @@ function Layout() {
 }
 
 function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
+  const desktopScope = useContext(DesktopScope);
+  const bannerMeasure =
+    desktopScope || /^\/settings(\/|$)/i.test(path) ? MEASURE : "";
   const { setOpenMobile } = useSidebar();
   const { space: currentSpace } = useCurrentSpace();
   const { spaces, personalSpaceId, cap } = useHosted();
@@ -407,7 +413,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
       </a>
       <Sidebar
         me={me}
-        path={path}
+        path={desktopScope ? "/settings/desktop" : path}
         canCreate={canCreate}
         canCreateArtifacts={canCreateArtifacts}
         canCreateFolder={canCreateFolder}
@@ -442,31 +448,22 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
             {/* In the page's content column: the settings measure there.
             The Directory page's own status header replaces the sync banner. */}
             {!/^\/settings\/directory\/?$/i.test(path) && (
-              <SyncBanner
-                me={me}
-                className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-              />
+              <SyncBanner me={me} className={bannerMeasure} />
             )}
-            <PlanBanner
-              me={me}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
-            <GuestSharesBanner
-              me={me}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
+            <PlanBanner me={me} className={bannerMeasure} />
+            <GuestSharesBanner me={me} className={bannerMeasure} />
             <CpuBanner
               role={me?.user.role}
               plan={me?.instance.plan}
               usageOff={hasFeature(me, "usage_off")}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
+              className={bannerMeasure}
             />
             {/* Last: notices that block work come first; one update banner only. */}
-            <UpdateBanner
-              me={me}
-              className={/^\/settings(\/|$)/i.test(path) ? MEASURE : ""}
-            />
-            <Outlet />
+            <UpdateBanner me={me} className={bannerMeasure} />
+            {desktopScope && <SettingsLayout desktop />}
+            <Activity mode={desktopScope ? "hidden" : "visible"}>
+              <Outlet />
+            </Activity>
           </div>
         </main>
       </div>

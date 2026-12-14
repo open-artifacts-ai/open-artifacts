@@ -15,6 +15,7 @@ import { SyncDot, shownDirectoryMode, syncDot } from "../layout/SyncBanner";
 import { toast } from "../layout/toast";
 import { AppLink } from "../library/AppLink";
 import { useNoAgentsPage } from "./AgentSetupCard";
+import { DesktopSlot } from "./DesktopSlot";
 import { useDeparted } from "./departed";
 import { ReturnToWorkspace } from "./SettingsReturn";
 import { canAdminSpaces } from "./spaces/access";
@@ -146,7 +147,11 @@ function revealSection(tab: HTMLAnchorElement | null) {
     bar.scrollLeft += left;
 }
 
-export function SettingsLayout() {
+export function SettingsLayout({
+  desktop = false,
+}: {
+  desktop?: boolean;
+} = {}) {
   const state = useMe();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const role = state.status === "authed" ? state.me.user.role : null;
@@ -203,7 +208,10 @@ export function SettingsLayout() {
   if (role === "guest") return <Outlet />;
   return (
     <div className={MEASURE}>
-      <div className="setting-head">
+      <div
+        className="setting-head"
+        data-desktop-settings={bridge?.reportSettingsSlot ? "" : undefined}
+      >
         <h1 className="text-[length:var(--oa-text-xl)] font-semibold">
           Settings
         </h1>
@@ -218,7 +226,7 @@ export function SettingsLayout() {
         <AppLink
           href="/settings/profile"
           className={TAB}
-          aria-current={account ? "page" : undefined}
+          aria-current={!desktop && account ? "page" : undefined}
         >
           Account
         </AppLink>
@@ -226,7 +234,7 @@ export function SettingsLayout() {
           <AppLink
             href={workspace.to}
             className={TAB}
-            aria-current={!account ? "page" : undefined}
+            aria-current={!desktop && !account ? "page" : undefined}
           >
             Workspace
           </AppLink>
@@ -235,6 +243,7 @@ export function SettingsLayout() {
           <button
             type="button"
             className={TAB}
+            aria-current={desktop ? "page" : undefined}
             onClick={() => {
               void bridge
                 .openDesktopSettings?.()
@@ -247,43 +256,49 @@ export function SettingsLayout() {
           </button>
         )}
       </nav>
-      <nav
-        aria-label="Settings sections"
-        className="relative mt-[-10px] mb-[var(--oa-space-5)] flex gap-x-[var(--oa-space-1)] overflow-x-auto md:flex-wrap"
-      >
-        {visible
-          .filter((t) => personal(t.to) === account)
-          .map((t) => (
-            <AppLink
-              key={t.to}
-              ref={here === t.to ? revealSection : undefined}
-              href={t.to}
-              className={`${TAB} gap-[6px]`}
-              aria-current={here === t.to ? "page" : undefined}
-              aria-label={
-                (t.to === "/settings/members" && departed.length > 0) ||
-                (t.directory && sync)
-                  ? `${t.label}${ATTENTION}`
-                  : undefined
-              }
-            >
-              {t.labs && (
-                <FlaskConical
-                  className="xp-tab-icon"
-                  strokeWidth={1.8}
-                  aria-hidden="true"
-                  data-icon="flask-conical"
-                />
-              )}
-              {t.plan && invites ? "Plan & Invites" : t.label}
-              {t.to === "/settings/members" && departed.length > 0 && (
-                <AttentionDot />
-              )}
-              {t.directory && sync && <SyncDot tone={sync} small />}
-            </AppLink>
-          ))}
-      </nav>
-      <Outlet />
+      {desktop ? (
+        <DesktopSlot />
+      ) : (
+        <>
+          <nav
+            aria-label="Settings sections"
+            className="relative mt-[-10px] mb-[var(--oa-space-5)] flex gap-x-[var(--oa-space-1)] overflow-x-auto md:flex-wrap"
+          >
+            {visible
+              .filter((t) => personal(t.to) === account)
+              .map((t) => (
+                <AppLink
+                  key={t.to}
+                  ref={here === t.to ? revealSection : undefined}
+                  href={t.to}
+                  className={`${TAB} gap-[6px]`}
+                  aria-current={here === t.to ? "page" : undefined}
+                  aria-label={
+                    (t.to === "/settings/members" && departed.length > 0) ||
+                    (t.directory && sync)
+                      ? `${t.label}${ATTENTION}`
+                      : undefined
+                  }
+                >
+                  {t.labs && (
+                    <FlaskConical
+                      className="xp-tab-icon"
+                      strokeWidth={1.8}
+                      aria-hidden="true"
+                      data-icon="flask-conical"
+                    />
+                  )}
+                  {t.plan && invites ? "Plan & Invites" : t.label}
+                  {t.to === "/settings/members" && departed.length > 0 && (
+                    <AttentionDot />
+                  )}
+                  {t.directory && sync && <SyncDot tone={sync} small />}
+                </AppLink>
+              ))}
+          </nav>
+          <Outlet />
+        </>
+      )}
     </div>
   );
 }

@@ -196,6 +196,11 @@
   outline: 2px solid var(--oa-focus);
   outline-offset: 2px;
 }
+.oa-onboard-box-h button[aria-busy="true"],
+.dsetup .s-head button[aria-busy="true"] {
+  opacity: 1;
+  cursor: progress;
+}
 .dsetup .loading {
   display: block;
   border-radius: 6px;

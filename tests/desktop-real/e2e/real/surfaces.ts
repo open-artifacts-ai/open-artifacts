@@ -212,24 +212,86 @@ export const SURFACES: readonly Surface[] = [
       await nav.getByRole("link", { name: "Agents" }).click();
       await expect(view).toHaveURL(/\/agents/);
       await view.getByRole("button", { name: "Connect AI apps" }).click();
+      const groups = view.getByRole("navigation", { name: "Settings groups" });
+      const heading = view.getByRole("heading", {
+        name: "Settings",
+        exact: true,
+      });
+      const back = view.getByRole("button", { name: "← Workspace" });
+      const shell = async () =>
+        Promise.all([
+          heading.boundingBox(),
+          groups.boundingBox(),
+          view.locator("header:visible").first().boundingBox(),
+        ]);
+      async function nativeSettings() {
+        await expect(
+          groups.getByRole("button", { name: "Desktop" }),
+        ).toHaveAttribute("aria-current", "page");
+        await expect
+          .poll(() =>
+            desktop.app
+              .context()
+              .pages()
+              .some((p) => p.url() === "about:blank"),
+          )
+          .toBe(true);
+        const child = desktop.app
+          .context()
+          .pages()
+          .find((p) => p.url() === "about:blank");
+        if (!child) throw Error("Missing native settings view");
+        await expect(
+          child.getByRole("navigation", { name: "Desktop sections" }),
+        ).toBeVisible();
+        expect(
+          await child.evaluate(() => Reflect.has(window, "oaDesktop")),
+        ).toBe(false);
+        await expect(
+          view.getByRole("navigation", { name: "Desktop sections" }),
+        ).toHaveCount(0);
+        await expect
+          .poll(() =>
+            desktop.app.evaluate(
+              ({ BrowserWindow }) =>
+                BrowserWindow.getAllWindows()[0]?.contentView.children.filter(
+                  (c: { getVisible(): boolean }) => c.getVisible(),
+                ).length,
+            ),
+          )
+          .toBe(2);
+        return child;
+      }
+      const apps = await nativeSettings();
       await expect(
-        desktop.chrome.getByRole("heading", { name: "Connected AI apps" }),
+        apps.getByRole("heading", { name: "Connected AI apps" }),
       ).toBeVisible();
-      await desktop.chrome.getByRole("button", { name: "← Workspace" }).click();
+      await back.click();
+      await expect.poll(() => apps.isClosed()).toBe(true);
       await expect(view).toHaveURL(/\/agents/);
       if (variant.viewport === "390")
         await view.getByRole("button", { name: /^Toggle navigation/ }).click();
       await view.getByRole("link", { name: /^Settings/ }).click();
-      const groups = desktop.chrome.getByRole("navigation", {
-        name: "Settings groups",
-      });
-      await groups.getByRole("button", { name: "Account" }).click();
+      const native = await nativeSettings();
+      const bounds = await shell();
+      await groups.getByRole("link", { name: "Account" }).click();
       await expect(view).toHaveURL(/\/settings\/profile/);
-      await view
-        .getByRole("navigation", { name: "Settings groups" })
-        .getByRole("button", { name: "Desktop" })
-        .click();
-      await desktop.chrome.getByRole("button", { name: "← Workspace" }).click();
+      await expect.poll(() => native.isClosed()).toBe(true);
+      await expect.poll(shell).toEqual(bounds);
+      await groups.getByRole("link", { name: "Workspace" }).click();
+      await expect(
+        groups.getByRole("link", { name: "Workspace" }),
+      ).toHaveAttribute("aria-current", "page");
+      await expect.poll(shell).toEqual(bounds);
+      await groups.getByRole("button", { name: "Desktop" }).click();
+      const reopened = await nativeSettings();
+      await expect.poll(shell).toEqual(bounds);
+      await reopened.getByRole("button", { name: "Synced folders" }).click();
+      await expect(
+        reopened.getByRole("heading", { name: "Synced folders" }),
+      ).toBeVisible();
+      await back.click();
+      await expect.poll(() => reopened.isClosed()).toBe(true);
       await expect(view).toHaveURL(/\/agents/);
       await expect(
         desktop.chrome.locator("[data-oa-webview-slot]"),

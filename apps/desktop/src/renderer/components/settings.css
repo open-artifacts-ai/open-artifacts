@@ -51,6 +51,11 @@
   padding: 3px;
   cursor: pointer;
 }
+@media (max-width: 640px) {
+  html:has(body.settings-slot) {
+    scrollbar-width: none;
+  }
+}
 .settings-pane {
   min-width: 0;
   flex: 1;

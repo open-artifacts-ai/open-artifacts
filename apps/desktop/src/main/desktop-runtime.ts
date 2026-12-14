@@ -95,6 +95,10 @@ export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
 }
 
 export interface DesktopWindowHost {
+  settingsSlot?(
+    sender: unknown,
+    rect: import("@oa/desktop-core").SettingsSlot | null,
+  ): void;
   updateHistory?(back: boolean, forward: boolean): void;
   minimize(): void;
   maximize(): void;
@@ -394,6 +398,7 @@ export function createDesktopRuntime(
 
   // The native child sits above the entire renderer, including Sign In.
   let viewVisible = false;
+  let settingsOwner: HostWebContentsViewAdapter | undefined;
   let signedIn = false;
   let authIssue: DesktopAuthIssue | undefined;
   let offline = false;
@@ -857,6 +862,12 @@ export function createDesktopRuntime(
   function sendTabs() {
     if (stopped) return;
     const tabs = tabManager.getTabBarSnapshot();
+    if (settingsOwner && viewsByTabId.get(tabs.activeTabId) !== settingsOwner) {
+      const previous = settingsOwner;
+      settingsOwner = undefined;
+      opts.windowHost.settingsSlot?.(previous.workspaceContents, null);
+      void previous.command?.("settings-scope", "dismiss").catch(() => {});
+    }
     persistTabs();
     updateHistory(activeTab(tabs));
     opts.windowHost.sendToChrome("app:state-changed", { tabs });
@@ -1470,6 +1481,17 @@ export function createDesktopRuntime(
     ipcMain: opts.ipcMain,
     dialog: opts.dialog,
     origin: signedInOrigin,
+    settingsSlot(sender, rect) {
+      const activeId = tabManager.getTabBarSnapshot().activeTabId;
+      if (
+        settingsOwner &&
+        settingsOwner === viewsByTabId.get(activeId) &&
+        settingsOwner.workspaceContents === sender
+      ) {
+        if (!rect) settingsOwner = undefined;
+        opts.windowHost.settingsSlot?.(sender, rect);
+      }
+    },
     navigateHistory: (sender, direction) => {
       const activeId = tabManager.getTabBarSnapshot().activeTabId;
       if (viewsByTabId.get(activeId)?.workspaceContents === sender)
@@ -2030,6 +2052,8 @@ export function createDesktopRuntime(
         const origin = signedInOrigin();
         if (!origin) throw new Error("Sign in to open settings");
         if (
+          action === "desktop" ||
+          action === "dismiss" ||
           action === "profile" ||
           action === "members" ||
           action === "return"
@@ -2042,12 +2066,20 @@ export function createDesktopRuntime(
             view.command
           ) {
             try {
+              if (action === "desktop") settingsOwner = view;
+              if (action === "dismiss") {
+                if (settingsOwner !== view) return false;
+                settingsOwner = undefined;
+                opts.windowHost.settingsSlot?.(view.workspaceContents, null);
+              }
               await view.command("settings-scope", action);
-              return;
+              return action !== "desktop" || settingsOwner === view;
             } catch {
+              if (action === "desktop") settingsOwner = undefined;
               /* A workspace running an older dashboard has no listener. */
             }
           }
+          if (action === "desktop" || action === "dismiss") return false;
           if (action !== "return")
             openWorkspaceTab(origin + "/settings/" + action);
           return;

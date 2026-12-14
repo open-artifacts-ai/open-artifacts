@@ -343,7 +343,34 @@ function matchingSetup(
   return matches ? { marker, proxy } : undefined;
 }
 
+// Show only the host of a recognizable OA connection. Never send config
+// values, credentials, query strings or arbitrary command arguments to chrome.
+function otherWorkspaceHost(
+  entry: Record<string, unknown>,
+  opts: DetectConnectorsOptions,
+) {
+  const proxy =
+    entry?.command !== undefined ? proxyTarget(entry, opts) : undefined;
+  const raw =
+    proxy === "primary"
+      ? opts.primaryOrigin
+      : (proxy ?? entry?.serverUrl ?? entry?.url);
+  if (typeof raw !== "string") return;
+  const url = URL.parse(raw);
+  if (
+    !url ||
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    (!proxy && url.pathname !== "/mcp") ||
+    url.origin === new URL(opts.mcpUrl).origin
+  )
+    return;
+  return url.host;
+}
+
 export interface DetectedConnector {
+  readonly workspaceHost?: string;
   readonly id: ConnectorId;
   readonly displayName: string;
   readonly category: ConnectorCategory;
@@ -1510,6 +1537,7 @@ export function detectConnectors(
       }
     });
     let attempt: string | undefined;
+    let workspaceHost: string | undefined;
     let desktopManaged = false;
     let damaged = false;
     let status: DetectedConnector["status"] = installed
@@ -1530,8 +1558,10 @@ export function detectConnectors(
             attempt = match?.marker;
             if (entry?.command !== undefined)
               desktopManaged = isDesktopProxy(def.id, entry, opts);
-            if (!match) status = "needs_reconnect";
-            else if (
+            if (!match) {
+              status = "needs_reconnect";
+              workspaceHost = otherWorkspaceHost(entry, opts);
+            } else if (
               !attempt &&
               (match.proxy || def.id === "claude-code") &&
               opts.liveClients?.has(def.id)
@@ -1554,6 +1584,7 @@ export function detectConnectors(
       category: def.category,
       detected: status !== "not_installed",
       ...(attempt ? { attempt } : {}),
+      ...(workspaceHost ? { workspaceHost } : {}),
       ...(desktopManaged ? { desktopManaged: true as const } : {}),
       status,
       configPath,

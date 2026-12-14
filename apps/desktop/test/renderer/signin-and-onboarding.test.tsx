@@ -250,6 +250,34 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     },
   ];
 
+  it("shows three checking rows instead of onboarding switches during detection", () => {
+    render(
+      <OnboardingConnectView
+        os="mac"
+        theme="light"
+        workspaceHost="team.example"
+        mcpUrl="https://team.example/mcp"
+        connectors={sampleConnectors}
+        selectedFolderPath={null}
+        localSyncEnabled
+        checkingApps
+        onConnect={vi.fn()}
+        onPickFolder={vi.fn()}
+        onOpenWorkspace={vi.fn()}
+        onCopyMcpUrl={vi.fn()}
+        onRedetect={vi.fn()}
+        onUseCustomServer={vi.fn()}
+      />,
+    );
+    expect(
+      screen
+        .getByRole("status", { name: "Checking apps" })
+        .querySelectorAll(".loading"),
+    ).toHaveLength(3);
+    expect(screen.getByText("Re-detect")).toBeDisabled();
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
   it("shows a repair action beside the affected file and keeps P21 setup single-column", () => {
     const onRedetect = vi.fn();
     const onUseCustomServer = vi.fn();

@@ -56,6 +56,7 @@ export interface DesktopShellProps {
   /** Set when the operating system draws the window buttons itself (macOS Electron window). */
   nativeChrome?: NativeChrome;
   screen: DesktopChromeScreen;
+  dockedSettings?: boolean;
   settingsView?: (
     apps: React.ReactNode,
     reviewHelper: () => void,
@@ -103,6 +104,7 @@ export interface DesktopShellProps {
   quickOpenDefault?: boolean;
   quickOpenItems?: readonly QuickOpenItem[];
   quitGuardDirtyTabs?: readonly DesktopTabSummary[];
+  checkingApps?: boolean;
   connectors?: readonly ConnectorItemState[];
   activeFolder?: SyncedFolderState;
   duplicateFolder?: boolean;
@@ -168,6 +170,7 @@ export function DesktopShell({
   theme,
   nativeChrome = null,
   screen,
+  dockedSettings,
   settingsView,
   onAdvanced,
   onCheckHelper,
@@ -203,6 +206,7 @@ export function DesktopShell({
   quickOpenDefault = false,
   quickOpenItems = [],
   quitGuardDirtyTabs,
+  checkingApps,
   connectors = [],
   activeFolder,
   duplicateFolder,
@@ -295,7 +299,7 @@ export function DesktopShell({
   }, [overlayOpen, showQuitGuard, quitGuardDirtyTabs, quickOpenRequest]);
   const webviewVisible =
     !overlayOpen &&
-    screen === "workspace" &&
+    (screen === "workspace" || !!dockedSettings) &&
     !helperOpen &&
     !quickOpen &&
     !updatePopoverOpen &&
@@ -460,6 +464,7 @@ export function DesktopShell({
           mcpUrl={mcpUrl}
           selectedFolderPath={selectedFolderPath}
           localSyncEnabled={localSyncEnabled}
+          checkingApps={checkingApps}
           connectors={connectors}
           onConnect={(id, action) => onConnectConnector?.(id, action)}
           onPickFolder={() => onPickFolder?.()}
@@ -518,6 +523,7 @@ export function DesktopShell({
   const apps = (
     <ConnectorsPanel
       theme={theme}
+      checkingApps={checkingApps}
       connectors={connectors}
       onConnect={(id, action) => onConnectConnector?.(id, action)}
       onRedetect={() => onRedetectConnectors?.()}

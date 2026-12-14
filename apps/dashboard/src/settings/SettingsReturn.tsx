@@ -5,12 +5,14 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
 } from "react";
 import { useMe } from "../auth/useMe";
 import { useMachinesAccess } from "../bus/access";
 import { useDesktopWorkspace } from "../layout/DesktopWorkspace";
 import { canAdminSpaces, isOrgAdmin } from "./spaces/access";
 
+export const DesktopScope = createContext(false);
 export const ReturnToWorkspace = createContext(() => {});
 const settings = (path: string) => /^\/settings(?:\/|$)/i.test(path);
 
@@ -18,6 +20,7 @@ const settings = (path: string) => /^\/settings(?:\/|$)/i.test(path);
 // the original search (filters, selected item, folder) and history state.
 export function SettingsReturn({ children }: { children: ReactNode }) {
   const router = useRouter();
+  const [desktop, setDesktop] = useState(false);
   const { bridge } = useDesktopWorkspace();
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
@@ -44,6 +47,7 @@ export function SettingsReturn({ children }: { children: ReactNode }) {
       router.subscribe(
         "onBeforeNavigate",
         ({ fromLocation: from, toLocation: to }) => {
+          setDesktop(false);
           if (from && !settings(from.pathname) && settings(to.pathname)) {
             previous.current = {
               href: from.href,
@@ -61,6 +65,8 @@ export function SettingsReturn({ children }: { children: ReactNode }) {
     [router],
   );
   const back = useCallback(() => {
+    setDesktop(false);
+    if (!settings(router.state.location.pathname)) return;
     const prev = previous.current;
     const delta = prev
       ? prev.index - router.history.location.state.__TSR_index
@@ -86,8 +92,22 @@ export function SettingsReturn({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!bridge) return;
     function open(e: Event) {
-      e.preventDefault();
       const action = (e as CustomEvent).detail;
+      if (action === "desktop") {
+        if (
+          !bridge?.reportSettingsSlot ||
+          !me ||
+          me.user.role === "guest" ||
+          !document.querySelector("#oa-main .oa-page")
+        )
+          return;
+        e.preventDefault();
+        setDesktop(true);
+        return;
+      }
+      if (!["profile", "members", "return", "dismiss"].includes(action)) return;
+      e.preventDefault();
+      setDesktop(false);
       if (action === "return") {
         if (settings(router.state.location.pathname)) back();
         return;
@@ -99,10 +119,10 @@ export function SettingsReturn({ children }: { children: ReactNode }) {
     }
     window.addEventListener("oa-settings", open);
     return () => window.removeEventListener("oa-settings", open);
-  }, [bridge, router, back, teamPage]);
+  }, [bridge, router, back, teamPage, me]);
   return (
     <ReturnToWorkspace.Provider value={back}>
-      {children}
+      <DesktopScope.Provider value={desktop}>{children}</DesktopScope.Provider>
     </ReturnToWorkspace.Provider>
   );
 }

@@ -43,6 +43,7 @@ import {
 } from "./connector-receipts.ts";
 import { restartConnectorApp } from "./connector-restart.ts";
 import {
+  computeContentViewBounds,
   createDesktopRuntime,
   type DesktopRuntime,
   type DesktopTrayHost,
@@ -256,9 +257,13 @@ export interface ElectronModuleLike {
       on?(event: string, listener: (...args: unknown[]) => void): void;
       insertCSS?(css: string): Promise<unknown>;
       setWindowOpenHandler?(
-        handler: (details: { url: string; disposition?: string }) => {
-          action: "deny";
-        },
+        handler: (details: {
+          url: string;
+          disposition?: string;
+          frameName?: string;
+        }) =>
+          | { action: "deny" }
+          | { action: "allow"; createWindow: CreateSettingsWindow },
       ): void;
       session?: ElectronSessionLike;
     };
@@ -535,9 +540,16 @@ function isAllowedChromeExternalUrl(rawUrl: string): boolean {
  * Always denies in-app popups; only the exact `https://signup.open-artifacts.app`
  * link is handed off to the OS browser via `openExternal`.
  */
+type CreateSettingsWindow = (
+  options: ConstructorParameters<ElectronModuleLike["WebContentsView"]>[0],
+) => InstanceType<ElectronModuleLike["WebContentsView"]>["webContents"];
+
 export function setupChromeWindowGuards(
   webContents: InstanceType<ElectronModuleLike["BrowserWindow"]>["webContents"],
-  opts: { openExternal?: (url: string) => void } = {},
+  opts: {
+    openExternal?: (url: string) => void;
+    createSettingsWindow?: CreateSettingsWindow;
+  } = {},
 ): void {
   const guardNav = (e: unknown, rawUrl: unknown) => {
     const decision = decideNavigation({
@@ -554,6 +566,13 @@ export function setupChromeWindowGuards(
   webContents.on?.("will-navigate", guardNav);
   webContents.on?.("will-redirect", guardNav);
   webContents.setWindowOpenHandler?.((details) => {
+    if (
+      opts.createSettingsWindow &&
+      details.url === "about:blank" &&
+      details.frameName === "oa-native-settings" &&
+      webContents.mainFrame?.url === `${APP_SCHEME}//${CHROME_ORIGIN_HOST}/`
+    )
+      return { action: "allow", createWindow: opts.createSettingsWindow };
     if (isAllowedChromeExternalUrl(details.url)) {
       opts.openExternal?.(ALLOWED_CHROME_EXTERNAL_SIGNUP_URL);
     }
@@ -756,7 +775,76 @@ export async function bootElectronDesktop(
   app.on("activate", focusWindow);
   let showingNotice = false;
 
+  // The trusted chrome renderer owns the portal and all IPC. The authenticated
+  // workspace can reserve blank space but never gets the portal's WindowProxy.
+  type View = InstanceType<typeof WebContentsView>;
+  let panel: View | undefined;
+  let slot: { owner: unknown; rect: Rect } | undefined;
+  let visibleContents: View["webContents"] | undefined;
+  function placeSettings() {
+    if (!panel) return;
+    if (
+      !visibleContents ||
+      !slot ||
+      visibleContents !== slot.owner ||
+      !slot.rect.height ||
+      !runtimeRef?.isWorkspace(visibleContents)
+    ) {
+      panel.setVisible(false);
+      return;
+    }
+    const bounds = computeContentViewBounds(mainWindow.getContentBounds());
+    const zoom = 1.2 ** (visibleContents.getZoomLevel?.() ?? 0);
+    const { x, y, width, height } = slot.rect;
+    const left = Math.round(x * zoom),
+      top = Math.round(y * zoom);
+    const w = Math.min(bounds.width - left, Math.round(width * zoom)),
+      h = Math.min(bounds.height - top, Math.round(height * zoom));
+    if (w <= 0 || h <= 0 || y < 80) {
+      panel.setVisible(false);
+      return;
+    }
+    panel.setBounds({ x: left, y: bounds.y + top, width: w, height: h });
+    panel.setVisible(true);
+  }
+  function clearSlot(owner: unknown) {
+    if (!slot || slot.owner !== owner) return;
+    slot = undefined;
+    panel?.setVisible(false);
+    if (panel)
+      mainWindow.webContents.send("app:state-changed", {
+        settingsClosed: true,
+      });
+  }
+  function closePanel() {
+    const old = panel;
+    panel = undefined;
+    slot = undefined;
+    if (old && !old.webContents.isDestroyed()) old.webContents.close?.();
+  }
+  mainWindow.webContents.on?.("did-start-loading", closePanel);
+  mainWindow.on("closed", closePanel);
   setupChromeWindowGuards(mainWindow.webContents, {
+    createSettingsWindow(options) {
+      const child = new WebContentsView(options);
+      child.setVisible(false);
+      const wc = child.webContents;
+      wc.setWindowOpenHandler(() => ({ action: "deny" }));
+      for (const event of [
+        "will-navigate",
+        "will-redirect",
+        "will-frame-navigate",
+      ])
+        wc.on(event, (e) => (e as { preventDefault(): void }).preventDefault());
+      wc.on("before-input-event", shortcut);
+      wc.on("destroyed", () => {
+        if (panel === child) panel = undefined;
+      });
+      mainWindow.contentView.addChildView(child);
+      panel = child;
+      placeSettings();
+      return wc;
+    },
     openExternal: (url) => {
       void shell.openExternal(url);
     },
@@ -1234,6 +1322,11 @@ export async function bootElectronDesktop(
     expectedSender: mainWindow.webContents,
     instanceConfigStore,
     windowHost: {
+      settingsSlot(sender, rect) {
+        if (!rect) return clearSlot(sender);
+        slot = { owner: sender, rect };
+        placeSettings();
+      },
       updateHistory: (back, forward) => {
         const menu = Menu?.getApplicationMenu?.();
         const previous = menu?.getMenuItemById("oa-back");
@@ -1286,6 +1379,7 @@ export async function bootElectronDesktop(
       let presenter: InstanceType<typeof BrowserWindow> | undefined;
       let presenterTarget = "";
       const invalidate = () => {
+        clearSlot(wc);
         document.reset();
         presenter?.destroy?.();
         presenter = undefined;
@@ -1518,7 +1612,12 @@ export async function bootElectronDesktop(
           });
         },
         setBounds: (bounds) => view.setBounds(bounds),
-        setVisible: (visible) => view.setVisible(visible),
+        setVisible: (visible) => {
+          view.setVisible(visible);
+          if (visible) visibleContents = wc;
+          else if (visibleContents === wc) visibleContents = undefined;
+          placeSettings();
+        },
         destroy: () => {
           invalidate();
           mainWindow.contentView.removeChildView(view);

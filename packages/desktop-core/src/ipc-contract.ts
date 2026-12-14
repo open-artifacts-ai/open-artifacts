@@ -336,6 +336,8 @@ function schemaForChannel(
           "tray",
           "profile",
           "members",
+          "desktop",
+          "dismiss",
           "return",
         ]),
       });

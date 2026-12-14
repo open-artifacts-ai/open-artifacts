@@ -165,6 +165,102 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     }
   });
 
+  it("replaces live switches until the explicit scan settles, including failure", async () => {
+    let push!: (payload: unknown) => void;
+    let reject!: () => void;
+    const pending = new Promise<void>((_, fail) => {
+      reject = () => fail(new Error("offline"));
+    });
+    const bridge = createChromeBridge(
+      async (channel, payload) => {
+        if (channel === "auth:status")
+          return { signedIn: true, instanceOrigin: "https://team.example" };
+        if (channel === "connectors:detect") {
+          if ((payload as { refresh?: boolean }).refresh) await pending;
+          return [
+            {
+              id: "cursor",
+              displayName: "Cursor",
+              detected: true,
+              status: "installed",
+            },
+          ];
+        }
+        return null;
+      },
+      (channel, handler) => {
+        if (channel === "app:state-changed") push = handler;
+        return () => {};
+      },
+    );
+    render(<DesktopApp bridge={bridge} />);
+    await act(async () => push({ screen: "connectors" }));
+    fireEvent.click(await screen.findByText("Re-detect"));
+    expect(
+      screen
+        .getByRole("status", { name: "Checking apps" })
+        .querySelectorAll(".loading"),
+    ).toHaveLength(3);
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getByText("Re-detect")).toBeDisabled();
+    await act(async () => reject());
+    expect(await screen.findByRole("switch", { name: "Cursor" })).toBeEnabled();
+  });
+
+  it.each([
+    ["paused", "Resume sync", "folders:resume"],
+    ["error", "Locate folder", "folders:locate"],
+    ["synced", "Pause sync", "folders:pause"],
+  ])(
+    "expands %s folder details in place and runs its native action",
+    async (status, label, channelName) => {
+      let push!: (payload: unknown) => void;
+      const invoke = vi.fn();
+      const bridge = createChromeBridge(
+        async (channel, payload) => {
+          if (channel === "auth:status")
+            return { signedIn: true, instanceOrigin: "https://team.example" };
+          if (channel === "app:status") return { localSyncEnabled: true };
+          if (channel === "folders:list")
+            return [
+              {
+                id: "folder1",
+                name: "Team",
+                localPath: "/Documents/Team",
+                status,
+                errorMessage:
+                  status === "error"
+                    ? "Folder unavailable on this computer"
+                    : undefined,
+              },
+            ];
+          invoke(channel, payload);
+          return null;
+        },
+        (channel, handler) => {
+          if (channel === "app:state-changed") push = handler;
+          return () => {};
+        },
+      );
+      render(<DesktopApp bridge={bridge} />);
+      await act(async () => push({ screen: "folder" }));
+      const details = await screen.findByText("Details");
+      fireEvent.click(details);
+      expect(details).toHaveAttribute("aria-expanded", "true");
+      expect(
+        screen.getByText(
+          status === "synced"
+            ? "All changes saved."
+            : "You can still read saved copies.",
+        ),
+      ).toBeVisible();
+      await act(async () => fireEvent.click(screen.getByText(label)));
+      expect(invoke).toHaveBeenCalledWith(channelName, { folderId: "folder1" });
+      fireEvent.click(details);
+      expect(screen.queryByText(label)).toBeNull();
+    },
+  );
+
   it("rechecks an unreachable workspace without restarting the helper", async () => {
     const settings = vi.fn();
     const bridge = createChromeBridge(

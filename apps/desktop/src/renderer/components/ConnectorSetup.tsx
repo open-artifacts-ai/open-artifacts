@@ -8,7 +8,18 @@ import "./connector-setup.css";
 export type SetupAction = ConnectorAction | "retry";
 export type OnSetup = (id: ConnectorId, action?: SetupAction) => void;
 
+export function CheckingApps() {
+  return (
+    <div role="status" aria-label="Checking apps">
+      <i className="loading" />
+      <i className="loading" />
+      <i className="loading" />
+    </div>
+  );
+}
+
 export interface SwitchProps {
+  checkingApps?: boolean;
   theme: DesktopTheme;
   onConnect: OnSetup;
   onDisconnect?: (id: ConnectorId) => void;
@@ -246,17 +257,21 @@ export function ConnectorSwitch({
         );
       case "wrong":
       case "needs_reconnect":
-        return review === "workspace"
-          ? state("Review workspace", null, false, true)
-          : state(
-              "Another workspace is set up",
-              <>
-                This app uses another workspace. Its settings are unchanged.{" "}
-                {link("Review connection", () => setReview("workspace"))}
-              </>,
-              false,
-              true,
-            );
+        return state(
+          review === "workspace"
+            ? "Review workspace"
+            : "Another workspace is set up",
+          <>
+            {item.workspaceHost
+              ? `This app is connected to ${item.workspaceHost}.`
+              : "This app uses another workspace."}{" "}
+            Its settings are unchanged.{" "}
+            {review !== "workspace" &&
+              link("Review connection", () => setReview("workspace"))}
+          </>,
+          false,
+          true,
+        );
       case "unreadable":
         return state(
           "Needs attention",

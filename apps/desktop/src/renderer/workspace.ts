@@ -57,6 +57,7 @@ export function install(key: string, mac: boolean) {
   const api: WorkspaceBridge = {
     isDesktop: true,
     openPresenter: (url) => request("presenter", { url }),
+    reportSettingsSlot: (rect) => request("settings-slot", { rect }),
     openDesktopSettings: () => request("settings"),
     openAgentsPanel: () => request("agents"),
     openSyncedFolders: (folderId) => request("folders", { folderId }),

@@ -60,6 +60,8 @@ export type SettingsAction =
   | "tray"
   | "profile"
   | "members"
+  | "desktop"
+  | "dismiss"
   | "return";
 export interface DesktopIpcHandlers {
   readonly tabs: {

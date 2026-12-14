@@ -9,11 +9,35 @@ import {
   type ElectronSessionLike,
   guardContentPermissions,
   registerDesktopSchemes,
+  setupChromeWindowGuards,
   windowsFileArgument,
 } from "../src/main/electron-main.ts";
 import { startLoopbackOAuthSession } from "../src/main/oauth-loopback.ts";
 
 describe("Electron main-process bootstrap security, single-instance lock & deep links", () => {
+  it("only permits the named blank settings view from the trusted chrome entry", () => {
+    const setWindowOpenHandler = vi.fn();
+    const mainFrame = { url: "app://desktop/", executeJavaScript: vi.fn() };
+    const createSettingsWindow = vi.fn();
+    setupChromeWindowGuards(
+      { mainFrame, send: vi.fn(), setWindowOpenHandler },
+      { createSettingsWindow },
+    );
+    const open = setWindowOpenHandler.mock.calls[0]?.[0];
+    const request = { frameName: "oa-native-settings", url: "about:blank" };
+    expect(open(request)).toEqual({
+      action: "allow",
+      createWindow: createSettingsWindow,
+    });
+    expect(open({ ...request, frameName: "_blank" })).toEqual({
+      action: "deny",
+    });
+    expect(open({ ...request, url: "https://team.example" })).toEqual({
+      action: "deny",
+    });
+    mainFrame.url = "https://team.example/";
+    expect(open(request)).toEqual({ action: "deny" });
+  });
   const tempDirs: string[] = [];
 
   const flushMicrotasks = async () => {

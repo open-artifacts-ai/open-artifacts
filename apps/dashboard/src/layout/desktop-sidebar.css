@@ -67,6 +67,11 @@
   margin: 0;
 }
 @media (max-width: 767px) {
+  /* Narrow Electron windows scroll the document. A classic scrollbar on
+     just one scope would rewrap banners and move the shared heading. */
+  html:has([data-desktop-settings]) {
+    scrollbar-width: none;
+  }
   .setting-head {
     position: static;
     margin: 0;

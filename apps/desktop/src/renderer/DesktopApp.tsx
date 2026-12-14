@@ -8,7 +8,11 @@ import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ImportState } from "../main/workspace-files.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
 import { ImportDialog } from "./components/ImportDialog.tsx";
-import { type Section, SettingsView } from "./components/SettingsView.tsx";
+import {
+  type Section,
+  SettingsView,
+  useSettingsPortal,
+} from "./components/SettingsView.tsx";
 import {
   applyConnectorOutcomes,
   type ConnectorOutcome,
@@ -251,6 +255,8 @@ function parseConnectors(raw: unknown): ConnectorItemState[] {
       id: obj.id as ConnectorItemState["id"],
       displayName: obj.displayName,
       subtitle: typeof obj.subtitle === "string" ? obj.subtitle : undefined,
+      workspaceHost:
+        typeof obj.workspaceHost === "string" ? obj.workspaceHost : undefined,
       configPath: typeof obj.configPath === "string" ? obj.configPath : null,
       detected: obj.detected === true,
       backup: obj.backup === true,
@@ -491,6 +497,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [liveAgentCount, setLiveAgentCount] = useState(0);
   const [tabSnapshot, setTabSnapshot] =
     useState<TabBarSnapshot>(EMPTY_TAB_SNAPSHOT);
+  const [checkingApps, setCheckingApps] = useState(false);
   const [connectors, setConnectors] = useState<ConnectorItemState[]>([]);
   const [connectorOutcomes, setConnectorOutcomes] = useState<ConnectorOutcomes>(
     {},
@@ -688,6 +695,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             rememberOutcome(payload.connector as ConnectorId, {
               status: phase,
             });
+          return;
+        }
+        if ("settingsClosed" in payload && payload.settingsClosed) {
+          setScreen((prev) =>
+            prev === "settings" || prev === "connectors" ? "workspace" : prev,
+          );
           return;
         }
         if ("tabs" in payload) {
@@ -1105,8 +1118,14 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     (command === "find" || command === "commands");
   useDialogFocusTrap(commandDialog, dialogOpen, closeCommand);
   const mod = os === "mac" ? "⌘" : "Ctrl+";
+  const portal = useSettingsPortal(
+    bridge?.app.settings,
+    screen === "settings" || screen === "connectors",
+    theme,
+  );
   const shell = (
     <DesktopShell
+      dockedSettings={portal !== null}
       overlayOpen={!!importState || dialogOpen}
       search={search}
       closingTab={closingTab}
@@ -1154,6 +1173,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       settingsView={(apps, reviewHelper) =>
         bridge && workspaceOrigin ? (
           <SettingsView
+            portal={portal ?? undefined}
             os={os}
             theme={theme}
             origin={workspaceOrigin}
@@ -1164,10 +1184,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             folders={folders}
             localSync={localSyncEnabled}
             onPickFolder={handlePickFolder}
-            onFolder={(id) => {
-              setSelectedFolderId(id);
-              setScreen("folder");
-            }}
+            onRefresh={() => refreshState()}
             offline={offline || authIssue === "unreachable"}
             bridge={bridge}
             switching={screen === "switch"}
@@ -1216,6 +1233,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       updateState={updateState}
       quickOpenItems={quickOpenItems}
       quitGuardDirtyTabs={quitGuardDirtyTabs}
+      checkingApps={checkingApps}
       connectors={shownConnectors}
       activeFolder={selectedFolder}
       duplicateFolder={!!duplicateId && selectedFolderId === duplicateId}
@@ -1298,8 +1316,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (!bridge) return;
         // Buttons disappear during progress. Retain the keyboard position
         // on this row until the confirmation moves focus to Cancel.
-        const row =
-          document.activeElement?.closest<HTMLElement>("[data-setup-row]");
+        const row = (
+          portal?.ownerDocument ?? document
+        ).activeElement?.closest<HTMLElement>("[data-setup-row]");
         if (row?.dataset.setupRow === id && action !== "show-backup")
           row.focus({ preventScroll: true });
         const item = connectors.find((c) => c.id === id) ?? {
@@ -1356,11 +1375,13 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           : undefined
       }
       onRedetectConnectors={() => {
-        if (!bridge) return;
+        if (!bridge || checkingApps) return;
+        setCheckingApps(true);
         void bridge.connectors
           .detect(true)
           .then(acceptDetection)
-          .catch(() => undefined);
+          .catch(() => undefined)
+          .finally(() => setCheckingApps(false));
       }}
       onPickFolder={handlePickFolder}
       onRevealFolder={

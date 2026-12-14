@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import type { ChromeDesktopApi } from "../../preload/chrome-bridge.ts";
 import { displayConfigPath } from "../connector-outcomes.ts";
 import type { SyncedFolderState } from "../types.ts";
@@ -8,6 +9,61 @@ import {
 } from "../workspace-address.ts";
 import { SoloShell, type SoloShellProps } from "./SoloShell.tsx";
 import "./settings.css";
+
+// The only opener is the app://desktop chrome window. Keep React state and
+// the bridge here. Older dashboards and non-workspace tabs use the standalone
+// settings frame below.
+export function useSettingsPortal(
+  settings: ChromeDesktopApi["app"]["settings"],
+  enabled: boolean,
+  theme: string,
+) {
+  // Undefined while connecting, null if this tab needs the standalone frame.
+  const [target, setTarget] = useState<HTMLElement | null>();
+  useEffect(() => {
+    if (!enabled || !settings || location.protocol !== "app:") return;
+    let active = true;
+    let child: Window | null = null;
+    void settings("desktop")
+      .then((ok) => {
+        if (!active) return;
+        if (ok !== true) {
+          setTarget(null);
+          return;
+        }
+        child = window.open("about:blank", "oa-native-settings");
+        if (!child) throw new Error();
+        const doc = child.document;
+        for (const source of document.querySelectorAll<HTMLLinkElement>(
+          'link[rel="stylesheet"]',
+        )) {
+          const link = doc.createElement("link");
+          link.rel = "stylesheet";
+          link.href = source.href;
+          doc.head.append(link);
+        }
+        doc.body.className = "settings-slot";
+        setTarget(doc.body);
+      })
+      .catch(() => {
+        if (active) {
+          child?.close();
+          setTarget(null);
+          void settings("dismiss").catch(() => {});
+        }
+      });
+    return () => {
+      active = false;
+      child?.close();
+      setTarget(undefined);
+      void settings("dismiss").catch(() => {});
+    };
+  }, [enabled, settings]);
+  useEffect(() => {
+    if (target) target.ownerDocument.documentElement.dataset.theme = theme;
+  }, [target, theme]);
+  return enabled && settings && location.protocol === "app:" ? target : null;
+}
 
 const sections = {
   apps: "AI apps",
@@ -59,6 +115,7 @@ export interface SettingsProps
     SoloShellProps,
     "os" | "theme" | "onWindowClose" | "onWindowMinimize" | "onWindowMaximize"
   > {
+  portal?: HTMLElement;
   origin: string;
   offline: boolean;
   section?: Section;
@@ -67,7 +124,7 @@ export interface SettingsProps
   onHelper: () => void;
   localSync: boolean;
   folders: readonly SyncedFolderState[];
-  onFolder: (id: string) => void;
+  onRefresh: () => Promise<void>;
   onPickFolder: () => void;
   bridge: ChromeDesktopApi;
   switching: boolean;
@@ -80,6 +137,7 @@ export interface SettingsProps
   onSignOut: () => void;
 }
 export function SettingsView({
+  portal,
   origin,
   section,
   select,
@@ -87,7 +145,7 @@ export function SettingsView({
   onHelper,
   localSync,
   folders,
-  onFolder,
+  onRefresh,
   onPickFolder,
   offline,
   bridge,
@@ -148,9 +206,10 @@ export function SettingsView({
         else void navigate("return");
       }
     }
-    window.addEventListener("keydown", handleEscape);
-    return () => window.removeEventListener("keydown", handleEscape);
-  }, [switching, onCancel, navigate]);
+    const host = portal?.ownerDocument.defaultView ?? window;
+    host.addEventListener("keydown", handleEscape);
+    return () => host.removeEventListener("keydown", handleEscape);
+  }, [portal, switching, onCancel, navigate]);
   async function perform(
     action: "login" | "install" | "tray" | "logs" | "copy" | "link" | "updates",
   ) {
@@ -206,9 +265,227 @@ export function SettingsView({
         onClick={() => void perform(id)}
       />
     );
+  const [expanded, setExpanded] = useState<string>();
+  async function changeFolder(
+    id: string,
+    run: (id: string) => Promise<unknown>,
+  ) {
+    setBusy(true);
+    setNote("");
+    try {
+      const result = await run(id);
+      if (result && typeof result === "object" && "ok" in result && !result.ok)
+        throw new Error();
+      await onRefresh();
+    } catch {
+      setNote("Could not update the folder. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
   const sync = action("Sync a folder", onPickFolder);
   const title = "Open Artifacts · Switch Workspace";
-  if (!switching)
+  if (!switching) {
+    const controls = (
+      <div className="dsetup">
+        <nav className="sections" aria-label="Desktop sections">
+          {Object.entries(sections).map(
+            ([id, label]) =>
+              (localSync || id !== "folders") && (
+                <button
+                  type="button"
+                  key={id}
+                  aria-pressed={id === active}
+                  onClick={() => {
+                    select(id as Section);
+                    setNote("");
+                  }}
+                >
+                  {label}
+                </button>
+              ),
+          )}
+        </nav>
+        {active === "apps" ? (
+          apps
+        ) : active === "folders" ? (
+          <>
+            <div className="s-head">
+              <div className="grow">
+                <h3>Synced folders</h3>
+                <div className="sub">
+                  Files on this computer that you keep in {host}.
+                </div>
+              </div>
+              {folders.length > 0 && sync}
+            </div>
+            <div className="box">
+              {folders.length ? (
+                folders.map((folder) => {
+                  const moved =
+                    folder.errorMessage ===
+                    "Folder unavailable on this computer";
+                  const paused = folder.status === "paused";
+                  const disconnected = !!folder.serverUnreachable || offline;
+                  const status = moved
+                    ? "Folder moved"
+                    : paused
+                      ? "Paused"
+                      : disconnected
+                        ? "Offline"
+                        : folder.status[0]?.toUpperCase() +
+                          folder.status.slice(1);
+                  const run = moved
+                    ? bridge.folders.locate
+                    : paused
+                      ? bridge.folders.resume
+                      : bridge.folders.pause;
+                  const open = expanded === folder.id;
+                  return (
+                    <Fragment key={folder.id}>
+                      <Row
+                        title={folder.name}
+                        description={`${status} · ${displayConfigPath(folder.localPath)}`}
+                      >
+                        <button
+                          type="button"
+                          className="btn"
+                          aria-expanded={open}
+                          onClick={() =>
+                            setExpanded(open ? undefined : folder.id)
+                          }
+                        >
+                          Details
+                        </button>
+                      </Row>
+                      {open && (
+                        <div className="confirmBar">
+                          <strong>{folder.name}</strong>
+                          <p className="sub">
+                            {status === "Synced"
+                              ? "All changes saved."
+                              : status === "Offline"
+                                ? "Sync resumes when you reconnect."
+                                : "You can still read saved copies."}
+                          </p>
+                          <button
+                            type="button"
+                            className="link"
+                            disabled={!run || busy || folder.syncOff}
+                            onClick={() =>
+                              run && void changeFolder(folder.id, run)
+                            }
+                          >
+                            {moved
+                              ? "Locate folder"
+                              : paused
+                                ? "Resume sync"
+                                : "Pause sync"}
+                          </button>
+                        </div>
+                      )}
+                    </Fragment>
+                  );
+                })
+              ) : (
+                <Row
+                  title="No synced folders"
+                  description="Choose a folder to keep its files up to date here."
+                >
+                  {action("Choose folder", onPickFolder)}
+                </Row>
+              )}
+            </div>
+          </>
+        ) : active === "startup" ? (
+          <>
+            <h3>Startup &amp; tray</h3>
+            <div className="sub">These settings apply to this computer.</div>
+            <div className="box">
+              <Row
+                title="Start Open Artifacts at login"
+                description="Keep local folder sync and AI connections ready."
+              >
+                {toggle("login", "Start at login")}
+              </Row>
+              <Row
+                title={
+                  "Keep running in the " +
+                  (shell.os === "mac" ? "menu bar" : "system tray")
+                }
+                description="Keep syncing when you close the window."
+              >
+                {toggle("tray", "Keep running")}
+              </Row>
+            </div>
+          </>
+        ) : active === "update" ? (
+          <>
+            <h3>Updates</h3>
+            <div className="sub">
+              Open Artifacts for {shell.os === "mac" ? "Mac" : "Windows"}
+            </div>
+            <div className="box">
+              <Row
+                title={`Version ${prefs?.version ?? "…"}`}
+                description="Check for a newer version."
+              >
+                {action("Check for updates", () => void perform("updates"))}
+              </Row>
+            </div>
+          </>
+        ) : (
+          <>
+            <h3>Advanced</h3>
+            <div className="sub">Local connections and troubleshooting.</div>
+            <div className="box">
+              <Row
+                title="Desktop helper"
+                description={`Connects apps on this computer to ${host}.`}
+              >
+                {action("Review status", onHelper)}
+              </Row>
+              <Row
+                title="Workspace"
+                description={host + (offline ? " · Offline" : "")}
+              >
+                {action("Switch workspace", onSwitch)}
+                {action("Sign out", onSignOut)}
+              </Row>
+              <Row
+                title="Diagnostics"
+                description="Check activity on this computer."
+              >
+                {action("Show logs", () => void perform("logs"))}
+              </Row>
+              <Row
+                title="Manual setup"
+                description="For apps that need a connection link."
+              >
+                {action("Copy link", () => void perform("link"))}
+                {action("Copy MCP config", () => void perform("copy"))}
+              </Row>
+              <Row
+                title="CLI tools"
+                description={
+                  prefs?.packaged
+                    ? `Install oa and oa-bus in ${prefs.bin}.`
+                    : "Available in the installed desktop app"
+                }
+              >
+                {action(
+                  "Install CLI tools",
+                  () => void perform("install"),
+                  !prefs?.packaged,
+                )}
+              </Row>
+            </div>
+          </>
+        )}
+        {note && <p role="status">{note}</p>}
+      </div>
+    );
+    if (portal) return createPortal(controls, portal);
     return (
       <section aria-label="Settings" className="settings-pane">
         <div className="settings-measure">
@@ -237,160 +514,11 @@ export function SettingsView({
               Desktop
             </button>
           </nav>
-          <div className="dsetup">
-            <nav className="sections" aria-label="Desktop sections">
-              {Object.entries(sections).map(
-                ([id, label]) =>
-                  (localSync || id !== "folders") && (
-                    <button
-                      type="button"
-                      key={id}
-                      aria-pressed={id === active}
-                      onClick={() => {
-                        select(id as Section);
-                        setNote("");
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ),
-              )}
-            </nav>
-            {active === "apps" ? (
-              apps
-            ) : active === "folders" ? (
-              <>
-                <div className="s-head">
-                  <div className="grow">
-                    <h3>Synced folders</h3>
-                    <div className="sub">
-                      Files on this computer that you keep in {host}.
-                    </div>
-                  </div>
-                  {folders.length > 0 && sync}
-                </div>
-                <div className="box">
-                  {folders.length ? (
-                    folders.map((folder) => (
-                      <Row
-                        key={folder.id}
-                        title={folder.name}
-                        description={
-                          (folder.serverUnreachable
-                            ? "Offline"
-                            : folder.status[0]?.toUpperCase() +
-                              folder.status.slice(1)) +
-                          " · " +
-                          displayConfigPath(folder.localPath)
-                        }
-                      >
-                        {action("Details", () => onFolder(folder.id))}
-                      </Row>
-                    ))
-                  ) : (
-                    <Row
-                      title="No synced folders"
-                      description="Choose a folder to keep its files up to date here."
-                    >
-                      {action("Choose folder", onPickFolder)}
-                    </Row>
-                  )}
-                </div>
-              </>
-            ) : active === "startup" ? (
-              <>
-                <h3>Startup &amp; tray</h3>
-                <div className="sub">
-                  These settings apply to this computer.
-                </div>
-                <div className="box">
-                  <Row
-                    title="Start Open Artifacts at login"
-                    description="Keep local folder sync and AI connections ready."
-                  >
-                    {toggle("login", "Start at login")}
-                  </Row>
-                  <Row
-                    title={
-                      "Keep running in the " +
-                      (shell.os === "mac" ? "menu bar" : "system tray")
-                    }
-                    description="Keep syncing when you close the window."
-                  >
-                    {toggle("tray", "Keep running")}
-                  </Row>
-                </div>
-              </>
-            ) : active === "update" ? (
-              <>
-                <h3>Updates</h3>
-                <div className="sub">
-                  Open Artifacts for {shell.os === "mac" ? "Mac" : "Windows"}
-                </div>
-                <div className="box">
-                  <Row
-                    title={`Version ${prefs?.version ?? "…"}`}
-                    description="Check for a newer version."
-                  >
-                    {action("Check for updates", () => void perform("updates"))}
-                  </Row>
-                </div>
-              </>
-            ) : (
-              <>
-                <h3>Advanced</h3>
-                <div className="sub">
-                  Local connections and troubleshooting.
-                </div>
-                <div className="box">
-                  <Row
-                    title="Desktop helper"
-                    description={`Connects apps on this computer to ${host}.`}
-                  >
-                    {action("Review status", onHelper)}
-                  </Row>
-                  <Row
-                    title="Workspace"
-                    description={host + (offline ? " · Offline" : "")}
-                  >
-                    {action("Switch workspace", onSwitch)}
-                    {action("Sign out", onSignOut)}
-                  </Row>
-                  <Row
-                    title="Diagnostics"
-                    description="Check activity on this computer."
-                  >
-                    {action("Show logs", () => void perform("logs"))}
-                  </Row>
-                  <Row
-                    title="Manual setup"
-                    description="For apps that need a connection link."
-                  >
-                    {action("Copy link", () => void perform("link"))}
-                    {action("Copy MCP config", () => void perform("copy"))}
-                  </Row>
-                  <Row
-                    title="CLI tools"
-                    description={
-                      prefs?.packaged
-                        ? `Install oa and oa-bus in ${prefs.bin}.`
-                        : "Available in the installed desktop app"
-                    }
-                  >
-                    {action(
-                      "Install CLI tools",
-                      () => void perform("install"),
-                      !prefs?.packaged,
-                    )}
-                  </Row>
-                </div>
-              </>
-            )}
-            {note && <p role="status">{note}</p>}
-          </div>
+          {controls}
         </div>
       </section>
     );
+  }
   return (
     <SoloShell
       {...shell}

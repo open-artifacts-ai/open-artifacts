@@ -2,6 +2,7 @@ import type { ConnectorId } from "@oa/desktop-core";
 import { displayConfigPath } from "../connector-outcomes.ts";
 import type { ConnectorItemState, DesktopOs, DesktopTheme } from "../types.ts";
 import {
+  CheckingApps,
   ConnectorSwitch,
   type OnSetup,
   SetupIssue,
@@ -11,7 +12,10 @@ import { OaMark, UiIcon } from "./Icons.tsx";
 import { SoloShell } from "./SoloShell.tsx";
 
 export interface OnboardingConnectViewProps
-  extends Pick<SwitchProps, "onDisconnect" | "onHelper" | "offline"> {
+  extends Pick<
+    SwitchProps,
+    "onDisconnect" | "onHelper" | "offline" | "checkingApps"
+  > {
   os: DesktopOs;
   theme: DesktopTheme;
   workspaceHost: string;
@@ -106,6 +110,7 @@ export function OnboardingConnectView({
   onConnect,
   onDisconnect,
   onHelper,
+  checkingApps,
   offline,
   onPickFolder,
   onImportFiles,
@@ -123,7 +128,7 @@ export function OnboardingConnectView({
     (c) => c.detected && c.status !== "remote_only",
   );
   const paused = !!offline || detected.some((c) => c.status === "stopped");
-  if (detected.length === 0) {
+  if (!checkingApps && detected.length === 0) {
     return (
       <SoloShell
         os={os}
@@ -267,14 +272,16 @@ export function OnboardingConnectView({
               </div>
             </div>
           </div>
-          {offline ? (
+          {checkingApps ? (
+            <span className="oa-pill acc">Checking apps</span>
+          ) : offline ? (
             <span className="oa-pill">Offline</span>
           ) : (
             connectionPill(detected)
           )}
         </div>
 
-        {paused && (
+        {!checkingApps && paused && (
           <SetupIssue
             offline={offline}
             onHelper={onHelper}
@@ -288,27 +295,33 @@ export function OnboardingConnectView({
               <button
                 type="button"
                 className="oa-btn sm ghost"
+                aria-busy={checkingApps}
+                disabled={checkingApps}
                 onClick={onRedetect}
               >
                 Re-detect
               </button>
             </div>
             <div className="oa-ob-rows dsetup">
-              {detected.map((item) => (
-                <ConnectorSwitch
-                  key={item.id}
-                  item={item}
-                  host={workspaceHost}
-                  theme={theme}
-                  paused={paused}
-                  offline={offline}
-                  onConnect={onConnect}
-                  onDisconnect={onDisconnect}
-                  onRedetect={onRedetect}
-                  onRestartApp={onRestartApp}
-                  onCopyManualSnippet={onCopyManualSnippet}
-                />
-              ))}
+              {checkingApps ? (
+                <CheckingApps />
+              ) : (
+                detected.map((item) => (
+                  <ConnectorSwitch
+                    key={item.id}
+                    item={item}
+                    host={workspaceHost}
+                    theme={theme}
+                    paused={paused}
+                    offline={offline}
+                    onConnect={onConnect}
+                    onDisconnect={onDisconnect}
+                    onRedetect={onRedetect}
+                    onRestartApp={onRestartApp}
+                    onCopyManualSnippet={onCopyManualSnippet}
+                  />
+                ))
+              )}
             </div>
           </div>
 

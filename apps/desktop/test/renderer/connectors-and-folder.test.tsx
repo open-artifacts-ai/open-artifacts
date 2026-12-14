@@ -87,6 +87,7 @@ describe("ConnectorsPanel (Edge States v11)", () => {
         displayName: "VS Code",
         detected: true,
         status: "needs_reconnect",
+        workspaceHost: "northwind.example",
         configPath: null,
       },
       {
@@ -117,6 +118,12 @@ describe("ConnectorsPanel (Edge States v11)", () => {
     expect(toggle("Codex")).toBeChecked();
     expect(toggle("VS Code")).toBeDisabled();
     fireEvent.click(screen.getByText("Review connection"));
+    expect(screen.getByText("Review workspace")).toBeVisible();
+    expect(
+      screen.getByText(
+        "This app is connected to northwind.example. Its settings are unchanged.",
+      ),
+    ).toBeVisible();
     expect(screen.getByText(/We won’t replace/)).toBeVisible();
     fireEvent.click(screen.getByText("Check again"));
     expect(onConnect).toHaveBeenCalledWith("vscode", "retry");

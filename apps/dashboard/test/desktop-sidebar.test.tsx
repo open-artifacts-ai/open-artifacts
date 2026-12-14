@@ -86,6 +86,62 @@ it.each([true, false])(
     expect(screen.queryByText("Synced")).toBeNull();
   },
 );
+it("keeps the workspace controls live and reserves only blank space for native settings", async () => {
+  const { bridge } = makeBridge();
+  const report = vi.fn(
+    async (
+      _rect: Parameters<NonNullable<WorkspaceBridge["reportSettingsSlot"]>>[0],
+    ) => {},
+  );
+  window.oaDesktop = { ...bridge, reportSettingsSlot: report };
+  setup(true, true, "/settings/profile");
+  await screen.findByRole("navigation", { name: "Settings sections" });
+  await screen.findByRole("button", { name: "Desktop" });
+  const search = await screen.findByLabelText(/^Search (artifacts|in )/);
+  const event = new CustomEvent("oa-settings", {
+    cancelable: true,
+    detail: "desktop",
+  });
+  act(() => {
+    window.dispatchEvent(event);
+  });
+  expect(event.defaultPrevented).toBe(true);
+  expect(
+    await screen.findByRole("button", { name: "Desktop" }),
+  ).toHaveAttribute("aria-current", "page");
+  expect(screen.getByLabelText(/^Search (artifacts|in )/)).toBe(search);
+  expect(screen.getByRole("link", { name: "Agents" })).toBeVisible();
+  expect(
+    screen.queryByRole("navigation", { name: "Desktop sections" }),
+  ).toBeNull();
+  expect(report).toHaveBeenCalledWith({
+    x: expect.any(Number),
+    y: expect.any(Number),
+    width: expect.any(Number),
+    height: expect.any(Number),
+  });
+  fireEvent.click(screen.getByRole("link", { name: "Account" }));
+  await screen.findByRole("navigation", { name: "Settings sections" });
+  expect(report).toHaveBeenLastCalledWith(null);
+});
+
+it("leaves the standalone frame to older desktops without a native slot", async () => {
+  window.oaDesktop = makeBridge().bridge;
+  setup();
+  await screen.findByRole("link", { name: "Settings" });
+  const event = new CustomEvent("oa-settings", {
+    cancelable: true,
+    detail: "desktop",
+  });
+  act(() => {
+    window.dispatchEvent(event);
+  });
+  expect(event.defaultPrevented).toBe(false);
+  expect(
+    screen.queryByRole("navigation", { name: "Settings groups" }),
+  ).toBeNull();
+});
+
 it("opens Members directly when Settings needs attention in Desktop", async () => {
   const { bridge } = makeBridge();
   window.oaDesktop = bridge;
