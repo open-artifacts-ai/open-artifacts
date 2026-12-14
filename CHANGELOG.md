@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.499.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.498.0...v0.499.0) (2026-12-14)
+
+
+### Features
+
+* **inbox:** support bulk withdrawing multiple asks ([#4674](https://github.com/open-artifacts-ai/open-artifacts/issues/4674)) ([#4772](https://github.com/open-artifacts-ai/open-artifacts/issues/4772)) ([8b44533](https://github.com/open-artifacts-ai/open-artifacts/commit/8b44533313e4953729fb749b98a7ee17afbfb2ac))
+
 ## [0.498.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.497.1...v0.498.0) (2026-12-14)
 
 
