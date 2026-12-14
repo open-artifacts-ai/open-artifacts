@@ -56,6 +56,7 @@ describe("runtime flag registry (#3947)", () => {
       "inbox.swipe_snooze",
       "folders.project_links",
       "asks.undo_send",
+      "settings.theme_picker",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),

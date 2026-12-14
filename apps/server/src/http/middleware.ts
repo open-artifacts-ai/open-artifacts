@@ -237,7 +237,8 @@ function shellCsp(env: Env, ancestors: string): string {
     : "";
   return [
     "default-src 'self'",
-    `script-src 'self'${widget}`,
+    // Only the pre-paint theme script in dashboard/index.html (#4657).
+    `script-src 'self' 'sha256-N5rJxW9xbLcq843LZruRRHVSDG/j/0J0eGtbnbTKAFo='${widget}`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self'",

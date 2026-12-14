@@ -84,7 +84,8 @@ const STARTER_SLIDES_HTML = `<!doctype html>
 <title>Untitled slides</title>
 <style>
   :root { color-scheme: light dark; --bg: #ffffff; --fg: #15181c; --muted: #5f6670; --accent: #ea580c; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #17191d; --fg: #e9ebee; --muted: #9097a1; --accent: #fb923c; } }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #17191d; --fg: #e9ebee; --muted: #9097a1; --accent: #fb923c; } }
+  :root[data-theme="dark"] { --bg: #17191d; --fg: #e9ebee; --muted: #9097a1; --accent: #fb923c; }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
   main { height: 100%; display: grid; place-items: center; padding: 8vw; text-align: center; }

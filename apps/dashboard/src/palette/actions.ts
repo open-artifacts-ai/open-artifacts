@@ -1,16 +1,19 @@
 // #4513: the few things the palette does itself rather than by navigating.
-import { PdfExportResultSchema, PublishResultSchema, R } from "@oa/shared";
+import { PdfExportResultSchema, R } from "@oa/shared";
 import { ApiClientError, api } from "../api/client";
 import { toast } from "../layout/toast";
+import { effectiveTheme, saveTheme } from "../theme";
 
-/** Session-only, like the OS preference it overrides: no stored setting exists. */
-export function toggleTheme() {
-  const root = document.documentElement;
-  const dark =
-    root.dataset.theme === "dark" ||
-    (root.dataset.theme !== "light" &&
-      globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches);
-  root.dataset.theme = dark ? "light" : "dark";
+export function toggleTheme(persist = true) {
+  const next = effectiveTheme() === "dark" ? "light" : "dark";
+  if (!persist) {
+    document.documentElement.dataset.theme = next;
+  } else if (!saveTheme(next)) {
+    toast({
+      title: "Couldn’t save appearance. Your last choice is still active.",
+      tone: "danger",
+    });
+  }
 }
 
 /** Copies `link`, with a toast either way. */

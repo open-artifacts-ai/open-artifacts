@@ -242,6 +242,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const [active, setActive] = useState(0);
 
   const guest = me.user.role === "guest";
+  const persistTheme = useFlag("settings.theme_picker");
   const foldersEnabled = useFlag("folders.enabled");
   const slidesEnabled = useFlag("slides.enabled");
   const memoryEnabled = useFlag("memory.enabled");
@@ -365,7 +366,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
         newDesign: create.newDesign,
         newFolder: create.newFolder,
         upload: create.upload,
-        toggleTheme,
+        toggleTheme: () => toggleTheme(persistTheme),
       }),
     });
   })();

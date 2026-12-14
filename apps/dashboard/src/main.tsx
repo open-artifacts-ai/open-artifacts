@@ -8,6 +8,7 @@ import { isEmbed, lockToPath } from "./embed";
 import { parseHostedParam } from "./hostedParam";
 import { agentAsksOn, forYouVariant } from "./mockForYou";
 import { router } from "./router";
+import { installThemeSync } from "./theme";
 import { installFileDropGuard } from "./upload/fileDrag";
 import "./styles.css";
 import "./shadcn.css";
@@ -16,6 +17,7 @@ import "./shadcn.css";
 // (boot, /me hydration, a route without a DropZone) lets Chrome open a
 // dropped file in the tab.
 installFileDropGuard();
+installThemeSync();
 
 /** Dev-only: serve the API from in-browser MSW handlers. Dead-code-eliminated from production builds. */
 async function startMocks() {

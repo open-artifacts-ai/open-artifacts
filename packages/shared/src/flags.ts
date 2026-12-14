@@ -150,6 +150,9 @@ export const INBOX_SWIPE_SNOOZE_FLAG = "inbox.swipe_snooze" as const;
  */
 export const FOLDER_PROJECT_LINKS_FLAG = "folders.project_links" as const;
 
+/** Web Profile appearance picker and persistent palette action (#4657). */
+export const THEME_PICKER_FLAG = "settings.theme_picker" as const;
+
 /** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
 
@@ -192,6 +195,7 @@ export const RUNTIME_FLAGS = [
   INBOX_SWIPE_SNOOZE_FLAG,
   FOLDER_PROJECT_LINKS_FLAG,
   "asks.undo_send",
+  THEME_PICKER_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -260,6 +264,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [INBOX_SWIPE_SNOOZE_FLAG]: false,
   [FOLDER_PROJECT_LINKS_FLAG]: false,
   "asks.undo_send": false,
+  [THEME_PICKER_FLAG]: false,
 };
 
 /**
@@ -307,6 +312,7 @@ export const RuntimeFlagsSchema = z.object({
   [INBOX_SWIPE_SNOOZE_FLAG]: z.boolean().default(false),
   [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
   "asks.undo_send": z.boolean().default(false),
+  [THEME_PICKER_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -490,6 +496,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [INBOX_SWIPE_SNOOZE_FLAG]: { tier: "internal" },
   [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
   "asks.undo_send": { tier: "internal" },
+  [THEME_PICKER_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

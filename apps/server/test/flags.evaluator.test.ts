@@ -97,6 +97,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "inbox.swipe_snooze": false,
       "folders.project_links": false,
       "asks.undo_send": false,
+      "settings.theme_picker": false,
     });
   });
 
