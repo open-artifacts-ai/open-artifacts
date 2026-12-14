@@ -1,4 +1,4 @@
-// #4145 Slice 2: Bulk inbox triage ("done" | "read" | "snooze" | "mute_source")
+// #4145 Slice 2: Bulk inbox triage ("done" | "read" | "snooze" | "mute_source" | "withdraw")
 // targeting bounded itemIds (1..50) or an ACL-checked artifactId (capped at 50).
 // Reuses existing inbox-items (markRead), inbox-later (laterUntil),
 // inbox (tellAsker), inbox-mutes (addMute / mutedSet), and page-reads ACL queries.
@@ -7,12 +7,14 @@ import {
   type InboxBulkBody,
   type InboxBulkResponse,
   type InboxSnoozeUntil,
+  STATUS_FOR,
 } from "@oa/shared";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
+  authorizePage,
   clearInboxLaterKeys,
   type InboxBulkTarget,
   type RequestCaller,
@@ -24,7 +26,7 @@ import {
 import type { StoredActor } from "../runtime/comments-store.js";
 import { receiverCanOpen } from "./agent-requests.js";
 import { notifyAskLater } from "./comment-agents.js";
-import { askingAddress } from "./comments.js";
+import { askingAddress, withdrawAsk } from "./comments.js";
 import { awayItem } from "./inbox-away.js";
 import { markRead } from "./inbox-items.js";
 import { laterUntil, laterWhen } from "./inbox-later.js";
@@ -203,6 +205,9 @@ export async function bulkTriageInbox(
       throw new ApiError("not_found", "Not found");
     }
 
+    if (body.action === "withdraw")
+      return applyWithdraw(env, who, res.items, res.items.length);
+
     if (body.action === "mute_source") {
       return applyMuteSourceForArtifact(
         env,
@@ -237,6 +242,14 @@ export async function bulkTriageInbox(
     excludeMemory: opts?.excludeMemory,
     nowMs,
   });
+
+  if (body.action === "withdraw")
+    return applyWithdraw(
+      env,
+      who,
+      [...resolvedMap.values()],
+      requestedIds.length,
+    );
 
   if (body.action === "read" || body.action === "done") {
     const seen = new Set<string>();
@@ -319,6 +332,70 @@ export async function bulkTriageInbox(
     resolvedMap,
     body.muteKind ?? "page",
   );
+}
+
+async function applyWithdraw(
+  env: Env,
+  who: MeCaller,
+  targets: readonly InboxBulkTarget[],
+  totalRequested: number,
+): Promise<InboxBulkResponse> {
+  const asks = targets.filter((t) => t.kind === "ask");
+  const updatedIds: string[] = [];
+  const pages = new Map<string, Promise<boolean>>();
+  let failure: unknown;
+  const width = 4;
+  for (let i = 0; i < asks.length; i += width) {
+    const results = await Promise.allSettled(
+      asks.slice(i, i + width).map(async (ask) => {
+        // Inbox visibility alone doesn't grant comments.write. Check once per page,
+        // then let the same mutation as the row button verify each live ask.
+        let allowed = pages.get(ask.artifactId);
+        if (!allowed) {
+          allowed = authorizePage(
+            env,
+            who,
+            ask.artifactId,
+            "comments.write",
+          ).then(({ artifact }) => artifact.comments === 1);
+          pages.set(ask.artifactId, allowed);
+        }
+        if (!(await allowed)) return;
+        // The bulk route requires an interactive browser session.
+        const changed = await withdrawAsk(
+          env,
+          ask.artifactId,
+          ask.threadId,
+          ask.commentId,
+          { kind: "user", id: who.user.id, typed: true },
+          null,
+        );
+        if (changed) return ask.id;
+      }),
+    );
+    for (const result of results) {
+      if (result.status === "fulfilled") {
+        if (result.value) updatedIds.push(result.value);
+      } else if (
+        !(result.reason instanceof ApiError) ||
+        STATUS_FOR[result.reason.code] >= 500 ||
+        result.reason.code === "rate_limited"
+      ) {
+        failure ??= result.reason;
+      }
+    }
+  }
+  const updated = updatedIds.length;
+  if (failure && !updated) throw failure;
+  if (failure) logWarn("inbox_withdraw_partial", failure);
+  await clearInboxLaterKeys(env, who, updatedIds);
+  return {
+    ok: true,
+    action: "withdraw",
+    updated,
+    skipped: totalRequested - updated,
+    ...(updated && updated < totalRequested ? { updatedIds } : {}),
+  };
 }
 
 async function applyReadOrDone(

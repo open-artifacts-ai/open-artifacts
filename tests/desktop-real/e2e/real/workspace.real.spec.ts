@@ -29,6 +29,7 @@ import { seedWorkspace, type Workspace } from "./seed.ts";
 import { type BrowserLeg, openBrowserLeg } from "./session.ts";
 import { type Ctx, SURFACES, type Surface } from "./surfaces.ts";
 import { resolveTarget, type Target } from "./target.ts";
+import { realTimeout } from "./timeouts.ts";
 
 const SUITE_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const OUT =
@@ -158,7 +159,7 @@ test("the real workspace inside the dev app: every surface at desktop and 390px,
     const account = leg;
     const seeded = ws;
     const app = desktop;
-    app.chrome.setDefaultTimeout(15_000);
+    app.chrome.setDefaultTimeout(realTimeout());
 
     const { startedBy } =
       await test.step("sign in through the server's consent page", () =>
@@ -170,7 +171,7 @@ test("the real workspace inside the dev app: every surface at desktop and 390px,
     );
 
     const view = await workspaceView(app, target);
-    view.setDefaultTimeout(15_000);
+    view.setDefaultTimeout(realTimeout());
     await test.step("the view shows the real dashboard, signed in as the test account", async () => {
       await assertRealDashboard(view, target);
       // The session in the view is the server's own, for this account.

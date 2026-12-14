@@ -17,6 +17,7 @@ import {
   type Member,
   newId,
   R,
+  type CommentThread as Thread,
 } from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
@@ -1124,6 +1125,195 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       action: "read",
       updated: 0,
       skipped: 1,
+    });
+  });
+
+  describe("bulk withdraw (#4674)", () => {
+    const withdraw = (
+      user: U,
+      target: { itemIds?: string[]; artifactId?: string },
+    ) =>
+      api(
+        app,
+        R.inboxBulk,
+        user.cookie,
+        { method: "POST", body: { action: "withdraw", ...target } },
+        E_ON,
+      );
+    const get = async (user: U, path: string) =>
+      (await api(app, path, user.cookie, {}, E_ON)).json();
+
+    it("withdraws multiple live cards, clears Later and updates the badge", async () => {
+      const me = await mk("withdraw");
+      const page = await mkPage(me, "Launch");
+      const a = await mkAsk(page, me, "Publish?");
+      const b = await mkAsk(page, me, "Proceed?", {
+        kind: "user",
+        id: me.userId,
+        agent: { name: "Triage Bot", version: null },
+      });
+      const itemIds = [a, b].map((x) => `ask:${x.commentId}`);
+      const post = { method: "POST", body: { action: "withdraw", itemIds } };
+      const token = await api(app, R.inboxBulk, me.pat, post, E_ON);
+      expect(token.status).toBe(404);
+      const embed = await api(
+        app,
+        R.inboxBulk,
+        me.cookie,
+        { ...post, headers: { "x-oa-embed": "1" } },
+        E_ON,
+      );
+      expect(embed.status).toBe(401); // Embed requests are anonymous.
+      expect(
+        (
+          await api(
+            app,
+            R.inboxBulk,
+            me.cookie,
+            {
+              method: "POST",
+              body: { action: "snooze", itemIds: [itemIds[1]], until: "hour" },
+            },
+            E_ON,
+          )
+        ).status,
+      ).toBe(200);
+      expect(await get(me, R.me)).toMatchObject({
+        inbox: { needsYou: 1, openDecisions: 1 },
+      });
+      expect(await (await withdraw(me, { itemIds })).json()).toEqual({
+        ok: true,
+        action: "withdraw",
+        updated: 2,
+        skipped: 0,
+      });
+      const { threads } = (await get(me, R.comments(page))) as {
+        threads: Thread[];
+      };
+      expect(threads).toHaveLength(2);
+      for (const t of threads)
+        expect(t.comments[0]?.ask?.withdrawn?.at).toEqual(expect.any(String));
+      expect(
+        await E.DB.prepare("select 1 from inbox_later where user_id = ?")
+          .bind(me.userId)
+          .first(),
+      ).toBeNull();
+      expect(
+        await E.DB.prepare(
+          "select 1 from artifact_asks where artifact_id = ? and open = 1",
+        )
+          .bind(page)
+          .first(),
+      ).toBeNull();
+      expect(await get(me, R.me)).toMatchObject({
+        inbox: { needsYou: 0, openDecisions: 0 },
+      });
+      expect(await (await withdraw(me, { itemIds })).json()).toMatchObject({
+        updated: 0,
+        skipped: 2,
+      });
+    });
+
+    it("skips a different asker on my page, an answer, a duplicate, a mention and an inaccessible card", async () => {
+      const page = await mkPage(alice, "Mixed");
+      await putShare(E_ON, alice.member, page, {
+        email: bob.email,
+        role: "commenter",
+      });
+      const foreign = await mkAsk(page, alice, "Bob asks Alice?", {
+        kind: "user",
+        id: bob.userId,
+        typed: true,
+      });
+      const privateAsk = await mkAsk(
+        await mkPage(bob, "Private"),
+        bob,
+        "Private?",
+      );
+      const answered = await mkAsk(page, alice, "Answered?");
+      expect(
+        (
+          await api(
+            app,
+            R.commentAnswer(page, answered.threadId, answered.commentId),
+            alice.cookie,
+            { method: "POST", body: { optionId: "yes" } },
+            E_ON,
+          )
+        ).status,
+      ).toBe(200);
+      const live = await mkAsk(page, alice, "Still open?");
+      const key = `person:withdraw-${tag}`;
+      await writeInboxItems(E_ON, [
+        {
+          userId: alice.userId,
+          kind: "mention",
+          key,
+          artifactId: page,
+          actor: { kind: "user", ref: bob.userId, name: "Bob" },
+          excerpt: "Review",
+          at: Date.now(),
+        },
+      ]);
+      const mention = await E.DB.prepare(
+        "select id from inbox_items where user_id = ? and key = ?",
+      )
+        .bind(alice.userId, key)
+        .first<string>("id");
+      if (!mention) throw new Error("Missing mention");
+      const itemIds = [foreign, privateAsk, answered, live, live]
+        .map((x) => `ask:${x.commentId}`)
+        .concat(mention);
+      expect(await (await withdraw(alice, { itemIds })).json()).toEqual({
+        ok: true,
+        action: "withdraw",
+        updated: 1,
+        updatedIds: [`ask:${live.commentId}`],
+        skipped: 5,
+      });
+      const { threads } = (await get(alice, R.comments(page))) as {
+        threads: Thread[];
+      };
+      expect(
+        threads.filter((t) => t.comments[0]?.ask?.withdrawn).map((t) => t.id),
+      ).toEqual([live.threadId]);
+      expect(
+        await E.DB.prepare(
+          "select open from artifact_asks where comment_id = ?",
+        )
+          .bind(foreign.commentId)
+          .first("open"),
+      ).toBe(1);
+    });
+
+    it("scopes artifact mode, validates the cap and charges the existing per-user limit", async () => {
+      const me = await mk("withdraw-page");
+      const page = await mkPage(me, "First");
+      await mkAsk(page, me, "One?");
+      await mkAsk(page, me, "Two?");
+      await mkAsk(await mkPage(me, "Second"), me, "Three?");
+      expect((await withdraw(bob, { artifactId: page })).status).toBe(404);
+      expect(
+        (
+          await withdraw(me, {
+            itemIds: Array(INBOX_BULK_MAX_ITEMS + 1).fill("ask:a"),
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (await withdraw(me, { itemIds: ["ask:a"], artifactId: page })).status,
+      ).toBe(400);
+      expect(await (await withdraw(me, { artifactId: page })).json()).toEqual({
+        ok: true,
+        action: "withdraw",
+        updated: 2,
+        skipped: 0,
+      });
+      expect(await get(me, R.me)).toMatchObject({ inbox: { needsYou: 1 } });
+      await E.DB.prepare("update counters set n = ? where key = ?")
+        .bind(INBOX_BULK_WRITES_PER_MIN, `inbox_bulk:${me.userId}`)
+        .run();
+      expect((await withdraw(me, { artifactId: page })).status).toBe(429);
     });
   });
 

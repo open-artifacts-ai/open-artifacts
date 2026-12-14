@@ -134,6 +134,7 @@ export const INBOX_BULK_ACTIONS = [
   "snooze",
   "unsnooze",
   "mute_source",
+  "withdraw",
 ] as const;
 export const InboxBulkActionSchema = z.enum(INBOX_BULK_ACTIONS);
 export type InboxBulkAction = z.infer<typeof InboxBulkActionSchema>;
@@ -204,6 +205,10 @@ export const InboxBulkBodySchema = z
       ...BulkTargetFields,
     }),
     z.strictObject({
+      action: z.literal("withdraw"),
+      ...BulkTargetFields,
+    }),
+    z.strictObject({
       action: z.literal("mute_source"),
       /** Optional mute source kind override ("page" default, or "agent" to mute agent actors). */
       muteKind: z.enum(["page", "agent"]).optional(),
@@ -218,7 +223,7 @@ export const InboxBulkResponseSchema = z.object({
   action: InboxBulkActionSchema,
   updated: z.number().int().min(0),
   skipped: z.number().int().min(0),
-  /** Newly snoozed targets for a partial batch, so Undo leaves skipped rows alone. */
+  /** Changed targets for partial snooze or withdraw batches, for precise Undo or rollback. */
   updatedIds: z.array(z.string()).max(INBOX_BULK_MAX_ITEMS).optional(),
 });
 export type InboxBulkResponse = z.infer<typeof InboxBulkResponseSchema>;

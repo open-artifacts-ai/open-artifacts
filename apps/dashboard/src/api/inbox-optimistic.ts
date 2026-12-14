@@ -63,6 +63,10 @@ function snoozed(item: Target) {
 }
 
 function eligible(item: Target, action: Batch["action"]) {
+  if (action === "withdraw")
+    return (
+      item.kind === "ask" && "canWithdraw" in item && item.canWithdraw === true
+    );
   if (action === "mute_source") return false;
   if (action === "snooze" || action === "unsnooze")
     return (
@@ -275,7 +279,10 @@ export function beginTriage(
   };
   pendingTriage.set(qc, state);
   state.pending++;
-  state.snooze ||= body.action === "snooze" || body.action === "unsnooze";
+  state.snooze ||=
+    body.action === "snooze" ||
+    body.action === "unsnooze" ||
+    body.action === "withdraw";
   const wanted = new Set(body.itemIds);
   const targets = new Map<string, Target>();
   function collect(items: Target[]) {
