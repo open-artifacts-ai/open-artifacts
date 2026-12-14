@@ -7779,11 +7779,12 @@ export class BusHub extends DurableObject<Env> {
   /**
    * The member's access was cut somewhere (runtime/presence.ts closeAll ->
    * services/bus.ts closeUserBus): revokedAt = now is written first, then
-   * every daemon socket closes with 4403. A connect the Worker authorized at
-   * or before revokedAt + SKEW_MS is refused (fetch), so no upgrade racing
-   * this survives it; the daemon reconnects and the Worker checks again
-   * (status, canConnect, the token). Machines are not revoked here: D1 does
-   * that where the status changes. Returns the sockets closed.
+   * every daemon socket closes (1012 Service Restart for transient "access"
+   * changes, 4403 for "revoked"). A connect the Worker authorized at or before
+   * revokedAt + SKEW_MS is refused (fetch), so no upgrade racing this survives
+   * it; the daemon reconnects and the Worker checks again (status, canConnect,
+   * the token). Machines are not revoked here: D1 does that where the status
+   * changes. Returns the sockets closed.
    */
   /**
    * Erase (#1204, #1291): closes every daemon socket, then deletes all of
@@ -7842,6 +7843,10 @@ export class BusHub extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       "delete from agent_proofs where agent_id in (select p.agent_id from agent_proofs p cross join agents a on a.id = p.agent_id where a.live = 0)",
     );
+    // #4833: transient access changes ("access", e.g. PAT revocation or space
+    // role change) close with a reconnectable code (1012 Service Restart) so
+    // daemons reconnect instead of treating 4403 as permanent revocation.
+    const closeCode = kind === "access" ? 1012 : LIMITS.revokeCloseCode;
     let n = 0;
     for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
       const m = machineOf(ws);
@@ -7854,7 +7859,7 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
-      closeSocket(ws, LIMITS.revokeCloseCode, "access changed");
+      closeSocket(ws, closeCode, "access changed");
       n++;
     }
     this.#wakeAllNativeWaiters();

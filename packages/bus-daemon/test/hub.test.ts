@@ -9,11 +9,13 @@ import { tokenHash } from "../src/config.ts";
 import { HubConnection, type HubOptions } from "../src/hub.ts";
 import { runDaemon } from "../src/index.ts";
 import {
+  closeAll,
   daemonHarness,
   eventCounter,
   PROBE,
   probeWs,
   stopAll,
+  wsServer,
 } from "./helpers.ts";
 
 const servers: WebSocketServer[] = [];
@@ -21,6 +23,7 @@ afterEach(async () => {
   await Promise.all(
     servers.splice(0).map((s) => new Promise<void>((r) => s.close(() => r()))),
   );
+  await closeAll();
 });
 
 async function listen(wss: WebSocketServer): Promise<string> {
@@ -96,25 +99,59 @@ describe("hub connection", () => {
     hub.stop();
   });
 
-  it("stops and reports revocation on close 4403", async () => {
-    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  it("reconnects on close 4403 without reporting revocation when upgrade still succeeds (#4833)", async () => {
+    const { wss, url } = await wsServer();
     let connections = 0;
     wss.on("connection", (ws, req) => {
       if (req.url === PROBE) return;
       connections++;
+      if (connections === 1) ws.close(4403, "access changed");
+    });
+    const onRevoked = vi.fn();
+    let opens = 0;
+    let secondOpen!: () => void;
+    const gotSecondOpen = new Promise<void>((r) => {
+      secondOpen = r;
+    });
+    const hub = new HubConnection(
+      opts(url, {
+        backoffMs: () => 0,
+        onRevoked,
+        onOpen: () => {
+          opens++;
+          if (opens === 2) secondOpen();
+        },
+      }),
+    );
+    hub.start();
+    await gotSecondOpen;
+    expect(onRevoked).not.toHaveBeenCalled();
+    expect(hub.open).toBe(true);
+    expect(connections).toBe(2);
+    hub.stop();
+  });
+
+  it("stops and reports revocation when close 4403 is followed by HTTP 401 on reconnect (#4833)", async () => {
+    const { wss, url, rejectUpgrades } = await wsServer();
+    let connections = 0;
+    wss.on("connection", (ws, req) => {
+      if (req.url === PROBE) return;
+      connections++;
+      rejectUpgrades(401);
       ws.close(4403, "revoked");
     });
     let revoked!: () => void;
     const gotRevoked = new Promise<void>((r) => {
       revoked = r;
     });
-    const url = await listen(wss);
+    const hub = new HubConnection(
+      opts(url, { backoffMs: () => 0, onRevoked: revoked }),
+    );
+    hub.start();
+    await gotRevoked;
+    expect(hub.reconnecting).toBe(false);
     fakeTimers();
     try {
-      const hub = new HubConnection(opts(url, { onRevoked: revoked }));
-      hub.start();
-      await gotRevoked;
-      expect(hub.reconnecting).toBe(false);
       // A reconnect timer, if one were set, would fire in this minute.
       await vi.advanceTimersByTimeAsync(60_000);
       await probeWs(url);
@@ -603,24 +640,35 @@ describe("revoke paths: the daemon's marker and whether it reconnects", () => {
     }
   });
 
-  it(`a live socket closed with ${LIMITS.revokeCloseCode} is a revoke: marker written, no reconnect`, async () => {
+  it(`a live socket closed with ${LIMITS.revokeCloseCode} reconnects without writing a revoked marker when the token is still valid (#4833)`, async () => {
+    const { h, marker, onRevoked } = await daemon();
+    if (!h) throw new Error("harness expected");
+    const first = h.hubSock();
+    first?.close(LIMITS.revokeCloseCode, "access changed");
+    // Reconnects automatically and sends a second hello; no revoked marker written.
+    await h.next("hello", 2);
+    expect(h.daemon.hub.open).toBe(true);
+    expect(onRevoked).not.toHaveBeenCalled();
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it(`a live socket closed with ${LIMITS.revokeCloseCode} followed by HTTP 401 on reconnect is a revoke: marker written, no further reconnect (#4833)`, async () => {
     const { h, marker, onRevoked, revoked } = await daemon();
-    const first = h?.hubSock();
+    if (!h) throw new Error("harness expected");
+    h.revoke(LIMITS.revokeCloseCode, "revoked");
+    await revoked;
+    process.exitCode = 0;
+    expect(onRevoked).toHaveBeenCalledOnce();
+    expect(JSON.parse(readFileSync(marker, "utf8")).token_sha256).toBe(
+      tokenHash(TOKEN),
+    );
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      first?.close(LIMITS.revokeCloseCode, "revoked");
-      await revoked;
-      process.exitCode = 0;
-      expect(onRevoked).toHaveBeenCalledOnce();
-      expect(JSON.parse(readFileSync(marker, "utf8")).token_sha256).toBe(
-        tokenHash(TOKEN),
-      );
       // A reconnect timer, if one were set, would fire in this minute; a probe
       // upgrade queues behind any connect it began.
       await vi.advanceTimersByTimeAsync(60_000);
-      if (!h) throw new Error("harness expected");
       const probe = new WebSocket(
-        `ws://127.0.0.1:${(h.wss.address() as { port: number }).port}${h.upgrades[0]?.path}`,
+        `ws://127.0.0.1:${(h.wss.address() as { port: number }).port}${PROBE}`,
       );
       await new Promise<void>((r) => probe.once("open", () => r()));
       probe.close();

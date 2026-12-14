@@ -233,11 +233,15 @@ describe("hub transport hardening", () => {
   });
 
   it("isolates throwing onOpen and onRevoked", async () => {
-    const { wss, url } = await wsServer();
-    wss.on("connection", (ws) => ws.close(4403));
+    const { wss, url, rejectUpgrades } = await wsServer();
+    wss.on("connection", (ws) => {
+      rejectUpgrades(401);
+      ws.close(4403);
+    });
     const log = vi.fn();
     const hub = new HubConnection(
       opts(url, {
+        backoffMs: () => 0,
         log,
         onOpen: () => {
           throw new Error("o");

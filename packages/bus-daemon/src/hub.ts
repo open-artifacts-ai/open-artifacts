@@ -432,11 +432,11 @@ export class HubConnection {
       // Queued frames were for this link; a reconnect replays what matters.
       this.#pacer.clear();
       if (this.opts.onClose) this.#guard("onClose", this.opts.onClose);
-      if (code === 4403) {
-        this.#revoke();
-        return;
-      }
       if (this.#stopped) return;
+      // #4833: do not treat a 4403 close frame as permanent revocation (an
+      // older hub's closeAll for a transient access change may close with
+      // 4403). Reconnect and only revoke when /bus/connect answers HTTP 401
+      // at the upgrade (above).
       this.reconnecting = true;
       let wait = (this.opts.backoffMs ?? defaultBackoff)(this.#attempt++);
       // Transient, but hammering a limit only extends it.
