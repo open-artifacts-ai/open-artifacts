@@ -104,17 +104,17 @@ export class DirectorySync extends DurableObject<Env> {
    * the row for `ek` changed. Release builds carry no reference to test-hooks/.
    */
   async testOtpChanged(ek: string): Promise<void> {
-    if (otpWait) otpWait.otpChanged(ek);
+    if (otpWait) otpWait.otpChanged(ek, this.env);
   }
 
   /** Test builds only: the change count to read the row after; 0 in release builds. */
   async testOtpVersion(ek: string): Promise<number> {
-    return otpWait ? otpWait.otpVersion(ek) : 0;
+    return otpWait ? otpWait.otpVersion(ek, this.env) : 0;
   }
 
   /** Test builds only: resolves when the row changed after `since`, or at the bound. */
   async testOtpWait(ek: string, since: number, ms: number): Promise<void> {
-    if (otpWait) await otpWait.otpWaitAfter(ek, since, ms);
+    if (otpWait) await otpWait.otpWaitAfter(ek, since, ms, this.env);
   }
 
   /** Test builds only (the directory-held hook); null in release builds. */

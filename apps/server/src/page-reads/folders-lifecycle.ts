@@ -698,7 +698,7 @@ export async function trashFolder(
     if (!now2 || now2.deletedAt !== null) throw notFound();
     throw conflict();
   }
-  invalidateAskSlotsCacheAll();
+  invalidateAskSlotsCacheAll(env);
   return { pages: out[3]?.meta.changes ?? 0 };
 }
 

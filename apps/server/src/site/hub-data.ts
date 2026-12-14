@@ -335,7 +335,7 @@ export async function versionFiles(
   artifactId: string,
   version: number,
 ): Promise<VersionFiles | null> {
-  const key = `${artifactId}:${version}`;
+  const key = JSON.stringify([env.INSTALL_ID, `${artifactId}:${version}`]);
   const hit = lru.get(key);
   if (hit) {
     lru.delete(key);

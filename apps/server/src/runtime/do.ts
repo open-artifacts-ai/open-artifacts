@@ -39,7 +39,7 @@ import {
   StorageSetBodySchema,
 } from "@oa/shared";
 import { withRetries } from "../db/retry.js";
-import type { Env } from "../env.js";
+import { type Env, objectName } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { INLINE_EDIT_TAG, InlineEditRoom } from "../inline-edit/room.js";
 import { logError, logWarn, redact } from "../log.js";
@@ -1861,7 +1861,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
 
   private wordArtifactId(): string | undefined {
     return (
-      this.ctx.id.name ?? this.ctx.storage.kv.get<string>("wordsArtifactId")
+      objectName(this.ctx, this.env) ??
+      this.ctx.storage.kv.get<string>("wordsArtifactId")
     );
   }
 
@@ -2126,7 +2127,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     item?: PushItem,
     wakeAt?: number,
   ): Promise<void> {
-    if (this.ctx.id.name !== `push:${userId}`)
+    if (objectName(this.ctx, this.env) !== `push:${userId}`)
       throw new Error("Wrong push recipient");
     return this.runPush(userId, item, wakeAt);
   }
@@ -2169,7 +2170,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * Re-arms for the oldest remaining socket or the pending job.
    */
   override async alarm(): Promise<void> {
-    const name = this.ctx.id.name;
+    const name = objectName(this.ctx, this.env);
     const recipient = name
       ? name.startsWith("push:")
         ? name.slice(5)
@@ -2651,8 +2652,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
   // leave a dirty row waiting for another request. A cold alarm may have no id.name.
   private async prepareWordMutation(): Promise<void> {
     this.ensureSchema();
-    if (this.ctx.id.name && !this.ctx.storage.kv.get("wordsArtifactId"))
-      this.ctx.storage.kv.put("wordsArtifactId", this.ctx.id.name);
+    if (
+      objectName(this.ctx, this.env) &&
+      !this.ctx.storage.kv.get("wordsArtifactId")
+    )
+      this.ctx.storage.kv.put(
+        "wordsArtifactId",
+        objectName(this.ctx, this.env),
+      );
     const retry = this.wordRetry();
     if (retry?.due != null && (this.wordPreparing > 1 || this.wordsPending()))
       return this.armAt(retry.due);

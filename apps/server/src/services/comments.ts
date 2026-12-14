@@ -46,6 +46,7 @@ import { capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { installCache } from "../install-cache.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import {
   designBoardInVersion,
@@ -682,10 +683,12 @@ const askedByView = (
 
 /** Per isolate: the name map and when it was built; stale up to CLASH_TTL_MS is fine. */
 const CLASH_TTL_MS = 60_000;
-let clashCache: { at: number; map: NameClashes } | null = null;
+const clashesFor = installCache(
+  (): { value?: { at: number; map: NameClashes } } => ({}),
+);
 /** For tests: forget the cached name map and the cached current agent names. */
 export const resetNameClashCache = (): void => {
-  clashCache = null;
+  clashesFor().value = undefined;
   resetAgentFaceCache();
 };
 
@@ -693,6 +696,7 @@ export { NAMES_OWNERS_MAX, NAMES_TTL_MS };
 
 /** Every member's name, removed ones too (their names stay reserved), cached. */
 export async function allClashes(env: Env): Promise<NameClashes> {
+  const clashCache = clashesFor(env).value;
   if (clashCache && Date.now() - clashCache.at < CLASH_TTL_MS)
     return clashCache.map;
   const { results } = await env.DB.prepare(
@@ -710,7 +714,7 @@ export async function allClashes(env: Env): Promise<NameClashes> {
       name: shownEffectiveName(r),
     })),
   );
-  clashCache = { at: Date.now(), map };
+  clashesFor(env).value = { at: Date.now(), map };
   return map;
 }
 
@@ -3763,7 +3767,7 @@ async function addThreadInner(
   // #2511: a replaced ask leaves the index; one on another page is withdrawn now.
   if (root?.ask?.replaces) {
     await indexDeleted(env, a.id, t.id, root.ask.replaces, false);
-    invalidateAskSlotsCache(a.id);
+    invalidateAskSlotsCache(a.id, env);
   }
   let crossNotice: string | undefined;
   if (root?.ask && r.crossReplace)
@@ -4245,7 +4249,7 @@ async function addReplyInner(
     );
   if (c.ask?.replaces) {
     await indexDeleted(env, artifactId, threadId, c.ask.replaces, false);
-    invalidateAskSlotsCache(artifactId);
+    invalidateAskSlotsCache(artifactId, env);
   }
   if (c.ask && r.crossReplace) {
     const n = await finishCrossReplace(env, who, viewer, r.crossReplace, {
@@ -4557,7 +4561,7 @@ export async function answerAsk(
   if (decided) await indexAnswered(env, artifactId, commentId);
   else if (who.kind === "user")
     await indexWeighed(env, artifactId, commentId, who.id);
-  invalidateAskSlotsCache(artifactId);
+  invalidateAskSlotsCache(artifactId, env);
   // #2478: the owner's own typed answer on an ask one of their own agents posted.
   if (
     !unchanged &&
@@ -4642,7 +4646,7 @@ export async function retractAsk(
     },
     viewer,
   );
-  invalidateAskSlotsCache(artifactId);
+  invalidateAskSlotsCache(artifactId, env);
   if (asker)
     await inBackground(
       after.ctx,
@@ -4825,7 +4829,7 @@ export async function passAsk(
       tellAskerOfPass(env, artifactId, threadId, c, after.version, target.id),
     );
   }
-  invalidateAskSlotsCache(artifactId);
+  invalidateAskSlotsCache(artifactId, env);
   return commentView(env, c, viewer);
 }
 
@@ -4874,7 +4878,7 @@ export async function takeBackAsk(
       after.ctx,
       tellAskerOfPass(env, artifactId, threadId, c, after.version, who.id),
     );
-  invalidateAskSlotsCache(artifactId);
+  invalidateAskSlotsCache(artifactId, env);
   return commentView(env, c, viewer);
 }
 
@@ -5186,7 +5190,7 @@ export async function withdrawAsk<V extends CommentViewer | null>(
   );
   if (out.changed) {
     await indexDeleted(env, artifactId, threadId, commentId, false);
-    invalidateAskSlotsCache(artifactId);
+    invalidateAskSlotsCache(artifactId, env);
     try {
       await env.DB.batch([
         audit(
@@ -5309,7 +5313,7 @@ export async function setStatus(
     async (t, changed) => {
       onChanged?.(changed);
       await indexStatus(env, artifactId, threadId, status);
-      invalidateAskSlotsCache(artifactId);
+      invalidateAskSlotsCache(artifactId, env);
       return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;
     },
   );
@@ -5543,7 +5547,7 @@ export async function editComment(
     body: c.body,
     held: c.held,
   });
-  invalidateAskSlotsCache(artifactId);
+  invalidateAskSlotsCache(artifactId, env);
   return commentView(env, c, viewer);
 }
 
@@ -5574,7 +5578,7 @@ export async function deleteComment(
     }),
   );
   await indexDeleted(env, artifactId, threadId, commentId, r?.root === true);
-  invalidateAskSlotsCache(artifactId);
+  invalidateAskSlotsCache(artifactId, env);
   // #2508: the comment's pictures go with it (the whole thread's with a root).
   await deleteCommentPictures(env, threadId, commentId, r?.root === true).catch(
     (e) => logWarn("comment_pictures_delete_failed", e, { artifactId }),

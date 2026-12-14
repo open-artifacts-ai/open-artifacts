@@ -68,10 +68,10 @@ const memory = new Map<string, MemoryEntry>();
  * bytes fed to `crypto.subtle.digest` and never appears in a URL, header or log.
  */
 export async function cacheDigest(
-  env: Pick<Env, "QUONFIG_SDK_KEY" | "QUONFIG_ENV">,
+  env: Pick<Env, "QUONFIG_SDK_KEY" | "QUONFIG_ENV" | "INSTALL_ID">,
 ): Promise<string> {
   const bytes = new TextEncoder().encode(
-    `${env.QUONFIG_SDK_KEY}\0${env.QUONFIG_ENV ?? ""}`,
+    `${env.QUONFIG_SDK_KEY}\0${env.QUONFIG_ENV ?? ""}${env.INSTALL_ID ? `\0${env.INSTALL_ID}` : ""}`,
   );
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return [...new Uint8Array(digest)]

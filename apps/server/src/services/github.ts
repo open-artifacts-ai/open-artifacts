@@ -1,3 +1,4 @@
+import { BoundedMemo } from "../util/bounded-memo.js";
 // #2619 Step 1: GitHub App webhook ingestion, repo access scoping, PR/release
 // follows, and fixed-template bus notices.
 //
@@ -82,7 +83,7 @@ const EVENT_NAME_RE = /^[a-z_]{1,40}$/;
 const ZERO_SHA = "0".repeat(40);
 const TARGET_ID_RE = /^(?:ghpr|ghrel)_[0-9a-f]{32}$/;
 
-const webhookKeys = new Map<string, CryptoKey>();
+const webhookKeys = new BoundedMemo<CryptoKey>();
 const enc = new TextEncoder();
 
 async function getWebhookHmacKey(secret: string): Promise<CryptoKey> {
@@ -392,13 +393,13 @@ export async function patchGithubRepo(
   if (nextVisibility === "private") {
     await enforceGithubRepoPrivate(env, repo, now);
   } else {
-    clearPrivateReadCache(repo);
+    clearPrivateReadCache(repo, env);
   }
   if (
     existing.installationId !== null &&
     existing.installationId !== nextInstId
   ) {
-    clearGithubAppCaches();
+    clearGithubAppCaches(env);
   }
 
   const updated = (await getGithubRepo(env, repo)) as GithubRepoRow;
@@ -476,7 +477,7 @@ export async function enforceGithubRepoPrivate(
   )
     .bind(repo)
     .run();
-  clearPrivateReadCache(repo);
+  clearPrivateReadCache(repo, env);
   await pruneUnauthorizedRepoFollows(env, repo);
   return (upd.meta.changes ?? 0) > 0;
 }
@@ -566,7 +567,7 @@ export async function deleteGithubRepo(
     .run();
   const removed = (r.meta.changes ?? 0) > 0;
   if (removed) {
-    clearGithubAppCaches();
+    clearGithubAppCaches(env);
     logInfo("github_repo_removed", { repo });
     if (actor) {
       await audit(
@@ -1195,7 +1196,7 @@ async function suspendInstallationRepos(
   installationId: number,
   now: number,
 ): Promise<void> {
-  clearGithubAppCaches();
+  clearGithubAppCaches(env);
   await env.DB.batch([
     stmt(
       env.DB,
@@ -1221,7 +1222,7 @@ async function suspendReposForInstallation(
   repos: readonly string[],
   now: number,
 ): Promise<void> {
-  clearGithubAppCaches();
+  clearGithubAppCaches(env);
   const json = JSON.stringify(repos);
   await env.DB.batch([
     stmt(

@@ -1,3 +1,5 @@
+import type { Env } from "../env.js";
+import { installCache } from "../install-cache.js";
 // The otp/latest hook's wait (`wait` ms): the signal that a send's outcome
 // changed, kept in the one DirectorySync DO per install, so the hook that is
 // holding a request hears the write the delivery made in another request. The
@@ -21,30 +23,35 @@ export const OTP_WAIT_CAP_MS = 8_000;
  * different one after it (a spurious wake costs one read; a missed one would
  * cost the whole hold).
  */
-const state = new Map<string, { version: number; waiters: Set<() => void> }>();
-let counter = 0;
-let floor = 0;
+const waitersFor = installCache(() => ({
+  state: new Map<string, { version: number; waiters: Set<() => void> }>(),
+  counter: 0,
+  floor: 0,
+}));
 
 /** The row for `ek` changed: every waiter wakes. */
-export function otpChanged(ek: string): void {
+export function otpChanged(ek: string, env?: Env): void {
+  const group = waitersFor(env);
+  const { state } = group;
   const s = state.get(ek);
-  counter++;
+  group.counter++;
   if (!s) {
-    floor = counter;
+    group.floor = group.counter;
     return;
   }
-  s.version = counter;
+  s.version = group.counter;
   for (const w of [...s.waiters]) w();
 }
 
 /** The change number a reader took before reading the row. Keeps nothing. */
-export function otpVersion(ek: string): number {
+export function otpVersion(ek: string, env?: Env): number {
+  const { state, floor } = waitersFor(env);
   return state.get(ek)?.version ?? floor;
 }
 
 /** Keys held right now: only those with a waiter (for tests). */
 export function otpKeys(): number {
-  return state.size;
+  return waitersFor().state.size;
 }
 
 /**
@@ -55,8 +62,11 @@ export function otpWaitAfter(
   ek: string,
   since: number,
   ms: number,
+  env?: Env,
 ): Promise<void> {
-  if (otpVersion(ek) !== since) return Promise.resolve();
+  const group = waitersFor(env);
+  const { state } = group;
+  if (otpVersion(ek, env) !== since) return Promise.resolve();
   let s = state.get(ek);
   if (!s) {
     // Nothing changed since `since`: hold the key only while it is waited on.
@@ -70,7 +80,7 @@ export function otpWaitAfter(
       held.waiters.delete(done);
       if (held.waiters.size === 0) {
         // Nobody waits: let the key go, its number becomes the floor.
-        floor = Math.max(floor, held.version);
+        group.floor = Math.max(group.floor, held.version);
         state.delete(ek);
       }
       resolve();

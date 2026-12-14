@@ -382,31 +382,35 @@ export async function copyPage(
         written.push(key);
         let tries = 0;
         let lastSize = f.size;
-        const { size } = await retryRead("r2", async () => {
-          tries++;
-          // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
-          const obj = await env.FILES.get(f.key);
-          if (!obj) throw notFound();
-          lastSize = obj.size;
-          try {
-            await env.FILES.put(key, obj.body, {
-              httpMetadata: { contentType: f.contentType },
-            });
-            return { size: obj.size };
-          } catch (e) {
-            await obj.body?.cancel?.().catch(() => undefined);
-            if (
-              tries > 1 &&
-              /\(10058\)$/.test(e instanceof Error ? e.message : "")
-            ) {
-              const head = await env.FILES.head(key).catch(() => null);
-              if (head && head.size === lastSize) return { size: head.size };
+        const { size } = await retryRead(
+          "r2",
+          async () => {
+            tries++;
+            // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
+            const obj = await env.FILES.get(f.key);
+            if (!obj) throw notFound();
+            lastSize = obj.size;
+            try {
+              await env.FILES.put(key, obj.body, {
+                httpMetadata: { contentType: f.contentType },
+              });
+              return { size: obj.size };
+            } catch (e) {
+              await obj.body?.cancel?.().catch(() => undefined);
+              if (
+                tries > 1 &&
+                /\(10058\)$/.test(e instanceof Error ? e.message : "")
+              ) {
+                const head = await env.FILES.head(key).catch(() => null);
+                if (head && head.size === lastSize) return { size: head.size };
+              }
+              if (isStorageFailure(e))
+                logInfo("r2_retry", { op: "put", bucket: "FILES" });
+              throw e;
             }
-            if (isStorageFailure(e))
-              logInfo("r2_retry", { op: "put", bucket: "FILES" });
-            throw e;
-          }
-        });
+          },
+          env.FILES,
+        );
         newManifest.push({
           path: f.path,
           key,

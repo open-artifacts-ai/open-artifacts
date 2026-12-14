@@ -15,6 +15,7 @@ import { loginGate } from "../auth/broker-transport.js";
 import { isInstanceOwner } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { installCache } from "../install-cache.js";
 import { logWarn } from "../log.js";
 import { ownsRealPage } from "../page-reads/index.js";
 import { LoginGateError, loginGateCall } from "./login-gate.js";
@@ -35,15 +36,14 @@ export const referralClock = { now: () => Date.now() };
 
 type Ctx = Pick<ExecutionContext, "waitUntil"> | undefined;
 
-// Per isolate: settled never un-settles; `nextAt` is the cooldown's end.
-let settled = false;
-let nextAt = 0;
-/** People seen not to be the owner, until the time (ms): keeps every member's request off D1. */
-const notOwner = new Map<string, number>();
+const newMemo = () => ({
+  settled: false,
+  nextAt: 0,
+  notOwner: new Map<string, number>(),
+});
+const memoFor = installCache(newMemo);
 export const resetReferralQualifyMemo = () => {
-  settled = false;
-  nextAt = 0;
-  notOwner.clear();
+  Object.assign(memoFor(), newMemo());
 };
 
 const SETTLE = `insert into settings (key, value) values ('${SETTLED_KEY}', ?1)
@@ -60,21 +60,22 @@ async function open(env: Env): Promise<boolean> {
   }>();
   for (const r of results) {
     if (r.key === SETTLED_KEY) {
-      settled = true;
+      memoFor(env).settled = true;
       return false;
     }
-    if (r.key === NEXT_KEY) nextAt = Math.max(nextAt, Number(r.value) || 0);
+    if (r.key === NEXT_KEY)
+      memoFor(env).nextAt = Math.max(memoFor(env).nextAt, Number(r.value) || 0);
   }
-  return referralClock.now() >= nextAt;
+  return referralClock.now() >= memoFor(env).nextAt;
 }
 
 async function run(env: Env, userId: string, event: ReferralEvent) {
-  if ((notOwner.get(userId) ?? 0) > referralClock.now()) return;
+  if ((memoFor(env).notOwner.get(userId) ?? 0) > referralClock.now()) return;
   if (!(await open(env))) return;
   // Owner only: a member, a guest or an agent acting for one never qualifies.
   const user = await getUser(env, userId);
   if (!user || !isInstanceOwner(user)) {
-    notOwner.set(userId, referralClock.now() + COOLDOWN_MS);
+    memoFor(env).notOwner.set(userId, referralClock.now() + COOLDOWN_MS);
     return;
   }
   if (event === "published_artifact" && !(await ownsRealPage(env, userId)))
@@ -82,7 +83,7 @@ async function run(env: Env, userId: string, event: ReferralEvent) {
   // Hold before the call: a hang, a crash or a refusal all cool down, and a
   // concurrent publish in this isolate sees it.
   const until = referralClock.now() + COOLDOWN_MS;
-  nextAt = until;
+  memoFor(env).nextAt = until;
   try {
     await loginGateCall(env, REFERRAL_QUALIFY_PATH, { event });
   } catch (e) {
@@ -105,7 +106,7 @@ async function run(env: Env, userId: string, event: ReferralEvent) {
       return;
     }
   }
-  settled = true;
+  memoFor(env).settled = true;
   await stmt(env.DB, SETTLE).bind(String(referralClock.now())).run();
 }
 
@@ -121,7 +122,12 @@ export function noteReferralStep(
   ctx?: Ctx,
 ): void {
   // Self-hosted has no gate: nothing to call, nothing to read.
-  if (settled || referralClock.now() < nextAt || !loginGate()) return;
+  if (
+    memoFor(env).settled ||
+    referralClock.now() < memoFor(env).nextAt ||
+    !loginGate()
+  )
+    return;
   const p = run(env, userId, event).catch((e) =>
     logWarn("referral_qualify_failed", undefined, {
       why: e instanceof Error ? e.name : "error",
