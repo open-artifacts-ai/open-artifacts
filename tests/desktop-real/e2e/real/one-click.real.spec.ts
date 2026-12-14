@@ -14,6 +14,12 @@ import {
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
+import {
+  CONNECTOR_REGISTRY,
+  type ConnectorId,
+  resolveConnectorConfigPath,
+} from "@oa/desktop-core";
 import { expect, type Page, test } from "@playwright/test";
 import {
   PORT,
@@ -22,12 +28,6 @@ import {
 import { parseServers } from "../../../../apps/desktop/src/main/connector-config.ts";
 import { probeWorkspaceDaemon } from "../../../../apps/desktop/src/main/workspace-bus.ts";
 import type { ChromeDesktopApi } from "../../../../apps/desktop/src/preload/chrome-bridge.ts";
-import { daemonSocketPath } from "../../../../packages/bus-adapter-claude-code/src/socket-path.ts";
-import {
-  CONNECTOR_REGISTRY,
-  type ConnectorId,
-  resolveConnectorConfigPath,
-} from "../../../../packages/desktop-core/src/connectors.ts";
 import { type Desktop, launchDesktop, signIn, workspaceView } from "./app.ts";
 import { startRealServer } from "./server.ts";
 import { openBrowserLeg, SAME_SITE, uniq } from "./session.ts";

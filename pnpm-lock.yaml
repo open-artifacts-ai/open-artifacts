@@ -1299,12 +1299,18 @@ importers:
 
   tests/desktop-real:
     devDependencies:
+      '@oa/bus-adapter-claude-code':
+        specifier: workspace:*
+        version: link:../../packages/bus-adapter-claude-code
       '@oa/dashboard':
         specifier: workspace:*
         version: link:../../apps/dashboard
       '@oa/desktop':
         specifier: workspace:*
         version: link:../../apps/desktop
+      '@oa/desktop-core':
+        specifier: workspace:*
+        version: link:../../packages/desktop-core
       '@oa/server':
         specifier: workspace:*
         version: link:../../apps/server
