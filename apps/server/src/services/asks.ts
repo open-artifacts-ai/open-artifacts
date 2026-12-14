@@ -4,6 +4,7 @@ import { logWarn } from "../log.js";
 import type {
   StoredComment,
   StoredParty,
+  StoredPick,
   StoredThread,
 } from "../runtime/comments-store.js";
 import { queueAskPush } from "./push.js";
@@ -126,6 +127,16 @@ export const indexAsk = (
       info,
     );
   });
+
+/** #2381: the latest pick of each person, oldest first by their last change. */
+export const latestPicks = (h: readonly StoredPick[]): StoredPick[] => {
+  const last = new Map<string, StoredPick>();
+  for (const p of h) {
+    last.delete(p.by.ref);
+    if (!p.retracted) last.set(p.by.ref, p);
+  }
+  return [...last.values()];
+};
 
 /** An answer closes the ask for everyone it was put to. */
 export const indexAnswered = (
@@ -300,6 +311,7 @@ export const reconcileAsks = (
         const heldOwners = new Set(
           (c.held ?? []).filter((h) => h.state === "held").map((h) => h.owner),
         );
+        const votes = latestPicks(c.ask.history ?? []);
         for (const who of rowPeople(c.ask.to, decider, info.confirm)) {
           if (heldOwners.has(who)) {
             keepHeld.set(`${c.id}|${who}`, { t: t.id, c: c.id, who });
@@ -308,7 +320,7 @@ export const reconcileAsks = (
           // The decision closes it for all; a weigh-in only for the one who made it (#2381).
           const answered =
             c.ask.answer ||
-            (who !== decider && c.ask.history?.some((p) => p.by.ref === who))
+            (who !== decider && votes.some((p) => p.by.ref === who))
               ? 1
               : 0;
           // #4510: a stored sign-off has no way to be answered any more (no buttons),

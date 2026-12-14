@@ -99,6 +99,7 @@ function toError(
 
 /** Per-call extras: more request headers, fetch cache mode, and a look at a successful response. */
 export type RequestExtra = {
+  keepalive?: boolean;
   headers?: Record<string, string>;
   cache?: RequestCache;
   onResponse?: (res: Response) => void;
@@ -128,6 +129,7 @@ async function request(
       path,
       requestInit({
         ...init,
+        ...(extra?.keepalive ? { keepalive: true } : {}),
         ...(extra?.cache ? { cache: extra.cache } : {}),
         ...(extra?.headers
           ? { headers: { ...(init.headers as object), ...extra.headers } }

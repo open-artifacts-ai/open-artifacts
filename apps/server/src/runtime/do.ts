@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   type Anchor,
   ASK_PASSES_MAX,
+  ASK_RETRACT_MS,
   ASK_TO_MAX,
   accessChangedCloseReason,
   COMMENT_BODY_MAX,
@@ -25,6 +26,7 @@ import {
   ERROR_CODES,
   type ErrorCode,
   HELD_LAPSE_MS,
+  isImmediateAsk,
   LIMITS,
   OWN_WORDS_MAX,
   type Page,
@@ -782,6 +784,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .some((c) => c.name === "own_words")
       )
         sql.exec("alter table comment_ask_picks add column own_words text");
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_ask_picks') where name='retracted'",
+          )
+          .toArray().length
+      )
+        sql.exec(
+          "alter table comment_ask_picks add column retracted integer not null default 0",
+        );
       // #2323: comment_asks.replaces, for DOs created before it.
       if (
         !sql
@@ -3333,8 +3345,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
       const clock = this.iso();
       // The answer timestamp also guards stale addenda, including two picks in one millisecond.
       const now =
-        isDecider && r.ask.answer && clock <= r.ask.answer.at
-          ? new Date(Date.parse(r.ask.answer.at) + 1).toISOString()
+        mine && clock <= mine.at
+          ? new Date(Date.parse(mine.at) + 1).toISOString()
           : clock;
       // The cap is for weigh-ins and for untyped picks kept beside a typed decision: a decision is never refused by it.
       if (
@@ -3379,6 +3391,78 @@ export class ArtifactRuntime extends DurableObject<Env> {
         comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
         unchanged,
         decided: isDecider && !keepTyped,
+      };
+    });
+    this.broadcastComments();
+    return this.indexedWords(out);
+  }
+
+  /** Check ownership, time and the exact displayed pick in the same transaction as the append. */
+  async commentsRetract(a: {
+    threadId: string;
+    commentId: string;
+    by: StoredActor;
+    rate: string;
+    expectedAt?: string;
+    canDecide: boolean;
+  }) {
+    const out = await this.wordMutation(() => {
+      this.countComment(a.rate, false);
+      const now = this.now();
+      const row = askRow(this.sql, a.threadId, a.commentId);
+      if (!row) fail("not_found", "Not found");
+      const { ask } = row;
+      if (
+        row.status !== "open" ||
+        ask.withdrawn ||
+        ask.replacedBy ||
+        ask.confirm ||
+        isImmediateAsk(ask) ||
+        ask.options.some((o) => o.action) ||
+        isAnswerLocked(this.sql, a.commentId, now)
+      )
+        fail("conflict", "This ask cannot be unsent.");
+      const by = a.by;
+      const decision = by.ref === (ask.decider ?? row.author);
+      const mine = [...(ask.history ?? [])]
+        .reverse()
+        .find((p) => p.by.ref === by.ref);
+      if (
+        by.kind !== "user" ||
+        !by.typed ||
+        by.agent ||
+        (decision
+          ? !a.canDecide
+          : !ask.to.some(
+              (p) => (p.kind === "user" ? p.key : p.owner) === by.ref,
+            )) ||
+        (!decision && (!mine || mine.decision)) ||
+        (decision && ask.answer && ask.answer.by.ref !== by.ref)
+      )
+        fail("forbidden", "You can only unsend your own pick.");
+      if (
+        !mine ||
+        mine.retracted ||
+        (decision ? ask.answer?.at !== mine.at : !!ask.answer) ||
+        (a.expectedAt !== undefined && mine.at !== a.expectedAt)
+      )
+        fail("conflict", "This pick is no longer active.");
+      if (mine.by.kind !== "user" || !mine.by.typed || mine.by.agent)
+        fail("forbidden", "Only the person who picked can unsend.");
+      if (!(now - Date.parse(mine.at) <= ASK_RETRACT_MS))
+        fail("retract_window_expired", "It’s too late to unsend.");
+      if (row.legacy) addPick(this.sql, a.commentId, mine);
+      const at = new Date(Math.max(now, Date.parse(mine.at) + 1)).toISOString();
+      addPick(this.sql, a.commentId, { by, at, optionId: "", retracted: true });
+      if (decision)
+        this.sql.exec(
+          "update comment_asks set answer = null where comment_id = ?",
+          a.commentId,
+        );
+      touchThread(this.sql, a.threadId, at);
+      return {
+        comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
+        decision,
       };
     });
     this.broadcastComments();
@@ -4344,6 +4428,7 @@ type RpcMethods =
   | "commentsTake"
   | "commentsAdd"
   | "commentsReply"
+  | "commentsRetract"
   | "commentsAnswer"
   | "commentsAnswerReserve"
   | "commentsAnswerRelease"
