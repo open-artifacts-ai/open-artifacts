@@ -2466,6 +2466,68 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("#4747 Agents drops a reviewed repair when Re-detect finds an external fix", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-redetect-"));
+    const homeDir = join(userDataDir, "home");
+    const cursor = join(homeDir, ".cursor", "mcp.json");
+    mkdirSync(dirname(cursor), { recursive: true });
+    writeFileSync(cursor, "{broken");
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+      homeDir,
+    });
+    try {
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      const home = app
+        .context()
+        .pages()
+        .find((p) => p.url() === `${mock.origin}/`);
+      if (!home) throw new Error("Missing Home");
+      await home.evaluate(() =>
+        (
+          window as unknown as { oaDesktop: WorkspaceBridge }
+        ).oaDesktop.openAgentsPanel(),
+      );
+      const panel = win.locator(".oa-agents");
+      const row = panel.locator('[data-setup-row="cursor"]');
+      const review = row.getByRole("button", { name: "Review repair" });
+      const confirm = row.getByRole("button", { name: "Back up and repair" });
+      const redetect = panel.getByRole("button", {
+        name: "Re-detect",
+        exact: true,
+      });
+      await review.click();
+      await expect(confirm).toBeVisible();
+
+      const fixed = JSON.stringify({
+        mcpServers: { local: { command: "local" } },
+      });
+      writeFileSync(cursor, fixed);
+      mkdirSync(join(homeDir, ".codex"));
+      await redetect.click();
+      await expect(panel.locator('[data-setup-row="codex"]')).toBeVisible();
+      await expect(confirm).toHaveCount(0);
+      await expect(
+        row.getByRole("button", { name: "Connect", exact: true }),
+      ).toBeVisible();
+      expect(readFileSync(cursor, "utf8")).toBe(fixed);
+      expect(readdirSync(dirname(cursor))).toEqual(["mcp.json"]);
+
+      // Later damage requires a new review, even with the original bytes.
+      writeFileSync(cursor, "{broken");
+      await redetect.click();
+      await expect(review).toBeVisible();
+      await expect(confirm).toHaveCount(0);
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("A3 signs in with a bundled daemon and connects and disconnects Cursor without changing its sibling", async () => {
     const mock = await startMockServer();
     const userDataDir = realpathSync(mkdtempSync(join(tmpdir(), "oa-a3-")));

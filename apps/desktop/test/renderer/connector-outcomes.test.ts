@@ -5,6 +5,7 @@ import {
   outcomeFromConnectError,
   outcomeFromConnectResult,
   outcomeFromRestartResult,
+  reconcileRepairs,
 } from "../../src/renderer/connector-outcomes.ts";
 import type { ConnectorItemState } from "../../src/renderer/types.ts";
 
@@ -120,6 +121,26 @@ describe("connector outcomes (what the last Connect or Restart click did)", () =
         restartFailed: true,
       });
     }
+  });
+
+  it("clears only stale repairs and ignores a late review of a valid file", () => {
+    const rows = [
+      item({ id: "cursor", status: "settings_added" }),
+      item({ id: "vscode", status: "config_error" }),
+      item({ id: "codex", status: "installed" }),
+    ];
+    const outcomes = {
+      cursor: { status: "confirm" },
+      vscode: { status: "confirm" },
+      codex: { status: "connecting" },
+    } as const;
+    expect(reconcileRepairs(rows, outcomes)).toEqual({
+      vscode: outcomes.vscode,
+      codex: outcomes.codex,
+    });
+    expect(
+      applyConnectorOutcomes(rows, outcomes).map((row) => row.status),
+    ).toEqual(["settings_added", "confirm", "connecting"]);
   });
 
   it("lays outcomes over the detected list only while they still hold", () => {

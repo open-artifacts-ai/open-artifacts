@@ -1155,12 +1155,12 @@ export async function bootElectronDesktop(
       const options = connectorOptions();
       const session = runtimeRef?.connectorSession();
       if (!runtimeRef || session == null) return [];
+      const detected = detectConnectors(options);
+      for (const item of detected) {
+        if (item.status !== "config_error") reviews.delete(item.id);
+      }
       return receipts
-        .apply(
-          runtimeRef,
-          new URL(options.mcpUrl).origin,
-          detectConnectors(options),
-        )
+        .apply(runtimeRef, new URL(options.mcpUrl).origin, detected)
         .map((item) =>
           forChrome({
             ...item,

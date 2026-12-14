@@ -131,6 +131,28 @@ export function outcomeFromRestartResult(
   };
 }
 
+/** Forget completed repair prompts once a scan no longer finds damage.
+ * Hiding the prompt alone would resurrect it if the file broke again. */
+export function reconcileRepairs(
+  connectors: readonly ConnectorItemState[],
+  outcomes: ConnectorOutcomes,
+): ConnectorOutcomes {
+  let next: Record<string, ConnectorOutcome> | undefined;
+  for (const { id, status } of connectors) {
+    if (status === "config_error") continue;
+    switch (outcomes[id]?.status) {
+      case "confirm":
+      case "changed":
+      case "copyfail":
+      case "restored":
+      case "restorefail":
+        next ??= { ...outcomes };
+        delete next[id];
+    }
+  }
+  return next ?? outcomes;
+}
+
 /**
  * Lays the remembered outcomes over a freshly detected list.
  *
@@ -144,6 +166,9 @@ export function applyConnectorOutcomes(
   return connectors.map((item) => {
     const outcome = outcomes[item.id];
     if (!outcome || !item.detected) return item;
+    // The review reply can arrive after a newer scan.
+    if (outcome.status === "confirm" && item.status !== "config_error")
+      return item;
     if (
       outcome.status === "failed" &&
       ["config_error", "unreadable"].includes(item.status)

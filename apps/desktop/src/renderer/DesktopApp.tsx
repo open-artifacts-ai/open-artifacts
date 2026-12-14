@@ -14,6 +14,7 @@ import {
   outcomeFromConnectError,
   outcomeFromConnectResult,
   outcomeFromRestartResult,
+  reconcileRepairs,
 } from "./connector-outcomes.ts";
 import { type DesktopChromeScreen, DesktopShell } from "./DesktopShell.tsx";
 import { detectNativeChrome } from "./native-chrome.ts";
@@ -476,7 +477,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [connectorOutcomes, setConnectorOutcomes] = useState<ConnectorOutcomes>(
     {},
   );
-  // Detection cannot see "restart needed" or "failed"; the last click can.
+  const acceptDetection = useCallback((raw: unknown) => {
+    const detected = parseConnectors(raw);
+    setConnectors(detected);
+    setConnectorOutcomes((previous) => reconcileRepairs(detected, previous));
+  }, []);
   const shownConnectors = useMemo(
     () => applyConnectorOutcomes(connectors, connectorOutcomes),
     [connectors, connectorOutcomes],
@@ -581,7 +586,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             prev && failedIds.has(prev) ? prev : null,
           );
         }
-        setConnectors(parseConnectors(connectorsRaw));
+        acceptDetection(connectorsRaw);
         setFolders(parseFolders(foldersRaw));
 
         setBusState(appStatus.busState);
@@ -598,7 +603,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setScreen("signin");
       }
     },
-    [bridge],
+    [bridge, acceptDetection],
   );
 
   useEffect(() => {
@@ -1112,7 +1117,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (!bridge) return;
         void bridge.connectors
           .detect(true)
-          .then((res) => setConnectors(parseConnectors(res)))
+          .then(acceptDetection)
           .catch(() => undefined);
       }}
       onUpdateAllConnectors={() => {
