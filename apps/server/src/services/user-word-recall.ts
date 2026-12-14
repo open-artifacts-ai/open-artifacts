@@ -58,12 +58,11 @@ export const RECALL_PAUSE_KEY = "user_words_embed_paused_until";
 /** The meaning list gets about this long before the keyword list stands alone. */
 export const RECALL_BUDGET_MS = 1500;
 export const RECALL_TOP_K = 100;
-/**
- * Meaning hits scoring below this cosine are dropped, so an unrelated query
- * returns no meaning hits. Starting value: tune on staging with synthetic
- * records before the issue closes.
- */
-export const RECALL_MIN_SCORE = 0.7;
+// #4726, 256d EmbeddingGemma 2 replay: unrelated questions reached
+// 0.7544. At 0.76, 30/35 targets cleared the cutoff and fusion found
+// 32/35 in the top ten. Memory searches retain their existing threshold.
+export const RECALL_MIN_SCORE = 0.76;
+const MEMORY_MIN_SCORE = 0.7;
 // The model's 8,192-token window may be shared by a whole batch, so keep each
 // batch well under it (16 x 1,600 chars is about 6,400 tokens).
 export const BATCH = 16;
@@ -481,12 +480,6 @@ export async function embedUserWords(
   }
 }
 
-/**
- * Vector ids nearest to q for this user, best first, scoring at least
- * RECALL_MIN_SCORE. Rejects on any AI or
- * index error, or when the budget runs out; the caller falls back to keywords.
- * The index filter narrows the search, but access is decided in D1.
- */
 /** The query text as one vector. */
 export async function embedQuery(env: Env, text: string): Promise<number[]> {
   const [vector] = await embed(env, [
@@ -495,11 +488,13 @@ export async function embedQuery(env: Env, text: string): Promise<number[]> {
   return vector as number[];
 }
 
+/** Nearest IDs, best first. D1 still checks access and revision. */
 export async function meaningIds(
   env: Env,
   userId: string,
   q: {
     text: string;
+    minScore?: number;
     artifactId?: string;
     sinceMs?: number;
     beforeMs?: number;
@@ -533,7 +528,7 @@ export async function meaningIds(
       filter: filter as VectorizeVectorMetadataFilter,
     });
     return found.matches
-      .filter((m) => m.score >= RECALL_MIN_SCORE)
+      .filter((m) => m.score >= (q.minScore ?? MEMORY_MIN_SCORE))
       .map((m) => m.id);
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -561,9 +556,11 @@ const hitKey = (h: Ranked) => `${h.artifactId}|${h.commentId}|${h.kind}`;
 /**
  * Reciprocal rank fusion: score = sum of 1 / (k + rank) over the lists an
  * item is in (rank from 1). Ties go newest first, then artifact, comment and
- * kind descending, so the order is stable.
+ * kind descending, so the order is stable. With a ten-result target,
+ * k=10 keeps agreement near the top valuable without letting two low
+ * ranks beat a first-place result in one list (#4726).
  */
-export function fuseRanks<T extends Ranked>(lists: T[][], k = 60): T[] {
+export function fuseRanks<T extends Ranked>(lists: T[][], k = 10): T[] {
   const score = new Map<string, { item: T; score: number }>();
   for (const list of lists)
     list.forEach((item, index) => {
