@@ -149,6 +149,8 @@ extension WorkspaceSignInTests {
       return
     }
     #expect(page.url.absoluteString == "https://acme.open-artifacts.app/a/a1/full")
+    #expect(page.nativeURL.absoluteString == "https://acme.open-artifacts.app/a/a1/full?embed=ios")
+    #expect(page.allows(page.nativeURL, mainFrame: true))
     #expect(page.cookie.domain == address.host)
     #expect(page.cookie.name == "__Host-oa_session")
     #expect(page.cookie.isHTTPOnly && page.cookie.isSecure)

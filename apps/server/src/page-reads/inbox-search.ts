@@ -849,7 +849,7 @@ export async function readInboxBulkTargetsByArtifact(
         and(
           eq(inboxItems.userId, who.user.id),
           eq(inboxItems.artifactId, artifactId),
-          ...(opts.action === "snooze"
+          ...(opts.action === "snooze" || opts.action === "withdraw"
             ? [sql`0`]
             : [
                 canReadComments

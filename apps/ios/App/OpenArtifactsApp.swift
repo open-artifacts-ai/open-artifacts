@@ -281,6 +281,10 @@ struct TabShell: View {
       default:
         libraryPath = [.folder(parent)]
       }
+    case let screen where screen.hasPrefix("m1-") && LaunchOptions.demoMode:
+      libraryPath = [.reader(ReaderTarget(
+        artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, backTitle: "Library", openSheet: false
+      ))]
     case "reader", "sheet", "voice", "voice-review", "voice-denied":
       // The voice states anchor the comment to the DoR's highlighted text.
       let anchored = initialScreen == "voice" || initialScreen == "voice-review"

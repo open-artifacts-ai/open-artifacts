@@ -4,6 +4,7 @@ import Foundation
 /// path, PAT and session value out of the viewer URL and script environment.
 public struct ReaderPage: Sendable, Equatable {
   public let url: URL
+  public var nativeURL: URL { url.appending(queryItems: [URLQueryItem(name: "embed", value: "ios")]) }
   public let cookie: HTTPCookie
   private let contentHost: String
   private let contentPort: Int

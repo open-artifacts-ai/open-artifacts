@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.501.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.0...v0.501.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **desktop:** stabilize Windows real-workspace CI ([#4808](https://github.com/open-artifacts-ai/open-artifacts/issues/4808)) ([1b90a51](https://github.com/open-artifacts-ai/open-artifacts/commit/1b90a517ababf19148fdf0dd71498b9b28e06ac8))
+
+## [0.501.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.500.0...v0.501.0) (2026-12-14)
+
+
+### Features
+
+* **ios:** single native commenting, highlight bridge and live @-mentions ([#4650](https://github.com/open-artifacts-ai/open-artifacts/issues/4650) M1) ([#4784](https://github.com/open-artifacts-ai/open-artifacts/issues/4784)) ([bc01621](https://github.com/open-artifacts-ai/open-artifacts/commit/bc016215bc907b0b95a81d6b14f660900145674b))
+
+## [0.500.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.499.0...v0.500.0) (2026-12-14)
+
+
+### Features
+
+* **desktop:** add signed macOS and Windows release workflow ([#4775](https://github.com/open-artifacts-ai/open-artifacts/issues/4775)) ([935c526](https://github.com/open-artifacts-ai/open-artifacts/commit/935c5264d9b7e69a4ca39099fb859827c3146fa4))
+
+## [0.499.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.498.0...v0.499.0) (2026-12-14)
+
+
+### Features
+
+* **inbox:** support bulk withdrawing multiple asks ([#4674](https://github.com/open-artifacts-ai/open-artifacts/issues/4674)) ([#4772](https://github.com/open-artifacts-ai/open-artifacts/issues/4772)) ([8b44533](https://github.com/open-artifacts-ai/open-artifacts/commit/8b44533313e4953729fb749b98a7ee17afbfb2ac))
+
 ## [0.498.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.497.1...v0.498.0) (2026-12-14)
 
 
