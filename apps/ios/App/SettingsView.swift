@@ -137,6 +137,9 @@ struct SettingsView: View {
       Divider().overlay(OA.sep)
       if let prefs = model.prefs {
         Text("Notify me about").font(.oa(13, .semibold)).foregroundStyle(OA.text)
+        Text(NotifyLevel.summary)
+          .oaText(12, lineHeight: 1.4).foregroundStyle(OA.text2)
+          .fixedSize(horizontal: false, vertical: true)
         VStack(spacing: 0) {
           ForEach(NotifyLevel.displayOrder, id: \.self) { level in
             let on = prefs.level == level
