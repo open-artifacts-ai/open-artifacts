@@ -6,7 +6,7 @@ import type {
 } from "../src/main/electron-main.ts";
 import { createTrayWindow } from "../src/main/tray-window.ts";
 
-function setup(mac = true) {
+function setup(mac = true, headless = false) {
   const app = Object.assign(new EventEmitter(), {
     isActive: vi.fn(() => true),
   });
@@ -54,6 +54,7 @@ function setup(mac = true) {
     vi.fn(),
     action,
     vi.fn(),
+    headless,
   );
   tray.update({
     platform: "darwin",
@@ -78,6 +79,23 @@ function setup(mac = true) {
     blur: () => events.emit("blur"),
   };
 }
+
+it("keeps the headless tray hidden and accepts actions only while open", async () => {
+  const tray = setup(true, true);
+  tray.toggle();
+  await tray.request(300);
+  await expect(tray.request("quick-open")).rejects.toThrow(
+    "Invalid tray action",
+  );
+  tray.paint();
+  await tray.request("quick-open");
+  expect(tray.action).toHaveBeenCalledExactlyOnceWith("quick-open");
+  await expect(tray.request("quick-open")).rejects.toThrow(
+    "Invalid tray action",
+  );
+  expect(tray.show).not.toHaveBeenCalled();
+  expect(tray.focus).not.toHaveBeenCalled();
+});
 
 it.each(["paint", "size"])(
   "shows and focuses only once when %s arrives first",

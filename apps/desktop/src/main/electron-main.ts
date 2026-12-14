@@ -193,7 +193,10 @@ export interface ElectronModuleLike {
   clipboard?: { writeText(text: string): void };
   app: {
     isPackaged?: boolean;
-    dock?: { setIcon(image: ElectronNativeImageLike): void };
+    dock?: {
+      hide?(): void;
+      setIcon?(image: ElectronNativeImageLike): void;
+    };
     isActive?(): boolean;
     requestSingleInstanceLock?(): boolean;
     setAsDefaultProtocolClient?(
@@ -624,6 +627,7 @@ export async function bootElectronDesktop(
     !isPackaged && process.env.OA_DESKTOP_ALLOW_DEV_HTTP === "1";
   const disableSingleInstance =
     !isPackaged && process.env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE === "1";
+  const headless = !isPackaged && process.env.OA_DESKTOP_HEADLESS === "1";
   const skipBus = !isPackaged && process.env.OA_DESKTOP_SKIP_BUS === "1";
   const localPreviewOrigin =
     !isPackaged && process.env.OA_DESKTOP_LOCAL_PREVIEW_ORIGIN
@@ -705,6 +709,7 @@ export async function bootElectronDesktop(
   // content (including embedded canvases) has had a chance to consume the pan.
   if (platform === "darwin")
     app.commandLine?.appendSwitch("overscroll-history-navigation", "1");
+  if (headless && platform === "darwin") app.dock?.hide?.();
   await app.whenReady();
 
   if (isPackaged) {
@@ -731,7 +736,7 @@ export async function bootElectronDesktop(
       ? join(resourcesDir, "icons", "icon.png")
       : join(here, "../../packaging/icons/icon.png");
     const image = nativeImage.createFromPath(path);
-    if (!image.isEmpty?.()) app.dock.setIcon(image);
+    if (!image.isEmpty?.()) app.dock.setIcon?.(image);
   }
 
   const rendererDistDir = opts.rendererDistDir ?? join(here, "../renderer");
@@ -757,7 +762,16 @@ export async function bootElectronDesktop(
         )
       : null;
 
+  // Hidden native windows don't reliably composite frames for Playwright
+  // screenshots or PDF output. Render each surface offscreen in tests.
+  const testRendering = headless
+    ? { offscreen: true, backgroundThrottling: false }
+    : {};
+  const hiddenWindow = headless
+    ? { show: false, paintWhenInitiallyHidden: true, focusable: false }
+    : {};
   const mainWindow = new BrowserWindow({
+    ...hiddenWindow,
     width: 1200,
     height: 820,
     minWidth: 390,
@@ -766,12 +780,14 @@ export async function bootElectronDesktop(
     autoHideMenuBar: true,
     titleBarStyle: platform === "darwin" ? "hiddenInset" : "hidden",
     ...(macLights ? { trafficLightPosition: macLights.position } : {}),
-    webPreferences: webPreferencesForZone("chrome", {
-      preloadPath: preloadEntryPath,
-    }),
+    webPreferences: {
+      ...webPreferencesForZone("chrome", { preloadPath: preloadEntryPath }),
+      ...testRendering,
+    },
   });
 
   focusWindow = () => {
+    if (headless) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
@@ -981,6 +997,7 @@ export async function bootElectronDesktop(
         await runtimeRef?.handleTrayAction(id);
       },
       () => runtimeRef?.pollFeed(),
+      headless,
     );
     trayHost = {
       updateMenu: (items, state) => {
@@ -1270,7 +1287,9 @@ export async function bootElectronDesktop(
       },
     },
     createView: (prefs): HostWebContentsViewAdapter => {
-      const view = new WebContentsView({ webPreferences: prefs });
+      const view = new WebContentsView({
+        webPreferences: { ...prefs, ...testRendering },
+      });
       view.webContents.on("before-input-event", shortcut);
       view.webContents.on("before-input-event", onHistoryKey);
       const wc = view.webContents;
@@ -1299,13 +1318,17 @@ export async function bootElectronDesktop(
         if (!valid() || !presenterUrl(wc.mainFrame.url, url)) throw new Error();
         const win = new BrowserWindow({
           show: false,
+          ...hiddenWindow,
           title: "Presenter",
           width: 1100,
           height: 760,
           minWidth: 390,
           minHeight: 540,
           autoHideMenuBar: true,
-          webPreferences: webPreferencesForZone("server"),
+          webPreferences: {
+            ...webPreferencesForZone("server"),
+            ...testRendering,
+          },
         });
         presenter?.destroy?.();
         presenter = win;
@@ -1402,8 +1425,10 @@ export async function bootElectronDesktop(
           void controls().catch(() => {
             if (presenter === win) win.destroy?.();
           });
-          win.show();
-          win.focus();
+          if (!headless) {
+            win.show();
+            win.focus();
+          }
         } catch (error) {
           if (presenter === win) win.destroy?.();
           throw error;
