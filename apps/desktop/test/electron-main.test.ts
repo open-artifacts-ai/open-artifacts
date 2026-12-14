@@ -6,7 +6,10 @@ import {
   bootElectronDesktop,
   type ElectronCookieSetDetails,
   type ElectronModuleLike,
+  type ElectronSessionLike,
+  guardContentPermissions,
   registerDesktopSchemes,
+  windowsFileArgument,
 } from "../src/main/electron-main.ts";
 import { startLoopbackOAuthSession } from "../src/main/oauth-loopback.ts";
 
@@ -210,6 +213,90 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(mock.getWindowCreated()).toBe(0);
   });
 
+  it("preserves Windows Open With files in packaged and development launches", () => {
+    const exe = "C:\\Program Files\\Open Artifacts\\Open Artifacts.exe";
+    const file = "D:\\My Notes\\Board.md";
+    const entry = "C:\\src\\desktop";
+    expect(windowsFileArgument([exe, file], true)).toBe(file);
+    expect(windowsFileArgument([exe, "--flag", entry, file], false)).toBe(file);
+    expect(
+      windowsFileArgument(
+        [exe, "--require", "C:\\loader.js", ".", file],
+        false,
+      ),
+    ).toBe(file);
+    expect(windowsFileArgument([exe, "--flag", entry], false)).toBeUndefined();
+  });
+
+  it.each(["open-url", "second-instance"])(
+    "Windows launch switches never turn the app entry into a pending file before %s",
+    async (event) => {
+      const mock = makeMockElectron();
+      mock.electron.session = {
+        fromPartition: () => ({
+          cookies: {
+            set: vi.fn(async () => {}),
+            remove: vi.fn(async () => {}),
+          },
+        }),
+      };
+      mock.electron.shell.openExternal = async (url) => {
+        const params = new URL(url).searchParams;
+        const callback = new URL(params.get("redirect_uri") ?? "");
+        callback.searchParams.set("code", "test_code");
+        callback.searchParams.set("state", params.get("state") ?? "");
+        await fetch(callback);
+      };
+      const argv = [
+        "C:\\Electron\\electron.exe",
+        "--inspect=0",
+        "--remote-debugging-port=0",
+        "D:\\checkout\\apps\\desktop",
+      ];
+      const saved = process.argv;
+      process.argv = argv;
+      try {
+        const booted = await bootElectronDesktop(mock.electron, {
+          platform: "win32",
+          fetchFn: async () => Response.json({ flags: {} }),
+          exchangeAuthCode: async ({ instanceOrigin }) => ({
+            instanceOrigin,
+            sessionToken: "test",
+            webSessionCookie: {
+              name: "__Host-oa_session",
+              value: "test",
+              path: "/",
+              secure: true,
+              httpOnly: true,
+              sameSite: "lax",
+            },
+          }),
+        });
+        try {
+          const link = `open-artifacts://open?url=${encodeURIComponent("https://first.example.com/settings")}`;
+          for (const fn of mock.appListeners.get(event) ?? [])
+            fn({}, event === "open-url" ? link : [...argv, link]);
+          const notices = vi.mocked(mock.electron.dialog.showMessageBox);
+          expect(notices).not.toHaveBeenCalled();
+          await mock.ipcHandlers.get("auth:start-sign-in")?.(
+            {
+              sender: mock.webContentsObj,
+              senderFrame: { url: "app://desktop/", isMainFrame: true },
+            },
+            { instanceOrigin: "https://other.example.com" },
+          );
+          expect(notices.mock.calls.map(([options]) => options.detail)).toEqual(
+            [expect.stringContaining("another workspace")],
+          );
+        } finally {
+          booted?.runtime.stop();
+        }
+      } finally {
+        process.argv = saved;
+      }
+    },
+  );
+
   it("buffers macOS open-url before ready and restores a minimized window", async () => {
     const mock = makeMockElectron({ singleInstanceLock: true });
     mock.isMinimized.mockReturnValue(true);
@@ -304,6 +391,83 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     }
   });
 
+  it("installs fail-closed checks and requests on both content sessions", async () => {
+    const { electron } = makeMockElectron();
+    const sessions = new Map<string, ReturnType<typeof capture>>();
+    function capture() {
+      const check =
+        vi.fn<NonNullable<ElectronSessionLike["setPermissionCheckHandler"]>>();
+      const request =
+        vi.fn<
+          NonNullable<ElectronSessionLike["setPermissionRequestHandler"]>
+        >();
+      return {
+        setPermissionCheckHandler: check,
+        setPermissionRequestHandler: request,
+      };
+    }
+    electron.session = {
+      fromPartition(id) {
+        const session = sessions.get(id) ?? capture();
+        sessions.set(id, session);
+        return session;
+      },
+    };
+    const booted = await bootElectronDesktop(electron);
+    const workspace = {};
+    const origin = "https://workspace.example";
+    const details = { isMainFrame: true, requestingUrl: `${origin}/a/page` };
+    function verify(
+      session: ReturnType<typeof capture>,
+      wc: object,
+      permission: string,
+      main: boolean,
+      allowed: boolean,
+    ) {
+      const check = session.setPermissionCheckHandler.mock.calls[0]?.[0];
+      const request = session.setPermissionRequestHandler.mock.calls[0]?.[0];
+      const info = { ...details, isMainFrame: main };
+      expect(check?.(wc, permission, origin, info)).toBe(allowed);
+      const done = vi.fn();
+      request?.(wc, permission, done, info);
+      expect(done).toHaveBeenCalledExactlyOnceWith(allowed);
+    }
+    try {
+      for (const id of ["persist:oa-servers", "persist:oa-local-pages"]) {
+        const session = sessions.get(id);
+        if (!session) throw Error(id);
+        for (const permission of [
+          "media",
+          "geolocation",
+          "clipboard-read",
+          "notifications",
+          "window-management",
+          "fullscreen",
+          "clipboard-sanitized-write",
+        ]) {
+          verify(session, workspace, permission, true, false);
+          verify(session, workspace, permission, false, false);
+        }
+      }
+      const trusted = capture();
+      guardContentPermissions(trusted, (wc) =>
+        wc === workspace ? origin : undefined,
+      );
+      for (const permission of ["fullscreen", "clipboard-sanitized-write"]) {
+        verify(trusted, workspace, permission, true, true);
+        verify(trusted, workspace, permission, false, false);
+        verify(trusted, {}, permission, true, false);
+        const check = trusted.setPermissionCheckHandler.mock.calls[0]?.[0];
+        expect(check?.(workspace, permission, origin)).toBe(false);
+        expect(
+          check?.(workspace, permission, "https://other.example", details),
+        ).toBe(false);
+      }
+      verify(trusted, workspace, "media", true, false);
+    } finally {
+      booted?.runtime.stop();
+    }
+  });
   it("only adopts a successful main-frame CSP on a matching document commit", async () => {
     const { electron } = makeMockElectron();
     const onResponseStarted = vi.fn();
@@ -669,6 +833,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         get.mockRejectedValueOnce(new Error("jar busy"));
       mock.electron.session = {
         fromPartition: (partition) => {
+          if (partition === "persist:oa-local-pages") return {};
           expect(partition).toBe("persist:oa-servers");
           return {
             cookies: {

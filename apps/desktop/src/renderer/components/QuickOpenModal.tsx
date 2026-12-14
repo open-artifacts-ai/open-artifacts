@@ -8,6 +8,7 @@ export interface QuickOpenModalProps {
   open: boolean;
   initialQuery?: string;
   items: readonly QuickOpenItem[];
+  search?: (query: string) => Promise<QuickOpenItem[]>;
   onSelect: (id: string) => void;
   onClose: () => void;
 }
@@ -21,6 +22,7 @@ export function QuickOpenModal({
   os,
   open,
   initialQuery = "",
+  search,
   items,
   onSelect,
   onClose,
@@ -40,16 +42,46 @@ export function QuickOpenModal({
     }
   }, [open, initialQuery]);
 
+  const [results, setResults] = useState<QuickOpenItem[]>([]);
+  const [status, setStatus] = useState("");
+  useEffect(() => {
+    setResults([]);
+    setStatus("");
+    const term = query.trim();
+    if (!open || !search || !term) return;
+    let live = true;
+    setStatus("Searching workspace...");
+    const timer = setTimeout(
+      () =>
+        void search(term).then(
+          (rows) => {
+            if (live) {
+              setResults(rows);
+              setStatus("");
+            }
+          },
+          () => {
+            if (live) setStatus("Workspace search unavailable.");
+          },
+        ),
+      180,
+    );
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [search, query, open]);
   if (!open) return null;
 
   const trimmed = query.trim().toLowerCase();
-  const filtered = trimmed
+  const local = trimmed
     ? items.filter(
         (item) =>
           item.title.toLowerCase().includes(trimmed) ||
           (item.subtitle?.toLowerCase().includes(trimmed) ?? false),
       )
     : items;
+  const filtered = [...local, ...results];
   const activeIdx =
     filtered.length > 0 ? Math.min(selectedIdx, filtered.length - 1) : -1;
   const activeDescendantId =
@@ -108,7 +140,8 @@ export function QuickOpenModal({
             aria-expanded="true"
             aria-controls={LISTBOX_ID}
             aria-activedescendant={activeDescendantId}
-            placeholder="Search tabs, folders, and commands..."
+            maxLength={200}
+            placeholder="Search artifacts, tabs, folders, and commands..."
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -125,7 +158,7 @@ export function QuickOpenModal({
               className="oa-sp-row"
               style={{ color: "var(--oa-text-muted)" }}
             >
-              No matching artifacts or commands
+              {status || "No matching artifacts or commands"}
             </div>
           ) : (
             filtered.map((item, idx) => {
@@ -138,7 +171,7 @@ export function QuickOpenModal({
               const iconColor =
                 item.kind === "tab"
                   ? "var(--oa-accent-fg)"
-                  : item.kind === "folder"
+                  : item.kind === "folder" || item.kind === "artifact"
                     ? "var(--oa-success)"
                     : undefined;
               const isSelected = idx === activeIdx;
@@ -187,8 +220,14 @@ export function QuickOpenModal({
                           {item.subtitle}
                         </span>
                       )}
+                      {item.version && (
+                        <span className="oa-sp-version">· v{item.version}</span>
+                      )}
                     </span>
                   </span>
+                  {item.kind === "artifact" && !item.badge && isSelected && (
+                    <span className="oa-kbd">↵</span>
+                  )}
                   {item.badge &&
                     (item.badge === "Synced" ? (
                       <span className="oa-pill ok">{item.badge}</span>

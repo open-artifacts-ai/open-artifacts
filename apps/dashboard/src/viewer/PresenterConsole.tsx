@@ -160,6 +160,9 @@ function PresenterContent({
   const [blank, setBlank] = useState<Blank>(null);
   const [connected, setConnected] = useState(false);
   const [seconds, setSeconds] = useState(0);
+  const desktop = navigator.userAgent.includes("Electron/");
+  const [paused, setPaused] = useState(false);
+  const pausedAt = useRef<number | null>(null);
   const startedAt = useRef(Date.now());
   const [clock, setClock] = useState("");
   const [jump, setJump] = useState("");
@@ -171,7 +174,11 @@ function PresenterContent({
 
   useEffect(() => {
     const tick = () => {
-      setSeconds(Math.floor((Date.now() - startedAt.current) / 1000));
+      setSeconds(
+        Math.floor(
+          ((pausedAt.current ?? Date.now()) - startedAt.current) / 1000,
+        ),
+      );
       setClock(
         new Date().toLocaleTimeString("en-US", {
           hour: "2-digit",
@@ -324,7 +331,7 @@ function PresenterContent({
   const setAudienceBlank = (color: Blank) =>
     channel.current?.send({ type: "blank", color });
   const resetStage = () => {
-    startedAt.current = Date.now();
+    startedAt.current = pausedAt.current ?? Date.now();
     setSeconds(0);
     setAudienceBlank(null);
   };
@@ -342,16 +349,52 @@ function PresenterContent({
   };
 
   return (
-    <main className="oa-presenter" aria-label="Presenter view">
-      <header className="oa-presenter-head">
-        <span className="oa-presenter-kicker">PRESENTER</span>
-        <strong>{artifact.title}</strong>
-        <span title="Current time">{clock}</span>
-        <time title="Elapsed time">{time(seconds)}</time>
-        <span>
-          {current ? `${current.index + 1} / ${current.count}` : "— / —"}
-        </span>
-      </header>
+    <main
+      className="oa-presenter"
+      data-desktop={desktop || undefined}
+      aria-label="Presenter view"
+    >
+      {desktop ? (
+        <header className="desktop-presenter-toolbar">
+          <strong>Presenter · {artifact.title}</strong>
+          <span>
+            Slide{" "}
+            {current ? `${current.index + 1} / ${current.count}` : "— / —"}
+          </span>
+          <time>{time(seconds)}</time>
+          <button
+            type="button"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent("oa-presenter-command", { detail: "swap" }),
+              )
+            }
+          >
+            Swap displays
+          </button>
+          <button
+            type="button"
+            className="end"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent("oa-presenter-command", { detail: "end" }),
+              )
+            }
+          >
+            End
+          </button>
+        </header>
+      ) : (
+        <header className="oa-presenter-head">
+          <span className="oa-presenter-kicker">PRESENTER</span>
+          <strong>{artifact.title}</strong>
+          <span title="Current time">{clock}</span>
+          <time title="Elapsed time">{time(seconds)}</time>
+          <span>
+            {current ? `${current.index + 1} / ${current.count}` : "— / —"}
+          </span>
+        </header>
+      )}
       {!connected && (
         <p role="status" className="oa-presenter-connection">
           {state
@@ -376,7 +419,9 @@ function PresenterContent({
       )}
       <div className="oa-presenter-grid">
         <section className="oa-presenter-current" aria-label="Now showing">
-          <h2>NOW SHOWING</h2>
+          <h2>
+            {desktop ? "Current Slide (On External Display)" : "NOW SHOWING"}
+          </h2>
           <PreviewFrame
             onReady={content.onLoad}
             url={url}
@@ -386,10 +431,60 @@ function PresenterContent({
             }
             title="Current slide preview"
           />
+          {desktop && (
+            <nav aria-label="Presentation controls">
+              <button
+                type="button"
+                disabled={!current}
+                onClick={() => send("previous")}
+              >
+                ← Prev
+              </button>
+              <button
+                type="button"
+                className="next"
+                disabled={!nextTarget}
+                onClick={() => send("next")}
+              >
+                Next →
+              </button>
+              <span>
+                Timer: {time(seconds)} ·{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (pausedAt.current === null)
+                      pausedAt.current = Date.now();
+                    else {
+                      startedAt.current += Date.now() - pausedAt.current;
+                      pausedAt.current = null;
+                    }
+                    setPaused(pausedAt.current !== null);
+                  }}
+                >
+                  {paused ? "Resume" : "Pause"}
+                </button>{" "}
+                ·{" "}
+                <button type="button" onClick={resetStage}>
+                  Reset
+                </button>
+              </span>
+            </nav>
+          )}
         </section>
         <div className="oa-presenter-side">
           <section aria-label="Up next">
-            <h2>UP NEXT</h2>
+            <h2>
+              {desktop
+                ? nextTarget && current
+                  ? "Next Slide (" +
+                    (nextTarget.index + 1) +
+                    " / " +
+                    current.count +
+                    ")"
+                  : "Next Slide"
+                : "UP NEXT"}
+            </h2>
             <div hidden={!nextTarget}>
               <PreviewFrame
                 onReady={content.onLoad}
@@ -399,8 +494,12 @@ function PresenterContent({
                 title="Next slide preview"
               />
             </div>
-            {!nextTarget && <div className="oa-presenter-end">End of deck</div>}
-            {next && <p className="oa-presenter-next-title">{next.title}</p>}
+            {current && !nextTarget && (
+              <div className="oa-presenter-end">End of deck</div>
+            )}
+            {!desktop && next && (
+              <p className="oa-presenter-next-title">{next.title}</p>
+            )}
           </section>
           <section className="oa-presenter-notes" aria-label="Speaker notes">
             <h2>SPEAKER NOTES</h2>
@@ -408,67 +507,78 @@ function PresenterContent({
               {now ? noteForSlide(notes, now.id) : "Waiting for slide…"}
             </div>
           </section>
-          <form className="oa-presenter-jump" onSubmit={submitJump}>
-            <label htmlFor="oa-presenter-page">JUMP</label>
-            <input
-              id="oa-presenter-page"
-              type="number"
-              min="1"
-              max={deck?.slides.length}
-              value={jump}
-              onChange={(event) => setJump(event.target.value)}
-            />
-            <span>/ {deck?.slides.length ?? "—"}</span>
-            <Button type="submit" variant="outline" disabled={!current}>
-              Go
-            </Button>
-          </form>
+          {!desktop && (
+            <form className="oa-presenter-jump" onSubmit={submitJump}>
+              <label htmlFor="oa-presenter-page">JUMP</label>
+              <input
+                id="oa-presenter-page"
+                type="number"
+                min="1"
+                max={deck?.slides.length}
+                value={jump}
+                onChange={(event) => setJump(event.target.value)}
+              />
+              <span>/ {deck?.slides.length ?? "—"}</span>
+              <Button type="submit" variant="outline" disabled={!current}>
+                Go
+              </Button>
+            </form>
+          )}
         </div>
       </div>
-      <nav className="oa-presenter-controls" aria-label="Presentation controls">
-        <div>
-          <Button
-            variant="outline"
-            onClick={() => send("previous")}
-            disabled={!current}
-          >
-            Previous
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => send("next")}
-            disabled={!current}
-          >
-            Next
-          </Button>
-        </div>
-        <div>
-          <Button
-            variant="outline"
-            aria-pressed={blank === "black"}
-            onClick={() => setAudienceBlank(blank === "black" ? null : "black")}
-          >
-            Black
-          </Button>
-          <Button
-            variant="outline"
-            aria-pressed={blank === "white"}
-            onClick={() => setAudienceBlank(blank === "white" ? null : "white")}
-          >
-            White
-          </Button>
-          <Button variant="outline" onClick={resetStage}>
-            Reset
-          </Button>
-          <a
-            href={viewerPath(artifact.id, activeVersion)}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Open deck
-          </a>
-        </div>
-      </nav>
+      {!desktop && (
+        <nav
+          className="oa-presenter-controls"
+          aria-label="Presentation controls"
+        >
+          <div>
+            <Button
+              variant="outline"
+              onClick={() => send("previous")}
+              disabled={!current}
+            >
+              Previous
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => send("next")}
+              disabled={!current}
+            >
+              Next
+            </Button>
+          </div>
+          <div>
+            <Button
+              variant="outline"
+              aria-pressed={blank === "black"}
+              onClick={() =>
+                setAudienceBlank(blank === "black" ? null : "black")
+              }
+            >
+              Black
+            </Button>
+            <Button
+              variant="outline"
+              aria-pressed={blank === "white"}
+              onClick={() =>
+                setAudienceBlank(blank === "white" ? null : "white")
+              }
+            >
+              White
+            </Button>
+            <Button variant="outline" onClick={resetStage}>
+              Reset
+            </Button>
+            <a
+              href={viewerPath(artifact.id, activeVersion)}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Open deck
+            </a>
+          </div>
+        </nav>
+      )}
     </main>
   );
 }

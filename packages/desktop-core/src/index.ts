@@ -38,6 +38,7 @@ export {
   isAllowedIpcChannel,
   type ValidateIpcOptions,
   validateIpcRequest,
+  type WorkspaceAction,
 } from "./ipc-contract.ts";
 export {
   APP_SCHEME,

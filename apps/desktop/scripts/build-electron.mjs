@@ -32,8 +32,8 @@ await build({
   },
 });
 
-// Keep the workspace bundle independent of all privileged chrome code.
-for (const name of ["entry", "workspace", "tray"]) {
+// Only the app chrome and tray use Electron preloads.
+for (const name of ["entry", "tray"]) {
   await build({
     root: ROOT,
     configFile: false,
@@ -53,3 +53,21 @@ for (const name of ["entry", "workspace", "tray"]) {
     },
   });
 }
+
+// The authorized workspace adapter uses browser APIs only.
+await build({
+  root: ROOT,
+  configFile: false,
+  logLevel: "warn",
+  build: {
+    outDir: join(ROOT, "dist/main"),
+    emptyOutDir: false,
+    lib: {
+      entry: join(ROOT, "src/renderer/workspace.ts"),
+      name: "Workspace",
+      formats: ["iife"],
+      fileName: () => "workspace.js",
+    },
+    target: "es2022",
+  },
+});

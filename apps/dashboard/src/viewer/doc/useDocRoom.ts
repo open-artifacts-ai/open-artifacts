@@ -160,6 +160,8 @@ export type RoomEnd =
   | "save_failed";
 
 export interface DocSnapshot {
+  /** Local writes waiting for a batch, socket drain or offline resync. */
+  pendingWrites?: true;
   status: DocStatus;
   /** True once y-websocket has completed initial room sync with the server. */
   synced: boolean;
@@ -451,6 +453,7 @@ export function createDocRoom(
   const publish = () => {
     const next: DocSnapshot = {
       status: compute(),
+      pendingWrites: buffer || draining || unsent ? true : undefined,
       synced,
       error,
       role,

@@ -6,7 +6,9 @@ import type {
 } from "@oa/desktop-core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
+import type { ImportState } from "../main/workspace-files.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
+import { ImportDialog } from "./components/ImportDialog.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
 import {
   applyConnectorOutcomes,
@@ -18,6 +20,7 @@ import {
   reconcileRepairs,
 } from "./connector-outcomes.ts";
 import { type DesktopChromeScreen, DesktopShell } from "./DesktopShell.tsx";
+import { useDialogFocusTrap } from "./hooks/useDialogFocusTrap.ts";
 import { detectNativeChrome } from "./native-chrome.ts";
 import type {
   BusState,
@@ -447,6 +450,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [nativeChrome] = useState(() => detectNativeChrome(os));
   const [theme, setTheme] = useState<DesktopTheme>(detectTheme);
   const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
+  const [importState, setImportState] = useState<ImportState | null>(null);
+  const [command, setCommand] = useState("");
+  const [closingTab, setClosingTab] = useState(false);
+  const commandDialog = useRef<HTMLDivElement>(null);
+  const closeCommand = useCallback(() => setCommand(""), []);
   const [quickOpenRequest, requestQuickOpen] = useState(0);
   const [signInMode, setSignInMode] = useState<SignInMode>("input");
   const [workspaceOrigin, setWorkspaceOrigin] = useState("");
@@ -505,9 +513,16 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [updateState, setUpdateState] = useState<UpdateBannerState>({
     status: "idle",
   });
-  const [quitGuardDirtyTabs, setQuitGuardDirtyTabs] = useState<
-    DesktopTabSummary[]
-  >([]);
+  // Menu events can arrive in the same tick, before React commits the dialog.
+  const modal = useRef({ importing: false, guarding: false });
+  const [quitGuardDirtyTabs, updateDirtyTabs] = useState<DesktopTabSummary[]>(
+    [],
+  );
+
+  const setQuitGuardDirtyTabs = useCallback((tabs: DesktopTabSummary[]) => {
+    modal.current.guarding = tabs.length > 0;
+    updateDirtyTabs(tabs);
+  }, []);
 
   useEffect(() => {
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -543,6 +558,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         // An unreachable workspace keeps its session: stay in the shell,
         // where the Home tab shows Launch Offline, and off Sign In.
         if (!auth.signedIn && auth.issue !== "unreachable") {
+          setQuitGuardDirtyTabs([]);
+          setImportState(null);
+          modal.current.importing = false;
+          setCommand("");
           setFolders([]);
           setDuplicateId(undefined);
           setSelectedFolderId(undefined);
@@ -610,7 +629,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setScreen("signin");
       }
     },
-    [bridge, acceptDetection],
+    [bridge, acceptDetection, setQuitGuardDirtyTabs],
   );
 
   useEffect(() => {
@@ -627,11 +646,24 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         .map(parseTabSummary)
         .filter((t): t is DesktopTabSummary => t !== null);
       if (parsed.length > 0) {
+        setClosingTab("reason" in payload && payload.reason === "tab");
+        setCommand("");
         setQuitGuardDirtyTabs(parsed);
       }
     });
     const unsubState = bridge.events.onStateChanged((payload) => {
       if (payload && typeof payload === "object") {
+        if ("importState" in payload) {
+          modal.current.importing = !!payload.importState;
+          setImportState(payload.importState as ImportState | null);
+          setCommand("");
+          return;
+        }
+        if ("command" in payload && typeof payload.command === "string") {
+          if (!modal.current.importing && !modal.current.guarding)
+            setCommand(payload.command);
+          return;
+        }
         if (
           "connector" in payload &&
           typeof payload.connector === "string" &&
@@ -661,6 +693,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           return;
         }
         if ("screen" in payload && payload.screen === "quick-open") {
+          if (modal.current.importing || modal.current.guarding) return;
           setScreen("workspace");
           requestQuickOpen((n) => n + 1);
         }
@@ -693,7 +726,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       unsubQuit();
       unsubState();
     };
-  }, [bridge, refreshState, rememberOutcome]);
+  }, [bridge, refreshState, rememberOutcome, setQuitGuardDirtyTabs]);
 
   const workspaceHost = (() => {
     if (!workspaceOrigin) return "";
@@ -828,6 +861,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     }));
     const navItems: QuickOpenItem[] = [
       {
+        id: "cmd:import",
+        title: "Import Files from This Computer...",
+        subtitle: "Choose files or a folder",
+        kind: "action",
+      },
+      {
         id: "nav:workspace",
         title: "Workspace",
         subtitle: "Open tabs",
@@ -875,11 +914,39 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         badge: "Folder",
       },
     ];
+    if (
+      allTabs.some(
+        (tab) =>
+          tab.id === tabSnapshot.activeTabId &&
+          tab.zone === "server" &&
+          !tab.loadFailed,
+      )
+    ) {
+      navItems.unshift({
+        id: "cmd:export",
+        title: "Export current page as PDF",
+        subtitle: "Save to this computer",
+        kind: "export",
+        badge: "PDF",
+      });
+    }
     return [...tabItems, ...navItems];
   }, [tabSnapshot, folders]);
 
   const handleSelectQuickOpen = useCallback(
     (id: string) => {
+      if (id === "cmd:import" || id === "cmd:export") {
+        void bridge?.app
+          .workspace?.({ action: id === "cmd:import" ? "import" : "export" })
+          .catch(() => undefined);
+        return;
+      }
+      if (id.startsWith("artifact:")) {
+        void bridge?.app
+          .workspace?.({ action: "open", id: id.slice(9) })
+          .catch(() => undefined);
+        return;
+      }
       if (id === "nav:workspace") {
         setScreen("workspace");
         return;
@@ -912,7 +979,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }
       handleActivateTab(id);
     },
-    [handleActivateTab, handlePickFolder],
+    [handleActivateTab, handlePickFolder, bridge],
   );
 
   // Opens Sign In with the saved workspace address in the field.
@@ -983,8 +1050,53 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     [bridge],
   );
 
-  return (
+  const search = useCallback(
+    async (query: string) => {
+      const items = await bridge?.app.workspace?.({ action: "search", query });
+      return Array.isArray(items) ? (items as QuickOpenItem[]) : [];
+    },
+    [bridge],
+  );
+  useEffect(() => {
+    if (!command || command === "find" || command === "commands") return;
+    if (command === "pick-folder") handlePickFolder();
+    else {
+      const folder =
+        selectedFolder ??
+        (command === "skipped"
+          ? folders.find((f) => f.skippedFiles?.length)
+          : undefined) ??
+        folders[0];
+      if (!folder) handlePickFolder();
+      else if (command === "reveal")
+        void bridge?.folders.reveal?.(folder.id).catch(() => undefined);
+      else {
+        setSelectedFolderId(folder.id);
+        setScreen("folder");
+      }
+    }
+    setCommand("");
+  }, [command, selectedFolder, folders, handlePickFolder, bridge]);
+  const dialogOpen =
+    !importState &&
+    !quitGuardDirtyTabs.length &&
+    (command === "find" || command === "commands");
+  useDialogFocusTrap(commandDialog, dialogOpen, closeCommand);
+  const mod = os === "mac" ? "⌘" : "Ctrl+";
+  const shell = (
     <DesktopShell
+      overlayOpen={!!importState || dialogOpen}
+      search={search}
+      closingTab={closingTab}
+      onImportFiles={
+        bridge?.app.workspace
+          ? () => {
+              void bridge.app
+                .workspace?.({ action: "import" })
+                .catch(() => undefined);
+            }
+          : undefined
+      }
       os={os}
       theme={theme}
       nativeChrome={nativeChrome}
@@ -1286,6 +1398,15 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       onWaitAndSave={() => {
         void bridge?.app
           .submitQuitDecision?.("wait-and-save")
+          .then((result) => {
+            if (
+              result &&
+              typeof result === "object" &&
+              "ok" in result &&
+              result.ok
+            )
+              setQuitGuardDirtyTabs([]);
+          })
           .catch(() => undefined);
       }}
       onWindowMinimize={
@@ -1311,5 +1432,109 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }
       onViewVisibleChange={handleViewVisibleChange}
     />
+  );
+  return (
+    <>
+      {shell}
+      <div data-theme={theme}>
+        {importState && bridge?.app.workspace && !quitGuardDirtyTabs.length && (
+          <ImportDialog
+            key={importState.stage}
+            state={importState}
+            run={bridge.app.workspace}
+            migration={() => {
+              void bridge.app
+                .workspace?.({ action: "cancel" })
+                .then(() =>
+                  bridge.tabs.open(`${workspaceOrigin}/skill/import.md`),
+                )
+                .then(() => setScreen("workspace"))
+                .catch(() => undefined);
+            }}
+          />
+        )}
+        {dialogOpen && (
+          <div className="oa-glass-scrim">
+            <div
+              ref={commandDialog}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="desktop-command"
+              className="oa-native-dialog"
+            >
+              <h2 id="desktop-command">
+                {command === "find" ? "Find in Page" : "Keyboard Shortcuts"}
+              </h2>
+              {command === "find" ? (
+                <form
+                  className="oa-dialog-actions"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const query = String(
+                      new FormData(event.currentTarget).get("query") ?? "",
+                    );
+                    closeCommand();
+                    void bridge?.app
+                      .workspace?.({ action: "find", query })
+                      .catch(() => undefined);
+                  }}
+                >
+                  <input
+                    aria-label="Find in Page"
+                    name="query"
+                    maxLength={200}
+                    style={{ minWidth: 0, flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    className="oa-btn sm"
+                    onClick={closeCommand}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" className="oa-btn accent sm">
+                    Find
+                  </button>
+                </form>
+              ) : (
+                <>
+                  {Object.entries({
+                    T: "New Tab",
+                    N: "New Doc",
+                    K: "Quick Open",
+                    F: "Find in Page",
+                    W: "Close Tab",
+                    ",": "Settings",
+                    "Shift+I": "Import Files",
+                    "Shift+S": "Sync a Local Folder",
+                  }).map(([key, label]) => (
+                    <div
+                      key={key}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                      }}
+                    >
+                      {label}
+                      <kbd>
+                        {mod}
+                        {key}
+                      </kbd>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="oa-btn sm"
+                    onClick={closeCommand}
+                  >
+                    Done
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </>
   );
 }
