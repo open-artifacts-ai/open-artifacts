@@ -141,6 +141,7 @@ export {
   type InboxSearchUpdateRow,
   markArtifactInboxUpdatesRead,
   readAgentInboxItems,
+  readInboxAskRows,
   readInboxBulkTargetsByArtifact,
   readInboxBulkTargetsByIds,
   readInboxDecisionActors,

@@ -22,7 +22,6 @@ import {
 import type { StoredActor } from "../runtime/comments-store.js";
 import { askerFaces, type CommentViewer } from "./comments.js";
 import { needsYou, needsYouCount } from "./inbox.js";
-import { laterRows } from "./inbox-later.js";
 
 type Me = Extract<RequestCaller, { kind: "user" }>;
 
@@ -96,23 +95,20 @@ export async function desktopFeedOf(
   now = Date.now(),
 ): Promise<DesktopFeed> {
   const at = since === undefined ? null : decodeCursor(since);
-  const [asks, shown, away, counts] = await Promise.all([
+  const [asks, shown, counts] = await Promise.all([
     // The app shows no "waiting" urgency, so the hub is not read.
-    needsYou(env, caller, { ...opts, skipBus: true }),
+    needsYou(env, caller, { ...opts, skipBus: true, activeOnly: true }, now),
     readAgentInboxItems(env, caller, {
       ...(at ? { from: at.f } : {}),
       limit: AGENT_ITEMS_MAX,
       ...(opts?.excludeMemory ? { excludeMemory: true } : {}),
     }),
-    laterRows(env, caller.user.id),
     needsYouCount(env, caller, opts),
   ]);
-  /** Put off and not yet back (#2762): it sits in Later, not in the feed. */
-  const putOff = (key: string) => (away.get(key) ?? 0) > now;
 
   const waiting: Dated[] = [];
   for (const i of asks) {
-    if (!i.artifact || !i.actor || putOff(i.id)) continue;
+    if (!i.artifact || !i.actor) continue;
     waiting.push({
       at: Date.parse(i.createdAt),
       item: {

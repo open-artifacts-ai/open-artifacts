@@ -250,6 +250,7 @@ const API = [
   "readCommentThreads",
   "readDocState",
   "readInboxAskForSnoozeNotice",
+  "readInboxAskRows",
   "readInboxBulkTargetsByArtifact",
   "readInboxBulkTargetsByIds",
   "readInboxDecisionActors",
