@@ -211,7 +211,9 @@ struct MentionComposer: View {
         MentionList(session: session, query: query) { person in
           session.draft.insert(person)
           session.focus += 1
-        }.overlay(alignment: .top) { OAHairline() }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .top) { OAHairline().padding(.horizontal, -16) }
       }
     }
   }

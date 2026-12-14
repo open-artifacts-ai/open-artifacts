@@ -154,6 +154,22 @@ struct ReaderView: View {
   }
 }
 
+struct ReaderBubble: View {
+  let size: CGFloat
+
+  // Studio v4 MessageCircle, in the mock’s 24-point viewBox.
+  private static let outline = Path(svg:
+    "M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092a10 10 0 1 0-4.777-4.719"
+  )
+
+  var body: some View {
+    Self.outline.applying(CGAffineTransform(scaleX: size / 24, y: size / 24))
+      .stroke(style: StrokeStyle(lineWidth: 1.85 * size / 24, lineCap: .round, lineJoin: .round))
+      .frame(width: size, height: size)
+      .accessibilityHidden(true)
+  }
+}
+
 /// `.reader-dock`: Comments (N), the amber ask pill (hidden at zero), the mic.
 struct ReaderDock: View {
   let commentsLabel: String
@@ -161,12 +177,14 @@ struct ReaderDock: View {
   let onComments: () -> Void
   let onAsks: () -> Void
   let onMic: () -> Void
+  var nativeComments = false
 
   var body: some View {
     HStack(spacing: 8) {
       Button(action: onComments) {
         HStack(spacing: 8) {
-          OAIcon(.chat, size: 14)
+          if nativeComments { ReaderBubble(size: 16) }
+          else { OAIcon(.chat, size: 14) }
           Text(commentsLabel)
         }
       }

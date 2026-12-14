@@ -107,7 +107,7 @@ struct NativeReader: View {
           canvas.frame(maxWidth: .infinity, maxHeight: .infinity)
           ReaderDock(commentsLabel: Presentation.commentsLabel(model.commentCount),
                      askLabel: askLabel, onComments: { session.sheet = .comments },
-                     onAsks: openAsks, onMic: { session.begin(voice: true) })
+                     onAsks: openAsks, onMic: { session.begin(voice: true) }, nativeComments: true)
             .padding(.horizontal, 12).padding(.bottom, 2)
         }
       }
@@ -289,7 +289,7 @@ struct NativeReader: View {
       let threads = model.threads.filter { $0.comments.first?.ask == nil }
       if threads.isEmpty && model.commentsState == .loaded {
         VStack(spacing: 12) {
-          OAIcon(.chat, size: 32).foregroundStyle(OA.muted)
+          ReaderBubble(size: 32).foregroundStyle(OA.muted)
           Text("Start the conversation").font(.oa(17, .bold))
           Text("Add a comment or highlight a passage in the memo.").font(.oa(14)).foregroundStyle(OA.text2)
         }.multilineTextAlignment(.center).padding(.horizontal, 20).frame(maxWidth: .infinity, minHeight: 260)
