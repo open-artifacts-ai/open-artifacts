@@ -53,6 +53,9 @@ export const DESKTOP_IPC_CHANNELS = [
   "folders:reveal",
   "folders:pause",
   "folders:resume",
+  "folders:thumbnail",
+  "folders:newDoc",
+  "folders:locate",
   "folders:retry",
   "app:cached-docs",
   "app:read-cached-doc",
@@ -279,6 +282,10 @@ function schemaForChannel(
     case "window:maximize":
     case "window:close":
       return EmptyPayload;
+    case "folders:thumbnail":
+      return FolderIdPayload.extend({
+        artifactId: z.string().regex(OPAQUE_ID_RE),
+      });
     case "app:read-cached-doc":
       return z.object({ artifactId: z.string().regex(OPAQUE_ID_RE) }).strict();
     case "tabs:open":
@@ -303,6 +310,8 @@ function schemaForChannel(
     case "folders:reveal":
     case "folders:pause":
     case "folders:resume":
+    case "folders:newDoc":
+    case "folders:locate":
     case "folders:retry":
       return FolderIdPayload;
     case "app:quit-decision":

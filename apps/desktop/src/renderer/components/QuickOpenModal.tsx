@@ -62,19 +62,15 @@ export function QuickOpenModal({
       onClose();
       return;
     }
-    if (e.key === "ArrowDown") {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (filtered.length > 0) {
-        setSelectedIdx((prev) => (prev + 1) % filtered.length);
-      }
-      return;
-    }
-    if (e.key === "ArrowUp") {
-      e.preventDefault();
-      if (filtered.length > 0) {
-        setSelectedIdx(
-          (prev) => (prev - 1 + filtered.length) % filtered.length,
-        );
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        const next = (activeIdx + step + filtered.length) % filtered.length;
+        setSelectedIdx(next);
+        dialogRef.current
+          ?.querySelectorAll('[role="option"]')
+          [next]?.scrollIntoView?.({ block: "nearest" });
       }
       return;
     }
@@ -171,25 +167,27 @@ export function QuickOpenModal({
                     }
                   }}
                 >
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 8,
-                      minWidth: 0,
-                    }}
-                  >
+                  <span className="oa-sp-label">
                     <UiIcon
                       name={iconName}
                       size={14}
                       style={iconColor ? { color: iconColor } : undefined}
                     />
-                    <strong>{item.title}</strong>
-                    {item.subtitle && (
-                      <span style={{ color: "var(--oa-text-muted)" }}>
-                        · {item.subtitle}
-                      </span>
-                    )}
+                    <span
+                      className={
+                        item.kind === "folder"
+                          ? "oa-sp-folder"
+                          : "oa-sp-command"
+                      }
+                    >
+                      <strong>{item.title}</strong>
+                      {item.subtitle && (
+                        <span style={{ color: "var(--oa-text-muted)" }}>
+                          {item.kind !== "folder" && "· "}
+                          {item.subtitle}
+                        </span>
+                      )}
+                    </span>
                   </span>
                   {item.badge &&
                     (item.badge === "Synced" ? (

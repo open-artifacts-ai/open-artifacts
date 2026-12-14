@@ -51,6 +51,8 @@ interface MockServerHandle {
   readonly origin: string;
   readonly revoked: string[];
   readonly server: Server;
+  onManualSync(status: 404 | null): void;
+  setOffline(): void;
   setLocalSyncFlag(enabled: boolean): void;
   readonly meRequests: Array<{ authHeader: string | undefined }>;
   readonly logoutRequests: Array<{
@@ -85,11 +87,18 @@ async function startMockServer({
     origin: string | undefined;
   }> = [];
   const syncRequests: MockServerHandle["syncRequests"] = [];
-  let docState: Uint8Array | undefined;
-  let folder: { id: string; name: string } | undefined;
-  let page:
-    | { id: string; title: string; format: string; folderId: string }
-    | undefined;
+  // Keep the failure active through background watcher passes. The explicit
+  // retry rechecks /me before it starts a pass.
+  let nextFailure: 404 | null | undefined;
+  let syncFailure: 503 | 404 | null = null;
+  const docs = new Map<string, Uint8Array>();
+  const folders = new Map<string, { id: string; name: string }>();
+  const pages: Array<{
+    id: string;
+    title: string;
+    format: string;
+    folderId: string;
+  }> = [];
   const meWaiters: Array<{ minCount: number; resolve: () => void }> = [];
   const syncWaiters: Array<{ minCount: number; resolve: () => void }> = [];
 
@@ -169,10 +178,33 @@ async function startMockServer({
     }
 
     if (
-      parsed.pathname === "/api/v1/artifacts/art_e2e_1/doc/state" &&
-      docState &&
+      parsed.pathname.endsWith("/thumbnail") &&
       req.headers.authorization === "Bearer tok_e2e_live"
     ) {
+      const page = pages.find(
+        (page) => parsed.pathname === `/api/v1/artifacts/${page.id}/thumbnail`,
+      );
+      if (page?.format === "pdf") {
+        const png = Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          "base64",
+        );
+        res.writeHead(200, {
+          "Content-Type": "image/png",
+          "Content-Length": png.length,
+        });
+        res.end(png);
+      } else {
+        res.writeHead(200, {
+          "Content-Type": "image/svg+xml",
+          "Content-Length": 6,
+        });
+        res.end("<svg/>");
+      }
+      return;
+    }
+    const docState = docs.get(parsed.pathname);
+    if (docState && req.headers.authorization === "Bearer tok_e2e_live") {
       res.writeHead(200, {
         "Content-Type": "application/octet-stream",
         "X-OA-Doc-Version": "1",
@@ -206,6 +238,10 @@ async function startMockServer({
       return;
     }
     if (parsed.pathname === "/api/v1/me") {
+      if (nextFailure !== undefined) {
+        syncFailure = nextFailure;
+        nextFailure = undefined;
+      }
       meRequests.push({ authHeader: req.headers.authorization });
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
@@ -221,6 +257,22 @@ async function startMockServer({
       return;
     }
 
+    if (parsed.pathname === "/api/v1/uploads" && req.method === "POST") {
+      res.writeHead(201, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          uploadId: "fixture",
+          url: new URL("/upload/fixture", origin).href,
+        }),
+      );
+      return;
+    }
+    if (parsed.pathname === "/upload/fixture" && req.method === "PUT") {
+      req.resume();
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     if (
       parsed.pathname === "/api/v1/folders" ||
       parsed.pathname === "/api/v1/artifacts"
@@ -238,6 +290,10 @@ async function startMockServer({
         res.end(JSON.stringify(body));
         notifyWaiters(syncWaiters, syncRequests.length);
       };
+      if (syncFailure) {
+        reply(syncFailure, { error: "sync failed" });
+        return;
+      }
       if (method === "POST") {
         const chunks: Buffer[] = [];
         req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -250,28 +306,39 @@ async function startMockServer({
             return;
           }
           if (path === "/api/v1/folders") {
-            folder = { id: MOCK_FOLDER_ID, name: body.name };
+            const folder = {
+              id: `fld_e2e_${folders.size + 1}`,
+              name: body.name,
+            };
+            folders.set(folder.id, folder);
             reply(201, folder);
             return;
           }
-          if (!folder || body.folderId !== folder.id) {
+          const folder = folders.get(body.folderId);
+          if (!folder) {
             reply(404, { error: "unknown_folder" }, body.folderId);
             return;
           }
+          const id = `art_e2e_${pages.length + 1}`;
           if (body.format === "doc") {
-            docState = mockDocState(body.content);
+            docs.set(
+              `/api/v1/artifacts/${id}/doc/state`,
+              mockDocState(body.content),
+            );
           }
-          page = {
-            id: "art_e2e_1",
+          const page = {
+            id,
             title: body.title,
             format: body.format,
             folderId: folder.id,
           };
+          pages.push(page);
           reply(201, { id: page.id, version: 1 }, folder.id);
         });
         return;
       }
       const folderId = parsed.searchParams.get("folderId");
+      const folder = folders.get(folderId ?? "");
       if (
         method !== "GET" ||
         path !== "/api/v1/artifacts" ||
@@ -281,17 +348,15 @@ async function startMockServer({
         reply(404, { error: "unknown_folder" }, folderId);
         return;
       }
-      const items = page
-        ? [
-            {
-              ...page,
-              folder,
-              access: "owner",
-              currentVersion: 1,
-              deletedAt: null,
-            },
-          ]
-        : [];
+      const items = pages
+        .filter((page) => page.folderId === folderId)
+        .map((page) => ({
+          ...page,
+          folder,
+          access: "owner",
+          currentVersion: 1,
+          deletedAt: null,
+        }));
       reply(200, { items, nextCursor: null }, folderId);
       return;
     }
@@ -333,6 +398,12 @@ async function startMockServer({
     origin,
     revoked,
     server,
+    onManualSync(status) {
+      nextFailure = status;
+    },
+    setOffline() {
+      syncFailure = 503;
+    },
     setLocalSyncFlag(enabled: boolean) {
       localSyncEnabled = enabled;
     },
@@ -751,6 +822,254 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
             new Promise<void>((resolve) => server.close(() => resolve())),
         ),
       );
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("B3 routes three folders, opens synced Docs, retries offline edits and reports a missing workspace folder", async () => {
+    const mock = await startMockServer();
+    mock.setLocalSyncFlag(true);
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-b3-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      const quick = async (name: string) => {
+        await win.keyboard.press(
+          process.platform === "darwin" ? "Meta+k" : "Control+k",
+        );
+        await win.getByRole("option", { name: new RegExp(name) }).click();
+      };
+      const pick = async (name: string, parent = userDataDir) => {
+        const root = join(parent, name);
+        mkdirSync(root, { recursive: true });
+        await app.evaluate(({ dialog }, dir) => {
+          dialog.showOpenDialog = async () => ({
+            canceled: false,
+            filePaths: [dir],
+          });
+        }, root);
+        await quick("Sync a local folder");
+        await expect(
+          win.getByRole("heading", { name, exact: true }),
+        ).toBeVisible();
+        await expect(win.locator(".panel-header .oa-pill")).toHaveText(
+          "Synced",
+        );
+        return root;
+      };
+      const first = await pick("Board");
+      const financeRoot = join(
+        userDataDir,
+        "AnnualPlanningAndQuarterlyReports".repeat(2),
+      );
+      const second = await pick("Finance", financeRoot);
+      const sales = join(userDataDir, "Sales");
+      mkdirSync(sales);
+      for (const name of [
+        "Quarterly.pdf",
+        "Review.md",
+        "Index.html",
+        "Costs.csv",
+        "A.txt",
+        "B.txt",
+        "C.txt",
+        "D.txt",
+        "E.txt",
+        "F.txt",
+      ])
+        writeFileSync(join(sales, name), name);
+      await pick("Sales");
+      await expect(win.locator(".art-card")).toHaveCount(10);
+      await expect(
+        win.locator(".art-card").filter({ hasText: "Quarterly.pdf" }),
+      ).toContainText("PDF");
+      await expect(win.locator(".art-card img")).toHaveCount(1);
+      await expect(
+        win.locator(".art-card[title='Quarterly.pdf'] img"),
+      ).toBeVisible();
+
+      for (const width of [390, 1280]) {
+        await app.evaluate(
+          ({ BrowserWindow }, width) =>
+            BrowserWindow.getAllWindows()[0]?.setContentSize(width, 720),
+          width,
+        );
+        await expect.poll(() => win.evaluate(() => innerWidth)).toBe(width);
+        await win.keyboard.press(
+          process.platform === "darwin" ? "Meta+k" : "Control+k",
+        );
+        const finance = win.getByRole("option", { name: /Finance/ });
+        await expect(finance).toBeVisible();
+        const layout = await finance.evaluate((row) => {
+          const title = row.querySelector("strong");
+          const badge = row.querySelector(".oa-pill");
+          const path = title?.nextElementSibling;
+          if (!title || !path || !badge)
+            throw new Error("Missing folder details");
+          const range = document.createRange();
+          range.selectNodeContents(path);
+          const text = range.getBoundingClientRect();
+          return {
+            overflow: row.scrollWidth - row.clientWidth,
+            belowTitle: text.top >= title.getBoundingClientRect().bottom,
+            pathRight: text.right,
+            badgeLeft: badge.getBoundingClientRect().left,
+            badgeRight: badge.getBoundingClientRect().right,
+          };
+        });
+        expect(layout.overflow).toBe(0);
+        expect(layout.belowTitle).toBe(true);
+        expect(layout.pathRight).toBeLessThanOrEqual(layout.badgeLeft);
+        expect(layout.badgeRight).toBeLessThanOrEqual(width);
+        await win.keyboard.press("Escape");
+
+        const body = win.locator(".oa-folder-panel .panel-body");
+        await body.evaluate((el) => {
+          el.scrollTop = 0;
+        });
+        const search = win.getByRole("searchbox");
+        const searchY = await search.evaluate(
+          (el) => el.getBoundingClientRect().y,
+        );
+        await win.locator(".art-card").last().scrollIntoViewIfNeeded();
+        await expect(win.locator(".art-card").last()).toBeInViewport({
+          ratio: 1,
+        });
+        expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+        expect(await win.evaluate(() => window.scrollY)).toBe(0);
+        expect((await win.locator(".oa-titlebar").boundingBox())?.y).toBe(0);
+        expect((await search.boundingBox())?.y).toBe(searchY);
+        await expect(
+          win.getByRole("button", { name: "Back to workspace" }),
+        ).toBeInViewport();
+      }
+      await pick("Finance", financeRoot);
+      await expect(win.getByText("Already synced:")).toBeVisible();
+      await win.getByRole("button", { name: "Dismiss" }).click();
+      const list = () =>
+        win.evaluate(
+          async () =>
+            (await window.oaDesktop?.folders.list()) as Array<{
+              id: string;
+              name: string;
+              status: string;
+              artifacts?: Array<{ artifactId: string; relPath: string }>;
+            }>,
+        );
+      const rows = await list();
+      expect(rows).toHaveLength(3);
+      await win.evaluate(async (rows) => {
+        for (const row of rows) await window.oaDesktop?.folders.pause?.(row.id);
+      }, rows);
+      await quick("Finance");
+      await win.getByRole("button", { name: "Resume sync" }).click();
+      await expect
+        .poll(async () =>
+          (await list())
+            .filter((f) => f.status === "synced")
+            .map((f) => f.name),
+        )
+        .toEqual(["Finance"]);
+      await win.getByRole("button", { name: "Pause sync" }).click();
+      await expect(win.getByText("Sync paused")).toBeVisible();
+      const financeId = rows.find((f) => f.name === "Finance")?.id;
+      if (!financeId) throw new Error("Missing Finance folder");
+      const pdf = rows
+        .find((f) => f.name === "Sales")
+        ?.artifacts?.find((a) => a.relPath === "Quarterly.pdf");
+      if (!pdf) throw new Error("Missing mapped PDF");
+      expect(
+        await win.evaluate(
+          ([id, artifactId]) =>
+            window.oaDesktop?.folders.thumbnail?.(id, artifactId),
+          [financeId, pdf.artifactId],
+        ),
+      ).toBeNull();
+      expect(
+        await win.evaluate(
+          (id) => window.oaDesktop?.folders.newDoc?.(id),
+          financeId,
+        ),
+      ).toEqual({ ok: false });
+      expect(existsSync(join(second, "Untitled.md"))).toBe(false);
+      await win.getByRole("button", { name: "Resume sync" }).click();
+      await expect(win.locator(".panel-header .oa-pill")).toHaveText("Synced");
+      await win.getByRole("button", { name: "New Doc here" }).click();
+      const live = async (path: string) =>
+        expect
+          .poll(async () => {
+            const id = (await list())
+              .find((f) => f.id === financeId)
+              ?.artifacts?.find((a) => a.relPath === path)?.artifactId;
+            return (
+              !!id &&
+              app
+                .context()
+                .pages()
+                .some((p) => p.url() === `${mock.origin}/a/${id}`)
+            );
+          })
+          .toBe(true);
+      await live("Untitled.md");
+      expect(existsSync(join(second, "Untitled.md"))).toBe(true);
+      expect(existsSync(join(first, "Untitled.md"))).toBe(false);
+      await quick("Finance");
+      await expect(win.locator(".art-card")).toHaveCount(1);
+      await expect(win.locator(".art-card")).toContainText("Yjs Doc");
+      await win.getByRole("button", { name: "New Doc here" }).click();
+      await live("Untitled 2.md");
+      expect(existsSync(join(second, "Untitled 2.md"))).toBe(true);
+      await quick("Finance");
+      const search = win.getByRole("searchbox");
+      await search.fill("TITLED 2");
+      await expect(win.locator(".art-card")).toHaveCount(1);
+      await search.clear();
+      await expect(win.locator(".art-card")).toHaveCount(2);
+      await win.locator(".art-card").filter({ hasText: "Untitled.md" }).click();
+      await expect(win.locator("[data-oa-webview-slot]")).toBeAttached();
+      await quick("Board");
+      await expect(win.locator(".art-card")).toHaveCount(0);
+      await quick("Finance");
+      await win.getByRole("button", { name: "Pause sync" }).click();
+      await expect(win.getByText("Sync paused")).toBeVisible();
+      mock.setOffline();
+      writeFileSync(join(second, "Forecast.md"), "Revenue forecast");
+      await win.getByRole("button", { name: "Resume sync" }).click();
+      await expect(win.getByText("Could not reach server")).toBeVisible();
+      await expect(win.getByText(/1 local edit queued safely/)).toBeVisible();
+      mock.onManualSync(null);
+      await win.getByRole("button", { name: "Retry now" }).click();
+      await expect(win.locator(".art-card")).toHaveCount(3);
+      await expect(win.getByText("Could not reach server")).toHaveCount(0);
+      mock.onManualSync(404);
+      await win.getByRole("button", { name: "Sync now" }).click();
+      await expect(
+        win.getByText("The workspace folder could not be found."),
+      ).toBeVisible();
+      await expect(win.getByText("Could not reach server")).toHaveCount(0);
+      mock.onManualSync(null);
+      await win.getByRole("button", { name: "Retry", exact: true }).click();
+      await expect(win.locator(".panel-header .oa-pill")).toHaveText("Synced");
+      await win
+        .getByRole("button", { name: "Stop syncing...", exact: true })
+        .click();
+      await win
+        .getByRole("dialog")
+        .getByRole("button", { name: "Stop syncing" })
+        .click();
+      await expect
+        .poll(async () => (await list()).map((f) => f.name).sort())
+        .toEqual(["Board", "Sales"]);
+      expect(readFileSync(join(second, "Forecast.md"), "utf8")).toContain(
+        "Revenue forecast",
+      );
+    } finally {
+      await app.close();
+      await mock.close();
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });
@@ -1977,7 +2296,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await win.keyboard.press(
         process.platform === "darwin" ? "Meta+k" : "Control+k",
       );
-      await win.getByRole("option", { name: "Synced Folders" }).click();
+      await win.getByRole("option", { name: /docs/ }).click();
       const reasons = win.getByText(
         "Skipped for safety (contains secrets or system files)",
         { exact: true },

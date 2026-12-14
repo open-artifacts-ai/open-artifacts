@@ -71,6 +71,8 @@ describe("main-process Desktop IPC router", () => {
         reveal: async () => ({ ok: true }),
         pause: async () => ({ ok: true }),
         resume: async () => ({ ok: true }),
+        newDoc: async () => ({ ok: true }),
+        locate: async () => ({ ok: true }),
         retry: async () => ({ ok: true }),
       },
       app: {
@@ -201,6 +203,8 @@ describe("main-process Desktop IPC router", () => {
         reveal: () => ({ ok: true }),
         pause: () => ({ ok: true }),
         resume: () => ({ ok: true }),
+        newDoc: async () => ({ ok: true }),
+        locate: async () => ({ ok: true }),
         retry: () => ({ ok: true }),
       },
       app: {

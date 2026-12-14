@@ -86,6 +86,9 @@ export interface DesktopIpcHandlers {
     reveal(folderId: string): Promise<unknown> | unknown;
     pause(folderId: string): Promise<unknown> | unknown;
     resume(folderId: string): Promise<unknown> | unknown;
+    thumbnail?(folderId: string, artifactId: string): Promise<string | null>;
+    newDoc(folderId: string): Promise<unknown>;
+    locate(folderId: string): Promise<unknown>;
     retry(folderId: string): Promise<unknown> | unknown;
   };
   readonly app: {
@@ -259,6 +262,21 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return opts.folders.pause((validated as { folderId: string }).folderId);
       case "folders:resume":
         return opts.folders.resume(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:thumbnail": {
+        const { folderId, artifactId } = validated as {
+          folderId: string;
+          artifactId: string;
+        };
+        return opts.folders.thumbnail?.(folderId, artifactId) ?? null;
+      }
+      case "folders:newDoc":
+        return opts.folders.newDoc(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:locate":
+        return opts.folders.locate(
           (validated as { folderId: string }).folderId,
         );
       case "folders:retry":

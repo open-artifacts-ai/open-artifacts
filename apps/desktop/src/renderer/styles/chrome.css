@@ -1107,6 +1107,27 @@ summary:focus-visible {
   background: transparent;
 }
 
+.oa-sp-command {
+  display: contents;
+}
+.oa-sp-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.oa-sp-folder {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oa-sp-label > svg,
+.oa-sp-row > .oa-pill,
+.oa-sp-row > .oa-kbd {
+  flex-shrink: 0;
+}
+
 .oa-sp-row:last-child {
   border-bottom: 0;
 }
@@ -1369,6 +1390,9 @@ summary:focus-visible {
 }
 
 .oa-spotlight {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
   width: 100%;
   max-width: 540px;
   border-radius: 14px;
@@ -1380,7 +1404,12 @@ summary:focus-visible {
     0 0 0 1px rgba(255, 255, 255, 0.22) inset;
 }
 
+.oa-spotlight [role="listbox"] {
+  overflow-y: auto;
+  min-height: 0;
+}
 .oa-spotlight-input-row {
+  flex: none;
   padding: 12px 15px;
   border-bottom: 1px solid var(--oa-divider);
   display: flex;
@@ -1833,7 +1862,7 @@ summary:focus-visible {
 }
 
 /* Bound the native panel so only its list scrolls beneath the titlebar. */
-.oa-win:has(.oa-agents) {
+.oa-win:has(.oa-agents, .oa-folder-panel) {
   height: 100vh;
   overflow: hidden;
 }

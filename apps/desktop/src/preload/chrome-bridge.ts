@@ -74,6 +74,12 @@ export interface ChromeDesktopApi {
     readonly reveal?: (folderId: string) => Promise<unknown>;
     readonly pause?: (folderId: string) => Promise<unknown>;
     readonly resume?: (folderId: string) => Promise<unknown>;
+    readonly thumbnail?: (
+      folderId: string,
+      artifactId: string,
+    ) => Promise<string | null>;
+    readonly newDoc?: (folderId: string) => Promise<unknown>;
+    readonly locate?: (folderId: string) => Promise<unknown>;
     readonly retry?: (folderId: string) => Promise<unknown>;
   };
   readonly app: {
@@ -206,6 +212,19 @@ export function createChromeBridge(
         }),
       resume: (folderId: string) =>
         invoke("folders:resume", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      thumbnail: (folderId: string, artifactId: string) =>
+        invoke("folders:thumbnail", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+          artifactId: clampString(artifactId, MAX_ID_LEN),
+        }) as Promise<string | null>,
+      newDoc: (folderId: string) =>
+        invoke("folders:newDoc", {
+          folderId: clampString(folderId, MAX_ID_LEN),
+        }),
+      locate: (folderId: string) =>
+        invoke("folders:locate", {
           folderId: clampString(folderId, MAX_ID_LEN),
         }),
       retry: (folderId: string) =>

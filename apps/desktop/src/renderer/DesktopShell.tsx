@@ -92,6 +92,13 @@ export interface DesktopShellProps {
   quitGuardDirtyTabs?: readonly DesktopTabSummary[];
   connectors?: readonly ConnectorItemState[];
   activeFolder?: SyncedFolderState;
+  duplicateFolder?: boolean;
+  onDismissDuplicate?: () => void;
+  thumbnail?: (folderId: string, artifactId: string) => Promise<string | null>;
+  readDoc?: (id: string) => Promise<string | null>;
+  onOpenArtifact?: (id: string) => void;
+  onPauseFolder?: (id: string) => void;
+  onLocateFolder?: (id: string) => Promise<unknown>;
   unlinkConfirmOpenDefault?: boolean;
   trayState?: TrayMenuState;
   trayDecisionPreview?: string;
@@ -110,7 +117,7 @@ export interface DesktopShellProps {
   onImportFiles?: () => void;
   onUseCustomServer?: () => void;
   onRevealFolder?: (folderId: string) => void;
-  onNewDocInFolder?: (folderId: string) => void;
+  onNewDocInFolder?: (folderId: string) => unknown;
   onResumeFolder?: (folderId: string) => void;
   onRetryFolder?: (folderId: string) => void;
   onConfirmUnlink?: (folderId: string) => void;
@@ -180,6 +187,13 @@ export function DesktopShell({
   quitGuardDirtyTabs,
   connectors = [],
   activeFolder,
+  duplicateFolder,
+  onDismissDuplicate,
+  onOpenArtifact,
+  onPauseFolder,
+  onLocateFolder,
+  thumbnail,
+  readDoc,
   unlinkConfirmOpenDefault = false,
   trayState,
   trayDecisionPreview,
@@ -545,7 +559,16 @@ export function DesktopShell({
         {screen === "folder" &&
           (activeFolder ? (
             <SyncedFolderPanel
+              key={activeFolder.id}
               os={os}
+              workspaceHost={workspaceHost}
+              duplicate={duplicateFolder}
+              onDismissDuplicate={onDismissDuplicate}
+              thumbnail={thumbnail}
+              readDoc={readDoc}
+              onOpenArtifact={onOpenArtifact}
+              onPause={onPauseFolder}
+              onLocate={onLocateFolder}
               folder={activeFolder}
               unlinkConfirmOpenDefault={unlinkConfirmOpenDefault}
               onReveal={onRevealFolder}
