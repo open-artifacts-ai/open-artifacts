@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.497.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.497.0...v0.497.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **viewer:** keep embedded Ask slots below mobile side panel ([#4769](https://github.com/open-artifacts-ai/open-artifacts/issues/4769)) ([#4770](https://github.com/open-artifacts-ai/open-artifacts/issues/4770)) ([375e754](https://github.com/open-artifacts-ai/open-artifacts/commit/375e754ec308cadfe2357df6e9b7e7d18283963a))
+
 ## [0.497.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.496.0...v0.497.0) (2026-12-14)
 
 
