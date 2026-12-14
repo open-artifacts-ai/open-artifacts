@@ -655,6 +655,58 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     }
   });
 
+  it.each([
+    ["darwin", "15.6.1", true, false],
+    ["darwin", "26.1.0", true, false],
+    ["darwin", "26.1.0", false, false],
+    ["darwin", "26.1.0", true, true],
+    ["win32", undefined, true, false],
+    ["linux", undefined, true, false],
+  ] as const)(
+    "sets the full-color Dock icon on macOS only (%s %s, packaged=%s, empty=%s)",
+    async (platform, macSystemVersion, isPackaged, empty) => {
+      const mock = makeMockElectron();
+      const setIcon = vi.fn(() => expect(mock.windowOptions).toHaveLength(0));
+      mock.electron.app.dock = { setIcon };
+      mock.electron.app.isPackaged = isPackaged;
+      const image = { isEmpty: () => empty, setTemplateImage: vi.fn() };
+      const createFromPath = vi.fn(() => image);
+      mock.electron.nativeImage = { createFromPath };
+      const resourcesDir = join(
+        tmpdir(),
+        "Open Artifacts.app",
+        "Contents",
+        "Resources",
+      );
+
+      const booted = await bootElectronDesktop(mock.electron, {
+        platform,
+        macSystemVersion,
+        resourcesDir,
+      });
+      expect(booted).not.toBeNull();
+      if (platform === "darwin") {
+        expect(createFromPath).toHaveBeenCalledWith(
+          isPackaged
+            ? join(resourcesDir, "icons", "icon.png")
+            : join(import.meta.dirname, "../packaging/icons/icon.png"),
+        );
+      } else {
+        expect(createFromPath).not.toHaveBeenCalled();
+      }
+      if (platform === "darwin" && !empty) {
+        expect(setIcon).toHaveBeenCalledExactlyOnceWith(image);
+        expect(setIcon).toHaveBeenCalledAfter(
+          vi.mocked(mock.electron.app.whenReady),
+        );
+        expect(image.setTemplateImage).not.toHaveBeenCalled();
+      } else {
+        expect(setIcon).not.toHaveBeenCalled();
+      }
+      for (const fn of mock.appListeners.get("will-quit") ?? []) fn();
+    },
+  );
+
   it("wires native OS Tray, Menu, template icon, and destroys tray on will-quit", async () => {
     const mock = makeMockElectron({ singleInstanceLock: true });
     const trayMenus: Array<ReadonlyArray<Record<string, unknown>>> = [];

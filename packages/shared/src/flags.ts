@@ -86,9 +86,6 @@ import { z } from "zod";
  * strip (open-artifacts-cloud#862 Slice 3): six invites per owner that earn
  * free months. Hosted only, owner only. Off, the `/api/v1/referrals` routes
  * 404 and neither surface renders (fail closed).
- * `inbox.swipe_snooze`: swipe left to snooze on For you and Inbox Needs you
- * rows, and to wake Later or snoozed rows (#4554). Off, rows do not move and
- * the Later and Snooze buttons stay the only way (fail closed).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -143,8 +140,6 @@ export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
 export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
 /** Runtime flag key for referral invites that earn free months (cloud#862). */
 export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
-/** Runtime flag key for swipe left to snooze on Inbox and For you rows (#4554). */
-export const INBOX_SWIPE_SNOOZE_FLAG = "inbox.swipe_snooze" as const;
 /**
  * Runtime flag key for linking folders to agent projects (bus namespaces) so
  * new pages file automatically (#4591). Off, filing is unchanged and the
@@ -197,7 +192,6 @@ export const RUNTIME_FLAGS = [
   VIEWER_TOP_NAV_V2_FLAG,
   APP_COMMAND_PALETTE_FLAG,
   REFERRAL_INVITES_FLAG,
-  INBOX_SWIPE_SNOOZE_FLAG,
   FOLDER_PROJECT_LINKS_FLAG,
   BULK_MCP_MOVE_FLAG,
   "asks.undo_send",
@@ -268,7 +262,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [VIEWER_TOP_NAV_V2_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
-  [INBOX_SWIPE_SNOOZE_FLAG]: false,
   [FOLDER_PROJECT_LINKS_FLAG]: false,
   [BULK_MCP_MOVE_FLAG]: false,
   "asks.undo_send": false,
@@ -318,7 +311,6 @@ export const RuntimeFlagsSchema = z.object({
   [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
-  [INBOX_SWIPE_SNOOZE_FLAG]: z.boolean().default(false),
   [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
   [BULK_MCP_MOVE_FLAG]: z.boolean().default(false),
   "asks.undo_send": z.boolean().default(false),
@@ -504,7 +496,6 @@ export const RUNTIME_FLAG_CATALOG: {
   [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },
-  [INBOX_SWIPE_SNOOZE_FLAG]: { tier: "internal" },
   [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
   [BULK_MCP_MOVE_FLAG]: { tier: "internal" },
   "asks.undo_send": { tier: "internal" },
