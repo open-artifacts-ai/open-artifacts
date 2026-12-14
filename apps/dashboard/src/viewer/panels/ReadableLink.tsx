@@ -1,13 +1,14 @@
 import { type ArtifactSummary, isValidSlug, slugPath } from "@oa/shared";
-import { Button, Input } from "@oa/ui/shadcn";
+import { Button } from "@oa/ui/shadcn";
 import { Check, Copy, Pencil } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { ApiClientError } from "../../api/client";
 import { usePatchArtifact } from "../../api/queries";
 import { useCan } from "../../auth/permissions";
 import { useMe } from "../../auth/useMe";
 import { toast } from "../../layout/toast";
 import { AppLink } from "../../library/AppLink";
+import "./readableLink.css";
 
 const MUTED = "text-muted-foreground";
 const MONO = "font-mono text-[11.5px]";
@@ -25,6 +26,7 @@ export function ReadableLink({ artifact }: { artifact: ArtifactSummary }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const errorId = useId();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
@@ -125,16 +127,17 @@ export function ReadableLink({ artifact }: { artifact: ArtifactSummary }) {
           Readable link
         </span>
         <div
-          className={`flex items-center overflow-hidden rounded-[7px] border ${error ? "border-[var(--oa-danger)]" : "border-[var(--oa-accent)]"} bg-[var(--oa-surface)]`}
+          className={`grid h-[36px] grid-cols-[auto_minmax(0,1fr)] grid-rows-1 items-center overflow-clip rounded-[7px] border bg-[var(--oa-surface)] focus-within:outline-2 focus-within:-outline-offset-1 ${error ? "border-[var(--oa-danger)] focus-within:outline-[var(--oa-danger)]" : "border-[var(--oa-border)] focus-within:outline-[var(--oa-accent)]"}`}
         >
           <span
-            className={`flex-none whitespace-nowrap border-r border-[var(--oa-divider)] bg-[var(--oa-sunken)] px-[7px] py-[5px] ${MONO} text-muted-foreground`}
+            className={`flex h-full items-center whitespace-nowrap border-r border-[var(--oa-divider)] bg-[var(--oa-sunken)] px-[7px] ${MONO} text-muted-foreground`}
           >
             /@{handle}/
           </span>
-          <Input
+          <input
+            // biome-ignore lint/a11y/noAutofocus: Edit moves focus to the slug.
             autoFocus
-            className={`min-w-0 flex-1 border-0 bg-transparent px-[7px] py-[5px] ${MONO} shadow-none outline-none focus-visible:ring-0`}
+            className={`oa-readable-slug h-full w-full min-w-0 rounded-none border-0 bg-transparent px-[7px] ${MONO} outline-none`}
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value);
@@ -146,10 +149,14 @@ export function ReadableLink({ artifact }: { artifact: ArtifactSummary }) {
             }}
             aria-label="Readable link slug"
             aria-invalid={!!error}
+            aria-describedby={error ? errorId : undefined}
           />
         </div>
         {error && (
-          <div className="rounded-[6px] bg-[var(--oa-danger-soft)] px-[8px] py-[5px] text-[11.5px] text-[var(--oa-danger)]">
+          <div
+            id={errorId}
+            className="rounded-[6px] bg-[var(--oa-danger-soft)] px-[8px] py-[5px] text-[11.5px] text-[var(--oa-danger)]"
+          >
             {error}
           </div>
         )}

@@ -78,6 +78,33 @@ describe("share panel flag gate (#4281)", () => {
     expect(screen.queryByText("Readable link")).toBeNull();
   });
 
+  it.each([false, true])(
+    "focuses the slug and associates its validation error (Share v2 %s)",
+    async (v2) => {
+      withFlags({ "share.panel_v2": v2, "artifacts.slug_urls": true });
+      const art = structuredClone(landing);
+      art.owner.handle = "leo";
+      art.slug = "q4-plan";
+      server.use(
+        http.get(`*${R.artifact(OWNED)}`, () => HttpResponse.json(art)),
+      );
+      mount(panel(OWNED));
+      fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+      const input = screen.getByRole("textbox", { name: "Readable link slug" });
+      expect(input).toHaveFocus();
+      expect(input).toHaveValue(art.slug);
+      fireEvent.change(input, { target: { value: "bad--link" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(input).toBeInvalid();
+      expect(input).toHaveAccessibleDescription(/Use lowercase letters/);
+      fireEvent.change(input, { target: { value: "new-link" } });
+      expect(input).toBeValid();
+      expect(input).not.toHaveAttribute("aria-describedby");
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(screen.getByTitle("/@leo/q4-plan")).toBeInTheDocument();
+    },
+  );
+
   it("uses artifact.owner.handle (not viewer me.user.handle) for Readable link", async () => {
     const me = structuredClone(fixtures.me);
     me.user.id = "viewer-bob";
