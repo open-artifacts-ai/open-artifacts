@@ -701,80 +701,83 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     },
   );
 
-  it("hard-enforces allowDevHttp=false and ignores dev env overrides when app.isPackaged is true", async () => {
-    const mock = makeMockElectron({ singleInstanceLock: true });
-    mock.electron.app.isPackaged = true;
-    const hide = vi.fn();
-    mock.electron.app.dock = { hide };
-    const setPath = vi.fn();
-    mock.electron.app.setPath = setPath;
-    const setAsDefaultProtocolClient = vi.fn(() => true);
-    mock.electron.app.setAsDefaultProtocolClient = setAsDefaultProtocolClient;
+  it.each(["darwin", "win32"] as const)(
+    "enforces HTTPS and ignores dev env overrides when packaged on %s",
+    async (platform) => {
+      const mock = makeMockElectron({ singleInstanceLock: true });
+      mock.electron.app.isPackaged = true;
+      const hide = vi.fn();
+      mock.electron.app.dock = { hide };
+      const setPath = vi.fn();
+      mock.electron.app.setPath = setPath;
+      const setAsDefaultProtocolClient = vi.fn(() => true);
+      mock.electron.app.setAsDefaultProtocolClient = setAsDefaultProtocolClient;
 
-    const prevEnv = {
-      OA_DESKTOP_HEADLESS: process.env.OA_DESKTOP_HEADLESS,
-      OA_DESKTOP_ALLOW_DEV_HTTP: process.env.OA_DESKTOP_ALLOW_DEV_HTTP,
-      OA_DESKTOP_USER_DATA_DIR: process.env.OA_DESKTOP_USER_DATA_DIR,
-      OA_DESKTOP_HOME_DIR: process.env.OA_DESKTOP_HOME_DIR,
-      OA_DESKTOP_HOME_URL: process.env.OA_DESKTOP_HOME_URL,
-      OA_DESKTOP_DISABLE_SINGLE_INSTANCE:
-        process.env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE,
-      OA_DESKTOP_LOCAL_PREVIEW_ORIGIN:
-        process.env.OA_DESKTOP_LOCAL_PREVIEW_ORIGIN,
-    };
+      const prevEnv = {
+        OA_DESKTOP_HEADLESS: process.env.OA_DESKTOP_HEADLESS,
+        OA_DESKTOP_ALLOW_DEV_HTTP: process.env.OA_DESKTOP_ALLOW_DEV_HTTP,
+        OA_DESKTOP_USER_DATA_DIR: process.env.OA_DESKTOP_USER_DATA_DIR,
+        OA_DESKTOP_HOME_DIR: process.env.OA_DESKTOP_HOME_DIR,
+        OA_DESKTOP_HOME_URL: process.env.OA_DESKTOP_HOME_URL,
+        OA_DESKTOP_DISABLE_SINGLE_INSTANCE:
+          process.env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE,
+        OA_DESKTOP_LOCAL_PREVIEW_ORIGIN:
+          process.env.OA_DESKTOP_LOCAL_PREVIEW_ORIGIN,
+      };
 
-    try {
-      process.env.OA_DESKTOP_HEADLESS = "1";
-      process.env.OA_DESKTOP_ALLOW_DEV_HTTP = "1";
-      process.env.OA_DESKTOP_USER_DATA_DIR = "/tmp/should-be-ignored";
-      process.env.OA_DESKTOP_HOME_DIR = "/tmp/should-be-ignored";
-      process.env.OA_DESKTOP_HOME_URL = "https://attacker.example.com/";
-      process.env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";
-      process.env.OA_DESKTOP_LOCAL_PREVIEW_ORIGIN = "http://127.0.0.1:4199";
+      try {
+        process.env.OA_DESKTOP_HEADLESS = "1";
+        process.env.OA_DESKTOP_ALLOW_DEV_HTTP = "1";
+        process.env.OA_DESKTOP_USER_DATA_DIR = "/tmp/should-be-ignored";
+        process.env.OA_DESKTOP_HOME_DIR = "/tmp/should-be-ignored";
+        process.env.OA_DESKTOP_HOME_URL = "https://attacker.example.com/";
+        process.env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";
+        process.env.OA_DESKTOP_LOCAL_PREVIEW_ORIGIN = "http://127.0.0.1:4199";
 
-      const booted = await bootElectronDesktop(mock.electron, {
-        platform: "darwin",
-      });
-      expect(booted).not.toBeNull();
-      if (!booted) return;
+        const booted = await bootElectronDesktop(mock.electron, { platform });
+        expect(booted).not.toBeNull();
+        if (!booted) return;
 
-      expect(hide).not.toHaveBeenCalled();
-      expect(mock.windowOptions[0]?.webPreferences).not.toHaveProperty(
-        "offscreen",
-      );
-      for (const key of ["show", "paintWhenInitiallyHidden", "focusable"])
-        expect(mock.windowOptions[0]).not.toHaveProperty(key);
-      for (const fn of mock.appListeners.get("activate") ?? []) fn();
-      expect(mock.show).toHaveBeenCalledOnce();
-      expect(mock.focus).toHaveBeenCalledOnce();
+        expect(hide).not.toHaveBeenCalled();
+        expect(mock.windowOptions[0]?.webPreferences).not.toHaveProperty(
+          "offscreen",
+        );
+        for (const key of ["show", "paintWhenInitiallyHidden", "focusable"])
+          expect(mock.windowOptions[0]).not.toHaveProperty(key);
+        for (const fn of mock.appListeners.get("activate") ?? []) fn();
+        expect(mock.show).toHaveBeenCalledOnce();
+        expect(mock.focus).toHaveBeenCalledOnce();
 
-      // Dev userData override ignored when packaged.
-      expect(setPath).not.toHaveBeenCalled();
-      // Protocol client registered when packaged.
-      expect(setAsDefaultProtocolClient).toHaveBeenCalledWith("open-artifacts");
-      // OA_DESKTOP_HOME_URL (even https://) is ignored when packaged -> stays on default HTTPS origin.
-      expect(booted.runtime.tabManager.getTabBarSnapshot().homeTab.url).toBe(
-        "https://open-artifacts.app/",
-      );
-      // Attacker origin from env was NOT added to allowedInstanceOrigins.
-      expect(() =>
-        booted.runtime.tabManager.openTab("https://attacker.example.com/a/1"),
-      ).toThrow();
-      // Opening http://127.0.0.1 tab is rejected when packaged.
-      expect(() =>
-        booted.runtime.tabManager.openTab("http://127.0.0.1:4100/a/1"),
-      ).toThrow();
+        // Neither userData nor the Windows home directory may be overridden.
+        expect(setPath).not.toHaveBeenCalled();
+        // Protocol client registered when packaged.
+        expect(setAsDefaultProtocolClient).toHaveBeenCalledWith(
+          "open-artifacts",
+        );
+        // OA_DESKTOP_HOME_URL (even https://) is ignored when packaged -> stays on default HTTPS origin.
+        expect(booted.runtime.tabManager.getTabBarSnapshot().homeTab.url).toBe(
+          "https://open-artifacts.app/",
+        );
+        // Attacker origin from env was NOT added to allowedInstanceOrigins.
+        expect(() =>
+          booted.runtime.tabManager.openTab("https://attacker.example.com/a/1"),
+        ).toThrow();
+        // Opening http://127.0.0.1 tab is rejected when packaged.
+        expect(() =>
+          booted.runtime.tabManager.openTab("http://127.0.0.1:4100/a/1"),
+        ).toThrow();
 
-      for (const fn of mock.appListeners.get("will-quit") ?? []) {
-        fn();
+        for (const fn of mock.appListeners.get("will-quit") ?? []) {
+          fn();
+        }
+      } finally {
+        for (const [k, v] of Object.entries(prevEnv)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
       }
-    } finally {
-      for (const [k, v] of Object.entries(prevEnv)) {
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
-      }
-    }
-  });
+    },
+  );
 
   it("prepares the bundled foreground daemon but waits for sign-in", async () => {
     const mock = makeMockElectron({ singleInstanceLock: true });
