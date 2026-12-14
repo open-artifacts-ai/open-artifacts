@@ -26,6 +26,13 @@ export interface SwitchProps {
   onPickFolder?: () => void;
 }
 
+export const WORKSPACE_ERROR_RE =
+  /^(?:This workspace needs an update|Machine limit reached|This computer is linked to a different account|This workspace’s plan does not allow new machines|The bus is disabled on this workspace|The workspace could not enroll this computer|Could not enroll this computer|The workspace took too long to enroll this computer)/;
+
+function isWorkspaceError(error: string | undefined): error is string {
+  return Boolean(error && WORKSPACE_ERROR_RE.test(error));
+}
+
 export function workspaceName(host: string) {
   return host === "hq.open-artifacts.app" ? "Open Artifacts HQ" : host;
 }
@@ -145,7 +152,9 @@ function ConnectorRow({
   const reopen = status === "restart_needed";
   const rawIssue = !busy && repairIssue(item);
   const issue =
-    rawIssue && sharedError && rawIssue === sharedError ? undefined : rawIssue;
+    rawIssue && !item.backup && sharedError && rawIssue === sharedError
+      ? undefined
+      : rawIssue;
   const damage =
     status === "config_error" || item.detectedStatus === "config_error";
   const on = connected || reopen;
@@ -441,7 +450,8 @@ export function ConnectorSetup({
   const errorCounts = new Map<string, number>();
   for (const item of detected) {
     if (
-      !item.error ||
+      !isWorkspaceError(item.error) ||
+      item.backup ||
       [
         "checking",
         "checking_request",
