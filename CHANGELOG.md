@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.504.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.503.0...v0.504.0) (2026-12-14)
+
+
+### Features
+
+* **landing:** port v10 and add standalone pricing and Desktop downloads ([#4819](https://github.com/open-artifacts-ai/open-artifacts/issues/4819)) ([27416ff](https://github.com/open-artifacts-ai/open-artifacts/commit/27416ff1fcec62f23e1572dc536aef0cd546214f))
+
 ## [0.503.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.502.1...v0.503.0) (2026-12-14)
 
 
