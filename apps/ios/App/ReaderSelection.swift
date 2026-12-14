@@ -14,24 +14,33 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
   private(set) var quote: ReaderQuote?
   private var generation = 0
   weak var view: WKWebView?
-  private var contentFrame: WKFrameInfo?
+  // The viewer may keep the previous, visible and preloaded versions alive.
+  // Cache their routes separately. A ready event never chooses the target.
+  private var frames: [(source: String, frame: WKFrameInfo)] = []
+  private var received = 0
+  private var applied = 0
+  private(set) var source = ""
 
   func install(in controller: WKUserContentController) {
     controller.add(self, contentWorld: Self.world, name: Self.channel)
-    controller.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentEnd,
+    controller.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentStart,
                                            forMainFrameOnly: false, in: Self.world))
   }
 
   func reset() {
     generation += 1
     quote = nil
-    contentFrame = nil
+    frames.removeAll()
+    source = ""
   }
 
   static let script = #"""
     (() => {
       if (window.parent !== window.top) return;
-      const send = value => window.webkit.messageHandlers.selection.postMessage(value);
+      // Capture the load URL before the runtime removes its fragment. The
+      // shell assigns a different fragment to every iframe load.
+      const source = window === window.top ? "" : location.href;
+      const send = value => window.webkit.messageHandlers.selection.postMessage({source, value});
       if (window !== window.top) send("ready");
       document.addEventListener("selectionchange", () => {
         const s = getSelection();
@@ -58,31 +67,51 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
   func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
     guard message.name == Self.channel, message.world == Self.world,
           let web = message.webView, web === view, let url = web.url else { return }
+    guard let envelope = message.body as? [String: Any], envelope.count == 2,
+          let source = envelope["source"] as? String, let value = envelope["value"] else { return }
     let frame = message.frameInfo
     if let page {
       guard page.allows(url, mainFrame: true), url.query == "embed=ios",
             let frameURL = frame.request.url, page.allows(frameURL, mainFrame: frame.isMainFrame) else { return }
+      if frame.isMainFrame {
+        guard source.isEmpty else { return }
+      } else {
+        guard let load = URL(string: source), page.allows(load, mainFrame: false),
+              load.absoluteString.split(separator: "#").first == frameURL.absoluteString.split(separator: "#").first
+        else { return }
+        if value as? String == "ready" {
+          frames.removeAll { $0.source == source }
+          frames.insert((source, frame), at: 0)
+          if frames.count > 3 { frames.removeLast() }
+          return
+        }
+      }
     } else {
-      guard demoVersion != nil, frame.isMainFrame, url.scheme == "about" else { return }
+      guard demoVersion != nil, source.isEmpty, frame.isMainFrame, url.scheme == "about" else { return }
     }
-    if !frame.isMainFrame { contentFrame = frame }
-    if message.body as? String == "ready" { return }
-    generation += 1
-    let current = generation
-    quote = nil
-    guard let fields = message.body as? [String: String], fields.count == 3 else { return }
+    let fields = value as? [String: String]
+    guard value as? String == "clear" || fields?.count == 3 else { return }
     if let demoVersion {
-      quote = Self.decode(fields, version: demoVersion)
+      quote = fields.flatMap { Self.decode($0, version: demoVersion) }
       return
     }
-    // Never trust a version supplied by a content frame. Read the visible
-    // dashboard layer, including after a live version swap.
-    let source = frame.isMainFrame ? Self.versionScript : Self.focusedFrameVersion
-    web.evaluateJavaScript(source, in: nil, in: Self.world) { [weak self] result in
-      guard let self, self.generation == current, case .success(let value) = result,
-            let version = value as? Int else { return }
-      self.quote = Self.decode(fields, version: version)
+    received += 1
+    let sequence = received
+    let current = generation
+    web.evaluateJavaScript(Self.layerScript, in: nil, in: Self.world) { [weak self] result in
+      guard let self, self.generation == current, case .success(let layer) = result else { return }
+      self.apply(fields, from: source, sequence: sequence, layer: layer)
     }
+  }
+
+  // Reject an inactive sender before advancing the sequence. A later clear
+  // from a leaving frame must not invalidate an in-flight visible selection.
+  func apply(_ fields: [String: String]?, from sender: String, sequence: Int, layer: Any?) {
+    guard sequence > applied, let layer = layer as? [String: Any],
+          layer["source"] as? String == sender, let version = layer["version"] as? Int, version > 0 else { return }
+    applied = sequence
+    source = sender
+    quote = fields.flatMap { Self.decode($0, version: version) }
   }
 
   static func decode(_ fields: [String: String], version: Int) -> ReaderQuote? {
@@ -91,21 +120,32 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
     return ReaderQuote(exact: exact, prefix: prefix, suffix: suffix, version: version)
   }
 
-  // A preloaded or outgoing iframe must never borrow the visible version.
-  static let focusedFrameVersion = """
-    Number(document.activeElement?.closest('.oa-vlayer:not([inert]) [data-oa-ios-version]')?.dataset.oaIosVersion)
+  // Read the version and its actual frame together in the trusted top world.
+  static let layerScript = """
+    (() => {
+      const body = document.querySelector('.oa-vlayer:not([inert]) [data-oa-ios-version]');
+      if (!body) return null;
+      const iframe = body.querySelector('iframe.oa-vframe:not([hidden])');
+      return {version: Number(body.dataset.oaIosVersion), source: iframe?.src ?? ""};
+    })()
     """
 
-  static let versionScript = """
-    Number(document.querySelector('.oa-vlayer:not([inert]) [data-oa-ios-version]')?.dataset.oaIosVersion)
-    """
+  private func visibleSource(_ view: WKWebView, version: Int) async -> String? {
+    if let demoVersion { return demoVersion == version ? "" : nil }
+    guard let layer = try? await view.evaluateJavaScript(Self.layerScript, in: nil, contentWorld: Self.world)
+            as? [String: Any], layer["version"] as? Int == version else { return nil }
+    return layer["source"] as? String
+  }
+
+  func choose(_ quote: ReaderQuote, from source: String, voice: Bool) async {
+    guard let view, await visibleSource(view, version: quote.version) == source else { return }
+    onSelect?(quote, voice)
+  }
 
   func reveal(_ quote: ReaderQuote) async -> Bool {
-    guard let view else { return false }
-    if demoVersion != quote.version {
-      guard let version = try? await view.evaluateJavaScript(Self.versionScript, in: nil, contentWorld: Self.world) as? Int,
-            version == quote.version else { return false }
-    }
+    guard let view, let active = await visibleSource(view, version: quote.version) else { return false }
+    let contentFrame = frames.first(where: { $0.source == active })?.frame
+    guard active.isEmpty || contentFrame != nil else { return false }
     // Only jump to a unique match in the same version. Never interpolate a
     // comment into script source or expose its text to the page world.
     let found = try? await view.callAsyncJavaScript(#"""
@@ -117,7 +157,9 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
       let offset = pos + prefix.length;
       while (w.nextNode()) {
         if (offset < w.currentNode.length) {
-          w.currentNode.parentElement.scrollIntoView({block:"center"}); return true;
+          const element = w.currentNode.parentElement;
+          element?.scrollIntoView({block:"center"});
+          return !!element;
         }
         offset -= w.currentNode.length;
       }
@@ -134,8 +176,11 @@ final class ReaderWebView: WKWebView {
   override func buildMenu(with builder: any UIMenuBuilder) {
     super.buildMenu(with: builder)
     guard let bridge = selectionBridge, let quote = bridge.quote else { return }
+    let source = bridge.source
     let actions = ["Comment", "Voice"].map { title in
-      UIAction(title: title) { [weak bridge] _ in bridge?.onSelect?(quote, title == "Voice") }
+      UIAction(title: title) { [weak bridge] _ in
+        Task { await bridge?.choose(quote, from: source, voice: title == "Voice") }
+      }
     }
     builder.insertSibling(UIMenu(options: .displayInline, children: actions), afterMenu: .standardEdit)
   }

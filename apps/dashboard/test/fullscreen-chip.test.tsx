@@ -16,15 +16,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeQueryClient } from "../src/api/queryClient";
 import { RedirectProvider } from "../src/auth/redirect";
 import { createAppRouter } from "../src/router";
+import type { BridgeOptions } from "../src/viewer/bridge";
 import { installHarness, server } from "./harness";
 
+const options: BridgeOptions[] = [];
+const setMode = vi.fn();
+const setComments = vi.fn();
 vi.mock("../src/viewer/bridge", () => ({
-  createBridge: () => ({
-    dispose: () => {},
-    requestThumbnail: () => {},
-    setTheme: () => {},
-    setArtifact: () => {},
-  }),
+  createBridge: (o: BridgeOptions) => {
+    options.push(o);
+    return {
+      setCommentsMode: setMode,
+      setComments,
+
+      dispose: () => {},
+      requestThumbnail: () => {},
+      setTheme: () => {},
+      setArtifact: () => {},
+    };
+  },
 }));
 
 installHarness();
@@ -52,6 +62,9 @@ const mount = (path: string) => {
 const chip = (name = TOP) => screen.findByRole("link", { name });
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 beforeEach(() => {
+  options.length = 0;
+  setMode.mockClear();
+  setComments.mockClear();
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout"],
   });
@@ -84,6 +97,59 @@ describe("full-screen controls, top level", () => {
       );
       expect(!!document.querySelector(".oa-fsbar")).toBe(visible);
       expect(!!document.querySelector("[data-oa-ios-version]")).toBe(!visible);
+    },
+  );
+
+  it.each(["html", "image"])(
+    "native iOS disables frame comments and ignores web comment events on %s",
+    async (format) => {
+      const reads = vi.fn();
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            flags: { ...DEFAULT_RUNTIME_FLAGS, "mobile.native_comments": true },
+          }),
+        ),
+        http.get(`*${R.artifact(OWNED)}`, () =>
+          HttpResponse.json({
+            ...fixtures.artifacts.find((a) => a.id === OWNED),
+            format,
+          }),
+        ),
+        http.get(`*${R.versions(OWNED)}`, () =>
+          HttpResponse.json([
+            {
+              ...fixtures.versions[OWNED]?.[0],
+              format,
+              contentHash: "a".repeat(64),
+            },
+          ]),
+        ),
+        http.get(`*${R.comments(OWNED)}`, () => {
+          reads();
+          return HttpResponse.json({ threads: [], open: 0, truncated: false });
+        }),
+      );
+      mount(`${FULL}?embed=ios`);
+      await waitFor(() => expect(options.length).toBeGreaterThan(0));
+      const bridge = options.at(-1);
+      await act(async () => bridge?.onHello?.());
+      await act(async () => {
+        bridge?.onCommentSelection?.(true, 20);
+        bridge?.onCommentSelect?.({
+          kind: "text",
+          exact: "selected",
+          prefix: "",
+          suffix: "",
+        });
+        bridge?.onCommentOpen?.("thread");
+      });
+      expect(setMode).toHaveBeenLastCalledWith("off");
+      expect(setComments).not.toHaveBeenCalled();
+      expect(reads).not.toHaveBeenCalled();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText(/where you want to comment/)).toBeNull();
     },
   );
 

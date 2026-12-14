@@ -568,6 +568,7 @@ public final class ReaderModel {
     guard !sending else { return false }
     sending = true
     defer { sending = false }
+    actionError = nil
     do {
       try await data.answerAsk(
         artifactId: artifactId, threadId: card.threadId, commentId: card.comment.id, optionId: optionId
@@ -575,7 +576,7 @@ public final class ReaderModel {
       await loadComments()
       return true
     } catch {
-      commentsState = .failed(InboxModel.message(for: error))
+      actionError = InboxModel.message(for: error)
       return false
     }
   }

@@ -270,10 +270,7 @@ struct NativeVoiceComposer: View {
     VStack(alignment: .leading, spacing: 12) {
       MentionList(session: session, query: session.draft.query ?? "", quick: true) { target in
         if dictation.state.isListening {
-          guard !dictation.state.text.contains(target.token) else { return }
-          session.draft.selection = NSRange(location: 0, length: 0)
-          session.draft.insert(target)
-          dictation.state.mention(String(target.token.dropFirst()))
+          dictation.state.mention(target, in: &session.draft)
         } else {
           session.draft.insert(target)
         }

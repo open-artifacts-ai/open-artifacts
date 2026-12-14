@@ -226,7 +226,9 @@ struct CommentsSheet: View {
   }
 
   @ViewBuilder private var commentsTab: some View {
-    if case .failed(let message) = model.commentsState {
+    if let message = model.actionError {
+      Text(message).oaText(13).foregroundStyle(OA.danger).frame(maxWidth: .infinity, alignment: .leading)
+    } else if case .failed(let message) = model.commentsState {
       Text(message).oaText(13).foregroundStyle(OA.danger).frame(maxWidth: .infinity, alignment: .leading)
     }
     ForEach(model.openAsks) { card in

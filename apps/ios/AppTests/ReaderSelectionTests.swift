@@ -29,4 +29,40 @@ final class ReaderSelectionTests: XCTestCase {
     payload["action"] = "post"
     XCTAssertNil(ReaderSelection.decode(payload, version: 3))
   }
+
+  func testVisibleLayerOwnsSelectionsAndClears() async throws {
+    let web = ReaderWebView(frame: .zero, configuration: WKWebViewConfiguration())
+    let selection = ReaderSelection()
+    _ = try await web.evaluateJavaScript("""
+      document.body.innerHTML = ['leaving','visible','preload'].map((key,i) =>
+        '<div class="oa-vlayer" '+(i===1?'':'inert')+'><div data-oa-ios-version="'+(3+i)+'">'+
+        '<iframe class="oa-vframe" src="about:blank#'+key+'"></iframe></div></div>').join('');
+      """)
+    let layer = try await web.evaluateJavaScript(ReaderSelection.layerScript, in: nil, contentWorld: ReaderSelection.world)
+    let fields = ["exact":"retention","prefix":"Net ","suffix":" reached"]
+    selection.apply(nil, from: "about:blank#leaving", sequence: 4, layer: layer)
+    selection.apply(fields, from: "about:blank#visible", sequence: 2, layer: layer)
+    XCTAssertEqual(selection.quote?.version, 4)
+    selection.apply(nil, from: "about:blank#preload", sequence: 5, layer: layer)
+    selection.apply(nil, from: "", sequence: 6, layer: layer)
+    XCTAssertEqual(selection.quote?.exact, "retention")
+    selection.apply(nil, from: "about:blank#visible", sequence: 7, layer: layer)
+    selection.apply(fields, from: "about:blank#visible", sequence: 3, layer: layer)
+    XCTAssertNil(selection.quote)
+    _ = try await web.evaluateJavaScript("""
+      document.querySelectorAll('.oa-vlayer').forEach((el,i) => el.inert = i !== 2)
+      """)
+    let next = try await web.evaluateJavaScript(ReaderSelection.layerScript, in: nil, contentWorld: ReaderSelection.world)
+    selection.apply(fields, from: "about:blank#visible", sequence: 8, layer: next)
+    XCTAssertNil(selection.quote)
+    selection.apply(fields, from: "about:blank#preload", sequence: 9, layer: next)
+    XCTAssertEqual(selection.quote?.version, 5)
+  }
+
+  func testEditorGuardsNativeOffsets() {
+    let length = "👋".utf16.count
+    XCTAssertTrue(MentionEditor.fits(NSRange(location: 0, length: 2), length: length))
+    XCTAssertFalse(MentionEditor.fits(NSRange(location: NSNotFound, length: 1), length: length))
+    XCTAssertFalse(MentionEditor.fits(NSRange(location: 2, length: Int.max), length: length))
+  }
 }

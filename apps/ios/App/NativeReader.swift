@@ -380,7 +380,6 @@ struct NativeReader: View {
         guard let choice = session.choice else { return }
         Task {
           if await model.answer(card, optionId: choice) { session.sheet = .comments }
-          else { session.notice = "Answer not sent. Refresh the conversation and try again." }
         }
       }.buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
         .disabled(session.choice == nil)

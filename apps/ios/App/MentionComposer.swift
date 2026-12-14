@@ -148,6 +148,12 @@ struct MentionList: View {
       }
     }
     .task(id: "\(session.retry):\(query)") {
+      // .task(id:) cancels a superseded search. Opening @ and retrying an
+      // empty query should still show the directory immediately.
+      if !query.isEmpty {
+        do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+      }
+      guard !Task.isCancelled else { return }
       await session.loadDirectory(query)
       if !Task.isCancelled { displayedQuery = query }
     }
@@ -243,20 +249,28 @@ struct MentionEditor: UIViewRepresentable {
     guard text.markedTextRange == nil else { return }
     coordinator.updating = true
     defer { coordinator.updating = false }
-    if text.text != draft.text { text.text = draft.text }
+    if !text.text.utf16.elementsEqual(draft.text.utf16) { text.text = draft.text }
     let storage = text.textStorage
     let style: [NSAttributedString.Key: Any] = [.foregroundColor: UIColor(OA.text),
                                                .font: UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 16))]
     storage.setAttributes(style, range: NSRange(location: 0, length: storage.length))
-    for token in draft.tokens {
+    for token in draft.tokens where Self.fits(token.range, length: storage.length) {
       storage.addAttribute(.foregroundColor, value: UIColor(OA.accentFg), range: token.range)
     }
     text.typingAttributes = style
-    if text.selectedRange != draft.selection { text.selectedRange = draft.selection }
+    if text.selectedRange != draft.selection, Self.fits(draft.selection, length: storage.length) {
+      text.selectedRange = draft.selection
+    }
     if let focus, coordinator.focus != focus {
       coordinator.focus = focus
       Task { @MainActor [weak text] in text?.becomeFirstResponder() }
     }
+  }
+
+  // NSTextStorage and UITextView measure in UTF-16. Subtract only after
+  // checking the location, including NSNotFound during marked-text edits.
+  static func fits(_ range: NSRange, length: Int) -> Bool {
+    range.location >= 0 && range.location <= length && range.length >= 0 && range.length <= length - range.location
   }
 
   @MainActor
@@ -273,17 +287,21 @@ struct MentionEditor: UIViewRepresentable {
       if let pending, pending.text == view.text { draft = pending }
       pending = nil
       draft.update(view.text)
-      draft.selection = view.selectedRange
+      if MentionEditor.fits(view.selectedRange, length: draft.text.utf16.count) {
+        draft.selection = view.selectedRange
+      }
       parent.draft = draft
     }
 
     func textViewDidChangeSelection(_ view: UITextView) {
-      guard !updating, view.text == parent.draft.text else { return }
+      guard !updating, view.text.utf16.elementsEqual(parent.draft.text.utf16),
+            MentionEditor.fits(view.selectedRange, length: view.textStorage.length) else { return }
       parent.draft.selection = view.selectedRange
     }
 
     func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
       pending = nil
+      guard MentionEditor.fits(range, length: view.textStorage.length) else { return false }
       if text.isEmpty, range.length == 1,
          let token = parent.draft.tokens.first(where: { NSMaxRange($0.range) == NSMaxRange(range) }) {
         parent.draft.replace(token.range, with: "")

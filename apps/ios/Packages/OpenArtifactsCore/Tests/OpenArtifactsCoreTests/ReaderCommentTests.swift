@@ -144,4 +144,40 @@ struct ReaderCommentTests {
     #expect(await client.nativeCommentsEnabled())
     #expect(await client.nativeCommentsEnabled() == false)
   }
+
+  @Test func voiceMentionUsesIdentityAndCompleteTokens() {
+    var speech = DictationState()
+    speech.begin(base: "@Designer")
+    speech.permission(granted: true)
+    speech.partial("Check the chart")
+    let target = MentionTarget(name: "Design", key: "role:design")
+    var draft = CommentDraft()
+    speech.mention(target, in: &draft)
+    speech.mention(target, in: &draft)
+    #expect(speech.text == "@Design @Designer Check the chart")
+    speech.partial("Check the chart again")
+    draft.update(speech.text)
+    #expect(draft.recipients.map(\.id) == ["role:design"])
+    #expect(draft.tokens.count == 1)
+    speech.mention("Des")
+    #expect(speech.text.hasPrefix("@Des @Design "))
+  }
+
+  @MainActor @Test func failedAnswerKeepsLoadedComments() async throws {
+    let t = MockHTTPTransport()
+    let thread = CommentThread(id: "t", createdAt: "now", comments: [
+      Comment(id: "c", body: "", author: .init(kind: .agent, name: "Design"), createdAt: "now",
+              ask: .init(question: "Proceed?", options: [.init(id: "yes", label: "Yes")], role: "decide"))
+    ])
+    t.enqueue(.init(data: try JSONEncoder().encode(CommentList(threads: [thread], open: 1))))
+    t.enqueue(.init(json: ["error":"forbidden"], statusCode: 403))
+    let reader = ReaderModel(artifactId: "a", title: "Test", version: 1, source: try await api.client(t))
+    await reader.loadComments()
+    let card = try #require(reader.openAsks.first)
+    let answered = await reader.answer(card, optionId: "yes")
+    #expect(!answered)
+    #expect(reader.commentsState == .loaded)
+    #expect(reader.actionError != nil)
+    #expect(reader.openAsks == [card])
+  }
 }
