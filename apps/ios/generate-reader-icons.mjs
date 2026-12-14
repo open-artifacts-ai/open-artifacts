@@ -54,7 +54,7 @@ const height = Math.ceil(tiles.length / 8) * 24;
 const base = new URL("App/", import.meta.url);
 writeFileSync(
   new URL("Assets.xcassets/ReaderGlyphs.imageset/glyphs.svg", base),
-  `<svg xmlns="http://www.w3.org/2000/svg" width="192" height="${height}" viewBox="0 0 192 ${height}">\n${tiles.join("\n")}\n</svg>\n`,
+  `<svg xmlns="http://www.w3.org/2000/svg" width="192" height="${height}" viewBox="0 0 192 ${height}">\n<title>Workspace animal and agent icons</title>\n${tiles.join("\n")}\n</svg>\n`,
 );
 writeFileSync(
   new URL("ReaderGlyphs.swift", base),
