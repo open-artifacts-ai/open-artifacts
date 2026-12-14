@@ -2914,11 +2914,6 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     const repairPath = (file: string) => join(alias, relative(homeDir, file));
     chmodSync(code, 0);
     const outDir = join(userDataDir, "main");
-    mkdirSync(join(userDataDir, "preload"));
-    copyFileSync(
-      join(DESKTOP_ROOT, "dist/preload/workspace.cjs"),
-      join(userDataDir, "preload/workspace.cjs"),
-    );
     await build({
       root: DESKTOP_ROOT,
       configFile: false,
@@ -2934,6 +2929,11 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         },
       },
     });
+    // The workspace adapter is bundled beside main, and Vite clears outDir.
+    copyFileSync(
+      join(DESKTOP_ROOT, "dist/main/workspace.js"),
+      join(outDir, "workspace.js"),
+    );
     const launch = () =>
       launchDesktopForTest({
         homeOrigin: mock.origin,
