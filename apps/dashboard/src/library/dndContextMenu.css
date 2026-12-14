@@ -100,7 +100,7 @@ li[data-folder-chip].oa-dnd-chip-invalid {
   border: 1px solid var(--oa-border);
 }
 
-/* Left-rail FolderTree & SpaceSwitcher drop states */
+/* Left-rail FolderTree drop states */
 .oa-dnd-tree-row {
   outline: 1.5px solid transparent;
   outline-offset: -1.5px;

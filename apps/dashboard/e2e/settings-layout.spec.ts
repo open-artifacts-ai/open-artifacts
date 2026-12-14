@@ -1,7 +1,9 @@
 // Settings tab strip order on a hosted instance.
 import { expect, test } from "@playwright/test";
 
-test("hosted: the Spaces tab sits after Members", async ({ page }) => {
+test("hosted: Account and Workspace group the active sections without Spaces", async ({
+  page,
+}) => {
   await page.goto("/settings/profile?hosted=1");
   const nav = page.getByRole("navigation", { name: "Settings sections" });
   const groups = page.getByRole("navigation", { name: "Settings groups" });
@@ -12,13 +14,9 @@ test("hosted: the Spaces tab sits after Members", async ({ page }) => {
     "Connections",
   ]);
   await groups.getByRole("link", { name: "Workspace" }).click();
-  await expect(nav.getByRole("link", { name: "Spaces" })).toHaveAttribute(
-    "href",
-    "/settings/spaces",
-  );
+  await expect(nav.getByRole("link", { name: "Spaces" })).toHaveCount(0);
   await expect(nav.getByRole("link")).toHaveText([
     "Members",
-    "Spaces",
     "Directory",
     "Instance",
     "Plan and billing",

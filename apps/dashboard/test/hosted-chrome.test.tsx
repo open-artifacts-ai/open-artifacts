@@ -242,8 +242,16 @@ it("the dot sits on Settings and the Directory tab while unhealthy", async () =>
   ).toHaveAttribute("href", "/settings/directory");
 });
 
+// The hosted fixture includes a departed member with artifacts, which lights
+// Settings independently of directory sync. Keep only the sync signal here.
+const noDepartures = http.get(`*${R.members}`, ({ request }) => {
+  if (new URL(request.url).searchParams.get("status") === "suspended,removed")
+    return HttpResponse.json([]);
+});
+
 it("all holds snoozed: the row is listed but heldSweeps 0 keeps the dot off", async () => {
   mountHosted("/settings/directory", true, dir({ heldSweeps: 0 }), [
+    noDepartures,
     http.get("*/api/v1/directory", () =>
       HttpResponse.json({
         mode: "google",
@@ -286,7 +294,7 @@ it("all holds snoozed: the row is listed but heldSweeps 0 keeps the dot off", as
 });
 
 it("a held sweep lights the dot but never raises the banner", async () => {
-  mountHosted("/settings/profile"); // healthy; the mock holds gSales03
+  mountHosted("/settings/profile", true, undefined, [noDepartures]); // healthy; the mock holds gSales03
   expect(
     await screen.findByRole("link", { name: "Settings, needs attention" }),
   ).toBeVisible();
@@ -295,7 +303,9 @@ it("a held sweep lights the dot but never raises the banner", async () => {
 });
 
 it("healthy with nothing held: no banner, no dot", async () => {
-  mountHosted("/settings/members", true, dir({ heldSweeps: 0 }));
+  mountHosted("/settings/members", true, dir({ heldSweeps: 0 }), [
+    noDepartures,
+  ]);
   const tabs = await screen.findByRole("navigation", {
     name: "Settings sections",
   });

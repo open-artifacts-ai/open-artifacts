@@ -18,7 +18,6 @@ import { useNoAgentsPage } from "./AgentSetupCard";
 import { DesktopSlot } from "./DesktopSlot";
 import { useDeparted } from "./departed";
 import { ReturnToWorkspace } from "./SettingsReturn";
-import { canAdminSpaces } from "./spaces/access";
 import { MEASURE } from "./ui";
 import "./experimental.css";
 
@@ -36,8 +35,6 @@ const TABS: {
   directory?: true;
   /** Hosted only: the instance reports a billing plan. */
   plan?: true;
-  /** Hosted spaces admin: org admins, and members who manage a space. */
-  spaces?: true;
   /** #1293: canUseBus, or revoke-only with a machine left (#1447). */
   bus?: true;
   /** #3533: canUseBus only; the page reads the bus, so revoke-only has nothing to show. */
@@ -72,12 +69,6 @@ const TABS: {
     label: "Login",
     roles: ["owner", "admin"],
     login: true,
-  },
-  {
-    to: "/settings/spaces",
-    label: "Spaces",
-    roles: ["owner", "admin", "member"],
-    spaces: true,
   },
   {
     to: "/settings/directory",
@@ -187,7 +178,6 @@ export function SettingsLayout({
       (!t.directory || (directory && shownDirectoryMode(me) !== "off")) &&
       // A hosted install with no billing answer still shows the tab: Plan says paid plans open soon (#2326).
       (!t.plan || me?.instance.billing || me?.instance.hosted) &&
-      (!t.spaces || canAdminSpaces(me)) &&
       (!t.bus || machines === "full" || machines === "revoke") &&
       (!t.agents || (machines === "full" && !agentsConsolidated)) &&
       (!t.login || login) &&

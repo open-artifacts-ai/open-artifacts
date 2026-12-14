@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import {
   chmodSync,
@@ -728,25 +728,108 @@ function linkNotice(app: ElectronApplication) {
   return app.evaluate(() => (globalThis as { linkNotice?: string }).linkNotice);
 }
 
-async function routeTestWorkspace(app: ElectronApplication, origin: string) {
+async function routeTestWorkspace(
+  app: ElectronApplication,
+  origin: string,
+  workspace = "https://workspace.test",
+) {
   // The form accepts HTTPS domains only. Route the test workspace to our
   // loopback server without changing the app's address or IPC validation.
-  await app.evaluate(({ shell, session }, origin) => {
-    const request = globalThis.fetch;
-    const local = (url: string) =>
-      url.replace("https://workspace.test", origin);
-    shell.openExternal = async (url: string) => {
-      await request(local(url));
-    };
-    globalThis.fetch = (input, init) =>
-      request(typeof input === "string" ? local(input) : input, init);
-    session
-      .fromPartition("persist:oa-servers")
-      .protocol.handle("https", (req: Request) => request(local(req.url)));
-  }, origin);
+  await app.evaluate(
+    ({ shell, session }, { origin, workspace }) => {
+      const request = globalThis.fetch;
+      const local = (url: string) => url.replace(workspace, origin);
+      shell.openExternal = async (url: string) => {
+        await request(local(url));
+      };
+      globalThis.fetch = (input, init) =>
+        request(typeof input === "string" ? local(input) : input, init);
+      session
+        .fromPartition("persist:oa-servers")
+        .protocol.handle("https", (req: Request) => request(local(req.url)));
+    },
+    { origin, workspace },
+  );
 }
 
 test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () => {
+  test("Create workspace returns via the active deep link directly to AI setup", async () => {
+    const mock = await startMockServer({ secureCookie: true });
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-first-run-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const win = await getChromeWindow(app);
+      await routeTestWorkspace(
+        app,
+        mock.origin,
+        "https://acme.open-artifacts.app",
+      );
+      await app.evaluate(({ shell }) => {
+        shell.openExternal = async (url: string) => {
+          (globalThis as { signup?: string }).signup = url;
+        };
+      });
+      const create = win.getByRole("button", { name: "Create workspace" });
+      const palette = () =>
+        create.evaluate((button) => {
+          const style = getComputedStyle(button);
+          return [style.backgroundColor, style.color, style.borderColor];
+        });
+      for (const colorScheme of ["light", "dark"] as const) {
+        await win.emulateMedia({ colorScheme });
+        await expect(win.locator(".oa-win")).toHaveAttribute(
+          "data-theme",
+          colorScheme,
+        );
+        await win.mouse.move(0, 0);
+        const before = await palette();
+        await create.hover();
+        expect(await palette()).toEqual(before);
+      }
+      await create.click();
+      await expect(win.getByText("Finish setup in your browser")).toBeVisible();
+      const launch = () =>
+        app.evaluate(() => (globalThis as { signup?: string }).signup);
+      await expect
+        .poll(launch)
+        .toContain("https://signup.open-artifacts.app/#desktop=");
+      const first = await launch();
+      await win.getByText("Cancel", { exact: true }).click();
+      await expect(win.getByText("Setup paused")).toBeVisible();
+      await win.getByText("Try again").click();
+      await expect.poll(launch).not.toEqual(first);
+      const nonce =
+        new URL((await launch()) ?? "").hash
+          .slice("#desktop=".length)
+          .split(".")[0] ?? "";
+      const mac = createHmac("sha256", nonce)
+        .update("acme")
+        .digest("base64url");
+      const link = `open-artifacts://auth/callback?code=mock_e2e_auth_code&state=${mac}.acme`;
+      await app.evaluate(
+        ({ app }, link) =>
+          app.emit("second-instance", {}, ["OpenArtifacts", link], "", {}),
+        link,
+      );
+      await expect(
+        win.getByText(/Connect your AI apps|No desktop AI apps found/).first(),
+      ).toBeVisible();
+      expect(await win.evaluate(() => window.oaDesktop?.auth.status())).toEqual(
+        {
+          signedIn: true,
+          instanceOrigin: "https://acme.open-artifacts.app",
+        },
+      );
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("1. boots real Electron with app://desktop strict CSP and hardened sandboxed preload", async () => {
     const mock = await startMockServer();
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-boot-"));
@@ -758,7 +841,8 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       });
       const win = await getChromeWindow(app);
 
-      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
+      await expect(win.getByText("Welcome to Open Artifacts")).toBeVisible();
+      await win.getByText("Sign in", { exact: true }).click();
       expect(win.url()).toMatch(/^app:\/\/desktop\//);
 
       // Window chrome: the title bar drags the frameless window while its
@@ -865,7 +949,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           instanceOrigin: mock.origin,
         },
       );
-      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
+      await expect(win.getByText("Welcome to Open Artifacts")).toBeVisible();
       const home = (instance: ElectronApplication) =>
         instance.evaluate(({ BrowserWindow }) => {
           const child = BrowserWindow.getAllWindows()[0]?.contentView
@@ -1575,7 +1659,8 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     try {
       const win = await getChromeWindow(app);
       await routeTestWorkspace(app, mock.origin);
-      await win.getByLabel(/Workspace address/).fill("workspace.test");
+      await win.getByText("Sign in", { exact: true }).click();
+      await win.getByLabel("Workspace name or website").fill("workspace.test");
       expect(await visibleWorkspaceUrls(app)).toEqual([]);
       await win.getByRole("button", { name: "Continue in browser" }).click();
       await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
@@ -1625,7 +1710,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     });
     try {
       const win = await getChromeWindow(app);
-      await expect(win.getByLabel(/Workspace address/)).toBeVisible();
+      await expect(win.getByText("Welcome to Open Artifacts")).toBeVisible();
       await captureLinkNotice(app);
       await deliverLink(app, "open-url", `${mock.origin}/settings`);
       expect(await linkNotice(app)).toBe("");
@@ -2636,7 +2721,8 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await routeTestWorkspace(app, mock.origin);
 
       const shortcut = process.platform === "darwin" ? "Meta+k" : "Control+k";
-      await win.getByLabel(/Workspace address/).fill("workspace.test");
+      await win.getByText("Sign in", { exact: true }).click();
+      await win.getByLabel("Workspace name or website").fill("workspace.test");
       await win.keyboard.press(shortcut);
       await win.getByRole("button", { name: "Continue in browser" }).click();
       await expect(
@@ -3603,7 +3689,7 @@ if (packagedExe) {
         version: resolveDesktopVersion(),
       });
       const win = await getChromeWindow(app);
-      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
+      await expect(win.getByText("Welcome to Open Artifacts")).toBeVisible();
       const status = (await win.evaluate(() =>
         window.oaDesktop?.app.status(),
       )) as { busStatus: { pid: number; state: string; restarts: number } };
@@ -3737,7 +3823,7 @@ test("A4 Settings keeps the current session on Back, signs out and clears every 
       win.getByRole("heading", { name: "Settings", exact: true }),
     ).toBeVisible();
     await win.getByText("Sign out", { exact: true }).click();
-    await expect(win.getByLabel(/Workspace address/)).toBeVisible();
+    await expect(win.getByText("Welcome to Open Artifacts")).toBeVisible();
     await expect.poll(() => mock.revoked.length).toBe(1);
     expect(
       await win.evaluate(() => window.oaDesktop?.tabs.list()),

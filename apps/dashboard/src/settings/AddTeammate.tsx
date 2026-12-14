@@ -179,13 +179,13 @@ export function AddTeammate({
           <ScopeCard
             on={scope === "space"}
             onPick={() => setScope("space")}
-            title="One space"
+            title="One shared folder"
           >
             {scope === "space" && (
               <OptionSelect
-                label="Space"
+                label="Shared folder"
                 value={spaceId || null}
-                placeholder="Pick a space"
+                placeholder="Pick a shared folder"
                 options={[...withSpace, ...spaceItems].map((x) => ({
                   value: x.id,
                   label: x.name,

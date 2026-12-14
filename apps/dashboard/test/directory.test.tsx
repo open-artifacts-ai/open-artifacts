@@ -168,7 +168,7 @@ it.each([
   pinClock();
   mountState("frozen", iso);
   expect(seen(await status())).toContain(
-    `Space memberships were kept as of ${text} and are managed manually.`,
+    `Shared folder memberships were kept as of ${text} and are managed manually.`,
   );
 });
 
@@ -332,7 +332,7 @@ it("not connected yet (Business): the owner connects through a full-page link", 
     "Not connected",
   );
   expect(s).toHaveTextContent(
-    "Connect your Google Workspace so space access follows your Google groups.",
+    "Connect your Google Workspace so shared folder access follows your Google groups.",
   );
   expect(s).toHaveTextContent(
     "Read-only access to your users, groups, domains and admin activity log. We never change anything in Google.",
@@ -369,7 +369,7 @@ it("frozen: kept memberships, no Sync now, no Disconnect", async () => {
     "Frozen",
   );
   expect(s).toHaveTextContent(
-    /Space memberships were kept as of .+ and are managed manually\./,
+    /Shared folder memberships were kept as of .+ and are managed manually\./,
   );
   expect(screen.queryByRole("button", { name: "Sync now" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Disconnect" })).toBeNull();
@@ -711,7 +711,7 @@ it("the owner applies a held sweep", async () => {
   const d = screen.getByRole("alertdialog");
   expect(d).toHaveTextContent("Remove 4 people from Sales?");
   expect(d).toHaveTextContent(
-    "Google lists sales@example.com as empty. Applying this takes away what Sales gives them in spaces, within a minute. Their artifacts stay where they are.",
+    "Google lists sales@example.com as empty. Applying this takes away what Sales gives them in shared folders, within a minute. Their artifacts stay where they are.",
   );
   expect(d).toHaveTextContent(
     "If this looks wrong, fix the group in Google Admin and leave it waiting.",
@@ -829,7 +829,7 @@ it("Lift asks first, then DELETEs", async () => {
   const d = screen.getByRole("alertdialog");
   expect(d).toHaveTextContent("Lift the Contractors restriction?");
   expect(d).toHaveTextContent(
-    "1 person gets back the roles their spaces and groups give them. Anyone restricted manually stays restricted.",
+    "1 person gets back the roles their shared folders and groups give them. Anyone restricted manually stays restricted.",
   );
   fireEvent.click(within(d).getByRole("button", { name: "Lift restriction" }));
   await waitFor(() =>

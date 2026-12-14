@@ -98,7 +98,6 @@ import { DesktopScope, SettingsReturn } from "../settings/SettingsReturn";
 import { MEASURE } from "../settings/ui";
 import { useIncoming } from "../sharing/useIncoming";
 import { useUploadSpace } from "../spaces/SpacePicker";
-import { SpaceSwitcher } from "../spaces/SpaceSwitcher";
 import { useCurrentSpace } from "../spaces/useCurrentSpace";
 import { filterIgnored } from "../upload/collect";
 import { convertHeicPhotos } from "../upload/heic";
@@ -114,7 +113,6 @@ import {
 import { DisplayNamePrompt } from "./DisplayNamePrompt";
 import { GuestSharesBanner } from "./GuestSharesBanner";
 import { PlanBanner } from "./PlanBanner";
-import { PlanChip } from "./PlanChip";
 import { QuotaBanner } from "./QuotaBanner";
 import { SyncBanner, SyncDot, syncDot } from "./SyncBanner";
 import { useNavigationShortcuts } from "./shortcuts";
@@ -291,6 +289,8 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
   const bannerMeasure =
     desktopScope || /^\/settings(\/|$)/i.test(path) ? MEASURE : "";
   const { setOpenMobile } = useSidebar();
+  // The sidebar and mobile trigger share one set of transfer summary requests.
+  const hasDeparted = useDeparted(me).people.length > 0;
   const { space: currentSpace } = useCurrentSpace();
   const { spaces, personalSpaceId, cap } = useHosted();
   const uploadSpace = useUploadSpace(currentSpace?.id);
@@ -413,6 +413,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
       </a>
       <Sidebar
         me={me}
+        hasDeparted={hasDeparted}
         path={desktopScope ? "/settings/desktop" : path}
         canCreate={canCreate}
         canCreateArtifacts={canCreateArtifacts}
@@ -432,7 +433,7 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
       header. Below 768px it is full-bleed and the page scrolls. */}
       <div className="relative flex w-full min-w-0 flex-1 flex-col bg-[var(--oa-bg)] md:m-[var(--oa-space-2)] md:ml-0 md:h-[calc(100svh-2*var(--oa-space-2))] md:rounded-[var(--oa-radius-lg)] md:border md:border-[var(--oa-border)] md:peer-data-[state=collapsed]:ml-[var(--oa-space-2)]">
         <header className="sticky top-0 z-[5] flex h-12 flex-none items-center gap-[10px] border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-bg)] px-[var(--oa-space-5)] max-md:px-[var(--oa-space-3)] md:static md:rounded-t-[calc(var(--oa-radius-lg)-1px)]">
-          <MenuTrigger me={me} />
+          <MenuTrigger me={me} hasDeparted={hasDeparted} />
           <TopBar me={me} />
         </header>
         {/* Focusable (not tabbable) so the keyboard can scroll it. Positioned
@@ -521,15 +522,20 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
 /** Opens/collapses the sidebar. On phones, an update (Design's A) puts a dot
     on it; so does anything that lights Settings: sync trouble (D13 B) or
     departed people with artifacts to transfer. */
-function MenuTrigger({ me }: { me: Me | null }) {
+function MenuTrigger({
+  me,
+  hasDeparted,
+}: {
+  me: Me | null;
+  hasDeparted: boolean;
+}) {
   const { isMobile } = useSidebar();
   const update = instanceUpdate(me);
   const sync = syncDot(me);
-  const departed = useDeparted(me).people.length > 0;
   const dot = isMobile && shouldNudge(update);
   // A sync tone wins; departed people alone get the accent.
   const settingsTone =
-    isMobile && !dot ? (sync ?? (departed ? "accent" : null)) : null;
+    isMobile && !dot ? (sync ?? (hasDeparted ? "accent" : null)) : null;
   return (
     <span className="relative inline-flex">
       {/* Settings' dot keeps the trigger's name and describes it instead:
@@ -800,6 +806,7 @@ function Link({
 
 function Sidebar({
   me,
+  hasDeparted,
   path,
   canCreate,
   canCreateArtifacts,
@@ -813,6 +820,7 @@ function Sidebar({
   onOpenMobileCreate,
 }: {
   me: Me | null;
+  hasDeparted: boolean;
   path: string;
   canCreate: boolean;
   canCreateArtifacts: boolean;
@@ -832,17 +840,19 @@ function Sidebar({
   const home = guest ? "/shared" : "/";
   const { count: pendingShares } = useIncoming(me, "sidebar");
   const { space } = useSearch({ strict: false }) as { space?: string };
-  const inSpace = Boolean(space) && hasFeature(me, "spaces");
+  const sharedRoots = new Map(
+    (hasFeature(me, "spaces") && !guest ? (me?.spaces ?? []) : [])
+      .filter((s) => s.kind === "shared" && s.id !== me?.personalSpaceId)
+      .map((s) => [s.id, s]),
+  );
+  const inSpace =
+    space &&
+    sharedRoots.has(space) &&
+    ["/", "/mine", "/shared", "/team"].includes(path);
   const update = instanceUpdate(me);
-  // Departed people with artifacts to transfer (org admins, every install).
-  const departed = useDeparted(me).people;
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
   const { bridge: desktop, sync: localSync } = useDesktopWorkspace();
-  const personalTree = foldersEnabled && !hasFeature(me, "spaces");
-  // SpaceSwitcher already owns the personal tree on hosted workspaces.
-  const spaceTree =
-    foldersEnabled && hasFeature(me, "spaces") && me?.personalSpaceId;
   const { isMobile, setOpenMobile } = useSidebar();
   const memoryEnabled = useFlag("memory.enabled");
   const memoryPending = useMemoryPendingCount(memoryEnabled);
@@ -896,7 +906,7 @@ function Sidebar({
                   <>
                     <Link
                       to="/"
-                      // While a space is open, its Spaces link is current instead.
+                      // The open shared root has its own current link.
                       active={
                         (path === "/" ||
                           path === "/mine" ||
@@ -910,7 +920,7 @@ function Sidebar({
                       countLabel="pending cross-instance shares"
                       countTone="warning"
                       rootDropSpaceId={
-                        foldersEnabled && me && !hasFeature(me, "spaces")
+                        foldersEnabled && me
                           ? (me.personalSpaceId ?? me.user.id)
                           : undefined
                       }
@@ -992,25 +1002,45 @@ function Sidebar({
             </SidebarGroupContent>
           </SidebarGroup>
         </nav>
-        <SpaceSwitcher path={path} />
-        {me &&
-          !guest &&
-          (personalTree || (desktop && localSync && !spaceTree)) && (
-            <nav aria-label="My Artifacts">
-              <SidebarGroup>
-                <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
-                <SidebarGroupContent>
-                  {personalTree && (
-                    <FolderTree
-                      activeFolderId={activeFolderId}
-                      ancestorIds={ancestorIds}
-                    />
-                  )}
-                  <DesktopSidebar />
-                </SidebarGroupContent>
-              </SidebarGroup>
-            </nav>
-          )}
+        {me && !guest && (foldersEnabled || (desktop && localSync)) && (
+          <nav aria-label="My Artifacts">
+            <SidebarGroup>
+              <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
+              <SidebarGroupContent>
+                {foldersEnabled && (
+                  <FolderTree
+                    activeFolderId={activeFolderId}
+                    ancestorIds={ancestorIds}
+                  />
+                )}
+                <DesktopSidebar />
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </nav>
+        )}
+        {sharedRoots.size > 0 && (
+          <nav aria-label="Shared folders">
+            <SidebarGroup>
+              <SidebarGroupLabel>Shared folders</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <ul className="oa-ft-list" data-folder-tree="shared">
+                  {Array.from(sharedRoots.values())
+                    .sort((a, b) => a.name.localeCompare(b.name))
+                    .map((root) => (
+                      <FolderTree
+                        key={root.id}
+                        root={root}
+                        activeRoot={Boolean(inSpace && root.id === space)}
+                        inActivePath={activeFolder?.spaceId === root.id}
+                        activeFolderId={activeFolderId}
+                        ancestorIds={ancestorIds}
+                      />
+                    ))}
+                </ul>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          </nav>
+        )}
         {me && !guest && (
           <>
             <SidebarSeparator className="mx-2 my-1" />
@@ -1032,19 +1062,19 @@ function Sidebar({
                     />
                     <Link
                       to={
-                        sync || departed.length
+                        sync || hasDeparted
                           ? "/settings/members"
                           : "/settings/profile"
                       }
                       open={
-                        sync || departed.length
+                        sync || hasDeparted
                           ? undefined
                           : desktop?.openDesktopSettings
                       }
                       active={path.startsWith("/settings")}
                       icon={I.gear}
                       label="Settings"
-                      attention={sync ?? departed.length > 0}
+                      attention={sync ?? hasDeparted}
                     />
                   </SidebarMenu>
                 </SidebarGroupContent>
@@ -1080,7 +1110,6 @@ function TopBar({ me }: { me: Me | null }) {
           alignItems: "center",
         }}
       >
-        <PlanChip me={me} />
         <OpenInApp />
         <ForYouBell />
         <DropdownMenu>

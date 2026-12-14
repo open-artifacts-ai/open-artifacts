@@ -10,7 +10,7 @@ import {
 import { useMe } from "../auth/useMe";
 import { useMachinesAccess } from "../bus/access";
 import { useDesktopWorkspace } from "../layout/DesktopWorkspace";
-import { canAdminSpaces, isOrgAdmin } from "./spaces/access";
+import { isOrgAdmin } from "./spaces/access";
 
 export const DesktopScope = createContext(false);
 export const ReturnToWorkspace = createContext(() => {});
@@ -27,11 +27,9 @@ export function SettingsReturn({ children }: { children: ReactNode }) {
   const machines = useMachinesAccess();
   const teamPage = isOrgAdmin(me)
     ? "members"
-    : canAdminSpaces(me)
-      ? "spaces"
-      : machines === "full" || machines === "revoke"
-        ? "machines"
-        : "profile";
+    : machines === "full" || machines === "revoke"
+      ? "machines"
+      : "profile";
   const previous = useRef<
     | {
         href: string;

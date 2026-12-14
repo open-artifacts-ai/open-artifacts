@@ -24,6 +24,7 @@ import {
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { desktopRelease, REPO_URL } from "@oa/shared";
+import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { applicationMenu } from "./app-menu.ts";
 import { createAppProtocolHandler } from "./app-protocol.ts";
 import { createBusSupervisor } from "./bus-supervisor.ts";
@@ -64,6 +65,7 @@ import {
 } from "./oauth-loopback.ts";
 import { pageCommand, presenterUrl } from "./page-commands.ts";
 import { sessionRevocations } from "./session-revocation.ts";
+import { startSignupHandoff } from "./signup-handoff.ts";
 import type { FrameNavigation } from "./tab-manager.ts";
 import { tabSession } from "./tab-session.ts";
 import { createTrayWindow, type Rect } from "./tray-window.ts";
@@ -192,6 +194,7 @@ export interface ElectronModuleLike {
   clipboard?: { writeText(text: string): void };
   app: {
     isPackaged?: boolean;
+    dock?: { setIcon(image: ElectronNativeImageLike): void };
     isActive?(): boolean;
     requestSingleInstanceLock?(): boolean;
     setAsDefaultProtocolClient?(
@@ -513,8 +516,6 @@ export function createFileInstanceConfigStore(
   };
 }
 
-const ALLOWED_CHROME_EXTERNAL_SIGNUP_URL = "https://signup.open-artifacts.app";
-
 function isAllowedChromeExternalUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -574,7 +575,7 @@ export function setupChromeWindowGuards(
     )
       return { action: "allow", createWindow: opts.createSettingsWindow };
     if (isAllowedChromeExternalUrl(details.url)) {
-      opts.openExternal?.(ALLOWED_CHROME_EXTERNAL_SIGNUP_URL);
+      opts.openExternal?.(SIGNUP_ORIGIN);
     }
     return { action: "deny" };
   });
@@ -730,6 +731,28 @@ export async function bootElectronDesktop(
   }
 
   const here = dirname(fileURLToPath(import.meta.url));
+  const devResourcesDir = join(here, "../../resources");
+  const processResourcesPath = (
+    process as NodeJS.Process & { resourcesPath?: string }
+  ).resourcesPath;
+  const resourcesDir =
+    opts.resourcesDir ??
+    (isPackaged
+      ? (processResourcesPath ?? "")
+      : existsSync(devResourcesDir)
+        ? devResourcesDir
+        : (processResourcesPath ?? devResourcesDir));
+
+  // The Dock can retain the previous installation's icon. Use the full-color
+  // image before showing the first window, independently of the template tray.
+  if (platform === "darwin" && app.dock && nativeImage) {
+    const path = isPackaged
+      ? join(resourcesDir, "icons", "icon.png")
+      : join(here, "../../packaging/icons/icon.png");
+    const image = nativeImage.createFromPath(path);
+    if (!image.isEmpty?.()) app.dock.setIcon(image);
+  }
+
   const rendererDistDir = opts.rendererDistDir ?? join(here, "../renderer");
   const preloadEntryPath =
     opts.preloadEntryPath ?? join(here, "../preload/entry.cjs");
@@ -856,18 +879,6 @@ export async function bootElectronDesktop(
       void mainWindow.webContents.insertCSS?.(lightsCss)?.catch(() => {});
     });
   }
-
-  const devResourcesDir = join(here, "../../resources");
-  const processResourcesPath = (
-    process as NodeJS.Process & { resourcesPath?: string }
-  ).resourcesPath;
-  const resourcesDir =
-    opts.resourcesDir ??
-    (isPackaged
-      ? (processResourcesPath ?? "")
-      : existsSync(devResourcesDir)
-        ? devResourcesDir
-        : (processResourcesPath ?? devResourcesDir));
 
   const busEntryRelPath = "runtime/oa-bus.mjs";
 
@@ -1232,7 +1243,7 @@ export async function bootElectronDesktop(
     return false;
   }
   let quitting = false;
-  let activeSignInSession: LoopbackOAuthSession | null = null;
+  let activeSignInSession: Pick<LoopbackOAuthSession, "cancel"> | null = null;
   // Bumped by every sign-in start, cancel and quit, so an attempt that was
   // cancelled before its loopback server finished binding never opens the
   // browser, and one cancelled during the token exchange never returns a token.
@@ -1710,6 +1721,28 @@ export async function bootElectronDesktop(
         const previous = activeSignInSession;
         activeSignInSession = null;
         await previous.cancel().catch(() => {});
+      }
+      if (runSeq !== signInRunSeq) throw new Error("Sign-in failed: cancelled");
+      if (origin === SIGNUP_ORIGIN) {
+        const signup = startSignupHandoff();
+        activeSignInSession = signup;
+        activeDeepLinkHandler = signup.receive;
+        try {
+          const [callback] = await Promise.all([
+            signup.result,
+            shell.openExternal(signup.url),
+          ]);
+          return await exchangeAuthCode({
+            ...callback,
+            enrollMachine: busSupervisor?.shouldEnroll?.(),
+          });
+        } finally {
+          if (activeSignInSession === signup) {
+            activeSignInSession = null;
+            activeDeepLinkHandler = null;
+          }
+          await signup.cancel();
+        }
       }
       const session = await startLoopbackSession({
         instanceOrigin: origin,

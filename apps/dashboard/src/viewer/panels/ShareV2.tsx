@@ -1029,7 +1029,7 @@ export function ShareV2({
             {conflict && <ConflictNote />}
             {space?.publicLinks === false && (
               <p className="m-0 text-[11.5px] text-muted-foreground">
-                Sharing by link is off for {space.name}. A space manager can
+                Sharing by link is off for {space.name}. A folder manager can
                 turn it on.
               </p>
             )}
