@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.492.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.491.0...v0.492.0) (2026-12-14)
+
+
+### Features
+
+* **mcp:** let agents mention sibling roles and sessions in add_comment ([#4737](https://github.com/open-artifacts-ai/open-artifacts/issues/4737)) ([d123c43](https://github.com/open-artifacts-ai/open-artifacts/commit/d123c4301e1fd9436ec521cdaedf26603a68bc64))
+
 ## [0.491.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.490.0...v0.491.0) (2026-12-14)
 
 
