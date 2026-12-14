@@ -921,31 +921,31 @@ export async function bootElectronDesktop(
           } as Record<string, string | undefined>
         )[name];
     if (!action) return;
-    // Chromium runs the menu accelerator for an unhandled Ctrl+K. AppKit
-    // doesn't reliably do this for a focused WebContentsView.
-    if (workspace && action === "quick-open" && platform !== "darwin") return;
     (event as { preventDefault(): void }).preventDefault();
     if (key.isAutoRepeat) return;
     if (workspace && action === "quick-open") {
-      void macWorkspaceQuickOpen(workspace);
+      void workspaceQuickOpen(workspace);
       return;
     }
     runCommand(action);
   }
 
-  async function macWorkspaceQuickOpen(workspace: ViewContents) {
+  async function workspaceQuickOpen(workspace: ViewContents) {
     if (!runtimeRef?.isWorkspace(workspace)) {
       runCommand("quick-open");
       return;
     }
-    // Consume the native key once. Let the focused dashboard control (Doc
-    // Insert Link) and then the palette claim it via preventDefault. Never
-    // inject into an artifact frame or grant a script user activation.
+    // Consume the native key once. Neither AppKit nor offscreen WebContentsView
+    // reliably runs the menu accelerator for an unhandled Cmd/Ctrl+K. Let the
+    // focused dashboard control (Doc Insert Link) and then the palette claim it
+    // via preventDefault. Never inject into an artifact frame or grant a script
+    // user activation.
     const frame = workspace.mainFrame;
+    const modifier = platform === "darwin" ? "metaKey" : "ctrlKey";
     const unhandled = await frame
       .executeJavaScript?.(
         `(document.activeElement ?? document).dispatchEvent(new KeyboardEvent("keydown", {
-        key: "k", code: "KeyK", metaKey: true, bubbles: true, cancelable: true, composed: true
+        key: "k", code: "KeyK", ${modifier}: true, bubbles: true, cancelable: true, composed: true
       }))`,
       )
       .catch(() => false); // Navigation destroyed the document.
@@ -953,7 +953,7 @@ export async function bootElectronDesktop(
       unhandled === true &&
       runtimeRef.isWorkspace(workspace) &&
       workspace.mainFrame === frame &&
-      workspace.isFocused?.()
+      (headless || workspace.isFocused?.())
     )
       runCommand("quick-open");
   }

@@ -143,12 +143,30 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
     await expect(
       current.locator("iframe.oa-vframe[data-painted]"),
     ).toBeVisible();
+    const markdown = current.frameLocator("iframe.oa-vframe");
+    await expect(markdown.locator("html[data-oa-rendered]")).toContainText(
+      "End of financial report.",
+    );
+    await expect
+      .poll(() =>
+        markdown
+          .locator(".oa-doc")
+          .evaluate(
+            (doc) =>
+              getComputedStyle(doc).paddingTop !== "0px" &&
+              document.documentElement.scrollHeight > window.innerHeight,
+          ),
+      )
+      .toBe(true);
     await checkPdf(
       "Markdown",
       "Quarterly operating results",
       "End of financial report.",
     );
     await current.goto(`${target.origin}/a/${seed.html.id}`);
+    await expect(
+      current.locator("iframe.oa-vframe[data-painted]"),
+    ).toBeVisible();
     await expect(
       current.frameLocator("iframe.oa-vframe").locator("#out"),
     ).toHaveText(seed.html.marker);
@@ -170,7 +188,9 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
     await expect.poll(() => !!findPage(seed.slides.id)).toBe(true);
     const audience = findPage(seed.slides.id);
     if (!audience) throw Error("Missing audience");
-    await expect(audience.locator("iframe.oa-vframe").first()).toBeVisible();
+    await expect(
+      audience.locator("iframe.oa-vframe[data-painted]").first(),
+    ).toBeVisible();
     await menu("presenter");
     await expect.poll(() => !!findPage("/presenter")).toBe(true);
     const presenter = findPage("/presenter");
@@ -374,6 +394,9 @@ for (const [theme, staleScale] of [
         });
       }, pdf);
       await view.goto(`${target.origin}/a/${seed.slides.id}`);
+      await expect(
+        view.locator("iframe.oa-vframe[data-painted]"),
+      ).toBeVisible();
       const deck = view.frameLocator("iframe.oa-vframe");
       await expect(deck.locator('[data-slide-id="cover"] h1')).toBeVisible();
       if (staleScale) {
