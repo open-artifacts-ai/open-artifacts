@@ -49,7 +49,7 @@ describe("I8: revoke recovery", () => {
       }),
       { mode: 0o600 },
     );
-    h.hubSock()?.close(4403, "revoked");
+    h.revoke(4403, "revoked");
     await vi.waitFor(() => expect(onRevoked).toHaveBeenCalledOnce());
     process.exitCode = 0;
     // The marker names no token, so the next start refuses the valid one.

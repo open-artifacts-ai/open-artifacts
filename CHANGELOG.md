@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.505.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.505.0...v0.505.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **inbox:** remove RoleCard proposal buttons and refresh SearchableInbox on click ([#4841](https://github.com/open-artifacts-ai/open-artifacts/issues/4841)) ([fbdcc2a](https://github.com/open-artifacts-ai/open-artifacts/commit/fbdcc2ad3305688b0ff6c5e8f0ff5ef211db5bf7))
+
+## [0.505.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.504.3...v0.505.0) (2026-12-14)
+
+
+### Features
+
+* **server:** isolate hosted workspaces in a shared Worker ([#4831](https://github.com/open-artifacts-ai/open-artifacts/issues/4831)) ([ecc3d0e](https://github.com/open-artifacts-ai/open-artifacts/commit/ecc3d0e48abb0b5363b159e80d32d1a7d6b4d69b))
+
+## [0.504.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.504.2...v0.504.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* **docs:** flip DOC_SWITCH.creation to true globally ([#4843](https://github.com/open-artifacts-ai/open-artifacts/issues/4843)) ([5cf986a](https://github.com/open-artifacts-ai/open-artifacts/commit/5cf986a80d49ae5b39eb5acda78145b6b9049d21)), closes [#4839](https://github.com/open-artifacts-ai/open-artifacts/issues/4839)
+
 ## [0.504.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.504.1...v0.504.2) (2026-12-14)
 
 

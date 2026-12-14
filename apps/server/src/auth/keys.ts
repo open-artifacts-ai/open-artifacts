@@ -1,4 +1,5 @@
 import type { Env } from "../env.js";
+import { BoundedMemo } from "../util/bounded-memo.js";
 import { b64urlDecode, b64urlEncode } from "../util/crypto.js";
 
 /**
@@ -70,7 +71,7 @@ const OWNER_FN: Readonly<Record<string, string>> = {
 
 const HKDF_SALT = "open-artifacts/hkdf/v1";
 const enc = new TextEncoder();
-const cache = new Map<string, string>();
+const cache = new BoundedMemo<string>();
 
 /**
  * The one HKDF-SHA256 call (v1 salt) behind every derived key here: `bytes`

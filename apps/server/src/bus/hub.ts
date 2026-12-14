@@ -83,7 +83,12 @@ import {
   capOfCaller,
 } from "../auth/authz.js";
 import { can } from "../auth/policy.js";
-import type { Env } from "../env.js";
+import {
+  type Env,
+  LOGICAL_NAME,
+  objectName,
+  WORKSPACE_NAME_KEY,
+} from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
@@ -5716,9 +5721,8 @@ export class BusHub extends DurableObject<Env> {
       // The removed agent's roster keys (agentKey, as notifyAgent builds
       // `to.key`): a target keyed to another agent is not this agent's. A hub
       // not named for a member cannot derive them, and skips the check.
-      const userId = this.ctx.id.name?.startsWith("bus:")
-        ? this.ctx.id.name.slice(4)
-        : null;
+      const hubName = objectName(this.ctx, this.env);
+      const userId = hubName?.startsWith("bus:") ? hubName.slice(4) : null;
       const keys =
         userId === null
           ? null
@@ -7779,11 +7783,12 @@ export class BusHub extends DurableObject<Env> {
   /**
    * The member's access was cut somewhere (runtime/presence.ts closeAll ->
    * services/bus.ts closeUserBus): revokedAt = now is written first, then
-   * every daemon socket closes. A connect the Worker authorized at
-   * or before revokedAt + SKEW_MS is refused (fetch), so no upgrade racing
-   * this survives it; the daemon reconnects and the Worker checks again
-   * (status, canConnect, the token). Machines are not revoked here: D1 does
-   * that where the status changes. Returns the sockets closed.
+   * every daemon socket closes (1012 Service Restart for transient "access"
+   * changes, 4403 for "revoked"). A connect the Worker authorized at or before
+   * revokedAt + SKEW_MS is refused (fetch), so no upgrade racing this survives
+   * it; the daemon reconnects and the Worker checks again (status, canConnect,
+   * the token). Machines are not revoked here: D1 does that where the status
+   * changes. Returns the sockets closed.
    */
   /**
    * Erase (#1204, #1291): closes every daemon socket, then deletes all of
@@ -7807,7 +7812,15 @@ export class BusHub extends DurableObject<Env> {
       closeSocket(ws, LIMITS.revokeCloseCode, "erased");
     }
     await this.ctx.storage.deleteAlarm();
+    // The hub is reused after erasure. A hibernation wake may lack id.name,
+    // so preserve only the shared Worker's routing identity.
+    const workspace =
+      LOGICAL_NAME in this.env
+        ? this.ctx.storage.kv.get<string>(WORKSPACE_NAME_KEY)
+        : undefined;
     await this.ctx.storage.deleteAll();
+    if (workspace !== undefined)
+      this.ctx.storage.kv.put(WORKSPACE_NAME_KEY, workspace);
     this.#held.clear();
     this.#heldBytes = 0;
     this.#armWant = null;
@@ -7842,6 +7855,10 @@ export class BusHub extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       "delete from agent_proofs where agent_id in (select p.agent_id from agent_proofs p cross join agents a on a.id = p.agent_id where a.live = 0)",
     );
+    // #4833: transient access changes ("access", e.g. PAT revocation or space
+    // role change) close with a reconnectable code (1012 Service Restart) so
+    // daemons reconnect instead of treating 4403 as permanent revocation.
+    const closeCode = kind === "access" ? 1012 : LIMITS.revokeCloseCode;
     let n = 0;
     for (const ws of this.ctx.getWebSockets(DAEMON_TAG)) {
       const m = machineOf(ws);
@@ -7854,16 +7871,7 @@ export class BusHub extends DurableObject<Env> {
       } catch {
         // Already closed.
       }
-      // Desktop sign-out already sent 4403 to its own machines via
-      // revokeMachine. An unrelated CLI must reauthorize as usual, but
-      // 4403 tells it to persist a permanent revoked marker and exit.
-      closeSocket(
-        ws,
-        reason === "desktop_token_revoked" && kind === "access"
-          ? 1000
-          : LIMITS.revokeCloseCode,
-        "access changed",
-      );
+      closeSocket(ws, closeCode, "access changed");
       n++;
     }
     this.#wakeAllNativeWaiters();
@@ -7880,6 +7888,7 @@ export class BusHub extends DurableObject<Env> {
       await this.#commitArm();
     }
     // `reason` is a fixed string from the caller; not logged (ids and counts only).
+    void reason;
     logEvent("close_all", { closed: n, kind });
     if (n > 0) await this.#goneFromIndex();
     return n;
@@ -8112,7 +8121,7 @@ export class BusHub extends DurableObject<Env> {
   async #reportToIndex(): Promise<void> {
     const now = this.#now();
     if (now - this.#indexedAt < INDEX_REPORT_MS) return;
-    const name = this.ctx.id.name;
+    const name = objectName(this.ctx, this.env);
     const idx = socketIndexStub(this.env);
     if (!idx || !name) return;
     this.indexInFlight++;
@@ -8192,7 +8201,7 @@ export class BusHub extends DurableObject<Env> {
         .getWebSockets(DAEMON_TAG)
         .some((w) => w !== closing && w.readyState === OPEN);
     if (open()) return;
-    const name = this.ctx.id.name;
+    const name = objectName(this.ctx, this.env);
     const idx = socketIndexStub(this.env);
     if (!idx || !name) return;
     this.#indexedAt = Number.NEGATIVE_INFINITY;
@@ -8992,7 +9001,7 @@ export class BusHub extends DurableObject<Env> {
     return this.#now() - this.#runVersionAt < RUN_VERSION_TTL_MS;
   }
   #userId(): string | null {
-    const n = this.ctx.id.name;
+    const n = objectName(this.ctx, this.env);
     return n?.startsWith("bus:") ? n.slice(4) : null;
   }
 
@@ -9177,7 +9186,12 @@ export class BusHub extends DurableObject<Env> {
     previous = this.#previousRelease,
   ): Promise<void> {
     const version = releaseOf(running);
-    if (this.ctx.id.name !== RELEASE_LAG_HUB || !version || !previous) return;
+    if (
+      objectName(this.ctx, this.env) !== RELEASE_LAG_HUB ||
+      !version ||
+      !previous
+    )
+      return;
     await this.ctx.blockConcurrencyWhile(async () => {
       const storage = this.ctx.storage;
       const observed = await storage.get<string>("observedRelease");
@@ -9361,9 +9375,8 @@ export class BusHub extends DurableObject<Env> {
   #noteNamed(): void {
     // Once recorded (written here, or already there) nothing more is asked of D1.
     if (this.#namedKnown) return;
-    const userId = this.ctx.id.name?.startsWith("bus:")
-      ? this.ctx.id.name.slice(4)
-      : null;
+    const hubName = objectName(this.ctx, this.env);
+    const userId = hubName?.startsWith("bus:") ? hubName.slice(4) : null;
     if (userId === null) return;
     // Counted like the index calls, so a test can wait for the write's end.
     this.indexInFlight++;
@@ -9409,9 +9422,8 @@ export class BusHub extends DurableObject<Env> {
     /** #3132: the moved role, whose overlapping pages role_follows keeps. */
     roleId?: string,
   ): Promise<void> | undefined {
-    const userId = this.ctx.id.name?.startsWith("bus:")
-      ? this.ctx.id.name.slice(4)
-      : null;
+    const hubName = objectName(this.ctx, this.env);
+    const userId = hubName?.startsWith("bus:") ? hubName.slice(4) : null;
     if (userId === null) return undefined;
     const from = { namespace: before.namespace, name: before.name };
     const to = { namespace: after.namespace, name: after.name };
@@ -9556,9 +9568,8 @@ export class BusHub extends DurableObject<Env> {
     f: Extract<ClientFrame, { type: "follow" | "unfollow" | "following" }>,
     agent: AgentRow,
   ): Promise<void> {
-    const userId = this.ctx.id.name?.startsWith("bus:")
-      ? this.ctx.id.name.slice(4)
-      : null;
+    const hubName = objectName(this.ctx, this.env);
+    const userId = hubName?.startsWith("bus:") ? hubName.slice(4) : null;
     if (userId === null) {
       logEvent("follow_no_member", { machineId: agent.machineId });
       sendError(ws, f.id, "internal", "Could not follow right now");
@@ -12550,7 +12561,7 @@ export class BusHub extends DurableObject<Env> {
    * the earliest remaining deadline, or now + 1 if any batch was full.
    */
   override async alarm(): Promise<void> {
-    if (this.ctx.id.name === RELEASE_LAG_HUB)
+    if (objectName(this.ctx, this.env) === RELEASE_LAG_HUB)
       return this.ctx.blockConcurrencyWhile(() => this.#releaseLagAlarm());
     const sql = this.ctx.storage.sql;
     const now = this.#now();

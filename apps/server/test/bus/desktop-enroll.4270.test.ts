@@ -246,7 +246,8 @@ describe("desktop sign-in enrolls the machine on the bus (#4270 P09)", () => {
     });
     expect(del.status).toBe(204);
     expect((await d.closed).code).toBe(4403);
-    expect((await independent.closed).code).toBe(1000);
+    // The independent CLI reauthorizes after an access change (#4833).
+    expect((await independent.closed).code).toBe(1012);
     expect((await upgrade(bm.machine_token)).status).toBe(401);
 
     const rows = await machinesOf(u.userId);

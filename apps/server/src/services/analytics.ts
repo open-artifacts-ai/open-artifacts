@@ -1,3 +1,4 @@
+import { installCache } from "../install-cache.js";
 // #2479, #2879: activation events to PostHog, server-side, hosted only.
 //
 // One event the first time EACH member reaches each activation step. Sent only
@@ -179,8 +180,8 @@ export const memberFirstKey = (event: ActivationEvent, userId: string) =>
 const SET_FIRST = `insert into settings (key, value) values (?1, ?2) on conflict (key) do nothing`;
 
 /** A per-isolate memo of claimed (step, member) pairs: skips D1 once known recorded. */
-const recorded = new Set<string>();
-export const resetAnalyticsMemo = () => recorded.clear();
+const recordedFor = installCache(() => new Set<string>());
+export const resetAnalyticsMemo = () => recordedFor().clear();
 
 /**
  * Records a member's first time of a step and sends its event, once per member.
@@ -193,7 +194,7 @@ export async function noteMemberFirst(
   event: ActivationEvent,
   ctx?: Ctx,
 ): Promise<void> {
-  if (!analyticsOn(env) || recorded.has(`${event}:${userId}`)) return;
+  if (!analyticsOn(env) || recordedFor(env).has(`${event}:${userId}`)) return;
   // The D1 claim and the send run after the response, never inline.
   const p = claimMemberFirst(env, userId, event);
   if (ctx) ctx.waitUntil(p);
@@ -253,7 +254,7 @@ async function claimMemberFirst(
     const r = await stmt(env.DB, SET_FIRST)
       .bind(memberFirstKey(event, userId), String(at ?? Date.now()))
       .run();
-    recorded.add(`${event}:${userId}`);
+    recordedFor(env).add(`${event}:${userId}`);
     if (r.meta.changes > 0)
       await sendActivation(env, event, userId, Date.now(), at);
   } catch (e) {
@@ -354,7 +355,7 @@ export async function backfillActivation(env: Env): Promise<void> {
       const r = await stmt(env.DB, SET_FIRST)
         .bind(memberFirstKey(c.event, c.userId), String(c.at))
         .run();
-      recorded.add(`${c.event}:${c.userId}`);
+      recordedFor(env).add(`${c.event}:${c.userId}`);
       if (r.meta.changes === 0) continue;
       await sendActivation(env, c.event, c.userId, Date.now(), c.at);
       sent++;
@@ -419,7 +420,7 @@ export async function backfillFirstComment(
       const claim = await stmt(env.DB, SET_FIRST)
         .bind(memberFirstKey("first_comment", r.id), String(fc.at))
         .run();
-      recorded.add(`first_comment:${r.id}`);
+      recordedFor(env).add(`first_comment:${r.id}`);
       if (claim.meta.changes === 0) continue;
       await sendActivation(env, "first_comment", r.id, Date.now(), fc.at);
       sent++;

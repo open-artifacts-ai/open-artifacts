@@ -37,6 +37,7 @@ const ALLOWLIST_GIT_PATH = "apps/server/test/node/page-reads-allowlist.ts";
 
 /** The module's public surface: only these leave src/page-reads/index.ts. */
 const API = [
+  "tenantStores",
   "enqueueXShare",
   "serveXShare",
   "xShareSummary",

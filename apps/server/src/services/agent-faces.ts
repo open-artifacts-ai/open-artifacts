@@ -3,6 +3,7 @@
 // comments and artifact/version views so both surfaces resolve identical live
 // session/role names with one shared cache.
 import type { Env } from "../env.js";
+import { installCache } from "../install-cache.js";
 import {
   type AgentFaceRow,
   agentFacesOf,
@@ -16,13 +17,17 @@ export const NAMES_OWNERS_MAX = 25;
 export const NAMES_TTL_MS = 30_000;
 const NAMES_CACHE_MAX = 2000;
 
-const namesCache = new Map<string, { face: AgentFaceRow; at: number }>();
-const rolesCache = new Map<string, { face: RoleFaceRow; at: number }>();
+const namesCacheFor = installCache(
+  () => new Map<string, { face: AgentFaceRow; at: number }>(),
+);
+const rolesCacheFor = installCache(
+  () => new Map<string, { face: RoleFaceRow; at: number }>(),
+);
 
 /** For tests: forget all cached bus agent and role faces. */
 export const resetAgentFaceCache = (): void => {
-  namesCache.clear();
-  rolesCache.clear();
+  namesCacheFor().clear();
+  rolesCacheFor().clear();
 };
 
 /** Key for owner-scoped identity or role maps. */
@@ -39,6 +44,7 @@ export async function currentAgentFaces(
   env: Env,
   byOwner: Map<string, Set<string>>,
 ): Promise<Map<string, AgentFaceRow>> {
+  const namesCache = namesCacheFor(env);
   const out = new Map<string, AgentFaceRow>();
   if (byOwner.size === 0) return out;
   const now = Date.now();
@@ -72,6 +78,7 @@ export async function currentRoleFacesFor(
   env: Env,
   byOwner: Map<string, Set<string>>,
 ): Promise<Map<string, RoleFaceRow>> {
+  const rolesCache = rolesCacheFor(env);
   const out = new Map<string, RoleFaceRow>();
   if (byOwner.size === 0) return out;
   const now = Date.now();

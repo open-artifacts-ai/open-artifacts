@@ -411,3 +411,13 @@ export interface Env {
   /** Optional edge rate limiter for shared GitHub reads (#2619 Step 2). */
   RL_GITHUB_READ?: RateLimit;
 }
+
+// Present only on the private env of a workspace-prefixed Durable Object.
+export const WORKSPACE_NAME_KEY = "workspace:name";
+export const LOGICAL_NAME = Symbol("logical DO name");
+export function objectName(
+  ctx: DurableObjectState,
+  env: Env & { [LOGICAL_NAME]?: string },
+) {
+  return env[LOGICAL_NAME] ?? ctx.id.name;
+}

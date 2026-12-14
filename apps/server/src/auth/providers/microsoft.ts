@@ -1,9 +1,10 @@
 import { normalizeEmail } from "@oa/auth-core";
 import { AUTH } from "@oa/shared";
-import { createRemoteJWKSet, type JWTPayload, jwtVerify } from "jose";
+import { type JWTPayload, jwtVerify } from "jose";
 import type { Env } from "../../env.js";
 import { ApiError, appOrigin } from "../../http/errors.js";
 import { authConfig } from "../config.js";
+import { providerKeys } from "../jwks.js";
 import { cookieKeys } from "../keys.js";
 import { fail, safeEqual } from "../oidc.js";
 import type { OidcProvider, VerifiedIdentity } from "./types.js";
@@ -33,12 +34,6 @@ function microsoftConfig(env: Env) {
   const cfg = authConfig(env);
   if (!cfg.microsoft) throw new ApiError("not_found", "Not found");
   return cfg.microsoft;
-}
-
-let msJwks: ReturnType<typeof createRemoteJWKSet> | undefined;
-function jwks() {
-  msJwks ??= createRemoteJWKSet(new URL(MICROSOFT_JWKS_URL));
-  return msJwks;
 }
 
 export const microsoftProvider: OidcProvider = {
@@ -103,13 +98,17 @@ export const microsoftProvider: OidcProvider = {
 
     let claims: JWTPayload & Record<string, unknown>;
     try {
-      ({ payload: claims } = await jwtVerify(idToken, jwks(), {
-        algorithms: ["RS256"],
-        audience: ms.clientId,
-        clockTolerance: CLOCK_TOLERANCE_S,
-        maxTokenAge: MAX_TOKEN_AGE,
-        requiredClaims: ["sub", "exp", "iat", "nonce", "tid", "oid"],
-      }));
+      ({ payload: claims } = await jwtVerify(
+        idToken,
+        providerKeys(env, MICROSOFT_JWKS_URL),
+        {
+          algorithms: ["RS256"],
+          audience: ms.clientId,
+          clockTolerance: CLOCK_TOLERANCE_S,
+          maxTokenAge: MAX_TOKEN_AGE,
+          requiredClaims: ["sub", "exp", "iat", "nonce", "tid", "oid"],
+        },
+      ));
     } catch {
       return fail("jwt_verify");
     }

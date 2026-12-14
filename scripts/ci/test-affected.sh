@@ -39,6 +39,7 @@ run_server_shard() {
   if [ "$n" = 1 ]; then
     pnpm --filter @oa/server exec vitest run -c vitest.node.config.ts
     pnpm --filter @oa/server exec vitest run -c vitest.xt.config.ts
+    pnpm --filter @oa/server exec vitest run -c vitest.multitenant.config.ts
   fi
 }
 
