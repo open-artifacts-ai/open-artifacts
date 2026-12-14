@@ -23,18 +23,28 @@ final class NativeReaderTests: XCTestCase {
     XCTAssertTrue(element.waitForExistence(timeout: 8), "Missing \(element)")
   }
 
+  private func selectPassage(in app: XCUIApplication) {
+    let passage = app.webViews.firstMatch.staticTexts["Net retention reached 124%."]
+    wait(passage)
+    let word = passage.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: 0.5))
+    word.press(forDuration: 1)
+    // WebKit can leave selection handles without presenting the edit menu.
+    // Clear and reselect once, but never retry a menu missing a custom action.
+    if !app.menuItems.firstMatch.waitForExistence(timeout: 3) {
+      passage.coordinate(withNormalizedOffset: .init(dx: 0.85, dy: 0.5)).tap()
+      word.press(forDuration: 1)
+    }
+    wait(app.menuItems["Comment"])
+    wait(app.menuItems["Voice"])
+  }
+
   func testHighlight() {
     let app = launch()
     wait(app.buttons["Comments (3)"])
     shot(app, "reader")
-    let passage = app.webViews.firstMatch.staticTexts["Net retention reached 124%."]
-    wait(passage)
-    passage.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: 0.5)).press(forDuration: 1)
-    let comment = app.menuItems["Comment"]
-    wait(comment)
-    wait(app.menuItems["Voice"])
+    selectPassage(in: app)
     shot(app, "select")
-    comment.tap()
+    app.menuItems["Comment"].tap()
     wait(app.staticTexts["New comment"])
     wait(app.keyboards.firstMatch)
     shot(app, "compose")
@@ -86,10 +96,7 @@ final class NativeReaderTests: XCTestCase {
 
   func testVoice() {
     let app = launch()
-    let passage = app.webViews.firstMatch.staticTexts["Net retention reached 124%."]
-    wait(passage)
-    passage.coordinate(withNormalizedOffset: .init(dx: 0.3, dy: 0.5)).press(forDuration: 1)
-    wait(app.menuItems["Voice"])
+    selectPassage(in: app)
     app.menuItems["Voice"].tap()
     let chip = app.buttons["mention-role:design"]
     wait(chip)
