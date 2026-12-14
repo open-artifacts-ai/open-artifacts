@@ -613,7 +613,8 @@ export function LibraryItems({
                   );
                   return;
                 }
-                if (e.metaKey || e.ctrlKey || e.altKey) return;
+                if (!ctx.shortcutsEnabled || e.metaKey || e.ctrlKey || e.altKey)
+                  return;
                 if (e.key === "m" || e.key === "M") {
                   if (isSelected && picked.length > 1 && canMoveBatch(picked)) {
                     e.preventDefault();

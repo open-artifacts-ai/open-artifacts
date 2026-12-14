@@ -37,6 +37,7 @@ import { createPortal } from "react-dom";
 import type { ArtifactCan } from "../api/contract";
 import { useFlag } from "../api/useFlag";
 import type { Hosted } from "../auth/permissions";
+import { useShortcutsEnabled } from "../layout/shortcuts";
 import { toast } from "../layout/toast";
 import "./dndContextMenu.css";
 
@@ -76,6 +77,7 @@ export type ContextMenuSpec = {
 type ContextMenuController = {
   /** True when `library.dnd_context_menu` flag is ON. */
   enabled: boolean;
+  shortcutsEnabled: boolean;
   /** Target id whose menu is currently open (for keeping the active accent ring). */
   openTargetId: string | null;
   /** Open (or replace) the active context menu / bottom action sheet. */
@@ -86,6 +88,7 @@ type ContextMenuController = {
 
 const NOOP_MENU: ContextMenuController = {
   enabled: false,
+  shortcutsEnabled: true,
   openTargetId: null,
   openMenu: () => {},
   closeMenu: () => {},
@@ -821,6 +824,7 @@ function ContextMenuPopover({
   spec: ContextMenuSpec;
   onClose: (opts?: { restoreFocus?: boolean }) => void;
 }) {
+  const { shortcutsEnabled } = useLibraryContextMenu();
   const menuRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const groups = useMemo(() => normalizeMenuGroups(spec.groups), [spec.groups]);
@@ -917,6 +921,7 @@ function ContextMenuPopover({
     } else if (e.key === "Tab") {
       onClose({ restoreFocus: false });
     } else if (
+      shortcutsEnabled &&
       !e.repeat &&
       !e.metaKey &&
       !e.ctrlKey &&
@@ -998,11 +1003,14 @@ function ContextMenuPopover({
               >
                 {item.icon}
                 <span className="oa-ctx-item-txt">{item.label}</span>
-                {item.shortcut && (
-                  <span className="oa-ctx-kbd" aria-hidden="true">
-                    {item.shortcut}
-                  </span>
-                )}
+                {item.shortcut &&
+                  (shortcutsEnabled ||
+                    item.shortcut === "Enter" ||
+                    item.shortcut === "⌘Click") && (
+                    <span className="oa-ctx-kbd" aria-hidden="true">
+                      {item.shortcut}
+                    </span>
+                  )}
               </button>
             );
           })}
@@ -1107,6 +1115,7 @@ export function LibraryContextMenuProvider({
   children: ReactNode;
 }) {
   const enabled = useFlag("library.dnd_context_menu");
+  const shortcutsEnabled = useShortcutsEnabled();
   const [menu, setMenu] = useState<ContextMenuSpec | null>(null);
   const menuRef = useRef<ContextMenuSpec | null>(null);
   menuRef.current = menu;
@@ -1190,11 +1199,12 @@ export function LibraryContextMenuProvider({
   const value = useMemo<ContextMenuController>(
     () => ({
       enabled,
+      shortcutsEnabled,
       openTargetId: menu?.targetId ?? null,
       openMenu,
       closeMenu,
     }),
-    [enabled, menu?.targetId, openMenu, closeMenu],
+    [enabled, shortcutsEnabled, menu?.targetId, openMenu, closeMenu],
   );
 
   const renderAsSheet =

@@ -1548,6 +1548,7 @@ export type RoleInterval = {
 
 export type AgentNameRow = {
   identityId: string;
+  namespace?: string;
   name?: string;
   intervals?: RoleInterval[];
 };
