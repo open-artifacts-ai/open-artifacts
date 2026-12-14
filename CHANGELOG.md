@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.491.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.490.0...v0.491.0) (2026-12-14)
+
+
+### Features
+
+* **settings:** add per-browser appearance to Web Profile ([#4657](https://github.com/open-artifacts-ai/open-artifacts/issues/4657)) ([#4715](https://github.com/open-artifacts-ai/open-artifacts/issues/4715)) ([4dd1fb7](https://github.com/open-artifacts-ai/open-artifacts/commit/4dd1fb752f5be226e36d58bbdc119c4814c9717a))
+
+
+### Bug Fixes
+
+* **recall:** weight readable decision keywords and calibrate rank fusion ([#4729](https://github.com/open-artifacts-ai/open-artifacts/issues/4729)) ([99c2c73](https://github.com/open-artifacts-ai/open-artifacts/commit/99c2c734bba588e78c07ac569d65a26817dbb184))
+* **settings:** clarify push notifications and Inbox routing on Web and iOS ([#4734](https://github.com/open-artifacts-ai/open-artifacts/issues/4734)) ([#4736](https://github.com/open-artifacts-ai/open-artifacts/issues/4736)) ([d6257b1](https://github.com/open-artifacts-ai/open-artifacts/commit/d6257b12f3eeb16b8c6ac62e8d4b47c3840ee72f))
+
 ## [0.490.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.489.0...v0.490.0) (2026-12-14)
 
 
