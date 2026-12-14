@@ -9,6 +9,7 @@ import { QuitGuardDialog } from "../../src/renderer/components/QuitGuardDialog.t
 import { Titlebar } from "../../src/renderer/components/Titlebar.tsx";
 import { TrayPopover } from "../../src/renderer/components/TrayPopover.tsx";
 import { UpdatePopover } from "../../src/renderer/components/UpdatePopover.tsx";
+import { DesktopShell } from "../../src/renderer/DesktopShell.tsx";
 
 function makeTab(id: string, title: string, dirty = false): DesktopTabSummary {
   return {
@@ -47,6 +48,39 @@ const SNAPSHOT_WITH_OVERFLOW: TabBarSnapshot = {
 };
 
 describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5a, #6)", () => {
+  it("keeps a single workspace action and bus warning when titlebar priorities change", () => {
+    const props = {
+      screen: "connectors",
+      os: "mac",
+      theme: "light",
+      tabSnapshot: SNAPSHOT_WITH_OVERFLOW,
+      busState: "offline",
+    } as const;
+    const { rerender } = render(<DesktopShell {...props} />);
+    expect(
+      screen.getByRole("button", { name: "Back to workspace" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText("Bus offline").closest("header"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Reconnecting to your workspace/)).toBeVisible();
+    rerender(
+      <DesktopShell
+        {...props}
+        updateState={{ status: "ready", version: "1.2.3", releaseNotes: [] }}
+      />,
+    );
+    expect(screen.getByText(/Update ready/)).toBeVisible();
+    expect(
+      screen.getByText("Bus offline").closest("section"),
+    ).toBeInTheDocument();
+    rerender(
+      <DesktopShell {...props} busState="error" folderStatuses={["paused"]} />,
+    );
+    expect(screen.getByText("1 paused")).toBeVisible();
+    expect(screen.getByText("Bus offline")).toBeVisible();
+    expect(screen.getByText(/Check this computer/)).toBeVisible();
+  });
   it.each([
     [5, 3, 0],
     [6, 4, 1],

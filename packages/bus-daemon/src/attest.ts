@@ -1066,7 +1066,7 @@ export function freehandSessionLockHolders(
     out = execFileSync(systemTool("lsof"), ["-F", "pfnl", lockPath], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
-      timeout: 2000,
+      timeout: process.platform === "darwin" ? 6000 : 2000,
     });
   } catch (e) {
     const err = e as {
@@ -1649,7 +1649,7 @@ export function commOf(
       execFileSync(systemTool("ps"), ["-o", "comm=", "-p", String(pid)], {
         encoding: "utf8",
         // A timeout reads as null, which ocServiceGone treats as unknown, not gone.
-        timeout: 1500,
+        timeout: platform === "darwin" ? 8000 : 1500,
         stdio: ["ignore", "pipe", "ignore"],
       }).trim() || null
     );

@@ -4,9 +4,12 @@ import { env } from "cloudflare:workers";
 import { type NotificationPrefs, newId, R } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import { RECOVERY_CRON, scheduled } from "../src/cron.js";
 import type { Env } from "../src/env.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
+import { recordInboxLaterKeys } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
 import {
   forgetCommentItems,
@@ -1506,6 +1509,47 @@ describe("devices, one set of account choices, Updates, mutes and Back from late
     expect(sent).toHaveLength(1);
   });
 
+  it.each([false, true])(
+    "sends only the current reminder after re-snoozing an ask (first reminder held: %s)",
+    async (held) => {
+      const { E } = await world();
+      const { u, b } = await enroll(
+        E,
+        held ? { quietHours: { start: "00:00", end: "01:30" } } : {},
+      );
+      const caller = mintRequestCaller(callerOf(await getUser(E, u.userId)));
+      if (caller.kind !== "user") throw new Error("expected a member");
+      const key = `ask:${newId()}`;
+      await seed([u.userId], item(key));
+      const { sent } = fakePush();
+      const stub = E.ARTIFACT_RUNTIME.getByName(`push:${u.userId}`);
+      const start = Date.UTC(2099, 0, 1);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+      // Quiet hours can hold both the original ask and the first reminder.
+      if (held) await rawQueuePush(E, [u.userId], item(key), start);
+      const wake = async (minutes: number) => {
+        clock.mockReturnValue(start + minutes * 60_000);
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+      };
+      await recordInboxLaterKeys(E, caller, [key], start + 3_600_000, start);
+      await wake(60);
+      expect(sentTo(sent, b)).toHaveLength(held ? 0 : 1);
+      await recordInboxLaterKeys(
+        E,
+        caller,
+        [key],
+        start + 7_200_000,
+        Date.now(),
+      );
+      if (held) {
+        await wake(90);
+        expect(sentTo(sent, b)).toHaveLength(0);
+      }
+      await wake(120);
+      expect(sentTo(sent, b)).toHaveLength(held ? 1 : 2);
+    },
+  );
+
   it("a put-off item whose time has come is pushed once; a closed ask, an old return and a returned one are not", async () => {
     const { E } = await world();
     const { u, b } = await enroll(E, { browserAllAsks: false });
@@ -1725,7 +1769,6 @@ describe("what interrupts under Needs you (#3024)", () => {
       await subscribe(E, u.cookie, second.body);
       const { sent } = fakePush();
       await writePersonMention(E, u.userId, "cat-m1");
-      await drainPush(E, Date.now() + 1000);
       for (const x of [b, second]) {
         expect(sentTo(sent, x)).toHaveLength(1);
         expect(
@@ -1774,8 +1817,8 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
     const all = await enroll(E, { interrupt: "everything", pausedUntil: null });
     const { sent } = fakePush();
     await writeReply(E, all.u.userId, "r-all");
-    expect(await pendingCount(all.u.userId)).toBe(1);
-    await drainPush(E, Date.now() + 1000);
+    expect(sentTo(sent, all.b)).toHaveLength(1);
+    expect(await pendingCount(all.u.userId)).toBe(0);
     const body = JSON.parse(
       await decrypt((sentTo(sent, all.b)[0] as Sent).body, all.b),
     ).body;
@@ -1806,8 +1849,8 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
       ]);
     }
     expect(await pendingCount(quiet.u.userId)).toBe(0);
-    expect(await pendingCount(all.u.userId)).toBe(1);
-    await drainPush(E, Date.now() + 1000);
+    expect(sentTo(sent, all.b)).toHaveLength(1);
+    expect(await pendingCount(all.u.userId)).toBe(0);
     expect(sentTo(sent, quiet.b)).toHaveLength(0);
     expect(
       JSON.parse(await decrypt((sentTo(sent, all.b)[0] as Sent).body, all.b))
@@ -1823,9 +1866,9 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
     });
     const mentions = await enroll(E, { interrupt: "mentions" });
     const { sent } = fakePush();
-    const night = Date.UTC(2026, 10, 18, 23);
-    const morning = Date.UTC(2026, 10, 19, 7);
-    vi.spyOn(Date, "now").mockReturnValue(night);
+    const night = Date.UTC(2099, 10, 18, 23);
+    const morning = Date.UTC(2099, 10, 19, 7);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(night);
     const write = (
       userId: string,
       id: string,
@@ -1857,9 +1900,13 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
     await write(u.userId, "visible");
     await write(u.userId, "visible");
     expect(await pendingCount(u.userId)).toBe(3);
-    await deliverMemberPush(E, u.userId, night);
+    const stub = E.ARTIFACT_RUNTIME.getByName(`push:${u.userId}`);
+    expect(
+      await runInDurableObject(stub, (_obj, state) => state.storage.getAlarm()),
+    ).toBe(morning);
     expect(sentTo(sent, b)).toHaveLength(0);
-    await deliverMemberPush(E, u.userId, morning);
+    clock.mockReturnValue(morning);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(sentTo(sent, b)).toHaveLength(1);
     expect(
       JSON.parse(await decrypt((sentTo(sent, b)[0] as Sent).body, b)),

@@ -220,7 +220,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
 
     try {
       runtime.start();
-      expect(busStart).toHaveBeenCalledTimes(1);
+      expect(busStart).not.toHaveBeenCalled();
       expect(createdViews[0]?.prefs.partition).toBe(PARTITION_SERVERS);
       expect(createdViews[0]?.prefs.preload).toBeUndefined();
       expect(createdViews[0]?.bounds).toEqual({
@@ -269,6 +269,11 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         signedIn: true,
         instanceOrigin: "https://open-artifacts.app",
       });
+      expect(busStart).toHaveBeenCalledWith(
+        "https://open-artifacts.app",
+        undefined,
+        undefined,
+      );
       expect(JSON.stringify(authStatus)).not.toContain("tok_live_secret");
 
       // Pick & scan local folder via @oa/local-sync: counts memo.md and flags .env.local as skipped.
@@ -782,6 +787,9 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     });
     await Promise.resolve();
     await Promise.resolve();
+    expect(
+      await off.ipcHandlers.get("app:status")?.(VALID_EVENT, {}),
+    ).toMatchObject({ localSyncEnabled: false });
     expect(off.getListCalls()).toBe(0);
     expect(off.published).toHaveLength(0);
     off.runtime.stop();
@@ -801,6 +809,11 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       auth: "Bearer tok_live_d2b1",
     });
 
+    await vi.waitFor(async () => {
+      expect(
+        await on.ipcHandlers.get("app:status")?.(VALID_EVENT, {}),
+      ).toMatchObject({ localSyncEnabled: true });
+    });
     const onPicked = (await on.ipcHandlers.get("folders:pick-and-add")?.(
       VALID_EVENT,
       {},
@@ -1851,6 +1864,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
   });
   it("never commits a sign-in that was cancelled, superseded or signed out while it was in flight", async () => {
     type RunnerResult = {
+      tokenId?: string;
       sessionToken: string;
       instanceOrigin: string;
       webSessionCookie?: {
@@ -1893,6 +1907,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       let holdCookieInstall = false;
       let cookieInstallStarted: (() => void) | null = null;
       const cancelSignIn = vi.fn();
+      const revokeSession = vi.fn().mockResolvedValue(undefined);
 
       const runtime = createDesktopRuntime({
         homeUrl: "https://open-artifacts.app/",
@@ -1957,6 +1972,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
             pendingRunners.push({ origin, resolve });
           }),
         cancelSignIn,
+        revokeSession,
         hasWebSession: options?.hasWebSession,
         onInstallSessionCookie: async (origin) => {
           installedCookies.push(origin);
@@ -1997,6 +2013,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         installedCookies,
         clearedCookies,
         cancelSignIn,
+        revokeSession,
         getPersistedOrigin: () => persistedOrigin,
         holdNextCookieInstall: () => {
           holdCookieInstall = true;
@@ -2030,10 +2047,16 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       expect(cancelled.cancelSignIn).toHaveBeenCalledTimes(1);
       cancelled.pendingRunners[0]?.resolve({
         sessionToken: "tok_cancelled",
+        tokenId: "C".repeat(16),
         instanceOrigin: "https://acme.open-artifacts.app",
         webSessionCookie: raceCookie,
       });
       await rejected;
+      expect(cancelled.revokeSession).toHaveBeenCalledWith(
+        "https://acme.open-artifacts.app",
+        "C".repeat(16),
+        "tok_cancelled",
+      );
       expect(cancelled.installedCookies).toEqual([]);
       expectNothingCommitted(cancelled);
     } finally {

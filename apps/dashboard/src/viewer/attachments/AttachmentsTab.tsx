@@ -13,7 +13,16 @@ import {
   Button,
   Input,
 } from "@oa/ui/shadcn";
-import { Link as LinkIcon, Paperclip, Search, Upload, X } from "lucide-react";
+import {
+  ExternalLink,
+  File,
+  Link as LinkIcon,
+  Paperclip,
+  Plus,
+  Search,
+  Upload,
+  X,
+} from "lucide-react";
 import { type ChangeEvent, type DragEvent, useRef, useState } from "react";
 import { ApiClientError } from "../../api/client";
 import { useSearch } from "../../api/queries";
@@ -42,10 +51,12 @@ function formatLabel(format: Format): string {
 
 function AttachmentRow({
   item,
+  flat,
   parentId,
   canEdit,
 }: {
   item: AttachmentItem;
+  flat: boolean;
   parentId: string;
   canEdit: boolean;
 }) {
@@ -72,59 +83,103 @@ function AttachmentRow({
 
   return (
     <>
-      <div
-        data-attachment-row=""
-        className="group rounded-lg border border-border bg-secondary/50 p-2.5 hover:border-border-strong"
-      >
-        <div className="flex items-start gap-2.5">
-          <span className="flex size-[30px] flex-none items-center justify-center rounded-[7px] bg-[var(--oa-accent-soft)] text-[9.5px] font-bold text-[var(--oa-accent-fg)]">
-            <FormatIcon format={item.format} size={16} decorative />
+      {flat ? (
+        <div data-attachment-row="" className="att-item">
+          <span className="att-ico">
+            {item.attachmentOnly ? <File size={15} /> : <LinkIcon size={15} />}
           </span>
-          <div className="min-w-0 flex-1">
-            <AppLink
-              href={viewerPath(item.artifactId)}
-              data-attachment-title=""
-              className="block truncate text-[12.5px] font-semibold text-foreground hover:underline"
-            >
-              {item.title}
-            </AppLink>
-            <span className="block text-[11px] text-muted-foreground">
-              {formatLabel(item.format)}
-              {item.attachmentOnly ? " · Uploaded here" : " · Linked artifact"}
-            </span>
-            {item.label && (
-              <span className="mt-0.5 block text-[11.5px] text-muted-foreground/80">
-                {item.label}
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="mt-1.5 flex items-center justify-between border-t border-border pt-1.5">
-          <span
-            data-attachment-status=""
-            className={`rounded-full border px-1.5 py-px text-[10.5px] font-semibold ${
-              item.attachmentOnly
-                ? "border-border bg-background text-muted-foreground"
-                : "border-transparent bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]"
-            }`}
+          <AppLink
+            href={viewerPath(item.artifactId)}
+            data-attachment-title=""
+            className="att-info"
           >
-            {item.attachmentOnly ? "Hidden from Library" : "In Library"}
-          </span>
-          <div className="flex gap-1">
-            {canEdit && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-[25px] px-2 text-[11.5px] text-muted-foreground"
-                data-detach-btn=""
-                onClick={() => setConfirmOpen(true)}
+            <div className="att-name">{item.title}</div>
+            <div className="att-sub">
+              {formatLabel(item.format)} ·{" "}
+              {item.attachmentOnly ? "Uploaded here" : "Linked artifact"}
+              {item.label && ` · ${item.label}`}
+            </div>
+          </AppLink>
+          <a
+            className="vbtn icon"
+            href={viewerPath(item.artifactId)}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Open ${item.title}`}
+            title="Open"
+          >
+            <ExternalLink size={13} />
+          </a>
+          {canEdit && (
+            <button
+              type="button"
+              className="vbtn icon"
+              data-detach-btn=""
+              title="Detach"
+              aria-label={`Detach ${item.title}`}
+              onClick={() => setConfirmOpen(true)}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      ) : (
+        <div
+          data-attachment-row=""
+          className="group rounded-lg border border-border bg-secondary/50 p-2.5 hover:border-border-strong"
+        >
+          <div className="flex items-start gap-2.5">
+            <span className="flex size-[30px] flex-none items-center justify-center rounded-[7px] bg-[var(--oa-accent-soft)] text-[9.5px] font-bold text-[var(--oa-accent-fg)]">
+              <FormatIcon format={item.format} size={16} decorative />
+            </span>
+            <div className="min-w-0 flex-1">
+              <AppLink
+                href={viewerPath(item.artifactId)}
+                data-attachment-title=""
+                className="block truncate text-[12.5px] font-semibold text-foreground hover:underline"
               >
-                Detach
-              </Button>
-            )}
+                {item.title}
+              </AppLink>
+              <span className="block text-[11px] text-muted-foreground">
+                {formatLabel(item.format)}
+                {item.attachmentOnly
+                  ? " · Uploaded here"
+                  : " · Linked artifact"}
+              </span>
+              {item.label && (
+                <span className="mt-0.5 block text-[11.5px] text-muted-foreground/80">
+                  {item.label}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="mt-1.5 flex items-center justify-between border-t border-border pt-1.5">
+            <span
+              data-attachment-status=""
+              className={`rounded-full border px-1.5 py-px text-[10.5px] font-semibold ${
+                item.attachmentOnly
+                  ? "border-border bg-background text-muted-foreground"
+                  : "border-transparent bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]"
+              }`}
+            >
+              {item.attachmentOnly ? "Hidden from Library" : "In Library"}
+            </span>
+            <div className="flex gap-1">
+              {canEdit && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-[25px] px-2 text-[11.5px] text-muted-foreground"
+                  data-detach-btn=""
+                  onClick={() => setConfirmOpen(true)}
+                >
+                  Detach
+                </Button>
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -264,7 +319,14 @@ function AttachExistingPicker({
   );
 }
 
-export function AttachmentsTab({ artifact }: { artifact: ArtifactSummary }) {
+export function AttachmentsTab({
+  artifact,
+  flat = false,
+}: {
+  artifact: ArtifactSummary;
+  flat?: boolean;
+}) {
+  const [attaching, setAttaching] = useState(false);
   const can = useCan(artifact);
   const attachments = useAttachments(artifact.id);
   const upload = useUploadAttachment(artifact.id);
@@ -314,9 +376,59 @@ export function AttachmentsTab({ artifact }: { artifact: ArtifactSummary }) {
     if (file) uploadFile(file);
   };
 
+  const attach = can.edit && (
+    <button
+      type="button"
+      className={items.length ? "btn-sm" : "btn-sm pri"}
+      aria-expanded={attaching}
+      onClick={() => setAttaching(!attaching)}
+    >
+      <Plus size={13} />
+      {items.length ? "Attach" : "Attach file or page"}
+    </button>
+  );
   return (
-    <div data-attachments-tab="" className="flex flex-col gap-3 px-4 pt-2 pb-4">
-      {can.edit && (
+    <div
+      data-attachments-tab=""
+      className={
+        flat ? "flex flex-col gap-[11px]" : "flex flex-col gap-3 px-4 pt-2 pb-4"
+      }
+    >
+      {flat &&
+        (attachments.isError ? (
+          <p role="alert">
+            Couldn't load files.{" "}
+            <button type="button" onClick={() => void attachments.refetch()}>
+              Retry
+            </button>
+          </p>
+        ) : attachments.isLoading ? (
+          <p aria-busy="true">Loading files…</p>
+        ) : items.length ? (
+          <div className="flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
+            <span>
+              {items.length} attached
+              {items.every((i) => i.accessible && i.attachmentOnly) &&
+                " · inherits page access"}
+            </span>
+            {attach}
+          </div>
+        ) : (
+          <div
+            data-attachments-empty=""
+            className="flex flex-col items-center gap-2 rounded-[10px] border border-dashed border-border bg-[var(--oa-surface-2)] px-3.5 py-6 text-center"
+          >
+            <Paperclip size={20} className="text-muted-foreground" />
+            <strong className="text-[13.5px]">No attachments yet</strong>
+            <p className="m-0 text-[12px] text-muted-foreground">
+              {can.edit
+                ? "Attach supporting PDFs, spreadsheets, or other Open Artifacts pages so readers can find them in one click."
+                : "This page has no attachments."}
+            </p>
+            {attach}
+          </div>
+        ))}
+      {can.edit && (!flat || attaching) && (
         <>
           <div className="grid grid-cols-2 gap-2">
             <Button
@@ -367,7 +479,7 @@ export function AttachmentsTab({ artifact }: { artifact: ArtifactSummary }) {
         </>
       )}
 
-      {showPicker && can.edit && (
+      {showPicker && can.edit && (!flat || attaching) && (
         <AttachExistingPicker
           parentId={artifact.id}
           attachedIds={attachedIds}
@@ -375,7 +487,7 @@ export function AttachmentsTab({ artifact }: { artifact: ArtifactSummary }) {
         />
       )}
 
-      {items.length === 0 && !attachments.isLoading && (
+      {!flat && items.length === 0 && !attachments.isLoading && (
         <div
           data-attachments-empty=""
           className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border py-8 text-center"
@@ -400,6 +512,7 @@ export function AttachmentsTab({ artifact }: { artifact: ArtifactSummary }) {
             <AttachmentRow
               key={item.artifactId}
               item={item}
+              flat={flat}
               parentId={artifact.id}
               canEdit={can.edit}
             />

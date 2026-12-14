@@ -87,6 +87,7 @@ describe("SoloShell (Companion DoR v5: one card in the real OS window)", () => {
 
     const empty = render(
       <OnboardingConnectView
+        localSyncEnabled
         os="mac"
         theme="light"
         workspaceHost="artifacts.example.com"

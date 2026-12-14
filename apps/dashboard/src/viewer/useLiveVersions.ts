@@ -172,6 +172,8 @@ export function useLiveVersions(o: {
    * newer saved version (its own autosave, #2750) is never held or swapped.
    */
   doc?: boolean;
+  /** Keep a versioned frame in place until the reader chooses New version. */
+  manual?: boolean;
   /**
    * True (or a ref whose `.current` is true) while an inline or source edit
    * save/flush is in flight (#4202): incoming version events are held until
@@ -314,13 +316,17 @@ export function useLiveVersions(o: {
         ...frame,
         chromeOpen: n.o.chromeOpen(),
       });
-      if (safe) {
+      if (safe && !n.o.manual) {
         setHeld(null);
         setPreload({ ...u, prev: n.shown, mode: "swap" });
         return;
       }
       setHeld(u);
-      announce(updateCopy(u, true, n.o.chromeless));
+      announce(
+        n.o.manual
+          ? "New version available in the title bar."
+          : updateCopy(u, true, n.o.chromeless),
+      );
     },
     [announce, isStaleVersion, isInlineSaveInFlight, holdDuringSave],
   );

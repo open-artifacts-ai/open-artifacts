@@ -42,7 +42,11 @@ export function agyPids(
     execFile(
       systemTool("ps"),
       ["-axo", "pid=,ppid=,comm="],
-      { encoding: "utf8", timeout: 1500, maxBuffer: 8 * 1024 * 1024 },
+      {
+        encoding: "utf8",
+        timeout: platform === "darwin" ? 8000 : 1500,
+        maxBuffer: 8 * 1024 * 1024,
+      },
       (err, out) => resolve(err ? null : parseAgyPids(out)),
     );
   });
@@ -94,7 +98,7 @@ export function cwdOfPid(pid: number): string | null {
       ["-a", "-p", String(pid), "-d", "cwd", "-Fn"],
       {
         encoding: "utf8",
-        timeout: 1500,
+        timeout: process.platform === "darwin" ? 6000 : 1500,
         stdio: ["ignore", "pipe", "ignore"],
       },
     );

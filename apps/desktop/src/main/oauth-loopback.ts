@@ -284,6 +284,7 @@ export interface ExchangeDesktopAuthCodeOptions {
   readonly code: string;
   readonly codeVerifier: string;
   readonly redirectUri: string;
+  readonly enrollMachine?: boolean;
   readonly allowDevHttp?: boolean;
   readonly fetchFn?: typeof fetch;
 }
@@ -299,6 +300,8 @@ export interface DesktopWebSessionCookie {
 }
 
 export interface ExchangeDesktopAuthCodeResult {
+  readonly busMachine?: unknown;
+  readonly tokenId?: string;
   readonly sessionToken: string;
   readonly instanceOrigin: string;
   readonly webSessionCookie?: DesktopWebSessionCookie;
@@ -457,6 +460,7 @@ export async function exchangeDesktopAuthCode(
     code,
     code_verifier: codeVerifier,
     redirect_uri: redirectUri,
+    ...(opts.enrollMachine ? { bus_machine_label: "Desktop" } : {}),
   });
 
   const doFetch = opts.fetchFn ?? fetch;
@@ -504,6 +508,13 @@ export async function exchangeDesktopAuthCode(
 
   return {
     sessionToken: token,
+    ...(typeof obj.token_id === "string" &&
+    /^[1-9A-HJ-NP-Za-km-z]{16}$/.test(obj.token_id)
+      ? { tokenId: obj.token_id }
+      : {}),
+    ...(opts.enrollMachine && obj.bus_machine
+      ? { busMachine: obj.bus_machine }
+      : {}),
     instanceOrigin: normalizedOrigin,
     ...(webSessionCookie ? { webSessionCookie } : {}),
   };

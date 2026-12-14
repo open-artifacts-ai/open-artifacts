@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.483.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.2...v0.483.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* **push:** wake delivery for replies and shares and honor repeat snoozes ([#4709](https://github.com/open-artifacts-ai/open-artifacts/issues/4709)) ([38d6184](https://github.com/open-artifacts-ai/open-artifacts/commit/38d6184dca613bab6453d47d45c6ac8d2c0dd99e))
+
+## [0.483.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.1...v0.483.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **server:** run self-hosted recall every two minutes ([#4703](https://github.com/open-artifacts-ai/open-artifacts/issues/4703)) ([babe6b1](https://github.com/open-artifacts-ai/open-artifacts/commit/babe6b1c6e33192741a84ced9748842ca5d7d3e7))
+
+## [0.483.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.0...v0.483.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **bus:** follow Codex resumes and protect first calls on busy Macs ([#4698](https://github.com/open-artifacts-ai/open-artifacts/issues/4698)) ([a0ac19f](https://github.com/open-artifacts-ai/open-artifacts/commit/a0ac19fd3bddbdf9b7d682407258e9fa6c882a40))
+
+## [0.483.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.482.1...v0.483.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** supervise the bundled bus and connect AI apps safely (Wave 2 A3) ([#4691](https://github.com/open-artifacts-ai/open-artifacts/issues/4691)) ([338202f](https://github.com/open-artifacts-ai/open-artifacts/commit/338202fcce52d2d6752fcfb4b98d9243f23f3650))
+
+## [0.482.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.482.0...v0.482.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **inbox:** reserve Needs you for decisions and clear viewed updates ([#4690](https://github.com/open-artifacts-ai/open-artifacts/issues/4690)) ([ac16d81](https://github.com/open-artifacts-ai/open-artifacts/commit/ac16d81052b1c7abe0f41c5a12f441e1dde89fdb))
+
 ## [0.482.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.481.0...v0.482.0) (2026-12-13)
 
 

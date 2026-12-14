@@ -11,9 +11,6 @@ const MARK_BY_CONNECTOR: Readonly<
   chatgpt: AGENT_MARKS.Codex,
   cursor: AGENT_MARKS.Cursor,
   antigravity: AGENT_MARKS.Antigravity,
-  pi: AGENT_MARKS.pi,
-  opencode: AGENT_MARKS.OpenCode,
-  hermes: AGENT_MARKS.Hermes,
   gemini: AGENT_MARKS.Gemini,
 };
 

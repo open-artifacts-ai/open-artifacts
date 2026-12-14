@@ -76,7 +76,7 @@
       "simple": { "limit": 600, "period": 60 }
     }
   ],
-  "triggers": { "crons": ["17 3 * * *"] },
+  "triggers": { "crons": ["*/2 * * * *"] },
   "vars": {
     "APP_HOST": "{{APP_HOST}}",
     "CONTENT_HOST": "{{CONTENT_HOST}}",
