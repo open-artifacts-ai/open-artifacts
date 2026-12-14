@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 
 for (const width of [1280, 390]) {
   for (const theme of ["light", "dark"] as const) {
@@ -25,21 +25,53 @@ for (const width of [1280, 390]) {
       await choice.click();
       await expect(card).toContainText("Sending in 5s");
       await expect(choice).toHaveAttribute("aria-pressed", "true");
-      const shot = async (state: string) => {
-        const bar = card.locator(".snack");
-        expect(
-          await bar.evaluate((el) => el.scrollWidth <= el.clientWidth),
-        ).toBe(true);
+      const shot = async (state: string, target = card) => {
+        const bar = target.locator(".snack");
+        if (await bar.isVisible()) {
+          expect(
+            await bar.evaluate((el) => el.scrollWidth <= el.clientWidth),
+          ).toBe(true);
+        }
         if (process.env.DESIGN_SHOTS_DIR) {
           await page.mouse.move(0, 0);
-          await bar.screenshot({
-            path: `${process.env.DESIGN_SHOTS_DIR}/bar-${width}-${theme}-${state}.png`,
-            animations: "disabled",
-          });
-          await card.screenshot({
+          if (await bar.isVisible()) {
+            await bar.screenshot({
+              path: `${process.env.DESIGN_SHOTS_DIR}/bar-${width}-${theme}-${state}.png`,
+              animations: "disabled",
+            });
+          }
+          await target.screenshot({
             path: `${process.env.DESIGN_SHOTS_DIR}/app-${width}-${theme}-${state}.png`,
             animations: "disabled",
           });
+        }
+      };
+      const checkActions = async (target: Locator, vote = false) => {
+        const row = target.locator(".ask-undo-actions");
+        const receipt = target
+          .locator(
+            vote ? "[data-ask-answer] > span" : "[data-ask-decided-foot]",
+          )
+          .first();
+        const change = row.getByRole("button", { name: "Change", exact: true });
+        await expect(change).toBeVisible();
+        const bounds = await change.boundingBox();
+        expect(bounds?.width).toBeGreaterThanOrEqual(60);
+        const height = width === 390 ? 40 : 26;
+        expect(bounds?.height).toBeGreaterThanOrEqual(height);
+        await expect(receipt).toBeVisible();
+        const status = await receipt.boundingBox();
+        expect(bounds?.y).toBeGreaterThanOrEqual(
+          (status?.y ?? 0) + (status?.height ?? 0),
+        );
+        await expect(row.getByText("·", { exact: true })).toHaveCount(
+          vote ? 0 : 1,
+        );
+        if (!vote) {
+          const add = row.getByRole("button", { name: "Add to your answer" });
+          const box = await add.boundingBox();
+          expect(box?.height).toBeGreaterThanOrEqual(height);
+          expect(box?.y).toBe(bounds?.y);
         }
       };
       await shot("pending");
@@ -54,7 +86,18 @@ for (const width of [1280, 390]) {
       await button("Send now").click();
       await expect(button("Unsend")).toBeVisible();
       await expect(button("Add to your answer")).toBeVisible();
+      await checkActions(card);
       await shot("sent");
+      await button("Add to your answer").click();
+      const editor = card.getByPlaceholder("Add context");
+      await expect(editor).toBeFocused();
+      await expect(button("Send")).toBeDisabled();
+      await expect(card.locator("[data-ask-decided-foot]")).toBeVisible();
+      await shot("editor");
+      await editor.fill("Keep the caption");
+      await expect(button("Send")).toBeEnabled();
+      await button("Cancel").click();
+      await expect(editor).toHaveCount(0);
       await button("Change").click();
       await card.locator('[data-option="a"]').click();
       await button("Undo send").click();
@@ -72,7 +115,22 @@ for (const width of [1280, 390]) {
       await expect(card.locator(".snack")).toHaveCount(0);
       await expect(button("Change")).toBeVisible();
       await expect(button("Add to your answer")).toBeVisible();
+      await checkActions(card);
+      await shot("late");
       expect(writes).toEqual(["POST", "DELETE", "POST"]);
+
+      const vote = page
+        .locator("[data-ask]")
+        .filter({ hasText: "Which pricing table goes on the landing page?" });
+      await vote.locator('[data-option="b"]').click();
+      await vote.getByRole("button", { name: "Send now" }).click();
+      await expect(vote.getByRole("button", { name: "Unsend" })).toBeVisible();
+      await checkActions(vote, true);
+      await shot("vote", vote);
+      await page.clock.fastForward(300000);
+      await expect(vote.locator(".snack")).toHaveCount(0);
+      await checkActions(vote, true);
+      await shot("vote-late", vote);
     });
   }
 }

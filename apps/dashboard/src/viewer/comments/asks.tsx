@@ -1860,15 +1860,17 @@ export function AskBlock({
       decided
     />
   ) : null;
+  const undoFooter = askCardsV2 && undo.enabled;
+  const editingAddendum = addendum && addendum.at === ask.answer?.at;
   const addBlock =
     !(undo.enabled && undo.immediate) &&
     ask.canAddToAnswer &&
     ask.answer &&
     locked &&
     remaining > 0 &&
-    (addendum && addendum.at === ask.answer.at ? (
+    (editingAddendum ? (
       <form
-        className="flex flex-col gap-1"
+        className={undoFooter ? "ask-undo-editor" : "flex flex-col gap-1"}
         onSubmit={(e) => {
           e.preventDefault();
           const trimmed = addendum.text.trim();
@@ -1903,6 +1905,7 @@ export function AskBlock({
           // biome-ignore lint/a11y/noAutofocus: the decider opened the field
           autoFocus
           aria-label="Add to your answer"
+          placeholder={undoFooter ? "Add context" : undefined}
           rows={3}
           className={`w-full rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
           maxLength={remaining}
@@ -1910,17 +1913,17 @@ export function AskBlock({
           disabled={answer.isPending}
           onChange={(e) => setAddendum({ ...addendum, text: e.target.value })}
         />
-        <div className="flex gap-2">
+        <div className={undoFooter ? "ask-undo-actions" : "flex gap-2"}>
           <Button
             size="xs"
             type="submit"
             disabled={!addendum.text.trim() || answer.isPending}
           >
-            Add to my answer
+            {undoFooter ? "Send" : "Add to my answer"}
           </Button>
           <Button
             size="xs"
-            variant="link"
+            variant={undoFooter ? "outline" : "link"}
             type="button"
             disabled={answer.isPending}
             onClick={() => setAddendum(null)}
@@ -1944,6 +1947,41 @@ export function AskBlock({
         Add to your answer
       </Button>
     ));
+  const change = canAnswer && locked && (!weighing || !ask.answer) && (
+    <Button
+      size="xs"
+      variant="link"
+      className={
+        weighing && !undoFooter
+          ? "h-auto p-0 text-[length:inherit] font-normal text-[var(--oa-accent-fg)] underline"
+          : "h-auto w-fit p-0 text-[13px] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
+      }
+      data-change-answer=""
+      onClick={() => setChanging(true)}
+    >
+      Change
+    </Button>
+  );
+  // Keep the action row when the timed bar disappears. A vote has only Change.
+  const add = inFoot && addBlock;
+  const actions = !undoFooter ? (
+    <>
+      {change}
+      {add}
+    </>
+  ) : (
+    (change || add) && (
+      <div className="ask-undo-actions">
+        {change}
+        {change && add && (
+          <span aria-hidden="true" className="text-[var(--oa-border-strong)]">
+            ·
+          </span>
+        )}
+        {add}
+      </div>
+    )
+  );
   // #3804: in an ask with pictures, every option is a box (the mock's "po" row).
   const optBox = !ask.confirm && !risky && ask.options.some((o) => o.picture);
   // The "Not picked" line names the asked options; the own-words row is an affordance, not one of them.
@@ -2768,7 +2806,7 @@ export function AskBlock({
             )}
           {!undo.busy && decidedCard && ask.answer && !risky && (
             <div className="mt-1 flex flex-col gap-1.5">
-              {addendum && addendum.at === ask.answer.at ? (
+              {editingAddendum && !undoFooter ? (
                 addBlock
               ) : (
                 <div
@@ -2788,18 +2826,7 @@ export function AskBlock({
                       Waiting for delivery confirmation.
                     </span>
                   )}
-                  {inFoot && canAnswer && locked && !weighing && (
-                    <Button
-                      size="xs"
-                      variant="link"
-                      className="h-auto w-fit p-0 text-[13px] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
-                      data-change-answer=""
-                      onClick={() => setChanging(true)}
-                    >
-                      Change
-                    </Button>
-                  )}
-                  {inFoot && addBlock}
+                  {editingAddendum ? addBlock : actions}
                 </div>
               )}
             </div>
@@ -2832,17 +2859,7 @@ export function AskBlock({
                     ? " As a guest you weigh in; you don't decide."
                     : ""}
                 </span>
-                {canAnswer && locked && (
-                  <Button
-                    size="xs"
-                    variant="link"
-                    className="h-auto p-0 text-[length:inherit] font-normal text-[var(--oa-accent-fg)] underline"
-                    data-change-answer=""
-                    onClick={() => setChanging(true)}
-                  >
-                    Change
-                  </Button>
-                )}
+                {actions}
                 {takeBackControl}
                 {withdrawControl}
                 {v2TallyNote}
