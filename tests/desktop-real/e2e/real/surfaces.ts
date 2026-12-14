@@ -15,6 +15,7 @@ import type { Variant } from "./matrix.ts";
 import type { SeededDoc, Workspace } from "./seed.ts";
 import { type BrowserLeg, uniq } from "./session.ts";
 import type { Target } from "./target.ts";
+import { realTimeout } from "./timeouts.ts";
 
 export interface Ctx {
   readonly desktop: Desktop;
@@ -34,7 +35,7 @@ export interface Surface {
 }
 
 /** How long a content frame gets to show its document. */
-const FRAME = { timeout: 8_000 };
+const FRAME = { timeout: realTimeout(8_000) };
 
 /** Loads a workspace path in the view, and refuses a stand-in. */
 async function open(ctx: Ctx, path: string): Promise<void> {
@@ -130,7 +131,7 @@ const serverHas = (
         const res = await ctx.ws.agent.call(tool, args);
         return `${res.text}\n${JSON.stringify(res.data)}`.includes(needle);
       },
-      { timeout: 20_000 },
+      { timeout: realTimeout(20_000) },
     )
     .toBe(true);
 

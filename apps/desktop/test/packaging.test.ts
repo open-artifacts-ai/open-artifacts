@@ -454,6 +454,28 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     );
   });
 
+  it("signs ShipIt before Squirrel.framework and skips non-code resources", () => {
+    const bundle = join(makeTempDir("oa-shipit-"), "Open Artifacts.app");
+    const framework = join(
+      bundle,
+      "Contents",
+      "Frameworks",
+      "Squirrel.framework",
+    );
+    const resources = join(framework, "Versions", "A", "Resources");
+    mkdirSync(resources, { recursive: true });
+    const shipIt = join(resources, "ShipIt");
+    writeFileSync(shipIt, Buffer.from("cffaedfe", "hex"));
+    writeFileSync(join(resources, "Info.plist"), "<plist/>");
+    const sign = vi.fn();
+    signMacAppBundle(bundle, "Developer ID", "outer", "nested", sign);
+    expect(sign.mock.calls).toEqual([
+      [shipIt, "Developer ID", "nested"],
+      [framework, "Developer ID", "nested"],
+      [bundle, "Developer ID", "outer"],
+    ]);
+  });
+
   it.skipIf(process.platform !== "darwin")(
     "writes the Automation sentence and app metadata into Info.plist",
     () => {

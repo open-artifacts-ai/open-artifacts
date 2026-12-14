@@ -21,6 +21,7 @@ import { ensureElectronBinary } from "../../../../apps/desktop/scripts/ensure-el
 import type { Variant } from "./matrix.ts";
 import { approveDesktopSignIn, type BrowserLeg } from "./session.ts";
 import type { Target } from "./target.ts";
+import { realTimeout } from "./timeouts.ts";
 
 const DESKTOP_ROOT = fileURLToPath(
   new URL("../../../../apps/desktop/", import.meta.url),
@@ -94,6 +95,12 @@ export async function launchDesktop(target: Target): Promise<Desktop> {
     rmSync(homeDir, { recursive: true, force: true });
   };
   try {
+    // Electron creates its own context outside Playwright's browser fixtures.
+    // This covers the chrome, workspace, imported tabs and Presenter windows.
+    if (process.platform === "win32") {
+      app.context().setDefaultTimeout(realTimeout());
+      app.context().setDefaultNavigationTimeout(realTimeout());
+    }
     const appHome = await app.evaluate(({ app: a }) => a.getPath("home"));
     expect(realpathSync(appHome)).toBe(homeDir);
     // The OS browser never opens: the walk plays it (session.ts), and every

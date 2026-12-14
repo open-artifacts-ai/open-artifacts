@@ -59,21 +59,42 @@ export interface Workspace {
   cleanup(): Promise<void>;
 }
 
-async function publish(
+export async function publish(
   target: Target,
-  leg: BrowserLeg,
+  leg: Pick<BrowserLeg, "pat">,
   input: Record<string, unknown>,
 ): Promise<{ id: string; version: number }> {
-  const res = await fetch(`${target.origin}${ARTIFACTS}`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${leg.pat}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(input),
-    signal: AbortSignal.timeout(60_000),
-  });
-  const text = await res.text();
+  const localWindows = target.kind === "local" && process.platform === "win32";
+  // A lost response must not create a second page. The local fixture enables
+  // import keys, and uploaded decks already have a reserved artifact id.
+  const body = JSON.stringify(
+    localWindows && !input.id ? { importKey: randomUUID(), ...input } : input,
+  );
+  const send = () =>
+    fetch(`${target.origin}${ARTIFACTS}`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${leg.pat}`,
+        "content-type": "application/json",
+      },
+      body,
+      signal: AbortSignal.timeout(60_000),
+    });
+  let res = await send();
+  let text = await res.text();
+  // Miniflare can fail before the request reaches the worker. Never replay
+  // the application's JSON errors or a write against a staging install.
+  if (
+    localWindows &&
+    [500, 502, 503, 504].includes(res.status) &&
+    !res.headers.get("content-type")?.includes("json")
+  ) {
+    console.warn(
+      `desktop real walk: retrying Miniflare publish after HTTP ${res.status}`,
+    );
+    res = await send();
+    text = await res.text();
+  }
   expect(res.ok, text).toBe(true);
   return JSON.parse(text) as { id: string; version: number };
 }
