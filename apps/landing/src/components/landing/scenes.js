@@ -2,18 +2,6 @@ const $ = (s, r) => (r || document).querySelector(s),
   $$ = (s, r) => [].slice.call((r || document).querySelectorAll(s));
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/* Theme */
-$$("[data-theme-toggle]").forEach((b) => {
-  b.addEventListener("click", () => {
-    const t =
-      document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    document.documentElement.dataset.theme = t;
-    try {
-      localStorage.setItem("oa-theme", t);
-    } catch (_e) {}
-  });
-});
-
 /* Sticky bar once the hero has gone by */
 const bar = $("#bar"),
   hero = $("#top");

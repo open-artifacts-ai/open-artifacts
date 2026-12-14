@@ -4556,3 +4556,31 @@ svg {
     bottom: calc(100% - 6px);
   }
 }
+
+/* The v3 pricing link and download actions in the v10 home navigation. */
+@media (max-width: 760px) {
+  .hero .hero-top .nav {
+    gap: 0;
+  }
+  .hero .hero-top .nav a {
+    font-size: 13px;
+    padding: 0 6px;
+  }
+}
+@media (max-width: 595px) {
+  .hero .hero-top .wordmark {
+    height: 23px;
+  }
+  .hero .hero-top .tt {
+    width: 30px;
+  }
+}
+@media (max-width: 370px) {
+  .hero .hero-top .nav .nav-price {
+    display: none;
+  }
+}
+.ds-closer .cta a[hidden] + a {
+  background: #fff;
+  color: #14161a;
+}

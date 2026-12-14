@@ -11,8 +11,10 @@
       location.replace(url);
     }
   }
-  redirect();
-  addEventListener("hashchange", redirect);
+  if (location.pathname === "/") {
+    redirect();
+    addEventListener("hashchange", redirect);
+  }
   let theme = new URLSearchParams(location.search).get("theme");
   try {
     theme ||= localStorage.getItem("oa-theme");

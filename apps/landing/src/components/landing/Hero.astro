@@ -1,8 +1,6 @@
 ---
-import { REPO_URL } from "@oa/shared";
 import Download from "./Download.astro";
-import ThemeToggle from "./ThemeToggle.astro";
-import Wordmark from "./Wordmark.astro";
+import LandingNav from "./LandingNav.astro";
 
 interface Props {
   signup: string;
@@ -12,16 +10,7 @@ const { signup } = Astro.props;
   <section class="tile hero" id="top">
 <div class="sky" aria-hidden="true"><div class="bend"></div><div class="grain"></div></div><div class="hero-ink"></div>
 
-    <div class="hero-top">
-      <a href="#top" aria-label="Open Artifacts"><Wordmark /></a>
-      <nav class="nav" aria-label="Site">
-        <a class="hide-s" target="_blank" rel="noopener" href="/docs/setup/">Docs</a>
-        <a class="hide-s" href="/pricing">Pricing</a>
-        <a class="hide-s" target="_blank" rel="noopener" href={REPO_URL}>GitHub</a>
-        <a target="_blank" rel="noopener" href={signup}>Get started</a>
-        <ThemeToggle />
-      </nav>
-    </div>
+    <LandingNav />
 
     <div class="hero-copy">
       <h1>Where humans and agents get their best work done.</h1>
@@ -29,7 +18,7 @@ const { signup } = Astro.props;
       <div class="cta">
 <Download hero />
         <a class="btn btn-white" data-demo href="#asks"><svg class="i" viewBox="0 0 24 24" fill="currentColor"><path d="M6 3.8v16.4L20 12z"/></svg>Try the demo</a>
-        <a class="btn btn-glass" data-browser href={signup}>Open in your browser</a>
+        <a class="btn btn-glass" data-browser href={signup} target="_blank" rel="noopener">Open in your browser</a>
       </div>
 <p class="plat">Open source. Works with any agent.</p>
     </div>

@@ -83,10 +83,100 @@ for (const width of [1440, 390]) {
       expect(errors).toEqual([]);
       await page.close();
     });
+
+    it(`compares all plans and changes billing at ${width}px in ${colorScheme}`, async () => {
+      const page = await browser.newPage({
+        viewport: { width, height: 844 },
+        colorScheme,
+        reducedMotion: "reduce",
+      });
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      page.on("console", (msg) => {
+        if (/content.security.policy/i.test(msg.text()))
+          errors.push(msg.text());
+      });
+      await page.goto(base.href);
+      await page.locator(".hero-top .nav-price").click();
+      await page.waitForURL(/\/pricing\/?$/);
+      await page.evaluate(() => document.fonts.ready);
+      expect(await page.locator("html").getAttribute("data-theme")).toBe(
+        colorScheme,
+      );
+      expect(await page.locator("h1").innerText()).toBe("Simple pricing.");
+      const prices = page.locator(".pp-rate b");
+      const monthly = ["$1/mo", "$10/mo", "$25/mo", "Free"];
+      expect(await prices.allTextContents()).toEqual(monthly);
+      expect(await page.locator("#self-host a").getAttribute("href")).toBe(
+        "/docs/setup/",
+      );
+      expect(await page.locator(".pp-2 a").getAttribute("href")).toMatch(
+        /\/contact$/,
+      );
+      await page.locator("#year-offer").click();
+      expect(await prices.allTextContents()).toEqual([
+        "$10/yr",
+        "$100/yr",
+        "$250/yr",
+        "Free",
+      ]);
+      expect(await page.locator(".pp-bill").allTextContents()).toEqual([
+        "Save $2 a year",
+        "Save $20 a year",
+        "Save $50 a year",
+      ]);
+      expect(
+        await page.locator("[data-p=y]").getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(await page.locator("#pp-live").textContent()).toContain(
+        "Team $100/yr per creator",
+      );
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBe(width);
+      await page.locator("[data-p=m]").click();
+      expect(await prices.allTextContents()).toEqual(monthly);
+      await page.locator("[data-p=y]").click();
+      expect(await prices.first().textContent()).toBe("$10/yr");
+      expect(await page.locator("select, details, #studio").count()).toBe(0);
+      expect(await page.locator(".pp-wide").isVisible()).toBe(width > 390);
+      expect(await page.locator(".pp-compact").isVisible()).toBe(width === 390);
+      const table = page.locator("#compare table:visible");
+      expect(await table.innerText()).toContain("Shared folders");
+      expect(await table.innerText()).toContain("400 days");
+      if (width === 390) {
+        expect(await table.locator("tbody").count()).toBe(7);
+        expect(await page.locator(".pp-all li").count()).toBe(8);
+        await table
+          .locator("tbody")
+          .nth(2)
+          .evaluate((el) => el.scrollIntoView());
+        const headers = table.locator("thead th");
+        expect(await headers.allInnerTexts()).toEqual([
+          "Solo",
+          "Team",
+          "Business",
+          "Self-host",
+        ]);
+        expect(
+          await headers.evaluateAll((els) =>
+            els.map((el) => el.getBoundingClientRect().top),
+          ),
+        ).toEqual([0, 0, 0, 0]);
+      }
+      await page.locator("[data-theme-toggle]").click();
+      await page.locator(".hero-top > a").click();
+      await page.waitForURL(base.href);
+      expect(await page.locator("html").getAttribute("data-theme")).toBe(
+        colorScheme === "light" ? "dark" : "light",
+      );
+      expect(errors).toEqual([]);
+      await page.close();
+    });
   }
 }
 
-it("preserves old deep links and keeps the existing pricing table interactive", async () => {
+it("preserves old deep links, search parameters and back navigation", async () => {
   const page = await browser.newPage({ reducedMotion: "reduce" });
   await page.goto(base.href);
   expect(await page.locator("#pause").isHidden()).toBe(true);
@@ -98,10 +188,6 @@ it("preserves old deep links and keeps the existing pricing table interactive", 
   expect(await page.locator("#pricing").textContent()).toContain(
     "Shared folders",
   );
-  const price = page.locator("#pricing b[data-m]").first();
-  expect(await price.textContent()).toBe("$0.83");
-  await page.locator('#pricing [data-p="m"]').click();
-  expect(await price.textContent()).toBe("$1");
   await page.goBack();
   await page.waitForURL(base.href);
   await page.evaluate(() => {
@@ -136,26 +222,36 @@ it("offers only matching installers and keeps the browser path on mobile", async
       { platform, architecture },
     );
     // Exercise the real compiled client with a deterministic release fixture.
-    await page.route(base.href, async (route) => {
-      const response = await route.fetch();
-      const installers = {
-        "mac-arm64": "/apple.dmg",
-        "mac-x64": "/intel.dmg",
-        "win-x64": "/setup.exe",
-      };
-      const body = (await response.text()).replace(
-        /data-installers="[^"]*"/,
-        `data-installers='${JSON.stringify(installers)}'`,
-      );
-      await route.fulfill({ response, body });
-    });
+    await page.route(
+      (url) => ["/", "/pricing", "/pricing/"].includes(url.pathname),
+      async (route) => {
+        const response = await route.fetch();
+        const installers = {
+          "mac-arm64": "/apple.dmg",
+          "mac-x64": "/intel.dmg",
+          "win-x64": "/setup.exe",
+        };
+        const body = (await response.text()).replace(
+          /data-installers="[^"]*"/,
+          `data-installers='${JSON.stringify(installers)}'`,
+        );
+        await route.fulfill({ response, body });
+      },
+    );
     await page.goto(base.href);
     const links = page.locator("[data-download]");
     expect(
       await links.evaluateAll((els) => els.map((e) => e.getAttribute("href"))),
     ).toEqual(Array(2).fill(file ? `/${file}` : "/download/"));
     expect(await page.locator("[data-demo]").isVisible()).toBe(true);
-    expect(await page.locator("[data-browser]").isVisible()).toBe(!file);
+    const mobile = platform === "Android";
+    expect(await page.locator("[data-browser]").isVisible()).toBe(mobile);
+    expect(await links.first().isVisible()).toBe(!mobile);
+    await page.goto(new URL("/pricing/", base).href);
+    expect(await links.getAttribute("href")).toBe(
+      file ? `/${file}` : "/download/",
+    );
+    expect(await links.isVisible()).toBe(!mobile);
     await page.close();
   }
 });
