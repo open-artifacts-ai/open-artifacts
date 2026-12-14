@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmdirSync,
   statSync,
   unlinkSync,
@@ -571,9 +572,10 @@ test("Claude Desktop and Cursor both verify while the helper socket is unavailab
     const obstruction = windows
       ? join(root, PIPE_SECRET_FILE)
       : daemonSocketPath(root);
-    test.skip(
-      dirname(obstruction) !== root,
-      "Only reserve a path inside the test profile",
+    // macOS may spell the same home as /tmp or /private/tmp. Require the
+    // socket's real parent to be the disposable bus directory before writing.
+    expect(realpathSync.native(dirname(obstruction))).toBe(
+      realpathSync.native(root),
     );
     // Both are real IPC refusals. Windows requires a regular pipe secret
     // file and Unix requires a socket. Neither may replace an unsafe path.
