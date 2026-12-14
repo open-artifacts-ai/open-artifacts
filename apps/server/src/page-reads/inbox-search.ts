@@ -3,6 +3,7 @@ import {
   and,
   desc,
   eq,
+  gt,
   gte,
   inArray,
   isNotNull,
@@ -317,6 +318,72 @@ export async function countOpenDecisionsForUser(
       ),
     );
   return r[0]?.n ?? 0;
+}
+
+/** The unique (user, item) join partitions asks before either list is capped. */
+export async function readInboxAskRows(
+  env: Env,
+  who: UserCaller,
+  now: number,
+  limit: number,
+  opts?: ReadOpts & { activeOnly?: boolean },
+) {
+  requestCallerOf(who);
+  const query = (snoozed: boolean) =>
+    pageDb(env)
+      .select({
+        artifactId: artifactAsks.artifactId,
+        title: artifacts.title,
+        threadId: artifactAsks.threadId,
+        commentId: artifactAsks.commentId,
+        question: artifactAsks.question,
+        asker: artifactAsks.asker,
+        askedAt: artifactAsks.askedAt,
+        confirm: artifactAsks.confirm,
+        until: inboxLater.until,
+      })
+      .from(artifactAsks)
+      .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+      .leftJoin(
+        inboxLater,
+        and(
+          eq(inboxLater.userId, who.user.id),
+          eq(inboxLater.itemId, sql`'ask:' || ${artifactAsks.commentId}`),
+        ),
+      )
+      .where(
+        and(
+          listFilterSql(who, "all", false, undefined, undefined, true),
+          opts?.excludeMemory ? notSealedPageSql() : undefined,
+          eq(artifactAsks.addressee, who.user.id),
+          eq(artifactAsks.open, 1),
+          isNull(artifacts.deletedAt),
+          eq(artifacts.comments, 1),
+          isNotNull(artifactAsks.question),
+          isNotNull(artifactAsks.asker),
+          isNotNull(artifactAsks.askedAt),
+          snoozed
+            ? gt(inboxLater.until, now)
+            : or(isNull(inboxLater.until), lte(inboxLater.until, now)),
+        ),
+      )
+      .orderBy(
+        ...(snoozed
+          ? [inboxLater.until]
+          : [
+              desc(isNotNull(inboxLater.until)),
+              sql`case when ${artifactAsks.confirm} = 1 then 0 else 1 end`,
+            ]),
+        artifactAsks.askedAt,
+        artifactAsks.commentId,
+      )
+      // Keep the existing active lookahead for live waiting agents.
+      .limit(snoozed ? limit : limit * 2);
+  const [active, later] = await Promise.all([
+    query(false),
+    opts?.activeOnly ? [] : query(true),
+  ]);
+  return [...active, ...later];
 }
 
 export type InboxDecisionActorHint = {

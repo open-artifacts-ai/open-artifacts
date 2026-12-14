@@ -59,7 +59,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
-      "ROUTE_POLICY [559f7053a0b2] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "ROUTE_POLICY [94beb2432fba] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
       "TOOL_POLICY [b4f9edc46871] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
     },
   },
@@ -268,7 +268,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "exemption reasons in the memory route guard (copy)",
     statements: {
-      "MEMORY_GUARD_ROUTES [a1c31d2b5c86] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
+      "MEMORY_GUARD_ROUTES [81d2e7e92105] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
       "memoryTargets [0129af6ea4a2] v = args.params?.[t.slice(6)];": 2,
       "memoryTargets [01d425496a8b] if (!cross && !slotted) threadPage = page;": 2,
       'memoryTargets [1de5293ef431] return typeof v === "string" && v !== "" ? v : undefi...': 3,
@@ -845,9 +845,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "<imports>": 3,
       forMe: 5,
       needsYouCount: 13,
-      readRows: 14,
       unfilled: 10,
-      needsYou: 4,
+      needsYou: 3,
       heldRequestRows: 1,
       heldRequestItems: 2,
       inboxOf: 3,

@@ -82,6 +82,7 @@ import {
   listThread,
   passAsk,
   reaskSplit,
+  retractAsk,
   setStatus,
   setThreadAgent,
   takeBackAsk,
@@ -975,6 +976,44 @@ export function mountComments(app: AppType): void {
       raw.data.emoji,
     );
     return c.json(result);
+  });
+
+  app.delete(ANSWER, async (c) => {
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.write");
+    const threadId = idParam(c, "threadId");
+    const commentId = idParam(c, "commentId");
+    if (
+      !c.var.user ||
+      !(await runtimeFlags(c.env, c.var.user, execCtx(c)))["asks.undo_send"]
+    )
+      throw new ApiError("not_found", "Not found");
+    const { who, viewer } = await identity(
+      c,
+      id,
+      false,
+      modOf(cw, level, artifact),
+    );
+    if (!who || !interactiveSession(c))
+      throw new ApiError("forbidden", "Only the person who picked can unsend.");
+    return c.json(
+      await retractAsk(
+        c.env,
+        proof,
+        threadId,
+        commentId,
+        who,
+        viewer,
+        meetsLevel(level, "editor"),
+        { version: artifact.currentVersion, ctx: execCtx(c) },
+        c.req.query("at"),
+      ),
+    );
   });
 
   app.post(ANSWER, async (c) => {

@@ -63,6 +63,7 @@
     "APP_HOST": "app.localhost",
     "CONTENT_HOST": "content.localhost",
     "ENVIRONMENT": "dev",
+    "FLAG_OVERRIDES": "asks.undo_send=false,settings.theme_picker=false",
     "OWNER_EMAIL": "owner@example.com",
     "ACCESS_TEAM_DOMAIN": "test.cloudflareaccess.com",
     "ACCESS_CLIENT_ID": "test-client-id",

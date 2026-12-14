@@ -4,6 +4,10 @@ export interface DesktopSidebarState {
     id: string;
     name: string;
     syncedCount: number;
+    /** Confirmed IDs regardless of folder status. Older builds omit this field. */
+    syncedArtifactIds?: readonly string[];
+    /** Fixed status copy from main. Never a filesystem or network error. */
+    syncExplanation?: string;
     status: "synced" | "syncing" | "paused" | "error" | "offline";
   }[];
   liveAgentCount: number;

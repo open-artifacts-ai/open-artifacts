@@ -140,6 +140,13 @@ function selectHits(
 }
 const NEWEST = sql`w.at desc,w.artifact_id desc,w.comment_id desc,w.kind desc`;
 
+function beforeCursor(cursor: string) {
+  const [at, page, comment, kind, ...rest] = cursor.split("|");
+  if (!at || !page || !comment || !kind || rest.length)
+    throw new ApiError("bad_request", "Invalid decisions cursor.");
+  return sql`(w.at,w.artifact_id,w.comment_id,w.kind) < (${at},${page},${comment},${kind})`;
+}
+
 async function recentKeywordHits(
   env: Env,
   caller: Caller,
@@ -149,14 +156,7 @@ async function recentKeywordHits(
   const scope = wordScope(caller, i, opts);
   const limit = i.limit ?? 25;
   const filters = scope.filters;
-  if (i.cursor) {
-    const [at, page, comment, kind, ...rest] = i.cursor.split("|");
-    if (!at || !page || !comment || !kind || rest.length)
-      throw new ApiError("bad_request", "Invalid decisions cursor.");
-    filters.push(
-      sql`(w.at,w.artifact_id,w.comment_id,w.kind) < (${at},${page},${comment},${kind})`,
-    );
-  }
+  if (i.cursor) filters.push(beforeCursor(i.cursor));
   const hits = await selectHits(env, scope, {
     order: NEWEST,
     limit: limit + 1,
@@ -360,10 +360,34 @@ export type DecisionRow = {
 export async function listDecisionRows(
   env: Env,
   caller: Caller,
-  input: { limit: number; kinds: readonly Word["kind"][] },
+  input: {
+    limit: number;
+    kinds: readonly Word["kind"][];
+    cursor?: string;
+    changed?: boolean;
+    pages?: readonly string[];
+  },
   opts?: ScopeOpts,
 ): Promise<DecisionRow[]> {
   const scope = wordScope(caller, input, opts);
+  if (input.cursor) scope.filters.push(beforeCursor(input.cursor));
+  // Legacy NULL rows still need the bounded thread lookup. All other rows
+  // have enough projected state to reject non-live and unchanged asks here.
+  scope.filters.push(sql`(w.ask_state is null or w.ask_state = 'live')`);
+  if (input.changed !== undefined)
+    scope.filters.push(
+      input.changed
+        ? sql`(w.ask_state is null or w.ask_was is not null)`
+        : sql`(w.ask_state is null or w.ask_was is null)`,
+    );
+  if (input.pages?.length) {
+    // page: accepts either an id or part of a title. SQLite only folds ASCII,
+    // so leave non-ASCII titles to the exact JS matcher.
+    const pages = JSON.stringify(input.pages.map((v) => v.toLowerCase()));
+    scope.filters.push(sql`(length(artifacts.title) != length(cast(artifacts.title as blob))
+      or exists (select 1 from json_each(${pages}) p
+        where lower(w.artifact_id) = p.value or instr(lower(artifacts.title), p.value) > 0))`);
+  }
   const hits = (await selectHits(env, scope, {
     cols: sql`, w.ask_state as askState, w.ask_was as askWas, w.ask_final as askFinal`,
     order: NEWEST,

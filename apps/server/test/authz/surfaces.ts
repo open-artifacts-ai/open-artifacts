@@ -1538,6 +1538,17 @@ export const SURFACES: readonly Surface[] = [
       badRequest,
     ),
   ),
+  rest(
+    "comments retract",
+    "comments.write",
+    [`DELETE ${ARTS}/comments/:threadId/comments/:commentId/answer`],
+    exact(
+      "DELETE",
+      (id) => `${A(id)}/comments/${BAD}/comments/${BAD}/answer`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
   // #2263: the passkey challenge for a pick. A malformed id stops at 400.
   rest(
     "comments answer challenge",

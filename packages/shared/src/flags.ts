@@ -194,6 +194,7 @@ export const RUNTIME_FLAGS = [
   REFERRAL_INVITES_FLAG,
   INBOX_SWIPE_SNOOZE_FLAG,
   FOLDER_PROJECT_LINKS_FLAG,
+  "asks.undo_send",
   THEME_PICKER_FLAG,
 ] as const;
 
@@ -262,6 +263,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [REFERRAL_INVITES_FLAG]: false,
   [INBOX_SWIPE_SNOOZE_FLAG]: false,
   [FOLDER_PROJECT_LINKS_FLAG]: false,
+  "asks.undo_send": false,
   [THEME_PICKER_FLAG]: false,
 };
 
@@ -309,6 +311,7 @@ export const RuntimeFlagsSchema = z.object({
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
   [INBOX_SWIPE_SNOOZE_FLAG]: z.boolean().default(false),
   [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
+  "asks.undo_send": z.boolean().default(false),
   [THEME_PICKER_FLAG]: z.boolean().default(false),
 });
 
@@ -492,6 +495,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },
   [INBOX_SWIPE_SNOOZE_FLAG]: { tier: "internal" },
   [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
+  "asks.undo_send": { tier: "internal" },
   [THEME_PICKER_FLAG]: { tier: "internal" },
 };
 
