@@ -238,8 +238,9 @@ export function instanceBlocks(
           : "not connected";
       const addr = clean(canonicalAddress(i.hub) ?? "(address unreadable)");
       const n = r?.agents ?? 0;
+      const name = clean(i.name);
       return [
-        `  ${clean(i.name)}${i.main ? " (main)" : ""}  ${addr}  ${state}  ${n} ${n === 1 ? "agent" : "agents"}`,
+        `  ${name}${i.main && name !== "main" ? " (main)" : ""}  ${addr}  ${state}  ${n} ${n === 1 ? "agent" : "agents"}`,
         // #2793 S3b: sessions homed elsewhere that used this instance's tools.
         ...(r?.guests ?? []).map((g) => `    guest session: ${clean(g.name)}`),
       ];
