@@ -771,8 +771,8 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         );
         await win.getByRole("option", { name: new RegExp(name) }).click();
       };
-      const pick = async (name: string) => {
-        const root = join(userDataDir, name);
+      const pick = async (name: string, parent = userDataDir) => {
+        const root = join(parent, name);
         mkdirSync(root, { recursive: true });
         await app.evaluate(({ dialog }, dir) => {
           dialog.showOpenDialog = async () => ({
@@ -790,7 +790,11 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         return root;
       };
       const first = await pick("Board");
-      const second = await pick("Finance");
+      const financeRoot = join(
+        userDataDir,
+        "AnnualPlanningAndQuarterlyReports".repeat(2),
+      );
+      const second = await pick("Finance", financeRoot);
       const sales = join(userDataDir, "Sales");
       mkdirSync(sales);
       for (const name of [
@@ -815,7 +819,63 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await expect(
         win.locator(".art-card[title='Quarterly.pdf'] img"),
       ).toBeVisible();
-      await pick("Finance");
+
+      for (const width of [390, 1280]) {
+        await app.evaluate(
+          ({ BrowserWindow }, width) =>
+            BrowserWindow.getAllWindows()[0]?.setContentSize(width, 720),
+          width,
+        );
+        await expect.poll(() => win.evaluate(() => innerWidth)).toBe(width);
+        await win.keyboard.press(
+          process.platform === "darwin" ? "Meta+k" : "Control+k",
+        );
+        const finance = win.getByRole("option", { name: /Finance/ });
+        await expect(finance).toBeVisible();
+        const layout = await finance.evaluate((row) => {
+          const title = row.querySelector("strong");
+          const badge = row.querySelector(".oa-pill");
+          const path = title?.nextElementSibling;
+          if (!title || !path || !badge)
+            throw new Error("Missing folder details");
+          const range = document.createRange();
+          range.selectNodeContents(path);
+          const text = range.getBoundingClientRect();
+          return {
+            overflow: row.scrollWidth - row.clientWidth,
+            belowTitle: text.top >= title.getBoundingClientRect().bottom,
+            pathRight: text.right,
+            badgeLeft: badge.getBoundingClientRect().left,
+            badgeRight: badge.getBoundingClientRect().right,
+          };
+        });
+        expect(layout.overflow).toBe(0);
+        expect(layout.belowTitle).toBe(true);
+        expect(layout.pathRight).toBeLessThanOrEqual(layout.badgeLeft);
+        expect(layout.badgeRight).toBeLessThanOrEqual(width);
+        await win.keyboard.press("Escape");
+
+        const body = win.locator(".oa-folder-panel .panel-body");
+        await body.evaluate((el) => {
+          el.scrollTop = 0;
+        });
+        const search = win.getByRole("searchbox");
+        const searchY = await search.evaluate(
+          (el) => el.getBoundingClientRect().y,
+        );
+        await win.locator(".art-card").last().scrollIntoViewIfNeeded();
+        await expect(win.locator(".art-card").last()).toBeInViewport({
+          ratio: 1,
+        });
+        expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+        expect(await win.evaluate(() => window.scrollY)).toBe(0);
+        expect((await win.locator(".oa-titlebar").boundingBox())?.y).toBe(0);
+        expect((await search.boundingBox())?.y).toBe(searchY);
+        await expect(
+          win.getByRole("button", { name: "Back to workspace" }),
+        ).toBeInViewport();
+      }
+      await pick("Finance", financeRoot);
       await expect(win.getByText("Already synced:")).toBeVisible();
       await win.getByRole("button", { name: "Dismiss" }).click();
       const list = () =>
