@@ -1756,6 +1756,30 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
             folder: "Product Specs",
           },
         ]);
+      // P56 exposes the binding, never the filename, cache body or parent path.
+      const workspace = app
+        .context()
+        .pages()
+        .find((p) => p.url() === `${mock.origin}/`);
+      if (!workspace) throw new Error("Missing Home view");
+      await expect
+        .poll(() =>
+          workspace.evaluate(async () => {
+            const api = (window as unknown as { oaDesktop?: WorkspaceBridge })
+              .oaDesktop;
+            return (await api?.getDesktopSidebarState())?.folders;
+          }),
+        )
+        .toEqual([
+          {
+            id: expect.stringMatching(/^fld_[a-z0-9]+$/),
+            name: "Product Specs",
+            status: "synced",
+            syncedCount: 1,
+            syncedArtifactIds: ["art_e2e_1"],
+            syncExplanation: "Changes sync automatically.",
+          },
+        ]);
       await app.evaluate(({ session }) =>
         session.fromPartition("persist:oa-servers").cookies.flushStore(),
       );

@@ -9,6 +9,7 @@ import type {
 } from "react";
 import { useFlag } from "../api/useFlag";
 import { LibraryAsks } from "../foryou/waiting";
+import { SyncedPill } from "../layout/DesktopWorkspace";
 import { UserAvatar } from "../layout/UserAvatar";
 import { SpaceMarker } from "../spaces/SpaceMarker";
 import { AppLink } from "./AppLink";
@@ -49,6 +50,7 @@ function Meta({
   artifact: a,
   meId,
   showSpace,
+  selecting,
   slidesOn,
   hideFormatIcon = false,
 }: CardProps & { slidesOn: boolean; hideFormatIcon?: boolean }) {
@@ -62,6 +64,7 @@ function Meta({
         <FormatIcon format={displayFormat} size={14} decorative={isSlides} />
       )}
       {isSlides && <span>Slides</span>}
+      {!selecting && <SyncedPill artifactId={a.id} />}
       <WhoCanSeeBadge artifact={a} meId={meId} />
       {showSpace && <SpaceMarker space={a.space} />}
       <LibraryAsks a={a} />

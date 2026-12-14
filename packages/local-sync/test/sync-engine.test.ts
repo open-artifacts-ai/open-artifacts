@@ -201,6 +201,34 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
     }
   });
 
+  it("retains confirmed IDs through listing failures, offline edits and paused restarts", async () => {
+    const { root, store, origin } = makeEnv();
+    const remote = createMemoryRemoteClient();
+    const folderId = "fld_main";
+    const run = () =>
+      syncFolderOnce({
+        store,
+        instanceOrigin: origin,
+        folderId,
+        remote: remote.client,
+      });
+    const file = join(root, "Board.md");
+    writeFileSync(file, "# Initial");
+    const { syncedArtifactIds } = await run();
+    expect(syncedArtifactIds).toEqual(["art_1"]);
+    writeFileSync(file, "# Local edit");
+    writeFileSync(join(root, "Unpublished.md"), "# New");
+    remote.setOffline(true);
+    expect(await run()).toMatchObject({ status: "offline", syncedArtifactIds });
+    remote.setOffline(false);
+    remote.setFailListWithError(new Error("Sync failed"));
+    expect(await run()).toMatchObject({ status: "error", syncedArtifactIds });
+    store.setFolderPaused(origin, folderId, true);
+    expect(await run()).toMatchObject({ status: "paused", syncedArtifactIds });
+    store.detachFile(origin, folderId, "art_1");
+    expect((await run()).syncedArtifactIds).toEqual([]);
+  });
+
   it("binds a live Doc before hydration, reads unsaved edits and backs up concurrent Markdown once", async () => {
     const { root, store, origin } = makeEnv();
     const room = new Y.Doc();
@@ -272,10 +300,15 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
     const alias = "https://Open-Artifacts.APP/";
     store.setCacheSession(alias, "first");
     writeFileSync(file, "# Plan\r\n");
-    expect((await sync()).status).toBe("offline");
+    const pending = await sync();
+    expect(pending.status).toBe("offline");
+    expect(pending.syncedArtifactIds ?? []).toEqual([]);
     expect(store.cachedDocs(origin, "first")).toEqual([]);
     failRead = false;
-    expect((await sync()).status).toBe("synced");
+    expect(await sync()).toMatchObject({
+      status: "synced",
+      syncedArtifactIds: [id],
+    });
     expect(creates).toBe(1);
     expect(readFileSync(file, "utf8")).toBe("# Plan\r\n");
     writeFileSync(file, "# Plan\n\nStart\n");
@@ -289,7 +322,10 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
     const edit = "# New title\n\nFrom web\n";
     writeFileSync(file, edit);
     applyMarkdownToYDoc(room, "# Plan\n\nNew body\n");
-    expect((await sync()).status).toBe("offline");
+    expect(await sync()).toMatchObject({
+      status: "offline",
+      syncedArtifactIds: [id],
+    });
     expect(readFileSync(file, "utf8")).toBe(edit);
     expect(exportYDocToMarkdown(room)).toBe("# New title\n\nNew body\n");
     expect((await sync()).conflictCopies).toBe(1);

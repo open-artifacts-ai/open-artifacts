@@ -67,11 +67,12 @@ export function laterWhen(until: number, now: number, zone = "UTC"): string {
 export async function laterRows(
   env: Env,
   userId: string,
+  itemIds: string[],
 ): Promise<Map<string, number>> {
   const { results } = await env.DB.prepare(
-    "select item_id, until from inbox_later where user_id = ?",
+    "select item_id, until from inbox_later where user_id = ? and item_id in (select value from json_each(?))",
   )
-    .bind(userId)
+    .bind(userId, JSON.stringify(itemIds))
     .all<{ item_id: string; until: number }>();
   return new Map(results.map((r) => [r.item_id, r.until]));
 }

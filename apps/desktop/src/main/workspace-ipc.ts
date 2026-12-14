@@ -1,4 +1,5 @@
 import type { DesktopSidebarState } from "@oa/desktop-core";
+import type { FolderSyncSnapshot } from "@oa/local-sync";
 import { z } from "zod";
 import type {
   IpcInvokeEvent,
@@ -29,6 +30,52 @@ export function isWorkspaceDocument(
     !url.username &&
     !url.password
   );
+}
+
+type WorkspaceFolder = DesktopSidebarState["folders"][number];
+
+const explanations = {
+  synced: "Changes sync automatically.",
+  paused: "Resume sync to upload edits.",
+  error: "Check the folder in Desktop to resolve the sync error.",
+  offline: "Sync will retry when the workspace is reachable.",
+};
+
+// Project explicitly. Chrome summaries contain absolute paths, and sync
+// snapshots include filenames, skipped files and filesystem errors.
+export function workspaceFolder(
+  { id, name, status, syncedCount }: WorkspaceFolder,
+  snapshot?: FolderSyncSnapshot,
+): WorkspaceFolder {
+  const folder: WorkspaceFolder = {
+    id,
+    name,
+    syncedCount,
+    status:
+      status === "error" &&
+      snapshot?.folderId === id &&
+      snapshot.status === "offline"
+        ? "offline"
+        : status,
+  };
+  if (
+    snapshot?.folderId === id &&
+    snapshot.status === folder.status &&
+    snapshot.status !== "syncing" &&
+    snapshot.prompt?.kind !== "attach"
+  ) {
+    const ids = snapshot.syncedArtifactIds?.filter((id) =>
+      /^[A-Za-z0-9_-]{1,64}$/.test(id),
+    );
+    if (ids?.length) {
+      folder.syncedArtifactIds = ids;
+      folder.syncExplanation =
+        snapshot.prompt?.kind === "confirm-delete"
+          ? "Review pending deletions in Desktop."
+          : explanations[snapshot.status];
+    }
+  }
+  return folder;
 }
 
 const request = z.discriminatedUnion("action", [

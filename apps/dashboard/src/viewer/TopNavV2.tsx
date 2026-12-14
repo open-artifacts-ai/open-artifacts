@@ -111,6 +111,7 @@ export function TopNavV2({
   properties,
   meId = null,
   onRequestSignatures,
+  docSync,
   docMode,
   inlineEdit,
   titleReadOnly = false,
@@ -121,6 +122,7 @@ export function TopNavV2({
   /** #4505: opens the Attachments panel tab; present only when artifacts.attachments is on. */
   onAttachments?: () => void;
   inlineEdit?: { active: boolean; onToggle: () => void; disabled?: boolean };
+  docSync?: ReactNode;
   docMode?: ReactNode;
   onRequestSignatures?: () => void;
   titleReadOnly?: boolean;
@@ -852,6 +854,7 @@ export function TopNavV2({
               </Tooltip>
             </TooltipProvider>
           )}
+          {!phone && !editingTitle && docSync}
           <VisibilityBadge visibility={artifact.visibility} org={org} />
           {publisher && (
             <PublisherLine
@@ -939,6 +942,7 @@ export function TopNavV2({
           )}
           {phone && authed && <ForYouBell className="bell-pill" />}
         </div>
+        {phone && !editingTitle && docSync}
         <div className="mob-row sub">{phone && actions}</div>
       </div>
       <ConfirmDialog
