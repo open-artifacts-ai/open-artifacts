@@ -5,7 +5,6 @@ import {
   readdirSync,
   realpathSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -174,10 +173,10 @@ import {
   prepareSocketDir,
   procBusHome,
   readConfig,
-  revokedMarker,
   StartError,
   savedToken,
   socketPath,
+  writeRevokedMarker,
 } from "./config.ts";
 import {
   ConfigIssues,
@@ -4127,11 +4126,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           linkDown(lane);
           lane.hub.stop();
           try {
-            writeFileSync(
-              revokedMarkerFile(lane),
-              revokedMarker(lane.cfg.machine_token),
-              { mode: 0o600 },
-            );
+            writeRevokedMarker(revokedMarkerFile(lane), lane.cfg.machine_token);
           } catch (e) {
             log(
               `could not write the revoked marker for ${lane.name}: ${errText(e)}`,
@@ -4152,10 +4147,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         log(`this machine was revoked; run \`${BUS_CMD} install\``);
         process.exitCode = 1;
         try {
-          writeFileSync(
+          writeRevokedMarker(
             deps.revokedFile ?? join(home(), "revoked"),
-            revokedMarker(cfg.machine_token),
-            { mode: 0o600 },
+            cfg.machine_token,
           );
         } catch (e) {
           log(

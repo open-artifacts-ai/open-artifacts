@@ -13,6 +13,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  type Stats,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -160,6 +161,50 @@ interface Slot {
   name?: string;
   digest?: string;
   current?: LocalMachine;
+  marker?: { path: string; stat: Stats };
+}
+
+// Older daemons recorded a revocation without identifying the token. Capture
+// the marker *before* asking the server for a replacement. A marker written
+// during enrollment must keep blocking the credential it revokes.
+function availableSlot(home: string, name?: string, digest?: string): Slot {
+  const path = name
+    ? join(home, "instances", `${name}.revoked`)
+    : join(home, "revoked");
+  const st = lstatSync(path, { throwIfNoEntry: false });
+  if (!st) return { name, digest };
+  if (
+    !st.isFile() ||
+    st.nlink !== 1 ||
+    (process.platform !== "win32" && st.uid !== process.getuid?.())
+  )
+    throw new Error("Unsafe bus revocation file");
+  return { name, digest, marker: { path, stat: st } };
+}
+
+function retireLegacyMarker({ path, stat }: NonNullable<Slot["marker"]>) {
+  const fd = openSync(path, readFlags);
+  try {
+    const now = fstatSync(fd);
+    if (
+      !now.isFile() ||
+      now.dev !== stat.dev ||
+      now.ino !== stat.ino ||
+      now.ctimeMs !== stat.ctimeMs ||
+      now.size !== stat.size ||
+      now.size > 4096
+    )
+      return;
+    // A marker with a fingerprint is authoritative for that token. Leave
+    // unrecognized files alone, even if they make this slot unavailable.
+    const body = JSON.parse(readFileSync(fd, "utf8"));
+    if (!body || typeof body !== "object" || "token_sha256" in body) return;
+  } catch {
+    return;
+  } finally {
+    closeSync(fd);
+  }
+  unlinkSync(path);
 }
 
 // Respect the CLI's duplicate-origin precedence, id-less old records and
@@ -199,7 +244,7 @@ export function machineSlot(home: string, origin: string): Slot {
 
   const primary = readRecord(home);
   if (primary && sameOrigin(primary.data?.hub, origin))
-    return { digest: primary.digest };
+    return availableSlot(home, undefined, primary.digest);
   if (lstatSync(dir, { throwIfNoEntry: false })) {
     for (const file of readdirSync(dir).sort()) {
       if (!/^[a-z0-9-]{1,32}\.json$/.test(file) || file === "main.json")
@@ -208,13 +253,13 @@ export function machineSlot(home: string, origin: string): Slot {
       try {
         const saved = readRecord(home, name);
         if (saved?.data?.name === name && sameOrigin(saved.data.hub, origin))
-          return { name, digest: saved.digest };
+          return availableSlot(home, name, saved.digest);
       } catch {
         // An unreadable sibling never becomes a candidate for replacement.
       }
     }
   }
-  if (!primary) return {};
+  if (!primary) return availableSlot(home);
   const base = instanceSlug(origin);
   let name = base;
   for (
@@ -223,7 +268,7 @@ export function machineSlot(home: string, origin: string): Slot {
     i++
   )
     name = `${base}-${i}`;
-  return { name };
+  return availableSlot(home, name);
 }
 
 /** Publish a complete file exclusively. A refresh may replace only the
@@ -259,6 +304,11 @@ export function saveMachine(
   } finally {
     rmSync(tmp, { force: true });
   }
+  // A token-specific marker for the old machine already allows the new
+  // credential. Only retire a still-blocking, unchanged pre-enrollment file.
+  const { marker } = slot;
+  if (marker && !readMachineCredential(home, slot.name))
+    retireLegacyMarker(marker);
   const created = machineSlot(home, machine.hub).current;
   if (
     !created ||

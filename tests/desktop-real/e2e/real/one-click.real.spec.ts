@@ -1119,16 +1119,21 @@ test("a missing or revoked machine refreshes on the next toggle in the same sign
     const home = await desktop.app.evaluate(({ app }) => app.getPath("home"));
     const root = join(home, ".oa-bus");
     const file = join(root, "machine.json");
+    // Older daemons recorded no fingerprint. It must block stale credentials
+    // without preventing this sign-in from installing a fresh one.
+    const marker = join(root, "revoked");
+    put(marker, "{}");
     await signIn(desktop, target, leg);
     await expect
       .poll(() => busStatus(desktop))
       .toMatchObject({ state: "running", hubConnected: true });
+    expect(existsSync(marker)).toBe(false);
     const first = json(file).machine_id;
     unlinkSync(file);
-    expect(await connect("cursor")).toMatchObject({
-      ok: true,
-      status: "connected",
-    });
+    const restored = await connect("cursor");
+    expect(restored).toEqual(
+      expect.objectContaining({ ok: true, status: "connected" }),
+    );
     const second = json(file).machine_id;
     expect(second).not.toBe(first);
     await expect
@@ -1139,10 +1144,10 @@ test("a missing or revoked machine refreshes on the next toggle in the same sign
       { headers: SAME_SITE },
     );
     expect(response.status()).toBe(204);
-    expect(await connect("vscode")).toMatchObject({
-      ok: true,
-      status: "connected",
-    });
+    const rotated = await connect("vscode");
+    expect(rotated).toEqual(
+      expect.objectContaining({ ok: true, status: "connected" }),
+    );
     expect(json(file).machine_id).not.toBe(second);
     // The launcher that was configured before rotation uses the new record.
     (

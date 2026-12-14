@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { machineSlot, saveMachine } from "../src/main/bus-profile.ts";
 import {
   type BusChildHandle,
   createBusSupervisor,
@@ -364,6 +365,40 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     await bus.stop(true);
     expect(existsSync(second)).toBe(false);
     expect(readFileSync(path, "utf8")).toBe(JSON.stringify(other));
+  });
+
+  it("supersedes a legacy revocation only after a new enrollment, preserving any later marker", () => {
+    const home = join(makeRuntimeDir().resourcesDir, ".oa-bus");
+    mkdirSync(home, { mode: 0o700 });
+    const hub = "https://hq.example";
+    const machine = {
+      hub,
+      label: "Desktop",
+      machine_id: "A".repeat(16),
+      machine_token: `oa_machine_${"B".repeat(32)}`,
+    };
+    const marker = join(home, "revoked");
+    writeFileSync(marker, "{}", { mode: 0o600 });
+    const slot = machineSlot(home, hub);
+    expect(existsSync(marker)).toBe(true);
+    expect(saveMachine(home, machine, slot).id).toBe(machine.machine_id);
+    expect(existsSync(marker)).toBe(false);
+    writeFileSync(marker, "{}", { mode: 0o600 });
+    const rejected = machineSlot(home, hub);
+    expect(rejected.current).toBeUndefined();
+    const replacement = {
+      ...machine,
+      machine_id: "C".repeat(16),
+      machine_token: `oa_machine_${"D".repeat(32)}`,
+    };
+    const later = JSON.stringify({
+      token_sha256: createHash("sha256")
+        .update(replacement.machine_token)
+        .digest("hex"),
+    });
+    writeFileSync(marker, later);
+    expect(() => saveMachine(home, replacement, rejected)).toThrow();
+    expect(readFileSync(marker, "utf8")).toBe(later);
   });
 
   it("shares one enrollment, refreshes the rejected slot and never waits on the daemon", async () => {
