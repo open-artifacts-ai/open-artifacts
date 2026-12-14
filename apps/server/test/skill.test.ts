@@ -1429,7 +1429,7 @@ describe("import skill part and MCP resource (#1627)", () => {
   it("flag off: import skill keeps the ESM recipe and never mentions the first-party runtime or chunked upload (#4263)", async () => {
     const md = await skillPart(
       "import",
-      E({ FLAG_OVERRIDES: "artifacts.react_runtime=false" }),
+      E({ FLAG_OVERRIDES: "docs.enabled,artifacts.react_runtime=false" }),
     );
     expect(md).not.toContain("/_oa/react-v1/");
     expect(md).not.toContain("importKey: ");
@@ -1444,7 +1444,7 @@ describe("import skill part and MCP resource (#1627)", () => {
   });
 
   it("flag on: import skill teaches the /_oa/react-v1/ wrapper, the pre-bundled libraries, ESM fallbacks and importKey (#4263)", async () => {
-    const e = E({ FLAG_OVERRIDES: "artifacts.react_runtime" });
+    const e = E({ FLAG_OVERRIDES: "docs.enabled,artifacts.react_runtime" });
     const md = await skillPart("import", e);
     expect(md).toContain(
       '<script type="module" src="/_oa/react-v1/boot.js"></script>',
