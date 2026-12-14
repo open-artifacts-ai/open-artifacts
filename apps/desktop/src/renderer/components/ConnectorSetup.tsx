@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { displayConfigPath } from "../connector-outcomes.ts";
 import type { ConnectorItemState, DesktopOs, DesktopTheme } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
-import { OaMark, UiIcon } from "./Icons.tsx";
+import { OaMark } from "./Icons.tsx";
 import { renderNoteWithCodePath } from "./NoteWithPath.tsx";
 import "./connector-setup.css";
 
@@ -500,7 +500,18 @@ export function ConnectorSetup({
       {localSyncEnabled && onPickFolder && (
         <div className="oa-folder-bar">
           <span>
-            <UiIcon name="folder" size={16} />
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M1.8 4.2A1.2 1.2 0 0 1 3 3h3l1.4 1.6H13a1.2 1.2 0 0 1 1.2 1.2v6a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2V4.2Z" />
+            </svg>
             {selectedFolderPath ? (
               <FolderPath path={selectedFolderPath} />
             ) : (

@@ -659,7 +659,7 @@
     white-space: normal;
     line-height: 1.4;
   }
-  .oa-setup .oa-connector {
+  .oa-setup .oa-row-wrap .oa-connector {
     padding: 10px 12px;
     gap: 10px;
   }
@@ -669,7 +669,7 @@
 }
 
 @container (max-width: 420px) {
-  .oa-setup .oa-row-wrap .oa-connector {
+  .oa-setup .oa-connector {
     gap: 9px;
     padding: 10px 12px;
   }
