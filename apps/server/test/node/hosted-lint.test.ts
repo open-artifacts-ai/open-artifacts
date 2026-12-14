@@ -12,6 +12,9 @@ const SRC = join(import.meta.dirname, "../../src");
 
 /** `file: enclosing function` → why this read only tightens or reports. */
 const READS: Record<string, string> = {
+  "multitenant/env.ts: (module)": "type only, the dispatcher cannot set HOSTED",
+  "multitenant/env.ts: withTenantEnv":
+    "forces hosted restrictions on the shared entrypoint",
   "auth/broker-transport.ts: brokerFetch":
     "fail closed: a hosted install never reaches a broker over HTTPS (no binding, no props: broker_unavailable)",
   "auth/broker-transport.ts: brokerTransportKind":

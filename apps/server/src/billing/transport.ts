@@ -5,6 +5,7 @@ import {
   isStaleStubError,
 } from "../auth/broker-transport.js";
 import type { Env } from "../env.js";
+import { BoundedMemo } from "../util/bounded-memo.js";
 
 // The install's calls to oa-<p>-billing, through the platform's BillingGate
 // (ctx.props.BILLING, #849) and nothing else: no binding, no HTTPS. The gate
@@ -58,7 +59,7 @@ export class BillingUnavailableError extends Error {
   }
 }
 
-const kids = new Map<string, string>();
+const kids = new BoundedMemo<string>();
 const kidOf = async (signingKey: string): Promise<string> => {
   const hit = kids.get(signingKey);
   if (hit !== undefined) return hit;

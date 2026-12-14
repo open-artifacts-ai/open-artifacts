@@ -355,7 +355,7 @@ async function cachedGithubGet<T>(
     auth.repoRow.visibility === "private" &&
     (kind === "file" || kind === "diff");
 
-  const mem = memoryOnly ? getPrivateReadMemory(cacheKey) : undefined;
+  const mem = memoryOnly ? getPrivateReadMemory(cacheKey, env) : undefined;
   const row = memoryOnly
     ? null
     : await stmt(
@@ -402,12 +402,16 @@ async function cachedGithubGet<T>(
   if (res.status === 304 && mem) {
     await res.body?.cancel().catch(() => {});
     await refundAll(env, instCaps);
-    setPrivateReadMemory(cacheKey, {
-      repo: auth.repoRow.repo,
-      etag: mem.etag,
-      data: mem.data,
-      expiresAt: auth.now + ttlMs,
-    });
+    setPrivateReadMemory(
+      cacheKey,
+      {
+        repo: auth.repoRow.repo,
+        etag: mem.etag,
+        data: mem.data,
+        expiresAt: auth.now + ttlMs,
+      },
+      env,
+    );
     return { data: mem.data as T, cached: true };
   }
 
@@ -445,12 +449,16 @@ async function cachedGithubGet<T>(
   const data = await parseResponse(res);
   const etag = strOrNull(res.headers.get("etag"), 256);
   if (memoryOnly) {
-    setPrivateReadMemory(cacheKey, {
-      repo: auth.repoRow.repo,
-      etag,
-      data,
-      expiresAt: auth.now + ttlMs,
-    });
+    setPrivateReadMemory(
+      cacheKey,
+      {
+        repo: auth.repoRow.repo,
+        etag,
+        data,
+        expiresAt: auth.now + ttlMs,
+      },
+      env,
+    );
   } else {
     await stmt(
       env.DB,

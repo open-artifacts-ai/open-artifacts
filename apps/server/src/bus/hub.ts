@@ -83,7 +83,12 @@ import {
   capOfCaller,
 } from "../auth/authz.js";
 import { can } from "../auth/policy.js";
-import type { Env } from "../env.js";
+import {
+  type Env,
+  LOGICAL_NAME,
+  objectName,
+  WORKSPACE_NAME_KEY,
+} from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
@@ -5716,9 +5721,8 @@ export class BusHub extends DurableObject<Env> {
       // The removed agent's roster keys (agentKey, as notifyAgent builds
       // `to.key`): a target keyed to another agent is not this agent's. A hub
       // not named for a member cannot derive them, and skips the check.
-      const userId = this.ctx.id.name?.startsWith("bus:")
-        ? this.ctx.id.name.slice(4)
-        : null;
+      const hubName = objectName(this.ctx, this.env);
+      const userId = hubName?.startsWith("bus:") ? hubName.slice(4) : null;
       const keys =
         userId === null
           ? null
@@ -7807,7 +7811,15 @@ export class BusHub extends DurableObject<Env> {
       closeSocket(ws, LIMITS.revokeCloseCode, "erased");
     }
     await this.ctx.storage.deleteAlarm();
+    // The hub is reused after erasure. A hibernation wake may lack id.name,
+    // so preserve only the shared Worker's routing identity.
+    const workspace =
+      LOGICAL_NAME in this.env
+        ? this.ctx.storage.kv.get<string>(WORKSPACE_NAME_KEY)
+        : undefined;
     await this.ctx.storage.deleteAll();
+    if (workspace !== undefined)
+      this.ctx.storage.kv.put(WORKSPACE_NAME_KEY, workspace);
     this.#held.clear();
     this.#heldBytes = 0;
     this.#armWant = null;
@@ -8104,7 +8116,7 @@ export class BusHub extends DurableObject<Env> {
   async #reportToIndex(): Promise<void> {
     const now = this.#now();
     if (now - this.#indexedAt < INDEX_REPORT_MS) return;
-    const name = this.ctx.id.name;
+    const name = objectName(this.ctx, this.env);
     const idx = socketIndexStub(this.env);
     if (!idx || !name) return;
     this.indexInFlight++;
@@ -8184,7 +8196,7 @@ export class BusHub extends DurableObject<Env> {
         .getWebSockets(DAEMON_TAG)
         .some((w) => w !== closing && w.readyState === OPEN);
     if (open()) return;
-    const name = this.ctx.id.name;
+    const name = objectName(this.ctx, this.env);
     const idx = socketIndexStub(this.env);
     if (!idx || !name) return;
     this.#indexedAt = Number.NEGATIVE_INFINITY;
@@ -8984,7 +8996,7 @@ export class BusHub extends DurableObject<Env> {
     return this.#now() - this.#runVersionAt < RUN_VERSION_TTL_MS;
   }
   #userId(): string | null {
-    const n = this.ctx.id.name;
+    const n = objectName(this.ctx, this.env);
     return n?.startsWith("bus:") ? n.slice(4) : null;
   }
 
@@ -9169,7 +9181,12 @@ export class BusHub extends DurableObject<Env> {
     previous = this.#previousRelease,
   ): Promise<void> {
     const version = releaseOf(running);
-    if (this.ctx.id.name !== RELEASE_LAG_HUB || !version || !previous) return;
+    if (
+      objectName(this.ctx, this.env) !== RELEASE_LAG_HUB ||
+      !version ||
+      !previous
+    )
+      return;
     await this.ctx.blockConcurrencyWhile(async () => {
       const storage = this.ctx.storage;
       const observed = await storage.get<string>("observedRelease");
@@ -9353,9 +9370,8 @@ export class BusHub extends DurableObject<Env> {
   #noteNamed(): void {
     // Once recorded (written here, or already there) nothing more is asked of D1.
     if (this.#namedKnown) return;
-    const userId = this.ctx.id.name?.startsWith("bus:")
-      ? this.ctx.id.name.slice(4)
-      : null;
+    const hubName = objectName(this.ctx, this.env);
+    const userId = hubName?.startsWith("bus:") ? hubName.slice(4) : null;
     if (userId === null) return;
     // Counted like the index calls, so a test can wait for the write's end.
     this.indexInFlight++;
@@ -9401,9 +9417,8 @@ export class BusHub extends DurableObject<Env> {
     /** #3132: the moved role, whose overlapping pages role_follows keeps. */
     roleId?: string,
   ): Promise<void> | undefined {
-    const userId = this.ctx.id.name?.startsWith("bus:")
-      ? this.ctx.id.name.slice(4)
-      : null;
+    const hubName = objectName(this.ctx, this.env);
+    const userId = hubName?.startsWith("bus:") ? hubName.slice(4) : null;
     if (userId === null) return undefined;
     const from = { namespace: before.namespace, name: before.name };
     const to = { namespace: after.namespace, name: after.name };
@@ -9548,9 +9563,8 @@ export class BusHub extends DurableObject<Env> {
     f: Extract<ClientFrame, { type: "follow" | "unfollow" | "following" }>,
     agent: AgentRow,
   ): Promise<void> {
-    const userId = this.ctx.id.name?.startsWith("bus:")
-      ? this.ctx.id.name.slice(4)
-      : null;
+    const hubName = objectName(this.ctx, this.env);
+    const userId = hubName?.startsWith("bus:") ? hubName.slice(4) : null;
     if (userId === null) {
       logEvent("follow_no_member", { machineId: agent.machineId });
       sendError(ws, f.id, "internal", "Could not follow right now");
@@ -12542,7 +12556,7 @@ export class BusHub extends DurableObject<Env> {
    * the earliest remaining deadline, or now + 1 if any batch was full.
    */
   override async alarm(): Promise<void> {
-    if (this.ctx.id.name === RELEASE_LAG_HUB)
+    if (objectName(this.ctx, this.env) === RELEASE_LAG_HUB)
       return this.ctx.blockConcurrencyWhile(() => this.#releaseLagAlarm());
     const sql = this.ctx.storage.sql;
     const now = this.#now();

@@ -186,6 +186,7 @@ describe("test-affected.sh", () => {
       ? [
           "pnpm --filter @oa/server exec vitest run -c vitest.node.config.ts",
           "pnpm --filter @oa/server exec vitest run -c vitest.xt.config.ts",
+          "pnpm --filter @oa/server exec vitest run -c vitest.multitenant.config.ts",
         ]
       : []),
   ];
@@ -236,7 +237,7 @@ describe("test-affected.sh", () => {
       readFileSync(join(root, "apps/server/package.json"), "utf8"),
     );
     expect(serverPkg.scripts.test).toBe(
-      'pnpm run gen && pnpm --filter @oa/provisioning-contract build && vitest run --exclude "test/smoke/**" --passWithNoTests && vitest run -c vitest.node.config.ts && vitest run -c vitest.xt.config.ts',
+      'pnpm run gen && pnpm --filter @oa/provisioning-contract build && vitest run --exclude "test/smoke/**" --passWithNoTests && vitest run -c vitest.node.config.ts && vitest run -c vitest.xt.config.ts && vitest run -c vitest.multitenant.config.ts',
     );
   });
   it("a pull request with no base, or a scope error, runs the whole shard", () => {

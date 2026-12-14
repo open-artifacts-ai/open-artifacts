@@ -417,3 +417,4 @@ export { ownsRealPage } from "./owner-pages.js";
 export { enqueueXShare, serveXShare, xShareSummary } from "./xshare.js";
 
 export { readDocState } from "./doc-state.js";
+export { tenantStores, type PageStores } from "./tenant-stores.js";

@@ -3,7 +3,7 @@
 // file. The per-client blocks come from agentClients (@oa/shared), the same
 // source as the dashboard's Settings → Connections tab, so the two can't drift.
 // Public: the instance's address and nothing else (no user data, no tokens).
-// Rendered once per isolate (APP_HOST is fixed per deploy): no session, and
+// Memoized by app host and feature switches: no session, and
 // this route reads no D1. With OAUTH_STORE dual or d1, serveAppHost's store
 // marker check still runs first, as on every app-host path but /healthz: an
 // OAuthStoreConfigError from it is a 503, and any other failure there (D1
@@ -19,6 +19,7 @@ import type { Context } from "hono";
 import type { Env } from "../env.js";
 import type { AppEnv } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
+import { BoundedMemo } from "../util/bounded-memo.js";
 import {
   BUS_PKG,
   BUS_PKG_WHY,
@@ -312,7 +313,7 @@ ${
 `;
 }
 
-const memo = new Map<string, { body: string; etag: string }>();
+const memo = new BoundedMemo<{ body: string; etag: string }>();
 
 const sha8 = async (s: string): Promise<string> => {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));

@@ -8,6 +8,7 @@ import {
 } from "@oa/shared";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { installCache } from "../install-cache.js";
 
 // Agent identity cards: what a grant or token is, where it was approved, and
 // how it is used. Approval facts live in the grant's KV metadata (written
@@ -154,11 +155,13 @@ const TOUCH_GRANT = `insert into agent_grants (grant_id, user_id, last_used_at, 
  * Per isolate: when the last touch was sent per grant (so most requests skip
  * D1 entirely) and the latest version seen since, sent with the next write.
  */
-const touched = new Map<string, { at: number; version: string | null }>();
+const touchedFor = installCache(
+  () => new Map<string, { at: number; version: string | null }>(),
+);
 const TOUCHED_MAX = 1000;
 
 /** Forget the per-isolate memo (tests). */
-export const resetTouchMemo = () => touched.clear();
+export const resetTouchMemo = () => touchedFor().clear();
 
 /**
  * Records a grant's use: nothing when this isolate already sent one within
@@ -173,6 +176,7 @@ export async function touchGrant(
   clientVersion: string | null,
   now = Date.now(),
 ): Promise<number> {
+  const touched = touchedFor(env);
   const seen = touched.get(grantId);
   const version = clientVersion ?? seen?.version ?? null;
   if (seen && seen.at > now - USE_WRITE_MS) {

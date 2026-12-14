@@ -241,7 +241,7 @@ export async function placeAskSlot(
     )
     .run();
 
-  invalidateAskSlotsCache(input.id);
+  invalidateAskSlotsCache(input.id, env);
 
   return {
     id: input.id,
@@ -268,6 +268,6 @@ export async function removeAskSlot(
   )
     .bind(artifactId, key)
     .run();
-  invalidateAskSlotsCache(artifactId);
+  invalidateAskSlotsCache(artifactId, env);
   return { id: artifactId, key, removed: (r.meta?.changes ?? 0) > 0 };
 }
