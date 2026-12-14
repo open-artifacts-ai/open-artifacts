@@ -24,7 +24,7 @@ import type { TrashFolder, TrashItem } from "../api/contract";
 import { useRestoreFolder } from "../api/folders";
 import { useRestoreDeleted, useTrash } from "../api/queries";
 import { useFlag } from "../api/useFlag";
-import { useHosted } from "../auth/permissions";
+import { sharedRoots, useHosted } from "../auth/permissions";
 import { LoadError } from "../layout/LoadError";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
@@ -225,10 +225,15 @@ export function Trash() {
   useDocumentTitle("Trash");
   const navigate = useNavigate();
   const { spaceId } = useSearch({ strict: false }) as { spaceId?: string };
-  const { spaces, personalSpaceId, features } = useHosted();
+  const hosted = useHosted();
+  const { personalSpaceId } = hosted;
   const foldersEnabled = useFlag("folders.enabled");
-  // Self-hosted (spaces off): one trash, no filter and no space chips.
-  const spacesOn = features.includes("spaces");
+  // The spaces whose trash the caller sees: Personal and those they manage.
+  // By space role only: an org admin has no trash power of their own (#792).
+  const managed = sharedRoots(hosted)
+    .filter((s) => s.myRole === "manager")
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const spacesOn = managed.length + Number(!!personalSpaceId) > 1;
   const q = useTrash(spacesOn ? spaceId : undefined);
   const restore = useRestoreDeleted();
   const restoreFolder = useRestoreFolder();
@@ -258,11 +263,6 @@ export function Trash() {
     : [];
   const sentinel = useSentinel(q);
   const now = Date.now();
-  // The spaces whose trash the caller sees: Personal and those they manage.
-  // By space role only: an org admin has no trash power of their own (#792).
-  const managed = spaces
-    .filter((s) => s.kind === "shared" && s.myRole === "manager")
-    .sort((a, b) => a.name.localeCompare(b.name));
   const options = [
     { value: ALL, label: "All folders" },
     ...(personalSpaceId ? [{ value: personalSpaceId, label: "Personal" }] : []),

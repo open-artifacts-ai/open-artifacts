@@ -10,7 +10,7 @@ import {
 } from "../../api/queries";
 import { useFlag } from "../../api/useFlag";
 import { useSingleFlight } from "../../api/useSingleFlight";
-import { useCan, useHosted } from "../../auth/permissions";
+import { sharedRoots, useCan, useHosted } from "../../auth/permissions";
 import { ConflictNote, isConflict } from "../../layout/ConflictNote";
 import { personName, personNameAtStart } from "../../layout/person";
 import { toast } from "../../layout/toast";
@@ -43,10 +43,11 @@ export function Details({
 }) {
   const { id } = artifact;
   const can = useCan(artifact);
-  const { features, personalSpaceId } = useHosted();
-  const spaces = features.includes("spaces");
+  const hosted = useHosted();
+  const { personalSpaceId } = hosted;
+  const hasSharedRoots = sharedRoots(hosted).length > 0;
   const targets = useMoveTargets(artifact);
-  const canMove = spaces && can.move && targets.length > 0;
+  const canMove = hasSharedRoots && can.move && targets.length > 0;
   const [moving, setMoving] = useState(false);
   const slidesOn = useFlag("slides.enabled");
   const info = useVersionInfo(id, version).data;
@@ -211,7 +212,7 @@ export function Details({
         )}
         <dt>{artifact.space?.kind === "shared" ? "Created by" : "Owner"}</dt>
         <dd>{personName(artifact.owner)}</dd>
-        {spaces && artifact.space && (
+        {hasSharedRoots && artifact.space && (
           <>
             <dt>Folder</dt>
             <dd>
@@ -262,7 +263,7 @@ export function Details({
         </>
       )}
       {/* Outside the gate: a finished move can leave no targets. */}
-      {moving && (
+      {hasSharedRoots && moving && (
         <MoveDialog artifact={artifact} onClose={() => setMoving(false)} />
       )}
       {can.delete && (

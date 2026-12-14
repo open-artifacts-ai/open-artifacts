@@ -142,22 +142,87 @@ for (const scene of ["normal", "empty"] as const) {
       mimeType: "text/markdown",
       buffer: Buffer.from("# Draft"),
     });
-    await page.getByRole("combobox", { name: "Top-level folder" }).click();
+    const dialog = page.getByRole("dialog", { name: "Create artifact" });
+    await expect(
+      dialog.getByRole("combobox", { name: "Folder", exact: true }),
+    ).toBeVisible();
+    const root = dialog.getByRole("combobox", { name: "Top-level folder" });
+    if (scene === "empty") {
+      await expect(root).toHaveCount(0);
+      return;
+    }
+    await root.click();
     const list = page.getByRole("listbox");
     const group = list.getByRole("group", { name: "Shared folders" });
-    if (scene === "empty") {
-      await expect(list.getByRole("option")).toHaveText(["Personal"]);
-      await expect(list.getByText("Shared folders")).toHaveCount(0);
-    } else {
-      await expect(group.getByText("Shared folders")).toBeVisible();
-      await expect(group.getByRole("option")).toHaveText(["Engineering"]);
-      await expect(list.getByRole("option")).toHaveText([
-        "Personal",
-        "Engineering",
-      ]);
-    }
+    await expect(group.getByText("Shared folders")).toBeVisible();
+    await expect(group.getByRole("option")).toHaveText(["Engineering"]);
+    await expect(list.getByRole("option")).toHaveText([
+      "Personal",
+      "Engineering",
+    ]);
   });
 }
+
+test("Library marks shared roots only in both layouts", async ({ page }) => {
+  await paid(page);
+  await page.goto("/?mock=off");
+  for (const name of ["Grid view", "List view"]) {
+    await page.getByRole("button", { name }).click();
+    await expect(
+      page.getByRole("link", { name: "Q4 report" }).first(),
+    ).toBeVisible();
+    const markers = page.locator("[data-space-marker]");
+    await expect(
+      markers.filter({ hasText: "Engineering" }).first(),
+    ).toBeVisible();
+    await expect(markers.filter({ hasText: "Personal" })).toHaveCount(0);
+  }
+});
+
+for (const scene of ["empty", "viewer", "normal"] as const) {
+  test(`paid search and trash respect visible and managed folders (${scene})`, async ({
+    page,
+  }) => {
+    await paid(page, scene);
+    await page.goto("/search?q=notes&mock=off");
+    await expect(page.getByRole("button", { name: "Updated" })).toBeVisible();
+    const folder = page.getByRole("button", { name: "Folder", exact: true });
+    if (scene === "empty") await expect(folder).toHaveCount(0);
+    else {
+      await folder.click();
+      await expect(
+        page.getByRole("radio", { name: "Engineering" }),
+      ).toBeVisible();
+    }
+    await page.goto("/trash?mock=off");
+    await expect(page.getByRole("heading", { name: "Trash" })).toBeVisible();
+    const filter = page.getByRole("combobox", { name: "Folder" });
+    if (scene === "normal") await expect(filter).toBeVisible();
+    else await expect(filter).toHaveCount(0);
+  });
+}
+
+test("paid personal-only viewer omits the legacy Details row, Move and Copy picker", async ({
+  page,
+}) => {
+  await paid(page, "empty");
+  await page.goto("/?mock=off");
+  await page.getByRole("link", { name: "Q4 report" }).first().click();
+  await page.getByRole("button", { name: /^(Version: |v\d+, )/ }).click();
+  await page.getByRole("tab", { name: "Details" }).click();
+  await expect(page.locator("dt").filter({ hasText: /^Owner$/ })).toBeVisible();
+  await expect(page.locator("dt").filter({ hasText: /^Folder$/ })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole("button", { name: "Move", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Make a copy" }).click();
+  const dialog = page.getByRole("dialog", { name: "Make a copy" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("combobox", { name: "Folder" })).toHaveCount(0);
+});
 
 async function fits(el: Locator) {
   await expect(el).toBeVisible();

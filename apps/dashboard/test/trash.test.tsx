@@ -237,6 +237,21 @@ const asMemberManager = (m: Me): Me => ({
   user: { ...m.user, role: "member" },
 });
 
+it("hides the trash filter and Personal chips without managed folders", async () => {
+  mountHosted(
+    "/trash",
+    true,
+    (me) => ({
+      ...me,
+      spaces: me.spaces?.map((space) => ({ ...space, myRole: "editor" })),
+    }),
+    trashApi(ROWS),
+  );
+  const item = within(await row("Week ahead"));
+  expect(screen.queryByRole("combobox", { name: "Folder" })).toBeNull();
+  expect(item.queryByText("Personal")).toBeNull();
+});
+
 it("a member's space filter lists Personal and the spaces they manage, and sends spaceId", async () => {
   const gets = calls("GET");
   const router = mountHosted("/trash", true, asMemberManager, trashApi(ROWS));
