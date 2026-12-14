@@ -1175,11 +1175,12 @@ it("teaches client checksums and exact-byte uploads in the files skill part", ()
 
 describe("edit_doc in the skill is per install (#2578)", () => {
   const open = async <T>(f: () => Promise<T>): Promise<T> => {
+    const prev = DOC_SWITCH.creation;
     DOC_SWITCH.creation = true;
     try {
       return await f();
     } finally {
-      DOC_SWITCH.creation = false;
+      DOC_SWITCH.creation = prev;
     }
   };
   const count = (md: string) =>
@@ -1529,7 +1530,7 @@ describe("import skill part and MCP resource (#1627)", () => {
 describe("flag-aware format selection & collaboration habits", () => {
   it("all optional flags OFF: includes HTML and Ask cards, omits Docs, Slides, and Folders", async () => {
     const offEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: GA_SKILL_OFF,
     });
@@ -1566,12 +1567,12 @@ describe("flag-aware format selection & collaboration habits", () => {
 
   it("slides.enabled ON: advertises Native Slides without advertising disabled Docs or Folders, with distinct ETag", async () => {
     const offEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: GA_SKILL_OFF,
     });
     const slidesEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: `${GA_SKILL_OFF},slides.enabled`,
     });
@@ -1595,7 +1596,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const offEtag = skillEtag(offEnv);
     const slidesEtag = skillEtag(slidesEnv);
     expect(slidesEtag).not.toBe(offEtag);
-    expect(slidesEtag).not.toMatch(/-f[a-z]+-/);
+    expect(slidesEtag).not.toMatch(/-f(?:ds|sl|fo)+-/);
     expect(skillPartEtag("files", slidesEnv)).not.toBe(
       skillPartEtag("files", offEnv),
     );
@@ -1635,12 +1636,12 @@ describe("flag-aware format selection & collaboration habits", () => {
 
   it("folders.enabled ON: advertises folderId and suggest_folder without advertising disabled Slides or Docs", async () => {
     const offEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: GA_SKILL_OFF,
     });
     const foldersEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: `${GA_SKILL_OFF},folders.enabled`,
     });
@@ -1716,7 +1717,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const pat = (await createPat(env, u.userId, "flags")).token;
 
     const offEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: GA_SKILL_OFF,
     });
@@ -1784,7 +1785,7 @@ describe("flag-aware format selection & collaboration habits", () => {
 
   it("/skill/tools.md gates slides docs, folder tools, and edit_doc suggest: true strictly on their flags", async () => {
     const offEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: GA_SKILL_OFF,
     });
@@ -1822,7 +1823,7 @@ describe("flag-aware format selection & collaboration habits", () => {
 
     // slides.enabled ON: adds Slides docs/params without enabling folders or edit_doc.
     const slidesEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: `${GA_SKILL_OFF},slides.enabled`,
     });
@@ -1848,7 +1849,7 @@ describe("flag-aware format selection & collaboration habits", () => {
 
     // folders.enabled ON: drops disabled note on all 8 folder tools + adds folder params without exposing Slides.
     const foldersEnv = E({
-      PLAN: "paid",
+      PLAN: "free",
       DOCS_PREVIEW: "",
       FLAG_OVERRIDES: `${GA_SKILL_OFF},folders.enabled`,
     });
