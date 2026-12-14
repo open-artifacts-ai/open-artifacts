@@ -24,7 +24,11 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { inboxSearchKeys } from "../src/api/inbox-search";
 import { qk } from "../src/api/queries";
-import { inboxKey, useDropItem } from "../src/foryou/api";
+import {
+  inboxKey,
+  useDecideRoleProposal,
+  useDropItem,
+} from "../src/foryou/api";
 import { installHarness, lastClient, mount, server, wrapper } from "./harness";
 
 installHarness();
@@ -42,6 +46,8 @@ function gate() {
 function makeRoleSearchItem(
   proposalId = PROPOSAL_ID,
   action: "set" | "repoint" | "clear" = "set",
+  roleName = "manager",
+  agentName = "oa-design",
 ): InboxSearchItem {
   return {
     id: `role:${proposalId}`,
@@ -53,14 +59,14 @@ function makeRoleSearchItem(
     role: {
       proposalId,
       action,
-      name: "manager",
+      name: roleName,
       namespace: "github.com/acme/repo",
-      agentName: "oa-design",
+      agentName,
       priorHolderName: action === "repoint" ? "oa-manager" : null,
       holder: null,
       expiresAt: new Date(Date.now() + 24 * 3_600_000).toISOString(),
     },
-    text: "oa-design asks for the role manager.",
+    text: `${agentName} asks for the role ${roleName}.`,
     href: "/agents/roles",
     createdAt: "2026-12-14T16:00:00.000Z",
     readAt: null,
@@ -603,5 +609,374 @@ describe("RoleCard dismissal and SearchableInbox refresh (#4835)", () => {
     expect(qc.getQueryState(facetKey)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(inboxKey)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(qk.me)?.isInvalidated).toBe(true);
+  });
+
+  it("keeps a second in-flight role card hidden across the first card's refresh and blocks duplicate POSTs", async () => {
+    const PROPOSAL_1 = "BpA1nPqRsTu4vWx1";
+    const PROPOSAL_2 = "BpA1nPqRsTu4vWx2";
+    const hold1 = gate();
+    const hold2 = gate();
+    const item1 = makeRoleSearchItem(PROPOSAL_1, "set", "manager", "oa-design");
+    const item2 = makeRoleSearchItem(
+      PROPOSAL_2,
+      "set",
+      "reviewer",
+      "oa-builder",
+    );
+    let items: InboxSearchItem[] = [item1, item2];
+    let mainSearchCalls = 0;
+    let meCalls = 0;
+    const posts: Array<{ id: string; decision: string }> = [];
+
+    server.use(
+      http.get(`*${R.me}`, () => {
+        meCalls++;
+        const me = structuredClone(fixtures.me);
+        me.flags[INBOX_SEARCH_V2_FLAG] = true;
+        me.inbox = {
+          needsYou: items.length,
+          unreadUpdates: 0,
+          openDecisions: 0,
+        };
+        return HttpResponse.json(me);
+      }),
+      http.get(`*${R.inboxFilters}`, () => HttpResponse.json({ filters: [] })),
+      http.get(`*${R.inboxSearch}`, ({ request }) => {
+        const url = new URL(request.url);
+        const scope = url.searchParams.get("scope") ?? "needs_you";
+        const limit = Number(url.searchParams.get("limit") ?? "25");
+        if (scope === "needs_you" && limit > 1) {
+          mainSearchCalls++;
+        }
+        return HttpResponse.json(
+          makeSearchResponse(url, scope === "needs_you" ? items : []),
+        );
+      }),
+      http.post(`*${R.busRoleProposal(PROPOSAL_1)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          decision: "confirm" | "reject";
+        };
+        posts.push({ id: PROPOSAL_1, decision: body.decision });
+        await hold1.p;
+        items = items.filter((it) => it.id !== item1.id);
+        return HttpResponse.json(
+          makeDecidedResponse(PROPOSAL_1, body.decision),
+        );
+      }),
+      http.post(`*${R.busRoleProposal(PROPOSAL_2)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          decision: "confirm" | "reject";
+        };
+        posts.push({ id: PROPOSAL_2, decision: body.decision });
+        await hold2.p;
+        items = items.filter((it) => it.id !== item2.id);
+        return HttpResponse.json(
+          makeDecidedResponse(PROPOSAL_2, body.decision),
+        );
+      }),
+    );
+
+    mount("/inbox");
+    await waitFor(() => expect(needsYouBadge()).toBe("2"));
+    const row1 = document.querySelector(
+      `[data-inbox-search-row="role:${PROPOSAL_1}"]`,
+    ) as HTMLElement;
+    const row2 = document.querySelector(
+      `[data-inbox-search-row="role:${PROPOSAL_2}"]`,
+    ) as HTMLElement;
+    expect(row1).not.toBeNull();
+    expect(row2).not.toBeNull();
+
+    // Click Yes on card 1, then No on card 2 while card 2's POST stays open.
+    fireEvent.click(within(row1).getByRole("button", { name: "Yes, give it" }));
+    await waitFor(() =>
+      expect(
+        document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_1}"]`),
+      ).toBeNull(),
+    );
+    expect(needsYouBadge()).toBe("1");
+
+    const row2AfterFirst = document.querySelector(
+      `[data-inbox-search-row="role:${PROPOSAL_2}"]`,
+    ) as HTMLElement;
+    expect(row2AfterFirst).not.toBeNull();
+    fireEvent.click(within(row2AfterFirst).getByRole("button", { name: "No" }));
+    await waitFor(() =>
+      expect(
+        document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_2}"]`),
+      ).toBeNull(),
+    );
+    expect(needsYouBadge()).toBeNull();
+    await waitFor(() => expect(posts).toHaveLength(2));
+
+    const searchCallsBeforeResolve1 = mainSearchCalls;
+    const meCallsBeforeResolve1 = meCalls;
+
+    // Resolve proposal 1: server removes proposal 1, but STILL returns proposal 2 on refetch.
+    hold1.open();
+    await waitFor(() =>
+      expect(mainSearchCalls).toBeGreaterThan(searchCallsBeforeResolve1),
+    );
+    await waitFor(() => expect(meCalls).toBeGreaterThan(meCallsBeforeResolve1));
+
+    // Proposal 2 MUST stay hidden, count MUST stay 0, and no enabled buttons may reappear.
+    expect(
+      document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_1}"]`),
+    ).toBeNull();
+    expect(
+      document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_2}"]`),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Yes, give it" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "No" })).toBeNull();
+    expect(needsYouBadge()).toBeNull();
+
+    // Even a programmatic duplicate mutation for in-flight proposal 2 sends NO second POST.
+    const { result: decideHook } = renderHook(() => useDecideRoleProposal(), {
+      wrapper,
+    });
+    await act(async () => {
+      await decideHook.current.mutateAsync({
+        id: PROPOSAL_2,
+        decision: "reject",
+      });
+    });
+    expect(posts.filter((p) => p.id === PROPOSAL_2)).toHaveLength(1);
+
+    // Finally resolve proposal 2 and confirm clean settled state.
+    const searchCallsBeforeResolve2 = mainSearchCalls;
+    hold2.open();
+    await waitFor(() =>
+      expect(mainSearchCalls).toBeGreaterThan(searchCallsBeforeResolve2),
+    );
+    expect(
+      document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_1}"]`),
+    ).toBeNull();
+    expect(
+      document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_2}"]`),
+    ).toBeNull();
+    expect(needsYouBadge()).toBeNull();
+    expect(posts).toEqual([
+      { id: PROPOSAL_1, decision: "confirm" },
+      { id: PROPOSAL_2, decision: "reject" },
+    ]);
+  });
+
+  it("when proposal 1 succeeds and proposal 2 fails with 500, proposal 1 stays gone and only proposal 2 rolls back with its error", async () => {
+    const PROPOSAL_1 = "BpA1nPqRsTu4vWx3";
+    const PROPOSAL_2 = "BpA1nPqRsTu4vWx4";
+    const hold1 = gate();
+    const hold2 = gate();
+    const item1 = makeRoleSearchItem(PROPOSAL_1, "set", "manager", "oa-design");
+    const item2 = makeRoleSearchItem(
+      PROPOSAL_2,
+      "set",
+      "reviewer",
+      "oa-builder",
+    );
+    let items: InboxSearchItem[] = [item1, item2];
+    let mainSearchCalls = 0;
+
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags[INBOX_SEARCH_V2_FLAG] = true;
+        me.inbox = {
+          needsYou: items.length,
+          unreadUpdates: 0,
+          openDecisions: 0,
+        };
+        return HttpResponse.json(me);
+      }),
+      http.get(`*${R.inboxFilters}`, () => HttpResponse.json({ filters: [] })),
+      http.get(`*${R.inboxSearch}`, ({ request }) => {
+        const url = new URL(request.url);
+        const scope = url.searchParams.get("scope") ?? "needs_you";
+        const limit = Number(url.searchParams.get("limit") ?? "25");
+        if (scope === "needs_you" && limit > 1) {
+          mainSearchCalls++;
+        }
+        return HttpResponse.json(
+          makeSearchResponse(url, scope === "needs_you" ? items : []),
+        );
+      }),
+      http.post(`*${R.busRoleProposal(PROPOSAL_1)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          decision: "confirm" | "reject";
+        };
+        await hold1.p;
+        items = items.filter((it) => it.id !== item1.id);
+        return HttpResponse.json(
+          makeDecidedResponse(PROPOSAL_1, body.decision),
+        );
+      }),
+      http.post(`*${R.busRoleProposal(PROPOSAL_2)}`, async () => {
+        await hold2.p;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "Server error" } },
+          { status: 500 },
+        );
+      }),
+    );
+
+    mount("/inbox");
+    await waitFor(() => expect(needsYouBadge()).toBe("2"));
+
+    const row1 = document.querySelector(
+      `[data-inbox-search-row="role:${PROPOSAL_1}"]`,
+    ) as HTMLElement;
+    fireEvent.click(within(row1).getByRole("button", { name: "Yes, give it" }));
+    await waitFor(() =>
+      expect(
+        document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_1}"]`),
+      ).toBeNull(),
+    );
+
+    const row2 = document.querySelector(
+      `[data-inbox-search-row="role:${PROPOSAL_2}"]`,
+    ) as HTMLElement;
+    fireEvent.click(within(row2).getByRole("button", { name: "No" }));
+    await waitFor(() =>
+      expect(
+        document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_2}"]`),
+      ).toBeNull(),
+    );
+    expect(needsYouBadge()).toBeNull();
+
+    // Proposal 1 succeeds first and triggers refresh while proposal 2 is still pending.
+    const callsBefore1 = mainSearchCalls;
+    hold1.open();
+    await waitFor(() => expect(mainSearchCalls).toBeGreaterThan(callsBefore1));
+    expect(
+      document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_2}"]`),
+    ).toBeNull();
+    expect(needsYouBadge()).toBeNull();
+
+    // Proposal 2 fails with 500 -> ONLY proposal 2 rolls back with its error alert.
+    hold2.open();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("That didn't go through. Try again.");
+    expect(
+      document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_1}"]`),
+    ).toBeNull();
+    const restoredRow2 = document.querySelector(
+      `[data-inbox-search-row="role:${PROPOSAL_2}"]`,
+    ) as HTMLElement;
+    expect(restoredRow2).not.toBeNull();
+    expect(
+      within(restoredRow2).getByRole("button", { name: "No" }),
+    ).toBeEnabled();
+    await waitFor(() => expect(needsYouBadge()).toBe("1"));
+  });
+
+  it("when proposal 2 fails with 500 while proposal 1 is still in flight, proposal 1 stays hidden and only proposal 2 rolls back", async () => {
+    const PROPOSAL_1 = "BpA1nPqRsTu4vWx5";
+    const PROPOSAL_2 = "BpA1nPqRsTu4vWx6";
+    const hold1 = gate();
+    const hold2 = gate();
+    const item1 = makeRoleSearchItem(PROPOSAL_1, "set", "manager", "oa-design");
+    const item2 = makeRoleSearchItem(
+      PROPOSAL_2,
+      "set",
+      "reviewer",
+      "oa-builder",
+    );
+    let items: InboxSearchItem[] = [item1, item2];
+    let mainSearchCalls = 0;
+
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags[INBOX_SEARCH_V2_FLAG] = true;
+        me.inbox = {
+          needsYou: items.length,
+          unreadUpdates: 0,
+          openDecisions: 0,
+        };
+        return HttpResponse.json(me);
+      }),
+      http.get(`*${R.inboxFilters}`, () => HttpResponse.json({ filters: [] })),
+      http.get(`*${R.inboxSearch}`, ({ request }) => {
+        const url = new URL(request.url);
+        const scope = url.searchParams.get("scope") ?? "needs_you";
+        const limit = Number(url.searchParams.get("limit") ?? "25");
+        if (scope === "needs_you" && limit > 1) {
+          mainSearchCalls++;
+        }
+        return HttpResponse.json(
+          makeSearchResponse(url, scope === "needs_you" ? items : []),
+        );
+      }),
+      http.post(`*${R.busRoleProposal(PROPOSAL_1)}`, async ({ request }) => {
+        const body = (await request.json()) as {
+          decision: "confirm" | "reject";
+        };
+        await hold1.p;
+        items = items.filter((it) => it.id !== item1.id);
+        return HttpResponse.json(
+          makeDecidedResponse(PROPOSAL_1, body.decision),
+        );
+      }),
+      http.post(`*${R.busRoleProposal(PROPOSAL_2)}`, async () => {
+        await hold2.p;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "Server error" } },
+          { status: 500 },
+        );
+      }),
+    );
+
+    mount("/inbox");
+    await waitFor(() => expect(needsYouBadge()).toBe("2"));
+
+    const row1 = document.querySelector(
+      `[data-inbox-search-row="role:${PROPOSAL_1}"]`,
+    ) as HTMLElement;
+    fireEvent.click(within(row1).getByRole("button", { name: "Yes, give it" }));
+    await waitFor(() =>
+      expect(
+        document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_1}"]`),
+      ).toBeNull(),
+    );
+
+    const row2 = document.querySelector(
+      `[data-inbox-search-row="role:${PROPOSAL_2}"]`,
+    ) as HTMLElement;
+    fireEvent.click(within(row2).getByRole("button", { name: "No" }));
+    await waitFor(() =>
+      expect(
+        document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_2}"]`),
+      ).toBeNull(),
+    );
+
+    // Proposal 2 fails FIRST while proposal 1 is still in flight.
+    const callsBefore2 = mainSearchCalls;
+    hold2.open();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "That didn't go through. Try again.",
+    );
+    await waitFor(() => expect(mainSearchCalls).toBeGreaterThan(callsBefore2));
+    // Proposal 1 MUST still be hidden even though the refetch returned both items!
+    expect(
+      document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_1}"]`),
+    ).toBeNull();
+    expect(
+      document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_2}"]`),
+    ).not.toBeNull();
+    await waitFor(() => expect(needsYouBadge()).toBe("1"));
+
+    // Now proposal 1 succeeds: proposal 1 stays gone, proposal 2 keeps its alert.
+    const callsBefore1 = mainSearchCalls;
+    hold1.open();
+    await waitFor(() => expect(mainSearchCalls).toBeGreaterThan(callsBefore1));
+    expect(
+      document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_1}"]`),
+    ).toBeNull();
+    expect(
+      document.querySelector(`[data-inbox-search-row="role:${PROPOSAL_2}"]`),
+    ).not.toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "That didn't go through. Try again.",
+    );
+    expect(needsYouBadge()).toBe("1");
   });
 });

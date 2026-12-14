@@ -25,6 +25,11 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useCallback } from "react";
+import {
+  filterInboxSearchResponse,
+  usePendingRoleProposals,
+} from "../foryou/pendingRoleProposals";
 import { ApiClientError, api } from "./client";
 import { beginTriage, type TriageInput } from "./inbox-optimistic";
 
@@ -82,10 +87,16 @@ export function buildInboxFacetsUrl(params: InboxFacetsParams): string {
  * Caller MUST pass `enabled: false` whenever `inbox.search_v2` is off.
  */
 export function useInboxSearch(params: InboxSearchParams, enabled: boolean) {
+  const pending = usePendingRoleProposals();
+  const select = useCallback(
+    (data: InboxSearchResponse) => filterInboxSearchResponse(data, pending),
+    [pending],
+  );
   return useQuery<InboxSearchResponse>({
     queryKey: inboxSearchKeys.search(params),
     queryFn: ({ signal }) =>
       api.get(buildInboxSearchUrl(params), InboxSearchResponseSchema, signal),
+    select,
     enabled,
     // Preserve page transitions, but never show Snoozed results under All or vice versa.
     placeholderData: (previous) =>
@@ -124,6 +135,11 @@ export function useInboxPresetCounts(
   presets: readonly { id: string; query: string; scope: InboxSearchScope }[],
   enabled: boolean,
 ): Record<string, number | undefined> {
+  const pending = usePendingRoleProposals();
+  const select = useCallback(
+    (data: InboxSearchResponse) => filterInboxSearchResponse(data, pending),
+    [pending],
+  );
   const results = useQueries({
     queries: presets.map((preset) => {
       const params: InboxSearchParams = {
@@ -141,6 +157,7 @@ export function useInboxPresetCounts(
             InboxSearchResponseSchema,
             signal,
           ),
+        select,
         enabled,
         staleTime: 30_000,
         retry: false,

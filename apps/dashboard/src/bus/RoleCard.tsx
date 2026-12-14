@@ -15,6 +15,7 @@ import {
   useDecideRoleProposal,
   useRoleProposalError,
 } from "../foryou/api";
+import { useIsRoleProposalPending } from "../foryou/pendingRoleProposals";
 
 /** Why a Yes was refused (409 details.reason), in plain words; nothing was moved. */
 const REFUSED: Record<string, string> = {
@@ -50,10 +51,12 @@ export function RoleCard({
   now?: number;
 }) {
   const decide = useDecideRoleProposal();
+  const isPending = useIsRoleProposalPending(card.proposalId);
   const persistedError = useRoleProposalError(card.proposalId);
   const dismissed =
+    isPending ||
     decide.isPending ||
-    decide.isSuccess ||
+    (decide.isSuccess && decide.data !== undefined) ||
     (decide.isError && isTerminalRoleProposalError(decide.error));
   if (dismissed) return null;
   const error = decide.isError ? decide.error : persistedError;
@@ -63,8 +66,10 @@ export function RoleCard({
       : card.action === "set"
         ? "Yes, give it"
         : "Yes, hand it over";
-  const answer = (decision: "confirm" | "reject") =>
+  const answer = (decision: "confirm" | "reject") => {
+    if (isPending || decide.isPending) return;
     decide.mutate({ id: card.proposalId, decision });
+  };
   return (
     <div data-role-card={card.proposalId} className="grid gap-1.5">
       <span>{roleCardText(card, now)}</span>
@@ -79,7 +84,7 @@ export function RoleCard({
       <span className="flex flex-wrap items-center gap-1.5">
         <Button
           size="sm"
-          disabled={decide.isPending}
+          disabled={isPending || decide.isPending}
           onClick={() => answer("confirm")}
         >
           {yes}
@@ -87,7 +92,7 @@ export function RoleCard({
         <Button
           size="sm"
           variant="outline"
-          disabled={decide.isPending}
+          disabled={isPending || decide.isPending}
           onClick={() => answer("reject")}
         >
           No
