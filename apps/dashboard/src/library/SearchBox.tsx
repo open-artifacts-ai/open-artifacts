@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useFolder } from "../api/folders";
 import { useFlag } from "../api/useFlag";
 import { folderIdFromPath } from "../folders/FolderTree";
+import { shortcutsBlocked, useShortcutsEnabled } from "../layout/shortcuts";
 import { PaletteHint } from "../palette/PaletteHint";
 import { useCurrentSpace } from "../spaces/useCurrentSpace";
 
@@ -141,8 +142,10 @@ export function SearchBox() {
 
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const input = useRef<HTMLInputElement>(null);
+  const shortcutsEnabled = useShortcutsEnabled();
   // #4372: "/" focuses the search box when no editable control has focus.
   useEffect(() => {
+    if (!shortcutsEnabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         e.key !== "/" ||
@@ -152,15 +155,7 @@ export function SearchBox() {
         e.defaultPrevented
       )
         return;
-      const t = e.target as HTMLElement | null;
-      if (
-        t &&
-        (t.tagName === "INPUT" ||
-          t.tagName === "TEXTAREA" ||
-          t.tagName === "SELECT" ||
-          t.isContentEditable)
-      )
-        return;
+      if (e.isComposing || shortcutsBlocked(e.target)) return;
       const el = input.current;
       if (!el || el.offsetParent === null) return;
       e.preventDefault();
@@ -168,7 +163,7 @@ export function SearchBox() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [shortcutsEnabled]);
   const folderReturnSearch = useRef<{
     folderId: string;
     search: Record<string, unknown>;

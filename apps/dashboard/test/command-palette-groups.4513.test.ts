@@ -47,7 +47,7 @@ describe("buildGroups", () => {
     const g = buildGroups(input({ viewer: [] }));
     expect(g.map((x) => x.id)).toEqual(["recent", "quick", "nav"]);
     expect(g[0]?.items).toHaveLength(5);
-    expect(g[2]?.items).toHaveLength(4);
+    expect(g[2]?.items).toHaveLength(5);
   });
 
   it("in the viewer: its actions come first, above 3 Recent, and Quick actions drop", () => {

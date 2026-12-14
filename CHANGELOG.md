@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.486.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.485.0...v0.486.0) (2026-12-14)
+
+
+### Features
+
+* **landing:** add the Desktop download page (P64) ([#4719](https://github.com/open-artifacts-ai/open-artifacts/issues/4719)) ([40ad429](https://github.com/open-artifacts-ai/open-artifacts/commit/40ad429c8dc707068a4d77b6cfc8c9a2a92a53e4))
+
+## [0.485.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.484.0...v0.485.0) (2026-12-14)
+
+
+### Features
+
+* **dashboard:** add a keyboard shortcuts switch and G navigation ([#4662](https://github.com/open-artifacts-ai/open-artifacts/issues/4662)) ([#4710](https://github.com/open-artifacts-ai/open-artifacts/issues/4710)) ([d627b50](https://github.com/open-artifacts-ai/open-artifacts/commit/d627b507306000442f7e8941cf6b1e761a39394d))
+
 ## [0.484.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.3...v0.484.0) (2026-12-14)
 
 

@@ -18,7 +18,6 @@ import {
   type InboxSnoozeUntil,
   parseInboxQuery,
 } from "@oa/shared";
-import { Skeleton } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -31,7 +30,6 @@ import {
   Clock,
   FileText,
   Folder,
-  Loader2,
   Pencil,
   User,
 } from "lucide-react";
@@ -73,10 +71,12 @@ import {
   waitMs,
   waitText,
 } from "../foryou/model";
+import { shortcutsBlocked, useShortcutsEnabled } from "../layout/shortcuts";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
 import { askerLabel } from "./askerLabel";
+import { InboxEmpty, InboxSkeleton } from "./InboxListState";
 import { InboxTabBar } from "./InboxTabBar";
 import {
   type AutocompleteOption,
@@ -870,7 +870,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const [acOpen, setAcOpen] = useState(false);
   const [acActiveIdx, setAcActiveIdx] = useState(0);
   const [savedOpen, setSavedOpen] = useState(false);
+  const shortcutsEnabled = useShortcutsEnabled();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  useEffect(() => {
+    if (!shortcutsEnabled) setShortcutsOpen(false);
+  }, [shortcutsEnabled]);
   const [sortOpen, setSortOpen] = useState(false);
   const [awayOpen, setAwayOpen] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(
@@ -1002,14 +1006,15 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     [navigate, state.group, state.sort, state.page, state.q, state.scope],
   );
 
+  const isTyping = fullQuery.trim() !== state.q.trim();
   // Debounce free-form typing into URL + search API so rapid typing stays crisp.
   useEffect(() => {
-    if (fullQuery.trim() === state.q.trim()) return;
+    if (!isTyping) return;
     const id = window.setTimeout(() => {
       commitState({ q: fullQuery, page: 1 }, { replace: true });
     }, 180);
     return () => window.clearTimeout(id);
-  }, [fullQuery, state.q, commitState]);
+  }, [isTyping, fullQuery, commitState]);
 
   const searchQuery = useInboxSearch(
     {
@@ -1484,7 +1489,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   ]);
 
   const isPlaceholder = searchQuery.isPlaceholderData;
-  const isRefetching = searchQuery.isFetching && !searchQuery.isPending;
   const triageDisabled = isPlaceholder;
   const anchor = useRef<string | null>(null);
   const interaction = useRef(0);
@@ -2236,6 +2240,16 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         return;
       }
 
+      if (e.key !== "Enter") {
+        if (
+          !shortcutsEnabled ||
+          e.isComposing ||
+          !["?", "/", "j", "k", "x", "e", "h"].includes(e.key)
+        )
+          return;
+        if (shortcutsBlocked(e.target)) return;
+      }
+
       // Suppress global Inbox shortcuts (including / and ?) whenever a popover or inline form is open.
       if (
         savedOpen ||
@@ -2368,6 +2382,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     visibleRows,
     navigate,
     snoozeOpen,
+    shortcutsEnabled,
     shortcutsOpen,
     savedOpen,
     acOpen,
@@ -2487,17 +2502,18 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       : Math.min(total, (displayPage - 1) * pageSize + items.length);
   const startIdx = rawStartIdx > rawEndIdx ? rawEndIdx : rawStartIdx;
   const endIdx = rawEndIdx;
-  const hasSettledEmpty = Boolean(
-    data &&
-      !searchQuery.isPlaceholderData &&
-      !searchQuery.isError &&
-      data.total === 0,
-  );
+  // The input leads the URL by 180 ms. Even an empty response for the
+  // committed URL isn't final while the user is composing another query.
+  const isSearching =
+    isTyping ||
+    isPlaceholder ||
+    (searchQuery.isFetching && !searchQuery.isPending);
+  const isBusy = isSearching || searchQuery.isPending || isOutOfRangePage;
+  const showSkeleton = isOutOfRangePage || (items.length === 0 && isBusy);
+  const hasSettledEmpty = !isBusy && !searchQuery.isError && items.length === 0;
   const canPrev = state.page > 1 && !hasSettledEmpty;
   const canNext = !isOutOfRangePage && total > 0 && data?.hasMore === true;
-
   const warnings = data?.parsed.warnings ?? parsedLocal.warnings;
-  const isInitialLoading = (searchQuery.isPending && !data) || isOutOfRangePage;
 
   // The gold badge follows the settled default search. Updates counts
   // unread notices only, excluding machine failures even on other pages.
@@ -3300,72 +3316,74 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
           {isPhone && savedFiltersControl}
 
-          <div className="oa-ib-help-wrap" ref={shortcutsWrapRef}>
-            <button
-              type="button"
-              className="oa-ib-help-btn"
-              data-inbox-shortcuts-trigger=""
-              aria-expanded={shortcutsOpen}
-              aria-controls={shortcutsOpen ? shortcutsPopoverId : undefined}
-              aria-label="Keyboard shortcuts"
-              title="Keyboard shortcuts (?)"
-              onClick={() => {
-                setAcOpen(false);
-                setSavedOpen(false);
-                setSnoozeTarget(null);
-                setSortOpen(false);
-                setShortcutsOpen((o) => !o);
-              }}
-            >
-              ?
-            </button>
-            {shortcutsOpen && (
-              <div
-                id={shortcutsPopoverId}
-                role="dialog"
+          {shortcutsEnabled && (
+            <div className="oa-ib-help-wrap" ref={shortcutsWrapRef}>
+              <button
+                type="button"
+                className="oa-ib-help-btn"
+                data-inbox-shortcuts-trigger=""
+                aria-expanded={shortcutsOpen}
+                aria-controls={shortcutsOpen ? shortcutsPopoverId : undefined}
                 aria-label="Keyboard shortcuts"
-                data-inbox-shortcuts-popover=""
-                className="oa-ib-popover oa-ib-help-popover"
+                title="Keyboard shortcuts (?)"
+                onClick={() => {
+                  setAcOpen(false);
+                  setSavedOpen(false);
+                  setSnoozeTarget(null);
+                  setSortOpen(false);
+                  setShortcutsOpen((o) => !o);
+                }}
               >
-                <div className="oa-ib-pop-title">Inbox Shortcuts</div>
-                <div className="oa-ib-help-row">
-                  <span>Focus filter</span>
-                  <span className="oa-ib-kbd">/</span>
+                ?
+              </button>
+              {shortcutsOpen && (
+                <div
+                  id={shortcutsPopoverId}
+                  role="dialog"
+                  aria-label="Keyboard shortcuts"
+                  data-inbox-shortcuts-popover=""
+                  className="oa-ib-popover oa-ib-help-popover"
+                >
+                  <div className="oa-ib-pop-title">Inbox Shortcuts</div>
+                  <div className="oa-ib-help-row">
+                    <span>Focus filter</span>
+                    <span className="oa-ib-kbd">/</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Move focus</span>
+                    <span className="oa-ib-help-keys">
+                      <span className="oa-ib-kbd">j</span>
+                      <span className="oa-ib-kbd">k</span>
+                    </span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Select row</span>
+                    <span className="oa-ib-kbd">x</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Mark Done</span>
+                    <span className="oa-ib-kbd">e</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Snooze</span>
+                    <span className="oa-ib-kbd">h</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Open item</span>
+                    <span className="oa-ib-kbd">Enter</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Close / clear</span>
+                    <span className="oa-ib-kbd">Esc</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Shortcuts</span>
+                    <span className="oa-ib-kbd">?</span>
+                  </div>
                 </div>
-                <div className="oa-ib-help-row">
-                  <span>Move focus</span>
-                  <span className="oa-ib-help-keys">
-                    <span className="oa-ib-kbd">j</span>
-                    <span className="oa-ib-kbd">k</span>
-                  </span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Select row</span>
-                  <span className="oa-ib-kbd">x</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Mark Done</span>
-                  <span className="oa-ib-kbd">e</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Snooze</span>
-                  <span className="oa-ib-kbd">h</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Open item</span>
-                  <span className="oa-ib-kbd">Enter</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Close / clear</span>
-                  <span className="oa-ib-kbd">Esc</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Shortcuts</span>
-                  <span className="oa-ib-kbd">?</span>
-                </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -3386,6 +3404,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         {/* biome-ignore lint/a11y/noStaticElementInteractions: click delegates focus to inner input */}
         <div
           className="oa-ib-filter-bar"
+          data-searching={isSearching || undefined}
           onClick={() => searchInputRef.current?.focus()}
         >
           <span className="oa-ib-filter-icon" aria-hidden="true">
@@ -3540,18 +3559,19 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             onKeyDown={handleInputKeyDown}
           />
           <div className="oa-ib-filter-actions">
-            {isRefetching && (
-              <Loader2
+            {isSearching && (
+              <span
                 data-inbox-search-spinner=""
                 className="oa-ib-search-spinner"
-                size={14}
                 aria-hidden="true"
               />
             )}
             {!hasActiveQuery ? (
-              <span className="oa-ib-kbd oa-ib-mob-hide" aria-hidden="true">
-                /
-              </span>
+              shortcutsEnabled && (
+                <span className="oa-ib-kbd oa-ib-mob-hide" aria-hidden="true">
+                  /
+                </span>
+              )
             ) : (
               <>
                 <button
@@ -3793,25 +3813,42 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       <div className="oa-ib-list-box">
         {/* Integrated List Toolbar (swaps in-place for bulk triage) */}
         <div
-          className={`oa-ib-list-toolbar${hasSelection ? " bulk-active" : ""}`}
+          className={`oa-ib-list-toolbar${showSkeleton || hasSettledEmpty ? " oa-ib-list-head" : ""}${hasSelection ? " bulk-active" : ""}`}
           data-inbox-triage-bar=""
         >
           <div className="oa-ib-toolbar-left" data-inbox-summary="">
             <div className="oa-ib-select-all">
-              <TriCheckbox
-                checked={allVisibleSelected}
-                indeterminate={someVisibleSelected}
-                disabled={visibleRowIds.length === 0 || triageDisabled}
-                ariaLabel="Select all visible items"
-                dataAttr={{ "data-inbox-select-all": "" }}
-                onChange={toggleSelectAll}
-              />
+              {showSkeleton ? (
+                <span
+                  className="oa-ib-sk-check oa-ib-shimmer"
+                  aria-hidden="true"
+                />
+              ) : (
+                <TriCheckbox
+                  checked={allVisibleSelected}
+                  indeterminate={someVisibleSelected}
+                  disabled={visibleRowIds.length === 0 || triageDisabled}
+                  ariaLabel="Select all visible items"
+                  dataAttr={{ "data-inbox-select-all": "" }}
+                  onChange={toggleSelectAll}
+                />
+              )}
               {hasSelection ? (
                 <span className="oa-ib-mob-select-lbl">
                   {allVisibleSelected ? "All visible selected" : "Select all"}
                 </span>
-              ) : isInitialLoading ? (
-                <span>Loading…</span>
+              ) : showSkeleton ? (
+                <span>
+                  {isSearching ? "Searching inbox..." : "Loading inbox..."}
+                </span>
+              ) : isSearching ? (
+                <span role="status">Updating results...</span>
+              ) : hasSettledEmpty ? (
+                <span>
+                  {state.q.trim() || state.scope !== "needs_you"
+                    ? "0 results"
+                    : "0 waiting"}
+                </span>
               ) : state.scope === "updates" && !canPrev && !canNext ? (
                 <span>
                   {total} {total === 1 ? "result" : "results"}
@@ -3948,16 +3985,20 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           </div>
 
           <div className="oa-ib-toolbar-right">
-            {state.scope === "updates" && !canPrev && !canNext ? (
+            {showSkeleton ? (
+              <span>{state.group === "page" ? "Page" : "Date"} · All</span>
+            ) : hasSettledEmpty ? (
+              <span>Settled</span>
+            ) : isSearching && !canPrev && !canNext ? (
+              <span className="oa-ib-search-label">Searching…</span>
+            ) : state.scope === "updates" && !canPrev && !canNext ? (
               <strong>Updates</strong>
             ) : (
               <nav className="oa-ib-pager" aria-label="Pagination controls">
                 <span className="oa-ib-mono" data-inbox-page-label="">
-                  {isInitialLoading
-                    ? "…"
-                    : total === 0 || startIdx === 0
-                      ? `0 of ${total}`
-                      : `${startIdx}-${endIdx} of ${total}`}
+                  {total === 0 || startIdx === 0
+                    ? `0 of ${total}`
+                    : `${startIdx}-${endIdx} of ${total}`}
                 </span>
                 <button
                   type="button"
@@ -3984,15 +4025,18 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               </nav>
             )}
           </div>
+          {isSearching && (
+            <div className="oa-ib-refine-bar" aria-hidden="true" />
+          )}
         </div>
 
         {/* Results Stream inside Single Flat Box */}
         <div
-          className={`oa-ib-stream-host${isRefetching ? " oa-ib-loading" : ""}`}
+          className="oa-ib-stream-host"
           data-inbox-stream=""
-          aria-busy={isRefetching || undefined}
+          aria-busy={isBusy || undefined}
         >
-          {searchQuery.isError ? (
+          {searchQuery.isError && !isTyping ? (
             <div role="alert" data-inbox-error="" className="oa-ib-state-body">
               <p>Couldn't load Inbox.</p>
               <button
@@ -4003,40 +4047,14 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 Try again
               </button>
             </div>
-          ) : isInitialLoading ? (
-            <div className="oa-ib-loading-pad" aria-busy="true">
-              <span className="oa-sr">Loading…</span>
-              {[0, 1, 2].map((i) => (
-                <Skeleton key={i} className="h-[60px] rounded-md" />
-              ))}
-            </div>
-          ) : items.length === 0 ? (
-            <div data-inbox-empty="" className="oa-ib-state-body">
-              {state.q.trim() ? (
-                <>
-                  <p>
-                    No inbox items match{" "}
-                    <code className="oa-ib-state-code">{state.q.trim()}</code>.
-                  </p>
-                  <button
-                    type="button"
-                    data-inbox-clear-filters=""
-                    className="oa-ib-btn oa-ib-btn-accent-soft oa-ib-btn-xs"
-                    onClick={handleClearQuery}
-                  >
-                    Clear filters
-                  </button>
-                </>
-              ) : (
-                <p>
-                  {state.scope === "updates"
-                    ? "You’re all caught up."
-                    : state.scope === "decisions"
-                      ? "No decisions yet."
-                      : "Nothing is waiting on you."}
-                </p>
-              )}
-            </div>
+          ) : showSkeleton ? (
+            <InboxSkeleton phone={isPhone} />
+          ) : hasSettledEmpty ? (
+            <InboxEmpty
+              query={state.q.trim()}
+              scope={state.scope}
+              onClear={handleClearQuery}
+            />
           ) : (
             <>
               {state.group === "page"
@@ -4113,7 +4131,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
       {/* Bottom Pagination Bar when multiple pages exist */}
       {!searchQuery.isError &&
-        !isInitialLoading &&
+        !showSkeleton &&
         total > 0 &&
         (canPrev || canNext) && (
           <nav

@@ -28,6 +28,8 @@ const MAX_ENRICH_THREADS_PER_ARTIFACT = 8;
 /** Bounded concurrency for lightweight DO thread enrichment. */
 const ENRICH_CONCURRENCY = 4;
 
+export const DECISION_HISTORY_LIMIT = 100;
+
 const DECISION_KINDS = [
   "decision",
   "own_words_answer",
@@ -111,6 +113,7 @@ export async function listMyDecisionsWithLegacy(
   opts?: {
     excludeMemory?: boolean;
     inbox?: Inbox | Promise<Inbox>;
+    history?: { cursor?: string; changed?: boolean; pages?: readonly string[] };
     /** Only explicit is:snoozed searches include open asks in Later. */
     includeSnoozed?: boolean;
     /**
@@ -121,9 +124,18 @@ export async function listMyDecisionsWithLegacy(
      */
     enrich?: boolean;
   },
-): Promise<DecisionsList & { legacy: Set<string> }> {
+): Promise<DecisionsList & { legacy: Set<string>; nextCursor?: string }> {
   const [rows, inbox, profile] = await Promise.all([
-    listDecisionRows(env, caller, { limit: 100, kinds: DECISION_KINDS }, opts),
+    listDecisionRows(
+      env,
+      caller,
+      {
+        limit: DECISION_HISTORY_LIMIT,
+        kinds: DECISION_KINDS,
+        ...opts?.history,
+      },
+      opts,
+    ),
     opts?.inbox !== undefined
       ? Promise.resolve(opts.inbox)
       : inboxOf(env, caller, undefined, opts),
@@ -355,9 +367,11 @@ export async function listMyDecisionsWithLegacy(
     });
   }
 
-  const open = opts?.includeSnoozed
-    ? [...inbox.needsYou, ...inbox.later]
-    : inbox.needsYou;
+  const open = opts?.history?.cursor
+    ? []
+    : opts?.includeSnoozed
+      ? [...inbox.needsYou, ...inbox.later]
+      : inbox.needsYou;
   for (const x of open) {
     if (x.kind !== "ask" || !x.artifact) continue;
     const commentId = x.id.startsWith("ask:") ? x.id.slice(4) : x.id;
@@ -383,5 +397,11 @@ export async function listMyDecisionsWithLegacy(
     b.at > a.at ? 1 : b.at < a.at ? -1 : a.id.localeCompare(b.id),
   );
 
-  return { items, legacy };
+  // Advance by the last SQL row, even if a later ACL check dropped it.
+  const last = rows.at(-1);
+  const nextCursor =
+    last && rows.length === DECISION_HISTORY_LIMIT
+      ? [last.at, last.artifactId, last.commentId, last.kind].join("|")
+      : undefined;
+  return { items, legacy, nextCursor };
 }

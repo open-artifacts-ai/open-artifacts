@@ -69,7 +69,7 @@ export type PaletteAccess = {
   slidesEnabled: boolean;
   designEnabled: boolean;
   memoryEnabled: boolean;
-  /** `asks.phase2`: the Decisions tab of the Inbox. */
+  /** `asks.phase2`: the Decided search in Inbox. */
   decisionsEnabled: boolean;
 };
 
@@ -89,12 +89,19 @@ export const formatVisible = (f: Format, a: PaletteAccess): boolean =>
 export const NAV_SHORTCUT: Record<string, string[]> = {
   library: ["G", "L"],
   inbox: ["G", "I"],
+  decisions: ["G", "D"],
+  agents: ["G", "A"],
+  settings: ["G", "S"],
 };
 
 /** Go-to rows. Guests only get their shared home; flags and roles gate the rest. */
 export function navItems(
-  a: PaletteAccess,
+  a: Pick<
+    PaletteAccess,
+    "guest" | "canUseBus" | "decisionsEnabled" | "memoryEnabled"
+  >,
   inboxNeedsYou?: number,
+  shortcutsEnabled = true,
 ): PaletteItem[] {
   const go = (
     id: string,
@@ -103,6 +110,7 @@ export function navItems(
     href: string,
   ): PaletteItem => ({
     id: `nav-${id}`,
+    shortcut: shortcutsEnabled ? NAV_SHORTCUT[id] : undefined,
     kind: "nav",
     icon: "nav",
     title,
@@ -114,21 +122,15 @@ export function navItems(
       go("shared", "Go to Shared with you", "Pages shared with you", "/shared"),
     ];
   const out: PaletteItem[] = [
-    {
-      ...go("library", "Go to Library", "All artifacts and folders", "/"),
-      shortcut: NAV_SHORTCUT.library,
-    },
-    {
-      ...go(
-        "inbox",
-        "Go to Inbox",
-        inboxNeedsYou
-          ? `${inboxNeedsYou} item${inboxNeedsYou === 1 ? "" : "s"} need your answer`
-          : "Asks, updates and decisions",
-        "/inbox",
-      ),
-      shortcut: NAV_SHORTCUT.inbox,
-    },
+    go("library", "Go to Library", "All artifacts and folders", "/"),
+    go(
+      "inbox",
+      "Go to Inbox",
+      inboxNeedsYou
+        ? `${inboxNeedsYou} item${inboxNeedsYou === 1 ? "" : "s"} need your answer`
+        : "Asks, updates and decisions",
+      "/inbox",
+    ),
   ];
   if (a.decisionsEnabled)
     out.push(
@@ -136,7 +138,7 @@ export function navItems(
         "decisions",
         "Go to Decisions",
         "Recorded decisions across artifacts",
-        "/inbox?tab=decisions",
+        "/inbox?q=is%3Adecided",
       ),
     );
   if (a.canUseBus)
@@ -148,18 +150,18 @@ export function navItems(
         "/agents",
       ),
     );
-  if (a.memoryEnabled)
-    out.push(
-      go("memory", "Go to Memory", "Shared memory for your agents", "/memory"),
-    );
   out.push(
     go(
       "settings",
       "Go to Settings",
       "Members, billing, and workspace",
-      "/settings/members",
+      "/settings/profile",
     ),
   );
+  if (a.memoryEnabled)
+    out.push(
+      go("memory", "Go to Memory", "Shared memory for your agents", "/memory"),
+    );
   out.push(go("archived", "Go to Archived", "Archived artifacts", "/archived"));
   out.push(
     go("trash", "Go to Trash", "Deleted items kept for 30 days", "/trash"),
@@ -342,7 +344,7 @@ export function buildGroups(i: BuildInput): PaletteGroup[] {
       add({ id: `desktop-${d.id}`, label: d.label, items: d.items });
     if (!i.inViewer)
       add({ id: "quick", label: "Quick actions", items: i.quick.slice(0, 4) });
-    add({ id: "nav", label: "Navigation", items: i.nav.slice(0, 4) });
+    add({ id: "nav", label: "Navigation", items: i.nav.slice(0, 5) });
     return groups;
   }
 

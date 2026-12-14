@@ -56,6 +56,9 @@ jobs:
       - name: Ensure verified Electron binary
         run: pnpm --filter @oa/desktop run ensure:electron
 
+      - name: Install Chromium for the signed-in browser comparison
+        run: pnpm --filter @oa/desktop-real exec playwright install --only-shell chromium
+
       # Global setup builds the server and the dashboard, then boots them.
       - name: Walk the real workspace in the app (surface matrix)
         run: pnpm --filter @oa/desktop-real run test:e2e:real
