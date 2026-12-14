@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.504.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.504.1...v0.504.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **shortcuts:** default the palette off and support G chords in artifact frames ([#4809](https://github.com/open-artifacts-ai/open-artifacts/issues/4809)) ([4be44e1](https://github.com/open-artifacts-ai/open-artifacts/commit/4be44e15f12eb1d2df14fb66295c953244da2fe5))
+
 ## [0.504.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.504.0...v0.504.1) (2026-12-14)
 
 
