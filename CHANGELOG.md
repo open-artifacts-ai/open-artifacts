@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.490.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.489.0...v0.490.0) (2026-12-14)
+
+
+### Features
+
+* **dashboard:** open workspace links in the app ([#4656](https://github.com/open-artifacts-ai/open-artifacts/issues/4656) Slice 2) ([#4705](https://github.com/open-artifacts-ai/open-artifacts/issues/4705)) ([d98fc02](https://github.com/open-artifacts-ai/open-artifacts/commit/d98fc02575010ca3da9d0136a24bc3ec551ed411))
+* **desktop:** browse synced folders and create live Docs (Wave 2 B3) ([#4711](https://github.com/open-artifacts-ai/open-artifacts/issues/4711)) ([f8183b2](https://github.com/open-artifacts-ai/open-artifacts/commit/f8183b26bd11456fc67946a269bbdfe9c83c99c0))
+
 ## [0.489.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.488.0...v0.489.0) (2026-12-14)
 
 
