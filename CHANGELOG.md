@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.504.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.504.2...v0.504.3) (2026-12-14)
+
+
+### Bug Fixes
+
+* **docs:** flip DOC_SWITCH.creation to true globally ([#4843](https://github.com/open-artifacts-ai/open-artifacts/issues/4843)) ([5cf986a](https://github.com/open-artifacts-ai/open-artifacts/commit/5cf986a80d49ae5b39eb5acda78145b6b9049d21)), closes [#4839](https://github.com/open-artifacts-ai/open-artifacts/issues/4839)
+
 ## [0.504.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.504.1...v0.504.2) (2026-12-14)
 
 
