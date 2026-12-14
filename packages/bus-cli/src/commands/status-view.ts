@@ -660,8 +660,9 @@ export function renderInstancesDetail(
         ? p("success", `${g("done")} connected`)
         : p("danger", `${g("cross")} not connected`);
     const count = `${i.agents} ${i.agents === 1 ? "agent" : "agents"}`;
+    const name = cleanText(i.name);
     lines.push(
-      `  ${bold(style, cleanText(i.name))}${i.main ? p("muted", " (main)") : ""}  ${cleanText(i.url)}  ${badge}  ${p("muted", count)}`,
+      `  ${bold(style, name)}${i.main && name !== "main" ? p("muted", " (main)") : ""}  ${cleanText(i.url)}  ${badge}  ${p("muted", count)}`,
     );
     for (const guest of i.guests) {
       lines.push(`    ${p("muted", `guest session: ${cleanText(guest)}`)}`);
