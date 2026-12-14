@@ -47,4 +47,12 @@ describe("mcp-tools docs", () => {
       new Set(Object.keys(PublishInputSchema.shape)),
     );
   });
+
+  it("documents edit_doc required ops and suggest: true format restriction", () => {
+    const docsSection = doc.split("## Docs")[1]?.split("\n## ")[0] ?? "";
+    expect(docsSection).toContain("`edit_doc`");
+    expect(docsSection).toContain("`ops`");
+    expect(docsSection).toContain("`suggest: true`");
+    expect(docsSection).toMatch(/`format`[^.\n]*rejected when `suggest: true`/);
+  });
 });

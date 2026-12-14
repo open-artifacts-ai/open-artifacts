@@ -4,7 +4,7 @@ import { newId, R } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
-import { SKILL_PART_TEMPLATES } from "../src/mcp/skill.generated.js";
+import { renderSkillPart } from "../src/mcp/skill.js";
 import { DOC_SWITCH } from "../src/services/doc-switch.js";
 import { docsAvailable, docsState } from "../src/services/docs-available.js";
 import { api, errOf, login } from "./helpers.js";
@@ -13,6 +13,16 @@ import { close, connect, E, textOf, tool } from "./mcp-helpers.js";
 // #1100, #4839: DOC_SWITCH.creation is GA (true) by default; paid and hosted
 // installs have docs, free self-host reports needs_paid. When toggled off,
 // creation and MCP advertisement close cleanly.
+const toolParamLine = (toolsMd: string, name: string): string => {
+  const section =
+    toolsMd.split(`\n### ${name}\n`)[1]?.split(/\n### |\n## /)[0] ?? "";
+  return (
+    section
+      .split("\n")
+      .find((l) => l.startsWith("Parameters (? = optional): ")) ?? ""
+  );
+};
+
 const app = createApp();
 let client: Client;
 let cookie: string;
@@ -77,6 +87,22 @@ describe("doc creation switch (GA default: on)", () => {
       await close(hostedClient);
     }
   });
+
+  it("skill /skill/tools.md gates doc format enum on publish_artifact and list_artifacts by docsAvailable", async () => {
+    for (const over of [{ HOSTED: "1" }, { PLAN: "paid", HOSTED: "" }]) {
+      const md = await renderSkillPart("tools", E(over));
+      expect(md).not.toContain("<!--if:");
+      expect(toolParamLine(md, "publish_artifact")).toMatch(/"doc"/);
+      expect(toolParamLine(md, "list_artifacts")).toMatch(/"doc"/);
+    }
+    const freeMd = await renderSkillPart(
+      "tools",
+      E({ PLAN: "free", HOSTED: "" }),
+    );
+    expect(freeMd).not.toContain("<!--if:");
+    expect(toolParamLine(freeMd, "publish_artifact")).not.toMatch(/"doc"/);
+    expect(toolParamLine(freeMd, "list_artifacts")).not.toMatch(/"doc"/);
+  });
 });
 
 describe("doc creation switch (when toggled off)", () => {
@@ -137,12 +163,21 @@ describe("doc creation switch (when toggled off)", () => {
     expect(JSON.stringify(list?.inputSchema)).toMatch(/"markdown"/);
   });
 
-  it("the skill's publish_artifact lists no doc format", () => {
+  it("the skill's publish_artifact and list_artifacts list no doc format", async () => {
     // #3169: the per-tool reference lives in the tools part.
-    const line = SKILL_PART_TEMPLATES.tools
-      .split("\n")
-      .find((l) => l.includes("`content?`") && l.includes("`format?`"));
-    expect(line).toBeDefined();
-    expect(line).not.toMatch(/"doc"/);
+    for (const over of [
+      { PLAN: "free", HOSTED: "" },
+      { PLAN: "paid", HOSTED: "" },
+      { HOSTED: "1" },
+    ]) {
+      const md = await renderSkillPart("tools", E(over));
+      expect(md).not.toContain("<!--if:");
+      const pubLine = toolParamLine(md, "publish_artifact");
+      const listLine = toolParamLine(md, "list_artifacts");
+      expect(pubLine).toContain("`format?`");
+      expect(pubLine).not.toMatch(/"doc"/);
+      expect(listLine).toContain("`format?`");
+      expect(listLine).not.toMatch(/"doc"/);
+    }
   });
 });

@@ -149,7 +149,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(slides|folders|docSuggest|reactRuntime|github)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|slides|folders|docSuggest|reactRuntime|github)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -166,7 +166,13 @@ export const applyFeatureGates = (
     (
       _,
       neg: string,
-      flag: "slides" | "folders" | "docSuggest" | "reactRuntime" | "github",
+      flag:
+        | "docs"
+        | "slides"
+        | "folders"
+        | "docSuggest"
+        | "reactRuntime"
+        | "github",
       inner: string,
     ) => {
       const on = Boolean(features[flag]);

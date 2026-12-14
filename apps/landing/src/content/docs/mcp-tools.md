@@ -43,7 +43,7 @@ It returns the artifact's `id`, the new `version` (the current one for a setting
 
 Collaborative docs (`format: "doc"`) are available on hosted installs and Workers Paid self-hosted instances. Create a doc with `publish_artifact`, then edit it incrementally with `edit_doc` so concurrent edits merge cleanly (a whole-content publish to an existing doc fails with use_edit_doc).
 
-- `edit_doc`: applies up to 50 anchored operations (`replace`, `insert`, `delete`, or `format`) atomically to a doc by `id`. Pass optional `expectedVersion` to guard against concurrent versions (fails with version_conflict when stale). When suggesting mode is enabled on the instance, pass `suggest: true` to propose tracked suggestions instead of direct edits.
+- `edit_doc`: takes `id` and `ops` (1 to 50 anchored operations: `replace`, `insert`, `delete`, or `format`) and applies them atomically to a doc. Pass optional `expectedVersion` to guard against concurrent versions (fails with version_conflict when stale). When suggesting mode is enabled on the instance, pass `suggest: true` to propose tracked suggestions instead of direct edits (`format` operations are rejected when `suggest: true`; use `replace`, `insert`, or `delete`).
 
 ## Design
 
