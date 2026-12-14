@@ -134,9 +134,11 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
   it("isolates macOS bundle discovery while retaining home profile detection", () => {
     const homeDir = makeTempDir();
     const applicationsDir = join(homeDir, "Applications");
+    // Windows temp paths require the Windows resolver, which ignores .app bundles.
+    const platform = process.platform === "win32" ? "win32" : "darwin";
     const rows = detectConnectors({
-      platform: "darwin",
-      env: { homeDir },
+      platform,
+      env: { homeDir, appData: join(homeDir, "AppData", "Roaming") },
       mcpUrl: "https://artifacts.example.com/mcp",
       applicationsDir,
       installedAppPaths: new Set([
@@ -150,7 +152,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
         .filter((row) => row.detected)
         .map((row) => row.id)
         .sort(),
-    ).toEqual(["codex", "vscode"]);
+    ).toEqual(platform === "win32" ? ["codex"] : ["codex", "vscode"]);
   });
 
   it("detects installed apps via static config/app paths, ignores commented mentions, and returns remote_only for ChatGPT", () => {
