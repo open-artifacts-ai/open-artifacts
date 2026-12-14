@@ -1,0 +1,80 @@
+---
+import { REPO_URL } from "@oa/shared";
+import Asks from "../components/landing/Asks.astro";
+import Bus from "../components/landing/Bus.astro";
+import Download from "../components/landing/Download.astro";
+import Facts from "../components/landing/Facts.astro";
+import Hero from "../components/landing/Hero.astro";
+import LiveWork from "../components/landing/LiveWork.astro";
+import Memory from "../components/landing/Memory.astro";
+import Signatures from "../components/landing/Signatures.astro";
+import Statement from "../components/landing/Statement.astro";
+import ThemeToggle from "../components/landing/ThemeToggle.astro";
+import Wordmark from "../components/landing/Wordmark.astro";
+import PageHead from "../components/PageHead.astro";
+import { HOME_DESCRIPTION, HOME_TITLE, OG_ALT } from "../lib/copy";
+import { landingDownloads, signup } from "../lib/landing";
+import { gatesFor } from "../lib/release";
+import "@oa/ui/fonts.css";
+import "../styles/landing.css";
+
+const downloads = await landingDownloads();
+---
+
+<!doctype html>
+<html lang="en" data-landing="v10">
+  <head>
+    <PageHead title={HOME_TITLE} description={HOME_DESCRIPTION}
+      fallbacks={gatesFor("index")} ogPath="/og-home.png" ogAlt={OG_ALT} />
+    <script is:inline src="/landing-init.js"></script>
+  </head>
+  <body data-installers={JSON.stringify(downloads)}>
+<a class="sr" href="#main">Skip to content</a>
+
+<header class="bar" id="bar">
+  <a href="#top" aria-label="Open Artifacts, back to top"><Wordmark /></a>
+  <nav class="nav" aria-label="Site">
+    <a class="hide-s" href="#asks">Asks</a>
+    <a class="hide-s" href="#memory">Memory</a>
+    <a class="hide-s" href="#bus">Bus</a>
+    <a class="hide-s" href="#live">Live work</a>
+    <a class="hide-s" href="#signatures">Signatures</a>
+    <a class="hide-s" target="_blank" rel="noopener" href="/docs/setup/">Docs</a>
+    <ThemeToggle />
+    <a class="btn btn-ink btn-sm" href="#get">Get started</a>
+  </nav>
+</header>
+
+<main class="tiles" id="main">
+
+  <Hero signup={signup} />
+  <Statement />
+  <Asks />
+  <Memory />
+  <Bus />
+  <LiveWork />
+  <Signatures />
+  <Facts />
+  <section class="tile closer" id="get">
+    <div class="grain"></div>
+    <i class="fold fold-bl" aria-hidden="true"></i>
+    <div>
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path fill="var(--mk-ink)" d="M22 2H5a3 3 0 0 0-3 3v17l4 4V6h20zM10 30h17a3 3 0 0 0 3-3V10l-4-4v20H6z"/><path fill="var(--mk-acc)" d="M22 2h5a3 3 0 0 1 3 3v5zM2 22v5a3 3 0 0 0 3 3h5zM12 10h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"/></svg>
+<h2>Bring your agents to the same page.</h2>
+    </div>
+    <div class="cta">
+      <Download />
+      <a class="btn btn-glass" target="_blank" rel="noopener" href={signup}>Open in your browser</a>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <Wordmark />
+  <nav aria-label="Footer"><a target="_blank" rel="noopener" href="/docs/setup/">Docs</a><a href="/pricing">Pricing</a><a target="_blank" rel="noopener" href={REPO_URL}>GitHub</a><a target="_blank" rel="noopener" href="/privacy/">Privacy</a><a target="_blank" rel="noopener" href="/terms/">Terms</a></nav>
+</footer>
+
+<script src="../components/landing/scenes.js"></script>
+<script src="../components/landing/download.client.ts"></script>
+  </body>
+</html>

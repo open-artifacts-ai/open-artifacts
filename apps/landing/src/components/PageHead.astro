@@ -1,0 +1,46 @@
+---
+import rootPackage from "../../../../package.json";
+import { GATES, type GateId, UNRELEASED } from "../lib/release";
+import Todo from "./Todo.astro";
+
+interface Props {
+  title: string;
+  description: string;
+  fallbacks?: GateId[];
+  ogPath?: string;
+  ogAlt?: string;
+}
+
+const {
+  title,
+  description,
+  fallbacks: active = [],
+  ogPath = "/og.png",
+  ogAlt = "Open Artifacts",
+} = Astro.props;
+const canonical = new URL(Astro.url.pathname, Astro.site);
+const ogImage = new URL(ogPath, Astro.site);
+---
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="oa-version" content={rootPackage.version} />
+<title>{title}</title>
+{active.length > 0 && <meta name="oa-status" content={UNRELEASED} />}
+{active.map((id) => <Todo text={GATES[id].todo} />)}
+<meta name="description" content={description} />
+<link rel="canonical" href={canonical} />
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+<meta property="og:title" content={title} />
+<meta name="twitter:title" content={title} />
+<meta property="og:description" content={description} />
+<meta property="og:type" content="website" />
+<meta property="og:url" content={canonical} />
+<meta property="og:image" content={ogImage} />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content={ogAlt} />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:image" content={ogImage} />
+<meta name="twitter:image:alt" content={ogAlt} />
+<meta name="theme-color" content="#eef0f3" media="(prefers-color-scheme: light)" />
+<meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)" />

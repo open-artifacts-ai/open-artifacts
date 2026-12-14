@@ -1,0 +1,14 @@
+---
+import Pricing from "../components/home/Pricing.astro";
+import SelfHost from "../components/home/SelfHost.astro";
+import Base from "../layouts/Base.astro";
+import { signup } from "../lib/landing";
+import "../components/home/home.css";
+---
+
+<Base title="Pricing · Open Artifacts" description="Compare Solo, Team, Business and free self-hosting for Open Artifacts.">
+  <div class="lp">
+    <Pricing signup={signup} />
+    <SelfHost />
+  </div>
+</Base>

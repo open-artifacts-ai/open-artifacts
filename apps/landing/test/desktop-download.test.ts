@@ -5,6 +5,7 @@ import {
   desktopRelease,
   parseDesktopRelease,
 } from "../src/lib/desktop-release";
+import { signedDownloads } from "../src/lib/landing";
 
 const releases = `${REPO_URL}/releases`;
 const asset = (suffix: string, version = "1.2.3") => {
@@ -173,5 +174,20 @@ describe("Desktop installer detection", () => {
       await desktopPlatform({ ...mac, userAgent: "Macintosh x86_64" }),
     ).toBe("mac-x64");
     expect(await desktopPlatform(windows)).toBe("win-x64");
+  });
+});
+
+it("only promotes a Windows installer matching the signed build digest", () => {
+  const stable = parseDesktopRelease(release);
+  const macs = {
+    "mac-arm64": arm.browser_download_url,
+    "mac-x64": intel.browser_download_url,
+  };
+  expect(signedDownloads(null)).toEqual({});
+  expect(signedDownloads(stable)).toEqual(macs);
+  expect(signedDownloads(stable, "0".repeat(64))).toEqual(macs);
+  expect(signedDownloads(stable, windows.digest.slice(7))).toEqual({
+    ...macs,
+    "win-x64": windows.browser_download_url,
   });
 });
