@@ -5,7 +5,6 @@
  */
 import {
   BusRoleProposalDecidedSchema,
-  InboxBulkResponseSchema,
   type InboxMute,
   type InboxMuteBody,
   InboxMuteSchema,
@@ -289,7 +288,7 @@ export const useLater = () => {
 };
 
 /**
- * #4554: when a snooze ends, as the server reckons it (inbox-bulk's presets),
+ * When a snooze ends, as the server reckons it (inbox-bulk's presets),
  * on this browser's clock. Only for the row's place until the refetch.
  */
 export function snoozeUntilEstimate(
@@ -319,83 +318,6 @@ export function snoozeUntilEstimate(
       return until;
   }
 }
-
-/** A bulk write that changed nothing (the item was already handled): a failure here. */
-class NothingChanged extends Error {}
-
-const bulkOne = async (
-  body:
-    | { action: "snooze"; until: InboxSnoozeUntil; id: string }
-    | { action: "unsnooze"; id: string },
-) => {
-  const res = await api.send(
-    "POST",
-    R.inboxBulk,
-    body.action === "snooze"
-      ? {
-          action: "snooze",
-          until: body.until,
-          itemIds: [body.id],
-          timeZone: browserTimeZone(),
-        }
-      : { action: "unsnooze", itemIds: [body.id] },
-    InboxBulkResponseSchema,
-  );
-  if (!res || res.updated === 0) throw new NothingChanged();
-  return res;
-};
-
-/**
- * #4554 swipe left to snooze: one Needs you row (or a Later row
- * moving to a new time) goes to Later at once; a failure puts it back.
- */
-export const useSnoozeItem = () =>
-  useEdit(
-    (v: { id: string; until: InboxSnoozeUntil }) =>
-      bulkOne({ action: "snooze", until: v.until, id: v.id }),
-    (p, v) => {
-      const it = [...p.needsYou, ...p.later].find((x) => x.id === v.id);
-      if (!it) return p;
-      const { backFromLater: _b, ...rest } = it;
-      const moved: InboxItem = {
-        ...rest,
-        later: { until: snoozeUntilEstimate(v.until), used: true },
-      };
-      return {
-        ...p,
-        needsYou: p.needsYou.filter((x) => x.id !== v.id),
-        later: [...p.later.filter((x) => x.id !== v.id), moved].sort((a, b) =>
-          (a.later?.until ?? "") < (b.later?.until ?? "") ? -1 : 1,
-        ),
-      };
-    },
-    (e) =>
-      e instanceof NothingChanged
-        ? toast({ title: "Couldn't snooze this.", tone: "danger" })
-        : failedToast(e),
-    { snoozeChanged: true },
-  );
-
-/** #4554 Wake now: a Later row returns to the top of Needs you at once. */
-export const useWakeItem = () =>
-  useEdit(
-    (v: { id: string }) => bulkOne({ action: "unsnooze", id: v.id }),
-    (p, v) => {
-      const it = p.later.find((x) => x.id === v.id);
-      if (!it) return p;
-      const { later: _l, backFromLater: _b, ...rest } = it;
-      return {
-        ...p,
-        needsYou: [rest, ...p.needsYou.filter((x) => x.id !== v.id)],
-        later: p.later.filter((x) => x.id !== v.id),
-      };
-    },
-    (e) =>
-      e instanceof NothingChanged
-        ? toast({ title: "Couldn't wake this.", tone: "danger" })
-        : failedToast(e),
-    { snoozeChanged: true },
-  );
 
 /** A mute stops push only: the row stays. */
 export const useMute = () => {
