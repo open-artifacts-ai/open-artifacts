@@ -57,6 +57,26 @@ const failure = (id: ConnectorId, error: string): ConnectConnectorResult => ({
   manualSnippet: "",
 });
 
+function setupDiagnostic(error: unknown): string {
+  if (error instanceof Error && !("code" in error))
+    return safeDiagnostic(error.message).slice(0, 320);
+  if (error && typeof error === "object" && "code" in error) {
+    switch (error.code) {
+      case "EBUSY":
+      case "ETXTBSY":
+        return "The launcher is in use. Close the AI app and retry.";
+      case "ENOSPC":
+        return "Free some disk space for the Desktop launcher and retry.";
+      case "ENOENT":
+        return "A setup file is missing. Reopen Desktop and retry.";
+      case "EACCES":
+      case "EPERM":
+        return `Desktop cannot update ~/.oa-bus (${error.code}). Check its permissions and retry.`;
+    }
+  }
+  return "Could not finish setup. Check the launcher in ~/.oa-bus and retry.";
+}
+
 interface Verification {
   stamp?: string;
   status: "checking" | "restart_needed" | "connected" | "settings_added";
@@ -286,11 +306,7 @@ export function createConnectorEngine(deps: EngineOptions) {
       receipts.reset();
       return { ...result, status };
     } catch (error) {
-      const reason =
-        error instanceof Error && !("code" in error)
-          ? safeDiagnostic(error.message).slice(0, 320)
-          : "Check the launcher and permissions in ~/.oa-bus, then retry.";
-      return fail(reason);
+      return fail(setupDiagnostic(error));
     } finally {
       busy.delete(id);
       if (active()) deps.change();

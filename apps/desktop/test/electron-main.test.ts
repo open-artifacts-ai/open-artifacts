@@ -256,6 +256,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     mock: ReturnType<typeof makeMockElectron>,
     platform: NodeJS.Platform,
     enrollment?: () => Promise<{ name?: string }>,
+    fetchFn: typeof fetch = async () => Response.json({ flags: {} }),
   ) {
     mock.electron.session = {
       fromPartition: () => ({
@@ -293,7 +294,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
             getStatus: () => supervisor.getStatus(),
           })
         : undefined,
-      fetchFn: async () => Response.json({ flags: {} }),
+      fetchFn,
       exchangeAuthCode: async ({ instanceOrigin }) => ({
         instanceOrigin,
         sessionToken: "test",
@@ -308,6 +309,70 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       }),
     });
   }
+
+  it.each([
+    ["enroll-machine", "enroll this computer"],
+    ["connections", "verify this app"],
+  ])(
+    "separates %s timeouts from file errors without exposing credentials",
+    async (endpoint, step) => {
+      const mock = makeMockElectron();
+      const origin = "https://team.example";
+      const timeout = vi.spyOn(AbortSignal, "timeout");
+      const deadlines: number[] = [];
+      const storageError = Object.assign(new Error("private file name"), {
+        code: "ENOSPC",
+      });
+      const enrollment = vi.fn(async () => ({}));
+      const booted = await bootWithLogin(
+        mock,
+        process.platform === "win32" ? "win32" : "darwin",
+        endpoint === "connections" ? enrollment : undefined,
+        async (input, init) => {
+          if (String(input) !== `${origin}/api/v1/desktop/${endpoint}`)
+            return Response.json({ flags: {} });
+          const index = timeout.mock.results.findIndex(
+            (r) => r.value === init?.signal,
+          );
+          deadlines.push(timeout.mock.calls[index]?.[0] ?? -1);
+          throw new DOMException("private request body", "TimeoutError");
+        },
+      );
+      if (!booted) throw new Error("Missing runtime");
+      const sender = {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/", isMainFrame: true },
+      };
+      const connect = () =>
+        mock.ipcHandlers.get("connectors:connect")?.(sender, {
+          connectorId: "cursor",
+        });
+      try {
+        await mock.ipcHandlers.get("auth:start-sign-in")?.(sender, {
+          instanceOrigin: origin,
+        });
+        expect(await connect()).toMatchObject({
+          ok: false,
+          error: `The workspace took too long to ${step}. Check your connection and retry.`,
+        });
+        expect(deadlines.at(-1)).toBe(15_000);
+        if (endpoint === "connections") {
+          await expect(booted.runtime.connectionQuery(origin)).rejects.toThrow(
+            step,
+          );
+          expect(deadlines.at(-1)).toBe(5000);
+          enrollment.mockRejectedValueOnce(storageError);
+          expect(await connect()).toMatchObject({
+            ok: false,
+            error: "Free some disk space for the Desktop launcher and retry.",
+          });
+        }
+      } finally {
+        timeout.mockRestore();
+        booted.runtime.stop();
+      }
+    },
+  );
 
   it("accepts a tray preference already applied on disk", async () => {
     const mock = makeMockElectron();

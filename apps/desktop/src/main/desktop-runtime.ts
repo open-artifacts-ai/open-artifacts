@@ -277,6 +277,10 @@ export interface DesktopRuntime {
 const DEFAULT_TOKEN_KEY = "session_token";
 const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync";
 const FLAG_FETCH_TIMEOUT_MS = 10_000;
+// Enrollment and registration can include a cold workspace start and a
+// database write. The local MCP probe has its own two-second deadline.
+const CONNECTOR_SETUP_TIMEOUT_MS = 15_000;
+const CONNECTOR_POLL_TIMEOUT_MS = 5_000;
 export const DEFAULT_FLAG_POLL_INTERVAL_MS = 5 * 60_000;
 
 type LocalSyncFlagState = "on" | "off" | "unknown";
@@ -530,7 +534,7 @@ export function createDesktopRuntime(
     (await storedSession(currentInstanceOrigin))?.token ?? null;
   // Keep the Desktop PAT and the returned machine credential in main.
   // Never follow a redirect or finish a write across a workspace switch.
-  async function desktopRequest(origin: string, path: string, body: unknown) {
+  async function desktopRequest(origin: string, path: string, body?: object) {
     const generation = signInGeneration;
     if (origin !== signedInOrigin()) return;
     const token = await getStoredSessionToken();
@@ -540,22 +544,55 @@ export function createDesktopRuntime(
       origin !== signedInOrigin()
     )
       return;
-    const response = await (opts.fetchFn ?? fetch)(origin + path, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(5000),
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
+    const signal = AbortSignal.timeout(
+      body ? CONNECTOR_SETUP_TIMEOUT_MS : CONNECTOR_POLL_TIMEOUT_MS,
+    );
+    let response: Response;
+    let result: unknown;
+    try {
+      response = await (opts.fetchFn ?? fetch)(origin + path, {
+        method: "POST",
+        redirect: "error",
+        signal,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body ?? {}),
+      });
+      if (generation !== signInGeneration || origin !== signedInOrigin())
+        return;
+      result = await response.json().catch((error: unknown) => {
+        if (response.ok || signal.aborted) throw error;
+        return null;
+      });
+    } catch (error) {
+      if (generation !== signInGeneration || origin !== signedInOrigin())
+        return;
+      // DOMException.code is numeric. Never misreport it as a file error
+      // or leak the request, response body or token into the renderer.
+      const step =
+        path === R.desktopEnrollMachine
+          ? "enroll this computer"
+          : "verify this app";
+      if (
+        signal.aborted ||
+        (error instanceof Error && error.name === "TimeoutError")
+      )
+        throw new Error(
+          `The workspace took too long to ${step}. Check your connection and retry.`,
+        );
+      throw new Error(
+        `Could not ${step} with this workspace. Check your connection and retry.`,
+      );
+    }
     if (generation !== signInGeneration || origin !== signedInOrigin()) return;
     if (!response.ok) {
       if (path !== R.desktopEnrollMachine) return;
-      const { error } = (await response.json().catch(() => ({}))) as {
-        error?: string;
-      };
+      const error =
+        result && typeof result === "object" && "error" in result
+          ? result.error
+          : undefined;
       switch (error) {
         case "machine_limit":
           throw new Error(
@@ -575,9 +612,7 @@ export function createDesktopRuntime(
           );
       }
     }
-    const result = await response.json();
-    if (generation === signInGeneration && origin === signedInOrigin())
-      return result;
+    return result;
   }
   opts.busSupervisor?.setEnrollmentHandler?.((origin, fingerprint) =>
     desktopRequest(origin, R.desktopEnrollMachine, {
@@ -2361,7 +2396,7 @@ export function createDesktopRuntime(
       desktopRequest(
         origin,
         R.desktopConnections,
-        prove ? { prove: start } : { start },
+        start ? (prove ? { prove: start } : { start }) : undefined,
       ),
     tabManager: wrappedTabManager,
     navigateHistory,
