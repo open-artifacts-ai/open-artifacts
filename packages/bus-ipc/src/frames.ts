@@ -704,6 +704,8 @@ export const StatusReply = z.object({
   pid: z.number().int().positive(),
   version: z.string(),
   label: z.string(),
+  /** Non-secret identity used by Desktop when attaching to an existing daemon. */
+  machine_id: z.string().optional(),
   hub: z.enum(["connected", "connecting"]),
   /** Why the hub link is down: a Node error code, `timeout` or `HTTP 502`. */
   hub_error: z.string().optional(),

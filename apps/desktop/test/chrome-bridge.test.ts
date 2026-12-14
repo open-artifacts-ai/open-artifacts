@@ -72,6 +72,10 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.auth.status();
     await bridge.connectors.detect();
     await bridge.connectors.connect("vscode");
+    await bridge.connectors.disconnect?.("vscode");
+    await bridge.connectors.download?.("vscode");
+    await bridge.connectors.copy?.("vscode");
+    await bridge.connectors.copy?.();
     await bridge.connectors.updateAll();
     await bridge.connectors.openDocs("vscode");
     await bridge.connectors.restartApp("claude-desktop");

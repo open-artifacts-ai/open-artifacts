@@ -207,10 +207,17 @@ export async function connectDaemon(opts: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const welcomeRaw = await new Promise<DaemonFrame>((resolve, reject) => {
     waiters.push({ resolve, reject });
-    timer = setTimeout(() => {
-      reject(new Error("daemon did not answer hello"));
-      sock.destroy();
-    }, opts.timeoutMs ?? 5000);
+    // A cold Codex hello on macOS may need both ps (8 s) and lsof (6 s).
+    timer = setTimeout(
+      () => {
+        reject(new Error("daemon did not answer hello"));
+        sock.destroy();
+      },
+      opts.timeoutMs ??
+        (process.platform === "darwin" && opts.hello.kind === "codex"
+          ? 16_000
+          : 5000),
+    );
     sock.write(`${JSON.stringify(opts.hello)}\n`);
   }).finally(() => clearTimeout(timer));
   if (welcomeRaw.type !== "welcome") {

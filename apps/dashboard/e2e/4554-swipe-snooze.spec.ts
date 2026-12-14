@@ -35,6 +35,7 @@ async function start(
   await page.goto(`/?mock=foryou${flag}`);
   await page.locator("[data-for-you-bell]").click();
   await expect(panel(page).locator(ASK)).toBeVisible();
+  await settled(page);
   if (OUT) mkdirSync(OUT, { recursive: true });
   return async (name: string) => {
     if (!OUT) return;
@@ -176,12 +177,18 @@ test("a trackpad's sideways scroll snoozes, and updates never move", async ({
 
 test("a mouse drag moves nothing; the Later button stays", async ({ page }) => {
   await start(page, 1280, "light");
-  const row = panel(page).locator('[data-for-you-item="itm:mention1"]');
+  const row = panel(page).locator('[data-for-you-item^="request:"]');
   const box = await row.boundingBox();
   if (!box) throw new Error("no row box");
-  await page.mouse.move(box.x + box.width - 40, box.y + 12);
+  // End over a separate control so releasing cannot also activate the
+  // stretched request button.
+  const later = await row.getByRole("button", { name: /Later/ }).boundingBox();
+  if (!later) throw new Error("no Later button");
+  await page.mouse.move(box.x + box.width - 40, later.y + later.height / 2);
   await page.mouse.down();
-  await page.mouse.move(box.x + 40, box.y + 12, { steps: 6 });
+  await page.mouse.move(later.x + later.width / 2, later.y + later.height / 2, {
+    steps: 6,
+  });
   await page.mouse.up();
   await expect(row).toHaveAttribute("data-swipe", "closed");
   await expect(row.getByRole("button", { name: /Later/ })).toBeVisible();

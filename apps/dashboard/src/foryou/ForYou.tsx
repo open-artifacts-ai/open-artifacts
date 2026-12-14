@@ -31,6 +31,7 @@ import {
 } from "react";
 import { useHeld } from "../api/agentAsks";
 import { useThreads } from "../api/comments";
+import { useMarkRead } from "../api/inbox-read";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
@@ -47,7 +48,6 @@ import {
   useInbox,
   useInboxCounts,
   useLater,
-  useMarkRead,
   useMute,
   useReadAll,
   useSnoozeItem,
@@ -757,8 +757,8 @@ function Urgency({ x }: { x: InboxItem }) {
   return null;
 }
 
-/** #4554: the kinds the snooze API can put off and wake (asks, held requests, mentions). */
-const SWIPE_KINDS: readonly InboxItem["kind"][] = ["ask", "request", "mention"];
+/** #4554: the kinds the snooze API can put off and wake (asks and held requests). */
+const SWIPE_KINDS: readonly InboxItem["kind"][] = ["ask", "request"];
 
 /** "14:30", or "tomorrow at 8:00", or "Dec 14 at 8:00" (backText without its "Back"). */
 const snoozeWhen = (iso: string) => backText(iso).replace(/^Back (at )?/, "");
@@ -922,17 +922,8 @@ function Row({
       )}
     </>
   );
-  const follow = (e: MouseEvent) => {
-    if (isUnread) markRead.mutate([x.id]);
-    go(e, x.href);
-  };
   const urgency = needs && waitMs(x) !== undefined;
-  const isOpenableNeedsYou =
-    x.kind === "mention" || x.kind === "reply" || x.kind === "share";
-  const acts =
-    !put &&
-    needs &&
-    (urgency || x.backFromLater || isOpenableNeedsYou || !!swipe.picks);
+  const acts = !put && needs && (urgency || canLater(x) || !!swipe.picks);
   return (
     <li
       {...swipe.row}
@@ -983,7 +974,7 @@ function Row({
                 href={href}
                 data-row-target=""
                 className={stretch}
-                onClick={follow}
+                onClick={(e) => go(e, x.href)}
               >
                 {title}
               </a>
@@ -1029,16 +1020,6 @@ function Row({
                 >
                   Back from later
                 </span>
-              )}
-              {/* A mention or promoted reply/share's one action: open it where it happened. */}
-              {isOpenableNeedsYou && href && (
-                <a
-                  href={href}
-                  onClick={follow}
-                  className={`${BTN} border-[var(--oa-accent)] bg-[var(--oa-accent)] text-[var(--oa-accent-text)] no-underline`}
-                >
-                  Open
-                </a>
               )}
               {swipe.picks ? (
                 // #4554: under inbox.swipe_snooze, Later is on every row a swipe can snooze, with the design's times.

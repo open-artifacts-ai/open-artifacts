@@ -18,6 +18,7 @@ import {
 import { type DesktopChromeScreen, DesktopShell } from "./DesktopShell.tsx";
 import { detectNativeChrome } from "./native-chrome.ts";
 import type {
+  BusState,
   ConnectorItemState,
   ConnectorUiStatus,
   DesktopOs,
@@ -51,6 +52,9 @@ const EMPTY_TAB_SNAPSHOT: TabBarSnapshot = {
 const VALID_CONNECTOR_STATUSES = new Set<ConnectorUiStatus>([
   "connected",
   "not_installed",
+  "installed",
+  "config_error",
+  "needs_reconnect",
   "update_available",
   "restart_needed",
   "failed",
@@ -327,7 +331,25 @@ function parseUpdateState(raw: unknown): UpdateBannerState {
   return { status: "idle" };
 }
 
+function readBusStatus(raw: unknown): BusState | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const value = raw as Record<string, unknown>;
+  switch (value.state) {
+    case "running":
+      return value.hubConnected === false ? "offline" : "running";
+    case "starting":
+      return value.restarts ? "restarting" : "starting";
+    case "error":
+    case "stopped":
+      return value.state;
+    default:
+      return;
+  }
+}
+
 function parseAppStatus(raw: unknown): {
+  localSyncEnabled?: boolean;
+  busState?: BusState;
   offline?: boolean;
   liveAgentCount?: number;
   update?: UpdateBannerState;
@@ -335,6 +357,8 @@ function parseAppStatus(raw: unknown): {
   if (!raw || typeof raw !== "object") return {};
   const obj = raw as Record<string, unknown>;
   return {
+    localSyncEnabled: obj.localSyncEnabled === true,
+    busState: readBusStatus(obj.busStatus),
     offline: typeof obj.offline === "boolean" ? obj.offline : undefined,
     liveAgentCount:
       typeof obj.liveAgentCount === "number" &&
@@ -380,6 +404,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const tabRetryInFlightRef = useRef(new Set<string>());
   const hasEditedWorkspaceInputRef = useRef(false);
   const signInAttemptRef = useRef<symbol | null>(null);
+  const [localSyncEnabled, setLocalSyncEnabled] = useState(false);
+  const [busState, setBusState] = useState<BusState>();
   const [offline, setOffline] = useState(false);
   const [liveAgentCount, setLiveAgentCount] = useState(0);
   const [tabSnapshot, setTabSnapshot] =
@@ -447,9 +473,21 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         // An unreachable workspace keeps its session: stay in the shell,
         // where the Home tab shows Launch Offline, and off Sign In.
         if (!auth.signedIn && auth.issue !== "unreachable") {
+          setLocalSyncEnabled(false);
           setScreen("signin");
           return;
         }
+
+        // The sync flag can resolve while the initial connector scan is still
+        // pending. Apply it in IPC reply order, even during interactive sign-in.
+        const appStatusPromise = bridge.app
+          .status()
+          .catch(() => null)
+          .then((raw) => {
+            const status = parseAppStatus(raw);
+            setLocalSyncEnabled(status.localSyncEnabled === true);
+            return status;
+          });
 
         // Main pushes signed-in state before startSignIn replies. Let the
         // interactive attempt load setup once, without flashing the workspace.
@@ -457,12 +495,13 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (signInAttemptRef.current && targetAfterSignIn === "workspace")
           return;
 
-        const [tabsRaw, connectorsRaw, foldersRaw, appRaw] = await Promise.all([
-          bridge.tabs.list().catch(() => null),
-          bridge.connectors.detect().catch(() => null),
-          bridge.folders.list().catch(() => null),
-          bridge.app.status().catch(() => null),
-        ]);
+        const [tabsRaw, connectorsRaw, foldersRaw, appStatus] =
+          await Promise.all([
+            bridge.tabs.list().catch(() => null),
+            bridge.connectors.detect().catch(() => null),
+            bridge.folders.list().catch(() => null),
+            appStatusPromise,
+          ]);
 
         const parsedTabs = parseTabBarSnapshot(tabsRaw);
         if (parsedTabs) {
@@ -479,7 +518,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setConnectors(parseConnectors(connectorsRaw));
         setFolders(parseFolders(foldersRaw));
 
-        const appStatus = parseAppStatus(appRaw);
+        setBusState(appStatus.busState);
         if (appStatus.offline !== undefined) setOffline(appStatus.offline);
         if (appStatus.liveAgentCount !== undefined) {
           setLiveAgentCount(appStatus.liveAgentCount);
@@ -529,7 +568,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         }
         if (
           "screen" in payload &&
-          (payload.screen === "connectors" || payload.screen === "folder")
+          (payload.screen === "connectors" ||
+            payload.screen === "folder" ||
+            payload.screen === "workspace")
         ) {
           setSelectedFolderId(
             "folderId" in payload && typeof payload.folderId === "string"
@@ -808,6 +849,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }
       selectedFolderPath={folders[0]?.localPath ?? null}
       offline={offline}
+      localSyncEnabled={localSyncEnabled}
+      busState={busState}
       liveAgentCount={liveAgentCount}
       folderStatuses={folders.map((folder) => folder.status)}
       tabSnapshot={tabSnapshot}
@@ -837,16 +880,61 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }}
       onClearSignInError={() => setSignInError(null)}
       onUseCustomServer={handleUseCustomServer}
+      onCopyConnector={bridge?.connectors.copy}
+      onDownloadConnector={
+        bridge?.connectors.download
+          ? (id) => void bridge.connectors.download?.(id).catch(() => {})
+          : undefined
+      }
+      onDisconnectConnector={
+        bridge?.connectors.disconnect
+          ? async (id) => {
+              rememberOutcome(id, { status: "disconnecting" });
+              const result = (await bridge.connectors
+                .disconnect?.(id)
+                .catch(() => null)) as { ok?: boolean } | null;
+              rememberOutcome(
+                id,
+                result?.ok
+                  ? null
+                  : {
+                      status: "disconnect_failed",
+                      note: "Could not disconnect. Check the file’s permissions and try again.",
+                    },
+              );
+              await refreshState();
+            }
+          : undefined
+      }
       onConnectConnector={(id: ConnectorId) => {
         if (!bridge) return;
         const item = connectors.find((c) => c.id === id) ?? {
           id,
           displayName: id,
         };
+        rememberOutcome(id, { status: "connecting" });
         void bridge.connectors
           .connect(id)
           .then(
-            (res) => rememberOutcome(id, outcomeFromConnectResult(res, item)),
+            (res) => {
+              const result = res as { ok?: boolean; status?: string };
+              rememberOutcome(
+                id,
+                result?.ok && result.status === "connected"
+                  ? {
+                      status: "connected",
+                      note:
+                        id === "codex" || id === "claude-code"
+                          ? "Start a new " +
+                            item.displayName +
+                            " session and authorize Open Artifacts when prompted."
+                          : "Reopen " +
+                            item.displayName +
+                            " and authorize Open Artifacts when prompted.",
+                    }
+                  : outcomeFromConnectResult(res, item),
+              );
+            },
             () => rememberOutcome(id, outcomeFromConnectError(item)),
           )
           .then(() => refreshState())

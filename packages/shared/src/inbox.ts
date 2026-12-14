@@ -150,6 +150,8 @@ export const InboxItemSchema = z
     /** Null only for kind "role", "away" and "machine_update"; every other kind has its page. */
     artifact: z.object({ id: z.string(), title: z.string() }).nullable(),
     actor: CommentAuthorSchema.nullable(),
+    /** Machine that failed its self-check, when this is a machine_update. */
+    machineLabel: z.string().optional(),
     /** The agent's bus identity id, used by Mute agent. */
     agentKey: z.string().optional(),
     proposal: z
@@ -173,7 +175,7 @@ export const InboxItemSchema = z
      * A mention, reply or comment: the comment's plain text, at most 120
      * characters (code points). In-app; a push never carries this field. One
      * later exception (#2781, #2798): a person's @-mention of the member is
-     * Needs you and pushes, and with the member's opt-in lock-screen detail on
+     * in Updates and still pushes. With opt-in lock-screen detail on,
      * that push shows these words (by default it says only that someone
      * mentioned you; a bundle shows counts only).
      */
@@ -254,7 +256,11 @@ export const DesktopFeedSchema = z.object({
   items: z.array(DesktopFeedItemSchema).max(DESKTOP_FEED_MAX),
   /** Opaque: pass it back as `since`. */
   cursor: z.string().max(DESKTOP_FEED_CURSOR_MAX),
-  counts: z.object({ asks: z.number().int().min(0) }),
+  counts: z.object({
+    asks: z.number().int().min(0),
+    /** Gold badge, including held requests and role approvals. Absent on older servers. */
+    needsYou: z.number().int().min(0).optional(),
+  }),
 });
 export type DesktopFeed = z.infer<typeof DesktopFeedSchema>;
 
@@ -272,6 +278,7 @@ export const InboxReadBodySchema = z.union([
   }),
   z
     .object({
+      /** No threads means page-open shares only. Threads clear conversation notices only. */
       artifactId: z.string().min(1).max(64),
       threadId: z.string().min(1).max(64).optional(),
       threadIds: z

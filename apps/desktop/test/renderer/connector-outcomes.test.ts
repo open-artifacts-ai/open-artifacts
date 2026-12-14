@@ -131,7 +131,7 @@ describe("connector outcomes (what the last Connect or Restart click did)", () =
       cursor: { status: "failed", note: "failed note", manualSnippet: "{}" },
       vscode: { status: "restart_needed", note: "stale" },
       codex: { status: "failed", note: "stale" },
-      pi: { status: "failed", note: "not detected" },
+      antigravity: { status: "failed", note: "not detected" },
     } as const;
 
     const shown = applyConnectorOutcomes(
@@ -142,7 +142,7 @@ describe("connector outcomes (what the last Connect or Restart click did)", () =
         item({ id: "vscode", status: "not_installed" }),
         // Fixed by hand since: connected wins over an old failure.
         item({ id: "codex", status: "connected" }),
-        item({ id: "pi", detected: false }),
+        item({ id: "antigravity", detected: false }),
         item({ id: "antigravity", status: "connected" }),
       ],
       outcomes,
@@ -153,7 +153,7 @@ describe("connector outcomes (what the last Connect or Restart click did)", () =
       ["cursor", "failed", "failed note"],
       ["vscode", "not_installed", undefined],
       ["codex", "connected", undefined],
-      ["pi", "not_installed", undefined],
+      ["antigravity", "not_installed", undefined],
       ["antigravity", "connected", undefined],
     ]);
     expect(shown[1]?.manualSnippet).toBe("{}");

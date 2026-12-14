@@ -16,13 +16,12 @@ import { capsReads, isGuestRole } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
-  type InboxSearchUpdateRow,
   type RequestCaller,
   readAgentInboxItems,
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { askerFaces, type CommentViewer } from "./comments.js";
-import { needsYou } from "./inbox.js";
+import { needsYou, needsYouCount } from "./inbox.js";
 import { laterRows } from "./inbox-later.js";
 
 type Me = Extract<RequestCaller, { kind: "user" }>;
@@ -97,7 +96,7 @@ export async function desktopFeedOf(
   now = Date.now(),
 ): Promise<DesktopFeed> {
   const at = since === undefined ? null : decodeCursor(since);
-  const [asks, rows, away] = await Promise.all([
+  const [asks, shown, away, counts] = await Promise.all([
     // The app shows no "waiting" urgency, so the hub is not read.
     needsYou(env, caller, { ...opts, skipBus: true }),
     readAgentInboxItems(env, caller, {
@@ -106,6 +105,7 @@ export async function desktopFeedOf(
       ...(opts?.excludeMemory ? { excludeMemory: true } : {}),
     }),
     laterRows(env, caller.user.id),
+    needsYouCount(env, caller, opts),
   ]);
   /** Put off and not yet back (#2762): it sits in Later, not in the feed. */
   const putOff = (key: string) => (away.get(key) ?? 0) > now;
@@ -127,10 +127,6 @@ export async function desktopFeedOf(
     });
   }
 
-  const shown = rows.filter(
-    (r: InboxSearchUpdateRow) =>
-      !(r.kind === "mention" && putOff(`mention:${r.id}`)),
-  );
   const viewer: CommentViewer = {
     userId: caller.user.id,
     short: null,
@@ -180,6 +176,6 @@ export async function desktopFeedOf(
   return {
     items: items.map((d) => d.item),
     cursor: encodeCursor({ f: from, i: recent.map((d) => d.item.id) }),
-    counts: { asks: waiting.length },
+    counts: { asks: waiting.length, needsYou: counts.needsYou },
   };
 }

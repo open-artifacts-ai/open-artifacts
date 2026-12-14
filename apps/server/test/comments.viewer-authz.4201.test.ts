@@ -1391,7 +1391,7 @@ describe("Security hardening regressions (#4201)", () => {
     expect(patchRes.status).toBe(200);
 
     // Inbox and inbox search must HIDE the reply excerpt while KEEPING the share!
-    // (#4378: with interrupt = 'everything', unread shares promote into Needs you.)
+    // #4676: Everything for me affects push only. Shares remain in Updates.
     const inboxOff = (await (
       await api(app, R.meInbox, user.cookie)
     ).json()) as Inbox;
@@ -1401,9 +1401,7 @@ describe("Security hardening regressions (#4201)", () => {
       ),
     ).toBe(false);
     expect(
-      inboxOff.needsYou.some(
-        (u) => u.artifact?.id === id && u.kind === "share",
-      ),
+      inboxOff.updates.some((u) => u.artifact?.id === id && u.kind === "share"),
     ).toBe(true);
 
     const searchEnv: Env = {

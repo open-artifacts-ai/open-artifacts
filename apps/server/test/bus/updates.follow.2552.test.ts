@@ -358,17 +358,12 @@ describe("pause (#2552)", () => {
     };
     await observe("1.3.0", "1.2.0");
     await refreshMachineLag(e, who.userId, "1.2.0", Date.now() - 3601000);
-    const notices = async () => {
-      const data = (await (await api(app, R.meInbox, who.cookie)).json()) as {
-        needsYou: { id: string; text: string }[];
-      };
-      return data.needsYou;
-    };
+    const notices = () => machineUpdateNotices(e, who.userId, Date.now());
     const before = await notices();
     expect(before).toHaveLength(2);
     await observe("1.2.0", "1.1.0");
     expect(await notices()).toEqual([
-      before.find((item) => item.text.includes("Older laptop")),
+      before.find((row) => row.label.includes("Older laptop")),
     ]);
   });
 
@@ -399,22 +394,31 @@ describe("pause (#2552)", () => {
     ).toHaveLength(0);
   });
 
-  it("explains overdue machines in the owner's inbox", async () => {
+  it("keeps passive machine lag off both tabs and exposes failures only in Updates", async () => {
     const who = await member();
     const m = await machine("Lag laptop", who.userId);
     await noteMachineVersion(e, m.id, "1.0.0");
     await refreshMachineLag(e, who.userId, "1.1.0", Date.now() - 3601000);
     const item = async () => {
       const data = (await (await api(app, R.meInbox, who.cookie)).json()) as {
-        needsYou: { text: string }[];
+        needsYou: unknown[];
+        updates: { text: string; href: string; level: string }[];
+        counts: unknown;
       };
-      expect(data.needsYou).toHaveLength(1);
-      return data.needsYou[0].text;
+      expect(data.needsYou).toEqual([]);
+      expect(data.counts).toEqual({ needsYou: 0, unreadUpdates: 0 });
+      expect(await (await api(app, R.me, who.cookie)).json()).toMatchObject({
+        inbox: { needsYou: 0, unreadUpdates: 0 },
+      });
+      return data.updates;
     };
-    expect(await item()).toContain("machine offline");
+    expect(await item()).toEqual([]);
     await setKey(UPDATES_PAUSED_KEY, "1");
-    expect(await item()).toContain("updates are paused");
+    expect(await item()).toEqual([]);
     await setKey(UPDATES_PAUSED_KEY, null);
+    await setKey(RUN_VERSION_KEY, "1.2.0");
+    expect(await item()).toEqual([]);
+    await setKey(RUN_VERSION_KEY, null);
     await recordReport(
       e,
       m.id,
@@ -424,7 +428,27 @@ describe("pause (#2552)", () => {
       >,
       Date.now(),
     );
-    expect(await item()).toContain("failed the self-check for 1.2.0");
+    const search = async (q: string) =>
+      (
+        await api(
+          app,
+          `${R.inboxSearch}?scope=updates&q=${encodeURIComponent(q)}`,
+          who.cookie,
+        )
+      ).json();
+    expect(await search("")).toMatchObject({
+      total: 1,
+      items: [{ kind: "machine_update", scope: "updates", href: "/agents" }],
+    });
+    expect(await search("is:unread")).toMatchObject({ total: 0 });
+    expect(await item()).toMatchObject([
+      {
+        kind: "machine_update",
+        level: "update",
+        href: "/agents",
+        text: expect.stringContaining("failed the self-check for 1.2.0"),
+      },
+    ]);
   });
 
   it("keeps the third-failure notice through a retry and clears it on recovery", async () => {
@@ -444,7 +468,8 @@ describe("pause (#2552)", () => {
     await report("switching");
     const response = await (await api(app, R.meInbox, who.cookie)).json();
     expect(response).toMatchObject({
-      needsYou: [
+      needsYou: [],
+      updates: [
         expect.objectContaining({
           kind: "machine_update",
           text: expect.stringContaining("MacBook"),

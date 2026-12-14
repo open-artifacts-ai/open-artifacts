@@ -33,7 +33,7 @@ import { runtimeStub } from "../runtime/do.js";
 import { apnsDeviceUsers } from "./apns.js";
 import { emailCommentRecipients } from "./comment-email.js";
 import { isOutsideUser } from "./mention-guards.js";
-import { agentMuteKeys, queueMentionPush, queuePush } from "./push.js";
+import { agentMuteKeys, deliverPushEvent, queueMentionPush } from "./push.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
 
@@ -46,7 +46,7 @@ const SHOWN_KINDS_SQL = sql.raw(
   SHOWN_INBOX_KINDS.map((k: string) => `'${k}'`).join(", "),
 );
 
-/** Person-mention Needs-you items one sender may cause per day (#2770). */
+/** Personal mentions one sender may cause per day (#2770). */
 export const PERSON_MENTIONS_PER_DAY = 200;
 /** The most characters of a comment an item keeps. */
 export const EXCERPT_MAX = 120;
@@ -81,7 +81,7 @@ export type NewItem = {
   at: number;
 };
 
-/** Personal mentions belong in Needs you. Mentions of the recipient's agent belong in Updates. */
+/** Only personal mentions can interrupt at the default notification setting. */
 const isPersonalMention = (item: NewItem) =>
   item.kind === "mention" && item.key.startsWith("person:");
 
@@ -158,7 +158,7 @@ export async function writeInboxItems(
             newId(),
             r.userId,
             r.kind,
-            isPersonalMention(r) ? "needs_you" : "update",
+            "update",
             r.key,
             r.artifactId,
             r.threadId ?? null,
@@ -200,12 +200,11 @@ export async function writeInboxItems(
         askerName: r.actor.agent?.name ?? r.actor.name ?? "Someone",
         excerpt: r.excerpt,
       };
-      // #3024 step 3: a reply in a thread or a share only interrupts at
-      // "Everything for me"; a mention is asks and @-mentions. Both are queued
-      // here and the account's level decides at queue time and again at send.
+      // The member's Durable Object sends now or arms the next alarm.
+      // Inserting into push_pending alone won't wake it.
       if (isPersonalMention(r)) await queueMentionPush(env, r.userId, item);
       else
-        await queuePush(env, [r.userId], {
+        await deliverPushEvent(env, [r.userId], {
           ...item,
           kind: "ask",
           agentKey: r.kind === "reply" ? agentMuteKeys(r.actor) : null,
@@ -406,7 +405,7 @@ export async function recordCommentItems(
     const seen = new Set<string>();
     const items: NewItem[] = [];
     const at = Date.parse(c.createdAt);
-    // #2770, #3376 part 2: a person @mentioned gets a Needs-you item only when
+    // #2770, #3376 part 2: a person @mentioned gets an Update only when
     // they can read the artifact (so mentioning without sharing never leaks).
     if (c.author.kind !== "guest" && (c.people?.length ?? 0) > 0) {
       const mentionedUsers = await getUsers(env, c.people ?? []);
@@ -655,30 +654,22 @@ export type InboxOpts = {
   skipBus?: boolean;
   /** Return only unread updates (`read_at IS NULL`) for the bell popover. */
   unreadOnly?: boolean;
-  /** #4378: when 'everything', reply+share items are promoted to Needs you at read time. */
-  interrupt?: "everything" | "mentions" | "none";
 };
 /** The sealed-page filter for the artifacts table, when asked for. */
 export const unsealed = (opts?: InboxOpts) =>
   opts?.excludeMemory ? notSealedPageSql() : undefined;
 
 /** My item rows on a page I can still read (not deleted); comment-derived items require comments.read and comments enabled (#4201). */
-const mineOn = (caller: Me, level: "needs_you" | "update", opts?: InboxOpts) =>
+const mineOn = (caller: Me, opts?: InboxOpts) =>
   and(
-    level === "needs_you"
-      ? listFilterSql(caller, "all", false, undefined, undefined, true)
-      : or(
-          and(sql`kind = 'share'`, listFilterSql(caller, "all")),
-          listFilterSql(caller, "all", false, undefined, undefined, true),
-        ),
+    or(
+      and(sql`kind = 'share'`, listFilterSql(caller, "all")),
+      listFilterSql(caller, "all", false, undefined, undefined, true),
+    ),
     unsealed(opts),
     eq(inboxItems.userId, caller.user.id),
-    eq(inboxItems.level, level),
-    // #4378: when interrupt === 'everything', reply+share rows are promoted
-    // into Needs you via page-reads and excluded from Updates.
-    level === "update" && opts?.interrupt === "everything"
-      ? sql`kind not in ('reply', 'share')`
-      : undefined,
+    // Personal mentions written before #4676 still have level needs_you.
+    sql`(level = 'update' or kind = 'mention')`,
     sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
   );
 
@@ -727,7 +718,7 @@ export async function awayCount(
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
     .where(
       and(
-        mineOn(caller, "update", opts),
+        mineOn(caller, opts),
         isNull(inboxItems.readAt),
         sql`${inboxItems.createdAt} >= ${from} and ${inboxItems.createdAt} < ${to}`,
       ),
@@ -750,7 +741,7 @@ export async function unreadUpdateCount(
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
     .where(
       and(
-        mineOn(caller, "update", opts),
+        mineOn(caller, opts),
         isNull(inboxItems.readAt),
         sql`${inboxItems.kind} in (${SHOWN_KINDS_SQL})`,
       ),
@@ -791,7 +782,7 @@ export async function updatesPage(
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
     .where(
       and(
-        mineOn(caller, "update", opts),
+        mineOn(caller, opts),
         sql`${inboxItems.kind} in (${SHOWN_KINDS_SQL})`,
         at
           ? or(
@@ -810,21 +801,6 @@ export async function updatesPage(
     rows: page,
     next: more && last ? encodeCursor(last.createdAt, last.id) : null,
   };
-}
-
-/** #2770: the mentions of me still waiting in Needs you (unread), oldest first. */
-export async function mentionsOfMe(
-  env: Env,
-  caller: Me,
-  opts?: InboxOpts,
-): Promise<ItemRow[]> {
-  return (await getDb(env)
-    .select(cols)
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .where(and(mineOn(caller, "needs_you", opts), isNull(inboxItems.readAt)))
-    .orderBy(inboxItems.createdAt, inboxItems.id)
-    .limit(200)) as ItemRow[];
 }
 
 /** Marks my items read by id; others' ids, asks and unknown ids match nothing. Returns how many changed. */
@@ -862,19 +838,11 @@ export async function markRead(
   return n;
 }
 
-/** Marks all my updates read. Needs-you items (mentions, and promoted replies/shares under 'everything') clear only when read by id. */
-export async function markAllRead(
-  env: Env,
-  userId: string,
-  opts?: { interrupt?: "everything" | "mentions" | "none" },
-): Promise<number> {
-  const filter =
-    opts?.interrupt === "everything"
-      ? " and kind not in ('reply', 'share')"
-      : "";
+/** Mark all Updates, including personal mentions from before #4676. */
+export async function markAllRead(env: Env, userId: string): Promise<number> {
   const r = await stmt(
     env.DB,
-    `update inbox_items set read_at = ? where user_id = ? and level = 'update' and read_at is null${filter}`,
+    `update inbox_items set read_at = ? where user_id = ? and (level = 'update' or kind = 'mention') and read_at is null`,
   )
     .bind(Date.now(), userId)
     .run();

@@ -136,14 +136,11 @@ async function toMe(
   const whoReq = requestCaller(c);
   if (whoReq.kind === "user") {
     try {
-      // #4378: read prefs once for both counts so promotion is consistent.
-      const prefs = await getPrefs(c.env, whoReq.user.id);
-      const enriched = { ...memoryOpts, interrupt: prefs.interrupt } as const;
       // #4553: the open-decisions count is the Needs you query's ask count.
       const [{ needsYou, asks: openDecisions }, unreadUpdates] =
         await Promise.all([
-          needsYouCount(c.env, whoReq, enriched),
-          unreadUpdateCount(c.env, whoReq, enriched),
+          needsYouCount(c.env, whoReq, memoryOpts),
+          unreadUpdateCount(c.env, whoReq, memoryOpts),
         ]);
       me.inbox = { needsYou, unreadUpdates, openDecisions };
     } catch (e) {
@@ -499,10 +496,7 @@ export function mountMe(app: AppType): void {
   app.post(R.meInboxReadAll, async (c) => {
     const user = requireUser(c);
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    const prefs = await getPrefs(c.env, user.id);
-    return c.json({
-      read: await markAllRead(c.env, user.id, { interrupt: prefs.interrupt }),
-    });
+    return c.json({ read: await markAllRead(c.env, user.id) });
   });
 
   // Session (CSRF-guarded by csrf() in createApp) or PAT; guests included.

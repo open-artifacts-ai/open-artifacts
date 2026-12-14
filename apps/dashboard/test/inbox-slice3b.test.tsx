@@ -2000,7 +2000,7 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
   });
 
   it("handles paginated page groups clearly: shows loaded vs total counts, labels actions for loaded items, and keeps 1-item spillover as a group", async () => {
-    // Mentions, so the group offers Done (asks never do, #4433).
+    // Updates offer Done, but no snooze.
     const allItems: InboxSearchItem[] = Array.from(
       { length: 26 },
       (_, idx) => ({
@@ -2080,10 +2080,8 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     });
     expect(within(page1Group).getByText("25 of 26 items")).toBeInTheDocument();
     expect(
-      within(page1Group).getByRole("button", {
-        name: "Snooze 25 loaded items in Release Checklist v0.42",
-      }),
-    ).toHaveTextContent("Snooze 25 shown");
+      within(page1Group).queryByRole("button", { name: /Snooze/ }),
+    ).toBeNull();
     const done25Btn = within(page1Group).getByRole("button", {
       name: "Mark 25 loaded items done in Release Checklist v0.42",
     });
@@ -2315,6 +2313,7 @@ describe("Inbox snooze + withdraw (#4433)", () => {
     const until = "2026-12-14T08:00:00.000Z";
     const snoozed: InboxSearchItem = {
       ...MENTION_1,
+      kind: "request",
       snoozed: true,
       snoozedUntil: until,
     };
@@ -2726,6 +2725,7 @@ describe("Safe multi-select and background triage", () => {
       const wake = action === "unsnooze";
       const items = [MENTION_1, MENTION_2].map((item) => ({
         ...item,
+        kind: wake ? ("request" as const) : item.kind,
         snoozed: wake,
       }));
       const { bulkRequests } = setupMock({

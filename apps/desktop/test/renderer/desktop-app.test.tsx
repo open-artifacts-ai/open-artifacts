@@ -142,6 +142,11 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       });
       let pushState!: (payload: unknown) => void;
       let signedIn = false;
+      let localSyncEnabled = false;
+      let finishScan!: () => void;
+      const scan = new Promise<void>((resolve) => {
+        finishScan = resolve;
+      });
       const bridge = createChromeBridge(
         async (channel) => {
           switch (channel) {
@@ -152,7 +157,10 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
               pushState({});
               await reply;
               return { ok: true };
+            case "app:status":
+              return { localSyncEnabled };
             case "connectors:detect":
+              await scan;
               return [{ id: "cursor", displayName: "Cursor", detected: true }];
             default:
               return null;
@@ -178,6 +186,10 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
         screen.getByText("Waiting for sign-in in your browser..."),
       ).toBeVisible();
       await act(async () => finishSignIn());
+      // The flag resolves after app:status but before the first connector scan.
+      localSyncEnabled = true;
+      await act(async () => pushState({}));
+      await act(async () => finishScan());
       expect(
         screen.getByRole("heading", {
           name: "Connect your AI apps & local folders",
@@ -628,11 +640,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
         reason: "quit_timeout",
       })
       .mockResolvedValueOnce({ ok: true, id: "claude-desktop" });
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
+    const copyConnector = vi.fn().mockResolvedValue(undefined);
 
     const bridge: ChromeDesktopApi = {
       tabs: {
@@ -652,7 +660,13 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
           instanceOrigin: "https://open-artifacts.app",
         })),
       },
-      connectors: { detect, connect, updateAll: vi.fn(), restartApp },
+      connectors: {
+        detect,
+        connect,
+        copy: copyConnector,
+        updateAll: vi.fn(),
+        restartApp,
+      },
       folders: {
         pickAndAdd: vi.fn(),
         list: vi.fn().mockResolvedValue([]),
@@ -703,9 +717,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       "Could not write ~/.cursor/mcp.json (read-only).",
     );
     fireEvent.click(screen.getByRole("button", { name: "Copy config" }));
-    expect(writeText).toHaveBeenCalledWith(
-      '{"mcpServers":{"open-artifacts":{}}}',
-    );
+    expect(copyConnector).toHaveBeenCalledWith("cursor");
 
     // First Restart click: the app would not quit, so the row asks the person.
     fireEvent.click(screen.getByRole("button", { name: "Restart" }));

@@ -9,7 +9,13 @@ import type { ConnectorItemState } from "./types.ts";
  * can show the Restart-needed and Setup-failed rows the designs draw.
  */
 export interface ConnectorOutcome {
-  readonly status: "restart_needed" | "failed";
+  readonly status:
+    | "restart_needed"
+    | "failed"
+    | "connected"
+    | "connecting"
+    | "disconnecting"
+    | "disconnect_failed";
   readonly note?: string;
   readonly manualSnippet?: string;
   /** The app was asked to restart and did not; ask the person to do it. */
@@ -71,11 +77,14 @@ export function outcomeFromConnectResult(
   if (res.ok === false && res.status === "failed") {
     return {
       status: "failed",
-      note: failedNote(
-        item.displayName,
-        typeof res.configPath === "string" ? res.configPath : null,
-        typeof res.error === "string" ? res.error : "",
-      ),
+      note:
+        res.error === "Bus unavailable"
+          ? "Wait for the bus to connect, then retry Claude Desktop setup."
+          : failedNote(
+              item.displayName,
+              typeof res.configPath === "string" ? res.configPath : null,
+              typeof res.error === "string" ? res.error : "",
+            ),
       manualSnippet:
         typeof res.manualSnippet === "string" ? res.manualSnippet : undefined,
     };
@@ -122,7 +131,14 @@ export function applyConnectorOutcomes(
   return connectors.map((item) => {
     const outcome = outcomes[item.id];
     if (!outcome || !item.detected) return item;
-    if (outcome.status === "restart_needed" && item.status !== "connected") {
+    if (item.status === "config_error" && outcome.status !== "failed")
+      return item;
+    if (outcome.status === "disconnect_failed")
+      return { ...item, note: outcome.note, disconnectFailed: true };
+    if (
+      (outcome.status === "restart_needed" || outcome.status === "connected") &&
+      item.status !== "connected"
+    ) {
       return item;
     }
     if (outcome.status === "failed" && item.status === "connected") {

@@ -5,6 +5,7 @@ import {
   NIGHTLY_BUDGET,
   NIGHTLY_FOLDER_QUERIES,
   NIGHTLY_OTHER_QUERIES,
+  RECOVERY_CRON,
   scheduled,
 } from "../src/cron.js";
 import { oauthApi, revokeAllGrants } from "../src/mcp/oauth-api.js";
@@ -940,7 +941,7 @@ describe("#769 and revocation", () => {
   });
 
   /** One nightly run on Free (d1 mode, the OAuth backlog too) with its D1 counted. */
-  async function nightlyRun() {
+  async function nightlyRun(day: number) {
     const n = OAUTH_SWEEP_QUERIES * 1000 + 1;
     await env.DB.prepare(
       "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
@@ -958,10 +959,11 @@ describe("#769 and revocation", () => {
       .mockImplementation(async () => new Response("", { status: 429 }));
     try {
       await scheduled(
-        {} as ScheduledController,
-        inMode("d1", { DB: c.db }),
+        { cron: RECOVERY_CRON, scheduledTime: Date.UTC(2026, 0, day, 3, 18) },
+        inMode("d1", { DB: c.db, PLAN: "free" }),
         ctx,
       );
+      expect(waits).toHaveLength(1);
       const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
       expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
     } finally {
@@ -1022,7 +1024,7 @@ describe("#769 and revocation", () => {
     const trashed = () =>
       count("select count(*) n from folders where deleted_at is not null");
     const before = await trashed();
-    const c = await nightlyRun();
+    const c = await nightlyRun(1);
     expect(c.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
     // The purge took one level (its slot), the rest waits for tomorrow.
     expect(before - (await trashed())).toBe(1);
@@ -1046,7 +1048,7 @@ describe("#769 and revocation", () => {
     )
       .bind(Date.now())
       .run();
-    const c = await nightlyRun();
+    const c = await nightlyRun(2);
     expect(c.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
     // One run of DRAIN_TARGETS.free (40) closed what it could; the rest stays.
     expect(await count("select count(*) n from revoke_outbox")).toBeGreaterThan(

@@ -30,25 +30,25 @@ import type { Env } from "../env.js";
 import {
   authorizePage,
   type FolderRefs,
-  type InboxMentionRef,
   type InboxProjectRef,
   type InboxSearchUpdateRow,
+  inboxProjectRef,
   type RequestCaller,
+  readInboxAskAgents,
   readInboxDecisionActors,
-  readInboxMentionRefs,
   readInboxUpdateRows,
   readProjectsForPages,
   readVisibleFoldersForPages,
 } from "../page-reads/index.js";
 import type { StoredActor, StoredThread } from "../runtime/comments-store.js";
 import { shownName } from "./agent-display.js";
+import { currentAgentFaces, ownerScopedKey } from "./agent-faces.js";
 import { agentsBusyOn, type BusyLookupResult } from "./bus.js";
 import { askerFaces, type CommentViewer, listThread } from "./comments.js";
 import { listMyDecisionsWithLegacy } from "./decisions.js";
 import { isFoldersEnabled } from "./folders.js";
-import { inboxOf } from "./inbox.js";
+import { inboxOf, machineFailures } from "./inbox.js";
 import { itemExcerpt } from "./inbox-items.js";
-import { getPrefs } from "./notification-prefs.js";
 import { shownEffectiveName } from "./users.js";
 
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
@@ -118,11 +118,6 @@ type OutsiderTarget =
       artifactId: string;
       threadId: string | null;
       commentId: string;
-    }
-  | {
-      mode: "needs_you_mention";
-      itemId: string;
-      artifactId: string;
     }
   | {
       mode: "decision_open";
@@ -338,9 +333,7 @@ export class RequestThreadLoader {
           // ONLY `commentIds` BEFORE `threadViews` (with `skipBus: true`), and
           // single-phase / 1-comment threads are never stored in `rawThreadCache`.
           // Serve from the pruned cache ONLY when every requested `commentId`
-          // was retained in `prunedIds`; if any requested ID was omitted (e.g.
-          // mention prefetch failed and resolved in Phase 2), treat it as a
-          // cache miss and fetch via `commentsGet` so no excerpt is dropped.
+          // was retained in `prunedIds`. Otherwise fetch again so no excerpt is dropped.
           const useCache =
             cachedRaw !== undefined &&
             [...commentIds].every((id) => cachedRaw.prunedIds.has(id));
@@ -818,7 +811,6 @@ function applyOutsiderProjection(
   item: InboxSearchItem,
   target: OutsiderTarget,
   loader: RequestThreadLoader,
-  mentionRefs: Map<string, InboxMentionRef>,
 ): InboxSearchItem {
   const actorName = item.actor?.name ?? "Someone";
   const title = item.artifact?.title ?? "";
@@ -894,27 +886,6 @@ function applyOutsiderProjection(
     }
   }
 
-  if (target.mode === "needs_you_mention") {
-    const ref = mentionRefs.get(target.itemId);
-    const hadAgentName = ref?.agentName != null;
-    const text = hadAgentName
-      ? title
-        ? `${actorName} mentioned an agent on ${title}`
-        : `${actorName} mentioned an agent`
-      : title
-        ? `${actorName} mentioned you on ${title}`
-        : `${actorName} mentioned you`;
-    const projected = ref
-      ? loader.getComment(target.artifactId, ref.threadId, ref.commentId)
-      : undefined;
-    if (projected) {
-      const excerpt = itemExcerpt(projected.body);
-      return { ...item, text, excerpt };
-    }
-    const { excerpt: _drop, ...rest } = item;
-    return { ...rest, text };
-  }
-
   // target.mode === "needs_you_ask" || target.mode === "decision_open"
   const projected = loader.getComment(
     target.artifactId,
@@ -944,49 +915,15 @@ function applyOutsiderProjection(
  * `searchableText` strictly from the masked output.
  */
 async function hydrateOutsiderCandidates(
-  env: Env,
-  caller: MeCaller,
   loader: RequestThreadLoader,
   candidates: readonly CandidateItem[],
-  preFetchedMentionRefs?: Map<string, InboxMentionRef>,
 ): Promise<CandidateItem[]> {
   if (candidates.length === 0) return [];
-
-  const mentionIds: string[] = [];
-  for (const c of candidates) {
-    if (c.outsiderTarget?.mode === "needs_you_mention") {
-      mentionIds.push(c.outsiderTarget.itemId);
-    }
-  }
-  const missingMentionIds = preFetchedMentionRefs
-    ? mentionIds.filter((id) => !preFetchedMentionRefs.has(id))
-    : mentionIds;
-  const fetchedMentionRefs =
-    missingMentionIds.length > 0
-      ? await readInboxMentionRefs(env, caller, missingMentionIds).catch(
-          () => new Map<string, InboxMentionRef>(),
-        )
-      : new Map<string, InboxMentionRef>();
-  const mentionRefs = preFetchedMentionRefs
-    ? missingMentionIds.length > 0
-      ? new Map([...preFetchedMentionRefs, ...fetchedMentionRefs])
-      : preFetchedMentionRefs
-    : fetchedMentionRefs;
-
   const refs: CommentRef[] = [];
   for (const c of candidates) {
     const t = c.outsiderTarget;
     if (!t) continue;
-    if (t.mode === "needs_you_mention") {
-      const ref = mentionRefs.get(t.itemId);
-      if (ref?.threadId && ref.commentId) {
-        refs.push({
-          artifactId: ref.artifactId,
-          threadId: ref.threadId,
-          commentId: ref.commentId,
-        });
-      }
-    } else if (t.threadId && t.commentId) {
+    if (t.threadId && t.commentId) {
       refs.push({
         artifactId: t.artifactId,
         threadId: t.threadId,
@@ -1008,7 +945,6 @@ async function hydrateOutsiderCandidates(
       c.item,
       c.outsiderTarget,
       loader,
-      mentionRefs,
     );
     return {
       ...c,
@@ -1023,7 +959,13 @@ async function updateItemsFromRows(
   caller: MeCaller,
   rows: InboxSearchUpdateRow[],
   outsider: boolean,
-): Promise<{ item: InboxItem; outsiderTarget?: OutsiderTarget }[]> {
+): Promise<
+  {
+    item: InboxItem;
+    agentNamespace?: string;
+    outsiderTarget?: OutsiderTarget;
+  }[]
+> {
   if (rows.length === 0) return [];
   const viewer: CommentViewer = {
     userId: caller.user.id,
@@ -1077,7 +1019,13 @@ async function updateItemsFromRows(
             hadAgentName: r.agentName !== null,
           }
         : undefined;
-    return { item, ...(outsiderTarget ? { outsiderTarget } : {}) };
+    return {
+      item,
+      agentNamespace: item.agentKey
+        ? stored?.agent?.identity?.namespace
+        : undefined,
+      ...(outsiderTarget ? { outsiderTarget } : {}),
+    };
   });
 }
 
@@ -1187,12 +1135,67 @@ function decisionEntryToRawItem(
 
 type RawCandidate = {
   base: InboxItem;
+  agentNamespace?: string;
+  project?: InboxProjectRef;
   scope: "needs_you" | "updates" | "decisions";
   snoozed: boolean;
   decision?: InboxSearchItem["decision"];
   outsiderTarget?: OutsiderTarget;
   legacy?: true;
 };
+
+/**
+ * #4600: after the page overrides, resolve per item. Two asks on one Doc
+ * can belong to different projects. Only the caller's own agent gets an
+ * agentKey. A role handover comes from their hub and has no page.
+ */
+async function resolveItemProjects(
+  env: Env,
+  caller: MeCaller,
+  items: RawCandidate[],
+  pages: Map<string, InboxProjectRef>,
+  opts: SearchOpts,
+) {
+  const asks: [string, string][] = [];
+  for (const item of items) {
+    const { base, decision } = item;
+    if (base.artifact) item.project = pages.get(base.artifact.id);
+    if (item.project) continue;
+    if (
+      base.artifact &&
+      decision &&
+      (base.agentKey || decision.status === "decided")
+    )
+      asks.push([base.artifact.id, decision.commentId]);
+  }
+  const askers = await readInboxAskAgents(env, caller, asks, opts);
+  const legacy = new Map<RawCandidate, string>();
+  for (const item of items) {
+    if (item.project) continue;
+    const { base, decision } = item;
+    const asker =
+      base.artifact && decision
+        ? askers.get(`${base.artifact.id}:${decision.commentId}`)
+        : undefined;
+    const namespace =
+      asker?.namespace ?? item.agentNamespace ?? base.role?.namespace;
+    const identityId = asker?.identityId ?? base.agentKey;
+    if (namespace) item.project = inboxProjectRef(namespace) ?? undefined;
+    else if (identityId) legacy.set(item, identityId);
+  }
+  // Old rows lack a namespace. Reuse the bounded identity cache used by
+  // comment faces. A name or role could now belong to a different session.
+  if (!legacy.size) return;
+  const owner = caller.user.id;
+  const faces = await currentAgentFaces(
+    env,
+    new Map([[owner, new Set(legacy.values())]]),
+  );
+  for (const [item, key] of legacy) {
+    const face = faces.get(ownerScopedKey(owner, key));
+    item.project = inboxProjectRef(face?.namespace) ?? undefined;
+  }
+}
 
 async function gatherInboxCandidates(
   env: Env,
@@ -1209,9 +1212,6 @@ async function gatherInboxCandidates(
   const needUpdates = scope === "updates" || scope === "all";
   const needDecisions = scope === "decisions" || scope === "all";
 
-  const prefs = await getPrefs(env, caller.user.id);
-  const enrichedOpts = { ...opts, interrupt: prefs.interrupt } as const;
-
   // Load inboxOf AT MOST ONCE per request and share the in-flight promise with
   // listMyDecisions so scope=all / scope=decisions never double-read inbox_later.
   // Always pass `enrich: false` here: `inbox-search.ts` narrows candidates by
@@ -1222,18 +1222,19 @@ async function gatherInboxCandidates(
         env,
         caller,
         undefined,
-        resolveAgentState ? enrichedOpts : { ...enrichedOpts, skipBus: true },
+        resolveAgentState ? opts : { ...opts, skipBus: true },
       )
     : Promise.resolve(null);
 
-  const [inbox, updateRows, decisions] = await Promise.all([
+  const [inbox, updateRows, failures, decisions] = await Promise.all([
     inboxPromise,
     needUpdates
       ? readInboxUpdateRows(env, caller, {
-          ...enrichedOpts,
+          ...opts,
           unreadOnly: opts.unreadUpdatesOnly === true,
         })
       : Promise.resolve<InboxSearchUpdateRow[]>([]),
+    needUpdates && !needInbox ? machineFailures(env, caller) : [],
     needDecisions
       ? listMyDecisionsWithLegacy(env, caller, {
           ...opts,
@@ -1291,12 +1292,6 @@ async function gatherInboxCandidates(
             commentId,
           };
         }
-      } else if (outsider && item.kind === "mention" && item.artifact) {
-        outsiderTarget = {
-          mode: "needs_you_mention",
-          itemId: item.id,
-          artifactId: item.artifact.id,
-        };
       }
       raw.push({
         base: item,
@@ -1308,6 +1303,13 @@ async function gatherInboxCandidates(
     }
   }
 
+  if (needUpdates) {
+    for (const item of inbox?.updates.filter(
+      (i) => i.kind === "machine_update",
+    ) ?? failures) {
+      raw.push({ base: item, scope: "updates", snoozed: false });
+    }
+  }
   if (needUpdates && updateRows.length > 0) {
     const updateItems = await updateItemsFromRows(
       env,
@@ -1315,9 +1317,10 @@ async function gatherInboxCandidates(
       updateRows,
       outsider,
     );
-    for (const { item, outsiderTarget } of updateItems) {
+    for (const { item, agentNamespace, outsiderTarget } of updateItems) {
       raw.push({
         base: item,
+        agentNamespace,
         scope: "updates",
         snoozed: false,
         ...(outsiderTarget ? { outsiderTarget } : {}),
@@ -1379,6 +1382,8 @@ async function gatherInboxCandidates(
       : Promise.resolve(new Map<string, InboxProjectRef>()),
   ]);
 
+  if (!outsider) await resolveItemProjects(env, caller, raw, projectMap, opts);
+
   return raw.map((r): CandidateItem => {
     const fRefs: FolderRefs | undefined = r.base.artifact
       ? folderMap.get(r.base.artifact.id)
@@ -1389,10 +1394,6 @@ async function gatherInboxCandidates(
     const agentState = computeAgentState(r.base, caller.user.id, busy);
 
     const agentHarness = harnessOf(r.base.actor);
-
-    const projectRef = r.base.artifact
-      ? (projectMap.get(r.base.artifact.id) ?? null)
-      : null;
 
     const withdrawThreadId =
       r.decision?.threadId ||
@@ -1413,7 +1414,7 @@ async function gatherInboxCandidates(
       ...r.base,
       scope: r.scope,
       folder,
-      project: projectRef,
+      project: r.project ?? null,
       snoozed: r.snoozed,
       ...(r.snoozed && r.base.later?.until
         ? { snoozedUntil: r.base.later.until }
@@ -1990,7 +1991,6 @@ export async function searchInbox(
   // comment IDs needed by Phase 2 (never unrelated replies, never replies
   // provably past the requested page on non-text searches, and never caching
   // single-phase or 1-comment threads).
-  let preFetchedMentionRefs: Map<string, InboxMentionRef> | undefined;
   let retainCommentIdsByThread: Map<string, Set<string>> | undefined;
   if (outsider) {
     const phase1Threads = new Set<string>();
@@ -2027,19 +2027,6 @@ export async function searchInbox(
         }
       }
 
-      const mentionIds: string[] = [];
-      for (const c of phase2Candidates) {
-        if (c.outsiderTarget?.mode === "needs_you_mention") {
-          mentionIds.push(c.outsiderTarget.itemId);
-        }
-      }
-      if (mentionIds.length > 0) {
-        preFetchedMentionRefs = await readInboxMentionRefs(
-          env,
-          caller,
-          mentionIds,
-        ).catch(() => new Map<string, InboxMentionRef>());
-      }
       const retain = new Map<string, Set<string>>();
       const addRetain = (
         artifactId: string,
@@ -2073,12 +2060,7 @@ export async function searchInbox(
       for (const c of phase2Candidates) {
         const t = c.outsiderTarget;
         if (!t) continue;
-        if (t.mode === "needs_you_mention") {
-          const ref = preFetchedMentionRefs?.get(t.itemId);
-          if (ref) addRetain(ref.artifactId, ref.threadId, ref.commentId);
-        } else {
-          addRetain(t.artifactId, t.threadId, t.commentId);
-        }
+        addRetain(t.artifactId, t.threadId, t.commentId);
       }
       for (const [k, ids] of retain) {
         if (ids.size <= 1) retain.delete(k);
@@ -2164,7 +2146,7 @@ export async function searchInbox(
     // decision rows and any future source.
     if (unreadUpdatesOnly) {
       structurallyMatched = structurallyMatched.filter(
-        (c) => c.item.readAt === null,
+        (c) => c.item.kind === "machine_update" || c.item.readAt === null,
       );
     }
 
@@ -2174,11 +2156,8 @@ export async function searchInbox(
       // needs_you, decision_open) before free-text matching, reusing `loader`.
       try {
         const hydrated = await hydrateOutsiderCandidates(
-          env,
-          caller,
           loader,
           structurallyMatched,
-          preFetchedMentionRefs,
         );
         matchedCandidates = hydrated.filter((c) =>
           matchesInboxTextFilters(c, parsed),
@@ -2256,11 +2235,8 @@ export async function searchInbox(
       if (outsider && !hasTextFilters) {
         try {
           pageCandidates = await hydrateOutsiderCandidates(
-            env,
-            caller,
             loader,
             pageCandidates,
-            preFetchedMentionRefs,
           );
         } finally {
           loader.clearRawThreadCache();
@@ -2297,11 +2273,8 @@ export async function searchInbox(
       if (outsider && !hasTextFilters) {
         try {
           pageCandidates = await hydrateOutsiderCandidates(
-            env,
-            caller,
             loader,
             pageCandidates,
-            preFetchedMentionRefs,
           );
         } finally {
           loader.clearRawThreadCache();

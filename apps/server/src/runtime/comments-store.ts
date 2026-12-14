@@ -100,7 +100,13 @@ export type StoredActor = {
     name: string;
     via: string | null;
     /** The bus session the connection proved (#1822), set by the server at write time. */
-    identity?: { identityId: string; name: string; kind: string };
+    identity?: {
+      identityId: string;
+      name: string;
+      kind: string;
+      /** #4600: proved project at write time. Absent on older comments. */
+      namespace?: string;
+    };
   };
   /**
    * #1797: written from a browser session (a person typing in the web app),

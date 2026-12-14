@@ -296,20 +296,20 @@ describe("person @mentions (#3564)", () => {
       inbox?: { needsYou: number };
     };
     expect(viewerMe.inbox?.needsYou).toBe(0);
-    // Commenter Inbox (Needs you) and bell badge (/api/v1/me) both reflect the mention before opening.
+    // Commenter Updates and bell badge (/api/v1/me) both reflect the mention before opening.
     const me = (await (await api(app, R.me, commenter.cookie)).json()) as {
       inbox?: { needsYou: number };
     };
-    expect(me.inbox?.needsYou).toBe(1);
+    expect(me.inbox?.needsYou).toBe(0);
     const inbox = (await (
       await api(app, R.meInbox, commenter.cookie)
     ).json()) as {
-      needsYou: { kind: string; artifact: { id: string } | null }[];
+      updates: { kind: string; artifact: { id: string } | null }[];
       counts: { needsYou: number };
     };
-    expect(inbox.counts.needsYou).toBe(1);
+    expect(inbox.counts.needsYou).toBe(0);
     expect(
-      inbox.needsYou.filter(
+      inbox.updates.filter(
         (i) => i.kind === "mention" && i.artifact?.id === s.id,
       ),
     ).toHaveLength(1);
@@ -389,7 +389,7 @@ describe("person @mentions (#3564)", () => {
       const rows = (await items()).results;
       expect(rows).toHaveLength(status === "open" ? 1 : 0);
       if (status === "open") {
-        expect(rows[0]?.level).toBe("needs_you");
+        expect(rows[0]?.level).toBe("update");
         expect(rows[0]?.created_at).toBe(Date.parse(comment.createdAt));
         expect(JSON.parse(rows[0]?.actor ?? "{}").ref).toBe(s.owner.userId);
       }

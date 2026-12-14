@@ -273,7 +273,13 @@ describe("GET /api/v1/desktop/feed: what it holds (#4270)", () => {
       threadId,
       `@${me.handle} the summary is ready.`,
     );
-    const items = on(await feed(me, before.cursor), id);
+    const after = await feed(me, before.cursor);
+    expect(after.counts).toEqual(before.counts);
+    const profile = (await (await api(app, R.me, me.cookie)).json()) as {
+      inbox: { needsYou: number };
+    };
+    expect(after.counts.needsYou).toBe(profile.inbox.needsYou);
+    const items = on(after, id);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "mention" });
     expect(items[0]?.text).toContain("the summary is ready.");

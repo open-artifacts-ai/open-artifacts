@@ -76,18 +76,52 @@ export const INBOX_PRESETS: readonly InboxPresetDef[] = [
     scope: "needs_you",
   },
   {
-    id: "mentions",
-    label: "Mentions",
-    query: "type:mention",
-    scope: "all",
-  },
-  {
     id: "snoozed",
     label: "Snoozed",
     query: "is:snoozed",
     scope: "needs_you",
   },
+  { id: "unread", label: "Unread", query: "is:unread", scope: "updates" },
+  {
+    id: "mentions",
+    label: "Mentions",
+    query: "type:mention",
+    scope: "updates",
+  },
+  { id: "replies", label: "Replies", query: "type:reply", scope: "updates" },
 ] as const;
+
+// Mentions and replies only live in Updates. Use positive qualifiers so
+// negated filters and quoted text leave the selected tab alone.
+export function scopeForQuery(
+  scope: InboxSearchScope,
+  q: string,
+): InboxSearchScope {
+  if (scope !== "needs_you") return scope;
+  const { type } = parseInboxQuery(q).filters;
+  return type.includes("mention") || type.includes("reply") ? "updates" : scope;
+}
+
+// Keep the user's text and independent filters when changing tabs.
+export function queryForTab(raw: string) {
+  const tokens = parseInboxQuery(raw).tokens.filter(
+    (t) =>
+      t.kind !== "qualifier" ||
+      ![
+        "is:open",
+        "is:decided",
+        "is:changed",
+        "is:approval",
+        "is:snoozed",
+        "is:unread",
+        "type:mention",
+        "type:reply",
+        "type:ask",
+        "agent:live",
+      ].includes(`${t.qualifier}:${t.value.toLowerCase()}`),
+  );
+  return formatInboxQuery({ tokens });
+}
 
 export function tabToScope(tab?: InboxTab): InboxSearchScope {
   if (tab === "updates") return "updates";
@@ -119,7 +153,7 @@ export function resolveInboxSearchState(
   const sort: InboxSearchSort = sortParsed.success ? sortParsed.data : "newest";
   const page = normalizePageParam(search.page) ?? 1;
   const q = typeof search.q === "string" ? search.q : "";
-  return { q, scope, group, sort, page };
+  return { q, scope: scopeForQuery(scope, q), group, sort, page };
 }
 
 export function toInboxUrlSearch(

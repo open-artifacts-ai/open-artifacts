@@ -1,11 +1,7 @@
 import { spawn } from "node:child_process";
 import { type BusSpawnSpec, buildBusSpawnSpec } from "@oa/desktop-core";
 
-export type BusSupervisorState =
-  | "stopped"
-  | "running"
-  | "backing-off"
-  | "failed";
+export type BusSupervisorState = "stopped" | "running" | "starting" | "error";
 
 export interface BusChildHandle {
   readonly pid?: number;
@@ -46,8 +42,9 @@ export interface BusSupervisorOptions {
 }
 
 export interface BusSupervisor {
-  start(): void;
-  stop(): void;
+  start(validateIdentity?: () => boolean): void;
+  onUnexpectedExit?(callback: () => void): void;
+  stop(): void | Promise<void>;
   getStatus(): BusSupervisorStatus;
 }
 
@@ -88,6 +85,7 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
   let state: BusSupervisorState = "stopped";
   let child: BusChildHandle | null = null;
   const pendingKillTimers = new Map<BusChildHandle, unknown>();
+  const pendingStops = new Map<BusChildHandle, () => void>();
   const stoppingChildren = new Set<BusChildHandle>();
   let restarts = 0;
   let startedAt = 0;
@@ -95,6 +93,8 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
   let lastError: string | null = null;
   let backoffTimer: unknown;
   let stopping = false;
+  let validateIdentity: (() => boolean) | undefined;
+  let onExit = () => {};
 
   const clearBackoff = (): void => {
     if (backoffTimer !== undefined) {
@@ -110,6 +110,8 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
       pendingKillTimers.delete(target);
     }
     stoppingChildren.delete(target);
+    pendingStops.get(target)?.();
+    pendingStops.delete(target);
   };
 
   const launch = (): void => {
@@ -117,6 +119,8 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
     clearBackoff();
     let spawned: BusChildHandle;
     try {
+      if (validateIdentity && !validateIdentity())
+        throw new Error("Machine changed");
       // Always re-run containment + env sanitization before every spawn.
       const spec = buildBusSpawnSpec({
         execPath: opts.execPath,
@@ -130,10 +134,11 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
 
       spawned = spawnFn(spec);
       spawned.unref();
-    } catch (err) {
+    } catch {
       child = null;
-      state = "failed";
-      lastError = err instanceof Error ? err.message : String(err);
+      state = "error";
+      lastError = "Could not launch the bundled bus.";
+      onExit();
       return;
     }
 
@@ -157,36 +162,43 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
       }
 
       if (restarts >= maxRestarts) {
-        state = "failed";
+        lastError = "Bus restart limit reached.";
+        state = "error";
+        onExit();
         return;
       }
 
       const delayMs = Math.min(maxBackoffMs, baseBackoffMs * 2 ** restarts);
       restarts++;
-      state = "backing-off";
+      state = "starting";
       backoffTimer = schedule(() => {
         backoffTimer = undefined;
         launch();
       }, delayMs);
+      onExit();
     };
 
     spawned.on("exit", (code) => {
       clearPendingKill(spawned);
       handleCrash(code, null);
     });
-    spawned.on("error", (err) => {
+    spawned.on("error", () => {
       if (child !== spawned) return;
-      lastError = err.message;
+      lastError = "Bus process error.";
       // Only treat 'error' as terminal when spawn never produced a pid (no 'exit' will follow).
       if (spawned.pid === undefined) {
-        handleCrash(null, err.message);
+        handleCrash(null, lastError);
       }
     });
   };
 
   return {
-    start(): void {
-      if (state === "running") return;
+    onUnexpectedExit(fn) {
+      onExit = fn;
+    },
+    start(check): void {
+      if (state === "running" || state === "starting") return;
+      validateIdentity = check;
       stopping = false;
       restarts = 0;
       lastExitCode = null;
@@ -194,13 +206,16 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
       launch();
     },
 
-    stop(): void {
+    stop() {
       stopping = true;
       clearBackoff();
       const active = child;
       child = null;
       state = "stopped";
       if (active) {
+        const stopped = new Promise<void>((resolve) =>
+          pendingStops.set(active, resolve),
+        );
         stoppingChildren.add(active);
         try {
           active.kill("SIGTERM");
@@ -213,7 +228,7 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
           const handle = schedule(() => {
             pendingKillTimers.delete(active);
             if (!stoppingChildren.has(active)) return;
-            stoppingChildren.delete(active);
+            clearPendingKill(active);
             try {
               active.kill("SIGKILL");
             } catch {
@@ -222,6 +237,7 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
           }, stopKillTimeoutMs);
           pendingKillTimers.set(active, handle);
         }
+        return stopped;
       }
     },
 

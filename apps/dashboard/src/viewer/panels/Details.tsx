@@ -16,7 +16,9 @@ import { personName, personNameAtStart } from "../../layout/person";
 import { toast } from "../../layout/toast";
 import { ConfirmDialog } from "../../settings/ConfirmDialog";
 import { MoveDialog, useMoveTargets } from "../../spaces/MoveDialog";
+import { VisibilityBadge } from "../ui";
 import { useOfferUndo } from "../useOfferUndo";
+import { versionDate } from "../versionDate";
 
 const fmtSize = (n: number) =>
   n < 1024
@@ -33,9 +35,11 @@ const fail = (e: unknown, fallback: string) =>
 export function Details({
   artifact,
   version = artifact.currentVersion,
+  flat = false,
 }: {
   artifact: ArtifactSummary;
   version?: number;
+  flat?: boolean;
 }) {
   const { id } = artifact;
   const can = useCan(artifact);
@@ -152,8 +156,28 @@ export function Details({
       <dl className="oa-dl">
         <dt>Format</dt>
         <dd>{format === "slides" ? (slidesOn ? "Slides" : "html") : format}</dd>
-        <dt>Entry</dt>
-        <dd>{info?.entry ?? "…"}</dd>
+        {flat ? (
+          <>
+            {(artifact.folder || artifact.folderBreadcrumb?.length) && (
+              <>
+                <dt>Folder</dt>
+                <dd>
+                  {artifact.folder?.name ??
+                    artifact.folderBreadcrumb?.at(-1)?.name}
+                </dd>
+              </>
+            )}
+            <dt>Visibility</dt>
+            <dd>
+              <VisibilityBadge visibility={artifact.visibility} />
+            </dd>
+          </>
+        ) : (
+          <>
+            <dt>Entry</dt>
+            <dd>{info?.entry ?? "…"}</dd>
+          </>
+        )}
         <dt>Files</dt>
         <dd>
           <ul>
@@ -164,8 +188,19 @@ export function Details({
             ))}
           </ul>
         </dd>
-        <dt>Created</dt>
-        <dd>{new Date(artifact.createdAt).toLocaleString()}</dd>
+        {flat ? (
+          <>
+            <dt>Updated</dt>
+            <dd>
+              {versionDate(info?.createdAt ?? artifact.updatedAt)} (v{version})
+            </dd>
+          </>
+        ) : (
+          <>
+            <dt>Created</dt>
+            <dd>{new Date(artifact.createdAt).toLocaleString()}</dd>
+          </>
+        )}
         <dt>{artifact.space?.kind === "shared" ? "Created by" : "Owner"}</dt>
         <dd>{personName(artifact.owner)}</dd>
         {spaces && artifact.space && (
@@ -192,8 +227,12 @@ export function Details({
       )}
       {can.delete && (
         <>
-          <Button variant="destructive" onClick={() => setConfirm(true)}>
-            Delete artifact
+          <Button
+            variant={flat ? "outline" : "destructive"}
+            className={flat ? "text-destructive" : undefined}
+            onClick={() => setConfirm(true)}
+          >
+            {flat ? "Move to trash" : "Delete artifact"}
           </Button>
           <ConfirmDialog
             open={confirm}

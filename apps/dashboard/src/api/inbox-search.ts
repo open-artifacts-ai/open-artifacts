@@ -91,8 +91,9 @@ export function useInboxSearch(params: InboxSearchParams, enabled: boolean) {
     enabled,
     // Preserve page transitions, but never show Snoozed results under All or vice versa.
     placeholderData: (previous) =>
-      previous?.parsed.filters.is.includes("snoozed") ===
-      parseInboxQuery(params.q).filters.is.includes("snoozed")
+      previous?.scope === params.scope &&
+      previous.parsed.filters.is.includes("snoozed") ===
+        parseInboxQuery(params.q).filters.is.includes("snoozed")
         ? previous
         : undefined,
     staleTime: 10_000,

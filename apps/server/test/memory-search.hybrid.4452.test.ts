@@ -1,3 +1,7 @@
+import {
+  createExecutionContext,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { Client } from "@modelcontextprotocol/client";
 import {
@@ -11,6 +15,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
+import { RECOVERY_CRON, scheduled } from "../src/cron.js";
 import type { Env } from "../src/env.js";
 import {
   embedMemoryPages,
@@ -113,7 +118,14 @@ describe("#4452 memory_search hybrid recall", () => {
     const c = await mem();
     const id = await save(c, "Rollout policy", "toggle it on in staging first");
     await save(c, "Spice rack", "saffron and paprika");
-    await embedMemoryPages(bound());
+    expect(index.store.has(`m:${id}`)).toBe(false);
+    const ctx = createExecutionContext();
+    await scheduled(
+      { cron: RECOVERY_CRON, scheduledTime: Date.UTC(2026, 0, 6, 12) },
+      bound(),
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
     const out = await search(c, { q: "activate everywhere" });
     expect(out.recall).toBe("hybrid");
     expect(ids(out)).toEqual([id]);

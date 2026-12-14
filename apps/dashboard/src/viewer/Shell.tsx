@@ -36,6 +36,7 @@ import {
 import { ApiClientError } from "../api/client";
 import { isSending } from "../api/comments";
 import { useEsigningFlag } from "../api/esigning";
+import { useMarkArtifactUpdatesRead } from "../api/inbox-read";
 import { firstName } from "../api/myOnboarding";
 import { useConfirmedData } from "../api/optimistic";
 import { qk, useArtifact, useVersionInfo } from "../api/queries";
@@ -44,7 +45,6 @@ import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { isEmbed } from "../embed";
-import { useMarkArtifactUpdatesRead } from "../foryou/api";
 import { useCpuSignals } from "../layout/cpu";
 import { SyncedPill } from "../layout/DesktopWorkspace";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
@@ -328,6 +328,7 @@ function Viewer({
   viewState,
   slot,
   newer = false,
+  onLatest,
   gone = null,
   onFrame,
   onReady,
@@ -373,6 +374,7 @@ function Viewer({
   /** The live-version chip (title bar) or pill (/full); only on the shown layer. */
   slot?: ReactNode;
   newer?: boolean;
+  onLatest?: () => void;
   gone?: Gone | null;
   /** Registers this frame's state (hello, touched) for the safe-swap rule. */
   onFrame?: (s: FrameState) => void;
@@ -527,8 +529,14 @@ function Viewer({
       ? fullPath(artifact.id)
       : viewerPath(artifact.id, explicitVersion ? version : undefined),
   );
+  const [asksOnly, setAsksOnly] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const shareLink =
+    topNavV2 && search.panel === "open" && requestedTab === "share";
   const panelOpen =
-    search.panel === "open" && !(native && requestedTab === "properties");
+    !shareLink &&
+    search.panel === "open" &&
+    !(native && requestedTab === "properties");
   const [selection, setSelection] = designSelection;
   const locateElement = (element: string) => {
     if (!native) return;
@@ -848,7 +856,8 @@ function Viewer({
   ]);
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
-  const surface = useSurface(chromeless);
+  const legacySurface = useSurface(chromeless);
+  const surface = topNavV2 && !chromeless ? "panel" : legacySurface;
   const [colOpen, setColOpen] = colState;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogOpener, setDialogOpener] = useState<HTMLElement | null>(null);
@@ -1389,13 +1398,17 @@ function Viewer({
   const commentsTab = effectiveCommentsOn && surface !== "dialog";
   // Not state: a drag would re-render the whole viewer on every pointermove.
   const rootRef = viewerElement;
-  useCommentsWidthVar(rootRef);
+  useCommentsWidthVar(rootRef, topNavV2);
   const tab: PanelTab = !authed
     ? "comments"
-    : (requestedTab === "comments" && !commentsTab) ||
-        (requestedTab === "properties" && (!design || native))
-      ? "versions"
-      : requestedTab;
+    : topNavV2 &&
+        ((requestedTab === "attachments" && !attachmentsEnabled) ||
+          (requestedTab === "comments" && !commentsTab))
+      ? "details"
+      : (requestedTab === "comments" && !commentsTab) ||
+          (requestedTab === "properties" && (!design || native))
+        ? "versions"
+        : requestedTab;
   const propertiesToggle =
     design && authed && gone === null
       ? {
@@ -2316,7 +2329,44 @@ function Viewer({
   );
   const meState = useMe();
   const meInbox = meState.status === "authed" ? meState.me.inbox : undefined;
-  const { mutateAsync: markThreadsReadAsync } = useMarkArtifactUpdatesRead();
+  const { mutateAsync: markThreadsReadAsync, mutate: markSharedPageRead } =
+    useMarkArtifactUpdatesRead();
+  const [foreground, setForeground] = useState(!document.hidden);
+  useEffect(() => {
+    const sync = () => setForeground(!document.hidden);
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
+  // No thread IDs means only this person's share notices. Preloaded version
+  // layers, embedded previews and background tabs are not page opens.
+  const openedShare = useRef<string | null>(null);
+  const viewing =
+    authed &&
+    shown &&
+    foreground &&
+    !isEmbed() &&
+    !signedOut &&
+    !content.notFound &&
+    gone === null;
+  useEffect(() => {
+    if (
+      !viewing ||
+      !meInbox?.unreadUpdates ||
+      !(isDoc || url || native) ||
+      openedShare.current === artifact.id
+    )
+      return;
+    openedShare.current = artifact.id;
+    markSharedPageRead({ artifactId: artifact.id });
+  }, [
+    artifact.id,
+    viewing,
+    meInbox?.unreadUpdates,
+    isDoc,
+    url,
+    native,
+    markSharedPageRead,
+  ]);
   useEffect(() => {
     if (!wantThread) {
       threadDone.current = null;
@@ -2381,9 +2431,7 @@ function Viewer({
   useEffect(() => {
     if (markRetryTick < 0) return;
     if (
-      !authed ||
-      !shown ||
-      !meInbox ||
+      !viewing ||
       !listShown ||
       cmt.loading ||
       cmt.error ||
@@ -2391,7 +2439,7 @@ function Viewer({
     ) {
       return;
     }
-    if (meInbox.unreadUpdates === 0 && !pendingThreadLink.current) return;
+    if (!meInbox?.unreadUpdates && !pendingThreadLink.current) return;
     const sig = `${artifact.id}|${displayedThreadsSig(serverDisplayedThreads)}`;
     if (
       markedThreadsSig.current === sig ||
@@ -2453,8 +2501,7 @@ function Viewer({
       }
     })();
   }, [
-    authed,
-    shown,
+    viewing,
     meInbox,
     listShown,
     cmt.loading,
@@ -2534,6 +2581,10 @@ function Viewer({
           onClick: () => {
             const id = nextAskFor(cmt, cmt.active, { includeSelf: true });
             if (!id) return;
+            if (topNavV2) {
+              setAsksOnly(true);
+              cmt.setShowResolved(false);
+            }
             openSurface.current();
             cmt.reveal(id);
           },
@@ -2618,7 +2669,7 @@ function Viewer({
           authed &&
           role !== "guest" &&
           (can.share || can.setVisibility)
-            ? () => setPanel(true, "share")
+            ? () => (topNavV2 ? setShareOpen(true) : setPanel(true, "share"))
             : undefined
         }
         onVersions={
@@ -2677,19 +2728,26 @@ function Viewer({
                           }
                         : undefined
                     }
-                    onShare={() => setPanel(true, "share")}
+                    viewer={viewer}
+                    shareOpen={shown && (shareOpen || shareLink)}
+                    onShare={(open) => {
+                      setShareOpen(open);
+                      if (!open && shareLink) setPanel(false);
+                    }}
+                    usedCaps={usedCaps}
+                    onInfo={() => setPanel(true, "details")}
+                    filesOpen={panelOpen && tab === "attachments"}
+                    onLatest={onLatest}
                     versionsOpen={panelOpen && tab === "versions"}
                     onVersions={() =>
                       setPanel(!(panelOpen && tab === "versions"), "versions")
                     }
                     properties={native ? undefined : propertiesToggle}
                     live={
-                      <>
-                        {slot}
-                        {isDoc && (docStatus || versionNote) && (
-                          <DocState label={docStatus} note={versionNote} />
-                        )}
-                      </>
+                      isDoc &&
+                      (docStatus || versionNote) && (
+                        <DocState label={docStatus} note={versionNote} />
+                      )
                     }
                     newer={newer && effectiveVersion < newest}
                     gone={gone !== null}
@@ -2737,7 +2795,11 @@ function Viewer({
                     asks={asksButton}
                     onAttachments={
                       attachmentsEnabled && authed
-                        ? () => setPanel(true, "attachments")
+                        ? () =>
+                            setPanel(
+                              !(panelOpen && tab === "attachments"),
+                              "attachments",
+                            )
                         : undefined
                     }
                     titleReadOnly={docTitleReadOnly}
@@ -2913,6 +2975,7 @@ function Viewer({
                 <GuestOffer hosted={hosted} onDismiss={offer.dismiss} />
               )}
               {explicitVersion &&
+                (!topNavV2 || chromeless) &&
                 gone === null &&
                 version < Math.max(artifact.currentVersion, newest) && (
                   <OlderBanner
@@ -3566,7 +3629,7 @@ function Viewer({
               columnShown &&
               !panelOpen) ||
               (panelOpen && (authed || commentsTab) && !chromeless)) && (
-              <CommentsResizer />
+              <CommentsResizer flat={topNavV2} />
             )}
             {effectiveCommentsOn &&
               surface === "column" &&
@@ -3579,6 +3642,8 @@ function Viewer({
               )}
             {panelOpen && (authed || commentsTab) && !chromeless && (
               <SidePanel
+                flat={topNavV2}
+                onLatest={!explicitVersion ? onLatest : undefined}
                 artifact={artifact}
                 version={version}
                 authed={authed}
@@ -3586,6 +3651,9 @@ function Viewer({
                   commentsTab ? (
                     <CompactComments value={surface === "panel"}>
                       <CommentsBody
+                        flat={topNavV2}
+                        asksOnly={topNavV2 && asksOnly}
+                        setAsksOnly={setAsksOnly}
                         textFormat={textFormat}
                         onDisplayedThreads={handleDisplayedThreads}
                       />
@@ -3721,7 +3789,9 @@ function ArtifactShell({
     },
     [],
   );
+  const topNavV2 = useFlag("viewer.top_nav_v2");
   const live = useLiveVersions({
+    manual: topNavV2 && !chromeless,
     id,
     data,
     explicit: v,
@@ -3889,6 +3959,7 @@ function ArtifactShell({
               shown={shown}
               slot={shown ? slot : undefined}
               newer={shown && newer}
+              onLatest={live.held ? live.view : live.jumpToLatest}
               gone={live.gone}
               onFrame={(s) => frames.current.set(n, s)}
               onReady={() => live.ready(n)}
