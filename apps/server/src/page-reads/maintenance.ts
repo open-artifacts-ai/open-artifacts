@@ -43,6 +43,7 @@ import {
   sendSetupReminders,
 } from "../services/setup-reminder.js";
 import { embedUserWords } from "../services/user-word-recall.js";
+import { embedMemoryPages, reconcileUserWords } from "./memory-recall.js";
 import { purgeFolders } from "./folders-lifecycle.js";
 import { reconcileHeld } from "./held-recovery.js";
 import { sweepSupersededInlineEditKeys } from "./inline-edit.js";
@@ -58,8 +59,7 @@ type SimpleJob =
   | "held"
   | "analytics"
   | "retention"
-  | "comment-pictures"
-  | "chat-pictures";
+  | "comment-pictures";
 export type MaintenanceRequest =
   | {
       job:
@@ -70,6 +70,8 @@ export type MaintenanceRequest =
         | "reindex"
         | "directory-retire"
         | "directory-disconnect-notice"
+        | "recall-reconcile"
+        | "memory-embed"
         | "words"
         | "bus-comments"
         | "reindex-tick";
@@ -111,7 +113,6 @@ export function validateMaintenance(
     "analytics",
     "retention",
     "comment-pictures",
-    "chat-pictures",
     "github-installation-refusal",
     "folders",
     "outbox",
@@ -122,6 +123,8 @@ export function validateMaintenance(
     "oauth-demand",
     "oauth-stage",
     "oauth-reopen",
+    "recall-reconcile",
+    "memory-embed",
     "words",
     "bus-comments",
     "reindex-tick",
@@ -240,6 +243,16 @@ export async function runMaintenance(
     progress = await withMaintenanceBudget(budget, () =>
       withReadBudget(async () => {
         switch (request.job) {
+          case "recall-reconcile": {
+            const out = await maintenanceUnit(env, 32, (e) => reconcileUserWords(e, request.at));
+            unfinished = !out.admitted;
+            return 0;
+          }
+          case "memory-embed": {
+            const out = await maintenanceUnit(env, 24, (e) => embedMemoryPages(e, request.at));
+            unfinished = !out.admitted;
+            return 0;
+          }
           case "words": {
             // Four rows, one pass, at most four deletion ACK members per flush.
             // Cold/pause3 + queue3 + three flushes24 + mixed effects11 + ACK4 =45.
@@ -357,8 +370,6 @@ export async function runMaintenance(
             });
           case "comment-pictures":
             return sweepPictures(env, request.at);
-          case "chat-pictures":
-            return sweepPictures(env, request.at, "chat_pictures");
           case "retention": {
             // Full current-main bounds, not idle observations: OAuth5 +
             // audit5 + confirms2 + counters1 + codes1 + email events3 +

@@ -15,6 +15,7 @@ import type {
 } from "@oa/shared";
 import { PRESENCE_PALETTE_SIZE, viewerPath } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
+import { useQueryClient } from "@tanstack/react-query";
 import { CheckCheck, Clock, Minus, ShieldCheck } from "lucide-react";
 import {
   type ReactNode,
@@ -28,21 +29,24 @@ import {
   answerError,
   useAnswerAsk,
   useCommentErrorCtx,
-  useReaskSplit,
   useTakeBackAsk,
+  useWithdrawAsk,
 } from "../../api/comments";
+import { fk } from "../../api/folders";
 import { useFlag } from "../../api/useFlag";
 import { AppMark, appName } from "../../bus/AgentApp";
 import {
   type AlwaysOnProposalChoice,
   MemoryAlwaysOnAskCard,
 } from "../../folders/MemoryAlwaysOnAskCard";
+import { useLiveAlwaysOnBudget } from "../../folders/useLiveAlwaysOnBudget";
 import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
 import { relativeTime } from "../../library/time";
 import { TXT } from "../ui";
 import { clockTime, exactDate, versionDate } from "../versionDate";
+import { useAskUndo } from "./AskUndo";
 import {
   AuthorFace,
   AuthorSub,
@@ -64,7 +68,7 @@ import {
 } from "./ownWords";
 import { PassAsk, PassFace } from "./PassAsk";
 import { PersonCard } from "./PersonCard";
-import { isPersonKey, isRoleKey, useMentionCandidates } from "./people";
+import { isPersonKey, isRoleKey } from "./people";
 import { OptionPicture } from "./pictures/view";
 import { onViewport } from "./viewport";
 
@@ -90,76 +94,6 @@ export const extrasBody = (x: Extras) => ({
 
 type AskT = NonNullable<CommentT["ask"]>;
 
-export function SignoffSummary({ ask }: { ask: AskT }) {
-  const picks = ask.picks ?? [];
-  const ready = picks.filter((p) => p.optionId === "ready").length;
-  return (
-    <div className="flex flex-col gap-1">
-      <strong>
-        {ask.signoffState === "ready"
-          ? "Everyone is Ready"
-          : ask.signoffState === "split"
-            ? "Split"
-            : "Everyone signs off"}{" "}
-        · {ready} of {ask.to.length} Ready
-      </strong>
-      <ul className="m-0 list-none p-0">
-        {ask.to.map((person) => {
-          const pick = picks.find((p) => p.by.id === person.id);
-          return (
-            <li key={person.id}>
-              {person.me ? "You" : person.name} ·{" "}
-              {pick?.optionId === "ready"
-                ? "Ready"
-                : pick?.optionId === "not_yet"
-                  ? `Not yet — ${pick.reason}`
-                  : "Waiting"}
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
-}
-
-const COUNT_WORD = [
-  "zero",
-  "one",
-  "two",
-  "three",
-  "four",
-  "five",
-  "six",
-  "seven",
-  "eight",
-  "nine",
-  "ten",
-];
-
-/** Design 72J9, "2 Shapes": the small mono tag at the right of a header or a person's row. */
-function SignoffTag({
-  tone,
-  children,
-}: {
-  tone: "ok" | "warn" | "quiet";
-  children: ReactNode;
-}) {
-  return (
-    <span
-      data-signoff-tag=""
-      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] leading-normal font-medium ${
-        tone === "ok"
-          ? "bg-[var(--oa-success-soft)] text-[var(--oa-success-fg)]"
-          : tone === "warn"
-            ? "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"
-            : "bg-[var(--oa-chrome)] text-muted-foreground"
-      }`}
-    >
-      {children}
-    </span>
-  );
-}
-
 /**
  * #3798, mock 72J9 ".av": a sign-off row's face is a 22px filled round avatar
  * with one white letter, coloured from the presence palette, stable per person.
@@ -184,63 +118,34 @@ function SignoffFace({ a }: { a: CommentAuthor }) {
   );
 }
 
-/** Design 72J9, "2 Shapes", "Everyone signs off": the header, one row per person, and a split's "Not decided" line. */
-export function SignoffRows({
-  ask,
-  reask,
-}: {
-  ask: AskT;
-  /** The asker's way out of a split: "Close and ask one person". */
-  reask?: ReactNode;
-}) {
+/**
+ * #4510: a sign-off ask stored before sign-offs were retired. Read-only: the
+ * question, a plain "Sign-off (retired)" line, and the recorded votes (who,
+ * Ready or Not yet, and the reason if any). No buttons, no inputs.
+ */
+export function RetiredSignoffRows({ ask }: { ask: AskT }) {
   const picks = ask.picks ?? [];
-  const n = ask.to.length;
-  const ready = picks.filter((p) => p.optionId === "ready").length;
-  const split = ask.signoffState === "split";
-  const word =
-    n === 1 ? "One person" : n === 2 ? "Both" : `All ${COUNT_WORD[n] ?? n}`;
-  const names = ask.to
-    .filter(
-      (person) =>
-        picks.find((p) => p.by.id === person.id)?.optionId === "not_yet",
-    )
-    .map((person) => person.name);
-  const pending = ask.to
-    .filter((person) => !picks.some((p) => p.by.id === person.id))
-    .map((person) => person.name);
-  const list = (xs: string[]) =>
-    xs.length > 1
-      ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`
-      : (xs[0] ?? "");
-  // v13's sentence when every other signer is Ready; otherwise it also names
-  // each signer who has not answered, since the split is not decided until
-  // they sign too.
-  const who =
-    pending.length === 0
-      ? `${list(names)} ${names.length > 1 ? "change" : "changes"} to Ready`
-      : `${list(names)} ${names.length > 1 ? "change" : "changes"} to Ready and ${list(pending)} ${pending.length > 1 ? "sign" : "signs"} off`;
   return (
-    <div className="flex flex-col" data-signoff="">
-      <div
-        data-signoff-head=""
-        className={`mb-[10px] flex flex-wrap items-center gap-x-[10px] gap-y-[6px] rounded-lg bg-[var(--oa-chrome)] px-[9px] py-[7px] ${TXT} text-[var(--oa-text-2)]`}
+    <div className="flex flex-col" data-signoff-retired="">
+      <p
+        data-signoff-retired-line=""
+        className={`m-0 mb-[10px] rounded-lg bg-[var(--oa-chrome)] px-[9px] py-[7px] ${TXT} text-[var(--oa-text-2)]`}
       >
-        <span className="inline-flex items-center gap-[5px]">
-          <b className="font-semibold text-foreground">{word}</b>{" "}
-          {n === 1 ? "signs off" : "sign off"}
-        </span>
-        <SignoffTag tone={split ? "warn" : "quiet"}>
-          {split ? "Split" : `${ready} of ${n}`}
-        </SignoffTag>
-      </div>
+        Sign-off (retired)
+      </p>
       <ul className="m-0 list-none p-0">
         {ask.to.map((person) => {
           const pick = picks.find((p) => p.by.id === person.id);
+          const vote =
+            pick?.optionId === "ready"
+              ? "Ready"
+              : pick?.optionId === "not_yet"
+                ? "Not yet"
+                : "No vote";
           return (
             <li
               key={person.id}
               data-signoff-row=""
-              data-signoff-me={person.me ? "" : undefined}
               className="flex items-center gap-2 border-0 border-t border-solid border-[var(--oa-divider)] py-2 text-[length:var(--oa-text-md)]"
             >
               <SignoffFace a={person} />
@@ -256,27 +161,16 @@ export function SignoffRows({
                   </small>
                 )}
               </span>
-              {pick?.optionId === "ready" ? (
-                <SignoffTag tone="ok">✓ Ready</SignoffTag>
-              ) : pick?.optionId === "not_yet" ? (
-                <SignoffTag tone="warn">Not yet</SignoffTag>
-              ) : (
-                // Every signer without a pick is still Waiting, split or not.
-                <SignoffTag tone="quiet">Waiting</SignoffTag>
-              )}
+              <span
+                data-signoff-vote=""
+                className="shrink-0 whitespace-nowrap font-[family-name:var(--oa-font-mono)] text-[11px] text-muted-foreground"
+              >
+                {vote}
+              </span>
             </li>
           );
         })}
       </ul>
-      {split && names.length > 0 && (
-        <div
-          data-signoff-undecided=""
-          className={`mt-[10px] flex flex-wrap items-center gap-2 ${TXT} text-[var(--oa-text-2)]`}
-        >
-          <span>Not decided. It's decided when {who}.</span>
-          {reask}
-        </div>
-      )}
     </div>
   );
 }
@@ -453,6 +347,16 @@ function ownAgentLabel(a: {
   if (/\bclaude\b/i.test(name)) return "Claude";
   // The header's neutral name is "Agent"; the line reads "Your agent".
   return !name || /^agent$/i.test(name) ? "agent" : name;
+}
+
+// The receipt names the session or role that asked, even for your own agent.
+function deliveryAgentName(author: CommentAuthor): string {
+  if (author.kind !== "agent") return "";
+  const name = author.name.trim();
+  if (author.me && (!name || /^agent$/i.test(name))) {
+    return `Your ${ownAgentLabel(author)}`;
+  }
+  return name;
 }
 
 function busyDuration(
@@ -1295,91 +1199,66 @@ function DecidedTag({ by }: { by: string }) {
   );
 }
 
-function ReaskSplit({
+/** #4401: 2-step inline withdraw control for asks.tsx (Comments drawer). */
+function WithdrawAskControl({
   artifactId,
-  thread,
-  comment,
-  inline = false,
+  threadId,
+  commentId,
 }: {
   artifactId: string;
-  thread: string;
-  comment: string;
-  inline?: boolean;
+  threadId: string;
+  commentId: string;
 }) {
-  const reask = useReaskSplit(artifactId);
-  const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [decider, setDecider] = useState("");
-  const candidates = useMentionCandidates(
-    artifactId,
-    search,
-    open,
-    thread,
-    comment,
-  );
-  if (!open)
-    return inline ? (
+  const [confirming, setConfirming] = useState(false);
+  const withdraw = useWithdrawAsk(artifactId);
+  const errCtx = useCommentErrorCtx();
+
+  if (withdraw.isPending) {
+    return (
+      <span className="text-[12px] text-muted-foreground">Withdrawing…</span>
+    );
+  }
+  if (withdraw.isError) {
+    return (
+      <span role="alert" className="text-[12px] text-destructive">
+        {answerError(withdraw.error, errCtx)}
+      </span>
+    );
+  }
+  if (!confirming) {
+    return (
       <button
         type="button"
-        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[length:var(--oa-text-sm)] text-[var(--oa-accent-fg)] underline"
-        onClick={() => setOpen(true)}
+        data-withdraw-ask=""
+        onClick={() => setConfirming(true)}
+        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] text-muted-foreground underline underline-offset-2 hover:text-destructive"
       >
-        Close and ask one person
+        Withdraw ask
       </button>
-    ) : (
-      <Button size="xs" variant="link" onClick={() => setOpen(true)}>
-        Close and ask one person
-      </Button>
     );
+  }
   return (
-    <form
-      className={inline ? "grid w-full gap-1" : "grid gap-1"}
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (decider) reask.mutate({ thread, comment, decider });
-      }}
-    >
-      <label>
-        Who should decide?
-        <input
-          className="block rounded border p-1"
-          placeholder="Search by name"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setDecider("");
-          }}
-        />
-      </label>
-      <select
-        aria-label="New decider"
-        value={decider}
-        onChange={(e) => setDecider(e.target.value)}
+    <span className="inline-flex items-center gap-1.5 text-[12px]">
+      <span className="text-muted-foreground">Withdraw ask?</span>
+      <button
+        type="button"
+        data-withdraw-confirm=""
+        onClick={() =>
+          withdraw.mutate({ thread: threadId, comment: commentId })
+        }
+        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] font-medium text-destructive underline underline-offset-2"
       >
-        <option value="">Choose an editor</option>
-        {candidates.items
-          .filter((p) => p.id)
-          .map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-      </select>
-      <div>
-        <Button size="xs" type="submit" disabled={!decider || reask.isPending}>
-          Close and re-ask
-        </Button>
-        <Button
-          size="xs"
-          variant="link"
-          type="button"
-          onClick={() => setOpen(false)}
-        >
-          Cancel
-        </Button>
-      </div>
-      {reask.isError && <p role="alert">{answerError(reask.error)}</p>}
-    </form>
+        Withdraw
+      </button>
+      <button
+        type="button"
+        data-withdraw-cancel=""
+        onClick={() => setConfirming(false)}
+        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] text-muted-foreground underline underline-offset-2"
+      >
+        Cancel
+      </button>
+    </span>
   );
 }
 
@@ -1440,6 +1319,7 @@ export function AskBlock({
   const [err, setErr] = useState<unknown>(null);
   const [open, setOpen] = useState(false);
   const [changing, setChanging] = useState(false);
+  const undo = useAskUndo(ask, thread.id, c.id, answer, changing);
   const [showUnpicked, setShowUnpicked] = useState(false);
   // the own-words box under "Something else".
   const [ownOpen, setOwnOpen] = useState(false);
@@ -1457,16 +1337,23 @@ export function AskBlock({
   const rollbackPickedRef = useRef<string | undefined>(undefined);
   const [refocus, setRefocus] = useState<string | null>(null);
   // Once the failed pick is rolled back and its option is enabled again.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `picked` changes when the rollback lands
   useEffect(() => {
     if (!refocus || answer.isPending) return;
     const el = opts.current?.querySelector<HTMLButtonElement>(
       `[data-option="${CSS.escape(refocus)}"]`,
     );
-    if (!el || el.disabled) return;
+    if (!el || el.disabled) {
+      if (!undo.enabled || !picked) return;
+      opts.current
+        ?.closest("[data-ask]")
+        ?.querySelector<HTMLButtonElement>("[data-change-answer]")
+        ?.focus({ preventScroll: true });
+      setRefocus(null);
+      return;
+    }
     el.focus({ preventScroll: true });
     setRefocus(null);
-  }, [refocus, answer.isPending, picked]);
+  }, [refocus, answer.isPending, picked, undo.enabled]);
   // A later answer, even one made elsewhere, ends the old failure and the Change mode.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `picked` is the trigger.
   useEffect(() => {
@@ -1488,6 +1375,21 @@ export function AskBlock({
     setChanging(false);
     setShowUnpicked(false);
   }, [picked]);
+  // #4335: an open always-on memory proposal measures against the live Global
+  // Always-on budget (the Memory root's folder detail), not the chars stored
+  // when the card was made.
+  const qcAsk = useQueryClient();
+  const memoryLive = useLiveAlwaysOnBudget(
+    artifactId,
+    Boolean(
+      memoryEnabled &&
+        ask?.memoryProposal &&
+        isAlwaysOnMemoryAsk(ask) &&
+        !ask.closed &&
+        !ask.withdrawn &&
+        !ask.replacedBy,
+    ),
+  );
   if (!ask) return null;
   // #2511: a withdrawn card (or one a newer card replaced) has no buttons and takes no picks.
   if (ask.withdrawn || ask.replacedBy) {
@@ -1561,152 +1463,7 @@ export function AskBlock({
           <Markdown body={ask.question} />
         </div>
         {body && <AskContext c={c} body={body} />}
-        {askCardsV2 ? (
-          ask.signoffState === "ready" ? (
-            <SignoffSummary ask={ask} />
-          ) : (
-            <SignoffRows
-              ask={ask}
-              reask={
-                ask.canReask && (
-                  <ReaskSplit
-                    inline
-                    artifactId={artifactId}
-                    thread={thread.id}
-                    comment={c.id}
-                  />
-                )
-              }
-            />
-          )
-        ) : (
-          <>
-            <SignoffSummary ask={ask} />
-            {ask.canReask && (
-              <ReaskSplit
-                artifactId={artifactId}
-                thread={thread.id}
-                comment={c.id}
-              />
-            )}
-          </>
-        )}
-        {ask.canSignOff && (
-          <div
-            className={
-              askCardsV2 ? "mt-0.5 flex flex-col gap-2" : "flex flex-col gap-2"
-            }
-            {...(askCardsV2 ? { "data-signoff-actions": "" } : {})}
-          >
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                disabled={myPickOf(ask)?.optionId === "ready"}
-                onClick={() => {
-                  setErr(null);
-                  onAnswerError?.(null);
-                  setOwnOpen(false);
-                  const seq = ++mutSeqRef.current;
-                  answer.mutate(
-                    { thread: thread.id, comment: c.id, optionId: "ready" },
-                    {
-                      onError: (e) => {
-                        if (seq !== mutSeqRef.current) return;
-                        setErr(e);
-                      },
-                    },
-                  );
-                }}
-              >
-                Ready
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  setOwnText(myPickOf(ask)?.reason ?? "");
-                  setOwnOpen(true);
-                }}
-              >
-                Not yet
-              </Button>
-            </div>
-            {ownOpen && (
-              <form
-                className="flex flex-col gap-1"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const reason = ownText.trim();
-                  if (!reason) return;
-                  setErr(null);
-                  onAnswerError?.(null);
-                  setOwnOpen(false);
-                  const seq = ++mutSeqRef.current;
-                  answer.mutate(
-                    {
-                      thread: thread.id,
-                      comment: c.id,
-                      optionId: "not_yet",
-                      reason,
-                    },
-                    {
-                      onError: (e) => {
-                        if (seq !== mutSeqRef.current) return;
-                        setOwnOpen(true);
-                        setErr(e);
-                      },
-                      onSuccess: () => {
-                        if (seq !== mutSeqRef.current) return;
-                        setOwnOpen(false);
-                      },
-                    },
-                  );
-                }}
-              >
-                <label>
-                  What needs to change?
-                  <input
-                    className="block w-full rounded border p-1"
-                    maxLength={280}
-                    required
-                    value={ownText}
-                    onChange={(e) => setOwnText(e.target.value)}
-                  />
-                </label>
-                <div className="flex gap-2">
-                  <Button size="xs" type="submit" disabled={!ownText.trim()}>
-                    Send reason
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="link"
-                    type="button"
-                    onClick={() => setOwnOpen(false)}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              </form>
-            )}
-          </div>
-        )}
-        {err != null && <p role="alert">{answerError(err, errCtx)}</p>}
-        {askCardsV2 ? (
-          ask.signoffState !== "split" && (
-            <p
-              data-signoff-footnote=""
-              className={`m-0 mt-0.5 text-[13px] ${MUTED}`}
-            >
-              {ask.signoffAction
-                ? `Signing off is a record. It doesn't ${ask.signoffAction}.`
-                : "Sign-off records readiness. Actions need a separate ask."}
-            </p>
-          )
-        ) : (
-          <small>
-            Sign-off records readiness. Actions need a separate ask.
-          </small>
-        )}
+        <RetiredSignoffRows ask={ask} />
       </section>
     );
   if (memoryEnabled && isAlwaysOnMemoryAsk(ask) && ask.memoryProposal) {
@@ -1728,6 +1485,9 @@ export function AskBlock({
     return (
       <MemoryAlwaysOnAskCard
         agentName={c.author.name}
+        author={guest ? undefined : c.author}
+        from={from}
+        boxed={boxed}
         when={relativeTime(c.createdAt) || "just now"}
         decidedWhen={ask.answer ? clockTime(ask.answer.at) : undefined}
         question={ask.question}
@@ -1735,6 +1495,9 @@ export function AskBlock({
         ruleChars={proposal.ruleChars}
         currentAlwaysOnChars={proposal.currentAlwaysOnChars}
         maxAlwaysOnChars={proposal.maxAlwaysOnChars}
+        liveAlwaysOnChars={memoryLive.live?.currentAlwaysOnChars}
+        liveMaxAlwaysOnChars={memoryLive.live?.maxAlwaysOnChars}
+        scope={memoryLive.scope}
         initialPick={initialPick}
         disabled={!canAnswerProposal}
         sending={answer.isPending || isSendingAnswer(ask.answer)}
@@ -1751,10 +1514,16 @@ export function AskBlock({
               thread: thread.id,
               comment: c.id,
               optionId,
+              waitForServer: undo.enabled,
             });
           } catch (e) {
             throw new Error(answerError(e, errCtxRef.current));
           }
+          // #4335: a decision changes Global Always-on memory; refetch the
+          // live budget so every other open proposal card recomputes now.
+          void memoryLive.invalidate();
+          // #4383: the Memory rail badge reads the sealed folder detail.
+          void qcAsk.invalidateQueries({ queryKey: fk.all });
         }}
       />
     );
@@ -1765,7 +1534,8 @@ export function AskBlock({
   const asked = ask.to.filter(
     (a) => a.kind === "agent" && a.linked !== undefined,
   );
-  const canAnswer = mine && !ask.closed;
+  const canAnswer =
+    mine && !ask.closed && !(undo.enabled && undo.immediate && ask.answer);
   // "Something else", always drawn last; an agent's own "Other" stays a normal option.
   const ownId = OWN_ID;
   // #3796 (mock 72J9, "Only the decider gets them"): only the decider is
@@ -1780,7 +1550,12 @@ export function AskBlock({
       (!ask.decider || !!ask.decider.me));
   // Never on a risky ask, and not once an option is the decision (Change
   // reopens the options, and the row with them).
-  const offerOwn = isDecider && !isRiskyAsk(ask) && (!ask.answer || changing);
+  const offerOwn =
+    isDecider &&
+    !isRiskyAsk(ask) &&
+    (!ask.answer || changing) &&
+    !undo.busy &&
+    !(undo.enabled && undo.immediate);
   const options =
     offerOwn ||
     textOf(ask.answer) !== undefined ||
@@ -1869,6 +1644,7 @@ export function AskBlock({
   const letters = showLetters(ask.options);
   // the decider's own words are the decision: one green card, the options folded.
   const ownDecided =
+    !undo.selected &&
     !!ask.answer &&
     optionIdOf(ask.answer) === ownId &&
     !!answerWords &&
@@ -1926,21 +1702,30 @@ export function AskBlock({
       // Back to unanswered: focus returns to the option.
       setRefocus(optionId);
     };
-    answer.mutate(v, {
-      onError: failed,
-      onSuccess: () => {
-        if (seq !== mutSeqRef.current) return;
-        setChanging(false);
-        setShowUnpicked(false);
-      },
-    });
+    undo.choose(
+      optionId,
+      () =>
+        answer.mutate(
+          { ...v, waitForServer: undo.enabled, keepalive: undo.enabled },
+          {
+            onError: failed,
+            onSuccess: () => {
+              if (seq !== mutSeqRef.current) return;
+              setChanging(false);
+              setShowUnpicked(false);
+            },
+          },
+        ),
+      () => setRefocus(priorPicked ?? optionId),
+    );
   };
-  const sendingPick = isSendingAsk(ask) || answer.isPending;
+  const sendingPick = isSendingAsk(ask) || answer.isPending || undo.busy;
   const locked = !!pickedOpt && !changing;
   // Amber while it waits for this reader, as asksForMe counts it: a weigh-in
   // waits no longer once the decider has answered (#2503 review).
-  const waiting = canAnswer && needsMe(ask);
+  const waiting = canAnswer && needsMe(ask) && !undo.busy;
   const picturedDecision =
+    !undo.selected &&
     decisionOpt &&
     !ownDecided &&
     !changing &&
@@ -1989,6 +1774,20 @@ export function AskBlock({
         I'll decide this
       </button>
     ) : null;
+  const canWithdraw =
+    c.author.me &&
+    !ask.closed &&
+    !ask.withdrawn &&
+    !ask.replacedBy &&
+    !ask.answer &&
+    !ask.memoryProposal;
+  const withdrawControl = canWithdraw ? (
+    <WithdrawAskControl
+      artifactId={artifactId}
+      threadId={thread.id}
+      commentId={c.id}
+    />
+  ) : null;
   const v2TallyNote =
     v2Bars && !decidedCard ? (
       <span data-ask-tally="" className="text-[13px] text-[var(--oa-text-2)]">
@@ -2004,6 +1803,7 @@ export function AskBlock({
       (changing && !!(myPick || ask.answer)) ||
       passInFoot ||
       !!takeBackControl ||
+      !!withdrawControl ||
       !!v2TallyNote);
   const allWeighersPicked =
     weighers.length > 0 &&
@@ -2015,12 +1815,7 @@ export function AskBlock({
     !risky &&
     (ask.to.filter((p) => p.kind !== "agent").length > 1 ||
       (!!decider && people > 0));
-  const askerAgentName =
-    c.author.kind === "agent"
-      ? c.author.me
-        ? `Your ${ownAgentLabel(c.author)}`
-        : (c.author.name ?? "").trim()
-      : "";
+  const askerAgentName = deliveryAgentName(c.author);
   const ownBox =
     ownDecided && ask.answer ? (
       <div
@@ -2070,14 +1865,17 @@ export function AskBlock({
       decided
     />
   ) : null;
+  const undoFooter = askCardsV2 && undo.enabled;
+  const editingAddendum = addendum && addendum.at === ask.answer?.at;
   const addBlock =
+    !(undo.enabled && undo.immediate) &&
     ask.canAddToAnswer &&
     ask.answer &&
     locked &&
     remaining > 0 &&
-    (addendum && addendum.at === ask.answer.at ? (
+    (editingAddendum ? (
       <form
-        className="flex flex-col gap-1"
+        className={undoFooter ? "ask-undo-editor" : "flex flex-col gap-1"}
         onSubmit={(e) => {
           e.preventDefault();
           const trimmed = addendum.text.trim();
@@ -2112,6 +1910,7 @@ export function AskBlock({
           // biome-ignore lint/a11y/noAutofocus: the decider opened the field
           autoFocus
           aria-label="Add to your answer"
+          placeholder={undoFooter ? "Add context" : undefined}
           rows={3}
           className={`w-full rounded-md border border-border bg-background px-2 py-1 ${TXT}`}
           maxLength={remaining}
@@ -2119,17 +1918,17 @@ export function AskBlock({
           disabled={answer.isPending}
           onChange={(e) => setAddendum({ ...addendum, text: e.target.value })}
         />
-        <div className="flex gap-2">
+        <div className={undoFooter ? "ask-undo-actions" : "flex gap-2"}>
           <Button
             size="xs"
             type="submit"
             disabled={!addendum.text.trim() || answer.isPending}
           >
-            Add to my answer
+            {undoFooter ? "Send" : "Add to my answer"}
           </Button>
           <Button
             size="xs"
-            variant="link"
+            variant={undoFooter ? "outline" : "link"}
             type="button"
             disabled={answer.isPending}
             onClick={() => setAddendum(null)}
@@ -2153,6 +1952,44 @@ export function AskBlock({
         Add to your answer
       </Button>
     ));
+  const change = canAnswer && locked && (!weighing || !ask.answer) && (
+    <Button
+      size="xs"
+      variant="link"
+      className={
+        weighing && !undoFooter
+          ? "h-auto p-0 text-[length:inherit] font-normal text-[var(--oa-accent-fg)] underline"
+          : "h-auto w-fit p-0 text-[13px] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
+      }
+      data-change-answer=""
+      onClick={() => setChanging(true)}
+    >
+      Change
+    </Button>
+  );
+  // Keep the action row when the timed bar disappears. A vote has only Change.
+  const add = inFoot && addBlock;
+  const actions = !undoFooter ? (
+    <>
+      {change}
+      {add}
+    </>
+  ) : (
+    (change || add) && (
+      <div className="ask-undo-actions">
+        {change}
+        {change && add && (
+          <span
+            aria-hidden="true"
+            className="dot text-[var(--oa-border-strong)]"
+          >
+            ·
+          </span>
+        )}
+        {add}
+      </div>
+    )
+  );
   // #3804: in an ask with pictures, every option is a box (the mock's "po" row).
   const optBox = !ask.confirm && !risky && ask.options.some((o) => o.picture);
   // The "Not picked" line names the asked options; the own-words row is an affordance, not one of them.
@@ -2418,13 +2255,16 @@ export function AskBlock({
                     : undefined;
                 const whyId = why ? `${qid}-why` : undefined;
                 const sel = picked === o.id;
-                const isSelected = askCardsV2
-                  ? isOwn
-                    ? ownOpen
-                    : locked && sel
-                  : sel;
+                const isSelected = undo.selected
+                  ? undo.selected === o.id
+                  : askCardsV2
+                    ? isOwn
+                      ? ownOpen
+                      : locked && sel
+                    : sel;
                 // The decision keeps full strength in green; only unpicked options fade.
-                const isDecision = optionIdOf(ask.answer) === o.id;
+                const isDecision =
+                  !undo.selected && optionIdOf(ask.answer) === o.id;
                 // The pick's tag already says who decided: no "weighed in" beside it,
                 // in the faces and names (OptionWeighIns) or in OptionViews.
                 const isOwnDecisionPick = (
@@ -2453,11 +2293,13 @@ export function AskBlock({
                   if (askCardsV2) setOwnOpen(false);
                   submitOption(o.id);
                 };
-                const optionDisabled = askCardsV2
-                  ? !canAnswer || locked
-                  : !canAnswer ||
-                    // Own words can be sent again once Change reopens the options.
-                    (isOwn ? locked : sel || (locked && !sel));
+                const optionDisabled =
+                  undo.busy ||
+                  (askCardsV2
+                    ? !canAnswer || locked
+                    : !canAnswer ||
+                      // Own words can be sent again once Change reopens the options.
+                      (isOwn ? locked : sel || (locked && !sel)));
 
                 // #3800 (behind comments.ask_cards_v2): 4+ people ask renders bar rows
                 // with faces under each bar, replacing full option buttons.
@@ -2494,6 +2336,7 @@ export function AskBlock({
                             </span>
                           ) : (
                             !risky &&
+                            !undo.selected &&
                             ask.answer &&
                             optionIdOf(ask.answer) === o.id && (
                               <DecidedTag by={actor(ask.answer.by, "You")} />
@@ -2512,7 +2355,7 @@ export function AskBlock({
                           {optViews.length}
                         </span>
                       </span>
-                      {o.detail && !decidedCard && (
+                      {o.detail && (!decidedCard || undo.canUnsend) && (
                         <span
                           className={`mt-0.5 block text-[13px] font-normal ${MUTED}`}
                         >
@@ -2793,6 +2636,7 @@ export function AskBlock({
                               </span>
                             ) : (
                               !risky &&
+                              !undo.selected &&
                               ask.answer &&
                               optionIdOf(ask.answer) === o.id && (
                                 <DecidedTag by={actor(ask.answer.by, "You")} />
@@ -2810,7 +2654,7 @@ export function AskBlock({
                               </span>
                             )}
                           </span>
-                          {o.detail && !decidedCard && (
+                          {o.detail && (!decidedCard || undo.canUnsend) && (
                             <span
                               className={`block font-normal ${MUTED} ${optBox ? "text-[13.5px]" : askCardsV2 ? "mt-px text-[13px]" : ""}`}
                             >
@@ -2901,6 +2745,7 @@ export function AskBlock({
           </Fold>
           {teamOwn && ownBox}
           {teamOwn && ownWeighIns}
+          {undo.footer}
           {picturedDecision && (
             <p
               data-ask-not-picked=""
@@ -2919,7 +2764,7 @@ export function AskBlock({
               )}
             </p>
           )}
-          {hasV2OpenFoot && (
+          {!undo.busy && hasV2OpenFoot && (
             <div
               data-ask-foot=""
               className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--oa-text-2)]"
@@ -2949,31 +2794,37 @@ export function AskBlock({
                 />
               )}
               {takeBackControl}
+              {withdrawControl}
               {v2TallyNote}
             </div>
           )}
           {askCardsV2 &&
+            !undo.busy &&
             !hasV2OpenFoot &&
             !showV2WeighedFoot &&
-            (takeBackControl || v2TallyNote) && (
+            (takeBackControl || withdrawControl || v2TallyNote) && (
               <div
                 data-ask-foot=""
                 className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--oa-text-2)]"
               >
                 {v2TallyNote}
                 {takeBackControl}
+                {withdrawControl}
               </div>
             )}
-          {decidedCard && ask.answer && !risky && (
+          {!undo.busy && decidedCard && ask.answer && !risky && (
             <div className="mt-1 flex flex-col gap-1.5">
-              {addendum && addendum.at === ask.answer.at ? (
+              {editingAddendum && !undoFooter ? (
                 addBlock
               ) : (
                 <div
                   data-ask-decided-links=""
                   className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-[var(--oa-text-2)]"
                 >
-                  <span data-ask-decided-foot="">
+                  <span
+                    data-ask-decided-foot=""
+                    className="[overflow-wrap:anywhere]"
+                  >
                     Decided {clockTime(ask.answer.at)}.
                     {ask.answerDelivery?.state === "delivered" && askerAgentName
                       ? ownDecided
@@ -2981,22 +2832,18 @@ export function AskBlock({
                         : ` ${askerAgentName} was told.`
                       : ""}
                   </span>
-                  {inFoot && canAnswer && locked && !weighing && (
-                    <Button
-                      size="xs"
-                      variant="link"
-                      className="h-auto w-fit p-0 text-[13px] font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
-                      onClick={() => setChanging(true)}
-                    >
-                      Change
-                    </Button>
+                  {undo.canUnsend && askerAgentName && !ask.answerDelivery && (
+                    <span className="basis-full text-muted-foreground">
+                      Waiting for delivery confirmation.
+                    </span>
                   )}
-                  {inFoot && addBlock}
+                  {editingAddendum ? addBlock : actions}
                 </div>
               )}
             </div>
           )}
-          {ask.canPass &&
+          {!undo.busy &&
+            ask.canPass &&
             !risky &&
             !passInFoot &&
             !(askCardsV2 && ownDecided) && (
@@ -3008,7 +2855,8 @@ export function AskBlock({
                 ask={ask}
               />
             )}
-          {weighing &&
+          {!undo.busy &&
+            weighing &&
             myPick &&
             (!askCardsV2 || (!ask.answer && !changing)) &&
             (askCardsV2 ? (
@@ -3022,17 +2870,9 @@ export function AskBlock({
                     ? " As a guest you weigh in; you don't decide."
                     : ""}
                 </span>
-                {canAnswer && locked && (
-                  <Button
-                    size="xs"
-                    variant="link"
-                    className="h-auto p-0 text-[length:inherit] font-normal text-[var(--oa-accent-fg)] underline"
-                    onClick={() => setChanging(true)}
-                  >
-                    Change
-                  </Button>
-                )}
+                {actions}
                 {takeBackControl}
+                {withdrawControl}
                 {v2TallyNote}
               </div>
             ) : (
@@ -3045,6 +2885,7 @@ export function AskBlock({
                       size="xs"
                       variant="link"
                       className="h-auto p-0"
+                      data-change-answer=""
                       onClick={() => setChanging(true)}
                     >
                       Change
@@ -3053,7 +2894,7 @@ export function AskBlock({
                 )}
               </p>
             ))}
-          {!weighing && ask.answer && pickedOpt && (
+          {!undo.busy && !weighing && ask.answer && pickedOpt && (
             <>
               {picturedDecision && canAnswer && locked ? (
                 <Button
@@ -3061,6 +2902,7 @@ export function AskBlock({
                   size="sm"
                   data-ask-answer=""
                   className="h-auto self-start rounded-lg px-3 py-1.5 text-[13.5px] font-medium"
+                  data-change-answer=""
                   onClick={() => setChanging(true)}
                 >
                   Change my answer
@@ -3086,6 +2928,7 @@ export function AskBlock({
                             ? "h-auto p-0 font-normal text-[var(--oa-accent-fg)] underline hover:opacity-80"
                             : "h-auto p-0"
                         }
+                        data-change-answer=""
                         onClick={() => setChanging(true)}
                       >
                         Change
@@ -3105,7 +2948,7 @@ export function AskBlock({
               )}
             </>
           )}
-          {!inFoot && addBlock}
+          {!undo.busy && !inFoot && addBlock}
           {asked.length > 0 && (
             <p
               data-ask-to=""

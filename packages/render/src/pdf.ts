@@ -26,13 +26,24 @@ export async function extractText(doc: PDFDocumentProxy): Promise<string> {
   const n = Math.min(doc.numPages, TEXT_PAGES);
   for (let i = 1; i <= n && bytes < LIMITS.extractedTextBytes; i++) {
     const page = await doc.getPage(i);
-    const content = await page.getTextContent();
+    // PDF.js getTextContent uses async stream iteration, which is absent
+    // in some WebKit versions (mozilla/pdf.js#21924). Read the same chunks
+    // with getReader, as the text layer already does.
+    const reader = page.streamTextContent().getReader();
     let s = "";
-    for (const item of content.items)
-      if ("str" in item) s += item.str + (item.hasEOL ? "\n" : "");
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        for (const item of value.items)
+          if ("str" in item) s += item.str + (item.hasEOL ? "\n" : "");
+      }
+    } finally {
+      reader.releaseLock();
+      page.cleanup();
+    }
     parts.push(s);
     bytes += s.length;
-    page.cleanup();
   }
   return truncateUtf8(parts.join("\n\n"), LIMITS.extractedTextBytes);
 }

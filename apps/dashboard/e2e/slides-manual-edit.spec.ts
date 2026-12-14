@@ -103,6 +103,9 @@ async function wireSlidesMock(
     html?: string;
     manifest?: typeof SAMPLE_MANIFEST;
     persistAcrossReload?: boolean;
+    /** #4232 Slice 3: serve comment threads (and take posts / status changes) in-page. */
+    threads?: unknown[];
+    access?: "owner" | "commenter";
   },
 ) {
   const initialHtml = opts.html ?? SAMPLE_DECK_HTML;
@@ -115,7 +118,16 @@ async function wireSlidesMock(
   });
 
   await page.addInitScript(
-    ({ id, manualEdit, manifest, html, theme, persistAcrossReload }) => {
+    ({
+      id,
+      manualEdit,
+      manifest,
+      html,
+      theme,
+      persistAcrossReload,
+      threads,
+      access,
+    }) => {
       if (theme) {
         localStorage.setItem("oa.theme", theme);
       }
@@ -175,6 +187,9 @@ async function wireSlidesMock(
           // ignore
         }
       };
+      const commentThreads = threads as Array<Record<string, unknown>> | null;
+      const canEdit = access !== "commenter";
+      let meId = "u1";
       const realFetch = window.fetch.bind(window);
       window.fetch = async (input, init) => {
         const req = new Request(input, init);
@@ -184,6 +199,7 @@ async function wireSlidesMock(
         if (req.method === "GET" && p === "/api/v1/me") {
           const orig = await realFetch(input, init);
           const data = (await orig.json()) as Record<string, unknown>;
+          meId = (data.user as { id?: string } | undefined)?.id ?? meId;
           const flags = ((data.flags as Record<string, boolean>) ??
             {}) as Record<string, boolean>;
           return new Response(
@@ -210,15 +226,16 @@ async function wireSlidesMock(
               format: "slides",
               currentVersion,
               comments: true,
+              ...(canEdit ? {} : { access: "viewer", shareRole: "commenter" }),
               can: {
-                edit: true,
-                delete: true,
-                share: true,
-                setVisibility: true,
-                transfer: true,
-                move: true,
+                edit: canEdit,
+                delete: canEdit,
+                share: canEdit,
+                setVisibility: canEdit,
+                transfer: canEdit,
+                move: canEdit,
                 comment: true,
-                dataWrite: true,
+                dataWrite: canEdit,
               },
             }),
             { status: 200, headers: { "content-type": "application/json" } },
@@ -354,6 +371,61 @@ async function wireSlidesMock(
           );
         }
 
+        const json = (body: unknown, status = 200, headers = {}) =>
+          new Response(JSON.stringify(body), {
+            status,
+            headers: { "content-type": "application/json", ...headers },
+          });
+        if (commentThreads && p === `/api/v1/artifacts/${id}/comments`) {
+          if (req.method === "GET") {
+            return json({
+              threads: commentThreads,
+              open: commentThreads.filter((t) => t.status === "open").length,
+              truncated: false,
+            });
+          }
+          if (req.method === "POST") {
+            const body = JSON.parse(await req.text()) as {
+              body: string;
+              anchor: unknown;
+            };
+            const t = {
+              id: `thr-e2e-${commentThreads.length + 1}`,
+              anchor: body.anchor,
+              version: currentVersion,
+              status: "open",
+              resolvedBy: null,
+              resolvedAt: null,
+              createdAt: new Date().toISOString(),
+              comments: [
+                {
+                  id: `cmt-e2e-${commentThreads.length + 1}`,
+                  body: body.body,
+                  author: { kind: "user", id: meId, name: "Leo", me: true },
+                  createdAt: new Date().toISOString(),
+                  editedAt: null,
+                  typed: true,
+                  can: { edit: true, delete: true },
+                },
+              ],
+            };
+            commentThreads.push(t);
+            return json(t, 201);
+          }
+        }
+        const threadMatch = p.match(
+          new RegExp(`^/api/v1/artifacts/${id}/comments/([^/]+)$`),
+        );
+        if (commentThreads && threadMatch && req.method === "PATCH") {
+          const { status } = JSON.parse(await req.text()) as {
+            status: string;
+          };
+          const t = commentThreads.find((x) => x.id === threadMatch[1]);
+          if (!t) return json({}, 404);
+          t.status = status;
+          return json(t, 200, { "X-OA-Status-Changed": "1" });
+        }
+
         return realFetch(input, init);
       };
     },
@@ -364,6 +436,8 @@ async function wireSlidesMock(
       html: initialHtml,
       theme: opts.theme ?? null,
       persistAcrossReload: Boolean(opts.persistAcrossReload),
+      threads: opts.threads ?? null,
+      access: opts.access ?? "owner",
     },
   );
 }
@@ -2157,4 +2231,168 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
       await deckPage.close();
     }
   });
+});
+
+// #4232 Slice 3: Suggesting mode + Comments & Suggestions rail parity.
+const SHOTS_DIR = process.env.OA_SHOTS_DIR;
+
+function slideSuggestionThread() {
+  return {
+    id: "thr-sug-1",
+    anchor: {
+      kind: "note",
+      suggestionId: "ss-0a1b2c3d",
+      slideId: "cover",
+      elementId: "cover-el-1",
+      slideEdit: {
+        op: "text",
+        label: "Title box",
+        before: "The Invisible Architecture of Color.",
+        after: "Architecture of Color, Made Visible.",
+      },
+    },
+    version: 2,
+    status: "open",
+    resolvedBy: null,
+    resolvedAt: null,
+    createdAt: "2026-12-10T01:00:00.000Z",
+    comments: [
+      {
+        id: "cmt-sug-1",
+        body: 'Suggested edit on Slide 1 · Title box: replace "The Invisible Architecture of Color." with "Architecture of Color, Made Visible."',
+        author: { kind: "user", id: "u-design", name: "Design", me: false },
+        createdAt: "2026-12-10T01:00:00.000Z",
+        editedAt: null,
+        typed: true,
+        can: { edit: false, delete: false },
+      },
+    ],
+  };
+}
+
+async function noOverflow(page: Page) {
+  const overflow = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(0);
+}
+
+async function openSlidesRail(page: Page) {
+  const btn = page.getByRole("button", { name: /^Comments/ }).first();
+  await btn.click();
+}
+
+test.describe("Slides Suggesting mode E2E (#4232 slice 3)", () => {
+  for (const theme of ["light", "dark"] as const) {
+    test(`1280px (${theme}): owner sees the slide suggestion card, Accept saves it, and 0px overflow`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await wireSlidesMock(page, {
+        manualEdit: true,
+        theme,
+        threads: [slideSuggestionThread()],
+      });
+      await page.goto(`/a/${DECK_ID}`);
+      await expect(page.locator("[data-slides-visual-canvas]")).toBeVisible();
+
+      await page.getByRole("button", { name: "Slide mode: Editing" }).click();
+      await page.locator("[data-mode-pick='suggesting']").click();
+      await expect(
+        page.locator("[data-slides-visual-canvas][data-slides-suggesting]"),
+      ).toBeVisible();
+      // Pending suggestions read inline in Suggesting mode (Docs parity).
+      await expect(page.locator("[data-slides-visual-canvas]")).toContainText(
+        "Architecture of Color, Made Visible.",
+      );
+
+      await openSlidesRail(page);
+      const card = page.locator("[data-slide-suggestion='text']");
+      await expect(card).toBeVisible();
+      await expect(card).toContainText("Slide 1 · Title box:");
+      await expect(card.locator(".oa-sug-del")).toHaveText(
+        "The Invisible Architecture of Color.",
+      );
+      await expect(card.locator(".oa-sug-ins")).toHaveText(
+        "Architecture of Color, Made Visible.",
+      );
+      await page
+        .locator('[data-canvas-el-label="Title box"]')
+        .click({ position: { x: 8, y: 8 } });
+      await noOverflow(page);
+      if (SHOTS_DIR) {
+        await page.screenshot({
+          path: `${SHOTS_DIR}/s3-owner-1280-${theme}.png`,
+        });
+      }
+
+      await card.getByRole("button", { name: "Accept" }).click();
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () =>
+              (
+                window as unknown as {
+                  __oaSlidesState?: { html: string };
+                }
+              ).__oaSlidesState?.html ?? "",
+          ),
+        )
+        .toContain("Architecture of Color, Made Visible.");
+    });
+
+    test(`390px (${theme}): commenter suggests from the green canvas, Color and Delete only, and 0px overflow`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await wireSlidesMock(page, {
+        manualEdit: true,
+        theme,
+        access: "commenter",
+        threads: [slideSuggestionThread()],
+      });
+      await page.goto(`/a/${DECK_ID}`);
+      await expect(
+        page.getByRole("button", { name: "Slide mode: Suggesting" }),
+      ).toBeVisible();
+      const canvas = page.locator(
+        "[data-slides-visual-canvas][data-slides-suggesting]",
+      );
+      await expect(canvas).toBeVisible();
+      await expect(page.locator("[data-slides-cycle-color]")).toBeVisible();
+      await expect(page.locator("[data-slides-delete-el]")).toBeVisible();
+      await expect(page.locator("[data-slides-add-text]")).toHaveCount(0);
+      await expect(page.locator("[data-slides-notes-toggle]")).toHaveCount(0);
+
+      const subtitle = page.locator('[data-canvas-el-label="Subtitle"]');
+      await subtitle.click({ position: { x: 6, y: 6 } });
+      await expect(subtitle).toHaveAttribute("data-selected", "true");
+      const border = await subtitle.evaluate(
+        (el) => getComputedStyle(el).borderTopColor,
+      );
+      expect(border).toBe("rgb(91, 199, 127)");
+      await noOverflow(page);
+      if (SHOTS_DIR) {
+        await page.screenshot({
+          path: `${SHOTS_DIR}/s3-commenter-390-${theme}.png`,
+        });
+      }
+
+      await page.locator("[data-slides-cycle-color]").click();
+      await openSlidesRail(page);
+      const own = page.locator("[data-slide-suggestion='color']");
+      await expect(own).toBeVisible();
+      await expect(own).toContainText("Change color");
+      await expect(own.locator("[data-withdraw]")).toBeVisible();
+      await expect(own.locator("[data-accept]")).toHaveCount(0);
+      await noOverflow(page);
+      if (SHOTS_DIR) {
+        await page.screenshot({
+          path: `${SHOTS_DIR}/s3-commenter-390-rail-${theme}.png`,
+        });
+      }
+    });
+  }
 });

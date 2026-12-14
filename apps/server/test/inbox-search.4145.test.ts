@@ -25,7 +25,7 @@ import {
 } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
 import { agentRoster } from "../src/services/comment-agents.js";
-import { addThread, type CommentWho } from "../src/services/comments.js";
+import type { CommentWho } from "../src/services/comments.js";
 import { markRead, writeInboxItems } from "../src/services/inbox-items.js";
 import {
   RequestThreadLoader,
@@ -35,6 +35,7 @@ import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { hubOf } from "./bus/helpers.js";
 import { api, login } from "./helpers.js";
+import { addThread } from "./legacy-signoff.js";
 
 const app = createApp();
 const E = env as unknown as Env;
@@ -42,6 +43,8 @@ const E_ON = {
   ...E,
   FLAG_OVERRIDES: "inbox.search_v2=true,folders.enabled=true",
 } as Env;
+// Kill-switch: inbox.search_v2 is GA (default on), so off must be explicit.
+const E_OFF = { ...E, FLAG_OVERRIDES: "inbox.search_v2=false" } as Env;
 const tag = newId().slice(0, 6).toLowerCase();
 
 type U = { cookie: string; userId: string; member: Member; email: string };
@@ -456,16 +459,18 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
   });
 
   it("fails closed with 404 on /search and /facets when inbox.search_v2 is OFF, leaving /me/inbox unchanged", async () => {
-    expect((await searchApi(alice.cookie, { q: "is:unread" }, E)).status).toBe(
-      404,
-    );
-    expect((await searchApi(null, {}, E)).status).toBe(404);
-    expect((await facetsApi(alice.cookie, { kind: "page" }, E)).status).toBe(
-      404,
-    );
-    expect((await facetsApi(null, { kind: "page" }, E)).status).toBe(404);
+    expect(
+      (await searchApi(alice.cookie, { q: "is:unread" }, E_OFF)).status,
+    ).toBe(404);
+    expect((await searchApi(null, {}, E_OFF)).status).toBe(404);
+    expect(
+      (await facetsApi(alice.cookie, { kind: "page" }, E_OFF)).status,
+    ).toBe(404);
+    expect((await facetsApi(null, { kind: "page" }, E_OFF)).status).toBe(404);
     // Existing /me/inbox stays untouched
-    expect((await api(app, R.meInbox, alice.cookie, {}, E)).status).toBe(200);
+    expect((await api(app, R.meInbox, alice.cookie, {}, E_OFF)).status).toBe(
+      200,
+    );
   });
 
   it("requires authentication when inbox.search_v2 is ON and rejects invalid params cleanly", async () => {
@@ -478,6 +483,26 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect((await searchApi(alice.cookie, { limit: "999" }, E_ON)).status).toBe(
       400,
     );
+  });
+
+  it("returns the current pick, previous pick and thread for both all-Inbox history filters (#4666)", async () => {
+    for (const q of ["is:decided", "is:changed"]) {
+      const response = await searchApi(alice.cookie, { scope: "all", q });
+      const { items } = InboxSearchResponseSchema.parse(await response.json());
+      expect(items.map((item) => item.id)).toEqual([
+        `dec:${roadmapPageId}:${decidedChangedCommentId}`,
+      ]);
+      const row = items[0];
+      expect(row?.decision).toMatchObject({
+        status: "decided",
+        answer: "Hold back",
+        changed: true,
+        was: { label: "Yes, ship it" },
+      });
+      expect(row?.href).toBe(
+        `/a/${roadmapPageId}?thread=${row?.decision?.threadId}`,
+      );
+    }
   });
 
   it("supports is:, type:/reason:, from:/author:, agent:, page:/artifact:, folder:, date ranges, negation, and free text", async () => {
@@ -606,7 +631,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(
       folderBody.items.every((i) => i.folder?.id === productFolderId),
     ).toBe(true);
-    expect(folderBody.items.length).toBeGreaterThanOrEqual(2);
+    expect(folderBody.items.length).toBeGreaterThanOrEqual(1);
 
     const rNoFolder = await searchApi(alice.cookie, {
       q: "folder:none",
@@ -651,6 +676,61 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     ]);
   });
 
+  it("removes live asks and approvals from preset counts and the live split until unsnoozed", async () => {
+    const itemIds = [
+      `ask:${liveAgentAskCommentId}`,
+      `ask:${approvalAskCommentId}`,
+    ];
+    const read = async (q: string) =>
+      InboxSearchResponseSchema.parse(
+        await (
+          await searchApi(alice.cookie, { scope: "needs_you", q, limit: "1" })
+        ).json(),
+      );
+    const presets = [
+      "agent:live",
+      "type:ask agent:live",
+      "is:approval is:unread",
+    ];
+    const before = await read("");
+    for (const q of presets) expect((await read(q)).total, q).toBe(1);
+    const snooze = await api(
+      app,
+      R.inboxBulk,
+      alice.cookie,
+      {
+        method: "POST",
+        body: { action: "snooze", itemIds, until: "1h" },
+      },
+      E_ON,
+    );
+    try {
+      expect(await snooze.json()).toMatchObject({ updated: 2 });
+      for (const q of presets) expect((await read(q)).total, q).toBe(0);
+      const after = await read("");
+      expect(after.total).toBe(before.total - 2);
+      expect(after.splitLiveAway?.liveCount).toBe(
+        (before.splitLiveAway?.liveCount ?? 0) - 2,
+      );
+      expect(after.splitLiveAway?.awayCount).toBe(
+        before.splitLiveAway?.awayCount,
+      );
+      expect((await read("is:snoozed agent:live")).total).toBe(1);
+    } finally {
+      await api(
+        app,
+        R.inboxBulk,
+        alice.cookie,
+        {
+          method: "POST",
+          body: { action: "unsnooze", itemIds },
+        },
+        E_ON,
+      );
+    }
+    expect((await read("")).total).toBe(before.total);
+  });
+
   it("supports splitLiveAway on scope=needs_you (live/recent above away/stale >7d)", async () => {
     const res = await searchApi(alice.cookie, {
       scope: "needs_you",
@@ -660,7 +740,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(body.splitLiveAway).toBeDefined();
     expect(body.splitLiveAway?.enabled).toBe(true);
     expect(body.splitLiveAway?.staleDays).toBe(7);
-    expect(body.splitLiveAway?.liveCount).toBeGreaterThanOrEqual(3); // live agent + recent snoozed + recent approval
+    expect(body.splitLiveAway?.liveCount).toBeGreaterThanOrEqual(2); // live agent + recent approval (snoozed excluded #4433)
     expect(body.splitLiveAway?.awayCount).toBe(2); // away agent + stale 10d human ask
 
     const firstAwayIdx = body.items.findIndex((i) => i.liveBucket === "away");
@@ -753,6 +833,45 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       expect(f.label).not.toContain("@");
       expect(f.value).not.toContain("@");
     }
+  });
+
+  it("adds folder, latestAt and the indexed page count to page facets for the Inbox Decisions autocomplete (#4358)", async () => {
+    const all = InboxFacetsResponseSchema.parse(
+      await (await facetsApi(alice.cookie, { kind: "page" })).json(),
+    );
+    expect(all.indexed).toBeGreaterThanOrEqual(all.facets.length);
+    const roadmap = all.facets.find((f) => f.id === roadmapPageId);
+    expect(roadmap?.folder).toBe("Product Specs");
+    expect(Number.isNaN(Date.parse(roadmap?.latestAt ?? ""))).toBe(false);
+
+    // The needle narrows facets but not the indexed count; unfiled pages say null.
+    const billing = InboxFacetsResponseSchema.parse(
+      await (
+        await facetsApi(alice.cookie, { kind: "page", q: "billing" })
+      ).json(),
+    );
+    expect(billing.facets.map((f) => f.id)).toEqual([billingPageId]);
+    expect(billing.facets[0]?.folder).toBeNull();
+    expect(billing.indexed).toBe(all.indexed);
+
+    // scope=decisions counts decisions per page and carries the same fields.
+    const decided = InboxFacetsResponseSchema.parse(
+      await (
+        await facetsApi(alice.cookie, { kind: "page", scope: "decisions" })
+      ).json(),
+    );
+    expect(decided.indexed).toBeGreaterThanOrEqual(decided.facets.length);
+    for (const f of decided.facets) {
+      expect(f.latestAt).toBeTypeOf("string");
+      expect(f.folder === null || typeof f.folder === "string").toBe(true);
+    }
+
+    // Folder and from facets stay unchanged: no page-only fields.
+    const folders = InboxFacetsResponseSchema.parse(
+      await (await facetsApi(alice.cookie, { kind: "folder" })).json(),
+    );
+    expect(folders.indexed).toBeUndefined();
+    expect(folders.facets.every((f) => f.latestAt === undefined)).toBe(true);
   });
 
   it("strictly enforces ACL isolation: Bob & guest never see Alice's private pages, private folders, or revoked shares", async () => {
@@ -919,7 +1038,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     ).toBe(true);
   });
 
-  it("masks multi-word @agent mentions in updates and needs_you mentions for downgraded guests and fails closed when projection fails (#4145 finding 1 & v2 finding 1)", async () => {
+  it("masks multi-word @agent mentions in updates and personal mentions for downgraded guests and fails closed when projection fails (#4145 finding 1 & v2 finding 1)", async () => {
     const carol = await mk("carol-downgrade");
     const sharedPageId = await mkPage(alice, "Agent Masking Doc");
     await putShare(E_ON, alice.member, sharedPageId, {
@@ -999,7 +1118,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(replyRes.status).toBe(201);
     const reply = (await replyRes.json()) as { id: string };
 
-    // Also post a real needs_you personal mention of Carol that mentions @Scout Live.
+    // Also post a real personal mention of Carol that mentions @Scout Live.
     const mentionRes = await api(
       app,
       R.comments(sharedPageId),
@@ -1038,7 +1157,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       },
     ]);
 
-    // Sanity check: while Carol is a member, both the reply and needs_you mention rows hold raw "@Scout Live".
+    // Sanity check: while Carol is a member, both the reply and personal mention rows hold raw "@Scout Live".
     const storedReply = await E.DB.prepare(
       "select excerpt from inbox_items where user_id = ?1 and comment_id = ?2",
     )
@@ -1051,7 +1170,13 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     )
       .bind(carol.userId, mentionCommentId)
       .first<{ level: string; excerpt: string }>();
-    expect(storedMention?.level).toBe("needs_you");
+    expect(storedMention?.level).toBe("update");
+    // Legacy storage follows the same routing and masking path.
+    await E.DB.prepare(
+      "update inbox_items set level='needs_you' where user_id=? and comment_id=?",
+    )
+      .bind(carol.userId, mentionCommentId)
+      .run();
     expect(storedMention?.excerpt).toContain("@Scout Live");
 
     // Downgrade Carol to guest while keeping her direct share on sharedPageId.
@@ -1073,12 +1198,21 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(serialized).toContain("launch checklist");
     expect(serialized).toContain("canary notes");
 
-    // 2. Guest Carol on scope=needs_you: personal mention is projected via comment-view masking,
-    //    NOT a lossy single-word regex that leaks "Live".
-    const nyRes = await searchApi(carol.cookie, { scope: "needs_you" });
+    const gold = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(carol.cookie, { scope: "needs_you", q: "type:mention" })
+      ).json(),
+    );
+    expect(gold.total).toBe(0);
+    const nyRes = await searchApi(carol.cookie, {
+      scope: "updates",
+      q: "type:mention",
+    });
     expect(nyRes.status).toBe(200);
     const nyBody = InboxSearchResponseSchema.parse(await nyRes.json());
-    expect(nyBody.items.some((i) => i.kind === "mention")).toBe(true);
+    expect(nyBody.items).toMatchObject([
+      { kind: "mention", level: "update", scope: "updates" },
+    ]);
     const nyItemsSerialized = JSON.stringify(nyBody.items);
     expect(nyItemsSerialized).not.toContain("Scout");
     expect(nyItemsSerialized).not.toContain("Live");
@@ -1095,7 +1229,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       }
     }
 
-    // 4. Non-masked text in the DO-backed reply and needs_you mention remains searchable.
+    // 4. Non-masked text in the DO-backed reply and personal mention remains searchable.
     const okReply = InboxSearchResponseSchema.parse(
       await (
         await searchApi(carol.cookie, { q: "checklist", scope: "updates" })
@@ -1107,7 +1241,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
 
     const okMention = InboxSearchResponseSchema.parse(
       await (
-        await searchApi(carol.cookie, { q: "canary notes", scope: "needs_you" })
+        await searchApi(carol.cookie, { q: "canary notes", scope: "updates" })
       ).json(),
     );
     expect(okMention.items).toHaveLength(1);
@@ -1115,7 +1249,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(JSON.stringify(okMention.items[0])).not.toContain("Scout");
     expect(JSON.stringify(okMention.items[0])).not.toContain("Live");
 
-    // 5. Failed DO projection (DO throws) fails CLOSED for both updates and needs_you mentions:
+    // 5. Failed DO projection (DO throws) fails CLOSED for both updates and personal mentions:
     //    returns 200 with zero raw body words and blocks free-text search on raw words.
     const failingDoEnv = {
       ...E_ON,
@@ -2559,6 +2693,13 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
         );
       },
     );
+    // #4549: raw DO SQL never re-projects; mark the row as from before the
+    // materialized ask state so this still covers the bounded DO fallback.
+    await E.DB.prepare(
+      "update user_words set ask_state = null, ask_was = null, ask_final = null where comment_id = ?1",
+    )
+      .bind(staleCommentId)
+      .run();
 
     let commentsGetCalls = 0;
     let busSnapshotCalls = 0;
@@ -2683,7 +2824,8 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(matchedClaraBody.facets).toHaveLength(1);
     expect(matchedClaraBody.facets[0]?.label).toBe("Clara CoSigner");
     expect(matchedClaraBody.facets[0]?.count).toBe(1);
-    expect(commentsGetCalls).toBe(1);
+    // #4549: a member's decisions are complete from D1: no DO read.
+    expect(commentsGetCalls).toBe(0);
     expect(busSnapshotCalls).toBe(0);
     expect(busBusyOfCalls).toBe(0);
 
@@ -2768,6 +2910,19 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       { anchor: { kind: "note" }, body: "Kickoff thread for batching check" },
     );
 
+    // Add 2 extra replies by Kira herself (no inbox_items row for Kira) so the
+    // thread contains unrelated replies that must NOT be returned or cached.
+    for (let i = 1; i <= 2; i++) {
+      const r = await api(
+        app,
+        R.commentReplies(pageId, rootThread.id),
+        kira.cookie,
+        { method: "POST", body: { body: `Kira self note ${i}` } },
+        E_ON,
+      );
+      expect(r.status).toBe(201);
+    }
+
     const requestedReplyIds: string[] = [];
     for (let i = 1; i <= 3; i++) {
       const r = await api(
@@ -2786,19 +2941,6 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       expect(r.status).toBe(201);
       const body = (await r.json()) as { id: string };
       requestedReplyIds.push(body.id);
-    }
-
-    // Add 2 extra replies by Kira herself (no inbox_items row for Kira) so the
-    // thread contains unrelated replies that must NOT be returned or cached.
-    for (let i = 1; i <= 2; i++) {
-      const r = await api(
-        app,
-        R.commentReplies(pageId, rootThread.id),
-        kira.cookie,
-        { method: "POST", body: { body: `Kira self note ${i}` } },
-        E_ON,
-      );
-      expect(r.status).toBe(201);
     }
 
     // Ensure Kira has 3 distinct inbox_items rows pointing to the 3 replies in
@@ -3001,7 +3143,8 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     const body = InboxFacetsResponseSchema.parse(await res.json());
     expect(body.facets).toHaveLength(1);
     expect(body.facets[0]?.label).toBe("Milo Patel");
-    expect(commentsGetCalls).toBe(1);
+    // #4549: a member's decisions are complete from D1: no DO read.
+    expect(commentsGetCalls).toBe(0);
     expect(busBusyOfCalls).toBe(0);
     expect(busHubAnyCalls).toBe(0);
   });
@@ -3178,6 +3321,14 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
         );
       },
     );
+
+    // #4549: D1 rows now carry the ask state and are trusted; a row from
+    // before that projection (ask_state NULL) is still checked against the DO.
+    await E.DB.prepare(
+      "update user_words set ask_state = null, ask_was = null, ask_final = null where comment_id = ?1",
+    )
+      .bind(signoffCommentId)
+      .run();
 
     const searchRes = await searchApi(owen.cookie, { scope: "decisions" });
     expect(searchRes.status).toBe(200);
@@ -3583,7 +3734,8 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(allFacetsBody.facets.some((f) => f.label === "Rhea Singh")).toBe(
       true,
     );
-    expect(commentsGetCalls).toBe(1);
+    // #4549: a member's decisions are complete from D1: no DO read.
+    expect(commentsGetCalls).toBe(0);
     expect(waitingOfCalls).toBe(0);
     expect(busyOfCalls).toBe(0);
 
@@ -3961,7 +4113,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(borderlineAfterPhase2Size).toBe(0);
   });
 
-  it("failed mention prefetch that succeeds in Phase 2 falls back to commentsGet on a pruned rawThreadCache entry and preserves the mention excerpt (#4145 v9 finding 2)", async () => {
+  it("hydrates a personal mention with a decision in the same thread in one read", async () => {
     const vera = await mk("vera-mention-retry");
     const pageId = await mkPage(alice, "Mention Prefetch Retry Doc");
     await putShare(E_ON, alice.member, pageId, {
@@ -4047,9 +4199,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       ).status,
     ).toBe(200);
 
-    // 2. Sibling reply in the SAME thread so Phase 1 retains a pruned
-    //    rawThreadCache entry containing ONLY replyCommentId (omitting
-    //    mentionCommentId when mention prefetch fails).
+    // 2. Sibling reply in the same thread, hydrated alongside the mention.
     const replyRes = await api(
       app,
       R.commentReplies(pageId, thread.id),
@@ -4062,7 +4212,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(replyCommentId).toBeTruthy();
 
     // 3. Mention reply in the SAME thread (also mentioning @Scout Live so we
-    //    verify guest projection still masks agent names on fallback fetch).
+    //    verify guest projection still masks agent names in both updates).
     const mentionRes = await api(
       app,
       R.commentReplies(pageId, thread.id),
@@ -4081,7 +4231,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(mentionCommentId).toBeTruthy();
 
     // Seed exact inbox_items for Vera: 1 updates reply (for replyCommentId) and
-    // 1 unread needs_you personal mention (for mentionCommentId).
+    // 1 unread personal mention (for mentionCommentId).
     const now = Date.now();
     await E.DB.prepare("delete from inbox_items where user_id = ?1")
       .bind(vera.userId)
@@ -4116,69 +4266,10 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
       .bind(vera.userId)
       .run();
 
-    // Simulate a transient D1 failure on the Phase-1 `readInboxMentionRefs`
-    // prefetch call, while allowing the Phase-2 retry to succeed.
-    let mentionPrefetchAttempts = 0;
     let commentsGetCalls = 0;
-    const rawDb = E_ON.DB;
     const rawRuntime = E_ON.ARTIFACT_RUNTIME;
-    const flakyPrefetchEnv = {
+    const countingEnv = {
       ...E_ON,
-      DB: new Proxy(rawDb, {
-        get(target, prop) {
-          if (prop === "prepare") {
-            return (sqlText: string) => {
-              const stmt = target.prepare(sqlText);
-              if (
-                sqlText.includes("inbox_items") &&
-                sqlText.includes("json_each")
-              ) {
-                return new Proxy(stmt, {
-                  get(sTarget, sProp) {
-                    if (sProp === "bind") {
-                      return (...args: unknown[]) => {
-                        const bound = (
-                          sTarget.bind as (
-                            ...a: unknown[]
-                          ) => D1PreparedStatement
-                        )(...args);
-                        return new Proxy(bound, {
-                          get(bTarget, bProp) {
-                            if (bProp === "all" || bProp === "raw") {
-                              return (...callArgs: unknown[]) => {
-                                mentionPrefetchAttempts += 1;
-                                if (mentionPrefetchAttempts === 1) {
-                                  throw new Error(
-                                    "transient D1 prefetch failure",
-                                  );
-                                }
-                                return (
-                                  bTarget[bProp] as (
-                                    ...a: unknown[]
-                                  ) => Promise<unknown>
-                                )(...callArgs);
-                              };
-                            }
-                            const v = Reflect.get(bTarget, bProp, bTarget);
-                            return typeof v === "function"
-                              ? v.bind(bTarget)
-                              : v;
-                          },
-                        });
-                      };
-                    }
-                    const v = Reflect.get(sTarget, sProp, sTarget);
-                    return typeof v === "function" ? v.bind(sTarget) : v;
-                  },
-                });
-              }
-              return stmt;
-            };
-          }
-          const val = Reflect.get(target, prop, target);
-          return typeof val === "function" ? val.bind(target) : val;
-        },
-      }),
       ARTIFACT_RUNTIME: {
         idFromName(name: string) {
           return rawRuntime.idFromName(name);
@@ -4205,19 +4296,15 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     const res = await searchApi(
       vera.cookie,
       { scope: "all", limit: "25" },
-      flakyPrefetchEnv,
+      countingEnv,
     );
     expect(res.status).toBe(200);
     const body = InboxSearchResponseSchema.parse(await res.json());
 
-    // Prefetch failed once and Phase 2 retried and succeeded.
-    expect(mentionPrefetchAttempts).toBe(2);
-    // Phase 1 fetched once (pruning to replyCommentId); Phase 2 saw
-    // mentionCommentId missing from prunedIds and fell back to commentsGet.
-    expect(commentsGetCalls).toBe(2);
+    expect(commentsGetCalls).toBe(1);
 
     const mentionItem = body.items.find(
-      (i) => i.scope === "needs_you" && i.kind === "mention",
+      (i) => i.scope === "updates" && i.kind === "mention",
     );
     expect(mentionItem).toBeTruthy();
     expect(mentionItem?.excerpt).toContain("Please verify canary metrics");
@@ -4528,7 +4615,8 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     // Invariant (b): Group B's thread was fetched EXACTLY ONCE total (Phase 1
     // retained replyBId; Phase 2 hit cache with 0 extra commentsGet calls).
     expect(commentsGetByPage.get(pageB)).toBe(1);
-    expect(commentsGetByPage.get(pageA)).toBe(1);
+    // #4549: Group A's withdrawn sign-off is dropped from its D1 row, unread.
+    expect(commentsGetByPage.get(pageA)).toBeUndefined();
     expect(commentsGetByPage.get(pageC)).toBe(1);
 
     // Invariant (a): Group C's unreachable page-2 reply was NOT cached in

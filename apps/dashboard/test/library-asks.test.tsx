@@ -1,8 +1,9 @@
 import type { ArtifactSummary } from "@oa/shared";
-import { R } from "@oa/shared";
+import { LIBRARY_HEADER_V2_FLAG, R } from "@oa/shared";
+import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { http } from "msw";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { HttpResponse, http } from "msw";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { arts, calls, installHarness, mount, page, server } from "./harness";
 
 installHarness();
@@ -32,7 +33,19 @@ function setViewport(width: number) {
   });
 }
 
-describe("Library: asks for you", () => {
+describe("Library: asks for you (kill-switch: library.header_v2 off)", () => {
+  // library.header_v2 is GA; its Needs your answer toggle lives in the Filter
+  // popover (library-header-v2.test.tsx). These cover the legacy filter bar.
+  beforeEach(() => {
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: { ...fixtures.me.flags, [LIBRARY_HEADER_V2_FLAG]: false },
+        }),
+      ),
+    );
+  });
   it.each([
     ["desktop", 1280],
     ["phone", 390],
@@ -45,11 +58,8 @@ describe("Library: asks for you", () => {
       const reqs = calls("GET");
       server.use(
         http.get(`*${R.artifacts}`, ({ request }) => {
-          const filter = new URL(request.url).searchParams.get("filter");
-          return page(
-            filter === "needs_answer" ? [waiting] : [waiting, ...rest],
-            null,
-          );
+          const asks = new URL(request.url).searchParams.get("asks");
+          return page(asks === "for_me" ? [waiting] : [waiting, ...rest], null);
         }),
       );
       const router = mount("/");
@@ -66,11 +76,9 @@ describe("Library: asks for you", () => {
       await waitFor(() => expect(btn).toHaveAttribute("aria-pressed", "true"));
       expect(router.state.location.pathname).toBe("/");
       expect(router.state.location.search).toMatchObject({
-        filter: "needs_answer",
+        asks: "for_me",
       });
-      expect(reqs.some((u) => u.search.get("filter") === "needs_answer")).toBe(
-        true,
-      );
+      expect(reqs.some((u) => u.search.get("asks") === "for_me")).toBe(true);
       const main = within(screen.getByRole("main"));
       await waitFor(() =>
         expect(main.queryByText(rest[0]?.title ?? "")).toBeNull(),

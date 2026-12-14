@@ -28,7 +28,37 @@ export {
 } from "./sealed.js";
 
 export { listAskCandidates, readableAskHomes } from "./ask-list.js";
-export { accessQuery, levelSql, listFilterSql } from "./authz-sql.js";
+export {
+  type AttachedParentRow,
+  type AttachmentRow,
+  attachmentFilterSql,
+  attachmentOnlyOf,
+  attachmentsOf,
+  inheritsAttachmentRead,
+  type LinkResult,
+  linkAttachment,
+  MAX_ATTACHMENTS_PER_PAGE,
+  promoteAttachment,
+  readableParentsOf,
+  unlinkAttachment,
+} from "./attachments.js";
+export {
+  accessQuery,
+  artifactColumns,
+  levelSql,
+  listFilterSql,
+} from "./authz-sql.js";
+export { artifactByImportKey, importKeysOf } from "./import-keys.js";
+export {
+  type ChunkStored,
+  type ChunkUpload,
+  chunkParts,
+  dropChunk,
+  joinedChunks,
+  loadChunkUpload,
+  purgeUploadChunks,
+  putChunk,
+} from "./upload-chunks.js";
 export type { RequestCaller } from "./caller.js";
 export {
   CAPS_ACTIONS,
@@ -50,11 +80,11 @@ export {
   type SqlAction,
 } from "./caps.js";
 export {
-  markChatMessagesRead,
-  recordChatNoticeOutcome,
-  unreadChatMessage,
-} from "./chat.js";
-export { ERASE_USER_WORDS_SQL, listUserDecisions } from "./decisions.js";
+  type DecisionRow,
+  ERASE_USER_WORDS_SQL,
+  listDecisionRows,
+  listUserDecisions,
+} from "./decisions.js";
 export {
   ancestorLevelsQuery,
   type FolderAccess,
@@ -104,29 +134,45 @@ export {
 } from "./grants.js";
 export {
   type InboxDecisionActorHint,
-  type InboxMentionRef,
+  type InboxProjectRef,
   clearInboxLaterKeys,
+  countOpenDecisionsForUser,
   type InboxBulkTarget,
   type InboxSearchUpdateRow,
   markArtifactInboxUpdatesRead,
+  readAgentInboxItems,
+  readInboxAskRows,
   readInboxBulkTargetsByArtifact,
   readInboxBulkTargetsByIds,
+  inboxProjectRef,
+  readInboxAskAgents,
   readInboxDecisionActors,
-  readInboxMentionRefs,
   readInboxUnreadUpdatesPage,
   readInboxUpdateRows,
+  readProjectsForPages,
   readVisibleFoldersForPages,
+  recordInboxLaterKeys,
 } from "./inbox-search.js";
 export {
+  asksForMeSql,
   compareTitleCursor,
   encodeListCursor,
   type ListCursorRow,
   listSortSpec,
   listWhereConditions,
+  type PinnedScope,
   runListBatches,
   type TitleCursorRow,
+  wantsAsksForMe,
 } from "./list-sort.js";
 export { listensFor } from "./listens.js";
+export { designBoardInVersion } from "./design-boards.js";
+export { type PinResult, pinPage } from "./pins.js";
+export {
+  type LinkedAgentOverrideRow,
+  readLinkedAgentOverrideRow,
+  writeLinkedAgentOverride,
+} from "./relink-agent.js";
 export { recheck } from "./guard.js";
 export {
   authorizePage,
@@ -146,6 +192,7 @@ export {
 } from "./revoke.js";
 export { storeCall } from "./store-call.js";
 export {
+  apnsApprovalOption,
   askExistsInStore,
   type InboxSnoozeAskNoticeTarget,
   isAskUnanswered,
@@ -154,6 +201,7 @@ export {
   readInboxAskForSnoozeNotice,
   releaseAskAnswerLock,
   reserveAskAnswerLock,
+  retractAskPick,
   setCommentReactionInStore,
   setThreadStatus,
   toggleCommentReactionInStore,
@@ -173,6 +221,7 @@ export {
   nativeSnapshot,
   pageVersions,
   publishOrdinary,
+  readNativeHtmlBody,
   restorePageVersion,
   saveDocSnapshot,
 } from "./version-api.js";
@@ -219,11 +268,7 @@ export {
 } from "./maintenance.js";
 export { readPresenterNotes } from "./slides.js";
 
-export {
-  PIN_CHAT,
-  PIN_CHAT_SQL,
-  slidesFilterConditions,
-} from "./slide-writes.js";
+export { slidesFilterConditions } from "./slide-writes.js";
 export { allocateVersion } from "./version-writes.js";
 export {
   CONFIRM_TOKEN_TTL_MS,
@@ -270,6 +315,13 @@ export {
   putFolderShare,
 } from "./folder-shares.js";
 export {
+  backfillProjectLink,
+  deleteProjectLink,
+  linkedFolderFor,
+  listProjectLinks,
+  putProjectLink,
+} from "./folder-project-links.js";
+export {
   AUTO_FILE_MIN_SCORE,
   deriveSuggestedFolderName,
   resolveFolderPath,
@@ -294,8 +346,11 @@ export {
   MEMORY_FILE,
   MEMORY_ROOT_NAME,
   type MemoryConsentSummary,
+  alwaysOnSessionCharsFor,
   memoryConsentSummary,
   memoryFolderMeta,
+  demoteMemoryAlwaysOn,
+  memoryItemForAlwaysOnToggle,
   parseStoredSources,
   projectFolder,
   projectFolderNames,
@@ -311,6 +366,9 @@ export {
   deletePendingMemoryAlwaysOnProposal,
   discardMemoryAlwaysOnProposal,
   findMemoryAlwaysOnProposalByCard,
+  findPendingMemoryAlwaysOnProposal,
+  listRejectedMemoryAlwaysOnCards,
+  type MemoryAlwaysOnCardRef,
   isDiscardedV1ProposalOption,
   MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
   MEMORY_ALWAYS_ON_DISCARD_PREFIX,
@@ -321,6 +379,7 @@ export {
   rejectMemoryAlwaysOnProposal,
 } from "./memory-always-on.js";
 export { memoryRead, memorySearch } from "./memory-l2.js";
+export { embedMemoryPages, reconcileUserWords } from "./memory-recall.js";
 export {
   isScopeCap,
   scopeCapStatements,
@@ -369,3 +428,9 @@ export {
   resolveSlugTarget,
   setArtifactSlug,
 } from "./slugs.js";
+export { docImageExists, getDocImage, uploadDocImage } from "./doc-images.js";
+
+export { ownsRealPage } from "./owner-pages.js";
+export { enqueueXShare, serveXShare, xShareSummary } from "./xshare.js";
+
+export { readDocState } from "./doc-state.js";

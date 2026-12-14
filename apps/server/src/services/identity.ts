@@ -30,6 +30,7 @@ import {
   providerGeneration,
 } from "../auth/provider-sessions.js";
 import type { VerifiedIdentity } from "../auth/providers/types.js";
+import { authProviders } from "../auth/sign-in.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -700,6 +701,16 @@ export async function resetIdentity(
       env.DB,
       `update tokens set revoked_at = ?2 where user_id = ?1 and revoked_at is null and ${preResettable}`,
     ).bind(userId, Date.now(), owner, provider, ...proofArgs),
+    // Main gateway grants are separate D1 authority. Close known and unseen
+    // grants under the same exact pre-reset actor/link/epoch predicate.
+    stmt(env.DB,
+      `update gateway_grants set revoked_at=?2 where user_id=?1 and revoked_at is null and ${preResettable}`,
+    ).bind(userId, Date.now(), owner, provider, ...proofArgs),
+    stmt(env.DB,
+      `insert into settings(key,value) select 'gateway_revoked:'||?1,cast(?2 as text)
+       where ${preResettable}
+       on conflict(key) do update set value=cast(max(cast(settings.value as integer),cast(excluded.value as integer)) as text)`,
+    ).bind(userId, Date.now(), owner, provider, ...proofArgs),
     stmt(
       env.DB,
       // google_relink: the next directory users page relinks this row by
@@ -738,8 +749,8 @@ export async function resetIdentity(
        and user_id = (select u.id from users u where u.id = ?1 and ${TARGET_OK}) and ${postResettable} returning 1`,
     ).bind(userId, null, owner, provider, ...proofArgs, resetAuditId),
   ]);
-  // results[4]: the link delete's returning row.
-  if (!results[4]?.results.length) await refuse();
+  // results[6]: the link delete's returning row.
+  if (!results[6]?.results.length) await refuse();
   // Sessions and tokens are gone: their live sockets close now (P3 T7).
   // The existing positive retired control remains durable work for the fixed
   // maintenance reopen stage after this newer epoch. No hidden local budget
@@ -1106,3 +1117,82 @@ export async function removeSignInMethod(
   await revokeUserLive(env, user.id, "sign-in method removed", ctx);
   return { signedOut: true };
 }
+
+/** What the MCP gateway verified about a person (props v1), as admission reads it. */
+export type GatewayIdentity = {
+  method: "google" | "email";
+  /** Normalized (auth-core normalizeEmail). */
+  email: string;
+  /** Google subject: set exactly when method is google. */
+  sub: string | null;
+  /** Google hd claim, or null. */
+  hd: string | null;
+};
+
+export type GatewayAdmit =
+  | { ok: true; createdAt: number }
+  | {
+      ok: false;
+      reason: `policy:${string}`;
+    };
+
+const GATEWAY_ROW = `select id, role, status, created_at as createdAt, invited_at as invitedAt,
+    last_seen_at as lastSeenAt
+  from users where id = ?1 limit 1`;
+const GOOGLE_LINK_OF_USER =
+  "select 1 as x from identities where user_id = ?1 and provider = 'google' limit 1";
+
+/**
+ * Admission parity for a call that came through the MCP gateway (cloud #849
+ * Slice 3): the same rules this install's own login applies, re-run on every
+ * call for the EXISTING row `user`. The platform's index is a pointer, never
+ * authority. It never creates or links a row and never touches last_seen_at.
+ * A refusal is `policy:<word>`; the word is a fixed category, never an address.
+ */
+export async function admitGatewayIdentity(
+  env: Env,
+  cfg: AuthConfig,
+  ident: GatewayIdentity,
+  user: { id: string },
+  now = Date.now(),
+): Promise<GatewayAdmit> {
+  const refuse = (word: string): GatewayAdmit => ({
+    ok: false,
+    reason: `policy:${word}`,
+  });
+  // Offered by this install now (config only, like the login page).
+  if (!offeredMethod(env, ident.method)) return refuse("method_not_offered");
+  const row = await stmt(env.DB, GATEWAY_ROW).bind(user.id).first<{
+    id: string;
+    role: string;
+    status: string;
+    createdAt: number;
+    invitedAt: number | null;
+    lastSeenAt: number | null;
+  }>();
+  if (!row) return refuse("no_access");
+  if (ident.method === "google") {
+    if (!googleTenantOk(cfg, ident.hd)) return refuse("tenant");
+    const linked = await stmt(env.DB, BY_SUBJECT)
+      .bind("google", ident.sub ?? "")
+      .first<UserRow>();
+    if (linked) {
+      if (linked.id !== user.id) return refuse("identity_conflict");
+    } else {
+      // A first link would need this install's own login: a gateway call
+      // never links, so a row that already has a Google link is a conflict.
+      if (await stmt(env.DB, GOOGLE_LINK_OF_USER).bind(user.id).first())
+        return refuse("identity_conflict");
+      if (!googleEvidenceStrong(ident.email, true, ident.hd))
+        return refuse("needs_code");
+    }
+  } else {
+    const code = await codeEligibility(env, cfg, ident.email);
+    if (code.kind === "none") return refuse(code.why);
+  }
+  if (inviteLapsed(row, now)) return refuse("invite_expired");
+  return { ok: true, createdAt: row.createdAt };
+}
+
+const offeredMethod = (env: Env, method: "google" | "email"): boolean =>
+  authProviders(env).providers.some((p) => p.id === method);

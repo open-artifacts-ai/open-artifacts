@@ -84,6 +84,8 @@ export interface SlidesVisualCanvasProps {
   ) => void;
   onEditElementText: (id: string, nextText: string) => void;
   onDeleteElement: (id: string) => void;
+  /** Suggesting mode (#4232 Slice 3): green selection; edits become tracked suggestions. */
+  suggesting?: boolean;
 }
 
 /**
@@ -105,6 +107,7 @@ export function SlidesVisualCanvas({
   onResizeElement,
   onEditElementText,
   onDeleteElement,
+  suggesting = false,
 }: SlidesVisualCanvasProps) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const textNodeRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -387,8 +390,9 @@ export function SlidesVisualCanvas({
     >
       <div
         ref={canvasRef}
-        className="oa-slides-visual-canvas canvas-interactive"
+        className={`oa-slides-visual-canvas canvas-interactive${suggesting ? " canvas-suggesting" : ""}`}
         data-slides-visual-canvas=""
+        data-slides-suggesting={suggesting ? "" : undefined}
         data-slide-id={canvas.slideId}
         style={{ background: canvas.background, color: canvas.foreground }}
         onPointerDown={(e) => {

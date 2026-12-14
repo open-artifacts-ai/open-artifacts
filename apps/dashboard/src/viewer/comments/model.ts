@@ -34,6 +34,20 @@ export const pinChanged = (
 export const pinNumbering = (threads: readonly CommentThread[]) =>
   numbering(threads.filter((t) => t.anchor.kind === "pin"));
 
+const pinNumbers = new WeakMap<readonly CommentThread[], Map<string, number>>();
+/** #4540: one thread's pin number, computed once per thread list ("Pin #2"). */
+export function pinNumberOf(
+  threads: readonly CommentThread[],
+  id: string,
+): number | undefined {
+  let n = pinNumbers.get(threads);
+  if (!n) {
+    n = pinNumbering(threads);
+    pinNumbers.set(threads, n);
+  }
+  return n.get(id);
+}
+
 /**
  * The comments.set payload. Anchors, opaque ids and numbers only: no text, no
  * names, never anything from `comments`. Notes and legacy element anchors

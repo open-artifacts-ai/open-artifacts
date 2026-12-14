@@ -23,10 +23,12 @@ export type LibraryFilters = {
   space?: string;
   /** #3292 S4: "Who can see" audience partition filter. */
   audience?: AudienceFilter;
-  /** #1535: artifacts waiting on the caller's answer. */
-  filter?: "needs_answer";
+  /** #1535 / #4339: only artifacts with an open ask for the caller. */
+  asks?: "for_me";
   /** #4163: server-side paginated ordering. */
   sort?: ListSort;
+  /** #4372: only pages in no folder (the unfiltered Library root). */
+  unfiled?: boolean;
 };
 
 const ArtifactPage = PageSchema(ArtifactSummarySchema);
@@ -63,8 +65,9 @@ export const useLibraryQuery = (
       if (f.agentVia) p.set("agentVia", f.agentVia);
       if (f.archived) p.set("archived", "true");
       if (f.audience) p.set("audience", f.audience);
-      if (f.filter) p.set("filter", f.filter);
+      if (f.asks) p.set("asks", f.asks);
       if (f.sort && f.sort !== "updated") p.set("sort", f.sort);
+      if (f.unfiled) p.set("unfiled", "true");
       if (pageParam) p.set("cursor", pageParam);
       return api.get(`${R.artifacts}?${p}`, ArtifactPage, signal);
     },

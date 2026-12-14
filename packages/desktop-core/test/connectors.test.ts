@@ -39,7 +39,28 @@ describe("model- and harness-independent Connector Registry", () => {
     return dir;
   }
 
-  it("registers all 10 model/harness connectors including VS Code and Claude Desktop", () => {
+  it.each(["backup", "source"])(
+    "stops a repair if the %s changes after backup verification",
+    (which) => {
+      const path = join(makeTempDir(), "config.json");
+      writeFileSync(path, "broken");
+      expect(() =>
+        writeConnectorConfigAtomic(path, "{}", {
+          expectedRaw: "broken",
+          backupSuffix: ".oa-backup-1234",
+          onBackupVerified: (backup) => {
+            expect(readFileSync(backup, "utf8")).toBe("broken");
+            writeFileSync(which === "backup" ? backup : path, "edited");
+          },
+        }),
+      ).toThrow();
+      expect(readFileSync(path, "utf8")).toBe(
+        which === "backup" ? "broken" : "edited",
+      );
+    },
+  );
+
+  it("registers supported local and remote connectors including VS Code and Claude Desktop", () => {
     expect(CONNECTOR_IDS).toContain("claude-desktop");
     expect(CONNECTOR_IDS).toContain("vscode");
     expect(CONNECTOR_IDS).toContain("cursor");
@@ -47,9 +68,9 @@ describe("model- and harness-independent Connector Registry", () => {
     expect(CONNECTOR_IDS).toContain("codex");
     expect(CONNECTOR_IDS).toContain("antigravity");
     expect(CONNECTOR_IDS).toContain("chatgpt");
-    expect(CONNECTOR_IDS).toContain("pi");
-    expect(CONNECTOR_IDS).toContain("opencode");
-    expect(CONNECTOR_IDS).toContain("hermes");
+    expect(CONNECTOR_IDS).toContain("gemini");
+    for (const id of ["pi", "opencode", "hermes"])
+      expect(CONNECTOR_IDS).not.toContain(id);
     expect(CONNECTOR_REGISTRY.length).toBe(CONNECTOR_IDS.length);
   });
 
@@ -96,7 +117,7 @@ describe("model- and harness-independent Connector Registry", () => {
       resolveConnectorConfigPath("antigravity", "darwin", {
         homeDir: "/Users/leo",
       }),
-    ).toBe("/Users/leo/.gemini/antigravity/mcp_config.json");
+    ).toBe("/Users/leo/.gemini/config/mcp_config.json");
 
     expect(
       resolveConnectorConfigPath("chatgpt", "darwin", {
@@ -145,7 +166,7 @@ describe("model- and harness-independent Connector Registry", () => {
       { env: { password_hash: "scrypt$12345" } },
       { env: { SECRET_VALUE: "top-secret" } },
       { args: ["--token", "oa_pat_AbCdEf1234567890"] },
-      { url: "https://user:pass@artifacts.leourbina.com/mcp" },
+      { url: "https://user:pass@artifacts.example.com/mcp" },
       {
         args: [
           "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
@@ -213,7 +234,7 @@ describe("model- and harness-independent Connector Registry", () => {
     const vscode = mergeJsonMcpConfig(vscodeJsonc, {
       rootKey: "servers",
       serverName: "open-artifacts",
-      entry: { type: "http", url: "https://artifacts.leourbina.com/mcp" },
+      entry: { type: "http", url: "https://artifacts.example.com/mcp" },
     });
     expect(vscode.changed).toBe(true);
     expect(JSON.parse(vscode.nextRaw)).toEqual({
@@ -224,7 +245,7 @@ describe("model- and harness-independent Connector Registry", () => {
         },
         "open-artifacts": {
           type: "http",
-          url: "https://artifacts.leourbina.com/mcp",
+          url: "https://artifacts.example.com/mcp",
         },
       },
     });
@@ -235,7 +256,7 @@ describe("model- and harness-independent Connector Registry", () => {
       mergeJsonMcpConfig("{ broken json", {
         rootKey: "mcpServers",
         serverName: "open-artifacts",
-        entry: { url: "https://artifacts.leourbina.com/mcp" },
+        entry: { url: "https://artifacts.example.com/mcp" },
       }),
     ).toThrow(CorruptConfigError);
 
@@ -243,7 +264,7 @@ describe("model- and harness-independent Connector Registry", () => {
       mergeJsonMcpConfig('{"mcpServers": ["not-an-object"]}', {
         rootKey: "mcpServers",
         serverName: "open-artifacts",
-        entry: { url: "https://artifacts.leourbina.com/mcp" },
+        entry: { url: "https://artifacts.example.com/mcp" },
       }),
     ).toThrow(CorruptConfigError);
 
@@ -257,7 +278,7 @@ describe("model- and harness-independent Connector Registry", () => {
         mergeJsonMcpConfig("{}", {
           rootKey: "mcpServers",
           serverName: badName,
-          entry: { url: "https://artifacts.leourbina.com/mcp" },
+          entry: { url: "https://artifacts.example.com/mcp" },
         }),
       ).toThrow();
     }

@@ -1,4 +1,4 @@
-import { withBrokerProps } from "./auth/broker-transport.js";
+import { sharingGate, withBrokerProps } from "./auth/broker-transport.js";
 import { usageTick } from "./billing/creators.js";
 import { planNow, withPlanScope } from "./billing/features.js";
 import { billingActive } from "./billing/plan.js";
@@ -30,6 +30,8 @@ import {
   withMaintenanceBudget,
 } from "./services/maintenance-budget.js";
 import { clearSuspended, markSuspended } from "./services/suspend.js";
+import { memberIndexTick } from "./services/member-index.js";
+import { drainSharing } from "./services/xshare-out.js";
 
 /**
  * Platform system jobs (hosted). The platform calls an install's
@@ -103,9 +105,9 @@ export const RESUME_CRON = "oa:resume";
  * system job instead (above); an unknown one is refused (rejects, runs
  * nothing).
  * Self-host (O1): Workers Free allows 5 cron triggers per account, so an
- * install has one, RECOVERY_CRON (every 2 min): each tick runs the lost
- * index and thumbnail sweep, and a tick in the daily slot (03:17 up to 03:30
- * UTC) runs the daily work once that UTC day. DAILY_CRON on self-host claims
+ * install has one, RECOVERY_CRON (every 2 min). One tick in the daily slot
+ * (03:17 up to 03:30 UTC) runs the daily work once that UTC day, replacing
+ * recovery on that tick on Free. DAILY_CRON on self-host claims
  * the same day (claimDaily), so an install still on DAILY_CRON alone runs it
  * daily and one with both triggers runs it once, whichever fires first.
  * Hosted DAILY_CRON (the scheduler's nightly call) runs it every call. Any
@@ -202,11 +204,11 @@ async function run(
     if (event.cron === DIRECTORY_SYNC_CRON) {
       tickMaintenance(env, ctx, frame, "reindex-tick", at);
       // Recorded words not yet embedded (bounded; nothing without the bindings).
-      tickMaintenance(env, ctx, frame, "words", at);
+      tickRecall(env, ctx, frame, at);
       // Fixed auxiliary turns keep the broker in this original invocation.
       // Each source-bound unit is admitted before its external work. Backlogs
       // remain in their canonical stores; no catch-up loop is moved into RPC.
-      const turn = Math.floor(at / 120000) % 4;
+      const turn = Math.floor(at / 120000) % 8;
       if (billingActive(env)) {
         if (turn === 0) {
           const unit = await maintenanceUnit(env, 44, (e) =>
@@ -228,11 +230,23 @@ async function run(
       if (
         env.HOSTED === "1" &&
         env.EMAIL_EVENTS_PULL === "on" &&
-        (!billingActive(env) || turn === 3)
+        (turn === 3 || turn === 7)
       ) {
         const unit = await maintenanceUnit(env, 14, (e) =>
           pullEmailEvents(e, 1),
         );
+        if (!unit.admitted) frame.complete = false;
+      }
+      // These capabilities belong to this invocation: never forward them to RPC.
+      // Durable queues keep the remainder for the next fixed auxiliary turn.
+      if (turn === 4) {
+        const unit = await maintenanceUnit(env, 40, (e) =>
+          memberIndexTick(e, () => at, true),
+        );
+        if (!unit.admitted) frame.complete = false;
+      }
+      if (turn === 5 && sharingGate()) {
+        const unit = await maintenanceUnit(env, 40, (e) => drainSharing(e, 4));
         if (!unit.admitted) frame.complete = false;
       }
       // #2719: the members a run-version change has not reached yet.
@@ -321,11 +335,11 @@ async function run(
   }
   if (event.cron === RECOVERY_CRON) {
     const at = event.scheduledTime ?? Date.now();
-    // Every tick: the bounded, windowed lost index and thumbnail sweep (two
+    // The bounded, windowed lost index and thumbnail sweep (two
     // indexed reads when there is nothing to recover).
     tickMaintenance(env, ctx, frame, "reindex-tick", at);
     // Recorded words not yet embedded (bounded; nothing without the bindings).
-    tickMaintenance(env, ctx, frame, "words", at);
+    tickRecall(env, ctx, frame, at);
     // #2719: the members a run-version change has not reached yet (one read
     // when there are none).
     // #2953: then, in the same task, the first-comment scan (one read once finished).
@@ -353,6 +367,17 @@ async function run(
  * first_comment events (their own marker). Both are one read once finished
  * (and the second nothing unless analytics is on). Never rejects.
  */
+function tickRecall(env: Env, ctx: ExecutionContext, frame: ScheduledFrame, at: number): void {
+  const work = (async () => {
+    for (const job of ["recall-reconcile", "words", "memory-embed"] as const) {
+      const report = await runFixedMaintenanceChild(env, { job, at });
+      frame.children.push(report);
+      if (report.errors?.length) throw new AggregateError(report.errors, "recall_maintenance_failed");
+    }
+  })();
+  ctx.waitUntil(work);
+}
+
 function tickMaintenance(
   env: Env,
   ctx: ExecutionContext,
@@ -398,7 +423,7 @@ export const DAILY_RAN_KEY = "cron_daily_ran";
  * Actual production admission uses each fixed child's physical ledger and
  * the owning parent's complete suffix, never this historical idle estimate.
  */
-export const NIGHTLY_OTHER_QUERIES = 37;
+export const NIGHTLY_OTHER_QUERIES = 36;
 export const NIGHTLY_FOLDER_QUERIES = { free: 11, paid: 900 } as const;
 export const NIGHTLY_BUDGET = { free: 50, paid: 1000 } as const;
 

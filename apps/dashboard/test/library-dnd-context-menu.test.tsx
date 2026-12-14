@@ -66,10 +66,13 @@ function enableFlags(
     folders?: boolean;
     hosted?: boolean;
     memory?: boolean;
+    /** #4372: keep the seeded demo pages at the Library root (unfiled). */
+    rootPages?: boolean;
   } = {},
 ) {
   const handlers = createHandlers({
     hosted: Boolean(opts.hosted),
+    fileDemoPages: !opts.rootPages,
     flags: {
       ...DEFAULT_RUNTIME_FLAGS,
       "folders.enabled": opts.folders ?? true,
@@ -89,7 +92,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
   describe("Flag OFF (library.dnd_context_menu: false)", () => {
     it("preserves native right-click and renders zero draggable attributes when flag is off", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: false, folders: true });
+      enableFlags({ rootPages: true, dnd: false, folders: true });
       mount("/");
       await screen.findByRole("heading", { level: 1, name: "Library" });
 
@@ -118,7 +121,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
   describe("Flag ON: Drag-and-Drop Artifacts onto Folders", () => {
     it("drags an artifact onto a private folder chip, moves optimistically, and Undo restores it", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       const movePayloads: Array<{ id: string; body: unknown }> = [];
       server.use(
@@ -452,7 +455,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
     it("reports mixed Undo preview failures and tokenless previews explicitly instead of reporting pure success (#4200 Codex v2)", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       const a0 = arts[0];
       const a1 = arts[1];
@@ -604,7 +607,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
     it("includes total failure count in danger toast title when all pages fail on Undo or Drop (#4200 Codex v3)", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       const a0 = arts[0];
       const a1 = arts[1];
@@ -878,7 +881,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
     it("shows AccessPreviewBox confirmation modal before moving into a shared folder, and handles preview_stale", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       let commitAttempts = 0;
       server.use(
@@ -975,7 +978,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
     it("supports multi-select drag with count badge and moves all selected items", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       const committedIds: string[] = [];
       server.use(
@@ -1050,7 +1053,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
     it("opens AccessPreviewBox confirmation instead of auto-moving when Undo would change access (#4200 P1)", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       const unfiledArt = arts[2] ?? arts[0];
       let undoCommitCount = 0;
@@ -1306,7 +1309,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
     it("renders honest per-page bulk access preview breakdown without Math.max undercounting when two pages each lose/gain a viewer (#4200 P1)", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       const a0 = arts[0];
       const a1 = arts[1];
@@ -1405,7 +1408,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
     it("spring-expands collapsed left-rail FolderTree row after 600ms hover (fake timers)", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       mount("/");
       await screen.findByRole("heading", { level: 1, name: "Library" });
@@ -1521,7 +1524,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
       // Viewer artifact in Library is NOT draggable.
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
       const viewerArt: ArtifactSummary = {
         ...arts[0],
         id: "art-viewer-only",
@@ -1554,7 +1557,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
   describe("Flag ON: Custom Right-Click Context Menu", () => {
     it("opens Artifact context menu matching ••• 1:1, clamps to viewport, supports keyboard nav, and renames artifact", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       // Pure viewport clamping test near bottom-right corner.
       const clamped = clampMenuPosition(
@@ -1660,7 +1663,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
     it("opens Folder menu on right-click, Multi-Select menu when 2+ picked, and minimal Guest menu for viewers", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       mount("/");
       await screen.findByRole("heading", { level: 1, name: "Library" });
@@ -1730,7 +1733,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
     it("bulk Move dialog treats fresh preview responses as stale/failed (never moved) and retains failed page IDs in selection on partial failure (#4200 Codex v2)", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       const a0 = arts[0];
       const a1 = arts[1];
@@ -1859,7 +1862,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
     it("bulk Move dialog accounts for preview-moved pages when remaining confirmed pages fail or return a fresh preview (#4200 Codex v3)", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       const a0 = arts[0];
       const a1 = arts[1];
@@ -2075,7 +2078,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
     it("passes through Shift+Right-click to native browser menu and supports Shift+F10 keyboard open", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       mount("/");
       await screen.findByRole("heading", { level: 1, name: "Library" });
@@ -2110,7 +2113,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
   describe("Flag ON: Mobile 390px Touch Long-Press & Bottom Action Sheet", () => {
     it("opens Bottom Action Sheet on 500ms touch long-press and cancels cleanly on >8px vertical scroll", async () => {
       setViewport(390, 844);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ rootPages: true, dnd: true, folders: true });
 
       mount("/");
       await screen.findByRole("heading", { level: 1, name: "Library" });

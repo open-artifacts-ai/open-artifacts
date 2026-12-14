@@ -81,11 +81,17 @@ export function shownEffectiveName(u: NameFields): string {
  * name containing "@" (an IdP that sent the address as the name) is null.
  */
 export function toUserRef(
-  u: NameFields & { id: string },
+  u: NameFields & { id: string; handle?: string | null },
   signedIn: boolean,
 ): UserRef {
+  const handle = u.handle ?? null;
   return signedIn
-    ? { id: u.id, email: u.email, name: shownEffectiveName(u) }
+    ? {
+        id: u.id,
+        email: u.email,
+        name: shownEffectiveName(u),
+        ...(handle ? { handle } : {}),
+      }
     : {
         id: u.id,
         email: null,

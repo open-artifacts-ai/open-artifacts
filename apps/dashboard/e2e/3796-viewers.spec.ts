@@ -1,5 +1,6 @@
 // #3796 viewer matrix: "Something else…" is the decider's row only. Shoots every viewer x
 // state at 1280 and 390, light and dark. PNGs only when DESIGN_SHOTS_DIR is set.
+// The pre-v2 cards: comments.ask_cards_v2 is GA, so the spec pins it off.
 import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { openAsks } from "./3804-open";
@@ -180,7 +181,9 @@ for (const w of [1280, 720, 390]) {
         await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
-        await page.goto(`/a/${ID}?${r.query}`);
+        await page.goto(
+          `/a/${ID}?${r.query}&flags=comments.ask_cards_v2=false`,
+        );
         // The panel is open on a wide page; on a phone the Comments/asks button opens it.
         const panel = page.getByRole("complementary", { name: "Comments" });
         if (w < 600 || !(await panel.isVisible())) await openAsks(page);
@@ -246,7 +249,7 @@ for (const w of [1280, 390]) {
     page,
   }) => {
     await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
-    await page.goto(`/a/${ID}?${DEC}`);
+    await page.goto(`/a/${ID}?${DEC}&flags=comments.ask_cards_v2=false`);
     const panel = page.getByRole("complementary", { name: "Comments" });
     if (w < 600 || !(await panel.isVisible())) await openAsks(page);
     const card = page

@@ -69,11 +69,13 @@ import {
   instanceOwnerName,
   markListensAsked,
 } from "../services/onboarding.js";
+import { OUTSIDE_SHARING_KEY, outsideSharingOn } from "../services/outside.js";
 import { handleAvailability } from "../services/person-handles.js";
 import { instanceUpdate, RELEASE_KEY } from "../services/release.js";
 import { directoryMode, mySharedSpaces, spacesOn } from "../services/spaces.js";
 import { listTeammates } from "../services/teammates.js";
 import { getProfile, type Profile, setDisplayName } from "../services/users.js";
+import { sharingHome } from "../services/xshare-in.js";
 import type { AppType } from "./index.js";
 
 /**
@@ -131,12 +133,16 @@ async function toMe(
   // #2512: the header badge, from one indexed query (no bus lookups). A
   // failure leaves it out: /me still answers.
   const memoryOpts = { excludeMemory: !interactiveSession(c) };
-  if (who0.kind === "user") {
+  const whoReq = requestCaller(c);
+  if (whoReq.kind === "user") {
     try {
-      me.inbox = {
-        needsYou: await needsYouCount(c.env, who0, memoryOpts),
-        unreadUpdates: await unreadUpdateCount(c.env, who0, memoryOpts),
-      };
+      // #4553: the open-decisions count is the Needs you query's ask count.
+      const [{ needsYou, asks: openDecisions }, unreadUpdates] =
+        await Promise.all([
+          needsYouCount(c.env, whoReq, memoryOpts),
+          unreadUpdateCount(c.env, whoReq, memoryOpts),
+        ]);
+      me.inbox = { needsYou, unreadUpdates, openDecisions };
     } catch (e) {
       logWarn("me_inbox_count_failed", e);
     }
@@ -259,6 +265,15 @@ async function toMe(
   // Hosted M1 (#359): in every sign-in mode (Access-only included, parity 1),
   // so the dashboard reads one shape.
   me.instance.hosted = c.env.HOSTED === "1";
+  if (me.instance.hosted && flags["sharing.cross_instance"]) {
+    me.instance.outsideSharing = kv.has(OUTSIDE_SHARING_KEY)
+      ? kv.get(OUTSIDE_SHARING_KEY) === "true"
+      : await outsideSharingOn(c.env);
+    if (me.instance.outsideSharing && interactiveSession(c)) {
+      const home = await sharingHome(c.env, user.id, execCtx(c));
+      if (home) me.instance.sharingHomeUrl = home.url;
+    }
+  }
   // Hosted: the billing plan's tier when there is one (the same tier as
   // Me.instance.billing.tier; null for free, which has no Tier), else the
   // provisioned TIER. Features follow the same tier (featuresOf). Null off
@@ -456,11 +471,11 @@ export function mountMe(app: AppType): void {
     await removeMute(c.env, user.id, kind.data, c.req.param("id"));
     return c.body(null, 204);
   });
-  // #2762 "Later": put one Needs-you item off, once. A person in a browser only.
+  // #2762 "Later": set or replace a Needs-you wake time. A person in a browser only.
   app.post("/api/v1/me/inbox/:id/later", async (c) => {
     const user = requireUser(c);
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    const who = caller(c);
+    const who = requestCaller(c);
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
     const { until, timeZone } = await jsonBody(c, InboxLaterBodySchema);

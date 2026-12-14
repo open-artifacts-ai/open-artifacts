@@ -63,6 +63,12 @@ export interface Env {
    * opt-out table keeps the plain SHA-256, as before. Never logged or sent.
    */
   INSTALL_OPTOUT_KEY?: string;
+  /**
+   * Secret, held by hosted installs only: the key of h1 = HMAC(key, "oa-member-v1:" + address),
+   * what the install sends the platform's membership index instead of an
+   * address (cloud #849 Slice 3). Unset: the install is not indexed.
+   */
+  MEMBER_HASH_KEY?: string;
   /** The platform's public unsubscribe page (on the sign-up host), the base of every outside share email's opt-out link (#2652). Unset with the switch on: no email goes out. */
   OPTOUT_UNSUBSCRIBE_URL?: string;
   /**
@@ -365,6 +371,18 @@ export interface Env {
   OAUTH_COPY_KEY?: string;
   SESSION_SECRET: string;
   CONTENT_SIGNING_KEY: string;
+  /**
+   * Apple Push (APNs, #4453 Slice 2). All four are secrets and all four must be
+   * set for APNs delivery: APNS_KEY_P8 is the .p8 signing key (PKCS#8 PEM),
+   * APNS_KEY_ID its 10-character key id, APNS_TEAM_ID the 10-character team id,
+   * APNS_BUNDLE_ID the iOS app's bundle id (the apns-topic). Any one missing:
+   * the APNs routes 404 and nothing is sent (Web Push is untouched). Never
+   * logged or returned.
+   */
+  APNS_KEY_P8?: string;
+  APNS_KEY_ID?: string;
+  APNS_TEAM_ID?: string;
+  APNS_BUNDLE_ID?: string;
   ANALYTICS_TOKEN?: string;
   /**
    * PostHog project key (a secret binding, hosted only; #2479). Unset: no

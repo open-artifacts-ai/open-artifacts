@@ -8041,14 +8041,15 @@ async function admitUserGrantRetirement(
   if (!maintenanceCensus()) throw unavailable();
   // Cold authority9 + canonical cutoff3 + control init1/read3 + root3 +
   // fresh authority3 + three atomic members3 + positive readback3 =28.
-  // Demand adoption replaces cutoff3 with demand/receipt3 and adds ref1:29.
+  // Gateway cutoff/known-row closure adds2: direct30, demand31.
+  // Demand adoption replaces cutoff3 with demand/receipt3 and adds ref1.
   // Completion: cold9 + demand3 + init1/control3/root3 + authority3 + batch3
   // + positive receipt readback3 =28. Hold35 covers each WHOLE chosen stage.
   // Recaptured completed tuple: cold9 + demand/receipt3 + fresh authority3
   // + exact consumption1 + positive readback3 =19, no new root/effects.
   // Ref/predicate checks add no physical statements. No parent-budget claim.
   // Reserve the readback/error suffix before closing admission or writing refs.
-  return maintenanceUnit(env, fromDemand ? 35 : 29, async (reserved) => {
+  return maintenanceUnit(env, fromDemand ? 35 : 31, async (reserved) => {
     const before = maintenanceCensus(),
       e = oauthEnv(reserved),
       authority = (await oauthStoreAuthority(e)).authority;
@@ -8357,10 +8358,22 @@ async function admitUserGrantRetirement(
               ).bind(demandRef.key, demandRef.value, key, value, ckey, closed),
             ]
           : []),
+        // Gateway grants are a distinct D1 store. The original cutoff capture
+        // already fences unseen grants; this owned transaction also closes
+        // known pre-cutoff rows without touching a later restored grant.
+        e.DB.prepare(`insert into settings(key,value) select 'gateway_revoked:'||?1,cast(?2 as text)
+          where exists(select 1 from settings where key=?3 and value=?4)
+            and exists(select 1 from settings where key=?5 and value=?6)
+          on conflict(key) do nothing`).bind(cutoff.id, Date.now(), key, value, ckey, closed),
+        e.DB.prepare(`update gateway_grants set revoked_at=cast((select value from settings where key='gateway_revoked:'||?1) as integer)
+          where user_id=?1 and revoked_at is null
+            and first_seen_at<=cast((select value from settings where key='gateway_revoked:'||?1) as integer)
+            and exists(select 1 from settings where key=?2 and value=?3)
+            and exists(select 1 from settings where key=?4 and value=?5)`).bind(cutoff.id, key, value, ckey, closed),
       ]);
       const expected = [1, 1, ref === null ? 0 : 1, ...(demand ? [1] : [])];
       if (
-        !result.every((row, index) => row.meta.changes === expected[index]) &&
+        !result.slice(0, expected.length).every((row, index) => row.meta.changes === expected[index]) &&
         !result.every((row) => row.meta.changes === 0)
       )
         throw unavailable();
@@ -11306,8 +11319,11 @@ export function postCutoffGrantDemandStatement(
     select json_object('v',1,'purpose',?2,'cutoff',json_object('id',u.id,'epoch',u.session_epoch,'status',u.status,'changed',u.status_changed_at,'role',u.role,'erased',u.erased_at,'guestLapsed',u.guest_lapsed)) payload
     from users u where u.id=?1 and ${policy}
   ) insert into settings(key,value)
-    select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured where 1
-    on conflict(key) do nothing`).bind(input.userId, input.purpose);
+    select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured
+    union all select 'gateway_revoked:'||?1,cast(?3 as text) from captured where 1
+    on conflict(key) do update set value=case
+      when excluded.key='gateway_revoked:'||?1 then cast(max(cast(settings.value as integer),cast(excluded.value as integer)) as text)
+      else settings.value end`).bind(input.userId, input.purpose, Date.now());
 }
 
 /** Exact existing outbox consumer: a restored tuple is never old-cutoff authority. */

@@ -1,0 +1,537 @@
+import Foundation
+import Observation
+
+public enum LoadState: Sendable, Equatable {
+  case idle, loading, loaded
+  case failed(String)
+}
+
+// MARK: - Inbox
+
+@MainActor
+@Observable
+public final class InboxModel {
+  public enum Segment: String, CaseIterable, Sendable { case needsYou, updates }
+
+  public private(set) var state: LoadState = .idle
+  public private(set) var needsYou: [InboxItem] = []
+  public private(set) var updates: [InboxItem] = []
+  public private(set) var needsYouCount = 0
+  /// The open ask behind each ask item, keyed by inbox item id, for inline answering.
+  public private(set) var asks: [String: AskRef] = [:]
+  /// The option picked on each card, before Send answer.
+  public var picked: [String: String] = [:]
+  /// Asks answered from the feed this session: item id -> option label.
+  public private(set) var answered: [String: String] = [:]
+  public var segment: Segment = .needsYou
+  /// A failed answer, snooze or done, shown as a dismissible banner over the list.
+  public var actionError: String?
+  /// The row whose swipe actions (Snooze, Done) are open, if any.
+  public var revealedItemId: String?
+
+  public struct AskRef: Sendable, Equatable {
+    public let artifactId: String
+    public let threadId: String
+    public let commentId: String
+    public let ask: CommentAsk
+  }
+
+  private var pendingAnswers = Set<String>()
+  public private(set) var inboxRevision = 0
+  private let source: any StudioDataSource
+
+  public init(source: any StudioDataSource) {
+    self.source = source
+  }
+
+  public var visibleItems: [InboxItem] {
+    switch segment {
+    case .needsYou: needsYou
+    case .updates: updates
+    }
+  }
+
+  /// The Needs you badge: open items still waiting on the person. Only
+  /// answers for items the server still lists count against it.
+  public var badgeCount: Int {
+    let pending = needsYou.filter { answered[$0.id] != nil }.count
+    return max(0, needsYouCount - pending)
+  }
+
+  public func load() async {
+    if state == .idle { state = .loading }
+    do {
+      let inbox = try await source.inbox()
+      needsYou = inbox.needsYou
+      // Older workspaces may still include read history after Done.
+      updates = inbox.updates.filter { $0.readAt == nil }
+      needsYouCount = inbox.counts.needsYou
+      // Forget answers and picks for items the server no longer lists.
+      let live = Set(needsYou.map(\.id))
+      answered = answered.filter { live.contains($0.key) }
+      picked = picked.filter { live.contains($0.key) }
+      inboxRevision += 1
+      asks.removeAll()
+      state = .loaded
+      await loadAsks()
+    } catch {
+      // With items on screen, a failed refresh is a banner, not a blank page.
+      if state == .loaded, !(needsYou.isEmpty && updates.isEmpty) {
+        actionError = "Couldn't refresh. \(Self.message(for: error))"
+      } else {
+        state = .failed(Self.message(for: error))
+      }
+    }
+  }
+
+  /// Prefetch the first screen. Later rows fetch when they scroll into view.
+  public func loadVisibleAsk(_ item: InboxItem) async {
+    guard item.kind == "ask", asks[item.id] == nil,
+          !needsYou.prefix(12).contains(item) else { return }
+    await loadAsks(items: [item])
+  }
+
+  private func loadAsks(items: [InboxItem]? = nil) async {
+    let current = inboxRevision
+    var byArtifact: [String: CommentList] = [:]
+    for item in items ?? Array(needsYou.prefix(12)) where item.kind == "ask" {
+      guard let artifactId = item.artifact?.id,
+            let threadId = Presentation.threadId(fromHref: item.href) else { continue }
+      if byArtifact[artifactId] == nil {
+        byArtifact[artifactId] = try? await source.comments(artifactId: artifactId)
+      }
+      guard current == inboxRevision, !Task.isCancelled else { return }
+      // A thread can contain several open asks. The inbox id names the
+      // exact comment, even when another Ask was posted more recently.
+      guard let thread = byArtifact[artifactId]?.threads.first(where: { $0.id == threadId && $0.status == "open" }),
+            let comment = thread.comments.first(where: { "ask:" + $0.id == item.id }),
+            let ask = comment.ask, ask.isOpen else { continue }
+      if let option = picked[item.id], !ask.options.contains(where: { $0.id == option }) {
+        picked[item.id] = nil
+      }
+      asks[item.id] = AskRef(artifactId: artifactId, threadId: threadId, commentId: comment.id, ask: ask)
+    }
+  }
+
+  public func pick(itemId: String, optionId: String) {
+    picked[itemId] = optionId
+  }
+
+  /// Only the decider answers inline; anyone else opens the page (#2381).
+  public func canAnswerInline(itemId: String) -> Bool {
+    asks[itemId]?.ask.role == "decide"
+  }
+
+  @discardableResult
+  public func sendAnswer(itemId: String) async -> Bool {
+    guard let ref = asks[itemId], ref.ask.role == "decide", let optionId = picked[itemId],
+          ref.ask.options.contains(where: { $0.id == optionId }), answered[itemId] == nil,
+          pendingAnswers.insert(itemId).inserted else { return false }
+    defer { pendingAnswers.remove(itemId) }
+    do {
+      try await source.answerAsk(
+        artifactId: ref.artifactId, threadId: ref.threadId, commentId: ref.commentId, optionId: optionId
+      )
+      answered[itemId] = ref.ask.options.first(where: { $0.id == optionId })?.label ?? optionId
+      actionError = nil
+      return true
+    } catch {
+      actionError = "Your answer wasn't sent. \(Self.message(for: error))"
+      return false
+    }
+  }
+
+  public func snooze(_ item: InboxItem) async {
+    guard Presentation.allowsSwipeActions(item) else { return }
+    let snapshot = remove(item.id)
+    do {
+      try await source.snoozeInboxItem(id: item.id)
+    } catch {
+      restore(snapshot)
+      actionError = "Couldn't snooze that. \(Self.message(for: error))"
+    }
+  }
+
+  public func markDone(_ item: InboxItem) async {
+    guard Presentation.allowsSwipeActions(item) else { return }
+    let snapshot = remove(item.id)
+    do {
+      try await source.markInboxDone(ids: [item.id])
+    } catch {
+      restore(snapshot)
+      actionError = "Couldn't mark that done. \(Self.message(for: error))"
+    }
+  }
+
+  private struct Snapshot {
+    let needsYou: [InboxItem]
+    let updates: [InboxItem]
+    let needsYouCount: Int
+  }
+
+  private func remove(_ id: String) -> Snapshot {
+    let snapshot = Snapshot(needsYou: needsYou, updates: updates, needsYouCount: needsYouCount)
+    if needsYou.contains(where: { $0.id == id }) {
+      needsYou.removeAll { $0.id == id }
+      needsYouCount = max(0, needsYouCount - 1)
+    }
+    updates.removeAll { $0.id == id }
+    return snapshot
+  }
+
+  /// Put an optimistically removed item back where it was.
+  private func restore(_ s: Snapshot) {
+    needsYou = s.needsYou
+    updates = s.updates
+    needsYouCount = s.needsYouCount
+  }
+
+  static func message(for error: Error) -> String {
+    switch error as? APIError {
+    case .unauthorized?: "Your session ended. Sign in again."
+    case .forbidden?: "You don't have access to this."
+    case .notFound?: "Not found."
+    case .networkError?: "Can't reach your workspace. Check your connection."
+    default: "Something went wrong. Pull to retry."
+    }
+  }
+}
+
+// MARK: - Library
+
+@MainActor
+@Observable
+public final class LibraryModel {
+  public private(set) var state: LoadState = .idle
+  public private(set) var folders: [Folder] = []
+  public private(set) var recent: [ArtifactSummary] = []
+  public var query = ""
+  /// nil is every format.
+  public var format: String?
+
+  public static let formatFilters: [String?] = [nil, "html", "doc", "slides", "pdf"]
+
+  private let source: any StudioDataSource
+  private var resultRevision = UUID()
+  private var folderRevision = UUID()
+  private var searchQuery: String?
+  private var searchFormat: String?
+  private var visited = Set<String>()
+  public private(set) var nextCursor: String?
+  public private(set) var sort: ArtifactSort = .updated
+
+  public func sort(by order: ArtifactSort) async {
+    guard sort != order else { return }
+    sort = order
+    recent = order.ordered(recent)
+    await search()
+  }
+
+  public init(source: any StudioDataSource) {
+    self.source = source
+  }
+
+  public func load() async {
+    if state == .idle { state = .loading }
+    let revision = UUID()
+    folderRevision = revision
+    async let fetch = source.topFolders()
+    await search()
+    do {
+      let page = try await fetch
+      if revision == folderRevision { folders = page.items }
+    } catch {
+      if revision == folderRevision, recent.isEmpty, !Task.isCancelled {
+        state = .failed(InboxModel.message(for: error))
+      }
+    }
+  }
+
+  public func search() async {
+    let revision = UUID()
+    resultRevision = revision
+    nextCursor = nil
+    visited.removeAll()
+    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    searchQuery = q.isEmpty ? nil : q
+    searchFormat = format
+    do {
+      let page = try await source.recentArtifacts(query: searchQuery, format: searchFormat, cursor: nil, sort: sort)
+      guard revision == resultRevision else { return }
+      recent = page.items
+      nextCursor = page.nextCursor
+      state = .loaded
+    } catch {
+      guard revision == resultRevision else { return }
+      state = .failed(InboxModel.message(for: error))
+    }
+  }
+
+  public func loadMore() async {
+    let revision = resultRevision
+    guard let cursor = nextCursor, visited.insert(cursor).inserted else { return }
+    do {
+      let page = try await source.recentArtifacts(query: searchQuery, format: searchFormat, cursor: cursor, sort: sort)
+      guard revision == resultRevision else { return }
+      var seen = Set(recent.map(\.id))
+      recent += page.items.filter { seen.insert($0.id).inserted }
+      nextCursor = page.nextCursor.flatMap { visited.contains($0) ? nil : $0 }
+    } catch {
+      guard revision == resultRevision else { return }
+      visited.remove(cursor)
+    }
+  }
+
+  /// Folders whose name matches the search (client side; the strip is short).
+  public var visibleFolders: [Folder] {
+    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !q.isEmpty else { return folders }
+    return folders.filter { $0.name.localizedCaseInsensitiveContains(q) }
+  }
+}
+
+@MainActor
+@Observable
+public final class FolderModel {
+  public let folder: Folder
+  public private(set) var state: LoadState = .idle
+  public private(set) var subfolders: [Folder] = []
+  public private(set) var items: [ArtifactSummary] = []
+
+  // The folder endpoint has no query or format parameters. Match direct
+  // children only, and keep paging while there are no matching pages.
+  public var query = ""
+  public var format: String?
+  public var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+  public var isFiltering: Bool { !searchTerm.isEmpty || format != nil }
+
+  public var visibleFolders: [Folder] {
+    let term = searchTerm
+    guard !term.isEmpty else { return subfolders }
+    return subfolders.filter { $0.name.localizedCaseInsensitiveContains(term) }
+  }
+
+  public var visibleItems: [ArtifactSummary] {
+    let term = searchTerm
+    return items.filter { item in
+      (format == nil || item.format.lowercased() == format) &&
+        (term.isEmpty || item.title.localizedCaseInsensitiveContains(term))
+    }
+  }
+
+  public func clearFilters() {
+    query = ""
+    format = nil
+  }
+
+  private let source: any StudioDataSource
+
+  public init(folder: Folder, source: any StudioDataSource) {
+    self.folder = folder
+    self.source = source
+  }
+
+  private var revision = UUID()
+  private var visited = Set<String>()
+  public private(set) var nextCursor: String?
+  public private(set) var sort: ArtifactSort = .updated
+
+  public func sort(by order: ArtifactSort) async {
+    guard sort != order else { return }
+    sort = order
+    items = order.ordered(items)
+    await load()
+  }
+
+  public func load() async {
+    if state != .loaded { state = .loading }
+    revision = UUID()
+    visited.removeAll()
+    nextCursor = nil
+    await fetch(cursor: nil)
+  }
+
+  public func loadMore() async {
+    guard let cursor = nextCursor else { return }
+    await fetch(cursor: cursor)
+  }
+
+  private func fetch(cursor: String?) async {
+    let request = revision
+    var current = cursor
+    repeat {
+      if let current, !visited.insert(current).inserted { return }
+      do {
+        let children = try await source.folderChildren(id: folder.id, cursor: current, sort: sort)
+        guard request == revision else { return }
+        if current == nil { subfolders = []; items = [] }
+        var foldersSeen = Set(subfolders.map(\.id))
+        var pagesSeen = Set(items.map(\.id))
+        subfolders += children.folders.filter { foldersSeen.insert($0.id).inserted }
+        items += children.items.filter { pagesSeen.insert($0.id).inserted }
+        current = children.nextCursor.flatMap { visited.contains($0) ? nil : $0 }
+        nextCursor = current
+      } catch {
+        guard request == revision else { return }
+        if let current { visited.remove(current) }
+        if Task.isCancelled {
+          if state == .loading { state = .idle }
+        } else {
+          state = .failed(InboxModel.message(for: error))
+        }
+        return
+      }
+    } while current != nil && visibleItems.isEmpty
+    state = .loaded
+  }
+}
+
+// MARK: - Reader
+
+@MainActor
+@Observable
+public final class ReaderModel {
+  public enum SheetTab: String, CaseIterable, Sendable { case comments, decisions }
+
+  public let artifactId: String
+  public private(set) var title: String
+  /// 0 until known (an inbox link carries no version).
+  public private(set) var version: Int
+  public private(set) var source: ReaderSource?
+  public private(set) var sourceError: String?
+  public private(set) var threads: [CommentThread] = []
+  public private(set) var commentsState: LoadState = .idle
+  public var sheetTab: SheetTab = .comments
+  public var draft = ""
+  /// The page text a voice comment is anchored to ("Anchored to highlight"), if any.
+  public var voiceAnchor: String?
+  public private(set) var sending = false
+
+  private let data: any StudioDataSource
+
+  public init(artifactId: String, title: String, version: Int, source data: any StudioDataSource) {
+    self.artifactId = artifactId
+    self.title = title
+    self.version = version
+    self.data = data
+  }
+
+  public func load() async {
+    async let s: Void = loadSource()
+    async let c: Void = loadComments()
+    async let m: Void = loadSummary()
+    _ = await (s, c, m)
+  }
+
+  private func loadSummary() async {
+    guard version == 0 || title.isEmpty,
+          let summary = try? await data.artifact(id: artifactId) else { return }
+    title = summary.title
+    version = summary.currentVersion
+  }
+
+  public func loadSource() async {
+    do {
+      source = try await data.readerSource(artifactId: artifactId)
+      sourceError = nil
+    } catch {
+      sourceError = InboxModel.message(for: error)
+    }
+  }
+
+  public func loadComments() async {
+    if commentsState == .idle { commentsState = .loading }
+    do {
+      threads = try await data.comments(artifactId: artifactId).threads
+      commentsState = .loaded
+    } catch {
+      commentsState = .failed(InboxModel.message(for: error))
+    }
+  }
+
+  public struct AskCard: Sendable, Equatable, Identifiable {
+    public let threadId: String
+    public let comment: Comment
+    public var id: String { comment.id }
+    public var ask: CommentAsk { comment.ask! }
+  }
+
+  /// Open asks the viewer decides or weighs in on.
+  public var openAsksForYou: [AskCard] {
+    threads.filter { $0.status == "open" }.flatMap { t in
+      t.comments.filter { $0.ask?.isOpen == true && $0.ask?.role != nil }
+        .map { AskCard(threadId: t.id, comment: $0) }
+    }
+  }
+
+  /// Every open ask on the page (shown in the Comments tab, asks first).
+  public var openAsks: [AskCard] {
+    threads.filter { $0.status == "open" }.flatMap { t in
+      t.comments.filter { $0.ask?.isOpen == true }.map { AskCard(threadId: t.id, comment: $0) }
+    }
+  }
+
+  /// Decided or withdrawn asks (the Decisions tab), newest first.
+  public var decidedAsks: [AskCard] {
+    threads.flatMap { t in
+      t.comments.filter { $0.ask != nil && $0.ask?.isOpen == false }.map { AskCard(threadId: t.id, comment: $0) }
+    }.reversed()
+  }
+
+  /// Open threads whose root is a plain comment.
+  public var commentThreads: [CommentThread] {
+    threads.filter { $0.status == "open" && $0.comments.first?.ask == nil }
+  }
+
+  /// Agents on this page's threads, for the 1-tap @mention chips (at most 4).
+  public var mentionableAgents: [String] {
+    var seen: [String] = []
+    for t in threads {
+      for c in t.comments where c.author.kind == .agent && !seen.contains(c.author.name) {
+        seen.append(c.author.name)
+      }
+    }
+    return Array(seen.prefix(4))
+  }
+
+  /// The count on "Comments (N)": open threads on the page.
+  public var commentCount: Int { threads.filter { $0.status == "open" }.count }
+
+  public var askPillLabel: String? { Presentation.asksForYouLabel(openAsksForYou.count) }
+
+  @discardableResult
+  public func answer(_ card: AskCard, optionId: String) async -> Bool {
+    do {
+      try await data.answerAsk(
+        artifactId: artifactId, threadId: card.threadId, commentId: card.comment.id, optionId: optionId
+      )
+      await loadComments()
+      return true
+    } catch {
+      commentsState = .failed(InboxModel.message(for: error))
+      return false
+    }
+  }
+
+  /// Inbox voice replies stay in their thread, even if the request fails.
+  @discardableResult
+  public func sendDraft(replyTo threadId: String? = nil) async -> Bool {
+    let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !body.isEmpty, !sending else { return false }
+    sending = true
+    defer { sending = false }
+    do {
+      if let threadId {
+        try await data.reply(artifactId: artifactId, threadId: threadId, body: body)
+      } else {
+        try await data.addNote(artifactId: artifactId, body: body)
+      }
+      draft = ""
+      await loadComments()
+      return true
+    } catch {
+      commentsState = .failed(InboxModel.message(for: error))
+      return false
+    }
+  }
+}

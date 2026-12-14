@@ -3,14 +3,14 @@
  * Pure, so the rules (who sees the agent, how the line shortens) are tested
  * apart from the title bar.
  */
-import type { AgentRef, UserRef } from "@oa/shared";
+import type { UserRef, VersionInfo } from "@oa/shared";
 import { shortDate } from "../bus/format";
 import { personFirst, personName } from "../layout/person";
 import { relativeTime } from "../library/time";
 
 export type Publisher = {
   /** The agent, for a member; null for a person-published page, a guest or a signed-out visitor. */
-  agent: AgentRef | null;
+  agent: VersionInfo["agent"];
   person: UserRef;
   /** The person is the viewer: "your agent". */
   mine: boolean;
@@ -37,7 +37,7 @@ const signedOutName = (u: UserRef) => {
  * publisher to show (null), and the line is hidden.
  */
 type VersionWho = {
-  agent: AgentRef | null;
+  agent: VersionInfo["agent"];
   createdBy: UserRef;
   version: number;
   createdAt: string;

@@ -81,17 +81,35 @@ jobs:
         if: ${{ steps.ro.outputs.release_only == 'true' }}
         run: |
           echo "release-only change: skipped (the base commit is on main, which only the merge queue can update)"
+      - id: docs
+        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          doc=false
+          if [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ] \
+            && git show "$BASE_SHA:scripts/ci/docs-only.ts" > "$RUNNER_TEMP/docs-only.ts" 2> /dev/null \
+            && out=$(node --experimental-strip-types --no-warnings "$RUNNER_TEMP/docs-only.ts" "$BASE_SHA" "$HEAD_SHA" 2> /dev/null) \
+            && [ "$out" = "docs-only" ]; then
+            doc=true
+          fi
+          echo "docs_only=$doc" >> "$GITHUB_OUTPUT"
+      - name: docs-only change
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only == 'true' }}
+        run: |
+          echo "docs-only change: skipped (non-runtime markdown docs only)"
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         with:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       - run: pnpm typecheck
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
   # Nine shards (one runner each, #965): six server worker shards (server-1
   # also runs the fast node/xt configs), two rest shards (rest-1 runs
   # @oa/dashboard alone; rest-2 runs the root suite plus every other non-server
@@ -145,19 +163,37 @@ jobs:
         if: ${{ steps.ro.outputs.release_only == 'true' }}
         run: |
           echo "release-only change: skipped (the base commit is on main, which only the merge queue can update)"
+      - id: docs
+        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          doc=false
+          if [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ] \
+            && git show "$BASE_SHA:scripts/ci/docs-only.ts" > "$RUNNER_TEMP/docs-only.ts" 2> /dev/null \
+            && out=$(node --experimental-strip-types --no-warnings "$RUNNER_TEMP/docs-only.ts" "$BASE_SHA" "$HEAD_SHA" 2> /dev/null) \
+            && [ "$out" = "docs-only" ]; then
+            doc=true
+          fi
+          echo "docs_only=$doc" >> "$GITHUB_OUTPUT"
+      - name: docs-only change
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only == 'true' }}
+        run: |
+          echo "docs-only change: skipped (non-runtime markdown docs only)"
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         with:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       # The server's B11/B13 dist integration tests serve the real render and
       # runtime builds; without them they skip (review item 45).
       - name: Build render and runtime for the dist integration tests
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         # @oa/shared first: both bundle it from its dist (`pnpm test` builds
         # it too, but only after this step).
         run: pnpm --filter @oa/shared build && pnpm --filter @oa/render --filter @oa/runtime build
@@ -168,7 +204,7 @@ jobs:
       # dispatch) always runs every shard whole.
       - id: suite
         name: Tests (this shard; pull requests, affected packages only)
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           TEST_SHARD: ${{ matrix.shard }}
@@ -179,7 +215,7 @@ jobs:
       # filter or a job `if:`, and any error in the diff means run.
       - id: hermes
         name: Did bus-ipc or the Hermes plugin change?
-        if: ${{ matrix.shard == 'rest-2' && steps.ro.outputs.release_only != 'true' }}
+        if: ${{ matrix.shard == 'rest-2' && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
@@ -192,11 +228,11 @@ jobs:
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        if: ${{ steps.ro.outputs.release_only != 'true' && steps.hermes.outputs.run == 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.hermes.outputs.run == 'true' }}
         with:
           python-version: "3.11"
       - name: Hermes plugin tests
-        if: ${{ steps.ro.outputs.release_only != 'true' && steps.hermes.outputs.run == 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.hermes.outputs.run == 'true' }}
         run: python3 -m unittest discover -s packages/bus-adapter-hermes/tests
   # The required check (its name is branch protection's). Always runs, and
   # passes only when every shard passed: a skipped, cancelled or failed shard
@@ -411,10 +447,15 @@ jobs:
             echo "::error::the packed bus could not load a module from its own tarball"
             exit 1
           fi
-  # P3 T16 (#605): the server authz matrix, in parallel with `test` so total
-  # wall time drops. A required check; same release-only pattern as `test`.
-  authz-matrix:
+  # P3 T16 (#605) / #3706: the server authz matrix runs default + hosted suites
+  # in parallel across two runners (~8.5m each instead of ~17m sequential). The
+  # `authz-matrix` job below is the required check (same pattern as `test`/`e2e`).
+  authz-matrix-shard:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [default, hosted]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -440,23 +481,55 @@ jobs:
         if: ${{ steps.ro.outputs.release_only == 'true' }}
         run: |
           echo "release-only change: skipped (the base commit is on main, which only the merge queue can update)"
+      - id: docs
+        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          doc=false
+          if [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ] \
+            && git show "$BASE_SHA:scripts/ci/docs-only.ts" > "$RUNNER_TEMP/docs-only.ts" 2> /dev/null \
+            && out=$(node --experimental-strip-types --no-warnings "$RUNNER_TEMP/docs-only.ts" "$BASE_SHA" "$HEAD_SHA" 2> /dev/null) \
+            && [ "$out" = "docs-only" ]; then
+            doc=true
+          fi
+          echo "docs_only=$doc" >> "$GITHUB_OUTPUT"
+      - name: docs-only change
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only == 'true' }}
+        run: |
+          echo "docs-only change: skipped (non-runtime markdown docs only)"
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         with:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       - run: pnpm --filter @oa/server test:authz
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ matrix.suite == 'default' && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       # Red-line split: the same matrix with hosted settings (ENVIRONMENT
       # production, HOSTED 1, the business tier's FEATURES plus usage_off,
       # bus off as on staging's rl-b install), so the live per-route red-line
       # file's hosted proof runs here.
       - run: pnpm --filter @oa/server test:authz:hosted
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ matrix.suite == 'hosted' && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
+  # The required check (its name is branch protection's). Always runs, and
+  # passes only when both authz-matrix shards passed.
+  authz-matrix:
+    needs: [authz-matrix-shard]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every shard passed
+        env:
+          SHARDS: ${{ needs.authz-matrix-shard.result }}
+        run: |
+          echo "authz-matrix-shard: $SHARDS"
+          [ "$SHARDS" = success ]
   build:
     runs-on: ubuntu-latest
     steps:
@@ -488,17 +561,35 @@ jobs:
         if: ${{ steps.ro.outputs.release_only == 'true' }}
         run: |
           echo "release-only change: skipped (the base commit is on main, which only the merge queue can update)"
+      - id: docs
+        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          doc=false
+          if [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ] \
+            && git show "$BASE_SHA:scripts/ci/docs-only.ts" > "$RUNNER_TEMP/docs-only.ts" 2> /dev/null \
+            && out=$(node --experimental-strip-types --no-warnings "$RUNNER_TEMP/docs-only.ts" "$BASE_SHA" "$HEAD_SHA" 2> /dev/null) \
+            && [ "$out" = "docs-only" ]; then
+            doc=true
+          fi
+          echo "docs_only=$doc" >> "$GITHUB_OUTPUT"
+      - name: docs-only change
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only == 'true' }}
+        run: |
+          echo "docs-only change: skipped (non-runtime markdown docs only)"
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         with:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       - run: pnpm build
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
   # Builds the real release bundle (buildBundle, dry run) and asserts it contains no
   # live test hooks. Same release-only fast path as the other jobs: never skipped
   # via needs/if, so it can be a required check.
@@ -563,33 +654,52 @@ jobs:
         run: |
           echo "release-only change: skipped (the base commit is on main, which only the merge queue can update)"
           exit 0
+      - id: docs
+        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          doc=false
+          if [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ] \
+            && git show "$BASE_SHA:scripts/ci/docs-only.ts" > "$RUNNER_TEMP/docs-only.ts" 2> /dev/null \
+            && out=$(node --experimental-strip-types --no-warnings "$RUNNER_TEMP/docs-only.ts" "$BASE_SHA" "$HEAD_SHA" 2> /dev/null) \
+            && [ "$out" = "docs-only" ]; then
+            doc=true
+          fi
+          echo "docs_only=$doc" >> "$GITHUB_OUTPUT"
+      - name: docs-only change
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only == 'true' }}
+        run: |
+          echo "docs-only change: skipped (non-runtime markdown docs only)"
+          exit 0
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         with:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       - name: Build the release bundle (buildBundle, dry run)
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         run: |
           pnpm --filter @oa/auth-core --filter @oa/bundle build
           pnpm --filter @oa/server run gen
           mkdir -p apps/server/dist-assets
           node --experimental-strip-types scripts/ci/build-release-bundle.ts "$RUNNER_TEMP/release-bundle"
       - name: No test hooks in the release bundle
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         run: pnpm check-no-test-hooks "$RUNNER_TEMP/release-bundle"
       - name: No red-line fake IdP in the release bundle
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         run: pnpm check-no-fake-idp "$RUNNER_TEMP/release-bundle"
       # P3 T17 (#602): builds the release and redline bundles itself and checks
       # the test-hook seeding is absent from release. OA_REQUIRE_REAL_BUILD
       # makes a missing build fail, never skip.
       - name: Test-hook strip test
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         env:
           OA_REQUIRE_REAL_BUILD: "1"
         run: pnpm --filter @oa/server exec vitest run -c vitest.node.config.ts test/node/test-hooks-strip.test.ts
@@ -609,17 +719,17 @@ jobs:
       fail-fast: false
       matrix:
         # The merge queue, a dispatch and every other event: the whole suite on
-        # four shards (about 10 min each; #965, #2708). Pull requests only
+        # eight shards (~8-10 min each; #965, #2708, #3706). Pull requests only
         # (`github.event_name` exactly "pull_request"): the happy-path smoke,
         # tests tagged @smoke, on one shard (scripts/ci/e2e.sh decides the same
         # way from GITHUB_EVENT_NAME). Anything else, or a missing value, is the
-        # whole suite on four. The required `e2e` check reports either way.
-        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3, 4]') }}
+        # whole suite on eight. The required `e2e` check reports either way.
+        shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8]') }}
     env:
       PLAYWRIGHT_IMAGE_VERSION: 1.64.1
-      E2E_SHARD: ${{ matrix.shard }}/${{ github.event_name == 'pull_request' && 1 || 4 }}
-    # In the merge queue, shard 1 runs Playwright (~11 min) and the packages/ui
-    # Vitest browser tests (~3.5 min). Allow room for setup and slower runs.
+      E2E_SHARD: ${{ matrix.shard }}/${{ github.event_name == 'pull_request' && 1 || 8 }}
+    # In the merge queue, shards run Playwright (~6-8 min) plus one unsharded
+    # browser suite on shards 1-3 (~2-3.5 min). Allow room for setup and retries.
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -654,8 +764,26 @@ jobs:
         if: ${{ steps.ro.outputs.release_only == 'true' }}
         run: |
           echo "release-only change: skipped (the base commit is on main, which only the merge queue can update)"
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - id: docs
         if: ${{ steps.ro.outputs.release_only != 'true' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: |
+          doc=false
+          if [ -n "${BASE_SHA:-}" ] && [ -n "${HEAD_SHA:-}" ] \
+            && git show "$BASE_SHA:scripts/ci/docs-only.ts" > "$RUNNER_TEMP/docs-only.ts" 2> /dev/null \
+            && out=$(node --experimental-strip-types --no-warnings "$RUNNER_TEMP/docs-only.ts" "$BASE_SHA" "$HEAD_SHA" 2> /dev/null) \
+            && [ "$out" = "docs-only" ]; then
+            doc=true
+          fi
+          echo "docs_only=$doc" >> "$GITHUB_OUTPUT"
+      - name: docs-only change
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only == 'true' }}
+        run: |
+          echo "docs-only change: skipped (non-runtime markdown docs only)"
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       # Pull requests only: skip the browser suites when the diff reaches
       # none of the packages they drive (the shard then passes in about a
       # minute). The decision is made inside the job, never by a job `if:`,
@@ -664,49 +792,48 @@ jobs:
       # script is the PR head's copy: it can narrow only this PR's check.
       - id: e2e
         name: Does this pull request reach the browser suites?
-        if: ${{ steps.ro.outputs.release_only != 'true' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: bash scripts/ci/e2e-affected.sh
       - name: browser suites not affected
-        if: ${{ steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run == 'false' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run == 'false' }}
         run: |
           echo "no browser-suite package is affected by this pull request: skipped (the merge queue runs them whole)"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: ${{ steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' }}
         with:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-        if: ${{ steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' }}
       - id: pw
         run: bash scripts/ci/e2e.sh version
-        if: ${{ steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' }}
       - id: install
         run: bash scripts/ci/e2e.sh install
-        if: ${{ steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' }}
       - run: bash scripts/ci/e2e.sh hosts
-        if: ${{ steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' }}
       - name: Mock suite
-        if: ${{ steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' }}
+        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' }}
         run: bash scripts/ci/e2e.sh mock
       # Runs even when the mock suite failed (not when the browsers didn't install).
       - name: Real-server suite (local wrangler dev)
-        if: ${{ !cancelled() && steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
         run: bash scripts/ci/e2e.sh real
-      # One spec on its own server: whole, in exactly one shard (shard 3, the
-      # lightest real share; shard 1 carries ui and landing).
+      # Unsharded browser suites spread across shards 1-3 so no single shard
+      # carries more than one extra suite (#3706).
       - name: Real-server suite with spaces on (local wrangler dev)
-        if: ${{ !cancelled() && matrix.shard == 3 && steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 3 && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
         run: bash scripts/ci/e2e.sh spaces
-      # Both browser checks run in full on shard 1.
       - name: UI real-browser checks (axe contrast, focus)
-        if: ${{ !cancelled() && matrix.shard == 1 && steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 1 && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
         run: bash scripts/ci/e2e.sh ui
       - name: Landing real-browser checks (no horizontal overflow)
-        if: ${{ !cancelled() && matrix.shard == 1 && steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.shard == 2 && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
         run: bash scripts/ci/e2e.sh landing
-      - if: ${{ !cancelled() && steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' }}
+      - if: ${{ !cancelled() && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: blob-report-${{ matrix.shard }}

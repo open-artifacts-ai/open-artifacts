@@ -187,10 +187,38 @@ it.each(["fresh install", "upgrade from 0087"])(
           ),
         ]).then((rows) =>
           rows.map(({ results }) =>
-            results.map(({ native_design, ...row }) => {
-              if (native_design !== undefined) expect(native_design).toBe(0);
-              return row;
-            }),
+            results.map(
+              ({
+                native_design,
+                attachment_only,
+                linked_agent_identity,
+                linked_agent_user_id,
+                linked_agent_updated_at,
+                import_key,
+                ask_state,
+                ask_was,
+                ask_final,
+                ...row
+              }) => {
+                if (native_design !== undefined) expect(native_design).toBe(0);
+                // #4363: 0094 adds attachment_only (default 0) to every row.
+                if (attachment_only !== undefined)
+                  expect(attachment_only).toBe(0);
+                // #4286: 0095 adds nullable linked_agent_* override columns.
+                if (linked_agent_identity !== undefined)
+                  expect(linked_agent_identity).toBeNull();
+                if (linked_agent_user_id !== undefined)
+                  expect(linked_agent_user_id).toBeNull();
+                if (linked_agent_updated_at !== undefined)
+                  expect(linked_agent_updated_at).toBeNull();
+                // #4263: 0099 adds import_key (null) to every row.
+                if (import_key !== undefined) expect(import_key).toBeNull();
+                // #4549: 0102 adds the nullable ask-state columns to user_words.
+                for (const col of [ask_state, ask_was, ask_final])
+                  if (col !== undefined) expect(col).toBeNull();
+                return row;
+              },
+            ),
           ),
         );
       const before = await snapshot();

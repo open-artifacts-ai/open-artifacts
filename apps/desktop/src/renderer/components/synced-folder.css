@@ -1,0 +1,182 @@
+/* Desktop Edge States v11 §3. */
+.oa-folder-panel {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--oa-bg);
+}
+.oa-folder-panel .panel-header {
+  height: 46px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--oa-divider);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--oa-bg);
+}
+.oa-folder-panel .search-mock {
+  flex: 1;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--oa-text-muted);
+  font-size: 12.5px;
+}
+.oa-folder-panel .kbd-mini {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  font: 500 10.5px / 1.3 var(--oa-font-mono);
+}
+.oa-folder-panel .panel-body {
+  padding: 18px 20px 22px;
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Rendered Miniature Artifact Cards (Real Previews, Zero Placeholders) */
+.oa-folder-panel .art-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.oa-folder-panel .art-card {
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  border-radius: 9px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+.oa-folder-panel .art-thumb {
+  height: 118px;
+  padding: 12px;
+  background: var(--oa-surface-2);
+  border-bottom: 1px solid var(--oa-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow: hidden;
+}
+.oa-folder-panel .art-thumb:has(img) {
+  padding: 0;
+}
+.oa-folder-panel .art-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+.oa-folder-panel .t-h {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--oa-text);
+  line-height: 1.3;
+}
+.oa-folder-panel .t-p {
+  font-size: 9.5px;
+  color: var(--oa-text-muted);
+  line-height: 1.4;
+}
+.oa-folder-panel .art-meta {
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.oa-folder-panel .art-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+.oa-folder-panel .art-sub {
+  font-size: 11px;
+  color: var(--oa-text-muted);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.oa-folder-panel .panel-header {
+  flex: none;
+}
+.oa-folder-panel .panel-body {
+  min-height: 0;
+}
+.oa-folder-panel .panel-body > * {
+  flex-shrink: 0;
+  min-width: 0;
+}
+.oa-folder-panel .folder-notice {
+  flex-direction: column;
+  align-items: stretch;
+}
+.oa-folder-panel .search-mock {
+  min-width: 0;
+  gap: 6px;
+}
+.oa-folder-panel .search-mock:focus-within {
+  outline: 2px solid var(--oa-accent);
+}
+.oa-folder-panel .search-mock input {
+  min-width: 0;
+  flex: 1;
+  background: none;
+  color: var(--oa-text);
+  border: 0;
+  outline: none;
+  padding: 0;
+  font: inherit;
+}
+.oa-folder-panel .search-mock input::placeholder {
+  color: var(--oa-text-muted);
+  text-overflow: ellipsis;
+}
+.oa-folder-panel .art-card {
+  font: inherit;
+  text-align: left;
+  width: 100%;
+  padding: 0;
+  cursor: pointer;
+  min-width: 0;
+}
+.oa-folder-panel .art-card:hover {
+  border-color: var(--oa-accent);
+}
+.oa-folder-panel .art-sub {
+  flex-wrap: wrap;
+}
+.oa-folder-panel .oa-empty-drop {
+  flex: 1 0 auto;
+  min-height: 360px;
+}
+.oa-folder-panel .oa-empty-drop code {
+  overflow-wrap: anywhere;
+}
+.oa-folder-panel .oa-empty-drop > * {
+  max-width: 100%;
+}
+.oa-folder-panel .oa-banner > * {
+  min-width: 0;
+}
+.oa-folder-panel .oa-banner code {
+  white-space: normal;
+}
+@media (max-width: 920px) {
+  .oa-folder-panel .art-grid {
+    grid-template-columns: 1fr;
+  }
+}

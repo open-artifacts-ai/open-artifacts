@@ -32,13 +32,13 @@ const openUpload = async () => {
 };
 const space = () => screen.findByRole("combobox", { name: "Space" });
 
-it("the Space select comes first, with its helper; Personal, then publishable spaces by name", async () => {
+it("the Space select follows Title (#4329 DoR), with its helper; Personal, then publishable spaces by name", async () => {
   mountHosted("/");
   const d = await openUpload();
   const box = await space();
   const fields = [...d.querySelectorAll("label, [role=combobox], input")];
-  expect(fields.indexOf(box)).toBeLessThan(
-    fields.indexOf(within(d).getByLabelText("Title")),
+  expect(fields.indexOf(within(d).getByLabelText("Title"))).toBeLessThan(
+    fields.indexOf(box),
   );
   expect(
     within(d).getByText(
@@ -62,13 +62,13 @@ it("the helper follows the selection: Personal, then a space", async () => {
     ),
   ).toBeVisible();
   expect(
-    within(d).queryByText("People in this space get access by their role."),
+    within(d).queryByText("People in Engineering get access by their role."),
   ).toBeNull();
   fireEvent.click(await space());
   fireEvent.click(await screen.findByRole("option", { name: "Engineering" }));
   expect(
     await within(d).findByText(
-      "People in this space get access by their role.",
+      "People in Engineering get access by their role.",
     ),
   ).toBeVisible();
   expect(
@@ -132,15 +132,23 @@ it("inside a view-only space there is no Upload at all", async () => {
   await screen.findByRole("heading", { level: 1, name: "Exec" });
   await screen.findByText("You're a viewer");
   expect(screen.queryByRole("button", { name: "Upload files" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Upload files or folder" }),
+  ).toBeNull();
   expect(screen.queryByTestId("upload-files")).toBeNull();
 });
 
-it("inside a space you can publish to, the header has Upload files and Upload folder", async () => {
+// library.header_v2 (GA): one compact Upload button whose popover offers files
+// or a folder.
+it("inside a space you can publish to, the header's Upload offers files and a folder", async () => {
   mountHosted(`/?space=${ENG}`);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Upload files or folder" }),
+  );
   expect(
-    await screen.findByRole("button", { name: "Upload files" }),
+    await screen.findByRole("button", { name: "Choose files" }),
   ).toBeVisible();
-  expect(screen.getByRole("button", { name: "Upload folder" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Choose folder" })).toBeVisible();
 });
 
 it("spaces off: no Space select and no spaceId", async () => {

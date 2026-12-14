@@ -5,6 +5,7 @@ import {
   COMMENT_BODY_MAX,
   type Comment as CommentRecord,
   type CommentThread,
+  DOCS_IMAGES_FLAG,
 } from "@oa/shared";
 import {
   Button,
@@ -24,6 +25,7 @@ import {
   TooltipTrigger,
 } from "@oa/ui/shadcn";
 import type { Editor } from "@tiptap/core";
+import type { Node as PMNode } from "@tiptap/pm/model";
 import { useEditorState } from "@tiptap/react";
 import {
   Check,
@@ -53,8 +55,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useArtifactAgents, useCreateThread } from "../../api/comments";
 import { errorCopy } from "../../api/errorCopy";
 import { BUS_POLL_MS, useArtifact } from "../../api/queries";
+import { useFlag } from "../../api/useFlag";
 import { AppMark } from "../../bus/AgentApp";
+import { editorKeepsLinkKey } from "../../palette/shortcut";
 import { trackViewportVar, useKeyboardOpen } from "../comments/viewport";
+import {
+  DOC_ASK_AGENT_EVENT,
+  docImageSource,
+  insertDocImage,
+} from "./DocImageNode";
 import { LINK_REFUSED, toAllowedHref } from "./extensions";
 import type { DocMode } from "./suggestions";
 import { ariaShortcut, LINK_KEYS, shortcutText } from "./Toolbar";
@@ -122,6 +131,29 @@ export function extractAskAnchor(
   const { state } = editor;
   let { from, to } = state.selection;
   const docSize = state.doc.content.size;
+
+  // A selected image anchors on its doc.md line, like a block of text (#4400).
+  const picked = (state.selection as { node?: PMNode }).node;
+  if (picked?.type.name === "docImage" && picked.attrs.imageId) {
+    const exact = docImageSource(picked.attrs.alt, picked.attrs.imageId);
+    const before = state.doc.textBetween(
+      Math.max(0, from - ANCHOR_LIMITS.context),
+      from,
+      " ",
+    );
+    const after = state.doc.textBetween(
+      to,
+      Math.min(docSize, to + ANCHOR_LIMITS.context),
+      " ",
+    );
+    return {
+      kind: "block",
+      label: `Image: "${truncateLabel(picked.attrs.alt || picked.attrs.caption || "Untitled image")}"`,
+      exact: exact.slice(0, ANCHOR_LIMITS.exact),
+      prefix: before.slice(-ANCHOR_LIMITS.context),
+      suffix: after.slice(0, ANCHOR_LIMITS.context),
+    };
+  }
 
   // If the DOM selection inside the editor is non-empty before ProseMirror's
   // selectionchange observer has flushed, resolve it directly.
@@ -1098,6 +1130,27 @@ export function DocBottomBar({
   const [headingsOpen, setHeadingsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
+  const imagesEnabled = useFlag(DOCS_IMAGES_FLAG);
+  const imgInputRef = useRef<HTMLInputElement>(null);
+
+  const handleImagePick = useCallback(() => {
+    imgInputRef.current?.click();
+  }, []);
+
+  const handleImageFile = useCallback(
+    (file: File) => insertDocImage(editor, file, artifactId),
+    [editor, artifactId],
+  );
+
+  const handleImageInputChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (file) handleImageFile(file);
+      e.target.value = "";
+    },
+    [handleImageFile],
+  );
+
   const askInputRef = useRef<HTMLInputElement>(null);
   const askTriggerRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<HTMLElement>(null);
@@ -1128,6 +1181,8 @@ export function DocBottomBar({
   const keyboard = useKeyboardOpen();
 
   // Mod-K opens the link popover from the editor when directEditing (parity with Toolbar.tsx).
+  // #4513: with the palette on, only on a selection or a link (Mod-Shift-K is the palette's).
+  const paletteOn = useFlag("app.command_palette");
   useEffect(() => {
     if (!directEditing) return;
     const dom = editor.view.dom;
@@ -1135,7 +1190,8 @@ export function DocBottomBar({
       if (
         (e.metaKey || e.ctrlKey) &&
         !e.altKey &&
-        e.key.toLowerCase() === "k"
+        e.key.toLowerCase() === "k" &&
+        editorKeepsLinkKey(editor, e, paletteOn)
       ) {
         e.preventDefault();
         setLinkOpen(true);
@@ -1143,7 +1199,7 @@ export function DocBottomBar({
     };
     dom.addEventListener("keydown", onKey);
     return () => dom.removeEventListener("keydown", onKey);
-  }, [editor, directEditing]);
+  }, [editor, directEditing, paletteOn]);
 
   // Mirror live formatting & empty-doc state from Tiptap.
   const editorState = useEditorState({
@@ -1220,6 +1276,13 @@ export function DocBottomBar({
     [askReady, editor, isEmptyDoc, scheduleFocus],
   );
 
+  // The selected image's Ask Agent button opens the composer on it (#4400).
+  useEffect(() => {
+    const onAsk = () => openAsk("button");
+    window.addEventListener(DOC_ASK_AGENT_EVENT, onAsk);
+    return () => window.removeEventListener(DOC_ASK_AGENT_EVENT, onAsk);
+  }, [openAsk]);
+
   const closeAsk = useCallback(
     (restoreFocus?: "editor" | "trigger") => {
       const target =
@@ -1285,6 +1348,13 @@ export function DocBottomBar({
         data-keyboard={keyboard ? "" : undefined}
         data-oa-keep-selection=""
       >
+        <input
+          ref={imgInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          className="hidden"
+          onChange={handleImageInputChange}
+        />
         {canAsk && askOpen && (
           <AskAgentComposer
             artifactId={artifactId}
@@ -1326,7 +1396,7 @@ export function DocBottomBar({
                           <button
                             type="button"
                             className={`oa-fb-btn${headingActive ? " on" : ""}`}
-                            aria-label="Text and headings"
+                            aria-label={`Text and headings: ${headingLabel}`}
                             aria-pressed={headingActive}
                             data-tool="headings"
                             onMouseDown={(e) => e.preventDefault()}
@@ -1519,16 +1589,22 @@ export function DocBottomBar({
                           type="button"
                           className="oa-fb-btn"
                           aria-label="Image"
-                          title="Images — coming soon"
-                          disabled
+                          title={
+                            imagesEnabled
+                              ? "Insert image"
+                              : "Images — coming soon"
+                          }
+                          disabled={!imagesEnabled}
                           data-tool="image"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={handleImagePick}
                         >
                           <ImageIcon className="size-3.5" aria-hidden="true" />
                         </button>
                       </span>
                     </TooltipTrigger>
                     <TooltipContent side="top" sideOffset={8}>
-                      Images — coming soon
+                      {imagesEnabled ? "Insert image" : "Images — coming soon"}
                     </TooltipContent>
                   </Tooltip>
 
@@ -1777,6 +1853,26 @@ export function DocBottomBar({
 
               {!directEditing && editable && (
                 <span className="oa-fb-group">
+                  {imagesEnabled && docMode === "suggesting" && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          className="oa-fb-btn"
+                          aria-label="Suggest image"
+                          data-tool="image"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={handleImagePick}
+                        >
+                          <ImageIcon className="size-3.5" aria-hidden="true" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="top" sideOffset={8}>
+                        Suggest an image
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
+
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button

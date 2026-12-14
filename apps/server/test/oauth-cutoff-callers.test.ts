@@ -114,6 +114,8 @@ it("commits the real status/audit/PAT cutoff, reports pending, then accepts a fr
   const actor = await admin(),
     id = await seedUser(`cutoff-status-${newId()}@example.test`, "member");
   const pat = await createPat(e, id, "original");
+  const gateway = newId();
+  await e.DB.prepare("insert into gateway_grants(grant_id,user_id,first_seen_at,last_seen_at) values (?,?,1,1)").bind(gateway,id).run();
   const ctx = createExecutionContext();
   await expect(
     setUserStatus(e, id, "suspended", "admin_suspend", actor, ctx),
@@ -147,7 +149,9 @@ it("commits the real status/audit/PAT cutoff, reports pending, then accepts a fr
   ).rejects.toMatchObject({ code: "storage_unavailable" });
   await waitOnExecutionContext(retry);
   expect(await demandFor(id, "status")).toEqual(demand);
+  expect(await e.DB.prepare("select value from settings where key=?").bind("gateway_revoked:"+id).first<string>("value")).not.toBeNull();
   await finish(demand.key);
+  expect(await e.DB.prepare("select revoked_at from gateway_grants where grant_id=?").bind(gateway).first<number>("revoked_at")).not.toBeNull();
   const done = createExecutionContext();
   await setUserStatus(e, id, "suspended", "admin_suspend", actor, done);
   await waitOnExecutionContext(done);
@@ -261,7 +265,7 @@ for (const collected of [false, true])
     )
       .bind(id)
       .run();
-    const old = await withMaintenanceBudget(maintenanceBudget(e.DB, 29), () =>
+    const old = await withMaintenanceBudget(maintenanceBudget(e.DB, 31), () =>
       beginCutoffUserGrantRetirement(e, { userId: id, purpose: "status" }),
     );
     expect(old).toMatchObject({ admitted: true, value: { outcome: "closed" } });

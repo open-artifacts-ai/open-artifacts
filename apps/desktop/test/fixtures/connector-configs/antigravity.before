@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "sqlite-helper": {
+      "command": "sqlite-mcp-server",
+      "args": ["/Users/sam/data/app.db"],
+      "disabled": true
+    }
+  }
+}

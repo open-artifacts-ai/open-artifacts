@@ -19,6 +19,7 @@ import { busHub, busOn } from "../../src/services/bus.js";
 import {
   makeFolder,
   mergeFolder,
+  putProjectLink,
   trashFolder,
 } from "../../src/services/folders.js";
 import { getUser } from "../../src/services/users.js";
@@ -95,7 +96,7 @@ const STAGING_SETTINGS: Partial<Env> = {
   ENVIRONMENT: "production",
   HOSTED: "1",
   AUTH_DOMAIN_JOIN: "invite",
-  FEATURES: "spaces,sync_google,content_revocation,usage_off,page_chat",
+  FEATURES: "spaces,sync_google,content_revocation,usage_off",
   AUTH_BROKER_URL: "https://auth.h.test",
   OPTOUT_PLATFORM: "on",
   OPTOUT_HASH_KEY: "authz-hosted-test-key",
@@ -109,11 +110,16 @@ const STAGING_SETTINGS: Partial<Env> = {
  */
 export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   PLAN: "paid",
-  FEATURES: "spaces,sync_google,content_revocation,page_chat",
-  // #1499, #3488, #3526, #3996, #4005, #4142, #4143, #4145, #4308: runtime-flagged surfaces are off in production;
+  FEATURES: "spaces,sync_google,content_revocation",
+  // #1499, #3488, #3526, #3929, #3996, #4363, #4005, #4142, #4143, #4145, #4308, #4263, #1500, #4270: runtime-flagged surfaces are off in production;
   // the authz matrix proves every route's policy with the flags on.
   FLAG_OVERRIDES:
-    "folders.enabled=true,design.enabled=true,slides.enabled=true,slides.manual_edit=true,artifacts.pdf_export=true,artifacts.esigning=true,inbox.search_v2=true,artifacts.inline_edit=true,docs.suggesting_and_ask_bar=true,labs.early_access=true",
+    "asks.undo_send=true,folders.enabled=true,design.enabled=true,slides.enabled=true,slides.manual_edit=true,artifacts.pdf_export=true,artifacts.esigning=true,inbox.search_v2=true,artifacts.inline_edit=true,docs.suggesting_and_ask_bar=true,labs.early_access=true,library.pins=true,artifacts.attachments=true,artifacts.relink_agent=true,docs.images=true,artifacts.react_runtime=true,mobile.apns_push=true,billing.referral_invites=true,sharing.cross_instance=true,folders.project_links=true,desktop.local_sync=true,desktop.app=true",
+  // #4453: the APNs routes need all four secrets (fixture values; nothing is sent).
+  APNS_KEY_P8: "fixture",
+  APNS_KEY_ID: "FIXTUREKEY",
+  APNS_TEAM_ID: "FIXTURETEAM",
+  APNS_BUNDLE_ID: "ai.openartifacts.app",
   ...(HOSTED_RUN ? STAGING_SETTINGS : {}),
   ...mail.env,
   RL_ANON: ADMIT as never,
@@ -163,6 +169,10 @@ const PROPS = billing
       LOGIN_EDITABLE: true,
     }
   : undefined;
+
+// Enabling the rollout exposes the CSRF guard. Neither matrix supplies
+// the private platform gate. authz/xshare.test.ts covers the bound case.
+export const HAS_SHARING_GATE = !!PROPS && "SHARING" in PROPS;
 
 /** The Worker as a remote target would be: both hosts, waitUntil awaited. */
 export const io: ProbeIO = {
@@ -822,6 +832,18 @@ export async function buildWorld(): Promise<World> {
         );
       return id;
     },
+    apnsDeviceId: async (who) => {
+      const id = newId();
+      if (TRAITS[who].session)
+        await run(
+          "insert into apns_devices (id, user_id, device_token, environment, bundle_id, created_at) values (?, ?, ?, 'production', 'ai.openartifacts.app', ?)",
+          id,
+          u(who),
+          id.padEnd(64, "a"),
+          Date.now(),
+        );
+      return id;
+    },
     inboxFilterId: async (who) => {
       const id = newId();
       if (TRAITS[who].session) {
@@ -844,6 +866,20 @@ export async function buildWorld(): Promise<World> {
     // make one (no session, or the cap refuses) hold a placeholder: their
     // writes stop at the gate or the folder's 404.
     folderId: (who) => makeOwnFolder(who, false),
+    // DELETE and backfill probe independent links, even under concurrent runs.
+    linkedProject: async (who) => {
+      const namespace = "github.com/matrix/" + newId().toLowerCase();
+      if (!TRAITS[who].session || TRAITS[who].capped) return namespace;
+      const member = await getUser(E, u(who));
+      if (member)
+        await putProjectLink(
+          E,
+          member,
+          namespace,
+          await makeOwnFolder(who, false),
+        );
+      return namespace;
+    },
     mergeTargetFolderId: (who) => makeOwnFolder(who, false),
     mergeUndoToken: async (who) => {
       if (!TRAITS[who].session) return "a.b";

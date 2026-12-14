@@ -1,18 +1,38 @@
-import { MEMORY_LIMITS } from "@oa/shared";
+import { type CommentAuthor, MEMORY_LIMITS } from "@oa/shared";
 import { useRef, useState } from "react";
+import { AuthorFace } from "../viewer/comments/AuthorFace";
+import { Markdown } from "../viewer/comments/Markdown";
 import "./memoryUi.css";
 
 export type AlwaysOnProposalChoice = "always" | "regular" | "discard";
 
 export interface MemoryAlwaysOnAskProps {
   agentName: string;
+  /** The asking comment's author: its real face (animal + palette colour) on the "asks you" line (#4331). */
+  author?: CommentAuthor;
+  /** The "X asks you" line; off inside a comment thread, whose own header says it (#4331, as AskBlock #2486). */
+  from?: boolean;
+  /** The card's own border and padding; off where the thread's card is the box (#4331, as AskBlock #2486). */
+  boxed?: boolean;
   when?: string;
   decidedWhen?: string;
   question?: string;
   ruleText: string;
   ruleChars: number;
+  /** The Global Always-on chars stored when the card was made (its snapshot). */
   currentAlwaysOnChars: number;
+  /** The cap stored when the card was made; a decided card keeps showing it. */
   maxAlwaysOnChars?: number;
+  /**
+   * #4335: the live Global Always-on chars (React Query). An open card
+   * measures against it; a decided card keeps its stored snapshot. Undefined
+   * while loading, so the card falls back to the snapshot.
+   */
+  liveAlwaysOnChars?: number;
+  /** #4335: the live cap (the folder meta's `alwaysOnLimit`). */
+  liveMaxAlwaysOnChars?: number;
+  /** #4446: where the rule loads, from the page's CURRENT folder (a move can change it). */
+  scope?: "global" | "project";
   initialPick?: AlwaysOnProposalChoice | null;
   disabled?: boolean;
   sending?: boolean;
@@ -30,13 +50,19 @@ export interface MemoryAlwaysOnAskProps {
  */
 export function MemoryAlwaysOnAskCard({
   agentName,
+  author,
+  from = true,
+  boxed = true,
   when = "just now",
   decidedWhen,
   question = "Add this rule to your Always-on global memory?",
   ruleText,
   ruleChars,
-  currentAlwaysOnChars,
-  maxAlwaysOnChars = MEMORY_LIMITS.alwaysOnChars,
+  currentAlwaysOnChars: snapshotChars,
+  maxAlwaysOnChars: snapshotMax = MEMORY_LIMITS.alwaysOnChars,
+  liveAlwaysOnChars,
+  liveMaxAlwaysOnChars,
+  scope = "global",
   initialPick = null,
   disabled = false,
   sending = false,
@@ -55,6 +81,15 @@ export function MemoryAlwaysOnAskCard({
   const [error, setError] = useState<string | null>(null);
   const isPending = pending || sending;
 
+  // #4335: an open card follows the live budget, so a decision on another
+  // card (or an edit of Global memory) updates its diff and over-cap state at
+  // once. A decided card keeps the numbers it was decided on.
+  const open = picked === null;
+  const isLive = open && liveAlwaysOnChars !== undefined;
+  const currentAlwaysOnChars = isLive ? liveAlwaysOnChars : snapshotChars;
+  const maxAlwaysOnChars = open
+    ? (liveMaxAlwaysOnChars ?? MEMORY_LIMITS.alwaysOnChars)
+    : snapshotMax;
   const nextChars =
     currentAlwaysOnChars + (currentAlwaysOnChars > 0 ? 1 : 0) + ruleChars;
   const overCap = nextChars > maxAlwaysOnChars;
@@ -95,7 +130,7 @@ export function MemoryAlwaysOnAskCard({
       disabled: overCap,
       detail: overCap
         ? `Exceeds the ${maxAlwaysOnChars.toLocaleString("en-US")}-char limit by ${overBy.toLocaleString("en-US")} chars. Trim an existing rule or save as regular memory.`
-        : `Loads at the start of every session (+${ruleChars.toLocaleString("en-US")} chars -> ${nextChars.toLocaleString("en-US")} / ${maxAlwaysOnChars.toLocaleString("en-US")} chars).`,
+        : `Loads ${scope === "project" ? "in this project's sessions" : "at the start of every session"} (+${ruleChars.toLocaleString("en-US")} chars -> ${nextChars.toLocaleString("en-US")} / ${maxAlwaysOnChars.toLocaleString("en-US")} chars).`,
     },
     {
       id: "regular",
@@ -114,45 +149,31 @@ export function MemoryAlwaysOnAskCard({
 
   return (
     <section
-      className="oa-mem-ask-card"
+      className={`oa-mem-ask-card${boxed ? "" : " oa-mem-ask-card-bare"}`}
       aria-label="Always-on memory rule proposal"
       data-ask=""
       data-memory-always-on-ask=""
+      data-memory-budget={isLive ? "live" : "snapshot"}
+      data-memory-over-cap={overCap ? "" : undefined}
+      data-boxed={boxed ? "true" : "false"}
     >
-      <div className="oa-mem-ask-meta">
-        <span
-          className="oa-mem-ask-tile"
-          style={{ backgroundColor: "#2b6cb0" }}
-          aria-hidden="true"
-        >
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            width="15"
-            height="15"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M5 9.5V4l3.5 2.5h7L19 4v5.5c0 6-3 10.5-7 10.5s-7-4.5-7-10.5z" />
-            <circle cx="9" cy="10" r="2.2" />
-            <circle cx="15" cy="10" r="2.2" />
-            <path d="m11 13.7 1 1.8 1-1.8" />
-            <path d="M9.5 20.5v1.5M14.5 20.5v1.5" />
-          </svg>
-        </span>
-        <span>
-          <strong>{agentName}</strong> {picked && !isPending ? "asked" : "asks"}{" "}
-          you · {when}
-        </span>
-      </div>
+      {from && (
+        <div className="oa-mem-ask-meta">
+          {author && <AuthorFace a={author} />}
+          <span>
+            <strong>{agentName}</strong>{" "}
+            {picked && !isPending ? "asked" : "asks"} you · {when}
+          </span>
+        </div>
+      )}
 
       <p className="oa-mem-ask-q">{question}</p>
 
       <div className="oa-mem-rule-quote">
-        <span>&ldquo;{ruleText}&rdquo;</span>
+        {/* The comment's safe Markdown subset (#2338): React elements only, never HTML (#4331). */}
+        <div className="oa-mem-rule-text" data-memory-rule-text="">
+          <Markdown body={ruleText} />
+        </div>
         <small>
           Global memory · +{ruleChars.toLocaleString("en-US")} chars (
           {currentAlwaysOnChars.toLocaleString("en-US")} &rarr;{" "}

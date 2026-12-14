@@ -29,7 +29,7 @@ export function Modal({
   open?: boolean;
   onClose: () => void;
   title: string;
-  description?: string;
+  description?: ReactNode;
   footer: ReactNode;
   children?: ReactNode;
   /** Below 640px: a full-width sheet from the bottom. */

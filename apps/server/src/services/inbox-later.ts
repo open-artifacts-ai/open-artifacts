@@ -1,9 +1,8 @@
-// #2762 "Later": a Needs-you item put off once. The rows hold (user, item id,
+// #2762 "Later": a Needs-you item put off. The rows hold (user, item id,
 // until); the item itself is still the open ask or held request, so nothing
 // here copies it. Never touches artifact_asks.
 
 import type { Env } from "../env.js";
-import { pushOn } from "./web-push.js";
 import { instantAt, wall } from "./zone-time.js";
 
 /**
@@ -68,38 +67,14 @@ export function laterWhen(until: number, now: number, zone = "UTC"): string {
 export async function laterRows(
   env: Env,
   userId: string,
+  itemIds: string[],
 ): Promise<Map<string, number>> {
   const { results } = await env.DB.prepare(
-    "select item_id, until from inbox_later where user_id = ?",
+    "select item_id, until from inbox_later where user_id = ? and item_id in (select value from json_each(?))",
   )
-    .bind(userId)
+    .bind(userId, JSON.stringify(itemIds))
     .all<{ item_id: string; until: number }>();
   return new Map(results.map((r) => [r.item_id, r.until]));
-}
-
-/**
- * Records the put-off. False: the item was put off before (once only), by the
- * primary key, so two taps race to one row.
- */
-export async function recordLater(
-  env: Env,
-  userId: string,
-  itemId: string,
-  until: number,
-  now: number,
-): Promise<boolean> {
-  const r = await env.DB.prepare(
-    "insert or ignore into inbox_later (user_id, item_id, until, used, created_at) values (?, ?, ?, 1, ?)",
-  )
-    .bind(userId, itemId, until, now)
-    .run();
-  if (pushOn(env) && r.meta.changes)
-    await env.ARTIFACT_RUNTIME.getByName(`push:${userId}`).pushEvent(
-      userId,
-      undefined,
-      until,
-    );
-  return (r.meta.changes ?? 0) > 0;
 }
 
 /**

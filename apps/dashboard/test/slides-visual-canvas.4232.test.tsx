@@ -623,7 +623,7 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
     expect(document.querySelector("[data-slides-add-text]")).toBeNull();
   });
 
-  it("role-gates commenter: zero visual canvas overlay and zero insert/style tools", async () => {
+  it("role-gates commenter: Suggesting canvas (Slice 3) with Color / Delete only and zero insert tools", async () => {
     setupSlidesCanvasMock({ manualEdit: true, access: "commenter" });
     mount(`/a/${SLIDE_DECK_ID}`);
 
@@ -632,9 +632,18 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
       { name: "Slide mode: Suggesting" },
       { timeout: FIRST_LOAD_MS },
     );
-    expect(document.querySelector("[data-slides-visual-canvas]")).toBeNull();
-    expect(document.querySelector("[data-slides-canvas-tools]")).toBeNull();
+    await waitFor(
+      () =>
+        expect(
+          document.querySelector(
+            "[data-slides-visual-canvas][data-slides-suggesting]",
+          ),
+        ).not.toBeNull(),
+      { timeout: FIRST_LOAD_MS },
+    );
+    expect(document.querySelector("[data-slides-canvas-tools]")).not.toBeNull();
     expect(document.querySelector("[data-slides-add-text]")).toBeNull();
+    expect(document.querySelector("[data-slides-add-shape]")).toBeNull();
     expect(document.querySelector("[data-slides-ask-trigger]")).not.toBeNull();
   });
 

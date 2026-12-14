@@ -14,7 +14,10 @@ import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
-import { installHarness, mount, server } from "./harness";
+import { inboxSearchKeys } from "../src/api/inbox-search";
+import { qk } from "../src/api/queries";
+import { inboxKey } from "../src/foryou/api";
+import { installHarness, lastClient, mount, server } from "./harness";
 
 installHarness();
 
@@ -43,6 +46,7 @@ const LIVE_1: InboxSearchItem = {
   agentState: "live",
   agentHarness: "antigravity",
   liveBucket: "live",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_rel",
@@ -79,6 +83,7 @@ const LIVE_2: InboxSearchItem = {
   agentState: "live",
   agentHarness: "antigravity",
   liveBucket: "live",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_lib",
@@ -113,6 +118,7 @@ const AWAY_1: InboxSearchItem = {
   agentState: "away",
   agentHarness: "claude-code",
   liveBucket: "away",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_oauth_1",
@@ -138,6 +144,36 @@ const AWAY_2: InboxSearchItem = {
     decidedByMe: false,
     changed: false,
   },
+};
+
+// #4433 hide_done_show_withdraw: Done is never offered on asks, so tests that
+// exercise Done use notifications (mentions), alone or mixed with asks.
+const MENTION_1: InboxSearchItem = {
+  id: "m_live_1",
+  level: "needs_you",
+  kind: "mention",
+  artifact: { id: "a_notes", title: "Release Notes Draft" },
+  actor: { kind: "user", id: "u_sam", name: "Sam Rivera", me: false },
+  text: "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+  href: "/a/a_notes?thread=t_notes",
+  createdAt: new Date(Date.now() - 6 * 60_000).toISOString(),
+  readAt: null,
+  scope: "needs_you",
+  folder: { id: "fld_oa", name: "Open Artifacts" },
+  snoozed: false,
+  agentState: null,
+  agentHarness: null,
+  liveBucket: "live",
+  project: null,
+};
+
+const MENTION_2: InboxSearchItem = {
+  ...MENTION_1,
+  id: "m_live_2",
+  artifact: { id: "a_spec", title: "Header Spec" },
+  text: "Sam Rivera mentioned you: Review header spacing?",
+  href: "/a/a_spec?thread=t_spec",
+  createdAt: new Date(Date.now() - 14 * 60_000).toISOString(),
 };
 
 const LEGACY_INBOX: Inbox = {
@@ -242,6 +278,7 @@ function makeSearchResponse(
 }
 
 function setupMock(opts?: {
+  palette?: boolean;
   searchV2?: boolean;
   initialFilters?: InboxSavedFilter[];
   items?: InboxSearchItem[];
@@ -253,6 +290,7 @@ function setupMock(opts?: {
     details?: unknown;
   };
   failBulk?: boolean;
+  delayBulk?: (body: InboxBulkBody) => Promise<void>;
   bulkResult?: (payload: InboxBulkBody) => {
     updated: number;
     skipped: number;
@@ -284,7 +322,13 @@ function setupMock(opts?: {
       const me = structuredClone(fixtures.me);
       me.flags[INBOX_SEARCH_V2_FLAG] = searchV2;
       me.flags["folders.enabled"] = true;
-      me.inbox = { needsYou: items.length, unreadUpdates: 1 };
+      me.flags["app.command_palette"] = opts?.palette ?? false;
+      me.inbox = {
+        needsYou: items.filter((i) => i.level === "needs_you" && !i.snoozed)
+          .length,
+        unreadUpdates: items.filter((i) => i.level === "update" && !i.readAt)
+          .length,
+      };
       return HttpResponse.json(me);
     }),
     http.get(`*${R.meInbox}`, () => HttpResponse.json(LEGACY_INBOX)),
@@ -417,6 +461,7 @@ function setupMock(opts?: {
         csrf: request.headers.get("x-oa-request"),
         body: payload,
       });
+      await opts?.delayBulk?.(payload);
       if (opts?.failBulk) {
         return HttpResponse.json(
           { error: { code: "internal", message: "Bulk triage failed" } },
@@ -784,7 +829,9 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
   });
 
   it("executes bulk done, read, snooze presets, and mute_source with CSRF header and cache invalidation", async () => {
-    const { bulkRequests, searchCalls } = setupMock();
+    const { bulkRequests, searchCalls } = setupMock({
+      items: [LIVE_1, LIVE_2, MENTION_1, AWAY_1, AWAY_2],
+    });
     mount("/inbox");
 
     await screen.findByText("Approve production deploy for v0.42.1?");
@@ -867,35 +914,49 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
       itemIds: ["ask:c_live_2"],
     });
 
-    // Done removes item and refetches.
+    // Ask-only selection offers no Done (#4433); adding a mention brings it back.
+    const liveAskCb = document.querySelector(
+      '[data-inbox-row-checkbox="ask:c_live_1"]',
+    ) as HTMLElement;
+    fireEvent.click(liveAskCb);
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
     fireEvent.click(
       document.querySelector(
-        '[data-inbox-row-checkbox="ask:c_live_1"]',
+        '[data-inbox-row-checkbox="m_live_1"]',
       ) as HTMLElement,
     );
+    expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
+    fireEvent.click(liveAskCb);
+
+    // Done removes the mention and refetches.
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     await waitFor(() => {
       expect(bulkRequests).toHaveLength(4);
     });
     expect(bulkRequests[3]?.body).toEqual({
       action: "done",
-      itemIds: ["ask:c_live_1"],
+      itemIds: ["m_live_1"],
     });
     await waitFor(() => {
       expect(
-        screen.queryByText("Approve production deploy for v0.42.1?"),
+        screen.queryByText("Sam Rivera mentioned you: Ship notes for v0.42.1?"),
       ).not.toBeInTheDocument();
     });
+    expect(
+      screen.getByText("Approve production deploy for v0.42.1?"),
+    ).toBeInTheDocument();
   });
 
   it("preserves selection and displays inline error banner when bulk triage fails", async () => {
-    setupMock({ failBulk: true });
+    setupMock({ failBulk: true, items: [LIVE_1, MENTION_1] });
     mount("/inbox");
 
-    await screen.findByText("Approve production deploy for v0.42.1?");
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+    );
     fireEvent.click(
       document.querySelector(
-        '[data-inbox-row-checkbox="ask:c_live_1"]',
+        '[data-inbox-row-checkbox="m_live_1"]',
       ) as HTMLElement,
     );
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -909,17 +970,56 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     expect(
       (
         document.querySelector(
-          '[data-inbox-row-checkbox="ask:c_live_1"]',
+          '[data-inbox-row-checkbox="m_live_1"]',
         ) as HTMLInputElement
       ).checked,
     ).toBe(true);
   });
 
+  it("disabling shortcuts in another tab stops triage on a focused Inbox row", async () => {
+    const { bulkRequests } = setupMock({
+      palette: true,
+      items: [MENTION_1, LIVE_2],
+    });
+    mount("/inbox");
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+    );
+    const row = document.querySelector('[data-inbox-search-row="m_live_1"]');
+    fireEvent.keyDown(window, { key: "j" });
+    expect(row).toHaveAttribute("data-focused", "true");
+    localStorage.setItem("oa:shortcuts", "off");
+    try {
+      fireEvent(
+        window,
+        new StorageEvent("storage", { key: "oa:shortcuts", newValue: "off" }),
+      );
+      expect(
+        document.querySelector("[data-inbox-shortcuts-trigger]"),
+      ).toBeNull();
+      for (const key of ["j", "k", "x", "e", "h", "/", "?"]) {
+        expect(fireEvent.keyDown(window, { key })).toBe(true);
+        expect(row).toHaveAttribute("data-focused", "true");
+      }
+      expect(row).not.toHaveAttribute("data-selected");
+      expect(bulkRequests).toHaveLength(0);
+      expect(document.querySelector("[data-inbox-snooze-menu]")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(row).not.toHaveAttribute("data-focused");
+    } finally {
+      localStorage.removeItem("oa:shortcuts");
+    }
+  });
+
   it("supports keyboard shortcuts (j -> x -> e, j -> h) and strictly ignores them while typing in inputs", async () => {
-    const { bulkRequests } = setupMock();
+    const { bulkRequests } = setupMock({
+      items: [MENTION_1, LIVE_2, AWAY_1, AWAY_2],
+    });
     mount("/inbox");
 
-    await screen.findByText("Approve production deploy for v0.42.1?");
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+    );
     const searchInput = screen.getByRole("combobox", {
       name: "Search inbox query",
     });
@@ -936,9 +1036,7 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
 
     // Outside inputs: j highlights row 0, x toggles selection, e triggers Done.
     fireEvent.keyDown(window, { key: "j" });
-    const row0 = document.querySelector(
-      '[data-inbox-search-row="ask:c_live_1"]',
-    );
+    const row0 = document.querySelector('[data-inbox-search-row="m_live_1"]');
     expect(row0).toHaveAttribute("data-focused", "true");
 
     fireEvent.keyDown(window, { key: "x" });
@@ -953,16 +1051,20 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     });
     expect(bulkRequests[0]?.body).toEqual({
       action: "done",
-      itemIds: ["ask:c_live_1"],
+      itemIds: ["m_live_1"],
     });
     await waitFor(() => {
       expect(
-        screen.queryByText("Approve production deploy for v0.42.1?"),
+        screen.queryByText("Sam Rivera mentioned you: Ship notes for v0.42.1?"),
       ).not.toBeInTheDocument();
     });
 
-    // Now highlight the remaining row with j and press h -> selects row and opens Snooze menu.
+    // Highlight the remaining ask row with j: e is a no-op on an ask (#4433).
     fireEvent.keyDown(window, { key: "j" });
+    fireEvent.keyDown(window, { key: "e" });
+    expect(bulkRequests).toHaveLength(1);
+
+    // h selects the row and opens the Snooze menu.
     fireEvent.keyDown(window, { key: "h" });
     const snoozeMenu = await screen.findByRole("menu", {
       name: "Snooze duration",
@@ -1049,16 +1151,18 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
   });
 
   it("ignores repeated e/x/h keydowns and does not complete shifted rows after Done", async () => {
-    const { bulkRequests } = setupMock();
+    const { bulkRequests } = setupMock({
+      items: [MENTION_1, MENTION_2, AWAY_1, AWAY_2],
+    });
     mount("/inbox");
 
-    await screen.findByText("Approve production deploy for v0.42.1?");
-
-    // Focus first row (LIVE_1) via j.
-    fireEvent.keyDown(window, { key: "j" });
-    const row1 = document.querySelector(
-      '[data-inbox-search-row="ask:c_live_1"]',
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
     );
+
+    // Focus first row (MENTION_1) via j.
+    fireEvent.keyDown(window, { key: "j" });
+    const row1 = document.querySelector('[data-inbox-search-row="m_live_1"]');
     expect(row1).toHaveAttribute("data-focused", "true");
 
     // Repeated x, h, and e keydowns must be ignored.
@@ -1069,7 +1173,7 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     fireEvent.keyDown(window, { key: "e", repeat: true });
     expect(bulkRequests).toHaveLength(0);
 
-    // Non-repeat e marks LIVE_1 done.
+    // Non-repeat e marks MENTION_1 done.
     fireEvent.keyDown(window, { key: "e" });
     // Holding e while mutation is in flight must not queue another Done.
     fireEvent.keyDown(window, { key: "e", repeat: true });
@@ -1079,25 +1183,23 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     });
     expect(bulkRequests[0]?.body).toEqual({
       action: "done",
-      itemIds: ["ask:c_live_1"],
+      itemIds: ["m_live_1"],
     });
     await waitFor(() => {
       expect(
-        screen.queryByText("Approve production deploy for v0.42.1?"),
+        screen.queryByText("Sam Rivera mentioned you: Ship notes for v0.42.1?"),
       ).not.toBeInTheDocument();
     });
 
-    // LIVE_2 has shifted into index 0, but focus tracked stable ID and cleared on removal.
-    // Neither repeated nor fresh e without pressing j may accidentally complete LIVE_2.
-    const row2 = document.querySelector(
-      '[data-inbox-search-row="ask:c_live_2"]',
-    );
+    // MENTION_2 has shifted into index 0, but focus tracked stable ID and cleared on removal.
+    // Neither repeated nor fresh e without pressing j may accidentally complete MENTION_2.
+    const row2 = document.querySelector('[data-inbox-search-row="m_live_2"]');
     expect(row2).not.toHaveAttribute("data-focused", "true");
     fireEvent.keyDown(window, { key: "e", repeat: true });
     fireEvent.keyDown(window, { key: "e" });
     expect(bulkRequests).toHaveLength(1);
     expect(
-      screen.getByText("Pick single Filter popover vs inline dropdowns?"),
+      screen.getByText("Sam Rivera mentioned you: Review header spacing?"),
     ).toBeInTheDocument();
   });
 
@@ -1254,21 +1356,24 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
   it("surfaces inline notice when bulk triage skips items ({ updated: 0, skipped: 2 } and partial skip)", async () => {
     let nextBulkResult = { updated: 0, skipped: 2 };
     setupMock({
+      items: [MENTION_1, MENTION_2, AWAY_1, AWAY_2],
       bulkResult: () => nextBulkResult,
     });
     mount("/inbox");
 
-    await screen.findByText("Approve production deploy for v0.42.1?");
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+    );
 
     // Select both live rows and click Done -> server responds { updated: 0, skipped: 2 }.
     fireEvent.click(
       document.querySelector(
-        '[data-inbox-row-checkbox="ask:c_live_1"]',
+        '[data-inbox-row-checkbox="m_live_1"]',
       ) as HTMLElement,
     );
     fireEvent.click(
       document.querySelector(
-        '[data-inbox-row-checkbox="ask:c_live_2"]',
+        '[data-inbox-row-checkbox="m_live_2"]',
       ) as HTMLElement,
     );
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -1283,12 +1388,12 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     nextBulkResult = { updated: 1, skipped: 1 };
     fireEvent.click(
       document.querySelector(
-        '[data-inbox-row-checkbox="ask:c_live_1"]',
+        '[data-inbox-row-checkbox="m_live_1"]',
       ) as HTMLElement,
     );
     fireEvent.click(
       document.querySelector(
-        '[data-inbox-row-checkbox="ask:c_live_2"]',
+        '[data-inbox-row-checkbox="m_live_2"]',
       ) as HTMLElement,
     );
     fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
@@ -1302,33 +1407,34 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
 
   it("keeps focusedRowId intact on partial bulk success ({ updated: 1, skipped: 1 }) when the focused row remains visible", async () => {
     setupMock({
+      items: [MENTION_1, MENTION_2, AWAY_1, AWAY_2],
       bulkResult: () => ({
         updated: 1,
         skipped: 1,
-        removeIds: ["ask:c_live_1"],
+        removeIds: ["m_live_1"],
       }),
     });
     mount("/inbox");
 
-    await screen.findByText("Approve production deploy for v0.42.1?");
-
-    // Move keyboard focus to the second row (ask:c_live_2).
-    fireEvent.keyDown(window, { key: "j" });
-    fireEvent.keyDown(window, { key: "j" });
-    const row2 = document.querySelector(
-      '[data-inbox-search-row="ask:c_live_2"]',
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
     );
+
+    // Move keyboard focus to the second row (m_live_2).
+    fireEvent.keyDown(window, { key: "j" });
+    fireEvent.keyDown(window, { key: "j" });
+    const row2 = document.querySelector('[data-inbox-search-row="m_live_2"]');
     expect(row2).toHaveAttribute("data-focused", "true");
 
-    // Select both live rows and mark Done; ask:c_live_1 is removed while focused ask:c_live_2 is skipped.
+    // Select both live rows and mark Done; m_live_1 is removed while focused m_live_2 is skipped.
     fireEvent.click(
       document.querySelector(
-        '[data-inbox-row-checkbox="ask:c_live_1"]',
+        '[data-inbox-row-checkbox="m_live_1"]',
       ) as HTMLElement,
     );
     fireEvent.click(
       document.querySelector(
-        '[data-inbox-row-checkbox="ask:c_live_2"]',
+        '[data-inbox-row-checkbox="m_live_2"]',
       ) as HTMLElement,
     );
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -1338,13 +1444,13 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
         "Updated 1 item; 1 skipped.",
       );
       expect(
-        screen.queryByText("Approve production deploy for v0.42.1?"),
+        screen.queryByText("Sam Rivera mentioned you: Ship notes for v0.42.1?"),
       ).not.toBeInTheDocument();
     });
 
-    // Focused row ask:c_live_2 remained visible after partial bulk success, so keyboard focus stays intact.
+    // Focused row m_live_2 remained visible after partial bulk success, so keyboard focus stays intact.
     const row2After = document.querySelector(
-      '[data-inbox-search-row="ask:c_live_2"]',
+      '[data-inbox-search-row="m_live_2"]',
     );
     expect(row2After).not.toBeNull();
     expect(row2After).toHaveAttribute("data-focused", "true");
@@ -1463,8 +1569,16 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
           }
         : undefined,
     };
+    // Same page as the release asks, so the a_rel group mixes asks with a mention.
+    const relMention: InboxSearchItem = {
+      ...MENTION_1,
+      id: "m_rel",
+      artifact: LIVE_1.artifact,
+      text: "Sam Rivera mentioned you: Release notes ready?",
+      href: "/a/a_rel?thread=t_rel_notes",
+    };
     const { bulkRequests } = setupMock({
-      items: [LIVE_1, live1b, LIVE_2, AWAY_1, AWAY_2],
+      items: [LIVE_1, live1b, relMention, LIVE_2, MENTION_2, AWAY_1, AWAY_2],
     });
     mount("/inbox");
 
@@ -1487,23 +1601,27 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
       itemIds: ["ask:c_live_2"],
     });
 
-    // Row quick action: Done marks single row done.
-    const row2Done = document.querySelector(
-      '[data-inbox-row-done="ask:c_live_2"]',
+    // Ask rows offer no row Done (#4433); notification rows do.
+    expect(
+      document.querySelector('[data-inbox-row-done="ask:c_live_2"]'),
+    ).toBeNull();
+    const mentionDone = document.querySelector(
+      '[data-inbox-row-done="m_live_2"]',
     ) as HTMLButtonElement;
-    fireEvent.click(row2Done);
+    expect(mentionDone).not.toBeNull();
+    fireEvent.click(mentionDone);
     await waitFor(() => expect(bulkRequests).toHaveLength(2));
     expect(bulkRequests[1]?.body).toEqual({
       action: "done",
-      itemIds: ["ask:c_live_2"],
+      itemIds: ["m_live_2"],
     });
     await waitFor(() => {
       expect(
-        screen.queryByText("Pick single Filter popover vs inline dropdowns?"),
+        screen.queryByText("Sam Rivera mentioned you: Review header spacing?"),
       ).not.toBeInTheDocument();
     });
 
-    // Switch to Group: Page -> multi-item page group header has Snooze all and Done all.
+    // Switch to Group: Page -> mixed multi-item page group header has Snooze all and Done all.
     fireEvent.click(screen.getByRole("button", { name: "Group: Page" }));
     const relGroup = await screen.findByRole("region", {
       name: "Release Checklist v0.42",
@@ -1522,16 +1640,20 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     expect(bulkRequests[2]?.body).toMatchObject({
       action: "snooze",
       until: "4h",
-      itemIds: ["ask:c_live_1", "ask:c_live_1b"],
+      itemIds: ["ask:c_live_1", "ask:c_live_1b", "m_rel"],
     });
 
+    // The optimistic removal unmounts the group. Re-query the refreshed fixture.
+    const refreshed = await screen.findByRole("region", {
+      name: "Release Checklist v0.42",
+    });
     fireEvent.click(
-      within(relGroup).getByRole("button", { name: /Done all/i }),
+      within(refreshed).getByRole("button", { name: /Done all/i }),
     );
     await waitFor(() => expect(bulkRequests).toHaveLength(4));
     expect(bulkRequests[3]?.body).toEqual({
       action: "done",
-      itemIds: ["ask:c_live_1", "ask:c_live_1b"],
+      itemIds: ["ask:c_live_1", "ask:c_live_1b", "m_rel"],
     });
     await waitFor(() => {
       expect(
@@ -1826,19 +1948,15 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
           }
         : undefined,
     };
+    // A mention makes the away group mixed, so Done all is offered there (#4433).
     const awayRel2: InboxSearchItem = {
-      ...AWAY_2,
-      id: "ask:c_away_rel_2",
+      ...MENTION_1,
+      id: "m_away_rel_2",
       artifact: LIVE_1.artifact,
       folder: LIVE_1.folder,
+      text: "Sam Rivera mentioned you: Second away release note?",
+      createdAt: AWAY_2.createdAt,
       liveBucket: "away",
-      decision: AWAY_2.decision
-        ? {
-            ...AWAY_2.decision,
-            commentId: "c_away_rel_2",
-            question: "Second away release ask?",
-          }
-        : undefined,
     };
 
     const { bulkRequests } = setupMock({
@@ -1903,29 +2021,32 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
       itemIds: ["ask:c_live_1", "ask:c_live_rel_2"],
     });
 
-    // Clicking Done all on away:a_rel targets ONLY the 2 away items.
+    // The ask-only live group offers no Done all; the mixed away group does,
+    // and clicking it targets ONLY the 2 away items.
+    expect(
+      within(liveGroup).queryByRole("button", { name: /Done all/i }),
+    ).toBeNull();
     fireEvent.click(
       within(awayGroup).getByRole("button", { name: /Done all/i }),
     );
     await waitFor(() => expect(bulkRequests).toHaveLength(2));
     expect(bulkRequests[1]?.body).toEqual({
       action: "done",
-      itemIds: ["ask:c_away_rel_1", "ask:c_away_rel_2"],
+      itemIds: ["ask:c_away_rel_1", "m_away_rel_2"],
     });
   });
 
   it("handles paginated page groups clearly: shows loaded vs total counts, labels actions for loaded items, and keeps 1-item spillover as a group", async () => {
-    const allItems = Array.from({ length: 26 }, (_, idx) => ({
-      ...LIVE_1,
-      id: `ask:pg_${idx + 1}`,
-      decision: LIVE_1.decision
-        ? {
-            ...LIVE_1.decision,
-            commentId: `pg_${idx + 1}`,
-            question: `Release gate #${idx + 1}?`,
-          }
-        : undefined,
-    }));
+    // Updates offer Done, but no snooze.
+    const allItems: InboxSearchItem[] = Array.from(
+      { length: 26 },
+      (_, idx) => ({
+        ...MENTION_1,
+        id: `m_pg_${idx + 1}`,
+        artifact: LIVE_1.artifact,
+        text: `Sam Rivera mentioned you: Release gate #${idx + 1}?`,
+      }),
+    );
     const bulkRequests: InboxBulkBody[] = [];
 
     server.use(
@@ -1996,10 +2117,8 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     });
     expect(within(page1Group).getByText("25 of 26 items")).toBeInTheDocument();
     expect(
-      within(page1Group).getByRole("button", {
-        name: "Snooze 25 loaded items in Release Checklist v0.42",
-      }),
-    ).toHaveTextContent("Snooze 25 shown");
+      within(page1Group).queryByRole("button", { name: /Snooze/ }),
+    ).toBeNull();
     const done25Btn = within(page1Group).getByRole("button", {
       name: "Mark 25 loaded items done in Release Checklist v0.42",
     });
@@ -2033,7 +2152,7 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     await waitFor(() => expect(bulkRequests).toHaveLength(2));
     expect(bulkRequests[1]).toEqual({
       action: "done",
-      itemIds: ["ask:pg_26"],
+      itemIds: ["m_pg_26"],
     });
   });
 
@@ -2119,4 +2238,560 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
       screen.queryByRole("dialog", { name: "Keyboard shortcuts" }),
     ).toBeNull();
   });
+});
+
+describe("Inbox snooze + withdraw (#4433)", () => {
+  it("open Ask row hides Done and shows Snooze plus a 2-step Withdraw when canWithdraw", async () => {
+    const mine: InboxSearchItem = {
+      ...LIVE_1,
+      canWithdraw: true,
+      withdrawTarget: { threadId: "t_rel", commentId: "c_live_1" },
+    };
+    const withdrawPosts: string[] = [];
+    server.use(
+      http.post(
+        `*${R.commentWithdraw("a_rel", "t_rel", "c_live_1")}`,
+        ({ request }) => {
+          withdrawPosts.push(new URL(request.url).pathname);
+          return HttpResponse.json({
+            id: "c_live_1",
+            body: "Approve production deploy for v0.42.1?",
+            author: { kind: "agent", name: "Manager", for: "Leo" },
+            createdAt: mine.createdAt,
+            editedAt: null,
+            typed: false,
+            can: { edit: false, delete: false },
+          });
+        },
+      ),
+    );
+    setupMock({ items: [mine, LIVE_2] });
+    mount("/inbox");
+
+    await screen.findByText("Approve production deploy for v0.42.1?");
+    const row = document.querySelector(
+      '[data-inbox-search-row="ask:c_live_1"]',
+    ) as HTMLElement;
+    expect(row.querySelector("[data-inbox-row-done]")).toBeNull();
+    expect(
+      row.querySelector('[data-inbox-row-snooze="ask:c_live_1"]'),
+    ).not.toBeNull();
+
+    // An ask the viewer cannot withdraw shows neither Done nor Withdraw.
+    const other = document.querySelector(
+      '[data-inbox-search-row="ask:c_live_2"]',
+    ) as HTMLElement;
+    expect(other.querySelector("[data-inbox-row-done]")).toBeNull();
+    expect(other.querySelector("[data-inbox-row-withdraw]")).toBeNull();
+
+    // Step 1 asks to confirm; No backs out without a request.
+    fireEvent.click(
+      within(row).getByRole("button", { name: "Withdraw" }) as HTMLElement,
+    );
+    expect(within(row).getByText("Withdraw?")).toBeInTheDocument();
+    fireEvent.click(within(row).getByRole("button", { name: "No" }));
+    expect(within(row).queryByText("Withdraw?")).toBeNull();
+    expect(withdrawPosts).toHaveLength(0);
+
+    // Step 2 (Yes) posts the withdraw for the ask's thread and comment.
+    fireEvent.click(within(row).getByRole("button", { name: "Withdraw" }));
+    fireEvent.click(within(row).getByRole("button", { name: "Yes" }));
+    await waitFor(() => expect(withdrawPosts).toHaveLength(1));
+    expect(withdrawPosts[0]).toMatch(
+      /\/a_rel\/comments\/t_rel\/comments\/c_live_1\/withdraw$/,
+    );
+  });
+
+  it("Ask-only bulk selection hides bulk Done and ignores e; mixed Ask + Mention shows Done", async () => {
+    const { bulkRequests } = setupMock({
+      items: [LIVE_1, LIVE_2, MENTION_1],
+    });
+    mount("/inbox");
+
+    await screen.findByText("Approve production deploy for v0.42.1?");
+    fireEvent.click(
+      document.querySelector(
+        '[data-inbox-row-checkbox="ask:c_live_1"]',
+      ) as HTMLElement,
+    );
+    fireEvent.click(
+      document.querySelector(
+        '[data-inbox-row-checkbox="ask:c_live_2"]',
+      ) as HTMLElement,
+    );
+    const toolbar = screen.getByRole("toolbar", {
+      name: "Bulk triage actions",
+    });
+    expect(toolbar).toHaveTextContent("2 selected");
+    expect(toolbar.querySelector("[data-inbox-bulk-done]")).toBeNull();
+    expect(
+      within(toolbar).getByRole("button", { name: "Snooze" }),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "e" });
+    expect(bulkRequests).toHaveLength(0);
+
+    // Adding a mention makes the selection mixed: Done comes back, and e runs it.
+    fireEvent.click(
+      document.querySelector(
+        '[data-inbox-row-checkbox="m_live_1"]',
+      ) as HTMLElement,
+    );
+    expect(toolbar.querySelector("[data-inbox-bulk-done]")).not.toBeNull();
+    fireEvent.keyDown(window, { key: "e" });
+    await waitFor(() => expect(bulkRequests).toHaveLength(1));
+    expect(bulkRequests[0]?.body).toEqual({
+      action: "done",
+      itemIds: ["ask:c_live_1", "ask:c_live_2", "m_live_1"],
+    });
+  });
+
+  it("snoozed row shows an Until chip and a 1-click Unsnooze that sends unsnooze", async () => {
+    const until = "2026-12-14T08:00:00.000Z";
+    const snoozed: InboxSearchItem = {
+      ...MENTION_1,
+      kind: "request",
+      snoozed: true,
+      snoozedUntil: until,
+    };
+    const { bulkRequests } = setupMock({ items: [snoozed, LIVE_2] });
+    mount("/inbox?q=is%3Asnoozed");
+
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+    );
+    const row = document.querySelector(
+      '[data-inbox-search-row="m_live_1"]',
+    ) as HTMLElement;
+    const d = new Date(until);
+    const chip = `Until ${d.toLocaleDateString(undefined, { weekday: "short" })} ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+    expect(within(row).getByText(chip)).toBeInTheDocument();
+    expect(row.querySelector("[data-inbox-row-snooze]")).toBeNull();
+
+    fireEvent.click(
+      within(row).getByRole("button", {
+        name: "Unsnooze: Sam Rivera mentioned you: Ship notes for v0.42.1?",
+      }),
+    );
+    await waitFor(() => expect(bulkRequests).toHaveLength(1));
+    expect(bulkRequests[0]?.body).toEqual({
+      action: "unsnooze",
+      itemIds: ["m_live_1"],
+    });
+  });
+
+  it("Snooze shows a banner whose Undo sends unsnooze for the same items", async () => {
+    const { bulkRequests } = setupMock({ items: [LIVE_1, LIVE_2] });
+    mount("/inbox");
+
+    await screen.findByText("Approve production deploy for v0.42.1?");
+    fireEvent.click(
+      document.querySelector(
+        '[data-inbox-row-snooze="ask:c_live_1"]',
+      ) as HTMLElement,
+    );
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Snooze duration" })).getByRole(
+        "menuitem",
+        { name: /Tomorrow/i },
+      ),
+    );
+    await waitFor(() => expect(bulkRequests).toHaveLength(1));
+    expect(bulkRequests[0]?.body).toMatchObject({
+      action: "snooze",
+      until: "tomorrow",
+      itemIds: ["ask:c_live_1"],
+    });
+
+    const banner = await screen.findByRole("status");
+    expect(banner).toHaveTextContent("Snoozed until Tomorrow · 1 item");
+    fireEvent.click(within(banner).getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(bulkRequests).toHaveLength(2));
+    expect(bulkRequests[1]?.body).toEqual({
+      action: "unsnooze",
+      itemIds: ["ask:c_live_1"],
+    });
+  });
+});
+
+it("does not restore a cached All row after snoozing it under Live agents", async () => {
+  let snoozed = false;
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { searchCalls } = setupMock({
+    items: [LIVE_1, LIVE_2],
+    bulkResult: () => {
+      snoozed = true;
+      return { updated: 1, skipped: 0, removeIds: [LIVE_1.id] };
+    },
+    delaySearch: (url) =>
+      snoozed && !url.searchParams.get("q") ? pending : undefined,
+  });
+  mount("/inbox");
+  const title = "Approve production deploy for v0.42.1?";
+  await screen.findByText(title);
+  fireEvent.click(screen.getByRole("button", { name: /^Live agents/ }));
+  const snooze = () =>
+    document.querySelector(
+      '[data-inbox-row-snooze="ask:c_live_1"]',
+    ) as HTMLButtonElement;
+  await waitFor(() => {
+    expect(
+      screen.getByRole("button", { name: /^Live agents/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(snooze()).toBeEnabled();
+  });
+  fireEvent.click(snooze());
+  fireEvent.click(screen.getByRole("menuitem", { name: /Tomorrow/i }));
+  await waitFor(() => expect(screen.queryByText(title)).toBeNull());
+  try {
+    searchCalls.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: /^All\d*$/ }));
+    await waitFor(() =>
+      expect(searchCalls.some((url) => !url.searchParams.get("q"))).toBe(true),
+    );
+    expect(screen.queryByText(title)).toBeNull();
+  } finally {
+    release();
+  }
+});
+
+describe("Safe multi-select and background triage", () => {
+  const rows = () =>
+    Array.from(
+      document.querySelectorAll<HTMLInputElement>("[data-inbox-row-checkbox]"),
+    );
+  const button = (name: string) =>
+    document.querySelector(`[data-inbox-bulk-${name}]`) as HTMLButtonElement;
+  function gate() {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { release, pending };
+  }
+  async function ready() {
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+  }
+  function snooze() {
+    fireEvent.click(button("snooze"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /In 4 hours/ }));
+  }
+  it("only the title navigates, and Shift on padding or checkbox toggles the visible range", async () => {
+    setupMock({ items: [LIVE_1, LIVE_2, MENTION_1, MENTION_2] });
+    const router = mount("/inbox");
+    await ready();
+    const [one, , , four] = rows();
+    if (!one || !four) throw new Error("Missing range endpoints");
+    const row = one.closest("li") as HTMLElement;
+    fireEvent.click(one.closest("label") as HTMLElement);
+    fireEvent.click(row);
+    fireEvent.click(row.querySelector(".oa-ib-row-meta") as HTMLElement);
+    expect(one).toBeChecked();
+    fireEvent.click(four.closest("label") as HTMLElement, { shiftKey: true });
+    expect(rows().map((i) => i.checked)).toEqual([true, true, true, true]);
+    fireEvent.click(one, { shiftKey: true });
+    expect(rows().map((i) => i.checked)).toEqual([false, false, false, false]);
+    expect(router.state.location.pathname).toBe("/inbox");
+    fireEvent.click(within(row).getByRole("link"));
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/a/a_rel"),
+    );
+  });
+  it("starts a fresh range on a different query, including keyboard selection", async () => {
+    setupMock({ items: [LIVE_1, LIVE_2, MENTION_1] });
+    mount("/inbox");
+    await ready();
+    fireEvent.keyDown(window, { key: "j" });
+    fireEvent.keyDown(window, { key: "x" });
+    expect(rows()[0]).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: /Live agents/ }));
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    fireEvent.click(rows()[1] as HTMLInputElement, { shiftKey: true });
+    expect(rows().map((i) => i.checked)).toEqual([false, true]);
+  });
+  it("snoozes returned items and updates badges, legacy and paged lists before POST resolves, then queues Undo", async () => {
+    const hold = gate();
+    const returned = {
+      ...LIVE_1,
+      backFromLater: true as const,
+      later: { used: true as const, until: new Date(0).toISOString() },
+    };
+    const items = [returned, LIVE_2];
+    const { bulkRequests } = setupMock({
+      items,
+      delayBulk: () => hold.pending,
+    });
+    mount("/inbox");
+    await ready();
+    const key = inboxSearchKeys.pages({
+      q: "",
+      scope: "needs_you",
+      group: "page",
+    });
+    const page = makeSearchResponse(new URL("http://test/?group=page"), items);
+    const laterKey = inboxSearchKeys.search({
+      q: "is:snoozed",
+      scope: "needs_you",
+      page: 1,
+      group: "date",
+    });
+    lastClient.setQueryData(
+      laterKey,
+      makeSearchResponse(new URL("http://test/?q=is:snoozed"), []),
+    );
+    lastClient.setQueryData(key, { pageParams: [1], pages: [page] });
+    lastClient.setQueryData(inboxKey, {
+      pageParams: [null],
+      pages: [
+        {
+          ...LEGACY_INBOX,
+          needsYou: items,
+          counts: { needsYou: 2, unreadUpdates: 0 },
+        },
+      ],
+    });
+    try {
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      fireEvent.click(rows()[1] as HTMLInputElement);
+      snooze();
+      expect(button("count")).toBeNull();
+      const undo = screen.getByRole("button", { name: "Undo" });
+      await waitFor(() => expect(bulkRequests).toHaveLength(1));
+      await waitFor(() => expect(rows()).toHaveLength(0));
+      expect(lastClient.getQueryData(qk.me)).toMatchObject({
+        inbox: { needsYou: 0 },
+      });
+      expect(lastClient.getQueryData(key)).toMatchObject({
+        pages: [{ items: [], groups: [], total: 0 }],
+      });
+      expect(lastClient.getQueryData(inboxKey)).toMatchObject({
+        pages: [
+          {
+            needsYou: [],
+            later: [{ id: LIVE_1.id }, { id: LIVE_2.id }],
+            counts: { needsYou: 0 },
+          },
+        ],
+      });
+      expect(lastClient.getQueryData(laterKey)).toMatchObject({
+        total: 2,
+        items: items.map((i) => ({
+          id: i.id,
+          snoozed: true,
+          snoozedUntil: expect.any(String),
+        })),
+      });
+      fireEvent.click(undo);
+      expect(bulkRequests).toHaveLength(1);
+    } finally {
+      hold.release();
+    }
+    await waitFor(() =>
+      expect(bulkRequests[1]?.body).toEqual({
+        action: "unsnooze",
+        itemIds: items.map((i) => i.id),
+      }),
+    );
+  });
+  it("reconciles partial snooze immediately and only wakes the IDs the server changed", async () => {
+    const hold = gate();
+    const wake = gate();
+    let changed = false;
+    const calls: InboxBulkBody[] = [];
+    setupMock({
+      items: [LIVE_1, LIVE_2],
+      delaySearch: () => (changed ? hold.pending : undefined),
+    });
+    server.use(
+      http.post(`*${R.inboxBulk}`, async ({ request }) => {
+        const body = (await request.json()) as InboxBulkBody;
+        calls.push(body);
+        if (body.action === "snooze") {
+          changed = true;
+          return HttpResponse.json({
+            ok: true,
+            action: body.action,
+            updated: 1,
+            skipped: 1,
+            updatedIds: [LIVE_1.id],
+          });
+        }
+        await wake.pending;
+        return HttpResponse.json({
+          ok: true,
+          action: body.action,
+          updated: 1,
+          skipped: 0,
+        });
+      }),
+    );
+    mount("/inbox");
+    await ready();
+    try {
+      fireEvent.click(
+        document.querySelector("[data-inbox-select-all]") as HTMLElement,
+      );
+      snooze();
+      await screen.findByText("Updated 1 item; 1 skipped.");
+      await waitFor(() =>
+        expect(rows().map((r) => r.dataset.inboxRowCheckbox)).toEqual([
+          LIVE_2.id,
+        ]),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      await waitFor(() =>
+        expect(calls[1]).toEqual({ action: "unsnooze", itemIds: [LIVE_1.id] }),
+      );
+      await waitFor(() => expect(rows()).toHaveLength(2));
+    } finally {
+      hold.release();
+      wake.release();
+    }
+    await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+  });
+  it("rolls back only the failed batch without refetching over the other pending write", async () => {
+    const first = gate(),
+      second = gate();
+    const { searchCalls } = setupMock({
+      items: [LIVE_1, MENTION_1, MENTION_2],
+    });
+    const posts: string[] = [];
+    server.use(
+      http.post(`*${R.inboxBulk}`, async ({ request }) => {
+        const body = (await request.json()) as InboxBulkBody;
+        posts.push(body.action);
+        if (body.action === "snooze") {
+          await first.pending;
+          return HttpResponse.json(
+            { error: { code: "internal", message: "Batch refused" } },
+            { status: 500 },
+          );
+        }
+        await second.pending;
+        return HttpResponse.json({
+          ok: true,
+          action: "done",
+          updated: 1,
+          skipped: 0,
+        });
+      }),
+    );
+    mount("/inbox");
+    await ready();
+    try {
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      snooze();
+      await waitFor(() => expect(rows()).toHaveLength(2));
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      fireEvent.click(button("done"));
+      await waitFor(() => expect(posts).toEqual(["snooze", "done"]));
+      await waitFor(() => expect(rows()).toHaveLength(1));
+      const n = searchCalls.length;
+      first.release();
+      await waitFor(() =>
+        expect(rows().map((i) => i.dataset.inboxRowCheckbox)).toEqual([
+          LIVE_1.id,
+          MENTION_2.id,
+        ]),
+      );
+      expect(lastClient.getQueryData(qk.me)).toMatchObject({
+        inbox: { needsYou: 2 },
+      });
+      expect(searchCalls).toHaveLength(n);
+      expect(await screen.findByText("Batch refused")).toBeVisible();
+    } finally {
+      first.release();
+      second.release();
+    }
+    await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+  });
+  it("decrements unread badges and marks cached updates read before the server replies", async () => {
+    const hold = gate();
+    const items: InboxSearchItem[] = [MENTION_1, MENTION_2].map((item) => ({
+      ...item,
+      kind: "reply",
+      scope: "updates",
+      level: "update",
+    }));
+    setupMock({ items, delayBulk: () => hold.pending });
+    mount("/inbox?scope=updates");
+    await ready();
+    lastClient.setQueryData(inboxKey, {
+      pageParams: [null],
+      pages: [
+        {
+          ...LEGACY_INBOX,
+          needsYou: [],
+          updates: items,
+          counts: { needsYou: 0, unreadUpdates: 2 },
+        },
+      ],
+    });
+    try {
+      fireEvent.click(
+        document.querySelector("[data-inbox-select-all]") as HTMLElement,
+      );
+      fireEvent.click(button("read"));
+      await waitFor(() => expect(rows()).toHaveLength(0));
+      expect(lastClient.getQueryData(qk.me)).toMatchObject({
+        inbox: { unreadUpdates: 0 },
+      });
+      expect(lastClient.getQueryData(inboxKey)).toMatchObject({
+        pages: [
+          {
+            counts: { unreadUpdates: 0 },
+            updates: items.map((i) => ({
+              id: i.id,
+              readAt: expect.any(String),
+            })),
+          },
+        ],
+      });
+    } finally {
+      hold.release();
+    }
+    await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+  });
+  it.each(["read", "done", "unsnooze"] as const)(
+    "optimistically applies multi-item %s",
+    async (action) => {
+      const hold = gate();
+      const wake = action === "unsnooze";
+      const items = [MENTION_1, MENTION_2].map((item) => ({
+        ...item,
+        kind: wake ? ("request" as const) : item.kind,
+        snoozed: wake,
+      }));
+      const { bulkRequests } = setupMock({
+        items,
+        delayBulk: () => hold.pending,
+      });
+      mount(wake ? "/inbox?q=is%3Asnoozed" : "/inbox");
+      await ready();
+      try {
+        if (wake) {
+          // The toolbar has no Wake action. Exercise two concurrent row buttons.
+          for (const b of screen.getAllByRole("button", { name: /^Unsnooze:/ }))
+            fireEvent.click(b);
+        } else {
+          fireEvent.click(rows()[0] as HTMLInputElement);
+          fireEvent.click(rows()[1] as HTMLInputElement);
+          fireEvent.click(button(action));
+        }
+        await waitFor(() => expect(rows()).toHaveLength(0));
+        await waitFor(() =>
+          expect(bulkRequests.flatMap((r) => r.body.itemIds)).toHaveLength(2),
+        );
+        expect(lastClient.getQueryData(qk.me)).toMatchObject({
+          inbox: { needsYou: wake ? 2 : 0 },
+        });
+      } finally {
+        hold.release();
+      }
+      await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+    },
+  );
 });

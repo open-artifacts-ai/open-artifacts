@@ -409,7 +409,6 @@ describe("fix round 3", () => {
       needsDisplayName: true,
       flags: {
         "folders.enabled": false,
-        "comments.page_chat": false,
         "comments.ask_cards_v2": false,
         "agents.consolidated_view": false,
         "slides.enabled": false,
@@ -456,6 +455,8 @@ describe("fix round 3", () => {
       expect(parsedSkew.data.flags["analytics.mcp_tracking"]).toBe(false);
       expect(parsedSkew.data.flags["desktop.app"]).toBe(false);
       expect(parsedSkew.data.flags["desktop.local_sync"]).toBe(false);
+      expect(parsedSkew.data.flags["library.pins"]).toBe(false);
+      expect(parsedSkew.data.flags["artifacts.attachments"]).toBe(false);
     }
   });
 });

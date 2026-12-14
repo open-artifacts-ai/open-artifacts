@@ -1,5 +1,6 @@
 // #3794: weigh-ins sit inside the option box they were made for (mock 72J9 v13,
-// tab "1 Decider"). Asserts the mock's structure and copy; writes shots only
+// tab "1 Decider"). The pre-v2 cards: comments.ask_cards_v2 is GA, so the
+// spec pins it off (the kill-switch path, still shipped). Asserts the mock's structure and copy; writes shots only
 // when DESIGN_SHOTS_DIR is set.
 import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
@@ -19,7 +20,7 @@ const open = async (page: Page, width: number, theme: "light" | "dark") => {
   await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
   await page.setViewportSize({ width, height: 1400 });
   await page.emulateMedia({ colorScheme: theme });
-  await page.goto(`/a/${ID}?mock=deciders`);
+  await page.goto(`/a/${ID}?mock=deciders&flags=comments.ask_cards_v2=false`);
   // On a phone the visible control is "N asks for you" (there is no Comments button).
   await page
     .getByRole("button", { name: width < 600 ? /asks? for you$/ : /^Comments/ })

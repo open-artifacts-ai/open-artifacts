@@ -621,7 +621,7 @@ async function cutoffAdmission(
     | "directory"
     | "outbox",
 ) {
-  const budget = maintenanceBudget(e.DB, 29);
+  const budget = maintenanceBudget(e.DB, 31);
   const result = await withMaintenanceBudget(budget, () =>
     beginCutoffUserGrantRetirement(e, { userId, purpose }),
   );
@@ -632,7 +632,7 @@ async function cutoffAdmission(
   expect(result.value.operationFailed).toBe(false);
   expect(result.value.complete).toBe(false);
   expect(result.value.census).toEqual(budget.census);
-  expect(budget.census.statements).toBeLessThanOrEqual(29);
+  expect(budget.census.statements).toBeLessThanOrEqual(31);
   expect(budget.census.rejected).toBe(0);
   expect(budget.held).toBe(0);
   return result.value;

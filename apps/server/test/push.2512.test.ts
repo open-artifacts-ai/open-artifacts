@@ -4,9 +4,12 @@ import { env } from "cloudflare:workers";
 import { type NotificationPrefs, newId, R } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import { RECOVERY_CRON, scheduled } from "../src/cron.js";
 import type { Env } from "../src/env.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
+import { recordInboxLaterKeys } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
 import {
   forgetCommentItems,
@@ -1506,6 +1509,47 @@ describe("devices, one set of account choices, Updates, mutes and Back from late
     expect(sent).toHaveLength(1);
   });
 
+  it.each([false, true])(
+    "sends only the current reminder after re-snoozing an ask (first reminder held: %s)",
+    async (held) => {
+      const { E } = await world();
+      const { u, b } = await enroll(
+        E,
+        held ? { quietHours: { start: "00:00", end: "01:30" } } : {},
+      );
+      const caller = mintRequestCaller(callerOf(await getUser(E, u.userId)));
+      if (caller.kind !== "user") throw new Error("expected a member");
+      const key = `ask:${newId()}`;
+      await seed([u.userId], item(key));
+      const { sent } = fakePush();
+      const stub = E.ARTIFACT_RUNTIME.getByName(`push:${u.userId}`);
+      const start = Date.UTC(2099, 0, 1);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+      // Quiet hours can hold both the original ask and the first reminder.
+      if (held) await rawQueuePush(E, [u.userId], item(key), start);
+      const wake = async (minutes: number) => {
+        clock.mockReturnValue(start + minutes * 60_000);
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+      };
+      await recordInboxLaterKeys(E, caller, [key], start + 3_600_000, start);
+      await wake(60);
+      expect(sentTo(sent, b)).toHaveLength(held ? 0 : 1);
+      await recordInboxLaterKeys(
+        E,
+        caller,
+        [key],
+        start + 7_200_000,
+        Date.now(),
+      );
+      if (held) {
+        await wake(90);
+        expect(sentTo(sent, b)).toHaveLength(0);
+      }
+      await wake(120);
+      expect(sentTo(sent, b)).toHaveLength(held ? 1 : 2);
+    },
+  );
+
   it("a put-off item whose time has come is pushed once; a closed ask, an old return and a returned one are not", async () => {
     const { E } = await world();
     const { u, b } = await enroll(E, { browserAllAsks: false });
@@ -1716,21 +1760,23 @@ describe("what interrupts under Needs you (#3024)", () => {
     }
   });
 
-  it("a person's @mention goes without 'every ask', to every device", async () => {
-    const { E } = await world();
-    const { u, b } = await enroll(E, waitingOnly);
-    const second = await browser();
-    await subscribe(E, u.cookie, second.body);
-    const { sent } = fakePush();
-    await writePersonMention(E, u.userId, "cat-m1");
-    await drainPush(E, Date.now() + 1000);
-    for (const x of [b, second]) {
-      expect(sentTo(sent, x)).toHaveLength(1);
-      expect(
-        JSON.parse(await decrypt((sentTo(sent, x)[0] as Sent).body, x)).body,
-      ).toBe(DEFAULT_MENTION_BODY);
-    }
-  });
+  it.each(["mentions", "everything"] as const)(
+    "a personal mention goes to every device at %s",
+    async (interrupt) => {
+      const { E } = await world();
+      const { u, b } = await enroll(E, { ...waitingOnly, interrupt });
+      const second = await browser();
+      await subscribe(E, u.cookie, second.body);
+      const { sent } = fakePush();
+      await writePersonMention(E, u.userId, "cat-m1");
+      for (const x of [b, second]) {
+        expect(sentTo(sent, x)).toHaveLength(1);
+        expect(
+          JSON.parse(await decrypt((sentTo(sent, x)[0] as Sent).body, x)).body,
+        ).toBe(DEFAULT_MENTION_BODY);
+      }
+    },
+  );
 
   it("with the account's Needs you off nothing goes, for any category", async () => {
     expect(
@@ -1771,8 +1817,8 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
     const all = await enroll(E, { interrupt: "everything", pausedUntil: null });
     const { sent } = fakePush();
     await writeReply(E, all.u.userId, "r-all");
-    expect(await pendingCount(all.u.userId)).toBe(1);
-    await drainPush(E, Date.now() + 1000);
+    expect(sentTo(sent, all.b)).toHaveLength(1);
+    expect(await pendingCount(all.u.userId)).toBe(0);
     const body = JSON.parse(
       await decrypt((sentTo(sent, all.b)[0] as Sent).body, all.b),
     ).body;
@@ -1782,6 +1828,93 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
     await writeReply(E, none.u.userId, "r-none");
     await queuePush(E, [none.u.userId], item(`ask:${newId()}`), T0);
     expect(await pendingCount(none.u.userId)).toBe(0);
+  });
+
+  it("shares only interrupt at Everything for me", async () => {
+    const { E } = await world();
+    const quiet = await enroll(E, { interrupt: "mentions" });
+    const all = await enroll(E, { interrupt: "everything" });
+    const { sent } = fakePush();
+    for (const { u } of [quiet, all]) {
+      await writeInboxItems(E, [
+        {
+          userId: u.userId,
+          kind: "share",
+          key: `share:${PUB}:${T0}`,
+          artifactId: PUB,
+          actor: { kind: "user", ref: "someone-else", name: "Ann" },
+          excerpt: "Numbers",
+          at: T0,
+        },
+      ]);
+    }
+    expect(await pendingCount(quiet.u.userId)).toBe(0);
+    expect(sentTo(sent, all.b)).toHaveLength(1);
+    expect(await pendingCount(all.u.userId)).toBe(0);
+    expect(sentTo(sent, quiet.b)).toHaveLength(0);
+    expect(
+      JSON.parse(await decrypt((sentTo(sent, all.b)[0] as Sent).body, all.b))
+        .body,
+    ).toBe("Ann shared a page with you");
+  });
+
+  it("queues own-agent replies only at Everything and respects quiet hours and mutes (#4668)", async () => {
+    const { E } = await world();
+    const { u, b } = await enroll(E, {
+      interrupt: "everything",
+      quietHours: { start: "22:00", end: "07:00" },
+    });
+    const mentions = await enroll(E, { interrupt: "mentions" });
+    const { sent } = fakePush();
+    const night = Date.UTC(2099, 10, 18, 23);
+    const morning = Date.UTC(2099, 10, 19, 7);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(night);
+    const write = (
+      userId: string,
+      id: string,
+      artifactId = PUB,
+      via = "g:builder",
+    ) =>
+      writeInboxItems(E, [
+        {
+          userId,
+          kind: "reply",
+          key: `reply:${id}`,
+          artifactId,
+          threadId: "th-own",
+          commentId: id,
+          actor: { kind: "user", ref: userId, agent: { name: "Builder", via } },
+          excerpt: "Ready.",
+          at: night,
+        },
+      ]);
+    await write(mentions.u.userId, "no-interrupt");
+    expect(await pendingCount(mentions.u.userId)).toBe(0);
+    await E.DB.prepare(
+      "insert into inbox_mutes (user_id,kind,target_id,name,created_at) values (?, 'page', ?, null, ?), (?, 'agent', 'g:quiet', 'Quiet', ?)",
+    )
+      .bind(u.userId, MUTED, night, u.userId, night)
+      .run();
+    await write(u.userId, "muted-page", MUTED);
+    await write(u.userId, "muted-agent", PUB, "g:quiet");
+    await write(u.userId, "visible");
+    await write(u.userId, "visible");
+    expect(await pendingCount(u.userId)).toBe(3);
+    const stub = E.ARTIFACT_RUNTIME.getByName(`push:${u.userId}`);
+    expect(
+      await runInDurableObject(stub, (_obj, state) => state.storage.getAlarm()),
+    ).toBe(morning);
+    expect(sentTo(sent, b)).toHaveLength(0);
+    clock.mockReturnValue(morning);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(sentTo(sent, b)).toHaveLength(1);
+    expect(
+      JSON.parse(await decrypt((sentTo(sent, b)[0] as Sent).body, b)),
+    ).toMatchObject({
+      body: "Builder replied in your thread",
+      href: `/a/${PUB}?thread=th-own`,
+    });
+    expect(await pendingCount(u.userId)).toBe(0);
   });
 
   it("a row written before the level existed keeps its own choice (#3024)", async () => {
@@ -1887,12 +2020,19 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
 });
 
 describe("a person's @mention back from Later (#3024)", () => {
-  const putOff = (userId: string, itemId: string, until: number) =>
-    env.DB.prepare(
+  const putOff = async (userId: string, itemId: string, until: number) => {
+    // Only legacy personal mentions could have been snoozed.
+    await env.DB.prepare(
+      "update inbox_items set level='needs_you' where user_id=? and id=? and key like 'person:%'",
+    )
+      .bind(userId, itemId)
+      .run();
+    return env.DB.prepare(
       "insert into inbox_later (user_id, item_id, until, used, created_at) values (?, ?, ?, 1, ?)",
     )
       .bind(userId, `mention:${itemId}`, until, until - 3_600_000)
       .run();
+  };
   const pendingKeys = async (userId: string) =>
     (
       await env.DB.prepare(
@@ -2443,7 +2583,7 @@ describe("a person's @-mention of the member (#2781)", () => {
         .bind(u.userId, id)
         .first();
       expect(row).toEqual(
-        byAgent ? { key: `person:${id}`, level: "needs_you" } : null,
+        byAgent ? { key: `person:${id}`, level: "update" } : null,
       );
       expect(mineOf(sent, b)).toHaveLength(byAgent ? 1 : 0);
       expect(await pendingCount(u.userId)).toBe(0);

@@ -13,6 +13,7 @@ import { doctor } from "./commands/doctor.ts";
 import { freehandHello } from "./commands/freehand-hello.ts";
 import { global } from "./commands/global.ts";
 import { install, loginStep } from "./commands/install.ts";
+import { keysCreate } from "./commands/keys.ts";
 import { leads } from "./commands/leads.ts";
 import { link } from "./commands/link.ts";
 import { logs } from "./commands/logs.ts";
@@ -25,6 +26,7 @@ import { rules } from "./commands/rules.ts";
 import { skill } from "./commands/skill.ts";
 import { start } from "./commands/start.ts";
 import { status } from "./commands/status.ts";
+import { stream } from "./commands/stream.ts";
 import { uninstall } from "./commands/uninstall.ts";
 import { installViaDaemon, update } from "./commands/update.ts";
 import { upgrade } from "./commands/upgrade.ts";
@@ -51,6 +53,8 @@ const TERMINAL = new Set([
   "upgrade",
   "restore",
   "start",
+  "stream",
+  "keys",
   "version",
   "help",
 ]);
@@ -85,7 +89,9 @@ export async function main(
   )
     markLive(fileURLToPath(import.meta.url), ctx.home);
   // A moved home no harness config points at gets `login --home` hints (#2425).
-  ctx.copy = copyFor(ctx);
+  // SessionStart prints only hook JSON. In a moved home copyFor would scan
+  // all installed adapters before the hook's timeout even starts.
+  if (cmd.cmd !== "rules") ctx.copy = copyFor(ctx);
   // Only commands whose text goes to a person's terminal print oa-bus. The
   // daemon writes daemon.log, and mcp, mcp-proxy and mcp-proof write to an
   // agent's MCP stderr, so they keep npx. An install prints npx until its shim
@@ -273,6 +279,10 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
         },
         ctx,
       );
+    case "stream":
+      return stream(cmd, ctx);
+    case "keys":
+      return keysCreate(cmd, ctx);
     case "menubar":
       return menubarCommand({ sub: cmd.sub }, ctx);
     case "link":

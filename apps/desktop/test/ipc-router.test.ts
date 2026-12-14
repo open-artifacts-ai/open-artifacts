@@ -21,17 +21,12 @@ describe("main-process Desktop IPC router", () => {
           handlers.set(channel, handler);
         },
       },
-      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      allowedInstanceOrigins: ["https://artifacts.example.com"],
       dialog: {
         showOpenDialog: async () => ({
           canceled: false,
           filePaths: ["/Users/leo/Documents/Q4 Board"],
         }),
-      },
-      safeStorage: {
-        isEncryptionAvailable: () => true,
-        encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
-        decryptString: (buf) => buf.toString("utf8").replace(/^enc:/, ""),
       },
       tokenStore: {
         get: (k) => encryptedStore.get(k) ?? null,
@@ -45,19 +40,25 @@ describe("main-process Desktop IPC router", () => {
           return { id: "tab_1", url, title: "Doc", pinned: false };
         },
         close: () => true,
+        navigateHistory: () => true,
         activate: () => true,
+        openExternally: () => false,
+        retry: async () => false,
       },
       auth: {
+        retry: async () => false,
         startSignIn: async (origin) => ({
           authorizeUrl: `${origin}/auth/desktop/authorize`,
         }),
-        getInstanceOrigin: () => "https://artifacts.leourbina.com",
+        isSignedIn: () => encryptedStore.has("session_token"),
+        getInstanceOrigin: () => "https://artifacts.example.com",
       },
       connectors: {
         detect: async () => [],
         connect: async (id) => ({ ok: true, id, status: "connected" }),
         updateAll: async () => ({ updated: 0 }),
         openDocs: async () => ({ ok: true }),
+        restartApp: async (id) => ({ ok: true, id }),
       },
       folders: {
         addPickedFolder: async (pickedPath) => {
@@ -70,9 +71,12 @@ describe("main-process Desktop IPC router", () => {
         reveal: async () => ({ ok: true }),
         pause: async () => ({ ok: true }),
         resume: async () => ({ ok: true }),
+        newDoc: async () => ({ ok: true }),
+        locate: async () => ({ ok: true }),
         retry: async () => ({ ok: true }),
       },
       app: {
+        quit: async () => ({}),
         status: () => ({ version: "1.0.0", online: true }),
         checkUpdates: async () => ({ updateAvailable: false }),
         restartToUpdate: async () => ({ ok: true }),
@@ -102,7 +106,7 @@ describe("main-process Desktop IPC router", () => {
       handlers.get("app:status")?.(
         {
           senderFrame: {
-            url: "https://artifacts.leourbina.com/",
+            url: "https://artifacts.example.com/",
             isMainFrame: true,
           },
         },
@@ -112,9 +116,9 @@ describe("main-process Desktop IPC router", () => {
 
     // tabs:open validates allowedInstanceOrigins.
     await handlers.get("tabs:open")?.(validEvent, {
-      url: "https://artifacts.leourbina.com/a/abc",
+      url: "https://artifacts.example.com/a/abc",
     });
-    expect(openedTabUrl).toBe("https://artifacts.leourbina.com/a/abc");
+    expect(openedTabUrl).toBe("https://artifacts.example.com/a/abc");
     await expect(
       handlers.get("tabs:open")?.(validEvent, {
         url: "https://evil.example.com/a/abc",
@@ -141,7 +145,7 @@ describe("main-process Desktop IPC router", () => {
     )) as Record<string, unknown>;
     expect(status).toEqual({
       signedIn: true,
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
     });
     expect(JSON.stringify(status)).not.toContain("super_secret_tok");
 
@@ -168,20 +172,20 @@ describe("main-process Desktop IPC router", () => {
       dialog: {
         showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
       },
-      safeStorage: {
-        isEncryptionAvailable: () => true,
-        encryptString: (s) => Buffer.from(s),
-        decryptString: (b) => b.toString(),
-      },
       tokenStore: { get: () => null, set: () => {}, delete: () => {} },
       tabs: {
         list: () => [],
         open: (url) => ({ id: "t1", url }),
         close: () => true,
+        navigateHistory: () => true,
         activate: () => true,
+        openExternally: () => false,
+        retry: async () => false,
       },
       auth: {
+        retry: async () => false,
         startSignIn: async () => ({ ok: true }),
+        isSignedIn: () => false,
         getInstanceOrigin: () =>
           allowedOrigins[allowedOrigins.length - 1] ?? null,
       },
@@ -190,6 +194,7 @@ describe("main-process Desktop IPC router", () => {
         connect: async () => ({ ok: true }),
         updateAll: async () => ({ updated: 0 }),
         openDocs: () => ({ ok: true }),
+        restartApp: async () => ({ ok: true }),
       },
       folders: {
         addPickedFolder: async () => ({}),
@@ -198,9 +203,12 @@ describe("main-process Desktop IPC router", () => {
         reveal: () => ({ ok: true }),
         pause: () => ({ ok: true }),
         resume: () => ({ ok: true }),
+        newDoc: async () => ({ ok: true }),
+        locate: async () => ({ ok: true }),
         retry: () => ({ ok: true }),
       },
       app: {
+        quit: async () => ({}),
         status: () => ({}),
         checkUpdates: async () => ({}),
         restartToUpdate: async () => ({}),
@@ -237,5 +245,27 @@ describe("main-process Desktop IPC router", () => {
       id: "t1",
       url: "https://team.internal.example/a/doc1",
     });
+
+    // Real Electron WebFrameMain shape: no `isMainFrame` boolean, uses `parent === null` + `sender.mainFrame`.
+    const realMainFrame = { url: "app://desktop/index.html", parent: null };
+    const realSubFrame = {
+      url: "app://desktop/index.html",
+      parent: realMainFrame,
+    };
+    const senderWithMainFrame = Object.assign(expectedSender, {
+      mainFrame: realMainFrame,
+    });
+    await expect(
+      handlers.get("app:status")?.(
+        { sender: senderWithMainFrame, senderFrame: realMainFrame },
+        {},
+      ),
+    ).resolves.toEqual({});
+    await expect(
+      handlers.get("app:status")?.(
+        { sender: senderWithMainFrame, senderFrame: realSubFrame },
+        {},
+      ),
+    ).rejects.toThrow(IpcValidationError);
   });
 });

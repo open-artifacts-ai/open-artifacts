@@ -16,13 +16,16 @@ import {
   isId,
   LIMITS,
   ListQuerySchema,
+  MemoryAlwaysOnToggleInputSchema,
   MoveArtifactFolderInputSchema,
   MoveArtifactInputSchema,
   PdfExportInputSchema,
   PdfPageFormatSchema,
+  PinnedListQuerySchema,
   type PublishInput,
   PublishInputSchema,
   R,
+  RelinkAgentBodySchema,
   SLIDES_EDIT_LIMITS,
   SlidesEditInputSchema,
   TransferArtifactInputSchema,
@@ -52,6 +55,7 @@ import {
 } from "../http/body.js";
 import { ApiError, appOrigin, contentOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
+import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import {
   applyInlineEdit,
   applyInlineEditSource,
@@ -78,7 +82,8 @@ import {
   softDelete,
   undelete,
 } from "../services/artifacts.js";
-import { pageAgentFor } from "../services/comments.js";
+import { promote, withAttachmentFields } from "../services/attachments.js";
+import { linkedAgentOverride, pageAgentFor } from "../services/comments.js";
 import { copyArtifact } from "../services/copy.js";
 import {
   commitDesign,
@@ -94,12 +99,16 @@ import {
 } from "../services/doc-edit.js";
 import { listFolderChildren } from "../services/folder-read.js";
 import { isFoldersEnabled, moveArtifactFolder } from "../services/folders.js";
+import { withImportKeys } from "../services/import-keys.js";
 import { planFiles, RESERVED_KEYS } from "../services/manifest.js";
+import { setMemoryAlwaysOn } from "../services/memory.js";
 import {
   isPdfExportEnabled,
   mintPdfExport,
   renderPdfExport,
 } from "../services/pdf-export.js";
+import { isPinsEnabled, listPinned, withPins } from "../services/pins.js";
+import { relinkAgent } from "../services/relink-agent.js";
 import { putExtractedText, search } from "../services/search.js";
 import {
   moveArtifact,
@@ -285,10 +294,32 @@ export function mountArtifacts(app: AppType): void {
 
   app.get(R.artifacts, async (c) => {
     const user = requireUser(c);
+    const excludeMemory = !interactiveSession(c);
+    // #3929: `?pinned=true` is the caller's pins (404 while library.pins is
+    // off, whatever its value, so the parameter reveals nothing).
+    const pinsOn = await isPinsEnabled(c.env, callerOf(user), execCtx(c));
+    if (c.req.query("pinned") !== undefined) {
+      if (!pinsOn) throw notFound();
+      const pq = PinnedListQuerySchema.safeParse(c.req.query());
+      if (!pq.success)
+        throw new ApiError("bad_request", "Invalid query", pq.error.issues);
+      return c.json(
+        await listPinned(c.env, callerOf(user), pq.data, {
+          excludeMemory,
+          ctx: execCtx(c),
+        }),
+      );
+    }
     const q = ListQuerySchema.safeParse(c.req.query());
     if (!q.success)
       throw new ApiError("bad_request", "Invalid query", q.error.issues);
-    const excludeMemory = !interactiveSession(c);
+    /** #3929: `pinned` and `pinnedAt` on each page while library.pins is on. */
+    const pinned = async <P extends { items: { id: string }[] }>(page: P) => {
+      if (pinsOn) await withPins(c.env, callerOf(user), page.items, execCtx(c));
+      // #4263: the owner's importKey on each page while artifacts.react_runtime is on.
+      await withImportKeys(c.env, callerOf(user), page.items, execCtx(c));
+      return page;
+    };
     // #1499, #4198: a folder's direct children (without `q`), or subtree search
     // (with non-empty `q`, matching GET /api/v1/search?folderId=...&q=...). Off
     // (the runtime flag) it is the same 404 as a folder the caller cannot open.
@@ -298,40 +329,49 @@ export function mountArtifacts(app: AppType): void {
       const queryText = q.data.q?.trim() ?? "";
       if (queryText.length > 0) {
         return c.json(
-          await search(
-            c.env,
-            callerOf(user),
-            queryText,
-            q.data.cursor,
-            q.data.limit,
-            q.data.spaceId,
-            q.data.agentVia,
-            {
-              folderId: q.data.folderId,
-              format: q.data.format,
-              owner: q.data.owner,
-              owners: q.data.owners,
-              updatedSince: q.data.updatedSince,
-              updatedBefore: q.data.updatedBefore,
-              madeByAgent: q.data.madeByAgent,
-              agent: q.data.agent,
-              sort: q.data.sort === "updated" ? "updated" : undefined,
-              excludeMemory,
-            },
+          await pinned(
+            await search(
+              c.env,
+              callerOf(user),
+              queryText,
+              q.data.cursor,
+              q.data.limit,
+              q.data.spaceId,
+              q.data.agentVia,
+              {
+                folderId: q.data.folderId,
+                format: q.data.format,
+                owner: q.data.owner,
+                owners: q.data.owners,
+                updatedSince: q.data.updatedSince,
+                updatedBefore: q.data.updatedBefore,
+                madeByAgent: q.data.madeByAgent,
+                agent: q.data.agent,
+                sort: q.data.sort === "updated" ? "updated" : undefined,
+                includeAttachments: q.data.includeAttachments,
+                excludeMemory,
+              },
+            ),
           ),
         );
       }
       return c.json(
-        await listFolderChildren(
-          c.env,
-          callerOf(user),
-          q.data.folderId,
-          q.data,
-          { excludeMemory },
+        await pinned(
+          await listFolderChildren(
+            c.env,
+            callerOf(user),
+            q.data.folderId,
+            q.data,
+            { excludeMemory },
+          ),
         ),
       );
     }
-    return c.json(await list(c.env, callerOf(user), q.data, { excludeMemory }));
+    return c.json(
+      await pinned(
+        await list(c.env, callerOf(user), q.data, { excludeMemory }),
+      ),
+    );
   });
 
   // P4 item 9: what the caller may restore (services/trash.ts).
@@ -350,10 +390,19 @@ export function mountArtifacts(app: AppType): void {
   app.get(ARTIFACT, async (c) => {
     const who = caller(c);
     const s = await getSummary(c.env, who, idParam(c));
+    // #3929: the caller's pin (pinned, pinnedAt) while library.pins is on.
+    await withPins(c.env, who, [s], execCtx(c));
+    // #4363: attachmentOnly and the readable parents while artifacts.attachments is on.
+    await withAttachmentFields(c.env, who, s, execCtx(c));
+    // #4263: the owner's importKey while artifacts.react_runtime is on.
+    await withImportKeys(c.env, who, [s], execCtx(c));
     // #2610: the page's publishing agent, members only; a guest or a signed-out visitor gets none.
     if (who.kind !== "user" || hidesAgents(who)) return c.json(s);
     const pageAgent = await pageAgentFor(c.env, s, who.user.id);
-    return c.json(pageAgent ? { ...s, pageAgent } : s);
+    const la = await linkedAgentOverride(c.env, s.id, who.user.id);
+    const out = { ...s, ...(pageAgent ? { pageAgent } : {}) };
+    if (la !== undefined) (out as Record<string, unknown>).linkedAgent = la;
+    return c.json(out);
   });
 
   app.patch(ARTIFACT, async (c) => {
@@ -369,7 +418,12 @@ export function mountArtifacts(app: AppType): void {
     const p = ArtifactPatchSchema.safeParse(raw);
     if (!p.success)
       throw new ApiError("bad_request", "Invalid request body", p.error.issues);
-    return c.json(await patch(c.env, user, id, p.data, execCtx(c)));
+    // #4363: `attachmentOnly: false` promotes an attachment into the Library
+    // (edit on the page; a bad_request while artifacts.attachments is off).
+    const { attachmentOnly, ...rest } = p.data;
+    if (attachmentOnly !== undefined)
+      await promote(c.env, callerOf(user), id, execCtx(c));
+    return c.json(await patch(c.env, user, id, rest, execCtx(c)));
   });
 
   app.delete(ARTIFACT, async (c) => {
@@ -411,6 +465,27 @@ export function mountArtifacts(app: AppType): void {
         { interactive: interactiveSession(c) },
         execCtx(c),
       ),
+    );
+  });
+
+  // #4478: the owner's row-menu Always-on toggle (browser session only).
+  app.post(`${ARTIFACT}/memory-always-on`, async (c) => {
+    const user = requireUser(c);
+    if (!interactiveSession(c))
+      throw new ApiError(
+        "human_session_required",
+        "Changing Always-on requires an interactive browser session.",
+      );
+    if (!(await isMemoryEnabled(c.env, execCtx(c), user)))
+      throw new ApiError("not_found", "Not found");
+    const id = idParam(c);
+    const { alwaysOn } = await cappedJson(
+      c,
+      MemoryAlwaysOnToggleInputSchema,
+      JSON_BODY_MAX,
+    );
+    return c.json(
+      await setMemoryAlwaysOn(c.env, user, id, alwaysOn, execCtx(c)),
     );
   });
 
@@ -925,5 +1000,13 @@ export function mountArtifacts(app: AppType): void {
       await publish(c.env, user, input, agentOf(c), execCtx(c), "version"),
       201,
     );
+  });
+
+  app.put(`${ARTIFACT}/linked-agent`, async (c) => {
+    const user = requireUser(c);
+    const id = idParam(c);
+    const body = await cappedJson(c, RelinkAgentBodySchema, JSON_BODY_MAX);
+    await relinkAgent(c.env, user, id, body);
+    return c.body(null, 204);
   });
 }

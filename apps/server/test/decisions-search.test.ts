@@ -99,7 +99,8 @@ it("bounds both common prefix and rare keyword work on D1, with older matches re
     );
   }
   // Exercise all 16 scoring terms, including both exact and prefix probes.
-  const longest = Array(16).fill("apricot").join(" ");
+  const longest =
+    "pear apple peach cherry lemon lime grape banana plum orange fig kiwi mango date berry apricot";
   expect(
     (await search({ q: longest, before: day, limit: 1 })).entries[0]?.commentId,
   ).toBe("c02048");

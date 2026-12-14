@@ -4,9 +4,10 @@ import {
   PARTITION_SERVERS,
   type WindowOpenDisposition,
 } from "@oa/desktop-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createTabManager,
+  type FrameNavigation,
   QUIT_FLUSH_TIMEOUT_MS,
   type WebContentsViewAdapter,
 } from "../src/main/tab-manager.ts";
@@ -15,12 +16,9 @@ class FakeView implements WebContentsViewAdapter {
   loadedUrls: string[] = [];
   destroyed = false;
   willNavigate?: (e: { preventDefault: () => void }, url: string) => void;
-  willRedirect?: (e: { preventDefault: () => void }, url: string) => void;
-  willFrameNavigate?: (details: {
-    preventDefault: () => void;
-    url: string;
-    isMainFrame: boolean;
-  }) => void;
+  navigation?: (url: string, csp: string | null) => void;
+  willRedirect?: (details: FrameNavigation) => void;
+  willFrameNavigate?: (details: FrameNavigation) => void;
   windowOpenHandler?: (details: {
     url: string;
     disposition: WindowOpenDisposition;
@@ -36,18 +34,13 @@ class FakeView implements WebContentsViewAdapter {
   ): void {
     this.willNavigate = handler;
   }
-  onWillRedirect(
-    handler: (e: { preventDefault: () => void }, url: string) => void,
-  ): void {
+  onNavigation(handler: (url: string, csp: string | null) => void): void {
+    this.navigation = handler;
+  }
+  onWillRedirect(handler: (details: FrameNavigation) => void): void {
     this.willRedirect = handler;
   }
-  onWillFrameNavigate(
-    handler: (details: {
-      preventDefault: () => void;
-      url: string;
-      isMainFrame: boolean;
-    }) => void,
-  ): void {
+  onWillFrameNavigate(handler: (details: FrameNavigation) => void): void {
     this.willFrameNavigate = handler;
   }
   setWindowOpenHandler(
@@ -63,13 +56,163 @@ class FakeView implements WebContentsViewAdapter {
 }
 
 describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
+  it("uses native history for the active tab only, including same-URL pushes", async () => {
+    const changed = vi.fn();
+    const views: FakeView[] = [];
+    const history = {
+      canGoBack: vi.fn(() => false),
+      canGoForward: vi.fn(() => false),
+      goBack: vi.fn(),
+      goForward: vi.fn(),
+      clear: vi.fn(),
+    };
+    const origin = "https://artifacts.example.com";
+    const manager = createTabManager({
+      homeUrl: `${origin}/`,
+      allowedInstanceOrigins: [origin],
+      openExternal: vi.fn(),
+      onTabsChanged: changed,
+      createView(prefs) {
+        const view = new FakeView(prefs);
+        if (!views.length) Object.assign(view, { navigationHistory: history });
+        views.push(view);
+        return view;
+      },
+    });
+    await manager.navigateHome(`${origin}/`);
+    expect(history.clear).toHaveBeenCalledOnce();
+    expect(manager.navigateHistory("back")).toBe(false);
+    const home = views[0];
+    home?.navigation?.(`${origin}/inbox`, "");
+    changed.mockClear();
+    history.canGoBack.mockReturnValue(true);
+    home?.navigation?.(`${origin}/inbox`, null);
+    expect(changed).toHaveBeenCalledOnce();
+    expect(manager.getTabBarSnapshot().homeTab).toMatchObject({
+      canGoBack: true,
+      canGoForward: false,
+    });
+    expect(manager.navigateHistory("back")).toBe(true);
+    expect(history.goBack).toHaveBeenCalledOnce();
+    history.canGoForward.mockReturnValue(true);
+    manager.openTab(`${origin}/a/other`);
+    expect(manager.navigateHistory("forward")).toBe(false);
+    manager.activateTab(manager.getTabBarSnapshot().homeTab.id);
+    expect(manager.navigateHistory("forward")).toBe(true);
+    expect(history.goForward).toHaveBeenCalledOnce();
+  });
+
+  it.each(["server", "local-page"])(
+    "tracks and retries a failed %s tab without accepting a new URL",
+    async (zone) => {
+      const loads: string[] = [];
+      const changes: boolean[] = [];
+      const external: string[] = [];
+      let offline = true;
+      let failed!: () => void;
+      const failure = new Promise<void>((resolve) => {
+        failed = resolve;
+      });
+      const mgr = createTabManager({
+        homeUrl: "https://artifacts.example.com/",
+        allowedInstanceOrigins: ["https://artifacts.example.com"],
+        localPreviewOrigin: "http://127.0.0.1:49152",
+        deferHomeLoad: true,
+        openExternal: (url) => external.push(url),
+        onLoadStateChanged: () => {
+          changes.push(Boolean(mgr.listTabs()[1]?.loadFailed));
+          failed();
+        },
+        createView: (prefs) =>
+          Object.assign(new FakeView(prefs), {
+            loadURL: async (url: string) => {
+              loads.push(url);
+              if (offline) throw new Error("net::ERR_CONNECTION_REFUSED");
+            },
+          }),
+      });
+      const tab =
+        zone === "server"
+          ? mgr.openTab("https://artifacts.example.com/a/one")
+          : mgr.openLocalPreview("http://127.0.0.1:49152/preview.html");
+      await failure;
+      expect(changes).toEqual([true]);
+      expect(mgr.listTabs()[1]?.loadError).toEqual({
+        url: tab.url,
+        code: "ERR_CONNECTION_REFUSED",
+      });
+      expect(mgr.openExternally("unknown")).toBe(false);
+      expect(mgr.openExternally(tab.id)).toBe(zone === "server");
+      expect(external).toEqual(zone === "server" ? [tab.url] : []);
+      expect(await mgr.retryTab("unknown")).toBe(false);
+      offline = false;
+      expect(await mgr.retryTab(tab.id)).toBe(true);
+      expect(changes).toEqual([true, false]);
+      expect(mgr.listTabs()[1]?.loadError).toBeUndefined();
+      expect(mgr.openExternally(tab.id)).toBe(false);
+      expect(loads).toEqual([tab.url, tab.url]);
+      expect(await mgr.retryTab(tab.id)).toBe(false);
+    },
+  );
+
+  it("scopes frame grants to the declaring view, document and still-allowed instance", () => {
+    const views: FakeView[] = [];
+    const instance = "https://workspace.test";
+    const content = "https://content.test";
+    const third = "https://third.test";
+    const policy = `frame-src 'self' ${content}`;
+    const openExternal = vi.fn();
+    let allowed = [instance];
+    const manager = createTabManager({
+      homeUrl: instance,
+      allowedInstanceOrigins: () => allowed,
+      openExternal,
+      createView: (prefs) => {
+        const view = new FakeView(prefs);
+        views.push(view);
+        return view;
+      },
+    });
+    manager.openTab(`${instance}/a/example`);
+    const [home, tab] = views;
+    const preventDefault = vi.fn();
+    const frame = {
+      preventDefault,
+      url: `${content}/view`,
+      isMainFrame: false,
+    };
+    home.navigation?.(instance, policy);
+    home.willFrameNavigate?.(frame);
+    home.navigation?.(`${instance}/a/example`, null);
+    home.willRedirect?.(frame);
+    expect(preventDefault).not.toHaveBeenCalled();
+
+    tab.willFrameNavigate?.(frame);
+    home.willRedirect?.({ ...frame, url: third });
+    home.willRedirect?.({ ...frame, isMainFrame: true });
+    expect(preventDefault).toHaveBeenCalledTimes(3);
+    expect(openExternal).not.toHaveBeenCalled();
+    home.willFrameNavigate?.({ ...frame, isMainFrame: true });
+    expect(openExternal).toHaveBeenCalledWith(frame.url);
+
+    preventDefault.mockClear();
+    allowed = [];
+    home.willFrameNavigate?.(frame);
+    allowed = [instance];
+    home.navigation?.(instance, "");
+    home.willFrameNavigate?.(frame);
+    home.navigation?.(third, policy);
+    home.willFrameNavigate?.(frame);
+    expect(preventDefault).toHaveBeenCalledTimes(3);
+  });
+
   it("pins non-closable Home tab, enforces two-partition isolation, and wires nav/window-open guards", () => {
     const createdViews: FakeView[] = [];
     const openedExternal: string[] = [];
 
     const mgr = createTabManager({
-      homeUrl: "https://artifacts.leourbina.com/",
-      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      homeUrl: "https://artifacts.example.com/",
+      allowedInstanceOrigins: ["https://artifacts.example.com"],
       localPreviewOrigin: "http://127.0.0.1:49152",
       openExternal: (url) => openedExternal.push(url),
       createView: (prefs) => {
@@ -90,14 +233,13 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     // Server view blocks off-instance redirect and subframe nav; opens main-frame external links.
     const homeView = createdViews[0] as FakeView;
     let prevented = false;
-    homeView.willRedirect?.(
-      {
-        preventDefault: () => {
-          prevented = true;
-        },
+    homeView.willRedirect?.({
+      preventDefault: () => {
+        prevented = true;
       },
-      "https://evil.example.com/phish",
-    );
+      url: "https://evil.example.com/phish",
+      isMainFrame: true,
+    });
     expect(prevented).toBe(true);
     expect(openedExternal).toEqual([]);
 
@@ -159,7 +301,7 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
           prevented = true;
         },
       },
-      "https://artifacts.leourbina.com/settings",
+      "https://artifacts.example.com/settings",
     );
     expect(prevented).toBe(true);
     expect(mgr.closeTab(localTab.id)).toBe(true);
@@ -171,8 +313,8 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     let nextId = 1;
 
     const mgr = createTabManager({
-      homeUrl: "https://artifacts.leourbina.com/",
-      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      homeUrl: "https://artifacts.example.com/",
+      allowedInstanceOrigins: ["https://artifacts.example.com"],
       openExternal: () => {},
       createView: (prefs) => new FakeView(prefs),
       scheduleTimer: (fn, delayMs) => {
@@ -188,7 +330,7 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     const openedIds: string[] = [];
     for (let i = 1; i <= 7; i++) {
       const tab = mgr.openTab(
-        `https://artifacts.leourbina.com/a/doc_${i}`,
+        `https://artifacts.example.com/a/doc_${i}`,
         `Doc ${i}`,
       );
       openedIds.push(tab.id);
@@ -265,8 +407,8 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     let nowMs = 10_000;
 
     createTabManager({
-      homeUrl: "https://artifacts.leourbina.com/",
-      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      homeUrl: "https://artifacts.example.com/",
+      allowedInstanceOrigins: ["https://artifacts.example.com"],
       openExternal: (url) => openedExternal.push(url),
       createView: (prefs) => {
         const v = new FakeView(prefs);
@@ -302,6 +444,44 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
       "https://example.com/link-2",
       "https://example.com/link-3",
       "https://example.com/link-after-window",
+    ]);
+  });
+
+  it("navigates the pinned Home tab to an allowed server URL and rejects disallowed origins", async () => {
+    const createdViews: FakeView[] = [];
+    const allowed = ["https://open-artifacts.app"];
+
+    const mgr = createTabManager({
+      homeUrl: "https://open-artifacts.app/",
+      allowedInstanceOrigins: () => allowed,
+      openExternal: () => {},
+      createView: (prefs) => {
+        const v = new FakeView(prefs);
+        createdViews.push(v);
+        return v;
+      },
+    });
+
+    const tab = mgr.openTab("https://open-artifacts.app/a/one", "One");
+    expect(mgr.getTabBarSnapshot().activeTabId).toBe(tab.id);
+
+    // Reject disallowed origin.
+    await expect(mgr.navigateHome("https://evil.example.com/")).rejects.toThrow(
+      /Disallowed tab URL origin/,
+    );
+
+    // Once allowed origins include the custom server, navigateHome updates Home view & activates it.
+    allowed.push("https://artifacts.example.com");
+    const updated = await mgr.navigateHome("https://artifacts.example.com/");
+    expect(updated.id).toBe("tab_home");
+    expect(updated.url).toBe("https://artifacts.example.com/");
+    expect(mgr.getTabBarSnapshot().homeTab.url).toBe(
+      "https://artifacts.example.com/",
+    );
+    expect(mgr.getTabBarSnapshot().activeTabId).toBe("tab_home");
+    expect(createdViews[0]?.loadedUrls).toEqual([
+      "https://open-artifacts.app/",
+      "https://artifacts.example.com/",
     ]);
   });
 });

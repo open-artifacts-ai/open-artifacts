@@ -52,6 +52,14 @@ const asRole =
     ...m,
     user: { ...m.user, role },
   });
+/** The sidebar cases cover the legacy Spaces section: the kill-switch path
+    with folders.enabled off (on, My Artifacts and Team folders replace it). */
+const foldersOff =
+  (me: (m: Me) => Me = (m) => m) =>
+  (m: Me): Me => {
+    const out = me(m);
+    return { ...out, flags: { ...out.flags, "folders.enabled": false } };
+  };
 
 it.each<[Me["user"]["role"], PlanView]>([
   ["owner", TRIAL],
@@ -60,7 +68,11 @@ it.each<[Me["user"]["role"], PlanView]>([
 ])(
   "sidebar, Solo %s: Spaces come with Team and See plans, no Set up spaces",
   async (role, billing) => {
-    mountHosted("/", { billing, noSharedSpaces: true }, asRole(role));
+    mountHosted(
+      "/",
+      { billing, noSharedSpaces: true },
+      foldersOff(asRole(role)),
+    );
     const sw = await nav();
     await waitFor(() => expect(sw).toHaveTextContent(TITLE));
     expect(sw).toHaveTextContent(LINE);
@@ -73,7 +85,11 @@ it.each<[Me["user"]["role"], PlanView]>([
 );
 
 it("sidebar, Solo member: Personal and no empty note", async () => {
-  mountHosted("/", { billing: TRIAL, noSharedSpaces: true }, asRole("member"));
+  mountHosted(
+    "/",
+    { billing: TRIAL, noSharedSpaces: true },
+    foldersOff(asRole("member")),
+  );
   const sw = await nav();
   await waitFor(() => expect(links(sw).map(([t]) => t)).toEqual(["Personal"]));
   expect(sw).not.toHaveTextContent(TITLE);
@@ -82,7 +98,7 @@ it("sidebar, Solo member: Personal and no empty note", async () => {
 });
 
 it("sidebar, Team: the No spaces yet note and Set up spaces stay", async () => {
-  mountHosted("/", { billing: TEAM, noSharedSpaces: true });
+  mountHosted("/", { billing: TEAM, noSharedSpaces: true }, foldersOff());
   const sw = await nav();
   await waitFor(() => expect(sw).toHaveTextContent("No spaces yet"));
   expect(sw).not.toHaveTextContent(TITLE);

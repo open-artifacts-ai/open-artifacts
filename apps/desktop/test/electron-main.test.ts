@@ -1,12 +1,14 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   bootElectronDesktop,
+  type ElectronCookieSetDetails,
   type ElectronModuleLike,
   registerDesktopSchemes,
 } from "../src/main/electron-main.ts";
+import { startLoopbackOAuthSession } from "../src/main/oauth-loopback.ts";
 
 describe("Electron main-process bootstrap security, single-instance lock & deep links", () => {
   const tempDirs: string[] = [];
@@ -58,11 +60,16 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       | null = null;
     let permissionCheckHandler: (() => boolean) | null = null;
     let windowCreated = 0;
+    const windowOptions: Array<Record<string, unknown>> = [];
+    const insertCSS = vi.fn(async (_css: string) => "css-key");
     const quit = vi.fn();
     const focus = vi.fn();
+    const isMinimized = vi.fn(() => false);
+    const restore = vi.fn();
     const show = vi.fn();
     const webContentsObj = {
       send: vi.fn(),
+      insertCSS,
       on(event: string, fn: (...args: unknown[]) => void) {
         const list = webContentsListeners.get(event) ?? [];
         list.push(fn);
@@ -111,11 +118,14 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       BrowserWindow: class MockBrowserWindow {
         contentView = { addChildView: vi.fn(), removeChildView: vi.fn() };
         webContents = webContentsObj;
-        constructor() {
+        constructor(options: Record<string, unknown>) {
           windowCreated += 1;
+          windowOptions.push(options);
         }
         loadURL = vi.fn(async () => {});
         minimize = vi.fn();
+        isMinimized = isMinimized;
+        restore = restore;
         maximize = vi.fn();
         unmaximize = vi.fn();
         isMaximized = vi.fn(() => false);
@@ -131,6 +141,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       },
       WebContentsView: class MockWebContentsView {
         webContents = {
+          mainFrame: { url: "", origin: "", send: vi.fn() },
+          isDestroyed: () => false,
           loadURL: vi.fn(async () => {}),
           on: vi.fn(),
           setWindowOpenHandler: vi.fn(),
@@ -145,12 +157,17 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         },
       },
       dialog: {
+        showMessageBox: vi.fn(async () => ({})),
         showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })),
       },
       safeStorage: {
-        isEncryptionAvailable: () => true,
-        encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
-        decryptString: (buf) => buf.toString("utf8").replace(/^enc:/, ""),
+        isAsyncEncryptionAvailable: async () => true,
+        encryptStringAsync: async (plain) =>
+          Buffer.from(`enc:${plain}`, "utf8"),
+        decryptStringAsync: async (buf) => ({
+          result: buf.toString("utf8").replace(/^enc:/, ""),
+          shouldReEncrypt: false,
+        }),
       },
       shell: {
         openExternal: vi.fn(async () => {}),
@@ -168,8 +185,12 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       webContentsObj,
       quit,
       focus,
+      isMinimized,
+      restore,
       show,
       getWindowCreated: () => windowCreated,
+      windowOptions,
+      insertCSS,
       getChromeWindowOpenHandler: () => chromeWindowOpenHandler,
       getPermissionRequestHandler: () => permissionRequestHandler,
       getPermissionCheckHandler: () => permissionCheckHandler,
@@ -187,6 +208,27 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(result).toBeNull();
     expect(mock.quit).toHaveBeenCalledTimes(1);
     expect(mock.getWindowCreated()).toBe(0);
+  });
+
+  it("buffers macOS open-url before ready and restores a minimized window", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    mock.isMinimized.mockReturnValue(true);
+    const boot = bootElectronDesktop(mock.electron);
+    for (const fn of mock.appListeners.get("open-url") ?? []) {
+      fn({}, "open-artifacts://open?url=javascript%3Aalert(1)");
+    }
+    expect(mock.electron.dialog.showMessageBox).not.toHaveBeenCalled();
+    const booted = await boot;
+    try {
+      expect(mock.restore).toHaveBeenCalledOnce();
+      expect(mock.focus).toHaveBeenCalledOnce();
+      expect(mock.electron.dialog.showMessageBox).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "This link couldn’t be opened." }),
+      );
+      expect(mock.electron.shell.openExternal).not.toHaveBeenCalled();
+    } finally {
+      booted?.runtime.stop();
+    }
   });
 
   it("enforces chrome window nav/popup/permission guards, sender pinning, second-instance focus, open-url preventDefault, and idempotent before-quit/will-quit stop", async () => {
@@ -262,6 +304,73 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     }
   });
 
+  it("only adopts a successful main-frame CSP on a matching document commit", async () => {
+    const { electron } = makeMockElectron();
+    const onResponseStarted = vi.fn();
+    electron.session = {
+      fromPartition: () => ({ webRequest: { onResponseStarted } }),
+    };
+    const events = new Map<string, (...args: unknown[]) => void>();
+    const View = electron.WebContentsView;
+    let webContents: object | undefined;
+    electron.WebContentsView = class extends View {
+      constructor(opts: ConstructorParameters<typeof View>[0]) {
+        super(opts);
+        webContents = this.webContents;
+        this.webContents.on = (name, fn) => events.set(name, fn);
+      }
+    };
+    const booted = await bootElectronDesktop(electron);
+    try {
+      const url = "https://open-artifacts.app/a/example";
+      booted?.runtime.tabManager.openTab(url);
+      const response = onResponseStarted.mock.calls[0][0];
+      const details = {
+        url,
+        webContents,
+        resourceType: "mainFrame",
+        statusCode: 200,
+        responseHeaders: {
+          "Content-Security-Policy": ["frame-src 'self' https://media.test"],
+        },
+      };
+      const blocked = () => {
+        const preventDefault = vi.fn();
+        events.get("will-frame-navigate")?.({
+          preventDefault,
+          url: "https://media.test/page",
+          isMainFrame: false,
+        });
+        return preventDefault.mock.calls.length > 0;
+      };
+      for (const change of [
+        { webContents: {} },
+        { resourceType: "subFrame" },
+        { statusCode: 302 },
+        { url: `${url}/other` },
+        {
+          responseHeaders: {
+            "Content-Security-Policy-Report-Only": [
+              "frame-src https://media.test",
+            ],
+          },
+        },
+      ]) {
+        response({ ...details, ...change });
+        events.get("did-navigate")?.({}, url);
+        expect(blocked()).toBe(true);
+      }
+      response(details);
+      expect(blocked()).toBe(true);
+      events.get("did-navigate")?.({}, `${url}#section`);
+      expect(blocked()).toBe(false);
+      events.get("did-navigate")?.({}, url);
+      expect(blocked()).toBe(true);
+    } finally {
+      booted?.runtime.stop();
+    }
+  });
+
   it("blocks external before-quit (Cmd+Q / Dock Quit) via Quit Guard when tabs are dirty and allows runtime-approved quit", async () => {
     const mock = makeMockElectron({ singleInstanceLock: true });
     const booted = await bootElectronDesktop(mock.electron);
@@ -316,5 +425,967 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     for (const fn of mock.appListeners.get("will-quit") ?? []) {
       fn();
     }
+  });
+
+  it("wires native OS Tray, Menu, template icon, and destroys tray on will-quit", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const trayMenus: Array<ReadonlyArray<Record<string, unknown>>> = [];
+    const setToolTip = vi.fn();
+    const destroyTray = vi.fn();
+    const setTemplateImage = vi.fn();
+    const createFromPath = vi.fn(() => ({
+      isEmpty: () => false,
+      setTemplateImage,
+    }));
+
+    mock.electron.Tray = class MockTray {
+      setToolTip = setToolTip;
+      setContextMenu = vi.fn();
+      destroy = destroyTray;
+    };
+    mock.electron.Menu = {
+      buildFromTemplate(template) {
+        trayMenus.push(template);
+        return { template };
+      },
+    };
+    mock.electron.nativeImage = {
+      createFromPath,
+      createEmpty: vi.fn(() => ({ isEmpty: () => true })),
+    };
+
+    const resourcesDir = mkdtempSync(join(tmpdir(), "oa-em-res-"));
+    tempDirs.push(resourcesDir);
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(resourcesDir, "icons"), { recursive: true });
+    writeFileSync(
+      join(resourcesDir, "icons", "tray-iconTemplate.png"),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+    );
+    writeFileSync(
+      join(resourcesDir, "icons", "tray-icon.png"),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+    );
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      resourcesDir,
+      platform: "darwin",
+    });
+    expect(booted).not.toBeNull();
+    expect(setToolTip).toHaveBeenCalledWith("Open Artifacts");
+    expect(createFromPath).toHaveBeenCalledWith(
+      join(resourcesDir, "icons", "tray-iconTemplate.png"),
+    );
+    expect(setTemplateImage).toHaveBeenCalledWith(true);
+    expect(trayMenus.length).toBeGreaterThanOrEqual(1);
+
+    // Clicking "open-workspace" in the native menu focuses the main window.
+    const latestMenu = trayMenus[trayMenus.length - 1] ?? [];
+    const openWsItem = latestMenu.find((item) => item.label === "Sign in") as
+      | { click?: () => void }
+      | undefined;
+    expect(typeof openWsItem?.click).toBe("function");
+    openWsItem?.click?.();
+    expect(mock.focus).toHaveBeenCalledTimes(1);
+
+    // will-quit destroys the native tray cleanly.
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
+    expect(destroyTray).toHaveBeenCalledTimes(1);
+  });
+
+  it("hard-enforces allowDevHttp=false and ignores dev env overrides when app.isPackaged is true", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    mock.electron.app.isPackaged = true;
+    const setPath = vi.fn();
+    mock.electron.app.setPath = setPath;
+    const setAsDefaultProtocolClient = vi.fn(() => true);
+    mock.electron.app.setAsDefaultProtocolClient = setAsDefaultProtocolClient;
+
+    const prevEnv = {
+      OA_DESKTOP_ALLOW_DEV_HTTP: process.env.OA_DESKTOP_ALLOW_DEV_HTTP,
+      OA_DESKTOP_USER_DATA_DIR: process.env.OA_DESKTOP_USER_DATA_DIR,
+      OA_DESKTOP_HOME_DIR: process.env.OA_DESKTOP_HOME_DIR,
+      OA_DESKTOP_HOME_URL: process.env.OA_DESKTOP_HOME_URL,
+      OA_DESKTOP_DISABLE_SINGLE_INSTANCE:
+        process.env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE,
+      OA_DESKTOP_LOCAL_PREVIEW_ORIGIN:
+        process.env.OA_DESKTOP_LOCAL_PREVIEW_ORIGIN,
+    };
+
+    try {
+      process.env.OA_DESKTOP_ALLOW_DEV_HTTP = "1";
+      process.env.OA_DESKTOP_USER_DATA_DIR = "/tmp/should-be-ignored";
+      process.env.OA_DESKTOP_HOME_DIR = "/tmp/should-be-ignored";
+      process.env.OA_DESKTOP_HOME_URL = "https://attacker.example.com/";
+      process.env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";
+      process.env.OA_DESKTOP_LOCAL_PREVIEW_ORIGIN = "http://127.0.0.1:4199";
+
+      const booted = await bootElectronDesktop(mock.electron, {
+        platform: "win32",
+      });
+      expect(booted).not.toBeNull();
+      if (!booted) return;
+
+      // Dev userData override ignored when packaged.
+      expect(setPath).not.toHaveBeenCalled();
+      // Protocol client registered when packaged.
+      expect(setAsDefaultProtocolClient).toHaveBeenCalledWith("open-artifacts");
+      // OA_DESKTOP_HOME_URL (even https://) is ignored when packaged -> stays on default HTTPS origin.
+      expect(booted.runtime.tabManager.getTabBarSnapshot().homeTab.url).toBe(
+        "https://open-artifacts.app/",
+      );
+      // Attacker origin from env was NOT added to allowedInstanceOrigins.
+      expect(() =>
+        booted.runtime.tabManager.openTab("https://attacker.example.com/a/1"),
+      ).toThrow();
+      // Opening http://127.0.0.1 tab is rejected when packaged.
+      expect(() =>
+        booted.runtime.tabManager.openTab("http://127.0.0.1:4100/a/1"),
+      ).toThrow();
+
+      for (const fn of mock.appListeners.get("will-quit") ?? []) {
+        fn();
+      }
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it("prepares the bundled foreground daemon but waits for sign-in", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const resourcesDir = mkdtempSync(join(tmpdir(), "oa-em-bus-"));
+    tempDirs.push(resourcesDir);
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    mkdirSync(join(resourcesDir, "runtime"), { recursive: true });
+    writeFileSync(
+      join(resourcesDir, "runtime", "oa-bus.mjs"),
+      "export {};\n",
+      "utf8",
+    );
+
+    const receivedSpecs: Array<{
+      resourcesDir: string;
+      entryRelPath?: string;
+      args?: readonly string[];
+    }> = [];
+    const fakeSupervisor = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      getStatus: () => ({
+        state: "running" as const,
+        pid: 4242,
+        restarts: 0,
+        lastExitCode: null,
+        lastError: null,
+      }),
+    };
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      resourcesDir,
+      createBusSupervisorFn: (opts) => {
+        receivedSpecs.push({
+          resourcesDir: opts.resourcesDir,
+          entryRelPath: opts.entryRelPath,
+          args: opts.args,
+        });
+        return fakeSupervisor;
+      },
+    });
+    expect(booted).not.toBeNull();
+    expect(receivedSpecs).toEqual([
+      {
+        resourcesDir,
+        entryRelPath: "runtime/oa-bus.mjs",
+        args: ["daemon"],
+      },
+    ]);
+    expect(fakeSupervisor.start).not.toHaveBeenCalled();
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
+    expect(fakeSupervisor.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "missing",
+    "wrong",
+    "denied",
+    "unreachable",
+    "transient",
+    "expired",
+    "valid",
+  ] as const)(
+    "restores Home only with a web session and readable desktop token (%s)",
+    async (state) => {
+      const mock = makeMockElectron();
+      mock.electron.app.isPackaged = true;
+      const dir = mock.electron.app.getPath("userData");
+      const instanceOrigin = "https://artifacts.example.com";
+      mkdirSync(join(dir, "tokens"));
+      writeFileSync(join(dir, "tokens/session_token.bin"), "enc:old");
+      writeFileSync(
+        join(dir, "instance-origin.json"),
+        JSON.stringify({ instanceOrigin }),
+      );
+      const events = new Map<string, (...args: unknown[]) => void>();
+      let offline = state === "unreachable";
+      const load = vi.fn(async (_url: string) => {
+        if (state === "expired")
+          events.get("did-navigate")?.(
+            {},
+            `${instanceOrigin}/sign-in?next=%2F`,
+          );
+        if (offline) throw new Error("net::ERR_CONNECTION_REFUSED");
+      });
+      const visible = vi.fn();
+      const View = mock.electron.WebContentsView;
+      mock.electron.WebContentsView = class extends View {
+        constructor(opts: ConstructorParameters<typeof View>[0]) {
+          super(opts);
+          this.webContents.loadURL = load;
+          this.webContents.on = (name, fn) => {
+            events.set(name, fn);
+          };
+          this.setVisible = visible;
+        }
+      };
+      const get = vi.fn(async () =>
+        state === "missing"
+          ? []
+          : [
+              {
+                name: state === "wrong" ? "oa_session" : "__Host-oa_session",
+                value: "test",
+              },
+            ],
+      );
+      if (state === "transient")
+        get.mockRejectedValueOnce(new Error("jar busy"));
+      mock.electron.session = {
+        fromPartition: (partition) => {
+          expect(partition).toBe("persist:oa-servers");
+          return {
+            cookies: {
+              get,
+              set: vi.fn(async () => {}),
+              remove: vi.fn(async () => {}),
+            },
+          };
+        },
+      };
+      let denied = state === "denied";
+      const decrypt = vi.fn(async () => {
+        if (denied) throw new Error("denied");
+        return { result: "old", shouldReEncrypt: false };
+      });
+      mock.electron.safeStorage.decryptStringAsync = decrypt;
+      const fetchFn = vi.fn(async () => new Response("{}"));
+      const booted = await bootElectronDesktop(mock.electron, { fetchFn });
+      try {
+        const status = () =>
+          mock.ipcHandlers.get("auth:status")?.(
+            {
+              sender: mock.webContentsObj,
+              senderFrame: { url: "app://desktop/", isMainFrame: true },
+            },
+            {},
+          );
+        if (state === "transient") {
+          // Startup or the first status call sees the temporary cookie-store error.
+          await status();
+          await expect(status()).resolves.toEqual({
+            signedIn: true,
+            instanceOrigin,
+          });
+          expect(get).toHaveBeenCalledTimes(2);
+          expect(decrypt).toHaveBeenCalledTimes(1);
+          return;
+        }
+        const results = await Promise.all([status(), status()]);
+        for (const result of results)
+          expect(result).toEqual({
+            signedIn: state === "valid",
+            ...(state === "unreachable"
+              ? {
+                  loadError: {
+                    url: `${instanceOrigin}/`,
+                    code: "ERR_CONNECTION_REFUSED",
+                  },
+                }
+              : {}),
+            ...(state === "unreachable" || state === "expired"
+              ? { issue: state }
+              : state === "denied"
+                ? { issue: "keychain_unavailable" }
+                : {}),
+            instanceOrigin,
+          });
+        expect(get).toHaveBeenCalledWith(
+          expect.objectContaining({ url: `${instanceOrigin}/` }),
+        );
+        expect(decrypt).toHaveBeenCalledTimes(
+          state === "missing" || state === "wrong" ? 0 : 1,
+        );
+        expect(load.mock.calls).toEqual(
+          state === "valid" || state === "unreachable" || state === "expired"
+            ? [[`${instanceOrigin}/`]]
+            : [],
+        );
+        expect(visible).not.toHaveBeenCalledWith(true);
+        expect(fetchFn).toHaveBeenCalledTimes(
+          state === "valid" || state === "unreachable" ? 2 : 0,
+        );
+        if (state === "denied") {
+          expect(
+            await mock.ipcHandlers.get("auth:retry")?.(
+              {
+                sender: mock.webContentsObj,
+                senderFrame: { url: "app://desktop/", isMainFrame: true },
+              },
+              {},
+            ),
+          ).toEqual({ ok: false, needsRelaunch: true });
+          denied = false;
+          expect(
+            await mock.ipcHandlers.get("auth:retry")?.(
+              {
+                sender: mock.webContentsObj,
+                senderFrame: { url: "app://desktop/", isMainFrame: true },
+              },
+              {},
+            ),
+          ).toEqual({ ok: true });
+          expect(await status()).toEqual({ signedIn: true, instanceOrigin });
+          expect(mock.webContentsObj.send).toHaveBeenCalledWith(
+            "app:state-changed",
+            {},
+          );
+        }
+        if (state === "unreachable") {
+          offline = false;
+          await mock.ipcHandlers.get("tabs:retry")?.(
+            {
+              sender: mock.webContentsObj,
+              senderFrame: { url: "app://desktop/", isMainFrame: true },
+            },
+            { tabId: "tab_home" },
+          );
+          expect(await status()).toEqual({ signedIn: true, instanceOrigin });
+          expect(load).toHaveBeenCalledTimes(2);
+          expect(decrypt).toHaveBeenCalledTimes(1);
+        }
+        if (state === "valid") {
+          events.get("did-fail-load")?.(
+            {},
+            -7,
+            "ERR_TIMED_OUT",
+            instanceOrigin,
+            false,
+          );
+          events.get("did-fail-load")?.(
+            {},
+            -3,
+            "ERR_ABORTED",
+            instanceOrigin,
+            true,
+          );
+          expect(await status()).toEqual({ signedIn: true, instanceOrigin });
+          events.get("render-process-gone")?.({}, { reason: "crashed" });
+          expect(await status()).toMatchObject({
+            issue: "unreachable",
+            loadError: { code: "RENDER_PROCESS_GONE" },
+          });
+          events.get("did-navigate")?.({}, `${instanceOrigin}/auth/login`);
+          expect(await status()).toEqual({
+            signedIn: false,
+            instanceOrigin,
+            issue: "expired",
+          });
+        }
+      } finally {
+        booted?.runtime.stop();
+      }
+    },
+  );
+
+  it("installs webSessionCookie into persist:oa-servers BEFORE navigating home, revokes server session on sign-out, preserves saved origin on auth:status, and fails closed on keychain or cookie errors", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const callOrder: string[] = [];
+    const setCookies: Array<{
+      partition: string;
+      details: ElectronCookieSetDetails;
+    }> = [];
+    const removedCookies: Array<{
+      partition: string;
+      url: string;
+      name: string;
+    }> = [];
+    const logoutCalls: Array<{
+      url: string;
+      method: string | undefined;
+      headers: Record<string, string>;
+    }> = [];
+    const storedCookiesByUrl = new Map<
+      string,
+      Array<{ name: string; value: string }>
+    >();
+
+    const OrigView = mock.electron.WebContentsView;
+    mock.electron.WebContentsView = class TrackingWebContentsView extends (
+      OrigView
+    ) {
+      constructor(opts: ConstructorParameters<typeof OrigView>[0]) {
+        super(opts);
+        this.webContents.loadURL = vi.fn(async (url: string) => {
+          callOrder.push(`loadURL:${url}`);
+        });
+      }
+    };
+
+    let shouldFailCookieSet = false;
+    mock.electron.session = {
+      fromPartition: (partition: string) => ({
+        cookies: {
+          get: vi.fn(async (filter: { url?: string }) => {
+            return filter.url ? (storedCookiesByUrl.get(filter.url) ?? []) : [];
+          }),
+          set: vi.fn(async (details: ElectronCookieSetDetails) => {
+            if (shouldFailCookieSet) {
+              throw new Error("chromium_cookie_store_error");
+            }
+            callOrder.push(`cookie.set:${partition}:${details.name}`);
+            setCookies.push({ partition, details });
+            const list = storedCookiesByUrl.get(details.url) ?? [];
+            list.push({ name: details.name, value: details.value });
+            storedCookiesByUrl.set(details.url, list);
+          }),
+          remove: vi.fn(async (url: string, name: string) => {
+            callOrder.push(`cookie.remove:${partition}:${name}`);
+            removedCookies.push({ partition, url, name });
+            const list = (storedCookiesByUrl.get(url) ?? []).filter(
+              (c) => c.name !== name,
+            );
+            storedCookiesByUrl.set(url, list);
+          }),
+        },
+      }),
+    };
+
+    const mockFetch = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/desktop/feed"))
+          return new Response(null, { status: 404 });
+        if (url.endsWith("/api/v1/me")) return Response.json({ flags: {} });
+        callOrder.push(`fetch:${url}`);
+        logoutCalls.push({
+          url,
+          method: init?.method,
+          headers: (init?.headers ?? {}) as Record<string, string>,
+        });
+        return new Response(null, { status: 204 });
+      },
+    ) as unknown as typeof fetch;
+
+    mock.electron.shell.openExternal = vi.fn(async (authorizeUrl: string) => {
+      const parsed = new URL(authorizeUrl);
+      const redirectUri = parsed.searchParams.get("redirect_uri") ?? "";
+      const state = parsed.searchParams.get("state") ?? "";
+      await fetch(
+        `${redirectUri}?code=test_cookie_code&state=${encodeURIComponent(state)}`,
+      );
+    });
+
+    const exchangeAuthCode = vi.fn<
+      NonNullable<
+        import("../src/main/electron-main.ts").BootElectronDesktopOptions["exchangeAuthCode"]
+      >
+    >(async ({ instanceOrigin }) => ({
+      sessionToken: "pat_cookie_test",
+      instanceOrigin,
+      webSessionCookie: {
+        name: "__Host-oa_session" as const,
+        value: "signed.cookie.payload",
+        path: "/" as const,
+        httpOnly: true as const,
+        secure: true,
+        sameSite: "lax" as const,
+        maxAgeSeconds: 3600,
+      },
+    }));
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      exchangeAuthCode,
+      fetchFn: mockFetch,
+    });
+    expect(booted).not.toBeNull();
+    callOrder.length = 0;
+
+    // A PAT alone cannot authenticate Chromium. Do not commit this login.
+    exchangeAuthCode.mockResolvedValueOnce({
+      sessionToken: "token_only",
+      instanceOrigin: "https://artifacts.example.com",
+    });
+    await expect(
+      mock.ipcHandlers.get("auth:start-sign-in")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/", isMainFrame: true },
+        },
+        { instanceOrigin: "https://artifacts.example.com" },
+      ),
+    ).rejects.toThrow(/missing workspace session cookie/);
+    expect(callOrder).toEqual([]);
+
+    // 1. Keychain unavailable fails closed BEFORE installing webSessionCookie.
+    mock.electron.safeStorage.isAsyncEncryptionAvailable = async () => false;
+    await expect(
+      mock.ipcHandlers.get("auth:start-sign-in")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        { instanceOrigin: "https://artifacts.example.com" },
+      ),
+    ).rejects.toThrow(/keychain/i);
+    expect(setCookies).toHaveLength(0);
+    mock.electron.safeStorage.isAsyncEncryptionAvailable = async () => true;
+
+    // 2. cookies.set failure leaves auth state cleanly signed out and never navigates home.
+    shouldFailCookieSet = true;
+    await expect(
+      mock.ipcHandlers.get("auth:start-sign-in")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        { instanceOrigin: "https://artifacts.example.com" },
+      ),
+    ).rejects.toThrow(/chromium_cookie_store_error/);
+    expect(
+      await mock.ipcHandlers.get("auth:status")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        {},
+      ),
+    ).toEqual({ signedIn: false, instanceOrigin: null });
+    expect(callOrder.some((c) => c.startsWith("loadURL:"))).toBe(false);
+    shouldFailCookieSet = false;
+
+    // 3. Happy path: installs cookie into persist:oa-servers BEFORE navigating home.
+    await mock.ipcHandlers.get("auth:start-sign-in")?.(
+      {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+      },
+      { instanceOrigin: "https://artifacts.example.com" },
+    );
+
+    expect(setCookies).toHaveLength(1);
+    expect(setCookies[0]?.partition).toBe("persist:oa-servers");
+    expect(setCookies[0]?.details).toEqual(
+      expect.objectContaining({
+        url: "https://artifacts.example.com/",
+        name: "__Host-oa_session",
+        value: "signed.cookie.payload",
+        path: "/",
+        httpOnly: true,
+        secure: true,
+        sameSite: "lax",
+      }),
+    );
+    expect("domain" in (setCookies[0]?.details ?? {})).toBe(false);
+    expect(typeof setCookies[0]?.details.expirationDate).toBe("number");
+
+    const setIdx = callOrder.indexOf(
+      "cookie.set:persist:oa-servers:__Host-oa_session",
+    );
+    const loadIdx = callOrder.indexOf("loadURL:https://artifacts.example.com/");
+    expect(setIdx).toBeGreaterThanOrEqual(0);
+    expect(loadIdx).toBeGreaterThan(setIdx);
+
+    // Switching from default origin clears stale cookies on the previous origin.
+    expect(removedCookies).toEqual([
+      {
+        partition: "persist:oa-servers",
+        url: "https://open-artifacts.app/",
+        name: "__Host-oa_session",
+      },
+      {
+        partition: "persist:oa-servers",
+        url: "https://open-artifacts.app/",
+        name: "oa_session",
+      },
+    ]);
+    removedCookies.length = 0;
+    callOrder.length = 0;
+
+    // 4. Sign-out revokes server session via POST /auth/logout BEFORE removing local cookies,
+    // and auth:status preserves the saved instanceOrigin while signedIn=false.
+    await mock.ipcHandlers.get("auth:sign-out")?.(
+      {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+      },
+      {},
+    );
+    expect(logoutCalls).toEqual([
+      {
+        url: "https://artifacts.example.com/auth/logout",
+        method: "POST",
+        headers: {
+          Cookie: "__Host-oa_session=signed.cookie.payload",
+          Origin: "https://artifacts.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "X-OA-Request": "1",
+        },
+      },
+    ]);
+    expect(
+      callOrder.indexOf("fetch:https://artifacts.example.com/auth/logout"),
+    ).toBeLessThan(
+      callOrder.indexOf("cookie.remove:persist:oa-servers:__Host-oa_session"),
+    );
+    expect(removedCookies).toEqual([
+      {
+        partition: "persist:oa-servers",
+        url: "https://artifacts.example.com/",
+        name: "__Host-oa_session",
+      },
+      {
+        partition: "persist:oa-servers",
+        url: "https://artifacts.example.com/",
+        name: "oa_session",
+      },
+    ]);
+    expect(
+      await mock.ipcHandlers.get("auth:status")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        {},
+      ),
+    ).toEqual({
+      signedIn: false,
+      instanceOrigin: "https://artifacts.example.com",
+    });
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
+  });
+
+  it("allows only exact https://signup.open-artifacts.app to open externally from chrome window while denying popups, and supersedes prior in-flight loopback OAuth sessions", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const openedUrls: string[] = [];
+    let firstAuthUrlResolve!: () => void;
+    let secondAuthUrlResolve!: () => void;
+    const firstAuthUrlOpened = new Promise<void>((resolve) => {
+      firstAuthUrlResolve = resolve;
+    });
+    const secondAuthUrlOpened = new Promise<void>((resolve) => {
+      secondAuthUrlResolve = resolve;
+    });
+    let authOpenCount = 0;
+
+    mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+      openedUrls.push(url);
+      if (url.includes("/auth/desktop/authorize")) {
+        authOpenCount += 1;
+        if (authOpenCount === 1) firstAuthUrlResolve();
+        if (authOpenCount === 2) secondAuthUrlResolve();
+      }
+    });
+
+    mock.electron.session = {
+      fromPartition: () => ({
+        cookies: { set: vi.fn(async () => {}), remove: vi.fn(async () => {}) },
+      }),
+    };
+    const exchangeAuthCode = vi.fn(async ({ instanceOrigin }) => ({
+      webSessionCookie: {
+        name: "__Host-oa_session",
+        value: "test",
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        sameSite: "lax",
+      } as const,
+      sessionToken: "tok_second_attempt",
+      instanceOrigin,
+    }));
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      exchangeAuthCode,
+      fetchFn: async () => Response.json({ flags: {} }),
+    });
+    expect(booted).not.toBeNull();
+
+    const winOpen = mock.getChromeWindowOpenHandler();
+    expect(winOpen).not.toBeNull();
+
+    // Exact signup URL opens externally and still returns { action: "deny" }.
+    expect(winOpen?.({ url: "https://signup.open-artifacts.app" })).toEqual({
+      action: "deny",
+    });
+    expect(winOpen?.({ url: "https://signup.open-artifacts.app/" })).toEqual({
+      action: "deny",
+    });
+    expect(openedUrls).toEqual([
+      "https://signup.open-artifacts.app",
+      "https://signup.open-artifacts.app",
+    ]);
+
+    // Non-matching schemes, paths, queries, fragments, ports, credentials, or hosts are denied silently.
+    openedUrls.length = 0;
+    for (const blockedUrl of [
+      "http://signup.open-artifacts.app",
+      "https://signup.open-artifacts.app/phish",
+      "https://signup.open-artifacts.app/?next=https://evil.example",
+      "https://signup.open-artifacts.app/#frag",
+      "https://signup.open-artifacts.app:8443/",
+      "https://user@signup.open-artifacts.app/",
+      "https://evil.open-artifacts.app",
+      "javascript:alert(1)",
+    ]) {
+      expect(winOpen?.({ url: blockedUrl })).toEqual({ action: "deny" });
+    }
+    expect(openedUrls).toEqual([]);
+
+    // Start first sign-in attempt, then immediately start a second attempt (e.g. Cancel + retry or Reopen browser).
+    const ipcEvent = {
+      sender: mock.webContentsObj,
+      senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+    };
+    const startSignIn = mock.ipcHandlers.get("auth:start-sign-in");
+    expect(startSignIn).toBeDefined();
+
+    const firstPromise = startSignIn?.(ipcEvent, {
+      instanceOrigin: "https://acme.open-artifacts.app",
+    });
+    await firstAuthUrlOpened;
+
+    const secondPromise = startSignIn?.(ipcEvent, {
+      instanceOrigin: "https://artifacts.example.com",
+    });
+    await secondAuthUrlOpened;
+
+    // First attempt was cancelled cleanly when superseded by the second attempt.
+    await expect(firstPromise).rejects.toThrow(/Sign-in failed: cancelled/);
+
+    // Complete the second attempt's loopback callback and verify it succeeds cleanly.
+    const secondAuthUrl = new URL(openedUrls[openedUrls.length - 1] ?? "");
+    const redirectUri = new URL(
+      secondAuthUrl.searchParams.get("redirect_uri") ?? "",
+    );
+    const state = secondAuthUrl.searchParams.get("state") ?? "";
+    redirectUri.searchParams.set("code", "code_second_ok");
+    redirectUri.searchParams.set("state", state);
+    const cbRes = await fetch(redirectUri.href);
+    expect(cbRes.status).toBe(200);
+
+    await expect(secondPromise).resolves.toEqual({
+      ok: true,
+      instanceOrigin: "https://artifacts.example.com",
+    });
+    expect(exchangeAuthCode).toHaveBeenCalledTimes(1);
+    expect(exchangeAuthCode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        instanceOrigin: "https://artifacts.example.com",
+        code: "code_second_ok",
+      }),
+    );
+
+    // auth:cancel-sign-in immediately tears down an active loopback OAuth session.
+    const thirdAuthOpened = new Promise<void>((resolve) => {
+      const prevOpen = mock.electron.shell.openExternal;
+      mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+        await prevOpen(url);
+        if (url.includes("/auth/desktop/authorize")) resolve();
+      });
+    });
+    const thirdPromise = startSignIn?.(ipcEvent, {
+      instanceOrigin: "https://acme.open-artifacts.app",
+    });
+    await thirdAuthOpened;
+    await expect(
+      mock.ipcHandlers.get("auth:cancel-sign-in")?.(ipcEvent, {}),
+    ).resolves.toEqual({ ok: true });
+    await expect(thirdPromise).rejects.toThrow(/Sign-in failed: cancelled/);
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
+  });
+  it("never opens the browser for a sign-in cancelled while its loopback server is binding, and never returns a token for one cancelled during the token exchange", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const openedAuthUrls: string[] = [];
+    const gates: {
+      releaseBind?: () => void;
+      bindStarted?: () => void;
+      releaseExchange?: () => void;
+      exchangeStarted?: () => void;
+      authUrlOpened?: () => void;
+    } = {};
+    mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+      if (url.includes("/auth/desktop/authorize")) {
+        openedAuthUrls.push(url);
+        gates.authUrlOpened?.();
+      }
+    });
+
+    // Hold the loopback bind until the test releases it.
+    let holdBind = true;
+    const cancelledSessions: Array<() => Promise<void>> = [];
+    const slowLoopback: typeof startLoopbackOAuthSession = async (o) => {
+      if (holdBind) {
+        await new Promise<void>((resolve) => {
+          gates.releaseBind = resolve;
+          gates.bindStarted?.();
+        });
+      }
+      const session = await startLoopbackOAuthSession(o);
+      const cancel = vi.fn(() => session.cancel());
+      cancelledSessions.push(cancel);
+      return { ...session, cancel };
+    };
+
+    // Hold the token exchange until the test releases it.
+    const exchangeAuthCode = vi.fn(
+      async ({ instanceOrigin }: { instanceOrigin: string }) => {
+        await new Promise<void>((resolve) => {
+          gates.releaseExchange = resolve;
+          gates.exchangeStarted?.();
+        });
+        return { sessionToken: "tok_cancelled_late", instanceOrigin };
+      },
+    );
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      exchangeAuthCode,
+      startLoopbackOAuthSession: slowLoopback,
+    });
+    expect(booted).not.toBeNull();
+
+    const ipcEvent = {
+      sender: mock.webContentsObj,
+      senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+    };
+    const invoke = (channel: string, payload: unknown) => {
+      const handler = mock.ipcHandlers.get(channel);
+      if (!handler) throw new Error(`no handler for ${channel}`);
+      return handler(ipcEvent, payload);
+    };
+
+    // 1. Cancel arrives while the loopback server is still binding.
+    const binding = new Promise<void>((resolve) => {
+      gates.bindStarted = resolve;
+    });
+    const early = invoke("auth:start-sign-in", {
+      instanceOrigin: "https://acme.open-artifacts.app",
+    });
+    const earlyRejected = expect(early).rejects.toThrow(
+      /Sign-in failed: cancelled/,
+    );
+    await binding;
+    await expect(invoke("auth:cancel-sign-in", {})).resolves.toEqual({
+      ok: true,
+    });
+    gates.releaseBind?.();
+    await earlyRejected;
+    expect(openedAuthUrls).toEqual([]);
+    expect(cancelledSessions).toHaveLength(1);
+    expect(cancelledSessions[0]).toHaveBeenCalled();
+
+    // 2. Cancel arrives after the browser callback, while the token exchange is in flight.
+    holdBind = false;
+    const opened = new Promise<void>((resolve) => {
+      gates.authUrlOpened = resolve;
+    });
+    const exchanging = new Promise<void>((resolve) => {
+      gates.exchangeStarted = resolve;
+    });
+    const late = invoke("auth:start-sign-in", {
+      instanceOrigin: "https://acme.open-artifacts.app",
+    });
+    const lateRejected = expect(late).rejects.toThrow(
+      /Sign-in failed: cancelled/,
+    );
+    await opened;
+    const authUrl = new URL(openedAuthUrls[0] ?? "");
+    const redirectUri = new URL(authUrl.searchParams.get("redirect_uri") ?? "");
+    redirectUri.searchParams.set("code", "code_late_cancel");
+    redirectUri.searchParams.set(
+      "state",
+      authUrl.searchParams.get("state") ?? "",
+    );
+    expect((await fetch(redirectUri.href)).status).toBe(200);
+    await exchanging;
+    await invoke("auth:cancel-sign-in", {});
+    gates.releaseExchange?.();
+    await lateRejected;
+    expect(exchangeAuthCode).toHaveBeenCalledTimes(1);
+    expect(await invoke("auth:status", {})).toEqual({
+      signedIn: false,
+      instanceOrigin: null,
+    });
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
+  });
+
+  it("places the real macOS window buttons in the 40px title bar and tells the renderer how much room they take, and leaves other platforms alone", async () => {
+    const boot = async (
+      platform: NodeJS.Platform,
+      macSystemVersion?: string,
+    ) => {
+      const mock = makeMockElectron({ singleInstanceLock: true });
+      const booted = await bootElectronDesktop(mock.electron, {
+        platform,
+        macSystemVersion,
+      });
+      expect(booted).not.toBeNull();
+      for (const fn of mock.webContentsListeners.get("dom-ready") ?? []) fn();
+      for (const fn of mock.appListeners.get("will-quit") ?? []) fn();
+      return mock;
+    };
+
+    // macOS 26 draws 14pt buttons 9pt apart: centered at y 13, 60px wide.
+    const tahoe = await boot("darwin", "26.1.0");
+    expect(tahoe.windowOptions[0]).toMatchObject({
+      frame: false,
+      titleBarStyle: "hiddenInset",
+      trafficLightPosition: { x: 14, y: 13 },
+    });
+    expect(tahoe.insertCSS).toHaveBeenCalledWith(
+      ":root{--oa-native-lights-width:60px}",
+    );
+
+    // Earlier releases draw 12pt buttons 8pt apart: centered at y 14, 52px wide.
+    const sequoia = await boot("darwin", "15.6.1");
+    expect(sequoia.windowOptions[0]).toMatchObject({
+      trafficLightPosition: { x: 14, y: 14 },
+    });
+    expect(sequoia.insertCSS).toHaveBeenCalledWith(
+      ":root{--oa-native-lights-width:52px}",
+    );
+
+    const windows = await boot("win32");
+    expect(windows.windowOptions[0]).toMatchObject({
+      frame: false,
+      titleBarStyle: "hidden",
+    });
+    expect(windows.windowOptions[0]).not.toHaveProperty("trafficLightPosition");
+    expect(windows.insertCSS).not.toHaveBeenCalled();
   });
 });

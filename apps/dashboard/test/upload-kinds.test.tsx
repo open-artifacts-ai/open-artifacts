@@ -24,7 +24,10 @@ it("an empty library lists what upload opens, for someone who can upload", async
   server.use(empty);
   mount("/");
   expect(await screen.findByText("No artifacts yet")).toBeVisible();
-  expect(screen.getByText(KINDS)).toBeVisible();
+  // The drag overlay (#4332: always mounted, hidden) repeats the kinds line.
+  expect(
+    screen.getByText(KINDS, { ignore: "script, style, .up-drop *" }),
+  ).toBeVisible();
 });
 
 it("a guest's empty Shared with me doesn't", async () => {
@@ -43,6 +46,15 @@ it("a guest's empty Shared with me doesn't", async () => {
 });
 
 it("Upload files has the kinds as its tooltip", async () => {
+  // The legacy header's Upload files button (kill-switch: library.header_v2 off).
+  server.use(
+    http.get(`*${R.me}`, () =>
+      HttpResponse.json({
+        ...fixtures.me,
+        flags: { ...fixtures.me.flags, "library.header_v2": false },
+      }),
+    ),
+  );
   mount("/");
   const button = await screen.findByRole("button", { name: "Upload files" });
   fireEvent.focus(button);

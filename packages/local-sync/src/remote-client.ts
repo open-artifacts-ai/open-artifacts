@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
-import { LIMITS, R } from "@oa/shared";
+import { MAX_DOC_BYTES } from "@oa/doc-ops";
+import { DOC_STATE_HEADERS, LIMITS, R } from "@oa/shared";
+import { writeDocUpdate } from "./doc-room.ts";
 import {
   classifyLocalPath,
+  isConflictCopy,
   LocalSafetyError,
   parseSafeRelativeSegments,
   type SyncFileKind,
@@ -16,6 +19,7 @@ import {
   type RemoteVersionMeta,
   VersionConflictError,
 } from "./sync-engine.ts";
+import { mergeYjsUpdates } from "./yjs-doc-sync.ts";
 
 export interface HttpRemoteSyncClientOptions {
   readonly getToken: () => string | null | Promise<string | null>;
@@ -31,7 +35,6 @@ export interface HttpRemoteSyncClientOptions {
 }
 
 export const DEFAULT_REMOTE_REQUEST_TIMEOUT_MS = 30_000;
-const MAX_LIST_PAGES = 20;
 const MAX_VERSION_PAGES = 20;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const TRANSIENT_STATUSES = new Set([408, 429, 502, 503, 504]);
@@ -92,8 +95,7 @@ function mapFormatToRemote(
 ): "markdown" | "html" | "pdf" | "image" | "code" {
   switch (kind) {
     case "doc":
-      // REST publish uses `markdown` (compatible with Free & Paid servers; live DocRoom
-      // Yjs WebSocket sync lands in Slice D2b while local Yjs CRDT merge still runs in sync-engine).
+      // Pre-existing static Markdown pages cannot change format in place.
       return "markdown";
     case "html":
       return "html";
@@ -152,6 +154,11 @@ function contentTypeForKind(kind: SyncFileKind, relPath: string): string {
     return "application/octet-stream";
   }
   return "text/plain; charset=utf-8";
+}
+
+function artifactTitle(relPath: string): string {
+  const name = relPath.split("/").at(-1) ?? relPath;
+  return name.replace(/\.(md|markdown)$/i, "").trim() || name;
 }
 
 function safeRemoteRelPath(
@@ -367,27 +374,86 @@ export function createHttpRemoteSyncClient(
     );
   }
 
+  async function mutate(
+    origin: string,
+    path: string,
+    method: string,
+    signal?: AbortSignal,
+    body?: object,
+  ) {
+    return fetchChecked(
+      new URL(path, normalizeOrigin(origin, allowDevHttp)).href,
+      {
+        method,
+        signal,
+        headers: await requireAuthHeaders({
+          "Content-Type": "application/json",
+        }),
+        body: body && JSON.stringify(body),
+      },
+    );
+  }
+
   return {
+    async createRemoteFolder({ instanceOrigin, name, signal }) {
+      // A name collision is never permission to adopt an existing folder.
+      for (let n = 1; n <= 100; n++) {
+        const suffix = n === 1 ? "" : ` (${n})`;
+        const candidate =
+          [...name].slice(0, 120 - suffix.length).join("") + suffix;
+        const res = await mutate(instanceOrigin, R.folders, "POST", signal, {
+          name: candidate,
+        });
+        if (
+          res.status === 409 &&
+          ((await res.json()) as { error?: { code?: string } }).error?.code ===
+            "folder_name_taken"
+        )
+          continue;
+        if (!res.ok)
+          throw new Error(`Could not create workspace folder (${res.status})`);
+        const { id } = (await res.json()) as { id?: string };
+        if (!id?.trim()) throw new Error("Missing workspace folder id");
+        return id;
+      }
+      throw new Error("Choose another workspace folder name");
+    },
+    async renameRemoteFile({ instanceOrigin, artifactId, relPath, signal }) {
+      const res = await mutate(
+        instanceOrigin,
+        R.artifact(artifactId),
+        "PATCH",
+        signal,
+        { title: artifactTitle(relPath) },
+      );
+      if (!res.ok) throw new Error(`Could not rename the page (${res.status})`);
+    },
+    async restoreRemoteFile({ instanceOrigin, artifactId, signal }) {
+      const res = await mutate(
+        instanceOrigin,
+        R.restoreDeleted(artifactId),
+        "POST",
+        signal,
+      );
+      if (!res.ok)
+        throw new Error(`Could not restore the page (${res.status})`);
+    },
     async listRemoteFiles({
       instanceOrigin,
       remoteFolderId,
       signal,
     }): Promise<readonly RemoteArtifactEntry[]> {
       const origin = normalizeOrigin(instanceOrigin, allowDevHttp);
+      if (!remoteFolderId?.trim())
+        throw new Error("Choose a workspace folder first");
       const headers = await requireAuthHeaders();
       const out: RemoteArtifactEntry[] = [];
       let cursor: string | null = null;
-      let completed = false;
-
-      for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+      const seen = new Set<string>();
+      for (;;) {
         const url = new URL(R.artifacts, origin);
         url.searchParams.set("limit", "100");
-        if (remoteFolderId) {
-          url.searchParams.set("folderId", remoteFolderId);
-        } else {
-          // Never pull other members' shared/team artifacts into an unbound personal sync root.
-          url.searchParams.set("scope", "mine");
-        }
+        url.searchParams.set("folderId", remoteFolderId);
         if (cursor) url.searchParams.set("cursor", cursor);
 
         const res = await fetchChecked(url.href, {
@@ -402,11 +468,24 @@ export function createHttpRemoteSyncClient(
           items?: Array<Record<string, unknown>>;
           nextCursor?: string | null;
         };
-        const items = Array.isArray(body.items) ? body.items : [];
+        if (!Array.isArray(body.items))
+          throw new Error("Invalid workspace folder listing");
+        const items = body.items;
         for (const item of items) {
           const id = typeof item.id === "string" ? item.id : null;
-          if (!id) continue;
-          const relPath = safeRemoteRelPath(item.title, opts.platform);
+          if (
+            !id ||
+            typeof item.title !== "string" ||
+            (item.folder &&
+              (item.folder as { id?: string }).id !== remoteFolderId)
+          )
+            throw new Error("Invalid workspace folder entry");
+          const title = item.title;
+          const doc = item.format === "doc" || item.format === "markdown";
+          const relPath = safeRemoteRelPath(
+            doc && !/\.(md|markdown)$/i.test(title) ? `${title}.md` : title,
+            opts.platform,
+          );
           const kind = mapRemoteFormatToKind(item.format, relPath);
           if (!kind && relPath !== null) continue;
           const version =
@@ -415,6 +494,7 @@ export function createHttpRemoteSyncClient(
             typeof item.format === "string" ? item.format : undefined;
           out.push({
             artifactId: id,
+            owned: item.access === "owner",
             relPath,
             format: kind ?? "text",
             remoteFormat,
@@ -424,22 +504,49 @@ export function createHttpRemoteSyncClient(
           });
         }
 
-        if (!body.nextCursor || typeof body.nextCursor !== "string") {
-          completed = true;
-          break;
+        if (body.nextCursor === null) break;
+        if (
+          typeof body.nextCursor !== "string" ||
+          !body.nextCursor ||
+          seen.has(body.nextCursor)
+        ) {
+          throw new Error("Invalid cursor in workspace folder listing");
         }
+        seen.add(body.nextCursor);
         cursor = body.nextCursor;
       }
-
-      if (!completed) {
-        throw new Error(
-          `Remote artifact listing truncated after ${MAX_LIST_PAGES} pages; aborting sync to prevent local deletion`,
-        );
-      }
-
       return out;
     },
 
+    async fetchLiveDoc({ instanceOrigin, artifactId, signal }) {
+      const origin = normalizeOrigin(instanceOrigin, allowDevHttp);
+      const res = await fetchChecked(
+        new URL(R.docState(artifactId), origin).href,
+        {
+          method: "GET",
+          signal,
+          headers: await requireAuthHeaders({
+            Accept: "application/octet-stream",
+          }),
+        },
+      );
+      if (!res.ok) throw new Error(`Could not read live Doc (${res.status})`);
+      const version = Number(res.headers.get(DOC_STATE_HEADERS.version));
+      if (!Number.isSafeInteger(version) || version < 1)
+        throw new Error("Missing live Doc version");
+      const state = await readResponseBytesBounded(res, MAX_DOC_BYTES);
+      if (!state.length) throw new Error("Missing live Doc state");
+      const bytes = Buffer.from(mergeYjsUpdates([state]).markdown);
+      if (bytes.length > Math.min(maxFileBytes, MAX_DOC_BYTES))
+        throw new LocalSafetyError("oversized", "Doc exceeds local sync limit");
+      return {
+        artifactId,
+        version,
+        bytes,
+        contentHash: sha256Hex(bytes),
+        yjsUpdate: state,
+      };
+    },
     async fetchRemoteVersionMeta({
       instanceOrigin,
       artifactId,
@@ -488,12 +595,14 @@ export function createHttpRemoteSyncClient(
     },
 
     async publishFile({
+      requireLiveDoc,
       instanceOrigin,
       remoteFolderId,
       artifactId,
       relPath,
       format,
       remoteFormat: existingRemoteFormat,
+      yjsUpdate,
       bytes,
       expectedVersion,
       signal,
@@ -506,11 +615,42 @@ export function createHttpRemoteSyncClient(
         );
       }
 
+      if (!remoteFolderId?.trim())
+        throw new Error("Choose a workspace folder first");
+      if (isConflictCopy(relPath))
+        throw new Error("Conflict copies stay on this computer");
       const isUpdate = artifactId !== null;
-      if (isUpdate && existingRemoteFormat === "doc") {
-        throw new Error(
-          "Live collaborative DocRoom artifacts require WebSocket Yjs sync (Slice D2b); REST version publish refused",
-        );
+      if (artifactId && existingRemoteFormat === "doc") {
+        if (!yjsUpdate?.length || format !== "doc")
+          throw new Error("WebSocket Yjs sync needs a Doc update");
+        const { state, version } = await writeDocUpdate({
+          origin,
+          artifactId,
+          authorization: (await requireAuthHeaders()).Authorization,
+          update: yjsUpdate,
+          signal,
+          timeoutMs: requestTimeoutMs,
+          saveVersion: async () => {
+            const save = await mutate(
+              origin,
+              R.docSaveVersion(artifactId),
+              "POST",
+              signal,
+              {},
+            );
+            if (!save.ok)
+              throw new Error(`Could not save Doc version (${save.status})`);
+            const { version } = (await save.json()) as { version: number };
+            return version;
+          },
+        });
+        const markdown = mergeYjsUpdates([state]).markdown;
+        return {
+          artifactId,
+          version,
+          contentHash: sha256Hex(Buffer.from(markdown)),
+          yjsState: state,
+        };
       }
 
       const headers = await requireAuthHeaders({
@@ -520,11 +660,67 @@ export function createHttpRemoteSyncClient(
       const strictUtf8 = isBinaryKind(format)
         ? null
         : tryDecodeStrictUtf8(bytes);
+      if (!isUpdate && format === "doc") {
+        if (strictUtf8 === null) throw new Error("Markdown must be UTF-8");
+        if (bytes.length > MAX_DOC_BYTES)
+          throw new LocalSafetyError(
+            "oversized",
+            "Doc exceeds local sync limit",
+          );
+        // Docs accept inline content only. Seed larger files through the
+        // room once the engine has durably bound the new id.
+        const seed = bytes.length > LIMITS.inlineBytes ? "" : strictUtf8;
+        const res = await mutate(origin, R.artifacts, "POST", signal, {
+          title: artifactTitle(relPath),
+          visibility: "private",
+          folderId: remoteFolderId,
+          format: "doc",
+          content: seed,
+        });
+        if (res.ok) {
+          const { id, version } = (await res.json()) as {
+            id: string;
+            version: number;
+          };
+          if (!id) throw new Error("Missing live Doc id");
+          return {
+            artifactId: id,
+            version,
+            contentHash: sha256Hex(Buffer.from(seed)),
+            liveDoc: true,
+          };
+        }
+        // Only explicit creation restrictions permit a static Markdown retry.
+        // An ambiguous failure could otherwise create a duplicate artifact.
+        const refusal =
+          res.status === 400
+            ? ((await res.json().catch(() => null)) as {
+                error?: { code?: unknown };
+              } | null)
+            : null;
+        const code = refusal?.error?.code;
+        if (
+          requireLiveDoc ||
+          (code !== "docs_unavailable" && code !== "docs_need_paid")
+        )
+          throw new Error(`Could not create live Doc (${res.status})`);
+      }
       const useUpload =
         isBinaryKind(format) ||
         strictUtf8 === null ||
         bytes.byteLength > LIMITS.inlineBytes;
 
+      // Existing versions are addressed by their bound id. The server
+      // rejects folderId on updates, and including title would undo web edits.
+      const metadata = isUpdate
+        ? expectedVersion === null
+          ? {}
+          : { expectedVersion }
+        : {
+            title: artifactTitle(relPath),
+            visibility: "private",
+            folderId: remoteFolderId,
+          };
       let payload: Record<string, unknown>;
       let reservedArtifactId: string | null = null;
 
@@ -570,21 +766,16 @@ export function createHttpRemoteSyncClient(
         }
         payload = {
           ...(reservedArtifactId ? { id: reservedArtifactId } : {}),
-          title: relPath,
+          ...metadata,
           format: remoteFormat,
           entry: entryName,
           files: { [entryName]: { uploadId: upload.uploadId } },
-          // `folderId` is ONLY valid when creating a new artifact; updates get 400 use_move.
-          ...(!isUpdate && remoteFolderId ? { folderId: remoteFolderId } : {}),
-          ...(isUpdate && expectedVersion !== null ? { expectedVersion } : {}),
         };
       } else {
         payload = {
-          title: relPath,
+          ...metadata,
           format: remoteFormat,
           content: strictUtf8,
-          ...(!isUpdate && remoteFolderId ? { folderId: remoteFolderId } : {}),
-          ...(isUpdate && expectedVersion !== null ? { expectedVersion } : {}),
         };
       }
 

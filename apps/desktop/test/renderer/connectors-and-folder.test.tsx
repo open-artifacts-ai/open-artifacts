@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ConnectorsPanel } from "../../src/renderer/components/ConnectorsPanel.tsx";
 import { SyncedFolderPanel } from "../../src/renderer/components/SyncedFolderPanel.tsx";
@@ -7,7 +7,7 @@ import type {
   SyncedFolderState,
 } from "../../src/renderer/types.ts";
 
-describe("ConnectorsPanel (Primary DoR v6 Screen 6 + Companion DoR v2 #2a)", () => {
+describe("ConnectorsPanel (Edge States v11)", () => {
   const connectors: ConnectorItemState[] = [
     {
       id: "claude-desktop",
@@ -16,7 +16,7 @@ describe("ConnectorsPanel (Primary DoR v6 Screen 6 + Companion DoR v2 #2a)", () 
         "~/Library/Application Support/Claude/claude_desktop_config.json",
       detected: true,
       status: "restart_needed",
-      note: "Connected. Restart Claude Desktop once for Open Artifacts tools to appear.",
+      note: "Quit and reopen Claude Desktop to finish setup.",
     },
     {
       id: "cursor",
@@ -35,26 +35,164 @@ describe("ConnectorsPanel (Primary DoR v6 Screen 6 + Companion DoR v2 #2a)", () 
       status: "update_available",
     },
     {
-      id: "pi",
-      displayName: "pi",
+      id: "codex",
+      displayName: "codex",
       configPath: null,
       detected: false,
       status: "not_installed",
     },
     {
-      id: "opencode",
-      displayName: "OpenCode",
+      id: "antigravity",
+      displayName: "Antigravity",
       configPath: null,
       detected: false,
       status: "not_installed",
     },
   ];
 
+  it("separates real local states from remote tools and copies JSON or a link", async () => {
+    const copyConnector = vi.fn().mockResolvedValue(undefined);
+    const mcpUrl = "https://team.example/mcp";
+    const onDisconnect = vi.fn(),
+      onConnect = vi.fn();
+    const props = {
+      theme: "dark" as const,
+      mcpUrl,
+      onCopy: copyConnector,
+      onConnect,
+      onDisconnect,
+      onRedetect: vi.fn(),
+    };
+    const items: [
+      ConnectorItemState,
+      ConnectorItemState,
+      ...ConnectorItemState[],
+    ] = [
+      {
+        id: "cursor",
+        displayName: "Cursor",
+        detected: true,
+        status: "installed",
+        configPath: "/home/alice/.cursor/mcp.json",
+      },
+      {
+        id: "codex",
+        displayName: "Codex",
+        detected: true,
+        status: "connected",
+        configPath: "~/.codex/config.toml",
+      },
+      {
+        id: "vscode",
+        displayName: "VS Code",
+        detected: true,
+        status: "needs_reconnect",
+        configPath: null,
+      },
+      {
+        id: "claude-code",
+        displayName: "Claude Code",
+        detected: true,
+        status: "config_error",
+        configPath: null,
+      },
+      {
+        id: "chatgpt",
+        displayName: "ChatGPT",
+        detected: false,
+        status: "remote_only",
+        configPath: null,
+      },
+      {
+        id: "gemini",
+        displayName: "Gemini",
+        detected: false,
+        status: "remote_only",
+        configPath: null,
+      },
+    ];
+    const view = render(
+      <ConnectorsPanel {...props} connectors={items} busState="restarting" />,
+    );
+    for (const text of [
+      "Helper restarting…",
+      "✓ Connected",
+      "Not connected",
+      "~/.cursor/mcp.json",
+      "Needs attention",
+      "Switch workspace",
+      "Web & Remote MCP",
+    ])
+      expect(screen.getByText(text)).toBeVisible();
+    expect(screen.queryByText(/Not detected|skills|Add project/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(onConnect.mock.calls).toEqual([["cursor"], ["vscode"]]);
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Disconnect" })[0] as HTMLElement,
+    );
+    expect(onDisconnect).toHaveBeenCalledWith("codex");
+    fireEvent.click(
+      screen.getAllByRole("button", {
+        name: "Copy connection link",
+      })[1] as HTMLElement,
+    );
+    expect(copyConnector).toHaveBeenCalledWith("gemini");
+    fireEvent.click(screen.getByText(/Manual MCP/));
+    fireEvent.click(screen.getByRole("button", { name: "Copy MCP config" }));
+    expect(copyConnector).toHaveBeenLastCalledWith(undefined);
+    expect(await screen.findByText("Copied to clipboard")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /Back to workspace/ }),
+    ).toBeNull();
+    view.rerender(
+      <ConnectorsPanel
+        {...props}
+        busState="starting"
+        connectors={[
+          { ...items[0], status: "connecting" },
+          { ...items[1], status: "disconnecting" },
+        ]}
+      />,
+    );
+    expect(screen.getByText("Helper starting…")).toBeVisible();
+    expect(screen.getByText("Adding settings")).toBeVisible();
+    expect(screen.getAllByText("Disconnecting…")).toHaveLength(2);
+    expect(
+      screen.queryByRole("button", { name: /^(Disco|Co)nnect$/ }),
+    ).toBeNull();
+    view.rerender(
+      <ConnectorsPanel
+        {...props}
+        busState="error"
+        connectors={[
+          ...items,
+          ...connectors.filter(
+            (c) => c.id === "antigravity" || c.id === "claude-desktop",
+          ),
+        ].map((c) => ({
+          ...c,
+          detected: false,
+          status: c.status === "remote_only" ? "remote_only" : "not_installed",
+        }))}
+      />,
+    );
+    expect(screen.getByText(/Helper offline/)).toBeVisible();
+    expect(screen.getByText(/No desktop AI apps/)).toBeVisible();
+    const summary = screen.getByText("Not detected (6)");
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    expect(screen.getByText("Download Cursor")).not.toBeVisible();
+    expect(screen.getByText("Web & Remote MCP")).toBeVisible();
+    expect(screen.getByText(/Manual MCP/)).toBeVisible();
+    fireEvent.click(summary);
+    expect(screen.getByText("Download Cursor")).toBeVisible();
+  });
+
   it("renders restart-needed & setup-failed ResultNotes, manual snippet copy, retry failed, and Not detected accordion", () => {
     const onConnect = vi.fn();
     const onRedetect = vi.fn();
     const onRetryAllFailed = vi.fn();
-    const onCopySnippet = vi.fn();
+    const onCopySnippet = vi.fn().mockResolvedValue(undefined);
     const onRestartApp = vi.fn();
     const onOpenDocs = vi.fn();
 
@@ -64,53 +202,40 @@ describe("ConnectorsPanel (Primary DoR v6 Screen 6 + Companion DoR v2 #2a)", () 
         connectors={connectors}
         onConnect={onConnect}
         onRedetect={onRedetect}
+        onCopy={onCopySnippet}
         onRetryAllFailed={onRetryAllFailed}
-        onCopyManualSnippet={onCopySnippet}
         onRestartApp={onRestartApp}
-        onAddProjectFolder={vi.fn()}
-        onCopyMcpConfig={vi.fn()}
         onOpenDocs={onOpenDocs}
       />,
     );
 
-    expect(screen.getByText("Agents & Connections")).toBeInTheDocument();
-    expect(screen.getByText("Restart needed")).toBeInTheDocument();
+    expect(screen.getByText("Connect your AI apps")).toBeInTheDocument();
+    expect(screen.getByText("Settings added")).toBeInTheDocument();
     expect(
-      screen.getByText(
-        /Restart Claude Desktop once for Open Artifacts tools to appear/,
-      ),
+      screen.getByText(/Quit and reopen Claude Desktop & Code to finish setup/),
     ).toBeInTheDocument();
     expect(screen.getByText("Setup failed")).toBeInTheDocument();
     const errorCode = screen.getByRole("alert").querySelector("code");
     expect(errorCode?.textContent).toBe("~/.cursor/mcp.json");
     expect(
-      screen.getByText(/Not detected \(2\) · pi, OpenCode/),
+      screen.getByText(/Not detected \(2\) · codex, Antigravity/),
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Restart Claude" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
     expect(onRestartApp).toHaveBeenCalledWith("claude-desktop");
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Copy config manually" }),
+      within(screen.getByRole("alert")).getByRole("button", {
+        name: "Copy MCP config",
+      }),
     );
-    expect(onCopySnippet).toHaveBeenCalledWith(
-      "cursor",
-      '{"mcpServers":{"open-artifacts":{}}}',
-    );
+    expect(onCopySnippet).toHaveBeenCalledWith("cursor");
 
     fireEvent.click(screen.getByRole("button", { name: "Retry failed (1)" }));
     expect(onRetryAllFailed).toHaveBeenCalledTimes(1);
 
-    // Overflow `···` opens a real role="menu" with connector actions and closes on Escape.
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "More options for Claude Desktop & Code",
-      }),
-    );
-    expect(screen.getByRole("menu")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("menuitem", { name: "View setup docs" }));
-    expect(onOpenDocs).toHaveBeenCalledWith("claude-desktop");
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Re-detect" }));
+    expect(onRedetect).toHaveBeenCalledOnce();
   });
 });
 
@@ -122,7 +247,10 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
     syncedCount: 14,
     status: "synced",
     skippedFiles: [
-      { path: ".env.local", reason: "Sensitive file (denylisted)" },
+      {
+        path: ".env.local",
+        reason: "Skipped for safety (contains secrets or system files)",
+      },
       {
         path: "raw-export.csv (4.8 MB)",
         reason: "Exceeds 2 MB local sync cap",
@@ -133,6 +261,123 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
       },
     ],
   };
+
+  it("keeps the complete long name and path in the empty panel and Stop syncing dialog", () => {
+    const name = "Finance".repeat(25);
+    const localPath = `C:UsersLeoDocuments\${name}`;
+    const onConfirmUnlink = vi.fn();
+    render(
+      <SyncedFolderPanel
+        os="win"
+        folder={{
+          ...baseFolder,
+          name,
+          localPath,
+          syncedCount: 0,
+          skippedFiles: [],
+        }}
+        onConfirmUnlink={onConfirmUnlink}
+      />,
+    );
+    expect(screen.getByRole("heading", { name })).toBeVisible();
+    expect(screen.getAllByText(localPath)).toHaveLength(2);
+    const trigger = screen.getByRole("button", { name: "Stop syncing..." });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = within(
+      screen.getByRole("dialog", { name: `Stop syncing "${name}"?` }),
+    );
+    expect(dialog.getByText(localPath)).toBeVisible();
+    expect(dialog.getByRole("button", { name: "Stop syncing" })).toBeEnabled();
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(trigger).toHaveFocus();
+    expect(onConfirmUnlink).not.toHaveBeenCalled();
+  });
+
+  it("searches ten real file rows by kind and name, displays the last success and opens only the matching id", () => {
+    const now = Date.now();
+    const onOpenArtifact = vi.fn();
+    const artifacts = Array.from({ length: 10 }, (_, i) => ({
+      relPath: i === 4 ? "investor briefing.pdf" : `Report ${i}.md`,
+      format: i === 4 ? ("pdf" as const) : ("doc" as const),
+      version: 4,
+      state: "synced" as const,
+      syncedAt: now - 120000,
+      artifactId: `art_${i}`,
+    }));
+    render(
+      <SyncedFolderPanel
+        os="mac"
+        folder={{ ...baseFolder, artifacts, syncedCount: 10 }}
+        onOpenArtifact={onOpenArtifact}
+      />,
+    );
+    expect(screen.getAllByText("Synced 2m ago")).toHaveLength(9);
+    expect(screen.getByText("v4 · 2m ago")).toBeVisible();
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "yjs doc" } });
+    expect(screen.queryByText("investor briefing.pdf")).toBeNull();
+    fireEvent.change(search, { target: { value: "  InVesTor " } });
+    fireEvent.click(screen.getByRole("button", { name: /investor briefing/ }));
+    expect(onOpenArtifact).toHaveBeenCalledWith("art_4");
+    expect(screen.queryAllByText("Synced 2m ago")).toHaveLength(0);
+  });
+
+  it("uses the absolute deadline, never claims success during failure and separates admin and disk errors", () => {
+    vi.useFakeTimers();
+    try {
+      const onRetryNow = vi.fn();
+      const { rerender } = render(
+        <SyncedFolderPanel
+          os="mac"
+          folder={{
+            ...baseFolder,
+            status: "error",
+            nextRetryAt: Date.now() + 15000,
+            serverUnreachable: { retryInSeconds: 15, queuedEdits: 2 },
+          }}
+          onRetryNow={onRetryNow}
+        />,
+      );
+      act(() => vi.advanceTimersByTime(6000));
+      expect(screen.getByText(/in 9s · 2 local edits/)).toBeVisible();
+      expect(screen.queryByText(/your other/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
+      expect(onRetryNow).toHaveBeenCalledWith("f_q4");
+      rerender(
+        <SyncedFolderPanel
+          os="mac"
+          folder={{
+            ...baseFolder,
+            status: "error",
+            errorMessage: "Folder unavailable on this computer",
+          }}
+        />,
+      );
+      expect(screen.getByText(/Could not read/)).toBeVisible();
+      expect(
+        screen.queryByText(/your other|Could not reach server/),
+      ).toBeNull();
+      rerender(
+        <SyncedFolderPanel
+          os="mac"
+          workspaceHost="studio.example"
+          folder={{ ...baseFolder, syncOff: true }}
+        />,
+      );
+      expect(
+        screen.getByText("Local folder sync is turned off for studio.example"),
+      ).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "New Doc here" }),
+      ).toBeDisabled();
+      expect(
+        screen.queryByText(/Retry now|Could not reach server|your other/),
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("renders skipped files, empty drop zone, paused + retry banners, and non-destructive unlink confirmation", () => {
     const onReveal = vi.fn();
@@ -154,10 +399,13 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
     );
 
     expect(
-      screen.getByText(
-        "3 files skipped for safety (your other 14 files are synced)",
-      ),
+      screen.getByText("3 files skipped (your other 14 files are synced)"),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Edits merge automatically; other files keep Version History/,
+      ),
+    ).toBeVisible();
     expect(screen.getByText(".env.local")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Reveal in Finder" }));
@@ -231,6 +479,9 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
       />,
     );
     expect(screen.getByText("Sync paused")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Resume anytime and edits merge automatically/),
+    ).toBeVisible();
     expect(screen.getByText("Could not reach server")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Resume sync" }));
     expect(onResume).toHaveBeenCalledWith("f_q4");

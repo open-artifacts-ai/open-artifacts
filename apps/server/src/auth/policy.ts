@@ -59,7 +59,7 @@ export type PolicyAction =
   | "anonId"
   /** MCP data tools on an artifact without the db capability (B14, narrowed). */
   | "data.seed"
-  /** #4201: read comments, asks, and page chat: non-viewer grants, editors+, or inherited comment access. */
+  /** #4201: read comments and asks: non-viewer grants, editors+, or inherited comment access. */
   | "comments.read"
   /** #682: comment, reply, resolve and reopen; edit and delete (the handler: one's own, or an editor's). */
   | "comments.write"
@@ -121,6 +121,8 @@ export type OrgAction =
   | "usage.read"
   /** Hosted billing: Checkout, Portal, the usage report and Me's billing details. Uncapped org owner or admin. */
   | "billing.manage"
+  /** The owner's referral invites (R.referrals, cloud#862): the uncapped org owner, in a cookie session (the handler refuses bearer auth). */
+  | "referrals.manage"
   | "tokens.create"
   | "mcp.connect";
 
@@ -179,6 +181,12 @@ export type CanCtx = {
   /** Viewer-only first thumbnail: via a share or team access, and none stored yet. */
   firstThumbnail?: boolean;
   /**
+   * #4363: the level was inherited through an attachment's parent (authz.ts
+   * Access.inherited): reads only (READ), never comments, data writes,
+   * copies, edits or sharing. Absent for every other access.
+   */
+  inheritedRead?: boolean;
+  /**
    * Hosted billing's lock on this instance (billing/plan.ts PlanLock.mode),
    * absent or null when none: shared-space artifacts are read-only, and so
    * are the team actions on personal ones (move, transfer); while
@@ -199,12 +207,6 @@ export type CanCtx = {
  */
 export const capsReads = (cap: CapReason | null | undefined): boolean =>
   cap === "guest" || cap === "restricted";
-
-/** Chat bindings address the artifact owner's bus, including in a shared space. */
-export const canSelectChatAgent = (
-  user: { id: string },
-  artifact: { ownerId: string },
-): boolean => artifact.ownerId === user.id;
 
 /** Live telemetry streams address the artifact owner's StreamHub, including in a shared space (#3998). */
 export const canConfigureStreams = (
@@ -512,6 +514,8 @@ export function can(
   const capped = ctx.cap != null;
   const full = !capped && (level === "manager" || level === "owner");
   if (READ.has(action)) return true;
+  // #4363: a read inherited through an attachment's parent: reads only.
+  if (ctx.inheritedRead === true) return false;
   switch (action) {
     case "anonId":
       return ctx.anonymous === true && ctx.dataWriters === "viewers";
@@ -532,7 +536,7 @@ export function can(
     case "comments.read":
       // #4201: A pure Viewer grant (direct or folder share with role="viewer"
       // and no inherited space/team/public comment access) cannot read
-      // comments, asks, or chat. Fail closed when inputs were not loaded.
+      // comments or asks. Fail closed when inputs were not loaded.
       if (level !== "viewer") return true;
       if (
         ctx.shareRole === undefined ||
@@ -720,6 +724,8 @@ export function orgCan(
     // Acting on an org owner or admin (role, removal, suspension, Google
     // link reset): owner only (#475).
     case "members.manageAdmins":
+    // The six referral invites are the owner's own (cloud#862).
+    case "referrals.manage":
       return m.role === "owner" && !capped;
     // Guests and restricted members never connect agents (fail closed).
     case "tokens.create":

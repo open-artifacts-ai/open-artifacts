@@ -436,8 +436,16 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
     });
   });
 
-  it("opens and expands Resolved for a Phase 1 same-page ask summary click", async () => {
+  it("opens and expands Resolved for a Phase 1 same-page ask summary click (kill-switch: asks.phase2 off)", async () => {
     viewport(1280);
+    // asks.phase2 is GA; the Phase 1 summary card is its kill-switch path.
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json(me);
+      }),
+    );
     serveThreadsAndSlots(
       [slot("resolved", { threadId: "t-resolved", commentId: "c-t-resolved" })],
       [

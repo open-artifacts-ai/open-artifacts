@@ -1290,14 +1290,6 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/comments`],
     read((id) => `${A(id)}/comments`, 200),
   ),
-  // #3624: a page's chat with its agent reads like its comments, and a write
-  // stops at an empty body (400) after the access rules, so nothing is written.
-  rest(
-    "chat list",
-    "comments.read",
-    [`GET ${ARTS}/chat`],
-    read((id) => `${A(id)}/chat`, 200),
-  ),
   // #4005: Legal E-Signing on Open Artifacts.
   rest(
     "signatures list",
@@ -1360,17 +1352,6 @@ export const SURFACES: readonly Surface[] = [
       badRequest,
     ),
   ),
-  rest(
-    "chat post",
-    "comments.write",
-    [`POST ${ARTS}/chat`],
-    exact(
-      "POST",
-      (id) => `${A(id)}/chat`,
-      () => ({ body: {} }),
-      badRequest,
-    ),
-  ),
   // #2426 B, #2536: the asks a viewer may see in a page's slots. It reads like
   // the comments (the handler then filters by access to each ask's home page).
   rest(
@@ -1403,6 +1384,78 @@ export const SURFACES: readonly Surface[] = [
       badRequest,
     ),
   ),
+  // #4363: a page's attachments (gated by artifacts.attachments). The list
+  // reads like the page; attaching and detaching edit it. Attaching the page
+  // to itself stops at 400 bad_request after the access check; detaching a
+  // page that isn't attached is a 204 that changes nothing.
+  rest(
+    "attachments list",
+    "view",
+    [`GET ${ARTS}/attachments`],
+    read((id) => `${A(id)}/attachments`, 200),
+  ),
+  rest(
+    "attachment attach",
+    "publish",
+    [`POST ${ARTS}/attachments`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/attachments`,
+      (id) => ({ body: { artifactId: id } }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "attachment detach",
+    "publish",
+    [`DELETE ${ARTS}/attachments/:attachedId`],
+    exact(
+      "DELETE",
+      (id) => `${A(id)}/attachments/${SOME_ID}`,
+      () => ({}),
+      status(204),
+    ),
+  ),
+  // #4286: click-to-relink agent override (gated by artifacts.relink_agent).
+  // Owner or editor only (publish); passing { agentKey: null } unlinks (204).
+  rest(
+    "relink agent",
+    "publish",
+    [`PUT ${ARTS}/linked-agent`],
+    exact(
+      "PUT",
+      (id) => `${A(id)}/linked-agent`,
+      () => ({ body: { agentKey: null } }),
+      status(204),
+    ),
+  ),
+  // #4400: doc images (gated by docs.images). Upload: publish (editor/owner,
+  // signed in); read: view (any reader of the page). The POST sends an empty
+  // JSON body which fails at 400 (unsupported format) after the access check.
+  // The GET probes a fake imageId; the data-level 404 says "Image not found"
+  // vs the auth-layer "Not found", so the probe can tell them apart.
+  rest(
+    "doc image upload",
+    "publish",
+    [`POST ${ARTS}/doc/images`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/doc/images`,
+      () => ({}),
+      (r) => r.status === 400,
+    ),
+  ),
+  rest(
+    "doc image read",
+    "view",
+    [`GET ${ARTS}/doc/images/:imageId`],
+    exact(
+      "GET",
+      (id) => `${A(id)}/doc/images/${SOME_ID}`,
+      () => ({}),
+      (r) => r.status === 404 && (r.message ?? "").includes("Image"),
+    ),
+  ),
   rest(
     "comments post",
     "comments.write",
@@ -1419,28 +1472,6 @@ export const SURFACES: readonly Surface[] = [
   // adds signed-in and never a guest, after the body check, so an empty body is
   // a 400 for every caller the policy admits); the GET reads like the
   // comments. The signed PUT is listed with the other signed routes.
-  rest(
-    "chat picture reserve",
-    "comments.write",
-    [`POST ${ARTS}/chat/pictures`],
-    exact(
-      "POST",
-      (id) => `${A(id)}/chat/pictures`,
-      () => ({ body: {} }),
-      badRequest,
-    ),
-  ),
-  rest(
-    "chat picture read",
-    "comments.read",
-    [`GET ${ARTS}/chat/pictures/:pictureId`],
-    exact(
-      "GET",
-      (id) => `${A(id)}/chat/pictures/${BAD}`,
-      () => ({}),
-      badRequest,
-    ),
-  ),
   rest(
     "comment picture reserve",
     "comments.write",
@@ -1502,6 +1533,17 @@ export const SURFACES: readonly Surface[] = [
     [`POST ${ARTS}/comments/:threadId/comments/:commentId/answer`],
     exact(
       "POST",
+      (id) => `${A(id)}/comments/${BAD}/comments/${BAD}/answer`,
+      () => ({ body: {} }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "comments retract",
+    "comments.write",
+    [`DELETE ${ARTS}/comments/:threadId/comments/:commentId/answer`],
+    exact(
+      "DELETE",
       (id) => `${A(id)}/comments/${BAD}/comments/${BAD}/answer`,
       () => ({ body: {} }),
       badRequest,
@@ -1611,6 +1653,22 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/content-url`],
     read((id) => `${A(id)}/content-url`, 200),
   ),
+  // #3929: pin a page for oneself (gated by library.pins). A real write, but
+  // only the caller's own pin row: idempotent and harmless to access.
+  {
+    ...rest(
+      "rest pin",
+      "pin",
+      [`POST ${ARTS}/pin`],
+      exact(
+        "POST",
+        (id) => `${A(id)}/pin`,
+        () => ({}),
+        (r) => r.status === 200,
+      ),
+    ),
+    mutates: "data",
+  },
   // #3996: server-side PDF export mint (read-shaped POST; gated by artifacts.pdf_export).
   rest(
     "pdf export mint",
@@ -1691,6 +1749,15 @@ export const SURFACES: readonly Surface[] = [
     "events",
     [`GET ${ARTS}/doc`],
     read((id) => `${A(id)}/doc`, 400, 426),
+  ),
+  // #4270: the doc's live Yjs state over REST (gated by desktop.local_sync):
+  // any signed-in reader. As for the socket, the world's artifacts aren't
+  // docs, so 400 not-a-doc is the allowed answer (a denial is 401 or 404).
+  rest(
+    "rest doc state",
+    "doc.state",
+    [`GET ${ARTS}/doc/state`],
+    read((id) => `${A(id)}/doc/state`, 400),
   ),
   // MCP
   mcp(
@@ -1985,20 +2052,47 @@ export const SURFACES: readonly Surface[] = [
     })),
     "data",
   ),
+  // #4263: a chunk goes to the caller's own upload (artifacts.react_runtime is
+  // on in the matrix). Reserve one on the artifact first: a caller refused
+  // there is refused here, and one who may upload sends its one byte.
   mcp(
-    "list_chat",
-    "comments.read",
-    tool("list_chat", (id) => ({ id })),
-  ),
-  mcp(
-    "post_chat",
-    "comments.write",
-    tool(
-      "post_chat",
-      (id) => ({ id, text: "probe" }),
-      (o) =>
-        o.isError && /^forbidden: Only the page's linked agent/.test(o.text),
-    ),
+    "append_upload_chunk",
+    "upload",
+    async (base: string, cred: Cred, id: string, io?: ProbeIO) => {
+      if (!cred.token) return "deny" as const;
+      const made = await callTool(io, base, cred, "create_upload", {
+        artifactId: id,
+        path: "probe.txt",
+        size: 1,
+        contentType: "text/plain",
+      });
+      if (DENY_MCP.has(made.http)) return "deny" as const;
+      const uploadId = (made.structured as { uploadId?: string } | undefined)
+        ?.uploadId;
+      if (made.isError || !uploadId) {
+        if (
+          made.http === 200 &&
+          /^(not_found|space_forbidden)\b/.test(made.text)
+        )
+          return "deny" as const;
+        throw new Unexpected(
+          `append_upload_chunk: ${made.http} ${made.text.slice(0, 200)}`,
+        );
+      }
+      const o = await callTool(io, base, cred, "append_upload_chunk", {
+        uploadId,
+        index: 0,
+        data: "x",
+        encoding: "utf8",
+        final: true,
+      });
+      if (DENY_MCP.has(o.http)) return "deny" as const;
+      if (o.http === 200 && !o.isError) return "allow" as const;
+      throw new Unexpected(
+        `append_upload_chunk: ${o.http} ${o.text.slice(0, 200)}`,
+      );
+    },
+    "data",
   ),
   // #682 comments over MCP. The write probes stop after the access rules at
   // a request that fails (an empty body; a thread that does not exist), so
@@ -2009,12 +2103,12 @@ export const SURFACES: readonly Surface[] = [
     tool("list_comments", (id) => ({ id })),
   ),
   mcp(
-    "get_chat_picture",
-    "comments.read",
+    "create_comment_picture",
+    "comments.write",
     tool(
-      "get_chat_picture",
-      (id) => ({ id, pictureId: "invalid.id" }),
-      (o) => o.isError && /^bad_request: Invalid pictureId/.test(o.text),
+      "create_comment_picture",
+      (id) => ({ id, type: "text/plain", bytes: 1 }),
+      (o) => o.isError && /^unsupported_format\b/.test(o.text),
     ),
   ),
   mcp(
@@ -2093,6 +2187,21 @@ export const SURFACES: readonly Surface[] = [
     "remove_ask_slot",
     "publish",
     tool("remove_ask_slot", (id) => ({ id, key: "probe-none" })),
+  ),
+  // #4363: attach or detach over MCP (edit on the parent, the service checks).
+  mcp(
+    "attach_artifact",
+    "publish",
+    tool(
+      "attach_artifact",
+      (id) => ({ parentId: id, artifactId: id }),
+      (o) => o.isError && /^bad_request: A page can't be attached/.test(o.text),
+    ),
+  ),
+  mcp(
+    "detach_artifact",
+    "publish",
+    tool("detach_artifact", (id) => ({ parentId: id, artifactId: SOME_ID })),
   ),
   mcp(
     "list_user_decisions",
@@ -2268,6 +2377,8 @@ export type OrgReal = {
   busRoleProposalId: string;
   /** An enrolled device owned by the caller in the local matrix. */
   subscriptionId: string;
+  /** #4453: an iPhone (APNs device) owned by the caller in the local matrix. */
+  apnsDeviceId: string;
   /** #4145 Slice 2: a saved inbox filter owned by the caller in the local matrix. */
   inboxFilterId: string;
   /** An address nobody holds (an invite). */
@@ -2280,6 +2391,8 @@ export type OrgReal = {
   folderId: string;
   /** #1499: a second live folder in the caller's My Artifacts, used as a merge target. */
   mergeTargetFolderId: string;
+  /** #4591: a fresh linked namespace owned by the probe caller. */
+  linkedProject: string;
   /** #1499: a signed merge undo token for the caller's My Artifacts. */
   mergeUndoToken: string;
   /** #1499: a trashed folder in the caller's My Artifacts. */
@@ -2433,6 +2546,12 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     },
   },
   // #2512 S2: the caller's own inbox items; ids that are not theirs change nothing.
+  // #4746. Invalid setup ids exercise the signed-in route gate without
+  // requiring a Desktop sign-in or replacing an existing attempt.
+  "POST /api/v1/desktop/connections": {
+    refuse: invalid(),
+    real: { req: () => ({ path: "", body: { start: {} } }), allow: badRequest },
+  },
   "POST /api/v1/me/inbox/read": {
     refuse: invalid(),
     real: {
@@ -2466,6 +2585,28 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/me/inbox/read-all": {
     refuse: { req: async () => ({ path: "" }), allow: ok(200) },
     real: { req: () => ({ path: "" }), allow: ok(200) },
+  },
+  // #1500: no platform capability in this matrix. Session paths are exercised in xshare.1500.test.ts.
+  "POST /api/v1/xshare/home/confirm": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "DELETE /api/v1/xshare/network/:id": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "PUT /api/v1/xshare/inbox/:id/network": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "POST /api/v1/xshare/inbox/:id/accept": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "POST /api/v1/xshare/inbox/:id/block": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "POST /api/v1/xshare/inbox/:id/hide": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "POST /api/v1/xshare/inbox/:id/open": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
   },
   // #4145 Slice 2: saved inbox filters and bulk triage (gated behind inbox.search_v2).
   "POST /api/v1/me/inbox/filters": {
@@ -2569,6 +2710,25 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     real: {
       req: () => ({ path: "", body: {} }),
       allow: badRequest,
+    },
+  },
+  // #4453 Slice 2: the caller's own iPhones (mobile.apns_push on and the APNS_*
+  // secrets set in the matrix env). A real write only touches their own rows.
+  "POST /api/v1/me/push/apns": {
+    refuse: {
+      req: async () => ({ path: "", body: {} }),
+      allow: badRequest,
+    },
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: badRequest,
+    },
+  },
+  "DELETE /api/v1/me/push/apns/:id": {
+    real: {
+      needs: ["apnsDeviceId"],
+      req: (r) => ({ path: `/api/v1/me/push/apns/${r.apnsDeviceId}` }),
+      allow: ok(204),
     },
   },
   "PATCH /api/v1/me/push/subscriptions/:id": {
@@ -3222,6 +3382,19 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/billing/usage": {
     real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
   },
+  // cloud#862 referral invites: hosted, owner only, behind
+  // billing.referral_invites (on in the fixture). Same refusal shape as
+  // billing: an allowed owner gets 503 (no platform gate in the matrix); the owner-only rule and the flag are proven in
+  // test/referrals.862.test.ts.
+  "POST /api/v1/referrals/invites": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "POST /api/v1/referrals/revoke": {
+    real: {
+      req: () => ({ path: "", body: { code: "OA-PROBE" } }),
+      allow: hostedOnlyAllow,
+    },
+  },
   // The grant lookup precedes the body: real only.
   "PATCH /api/v1/oauth-clients/:grantId": {
     real: {
@@ -3259,6 +3432,45 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     real: {
       req: () => ({ path: "", body: { name: uniqFolderName() } }),
       allow: ok(201),
+    },
+  },
+  // #4591: the refusal sends an invalid body (400 after the gate); the real
+  // leg links the matrix's own folder to a throwaway namespace.
+  "PUT /api/v1/folder-project-links": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId"],
+      req: (r) => ({
+        path: "",
+        body: { namespace: "github.com/matrix/probe", folderId: r.folderId },
+      }),
+      allow: ok(200),
+    },
+  },
+  "DELETE /api/v1/folder-project-links": {
+    refuse: {
+      req: async () => ({
+        path: "/api/v1/folder-project-links?namespace=",
+      }),
+      allow: ok(400),
+    },
+    real: {
+      needs: ["linkedProject"],
+      req: (r) => ({
+        path: `/api/v1/folder-project-links?namespace=${encodeURIComponent(r.linkedProject)}`,
+      }),
+      allow: ok(204),
+    },
+  },
+  "POST /api/v1/folder-project-links/backfill": {
+    refuse: invalid(),
+    real: {
+      needs: ["linkedProject"],
+      req: (r) => ({
+        path: "",
+        body: { namespace: r.linkedProject },
+      }),
+      allow: ok(200),
     },
   },
   "POST /api/v1/folders/suggest": {
@@ -3341,6 +3553,38 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
         path: `/api/v1/folders/${r.sharedFolderId}/shares/probe-share%40example.com`,
       }),
       allow: ok(204),
+    },
+  },
+  // #3929: dropping a pin the caller does not hold changes nothing (200,
+  // idempotent), so refusal and real mode send the same request.
+  "DELETE /api/v1/artifacts/:id/pin": {
+    refuse: {
+      req: async () => ({ path: `/api/v1/artifacts/${SOME_ID}/pin` }),
+      allow: ok(200),
+    },
+    real: {
+      req: () => ({ path: `/api/v1/artifacts/${SOME_ID}/pin` }),
+      allow: ok(200),
+    },
+  },
+  // #4478: the owner's Always-on toggle on a memory row. The matrix world runs
+  // with memory.enabled off (MEMORY_OFF), where this route answers 404 to
+  // every caller, so every cell must read "deny"; the owner-only rule is
+  // covered with memory on by test/memory-always-on-toggle.4478.test.ts.
+  "POST /api/v1/artifacts/:id/memory-always-on": {
+    refuse: {
+      req: async () => ({
+        path: `/api/v1/artifacts/${SOME_ID}/memory-always-on`,
+        body: { alwaysOn: false },
+      }),
+      allow: badRequest,
+    },
+    real: {
+      req: () => ({
+        path: `/api/v1/artifacts/${SOME_ID}/memory-always-on`,
+        body: { alwaysOn: false },
+      }),
+      allow: ok(200),
     },
   },
   "POST /api/v1/artifacts/:id/folder": {
@@ -3597,6 +3841,15 @@ const HOSTED_ONLY = { hostedOnly: true } as const;
 const MANAGER = { user: true, space: "manager" } as const;
 const ADMIN = { user: true, space: "admin" } as const;
 const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
+  ["POST /api/v1/xshare/home/confirm", U, [], undefined, HOSTED_ONLY],
+  ["GET /api/v1/xshare/inbox", U, [200], undefined, HOSTED_ONLY],
+  ["GET /api/v1/xshare/network", U, [200], undefined, HOSTED_ONLY],
+  ["DELETE /api/v1/xshare/network/:id", U, [], undefined, HOSTED_ONLY],
+  ["PUT /api/v1/xshare/inbox/:id/network", U, [], undefined, HOSTED_ONLY],
+  ["POST /api/v1/xshare/inbox/:id/accept", U, [], undefined, HOSTED_ONLY],
+  ["POST /api/v1/xshare/inbox/:id/block", U, [], undefined, HOSTED_ONLY],
+  ["POST /api/v1/xshare/inbox/:id/hide", U, [], undefined, HOSTED_ONLY],
+  ["POST /api/v1/xshare/inbox/:id/open", U, [], undefined, HOSTED_ONLY],
   ["GET /api/v1/search/owners", U, [200]],
   ["GET /api/v1/me", U, [200]],
   ["GET /api/v1/me/handle", U, [200]],
@@ -3611,6 +3864,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["DELETE /api/v1/me/inbox/filters/:id", U],
   ["POST /api/v1/me/inbox/bulk", U],
   ["GET /api/v1/me/decisions", U, [200, 404]],
+  ["GET /api/v1/desktop/feed", U, [200]],
+  ["POST /api/v1/desktop/connections", U],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],
   ["POST /api/v1/me/inbox/read-all", U, [200]],
@@ -3626,6 +3881,9 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/me/push/test", U, [200, 404]],
   ["GET /api/v1/me/push/subscriptions", U, [200, 404]],
   ["POST /api/v1/me/push/subscriptions", U],
+  ["GET /api/v1/me/push/apns", U, [200]],
+  ["POST /api/v1/me/push/apns", U],
+  ["DELETE /api/v1/me/push/apns/:id", U],
   ["PATCH /api/v1/me/push/subscriptions/:id", U],
   ["DELETE /api/v1/me/push/subscriptions/:id", U],
   ["GET /api/v1/members", org("members.manage"), [200]],
@@ -3659,6 +3917,11 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // with the folder level. A read of a folder nobody holds is 404 for every
   // caller past the gate, so 404 is the allowed answer there (a caller with
   // no session is refused 401).
+  // #4591: owner-scoped project links (flag on in the fixture).
+  ["GET /api/v1/folder-project-links", U, [200]],
+  ["PUT /api/v1/folder-project-links", U],
+  ["POST /api/v1/folder-project-links/backfill", U],
+  ["DELETE /api/v1/folder-project-links", U],
   ["GET /api/v1/folders", U, [200]],
   ["POST /api/v1/folders", U],
   ["POST /api/v1/folders/suggest", U],
@@ -3674,6 +3937,9 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/folders/:id/shares", U],
   ["DELETE /api/v1/folders/:id/shares/:email", U],
   ["POST /api/v1/artifacts/:id/folder", U],
+  ["POST /api/v1/artifacts/:id/memory-always-on", U],
+  // #3929: unpin drops the caller's own pin row only (no page access needed).
+  ["DELETE /api/v1/artifacts/:id/pin", U],
   ["GET /api/v1/spaces", U, [200]],
   ["POST /api/v1/spaces", org("space.create")],
   ["GET /api/v1/spaces/:id", { user: true, space: "member" }, [200]],
@@ -3798,6 +4064,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PATCH /api/v1/passkeys/settings", U],
   ["POST /api/v1/passkeys/settings/challenge", U],
   ["GET /api/v1/tokens", U, [200]],
+  // #3998: flag-gated (404 while artifacts.streams is off), browser session only.
+  ["GET /api/v1/streams", U, [200, 404]],
   ["POST /api/v1/tokens", org("tokens.create")],
   ["PATCH /api/v1/tokens/:id", U],
   ["DELETE /api/v1/tokens/:id", U],
@@ -3823,6 +4091,29 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   [
     "POST /api/v1/billing/usage",
     org("billing.manage"),
+    [],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  // cloud#862: the allowed owner reads 503 referrals_unavailable (the matrix
+  // has no platform gate); everyone else 404.
+  [
+    "GET /api/v1/referrals",
+    org("referrals.manage"),
+    [503],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "POST /api/v1/referrals/invites",
+    org("referrals.manage"),
+    [],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "POST /api/v1/referrals/revoke",
+    org("referrals.manage"),
     [],
     undefined,
     HOSTED_ONLY,
@@ -3941,7 +4232,6 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "PUT /api/v1/uploads/:uploadId",
   "GET /api/v1/artifacts/:id/pdf/download",
   "PUT /api/v1/artifacts/:id/pictures/:pictureId",
-  "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId",
   "GET /oauth/authorize",
   "POST /oauth/authorize",
   // #2619: signed HMAC webhook (no session, verified before parsing).
@@ -3973,6 +4263,13 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /bus/links/confirm/:token",
   "POST /bus/links/confirm/view",
   "POST /bus/links/confirm",
+  // #3998 Slice 3b: stream key requests (a machine token, checked by the
+  // handler) and their approval page (session of the machine's user, form
+  // token); covered by bus/stream-key-requests.3998.test.ts.
+  "POST /api/v1/bus/stream-keys/requests",
+  "POST /api/v1/bus/stream-keys/requests/poll",
+  "GET /bus/stream-keys/approve/:id",
+  "POST /bus/stream-keys/approve/:id",
   // #1346: an agent's reach proposal (a machine token, checked by the
   // handler) and its confirm page (the same rules); covered by
   // bus/reach.proposals.test.ts.

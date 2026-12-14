@@ -61,7 +61,13 @@ import {
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { connectBusAgents } from "./bus/helpers.js";
-import { api, fetchAndWait, login, viewerProof } from "./helpers.js";
+import {
+  api,
+  fetchAndWait,
+  login,
+  requestCallerFor,
+  viewerProof,
+} from "./helpers.js";
 import { close, connect, tool } from "./mcp-helpers.js";
 import { png } from "./picture-fixtures.js";
 
@@ -895,7 +901,9 @@ describe("held on every path, and read nowhere (#2577)", () => {
       question: null,
       asker: null,
     });
-    const me = callerOf(owner.member) as Parameters<typeof inboxOf>[1];
+    const me = requestCallerFor(callerOf(owner.member)) as Parameters<
+      typeof inboxOf
+    >[1];
     expect(
       (await inboxOf(E, me)).needsYou.filter(
         (i) => i.kind === "ask" && i.artifact?.id === s.id,
@@ -1360,7 +1368,9 @@ describe("review fixes (#2577, OA Axe W)", () => {
       );
     const [r] = await mine();
     expect(r?.items).toHaveLength(1);
-    const me = callerOf(editor.member) as Parameters<typeof inboxOf>[1];
+    const me = requestCallerFor(callerOf(editor.member)) as Parameters<
+      typeof inboxOf
+    >[1];
     const inboxItems = async () =>
       (await inboxOf(E, me)).needsYou.filter(
         (i) => i.kind === "request" && i.artifact?.id === s.id,
@@ -1587,7 +1597,9 @@ describe("the inbox", () => {
     const s = await setup();
     await post(s.id, typed(editor), editor, "one", mention(s.claude));
     await post(s.id, typed(editor), editor, "two", mention(s.claude));
-    const me = callerOf(owner.member) as Parameters<typeof inboxOf>[1];
+    const me = requestCallerFor(callerOf(owner.member)) as Parameters<
+      typeof inboxOf
+    >[1];
     const mine = async () =>
       (await inboxOf(E, me)).needsYou.filter(
         (i) => i.kind === "request" && i.artifact?.id === s.id,
@@ -1602,7 +1614,7 @@ describe("the inbox", () => {
     expect(item?.text).toContain("wants to ask your agent");
     // The words are never in the item.
     expect(JSON.stringify(item)).not.toContain("one");
-    expect((await needsYouCount(E, me)) >= 1).toBe(true);
+    expect((await needsYouCount(E, me)).needsYou >= 1).toBe(true);
     const [r] = await held(s.id);
     await notNow(E, owner.userId, r?.id as string);
     expect(await mine()).toHaveLength(0);

@@ -1,9 +1,16 @@
 import { z } from "zod";
 
 /**
- * Runtime rollout flags, owned by Quonfig (#3947). Every flag's compiled
- * default is `false`: one turns on only when Quonfig (or FLAG_OVERRIDES, or
- * the legacy FEATURES env) says so.
+ * Runtime rollout flags, owned by Quonfig (#3947). Compiled defaults
+ * (DEFAULT_RUNTIME_FLAGS) are what an install without Quonfig (self-host,
+ * local dev, tests) gets, and what any key absent from a Quonfig snapshot
+ * keeps:
+ *
+ * - GA flags (`GA_RUNTIME_FLAGS`) default to `true`. The key stays a
+ *   kill-switch: Quonfig or FLAG_OVERRIDES=<key>=false still turns it off,
+ *   until a cleanup PR removes the flag and its off path.
+ * - Experimental and rollout flags default to `false`: one turns on only when
+ *   Quonfig (or FLAG_OVERRIDES, or the legacy FEATURES env) says so.
  *
  * Strict separation: billing/entitlements (TIER_FEATURES, PLAN) and security
  * authz stay authoritative and are never overridden by a runtime flag. These
@@ -13,8 +20,6 @@ import { z } from "zod";
  * `slides.enabled`: Native Slides format and two-window presentation (#3526).
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
  * `folders.enabled`: the Folders surface (#1499) is on.
- * `comments.page_chat`: page chat is on for the install (off everywhere by
- * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
@@ -41,12 +46,54 @@ import { z } from "zod";
  * `labs.early_access`: workspace self-enrollment in curated beta features
  * from Settings -> Early Access (#4308). Off, the Early Access API 404s and
  * stored workspace opt-ins are ignored (fail closed).
- * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270).
+ * `app.command_palette`: the global command palette, Cmd+K / Ctrl+K, and its
+ * SearchBox hint (#4513). Off, no hint and no shortcut listener mount.
+ * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270)
+ * and the app's feed of open asks and agent replies (`GET /api/v1/desktop/feed`).
+ * Off, both 404 (fail closed).
  * `desktop.local_sync`: Local folder sync & offline Yjs Doc persistence (#4270).
+ * `library.pins`: per-user pinned artifacts at the top of each folder and the
+ * Library root, plus the `?pinned=true` list (#3929). Off, the pin routes and
+ * `?pinned=true` 404 and listings carry no pin fields (fail closed).
+ * `docs.images`: inline images in Docs backed by R2 (#4400). Off, the
+ * doc image upload and fetch routes 404, the Image trigger is omitted from
+ * the floating bottom bar, and paste/drop ignores images (fail closed).
+ * `artifacts.attachments`: document attachments on artifacts (#4363). Off,
+ * the attachment routes 404, `attachTo` and the attach tools are refused,
+ * no attachment fields are returned and no read access is inherited from an
+ * attachment's parent (fail closed).
+ * `share.panel_v2`: the redesigned Share panel (#4281): 2-column people rows
+ * with names, handles and guest tooltips, compact role dropdowns, plain-English
+ * interactive page permissions, and a sticky Copy link footer.
+ * `artifacts.relink_agent`: click-to-relink the page's linked agent from the
+ * TitleBar publisher chip without republishing (#4286). Off, the PUT
+ * R.artifactLinkedAgent route 404s and the UI shows the existing read-only
+ * PublisherLine popover.
+ * `onboarding.inspiration_v1`: first-run Inspiration Shelf with interactive
+ * examples, copy prompts, role-tailored pills, and a 3-step First-Run Quest
+ * on the empty Library (#4424). Off, the existing empty Library and
+ * GetStarted checklist render identically with zero changes.
+ *
+ * `artifacts.react_runtime`: the first-party `/_oa/react-v1/` React runtime
+ * on the content host, chunked MCP upload, and the import skill v2 runtime
+ * recipe (#4263). Off, `/_oa/react-v1/*` and the chunked upload tools fail
+ * closed and `/skill/import.md` does not advertise the runtime.
+ * `mobile.apns_push`: Apple Push (APNs) delivery to the member's iPhones, next
+ * to Web Push (#4453 Slice 2). Off, the `/api/v1/me/push/apns` routes 404, no
+ * APNs request is ever sent, and Settings > Notifications lists no iPhones
+ * (fail closed). It also needs the four APNS_* secrets.
+ * `billing.referral_invites`: Settings > Plan & Invites and the Library invite
+ * strip (open-artifacts-cloud#862 Slice 3): six invites per owner that earn
+ * free months. Hosted only, owner only. Off, the `/api/v1/referrals` routes
+ * 404 and neither surface renders (fail closed).
+ * `inbox.swipe_snooze`: swipe left to snooze on For you and Inbox Needs you
+ * rows, and to wake Later or snoozed rows (#4554). Off, rows do not move and
+ * the Later and Snooze buttons stay the only way (fail closed).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
-/** Runtime flag key for server-side PDF export (#3996). */
+/** Runtime flag key for legal e-signing (#4005). */
 export const ESIGNING_FLAG = "artifacts.esigning" as const;
+/** Runtime flag key for server-side PDF export (#3996). */
 export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
 /** Runtime flag key for Docs Suggesting mode & Ask Bar upgrades (#4142). */
 export const DOCS_SUGGESTING_FLAG = "docs.suggesting_and_ask_bar" as const;
@@ -67,17 +114,54 @@ export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
 export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
 /** Runtime flag key for workspace Early Access self-enrollment (#4308). */
 export const LABS_EARLY_ACCESS_FLAG = "labs.early_access" as const;
-/** Runtime flag key for Desktop app OAuth/PKCE sign-in endpoints (/auth/desktop/*, #4270). */
+/** Runtime flag key for Desktop app OAuth/PKCE sign-in endpoints (/auth/desktop/*) and the app's feed (GET /api/v1/desktop/feed), #4270. */
 export const DESKTOP_APP_FLAG = "desktop.app" as const;
 /** Runtime flag key for Local folder sync & offline Yjs Doc persistence (#4270). */
 export const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
+/** Runtime flag key for per-user Library pins (#3929). */
+export const LIBRARY_PINS_FLAG = "library.pins" as const;
+/** Runtime flag key for document attachments on artifacts (#4363). */
+export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
+/** Runtime flag key for redesigned Share panel (#4281). */
+export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
+export const CROSS_INSTANCE_SHARING_FLAG = "sharing.cross_instance" as const;
+/** Runtime flag key for click-to-relink agent on published pages (#4286). */
+export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
+/** Runtime flag key for inline images in Docs (#4400). */
+export const DOCS_IMAGES_FLAG = "docs.images" as const;
+/** Runtime flag key for first-run Inspiration Shelf & activation (#4424). */
+export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
+/** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
+export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
+/** Runtime flag key for APNs push to the member's iPhones (#4453). */
+export const MOBILE_APNS_PUSH_FLAG = "mobile.apns_push" as const;
+/** Runtime flag key for 2-bar viewer top nav redesign (#4439). */
+export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
+/** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
+export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
+/** Runtime flag key for referral invites that earn free months (cloud#862). */
+export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
+/** Runtime flag key for swipe left to snooze on Inbox and For you rows (#4554). */
+export const INBOX_SWIPE_SNOOZE_FLAG = "inbox.swipe_snooze" as const;
+/**
+ * Runtime flag key for linking folders to agent projects (bus namespaces) so
+ * new pages file automatically (#4591). Off, filing is unchanged and the
+ * `/api/v1/folder-project-links` routes 404 (fail closed).
+ */
+export const FOLDER_PROJECT_LINKS_FLAG = "folders.project_links" as const;
+
+/** Web Profile appearance picker and persistent palette action (#4657). */
+export const THEME_PICKER_FLAG = "settings.theme_picker" as const;
+
+/** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
+export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
+  DESIGN_HTML_ARTBOARDS_FLAG,
   "slides.enabled",
   SLIDES_MANUAL_EDIT_FLAG,
   "folders.enabled",
-  "comments.page_chat",
   "comments.ask_cards_v2",
   "agents.consolidated_view",
   "auth.readonly_tokens",
@@ -96,9 +180,40 @@ export const RUNTIME_FLAGS = [
   LABS_EARLY_ACCESS_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
+  LIBRARY_PINS_FLAG,
+  ARTIFACT_ATTACHMENTS_FLAG,
+  SHARE_PANEL_V2_FLAG,
+  CROSS_INSTANCE_SHARING_FLAG,
+  RELINK_AGENT_FLAG,
+  DOCS_IMAGES_FLAG,
+  ONBOARDING_INSPIRATION_FLAG,
+  REACT_RUNTIME_FLAG,
+  MOBILE_APNS_PUSH_FLAG,
+  VIEWER_TOP_NAV_V2_FLAG,
+  APP_COMMAND_PALETTE_FLAG,
+  REFERRAL_INVITES_FLAG,
+  INBOX_SWIPE_SNOOZE_FLAG,
+  FOLDER_PROJECT_LINKS_FLAG,
+  "asks.undo_send",
+  THEME_PICKER_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
+
+/**
+ * Generally available flags: compiled default `true`, the Quonfig key kept as
+ * a kill-switch until its cleanup PR (Leo's pick, 2026-12-11).
+ */
+export const GA_RUNTIME_FLAGS = [
+  "folders.enabled",
+  "comments.ask_cards_v2",
+  "asks.phase2",
+  LIBRARY_HEADER_V2_FLAG,
+  INBOX_SEARCH_V2_FLAG,
+  DOCS_SUGGESTING_FLAG,
+  PDF_EXPORT_FLAG,
+  LIBRARY_DND_CONTEXT_MENU_FLAG,
+] as const satisfies readonly RuntimeFlagKey[];
 
 /** Live telemetry streams runtime flag key (#3998). */
 export const STREAMS_FLAG: RuntimeFlagKey = "artifacts.streams";
@@ -106,44 +221,64 @@ export const STREAMS_FLAG: RuntimeFlagKey = "artifacts.streams";
 /** The full evaluated flag set, one boolean per runtime flag. */
 export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
 
-/** Every runtime flag, compiled to its safe default (all off). */
+/**
+ * Every runtime flag's compiled default: GA flags on, everything else off.
+ * Quonfig can still set a GA flag to `false` as a kill-switch.
+ */
 export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "design.enabled": false,
+  [DESIGN_HTML_ARTBOARDS_FLAG]: false,
   "slides.enabled": false,
   [SLIDES_MANUAL_EDIT_FLAG]: false,
-  "folders.enabled": false,
-  "comments.page_chat": false,
-  "comments.ask_cards_v2": false,
+  "folders.enabled": true,
+  "comments.ask_cards_v2": true,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
-  "artifacts.pdf_export": false,
+  "artifacts.pdf_export": true,
   "artifacts.streams": false,
-  "asks.phase2": false,
+  "asks.phase2": true,
   "artifacts.slug_urls": false,
   [ESIGNING_FLAG]: false,
-  [DOCS_SUGGESTING_FLAG]: false,
-  [INBOX_SEARCH_V2_FLAG]: false,
+  [DOCS_SUGGESTING_FLAG]: true,
+  [INBOX_SEARCH_V2_FLAG]: true,
   [INLINE_EDIT_FLAG]: false,
-  [LIBRARY_HEADER_V2_FLAG]: false,
-  [LIBRARY_DND_CONTEXT_MENU_FLAG]: false,
+  [LIBRARY_HEADER_V2_FLAG]: true,
+  [LIBRARY_DND_CONTEXT_MENU_FLAG]: true,
   [MEMORY_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
   [LABS_EARLY_ACCESS_FLAG]: false,
   [DESKTOP_APP_FLAG]: false,
   [DESKTOP_LOCAL_SYNC_FLAG]: false,
+  [LIBRARY_PINS_FLAG]: false,
+  [ARTIFACT_ATTACHMENTS_FLAG]: false,
+  [SHARE_PANEL_V2_FLAG]: false,
+  [CROSS_INSTANCE_SHARING_FLAG]: false,
+  [RELINK_AGENT_FLAG]: false,
+  [DOCS_IMAGES_FLAG]: false,
+  [ONBOARDING_INSPIRATION_FLAG]: false,
+  [REACT_RUNTIME_FLAG]: false,
+  [MOBILE_APNS_PUSH_FLAG]: false,
+  [VIEWER_TOP_NAV_V2_FLAG]: false,
+  [APP_COMMAND_PALETTE_FLAG]: false,
+  [REFERRAL_INVITES_FLAG]: false,
+  [INBOX_SWIPE_SNOOZE_FLAG]: false,
+  [FOLDER_PROJECT_LINKS_FLAG]: false,
+  "asks.undo_send": false,
+  [THEME_PICKER_FLAG]: false,
 };
 
 /**
  * Me.flags: every runtime flag, present in full (no secret or rule leaks).
  * Newly added flags default to `false` so a newer dashboard talking to the
- * previous server during deploy skew never rejects `/me`.
+ * previous server during deploy skew never rejects `/me`. That holds for GA
+ * flags too: a server that omits a key predates the feature, so it reads off.
  */
 export const RuntimeFlagsSchema = z.object({
   "design.enabled": z.boolean().default(false),
+  [DESIGN_HTML_ARTBOARDS_FLAG]: z.boolean().default(false),
   "slides.enabled": z.boolean().default(false),
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   "folders.enabled": z.boolean(),
-  "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
@@ -162,6 +297,22 @@ export const RuntimeFlagsSchema = z.object({
   [LABS_EARLY_ACCESS_FLAG]: z.boolean().default(false),
   [DESKTOP_APP_FLAG]: z.boolean().default(false),
   [DESKTOP_LOCAL_SYNC_FLAG]: z.boolean().default(false),
+  [LIBRARY_PINS_FLAG]: z.boolean().default(false),
+  [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
+  [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
+  [CROSS_INSTANCE_SHARING_FLAG]: z.boolean().default(false),
+  [RELINK_AGENT_FLAG]: z.boolean().default(false),
+  [DOCS_IMAGES_FLAG]: z.boolean().default(false),
+  [ONBOARDING_INSPIRATION_FLAG]: z.boolean().default(false),
+  [REACT_RUNTIME_FLAG]: z.boolean().default(false),
+  [MOBILE_APNS_PUSH_FLAG]: z.boolean().default(false),
+  [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
+  [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
+  [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
+  [INBOX_SWIPE_SNOOZE_FLAG]: z.boolean().default(false),
+  [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
+  "asks.undo_send": z.boolean().default(false),
+  [THEME_PICKER_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -242,6 +393,7 @@ export const RUNTIME_FLAG_CATALOG: {
       "Create collaborative Design artifacts on a native canvas your team and agents edit together.",
     stage: "preview",
   },
+  [DESIGN_HTML_ARTBOARDS_FLAG]: { tier: "internal" },
   "slides.enabled": {
     tier: "beta",
     title: "Slides",
@@ -264,7 +416,6 @@ export const RUNTIME_FLAG_CATALOG: {
       "Organize artifacts into nested folders that share access with everything inside.",
     stage: "beta",
   },
-  "comments.page_chat": { tier: "internal" },
   "comments.ask_cards_v2": { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
@@ -330,6 +481,22 @@ export const RUNTIME_FLAG_CATALOG: {
   [LABS_EARLY_ACCESS_FLAG]: { tier: "internal" },
   [DESKTOP_APP_FLAG]: { tier: "internal" },
   [DESKTOP_LOCAL_SYNC_FLAG]: { tier: "internal" },
+  [LIBRARY_PINS_FLAG]: { tier: "internal" },
+  [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
+  [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
+  [CROSS_INSTANCE_SHARING_FLAG]: { tier: "internal" },
+  [RELINK_AGENT_FLAG]: { tier: "internal" },
+  [DOCS_IMAGES_FLAG]: { tier: "internal" },
+  [ONBOARDING_INSPIRATION_FLAG]: { tier: "internal" },
+  [REACT_RUNTIME_FLAG]: { tier: "internal" },
+  [MOBILE_APNS_PUSH_FLAG]: { tier: "internal" },
+  [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
+  [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
+  [REFERRAL_INVITES_FLAG]: { tier: "internal" },
+  [INBOX_SWIPE_SNOOZE_FLAG]: { tier: "internal" },
+  [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
+  "asks.undo_send": { tier: "internal" },
+  [THEME_PICKER_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */
@@ -396,10 +563,34 @@ export const EarlyAccessFeatureSchema = z.object({
 });
 export type EarlyAccessFeature = z.infer<typeof EarlyAccessFeatureSchema>;
 
+/**
+ * Settings > Experimental's Always-on limit panel (GET/PATCH
+ * R.settingsEarlyAccess, #4336; present only while `memory.enabled` is on).
+ * `defaultLimit` is the install ceiling (Quonfig, else compiled); `usageChars`
+ * and `usageCount` are the caller's live per-session Always-on usage: Global plus the largest project (#4446).
+ */
+export const MemoryAlwaysOnLimitViewSchema = z.object({
+  limit: z.number().int().min(1),
+  defaultLimit: z.number().int().min(1),
+  min: z.number().int().min(1),
+  max: z.number().int().min(1),
+  override: z.number().int().nullable(),
+  usageChars: z.number().int().min(0),
+  usageCount: z.number().int().min(0),
+});
+export type MemoryAlwaysOnLimitView = z.infer<
+  typeof MemoryAlwaysOnLimitViewSchema
+>;
+
 /** GET R.settingsEarlyAccess (Owner/Admin; 404 while labs.early_access is off). */
 export const EarlyAccessViewSchema = z.object({
   autoEnroll: z.boolean(),
   features: z.array(EarlyAccessFeatureSchema),
+  /**
+   * #4336: the Memory Always-on character limit panel, present only while
+   * `memory.enabled` is on for this workspace (absent: fail closed).
+   */
+  memoryAlwaysOn: MemoryAlwaysOnLimitViewSchema.optional(),
 });
 export type EarlyAccessView = z.infer<typeof EarlyAccessViewSchema>;
 
@@ -412,6 +603,12 @@ export const EarlyAccessPatchSchema = z
   .object({
     autoEnroll: z.boolean().optional(),
     flags: z.record(z.string(), z.boolean()).optional(),
+    /**
+     * #4336: the workspace's Always-on character limit, a whole number in
+     * `[MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min, install ceiling]` (400 otherwise);
+     * `null` resets it to the install default. 400 while `memory.enabled` is off.
+     */
+    memoryAlwaysOnLimit: z.number().int().nullable().optional(),
   })
   .strict();
 export type EarlyAccessPatch = z.infer<typeof EarlyAccessPatchSchema>;

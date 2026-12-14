@@ -39,17 +39,25 @@ export const SHAPE = {
   artifacts: 300_000,
   artifact_slug_redirects: 5_000, // #3997: renamed page slug redirects
   user_handle_redirects: 1_000, // #4296: changed @handle redirects
+  user_artifact_pins: 20_000, // #3929: Library pins, a few per person
+  artifact_attachments: 5_000, // #4363: attachments, on a few pages
   versions: 750_000, // 1 to 4 per artifact, 2.5 on average
   version_contributors: 300_000, // #1100: docs' versions; the owner on 1 in 3
   shares: 200_000,
+  xshare_out: 20_000,
+  xshare_in: 20_000,
+  xshare_policy: 5_000,
+  xshare_seen: 50_000,
   follows: 50_000,
   share_notice_agents: 5_000,
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
   reserved_artifacts: 1_000,
   uploads: 100_000,
+  upload_chunks: 300, // #4263: chunks of the few uploads still being sent
   user_words: 12_000,
   user_word_vectors: 6_000,
   artifact_asks: 3_000, // asks are rare: about one live artifact in a hundred
+  ask_effects: 600, // #4730: page Ask bindings and receipts
   artifact_ask_slots: 3_000, // #2426 B, #2536: a slot for most asks
   held_requests: 500, // #2577: requests to someone else's agent, held for their person
   held_request_items: 800,
@@ -65,6 +73,9 @@ export const SHAPE = {
   memory_forgets: 500, // #1218: a member's reason for a forgotten item, about one per four projects
   memory_meta: 2_000, // #1218: L0/L1/L2 provenance, hit/TTL and always-on metadata per memory page
   memory_always_on_proposals: 500, // #1218: pending/decided always-on confirmation ask-card bindings
+  member_index_outbox: 200, // #849: addresses a users change queued; drained within minutes
+  gateway_grants: 500, // #849: MCP gateway grants an install has seen
+  apns_devices: 1_000, // #4453: an iPhone for some members who signed the iOS app in
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
   confirm_effects: 50, // swept 10 minutes after a preview
   confirm_effect_members: 50,
@@ -74,6 +85,9 @@ export const SHAPE = {
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
   tokens: 30_000,
+  stream_key_requests: 500, // #3998 Slice 3b: short-lived, swept after an hour
+  folder_project_links: 1_000, // #4591: a linked project namespace on some depth-1 folders
+  stream_keys: 500, // #3998: write-only stream keys, a few members at most
   passkeys: 2_000, // #2263
   pick_assertions: 1_000,
   passkey_settings: 1_000,
@@ -87,6 +101,7 @@ export const SHAPE = {
   bus_machine_updates: 10_000,
   bus_device_codes: 500,
   desktop_auth_codes: 500,
+  desktop_connections: 2_000, // #4746: one configured app per sampled token
   login_codes: 2_000,
   revoked_sessions: 5_000, // #3874: revoked browser session tombstones (30-day TTL)
   oauth_kv: 100_000,
@@ -139,6 +154,9 @@ export interface Ctx {
   groups: { id: string; email: string }[];
   /** Bus machine ids already written (bus_machine_updates points at them). */
   busMachines: string[];
+  tokens: { id: string; userId: string }[];
+  /** Ids of uploads written and not yet received (upload_chunks point at them). */
+  openUploads: string[];
   /** Signature request ids already written (signature_parties/events point at them). */
   signatureRequests: string[];
   /** Signature party ids already written (signature_events may point at them). */
@@ -576,6 +594,9 @@ export const RULES: Record<string, Rule> = {
       const a = c.artifacts[i % c.artifacts.length];
       if (!a) return null;
       const id = c.id("up");
+      const consumed = c.rand() < 0.95 ? 1 : 0;
+      const receivedAt = c.rand() < 0.97 ? c.time() : null;
+      if (!consumed && receivedAt === null) c.openUploads.push(id);
       return {
         id,
         artifact_id: a.id,
@@ -585,8 +606,23 @@ export const RULES: Record<string, Rule> = {
         content_type: c.pick(["text/html", "image/png", "application/pdf"]),
         path: c.pick(["index.html", "img/a.png", "doc.pdf"]),
         created_at: c.time(),
-        consumed: c.rand() < 0.95 ? 1 : 0,
-        received_at: c.rand() < 0.97 ? c.time() : null,
+        consumed,
+        received_at: receivedAt,
+      };
+    },
+  },
+  upload_chunks: {
+    rows: (c) => Math.min(c.count("upload_chunks"), c.openUploads.length),
+    // One chunk 0 per open upload (distinct primary keys).
+    row(i, c) {
+      const id = c.openUploads[i];
+      if (!id) return null;
+      return {
+        upload_id: id,
+        idx: 0,
+        r2_key: `uploads/${id}.parts/0`,
+        size: 1 + c.int(98_304),
+        created_at: c.time(),
       };
     },
   },
@@ -939,6 +975,25 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  // #4591: a namespace linked to a depth-1 normal folder of the same user.
+  folder_project_links: {
+    rows: (c) =>
+      Math.min(
+        c.count("folder_project_links"),
+        Math.floor(c.count("folders") / 4),
+      ),
+    row(i, c) {
+      const f = i * 4;
+      const u = c.users[Math.floor(f / 4) % c.users.length];
+      if (!u || f >= c.count("folders")) return null;
+      return {
+        user_id: u.id,
+        namespace: `github.com/seed/link-${i}`,
+        folder_id: `fld-${f}`,
+        created_at: c.time(),
+      };
+    },
+  },
   // #1218: the byte total of each bound folder, under the cap.
   memory_scopes: {
     rows: (c) => Math.min(c.count("memory_scopes"), c.count("memory_projects")),
@@ -1057,6 +1112,28 @@ export const RULES: Record<string, Rule> = {
     },
   },
   // #1499: a few undrained entries, as after a lost drain.
+  member_index_outbox: {
+    rows: (c) => c.count("member_index_outbox"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      return u ? { email: u.email } : null;
+    },
+  },
+  gateway_grants: {
+    rows: (c) => Math.min(c.count("gateway_grants"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      const t = c.time();
+      return {
+        grant_id: `gwg-${i}`,
+        user_id: u.id,
+        first_seen_at: t,
+        last_seen_at: t,
+        revoked_at: i % 10 === 0 ? t : null,
+      };
+    },
+  },
   revoke_outbox: {
     rows: (c) => c.count("revoke_outbox"),
     row(i, c) {
@@ -1099,8 +1176,10 @@ export const RULES: Record<string, Rule> = {
     row(i, c) {
       const u = c.users[(i * 3) % c.users.length];
       if (!u) return null;
+      const id = c.id("t");
+      c.tokens.push({ id, userId: u.id });
       return {
-        id: c.id("t"),
+        id,
         user_id: u.id,
         label: `token ${i}`,
         token_hash: `${c.id("h")}${i}`,
@@ -1178,6 +1257,66 @@ export const RULES: Record<string, Rule> = {
         label: null,
         needs_you: 1,
         updates: c.int(2),
+        created_at: c.time(),
+        last_sent_at: null,
+      };
+    },
+  },
+  stream_keys: {
+    rows: (c) => Math.min(c.count("stream_keys"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      return {
+        id: c.id("sk"),
+        user_id: u.id,
+        label: `stream key ${i}`,
+        token_hash: `${c.id("h")}sk${i}`,
+        stream_name: "metrics",
+        epoch: 0,
+        created_at: c.time(),
+        last_used_at: null,
+        revoked_at: null,
+      };
+    },
+  },
+  stream_key_requests: {
+    rows: (c) => Math.min(c.count("stream_key_requests"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      return {
+        id: c.id("sr"),
+        user_id: u.id,
+        machine_id: c.id("m"),
+        stream_name: "metrics",
+        label: `stream key request ${i}`,
+        user_code: `K${String(i).padStart(3, "0")}-9Q2P`,
+        poll_hash: `${c.id("h")}sr${i}`,
+        outcome: "pending",
+        created_at: c.time(),
+        expires_at: c.time(),
+        last_poll_at: null,
+        decided_at: null,
+        key_id: null,
+        sealed_key: null,
+        claimed_at: null,
+      };
+    },
+  },
+  apns_devices: {
+    rows: (c) => Math.min(c.count("apns_devices"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      return {
+        id: c.id("ad"),
+        user_id: u.id,
+        device_token: c.id("tok").padEnd(64, "a"),
+        environment: "production",
+        bundle_id: "ai.openartifacts.app",
+        label: null,
+        installation_id: null,
         created_at: c.time(),
         last_sent_at: null,
       };
@@ -1300,6 +1439,29 @@ export const RULES: Record<string, Rule> = {
         user_id: approved && u ? u.id : null,
         approved_at: approved ? c.time() : null,
         denied_at: null,
+      };
+    },
+  },
+  desktop_connections: {
+    rows: (c) => Math.min(c.count("desktop_connections"), c.tokens.length),
+    row(i, c) {
+      const token = c.tokens[i];
+      if (!token) return null;
+      const state = c.weighted({
+        added: 25,
+        checking: 5,
+        verified: 65,
+        auth: 5,
+      });
+      return {
+        token_id: token.id,
+        user_id: token.userId,
+        origin: "https://workspace.example.com",
+        client: c.pick(["cursor", "vscode", "claude-desktop", "codex"]),
+        attempt: c.id("setup"),
+        state,
+        request_id: state === "added" || state === "auth" ? null : c.id("req"),
+        updated_at: c.time(),
       };
     },
   },
@@ -1603,6 +1765,42 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  user_artifact_pins: {
+    rows: (c) =>
+      Math.min(
+        c.count("user_artifact_pins"),
+        c.users.length * c.artifacts.length,
+      ),
+    // One distinct (user, page) pair per row: user i mod U, page i div U.
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      const a = c.artifacts[Math.floor(i / c.users.length)];
+      if (!u || !a) return null;
+      return { user_id: u.id, artifact_id: a.id, created_at: c.time() };
+    },
+  },
+  artifact_attachments: {
+    rows: (c) =>
+      Math.min(
+        c.count("artifact_attachments"),
+        Math.max(0, c.artifacts.length - 1),
+      ),
+    // A chain of distinct pairs: page i holds page i + 1 (never itself).
+    row(i, c) {
+      const p = c.artifacts[i];
+      const a = c.artifacts[i + 1];
+      if (!p || !a || p.id === a.id) return null;
+      return {
+        id: c.id("att"),
+        parent_artifact_id: p.id,
+        attached_artifact_id: a.id,
+        label: null,
+        position: 0,
+        attached_by: null,
+        created_at: new Date(c.time()).toISOString(),
+      };
+    },
+  },
   user_handle_redirects: {
     rows: (c) => Math.min(c.count("user_handle_redirects"), c.users.length),
     row: (i, c) => ({
@@ -1702,6 +1900,51 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  ask_effects: {
+    rows: (c) => c.count("ask_effects"),
+    row(i, c) {
+      const page = c.artifacts[i % c.artifacts.length];
+      const user = c.users[i % c.users.length];
+      if (!page || !user) return null;
+      const id = c.id("effect");
+      const created = c.time();
+      const threadId = `effect_thread_${i}`;
+      const commentId = `effect_comment_${i}`;
+      const optionId = `confirm_folder_move_${id}`;
+      const committed = i % 2 === 0;
+      return {
+        id,
+        ask_ref: `artifact:${page.id}:${threadId}:${commentId}`,
+        kind: "folder_move",
+        actor_id: user.id,
+        ask_artifact_id: page.id,
+        target_artifact_id: page.id,
+        confirm_option_id: optionId,
+        cancel_option_id: "cancel_folder_move",
+        payload_json: JSON.stringify({
+          askArtifactId: page.id,
+          threadId,
+          commentId,
+          action: "artifact.move_folder",
+          itemId: page.id,
+          destinationId: null,
+          confirmToken: `tok_${i}.sig`,
+          previewBody: "Move preview",
+          previewQuestion: "Confirm move?",
+        }),
+        status: committed ? "committed" : "pending",
+        result_json: committed
+          ? JSON.stringify({
+              optionId,
+              result: { move: { kind: "artifact", alreadyCompleted: true } },
+            })
+          : null,
+        created_at: created,
+        expires_at: created + 600_000,
+        decided_at: committed ? created + 1000 : null,
+      };
+    },
+  },
   folder_move_confirms: {
     rows: (c) => c.count("folder_move_confirms"),
     row(i, c) {
@@ -1753,6 +1996,67 @@ export const RULES: Record<string, Rule> = {
         position: i % 10,
         created_at: at,
         updated_at: at,
+      };
+    },
+  },
+  xshare_out: {
+    rows: (c) => c.count("xshare_out"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      if (!a) return null;
+      return {
+        grant_id: c.id("out"),
+        artifact: a.id,
+        recipient: `reader${i}@remote.example`,
+        sender: a.owner,
+        rev: 1,
+        event: "grant",
+        since_s: Math.floor(c.time() / 1000),
+        next_s: 0,
+      };
+    },
+  },
+  xshare_in: {
+    rows: (c) => c.count("xshare_in"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        id: c.id("in"),
+        uid: u.id,
+        issuer: `https://home${i % 20}.example`,
+        grant_id: c.id("grant"),
+        artifact: c.id("remote"),
+        recipient: u.email,
+        sender: `sender${i}@remote.example`,
+        title: `Page ${i}`,
+        rev: 1,
+        role: "viewer",
+        state: i % 2 ? "accepted" : "pending",
+        updated_s: Math.floor(c.time() / 1000),
+      };
+    },
+  },
+  xshare_policy: {
+    rows: (c) => c.count("xshare_policy"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        scope: u.id,
+        kind: "person",
+        subject: `sender${i}@remote.example`,
+        decision: "block",
+      };
+    },
+  },
+  xshare_seen: {
+    rows: (c) => c.count("xshare_seen"),
+    row(i, c) {
+      return {
+        issuer: `https://home${i % 20}.example`,
+        nonce: c.id("nonce"),
+        expires_s: Math.floor(c.time() / 1000) + 300,
       };
     },
   },
@@ -1832,9 +2136,11 @@ function context(scale: number, nativeDesign: boolean): Ctx {
     users: [],
     photoMessages: [],
     sharedSpaces: [],
+    openUploads: [],
     artifacts: [],
     groups: [],
     busMachines: [],
+    tokens: [],
     signatureRequests: [],
     signatureParties: [],
   };

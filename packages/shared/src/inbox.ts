@@ -150,6 +150,8 @@ export const InboxItemSchema = z
     /** Null only for kind "role", "away" and "machine_update"; every other kind has its page. */
     artifact: z.object({ id: z.string(), title: z.string() }).nullable(),
     actor: CommentAuthorSchema.nullable(),
+    /** Machine that failed its self-check, when this is a machine_update. */
+    machineLabel: z.string().optional(),
     /** The agent's bus identity id, used by Mute agent. */
     agentKey: z.string().optional(),
     proposal: z
@@ -173,7 +175,7 @@ export const InboxItemSchema = z
      * A mention, reply or comment: the comment's plain text, at most 120
      * characters (code points). In-app; a push never carries this field. One
      * later exception (#2781, #2798): a person's @-mention of the member is
-     * Needs you and pushes, and with the member's opt-in lock-screen detail on
+     * in Updates and still pushes. With opt-in lock-screen detail on,
      * that push shows these words (by default it says only that someone
      * mentioned you; a bundle shows counts only).
      */
@@ -215,6 +217,58 @@ export const InboxSchema = z.object({
 });
 export type Inbox = z.infer<typeof InboxSchema>;
 
+/** #4270: the most items one desktop feed answer holds. */
+export const DESKTOP_FEED_MAX = 400;
+/** #4270: the longest `since` cursor the desktop feed takes. */
+export const DESKTOP_FEED_CURSOR_MAX = 8192;
+
+/**
+ * #4270: one item of the desktop app's feed (GET R.desktopFeed), read with the
+ * app's own token. It follows the For you inbox's rules and adds none:
+ * - `ask`: an open Ask card addressed to the caller. `actor` is who asked (an
+ *   agent, or a person) and `text` is the question.
+ * - `reply`: an agent replied in a thread the caller typed in, still unread.
+ *   `text` is the reply's words, at most 120 characters.
+ * - `mention`: an agent @-mentioned the caller, in a new thread or a reply,
+ *   still unread. `text` is the comment's words, at most 120 characters. This
+ *   is how the caller's own agent reaches them: its plain reply makes no item.
+ * `id` is the inbox item's id (an ask's is `ask:<comment id>`), so an item
+ * keeps one id for as long as it is in the feed.
+ */
+export const DesktopFeedItemSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["ask", "reply", "mention"]),
+  artifact: z.object({ id: z.string(), title: z.string() }),
+  actor: CommentAuthorSchema,
+  text: z.string(),
+  href: SameOriginPath,
+  createdAt: Iso,
+});
+export type DesktopFeedItem = z.infer<typeof DesktopFeedItemSchema>;
+
+/**
+ * #4270: the desktop feed. Without `since`, `items` is what waits now: every
+ * open ask (not put off) and the newest unread agent replies and mentions.
+ * With `since` (the `cursor` of the answer before), only items not sent
+ * before. Oldest first. `counts.asks` is always every open ask that waits.
+ */
+export const DesktopFeedSchema = z.object({
+  items: z.array(DesktopFeedItemSchema).max(DESKTOP_FEED_MAX),
+  /** Opaque: pass it back as `since`. */
+  cursor: z.string().max(DESKTOP_FEED_CURSOR_MAX),
+  counts: z.object({
+    asks: z.number().int().min(0),
+    /** Gold badge, including held requests and role approvals. Absent on older servers. */
+    needsYou: z.number().int().min(0).optional(),
+  }),
+});
+export type DesktopFeed = z.infer<typeof DesktopFeedSchema>;
+
+export const DesktopFeedQuerySchema = z.object({
+  since: z.string().min(1).max(DESKTOP_FEED_CURSOR_MAX).optional(),
+});
+export type DesktopFeedQuery = z.infer<typeof DesktopFeedQuerySchema>;
+
 /** Matches COMMENTS_MAX_THREADS so viewing a busy page never truncates threads. */
 export const INBOX_READ_MAX_THREADS = 500;
 
@@ -224,6 +278,7 @@ export const InboxReadBodySchema = z.union([
   }),
   z
     .object({
+      /** No threads means page-open shares only. Threads clear conversation notices only. */
       artifactId: z.string().min(1).max(64),
       threadId: z.string().min(1).max(64).optional(),
       threadIds: z
@@ -357,6 +412,49 @@ export const PushSubscriptionPatchBodySchema = z
     (b) => b.needsYou !== undefined || b.updates !== undefined,
     "send needsYou or updates",
   );
+/**
+ * #4453 Slice 2: an iPhone's Apple Push registration (POST R.meApnsDevices).
+ * The token is the hex string iOS hands the app (64 to 200 hex characters,
+ * which covers today's 32-byte tokens and Apple's longer ones). The bundle id
+ * must be a reverse-DNS name and equal the server's APNS_BUNDLE_ID (the route
+ * answers 400 otherwise). Unknown keys are refused.
+ */
+export const ApnsRegisterBodySchema = z.strictObject({
+  deviceToken: z
+    .string()
+    .regex(
+      /^[0-9a-fA-F]{64,200}$/,
+      "deviceToken must be 64 to 200 hex characters",
+    )
+    .transform((t) => t.toLowerCase()),
+  environment: z.enum(["sandbox", "production"]),
+  bundleId: z
+    .string()
+    .max(155)
+    .regex(
+      /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/,
+      "bundleId must be a reverse-DNS name",
+    ),
+  label: z.string().max(80).optional(),
+  installationId: z.uuid().optional(),
+});
+export type ApnsRegisterBody = z.infer<typeof ApnsRegisterBodySchema>;
+
+export const ApnsDevicesSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      label: z.string().nullable(),
+      environment: z.enum(["sandbox", "production"]),
+      createdAt: Iso,
+      lastSentAt: Iso.nullable(),
+      lastProviderStatus: z.number().int().nullable().optional(),
+      lastProviderReason: z.string().max(200).nullable().optional(),
+    }),
+  ),
+});
+export type ApnsDevices = z.infer<typeof ApnsDevicesSchema>;
+
 export type PushSubscriptionPatchBody = z.infer<
   typeof PushSubscriptionPatchBodySchema
 >;

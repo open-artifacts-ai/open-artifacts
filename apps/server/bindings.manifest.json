@@ -111,6 +111,11 @@
       "section": "r2_buckets",
       "reason": "Primary R2 bucket storing artifact version bundles, uploads, and thumbnails."
     },
+    "FLAG_OVERRIDES": {
+      "category": "optional_zero_cost",
+      "section": "vars",
+      "reason": "Optional comma-separated runtime feature flag overrides (e.g. labs.early_access); preserved across oa:setup upgrades."
+    },
     "OAUTH_KV": {
       "category": "optional_provisioned",
       "section": "kv_namespaces",

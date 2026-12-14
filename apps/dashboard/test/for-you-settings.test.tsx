@@ -130,9 +130,9 @@ describe("Settings › Notifications (step 3)", () => {
     server.use(...createHandlers({ events, forYou: "mixed" }));
     await page();
     await banner("Off on this computer");
-    expect(await level(/Asks and @-mentions/)).toBeChecked();
-    expect(level(/Everything for me/)).toBeDefined();
-    expect(level(/^Nothing/)).toBeDefined();
+    expect(await level(/^Asks and @-mentions/)).toBeChecked();
+    expect(await level(/Everything for me/)).not.toBeChecked();
+    expect(await level(/^Nothing/)).not.toBeChecked();
     expect(
       screen.getByRole("region", { name: "Your devices" }),
     ).toBeInTheDocument();
@@ -149,9 +149,20 @@ describe("Settings › Notifications (step 3)", () => {
     // The matrix is gone: no "In Open Artifacts" or "This browser" columns.
     expect(screen.queryByText("In Open Artifacts")).toBeNull();
     expect(screen.queryByText("This browser")).toBeNull();
+    const levels = screen.getByRole("region", { name: "Notify me about" });
+    expect(levels).toHaveTextContent(
+      "Controls what sends push notifications. Asks show in Inbox > Needs you; @-mentions, replies, and shares show in Updates.",
+    );
+    for (const detail of [
+      "Asks, @-mentions, replies in threads I'm part of, and shares.",
+      "Asks, and when a person or agent @-mentions you. Other replies and shares stay silent in Updates.",
+      "No push notifications. Asks still show in Inbox > Needs you; @-mentions, replies, and shares stay in Updates.",
+    ]) {
+      expect(within(levels).getByText(detail)).toBeInTheDocument();
+    }
     expect(
-      screen.getByText("Everything always lands in your Inbox."),
-    ).toBeInTheDocument();
+      screen.queryByText("Everything always lands in your Inbox."),
+    ).toBeNull();
   });
 
   it("choosing a level saves the whole prefs with the browser's zone", async () => {
@@ -190,12 +201,15 @@ describe("Settings › Notifications (step 3)", () => {
     await findVisibleToast("Couldn't save. Try again.");
     await waitFor(() =>
       expect(
-        screen.getByRole("radio", { name: /Asks and @-mentions/ }),
+        screen.getByRole("radio", { name: /^Asks and @-mentions/ }),
       ).toBeChecked(),
     );
   });
 
   it("Pause sets a time, says when it ends, and Resume clears it", async () => {
+    // Pin to a fixed time so the formatted "Paused until HH:MM" is deterministic
+    // and never flakes across a minute boundary (#4476).
+    vi.setSystemTime(new Date(2026, 5, 15, 14, 0, 0, 0));
     server.use(...createHandlers({ events, forYou: "mixed" }));
     await page();
     const puts = calls("PUT");
@@ -656,6 +670,29 @@ describe("a subscription left by someone else (Axe)", () => {
     await banner("On for this computer");
     expect(await f.pushManager.getSubscription()).not.toBeNull();
     expect(localStorage.getItem(KEY)).not.toBeNull();
+  });
+
+  it("#4378: DeviceBanner shows Turn off button when on and reflects interrupt subtitle", async () => {
+    keep(ME_ID);
+    const f = await live();
+    const sub = subscribed();
+    keep(ME_ID);
+    server.use(...sub.handlers, ...createHandlers({ events, forYou: "mixed" }));
+    mount("/settings/notifications");
+    const b = await banner("On for this computer");
+    expect(
+      within(b).getByText(/Asks and @-mentions pop up here\./),
+    ).toBeInTheDocument();
+    expect(
+      within(b).getByRole("button", { name: "Send a test" }),
+    ).toBeInTheDocument();
+    const turnOffBtn = within(b).getByRole("button", { name: "Turn off" });
+    expect(turnOffBtn).toBeInTheDocument();
+    fireEvent.click(turnOffBtn);
+    await findVisibleToast("Notifications turned off for this computer.");
+    await waitFor(async () =>
+      expect(await f.pushManager.getSubscription()).toBeNull(),
+    );
   });
 
   it("a list that fails to load removes nothing", async () => {

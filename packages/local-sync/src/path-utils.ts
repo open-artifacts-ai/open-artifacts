@@ -1,3 +1,4 @@
+import type { Stats } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 
 /**
@@ -12,4 +13,12 @@ export function isStrictlyInside(rootDir: string, candidate: string): boolean {
     !rel.startsWith(`..${sep}`) &&
     !isAbsolute(rel)
   );
+}
+
+// Birth time protects against reuse of a recently deleted inode. On file
+// systems without stable inode numbers we fall back to content hashes.
+export function diskIdentity(st: Stats): string | null {
+  return st.ino && st.birthtimeMs
+    ? [st.dev, st.ino, st.birthtimeMs].join(":")
+    : null;
 }

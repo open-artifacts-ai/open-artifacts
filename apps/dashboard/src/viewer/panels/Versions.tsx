@@ -84,7 +84,11 @@ const ACTION = `${LINK_BTN} max-[600px]:h-11`;
 export function Versions({
   artifact,
   version,
+  flat = false,
+  onLatest,
 }: {
+  flat?: boolean;
+  onLatest?: () => void;
   artifact: ArtifactSummary;
   /** The version the viewer shows. */
   version: number;
@@ -178,10 +182,15 @@ export function Versions({
   };
   // The panel stays open (search carries panel and tab); Current follows the latest.
   const open = (v: number) => {
-    refocus = { id, version: v };
+    if (flat && v === currentVersion && version !== v && onLatest) {
+      onLatest();
+      return;
+    }
+    const close = flat && window.matchMedia?.("(max-width: 600px)").matches;
+    refocus = close ? null : { id, version: v };
     void navigate({
       to: viewerPath(id, v === currentVersion ? undefined : v) as string,
-      search: search as never,
+      search: (close ? { ...search, panel: "closed" } : search) as never,
     });
   };
 
@@ -295,58 +304,86 @@ export function Versions({
                       onKeyDown={(e) => onRowKey(e, i)}
                       onClick={() => open(x.version)}
                     >
-                      {/* The name reads "v21, 1 day ago, October 22 at 3:10 PM, message,
+                      {flat ? (
+                        <>
+                          <span className="min-w-0 [overflow-wrap:anywhere]">
+                            <strong>
+                              v{x.version} ·{" "}
+                              <Marked
+                                text={current ? "Latest" : msg || when}
+                                q={counting ? query : ""}
+                              />
+                            </strong>
+                            <span title={exact}>
+                              <Marked
+                                text={author(x)}
+                                q={counting ? query : ""}
+                              />{" "}
+                              · {when}
+                            </span>
+                          </span>
+                          <span>{viewed ? "Viewing" : "Open"}</span>
+                        </>
+                      ) : (
+                        <>
+                          {" "}
+                          {/* The name reads "v21, 1 day ago, October 22 at 3:10 PM, message,
                           author": each comma sits inside its part, so Chrome's
                           spaces between flex items land after it. */}
-                      <span className="flex items-baseline gap-1.5">
-                        <span className="font-mono text-[12.5px] font-semibold">
-                          v{x.version}
-                          <span className="sr-only">,</span>
-                        </span>{" "}
-                        {current && (
-                          <>
-                            <span className="rounded-full bg-[var(--oa-success-soft)] px-[7px] text-[11px] font-medium text-[var(--oa-success)]">
-                              Current<span className="sr-only">,</span>
+                          <span className="flex items-baseline gap-1.5">
+                            <span className="font-mono text-[12.5px] font-semibold">
+                              v{x.version}
+                              <span className="sr-only">,</span>
                             </span>{" "}
-                          </>
-                        )}
-                        <span
-                          className="ml-auto text-[length:var(--oa-text-xs)] whitespace-nowrap text-muted-foreground"
-                          title={exact}
-                        >
-                          {when}
-                          <span className="sr-only">{`, ${exact},`}</span>
-                        </span>
-                      </span>{" "}
-                      <span
-                        className={`line-clamp-2 ${TXT} ${msg ? (auto ? "text-muted-foreground" : "") : "text-muted-foreground italic"}`}
-                      >
-                        {msg ? (
-                          <Marked text={msg} q={counting ? query : ""} />
-                        ) : (
-                          "No message"
-                        )}
-                        <span className="sr-only">,</span>
-                      </span>{" "}
-                      <span className="flex items-center gap-1.5 text-[length:var(--oa-text-xs)] text-muted-foreground">
-                        {/* #2118: a person's circle; a linked agent's animal or an unlinked one's dashed tile; nothing for an outsider's or an older server's agent (no fields). */}
-                        {x.agent ? (
-                          <PartyFace p={x.agent} />
-                        ) : (
-                          <AuthorFace
-                            small
-                            a={{
-                              kind: "user",
-                              id: x.createdBy.id,
-                              name: personName(x.createdBy),
-                              me: false,
-                            }}
-                          />
-                        )}
-                        <span className="min-w-0">
-                          <Marked text={author(x)} q={counting ? query : ""} />
-                        </span>
-                      </span>
+                            {current && (
+                              <>
+                                <span className="rounded-full bg-[var(--oa-success-soft)] px-[7px] text-[11px] font-medium text-[var(--oa-success)]">
+                                  Current<span className="sr-only">,</span>
+                                </span>{" "}
+                              </>
+                            )}
+                            <span
+                              className="ml-auto text-[length:var(--oa-text-xs)] whitespace-nowrap text-muted-foreground"
+                              title={exact}
+                            >
+                              {when}
+                              <span className="sr-only">{`, ${exact},`}</span>
+                            </span>
+                          </span>{" "}
+                          <span
+                            className={`line-clamp-2 ${TXT} ${msg ? (auto ? "text-muted-foreground" : "") : "text-muted-foreground italic"}`}
+                          >
+                            {msg ? (
+                              <Marked text={msg} q={counting ? query : ""} />
+                            ) : (
+                              "No message"
+                            )}
+                            <span className="sr-only">,</span>
+                          </span>{" "}
+                          <span className="flex items-center gap-1.5 text-[length:var(--oa-text-xs)] text-muted-foreground">
+                            {/* #2118: a person's circle; a linked agent's animal or an unlinked one's dashed tile; nothing for an outsider's or an older server's agent (no fields). */}
+                            {x.agent ? (
+                              <PartyFace p={x.agent} />
+                            ) : (
+                              <AuthorFace
+                                small
+                                a={{
+                                  kind: "user",
+                                  id: x.createdBy.id,
+                                  name: personName(x.createdBy),
+                                  me: false,
+                                }}
+                              />
+                            )}
+                            <span className="min-w-0">
+                              <Marked
+                                text={author(x)}
+                                q={counting ? query : ""}
+                              />
+                            </span>
+                          </span>
+                        </>
+                      )}
                     </button>
                     {/* Viewing Current: nothing to do from its row. */}
                     {viewed && !current && (

@@ -1,0 +1,102 @@
+/* #4554 swipe left to snooze. Ported from the design of record
+   (cjAfvXMs7iv8Rccz v3, Mockup 1: .swipe-fg, .swipe-bg, .swipe-tray-btn). */
+
+/* The list clips the tray at rest; menus still drop down (clip, not hidden). */
+.oa-swipe-list {
+  overflow-x: clip;
+}
+
+.oa-swipe-row {
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1);
+  touch-action: pan-y;
+}
+
+.oa-swipe-row.is-dragging {
+  transition: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Rides in from the row's right edge, filling the space the row leaves. */
+.oa-swipe-tray {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  display: flex;
+  justify-content: flex-end;
+  align-items: stretch;
+  overflow: hidden;
+  background: var(--oa-sunken);
+}
+
+.oa-swipe-tray[aria-hidden="true"] {
+  visibility: hidden;
+}
+
+.oa-swipe-tray.is-full {
+  align-items: center;
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+}
+
+.oa-swipe-full {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 16px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.oa-swipe-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 10px;
+  border: 0;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+}
+
+.oa-swipe-btn:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--oa-focus);
+}
+
+.oa-swipe-hour {
+  flex: 68 1 0;
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+}
+
+.oa-swipe-pick {
+  flex: 84 1 0;
+  background: var(--oa-sunken);
+  color: var(--oa-text);
+  border-left: 1px solid var(--oa-divider);
+}
+
+.oa-swipe-pick:hover {
+  background: var(--oa-surface-2);
+}
+
+.oa-swipe-wake {
+  flex: 1 1 0;
+  background: var(--oa-success-soft);
+  color: var(--oa-success-fg);
+  border-left: 1px solid var(--oa-divider);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oa-swipe-row {
+    transition: none;
+  }
+}

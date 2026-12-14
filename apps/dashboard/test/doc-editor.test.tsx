@@ -609,7 +609,9 @@ describe("DocEditor", () => {
   it("is not editable before the room's hello, even when the page says it can edit", async () => {
     const p = fakeProviders();
     render(<DocEditor {...base} canEdit makeProvider={p.make} />);
-    await screen.findByRole("textbox", { name: "Plan" });
+    await settle(10);
+    // Before hello the loading skeleton is showing; the editor exists but is hidden.
+    expect(document.querySelector("[data-loading]")).toBeTruthy();
     expect(screen.queryByRole("toolbar")).toBeNull();
     expect(
       document.querySelector(".ProseMirror")?.getAttribute("contenteditable"),
@@ -648,6 +650,7 @@ describe("DocEditor", () => {
   it("is not editable and has no toolbar when the viewer cannot edit", async () => {
     const p = fakeProviders();
     render(<DocEditor {...base} canEdit={false} makeProvider={p.make} />);
+    act(() => p.made.last?.connect());
     await screen.findByRole("textbox", { name: "Plan" });
     expect(screen.queryByRole("toolbar")).toBeNull();
     expect(
@@ -809,7 +812,7 @@ describe("DocEditor", () => {
         makeProvider={p.make}
       />,
     );
-    act(() => p.made.last?.connect(false));
+    act(() => p.made.last?.connect());
     await screen.findByRole("toolbar");
     const page = document.querySelector(".oa-doc-page");
     expect(page).not.toBeNull();
@@ -939,8 +942,8 @@ describe("DocEditor", () => {
     act(() => focusBodyRef.current?.());
     expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
 
-    // As soon as the room grants editing (even before full sync), focus lands in the body.
-    act(() => p.made.last?.connect(false));
+    // Once the room syncs and grants editing, focus lands in the body.
+    act(() => p.made.last?.connect());
     await screen.findByRole("toolbar");
     await waitFor(() =>
       expect(document.querySelector(".ProseMirror")).toHaveFocus(),
@@ -1496,12 +1499,10 @@ describe("DocEditor", () => {
         onStatus={(s) => seen.push(s)}
       />,
     );
-    // Initial connection before socket opens reports connecting.
-    expect(seen.at(-1)).toBe("connecting");
-    // Connected (syncing) and synced stay quiet: no "saving" or "saved".
-    act(() => p.made.last?.connect(false));
-    await screen.findByRole("toolbar");
+    // The "connecting" label is gated behind LOADER_DELAY_MS on initial load;
+    // before that, status is null (quiet).
     expect(seen.at(-1)).toBeNull();
+    // Connected (syncing) and synced stay quiet: no "saving" or "saved".
     act(() => p.made.last?.connect());
     expect(seen.at(-1)).toBeNull();
     // Typing while connected stays quiet (no Saving… / Saved flicker).

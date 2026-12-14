@@ -48,15 +48,18 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import {
+  designBoardInVersion,
   type PageProof,
   pageOf,
   type RequestCaller,
   readActorMovePreviews,
   readableTitles,
   readCommentThreads,
+  readLinkedAgentOverrideRow,
   recheck,
   releaseAskAnswerLock,
   reserveAskAnswerLock,
+  retractAskPick,
   setThreadStatus,
   storeCall,
 } from "../page-reads/index.js";
@@ -130,6 +133,7 @@ import {
   indexStatus,
   indexTakenBack,
   indexWeighed,
+  latestPicks,
   reconcileAsks,
 } from "./asks.js";
 import { askApproveAudit, audit, userActor } from "./audit.js";
@@ -193,6 +197,7 @@ import {
   cleanGuestName,
   GUEST_EDIT_MS,
 } from "./comment-rules.js";
+import { isDesignHtmlArtboardsEnabled } from "./design-enabled.js";
 import { addressKey, inBackground, notifyCommented } from "./follows.js";
 import {
   forgetCommentItems,
@@ -208,6 +213,7 @@ import {
   MentionGate,
   OWN_AGENTS_ONLY,
   TOO_MANY_MENTIONS,
+  takeSiblingMention,
 } from "./mention-guards.js";
 import { markWelcomeTouched, noteCommented } from "./onboarding.js";
 import {
@@ -328,6 +334,7 @@ const actorOf = (w: CommentWho): StoredActor =>
                         identityId: w.agent.identity.identityId,
                         name: w.agent.identity.name,
                         kind: w.agent.identity.kind,
+                        namespace: w.agent.identity.namespace,
                       },
                     }
                   : {}),
@@ -374,13 +381,31 @@ export async function checkAnchor(
   raw: unknown,
   /** Runs before the version's file is read: the caller's rate limit, so a refused quote still counts. */
   beforeVerify?: () => Promise<void>,
+  /** #4540: whether this caller has `design.html_artboards`; artboard pins fail closed without it. */
+  artboardPins?: () => Promise<boolean>,
 ): Promise<CheckedAnchor> {
   const p = anchorInputSchema.safeParse(raw);
   if (!p.success)
     throw new ApiError("invalid_anchor", "Invalid anchor", p.error.issues);
   const input = p.data;
   const current = Math.max(1, a.currentVersion);
-  if (input.kind === "note") return { anchor: input, version: current };
+  if (input.kind === "note") {
+    // #4232: a tracked slide edit names its suggestion, slide and element, on a slides page only.
+    if (
+      input.slideEdit &&
+      (!input.suggestionId ||
+        !input.slideId ||
+        !input.elementId ||
+        (await versionFormat(env, a.id, current)) !== "slides")
+    ) {
+      throw new ApiError(
+        "invalid_anchor",
+        "A slide edit needs a slides page, a suggestionId, a slideId and an elementId",
+        [{ path: ["slideEdit"], message: "Not a slide suggestion" }],
+      );
+    }
+    return { anchor: input, version: current };
+  }
   const version = input.version ?? current;
   if (input.kind === "pin") {
     const format = await versionFormat(env, a.id, version);
@@ -395,12 +420,39 @@ export async function checkAnchor(
         "invalid_anchor",
         "Slides support whole-deck notes only.",
       );
-    if (format === "html" || format === "design")
+    // #4540: a Design page takes artboard pins, behind design.html_artboards.
+    const boardPin =
+      input.artboardId !== undefined &&
+      format === "design" &&
+      (await artboardPins?.()) === true;
+    if (!boardPin && (format === "html" || format === "design"))
       throw new ApiError("invalid_anchor", "Pins are not available on html", [
         { path: ["kind"], message: "Pins are not available on html" },
       ]);
+    if (!boardPin && input.artboardId !== undefined)
+      throw new ApiError(
+        "invalid_anchor",
+        "Artboard pins are for Design pages",
+        [{ path: ["artboardId"], message: "Not a Design page" }],
+      );
     // Rate limit first: the hash may cost an R2 read (a pre-digest version).
     await beforeVerify?.();
+    if (boardPin && input.artboardId !== undefined) {
+      if (!(await designBoardInVersion(env, a.id, version, input.artboardId)))
+        throw new ApiError(
+          "anchor_not_in_version",
+          "That version has no such artboard",
+          [
+            {
+              path: ["artboardId"],
+              message: "Not an artboard in that version",
+            },
+          ],
+        );
+      // The board is the anchor: a Design edit changes the source, not the pin's place.
+      const { page: _page, ...pin } = input;
+      return { anchor: { ...pin, version, contentHash: null }, version };
+    }
     // The server stamps the hash from the version's own bytes: a client's value is ignored.
     const entry = await versionEntryHash(env, a.id, version);
     if (entry === null)
@@ -1368,16 +1420,6 @@ function userIds(c: StoredComment, into: Set<string>): void {
     if (p.by.kind === "user") into.add(p.by.ref);
 }
 
-/** #2381: the latest pick of each person, oldest first by their last change. */
-const latestPicks = (h: readonly StoredPick[]): StoredPick[] => {
-  const last = new Map<string, StoredPick>();
-  for (const p of h) {
-    last.delete(p.by.ref);
-    last.set(p.by.ref, p);
-  }
-  return [...last.values()];
-};
-
 /** The viewer's part in an ask (#2381): decides, weighs in, or neither. Agents are neither. */
 const roleOf = (
   c: StoredComment,
@@ -1735,6 +1777,7 @@ const commentOfRaw = (
       ? {
           ask: {
             question: maskBody(c.ask.question, pairs),
+            ...(c.ask.irreversible ? { irreversible: true as const } : {}),
             options: c.ask.options.map((o) => ({
               ...o,
               label: maskBody(o.label, pairs),
@@ -2423,6 +2466,8 @@ export type CommentExtras = {
 
 /** Who may mention and ask. `moderator`: the owner or an editor. */
 export type ExtrasOpts = {
+  /** MCP only. New threads use the preallocated id for the shared wake cap. */
+  siblingMentions?: { names: string[]; threadId: string };
   moderator?: boolean;
   /** #3376 part 2: caller has "share" permission on the artifact. */
   canShare?: boolean;
@@ -2441,11 +2486,15 @@ export type ExtrasOpts = {
   ownWordsMirror?: boolean;
   /** #3846/#1218: server-authored metadata for an always-on global memory proposal card. */
   memoryProposal?: MemoryProposalMeta;
+  /** Internal only. Set before the card is visible to the client. */
+  irreversible?: true;
   /** #1218: server-preallocated thread & root comment IDs so D1 bindings exist BEFORE the DO card becomes answerable. */
   preallocatedIds?: { threadId: string; commentId: string };
 };
 
 type Resolved = {
+  /** A self-mention must not fall through to the page publisher. */
+  skipPage?: boolean;
   extras: NewExtras | undefined;
   /** Every agent the comment reaches, once, with why (ask beats mention). */
   agents: { agent: RosterAgent; kind: CommentNoticeKind }[];
@@ -2545,6 +2594,80 @@ async function authorParticipant(
 }
 
 /**
+ * #4286: resolve a linked_agent override to a RosterAgent. The identity JSON
+ * and userId come from the artifacts row, not the version.
+ */
+async function resolveLinkedAgent(
+  env: Env,
+  a: Pick<ArtifactRow, "id" | "currentVersion">,
+  who: CommentWho,
+  identityJson: string,
+  userId: string | null,
+): Promise<RosterAgent | null> {
+  if (!userId) return null;
+  let id: {
+    identityId?: unknown;
+    namespace?: unknown;
+    name?: unknown;
+    kind?: unknown;
+  };
+  try {
+    id = JSON.parse(identityJson);
+  } catch {
+    return null;
+  }
+  const address = BusAddressSchema.safeParse({
+    namespace: id.namespace,
+    name: id.name,
+  });
+  if (!address.success) return null;
+  if (who.kind === "user" && who.agent?.identity?.identityId === id.identityId)
+    return null;
+  const user = await getUser(env, userId);
+  if (
+    !user ||
+    !canConnect(user) ||
+    !(await accessLevel(env, callerOf(user), a.id))
+  )
+    return null;
+  const view = await busView(env, userId, {});
+  if (!view.read) return null;
+  const targetName = (
+    typeof id.name === "string" ? id.name : address.data.name
+  ).toLowerCase();
+  const candidates = view.agents.filter(
+    (x) => x.name.toLowerCase() === targetName,
+  );
+  const ordered = [
+    ...candidates.filter(
+      (x) => x.namespace === address.data.namespace || x.global,
+    ),
+    ...candidates.filter(
+      (x) => x.namespace !== address.data.namespace && !x.global,
+    ),
+  ];
+  for (const cand of ordered) {
+    const liveAddr = { namespace: cand.namespace, name: cand.name };
+    if (!BusAddressSchema.safeParse(liveAddr).success) continue;
+    let resolved: { identityId: string; kind: string } | null = null;
+    if (typeof id.identityId === "string") {
+      const at = await agentIdentityOf(env, userId, liveAddr);
+      if (at?.identityId !== id.identityId) continue;
+      resolved = at;
+    }
+    return {
+      key: await agentKey(a.id, userId, liveAddr),
+      name: liveAddr.name,
+      online: cand.state === "live",
+      userId,
+      address: liveAddr,
+      ...(resolved ? linkedFields(resolved, false) : { linked: false }),
+    };
+  }
+  return null;
+}
+
+/**
  * #1968: the agent that published the version a page-wide thread starts on, as
  * a roster agent, or null. Only a linked one counts: the version carries the
  * server-set identity (#1822) of the bus session that proved itself on the
@@ -2557,6 +2680,15 @@ async function pagePublisher(
   a: Pick<ArtifactRow, "id" | "currentVersion">,
   who: CommentWho,
 ): Promise<RosterAgent | null> {
+  // #4286: an explicit linked_agent override takes precedence over the
+  // version's natural publisher. linked_agent_updated_at non-null with
+  // linked_agent_identity null is an explicit unlink.
+  const override = await readLinkedAgentOverrideRow(env, a.id);
+  if (override?.updatedAt != null) {
+    if (!override.identity) return null;
+    return resolveLinkedAgent(env, a, who, override.identity, override.userId);
+  }
+
   const row = await stmt(
     env.DB,
     "select agent_identity as identity, created_by as userId, created_at as createdAt from versions where artifact_id = ? and version = ?",
@@ -2726,11 +2858,116 @@ export async function pageAgentFor(
   }
 }
 
+/**
+ * #4286: whether the artifact has an explicit linked_agent override.
+ * Returns `undefined` when no override exists (fall through to version publisher),
+ * `null` for an explicit unlink, or the override's PageAgent for an explicit link.
+ */
+export async function linkedAgentOverride(
+  env: Env,
+  artifactId: string,
+  viewerId: string,
+): Promise<PageAgent | null | undefined> {
+  const row = await readLinkedAgentOverrideRow(env, artifactId);
+  if (!row?.updatedAt) return undefined;
+  if (!row.identity) return null;
+  // There's an identity; resolve it to a PageAgent the same way pageAgentFor does.
+  const a = { id: artifactId, currentVersion: 0 };
+  try {
+    const p = await resolveLinkedAgent(
+      env,
+      a,
+      { kind: "user", id: viewerId, typed: true },
+      row.identity,
+      row.userId,
+    );
+    if (!p) return null;
+    if (p.userId !== viewerId) {
+      if (await isOutsideMember(env, viewerId)) return null;
+      if (!(await agentRequestsOn(env, p.userId))) return null;
+    }
+    const owner = await getUser(env, p.userId);
+    return {
+      key: p.key,
+      name: p.name,
+      for: (owner && shownName(owner)) || "Member",
+      me: p.userId === viewerId,
+      ...(p.linked !== undefined ? { linked: p.linked } : {}),
+      ...(p.product ? { product: p.product } : {}),
+      ...(p.appKind ? { appKind: p.appKind } : {}),
+      ...(p.animal ? { animal: p.animal } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** The key of a roster agent (comment-agents.ts agentKey). */
 const AGENT_KEY = /^agent:[0-9a-f]{32}$/;
 
 const unknownKey = (key: string) =>
   new ApiError("bad_request", `Unknown agent or person: ${key}`);
+
+// #4732: resolve MCP mentions only from the caller's own live snapshot.
+// A held role and its public session name both address the same role key.
+async function siblingTargets(
+  env: Env,
+  artifactId: string,
+  who: Extract<CommentWho, { kind: "user" }>,
+  names: string[],
+  explicit: KeyRef[],
+) {
+  const own = (await viewerRosterAgents(env, artifactId, who.id)).filter(
+    (a) => a.userId === who.id && a.online,
+  );
+  const targets = new Map<string, RosterAgent>();
+  const aliases = new Set<string>();
+  for (const { key } of explicit) {
+    const a = own.find((a) => a.key === key);
+    if (!a) throw unknownKey(key);
+    targets.set(key, a);
+    aliases.add(a.name.toLowerCase());
+    if (a.session) aliases.add(a.session.toLowerCase());
+  }
+  const id = who.agent?.identity;
+  for (const name of names) {
+    if (aliases.has(name)) continue;
+    const matches = own.filter(
+      (a) => a.name.toLowerCase() === name || a.session?.toLowerCase() === name,
+    );
+    const local = matches.filter((a) => a.address.namespace === id?.namespace);
+    const scope = local.length ? local : matches;
+    const roles = scope.filter(
+      (a) => roleIdFromKey(a.key) && a.name.toLowerCase() === name,
+    );
+    const best = roles.length ? roles : scope;
+    // Never guess between equally good matches in different namespaces.
+    if (best.length === 1 && best[0]) targets.set(best[0].key, best[0]);
+  }
+  const selected = [...targets.values()];
+  // A role may hide its holder's session name. Check the proven identity's
+  // current role intervals as well as the visible session address.
+  const face =
+    id && selected.some((a) => roleIdFromKey(a.key))
+      ? (await agentFacesOf(env, who.id, [id.identityId])).get(id.identityId)
+      : undefined;
+  const self = (id?.name ?? who.agent?.name)?.toLowerCase();
+  const agents: RosterAgent[] = [];
+  const skipped: string[] = [];
+  for (const a of selected) {
+    const roleId = roleIdFromKey(a.key);
+    const heldByAuthor =
+      roleId &&
+      face?.intervals?.some((r) => r.until === null && r.roleId === roleId);
+    const sameSession =
+      self &&
+      (!id || a.address.namespace === id.namespace) &&
+      (a.name.toLowerCase() === self || a.session?.toLowerCase() === self);
+    if (heldByAuthor || sameSession) skipped.push(a.key);
+    else agents.push(a);
+  }
+  return { agents, skipped };
+}
 
 /**
  * Checks and resolves mentions and ask. 403 forbidden unless the
@@ -2752,11 +2989,23 @@ async function resolveExtras(
     mentionKind: "mention",
     participants: [],
   };
+  const siblings =
+    opts.siblingMentions && who.kind === "user"
+      ? await siblingTargets(
+          env,
+          artifactId,
+          who,
+          opts.siblingMentions.names,
+          x.mentions ?? [],
+        )
+      : undefined;
+  if (siblings?.skipped.length) none.skipPage = true;
+  const mentionCount = siblings?.agents.length ?? x.mentions?.length ?? 0;
   const wantsPeople = (x.people?.length ?? 0) > 0;
-  const wantsTargets = (x.mentions?.length ?? 0) > 0 || wantsPeople;
+  const wantsTargets = mentionCount > 0 || wantsPeople;
   if (!wantsTargets && !x.ask) return none;
   // #2770: people count toward the same per-comment mention cap as agents.
-  if ((x.mentions?.length ?? 0) + (x.people?.length ?? 0) > MENTIONS_MAX)
+  if (mentionCount + (x.people?.length ?? 0) > MENTIONS_MAX)
     throw new ApiError(
       "bad_request",
       `A comment mentions at most ${MENTIONS_MAX} agents and people together`,
@@ -2790,7 +3039,10 @@ async function resolveExtras(
   const askIn = parsed?.success ? parsed.data : undefined;
   if (askIn?.slot) await assertSlotAvailable(env, artifactId, askIn.slot);
   const viewerId = who.kind === "user" ? who.id : null;
-  const roster = await agentRoster(env, artifactId, viewerId, false);
+  const roster =
+    siblings && !askIn
+      ? []
+      : await agentRoster(env, artifactId, viewerId, false);
   // The viewer's own running agents (#1535) are keyed by a hash of their
   // address, so a key the follows do not hold can only be resolved by reading
   // the viewer's hub. That read happens once per POST (memoised), only for a
@@ -2820,9 +3072,11 @@ async function resolveExtras(
     if (!a) throw unknownKey(key);
     return a;
   };
-  const mentioned: RosterAgent[] = [];
-  for (const key of new Set((x.mentions ?? []).map((m) => m.key)))
-    mentioned.push(await agentOf(key));
+  const mentioned: RosterAgent[] = siblings?.agents ?? [];
+  if (!siblings) {
+    for (const key of new Set((x.mentions ?? []).map((m) => m.key)))
+      mentioned.push(await agentOf(key));
+  }
   // #2770: people by user id, never through the agent resolver. A guest or an
   // outside member names no one. Each must be able to read the artifact now;
   // anyone else (unknown, removed, no access) is the same refusal, so the
@@ -2875,8 +3129,6 @@ async function resolveExtras(
       if (to.some((p) => p.key === key)) continue;
       const a = await find(key);
       if (a) {
-        if (askIn.shape)
-          throw new ApiError("bad_request", "Name people for a sign-off");
         to.push(storedAgent(a));
         asked.push(a);
         continue;
@@ -2888,11 +3140,6 @@ async function resolveExtras(
       if (!user || !(await accessLevel(env, callerOf(user), artifactId)))
         throw unknownKey(key);
       if (to.some((p) => p.key === user.id)) continue;
-      if (
-        askIn.shape &&
-        (isGuestRole(user.role) || capsReads(capOfCaller(callerOf(user))))
-      )
-        throw new ApiError("bad_request", "Guests cannot sign off");
       to.push({ kind: "user", key: user.id });
     }
     // #2381: who decides. Default: the asker's own user (nothing stored). Naming
@@ -2950,8 +3197,7 @@ async function resolveExtras(
           : undefined;
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
-      ...(askIn.shape ? { shape: askIn.shape } : {}),
-      ...(askIn.signoffAction ? { signoffAction: askIn.signoffAction } : {}),
+      ...(opts.irreversible ? { irreversible: true as const } : {}),
       ...(opts.memoryProposal ? { memoryProposal: opts.memoryProposal } : {}),
       question: askIn.question,
       options: askIn.options.sort(
@@ -2990,6 +3236,8 @@ async function resolveExtras(
   const agents = new Map<string, Resolved["agents"][number]>();
   for (const a of mentioned) agents.set(a.key, { agent: a, kind: "mention" });
   for (const a of asked) agents.set(a.key, { agent: a, kind: "ask" });
+  // An ask to the same key must not restore a skipped self-mention.
+  for (const key of siblings?.skipped ?? []) agents.delete(key);
   // #2559: guards on waking another person's agent (mention or ask).
   let notice: string | undefined;
   const others = [...agents.values()].filter(
@@ -3049,6 +3297,22 @@ async function resolveExtras(
       if (!wake) agents.delete(e.agent.key);
     }
   }
+  if (opts.siblingMentions) {
+    for (const target of mentioned) {
+      if (
+        !(await takeSiblingMention(
+          env,
+          artifactId,
+          opts.siblingMentions.threadId,
+        ))
+      ) {
+        // Keep the stored target. deliver() records unsent mentions as gone.
+        agents.delete(target.key);
+        notice =
+          "Agent mention limit reached in this thread. Try again next minute.";
+      }
+    }
+  }
   if (!notice && unsharedPeople.length > 0 && !opts.canShare) {
     const faces = await askerFaces(
       env,
@@ -3061,6 +3325,7 @@ async function resolveExtras(
   // #3164: a mention no longer creates a page follow; later replies reach the
   // mentioned agent through thread_reply participants (#1900).
   return {
+    skipPage: none.skipPage,
     extras: {
       ...none.extras,
       ...(ask ? { ask } : {}),
@@ -3338,12 +3603,20 @@ async function addThreadInner(
     taken = true;
     await call(() => stub(env, a.id).commentsTake(rateKeyOf(who)));
   };
-  const { anchor, version } = await checkAnchor(env, a, raw.anchor, take);
+  const { anchor, version } = await checkAnchor(
+    env,
+    a,
+    raw.anchor,
+    take,
+    async () =>
+      viewer.caller ? isDesignHtmlArtboardsEnabled(env, viewer.caller) : false,
+  );
   if (!taken) await take();
   const page0 =
     // Members only (#1968): not a signed-out visitor, a guest or a guest-role member.
     // #2610: a note, a comment on selected text and a pin alike, unless the chip was removed.
     raw.notifyPageAgent !== false &&
+    !r0.skipPage &&
     body !== "" &&
     r0.mentions.length === 0 &&
     r0.agents.length === 0 &&
@@ -4007,7 +4280,11 @@ async function addReplyInner(
 }
 
 /** How the pick reached the server (#2263): only a browser session may carry a passkey. */
-export type PickAuth = { interactive: boolean; assertion?: unknown };
+export type PickAuth = {
+  interactive: boolean;
+  assertion?: unknown;
+  notificationApproval?: boolean;
+};
 
 /** The stored ask of a comment and its thread's status, or 404. */
 async function storedAsk(
@@ -4084,6 +4361,7 @@ export async function answerAsk(
   beforeCommit?: {
     requireUnedited: boolean;
     requireUnanswered?: boolean;
+    deferredOption?: string;
     allowIdempotentSameOption?: boolean;
     onLockConflict?: () => Promise<boolean>;
     run: () => Promise<void>;
@@ -4095,6 +4373,10 @@ export async function answerAsk(
   if (viewer.guest === true || (await guestWho(env, who)))
     throw new ApiError("forbidden", "Only the people asked can answer");
   const { ask, held } = await storedAsk(env, artifactId, threadId, commentId);
+  // A DO card can become visible just before its D1 binding commits. Never
+  // accept an ordinary (unlocked) answer in that window or after binding loss.
+  if (ask.irreversible && !beforeCommit)
+    throw new ApiError("conflict", "This confirmation is not available.");
   // #2577: an ask held for this person's agents is not theirs to answer blind:
   // their agent or token reads a placeholder, so it cannot pick on it.
   if (
@@ -4143,6 +4425,7 @@ export async function answerAsk(
         rate: rateKeyOf(who),
         canDecide: caps.canDecide,
         requireUnedited: beforeCommit.requireUnedited,
+        deferredOption: beforeCommit.deferredOption,
         ...(beforeCommit.requireUnanswered ? { requireUnanswered: true } : {}),
         ...(beforeCommit.allowIdempotentSameOption
           ? { allowIdempotentSameOption: true }
@@ -4192,6 +4475,7 @@ export async function answerAsk(
               ? { counted: true, allowAlreadyCommitted: true }
               : {}),
           ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
+          ...(_pick.notificationApproval ? { notificationApproval: true } : {}),
           ...(reason ? { reason } : {}),
           canDecide: caps.canDecide,
           guest: caps.guest,
@@ -4329,6 +4613,56 @@ export async function answerAsk(
       ),
     );
   return commentView(env, c, viewer);
+}
+
+export async function retractAsk(
+  env: Env,
+  proof: PageProof<"comments.write">,
+  threadId: string,
+  commentId: string,
+  who: CommentWho,
+  viewer: CommentViewer,
+  canDecide: boolean,
+  after: Announce,
+  expectedAt?: string,
+): Promise<Comment> {
+  if (who.kind !== "user" || !who.typed || who.agent || viewer.guest)
+    throw new ApiError("forbidden", "Only the person who picked can unsend.");
+  const artifactId = pageOf(proof, "comments.write");
+  const { comment, decision, asker, askerId } = await retractAskPick(
+    env,
+    proof,
+    {
+      threadId,
+      commentId,
+      by: actorOf(who),
+      rate: rateKeyOf(who),
+      canDecide,
+      expectedAt,
+    },
+    viewer,
+  );
+  invalidateAskSlotsCache(artifactId);
+  if (asker)
+    await inBackground(
+      after.ctx,
+      notifyAskPick(
+        env,
+        artifactId,
+        after.version,
+        threadId,
+        commentId,
+        askerId,
+        asker,
+        false,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        decision ? "retracted" : "vote_retracted",
+      ),
+    );
+  return comment;
 }
 
 async function tellAskerOfPass(
@@ -4794,11 +5128,20 @@ async function checkCrossReplace(
 const CROSS_REPLACE_PREAUTH = Symbol("cross-replace-preauth");
 
 /**
+ * #4333: only memory-always-on.ts passes this, to roll back the confirmation
+ * card it failed to finish posting. No MCP tool or route can: a caller's
+ * withdraw of that card is refused 403 in the store.
+ */
+export const MEMORY_PROPOSAL_ROLLBACK = Symbol("memory-proposal-rollback");
+
+/**
  * Withdraws the ask on `commentId`: its asker only (the asking agent, or the
  * person it acts for), while it has no decision. It stays in the thread, takes
  * no picks (409 withdrawn), and leaves the asks index and the inbox. Nobody is
  * told. Idempotent; a repeat that names `replacedBy` finishes a cross-page
- * replace. 403 for a guest.
+ * replace. 403 for a guest. 403 on the server's memory confirmation card
+ * (#4333), unless `rollback` is MEMORY_PROPOSAL_ROLLBACK: the server itself
+ * withdrawing the card it failed to finish posting.
  */
 export async function withdrawAsk(
   env: Env,
@@ -4809,6 +5152,7 @@ export async function withdrawAsk(
   viewer: CommentViewer,
   replacedBy?: ReplacesRef,
   preAuth?: typeof CROSS_REPLACE_PREAUTH,
+  rollback?: typeof MEMORY_PROPOSAL_ROLLBACK,
 ): Promise<Comment> {
   if (who.kind !== "user") throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
   if (preAuth !== CROSS_REPLACE_PREAUTH) {
@@ -4835,6 +5179,9 @@ export async function withdrawAsk(
       by: actorOf(who),
       rate: rateKeyOf(who),
       ...(replacedBy ? { replacedBy } : {}),
+      ...(rollback === MEMORY_PROPOSAL_ROLLBACK
+        ? { memoryProposalRollback: true }
+        : {}),
     }),
   );
   if (out.changed) {

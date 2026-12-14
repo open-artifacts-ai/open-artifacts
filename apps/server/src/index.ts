@@ -1,5 +1,6 @@
 import { LINK_KIND_HEADER } from "@oa/bus-protocol";
 import {
+  DESKTOP_APP_FLAG,
   MCP_PATH,
   MEMORY_FLAG,
   MEMORY_MCP_PATH,
@@ -25,7 +26,9 @@ import {
   type McpTrackingState,
   trackPreDispatchMcpRejection,
 } from "./mcp/analytics.js";
+import { rejectedSetup } from "./mcp/desktop-connection.js";
 import { guardMcpEntry, linkOrUnlinked } from "./mcp/entry.js";
+import { isGatewayCall, serveGatewayMcp } from "./mcp/gateway-entry.js";
 import {
   createMemoryServer,
   loadPerUserAlwaysOn,
@@ -47,6 +50,7 @@ import { busOn, hubNoticeDelivery, reportLink } from "./services/bus.js";
 import { installDelivery } from "./services/bus-delivery.js";
 import { emailEventsConsumer } from "./services/email-events.js";
 import { getUserWithEpoch } from "./services/users.js";
+import { receiveSharing } from "./services/xshare-receiver.js";
 import { siteApp } from "./site/app.js";
 import { PREVIOUS_RELEASE, VERSION } from "./version.gen.js";
 
@@ -141,6 +145,14 @@ async function mcpWithPatUnguarded(
   const pat = await verifyPat(env, token, ctx);
   const row = pat ? await getUserWithEpoch(env, pat.userId) : null;
   if (!pat || !row) return mcpUnauthorized(env, undefined, endpoint);
+  // #3998: a stream key is write-only and bound to one stream; it never
+  // reaches the tools, on either endpoint.
+  if (pat.scope === "stream")
+    return errorJson(
+      403,
+      "insufficient_scope",
+      "This API key can only produce its own stream",
+    );
   const { user, sessionEpoch } = row;
   // Members only, never a capped caller (a guest, a restricted member): the
   // same rule as an OAuth grant (canConnect).
@@ -216,7 +228,14 @@ async function mcpWithPatUnguarded(
   let alwaysOn: Awaited<ReturnType<typeof loadPerUserAlwaysOn>> = [];
   if (endpoint === MEMORY_MCP_PATH) {
     try {
-      alwaysOn = await loadPerUserAlwaysOn(env, link.req, user, ctx, patCred);
+      alwaysOn = await loadPerUserAlwaysOn(
+        env,
+        link.req,
+        user,
+        ctx,
+        patCred,
+        link.identity?.namespace,
+      );
     } catch (e) {
       if (e instanceof ApiError && e.code === "unauthorized") {
         return mcpUnauthorized(env, e.message, endpoint);
@@ -259,6 +278,7 @@ async function mcpWithPatUnguarded(
               analyticsState,
             }),
       endpoint,
+      flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
     ).fetch(link.req, {
       // token is deliberately empty: tools never need it, and the SDK must not
       // be able to log or echo the PAT. clientId names the token row instead.
@@ -352,18 +372,22 @@ async function mcpWithMachineUnguarded(
   const analyticsState: McpTrackingState = { handled: false };
   const analyticsReq = mcpTrackingOn(env, flags) ? link.req.clone() : undefined;
   const res = await withCred({ kind: "machine", id: machine.id }, () =>
-    mcpHandler(env, () =>
-      createServer({
-        env,
-        user,
-        sessionEpoch,
-        agent,
-        credential: machineCred,
-        exec: ctx,
-        linkKind: link.linkKind,
-        flags,
-        analyticsState,
-      }),
+    mcpHandler(
+      env,
+      () =>
+        createServer({
+          env,
+          user,
+          sessionEpoch,
+          agent,
+          credential: machineCred,
+          exec: ctx,
+          linkKind: link.linkKind,
+          flags,
+          analyticsState,
+        }),
+      "/mcp",
+      flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
     ).fetch(link.req, {
       authInfo: { token: "", clientId: `machine:${machine.id}`, scopes: [] },
     }),
@@ -448,6 +472,7 @@ async function serve(
   // auth, OAuth, the route policy or D1. Plain body, no other headers.
   if (isForeignHost(env, url.hostname))
     return new Response("Not found", { status: 404 });
+  if (url.pathname.startsWith("/xshare/")) return receiveSharing(req, env, ctx);
   observeRunningRelease(env, ctx);
   // #1217, #3947: /memory/mcp is gated behind Quonfig memory.enabled (default
   // false in production). Fail closed with 404 before auth when disabled.
@@ -466,6 +491,13 @@ async function serve(
       : url.pathname === MEMORY_MCP_PATH
         ? MEMORY_MCP_PATH
         : null;
+  // The MCP gateway's verified identity (cloud #849 Slice 3): /mcp only, hosted
+  // only, props only (mcp/gateway-entry.ts). Before the PAT and machine checks.
+  if (isGatewayCall(env, url.pathname))
+    return withSecurityHeaders(
+      await serveGatewayMcp(req, env, ctx),
+      appHostOpts(env, req.method, url.pathname),
+    );
   const authHeader = req.headers.get("authorization") ?? "";
   const pat = endpoint ? PAT_BEARER.exec(authHeader) : null;
   // #3847: machine tokens (`oa_machine_...`) are enrolled for the bus and /mcp
@@ -481,5 +513,10 @@ async function serve(
       : machine?.[1]
         ? await mcpWithMachine(req, env, ctx, machine[1])
         : await serveAppHost(req, env, ctx, app);
+  if (
+    (res.status === 401 || res.status === 403) &&
+    url.searchParams.has("oa_setup")
+  )
+    ctx.waitUntil(rejectedSetup(env, req).catch(() => {}));
   return withSecurityHeaders(res, appHostOpts(env, req.method, url.pathname));
 }

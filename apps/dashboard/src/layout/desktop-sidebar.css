@@ -1,0 +1,102 @@
+/* Desktop Companion v3, inside the existing dashboard rail and phone sheet. */
+.oa-desktop-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.oa-desktop-sidebar button {
+  cursor: pointer;
+  text-align: left;
+}
+.oa-desktop-sidebar .desktop-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--oa-text-2);
+  min-width: 0;
+  flex: none;
+}
+.oa-desktop-sidebar .desktop-row:hover {
+  background: var(--oa-sunken);
+}
+.oa-desktop-sidebar .desktop-row svg {
+  flex: none;
+}
+.oa-desktop-sidebar .desktop-row span:first-of-type {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
+}
+.oa-desktop-sidebar .desktop-heading {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--oa-text-muted);
+  padding: 12px 9px 4px;
+}
+.oa-desktop-sidebar .desktop-folders {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.oa-desktop-sidebar .desktop-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--oa-sunken);
+  font: 600 10.5px / 1.2 var(--oa-font-mono);
+  color: var(--oa-text-2);
+  flex: none;
+}
+.oa-desktop-sidebar .desktop-count[data-state]:not([data-state="synced"]) {
+  font: 600 10px / 1.3 var(--oa-font-sans);
+}
+.oa-desktop-sidebar [data-state="paused"] {
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+}
+.oa-desktop-sidebar [data-state="error"] {
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
+}
+.oa-desktop-sidebar [data-state="syncing"] {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+.oa-desktop-sidebar .desktop-add {
+  border: 1px dashed var(--oa-border);
+  background: transparent;
+  color: var(--oa-accent-fg);
+  border-radius: 7px;
+  height: 30px;
+  padding: 0 9px;
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.oa-desktop-sidebar .desktop-add:hover {
+  background: var(--oa-accent-soft);
+  border-style: solid;
+}
+
+[data-slot="sidebar-content"]:has(.oa-desktop-sidebar) {
+  overflow-x: hidden;
+}
+[data-slot="sidebar"][data-mobile="true"]:has(.oa-desktop-sidebar) {
+  width: min(326px, calc(100vw - 64px));
+  max-width: none;
+}
+[data-mobile="true"]:has(.oa-desktop-sidebar) [data-slot="sidebar-header"] {
+  flex-direction: row;
+  align-items: center;
+}

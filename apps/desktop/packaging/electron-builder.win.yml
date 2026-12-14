@@ -1,0 +1,51 @@
+# Windows 11 x64 NSIS installer & Authenticode signing configuration for Open Artifacts Desktop.
+# Used by release pipelines when building signed Windows installers; local & CI portable
+# bundles are staged directly via `scripts/package-win.mjs` with zero extra npm dependencies.
+appId: com.openartifacts.desktop
+productName: Open Artifacts
+copyright: Copyright © Open Artifacts
+asar: false
+
+directories:
+  output: release/win-nsis
+  buildResources: packaging
+
+files:
+  - package.json
+  - dist/main/electron-main.mjs
+  - dist/preload/entry.cjs
+  - dist/renderer/**/*
+
+extraResources:
+  - from: resources/runtime/oa-bus.mjs
+    to: runtime/oa-bus.mjs
+  - from: resources/assets
+    to: assets
+  - from: resources/icons
+    to: icons
+
+protocols:
+  - name: Open Artifacts
+    schemes:
+      - open-artifacts
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: packaging/icons/icon.ico
+  executableName: Open Artifacts
+  # Authenticode signing is env-gated in release workflows (WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD
+  # or external Azure Trusted Signing / signtool via WIN_SIGN_COMMAND).
+  signAndEditExecutable: true
+  verifyUpdateCodeSignature: true
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Open Artifacts
+  artifactName: Open-Artifacts-${version}-win-${arch}-setup.${ext}

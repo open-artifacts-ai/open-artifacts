@@ -1,11 +1,14 @@
-import type { Role } from "@oa/shared";
+import { LABS_EARLY_ACCESS_FLAG, type Role } from "@oa/shared";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
+import { FlaskConical } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 import { hasFeature } from "../api/contract";
 import { useLoginSettings } from "../api/loginSettings";
+import { useReferralsOn } from "../api/referrals";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { useMachinesAccess } from "../bus/access";
+import { usePreferencesAvailable } from "../handoff/Handoff";
 import { ATTENTION, AttentionDot } from "../layout/AttentionDot";
 import { SyncDot, shownDirectoryMode, syncDot } from "../layout/SyncBanner";
 import { AppLink } from "../library/AppLink";
@@ -13,6 +16,7 @@ import { useNoAgentsPage } from "./AgentSetupCard";
 import { useDeparted } from "./departed";
 import { canAdminSpaces } from "./spaces/access";
 import { MEASURE } from "./ui";
+import "./experimental.css";
 
 /** Route links styled as shadcn's line tabs: the hairline is an inset
     shadow and the underline sits on it, so a wrapping second row clips
@@ -40,10 +44,17 @@ const TABS: {
   usage?: true;
   /** #2619: self-hosted instances only (hidden when hosted). */
   selfHosted?: true;
+  /** #4308: only while labs.early_access is on; drawn with the lab icon. */
+  labs?: true;
 }[] = [
   {
     to: "/settings/profile",
     label: "Profile",
+    roles: ["owner", "admin", "member"],
+  },
+  {
+    to: "/settings/preferences",
+    label: "Preferences",
     roles: ["owner", "admin", "member"],
   },
   {
@@ -95,6 +106,13 @@ const TABS: {
     selfHosted: true,
   },
   { to: "/settings/instance", label: "Instance", roles: ["owner", "admin"] },
+  // #4308, Design of Record KYp9xQ6zYJd1Jscu v2: after Instance.
+  {
+    to: "/settings/experimental",
+    label: "Experimental",
+    roles: ["owner", "admin"],
+    labs: true,
+  },
   {
     to: "/settings/usage",
     label: "Usage",
@@ -132,6 +150,10 @@ export function SettingsLayout() {
   // #3933 PR 2: the consolidated Agents view folds Settings › Agents into the
   // top-level Agents page, so its Settings tab goes away when the flag is on.
   const agentsConsolidated = useFlag("agents.consolidated_view");
+  const preferences = usePreferencesAvailable();
+  const labs = useFlag(LABS_EARLY_ACCESS_FLAG);
+  // cloud#862 Slice 3 (Design of Record zM5vcdAGCiDCTQP8): the owner's tab.
+  const invites = useReferralsOn();
   const login = useLoginSettings(
     role === "owner" || role === "admin",
   ).isSuccess;
@@ -152,6 +174,7 @@ export function SettingsLayout() {
           (t) =>
             role &&
             t.roles.includes(role) &&
+            (t.to !== "/settings/preferences" || preferences) &&
             // #2009: no tab while directory sync is off (Solo, or Team that never synced).
             (!t.directory || (directory && shownDirectoryMode(me) !== "off")) &&
             // A hosted install with no billing answer still shows the tab: Plan says paid plans open soon (#2326).
@@ -162,6 +185,7 @@ export function SettingsLayout() {
             (!t.login || login) &&
             (!t.usage || !hasFeature(me, "usage_off")) &&
             (!t.selfHosted || !me?.instance.hosted) &&
+            (!t.labs || labs) &&
             (t.to !== "/settings/connections" || !noAgents),
         ).map((t) => (
           <AppLink
@@ -176,7 +200,15 @@ export function SettingsLayout() {
                 : undefined
             }
           >
-            {t.label}
+            {t.labs && (
+              <FlaskConical
+                className="xp-tab-icon"
+                strokeWidth={1.8}
+                aria-hidden="true"
+                data-icon="flask-conical"
+              />
+            )}
+            {t.plan && invites ? "Plan & Invites" : t.label}
             {t.to === "/settings/members" && departed.length > 0 && (
               <AttentionDot />
             )}

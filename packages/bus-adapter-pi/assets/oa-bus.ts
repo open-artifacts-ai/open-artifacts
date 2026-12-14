@@ -1727,6 +1727,24 @@ function proxyRegistry() {
 }
 
 /**
+ * #4463: 200 when the daemon bound the hash for the still-current owner, 409
+ * when it answered and did not, 503 when it gave no answer (timeout, closed
+ * link), so the proxy can tell a refusal from a stall.
+ */
+export async function proofStatus(
+  prove: () => Promise<boolean>,
+  current: () => boolean,
+): Promise<200 | 409 | 503> {
+  let bound: boolean;
+  try {
+    bound = await prove();
+  } catch {
+    return 503;
+  }
+  return bound && current() ? 200 : 409;
+}
+
+/**
  * Pi's extension owns the daemon binding. Its stdio child may offer a hash over
  * this private local socket, but can neither claim the ref nor take deliveries.
  * Multiple extension contexts in a host (e.g. omp subagents) disable the offer.
@@ -1804,10 +1822,11 @@ function registerProxyOwner(kind: "pi" | "omp", read: OwnerReader) {
           currentOwner() !== owner
         )
           return finish(403);
-        const bound = await owner.prove(hash, origin);
-        return bound && currentOwner() === owner
-          ? finish(200, "bound")
-          : finish(409);
+        const status = await proofStatus(
+          () => owner.prove(hash, origin),
+          () => currentOwner() === owner,
+        );
+        return finish(status, status === 200 ? "bound" : "");
       } catch {
         return finish(409);
       }

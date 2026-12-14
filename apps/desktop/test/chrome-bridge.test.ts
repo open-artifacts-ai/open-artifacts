@@ -53,20 +53,35 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
       return { ok: true };
     });
 
+    await bridge.tabs.goBack?.();
+    await bridge.tabs.goForward?.();
     await bridge.tabs.list();
     await bridge.tabs.open(
-      "https://artifacts.leourbina.com/a/123",
+      "https://artifacts.example.com/a/123",
       // Extra args ignored even if cast
     );
     await bridge.tabs.close("tab_1");
     await bridge.tabs.activate("tab_1");
-    await bridge.auth.startSignIn("https://artifacts.leourbina.com");
+    await bridge.tabs.retry("tab_1");
+    await bridge.tabs.openExternally("tab_1");
+    await bridge.app.cachedDocs();
+    await bridge.app.readCachedDoc("art_1");
+    await bridge.app.quit();
+    await bridge.auth.retry();
+    await bridge.auth.startSignIn("https://artifacts.example.com");
+    await bridge.auth.cancelSignIn();
     await bridge.auth.signOut();
     await bridge.auth.status();
     await bridge.connectors.detect();
     await bridge.connectors.connect("vscode");
+    await bridge.connectors.recover("vscode", "review");
+    await bridge.connectors.disconnect?.("vscode");
+    await bridge.connectors.download?.("vscode");
+    await bridge.connectors.copy?.("vscode");
+    await bridge.connectors.copy?.();
     await bridge.connectors.updateAll();
     await bridge.connectors.openDocs("vscode");
+    await bridge.connectors.restartApp("claude-desktop");
     await (
       bridge.folders.pickAndAdd as unknown as (
         extra?: unknown,
@@ -77,8 +92,12 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.folders.reveal("fld_1");
     await bridge.folders.pause("fld_1");
     await bridge.folders.resume("fld_1");
+    await bridge.folders.thumbnail("fld_1", "art_1");
+    await bridge.folders.newDoc("fld_1");
+    await bridge.folders.locate("fld_1");
     await bridge.folders.retry("fld_1");
     await bridge.app.status();
+    await bridge.app.settings("read");
     await bridge.app.checkUpdates();
     await bridge.app.restartToUpdate();
     await bridge.app.submitQuitDecision("cancel");
@@ -96,9 +115,7 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     expect(pickCall?.payload).toEqual({});
 
     // Oversized string arguments are length-clamped at the bridge boundary.
-    await bridge.tabs.open(
-      `https://artifacts.leourbina.com/${"a".repeat(8000)}`,
-    );
+    await bridge.tabs.open(`https://artifacts.example.com/${"a".repeat(8000)}`);
     const openCalls = calls.filter((c) => c.channel === "tabs:open");
     const lastOpen = openCalls[openCalls.length - 1]?.payload as {
       url: string;

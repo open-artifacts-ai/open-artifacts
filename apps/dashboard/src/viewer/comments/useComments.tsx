@@ -6,8 +6,6 @@ import type {
 } from "@oa/shared";
 import {
   createContext,
-  type Dispatch,
-  type SetStateAction,
   useCallback,
   useContext,
   useEffect,
@@ -36,7 +34,6 @@ import {
   type Positions,
 } from "./model";
 import { draftBadge, threadBadge } from "./pinBadge";
-import { chatIsOff, useChat } from "./useChat";
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -53,17 +50,17 @@ export type Rect = { x: number; y: number; width: number; height: number };
 export type PinPoint = Exclude<
   Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],
   { kind: "element" }
->;
-/** A comment being started: on selected text, or on a placed pin (the server stamps the pin's contentHash). */
-export type PanelView = "comments" | "decisions" | "chat";
-/** A piece of state the shell owns, so it outlives a version swap (#3821). */
+> & {
+  /** #4540: a Design artboard pin; x and y are fractions of that board. */
+  artboardId?: string;
+};
+/** #4540: a pin placed on a Design artboard (fractions of the board). */
+export type BoardPin = { artboardId: string; x: number; y: number };
+export type PanelView = "comments" | "decisions";
+/** A piece of state the shell owns, so it outlives a version swap. */
 export type Held<T> = [T, (v: T) => void];
-/** #3821: the chat box's unsent words; each edit gets a new id, so a send clears only the draft it sent. */
-export type ChatDraft = { text: string; id: number; sending?: boolean };
-export type HeldChatDraft = [ChatDraft, Dispatch<SetStateAction<ChatDraft>>];
-let draftSeq = 0;
-export const emptyChatDraft = (): ChatDraft => ({ text: "", id: ++draftSeq });
 
+/** Start a comment on selected text or a pin. The server stamps the pin's contentHash. */
 export type Draft =
   | { anchor: SelectionAnchor; version?: number }
   | { pin: PinPoint }
@@ -76,17 +73,9 @@ export type CommentsApi = {
   enabled: boolean;
   /** False while this layer is a hidden live-version preload (`ArtifactShell`). */
   shown?: boolean;
-  chatEnabled?: boolean;
-  chatOwner?: boolean;
-  chatOwnerName?: string;
-  /** The page owner's user id: only the owner's own messages are bubbles (#3830). */
-  chatOwnerId?: string;
-  /** The signed-in viewer's user id (null when signed out): a chat message is the viewer's own when its author id is this. */
   viewerId?: string | null;
   /** The signed-in viewer's display name (null when signed out). */
   viewerName?: string | null;
-  /** #3825: signed in, not a guest, and the server says this caller may write in the chat (`can.chat`). */
-  chatCanWrite?: boolean;
   canComment: boolean;
   /** Owner or editor, signed in: may @mention agents (the server refuses anyone else). */
   canMention: boolean;
@@ -113,6 +102,8 @@ export type CommentsApi = {
   mode: "select" | "pin";
   /** The reader turned Pin on themselves (not the default an image opens in). */
   pinChosen: boolean;
+  /** #4375: image artifacts lock into pin mode — no Select/Pin toggle. */
+  imageAlwaysPin: boolean;
   setMode: (m: "select" | "pin") => void;
   /** Viewing a pinned older version: the composer says so. */
   older: boolean;
@@ -171,17 +162,6 @@ export type CommentsApi = {
   /** #2381: the pane shows the comments, or the decided asks. */
   view: PanelView;
   setView: (v: PanelView) => void;
-  /** The chat box's unsent words; the shell keeps them across a version swap (#3821). */
-  chatText: string;
-  setChatText: (v: string) => void;
-  /** Id of the current draft; a send hands it back to clearChatDraft. */
-  chatDraftId: number;
-  /** Empty the draft only if it is still the one with this id. */
-  clearChatDraft: (id: number) => void;
-  /** The draft with this id has a send in flight (held by the shell, so it outlives a panel swap). */
-  chatSending: boolean;
-  /** Mark or unmark the draft with this id as sending; a newer draft is left alone. */
-  markChatSending: (id: number, sending: boolean) => void;
   /** Every decided ask of the artifact, newest decision first. */
   decisions: readonly Decision[];
   /** The decision whose thread is open in place (its "← Decisions" back row), if any. */
@@ -197,6 +177,8 @@ export type CommentsApi = {
   ) => void;
   onOpen: (id: string) => void;
   onPin: (p: PinPoint, at?: { x: number; y: number }) => void;
+  /** #4540: the Design Pin tool placed a pin on an artboard; opens its draft in the rail. */
+  onBoardPin: (p: BoardPin) => void;
   /** Esc in the frame: leaves pin mode (page code can send it; it only ever leaves). */
   onEscape: () => void;
   /** #1732: text is selected in the frame and the reader may comment on it (Select mode). */
@@ -301,32 +283,23 @@ export function useCommentsController({
   viewerId = null,
   outsider = false,
   locateElement,
+  locateArtboard,
   shown = true,
   suspendSelection = false,
   activeState,
   viewState,
-  chatTextState,
-  hasDocSuggestions = false,
 }: {
-  /** True when doc suggestions keep the Comments pane active even if comments are disabled. */
-  hasDocSuggestions?: boolean;
   /** #4143: suspend text-selection comment triggers while inline editing is active. */
   suspendSelection?: boolean;
-  /**
-   * #3821: the shell keeps the chosen tab, active thread and chat box's unsent
-   * words, so a new version's layer (a fresh controller) does not reset them.
-   */
   shown?: boolean;
   activeState?: Held<string | null>;
   viewState?: Held<PanelView>;
-  chatTextState?: HeldChatDraft;
   /** #2590: the viewer is a signed-in guest (outside the team). */
   outsider?: boolean;
   /** #2019: the comment box may open beside the flag (not a phone sheet or full screen). */
   besideOk?: boolean;
   /** The signed-in viewer's name, for the initials on the flag being placed. */
   viewerName?: string | null;
-  /** The signed-in viewer's user id, for telling their own chat messages. */
   viewerId?: string | null;
   pinFormat?: PinFormat | null;
   contentHash?: string | null;
@@ -342,9 +315,11 @@ export function useCommentsController({
   /** A frame event that needs the list in view (the panel or sheet, if folded). */
   openSurface: (returnFocusTo?: HTMLElement | null) => void;
   locateElement?: (id: string) => void;
+  /** #4540: bring a Design artboard into view (an artboard pin's card was picked). */
+  locateArtboard?: (id: string) => void;
 }): CommentsApi {
   const id = artifact.id;
-  // #4201: a Viewer without comments.read never fetches comments, chat, or
+  // #4201: a Viewer without comments.read never fetches comments or
   // asks, and receives no comment marks or panel.
   const mayRead = canReadComments(artifact);
   // Absent `comments`: a server without them (older than #1496): nothing to show.
@@ -388,38 +363,8 @@ export function useCommentsController({
   const [heldQuote, setHeldQuote] = useState<SelectionAnchor | null>(null);
   const [showResolved, setShowResolved] = useState(false);
   const ownView = useState<PanelView>("comments");
-  const ownChatText = useState(emptyChatDraft);
   const [selectedView, setView] = viewState ?? ownView;
-  const [chatDraft, setChatDraft] = chatTextState ?? ownChatText;
-  const chatText = chatDraft.text;
-  const chatDraftId = chatDraft.id;
-  const setChatText = useCallback(
-    (text: string) => setChatDraft({ text, id: ++draftSeq }),
-    [setChatDraft],
-  );
-  const chatSending = chatDraft.sending === true;
-  const markChatSending = useCallback(
-    (id: number, sending: boolean) =>
-      setChatDraft((d) => (d.id === id ? { ...d, sending } : d)),
-    [setChatDraft],
-  );
-  const clearChatDraft = useCallback(
-    (sent: number) =>
-      setChatDraft((d) => (d.id === sent ? emptyChatDraft() : d)),
-    [setChatDraft],
-  );
-  const wantsChat = !isEmbed() && mayRead && artifact.chat === true;
-  const chatState = useChat(id, wantsChat ? "watch-setting" : "off");
-  const chatEnabled = wantsChat && !chatIsOff(chatState.error);
-  const hasCommentsPane = enabled || (mayRead && hasDocSuggestions);
-  const view =
-    !hasCommentsPane && chatEnabled
-      ? "chat"
-      : selectedView === "chat" && !chatEnabled
-        ? "comments"
-        : selectedView === "decisions" && !enabled
-          ? "comments"
-          : selectedView;
+  const view = !enabled ? "comments" : selectedView;
   const [openDecision, setOpenDecision] = useState<string | null>(null);
   const decisions = useMemo(() => decisionsOf(all ?? []), [all]);
   const [guestName, setGuestName] = useState("");
@@ -429,13 +374,18 @@ export function useCommentsController({
   const mayComment = canComment(artifact, authed, readOnly);
   // #1657: an image opens in Pin mode and a pdf in Select (spec 6); the
   // reader's choice, once made, holds for this view.
+  // #4375: images are always-on pin — the toggle is hidden and pin mode
+  // cannot be left, so `wantPin` is ignored for images.
   const [wantPin, setWantPin] = useState<boolean | null>(null);
   const pinFormat = requestedFormat;
-  const pins = wantPin ?? pinFormat === "image";
+  const imageAlwaysPin = pinFormat === "image";
+  const pins = imageAlwaysPin ? true : (wantPin ?? false);
   // #1698: a pin mode the reader turned on is theirs to keep and to leave with
   // Esc; the one an image opens in is only a default, so Esc goes on to close
   // what it was aimed at (full screen, the phone sheet).
-  const pinChosen = wantPin === true;
+  // #4375: for images, pin mode is always-on and not "chosen" (Esc does not
+  // leave it), so the reader never sees the Select/Pin toggle.
+  const pinChosen = !imageAlwaysPin && wantPin === true;
   const chosenRef = useRef(pinChosen);
   chosenRef.current = pinChosen;
   // Pin mode only where pins are offered and the viewer can comment.
@@ -580,6 +530,8 @@ export function useCommentsController({
   );
   const mayRef = useRef(mayComment);
   mayRef.current = mayComment;
+  const pinFormatRef = useRef(pinFormat);
+  pinFormatRef.current = pinFormat;
   const draftRef = useRef<Draft>(null);
   draftRef.current = draft;
   const surface = useRef(openSurface);
@@ -592,9 +544,11 @@ export function useCommentsController({
       const anchor = threads.find((thread) => thread.id === tid)?.anchor;
       if (anchor?.kind === "text" && anchor.elementId && locateElement)
         locateElement(anchor.elementId);
+      else if (anchor?.kind === "pin" && anchor.artboardId && locateArtboard)
+        locateArtboard(anchor.artboardId);
       else getBridge()?.focusComment?.(tid);
     },
-    [getBridge, locateElement, setActive, threads],
+    [getBridge, locateArtboard, locateElement, setActive, threads],
   );
   const [revealed, setRevealed] = useState<{ id: string | null; tick: number }>(
     { id: null, tick: 0 },
@@ -674,9 +628,32 @@ export function useCommentsController({
       setPinAt(at ?? null);
       // #1698: a chosen pin mode holds for the view, so the next pin is one
       // click away; the default an image opens in falls back to Select.
-      if (!chosenRef.current) setWantPin(false);
+      // #4375: images are always-on pin — never fall back to Select.
+      if (!chosenRef.current && pinFormatRef.current !== "image")
+        setWantPin(false);
       // #2019: beside the flag, the box needs no list; on a phone the sheet opens.
       if (!(at && besideRef.current)) surface.current();
+    },
+    [id, viewerId, setView],
+  );
+  // #4540: the Design canvas has its own Pin tool (not the frame's pin mode).
+  const onBoardPin = useCallback(
+    (pin: BoardPin) => {
+      if (!mayRef.current) return;
+      if (!gates.current.pin()) return;
+      if (draftRef.current && (dirty.current || typed.current)) {
+        // Never swap the draft under typed words: show it, so it can be sent or discarded.
+        surface.current();
+        return;
+      }
+      dirty.current = false;
+      typed.current = false;
+      draftText.current = "";
+      if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      setView("comments");
+      setDraft({ pin });
+      setPinAt(null);
+      surface.current();
     },
     [id, viewerId, setView],
   );
@@ -794,11 +771,6 @@ export function useCommentsController({
     () => ({
       enabled,
       shown,
-      chatEnabled,
-      chatOwner: authed && !outsider && artifact.access === "owner",
-      chatCanWrite: authed && !outsider && (artifact.can?.chat ?? false),
-      chatOwnerName: artifact.owner.name ?? artifact.owner.email ?? "the owner",
-      chatOwnerId: artifact.owner.id,
       viewerId,
       viewerName,
       canComment: mayComment,
@@ -813,6 +785,7 @@ export function useCommentsController({
       contentHash,
       mode,
       pinChosen,
+      imageAlwaysPin,
       setMode: (m) => setWantPin(m === "pin"),
       older,
       open: openCount,
@@ -871,12 +844,6 @@ export function useCommentsController({
       setShowResolved,
       view,
       setView,
-      chatText,
-      setChatText,
-      chatDraftId,
-      clearChatDraft,
-      chatSending,
-      markChatSending,
       decisions,
       openDecision,
       setOpenDecision,
@@ -886,6 +853,7 @@ export function useCommentsController({
       onPositions,
       onOpen,
       onPin,
+      onBoardPin,
       onEscape,
       hasSelection: selected,
       onSelection,
@@ -900,16 +868,13 @@ export function useCommentsController({
     [
       enabled,
       shown,
-      chatEnabled,
       viewerId,
       viewerName,
-      artifact.owner,
       mayComment,
       readOnly,
       authed,
       outsider,
       artifact.can?.share,
-      artifact.can?.chat,
       artifact.access,
       id,
       version,
@@ -942,10 +907,12 @@ export function useCommentsController({
       contentHash,
       mode,
       pinChosen,
+      imageAlwaysPin,
       onSelect,
       onPositions,
       onOpen,
       onPin,
+      onBoardPin,
       onEscape,
       selected,
       onSelection,
@@ -954,12 +921,6 @@ export function useCommentsController({
       onAway,
       setDraftText,
       setView,
-      chatText,
-      setChatText,
-      chatDraftId,
-      clearChatDraft,
-      chatSending,
-      markChatSending,
     ],
   );
 }

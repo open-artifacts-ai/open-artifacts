@@ -1505,6 +1505,7 @@ describe("event-driven wait for late agent_up (#3393)", () => {
       identity: {
         identityId: expect.any(String),
         kind: "codex",
+        machine: "Laptop2",
         name: ok.bus_name,
         namespace: space,
       },

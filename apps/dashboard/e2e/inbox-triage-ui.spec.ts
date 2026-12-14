@@ -53,6 +53,7 @@ const LIVE_1: InboxSearchItem = {
   agentState: "live",
   agentHarness: "antigravity",
   liveBucket: "live",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_rel",
@@ -89,6 +90,7 @@ const LIVE_2: InboxSearchItem = {
   agentState: "live",
   agentHarness: "antigravity",
   liveBucket: "live",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_lib",
@@ -122,6 +124,7 @@ const LIVE_3: InboxSearchItem = {
   agentState: "live",
   agentHarness: "claude-code",
   liveBucket: "live",
+  project: null,
 };
 
 const AWAY_1: InboxSearchItem = {
@@ -147,6 +150,7 @@ const AWAY_1: InboxSearchItem = {
   agentState: "away",
   agentHarness: "claude-code",
   liveBucket: "away",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_oauth_1",
@@ -232,7 +236,7 @@ async function checkAxe(page: Page) {
   expect(violations, violations.join("\n")).toEqual([]);
 }
 
-async function mockTriageEnv(page: Page) {
+async function mockTriageEnv(page: Page, gate?: Promise<void>) {
   let items: InboxSearchItem[] = structuredClone([
     LIVE_1,
     LIVE_2,
@@ -259,7 +263,10 @@ async function mockTriageEnv(page: Page) {
       const me = structuredClone(fixtures.me);
       me.flags[INBOX_SEARCH_V2_FLAG] = true;
       me.flags["folders.enabled"] = true;
-      me.inbox = { needsYou: items.length, unreadUpdates: 2 };
+      me.inbox = {
+        needsYou: items.filter((i) => !i.snoozed).length,
+        unreadUpdates: 2,
+      };
       return route.fulfill({ json: me });
     }
 
@@ -273,7 +280,10 @@ async function mockTriageEnv(page: Page) {
       const pageSize = Number(url.searchParams.get("limit") ?? "25") || 25;
       const parsed = parseInboxQuery(q);
 
-      let filtered = [...items];
+      // #4433: Needs you hides snoozed items unless is:snoozed asks for them.
+      let filtered = q.includes("is:snoozed")
+        ? [...items]
+        : items.filter((i) => !i.snoozed);
       if (q.includes("from:Design")) {
         filtered = filtered.filter((i) => i.actor?.name === "Design");
       } else if (q.includes("is:approval")) {
@@ -392,6 +402,7 @@ async function mockTriageEnv(page: Page) {
     if (url.pathname === R.inboxBulk && method === "POST") {
       const body = req.postDataJSON() as InboxBulkBody;
       bulkCalls.push(body);
+      await gate;
       if (body.action === "done" && body.itemIds) {
         const drop = new Set(body.itemIds);
         items = items.filter((i) => !drop.has(i.id));
@@ -430,6 +441,75 @@ for (const vp of [
   { width: 390, height: 844, label: "mobile-390" },
 ]) {
   for (const theme of ["light", "dark"] as const) {
+    test(`safe checkbox target and pending snooze at ${vp.label} ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(FIXED_NOW);
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { bulkCalls } = await mockTriageEnv(page, gate);
+      await page.goto("/inbox?mock=off");
+      const rows = page.locator("[data-inbox-search-row]");
+      const first = rows.first();
+      const link = first.locator(".oa-ib-row-link");
+      const hit = first.locator(".oa-ib-chk-wrap");
+      await link.hover();
+      await expect(link).toHaveCSS("text-decoration-line", "underline");
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `title-${vp.label}-${theme}`);
+      const box = await hit.boundingBox();
+      expect(box?.width).toBeGreaterThanOrEqual(40);
+      expect(box?.height).toBeGreaterThanOrEqual(
+        ((await first.boundingBox())?.height ?? 0) - 1,
+      );
+      await hit.click({ position: { x: 3, y: 3 } });
+      await first
+        .locator(".oa-ib-row-meta")
+        .click({ position: { x: 2, y: 2 } });
+      await first.click({ position: { x: 60, y: 2 } });
+      await expect(first.locator("input")).toBeChecked();
+      await rows
+        .nth(1)
+        .locator(".oa-ib-chk-wrap")
+        .click({ position: { x: 3, y: 3 }, modifiers: ["Shift"] });
+      await expect(page.locator("[data-inbox-bulk-count]")).toHaveText(
+        "2 selected",
+      );
+      await saveShot(page, `range-${vp.label}-${theme}`);
+      const refreshed = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          bulkCalls.length === 2 &&
+          url.pathname === R.inboxSearch &&
+          !url.searchParams.has("q") &&
+          response.ok()
+        );
+      });
+      try {
+        await page.locator("[data-inbox-bulk-snooze]").click();
+        await page
+          .locator('[data-inbox-snooze-menu] [data-inbox-snooze-option="4h"]')
+          .click();
+        await expect.poll(() => bulkCalls.length).toBe(1);
+        await expect(rows).toHaveCount(1);
+        await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+        await saveShot(page, `pending-${vp.label}-${theme}`);
+        await first.locator("input").check();
+        await page.locator("[data-inbox-bulk-done]").click();
+        await expect.poll(() => bulkCalls.length).toBe(2);
+        await expect(rows).toHaveCount(0);
+      } finally {
+        release();
+      }
+      await refreshed;
+      expect(bulkCalls.map((c) => c.action)).toEqual(["snooze", "done"]);
+      await expect(rows).toHaveCount(0);
+    });
+
     test(`saved filters, bulk triage bar, snooze menu, and group select at ${vp.label} ${theme}`, async ({
       page,
     }) => {
@@ -533,7 +613,7 @@ for (const vp of [
         }),
       ).toBeVisible();
 
-      // Select two rows -> sticky/floating Bulk Action Bar appears.
+      // Select two asks -> sticky/floating Bulk Action Bar appears without Done (#4433).
       await page.locator('[data-inbox-row-checkbox="ask:c_live_1"]').check();
       await page.locator('[data-inbox-row-checkbox="ask:c_live_2"]').check();
       const bulkBar = page.locator("[data-inbox-bulk-bar]");
@@ -541,6 +621,15 @@ for (const vp of [
       await expect(page.locator("[data-inbox-bulk-count]")).toHaveText(
         "2 selected",
       );
+      await expect(page.locator("[data-inbox-bulk-done]")).toHaveCount(0);
+
+      // Swap one ask for a mention -> mixed selection brings Done back.
+      await page.locator('[data-inbox-row-checkbox="ask:c_live_2"]').uncheck();
+      await page.locator('[data-inbox-row-checkbox="m_live_3"]').check();
+      await expect(page.locator("[data-inbox-bulk-count]")).toHaveText(
+        "2 selected",
+      );
+      await expect(page.locator("[data-inbox-bulk-done]")).toBeVisible();
       await checkNoOverflow(page, vp.width);
       if (vp.width >= 1000) {
         await checkAxe(page);
@@ -562,14 +651,21 @@ for (const vp of [
       await checkNoOverflow(page, vp.width);
       await saveShot(page, `04-snooze-menu-open-${vp.label}-${theme}`);
 
-      // Snooze selected items for 4h -> fires bulk API & clears selection.
+      // Snooze selected items for 4h -> fires bulk API, clears selection, and
+      // hides them from Needs you (#4433).
       await snoozeMenu.locator('[data-inbox-snooze-option="4h"]').click();
       await expect(bulkBar).toBeHidden();
       expect(bulkCalls[0]).toMatchObject({
         action: "snooze",
         until: "4h",
-        itemIds: ["ask:c_live_1", "ask:c_live_2"],
+        itemIds: ["ask:c_live_1", "m_live_3"],
       });
+      await expect(
+        page.locator('[data-inbox-search-row="ask:c_live_1"]'),
+      ).toHaveCount(0);
+      await expect(
+        page.locator('[data-inbox-search-row="m_live_3"]'),
+      ).toHaveCount(0);
 
       // Switch to Group: Page: Q4 away drawer stays active; expand it to access OAuth store group (collapsed by default) and select via group checkbox.
       await page.locator('[data-inbox-group="page"]').click();
@@ -590,14 +686,19 @@ for (const vp of [
       await checkNoOverflow(page, vp.width);
       await saveShot(page, `05-group-by-page-selected-${vp.label}-${theme}`);
 
-      // Execute bulk Done on selected group -> removes those 2 items cleanly.
-      await page.locator("[data-inbox-bulk-done]").click();
+      // Ask-only group selection offers no Done (#4433); Snooze hides the group.
+      await expect(page.locator("[data-inbox-bulk-done]")).toHaveCount(0);
+      await page.locator("[data-inbox-bulk-snooze]").click();
+      await page
+        .locator('[data-inbox-snooze-menu] [data-inbox-snooze-option="1h"]')
+        .click();
       await expect(bulkBar).toBeHidden();
       await expect(
         page.locator('[data-inbox-page-group="away:a_oauth"]'),
       ).toHaveCount(0);
-      expect(bulkCalls[1]).toEqual({
-        action: "done",
+      expect(bulkCalls[1]).toMatchObject({
+        action: "snooze",
+        until: "1h",
         itemIds: ["ask:c_away_1", "ask:c_away_2"],
       });
     });
@@ -618,7 +719,7 @@ test("keyboard shortcuts (j -> x -> e, j -> h) work outside inputs and ignore ty
     }),
   ).toBeVisible();
 
-  // j focuses first row, x selects it, e marks Done.
+  // j focuses first row (an ask), x selects it, e is a no-op on asks (#4433).
   await page.keyboard.press("j");
   await expect(
     page.locator('[data-inbox-search-row="ask:c_live_1"]'),
@@ -628,21 +729,38 @@ test("keyboard shortcuts (j -> x -> e, j -> h) work outside inputs and ignore ty
     "1 selected",
   );
   await page.keyboard.press("e");
+  await expect(page.locator("[data-inbox-bulk-count]")).toHaveText(
+    "1 selected",
+  );
   await expect(
     page.locator('[data-inbox-search-row="ask:c_live_1"]'),
-  ).toHaveCount(0);
+  ).toHaveCount(1);
+  expect(bulkCalls).toHaveLength(0);
+
+  // x deselects; j j focuses the mention, and e marks it Done.
+  await page.keyboard.press("x");
+  await expect(page.locator("[data-inbox-bulk-bar]")).toHaveCount(0);
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await expect(
+    page.locator('[data-inbox-search-row="m_live_3"]'),
+  ).toHaveAttribute("data-focused", "true");
+  await page.keyboard.press("e");
+  await expect(page.locator('[data-inbox-search-row="m_live_3"]')).toHaveCount(
+    0,
+  );
   expect(bulkCalls[0]).toEqual({
     action: "done",
-    itemIds: ["ask:c_live_1"],
+    itemIds: ["m_live_3"],
   });
 
-  // After row 0 is archived, focus clears instead of auto-targeting the shifted row; press j to focus ask:c_live_2, then h to snooze it.
+  // After the row is archived, focus clears instead of auto-targeting a shifted row; press j to focus ask:c_live_1, then h to snooze it.
   await expect(
-    page.locator('[data-inbox-search-row="ask:c_live_2"]'),
+    page.locator('[data-inbox-search-row="ask:c_live_1"]'),
   ).not.toHaveAttribute("data-focused", "true");
   await page.keyboard.press("j");
   await expect(
-    page.locator('[data-inbox-search-row="ask:c_live_2"]'),
+    page.locator('[data-inbox-search-row="ask:c_live_1"]'),
   ).toHaveAttribute("data-focused", "true");
   await page.keyboard.press("h");
   await expect(page.locator("[data-inbox-snooze-menu]")).toBeVisible();
@@ -651,7 +769,7 @@ test("keyboard shortcuts (j -> x -> e, j -> h) work outside inputs and ignore ty
   expect(bulkCalls[1]).toMatchObject({
     action: "snooze",
     until: "tomorrow",
-    itemIds: ["ask:c_live_2"],
+    itemIds: ["ask:c_live_1"],
   });
 
   // Typing ?, x, e, h inside the search input must never trigger triage or shortcuts popover.

@@ -1,5 +1,5 @@
 // #4201: Viewers without comments.read see no Comments button/count/panel/marks
-// and fire zero GET /comments, GET /chat, or GET /ask-slots requests, while
+// and fire zero GET /comments or GET /ask-slots requests, while
 // Commenters, Editors, and eligible public-page visitors keep full Comments UI.
 import type { ArtifactSummary } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
@@ -128,9 +128,8 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("viewer comments UI gating (#4201)", () => {
-  it("Guest Viewer sees no Comments button, count, panel, or marks and fires zero comment/chat/ask requests", async () => {
+  it("Guest Viewer sees no Comments button, count, panel, or marks and fires zero comment/ask requests", async () => {
     let commentsCalls = 0;
-    let chatCalls = 0;
     let askSlotsCalls = 0;
 
     server.use(
@@ -148,7 +147,6 @@ describe("viewer comments UI gating (#4201)", () => {
           access: "viewer",
           shareRole: "viewer",
           comments: true,
-          chat: true,
           can: {
             edit: false,
             share: false,
@@ -159,16 +157,11 @@ describe("viewer comments UI gating (#4201)", () => {
             dataWrite: false,
             readComments: false,
             comment: false,
-            chat: false,
           },
         }),
       ),
       http.get(`*/api/v1/artifacts/${LANDING}/comments`, () => {
         commentsCalls += 1;
-        return new HttpResponse(null, { status: 404 });
-      }),
-      http.get(`*/api/v1/artifacts/${LANDING}/chat`, () => {
-        chatCalls += 1;
         return new HttpResponse(null, { status: 404 });
       }),
       http.get(`*/api/v1/artifacts/${LANDING}/ask-slots`, () => {
@@ -198,9 +191,8 @@ describe("viewer comments UI gating (#4201)", () => {
     // Bridge received "off" mode and zero setComments highlight/pin pushes.
     expect(bridgeCalls.modes.every((m) => m === "off")).toBe(true);
     expect(bridgeCalls.setComments).toBe(0);
-    // Zero comment/chat/ask-slots network requests fired.
+    // Zero comment/ask-slots network requests fired.
     expect(commentsCalls).toBe(0);
-    expect(chatCalls).toBe(0);
     expect(askSlotsCalls).toBe(0);
   });
 
@@ -215,7 +207,6 @@ describe("viewer comments UI gating (#4201)", () => {
           access: "viewer",
           shareRole: "viewer",
           comments: true,
-          chat: true,
           can: {
             edit: false,
             share: false,
@@ -226,7 +217,6 @@ describe("viewer comments UI gating (#4201)", () => {
             dataWrite: false,
             readComments: false,
             comment: false,
-            chat: false,
           },
         }),
       ),
@@ -276,7 +266,6 @@ describe("viewer comments UI gating (#4201)", () => {
             dataWrite: false,
             readComments: true,
             comment: true,
-            chat: false,
           },
         }),
       ),
@@ -318,7 +307,6 @@ describe("viewer comments UI gating (#4201)", () => {
             dataWrite: true,
             readComments: true,
             comment: true,
-            chat: true,
           },
         }),
       ),
@@ -357,7 +345,6 @@ describe("viewer comments UI gating (#4201)", () => {
         move: false,
         dataWrite: false,
         comment: false,
-        chat: false,
       },
     };
     expect(canReadComments(pureViewerOlder)).toBe(false);
@@ -452,7 +439,6 @@ describe("viewer comments UI gating (#4201)", () => {
           access: "viewer",
           shareRole: "viewer",
           comments: true,
-          chat: false,
           can: {
             edit: false,
             share: false,
@@ -463,7 +449,6 @@ describe("viewer comments UI gating (#4201)", () => {
             dataWrite: false,
             readComments: false,
             comment: false,
-            chat: false,
           },
         }),
       ),
@@ -497,7 +482,6 @@ describe("viewer comments UI gating (#4201)", () => {
           access: "viewer",
           shareRole: downgraded ? "viewer" : "commenter",
           comments: true,
-          chat: false,
           can: {
             edit: false,
             share: false,
@@ -508,7 +492,6 @@ describe("viewer comments UI gating (#4201)", () => {
             dataWrite: false,
             readComments: !downgraded,
             comment: !downgraded,
-            chat: false,
           },
         }),
       ),
@@ -559,7 +542,6 @@ describe("viewer comments UI gating (#4201)", () => {
       dataWrite: false,
       readComments: true,
       comment: true,
-      chat: false,
     };
     const commenterArtifact: ArtifactSummary = {
       ...baseLanding,
@@ -567,7 +549,6 @@ describe("viewer comments UI gating (#4201)", () => {
       access: "viewer",
       shareRole: "commenter",
       comments: true,
-      chat: false,
       can: commenterCan,
     };
     const viewerArtifact: ArtifactSummary = {

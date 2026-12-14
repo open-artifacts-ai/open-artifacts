@@ -8,11 +8,22 @@ import {
   R,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
-import { applyOnlyLiveQuery } from "../src/inbox/searchModel";
-import { installHarness, mount, server } from "./harness";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useMarkArtifactUpdatesRead } from "../src/api/inbox-read";
+import { inboxSearchKeys } from "../src/api/inbox-search";
+import { qk } from "../src/api/queries";
+import { inboxKey } from "../src/foryou/api";
+import { applyOnlyLiveQuery, scopeForQuery } from "../src/inbox/searchModel";
+import { installHarness, lastClient, mount, server, wrapper } from "./harness";
 
 installHarness();
 
@@ -41,6 +52,7 @@ const LIVE_ASK_1: InboxSearchItem = {
   agentState: "live",
   agentHarness: "antigravity",
   liveBucket: "live",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_rel",
@@ -77,6 +89,7 @@ const LIVE_ASK_2: InboxSearchItem = {
   agentState: "live",
   agentHarness: "antigravity",
   liveBucket: "live",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_lib",
@@ -111,6 +124,7 @@ const AWAY_ASK_1: InboxSearchItem = {
   agentState: "away",
   agentHarness: "claude-code",
   liveBucket: "away",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_oauth_1",
@@ -140,7 +154,7 @@ const AWAY_ASK_2: InboxSearchItem = {
 
 const MENTION_ITEM: InboxSearchItem = {
   id: "m_1",
-  level: "needs_you",
+  level: "update",
   kind: "mention",
   artifact: { id: "a_edit", title: "Edit Any Artifact" },
   actor: { kind: "user", id: "u_sam", name: "Sam Rivera", me: false },
@@ -148,12 +162,13 @@ const MENTION_ITEM: InboxSearchItem = {
   href: "/a/a_edit?thread=t_edit",
   createdAt: new Date(Date.now() - 25 * 60_000).toISOString(),
   readAt: null,
-  scope: "needs_you",
+  scope: "updates",
   folder: { id: "fld_oa", name: "Open Artifacts" },
   snoozed: false,
   agentState: null,
   agentHarness: null,
   liveBucket: "live",
+  project: null,
 };
 
 const LEGACY_INBOX: Inbox = {
@@ -275,7 +290,7 @@ function setupMock(opts?: {
       if (q.includes("agent:live")) {
         items = [LIVE_ASK_1, LIVE_ASK_2];
       } else if (q.includes("type:mention")) {
-        items = [MENTION_ITEM];
+        items = scope === "needs_you" ? [] : [MENTION_ITEM];
       } else if (q.includes("is:approval")) {
         items = [LIVE_ASK_1];
       } else if (q.includes("is:snoozed")) {
@@ -340,6 +355,20 @@ function setupMock(opts?: {
             count: 5,
           },
           { value: "Infra", label: "Infra", id: "fld_infra", count: 2 },
+        ],
+        project: [
+          {
+            value: "open-artifacts",
+            label: "open-artifacts",
+            id: "github.com/open-artifacts-ai/open-artifacts",
+            count: 4,
+          },
+          {
+            value: "billing",
+            label: "billing",
+            id: "github.com/acme/billing",
+            count: 1,
+          },
         ],
       };
       const filtered = catalog[kind].filter(
@@ -411,10 +440,13 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     const { searchCalls } = setupMock({ searchV2: true });
     const router = mount("/inbox?scope=bogus&group=invalid&page=-3");
     await screen.findByRole("combobox", { name: "Search inbox query" });
-    await waitFor(() => expect(searchCalls.length).toBeGreaterThan(0));
-    expect(searchCalls[0]?.searchParams.get("scope")).toBe("needs_you");
-    expect(searchCalls[0]?.searchParams.get("group")).toBe("date");
-    expect(searchCalls[0]?.searchParams.get("page")).toBe("1");
+    // Preset counts use limit=1.
+    const listCalls = () =>
+      searchCalls.filter((u) => u.searchParams.get("limit") !== "1");
+    await waitFor(() => expect(listCalls().length).toBeGreaterThan(0));
+    expect(listCalls()[0]?.searchParams.get("scope")).toBe("needs_you");
+    expect(listCalls()[0]?.searchParams.get("group")).toBe("date");
+    expect(listCalls()[0]?.searchParams.get("page")).toBe("1");
 
     // Click a built-in preset -> updates URL & highlights active preset.
     const presetStrip = screen.getByRole("group", { name: "Quick presets" });
@@ -516,6 +548,53 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     );
   });
 
+  it("project: autocomplete (and its aliases and negation) shows server facets and inserts the token (#4593)", async () => {
+    const { facetCalls } = setupMock({ searchV2: true });
+    const router = mount("/inbox");
+    const input = await screen.findByRole("combobox", {
+      name: "Search inbox query",
+    });
+    fireEvent.focus(input);
+    const listbox = await screen.findByRole("listbox", {
+      name: "Search qualifier suggestions",
+    });
+
+    // Facets and URL navigation debounce independently. A visible suggestion
+    // can still precede the previous input's navigation on a busy runner.
+    async function typePrefix(value: string, suggestion: string) {
+      fireEvent.change(input, { target: { value } });
+      await waitFor(() => {
+        expect(router.state.status).toBe("idle");
+        expect(
+          new URLSearchParams(router.state.location.searchStr).get("q"),
+        ).toBe(value);
+        expect(
+          within(listbox).getByRole("option", { selected: true }),
+        ).toHaveTextContent(suggestion);
+      });
+    }
+
+    await typePrefix("project:open", "project:open-artifacts");
+    expect(within(listbox).getByText("4 items")).toBeInTheDocument();
+    expect(within(listbox).queryByText("project:billing")).toBeNull();
+    expect(
+      facetCalls.some(
+        (u) =>
+          u.searchParams.get("kind") === "project" &&
+          u.searchParams.get("q") === "open",
+      ),
+    ).toBe(true);
+
+    await typePrefix("-repo:bill", "-project:billing");
+    await typePrefix("ns:open", "project:open-artifacts");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toContain(
+        "project%3Aopen-artifacts",
+      ),
+    );
+  });
+
   it("toggles Group by Page: singletons render flat, multi-item groups collapse by default, and Q4 away drawer stays active", async () => {
     const liveAsk1b: InboxSearchItem = {
       ...LIVE_ASK_1,
@@ -551,7 +630,8 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     );
     expect(pageGroupBtn).toHaveAttribute("aria-pressed", "true");
 
-    // Multi-item live page group is collapsed by default with count badge, Open page, Snooze all & Done all.
+    // Multi-item live page group is collapsed by default with count badge, Open page and Snooze all.
+    // Ask-only group: Done all is hidden (#4433 hide_done_show_withdraw).
     const relSection = await screen.findByRole("region", {
       name: "Release Checklist v0.42",
     });
@@ -560,8 +640,8 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       within(relSection).getByRole("link", { name: "Open page" }),
     ).toHaveAttribute("href", "/a/a_rel");
     expect(
-      within(relSection).getByRole("button", { name: /Done all/i }),
-    ).toBeInTheDocument();
+      within(relSection).queryByRole("button", { name: /Done all/i }),
+    ).toBeNull();
     expect(
       within(relSection).getByRole("button", { name: /Snooze all/i }),
     ).toBeInTheDocument();
@@ -745,6 +825,122 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     );
   });
 
+  it("withdraws empty feedback immediately through the debounce and pending request", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { searchCalls } = setupMock({
+      onSearch: async (url) => {
+        if (url.searchParams.get("q") === "other") await pending;
+        return HttpResponse.json(makeSearchResponse(url, []));
+      },
+    });
+    mount("/inbox?q=nonexistent");
+    await screen.findByRole("heading", {
+      name: 'No inbox items match "nonexistent"',
+    });
+    const requested = () =>
+      searchCalls.some(
+        (url) =>
+          url.searchParams.get("q") === "other" &&
+          url.searchParams.get("limit") !== "1",
+      );
+    const expectPending = () => {
+      expect(document.querySelector("[data-inbox-empty]")).toBeNull();
+      expect(document.querySelector("[data-inbox-stream]")).toHaveAttribute(
+        "aria-busy",
+        "true",
+      );
+      expect(
+        document.querySelector("[data-inbox-search-spinner]"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Searching inbox...")).toBeVisible();
+    };
+    try {
+      fireEvent.change(
+        screen.getByRole("combobox", { name: "Search inbox query" }),
+        { target: { value: "other" } },
+      );
+      expect(requested()).toBe(false);
+      expectPending();
+      await waitFor(() => expect(requested()).toBe(true));
+      expectPending();
+    } finally {
+      release();
+    }
+    await screen.findByRole("heading", {
+      name: 'No inbox items match "other"',
+    });
+    expect(document.querySelector("[data-inbox-loading]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await screen.findByRole("heading", { name: "Nothing is waiting on you." });
+    expect(document.querySelector("[data-inbox-empty]")).toHaveTextContent(
+      /^Nothing is waiting on you\.$/,
+    );
+    expect(screen.getByRole("tab", { name: /Updates/ })).toHaveTextContent("2");
+    expect(document.querySelector("[data-inbox-stream]")).not.toHaveAttribute(
+      "aria-busy",
+    );
+  });
+
+  it("hides settled empty feedback while the same query refetches", async () => {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let refreshing = false;
+    setupMock({
+      onSearch: async (url) => {
+        if (refreshing) await pending;
+        return HttpResponse.json(
+          makeSearchResponse(url, refreshing ? [LIVE_ASK_1] : []),
+        );
+      },
+    });
+    mount("/inbox");
+    await screen.findByText("Nothing is waiting on you.");
+    refreshing = true;
+    try {
+      void lastClient.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
+      await screen.findByText("Searching inbox...");
+      expect(document.querySelector("[data-inbox-empty]")).toBeNull();
+    } finally {
+      release();
+    }
+    await screen.findByRole("link", { name: /Approve production deploy/ });
+  });
+
+  it("switches tabs through skeleton rows without borrowing results or empty feedback", async () => {
+    let pending = Promise.resolve();
+    setupMock({
+      onSearch: async (url) => {
+        const scope = url.searchParams.get("scope") ?? "needs_you";
+        if (url.searchParams.get("limit") !== "1") await pending;
+        return HttpResponse.json(
+          makeSearchResponse(url, scope === "needs_you" ? [LIVE_ASK_1] : []),
+        );
+      },
+    });
+    mount("/inbox");
+    await screen.findByRole("link", { name: /Approve production deploy/ });
+    let release = () => {};
+    pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      fireEvent.click(screen.getByRole("tab", { name: /Updates/ }));
+      await screen.findByText("Loading inbox...");
+      expect(document.querySelectorAll(".oa-ib-skel-row")).toHaveLength(5);
+      expect(
+        document.querySelector("[data-inbox-search-row], [data-inbox-empty]"),
+      ).toBeNull();
+    } finally {
+      release();
+    }
+    await screen.findByRole("heading", { name: "You’re all caught up." });
+  });
+
   it("renders zero-search-matches with Clear filters and API error state with Try again", async () => {
     setupMock({ searchV2: true });
     const router = mount("/inbox?q=nonexistent");
@@ -769,7 +965,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
         return HttpResponse.json(makeSearchResponse(url, [LIVE_ASK_1]));
       },
     });
-    mount("/inbox?scope=decisions");
+    mount("/inbox?scope=updates");
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Couldn't load Inbox.");
     fail = false;
@@ -1090,14 +1286,87 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       presetStrip.querySelector('[data-inbox-preset-count="approvals"]'),
     ).toHaveTextContent("1");
     expect(
-      presetStrip.querySelector('[data-inbox-preset-count="mentions"]'),
-    ).toHaveTextContent("1");
+      presetStrip.querySelector('[data-inbox-preset="mentions"]'),
+    ).toBeNull();
     expect(
       presetStrip.querySelector('[data-inbox-preset-count="snoozed"]'),
     ).toHaveTextContent("1");
     expect(
       presetStrip.querySelector('[data-inbox-preset-count="live-agents"]'),
     ).toHaveTextContent("2");
+  });
+
+  it.each(["mention", "reply"])(
+    "routes typed type:%s from Needs you to Updates with the other search terms intact",
+    async (kind) => {
+      const { searchCalls } = setupMock();
+      const router = mount("/inbox");
+      const input = await screen.findByRole("combobox", {
+        name: "Search inbox query",
+      });
+      const q = `from:Sam stage type:${kind}`;
+      fireEvent.change(input, { target: { value: q } });
+      if (kind === "reply") fireEvent.keyDown(input, { key: "Enter" });
+      const result =
+        kind === "mention" ? MENTION_ITEM.text : "Design published v2 mockups";
+      expect(await screen.findByText(result)).toBeVisible();
+      expect(screen.getByRole("tab", { name: /Updates/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(router.state.location.searchStr).toContain("scope=updates");
+      const queries = searchCalls.filter((u) =>
+        u.searchParams.get("q")?.includes("stage"),
+      );
+      expect(queries.length).toBeGreaterThan(0);
+      for (const url of queries) {
+        expect(url.searchParams.get("scope")).toBe("updates");
+        expect(
+          parseInboxQuery(url.searchParams.get("q") ?? "").filters,
+        ).toEqual(parseInboxQuery(q).filters);
+      }
+    },
+  );
+
+  it("keeps the active scope for excluded or quoted qualifiers and cross-inbox searches", () => {
+    expect(scopeForQuery("needs_you", "-type:mention -type:reply")).toBe(
+      "needs_you",
+    );
+    expect(scopeForQuery("needs_you", '"type:mention"')).toBe("needs_you");
+    expect(scopeForQuery("all", "type:reply")).toBe("all");
+  });
+
+  it("offers Mentions only in Updates and filters without changing the gold count", async () => {
+    const { searchCalls } = setupMock();
+    mount("/inbox");
+    const strip = await screen.findByRole("group", { name: "Quick presets" });
+    expect(within(strip).queryByText("Mentions")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: /Updates/ }));
+    const mention = await within(strip).findByRole("button", {
+      name: "Mentions",
+    });
+    expect(
+      within(strip)
+        .getAllByRole("button")
+        .map((b) => b.textContent),
+    ).toEqual(["Unread", "Mentions", "Replies"]);
+    fireEvent.click(mention);
+    expect(await screen.findByText(MENTION_ITEM.text)).toBeVisible();
+    expect(
+      searchCalls.some(
+        (u) =>
+          u.searchParams.get("scope") === "updates" &&
+          u.searchParams.get("q") === "type:mention",
+      ),
+    ).toBe(true);
+    expect(mention).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("tab", { name: /Needs you/ })).toHaveTextContent(
+      "4",
+    );
+    expect(document.querySelector("[data-inbox-row-snooze]")).toBeNull();
+    fireEvent.click(mention);
+    await screen.findByText("Design published v2 mockups");
+    expect(mention).toHaveAttribute("aria-pressed", "false");
   });
 
   it("applyOnlyLiveQuery strips only agent state tokens while preserving harness qualifiers", () => {
@@ -1267,7 +1536,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     });
   });
 
-  it("clamps ?page=2 back to page 1 when total is 0 and keeps Previous disabled", async () => {
+  it("clamps ?page=2 back to page 1 when total is 0 and replaces pagination with the settled summary", async () => {
     setupMock({
       searchV2: true,
       onSearch: (url) => {
@@ -1288,15 +1557,12 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       expect(router.state.location.searchStr).not.toContain("page=2"),
     );
     await screen.findByText(/No inbox items match/);
-    expect(document.querySelector("[data-inbox-page-label]")).toHaveTextContent(
-      "0 of 0",
-    );
-    expect(
-      screen.getByRole("button", { name: "Previous page" }),
-    ).toBeDisabled();
+    expect(screen.getByText("0 results")).toBeVisible();
+    expect(screen.getByText("Settled")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Previous page" })).toBeNull();
   });
 
-  it("uses flat single-column v3 layout: no nested rail, no duplicate Decisions tab, contextual Save filter, and ? shortcuts popover", async () => {
+  it("uses flat single-column v3 layout: no nested rail, two tabs, contextual Save filter, and ? shortcuts popover", async () => {
     setupMock({ searchV2: true });
     mount("/inbox");
 
@@ -1314,17 +1580,12 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     expect(document.querySelector(".oa-ib-frame")).toBeNull();
     expect(document.querySelector(".oa-ib-shortcuts-hint")).toBeNull();
 
-    // Native TabStrip has only Needs you & Updates (no duplicate Decisions tab inside Inbox).
     const tablist = screen.getByRole("tablist", { name: "Inbox views" });
     const tabs = within(tablist).getAllByRole("tab");
     expect(tabs.map((t) => t.getAttribute("data-inbox-view"))).toEqual([
       "needs_you",
       "updates",
     ]);
-    expect(
-      within(tablist).queryByRole("tab", { name: /Decisions/i }),
-    ).toBeNull();
-
     // Contextual Save filter button is hidden on empty query, visible when query is active.
     expect(document.querySelector("[data-inbox-save-query]")).toBeNull();
     fireEvent.change(input, { target: { value: "agent:live" } });
@@ -1378,53 +1639,39 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     setupMock({ searchV2: true });
     const router = mount("/inbox");
     await screen.findByRole("combobox", { name: "Search inbox query" });
-    const tablist = screen.getByRole("tablist", { name: "Inbox views" });
-    const needsYouTab = within(tablist).getByRole("tab", {
-      name: /Needs you/,
-    });
-    const updatesTab = within(tablist).getByRole("tab", { name: /Updates/ });
+    const tab = (name: RegExp) =>
+      within(screen.getByRole("tablist", { name: "Inbox views" })).getByRole(
+        "tab",
+        { name },
+      );
 
-    // Initial roving tabIndex: active tab is 0, inactive tab is -1.
-    expect(needsYouTab).toHaveAttribute("aria-selected", "true");
-    expect(needsYouTab).toHaveAttribute("tabindex", "0");
-    expect(updatesTab).toHaveAttribute("aria-selected", "false");
-    expect(updatesTab).toHaveAttribute("tabindex", "-1");
+    // Initial roving tabIndex: active tab is 0, inactive tabs are -1.
+    expect(tab(/Needs you/)).toHaveAttribute("aria-selected", "true");
+    expect(tab(/Needs you/)).toHaveAttribute("tabindex", "0");
+    expect(tab(/Updates/)).toHaveAttribute("tabindex", "-1");
 
     // ArrowRight moves to Updates, focuses it, and updates roving tabIndex + URL.
-    needsYouTab.focus();
-    fireEvent.keyDown(needsYouTab, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(updatesTab);
+    tab(/Needs you/).focus();
+    fireEvent.keyDown(tab(/Needs you/), { key: "ArrowRight" });
+    expect(document.activeElement).toBe(tab(/Updates/));
     await waitFor(() =>
       expect(router.state.location.searchStr).toBe("?scope=updates"),
     );
-    expect(updatesTab).toHaveAttribute("aria-selected", "true");
-    expect(updatesTab).toHaveAttribute("tabindex", "0");
-    expect(needsYouTab).toHaveAttribute("aria-selected", "false");
-    expect(needsYouTab).toHaveAttribute("tabindex", "-1");
+    expect(tab(/Updates/)).toHaveAttribute("aria-selected", "true");
+    expect(tab(/Updates/)).toHaveAttribute("tabindex", "0");
+    expect(tab(/Needs you/)).toHaveAttribute("tabindex", "-1");
 
-    // ArrowRight wraps back to Needs you.
-    fireEvent.keyDown(updatesTab, { key: "ArrowRight" });
-    expect(document.activeElement).toBe(needsYouTab);
-    await waitFor(() => expect(router.state.location.searchStr).toBe(""));
-    expect(needsYouTab).toHaveAttribute("tabindex", "0");
-    expect(updatesTab).toHaveAttribute("tabindex", "-1");
-
-    // ArrowLeft wraps to Updates, Home jumps to Needs you, End jumps to Updates.
-    fireEvent.keyDown(needsYouTab, { key: "ArrowLeft" });
-    expect(document.activeElement).toBe(updatesTab);
-    await waitFor(() =>
-      expect(router.state.location.searchStr).toBe("?scope=updates"),
-    );
-
-    fireEvent.keyDown(updatesTab, { key: "Home" });
-    expect(document.activeElement).toBe(needsYouTab);
-    await waitFor(() => expect(router.state.location.searchStr).toBe(""));
-
-    fireEvent.keyDown(needsYouTab, { key: "End" });
-    expect(document.activeElement).toBe(updatesTab);
-    await waitFor(() =>
-      expect(router.state.location.searchStr).toBe("?scope=updates"),
-    );
+    for (const [key, from, to, search] of [
+      ["ArrowRight", /Updates/, /Needs you/, ""],
+      ["ArrowLeft", /Needs you/, /Updates/, "?scope=updates"],
+      ["Home", /Updates/, /Needs you/, ""],
+      ["End", /Needs you/, /Updates/, "?scope=updates"],
+    ] as const) {
+      fireEvent.keyDown(tab(from), { key });
+      await waitFor(() => expect(router.state.location.searchStr).toBe(search));
+      expect(tab(to)).toHaveFocus();
+      expect(tab(to)).toHaveAttribute("aria-selected", "true");
+    }
   });
 
   it("does not clear the active query when pressing Home on already-selected Needs you or End on already-selected Updates", async () => {
@@ -1453,35 +1700,20 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       ),
     ).not.toBeNull();
 
-    // Switching to Updates via End DOES switch tab and clear query.
-    fireEvent.keyDown(needsYouTab, { key: "End" });
+    // Switching to Updates via ArrowRight DOES switch tab and clear query.
+    fireEvent.keyDown(needsYouTab, { key: "ArrowRight" });
     expect(document.activeElement).toBe(updatesTab);
     await waitFor(() =>
       expect(router.state.location.searchStr).toBe("?scope=updates"),
     );
 
-    // Navigate to Updates with an active query, then press End on already-selected Updates -> query stays intact.
     await router.navigate({
       to: "/inbox",
-      search: { scope: "updates", q: "from:Design" } as never,
+      search: { scope: "updates", q: "is:unread" } as never,
     });
-    await waitFor(() =>
-      expect(
-        document.querySelector(
-          '.oa-ib-filter-bar [data-inbox-token="from:Design"]',
-        ),
-      ).not.toBeNull(),
-    );
-    updatesTab.focus();
     fireEvent.keyDown(updatesTab, { key: "End" });
-    expect(document.activeElement).toBe(updatesTab);
-    expect(router.state.location.searchStr).toContain("scope=updates");
-    expect(router.state.location.searchStr).toContain("from%3ADesign");
-    expect(
-      document.querySelector(
-        '.oa-ib-filter-bar [data-inbox-token="from:Design"]',
-      ),
-    ).not.toBeNull();
+    expect(updatesTab).toHaveFocus();
+    expect(router.state.location.searchStr).toContain("is%3Aunread");
   });
 
   it("commits valid typed qualifier tokens into inside-bar chips on blur while keeping invalid qualifiers as raw text", async () => {
@@ -1666,4 +1898,167 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       "Manager for Leo (Antigravity) · 8 h ago · collapsed",
     );
   });
+});
+
+describe("#4515 compact Inbox header on phones", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const stubPhone = (phone: boolean) =>
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) =>
+        ({
+          matches: phone && query === "(max-width: 640px)",
+          media: query,
+          onchange: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => false,
+        }) as MediaQueryList,
+    );
+
+  it("puts Saved filters in the title row on phones, with short sort text and a full accessible name", async () => {
+    stubPhone(true);
+    setupMock({ searchV2: true });
+    mount("/inbox");
+    await screen.findByRole("combobox", { name: "Search inbox query" });
+
+    const saved = screen.getByRole("button", { name: /Saved filters/ });
+    expect(saved.closest(".oa-ib-head")).not.toBeNull();
+    expect(saved.closest(".oa-ib-tabbar")).toBeNull();
+    expect(
+      document.querySelectorAll("[data-inbox-saved-trigger]"),
+    ).toHaveLength(1);
+
+    const sort = screen.getByRole("button", { name: "Sort: Newest first" });
+    expect(sort.querySelector(".oa-ib-mob-only")?.textContent).toBe("Newest");
+    expect(sort.querySelector(".oa-ib-mob-hide")?.textContent?.trim()).toBe(
+      "Sort: Newest first",
+    );
+    const date = document.querySelector('[data-inbox-group="date"]');
+    expect(date?.querySelector(".oa-ib-mob-hide")?.textContent).toBe("Group: ");
+  });
+
+  it("keeps Saved filters at the right of the tab bar on desktop", async () => {
+    stubPhone(false);
+    setupMock({ searchV2: true });
+    mount("/inbox");
+    await screen.findByRole("combobox", { name: "Search inbox query" });
+
+    const saved = screen.getByRole("button", { name: /Saved filters/ });
+    expect(saved.closest(".oa-ib-tabbar")).not.toBeNull();
+    expect(saved.closest(".oa-ib-head")).toBeNull();
+    expect(
+      document.querySelector("[data-inbox-shortcuts-trigger]"),
+    ).not.toBeNull();
+  });
+});
+
+it("keeps snoozed rows out of All while its search is pending", async () => {
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  setupMock({
+    onSearch: async (url) => {
+      const q = url.searchParams.get("q");
+      if (!q) await pending;
+      const items =
+        q === "is:snoozed"
+          ? [{ ...LIVE_ASK_1, snoozed: true }]
+          : [MENTION_ITEM];
+      return HttpResponse.json(makeSearchResponse(url, items));
+    },
+  });
+  mount("/inbox?q=is%3Asnoozed");
+  const row = await screen.findByRole("link", {
+    name: /Approve production deploy/,
+  });
+  const all = screen.getByRole("button", { name: /^All\d*$/ });
+  try {
+    fireEvent.click(all);
+    await waitFor(() => expect(all).toHaveAttribute("aria-pressed", "true"));
+    expect(row).not.toBeInTheDocument();
+  } finally {
+    release();
+  }
+});
+
+it("removes a viewed thread once across Updates, filters and the bell and rolls back only the failed view", async () => {
+  const items: InboxSearchItem[] = [
+    MENTION_ITEM,
+    { ...MENTION_ITEM, id: "reply", kind: "reply" },
+    {
+      ...MENTION_ITEM,
+      id: "other",
+      kind: "comment",
+      href: "/a/a_edit?thread=other",
+    },
+    { ...MENTION_ITEM, id: "share", kind: "share", href: "/a/a_edit" },
+  ];
+  const counts = { needsYou: 3, unreadUpdates: 4, openDecisions: 2 };
+  lastClient.setQueryData(qk.me, { ...fixtures.me, inbox: counts });
+  const key = (q: string) => [...inboxSearchKeys.lists(), q];
+  const bell = [...inboxKey, "unread"];
+  lastClient.setQueryData(bell, {
+    pages: [{ ...LEGACY_INBOX, counts, updates: items }],
+    pageParams: [null],
+  });
+  for (const q of ["", "is:unread", "type:mention", "type:reply"]) {
+    const rows = q.startsWith("type:")
+      ? items.filter((i) => q.endsWith(i.kind))
+      : items;
+    lastClient.setQueryData(
+      key(q),
+      makeSearchResponse(
+        new URL(`https://test.invalid/?scope=updates&group=page&q=${q}`),
+        rows,
+      ),
+    );
+  }
+  const resultFor = (q = "") =>
+    lastClient.getQueryData<InboxSearchResponse>(key(q));
+  const unread = () =>
+    lastClient
+      .getQueryData<{ pages: Inbox[] }>(bell)
+      ?.pages[0]?.updates.map((i) => i.id);
+  const me = () => lastClient.getQueryData<typeof fixtures.me>(qk.me)?.inbox;
+  let release: () => void = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.post(`*${R.meInboxRead}`, async ({ request }) => {
+      if ("threadId" in ((await request.json()) as object)) {
+        await pending;
+        return HttpResponse.json({ error: "failed" }, { status: 500 });
+      }
+      return HttpResponse.json({ read: 1 });
+    }),
+  );
+  const { result } = renderHook(() => useMarkArtifactUpdatesRead(), {
+    wrapper,
+  });
+  act(() =>
+    result.current.mutate({ artifactId: "a_edit", threadId: "t_edit" }),
+  );
+  await waitFor(() => expect(unread()).toEqual(["other", "share"]));
+  expect(me()).toEqual({ ...counts, unreadUpdates: 2 });
+  expect(resultFor()?.items.map((i) => i.id)).toEqual(["other", "share"]);
+  expect(resultFor("is:unread")?.groups?.[0]?.count).toBe(2);
+  expect(resultFor("type:mention")?.total).toBe(0);
+  expect(resultFor("type:reply")?.total).toBe(0);
+  await act(async () => {
+    await result.current.mutateAsync({ artifactId: "a_edit" });
+  });
+  expect(me()?.unreadUpdates).toBe(1);
+  release();
+  await waitFor(() => expect(unread()).toEqual(["m_1", "reply", "other"]));
+  expect(me()).toEqual({ ...counts, unreadUpdates: 3 });
+  expect(resultFor("is:unread")?.total).toBe(3);
+  expect(resultFor("type:mention")?.items).toEqual([MENTION_ITEM]);
+  expect(resultFor("type:reply")?.total).toBe(1);
 });

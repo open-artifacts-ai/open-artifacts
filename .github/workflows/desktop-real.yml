@@ -1,0 +1,82 @@
+name: Desktop Real Workspace
+
+# The dev Electron app against the real server, the built dashboard and a
+# separate content origin (#4270 P02). The stand-in suite is desktop.yml's.
+on:
+  pull_request:
+    paths:
+      - "tests/desktop-real/**"
+      - "apps/desktop/**"
+      - "packages/desktop-core/**"
+      - "packages/local-sync/**"
+      # What the walk borrows from the dashboard's real suite.
+      - "apps/dashboard/e2e/real/fixtures.ts"
+      - "apps/dashboard/e2e/real/mcp-client.ts"
+      - "apps/dashboard/e2e/real/pdf.ts"
+      - "apps/dashboard/e2e/real/fixtures/slides-demo/**"
+      - ".github/workflows/desktop-real.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-real-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop-real-macos:
+    name: Desktop macOS (real workspace matrix)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build desktop & workspace dependencies
+        run: pnpm --filter @oa/desktop... run build
+
+      - name: Stage bundled oa-bus runtime
+        run: pnpm --filter @oa/desktop run stage:bus
+
+      - name: Ensure verified Electron binary
+        run: pnpm --filter @oa/desktop run ensure:electron
+
+      - name: Install Chromium for the signed-in browser comparison
+        run: pnpm --filter @oa/desktop-real exec playwright install --only-shell chromium
+
+      # Global setup builds the server and the dashboard, then boots them.
+      - name: Walk the real workspace in the app (surface matrix)
+        run: pnpm --filter @oa/desktop-real run test:e2e:real
+
+      - name: Matrix in the job summary
+        if: always()
+        run: |
+          matrix=tests/desktop-real/test-results/real-matrix/matrix.md
+          if [ -f "$matrix" ]; then
+            cat "$matrix" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No matrix was written: the walk stopped before its first cell." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload matrix and shots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-real-matrix
+          path: tests/desktop-real/test-results/real-matrix
+          if-no-files-found: warn

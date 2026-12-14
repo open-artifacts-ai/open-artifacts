@@ -9,20 +9,92 @@ import { IdSchema } from "./schemas.js";
 
 // ------------------------------------------------------------- project key
 
+/**
+ * The one source of every memory size cap (Leo's 2026-12-11 directive: a
+ * 100,000-character always-on budget, about 25,000 tokens at 4 characters
+ * per token). Every limit
+ * shown, checked or stored (UI meters, ask cards, tool errors, the D1
+ * `memory_scope_cap` CHECK) derives from these values.
+ */
 export const MEMORY_LIMITS = {
-  /** Characters (not bytes) of the always-on block. */
-  alwaysOnChars: 1500,
-  /** UTF-8 bytes of one item. */
-  itemBytes: 4096,
-  /** UTF-8 bytes of all items in one project. */
-  projectBytes: 25600,
-  /** UTF-8 bytes of all global items. */
-  globalBytes: 25600,
+  /** Characters (not bytes) of the always-on block: 100,000 (~25,000 tokens). */
+  alwaysOnChars: 100_000,
+  /** UTF-8 bytes of one item (16 KB). */
+  itemBytes: 16_384,
+  /** UTF-8 bytes of all items in one project (256 KB). */
+  projectBytes: 262_144,
+  /** UTF-8 bytes of all global items (256 KB). */
+  globalBytes: 262_144,
   /** Maximum items in one memory scope (global or one project; Leo's Dec 5 pick). */
   scopeItems: 100,
   titleMax: 80,
   summaryMax: 200,
 } as const;
+
+// ----------------------------------------- configurable always-on limit (#4336)
+
+/**
+ * The typed `int` Quonfig config holding the hosted install's Always-on
+ * default and ceiling (#4336, Layer 1). Absent (self-hosted, offline) or
+ * malformed, the compiled `MEMORY_LIMITS.alwaysOnChars` applies.
+ */
+export const MEMORY_ALWAYS_ON_LIMIT_CONFIG = "memory.always_on_max_chars";
+
+/** The D1 `settings` key of a workspace's Always-on limit override (#4336, Layer 2). */
+export const MEMORY_ALWAYS_ON_LIMIT_SETTING = "memory_always_on_limit";
+
+/**
+ * Safe bounds for the Always-on limit (#4336). `min` is the lowest a
+ * workspace may set; `hardMax` caps any install ceiling, so a bad Quonfig
+ * value can never make session instructions unbounded (the global memory
+ * scope holds 256 KB, so more could never load anyway).
+ */
+export const MEMORY_ALWAYS_ON_LIMIT_BOUNDS = {
+  min: 1_500,
+  hardMax: 200_000,
+} as const;
+
+/** The quick presets Settings > Experimental offers (DoR SWC3gmnPxYQoaqVe). */
+export const MEMORY_ALWAYS_ON_LIMIT_PRESETS = [
+  1_500, 10_000, 50_000, 100_000,
+] as const;
+
+/** Approximate tokens for a char count (4 characters per token). */
+export const approxTokens = (chars: number): number => Math.round(chars / 4);
+
+/**
+ * The install ceiling from a raw Quonfig value: a finite integer (a number,
+ * or an int64 sent as a decimal string) clamped into
+ * `[min, hardMax]`; anything else falls back to the compiled default.
+ */
+export function clampAlwaysOnCeiling(raw: unknown): number {
+  const n =
+    typeof raw === "number"
+      ? raw
+      : typeof raw === "string" && /^-?\d+$/.test(raw.trim())
+        ? Number(raw.trim())
+        : Number.NaN;
+  if (!Number.isSafeInteger(n)) return MEMORY_LIMITS.alwaysOnChars;
+  return Math.min(
+    MEMORY_ALWAYS_ON_LIMIT_BOUNDS.hardMax,
+    Math.max(MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min, n),
+  );
+}
+
+/**
+ * The limit a workspace runs at: its override clamped into
+ * `[min, ceiling]`, or the ceiling when it has none.
+ */
+export function effectiveAlwaysOnLimit(
+  ceiling: number,
+  override: number | null,
+): number {
+  if (override === null) return ceiling;
+  return Math.min(
+    ceiling,
+    Math.max(MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min, override),
+  );
+}
 
 /** Extracts the normalized pathname of an OAuth resource URI or path. */
 function resourcePath(raw: string): string {
@@ -252,7 +324,7 @@ export const SaveMemoryInputSchema = z
       .refine((s) => !/[\r\n]/.test(s), "one line"),
     /** Bytes are checked by checkMemoryCaps (too_large), not by zod. */
     body: z.string(),
-    /** Global only: true proposes an always-on confirm Ask card; false demotes to L1. */
+    /** True proposes an always-on confirm Ask card (Global: every session; a project: that project's sessions only); false demotes to L1. */
     alwaysOn: z.boolean().optional(),
     /** Optional provenance pointers to original artifacts, threads, decisions, or URLs. */
     sources: MemorySourcesSchema.optional(),
@@ -272,11 +344,8 @@ export const SaveMemoryInputSchema = z
   .refine((v) => (v.id === undefined) === (v.expectedVersion === undefined), {
     message: "expectedVersion goes with id",
     path: ["expectedVersion"],
-  })
-  .refine((v) => !(v.alwaysOn !== undefined && v.project !== undefined), {
-    message: "alwaysOn is only valid for global memory",
-    path: ["alwaysOn"],
   });
+// #4446: alwaysOn is valid with a project too; the rule then loads only in that project's sessions.
 export type SaveMemoryInput = z.infer<typeof SaveMemoryInputSchema>;
 
 export const MemorySearchInputSchema = z
@@ -288,6 +357,20 @@ export const MemorySearchInputSchema = z
   })
   .strict();
 export type MemorySearchInput = z.infer<typeof MemorySearchInputSchema>;
+
+/**
+ * The `/memory/mcp` connection reaches only the owner's private Memory folder,
+ * so its `memory_search` advertises only that scope (#4452). The server still
+ * refuses the others if a client sends them anyway.
+ */
+export const MemoryOnlySearchInputSchema = z
+  .object({
+    q: z.string().trim().min(1).max(500),
+    scopes: z.array(z.literal("memory")).min(1).max(1).optional(),
+    project: ProjectKeySchema.optional(),
+    limit: z.number().int().min(1).max(30).optional(),
+  })
+  .strict();
 
 export const MemoryReadInputSchema = z
   .object({
@@ -376,6 +459,26 @@ export interface MemoryCloseMatch {
   summary: string;
 }
 
+/** #4478: result of the row menu's Always-on toggle. */
+export const MemoryAlwaysOnToggleOutputSchema = z.object({
+  id: z.string(),
+  alwaysOn: z.boolean(),
+  /** Set when a confirmation card is open for this memory (the owner decides there). */
+  proposal: z
+    .object({
+      proposalId: z.string(),
+      status: z.literal("pending"),
+      artifactId: z.string(),
+      threadId: z.string(),
+      commentId: z.string(),
+      url: z.string(),
+    })
+    .optional(),
+});
+export type MemoryAlwaysOnToggleOutput = z.infer<
+  typeof MemoryAlwaysOnToggleOutputSchema
+>;
+
 /** Pending always-on confirmation Ask card reference returned by `save_memory`. */
 export interface MemoryAlwaysOnProposalRef {
   proposalId: string;
@@ -450,6 +553,11 @@ export interface MemorySearchHit {
 export interface MemorySearchOutput {
   query: string;
   hits: MemorySearchHit[];
+  /**
+   * "hybrid": meaning and keyword lists were fused. "keyword": keywords only,
+   * because recall by meaning is not set up, is paused, or failed for this call.
+   */
+  recall: "hybrid" | "keyword";
 }
 
 export interface MemoryReadComment {

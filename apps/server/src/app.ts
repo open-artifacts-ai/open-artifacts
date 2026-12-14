@@ -37,6 +37,7 @@ import {
 import { serveUpgrade, UPGRADE_PATH } from "./mcp/upgrade.js";
 import { type AppType, mountRoutes } from "./routes/index.js";
 import { publicHome, withInstanceMeta } from "./routes/shell.js";
+import { memberIndexKick } from "./services/member-index.js";
 import { recallMode } from "./services/user-word-recall.js";
 import { mountTestHooks, testHooksOn } from "./test-hooks/index.js";
 import { VERSION } from "./version.gen.js";
@@ -119,6 +120,8 @@ const SESSION_PATHS = [
   // #1346 the reach confirm page, the same.
   "/bus/reach/confirm",
   "/bus/reach/confirm/*",
+  // #3998 Slice 3b the stream key approval page, the same.
+  "/bus/stream-keys/approve/*",
   // #3997 Slice 2: slugged artifact URLs authorize before serving or 308.
   "/:atHandle{@[^/]+}/:slug",
 ] as const;
@@ -126,8 +129,7 @@ const SESSION_PATHS = [
 // PUT R.upload(id) is authorized by its signature: no session, no CSRF.
 const SIGNED_UPLOAD = /^\/api\/v1\/uploads\/[^/]+$/;
 // PUT R.commentPicture(id, pictureId) likewise (#2508): the reservation's signature.
-const SIGNED_PICTURE =
-  /^\/api\/v1\/artifacts\/[^/]+\/(?:chat\/)?pictures\/[^/]+$/;
+const SIGNED_PICTURE = /^\/api\/v1\/artifacts\/[^/]+\/pictures\/[^/]+$/;
 const isSignedUpload = (c: Context<AppEnv>) =>
   c.req.method === "PUT" &&
   (SIGNED_UPLOAD.test(c.req.path) || SIGNED_PICTURE.test(c.req.path));
@@ -154,6 +156,27 @@ function seatsReport(): MiddlewareHandler<AppEnv> {
       ctx = undefined;
     }
     reportSeatsAfter(c.env, ctx);
+  };
+}
+
+/**
+ * After a write under /api that answered below 400, drain the membership
+ * index outbox in waitUntil (hosted only; cloud #849 Slice 3). Fire and
+ * forget: it never throws and never changes the response.
+ */
+function memberIndexAfterWrite(): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    await next();
+    const m = c.req.method;
+    if (m === "GET" || m === "HEAD" || m === "OPTIONS") return;
+    if (c.res.status >= 400 || !c.req.path.startsWith("/api/")) return;
+    let ctx: Pick<ExecutionContext, "waitUntil"> | undefined;
+    try {
+      ctx = c.executionCtx;
+    } catch {
+      ctx = undefined;
+    }
+    memberIndexKick(c.env, ctx);
   };
 }
 
@@ -187,6 +210,7 @@ export function createApp(
   // Hosted billing (#2580): after any write that can move the member count
   // (and any sign-in), report it when it changed (billing/seats.ts).
   app.use(mw(seatsReport()));
+  app.use(mw(memberIndexAfterWrite()));
   app.use(mw(securityHeaders()));
   // Every route's access rule (auth/route-policy.ts), before any other
   // middleware or handler: an unlisted route is 404 before anything runs.

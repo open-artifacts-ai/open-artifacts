@@ -8,7 +8,7 @@ Go to {{instanceName}}:
 {{signInUrl}}
 <!--setup-->
 Option 1 (Recommended): Paste in Claude Desktop's </> Code mode
-Click </> at top-left of Claude Desktop (not Chat), pick any folder like Documents, and paste:
+Click </> at top-left (not Chat) and pick any folder like Documents, then paste:
 
 {{setupLine}}
 

@@ -9,11 +9,12 @@ import { QuitGuardDialog } from "../../src/renderer/components/QuitGuardDialog.t
 import { Titlebar } from "../../src/renderer/components/Titlebar.tsx";
 import { TrayPopover } from "../../src/renderer/components/TrayPopover.tsx";
 import { UpdatePopover } from "../../src/renderer/components/UpdatePopover.tsx";
+import { DesktopShell } from "../../src/renderer/DesktopShell.tsx";
 
 function makeTab(id: string, title: string, dirty = false): DesktopTabSummary {
   return {
     id,
-    url: `https://artifacts.leourbina.com/a/${id}`,
+    url: `https://artifacts.example.com/a/${id}`,
     title,
     zone: "server",
     pinned: false,
@@ -24,7 +25,7 @@ function makeTab(id: string, title: string, dirty = false): DesktopTabSummary {
 const SNAPSHOT_WITH_OVERFLOW: TabBarSnapshot = {
   homeTab: {
     id: "tab_home",
-    url: "https://artifacts.leourbina.com/",
+    url: "https://artifacts.example.com/",
     title: "Home",
     zone: "server",
     pinned: true,
@@ -47,6 +48,109 @@ const SNAPSHOT_WITH_OVERFLOW: TabBarSnapshot = {
 };
 
 describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5a, #6)", () => {
+  it("keeps a single workspace action and bus warning when titlebar priorities change", () => {
+    const props = {
+      screen: "connectors",
+      os: "mac",
+      theme: "light",
+      tabSnapshot: SNAPSHOT_WITH_OVERFLOW,
+      busState: "offline",
+    } as const;
+    const { rerender } = render(<DesktopShell {...props} />);
+    expect(
+      screen.getByRole("button", { name: "Back to workspace" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText("Helper offline").closest("header"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Reconnecting to your workspace/)).toBeVisible();
+    rerender(
+      <DesktopShell
+        {...props}
+        updateState={{ status: "ready", version: "1.2.3", releaseNotes: [] }}
+      />,
+    );
+    expect(screen.getByText(/Update ready/)).toBeVisible();
+    expect(
+      screen.getByText("Helper offline").closest("section"),
+    ).toBeInTheDocument();
+    rerender(
+      <DesktopShell {...props} busState="error" folderStatuses={["paused"]} />,
+    );
+    expect(screen.getByText("1 paused")).toBeVisible();
+    expect(screen.getByText("Helper offline")).toBeVisible();
+    expect(screen.getByText(/Check this computer/)).toBeVisible();
+  });
+  it.each([
+    [5, 5, 0],
+    [6, 6, 1],
+    [8, 8, 3],
+  ])(
+    "counts hidden tabs at both widths with %i artifact tabs",
+    (total, compact, desktop) => {
+      const snapshot = {
+        ...SNAPSHOT_WITH_OVERFLOW,
+        overflowTabs: SNAPSHOT_WITH_OVERFLOW.overflowTabs.slice(0, total - 5),
+      };
+      for (const activeTabId of [snapshot.homeTab.id, `t${total}`]) {
+        const { container, unmount } = render(
+          <Titlebar
+            os="mac"
+            snapshot={{ ...snapshot, activeTabId }}
+            offline={false}
+            onActivateTab={vi.fn()}
+            onCloseTab={vi.fn()}
+          />,
+        );
+        expect(container.querySelector(".oa-more-compact")).toHaveTextContent(
+          `+${compact} ▾`,
+        );
+        const wide = container.querySelector(".oa-more-desktop");
+        if (desktop) expect(wide).toHaveTextContent(`+${desktop} ▾`);
+        else expect(wide).toBeNull();
+        unmount();
+      }
+    },
+  );
+
+  it("summarizes all folders, prioritizes errors and restores Synced on recovery", () => {
+    const props = {
+      os: "mac",
+      snapshot: SNAPSHOT_WITH_OVERFLOW,
+      offline: false,
+      onActivateTab: vi.fn(),
+      onCloseTab: vi.fn(),
+    } as const;
+    const { rerender } = render(
+      <Titlebar {...props} folderStatuses={["synced", "paused"]} />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("1 synced · 1 paused");
+    expect(screen.queryByText("Synced")).toBeNull();
+    rerender(
+      <Titlebar
+        {...props}
+        folderStatuses={[
+          "synced",
+          "synced",
+          "synced",
+          "synced",
+          "paused",
+          "error",
+        ]}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "4 synced · 1 paused · 1 error",
+    );
+    expect(screen.getByRole("status")).toHaveClass("err");
+    rerender(<Titlebar {...props} folderStatuses={["error", "error"]} />);
+    expect(screen.getByRole("status")).toHaveTextContent("2 errors");
+    rerender(<Titlebar {...props} folderStatuses={["error"]} offline />);
+    expect(screen.getByText("Offline")).toBeVisible();
+    rerender(<Titlebar {...props} folderStatuses={["synced"]} />);
+    expect(screen.getByText("Synced")).toBeVisible();
+  });
+
   it("renders pinned Home tab, <=5 visible tabs, +3 overflow popover, offline pill, and update pill", () => {
     const onActivateTab = vi.fn();
     const onCloseTab = vi.fn();
@@ -71,8 +175,12 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
 
     expect(screen.getByRole("button", { name: /Home/ })).toBeInTheDocument();
     expect(screen.getByText("Q4 Board Memo")).toBeInTheDocument();
-    expect(screen.getByText("+3 ▾")).toBeInTheDocument();
-    expect(screen.getByText("+8 ▾")).toBeInTheDocument();
+    expect(
+      screen.getByText("+3 ▾", { selector: ".oa-more-desktop" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("+8 ▾", { selector: ".oa-more-compact" }),
+    ).toBeInTheDocument();
     expect(screen.getByText("Update ready · v1.4.2")).toBeInTheDocument();
 
     // Windows caption controls are disabled when no host callbacks are wired.
@@ -292,14 +400,14 @@ describe("QuickOpenModal, QuitGuardDialog & TrayPopover (DoR v6 #4 + Companion D
       />,
     );
 
-    expect(screen.getByText("2 items need your decision")).toBeInTheDocument();
+    expect(screen.getByText("2 items need your answer")).toBeInTheDocument();
     expect(screen.getByText("Open Workspace")).toBeInTheDocument();
     expect(screen.getByText("⌘K")).toBeInTheDocument();
     expect(screen.getByText("⌘Q")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText("2 items need your decision"));
+    fireEvent.click(screen.getByText("2 items need your answer"));
     expect(onAction).toHaveBeenCalledWith("needs-decision");
     fireEvent.click(screen.getByText("Pause sync"));
-    expect(onAction).toHaveBeenCalledWith("toggle-pause");
+    expect(onAction).toHaveBeenCalledWith("pause:f1");
   });
 });

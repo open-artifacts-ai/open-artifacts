@@ -8,8 +8,16 @@ import { isEmbed, lockToPath } from "./embed";
 import { parseHostedParam } from "./hostedParam";
 import { agentAsksOn, forYouVariant } from "./mockForYou";
 import { router } from "./router";
+import { installThemeSync } from "./theme";
+import { installFileDropGuard } from "./upload/fileDrag";
 import "./styles.css";
 import "./shadcn.css";
+
+// #4332: before anything renders or awaits, so no moment of the app's life
+// (boot, /me hydration, a route without a DropZone) lets Chrome open a
+// dropped file in the tab.
+installFileDropGuard();
+installThemeSync();
 
 /** Dev-only: serve the API from in-browser MSW handlers. Dead-code-eliminated from production builds. */
 async function startMocks() {
@@ -33,39 +41,6 @@ async function startMocks() {
   const quotaExceeded =
     import.meta.env.VITE_MOCK_QUOTA === "1" || params.get("mock") === "quota";
   const extra = [];
-  // #3825 + #4201: the Onboarding guide is team-visible with an explicit viewer share (inherited team access, so the chat box shows).
-  // ?mock=chat-private-viewer makes it private (a viewer grant alone: #4201 denies comments and chat read/write).
-  // ?mock=chat-commenter-share makes it private with a commenter share (can read and write chat).
-  // ?mock=chat-restricted-commenter makes it private with a commenter share for a restricted (read-only) member (reads chat with the read-only line, no box).
-  const guideMock = params.get("mock");
-  const guide = fixtures.artifacts.find((x) => x.title === "Onboarding guide");
-  if (guide && guideMock === "chat-private-viewer")
-    guide.visibility = "private";
-  if (guide && guideMock === "chat-commenter-share") {
-    guide.visibility = "private";
-    guide.shareRole = "commenter";
-  }
-  if (guide && guideMock === "chat-restricted-commenter") {
-    guide.visibility = "private";
-    guide.shareRole = "commenter";
-    fixtures.me.user.role = "member";
-    fixtures.me.auth = {
-      method: "google",
-      readOnly: true,
-      cap: "restricted",
-      expiresAt: null,
-    };
-  }
-  // ?mock=chat-space-viewer (with ?hosted=1): private, in the Exec space where the caller has a role, with the explicit viewer share: inherited space access (spaceRank > 0), so the box shows.
-  if (guide && guideMock === "chat-space-viewer") {
-    guide.visibility = "private";
-    guide.space = {
-      id: "SpExcNpQrSt3uVwX",
-      kind: "shared",
-      name: "Exec",
-      publicLinks: false,
-    };
-  }
   // ?mock=doc: the "Landing page" mock is a collaborative doc (#1100), served by
   // e2e/doc-room.mjs at VITE_DOC_WS; ?mock=doc-readonly / doc-commenter / doc-viewer.
   const docMock = params.get("mock");
@@ -523,6 +498,11 @@ async function startMocks() {
       ),
     );
   }
+  // ?mock=streams[&streams=empty] (with &flags=artifacts.streams): Settings › Connections with the live telemetry streams card; see mockStreams.ts.
+  if (params.get("mock") === "streams") {
+    const { streamsHandlers } = await import("./mockStreams");
+    extra.push(...streamsHandlers(params.get("streams") === "empty"));
+  }
   // ?mock=transfer-error (with ?hosted=1): a transfer's counts fail to load.
   if (params.get("mock") === "transfer-error")
     extra.push(
@@ -577,50 +557,6 @@ async function startMocks() {
           },
           { status: 503, headers: { "Retry-After": "5" } },
         ),
-      ),
-    );
-  // ?mock=chat-revoked (#3825): the box is offered, but the page's access was
-  // taken away meanwhile, so a Send is refused as the route policy does (404).
-  if (params.get("mock") === "chat-revoked")
-    extra.push(
-      http.post("*/api/v1/artifacts/:id/chat", () =>
-        HttpResponse.json(
-          { error: { code: "not_found", message: "Not found" } },
-          { status: 404 },
-        ),
-      ),
-    );
-  // ?mock=chat-seeded and chat-restricted-commenter (#3825, #4201; may follow another &mock=): a short conversation, for shots of a chat someone may only read.
-  if (
-    params.getAll("mock").includes("chat-seeded") ||
-    params.getAll("mock").includes("chat-restricted-commenter")
-  )
-    extra.push(
-      http.get("*/api/v1/artifacts/:id/chat", () =>
-        HttpResponse.json({
-          agent: "Onboarding Coach",
-          answering: true,
-          messages: [
-            {
-              id: "m1",
-              author: { kind: "user", id: "u-bob", name: "Bob" },
-              text: "Where do I start?",
-              inReplyTo: null,
-              done: false,
-              suggestedByPage: false,
-              createdAt: "2026-12-03T12:00:00.000Z",
-            },
-            {
-              id: "m2",
-              author: { kind: "agent", id: "a1", name: "Onboarding Coach" },
-              text: "Start with the first section, then ask me anything.",
-              inReplyTo: "m1",
-              done: true,
-              suggestedByPage: false,
-              createdAt: "2026-12-03T12:00:05.000Z",
-            },
-          ],
-        }),
       ),
     );
   // ?mock=name: no display name yet (suggested "Ada Lovelace"); after a PATCH the shared mock answers.
@@ -1128,8 +1064,37 @@ async function startMocks() {
     commentSignoffViewers: params.get("signoff") === "viewers",
     // &flags=comments.ask_cards_v2 (#3947): runtime feature flags in Me.flags.
     flags: parseFlagOverrides(params.get("flags") ?? undefined),
+    // &flags=labs.early_access=1,memory.enabled=1 (#4336): Settings >
+    // Experimental's Always-on limit; &memlimit=10000 a stored override,
+    // &memusage=14200 the usage, &memceiling=150000 the install ceiling,
+    // &memfail=1 every limit save refused, &memhold=1 every save held.
+    // &ea=memory.enabled (#4308): the workspace's own Early Access opt-ins.
+    ...(params.has("ea") && {
+      earlyAccess: { enabled: (params.get("ea") ?? "").split(",") as never },
+    }),
+    memoryAlwaysOn: {
+      ...(params.has("memlimit") && {
+        override: Number(params.get("memlimit")),
+      }),
+      ...(params.has("memusage") && {
+        usageChars: Number(params.get("memusage")),
+      }),
+      ...(params.has("memceiling") && {
+        ceiling: Number(params.get("memceiling")),
+      }),
+      failPatch: params.get("memfail") === "1",
+      holdPatch: params.get("memhold") === "1",
+    },
     // ?mock=decisions (#2381 S2): decided asks for the Decisions tab.
     commentDecisions: params.get("mock") === "decisions",
+    // ?mock=inbox-decisions (#4358): 84 seeded rows for past decision searches;
+    // ?mock=inbox-decisions-503 fails its list call to show the retry state.
+    ...(params.get("mock") === "inbox-decisions" && {
+      inboxDecisions: "seed" as const,
+    }),
+    ...(params.get("mock") === "inbox-decisions-503" && {
+      inboxDecisions: "fail" as const,
+    }),
     // ?mock=withdrawn (#2511): asks in each withdrawn state.
     commentWithdrawn: params.get("mock") === "withdrawn",
     // ?mock=agents (#1822): agent-authored comments, linked and not.
@@ -1149,10 +1114,6 @@ async function startMocks() {
     // ?mock=bus (#1293): the bus is on, with machines and agents.
     bus: params.get("mock") === "bus" || forYouVariant(params) === "handover",
     awayName: params.get("mock") === "bus" && params.has("awayName"),
-    // &chatPicker (#3829): gone sessions and auto-name roles, for the chat's agent picker.
-    chatPicker: params.get("mock") === "bus" && params.has("chatPicker"),
-    // ?mock=chat-off (#3910): an install with page chat off (the server reports chat false).
-    pageChat: !params.getAll("mock").includes("chat-off"),
     handoverAfter:
       params.get("mock") === "bus" && params.get("handover") === "after",
     // ?mock=foryou (#2512, PROVISIONAL contract): the bell and For you, with Design's
@@ -1399,6 +1360,8 @@ async function startMocks() {
         ...mainHandlers,
       ]),
     );
+  // The default team: none (the agent-asks mock below, unshifted ahead of it, lists them).
+  extra.unshift((await import("./mockTeammates")).emptyTeammatesHandler());
   // #2577 s2 (mock): teammates, memberId on shares, the first-setup question (&asked=1: already answered).
   if (agentAsksOn(params))
     extra.unshift(

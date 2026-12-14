@@ -9,6 +9,7 @@ import {
 } from "@oa/ui/shadcn";
 import { useState } from "react";
 import { useUpdateMe } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useSingleFlight } from "../api/useSingleFlight";
 import {
   NAME_MAX,
@@ -21,17 +22,24 @@ import { HandleField } from "../auth/HandleField";
 import { useMe } from "../auth/useMe";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { SharingSettings } from "../sharing/SharingSettings";
+import { Appearance } from "./Appearance";
 import { GetStartedRow } from "./GetStartedRow";
+import { KeyboardShortcuts } from "./KeyboardShortcuts";
 import { SignInMethodsCard } from "./SignInMethods";
 import { CARD, INSET, STACK } from "./ui";
 
 export function Profile() {
   useDocumentTitle("Profile");
   const state = useMe();
+  const appearance = useFlag("settings.theme_picker");
   if (state.status !== "authed") return null;
   return (
     <div className={`${STACK} max-w-[560px]`}>
       <ProfileForm key={state.me.user.id} me={state.me} />
+      {appearance && <Appearance />}
+      <KeyboardShortcuts />
+      <SharingSettings me={state.me} />
       <SignInMethodsCard key={`signin-${state.me.user.id}`} me={state.me} />
     </div>
   );

@@ -87,16 +87,14 @@ describe("Get started checklist", () => {
     ]);
     // Tab 1 (default): realistic Claude Desktop </> callout + 2-step visual expanded
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText("← Click </> (Code) here")).toBeInTheDocument();
-    expect(
-      screen.getByText("Not the speech-bubble Chat icon"),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Folder: Documents/)).toBeInTheDocument();
+    expect(screen.getByText("← Click </> (Code)")).toBeInTheDocument();
+    expect(screen.getByText(/not the Chat bubbles icon/)).toBeInTheDocument();
+    expect(screen.getByText(/Documents ▾/)).toBeInTheDocument();
     // Collapse & expand the 2-step visual
     fireEvent.click(screen.getByRole("button", { name: "Hide 2-step visual" }));
-    expect(screen.queryByText("← Click </> (Code) here")).toBeNull();
+    expect(screen.queryByText("← Click </> (Code)")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show 2-step visual" }));
-    expect(screen.getByText("← Click </> (Code) here")).toBeInTheDocument();
+    expect(screen.getByText("← Click </> (Code)")).toBeInTheDocument();
 
     // Tab 2: Claude (Web / Mobile Chat) with /mcp URL + copyable first prompt + zero Chat Connector jargon
     fireEvent.click(tabs[1] as HTMLElement);

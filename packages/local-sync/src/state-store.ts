@@ -12,11 +12,14 @@ import {
 } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { diskIdentity, isStrictlyInside } from "./path-utils.ts";
 import type { SyncFileKind } from "./safety.ts";
+import { mergeYjsUpdates } from "./yjs-doc-sync.ts";
 
 export type SyncedFileState = "synced" | "pending" | "offline" | "error";
 
 export interface SyncedFolderRecord {
+  readonly rootId?: string | null;
   readonly folderId: string;
   readonly instanceOrigin: string;
   readonly remoteFolderId: string | null;
@@ -36,6 +39,7 @@ export interface AddFolderInput {
 }
 
 export interface SyncedFileRecord {
+  readonly diskId?: string | null;
   readonly folderId: string;
   readonly relPath: string;
   readonly artifactId: string | null;
@@ -50,7 +54,69 @@ export interface SyncedFileRecord {
   readonly updatedAt: number;
 }
 
+export type SyncPrompt =
+  | { kind: "attach" }
+  | { kind: "confirm-delete"; artifactIds: string[] };
+
+export interface FolderArtifact {
+  artifactId: string;
+  relPath: string;
+  format: SyncFileKind;
+  version: number | null;
+  syncedAt: number | null;
+  state: SyncedFileState;
+}
+
 export interface SyncStateStore {
+  hasFolderArtifact(
+    origin: string,
+    folderId: string,
+    artifactId: string,
+  ): boolean;
+  listFolderArtifacts(origin: string, folderId: string): FolderArtifact[];
+  locateFolder(origin: string, folderId: string, pickedPath: string): boolean;
+  /** Reuse the same Yjs struct IDs if the room accepted an edit but the reply was lost. */
+  stageDocUpdate(
+    origin: string,
+    folderId: string,
+    artifactId: string,
+    hash: string,
+    update: Uint8Array,
+  ): Uint8Array;
+  /** Only a successful sync may authorize a cached replica for this session. */
+  setCacheSession(origin: string, session: string | null): void;
+  cachedDocs(
+    origin: string,
+    session: string,
+  ): Array<{ artifactId: string; name: string; folder: string }>;
+  readCachedDoc(
+    origin: string,
+    session: string,
+    artifactId: string,
+  ): string | null;
+  bindFolder(
+    instanceOrigin: string,
+    folderId: string,
+    remoteFolderId: string,
+  ): void;
+  getPrompt(instanceOrigin: string, folderId: string): SyncPrompt | undefined;
+  setDeletePrompt(
+    instanceOrigin: string,
+    folderId: string,
+    artifactIds: string[] | null,
+  ): void;
+  detachFile(
+    instanceOrigin: string,
+    folderId: string,
+    artifactId: string,
+  ): void;
+  detachedIds(instanceOrigin: string, folderId: string): Set<string>;
+  renameFile(
+    instanceOrigin: string,
+    folderId: string,
+    oldPath: string,
+    newPath: string,
+  ): void;
   addFolder(input: AddFolderInput): SyncedFolderRecord;
   getFolder(
     instanceOrigin: string,
@@ -79,6 +145,7 @@ export interface SyncStateStore {
 }
 
 interface FolderRow {
+  root_id: string | null;
   folder_id: string;
   instance_origin: string;
   remote_folder_id: string | null;
@@ -89,6 +156,7 @@ interface FolderRow {
 }
 
 interface FileRow {
+  disk_id: string | null;
   folder_id: string;
   rel_path: string;
   artifact_id: string | null;
@@ -104,7 +172,7 @@ interface FileRow {
 }
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 function normalizeInstanceOrigin(raw: string): string {
   let url: URL;
@@ -176,6 +244,7 @@ function rowToFolder(row: FolderRow): SyncedFolderRecord {
     instanceOrigin: row.instance_origin,
     remoteFolderId: row.remote_folder_id,
     rootPath: row.root_path,
+    rootId: row.root_id,
     displayName: row.display_name,
     paused: row.paused !== 0,
     createdAt: row.created_at,
@@ -185,6 +254,7 @@ function rowToFolder(row: FolderRow): SyncedFolderRecord {
 function rowToFile(row: FileRow): SyncedFileRecord {
   return {
     folderId: row.folder_id,
+    diskId: row.disk_id,
     relPath: row.rel_path,
     artifactId: row.artifact_id,
     format: row.format,
@@ -317,7 +387,7 @@ export function openSyncStateStore(
     db.exec("PRAGMA journal_mode = WAL;");
   }
   db.exec("PRAGMA foreign_keys = ON;");
-  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+  const version = db.prepare("PRAGMA user_version").get()?.user_version;
   db.exec(`
     CREATE TABLE IF NOT EXISTS synced_folders (
       folder_id TEXT PRIMARY KEY,
@@ -347,7 +417,63 @@ export function openSyncStateStore(
     );
     CREATE INDEX IF NOT EXISTS idx_synced_folders_origin
       ON synced_folders(instance_origin);
+    CREATE TABLE IF NOT EXISTS sync_prompts (
+      folder_id TEXT PRIMARY KEY REFERENCES synced_folders(folder_id) ON DELETE CASCADE,
+      delete_ids TEXT
+    );
+    CREATE TABLE IF NOT EXISTS pending_doc_edits (
+      folder_id TEXT NOT NULL REFERENCES synced_folders(folder_id) ON DELETE CASCADE,
+      artifact_id TEXT NOT NULL,
+      disk_hash TEXT NOT NULL,
+      delta BLOB NOT NULL,
+      PRIMARY KEY(folder_id, artifact_id)
+    );
+    CREATE TABLE IF NOT EXISTS cached_docs (
+      folder_id TEXT NOT NULL REFERENCES synced_folders(folder_id) ON DELETE CASCADE,
+      artifact_id TEXT NOT NULL,
+      session TEXT NOT NULL,
+      PRIMARY KEY(folder_id, artifact_id)
+    );
+    CREATE TABLE IF NOT EXISTS detached_files (
+      folder_id TEXT NOT NULL REFERENCES synced_folders(folder_id) ON DELETE CASCADE,
+      artifact_id TEXT NOT NULL,
+      PRIMARY KEY(folder_id, artifact_id)
+    );
   `);
+  // Only pre-existing unbound roots were whole-Library mirrors. A new root
+  // may legitimately await its first connection across several restarts.
+  if (Number(version) < 2) {
+    db.exec("BEGIN IMMEDIATE");
+    if (
+      !db
+        .prepare("PRAGMA table_info(synced_files)")
+        .all()
+        .some((c) => c.name === "disk_id")
+    )
+      db.exec("ALTER TABLE synced_files ADD COLUMN disk_id TEXT");
+    if (
+      !db
+        .prepare("PRAGMA table_info(synced_folders)")
+        .all()
+        .some((c) => c.name === "root_id")
+    )
+      db.exec("ALTER TABLE synced_folders ADD COLUMN root_id TEXT");
+    db.exec(`
+      -- Older stores could map several local roots to the same remote folder.
+      -- Treat the ambiguous bindings just like the unbound mirrors.
+      UPDATE synced_folders SET remote_folder_id = NULL
+      WHERE (instance_origin, remote_folder_id) IN (
+        SELECT instance_origin, remote_folder_id FROM synced_folders
+        WHERE remote_folder_id IS NOT NULL GROUP BY instance_origin, remote_folder_id
+        HAVING COUNT(*) > 1
+      ) OR trim(remote_folder_id) = '';
+      INSERT OR IGNORE INTO sync_prompts(folder_id)
+        SELECT folder_id FROM synced_folders WHERE remote_folder_id IS NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_synced_folders_remote
+        ON synced_folders(instance_origin, remote_folder_id) WHERE remote_folder_id IS NOT NULL;
+      PRAGMA user_version = ${SCHEMA_VERSION};
+      COMMIT;`);
+  }
 
   if (!isMemory) {
     hardenDbAndWalFiles(dbPath, platform);
@@ -361,8 +487,8 @@ export function openSyncStateStore(
 
   const insertFolderStmt = db.prepare(`
     INSERT INTO synced_folders (
-      folder_id, instance_origin, remote_folder_id, root_path, root_path_key, display_name, paused, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?)
+      folder_id, instance_origin, remote_folder_id, root_path, root_path_key, display_name, paused, created_at, root_id
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
   `);
   const getFolderStmt = db.prepare(
     "SELECT * FROM synced_folders WHERE instance_origin = ? AND folder_id = ?",
@@ -383,8 +509,8 @@ export function openSyncStateStore(
   const upsertFileStmt = db.prepare(`
     INSERT INTO synced_files (
       folder_id, rel_path, rel_path_key, artifact_id, format, base_version, base_hash,
-      local_hash, local_mtime_ms, yjs_state, sync_state, last_error, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      local_hash, local_mtime_ms, yjs_state, sync_state, last_error, updated_at, disk_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(folder_id, rel_path_key) DO UPDATE SET
       rel_path = excluded.rel_path,
       artifact_id = excluded.artifact_id,
@@ -396,6 +522,7 @@ export function openSyncStateStore(
       yjs_state = excluded.yjs_state,
       sync_state = excluded.sync_state,
       last_error = excluded.last_error,
+      disk_id = excluded.disk_id,
       updated_at = excluded.updated_at
   `);
   const getFileStmt = db.prepare(`
@@ -409,21 +536,186 @@ export function openSyncStateStore(
     WHERE f.instance_origin = ? AND sf.folder_id = ?
     ORDER BY sf.rel_path ASC
   `);
+  // Folder cards need only the mapped rows, never SQLite's potentially large
+  // Yjs blobs or the cached transport errors.
+  const cards = db.prepare(`
+    SELECT s.artifact_id,s.rel_path,s.format,s.base_version,s.sync_state,s.updated_at
+    FROM synced_files s JOIN synced_folders f USING(folder_id)
+    WHERE f.instance_origin=? AND f.folder_id=? AND f.remote_folder_id IS NOT NULL
+      AND s.artifact_id IS NOT NULL
+    ORDER BY s.rel_path COLLATE NOCASE
+  `);
+  const hasCard = db.prepare(`
+    SELECT 1 FROM synced_files s JOIN synced_folders f USING(folder_id)
+    WHERE f.instance_origin=? AND f.folder_id=? AND f.remote_folder_id IS NOT NULL
+      AND s.artifact_id=? AND s.sync_state='synced'
+  `);
   const deleteFileStmt = db.prepare(`
     DELETE FROM synced_files
     WHERE folder_id = ? AND rel_path_key = ?
       AND EXISTS (SELECT 1 FROM synced_folders f WHERE f.folder_id = ? AND f.instance_origin = ?)
   `);
 
+  function requireFolder(instanceOrigin: string, folderId: string) {
+    const row = getFolderStmt.get(
+      normalizeInstanceOrigin(instanceOrigin),
+      folderId,
+    ) as FolderRow | undefined;
+    if (!row) throw new Error("Unknown synced folder");
+    return row;
+  }
+
+  // Reuse the private SQLite replica. Neither discovery nor reading touches
+  // the live filesystem, which may have changed (or disappeared) offline.
+  const sessions = new Map<string, string>();
+  const cachedFrom = `FROM cached_docs c
+    JOIN synced_files s ON c.folder_id=s.folder_id AND c.artifact_id=s.artifact_id
+    JOIN synced_folders f ON f.folder_id=s.folder_id
+    WHERE f.instance_origin=? AND c.session=? AND s.format='doc'
+      AND s.yjs_state IS NOT NULL AND s.base_hash IS NOT NULL`;
   return {
+    stageDocUpdate(origin, folderId, artifactId, hash, update) {
+      requireFolder(normalizeInstanceOrigin(origin), folderId);
+      const old = db
+        .prepare(
+          "SELECT delta FROM pending_doc_edits WHERE folder_id=? AND artifact_id=? AND disk_hash=?",
+        )
+        .get(folderId, artifactId, hash);
+      if (old?.delta instanceof Uint8Array) return old.delta;
+      db.prepare(
+        "INSERT OR REPLACE INTO pending_doc_edits VALUES(?,?,?,?)",
+      ).run(folderId, artifactId, hash, update);
+      return update;
+    },
+    setCacheSession(instanceOrigin, session) {
+      const origin = normalizeInstanceOrigin(instanceOrigin);
+      if (session) sessions.set(origin, session);
+      else {
+        sessions.delete(origin);
+        db.prepare(
+          "DELETE FROM cached_docs WHERE folder_id IN (SELECT folder_id FROM synced_folders WHERE instance_origin=?)",
+        ).run(origin);
+      }
+    },
+    cachedDocs(instanceOrigin, session) {
+      const origin = normalizeInstanceOrigin(instanceOrigin);
+      return db
+        .prepare(
+          `SELECT s.artifact_id,s.rel_path,f.display_name ${cachedFrom} ORDER BY f.display_name,s.rel_path`,
+        )
+        .all(origin, session)
+        .map((row) => ({
+          artifactId: String(row.artifact_id),
+          name: String(row.rel_path).split("/").pop() ?? "",
+          folder: String(row.display_name),
+        }));
+    },
+    readCachedDoc(instanceOrigin, session, id) {
+      const origin = normalizeInstanceOrigin(instanceOrigin);
+      const row = db
+        .prepare(`SELECT s.yjs_state ${cachedFrom} AND c.artifact_id=?`)
+        .get(origin, session, id);
+      if (!(row?.yjs_state instanceof Uint8Array)) return null;
+      return mergeYjsUpdates([row.yjs_state]).markdown;
+    },
+    getPrompt(instanceOrigin, folderId) {
+      requireFolder(instanceOrigin, folderId);
+      const row = db
+        .prepare("SELECT delete_ids FROM sync_prompts WHERE folder_id=?")
+        .get(folderId);
+      if (!row) return undefined;
+      return row.delete_ids === null
+        ? { kind: "attach" }
+        : {
+            kind: "confirm-delete",
+            artifactIds: JSON.parse(String(row.delete_ids)),
+          };
+    },
+    setDeletePrompt(instanceOrigin, folderId, ids) {
+      if (!requireFolder(instanceOrigin, folderId).remote_folder_id)
+        throw new Error("Choose a workspace folder first");
+      if (ids)
+        db.prepare(
+          "INSERT OR REPLACE INTO sync_prompts(folder_id,delete_ids) VALUES (?,?)",
+        ).run(folderId, JSON.stringify(ids));
+      else
+        db.prepare("DELETE FROM sync_prompts WHERE folder_id=?").run(folderId);
+    },
+    bindFolder(instanceOrigin, folderId, remoteFolderId) {
+      if (
+        !remoteFolderId.trim() ||
+        requireFolder(instanceOrigin, folderId).remote_folder_id !== null
+      )
+        throw new Error("Invalid workspace folder binding");
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare(
+          "UPDATE synced_folders SET remote_folder_id=? WHERE folder_id=?",
+        ).run(remoteFolderId, folderId);
+        // Old Library ids must never drive local deletes or updates in the new folder.
+        const removed = db
+          .prepare("DELETE FROM sync_prompts WHERE folder_id=?")
+          .run(folderId);
+        if (removed.changes)
+          db.prepare("DELETE FROM synced_files WHERE folder_id=?").run(
+            folderId,
+          );
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
+    detachFile(instanceOrigin, folderId, artifactId) {
+      requireFolder(instanceOrigin, folderId);
+      db.prepare("INSERT OR IGNORE INTO detached_files VALUES (?,?)").run(
+        folderId,
+        artifactId,
+      );
+      db.prepare(
+        "DELETE FROM synced_files WHERE folder_id=? AND artifact_id=?",
+      ).run(folderId, artifactId);
+    },
+    detachedIds(instanceOrigin, folderId) {
+      requireFolder(instanceOrigin, folderId);
+      return new Set(
+        db
+          .prepare("SELECT artifact_id FROM detached_files WHERE folder_id=?")
+          .all(folderId)
+          .map((row) => String(row.artifact_id)),
+      );
+    },
+    renameFile(instanceOrigin, folderId, oldPath, newPath) {
+      requireFolder(instanceOrigin, folderId);
+      const from = normalizeRelPathKey(oldPath, platform);
+      const to = normalizeRelPathKey(newPath, platform);
+      // An offline scan may have queued the new name before the rename was detected.
+      if (from !== to)
+        db.prepare(
+          "DELETE FROM synced_files WHERE folder_id=? AND rel_path_key=? AND artifact_id IS NULL",
+        ).run(folderId, to);
+      db.prepare(
+        "UPDATE synced_files SET rel_path=?,rel_path_key=? WHERE folder_id=? AND rel_path_key=?",
+      ).run(newPath, to, folderId, from);
+    },
     addFolder(input: AddFolderInput): SyncedFolderRecord {
       const origin = normalizeInstanceOrigin(input.instanceOrigin);
       const { rootPath, rootPathKey } = normalizeRootPath(
         input.rootPath,
         platform,
       );
-      const remoteFolderId = input.remoteFolderId ?? null;
+      for (const row of listAllFoldersStmt.all()) {
+        const other = String(row.root_path_key);
+        if (
+          isStrictlyInside(other, rootPathKey) ||
+          isStrictlyInside(rootPathKey, other)
+        )
+          throw new Error("This folder overlaps another synced folder.");
+      }
+      const remoteFolderId = input.remoteFolderId?.trim() || null;
       const createdAt = input.createdAt ?? Date.now();
+      const stat = lstatOrNull(rootPath);
+      const rootId = stat ? diskIdentity(stat) : null;
       insertFolderStmt.run(
         input.folderId,
         origin,
@@ -432,6 +724,7 @@ export function openSyncStateStore(
         rootPathKey,
         input.displayName,
         createdAt,
+        rootId,
       );
       ensureWalHardened();
       return {
@@ -440,6 +733,7 @@ export function openSyncStateStore(
         remoteFolderId,
         rootPath,
         displayName: input.displayName,
+        rootId,
         paused: false,
         createdAt,
       };
@@ -483,14 +777,7 @@ export function openSyncStateStore(
 
     upsertFile(instanceOrigin: string, record: SyncedFileRecord): void {
       const origin = normalizeInstanceOrigin(instanceOrigin);
-      const owner = getFolderStmt.get(origin, record.folderId) as
-        | FolderRow
-        | undefined;
-      if (!owner) {
-        throw new Error(
-          `Folder "${record.folderId}" does not belong to instance ${origin}`,
-        );
-      }
+      requireFolder(origin, record.folderId);
       const relPathKey = normalizeRelPathKey(record.relPath, platform);
       upsertFileStmt.run(
         record.folderId,
@@ -506,7 +793,30 @@ export function openSyncStateStore(
         record.syncState,
         record.lastError,
         record.updatedAt,
+        record.diskId ?? null,
       );
+      if (
+        record.syncState === "synced" &&
+        record.artifactId &&
+        record.format === "doc"
+      ) {
+        db.prepare(
+          "DELETE FROM pending_doc_edits WHERE folder_id=? AND artifact_id=?",
+        ).run(record.folderId, record.artifactId);
+      }
+      const session = sessions.get(origin);
+      if (
+        session &&
+        record.syncState === "synced" &&
+        record.artifactId &&
+        record.yjsState
+      ) {
+        db.prepare("INSERT OR REPLACE INTO cached_docs VALUES(?,?,?)").run(
+          record.folderId,
+          record.artifactId,
+          session,
+        );
+      }
       ensureWalHardened();
     },
 
@@ -523,6 +833,52 @@ export function openSyncStateStore(
       return row ? rowToFile(row) : null;
     },
 
+    hasFolderArtifact(origin, folderId, artifactId) {
+      return !!hasCard.get(
+        normalizeInstanceOrigin(origin),
+        folderId,
+        artifactId,
+      );
+    },
+    listFolderArtifacts(instanceOrigin, folderId) {
+      return cards
+        .all(normalizeInstanceOrigin(instanceOrigin), folderId)
+        .map((row) => ({
+          artifactId: String(row.artifact_id),
+          relPath: String(row.rel_path),
+          format: row.format as SyncFileKind,
+          version: row.base_version as number | null,
+          state: row.sync_state as SyncedFileState,
+          syncedAt: row.sync_state === "synced" ? Number(row.updated_at) : null,
+        }));
+    },
+    locateFolder(instanceOrigin, folderId, pickedPath) {
+      const origin = normalizeInstanceOrigin(instanceOrigin);
+      const rec = requireFolder(origin, folderId);
+      const { rootPath, rootPathKey } = normalizeRootPath(pickedPath, platform);
+      const stat = lstatOrNull(rootPath);
+      // Pointing a mapping at an unrelated directory could propagate deletes.
+      if (
+        !rec.root_id ||
+        !stat?.isDirectory() ||
+        diskIdentity(stat) !== rec.root_id
+      )
+        return false;
+      for (const row of listAllFoldersStmt.all()) {
+        if (row.folder_id === folderId) continue;
+        const other = String(row.root_path_key);
+        if (
+          other === rootPathKey ||
+          isStrictlyInside(other, rootPathKey) ||
+          isStrictlyInside(rootPathKey, other)
+        )
+          return false;
+      }
+      db.prepare(
+        "UPDATE synced_folders SET root_path=?,root_path_key=? WHERE instance_origin=? AND folder_id=?",
+      ).run(rootPath, rootPathKey, origin, folderId);
+      return true;
+    },
     listFiles(instanceOrigin: string, folderId: string): SyncedFileRecord[] {
       const origin = normalizeInstanceOrigin(instanceOrigin);
       const rows = listFilesStmt.all(origin, folderId) as unknown as FileRow[];

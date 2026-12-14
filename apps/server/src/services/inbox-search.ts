@@ -15,6 +15,7 @@ import {
   type InboxSearchQuery,
   type InboxSearchResponse,
   type InboxSearchScope,
+  type InboxSearchSort,
   matchesDateBounds,
   normalizeInboxHarness,
   type ParsedInboxQuery,
@@ -29,27 +30,39 @@ import type { Env } from "../env.js";
 import {
   authorizePage,
   type FolderRefs,
-  type InboxMentionRef,
+  type InboxProjectRef,
   type InboxSearchUpdateRow,
+  inboxProjectRef,
   type RequestCaller,
+  readInboxAskAgents,
   readInboxDecisionActors,
-  readInboxMentionRefs,
   readInboxUpdateRows,
+  readProjectsForPages,
   readVisibleFoldersForPages,
 } from "../page-reads/index.js";
 import type { StoredActor, StoredThread } from "../runtime/comments-store.js";
 import { shownName } from "./agent-display.js";
+import { currentAgentFaces, ownerScopedKey } from "./agent-faces.js";
 import { agentsBusyOn, type BusyLookupResult } from "./bus.js";
 import { askerFaces, type CommentViewer, listThread } from "./comments.js";
-import { listMyDecisions } from "./decisions.js";
+import {
+  DECISION_HISTORY_LIMIT,
+  listMyDecisionsWithLegacy,
+} from "./decisions.js";
 import { isFoldersEnabled } from "./folders.js";
-import { inboxOf } from "./inbox.js";
+import { inboxOf, machineFailures } from "./inbox.js";
 import { itemExcerpt } from "./inbox-items.js";
 import { shownEffectiveName } from "./users.js";
 
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
 type SearchOpts = {
   excludeMemory?: boolean;
+  /**
+   * Load unread update rows only (the Updates tab's default view): the
+   * MAX_SEARCH_UPDATES window then holds the unread ones, not the newest
+   * rows of any state, so the total matches `/me`'s unreadUpdates (#4550).
+   */
+  unreadUpdatesOnly?: boolean;
   foldersEnabled?: boolean;
   /** @internal Test hook observing the request loader after Phase 1 and after Phase 2. */
   onThreadLoader?: (
@@ -108,11 +121,6 @@ type OutsiderTarget =
       artifactId: string;
       threadId: string | null;
       commentId: string;
-    }
-  | {
-      mode: "needs_you_mention";
-      itemId: string;
-      artifactId: string;
     }
   | {
       mode: "decision_open";
@@ -328,9 +336,7 @@ export class RequestThreadLoader {
           // ONLY `commentIds` BEFORE `threadViews` (with `skipBus: true`), and
           // single-phase / 1-comment threads are never stored in `rawThreadCache`.
           // Serve from the pruned cache ONLY when every requested `commentId`
-          // was retained in `prunedIds`; if any requested ID was omitted (e.g.
-          // mention prefetch failed and resolved in Phase 2), treat it as a
-          // cache miss and fetch via `commentsGet` so no excerpt is dropped.
+          // was retained in `prunedIds`. Otherwise fetch again so no excerpt is dropped.
           const useCache =
             cachedRaw !== undefined &&
             [...commentIds].every((id) => cachedRaw.prunedIds.has(id));
@@ -487,7 +493,17 @@ type CandidateItem = {
   folderTrail: string[];
   searchableText: string;
   outsiderTarget?: OutsiderTarget;
+  /** #4549: a decided decision whose D1 row predates the materialized ask state. */
+  legacy?: true;
 };
+
+/**
+ * #4549: most decided decisions whose `user_words` row predates the
+ * materialized ask state that one request reads from their Durable Objects.
+ * Every other decision is complete from D1, so a Decisions read never fans
+ * out; once the backfill has passed, none are read at all.
+ */
+export const LEGACY_DECISION_HYDRATE_MAX = 24;
 
 function buildSearchableText(
   item: InboxSearchItem,
@@ -502,6 +518,8 @@ function buildSearchableText(
     item.actor?.role?.name ?? "",
     item.folder?.name ?? "",
     ...folderTrail,
+    item.project?.label ?? "",
+    item.project?.namespace ?? "",
     item.decision?.question ?? "",
     item.decision?.answer ?? "",
   ]
@@ -586,9 +604,15 @@ async function hydrateDecidedDecisions(
   outsider: boolean,
   candidates: readonly CandidateItem[],
 ): Promise<CandidateItem[]> {
+  // #4549: a member's decision is complete from D1 unless its row predates
+  // the materialized ask state, and only a few of those are read. An outsider
+  // (guest or capped reader) keeps the guest-projected DO read.
+  const needsDo = (c: CandidateItem) => outsider || c.legacy === true;
   const refs: CommentRef[] = [];
   for (const c of candidates) {
+    if (!outsider && refs.length >= LEGACY_DECISION_HYDRATE_MAX) break;
     if (
+      needsDo(c) &&
       c.item.decision?.status === "decided" &&
       c.item.artifact &&
       c.item.decision.threadId &&
@@ -601,9 +625,7 @@ async function hydrateDecidedDecisions(
       });
     }
   }
-  if (refs.length === 0) return [...candidates];
-
-  await loader.load(refs);
+  if (refs.length > 0) await loader.load(refs);
 
   const out: CandidateItem[] = [];
 
@@ -611,6 +633,18 @@ async function hydrateDecidedDecisions(
     const dec = c.item.decision;
     if (dec?.status !== "decided") {
       out.push(c);
+      continue;
+    }
+    if (!needsDo(c)) {
+      // #4549: complete from D1.
+      out.push(
+        c.searchableText
+          ? c
+          : {
+              ...c,
+              searchableText: buildSearchableText(c.item, c.folderTrail),
+            },
+      );
       continue;
     }
 
@@ -780,7 +814,6 @@ function applyOutsiderProjection(
   item: InboxSearchItem,
   target: OutsiderTarget,
   loader: RequestThreadLoader,
-  mentionRefs: Map<string, InboxMentionRef>,
 ): InboxSearchItem {
   const actorName = item.actor?.name ?? "Someone";
   const title = item.artifact?.title ?? "";
@@ -856,27 +889,6 @@ function applyOutsiderProjection(
     }
   }
 
-  if (target.mode === "needs_you_mention") {
-    const ref = mentionRefs.get(target.itemId);
-    const hadAgentName = ref?.agentName != null;
-    const text = hadAgentName
-      ? title
-        ? `${actorName} mentioned an agent on ${title}`
-        : `${actorName} mentioned an agent`
-      : title
-        ? `${actorName} mentioned you on ${title}`
-        : `${actorName} mentioned you`;
-    const projected = ref
-      ? loader.getComment(target.artifactId, ref.threadId, ref.commentId)
-      : undefined;
-    if (projected) {
-      const excerpt = itemExcerpt(projected.body);
-      return { ...item, text, excerpt };
-    }
-    const { excerpt: _drop, ...rest } = item;
-    return { ...rest, text };
-  }
-
   // target.mode === "needs_you_ask" || target.mode === "decision_open"
   const projected = loader.getComment(
     target.artifactId,
@@ -906,49 +918,15 @@ function applyOutsiderProjection(
  * `searchableText` strictly from the masked output.
  */
 async function hydrateOutsiderCandidates(
-  env: Env,
-  caller: MeCaller,
   loader: RequestThreadLoader,
   candidates: readonly CandidateItem[],
-  preFetchedMentionRefs?: Map<string, InboxMentionRef>,
 ): Promise<CandidateItem[]> {
   if (candidates.length === 0) return [];
-
-  const mentionIds: string[] = [];
-  for (const c of candidates) {
-    if (c.outsiderTarget?.mode === "needs_you_mention") {
-      mentionIds.push(c.outsiderTarget.itemId);
-    }
-  }
-  const missingMentionIds = preFetchedMentionRefs
-    ? mentionIds.filter((id) => !preFetchedMentionRefs.has(id))
-    : mentionIds;
-  const fetchedMentionRefs =
-    missingMentionIds.length > 0
-      ? await readInboxMentionRefs(env, caller, missingMentionIds).catch(
-          () => new Map<string, InboxMentionRef>(),
-        )
-      : new Map<string, InboxMentionRef>();
-  const mentionRefs = preFetchedMentionRefs
-    ? missingMentionIds.length > 0
-      ? new Map([...preFetchedMentionRefs, ...fetchedMentionRefs])
-      : preFetchedMentionRefs
-    : fetchedMentionRefs;
-
   const refs: CommentRef[] = [];
   for (const c of candidates) {
     const t = c.outsiderTarget;
     if (!t) continue;
-    if (t.mode === "needs_you_mention") {
-      const ref = mentionRefs.get(t.itemId);
-      if (ref?.threadId && ref.commentId) {
-        refs.push({
-          artifactId: ref.artifactId,
-          threadId: ref.threadId,
-          commentId: ref.commentId,
-        });
-      }
-    } else if (t.threadId && t.commentId) {
+    if (t.threadId && t.commentId) {
       refs.push({
         artifactId: t.artifactId,
         threadId: t.threadId,
@@ -970,7 +948,6 @@ async function hydrateOutsiderCandidates(
       c.item,
       c.outsiderTarget,
       loader,
-      mentionRefs,
     );
     return {
       ...c,
@@ -985,7 +962,13 @@ async function updateItemsFromRows(
   caller: MeCaller,
   rows: InboxSearchUpdateRow[],
   outsider: boolean,
-): Promise<{ item: InboxItem; outsiderTarget?: OutsiderTarget }[]> {
+): Promise<
+  {
+    item: InboxItem;
+    agentNamespace?: string;
+    outsiderTarget?: OutsiderTarget;
+  }[]
+> {
   if (rows.length === 0) return [];
   const viewer: CommentViewer = {
     userId: caller.user.id,
@@ -1039,7 +1022,13 @@ async function updateItemsFromRows(
             hadAgentName: r.agentName !== null,
           }
         : undefined;
-    return { item, ...(outsiderTarget ? { outsiderTarget } : {}) };
+    return {
+      item,
+      agentNamespace: item.agentKey
+        ? stored?.agent?.identity?.namespace
+        : undefined,
+      ...(outsiderTarget ? { outsiderTarget } : {}),
+    };
   });
 }
 
@@ -1149,26 +1138,95 @@ function decisionEntryToRawItem(
 
 type RawCandidate = {
   base: InboxItem;
+  agentNamespace?: string;
+  project?: InboxProjectRef;
   scope: "needs_you" | "updates" | "decisions";
   snoozed: boolean;
   decision?: InboxSearchItem["decision"];
   outsiderTarget?: OutsiderTarget;
+  legacy?: true;
 };
+
+/**
+ * #4600: after the page overrides, resolve per item. Two asks on one Doc
+ * can belong to different projects. Only the caller's own agent gets an
+ * agentKey. A role handover comes from their hub and has no page.
+ */
+async function resolveItemProjects(
+  env: Env,
+  caller: MeCaller,
+  items: RawCandidate[],
+  pages: Map<string, InboxProjectRef>,
+  opts: SearchOpts,
+) {
+  const asks: [string, string][] = [];
+  for (const item of items) {
+    const { base, decision } = item;
+    if (base.artifact) item.project = pages.get(base.artifact.id);
+    if (item.project) continue;
+    if (
+      base.artifact &&
+      decision &&
+      (base.agentKey || decision.status === "decided")
+    )
+      asks.push([base.artifact.id, decision.commentId]);
+  }
+  const askers = await readInboxAskAgents(env, caller, asks, opts);
+  const legacy = new Map<RawCandidate, string>();
+  for (const item of items) {
+    if (item.project) continue;
+    const { base, decision } = item;
+    const asker =
+      base.artifact && decision
+        ? askers.get(`${base.artifact.id}:${decision.commentId}`)
+        : undefined;
+    const namespace =
+      asker?.namespace ?? item.agentNamespace ?? base.role?.namespace;
+    const identityId = asker?.identityId ?? base.agentKey;
+    if (namespace) item.project = inboxProjectRef(namespace) ?? undefined;
+    else if (identityId) legacy.set(item, identityId);
+  }
+  // Old rows lack a namespace. Reuse the bounded identity cache used by
+  // comment faces. A name or role could now belong to a different session.
+  if (!legacy.size) return;
+  const owner = caller.user.id;
+  const faces = await currentAgentFaces(
+    env,
+    new Map([[owner, new Set(legacy.values())]]),
+  );
+  for (const [item, key] of legacy) {
+    const face = faces.get(ownerScopedKey(owner, key));
+    item.project = inboxProjectRef(face?.namespace) ?? undefined;
+  }
+}
+
+// #4720: bound D1 work even for a query with no matches. Each keyset page
+// uses user_words_recent. Only matching decisions consume the result budget.
+const MAX_DECISION_BATCHES = 8;
 
 async function gatherInboxCandidates(
   env: Env,
   caller: MeCaller,
   scope: InboxSearchScope,
-  opts: SearchOpts,
+  opts: SearchOpts & { includeSnoozed?: boolean },
   nowMs: number,
   foldersEnabled: boolean,
   outsider: boolean,
-  resolveAgentState = true,
+  filterBatch: (
+    batch: CandidateItem[],
+  ) => CandidateItem[] | Promise<CandidateItem[]>,
+  parsed?: ParsedInboxQuery,
 ): Promise<CandidateItem[]> {
+  const resolveAgentState = parsed !== undefined;
+  const filters = parsed?.filters;
   const needInbox =
     scope === "needs_you" || scope === "decisions" || scope === "all";
   const needUpdates = scope === "updates" || scope === "all";
-  const needDecisions = scope === "decisions" || scope === "all";
+  const needDecisions =
+    scope === "decisions" ||
+    scope === "all" ||
+    (scope === "needs_you" &&
+      filters?.is.some((v) => v === "decided" || v === "changed"));
 
   // Load inboxOf AT MOST ONCE per request and share the in-flight promise with
   // listMyDecisions so scope=all / scope=decisions never double-read inbox_later.
@@ -1184,28 +1242,43 @@ async function gatherInboxCandidates(
       )
     : Promise.resolve(null);
 
-  const [inbox, updateRows, decisions] = await Promise.all([
+  const readHistory = (cursor?: string) =>
+    listMyDecisionsWithLegacy(env, caller, {
+      ...opts,
+      inbox: inboxPromise as Promise<Inbox>,
+      enrich: false,
+      history: {
+        cursor,
+        pages: filters?.page,
+        changed: filters?.is.includes("changed")
+          ? true
+          : filters?.notIs.includes("changed")
+            ? false
+            : undefined,
+      },
+    });
+  const [inbox, updateRows, failures, firstPage] = await Promise.all([
     inboxPromise,
     needUpdates
-      ? readInboxUpdateRows(env, caller, opts)
-      : Promise.resolve<InboxSearchUpdateRow[]>([]),
-    needDecisions
-      ? listMyDecisions(env, caller, {
+      ? readInboxUpdateRows(env, caller, {
           ...opts,
-          inbox: inboxPromise as Promise<Inbox>,
-          enrich: false,
+          unreadOnly: opts.unreadUpdatesOnly === true,
         })
-      : Promise.resolve<{ items: DecisionEntry[] } | null>(null),
+      : Promise.resolve<InboxSearchUpdateRow[]>([]),
+    needUpdates && !needInbox ? machineFailures(env, caller) : [],
+    needDecisions ? readHistory() : null,
   ]);
 
-  const raw: RawCandidate[] = [];
+  let raw: RawCandidate[] = [];
   const openInboxMap = new Map<string, { item: InboxItem; snoozed: boolean }>();
 
   if (inbox) {
     for (const item of inbox.needsYou) {
       openInboxMap.set(item.id, { item, snoozed: false });
     }
-    for (const item of inbox.later) {
+    // Keep Later out of facets, count probes and pagination in every scope.
+    // The Decisions projection uses the same opt-in for open asks.
+    for (const item of opts.includeSnoozed ? inbox.later : []) {
       const snoozed =
         item.later !== undefined && Date.parse(item.later.until) > nowMs;
       openInboxMap.set(item.id, { item, snoozed });
@@ -1241,12 +1314,6 @@ async function gatherInboxCandidates(
             commentId,
           };
         }
-      } else if (outsider && item.kind === "mention" && item.artifact) {
-        outsiderTarget = {
-          mode: "needs_you_mention",
-          itemId: item.id,
-          artifactId: item.artifact.id,
-        };
       }
       raw.push({
         base: item,
@@ -1258,6 +1325,13 @@ async function gatherInboxCandidates(
     }
   }
 
+  if (needUpdates) {
+    for (const item of inbox?.updates.filter(
+      (i) => i.kind === "machine_update",
+    ) ?? failures) {
+      raw.push({ base: item, scope: "updates", snoozed: false });
+    }
+  }
   if (needUpdates && updateRows.length > 0) {
     const updateItems = await updateItemsFromRows(
       env,
@@ -1265,9 +1339,10 @@ async function gatherInboxCandidates(
       updateRows,
       outsider,
     );
-    for (const { item, outsiderTarget } of updateItems) {
+    for (const { item, agentNamespace, outsiderTarget } of updateItems) {
       raw.push({
         base: item,
+        agentNamespace,
         scope: "updates",
         snoozed: false,
         ...(outsiderTarget ? { outsiderTarget } : {}),
@@ -1275,19 +1350,62 @@ async function gatherInboxCandidates(
     }
   }
 
-  if (needDecisions && decisions) {
-    for (const entry of decisions.items) {
-      if (
-        scope === "all" &&
-        entry.status === "open" &&
-        seenAskIds.has(entry.id)
-      ) {
-        continue;
-      }
-      raw.push(decisionEntryToRawItem(entry, openInboxMap, outsider));
+  const kept: CandidateItem[] = [];
+  const seenDecisions = new Set<string>();
+  let decisions = firstPage;
+  for (let batch = 1; ; batch++) {
+    for (const entry of decisions?.items ?? []) {
+      if (entry.status === "open" && seenAskIds.has(entry.id)) continue;
+      raw.push({
+        ...decisionEntryToRawItem(entry, openInboxMap, outsider),
+        ...(decisions?.legacy.has(entry.id) ? { legacy: true as const } : {}),
+      });
     }
-  }
 
+    // Text includes ACL-visible folder ancestors and resolved projects. Apply
+    // the same matcher to each batch before counting it toward the limit.
+    const candidates = await enrichInboxCandidates(
+      env,
+      caller,
+      raw,
+      opts,
+      foldersEnabled,
+      outsider,
+      resolveAgentState,
+    );
+    for (const c of await filterBatch(candidates)) {
+      if (c.item.decision?.status === "decided") {
+        if (
+          seenDecisions.size >= DECISION_HISTORY_LIMIT ||
+          seenDecisions.has(c.item.id)
+        )
+          continue;
+        seenDecisions.add(c.item.id);
+      }
+      kept.push(c);
+    }
+    if (
+      !decisions?.nextCursor ||
+      seenDecisions.size >= DECISION_HISTORY_LIMIT ||
+      batch >= MAX_DECISION_BATCHES ||
+      filters?.is.includes("open")
+    )
+      break;
+    raw = [];
+    decisions = await readHistory(decisions.nextCursor);
+  }
+  return kept;
+}
+
+async function enrichInboxCandidates(
+  env: Env,
+  caller: MeCaller,
+  raw: RawCandidate[],
+  opts: SearchOpts,
+  foldersEnabled: boolean,
+  outsider: boolean,
+  resolveAgentState: boolean,
+): Promise<CandidateItem[]> {
   // Batch ACL-checked visible folder resolution (only when folders.enabled is on)
   // and caller-own live-agent lookup.
   const artifactIds: string[] = [];
@@ -1298,7 +1416,7 @@ async function gatherInboxCandidates(
   };
 
   for (const r of raw) {
-    if (foldersEnabled && r.base.artifact) artifactIds.push(r.base.artifact.id);
+    if (r.base.artifact) artifactIds.push(r.base.artifact.id);
     collectAgentBusyKeys(
       r.base.actor,
       r.base.agentKey,
@@ -1307,7 +1425,7 @@ async function gatherInboxCandidates(
     );
   }
 
-  const [folderMap, busy] = await Promise.all([
+  const [folderMap, busy, projectMap] = await Promise.all([
     foldersEnabled && artifactIds.length > 0
       ? readVisibleFoldersForPages(env, caller, artifactIds, opts)
       : Promise.resolve(new Map<string, FolderRefs>()),
@@ -1321,7 +1439,12 @@ async function gatherInboxCandidates(
           names: [...busyKeys.names],
         })
       : Promise.resolve(EMPTY_BUSY),
+    artifactIds.length > 0 && !outsider
+      ? readProjectsForPages(env, caller, artifactIds)
+      : Promise.resolve(new Map<string, InboxProjectRef>()),
   ]);
+
+  if (!outsider) await resolveItemProjects(env, caller, raw, projectMap, opts);
 
   return raw.map((r): CandidateItem => {
     const fRefs: FolderRefs | undefined = r.base.artifact
@@ -1334,13 +1457,41 @@ async function gatherInboxCandidates(
 
     const agentHarness = harnessOf(r.base.actor);
 
+    const withdrawThreadId =
+      r.decision?.threadId ||
+      (r.base.kind === "ask" ? threadParam(r.base.href) : "");
+    const withdrawCommentId =
+      r.decision?.commentId ||
+      (r.base.kind === "ask" && r.base.id.startsWith("ask:")
+        ? r.base.id.slice("ask:".length)
+        : "");
+    const canWithdraw =
+      !outsider &&
+      r.base.kind === "ask" &&
+      r.base.actor?.me === true &&
+      (r.scope === "needs_you" || r.decision?.status === "open") &&
+      Boolean(withdrawThreadId && withdrawCommentId);
+
     const item: InboxSearchItem = {
       ...r.base,
       scope: r.scope,
       folder,
+      project: r.project ?? null,
       snoozed: r.snoozed,
+      ...(r.snoozed && r.base.later?.until
+        ? { snoozedUntil: r.base.later.until }
+        : {}),
       agentState,
       agentHarness,
+      ...(canWithdraw
+        ? {
+            canWithdraw: true,
+            withdrawTarget: {
+              threadId: withdrawThreadId,
+              commentId: withdrawCommentId,
+            },
+          }
+        : {}),
       ...(r.decision ? { decision: r.decision } : {}),
     };
 
@@ -1355,6 +1506,7 @@ async function gatherInboxCandidates(
       folderTrail,
       searchableText,
       ...(r.outsiderTarget ? { outsiderTarget: r.outsiderTarget } : {}),
+      ...(r.legacy ? { legacy: true as const } : {}),
     };
   });
 }
@@ -1436,6 +1588,25 @@ function matchesFolder(c: CandidateItem, val: string): boolean {
     return true;
   }
   return c.folderTrail.some((name) => name.toLowerCase().includes(lower));
+}
+
+/** #4593: one normalizer for project matching: lowercase, runs of whitespace, `_` and `-` collapse to `-`. */
+export function normalizeProjectText(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "-");
+}
+
+function matchesProject(item: InboxSearchItem, val: string): boolean {
+  if (!item.project) return false;
+  const needle = normalizeProjectText(val);
+  const ns = normalizeProjectText(item.project.namespace);
+  return (
+    ns === needle ||
+    normalizeProjectText(item.project.label) === needle ||
+    ns.includes(needle)
+  );
 }
 
 function matchesAgentToken(item: InboxSearchItem, val: string): boolean {
@@ -1521,6 +1692,14 @@ function matchesInboxStructuralFilters(
     if (matchesFolder(c, f)) return false;
   }
 
+  // project: (positive OR, negative NOR) — case-insensitive on full namespace or basename
+  if (filters.project.length > 0) {
+    if (!filters.project.some((p) => matchesProject(item, p))) return false;
+  }
+  for (const p of filters.notProject) {
+    if (matchesProject(item, p)) return false;
+  }
+
   // Date qualifiers: updated:, after:, before: (all positive AND, negative NOR)
   const atMs = Date.parse(item.createdAt);
   for (const u of filters.updated) {
@@ -1598,6 +1777,26 @@ function compareDesc(a: InboxSearchItem, b: InboxSearchItem): number {
     return b.createdAt.localeCompare(a.createdAt);
   }
   return a.id.localeCompare(b.id);
+}
+
+function compareAsc(a: InboxSearchItem, b: InboxSearchItem): number {
+  if (a.createdAt !== b.createdAt) {
+    return a.createdAt.localeCompare(b.createdAt);
+  }
+  return a.id.localeCompare(b.id);
+}
+
+function compareUnreadFirst(a: InboxSearchItem, b: InboxSearchItem): number {
+  const aUnread = a.readAt === null ? 0 : 1;
+  const bUnread = b.readAt === null ? 0 : 1;
+  if (aUnread !== bUnread) return aUnread - bUnread;
+  return compareDesc(a, b);
+}
+
+function comparePriority(a: InboxSearchItem, b: InboxSearchItem): number {
+  const ur = urgencyRank(a.urgency) - urgencyRank(b.urgency);
+  if (ur !== 0) return ur;
+  return compareDesc(a, b);
 }
 
 /**
@@ -1797,6 +1996,14 @@ function predictPageGroupedPhase2Candidates(
   return reachable;
 }
 
+/** The query asks for read updates too: is:read, is:done or -is:unread (#4389). */
+function asksForReadUpdates(parsed: ReturnType<typeof parseInboxQuery>) {
+  return (
+    parsed.filters.is.some((v) => v === "read" || v === "done") ||
+    parsed.filters.notIs.includes("unread")
+  );
+}
+
 /**
  * ACL-scoped GitHub-style inbox search (#4145 Slice 1).
  * Supports Q1 qualifiers, Q2 `group=date|page` & 25/page pagination, and Q4
@@ -1805,7 +2012,7 @@ function predictPageGroupedPhase2Candidates(
 export async function searchInbox(
   env: Env,
   caller: MeCaller,
-  query: InboxSearchQuery,
+  query: Omit<InboxSearchQuery, "sort"> & { sort?: InboxSearchSort },
   opts: SearchOpts = {},
   nowMs = Date.now(),
 ): Promise<InboxSearchResponse> {
@@ -1813,23 +2020,30 @@ export async function searchInbox(
   const foldersEnabled =
     opts.foldersEnabled ?? (await isFoldersEnabled(env, caller));
   const outsider = isOutsiderViewer(caller);
-  const candidates = await gatherInboxCandidates(
+  const unreadUpdatesOnly =
+    query.scope === "updates" && !asksForReadUpdates(parsed);
+  const preFiltered = await gatherInboxCandidates(
     env,
     caller,
     query.scope,
-    opts,
+    {
+      ...opts,
+      unreadUpdatesOnly,
+      includeSnoozed: parsed.filters.is.includes("snoozed"),
+    },
     nowMs,
     foldersEnabled,
     outsider,
-  );
-
-  // 1. Apply D1/metadata structural filters first (deferring DO-dependent
-  //    fields on decision_decided: is:changed, from:). If 0 decided
-  //    decisions survive, ZERO decision DO reads occur.
-  const preFiltered = candidates.filter((c) =>
-    matchesInboxStructuralFilters(c, parsed, nowMs, {
-      deferDecisionDoFields: true,
-    }),
+    (batch) =>
+      batch.filter((c) =>
+        // Only a member's projected decision is complete before hydration.
+        !outsider && !c.legacy && c.item.decision?.status === "decided"
+          ? matchesInboxQuery(c, parsed, nowMs)
+          : matchesInboxStructuralFilters(c, parsed, nowMs, {
+              deferDecisionDoFields: true,
+            }),
+      ),
+    parsed,
   );
 
   const hasTextFilters =
@@ -1840,7 +2054,6 @@ export async function searchInbox(
   // comment IDs needed by Phase 2 (never unrelated replies, never replies
   // provably past the requested page on non-text searches, and never caching
   // single-phase or 1-comment threads).
-  let preFetchedMentionRefs: Map<string, InboxMentionRef> | undefined;
   let retainCommentIdsByThread: Map<string, Set<string>> | undefined;
   if (outsider) {
     const phase1Threads = new Set<string>();
@@ -1877,19 +2090,6 @@ export async function searchInbox(
         }
       }
 
-      const mentionIds: string[] = [];
-      for (const c of phase2Candidates) {
-        if (c.outsiderTarget?.mode === "needs_you_mention") {
-          mentionIds.push(c.outsiderTarget.itemId);
-        }
-      }
-      if (mentionIds.length > 0) {
-        preFetchedMentionRefs = await readInboxMentionRefs(
-          env,
-          caller,
-          mentionIds,
-        ).catch(() => new Map<string, InboxMentionRef>());
-      }
       const retain = new Map<string, Set<string>>();
       const addRetain = (
         artifactId: string,
@@ -1923,12 +2123,7 @@ export async function searchInbox(
       for (const c of phase2Candidates) {
         const t = c.outsiderTarget;
         if (!t) continue;
-        if (t.mode === "needs_you_mention") {
-          const ref = preFetchedMentionRefs?.get(t.itemId);
-          if (ref) addRetain(ref.artifactId, ref.threadId, ref.commentId);
-        } else {
-          addRetain(t.artifactId, t.threadId, t.commentId);
-        }
+        addRetain(t.artifactId, t.threadId, t.commentId);
       }
       for (const [k, ids] of retain) {
         if (ids.size <= 1) retain.delete(k);
@@ -1947,21 +2142,76 @@ export async function searchInbox(
   );
 
   try {
+    const sortMode: InboxSearchSort = query.sort ?? "newest";
+    const itemComparator = (sort: InboxSearchSort) => {
+      switch (sort) {
+        case "oldest":
+          return compareAsc;
+        case "priority":
+          return comparePriority;
+        case "unread":
+          return compareUnreadFirst;
+        default:
+          return compareDesc;
+      }
+    };
+    const cmp = itemComparator(sortMode);
+
     // 2. Hydrate surviving decision_decided candidates ONCE via batched bounded-
     //    parallel listThread to drop withdrawn/replaced/non-typed/denied asks and
     //    restore decision.changed, actor, decidedByMe, and guest-masked text.
+    //
+    // #4418 optimization: for scope=decisions without text/deferred filters,
+    // pre-sort using the requested sort comparator and hydrate ONLY the page
+    // window (plus a small buffer for drops, or 1 item for limit=1 count probes)
+    // so we never DO-read the entire historical decision corpus. Track
+    // unhydratedTail so `total` and `hasMore` stay accurate.
+    let hydrateInput: readonly CandidateItem[];
+    let unhydratedTail = 0;
+    const hasDeferredFilters =
+      parsed.filters.is.includes("changed") ||
+      parsed.filters.notIs.includes("changed") ||
+      parsed.filters.from.length > 0 ||
+      parsed.filters.notFrom.length > 0;
+    if (
+      query.scope === "decisions" &&
+      !hasTextFilters &&
+      !hasDeferredFilters &&
+      query.group !== "page"
+    ) {
+      const sorted = [...preFiltered].sort((a, b) => cmp(a.item, b.item));
+      const offset = (query.page - 1) * query.limit;
+      const isCountProbe = query.page === 1 && query.limit === 1;
+      const windowEnd = isCountProbe
+        ? 1
+        : offset + query.limit + Math.max(query.limit, 20);
+      hydrateInput = sorted.slice(0, windowEnd);
+      unhydratedTail = Math.max(0, sorted.length - hydrateInput.length);
+    } else {
+      hydrateInput = preFiltered;
+    }
     const withHydratedDecisions = await hydrateDecidedDecisions(
       loader,
       caller,
       outsider,
-      preFiltered,
+      hydrateInput,
     );
     opts.onThreadLoader?.("after_phase1", loader);
 
     // 3. Evaluate complete structural filters now that decision DO fields are set.
-    const structurallyMatched = withHydratedDecisions.filter((c) =>
+    let structurallyMatched = withHydratedDecisions.filter((c) =>
       matchesInboxStructuralFilters(c, parsed, nowMs),
     );
+
+    // #4389: Updates tab defaults to unread-only unless the user explicitly
+    // asks for read/done items via is:read, is:done, or -is:unread.
+    // The rows are already unread-only (loaded so); this keeps the rule for
+    // decision rows and any future source.
+    if (unreadUpdatesOnly) {
+      structurallyMatched = structurallyMatched.filter(
+        (c) => c.item.kind === "machine_update" || c.item.readAt === null,
+      );
+    }
 
     let matchedCandidates: CandidateItem[];
     if (outsider && hasTextFilters) {
@@ -1969,11 +2219,8 @@ export async function searchInbox(
       // needs_you, decision_open) before free-text matching, reusing `loader`.
       try {
         const hydrated = await hydrateOutsiderCandidates(
-          env,
-          caller,
           loader,
           structurallyMatched,
-          preFetchedMentionRefs,
         );
         matchedCandidates = hydrated.filter((c) =>
           matchesInboxTextFilters(c, parsed),
@@ -1990,6 +2237,7 @@ export async function searchInbox(
     }
 
     let splitMeta: InboxSearchResponse["splitLiveAway"];
+
     if (query.scope === "needs_you") {
       const enabled = query.splitLiveAway ?? true;
       let liveCount = 0;
@@ -2010,15 +2258,13 @@ export async function searchInbox(
         if (enabled && a.item.liveBucket !== b.item.liveBucket) {
           return a.item.liveBucket === "live" ? -1 : 1;
         }
-        const ur = urgencyRank(a.item.urgency) - urgencyRank(b.item.urgency);
-        if (ur !== 0) return ur;
-        return compareDesc(a.item, b.item);
+        return cmp(a.item, b.item);
       });
     } else {
-      matchedCandidates.sort((a, b) => compareDesc(a.item, b.item));
+      matchedCandidates.sort((a, b) => cmp(a.item, b.item));
     }
 
-    const total = matchedCandidates.length;
+    const total = matchedCandidates.length + unhydratedTail;
     const page = query.page;
     const pageSize = query.limit;
     const offset = (page - 1) * pageSize;
@@ -2052,11 +2298,8 @@ export async function searchInbox(
       if (outsider && !hasTextFilters) {
         try {
           pageCandidates = await hydrateOutsiderCandidates(
-            env,
-            caller,
             loader,
             pageCandidates,
-            preFetchedMentionRefs,
           );
         } finally {
           loader.clearRawThreadCache();
@@ -2093,11 +2336,8 @@ export async function searchInbox(
       if (outsider && !hasTextFilters) {
         try {
           pageCandidates = await hydrateOutsiderCandidates(
-            env,
-            caller,
             loader,
             pageCandidates,
-            preFetchedMentionRefs,
           );
         } finally {
           loader.clearRawThreadCache();
@@ -2116,6 +2356,7 @@ export async function searchInbox(
       hasMore: offset + pageItems.length < total,
       scope: query.scope,
       group: query.group,
+      sort: sortMode,
       parsed,
       ...(splitMeta ? { splitLiveAway: splitMeta } : {}),
     };
@@ -2233,7 +2474,10 @@ export async function inboxFacets(
     };
   }
   const outsider = isOutsiderViewer(caller);
-  const rawCandidates = await gatherInboxCandidates(
+  const needle = query.q.trim().toLowerCase();
+
+  const indexedIds = new Set<string>();
+  const preFiltered = await gatherInboxCandidates(
     env,
     caller,
     query.scope,
@@ -2241,42 +2485,55 @@ export async function inboxFacets(
     nowMs,
     foldersEnabled,
     outsider,
-    false,
-  );
-  const needle = query.q.trim().toLowerCase();
-
-  // Pre-filter by `needle` BEFORE DO decision hydration for all facet kinds
-  // (page, folder, and from) so unmatched facet queries make ZERO DO reads.
-  let preFiltered: CandidateItem[];
-  if (needle && query.kind === "page") {
-    preFiltered = rawCandidates.filter(
-      ({ item }) =>
-        item.artifact !== null &&
-        (item.artifact.title.toLowerCase().includes(needle) ||
-          item.artifact.id.toLowerCase().includes(needle)),
-    );
-  } else if (needle && query.kind === "folder") {
-    preFiltered = rawCandidates.filter(({ item }) => {
-      if (!item.folder) {
-        return "no folder".includes(needle) || "none".includes(needle);
+    (rawCandidates) => {
+      if (query.kind === "page") {
+        for (const { item } of rawCandidates) {
+          if (item.artifact) indexedIds.add(item.artifact.id);
+        }
       }
-      return (
-        item.folder.name.toLowerCase().includes(needle) ||
-        item.folder.id.toLowerCase().includes(needle)
-      );
-    });
-  } else if (needle && query.kind === "from") {
-    preFiltered = await filterFromFacetCandidates(
-      env,
-      caller,
-      outsider,
-      rawCandidates,
-      needle,
-      opts,
-    );
-  } else {
-    preFiltered = rawCandidates;
-  }
+      // Pre-filter by `needle` BEFORE DO decision hydration for all facet kinds
+      // (page, folder, and from) so unmatched facet queries make ZERO DO reads.
+      if (needle && query.kind === "page") {
+        return rawCandidates.filter(
+          ({ item }) =>
+            item.artifact !== null &&
+            (item.artifact.title.toLowerCase().includes(needle) ||
+              item.artifact.id.toLowerCase().includes(needle)),
+        );
+      } else if (needle && query.kind === "folder") {
+        return rawCandidates.filter(({ item }) => {
+          if (!item.folder) {
+            return "no folder".includes(needle) || "none".includes(needle);
+          }
+          return (
+            item.folder.name.toLowerCase().includes(needle) ||
+            item.folder.id.toLowerCase().includes(needle)
+          );
+        });
+      } else if (needle && query.kind === "project") {
+        const projectNeedle = normalizeProjectText(needle);
+        return rawCandidates.filter(
+          ({ item }) =>
+            item.project !== null &&
+            (normalizeProjectText(item.project.label).includes(projectNeedle) ||
+              normalizeProjectText(item.project.namespace).includes(
+                projectNeedle,
+              )),
+        );
+      } else if (needle && query.kind === "from") {
+        return filterFromFacetCandidates(
+          env,
+          caller,
+          outsider,
+          rawCandidates,
+          needle,
+          opts,
+        );
+      } else {
+        return rawCandidates;
+      }
+    },
+  );
 
   const loader = new RequestThreadLoader(env, caller, outsider);
   const candidates = await hydrateDecidedDecisions(
@@ -2287,18 +2544,29 @@ export async function inboxFacets(
   );
   const counts = new Map<string, InboxFacetItem>();
 
+  let indexed: number | undefined;
   if (query.kind === "page") {
+    // #4358: how many pages the scope holds before the needle narrows it, so
+    // the Decisions `page:` autocomplete can say how much it searched.
+    indexed = indexedIds.size;
     for (const { item } of candidates) {
       if (!item.artifact) continue;
       const key = item.artifact.id;
       const cur = counts.get(key);
-      if (cur) cur.count += 1;
-      else {
+      if (cur) {
+        cur.count += 1;
+        if (cur.latestAt === undefined || item.createdAt > cur.latestAt) {
+          cur.latestAt = item.createdAt;
+        }
+        if (cur.folder == null && item.folder) cur.folder = item.folder.name;
+      } else {
         counts.set(key, {
           value: item.artifact.title,
           label: item.artifact.title,
           id: item.artifact.id,
           count: 1,
+          folder: item.folder?.name ?? null,
+          latestAt: item.createdAt,
         });
       }
     }
@@ -2324,6 +2592,21 @@ export async function inboxFacets(
           value: item.folder.name,
           label: item.folder.name,
           id: item.folder.id,
+          count: 1,
+        });
+      }
+    }
+  } else if (query.kind === "project") {
+    for (const { item } of candidates) {
+      if (!item.project) continue;
+      const key = item.project.namespace;
+      const cur = counts.get(key);
+      if (cur) cur.count += 1;
+      else {
+        counts.set(key, {
+          value: item.project.label,
+          label: item.project.label,
+          id: item.project.namespace,
           count: 1,
         });
       }
@@ -2364,6 +2647,13 @@ export async function inboxFacets(
   const filtered = [...counts.values()]
     .filter((f) => {
       if (!needle) return true;
+      if (query.kind === "project") {
+        const pn = normalizeProjectText(needle);
+        return (
+          normalizeProjectText(f.label).includes(pn) ||
+          normalizeProjectText(f.id ?? "").includes(pn)
+        );
+      }
       return (
         f.label.toLowerCase().includes(needle) ||
         f.value.toLowerCase().includes(needle) ||
@@ -2377,5 +2667,6 @@ export async function inboxFacets(
     kind: query.kind,
     q: query.q,
     facets: filtered,
+    ...(indexed !== undefined ? { indexed } : {}),
   };
 }

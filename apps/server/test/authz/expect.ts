@@ -232,7 +232,11 @@ export type SurfaceAction =
   /** Not artifact-scoped: any caller who reaches the surface at all. */
   | "reach"
   /** #1499: a folder write in the caller's own My Artifacts (the owner's right): a session the cap leaves writable. */
-  | "folder.write";
+  | "folder.write"
+  /** #3929: pin a page for oneself: any page that shows in the caller's lists (as "list"), capped callers included. */
+  | "pin"
+  /** #4270: a doc's live Yjs state over REST: a read (capped callers included) that needs a session. */
+  | "doc.state";
 
 const READS: readonly SurfaceAction[] = [
   "view",
@@ -294,9 +298,10 @@ export function expected(
   if (action === "trash") return yes(a.deleted && writer && isFull(level));
   if (a.deleted) return yes(action === "undelete" && writer && isFull(level));
   if (level === null) return "deny";
-  if (action === "list")
+  if (action === "list" || action === "pin")
     return yes(t.session && (!t.capped || (t.grants ?? []).includes(art)));
   if (READS.includes(action)) return "allow";
+  if (action === "doc.state") return yes(t.session);
   // #4201: a pure Viewer share without inherited comment access cannot read
   // comments (in this fixture: guestShared's viewer share on personalPrivate).
   if (action === "comments.read")
@@ -362,6 +367,8 @@ export const CAPPED_WRITES: readonly string[] = [
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/artifacts/:id/data/:col/query",
   "POST /api/v1/artifacts/:id/pdf",
+  "POST /api/v1/artifacts/:id/pin",
+  "DELETE /api/v1/artifacts/:id/pin",
   "DELETE /api/v1/tokens/:id",
   "DELETE /api/v1/oauth-clients/:grantId",
   "DELETE /api/v1/bus/machines/:id",
@@ -443,6 +450,9 @@ function guardExpected(
     // #2552: the version machines run: the uncapped owner, cookie session only.
     case "bus.run_version":
     case "bus.updates_paused":
+    // cloud#862: the owner's referral invites, cookie session only (the
+    // handler refuses bearer auth; tested in referrals.862.test.ts).
+    case "referrals.manage":
       return yes(t.role === "owner" && !t.capped);
     // Any /api/v1 credential (session or PAT), the uncapped owner's only.
     case "broker.check":

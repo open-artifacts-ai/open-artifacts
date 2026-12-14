@@ -36,6 +36,7 @@ export function TabOverflowPopover({
         <button
           type="button"
           className="oa-tab-btn"
+          title={tab.title}
           onClick={() => {
             onActivateTab(tab.id);
             onClosePopover();

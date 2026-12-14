@@ -12,7 +12,12 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { LINK_PROOF_HEADER } from "@oa/bus-ipc";
 import { afterEach, expect, it } from "vitest";
+import {
+  ArtifactsMcpProxy,
+  SingleFlightTokenStore,
+} from "../src/artifacts-proxy.ts";
 import { bindPiArtifacts, piArtifactsPeer } from "../src/pi-artifacts.ts";
 
 const dirs: string[] = [];
@@ -106,7 +111,7 @@ it("offers only a hash scoped to the host generation and destination, closing th
         return proof;
       },
     );
-    expect(result).toBeUndefined();
+    expect(result).toEqual({ refused: true });
     expect(offered).toEqual({
       hash,
       origin,
@@ -117,6 +122,100 @@ it("offers only a hash scoped to the host generation and destination, closing th
     expect(
       readdirSync(dir).filter((name) => name.startsWith(".pi-proof-")),
     ).toEqual([]);
+  } finally {
+    srv.close();
+  }
+});
+
+it("tells a bind, a refusal and a stall apart (#4463)", async () => {
+  const dir = tmp();
+  const socket = join(dir, `p${process.pid.toString(16)}.s`);
+  const generation = "2".repeat(64);
+  let answer: "bound" | "refuse" | "unavailable" | "cut" = "bound";
+  const srv = createServer((req, res) => {
+    if (req.method === "GET") return res.end(generation);
+    if (answer === "cut") return req.socket.destroy();
+    res.writeHead(
+      answer === "bound" ? 200 : answer === "unavailable" ? 503 : 409,
+    );
+    res.end(answer === "bound" ? "bound" : "");
+  }).listen(socket);
+  try {
+    await once(srv, "listening");
+    const bind = () =>
+      bindPiArtifacts({ kind: "pi", socket }, "https://i.example", () => "p");
+    expect(await bind()).toEqual({ proof: "p" });
+    answer = "refuse";
+    expect(await bind()).toEqual({ refused: true });
+    answer = "unavailable";
+    expect(await bind()).toEqual({});
+    answer = "cut";
+    expect(await bind()).toEqual({});
+  } finally {
+    srv.close();
+  }
+});
+
+it("keeps a Pi session's confirmed proof through a stalled bind, never across generations, and drops it on refusal (#4463)", async () => {
+  const dir = tmp();
+  const socket = join(dir, `p${process.pid.toString(16)}.s`);
+  let generation = "3".repeat(64);
+  let answer: "bound" | "refuse" | "unavailable" | "cut" = "bound";
+  const srv = createServer((req, res) => {
+    if (req.method === "GET") return res.end(generation);
+    if (answer === "cut") return req.socket.destroy();
+    res.writeHead(
+      answer === "bound" ? 200 : answer === "unavailable" ? 503 : 409,
+    );
+    res.end(answer === "bound" ? "bound" : "");
+  }).listen(socket);
+  let n = 0;
+  const proxy = new ArtifactsMcpProxy({
+    instance: "https://artifacts.example.com",
+    tokens: new SingleFlightTokenStore({ getToken: () => "oa_machine_test" }),
+    random: () => Buffer.alloc(32, ++n),
+    connect: () => {
+      throw new Error("the Pi host owns the daemon connection");
+    },
+    resolveSession: () => ({ kind: "pi", socket }),
+    fetch: async (_input, init) =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: { proof: new Headers(init?.headers).get(LINK_PROOF_HEADER) },
+        }),
+        { headers: { "content-type": "application/json" } },
+      ),
+  });
+  const call = async () =>
+    ((await proxy.call({ name: "create_upload" })) as { proof: string | null })
+      .proof;
+  const first = Buffer.alloc(32, 1).toString("base64url");
+  try {
+    await once(srv, "listening");
+    // Never bound: a stall sends nothing.
+    answer = "unavailable";
+    expect(await call()).toBeNull();
+    // Bound once, then the host's daemon stalls: the same proof goes out.
+    answer = "bound";
+    expect(await call()).toBe(first);
+    for (const a of ["unavailable", "cut"] as const) {
+      answer = a;
+      expect(await call()).toBe(first);
+    }
+    // A new generation (/new, /resume) never borrows the old one's proof.
+    generation = "4".repeat(64);
+    answer = "cut";
+    expect(await call()).toBeNull();
+    // A refusal forgets the confirmation until a new bind.
+    generation = "3".repeat(64);
+    answer = "refuse";
+    expect(await call()).toBeNull();
+    answer = "unavailable";
+    expect(await call()).toBeNull();
+    answer = "bound";
+    expect(await call()).toBe(first);
   } finally {
     srv.close();
   }

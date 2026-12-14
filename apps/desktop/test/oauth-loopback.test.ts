@@ -9,14 +9,14 @@ import {
 describe("system-browser OAuth loopback server & deep-link callback", () => {
   it("binds ephemeral 127.0.0.1 callback server, ignores Host spoofing, enforces headers, and completes once", async () => {
     const session = await startLoopbackOAuthSession({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
     });
     try {
       expect(session.redirectUri).toMatch(
         /^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/,
       );
       expect(session.authorizeUrl).toContain(
-        "https://artifacts.leourbina.com/auth/desktop/authorize",
+        "https://artifacts.example.com/auth/desktop/authorize",
       );
 
       const base = new URL(session.redirectUri);
@@ -64,7 +64,7 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
   it("supports AbortSignal/cancel and handles custom-scheme deep links cleanly", async () => {
     const ac = new AbortController();
     const session = await startLoopbackOAuthSession({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       signal: ac.signal,
     });
     ac.abort();
@@ -72,7 +72,7 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
     expect(cancelled).toEqual({ ok: false, reason: "cancelled" });
 
     const handoff = createAuthHandoff({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       redirectUri: "open-artifacts://auth/callback",
     });
     const ok = handleDeepLinkCallback(
@@ -96,7 +96,7 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
     const timers = new Map<number, () => void>();
     let nextTimerId = 1;
     const timeoutSession = await startLoopbackOAuthSession({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       ttlMs: 60_000,
       scheduleTimer: (fn) => {
         const id = nextTimerId++;
@@ -137,7 +137,7 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
     };
 
     const result = await exchangeDesktopAuthCode({
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
       code: "single_use_auth_code",
       codeVerifier: "v".repeat(48),
       redirectUri: "http://127.0.0.1:41234/auth/callback",
@@ -145,7 +145,7 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
     });
 
     expect(capturedUrl).toBe(
-      "https://artifacts.leourbina.com/auth/desktop/token",
+      "https://artifacts.example.com/auth/desktop/token",
     );
     expect(capturedInit?.method).toBe("POST");
     expect(capturedInit?.redirect).toBe("error");
@@ -158,14 +158,14 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
     );
     expect(result).toEqual({
       sessionToken: "oa_sess_real_exchanged_token",
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
     });
     expect(result.sessionToken).not.toBe("single_use_auth_code");
 
     // Rejects insecure HTTP origin in prod.
     await expect(
       exchangeDesktopAuthCode({
-        instanceOrigin: "http://artifacts.leourbina.com",
+        instanceOrigin: "http://artifacts.example.com",
         code: "abc",
         codeVerifier: "v".repeat(48),
         redirectUri: "http://127.0.0.1:41234/auth/callback",
@@ -176,7 +176,7 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
     // Rejects non-200 or missing token fail-closed.
     await expect(
       exchangeDesktopAuthCode({
-        instanceOrigin: "https://artifacts.leourbina.com",
+        instanceOrigin: "https://artifacts.example.com",
         code: "abc",
         codeVerifier: "v".repeat(48),
         redirectUri: "http://127.0.0.1:41234/auth/callback",
@@ -187,7 +187,7 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
 
     await expect(
       exchangeDesktopAuthCode({
-        instanceOrigin: "https://artifacts.leourbina.com",
+        instanceOrigin: "https://artifacts.example.com",
         code: "abc",
         codeVerifier: "v".repeat(48),
         redirectUri: "http://127.0.0.1:41234/auth/callback",
@@ -195,5 +195,107 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
           new Response(JSON.stringify({}), { status: 200 })) as typeof fetch,
       }),
     ).rejects.toThrow(/token/i);
+  });
+
+  it("strictly parses __Host-oa_session (HTTPS) and oa_session (loopback dev HTTP) Set-Cookie headers and rejects malformed attributes", async () => {
+    const okProd = await exchangeDesktopAuthCode({
+      instanceOrigin: "https://artifacts.example.com",
+      code: "code_1",
+      codeVerifier: "v".repeat(48),
+      redirectUri: "http://127.0.0.1:41234/auth/callback",
+      fetchFn: (async () =>
+        new Response(JSON.stringify({ session_token: "pat_1" }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "Set-Cookie":
+              "__Host-oa_session=abc.sig123; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000",
+          },
+        })) as typeof fetch,
+    });
+    expect(okProd.webSessionCookie).toEqual({
+      name: "__Host-oa_session",
+      value: "abc.sig123",
+      path: "/",
+      httpOnly: true,
+      secure: true,
+      sameSite: "lax",
+      maxAgeSeconds: 2592000,
+    });
+
+    // Dev loopback HTTP with allowDevHttp=true accepts oa_session without Secure.
+    const okDev = await exchangeDesktopAuthCode({
+      instanceOrigin: "http://127.0.0.1:8787",
+      allowDevHttp: true,
+      code: "code_2",
+      codeVerifier: "v".repeat(48),
+      redirectUri: "http://127.0.0.1:41234/auth/callback",
+      fetchFn: (async () =>
+        new Response(JSON.stringify({ session_token: "pat_2" }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "Set-Cookie":
+              "oa_session=dev.sig456; HttpOnly; SameSite=Lax; Path=/; Max-Age=3600",
+          },
+        })) as typeof fetch,
+    });
+    expect(okDev.webSessionCookie).toEqual({
+      name: "oa_session",
+      value: "dev.sig456",
+      path: "/",
+      httpOnly: true,
+      secure: false,
+      sameSite: "lax",
+      maxAgeSeconds: 3600,
+    });
+
+    // Rejects bad cookie names, missing HttpOnly/Secure, Domain attribute, wrong Path, Max-Age<=0, or oa_session on HTTPS.
+    const rejectedCookies = [
+      "evil_cookie=val; HttpOnly; Secure; Path=/",
+      "__Host-oa_session=val; Secure; Path=/", // missing HttpOnly
+      "__Host-oa_session=val; HttpOnly; Path=/", // missing Secure
+      "__Host-oa_session=val; HttpOnly; Secure; Path=/sub", // non-root Path
+      "__Host-oa_session=val; HttpOnly; Secure; Path=/; Domain=artifacts.example.com", // Domain disallowed
+      "__Host-oa_session=val; HttpOnly; Secure; Path=/; Max-Age=0", // expired
+      "oa_session=val; HttpOnly; Secure; Path=/", // oa_session disallowed on HTTPS
+    ];
+    for (const setCookie of rejectedCookies) {
+      const res = await exchangeDesktopAuthCode({
+        instanceOrigin: "https://artifacts.example.com",
+        code: "code_bad",
+        codeVerifier: "v".repeat(48),
+        redirectUri: "http://127.0.0.1:41234/auth/callback",
+        fetchFn: (async () =>
+          new Response(JSON.stringify({ session_token: "pat_ok" }), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "Set-Cookie": setCookie,
+            },
+          })) as typeof fetch,
+      });
+      expect(res.sessionToken, setCookie).toBe("pat_ok");
+      expect(res.webSessionCookie, setCookie).toBeUndefined();
+    }
+
+    // Rejects SameSite=None without Secure on dev loopback HTTP (Chromium rejects it).
+    const badDevSameSite = await exchangeDesktopAuthCode({
+      instanceOrigin: "http://127.0.0.1:8787",
+      allowDevHttp: true,
+      code: "code_bad_ss",
+      codeVerifier: "v".repeat(48),
+      redirectUri: "http://127.0.0.1:41234/auth/callback",
+      fetchFn: (async () =>
+        new Response(JSON.stringify({ session_token: "pat_ok" }), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "Set-Cookie": "oa_session=dev.sig; HttpOnly; SameSite=None; Path=/",
+          },
+        })) as typeof fetch,
+    });
+    expect(badDevSameSite.sessionToken).toBe("pat_ok");
+    expect(badDevSameSite.webSessionCookie).toBeUndefined();
   });
 });

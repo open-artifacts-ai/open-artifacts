@@ -36,7 +36,7 @@ create index if not exists comments_thread on comments (thread_id, created_at);
 create table if not exists comment_asks (
   comment_id text primary key, thread_id text not null, question text not null,
   options text not null, recommended text, addressees text not null, answer text,
-  shape text, confirm text, decider text, chosen_reason text, handoffs text, replaces text, withdrawn text, signoff_action text, memory_proposal text
+  shape text, confirm text, decider text, chosen_reason text, handoffs text, replaces text, withdrawn text, signoff_action text, memory_proposal text, irreversible integer
 );
 create index if not exists comment_asks_thread on comment_asks (thread_id);
 create table if not exists comment_ask_picks (
@@ -44,7 +44,7 @@ create table if not exists comment_ask_picks (
   user_id text not null, option_id text not null, by text not null,
   at text not null, typed integer not null default 0, verified text,
   guest integer not null default 0, decision integer not null default 0,
-  reason text, own_words text
+  reason text, own_words text, retracted integer not null default 0
 );
 create index if not exists comment_ask_picks_person on comment_ask_picks (comment_id, user_id, at, seq);
 create table if not exists comment_targets (
@@ -100,7 +100,13 @@ export type StoredActor = {
     name: string;
     via: string | null;
     /** The bus session the connection proved (#1822), set by the server at write time. */
-    identity?: { identityId: string; name: string; kind: string };
+    identity?: {
+      identityId: string;
+      name: string;
+      kind: string;
+      /** #4600: proved project at write time. Absent on older comments. */
+      namespace?: string;
+    };
   };
   /**
    * #1797: written from a browser session (a person typing in the web app),
@@ -143,6 +149,7 @@ export type MentionState =
 
 /** #2381: one pick, kept for good. `guest`: the picker was a guest-role member then. */
 export type StoredPick = {
+  retracted?: true;
   reason?: string;
   /** "" when the pick is the person's own words (#2895): no option. */
   optionId: string;
@@ -157,6 +164,7 @@ export type StoredPick = {
 };
 
 export type StoredAsk = {
+  irreversible?: true;
   shape?: "signoff";
   /** #3798: sign-off only; what a Ready does not do. Set once at post time, never changed. */
   signoffAction?: string;
@@ -222,6 +230,28 @@ export type StoredReactionRow = {
   emoji: CommentReactionEmoji;
   createdAt: string;
 };
+
+// A static "Approve" button must never guess from order, recommendation
+// or option id. Rich, multi-party and server-action cards need the page.
+export function notificationOption(ask: StoredAsk): string | undefined {
+  if (
+    ask.answer ||
+    ask.closed ||
+    ask.confirm ||
+    ask.withdrawn ||
+    ask.replacedBy ||
+    ask.shape ||
+    ask.irreversible ||
+    ask.memoryProposal ||
+    ask.options.length !== 2 ||
+    ask.options.some((o) => o.action || o.picture || o.detail)
+  )
+    return;
+  const approve = ask.options.filter(
+    (o) => o.label.toLowerCase() === "approve",
+  );
+  return approve.length === 1 ? approve[0]?.id : undefined;
+}
 
 export type StoredComment = {
   id: string;
@@ -525,6 +555,7 @@ type AskRow = {
   withdrawn: string | null;
   signoff_action: string | null;
   memory_proposal: string | null;
+  irreversible: number | null;
   status: string;
 };
 export function signoffState(ask: StoredAsk): "waiting" | "ready" | "split" {
@@ -557,6 +588,7 @@ type TargetRow = {
 };
 
 type PickRow = {
+  retracted: number;
   comment_id: string;
   option_id: string;
   by: string;
@@ -568,6 +600,7 @@ type PickRow = {
   own_words: string | null;
 };
 const pickOf = (r: PickRow): StoredPick => ({
+  ...(r.retracted ? { retracted: true } : {}),
   ...(r.reason ? { reason: r.reason } : {}),
   optionId: r.option_id,
   ...(r.own_words !== null ? { ownWords: r.own_words } : {}),
@@ -598,6 +631,7 @@ const withLegacy = (
 };
 
 const askOf = (r: AskRow): StoredAsk => ({
+  ...(r.irreversible ? { irreversible: true as const } : {}),
   ...(r.shape === "signoff" ? { shape: "signoff" } : {}),
   ...(r.shape === "signoff" && r.signoff_action
     ? { signoffAction: r.signoff_action }
@@ -645,7 +679,7 @@ function attachExtras(
   const ids = JSON.stringify(threadIds);
   const byId = new Map(comments.map((c) => [c.id, c]));
   for (const r of sql.exec<AskRow>(
-    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, t.status
+    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, a.irreversible, t.status
      from comment_asks a join comment_threads t on t.id = a.thread_id
      where a.thread_id in (select value from json_each(?))`,
     ids,
@@ -664,7 +698,7 @@ function attachExtras(
     }
     const hist = new Map<string, StoredPick[]>();
     for (const r of sql.exec<PickRow>(
-      `select comment_id, option_id, by, at, verified, guest, decision, reason, own_words from comment_ask_picks
+      `select comment_id, option_id, by, at, verified, guest, decision, reason, own_words, retracted from comment_ask_picks
        where comment_id in (select value from json_each(?)) order by seq`,
       JSON.stringify(asked),
     )) {
@@ -792,6 +826,15 @@ const same = (a: StoredActor, b: StoredActor): boolean =>
   agentKey(a) === agentKey(b);
 
 /**
+ * #4333: a memory_always_on confirmation card (`ask.memoryProposal`) is the
+ * server's, bound to a pending D1 proposal row. Nobody withdraws, replaces or
+ * edits it; only the owner answers it, and only the server's own rollback
+ * withdraws it.
+ */
+export const MEMORY_CARD_LOCKED =
+  "This is a memory confirmation card, so it can't be withdrawn, replaced or edited. Only its owner answers it, in the browser.";
+
+/**
  * #2323: `replaces` must name an ask of this artifact, posted by the same
  * asker (the same person, and the same agent when an agent posted it), not the
  * new comment itself and not already replaced by another ask. Thrown inside the
@@ -812,12 +855,19 @@ function checkReplaces(
   };
   if (old === commentId) refuse("bad_request", "An ask cannot replace itself");
   const row = sql
-    .exec<{ author: string; answer: string | null; withdrawn: string | null }>(
-      "select c.author as author, a.answer as answer, a.withdrawn as withdrawn from comment_asks a join comments c on c.id = a.comment_id where a.comment_id = ?",
+    .exec<{
+      author: string;
+      answer: string | null;
+      withdrawn: string | null;
+      memory_proposal: string | null;
+    }>(
+      "select c.author as author, a.answer as answer, a.withdrawn as withdrawn, a.memory_proposal as memory_proposal from comment_asks a join comments c on c.id = a.comment_id where a.comment_id = ?",
       old,
     )
     .toArray()[0];
   if (!row) refuse("bad_request", "`replaces` must be an ask on this artifact");
+  if ((row as { memory_proposal: string | null }).memory_proposal)
+    refuse("forbidden", MEMORY_CARD_LOCKED);
   const me = sql
     .exec<{ author: string }>(
       "select author from comments where id = ?",
@@ -878,7 +928,9 @@ function hasDecision(sql: SqlStorage, commentId: string): boolean {
  * Refused 409 `already_answered` once it has a decision. Idempotent: a repeat
  * returns the same state, and a repeat that names the card that replaces it
  * fills that in (the retry of a cross-page replace); a different one is
- * `already_replaced`. Returns whether anything changed.
+ * `already_replaced`. Returns whether anything changed. A memory confirmation
+ * card is refused 403 (#4333) unless `memoryProposalRollback`: the server
+ * withdrawing the card it just failed to post.
  */
 export function withdrawAsk(
   sql: SqlStorage,
@@ -887,9 +939,12 @@ export function withdrawAsk(
   by: StoredActor,
   now: string,
   replacedBy?: { artifactId: string; threadId: string; commentId: string },
+  memoryProposalRollback = false,
 ): boolean {
   const r = askRow(sql, threadId, commentId);
   if (!r) throw new Error("oa:not_found:Not found");
+  if (r.ask.memoryProposal && !memoryProposalRollback)
+    throw new Error(`oa:forbidden:${MEMORY_CARD_LOCKED}`);
   const w = r.ask.withdrawn;
   if (w) {
     const have = w.replacedBy;
@@ -953,8 +1008,8 @@ export function insertExtras(
   }
   if (x.ask)
     sql.exec(
-      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, chosen_reason, replaces, shape, signoff_action, memory_proposal)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, chosen_reason, replaces, shape, signoff_action, memory_proposal, irreversible)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       commentId,
       threadId,
       x.ask.question,
@@ -968,6 +1023,7 @@ export function insertExtras(
       x.ask.shape ?? null,
       x.ask.shape === "signoff" ? (x.ask.signoffAction ?? null) : null,
       x.ask.memoryProposal ? JSON.stringify(x.ask.memoryProposal) : null,
+      x.ask.irreversible ? 1 : null,
     );
   const put = (kind: "mention" | "asker" | "asked", p: StoredAgent) =>
     sql.exec(
@@ -1653,6 +1709,18 @@ export function recordAnswerNotice(
   threadId: string,
   key: string,
 ): boolean {
+  // A retraction can win the race with a background answer notice. Never
+  // enqueue the old answer after the agent was told to stop.
+  if (
+    !sql
+      .exec(
+        "select 1 from comment_asks where comment_id = ? and thread_id = ? and answer is not null",
+        commentId,
+        threadId,
+      )
+      .toArray().length
+  )
+    return false;
   // Keys are ISO times: an older decision's late run never deletes or
   // replaces a newer decision's row.
   sql.exec(
@@ -1882,6 +1950,7 @@ export function deleteExtras(
 export function mayExtendAnswer(ask: StoredAsk): boolean {
   const answer = ask.answer;
   return (
+    !ask.irreversible &&
     !!answer &&
     answer.by.kind === "user" &&
     answer.by.typed === true &&
@@ -1911,7 +1980,7 @@ export function addPick(
   p: StoredPick,
 ): void {
   sql.exec(
-    "insert into comment_ask_picks (comment_id, user_id, option_id, by, at, typed, verified, guest, decision, own_words,reason) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "insert into comment_ask_picks (comment_id, user_id, option_id, by, at, typed, verified, guest, decision, own_words, reason, retracted) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     commentId,
     p.by.ref,
     p.optionId,
@@ -1923,6 +1992,7 @@ export function addPick(
     p.decision ? 1 : 0,
     p.ownWords ?? null,
     p.reason ?? null,
+    p.retracted ? 1 : 0,
   );
 }
 
@@ -1937,7 +2007,7 @@ export function pickCount(
 ): number {
   return sql
     .exec<{ n: number }>(
-      "select count(*) as n from comment_ask_picks where comment_id = ? and user_id = ?",
+      "select count(*) as n from comment_ask_picks where comment_id = ? and user_id = ? and retracted = 0",
       commentId,
       userId,
     )
@@ -1975,7 +2045,7 @@ export function askRow(
     .exec<
       AskRow & { status: string; author: string; edited_at: string | null }
     >(
-      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, t.status, c.author, c.edited_at
+      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, a.irreversible, t.status, c.author, c.edited_at
        from comment_asks a join comment_threads t on t.id = a.thread_id join comments c on c.id = a.comment_id
        where a.comment_id = ? and a.thread_id = ?`,
       commentId,
@@ -1986,7 +2056,7 @@ export function askRow(
   const ask = askOf(r);
   const rows = sql
     .exec<PickRow>(
-      "select comment_id, option_id, by, at, verified, guest, decision, reason, own_words from comment_ask_picks where comment_id = ? order by seq",
+      "select comment_id, option_id, by, at, verified, guest, decision, reason, own_words, retracted from comment_ask_picks where comment_id = ? order by seq",
       commentId,
     )
     .toArray()

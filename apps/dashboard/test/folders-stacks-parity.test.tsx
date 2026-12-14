@@ -1,5 +1,5 @@
 import { DEFAULT_RUNTIME_FLAGS, R } from "@oa/shared";
-import { createHandlers } from "@oa/shared/mocks";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
@@ -26,10 +26,16 @@ function enableFolders() {
 
 describe("Folders Slice 2A — Stacks Parity UI (#1499)", () => {
   describe("Viewer title folder pill", () => {
-    it("hides the folder pill when folders.enabled is false", async () => {
+    it("hides the folder pill when folders.enabled is false (kill-switch)", async () => {
       const a = arts[0];
       if (!a) throw new Error("expected fixture artifact");
       server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
+          }),
+        ),
         http.get(`*${R.artifact(a.id)}`, () =>
           HttpResponse.json({
             ...a,

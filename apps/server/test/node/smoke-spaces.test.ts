@@ -33,4 +33,14 @@ describe("smoke expectations follow the spaces feature", () => {
     expect(`"${v}-paid-fsl-0123abcd"`).not.toMatch(skillEtagPattern(v, true));
     expect(`"${v}-paid-fsl-0123abcd"`).not.toMatch(skillEtagPattern(v, false));
   });
+
+  it("accepts the bus suffix after docs (#1486)", () => {
+    expect(`"${v}-paid-bus-nospaces-0123abcd"`).toMatch(
+      skillEtagPattern(v, false),
+    );
+    expect(`"${v}-paid-docs-bus-0123abcd"`).toMatch(skillEtagPattern(v, true));
+    expect(`"${v}-paid-bus-docs-0123abcd"`).not.toMatch(
+      skillEtagPattern(v, true),
+    );
+  });
 });

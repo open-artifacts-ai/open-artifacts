@@ -26,6 +26,8 @@ import {
   SquareCode,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useFlag } from "../../api/useFlag";
+import { editorKeepsLinkKey } from "../../palette/shortcut";
 import {
   phoneToolbarHidden,
   TOOLBAR_EDGE,
@@ -198,6 +200,8 @@ function LinkButton({ editor, on }: { editor: Editor; on: boolean }) {
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // #4513: with the palette on, Mod-K is Insert Link only on a selection or a link.
+  const paletteOn = useFlag("app.command_palette");
 
   const show = (next: boolean) => {
     if (next) {
@@ -213,7 +217,8 @@ function LinkButton({ editor, on }: { editor: Editor; on: boolean }) {
       if (
         (e.metaKey || e.ctrlKey) &&
         !e.altKey &&
-        e.key.toLowerCase() === "k"
+        e.key.toLowerCase() === "k" &&
+        editorKeepsLinkKey(editor, e, paletteOn)
       ) {
         e.preventDefault();
         show(true);

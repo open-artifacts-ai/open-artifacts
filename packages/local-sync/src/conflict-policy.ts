@@ -84,8 +84,8 @@ function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
 
-function formatUtcStamp(at: Date): string {
-  return `${at.getUTCFullYear()}-${pad2(at.getUTCMonth() + 1)}-${pad2(at.getUTCDate())} ${pad2(at.getUTCHours())}-${pad2(at.getUTCMinutes())}`;
+function formatLocalStamp(at: Date): string {
+  return `${at.getFullYear()}-${pad2(at.getMonth() + 1)}-${pad2(at.getDate())} ${pad2(at.getHours())}-${pad2(at.getMinutes())}`;
 }
 
 const MAX_FILENAME_BYTES = 255;
@@ -105,7 +105,7 @@ function truncateUtf8(str: string, maxBytes: number): string {
 }
 
 /**
- * Builds a model-agnostic UTC sibling conflict copy filename preserving parent folders and extension,
+ * Builds a local-time sibling conflict copy filename preserving parent folders and extension,
  * strictly enforcing `<= 255` UTF-8 bytes even for pathologically long stems or extensions.
  * Example: `finance/2027 Budget.pdf` -> `finance/2027 Budget (conflict 2026-12-10 18-30).pdf`
  */
@@ -132,7 +132,7 @@ export function buildConflictCopyName(
   const rawStem = rawExt
     ? fileName.slice(0, fileName.length - rawExt.length)
     : fileName;
-  const stamp = formatUtcStamp(at);
+  const stamp = formatLocalStamp(at);
   const dup =
     duplicateIndex !== undefined && duplicateIndex >= 2
       ? ` (${duplicateIndex})`

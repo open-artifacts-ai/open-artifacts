@@ -30,6 +30,9 @@ import {
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
 import {
+  artifactColumns,
+  asksForMeSql,
+  attachmentFilterSql,
   folderRefsBatch,
   folderSubtreeSql,
   seedPageSearch,
@@ -49,7 +52,7 @@ import {
   spaceCols,
   toSummary,
 } from "./artifacts.js";
-import { isPageChatEnabled } from "./chat.js";
+import { isAttachmentsEnabled } from "./attachments.js";
 import { isDesignEnabled } from "./design-enabled.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { isSlidesEnabled } from "./slides.js";
@@ -518,6 +521,7 @@ export function searchQuery(
   } = {},
   slidesEnabled = true,
   designEnabled = true,
+  nowMs = Date.now(),
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
@@ -526,7 +530,7 @@ export function searchQuery(
   // page-read-ok: fragment the select is built here and completed by the .where(listFilterSql(...)) in the return statement of the same function
   const base = getDb(env)
     .select({
-      a: artifacts,
+      a: artifactColumns,
       ownerEmail: users.email,
       lastPub: lastPublisherSql,
       ownerName: users.name,
@@ -576,11 +580,17 @@ export function searchQuery(
           designEnabled,
         ),
         filters.excludeMemory ? notSealedPageSql() : undefined,
+        // #4339: only pages with an open ask for the caller.
+        ...(filters.asks === "for_me" ? asksForMeSql(caller) : []),
+        // #4363: attachment-only pages only on request (search() gates it).
+        attachmentFilterSql(filters.includeAttachments),
       ),
     )
     .orderBy(
       ...(m && filters.sort !== "updated"
-        ? [sql`bm25(${artifactSearch}, 0, 10, 5, 1)`]
+        ? [
+            sql`bm25(${artifactSearch}, 0, 10, 5, 1) * (1.0 + 2.0 / (1.0 + MAX(0.0, (${nowMs} - ${sql.raw('"updated_at"')}) / 604800000.0)))`,
+          ]
         : []),
       desc(artifacts.updatedAt),
       artifacts.id,
@@ -624,6 +634,13 @@ export async function search(
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");
   const offset = cursor === undefined ? 0 : decodeOffset(cursor);
+  // #4363: attachment-only pages match only on request, and only while
+  // artifacts.attachments is on (off, the filter keeps them out).
+  if (
+    opts?.includeAttachments === true &&
+    !(await isAttachmentsEnabled(env, caller))
+  )
+    opts = { ...opts, includeAttachments: false };
   const { isFoldersEnabled } = await import("./folders.js");
   const foldersOn = await isFoldersEnabled(env, caller);
   if (opts?.folderId !== undefined) {
@@ -679,8 +696,6 @@ export async function search(
     row: { copiedFromId: string | null; description: string | null };
     out: SearchHit;
   }[] = [];
-  // #3947: page chat is a runtime flag; resolve it once for every hit.
-  const pageChat = await isPageChatEnabled(env, caller);
   for (const [idx, r] of page.entries()) {
     const { level } = r;
     if (!level) continue;
@@ -697,7 +712,6 @@ export async function search(
         caller,
       ),
       level,
-      pageChat,
     );
     out.lastAgent = shownLastAgent(r.lastPub, caller, lastFaces);
     if (
@@ -716,7 +730,6 @@ export async function search(
       r.space?.rank ?? 0,
       r.commenterPath === 1,
       r.sealed === 1,
-      pageChat,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     if (folderRefsMap && r.a.folderId && r.a.spaceId) {

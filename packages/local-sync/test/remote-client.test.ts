@@ -9,7 +9,7 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
     vi.useRealTimers();
   });
 
-  it("parses real ArtifactSummarySchema (currentVersion, title, format), sets scope=mine when unbound, rejects unsafe paths, and throws on truncated listings", async () => {
+  it("parses real ArtifactSummarySchema (currentVersion, title, format), refuses unbound listings, rejects unsafe paths, and throws on truncated listings", async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     const fetchFn = vi.fn(
       async (input: string | URL | Request, init?: RequestInit) => {
@@ -83,13 +83,19 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
       }),
     ).rejects.toThrow(/Disallowed/i);
 
-    // Unbound folder requests scope=mine so shared/team artifacts are excluded.
+    await expect(
+      client.listRemoteFiles({
+        instanceOrigin: "https://artifacts.example.com",
+        remoteFolderId: null,
+      }),
+    ).rejects.toThrow(/workspace folder/);
+    expect(fetchFn).not.toHaveBeenCalled();
     const listed = await client.listRemoteFiles({
       instanceOrigin: "https://artifacts.example.com",
-      remoteFolderId: null,
+      remoteFolderId: "fld_1",
     });
 
-    expect(listed).toEqual([
+    expect(listed).toMatchObject([
       {
         artifactId: "art_1",
         relPath: "notes/plan.md",
@@ -119,7 +125,7 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
       },
       {
         artifactId: "art_renamed",
-        relPath: null,
+        relPath: "Q3 Plan.md",
         format: "doc",
         remoteFormat: "markdown",
         version: 3,
@@ -136,13 +142,13 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
         deleted: undefined,
       },
     ]);
-    expect(calls[0]?.url).toContain("scope=mine");
+    expect(calls[0]?.url).toContain("folderId=fld_1");
     expect(calls[0]?.init?.redirect).toBe("error");
     expect(
       (calls[0]?.init?.headers as Record<string, string>)?.Authorization,
     ).toBe("Bearer oat_secret_token");
 
-    // Truncated listing (>20 pages with non-null nextCursor) throws instead of returning a partial list.
+    // A repeated cursor must never turn a partial listing into deletions.
     const endlessClient = createHttpRemoteSyncClient({
       getToken: () => "oat_secret_token",
       fetchFn: vi.fn(
@@ -170,8 +176,212 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
         instanceOrigin: "https://artifacts.example.com",
         remoteFolderId: "fld_1",
       }),
-    ).rejects.toThrow(/truncated/i);
+    ).rejects.toThrow(/cursor/i);
   });
+
+  it("follows opaque cursors through 2,501 items with the same folder on every request", async () => {
+    let offset = 0;
+    const client = createHttpRemoteSyncClient({
+      getToken: () => "test",
+      fetchFn: async (input) => {
+        const q = new URL(String(input)).searchParams;
+        expect(q.get("folderId")).toBe("dedicated");
+        expect(q.get("cursor")).toBe(offset ? `opaque +/${offset}` : null);
+        const items = Array.from(
+          { length: Math.min(100, 2501 - offset) },
+          () => {
+            const id = String(++offset);
+            return {
+              id,
+              title: `${id}.txt`,
+              access: offset === 1 ? "manager" : "owner",
+              currentVersion: 1,
+              format: "code",
+            };
+          },
+        );
+        return Response.json({
+          items,
+          nextCursor: offset < 2501 ? `opaque +/${offset}` : null,
+        });
+      },
+    });
+    const result = await client.listRemoteFiles({
+      instanceOrigin: "https://example.test",
+      remoteFolderId: "dedicated",
+    });
+    expect(result).toHaveLength(2501);
+    expect(result[0].owned).toBe(false);
+    expect(result.at(-1)).toMatchObject({ artifactId: "2501", owned: true });
+  });
+
+  it("titles a new document by filename and rejects unbound or conflict uploads before reserving bytes", async () => {
+    const fetchFn = vi.fn(
+      async (_input: string | URL | Request, _init?: RequestInit) =>
+        Response.json({ id: "hello", version: 1 }),
+    );
+    const client = createHttpRemoteSyncClient({
+      getToken: () => "test",
+      fetchFn,
+    });
+    const input = {
+      instanceOrigin: "https://example.test",
+      remoteFolderId: "folder",
+      artifactId: null,
+      relPath: "sub/My plan.md",
+      format: "doc",
+      bytes: Buffer.from("# Body"),
+      expectedVersion: null,
+    } as const;
+    await expect(
+      client.publishFile({ ...input, remoteFolderId: null }),
+    ).rejects.toThrow(/workspace folder/);
+    await expect(
+      client.publishFile({
+        ...input,
+        relPath: "plan (conflict 2026-12-10 15-12).pdf",
+        format: "pdf",
+      }),
+    ).rejects.toThrow(/conflict/i);
+    expect(fetchFn).not.toHaveBeenCalled();
+    await client.publishFile(input);
+    expect(JSON.parse(String(fetchFn.mock.calls[0][1]?.body))).toMatchObject({
+      title: "My plan",
+      format: "doc",
+      content: "# Body",
+      folderId: "folder",
+      visibility: "private",
+    });
+  });
+
+  const markdownCreate = {
+    instanceOrigin: "https://example.test",
+    remoteFolderId: "folder",
+    artifactId: null,
+    relPath: "sub/Plan.md",
+    format: "doc",
+    bytes: Buffer.from("# Plan"),
+    expectedVersion: null,
+  } as const;
+
+  it.each(["docs_unavailable", "docs_need_paid"])(
+    "creates static Markdown when Doc creation returns 400 %s",
+    async (code) => {
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json({ error: { code } }, { status: 400 }),
+        )
+        .mockResolvedValueOnce(Response.json({ id: "static", version: 1 }));
+      const client = createHttpRemoteSyncClient({
+        getToken: () => "test",
+        fetchFn,
+      });
+      const result = await client.publishFile(markdownCreate);
+      expect(result.artifactId).toBe("static");
+      expect(result.liveDoc).toBeUndefined();
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      for (const [index, format] of ["doc", "markdown"].entries()) {
+        const [url, init] = fetchFn.mock.calls[index];
+        expect(String(url)).toBe("https://example.test/api/v1/artifacts");
+        expect(init?.method).toBe("POST");
+        expect(JSON.parse(String(init?.body))).toEqual({
+          title: "Plan",
+          visibility: "private",
+          folderId: "folder",
+          format,
+          content: "# Plan",
+        });
+      }
+    },
+  );
+
+  it.each(["docs_unavailable", "docs_need_paid"])(
+    "does not replace New Doc with static Markdown for %s",
+    async (code) => {
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json({ error: { code } }, { status: 400 }),
+        );
+      const client = createHttpRemoteSyncClient({
+        getToken: () => "test",
+        fetchFn,
+      });
+      await expect(
+        client.publishFile({
+          ...markdownCreate,
+          requireLiveDoc: true,
+          bytes: Buffer.alloc(0),
+        }),
+      ).rejects.toThrow("Could not create live Doc (400)");
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("uploads the full Markdown file when the empty Doc seed is refused", async () => {
+    const bytes = Buffer.alloc(LIMITS.inlineBytes + 1, "x");
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: "docs_unavailable" } }, { status: 400 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          uploadId: "upload",
+          artifactId: "reserved",
+          url: "https://example.test/api/v1/uploads/upload",
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ id: "reserved", version: 1 }));
+    const client = createHttpRemoteSyncClient({
+      getToken: () => "test",
+      fetchFn,
+    });
+    const result = await client.publishFile({ ...markdownCreate, bytes });
+    expect(result.liveDoc).toBeUndefined();
+    expect(result.contentHash).toBe(
+      createHash("sha256").update(bytes).digest("hex"),
+    );
+    const [seed, reserve, put, create] = fetchFn.mock.calls;
+    expect(JSON.parse(String(seed[1]?.body))).toMatchObject({
+      format: "doc",
+      content: "",
+    });
+    expect(String(reserve[0])).toBe("https://example.test/api/v1/uploads");
+    expect(put[1]?.method).toBe("PUT");
+    expect(Buffer.from(put[1]?.body as Uint8Array).equals(bytes)).toBe(true);
+    expect(String(create[0])).toBe("https://example.test/api/v1/artifacts");
+    expect(JSON.parse(String(create[1]?.body))).toMatchObject({
+      id: "reserved",
+      folderId: "folder",
+      format: "markdown",
+      entry: "Plan.md",
+      files: { "Plan.md": { uploadId: "upload" } },
+    });
+  });
+
+  it.each([
+    [400, "invalid_request"],
+    [403, "docs_need_paid"],
+    [500, "docs_unavailable"],
+  ] as const)(
+    "does not retry a Doc create after %i %s",
+    async (status, code) => {
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ error: { code } }, { status }));
+      const client = createHttpRemoteSyncClient({
+        getToken: () => "test",
+        fetchFn,
+      });
+      await expect(client.publishFile(markdownCreate)).rejects.toThrow(
+        `Could not create live Doc (${status})`,
+      );
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("downloads version files using real VersionInfo.entry (never hardcoding index.md) and enforces 25 MB LIMITS.fileBytes cap", async () => {
     const htmlBytes = Buffer.from("<h1>Dashboard</h1>", "utf8");
@@ -318,7 +528,7 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
       instanceOrigin: "https://artifacts.example.com",
       remoteFolderId: "fld_1",
       artifactId: null,
-      relPath: "deck.pdf",
+      relPath: "reports/deck.pdf",
       format: "pdf",
       bytes: Buffer.from("%PDF-1.4"),
       expectedVersion: null,
@@ -329,6 +539,8 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
     );
     expect(createCall?.json).toMatchObject({
       id: "art_reserved_1",
+      title: "deck.pdf",
+      visibility: "private",
       folderId: "fld_1",
       format: "pdf",
     });
@@ -351,6 +563,7 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
         s.url.endsWith("/api/v1/artifacts/art_existing/versions"),
     );
     expect(updateCall?.json?.folderId).toBeUndefined();
+    expect(updateCall?.json?.title).toBeUndefined();
     expect(updateCall?.json?.expectedVersion).toBe(1);
     expect(updateCall?.json?.format).toBe("markdown");
 

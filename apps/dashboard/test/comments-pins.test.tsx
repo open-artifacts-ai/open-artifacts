@@ -206,36 +206,20 @@ describe("a pin whose page changed reaches the frame (#1657)", () => {
 });
 
 describe("comments: pins on images and pdfs (#1490)", () => {
-  it("an image opens in Pin mode, says what to do, and Select reaches text selection", async () => {
+  it("#4375: an image is always in Pin mode with no Select/Pin toggle", async () => {
     asFormat("image", H1);
     mount(viewerPath(OWNED));
     await col();
     await hello();
-    // #1657, spec 6: an image starts in Pin; a pdf starts in Select.
-    expect(await tool("Pin")).toHaveAttribute("aria-pressed", "true");
-    expect(
-      await screen.findByText("Click where you want to comment"),
-    ).toBeInTheDocument();
-    // #1698: the default is not a mode the reader chose, so Esc is not offered
-    // for it and does not take it away.
-    expect(screen.queryByText(/Esc to cancel/)).toBeNull();
+    // #4375: images are always-on pin — no Select/Pin toggle.
+    expect(screen.queryByRole("button", { name: "Pin" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
+    // The bridge receives pin mode.
+    await waitFor(() => expect(setMode).toHaveBeenLastCalledWith("pin"));
+    // Esc does NOT leave pin mode for images (it's not a "chosen" mode).
     fireEvent.keyDown(document.body, { key: "Escape" });
     await wait(30);
-    expect(await tool("Pin")).toHaveAttribute("aria-pressed", "true");
     await waitFor(() => expect(setMode).toHaveBeenLastCalledWith("pin"));
-    fireEvent.click(await tool("Select"));
-    await waitFor(() => expect(setMode).toHaveBeenLastCalledWith("select"));
-    expect(screen.queryByText("Click where you want to comment")).toBeNull();
-    // And back: Pin is one click away, and now the choice is the reader's.
-    fireEvent.click(await tool("Pin"));
-    expect(
-      await screen.findByText("Click where you want to comment"),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/Esc to cancel/)).toBeInTheDocument();
-    // Esc leaves that pin mode.
-    fireEvent.keyDown(document.body, { key: "Escape" });
-    await waitFor(() => expect(setMode).toHaveBeenLastCalledWith("select"));
-    expect(screen.queryByText("Click where you want to comment")).toBeNull();
   });
 
   it("a pdf opens in Select mode (#1657)", async () => {
@@ -247,15 +231,16 @@ describe("comments: pins on images and pdfs (#1490)", () => {
     expect(screen.queryByText("Click where you want to comment")).toBeNull();
   });
 
-  it("keeps a cue on the page when pin mode is on and the comments column is closed", async () => {
+  it("#4375: keeps a cue on the page when pin mode is always-on and the column is closed", async () => {
     asFormat("image", H1);
     mount(viewerPath(OWNED));
     await col();
-    fireEvent.click(await tool("Pin"));
-    // The list shows its own cue: one hint, no bar.
+    await hello();
+    // The column shows the pin hint.
     expect(
-      await screen.findAllByText("Click where you want to comment"),
-    ).toHaveLength(1);
+      await screen.findByText("Click where you want to comment"),
+    ).toBeInTheDocument();
+    // Close the column; the bar still shows the cue.
     fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
     await waitFor(() =>
       expect(
@@ -268,18 +253,16 @@ describe("comments: pins on images and pdfs (#1490)", () => {
     expect(
       within(bar).getByText("Click where you want to comment"),
     ).toBeInTheDocument();
-    fireEvent.click(within(bar).getByRole("button", { name: "Select" }));
-    await waitFor(() =>
-      expect(screen.queryByText("Click where you want to comment")).toBeNull(),
-    );
+    // #4375: the bar has no Select button for images.
+    expect(within(bar).queryByRole("button", { name: "Select" })).toBeNull();
   });
 
-  it("says Tap on a touch screen", async () => {
+  it("#4375: says Tap on a touch screen for images (always-on pin)", async () => {
     asFormat("image", H1);
     viewport(1280, true);
     mount(viewerPath(OWNED));
     await col();
-    fireEvent.click(await tool("Pin"));
+    await hello();
     expect(
       await screen.findByText("Tap where you want to comment"),
     ).toBeInTheDocument();
@@ -326,36 +309,32 @@ describe("comments: pins on images and pdfs (#1490)", () => {
     );
   });
 
-  it("an image's default pin mode falls back to Select once a pin is placed (#1698)", async () => {
+  it("#4375: an image stays in pin mode after placing a pin (no fallback to Select)", async () => {
     asFormat("image", H1);
     mount(viewerPath(OWNED));
     await col();
-    expect(await tool("Pin")).toHaveAttribute("aria-pressed", "true");
-    // The reader never chose Pin, so the draft takes the mode back: the next
-    // gesture is not another pin.
+    await hello();
     await onPin({ x: 0.25, y: 0.75 });
     await screen.findByRole("textbox", { name: "Add a comment" });
-    expect(await tool("Select")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByText("Click where you want to comment")).toBeNull();
+    // #4375: images never fall back to Select — still pin mode.
+    await waitFor(() => expect(setMode).toHaveBeenLastCalledWith("pin"));
+    // No Select/Pin toggle visible.
+    expect(screen.queryByRole("button", { name: "Pin" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
   });
 
   it("Esc in a text field, an IME or a modal does not leave a chosen pin mode (#1698)", async () => {
-    asFormat("image", H1);
+    asFormat("pdf", H1);
     mount(viewerPath(OWNED));
     const c = await col();
-    fireEvent.click(await tool("Select"));
     fireEvent.click(await tool("Pin"));
     await waitFor(() => expect(setMode).toHaveBeenLastCalledWith("pin"));
     setMode.mockClear();
-    // A composer's box owns Esc (it cancels the draft): pin mode stays.
     const box = within(c).getByRole("textbox", {
       name: "Comment on the whole page",
     });
     fireEvent.keyDown(box, { key: "Escape" });
-    // An IME composition owns it too.
     fireEvent.keyDown(document.body, { key: "Escape", isComposing: true });
-    // So does a modal above the viewer, whether it says aria-modal or is a
-    // Radix dialog in its open state.
     const modal = document.createElement("div");
     modal.setAttribute("aria-modal", "true");
     const inside = document.createElement("button");
@@ -370,39 +349,35 @@ describe("comments: pins on images and pdfs (#1490)", () => {
     radix.append(inRadix);
     document.body.append(radix);
     fireEvent.keyDown(inRadix, { key: "Escape" });
-    // ...but not the comments sheet, which is a plain role=dialog: its Esc
-    // still leaves the pin mode the reader chose.
     expect(setMode).not.toHaveBeenCalledWith("select");
     radix.remove();
     expect(await tool("Pin")).toHaveAttribute("aria-pressed", "true");
     modal.remove();
-    // Outside all three, Esc still leaves the mode the reader chose.
     fireEvent.keyDown(document.body, { key: "Escape" });
     await waitFor(() => expect(setMode).toHaveBeenLastCalledWith("select"));
   });
 
-  it("a comment.pin on an image outside pin mode is ignored (page code can forge it)", async () => {
+  it("#4375: a comment.pin on an image is always accepted (always-on pin mode)", async () => {
     asFormat("image", H1);
     mount(viewerPath(OWNED));
     await col();
-    fireEvent.click(await tool("Select"));
-    await waitFor(() => expect(setMode).toHaveBeenLastCalledWith("select"));
+    await hello();
     await onPin({ x: 0.5, y: 0.5 });
-    await wait(30);
-    expect(screen.queryByRole("textbox", { name: "Add a comment" })).toBeNull();
+    expect(
+      await screen.findByRole("textbox", { name: "Add a comment" }),
+    ).toBeInTheDocument();
   });
 
-  it("in full screen on an image, the first Esc closes full screen, not the default pin mode (#1698)", async () => {
+  it("#4375: in full screen on an image, Esc closes full screen (always-on pin, no toggle)", async () => {
     asFormat("image", H1);
     viewport(1280);
     const router = mount(fullPath(OWNED));
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
-    const sheet = await screen.findByRole("dialog", { name: "Comments" });
-    // The image's own default: pin mode the reader never chose.
-    expect(within(sheet).getByRole("button", { name: "Pin" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    await screen.findByRole("dialog", { name: "Comments" });
+    await hello();
+    // No Select/Pin toggle in the sheet for images.
+    expect(screen.queryByRole("button", { name: "Pin" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
     setMode.mockClear();
     fireEvent.keyDown(document.body, { key: "Escape" });
     await waitFor(() =>
@@ -411,13 +386,12 @@ describe("comments: pins on images and pdfs (#1490)", () => {
     expect(setMode).not.toHaveBeenCalledWith("select");
   });
 
-  it("in full screen on an image, a chosen pin mode takes the first Esc (#1698)", async () => {
-    asFormat("image", H1);
+  it("in full screen on a pdf, a chosen pin mode takes the first Esc (#1698)", async () => {
+    asFormat("pdf", H1);
     viewport(1280);
     const router = mount(fullPath(OWNED));
     fireEvent.click(await screen.findByRole("button", { name: /^Comments/ }));
     const sheet = await screen.findByRole("dialog", { name: "Comments" });
-    fireEvent.click(within(sheet).getByRole("button", { name: "Select" }));
     fireEvent.click(within(sheet).getByRole("button", { name: "Pin" }));
     await waitFor(() => expect(setMode).toHaveBeenLastCalledWith("pin"));
     fireEvent.keyDown(document.body, { key: "Escape" });
@@ -470,15 +444,11 @@ describe("comments: pins on images and pdfs (#1490)", () => {
     const posts = calls("POST");
     mount(viewerPath(OWNED));
     await col();
-    fireEvent.click(await tool("Pin"));
+    await hello();
+    // #4375: images are always in pin mode — no need to click Pin.
     await onPin({ x: 0.25, y: 0.75 });
     const box = await screen.findByRole("textbox", { name: "Add a comment" });
     expect(screen.getByText("New comment")).toBeInTheDocument();
-    // #1698: the reader chose Pin, so that choice holds for the view: the
-    // next pin is one click away.
-    expect(
-      screen.getByText("Click where you want to comment"),
-    ).toBeInTheDocument();
     await wait(30);
     expect(posts).toHaveLength(0);
     fireEvent.change(box, { target: { value: "Here" } });
@@ -496,14 +466,14 @@ describe("comments: pins on images and pdfs (#1490)", () => {
     asFormat("image", H1);
     mount(viewerPath(OWNED));
     await col();
+    await hello();
     const ghost = () =>
       setComments.mock.calls.at(-1)?.[1] as
         | { x: number; y: number }
         | undefined;
-    fireEvent.click(await tool("Pin"));
+    // #4375: images are always in pin mode.
     await onPin({ x: 0.25, y: 0.75 });
     const box = await screen.findByRole("textbox", { name: "Add a comment" });
-    // #2019: the ghost carries the author's initials (a hint, no name).
     await waitFor(() =>
       expect(ghost()).toEqual({
         x: 0.25,
@@ -511,11 +481,9 @@ describe("comments: pins on images and pdfs (#1490)", () => {
         badge: { initials: expect.any(String) },
       }),
     );
-    // Cancel removes it.
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(ghost()).toBeUndefined());
     // Place again and post: the real pin replaces it.
-    fireEvent.click(await tool("Pin"));
     await onPin({ x: 0.5, y: 0.5 });
     const box2 = await screen.findByRole("textbox", { name: "Add a comment" });
     await waitFor(() => expect(ghost()).toMatchObject({ x: 0.5, y: 0.5 }));
@@ -525,7 +493,7 @@ describe("comments: pins on images and pdfs (#1490)", () => {
     expect(box).toBeDefined();
   });
 
-  it("labels image pin cards Pinned spot, with no number (the bubbles have none) and focuses the pin on click", async () => {
+  it("labels image pin cards Pinned spot, with no number, and focuses the pin on click", async () => {
     asFormat("image", H1, {
       threads: [pinThread("a", 1, H1), pinThread("b", 2, H1)],
     });
@@ -534,10 +502,8 @@ describe("comments: pins on images and pdfs (#1490)", () => {
     const labels = await within(c).findAllByText("Pinned spot");
     expect(labels).toHaveLength(2);
     expect(within(c).queryByText(/Pin \d/)).toBeNull();
-    expect(within(c).getByRole("button", { name: "Pin" })).toHaveAttribute(
-      "title",
-      "Comment on a spot",
-    );
+    // #4375: no Pin button in the column for images (always-on pin).
+    expect(within(c).queryByRole("button", { name: "Pin" })).toBeNull();
     const shows = within(c).getAllByRole("button", {
       name: "Show pin in page",
     });

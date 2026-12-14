@@ -1414,7 +1414,6 @@ describe("comments: actions", () => {
     expect(tabs.map((t) => t.textContent?.replace(/\d+$/, ""))).toEqual([
       "Comments",
       "Decisions",
-      "Chat",
       "Versions",
       "Share",
       "Details",

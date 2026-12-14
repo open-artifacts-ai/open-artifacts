@@ -16,6 +16,7 @@ export function OptionSelect({
   placeholder,
   disabled,
   onChange,
+  size = "sm",
 }: {
   label: string;
   value: string | null;
@@ -23,12 +24,14 @@ export function OptionSelect({
   placeholder?: string;
   disabled?: boolean;
   onChange: (value: string) => void;
+  /** "default" is 36px, the upload dialog's field height (#4329 DoR). */
+  size?: "sm" | "default";
 }) {
   return (
     <Select value={value ?? ""} disabled={disabled} onValueChange={onChange}>
       <SelectTrigger
         aria-label={label}
-        size="sm"
+        size={size}
         className="w-full text-[length:var(--oa-text-sm)]"
       >
         <SelectValue placeholder={placeholder} />

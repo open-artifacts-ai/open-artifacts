@@ -52,6 +52,7 @@ const LIVE_1: InboxSearchItem = {
   agentState: "live",
   agentHarness: "antigravity",
   liveBucket: "live",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_rel",
@@ -88,6 +89,7 @@ const LIVE_2: InboxSearchItem = {
   agentState: "live",
   agentHarness: "antigravity",
   liveBucket: "live",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_lib",
@@ -102,7 +104,7 @@ const LIVE_2: InboxSearchItem = {
 const LIVE_3: InboxSearchItem = {
   id: "m_live_3",
   level: "needs_you",
-  kind: "mention",
+  kind: "request",
   artifact: { id: "a_edit", title: "Edit Any Artifact (Pen Icon)" },
   actor: {
     kind: "agent",
@@ -121,6 +123,7 @@ const LIVE_3: InboxSearchItem = {
   agentState: "live",
   agentHarness: "claude-code",
   liveBucket: "live",
+  project: null,
 };
 
 const AWAY_1: InboxSearchItem = {
@@ -146,6 +149,7 @@ const AWAY_1: InboxSearchItem = {
   agentState: "away",
   agentHarness: "claude-code",
   liveBucket: "away",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_oauth_1",
@@ -173,14 +177,19 @@ const AWAY_2: InboxSearchItem = {
   },
 };
 
+const LONG_AUTHOR =
+  "International editorial planning assistant for the North American region";
 const UPDATE_1: InboxSearchItem = {
   id: "u_1",
   level: "update",
   kind: "comment",
-  artifact: { id: "a_docs", title: "Docs Upgrades: Bottom Bar & Suggesting" },
+  artifact: {
+    id: "a_docs",
+    title: "International rollout and distribution schedule for next quarter",
+  },
   actor: {
     kind: "agent",
-    name: "Design",
+    name: LONG_AUTHOR,
     me: false,
     linked: true,
     animal: { id: "rabbit", color: 3 },
@@ -193,40 +202,86 @@ const UPDATE_1: InboxSearchItem = {
   folder: { id: "fld_oa", name: "Open Artifacts" },
   snoozed: false,
   agentState: "live",
-  agentHarness: "antigravity",
+  agentHarness: null,
+  project: null,
 };
 
-const DECISION_1: InboxSearchItem = {
-  id: "dec:c_dec_1",
-  level: "needs_you",
-  kind: "decision",
-  artifact: { id: "a_inbox", title: "Searchable Inbox Redesign" },
-  actor: {
-    kind: "agent",
-    name: "Manager",
-    me: false,
-    linked: true,
-    animal: { id: "jelly", color: 1 },
-  },
-  text: "Q1-Q4 locked: full GitHub grammar, Group by Date/Page, Saved Filters, live/away split.",
-  href: "/a/a_inbox?thread=t_dec",
-  createdAt: "2026-12-09T11:42:00.000Z",
-  readAt: "2026-12-09T11:42:00.000Z",
-  scope: "decisions",
-  folder: { id: "fld_oa", name: "Open Artifacts" },
-  snoozed: false,
-  agentState: "live",
-  agentHarness: "antigravity",
-  decision: {
-    status: "decided",
-    threadId: "t_dec",
-    commentId: "c_dec_1",
-    question: "Searchable Inbox Redesign grammar & grouping",
-    answer: "Full GitHub-style + Group by Date/Page",
-    decidedByMe: true,
-    changed: false,
-  },
-};
+function pastDecision(
+  id: string,
+  title: string,
+  question: string,
+  answer: string,
+  previous?: string,
+): InboxSearchItem {
+  return {
+    ...LIVE_1,
+    id: `dec:${id}`,
+    level: "update",
+    kind: "ask",
+    urgency: "plain",
+    artifact: { id, title },
+    text: question,
+    href: `/a/${id}?thread=t_${id}`,
+    scope: "decisions",
+    readAt: LIVE_1.createdAt,
+    waitingSince: undefined,
+    liveBucket: undefined,
+    folder: null,
+    agentHarness: null,
+    decision: {
+      status: "decided",
+      threadId: `t_${id}`,
+      commentId: `c_${id}`,
+      question,
+      answer,
+      decidedByMe: true,
+      changed: !!previous,
+      ...(previous && {
+        was: {
+          optionId: "before",
+          label: previous,
+          at: "2026-12-09T10:00:00.000Z",
+        },
+      }),
+    },
+  };
+}
+
+const decisionHistory = [
+  pastDecision(
+    "board",
+    "Q4 board memo",
+    "Which day should we send the board memo?",
+    "Friday",
+    "Thursday",
+  ),
+  pastDecision(
+    "launch",
+    "Launch brief",
+    "Which headline should lead the launch?",
+    "Meet the new Library",
+  ),
+  pastDecision(
+    "team",
+    "Team offsite",
+    "How many seats do we need for the offsite?",
+    "60 seats",
+    "40 seats",
+  ),
+  pastDecision(
+    "trial",
+    "Pricing review",
+    "What should the trial include?",
+    "All features for 14 days",
+  ),
+  pastDecision(
+    "regional",
+    "International rollout and distribution schedule",
+    "Which regional teams should see the launch plan before the board meeting?",
+    "Share with all regional leads after the Friday review, then publish the final copy on Monday morning.",
+    "Wait for the next board meeting before sharing with any regional leads.",
+  ),
+];
 
 const LEGACY_INBOX: Inbox = {
   needsYou: [
@@ -245,7 +300,7 @@ const LEGACY_INBOX: Inbox = {
     },
   ],
   later: [],
-  updates: [],
+  updates: [UPDATE_1],
   cursor: null,
   counts: { needsYou: 5, unreadUpdates: 2 },
 };
@@ -291,7 +346,7 @@ async function checkAxe(page: Page) {
 
 function buildSearchPayload(
   url: URL,
-  opts?: { paginate?: boolean; forceError?: boolean },
+  opts?: { paginate?: boolean; forceError?: boolean; empty?: boolean },
 ): InboxSearchResponse {
   const q = url.searchParams.get("q") ?? "";
   const scope = (url.searchParams.get("scope") ??
@@ -336,18 +391,28 @@ function buildSearchPayload(
   }
 
   let items: InboxSearchItem[] = [];
-  if (q.includes("empty-query-xyz")) {
+  if (opts?.empty || q.includes("empty-query-xyz")) {
     items = [];
   } else if (scope === "updates") {
-    items = [UPDATE_1];
-  } else if (scope === "decisions") {
-    items = [DECISION_1];
+    items = q.includes("type:mention")
+      ? [{ ...UPDATE_1, kind: "mention" }]
+      : [UPDATE_1];
+  } else if (scope === "decisions" || scope === "all") {
+    const changed = parsed.filters.is.includes("changed");
+    items = decisionHistory.filter(
+      (item) =>
+        (!changed || item.decision?.changed) &&
+        (!q.includes("board") || item.artifact?.id === "board") &&
+        (q.includes("regional")
+          ? item.artifact?.id === "regional"
+          : item.artifact?.id !== "regional"),
+    );
   } else if (q.includes("is:approval")) {
     items = [LIVE_1];
   } else if (q.includes("is:snoozed")) {
     items = [];
   } else if (q.includes("type:mention")) {
-    items = [LIVE_3];
+    items = [];
   } else if (q.includes("type:ask") && q.includes("agent:live")) {
     items = [LIVE_1, LIVE_2];
   } else if (q.includes("agent:live")) {
@@ -411,6 +476,7 @@ async function mockInboxEnv(
     foldersEnabled?: boolean;
     paginate?: boolean;
     failSearch?: boolean;
+    palette?: boolean;
   },
 ) {
   const searchCalls: string[] = [];
@@ -427,6 +493,10 @@ async function mockInboxEnv(
     if (url.pathname === R.me) {
       const me = structuredClone(fixtures.me);
       me.flags[INBOX_SEARCH_V2_FLAG] = opts.searchV2;
+      if (opts.palette) {
+        me.flags["app.command_palette"] = true;
+        me.flags["asks.phase2"] = true;
+      }
       me.flags["folders.enabled"] = opts.foldersEnabled ?? true;
       me.inbox = { needsYou: 5, unreadUpdates: 2 };
       return route.fulfill({ json: me });
@@ -483,6 +553,7 @@ async function mockInboxEnv(
           },
           { value: "Infra", label: "Infra", id: "fld_infra", count: 2 },
         ],
+        project: [],
       };
       return route.fulfill({
         json: {
@@ -513,6 +584,291 @@ for (const vp of [
   { width: 390, height: 844, label: "mobile-390" },
 ]) {
   for (const theme of ["light", "dark"] as const) {
+    const capture = async (page: Page, scene: string) => {
+      await checkNoOverflow(page, vp.width);
+      expect(
+        await page
+          .locator(".oa-ib-list-box")
+          .evaluate((el) => el.scrollWidth - el.clientWidth),
+      ).toBe(0);
+      await saveShot(page, `two-${scene}${vp.width}${theme}`);
+    };
+
+    test(`#4666 two tabs, decision history and shortcuts at ${vp.label} ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(FIXED_NOW);
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      const { searchCalls } = await mockInboxEnv(page, {
+        searchV2: true,
+        palette: true,
+      });
+      await page.route(`**${R.inboxFilters}`, (route) =>
+        route.fulfill({
+          json: {
+            filters: [
+              {
+                id: "board",
+                name: "Board decisions",
+                query: "is:decided board",
+              },
+              {
+                id: "planner",
+                name: "Changes by Planner",
+                query: "is:changed from:Planner",
+              },
+            ].map((filter, position) => ({
+              ...filter,
+              position,
+              createdAt: FIXED_NOW,
+              updatedAt: FIXED_NOW,
+            })),
+          },
+        }),
+      );
+      const tabs = page.getByRole("tablist", { name: "Inbox views" });
+      const input = page.getByRole("combobox", { name: "Search inbox query" });
+      const rows = page.locator("[data-inbox-search-row]");
+      await page.goto("/inbox?mock=off");
+      await expect(rows.first()).toBeVisible();
+      await expect(tabs.getByRole("tab")).toHaveCount(2);
+      await expect(tabs.getByRole("tab", { selected: true })).toContainText(
+        "Needs you",
+      );
+      await capture(page, "needs");
+      await page.locator("[data-inbox-saved-trigger]").click();
+      const board = page.locator('[data-inbox-saved-filter="board"]');
+      await expect(board).toBeVisible();
+      await capture(page, "saved");
+      await board.click();
+      await expect(rows).toHaveCount(1);
+      await expect(rows.first()).toContainText("Decided: Friday");
+      await page.locator("[data-inbox-search-clear]").click();
+      await tabs.getByRole("tab", { name: /Updates/ }).click();
+      await expect(rows).toHaveCount(1);
+      await capture(page, "updates");
+      await input.fill("is:");
+      const options = page.getByRole("listbox", {
+        name: "Search qualifier suggestions",
+      });
+      await expect(
+        options.getByText("is:decided", { exact: true }),
+      ).toBeVisible();
+      await capture(page, "ac");
+      await options.getByText("is:changed", { exact: true }).click();
+      await input.blur();
+      await expect(rows).toHaveCount(2);
+      await expect(tabs.getByRole("tab", { selected: true })).toHaveCount(0);
+      await expect(page.getByText("All Inbox", { exact: true })).toBeVisible();
+      await expect(rows.first()).toContainText("Decided: Friday");
+      await expect(rows.first()).toContainText("Was: Thursday");
+      await expect(rows.first().getByRole("link").first()).toHaveAttribute(
+        "href",
+        "/a/board?thread=t_board",
+      );
+      await capture(page, "changed");
+      await page.locator("[data-inbox-search-clear]").click();
+      await expect(tabs.getByRole("tab", { selected: true })).toContainText(
+        "Updates",
+      );
+      await page.getByRole("heading", { name: "Inbox", exact: true }).click();
+      await page.keyboard.press("g");
+      await page.keyboard.press("d");
+      await expect(page).toHaveURL(/\/inbox\?q=is%3Adecided$/);
+      await expect(rows).toHaveCount(4);
+      expect(
+        searchCalls.some((call) => {
+          const params = new URL(call).searchParams;
+          return (
+            params.get("scope") === "all" && params.get("q") === "is:decided"
+          );
+        }),
+      ).toBe(true);
+      await capture(page, "decided");
+      await page.keyboard.press("Control+k");
+      const palette = page.getByRole("dialog", { name: "Command palette" });
+      await palette.getByRole("combobox").fill("board");
+      const hit = palette.getByRole("option", {
+        name: /Which day should we send/,
+      });
+      await expect(hit).toBeVisible();
+      await capture(page, "palette");
+      await hit.click();
+      await expect(page).toHaveURL(/\/a\/board\?thread=t_board/);
+    });
+
+    test(`#4666 legacy links, long answers and recovery at ${vp.label} ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(FIXED_NOW);
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await mockInboxEnv(page, { searchV2: true });
+      await page.goto("/decisions?mock=off&q=is%3Achanged+regional");
+      await expect(page).toHaveURL(
+        /\/inbox\?q=is%3Adecided\+is%3Achanged\+regional$/,
+      );
+      await expect(
+        page.getByText(/^Was: Wait for the next board/),
+      ).toBeVisible();
+      await capture(page, "long");
+      await page.goto(
+        "/inbox?mock=off&tab=decisions&q=is%3Adecided+empty-query-xyz",
+      );
+      await expect(page).toHaveURL(/\/inbox\?q=is%3Adecided\+empty-query-xyz$/);
+      await expect(
+        page.getByRole("heading", { name: "No matching results" }),
+      ).toBeVisible();
+      await capture(page, "none");
+      await page.route(`**${R.inboxSearch}**`, async (route) => {
+        if (
+          new URL(route.request().url()).searchParams.get("q") !== "is:changed"
+        )
+          return route.fallback();
+        await route.fulfill({
+          status: 403,
+          json: { error: { code: "forbidden", message: "Search unavailable" } },
+        });
+      });
+      await page.goto("/inbox?mock=off&q=is%3Achanged");
+      await expect(
+        page.getByRole("heading", { name: "Couldn’t load results" }),
+      ).toBeVisible();
+      await capture(page, "error");
+      await page.unroute(`**${R.inboxSearch}**`);
+      await page.getByRole("button", { name: "Retry" }).click();
+      await expect(page.getByText("Was: Thursday")).toBeVisible();
+    });
+
+    test(`#4617 inbox loading and refinement at ${vp.label} ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(FIXED_NOW);
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await mockInboxEnv(page, { searchV2: true });
+
+      const hold = () => {
+        let release = () => {};
+        const promise = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { promise, release };
+      };
+      const initial = hold();
+      const refine = hold();
+      const fromEmpty = hold();
+      const filter = "type:ask folder:platform";
+      const missing = "folder:billing type:ask";
+      const next = "folder:acme";
+      let caughtUp = false;
+      await page.route(`**${R.inboxSearch}**`, async (route) => {
+        const url = new URL(route.request().url());
+        if (url.searchParams.get("limit") === "1") return route.fallback();
+        const q = url.searchParams.get("q") ?? "";
+        if (!q && !caughtUp) await initial.promise;
+        if (q === filter) await refine.promise;
+        if (q === next) await fromEmpty.promise;
+        await route.fulfill({
+          json: buildSearchPayload(url, {
+            empty: q === missing || (!q && caughtUp),
+          }),
+        });
+      });
+      const list = page.locator(".oa-ib-list-box");
+      const rows = list.locator("[data-inbox-search-row]");
+      const skeletons = list.locator(".oa-ib-skel-row");
+      const spinner = page.locator("[data-inbox-search-spinner]");
+      const bar = list.locator(".oa-ib-refine-bar");
+      const input = page.getByRole("combobox", { name: "Search inbox query" });
+      const capture = async (scene: string) => {
+        await checkNoOverflow(page, vp.width);
+        expect(
+          await list.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBe(0);
+        await saveShot(page, `${scene}${vp.width}${theme}`);
+      };
+      const search = async (q: string) => {
+        const started = page.waitForRequest((req) => {
+          const url = new URL(req.url());
+          return (
+            url.pathname === R.inboxSearch &&
+            url.searchParams.get("q") === q &&
+            url.searchParams.get("limit") !== "1"
+          );
+        });
+        await input.fill(q);
+        await input.blur();
+        await started;
+        await expect(list.locator("[data-inbox-empty]")).toHaveCount(0);
+        await expect(spinner).toHaveCSS("width", "14px");
+        await expect(spinner).toHaveCSS("animation-name", "none");
+        await expect(bar).toHaveCSS("height", "2px");
+        expect(
+          await bar.evaluate(
+            (el) => getComputedStyle(el, "::after").animationName,
+          ),
+        ).toBe("none");
+      };
+
+      await page.goto("/inbox?mock=off");
+      const count = vp.width === 390 ? 4 : 5;
+      await expect(skeletons).toHaveCount(count);
+      await expect(skeletons.first().locator(".oa-ib-sk-title")).toHaveCSS(
+        "animation-name",
+        "none",
+      );
+      await capture("initial");
+      initial.release();
+      await expect(rows.first()).toBeVisible();
+      const previous = await rows.allTextContents();
+      await search(filter);
+      await expect(rows).toHaveText(previous);
+      await expect(list.locator("[data-inbox-stream]")).toHaveCSS(
+        "opacity",
+        "1",
+      );
+      await capture("refining");
+      refine.release();
+      await expect(spinner).toHaveCount(0);
+
+      await page.goto(`/inbox?mock=off&q=${encodeURIComponent(missing)}`);
+      await expect(
+        list.getByRole("heading", {
+          name: `No inbox items match "${missing}"`,
+        }),
+      ).toBeVisible();
+      await capture("settled-empty");
+      caughtUp = true;
+      await list.getByRole("button", { name: "Clear filters" }).click();
+      const empty = list.locator("[data-inbox-empty]");
+      await expect(empty).toBeVisible();
+      await expect(empty).toHaveText("Nothing is waiting on you.");
+      await capture("settled-zero");
+
+      // Catch even a transient remount between typing and the response.
+      await list.evaluate((el) => {
+        new MutationObserver((records) => {
+          for (const record of records)
+            for (const node of record.addedNodes) {
+              if (
+                node instanceof Element &&
+                (node.matches("[data-inbox-empty]") ||
+                  node.querySelector("[data-inbox-empty]"))
+              )
+                el.dataset.flashed = "true";
+            }
+        }).observe(el, { childList: true, subtree: true });
+      });
+      await search(next);
+      await expect(skeletons).toHaveCount(count);
+      await capture("empty-to-search");
+      fromEmpty.release();
+      await expect(rows.first()).toBeVisible();
+      await expect(list).not.toHaveAttribute("data-flashed", "true");
+    });
+
     test(`flag-off parity at ${vp.label} ${theme}`, async ({ page }) => {
       await page.clock.setFixedTime(FIXED_NOW);
       await page.emulateMedia({ colorScheme: theme });
@@ -555,7 +911,7 @@ for (const vp of [
           name: /Approve production deploy for v0\.42\.1/,
         }),
       ).toBeVisible();
-      // Flat v3 layout checks: zero nested second rail, zero always-on shortcuts bar, no duplicate Decisions tab, contextual Save filter hidden when query empty.
+      // Flat v3 layout checks: zero nested second rail, zero always-on shortcuts bar, two tabs (#4666), contextual Save filter hidden when query empty.
       await expect(page.locator(".oa-ib-rail")).toHaveCount(0);
       await expect(page.locator(".oa-ib-frame")).toHaveCount(0);
       await expect(page.locator(".oa-ib-shortcuts-hint")).toHaveCount(0);
@@ -575,12 +931,11 @@ for (const vp of [
       await checkNoOverflow(page, vp.width);
 
       if (vp.width === 390) {
-        const box = await searchInput.boundingBox();
-        expect(box?.height ?? 0).toBeGreaterThanOrEqual(40);
+        // #4515: compact 28px phone controls (sizes covered in detail below).
         const groupBtnBox = await page
           .locator('[data-inbox-group="page"]')
           .boundingBox();
-        expect(groupBtnBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+        expect(groupBtnBox?.height ?? 0).toBeGreaterThanOrEqual(22);
       } else {
         await expect(
           page.locator('[data-inbox-preset-count="blocking-now"]'),
@@ -589,8 +944,8 @@ for (const vp of [
           page.locator('[data-inbox-preset-count="approvals"]'),
         ).toHaveText("1");
         await expect(
-          page.locator('[data-inbox-preset-count="mentions"]'),
-        ).toHaveText("1");
+          page.locator('[data-inbox-preset="mentions"]'),
+        ).toHaveCount(0);
         await expect(
           page.locator('[data-inbox-preset-count="snoozed"]'),
         ).toHaveText("0");
@@ -601,15 +956,20 @@ for (const vp of [
       }
       await saveShot(page, `02-default-live-away-${vp.label}-${theme}`);
 
-      // Quiet ? button toggles Keyboard Shortcuts popover cleanly.
+      // Quiet ? button toggles Keyboard Shortcuts popover cleanly (#4515:
+      // hidden on phones, which have no keyboard).
       const helpBtn = page.locator("[data-inbox-shortcuts-trigger]");
-      await helpBtn.click();
-      const shortcutsPop = page.locator("[data-inbox-shortcuts-popover]");
-      await expect(shortcutsPop).toBeVisible();
-      await checkNoOverflow(page, vp.width);
-      await saveShot(page, `02b-shortcuts-popover-${vp.label}-${theme}`);
-      await page.keyboard.press("Escape");
-      await expect(shortcutsPop).toBeHidden();
+      if (vp.width === 390) {
+        await expect(helpBtn).toBeHidden();
+      } else {
+        await helpBtn.click();
+        const shortcutsPop = page.locator("[data-inbox-shortcuts-popover]");
+        await expect(shortcutsPop).toBeVisible();
+        await checkNoOverflow(page, vp.width);
+        await saveShot(page, `02b-shortcuts-popover-${vp.label}-${theme}`);
+        await page.keyboard.press("Escape");
+        await expect(shortcutsPop).toBeHidden();
+      }
 
       // Open autocomplete popover.
       await searchInput.click();
@@ -647,9 +1007,10 @@ for (const vp of [
       await expect(
         oauthGroup.getByRole("link", { name: "Open page" }),
       ).toBeVisible();
+      // Ask-only group: Done all is hidden (#4433 hide_done_show_withdraw).
       await expect(
         oauthGroup.getByRole("button", { name: /Done all/i }),
-      ).toBeVisible();
+      ).toHaveCount(0);
       await expect(
         oauthGroup.getByRole("button", { name: /Snooze all/i }),
       ).toBeVisible();
@@ -678,15 +1039,111 @@ for (const vp of [
   }
 }
 
-test("pagination, empty zero-match, and error states at desktop 1280 light & dark", async ({
-  page,
-}) => {
-  await page.clock.setFixedTime(FIXED_NOW);
-  await page.setViewportSize({ width: 1280, height: 800 });
-
+// #4515: compact Inbox header. Phone: title + Date|Page + sort + saved on one
+// 32px row with 28px controls, no ? button, 34px tabs and filter, 28px chips
+// and pager, no live/away suffix. Desktop: prefixes, ? and tab-bar Saved filters.
+for (const vp of [
+  { width: 390, height: 844, label: "mobile-390" },
+  { width: 1280, height: 800, label: "desktop-1280" },
+]) {
   for (const theme of ["light", "dark"] as const) {
+    test(`#4515 compact header at ${vp.label} ${theme}`, async ({ page }) => {
+      await page.clock.setFixedTime(FIXED_NOW);
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await mockInboxEnv(page, { searchV2: true, foldersEnabled: true });
+      await page.goto("/inbox?mock=off");
+      await expect(
+        page.getByRole("combobox", { name: "Search inbox query" }),
+      ).toBeVisible();
+
+      const head = page.locator(".oa-ib-head");
+      const title = head.locator(".oa-ib-title");
+      const seg = head.locator(".oa-ib-seg");
+      const sort = page.locator("[data-inbox-sort-trigger]");
+      const saved = page.locator("[data-inbox-saved-trigger]");
+      const help = page.locator("[data-inbox-shortcuts-trigger]");
+      const pager = page.locator(".oa-ib-pager-btn").first();
+      const box = async (l: ReturnType<Page["locator"]>) => {
+        const b = await l.boundingBox();
+        if (!b) throw new Error("no box");
+        return b;
+      };
+
+      if (vp.width === 390) {
+        await expect(help).toBeHidden();
+        await expect(head.locator("[data-inbox-saved-trigger]")).toBeVisible();
+        await expect(sort).toHaveText(/^\s*Newest\s*$/, { useInnerText: true });
+        await expect(sort).toHaveAccessibleName("Sort: Newest first");
+        await expect(saved).toHaveAccessibleName(/^Saved filters/);
+        await expect(page.locator('[data-inbox-group="date"]')).toHaveText(
+          "Date",
+          { useInnerText: true },
+        );
+        await expect(page.getByText(/live, \d+ away/)).toBeHidden();
+
+        const t = await box(title);
+        const centre = t.y + t.height / 2;
+        for (const c of [seg, sort, saved]) {
+          const b = await box(c);
+          expect(Math.round(b.height)).toBe(28);
+          expect(Math.abs(b.y + b.height / 2 - centre)).toBeLessThanOrEqual(2);
+        }
+        expect((await box(head)).height).toBeLessThanOrEqual(32);
+        expect(
+          Math.round(
+            (await box(page.locator(".oa-ib-tab-btn").first())).height,
+          ),
+        ).toBe(34);
+        expect(
+          Math.round((await box(page.locator(".oa-ib-filter-bar"))).height),
+        ).toBe(34);
+        expect(
+          Math.round(
+            (await box(page.locator(".oa-ib-preset-pill").first())).height,
+          ),
+        ).toBe(28);
+        const p = await box(pager);
+        expect([Math.round(p.width), Math.round(p.height)]).toEqual([28, 28]);
+        const bar = await box(page.locator(".oa-ib-list-toolbar").first());
+        expect(bar.height).toBeLessThanOrEqual(36);
+      } else {
+        await expect(help).toBeVisible();
+        await expect(
+          page.locator(".oa-ib-tabbar [data-inbox-saved-trigger]"),
+        ).toBeVisible();
+        await expect(sort).toHaveText(/^\s*Sort: Newest first\s*$/, {
+          useInnerText: true,
+        });
+        await expect(page.locator('[data-inbox-group="date"]')).toHaveText(
+          "Group: Date",
+          { useInnerText: true },
+        );
+        await expect(page.getByText(/3 live, 2 away/)).toBeVisible();
+      }
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `4515-header-${vp.label}-${theme}`);
+
+      // Saved filters still opens its popover from its new home, in view.
+      await saved.click();
+      const pop = page.locator("[data-inbox-saved-popover]");
+      await expect(pop).toBeVisible();
+      const pb = await box(pop);
+      expect(pb.x).toBeGreaterThanOrEqual(0);
+      expect(pb.x + pb.width).toBeLessThanOrEqual(vp.width);
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `4515-saved-popover-${vp.label}-${theme}`);
+    });
+  }
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`pagination, empty zero-match, and error states at desktop 1280 ${theme}`, async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(FIXED_NOW);
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: theme });
-    await page.unrouteAll({ behavior: "ignoreErrors" });
     await mockInboxEnv(page, { searchV2: true, paginate: true });
 
     await page.goto("/inbox?mock=off");
@@ -732,5 +1189,115 @@ test("pagination, empty zero-match, and error states at desktop 1280 light & dar
       "Couldn't load Inbox.",
     );
     await saveShot(page, `09-error-state-desktop-1280-${theme}`);
+  });
+}
+
+test("Snoozed to All hides the old results before the new page arrives", async ({
+  page,
+}) => {
+  await mockInboxEnv(page, { searchV2: true });
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`**${R.inboxSearch}**`, async (route) => {
+    const url = new URL(route.request().url());
+    const result = buildSearchPayload(url);
+    if (url.searchParams.get("q") === "is:snoozed") {
+      result.items = [{ ...LIVE_1, id: "ask:later", snoozed: true }];
+      result.total = 1;
+      if (result.splitLiveAway) result.splitLiveAway.liveCount = 1;
+    } else if (!url.searchParams.get("q")) {
+      await pending;
+    }
+    await route.fulfill({ json: result });
+  });
+  await page.goto("/inbox?mock=off&q=is%3Asnoozed");
+  const wake = page.getByRole("button", { name: /Unsnooze:/ });
+  await expect(wake).toHaveCount(1);
+  const all = page.locator('[data-inbox-preset="all"]');
+  try {
+    await all.click();
+    await expect(all).toHaveAttribute("aria-pressed", "true");
+    await expect(wake).toHaveCount(0);
+  } finally {
+    release();
   }
+  await expect(
+    page.locator('[data-inbox-row-snooze="ask:c_live_2"]'),
+  ).toHaveCount(1);
+});
+
+// #4676: opening a destination is not proof that its thread was visible.
+for (const source of ["Open", "title", "keyboard", "legacy", "bell"] as const) {
+  test(`opening an unread update via ${source} waits for the Viewer`, async ({
+    page,
+  }) => {
+    const reads: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === R.meInboxRead
+      )
+        reads.push(request.postData() ?? "");
+    });
+    // Keep the new tab outside the Viewer until the source page is checked.
+    await page
+      .context()
+      .route("**/a/a_docs?*", (route) =>
+        route.fulfill({ contentType: "text/html", body: "Loading" }),
+      );
+    await mockInboxEnv(page, { searchV2: source !== "legacy" });
+    await page.goto(
+      source === "legacy"
+        ? "/inbox?mock=off&tab=updates"
+        : "/inbox?mock=off&scope=updates",
+    );
+    if (source === "bell") await page.locator("[data-for-you-bell]").click();
+    const row = page.locator(
+      source === "bell"
+        ? '[data-for-you-item="u_1"]'
+        : source === "legacy"
+          ? '[data-inbox-item="u_1"]'
+          : '[data-inbox-search-row="u_1"]',
+    );
+    await expect(row.locator("[data-unread-dot]")).toBeVisible();
+    if (source === "keyboard") {
+      await page.keyboard.press("j");
+      await expect(row).toHaveAttribute("data-focused", "true");
+      await page.keyboard.press("Enter");
+    } else {
+      const link = row.getByRole("link", {
+        name: source === "Open" ? "Open" : /Published v2/,
+      });
+      const opened = page.context().waitForEvent("page");
+      await link.click({ modifiers: ["ControlOrMeta"] });
+      await (await opened).close();
+      expect(reads).toEqual([]);
+      await expect(row.locator("[data-unread-dot]")).toBeVisible();
+      await link.click();
+    }
+    // a_docs has no Viewer fixture. The route changes, but the thread never loads.
+    await expect(page).toHaveURL(/\/a\/a_docs\?thread=t_docs/);
+    expect(reads).toEqual([]);
+  });
+}
+
+test("390px keeps the separator on the first line of a wrapping author", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockInboxEnv(page, { searchV2: true });
+  await page.goto("/inbox?mock=off&scope=updates");
+  const meta = page.locator('[data-inbox-search-row="u_1"] .oa-ib-row-meta');
+  const author = meta.getByText(LONG_AUTHOR, { exact: true });
+  await expect(author).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const dot = await meta.getByText("·", { exact: true }).boundingBox();
+  const name = await author.boundingBox();
+  if (!dot || !name) throw new Error("Missing separator or author");
+  expect(name.height).toBeGreaterThan(dot.height * 1.5);
+  expect(Math.abs(name.y - dot.y)).toBeLessThan(2);
+  expect(dot.x).toBeLessThan(name.x);
+  await checkNoOverflow(page, 390);
 });

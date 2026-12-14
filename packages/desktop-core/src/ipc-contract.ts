@@ -6,26 +6,63 @@ import {
   normalizeInstanceOrigin,
 } from "./origins.ts";
 
+export type DesktopAuthIssue =
+  | "expired"
+  | "keychain_unavailable"
+  | "unreachable";
+export interface DesktopLoadError {
+  readonly url: string;
+  readonly code: string;
+}
+export interface DesktopAuthStatus {
+  readonly loadError?: DesktopLoadError;
+  readonly signedIn: boolean;
+  readonly instanceOrigin: string | null;
+  readonly issue?: DesktopAuthIssue;
+}
+export interface DesktopTabLoadState {
+  readonly loadFailed?: true;
+  readonly loadError?: DesktopLoadError;
+}
+
 export const DESKTOP_IPC_CHANNELS = [
+  "tabs:go-back",
+  "tabs:go-forward",
   "tabs:list",
   "tabs:open",
   "tabs:close",
   "tabs:activate",
+  "tabs:retry",
+  "tabs:open-externally",
   "auth:start-sign-in",
+  "auth:cancel-sign-in",
   "auth:sign-out",
   "auth:status",
+  "auth:retry",
   "connectors:detect",
   "connectors:connect",
+  "connectors:recover",
+  "connectors:disconnect",
+  "connectors:download",
+  "connectors:copy",
   "connectors:update-all",
   "connectors:open-docs",
+  "connectors:restart-app",
   "folders:pick-and-add",
   "folders:list",
   "folders:remove",
   "folders:reveal",
   "folders:pause",
   "folders:resume",
+  "folders:thumbnail",
+  "folders:newDoc",
+  "folders:locate",
   "folders:retry",
+  "app:cached-docs",
+  "app:read-cached-doc",
   "app:status",
+  "app:settings",
+  "app:quit",
   "app:check-updates",
   "app:restart-to-update",
   "app:quit-decision",
@@ -64,15 +101,17 @@ const FolderIdPayload = z
   .object({ folderId: z.string().regex(OPAQUE_ID_RE) })
   .strict();
 const ConnectorConnectPayload = z
-  .object({ connectorId: z.enum(CONNECTOR_IDS) })
+  .object({ connectorId: z.enum(CONNECTOR_IDS).exclude(["chatgpt", "gemini"]) })
   .strict();
 const ConnectorDocsPayload = z
-  .object({ connectorId: z.enum([...CONNECTOR_IDS, "gemini"] as const) })
+  .object({ connectorId: z.enum(CONNECTOR_IDS) })
   .strict();
 const QuitDecisionPayload = z
   .object({ decision: z.enum(["cancel", "quit-anyway", "wait-and-save"]) })
   .strict();
-const ViewVisiblePayload = z.object({ visible: z.boolean() }).strict();
+const ViewVisiblePayload = z
+  .object({ visible: z.boolean(), tabBackdrop: z.literal(true).optional() })
+  .strict();
 
 export interface IpcSenderFrame {
   url: string;
@@ -225,13 +264,18 @@ function schemaForChannel(
   allowedInstanceOrigins: readonly string[] | undefined,
 ) {
   switch (channel) {
+    case "tabs:go-back":
+    case "tabs:go-forward":
     case "tabs:list":
+    case "auth:cancel-sign-in":
     case "auth:sign-out":
+    case "auth:retry":
     case "auth:status":
-    case "connectors:detect":
     case "connectors:update-all":
     case "folders:pick-and-add":
     case "folders:list":
+    case "app:quit":
+    case "app:cached-docs":
     case "app:status":
     case "app:check-updates":
     case "app:restart-to-update":
@@ -239,21 +283,46 @@ function schemaForChannel(
     case "window:maximize":
     case "window:close":
       return EmptyPayload;
+    case "app:settings":
+      return z.strictObject({
+        action: z.enum(["read", "login", "logs", "install", "restart"]),
+      });
+    case "folders:thumbnail":
+      return FolderIdPayload.extend({
+        artifactId: z.string().regex(OPAQUE_ID_RE),
+      });
+    case "app:read-cached-doc":
+      return z.object({ artifactId: z.string().regex(OPAQUE_ID_RE) }).strict();
     case "tabs:open":
       return safeTabUrlSchema(allowDevHttp, allowedInstanceOrigins);
     case "tabs:close":
+    case "tabs:open-externally":
+    case "tabs:retry":
     case "tabs:activate":
       return TabIdPayload;
     case "auth:start-sign-in":
       return authStartPayloadSchema(allowDevHttp);
+    case "connectors:detect":
+      return z.object({ refresh: z.boolean().optional() }).strict();
+    case "connectors:recover":
+      return ConnectorConnectPayload.extend({
+        action: z.enum(["review", "cancel", "repair", "show-backup", "check"]),
+      });
     case "connectors:connect":
+    case "connectors:disconnect":
+    case "connectors:download":
+    case "connectors:restart-app":
       return ConnectorConnectPayload;
+    case "connectors:copy":
+      return ConnectorDocsPayload.partial();
     case "connectors:open-docs":
       return ConnectorDocsPayload;
     case "folders:remove":
     case "folders:reveal":
     case "folders:pause":
     case "folders:resume":
+    case "folders:newDoc":
+    case "folders:locate":
     case "folders:retry":
       return FolderIdPayload;
     case "app:quit-decision":

@@ -1,6 +1,6 @@
 // #2512: the bell (Me.inbox) and "For you" (R.meInbox), on the mocks.
 import { R } from "@oa/shared";
-import { createHandlers, fixtures } from "@oa/shared/mocks";
+import { createHandlers, fixtures, MOCK_HELD_ID } from "@oa/shared/mocks";
 import { focusManager } from "@tanstack/react-query";
 import {
   act,
@@ -11,7 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { inboxKey, inboxUnreadKey } from "../src/foryou/api";
 import type { List as Inbox, Item as InboxItem } from "../src/foryou/contract";
 import {
@@ -99,12 +99,10 @@ describe("For you", () => {
     const rows = within(needs).getAllByRole("listitem");
     expect(rows.map((r) => r.getAttribute("data-for-you-item"))).toEqual([
       "ask:fyAskComment1",
-      "itm:mention1",
+      `request:${MOCK_HELD_ID}`,
     ]);
     expect(rows[0]).toHaveTextContent("waiting 4 min");
-    expect(
-      within(rows[1] as HTMLElement).getByRole("link", { name: "Open" }),
-    ).toHaveAttribute("href", "/a/De6gHjKmNp7qRsTu");
+    expect(rows[1]).toHaveTextContent("Sam Rivera wants to ask your agent");
     const ups = within(panel).getByRole("region", { name: "Updates" });
     expect(
       within(ups).getByRole("button", { name: "Mark all read" }),
@@ -125,9 +123,9 @@ describe("For you", () => {
     expect(
       reply?.querySelector('[data-avatar="agent"][data-linked="true"]'),
     ).toHaveAttribute("data-animal", "fox");
-    const mention = panel.querySelector('[data-for-you-item="itm:mention1"]');
-    expect(mention?.querySelector('[data-avatar="agent"]')).toBeNull();
-    expect(mention).toHaveTextContent(/^SR/);
+    const requestRow = panel.querySelector('[data-for-you-item^="request:"]');
+    expect(requestRow?.querySelector('[data-avatar="agent"]')).toBeNull();
+    expect(requestRow).toHaveTextContent(/^SR/);
     // Already-read updates do not appear in the bell popover's unread Updates list.
     expect(
       panel.querySelector('[data-for-you-item="itm:decided1"]'),
@@ -375,15 +373,29 @@ describe("For you", () => {
     expect(within(updates).queryByText("No updates yet.")).toBeNull();
   });
 
-  it("a returned item is marked, with no Later", async () => {
+  it("a returned item can be put off again (#4664)", async () => {
     forYou("back");
     mount("/");
     const panel = await openPanel();
     const row = panel.querySelector(
-      '[data-for-you-item="itm:mention1"]',
+      '[data-for-you-item^="request:"]',
     ) as HTMLElement;
     expect(row).toHaveTextContent("Back from later");
-    expect(within(row).queryByRole("button", { name: "Later" })).toBeNull();
+    fireEvent.pointerDown(within(row).getByRole("button", { name: "Later" }), {
+      button: 0,
+      pointerType: "mouse",
+    });
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Tomorrow morning" }),
+    );
+    await waitFor(() =>
+      expect(within(panel).queryByText("Back from later")).toBeNull(),
+    );
+    expect(
+      within(panel)
+        .getByRole("region", { name: "Needs you" })
+        .querySelector('[data-for-you-item^="request:"]'),
+    ).toBeNull();
   });
 });
 
@@ -671,9 +683,10 @@ describe("an ask opened in the panel", () => {
 
   it("a closed ask shows its decision", async () => {
     const { panel } = await openAsk("Which plan card is shown first?");
+    // comments.ask_cards_v2 (GA): a decided ask stays a card with a Decided footer (#3797).
     expect(
-      panel.querySelector("[data-for-you-ask] [data-ask-decided]"),
-    ).not.toBeNull();
+      panel.querySelector("[data-for-you-ask] [data-ask-decided-foot]"),
+    ).toHaveTextContent(/^Decided /);
   });
 
   it("an update-level ask opens its card too", async () => {
@@ -829,7 +842,7 @@ describe("failures and announcements", () => {
     mount("/");
     const panel = await openPanel();
     const row = () =>
-      panel.querySelector('[data-for-you-item="itm:mention1"]') as HTMLElement;
+      panel.querySelector('[data-for-you-item^="request:"]') as HTMLElement;
     fireEvent.pointerDown(
       within(row()).getByRole("button", { name: /Later/ }),
       {
@@ -861,7 +874,7 @@ describe("failures and announcements", () => {
       mount("/");
       const panel = await openPanel();
       const row = panel.querySelector(
-        '[data-for-you-item="itm:mention1"]',
+        '[data-for-you-item^="request:"]',
       ) as HTMLElement;
       fireEvent.pointerDown(
         within(row).getByRole("button", { name: /Later/ }),
@@ -897,7 +910,7 @@ describe("failures and announcements", () => {
     expect(live).toHaveAttribute("aria-live", "polite");
     expect(live).toHaveTextContent("");
     const row = panel.querySelector(
-      '[data-for-you-item="itm:mention1"]',
+      '[data-for-you-item^="request:"]',
     ) as HTMLElement;
     fireEvent.pointerDown(within(row).getByRole("button", { name: /Later/ }), {
       button: 0,
@@ -1071,6 +1084,34 @@ describe("the handover card in For you (#3132)", () => {
 });
 
 describe("comment updates clear from bell popover after marking read or viewing", () => {
+  // The harness keeps observers idle until signalled. These tests view the
+  // thread cards in the open rail; offscreen cards can be withheld explicitly.
+  let offscreen: Set<string>;
+  beforeEach(() => {
+    offscreen = new Set();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private callback: IntersectionObserverCallback) {}
+        observe(target: Element) {
+          const id = target.getAttribute("data-thread");
+          if (id)
+            this.callback(
+              [
+                {
+                  target,
+                  isIntersecting: !offscreen.has(id),
+                } as IntersectionObserverEntry,
+              ],
+              this as unknown as IntersectionObserver,
+            );
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+  });
+
   const mkGuestUpdate = (
     id: string,
     threadId: string,
@@ -1086,6 +1127,40 @@ describe("comment updates clear from bell popover after marking read or viewing"
     href: `/a/${LANDING_ID}?thread=${threadId}`,
     createdAt: "2026-12-09T20:00:00.000Z",
     readAt: null,
+  });
+
+  it("clears only shares on a foreground page open with Comments closed", async () => {
+    forYou("empty");
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          inbox: { needsYou: 0, unreadUpdates: 1 },
+        }),
+      ),
+    );
+    const posts = calls("POST");
+    const reads = () =>
+      posts
+        .filter((post) => post.path === R.meInboxRead)
+        .map((post) => post.body);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    try {
+      mount(`/a/${LANDING_ID}`);
+      await screen.findByRole(
+        "button",
+        { name: /^Comments/ },
+        { timeout: FIRST_LOAD_MS },
+      );
+      expect(reads()).toEqual([]);
+      hidden.mockReturnValue(false);
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() =>
+        expect(reads()).toEqual([{ artifactId: LANDING_ID }]),
+      );
+    } finally {
+      hidden.mockRestore();
+    }
   });
 
   it("guest comment row clears immediately from bell popover UPDATES on Mark as read and Mark all read", async () => {
@@ -1271,6 +1346,7 @@ describe("comment updates clear from bell popover after marking read or viewing"
         posts.find(
           (c) =>
             c.path === R.meInboxRead &&
+            (c.body as { threadIds?: string[] })?.threadIds !== undefined &&
             (c.body as { artifactId?: string })?.artifactId === LANDING_ID,
         )?.body,
       ).toEqual({
@@ -1346,7 +1422,9 @@ describe("comment updates clear from bell popover after marking read or viewing"
           truncated: false,
         }),
       ),
-      http.post(`*${R.meInboxRead}`, async () => {
+      http.post(`*${R.meInboxRead}`, async ({ request }) => {
+        if (!("threadIds" in ((await request.json()) as object)))
+          return HttpResponse.json({ read: 0 });
         attempts += 1;
         if (attempts === 1) {
           return HttpResponse.json(
@@ -1386,6 +1464,7 @@ describe("comment updates clear from bell popover after marking read or viewing"
 
   it("marks >200 displayed threads read without truncating and prioritizes the target thread first", async () => {
     const total = 260;
+    offscreen.add("th-1");
     const targetId = "th-250";
     let items: InboxItem[] = [
       mkGuestUpdate("itm:th-250", targetId, "Comment on thread 250"),
@@ -1472,6 +1551,7 @@ describe("comment updates clear from bell popover after marking read or viewing"
       const req = posts.find(
         (c) =>
           c.path === R.meInboxRead &&
+          (c.body as { threadIds?: string[] })?.threadIds !== undefined &&
           (c.body as { artifactId?: string })?.artifactId === LANDING_ID,
       );
       expect(req).toBeDefined();
@@ -1480,7 +1560,8 @@ describe("comment updates clear from bell popover after marking read or viewing"
         threadIds: string[];
         seenThrough: string;
       };
-      expect(body.threadIds).toHaveLength(total);
+      expect(body.threadIds).toHaveLength(total - 1);
+      expect(body.threadIds).not.toContain("th-1");
       expect(body.threadIds[0]).toBe(targetId);
       expect(body.threadIds).toContain("th-260");
       expect(body.seenThrough).toBe(threads[total - 1]?.createdAt);
@@ -1642,7 +1723,9 @@ describe("comment updates clear from bell popover after marking read or viewing"
           truncated: false,
         }),
       ),
-      http.post(`*${R.meInboxRead}`, async () => {
+      http.post(`*${R.meInboxRead}`, async ({ request }) => {
+        if (!("threadIds" in ((await request.json()) as object)))
+          return HttpResponse.json({ read: 0 });
         attempts += 1;
         if (attempts === 1) {
           await new Promise<void>((r) => {
@@ -1761,7 +1844,9 @@ describe("comment updates clear from bell popover after marking read or viewing"
           can: { edit: true, delete: true },
         });
       }),
-      http.post(`*${R.meInboxRead}`, () => {
+      http.post(`*${R.meInboxRead}`, async ({ request }) => {
+        if (!("threadIds" in ((await request.json()) as object)))
+          return HttpResponse.json({ read: 0 });
         unreadUpdates = 0;
         return HttpResponse.json({ read: 1 });
       }),
@@ -1806,6 +1891,7 @@ describe("comment updates clear from bell popover after marking read or viewing"
         posts.find(
           (c) =>
             c.path === R.meInboxRead &&
+            (c.body as { threadIds?: string[] })?.threadIds !== undefined &&
             (c.body as { artifactId?: string })?.artifactId === LANDING_ID,
         )?.body,
       ).toEqual({
@@ -1892,7 +1978,9 @@ describe("comment updates clear from bell popover after marking read or viewing"
           truncated: false,
         });
       }),
-      http.post(`*${R.meInboxRead}`, async () => {
+      http.post(`*${R.meInboxRead}`, async ({ request }) => {
+        if (!("threadIds" in ((await request.json()) as object)))
+          return HttpResponse.json({ read: 0 });
         await new Promise<void>((r) => {
           readDeferred.resolve = r;
         });

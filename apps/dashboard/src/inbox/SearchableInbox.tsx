@@ -3,6 +3,8 @@ import {
   INBOX_SAVED_FILTER_NAME_MAX,
   INBOX_SAVED_FILTERS_MAX,
   INBOX_SEARCH_DEFAULT_LIMIT,
+  INBOX_SEARCH_SORT_VALUES,
+  INBOX_SWIPE_SNOOZE_FLAG,
   type InboxBulkBody,
   type InboxFacetItem,
   type InboxSavedFilter,
@@ -12,11 +14,14 @@ import {
   type InboxSearchItem,
   type InboxSearchPageGroup,
   type InboxSearchScope,
+  type InboxSearchSort,
+  type InboxSnoozeUntil,
   parseInboxQuery,
 } from "@oa/shared";
-import { Skeleton } from "@oa/ui/shadcn";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  ArrowDownUp,
   BellOff,
   Bookmark,
   Bot,
@@ -40,7 +45,9 @@ import {
   useState,
 } from "react";
 import { ApiClientError } from "../api/client";
+import { useWithdrawAsk } from "../api/comments";
 import {
+  inboxSearchKeys,
   useCreateInboxFilter,
   useDeleteInboxFilter,
   useInboxBulkTriage,
@@ -50,22 +57,28 @@ import {
   useInboxSearch,
   useUpdateInboxFilter,
 } from "../api/inbox-search";
+import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { AppMark } from "../bus/AgentApp";
 import { RoleCard } from "../bus/RoleCard";
-import { browserTimeZone, useMarkRead } from "../foryou/api";
+import { browserTimeZone, inboxKey, snoozeUntilEstimate } from "../foryou/api";
 import {
   agoText,
   askQuestion,
+  backText,
   safePath,
   waitMs,
   waitText,
 } from "../foryou/model";
-import { TabStrip } from "../layout/TabStrip";
+import { shortcutsBlocked, useShortcutsEnabled } from "../layout/shortcuts";
+import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
-import { askerLabel } from "./InboxPage";
+import { askerLabel } from "./askerLabel";
+import { InboxEmpty, InboxSkeleton } from "./InboxListState";
+import { InboxTabBar } from "./InboxTabBar";
+import { useRestoreInboxScroll } from "./inboxHistory";
 import {
   type AutocompleteOption,
   activePresetId,
@@ -79,20 +92,82 @@ import {
   getStaticSuggestions,
   harnessDisplayName,
   INBOX_PRESETS,
-  INBOX_VIEWS,
   type InboxQueryChip,
   type InboxSearchState,
   type InboxUrlSearch,
+  isDecisionSearch,
   isEditableTarget,
   promoteCompletedQualifiers,
+  queryForTab,
   readPinnedSavedFilterIds,
   resolveInboxSearchState,
   SNOOZE_PRESET_OPTIONS,
+  scopeForQuery,
   splitInboxQuery,
   toInboxUrlSearch,
   writePinnedSavedFilterIds,
 } from "./searchModel";
+import { useSwipe } from "./useSwipe";
 import "./searchable-inbox.css";
+
+const SORT_OPTIONS: readonly {
+  value: InboxSearchSort;
+  label: string;
+  sublabel: string;
+  isDefault: boolean;
+}[] = INBOX_SEARCH_SORT_VALUES.map((v) => ({
+  value: v,
+  label:
+    v === "newest"
+      ? "Newest first"
+      : v === "oldest"
+        ? "Oldest first"
+        : v === "priority"
+          ? "Priority"
+          : "Unread first",
+  sublabel:
+    v === "newest"
+      ? "Most recent items on top"
+      : v === "oldest"
+        ? "Oldest items on top"
+        : v === "priority"
+          ? "Urgency then recency"
+          : "Unread items on top",
+  isDefault: v === "newest",
+}));
+
+function sortLabel(sort: InboxSearchSort): string {
+  return SORT_OPTIONS.find((o) => o.value === sort)?.label ?? "Newest first";
+}
+
+/** #4515: true at the phone breakpoint (max-width 640px), live on resize. */
+function usePhoneWidth(): boolean {
+  const query = "(max-width: 640px)";
+  const [phone, setPhone] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia(query).matches,
+  );
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    )
+      return;
+    const mq = window.matchMedia(query);
+    const update = () => setPhone(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  return phone;
+}
+
+/** #4515: the phone trigger drops " first" ("Newest", "Oldest", "Unread"). */
+function sortShortLabel(sort: InboxSearchSort): string {
+  return sortLabel(sort).replace(/ first$/, "");
+}
 
 function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -172,7 +247,7 @@ function formatBulkError(err: unknown): string {
   if (err instanceof ApiClientError && err.message) {
     return err.message;
   }
-  return "Couldn't apply bulk action. Your selection was preserved — try again.";
+  return "Couldn't apply bulk action. Try again.";
 }
 
 function TriCheckbox({
@@ -265,6 +340,98 @@ function buildPageGroups(
   });
 }
 
+function InboxWithdrawBtn({
+  artifactId,
+  threadId,
+  commentId,
+}: {
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const qc = useQueryClient();
+  const withdraw = useWithdrawAsk(artifactId);
+  if (withdraw.isPending)
+    return (
+      <span className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost">
+        Withdrawing…
+      </span>
+    );
+  if (withdraw.isError)
+    return (
+      <span
+        className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+        style={{ color: "var(--oa-ib-danger)" }}
+      >
+        Failed
+      </span>
+    );
+  if (!confirming)
+    return (
+      <button
+        type="button"
+        data-inbox-row-withdraw=""
+        className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+        onClick={(e) => {
+          e.stopPropagation();
+          setConfirming(true);
+        }}
+      >
+        Withdraw
+      </button>
+    );
+  return (
+    <span className="oa-ib-row-actions" style={{ gap: "4px" }}>
+      <span className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost">Withdraw?</span>
+      <button
+        type="button"
+        className="oa-ib-btn oa-ib-btn-xs"
+        style={{ color: "var(--oa-ib-danger)" }}
+        onClick={(e) => {
+          e.stopPropagation();
+          withdraw.mutate(
+            { thread: threadId, comment: commentId },
+            {
+              onSuccess: () => {
+                setConfirming(false);
+                void qc.invalidateQueries({
+                  queryKey: inboxSearchKeys.lists(),
+                });
+                void qc.invalidateQueries({
+                  queryKey: inboxSearchKeys.allFacets(),
+                });
+                void qc.invalidateQueries({ queryKey: inboxKey });
+                void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+                toast({ title: "Ask withdrawn", tone: "success" });
+              },
+            },
+          );
+        }}
+      >
+        Yes
+      </button>
+      <button
+        type="button"
+        className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+        onClick={(e) => {
+          e.stopPropagation();
+          setConfirming(false);
+        }}
+      >
+        No
+      </button>
+    </span>
+  );
+}
+
+function isSnoozeTarget(item: InboxSearchItem) {
+  return (
+    item.decision?.status !== "decided" &&
+    (item.kind === "ask" || item.kind === "request")
+  );
+}
+
 function InboxRow({
   item,
   focused,
@@ -277,10 +444,14 @@ function InboxRow({
   snoozeFirstItemRef,
   onToggleSelect,
   onDone,
+  onUnsnooze,
   onToggleSnooze,
   onSelectSnooze,
+  swipeOn = false,
+  onSwipeSnooze,
+  onSwipeWake,
   onOpenHref,
-  onMarkRead,
+  onClickProject,
   rowRef,
 }: {
   item: InboxSearchItem;
@@ -292,30 +463,67 @@ function InboxRow({
   snoozeMenuOpen: boolean;
   snoozeMenuId: string;
   snoozeFirstItemRef?: (el: HTMLButtonElement | null) => void;
-  onToggleSelect: (id: string) => void;
+  onToggleSelect: (id: string, shift: boolean) => void;
   onDone: (id: string) => void;
+  onUnsnooze: (id: string) => void;
   onToggleSnooze: (id: string) => void;
   onSelectSnooze: (preset: BulkSnoozePreset, id: string) => void;
+  /** #4554 inbox.swipe_snooze: rows move under touch and trackpad swipes. */
+  swipeOn?: boolean;
+  onSwipeSnooze?: (id: string, until: InboxSnoozeUntil) => void;
+  onSwipeWake?: (item: InboxSearchItem) => void;
   onOpenHref: (e: MouseEvent, href: string) => void;
-  onMarkRead: (id: string) => void;
+  onClickProject?: (label: string) => void;
   rowRef?: (el: HTMLLIElement | null) => void;
 }) {
   const href = resolveItemHref(item);
+  const decided = item.decision?.status === "decided" ? item.decision : null;
   const isUnread =
     item.scope === "updates" && item.readAt === null && item.kind !== "away";
   const isAway = item.liveBucket === "away";
   const isNeeds = item.scope === "needs_you" && !isAway && !groupedChild;
   const ms = waitMs(item);
   const titleText =
-    item.decision?.question ??
-    (item.kind === "ask" ? askQuestion(item) : item.text);
-  const actorName = item.actor ? askerLabel(item.actor) : null;
+    item.kind === "machine_update" && item.machineLabel
+      ? "Update failed its self-check"
+      : (item.decision?.question ??
+        (item.kind === "ask" ? askQuestion(item) : item.excerpt || item.text));
+  const actorName =
+    item.kind === "machine_update"
+      ? item.machineLabel
+      : item.actor
+        ? item.scope === "updates" &&
+          item.actor.kind === "agent" &&
+          item.actor.me
+          ? item.actor.name
+          : askerLabel(item.actor)
+        : null;
   const harnessLabel = item.agentHarness
     ? harnessDisplayName(item.agentHarness)
     : null;
 
+  // #4554: Needs you rows snooze (1 h, Pick time), snoozed rows wake; updates never move.
+  const swipeKindOk = isSnoozeTarget(item);
+  const snoozable = swipeOn && swipeKindOk && isNeeds && !item.snoozed;
+  const wakeable = swipeOn && swipeKindOk && item.snoozed && !groupedChild;
+  const swipe = useSwipe({
+    enabled: snoozable || wakeable,
+    kind: wakeable ? "wake" : "snooze",
+    onCommit: () =>
+      wakeable ? onSwipeWake?.(item) : onSwipeSnooze?.(item.id, "1h"),
+    picks: SNOOZE_PRESET_OPTIONS.map((o) => ({
+      key: o.value,
+      label: o.label,
+      detail: o.detail,
+      onSelect: () => onSwipeSnooze?.(item.id, o.value),
+    })),
+  });
+
   const rowClass = [
     "oa-ib-row",
+    item.scope === "updates" ? "update" : "",
+    decided ? "decided" : "",
+    swipe.row.className,
     isNeeds ? "needs" : "",
     isAway ? "muted" : "",
     groupedChild ? "grouped-child" : "",
@@ -328,14 +536,30 @@ function InboxRow({
 
   return (
     <li
-      ref={rowRef}
+      {...swipe.row}
+      ref={(el) => {
+        swipe.row.ref(el);
+        rowRef?.(el);
+      }}
       tabIndex={-1}
       data-inbox-search-row={item.id}
       data-focused={focused ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
       className={rowClass}
     >
-      <div className="oa-ib-chk-wrap">
+      {swipe.tray}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: the native checkbox handles the keyboard */}
+      <label
+        className="oa-ib-chk-wrap"
+        onClick={(event) => {
+          event.stopPropagation();
+          // Label activation can drop Shift on the forwarded input click.
+          if (event.target === event.currentTarget) {
+            event.preventDefault();
+            onToggleSelect(item.id, event.shiftKey);
+          }
+        }}
+      >
         <input
           type="checkbox"
           className="oa-ib-row-chk"
@@ -343,10 +567,14 @@ function InboxRow({
           checked={selected}
           disabled={selectDisabled}
           aria-label={`Select ${titleText}`}
-          onClick={(e) => e.stopPropagation()}
-          onChange={() => onToggleSelect(item.id)}
+          onChange={(e) =>
+            onToggleSelect(
+              item.id,
+              (e.nativeEvent as globalThis.MouseEvent).shiftKey,
+            )
+          }
         />
-      </div>
+      </label>
       <RowAvatar item={item} />
       {item.kind === "role" && item.role ? (
         <div className="oa-ib-row-body">
@@ -363,34 +591,57 @@ function InboxRow({
             <a
               href={href}
               className="oa-ib-row-link"
-              onClick={(e) => {
-                if (isUnread) onMarkRead(item.id);
-                onOpenHref(e, href);
-              }}
+              title={item.kind === "machine_update" ? item.text : undefined}
+              onClick={(e) => onOpenHref(e, href)}
             >
               <span>{titleText}</span>
-              {isUnread && (
-                <>
-                  <span
-                    aria-hidden="true"
-                    data-unread-dot=""
-                    className="oa-ib-unread-dot"
-                  />
-                  <span className="oa-sr">, unread</span>
-                </>
-              )}
+              {isUnread && <span className="oa-sr">, unread</span>}
             </a>
+            {isUnread && (
+              <span
+                aria-hidden="true"
+                data-unread-dot=""
+                className="oa-ib-unread-dot"
+              />
+            )}
           </div>
+          {decided && (
+            <>
+              <div className="oa-ib-answer">
+                <Check size={15} aria-hidden="true" />
+                <span>
+                  {decided.answer ? `Decided: ${decided.answer}` : "Decided"}
+                </span>
+              </div>
+              {decided.changed && (
+                <div className="oa-ib-was">
+                  <span className="oa-ib-pill oa-ib-pill-warn">Changed</span>
+                  {decided.was && <span>Was: {decided.was.label}</span>}
+                </div>
+              )}
+            </>
+          )}
           <div className="oa-ib-row-meta">
+            {item.scope === "updates" && (
+              <span className="oa-ib-pill oa-ib-pill-muted">
+                {item.kind === "machine_update"
+                  ? "Machine"
+                  : item.kind[0]?.toUpperCase() + item.kind.slice(1)}
+              </span>
+            )}
+            {item.kind === "machine_update" && (
+              <span className="oa-ib-row-page">Agents</span>
+            )}
             {!groupedChild && item.artifact && (
               <span className="oa-ib-row-page">{item.artifact.title}</span>
             )}
             {actorName && (
-              <>
-                {!groupedChild && item.artifact && (
+              <span className="inline-flex min-w-0 items-baseline gap-1">
+                {((!groupedChild && item.artifact) ||
+                  item.kind === "machine_update") && (
                   <span aria-hidden="true">·</span>
                 )}
-                <span className="inline-flex items-center gap-1">
+                <span className="inline-flex min-w-0 items-center gap-1 [overflow-wrap:anywhere]">
                   {harnessLabel && (
                     <AppMark
                       product={harnessLabel}
@@ -404,106 +655,171 @@ function InboxRow({
                     {harnessLabel ? ` (${harnessLabel})` : ""}
                   </span>
                 </span>
-              </>
+              </span>
             )}
             {ms !== undefined && !isAway && (
               <span className="oa-ib-pill oa-ib-pill-warn">{waitText(ms)}</span>
             )}
             {item.urgency === "approval" && (
-              <span className="oa-ib-pill oa-ib-pill-danger">Approval</span>
+              <span
+                className="oa-ib-pill oa-ib-pill-danger"
+                title="This ask requires your explicit approval before the agent can proceed"
+              >
+                Approval
+              </span>
             )}
             {item.snoozed && (
-              <span className="oa-ib-pill oa-ib-pill-muted">Snoozed</span>
+              <span className="oa-ib-pill oa-ib-pill-muted">
+                {item.snoozedUntil
+                  ? `Until ${new Date(item.snoozedUntil).toLocaleDateString(undefined, { weekday: "short" })} ${new Date(item.snoozedUntil).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`
+                  : "Snoozed"}
+              </span>
             )}
             {item.agentState === "away" && (
               <span className="oa-ib-pill oa-ib-pill-muted">Away</span>
-            )}
-            {item.decision?.status === "decided" && (
-              <span className="oa-ib-pill oa-ib-pill-ok">
-                {item.decision.answer
-                  ? `Decided: ${item.decision.answer}`
-                  : "Decided"}
-              </span>
-            )}
-            {item.decision?.changed && (
-              <span className="oa-ib-pill oa-ib-pill-warn">Changed</span>
             )}
             {foldersEnabled && item.folder && (
               <span className="oa-ib-pill oa-ib-pill-muted">
                 {item.folder.name}
               </span>
             )}
+            {item.project && (
+              <button
+                type="button"
+                className="oa-ib-project-tag"
+                title={item.project.namespace}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  if (item.project) onClickProject?.(item.project.label);
+                }}
+              >
+                {item.project.label}
+              </button>
+            )}
             <span>· {agoText(item.createdAt)}</span>
           </div>
         </div>
       )}
       <div className="oa-ib-row-actions">
-        <button
-          type="button"
-          data-inbox-row-done={item.id}
-          className="oa-ib-btn oa-ib-btn-xs"
-          disabled={selectDisabled}
-          aria-label={`Done: ${titleText}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onDone(item.id);
-          }}
-        >
-          Done
-        </button>
-        <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
-          <button
-            type="button"
-            data-inbox-row-snooze={item.id}
-            className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
-            disabled={selectDisabled}
-            aria-haspopup="menu"
-            aria-expanded={snoozeMenuOpen}
-            aria-controls={snoozeMenuOpen ? snoozeMenuId : undefined}
-            aria-label={`Snooze: ${titleText}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleSnooze(item.id);
-            }}
+        {decided || item.scope === "updates" ? (
+          <a
+            href={href}
+            className="oa-ib-btn oa-ib-btn-xs"
+            onClick={(e) => onOpenHref(e, href)}
           >
-            Snooze
-          </button>
-          {snoozeMenuOpen && (
-            <div
-              id={snoozeMenuId}
-              role="menu"
-              aria-label="Snooze duration"
-              data-inbox-snooze-menu=""
-              className="oa-ib-snooze-menu oa-ib-snooze-menu-right"
+            {decided
+              ? "Open thread"
+              : item.kind === "machine_update"
+                ? "Agents"
+                : "Open"}
+          </a>
+        ) : (
+          item.kind !== "ask" && (
+            <button
+              type="button"
+              data-inbox-row-done={item.id}
+              className="oa-ib-btn oa-ib-btn-xs"
+              disabled={selectDisabled}
+              aria-label={`Done: ${titleText}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDone(item.id);
+              }}
             >
-              {SNOOZE_PRESET_OPTIONS.map((opt, idx) => (
-                <button
-                  key={opt.value}
-                  ref={idx === 0 ? snoozeFirstItemRef : undefined}
-                  type="button"
-                  role="menuitem"
-                  data-inbox-snooze-option={opt.value}
-                  className="oa-ib-snooze-item"
-                  disabled={selectDisabled}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectSnooze(opt.value, item.id);
-                  }}
+              Done
+            </button>
+          )
+        )}
+        {item.canWithdraw &&
+          item.kind === "ask" &&
+          item.artifact &&
+          (() => {
+            const target =
+              item.withdrawTarget ??
+              (item.decision
+                ? {
+                    threadId: item.decision.threadId,
+                    commentId: item.decision.commentId,
+                  }
+                : null);
+            return target ? (
+              <InboxWithdrawBtn
+                artifactId={item.artifact.id}
+                threadId={target.threadId}
+                commentId={target.commentId}
+              />
+            ) : null;
+          })()}
+        {swipeKindOk &&
+          (item.snoozed ? (
+            <button
+              type="button"
+              className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+              disabled={selectDisabled}
+              aria-label={`Unsnooze: ${titleText}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onUnsnooze(item.id);
+              }}
+            >
+              Unsnooze
+            </button>
+          ) : (
+            <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
+              <button
+                type="button"
+                data-inbox-row-snooze={item.id}
+                className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+                disabled={selectDisabled}
+                aria-haspopup="menu"
+                aria-expanded={snoozeMenuOpen}
+                aria-controls={snoozeMenuOpen ? snoozeMenuId : undefined}
+                aria-label={`Snooze: ${titleText}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleSnooze(item.id);
+                }}
+              >
+                Snooze
+              </button>
+              {snoozeMenuOpen && (
+                <div
+                  id={snoozeMenuId}
+                  role="menu"
+                  aria-label="Snooze duration"
+                  data-inbox-snooze-menu=""
+                  className="oa-ib-snooze-menu oa-ib-snooze-menu-right"
                 >
-                  <span>{opt.label}</span>
-                  <span className="oa-ib-snooze-sub">{opt.detail}</span>
-                </button>
-              ))}
+                  {SNOOZE_PRESET_OPTIONS.map((opt, idx) => (
+                    <button
+                      key={opt.value}
+                      ref={idx === 0 ? snoozeFirstItemRef : undefined}
+                      type="button"
+                      role="menuitem"
+                      data-inbox-snooze-option={opt.value}
+                      className="oa-ib-snooze-item"
+                      disabled={selectDisabled}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectSnooze(opt.value, item.id);
+                      }}
+                    >
+                      <span>{opt.label}</span>
+                      <span className="oa-ib-snooze-sub">{opt.detail}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          ))}
       </div>
     </li>
   );
 }
 
 function facetOption(
-  kind: "from" | "page" | "folder",
+  kind: "from" | "page" | "folder" | "project",
   facet: InboxFacetItem,
   negated: boolean,
   column: "left" | "right",
@@ -546,10 +862,13 @@ type SnoozeTarget =
   | { kind: "group"; groupKey: string; itemIds: string[] };
 
 export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
+  return <SearchableInboxList urlSearch={urlSearch} />;
+}
+
+function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   useDocumentTitle("Inbox");
   const navigate = useNavigate();
   const openHref = useOpenHref();
-  const markRead = useMarkRead();
   const foldersEnabled = useFlag("folders.enabled");
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
@@ -569,7 +888,12 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const [acOpen, setAcOpen] = useState(false);
   const [acActiveIdx, setAcActiveIdx] = useState(0);
   const [savedOpen, setSavedOpen] = useState(false);
+  const shortcutsEnabled = useShortcutsEnabled();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  useEffect(() => {
+    if (!shortcutsEnabled) setShortcutsOpen(false);
+  }, [shortcutsEnabled]);
+  const [sortOpen, setSortOpen] = useState(false);
   const [awayOpen, setAwayOpen] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(
     () => new Set(),
@@ -581,6 +905,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const [bulkNotice, setBulkNotice] = useState<{
     kind: "error" | "info";
     message: string;
+    onUndo?: () => void;
   } | null>(null);
   const [activeFilterId, setActiveFilterId] = useState<string | null>(null);
   const [filterDialog, setFilterDialog] = useState<FilterDialogState>(null);
@@ -597,12 +922,13 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const savedWrapRef = useRef<HTMLDivElement>(null);
+  const isPhone = usePhoneWidth();
   const savedTriggerRef = useRef<HTMLButtonElement>(null);
   const saveQueryBtnRef = useRef<HTMLButtonElement>(null);
   const openSaveFormBtnRef = useRef<HTMLButtonElement>(null);
   const editFilterBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const shortcutsWrapRef = useRef<HTMLDivElement>(null);
+  const sortWrapRef = useRef<HTMLDivElement>(null);
   const filterNameInputRef = useRef<HTMLInputElement>(null);
   const snoozeFirstItemRef = useRef<HTMLButtonElement>(null);
   const rowRefs = useRef<Map<string, HTMLLIElement>>(new Map());
@@ -629,7 +955,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   focusedRowIdRef.current = focusedRowId;
   const selectedIdsRef = useRef(selectedIds);
   selectedIdsRef.current = selectedIds;
-  const tabIdPrefix = useId();
   const listboxId = useId();
   const savedPopoverId = useId();
   const shortcutsPopoverId = useId();
@@ -685,8 +1010,9 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     (next: Partial<InboxSearchState>, opts?: { replace?: boolean }) => {
       const merged: InboxSearchState = {
         q: next.q !== undefined ? next.q : state.q,
-        scope: next.scope !== undefined ? next.scope : state.scope,
+        scope: next.scope ?? scopeForQuery(state.scope, next.q ?? state.q),
         group: next.group !== undefined ? next.group : state.group,
+        sort: next.sort !== undefined ? next.sort : state.sort,
         page: next.page !== undefined ? next.page : state.page,
       };
       void navigate({
@@ -695,34 +1021,132 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         replace: opts?.replace ?? false,
       });
     },
-    [navigate, state.group, state.page, state.q, state.scope],
+    [navigate, state.group, state.sort, state.page, state.q, state.scope],
   );
 
+  const isTyping = fullQuery.trim() !== state.q.trim();
   // Debounce free-form typing into URL + search API so rapid typing stays crisp.
   useEffect(() => {
-    if (fullQuery.trim() === state.q.trim()) return;
+    if (!isTyping) return;
     const id = window.setTimeout(() => {
       commitState({ q: fullQuery, page: 1 }, { replace: true });
     }, 180);
     return () => window.clearTimeout(id);
-  }, [fullQuery, state.q, commitState]);
+  }, [isTyping, fullQuery, commitState]);
 
+  // The tabs remember where Clear should return, even after a reload.
+  const historySearch = isDecisionSearch(state.q);
+  const searchScope = historySearch ? "all" : state.scope;
   const searchQuery = useInboxSearch(
     {
       q: state.q,
-      scope: state.scope,
+      scope: searchScope,
       group: state.group,
+      sort: state.sort,
       page: state.page,
       limit: INBOX_SEARCH_DEFAULT_LIMIT,
     },
     true,
   );
-  const presetCounts = useInboxPresetCounts(INBOX_PRESETS, true);
+  const presets = INBOX_PRESETS.filter(
+    (p) => p.scope === (state.scope === "updates" ? "updates" : "needs_you"),
+  );
+  const presetCounts = useInboxPresetCounts(
+    presets,
+    state.scope === "needs_you",
+  );
   const savedFiltersQuery = useInboxSavedFilters(true);
   const createFilter = useCreateInboxFilter();
   const updateFilter = useUpdateInboxFilter();
   const deleteFilter = useDeleteInboxFilter();
   const bulkTriage = useInboxBulkTriage();
+  const swipeOn = useFlag(INBOX_SWIPE_SNOOZE_FLAG);
+  const swipeSnooze = useCallback(
+    (id: string, until: InboxSnoozeUntil, again = false) => {
+      bulkTriage
+        .mutateAsync({
+          action: "snooze",
+          until,
+          timeZone: browserTimeZone(),
+          itemIds: [id],
+        })
+        .then(
+          (res) => {
+            if (res.updated === 0) {
+              toast({ title: "Couldn't snooze this.", tone: "danger" });
+              return;
+            }
+            const when = backText(snoozeUntilEstimate(until)).replace(
+              /^Back (at )?/,
+              "",
+            );
+            toast({
+              tone: "neutral",
+              title: `${again ? "Updated to" : "Snoozed until"} ${when}.`,
+              secondary:
+                until === "1h" && !again
+                  ? {
+                      label: "Tomorrow",
+                      onClick: () => swipeSnooze(id, "tomorrow", true),
+                    }
+                  : undefined,
+              action: {
+                label: "Undo",
+                onClick: () =>
+                  void bulkTriage
+                    .mutateAsync({ action: "unsnooze", itemIds: [id] })
+                    .catch((e) =>
+                      toast({ title: formatBulkError(e), tone: "danger" }),
+                    ),
+              },
+            });
+          },
+          (e) => {
+            toast({ title: formatBulkError(e), tone: "danger" });
+          },
+        );
+    },
+    [bulkTriage],
+  );
+  const swipeWake = useCallback(
+    (item: InboxSearchItem) => {
+      const id = item.id;
+      const was = item.snoozedUntil ?? null;
+      bulkTriage.mutateAsync({ action: "unsnooze", itemIds: [id] }).then(
+        (res) => {
+          if (res.updated === 0) {
+            toast({ title: "Couldn't wake this.", tone: "danger" });
+            return;
+          }
+          toast({
+            tone: "neutral",
+            title: "Moved back to Needs you.",
+            action:
+              was && Date.parse(was) > Date.now()
+                ? {
+                    label: "Undo",
+                    onClick: () =>
+                      void bulkTriage
+                        .mutateAsync({
+                          action: "snooze",
+                          until: was,
+                          timeZone: browserTimeZone(),
+                          itemIds: [id],
+                        })
+                        .catch((e) =>
+                          toast({ title: formatBulkError(e), tone: "danger" }),
+                        ),
+                  }
+                : undefined,
+          });
+        },
+        (e) => {
+          toast({ title: formatBulkError(e), tone: "danger" });
+        },
+      );
+    },
+    [bulkTriage],
+  );
 
   const savedFilters = useMemo(
     () =>
@@ -762,7 +1186,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     {
       kind: "from",
       q: activeFacetKind === "from" ? debouncedFacetNeedle : "",
-      scope: state.scope,
+      scope: searchScope,
     },
     acOpen && (acCtx.mode === "root" || activeFacetKind === "from"),
   );
@@ -771,7 +1195,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     {
       kind: "page",
       q: activeFacetKind === "page" ? debouncedFacetNeedle : "",
-      scope: state.scope,
+      scope: searchScope,
     },
     acOpen && (acCtx.mode === "root" || activeFacetKind === "page"),
   );
@@ -780,9 +1204,18 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     {
       kind: "folder",
       q: activeFacetKind === "folder" ? debouncedFacetNeedle : "",
-      scope: state.scope,
+      scope: searchScope,
     },
     acOpen && foldersEnabled && activeFacetKind === "folder",
+  );
+
+  const projectFacets = useInboxFacets(
+    {
+      kind: "project",
+      q: activeFacetKind === "project" ? debouncedFacetNeedle : "",
+      scope: searchScope,
+    },
+    acOpen && activeFacetKind === "project",
   );
 
   const { leftOptions, rightOptions, allOptions, facetsLoading } =
@@ -846,6 +1279,20 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           facetsLoading: pending,
         };
       }
+      if (activeFacetKind === "project") {
+        const pending = isFacetDebouncing || projectFacets.isFetching;
+        const dyn = pending
+          ? []
+          : (projectFacets.data?.facets ?? []).map((f) =>
+              facetOption("project", f, acCtx.negated, "right"),
+            );
+        return {
+          leftOptions: staticOpts,
+          rightOptions: dyn,
+          allOptions: [...staticOpts, ...dyn],
+          facetsLoading: pending,
+        };
+      }
       return {
         leftOptions: staticOpts,
         rightOptions: [] as AutocompleteOption[],
@@ -863,6 +1310,8 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       pageFacets.isFetching,
       folderFacets.data,
       folderFacets.isFetching,
+      projectFacets.data,
+      projectFacets.isFetching,
     ]);
 
   const autoHighlightFirst =
@@ -939,6 +1388,22 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [shortcutsOpen]);
 
+  // Close Sort popover on outside pointer down.
+  useEffect(() => {
+    if (!sortOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        sortWrapRef.current &&
+        e.target instanceof Node &&
+        !sortWrapRef.current.contains(e.target)
+      ) {
+        setSortOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [sortOpen]);
+
   // Focus inline Save filter form on open, and restore focus to its opener button on Escape/Cancel.
   useEffect(() => {
     if (filterDialog !== null) {
@@ -966,6 +1431,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const effectiveAwayOpen = awayOpen || explicitlyAway;
 
   const data = searchQuery.data;
+  useRestoreInboxScroll(!!data && !searchQuery.isPlaceholderData);
   const items = data?.items ?? [];
   const splitMeta = data?.splitLiveAway;
   const splitEnabled = splitMeta?.enabled === true;
@@ -1032,13 +1498,17 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   ]);
 
   const isPlaceholder = searchQuery.isPlaceholderData;
-  const triageDisabled = bulkTriage.isPending || isPlaceholder;
+  const triageDisabled = isPlaceholder;
+  const anchor = useRef<string | null>(null);
+  const interaction = useRef(0);
 
   // Reset focused row & selection when query/scope/page/group changes so stale IDs are never triaged.
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset when inbox search state changes
   useEffect(() => {
     focusedRowIdRef.current = null;
     setFocusedRowId(null);
+    anchor.current = null;
+    interaction.current++;
     selectedIdsRef.current = new Set();
     setSelectedIds(new Set());
     setSnoozeTarget(null);
@@ -1094,34 +1564,42 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [snoozeTarget, selectedIds.size]);
 
-  const toggleRowSelect = useCallback(
-    (id: string) => {
-      if (triageDisabled) return;
-      setBulkNotice(null);
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) {
-          next.delete(id);
-          return next;
-        }
-        if (next.size >= INBOX_BULK_MAX_ITEMS) {
-          setBulkNotice({
-            kind: "info",
-            message: `You can select up to ${INBOX_BULK_MAX_ITEMS} items per bulk action.`,
-          });
-          return prev;
-        }
-        next.add(id);
-        return next;
-      });
-    },
-    [triageDisabled],
-  );
-
   const visibleRowIds = useMemo(
     () => visibleRows.map((r) => r.id),
     [visibleRows],
   );
+  const toggleRowSelect = useCallback(
+    (id: string, shift = false) => {
+      if (triageDisabled) return;
+      interaction.current++;
+      setBulkNotice(null);
+      const start =
+        shift && anchor.current ? visibleRowIds.indexOf(anchor.current) : -1;
+      const end = visibleRowIds.indexOf(id);
+      const range =
+        start < 0 || end < 0
+          ? [id]
+          : visibleRowIds.slice(Math.min(start, end), Math.max(start, end) + 1);
+      const next = new Set(selectedIdsRef.current);
+      const remove = next.has(id);
+      for (const rowId of range) {
+        if (remove) next.delete(rowId);
+        else next.add(rowId);
+      }
+      if (next.size > INBOX_BULK_MAX_ITEMS) {
+        setBulkNotice({
+          kind: "info",
+          message: `You can select up to ${INBOX_BULK_MAX_ITEMS} items per bulk action.`,
+        });
+        return;
+      }
+      anchor.current = id;
+      selectedIdsRef.current = next;
+      setSelectedIds(next);
+    },
+    [triageDisabled, visibleRowIds],
+  );
+
   const selectedVisibleCount = useMemo(
     () => visibleRowIds.filter((id) => selectedIds.has(id)).length,
     [visibleRowIds, selectedIds],
@@ -1133,6 +1611,8 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const toggleSelectAll = useCallback(() => {
     if (triageDisabled) return;
+    anchor.current = null;
+    interaction.current++;
     setBulkNotice(null);
     if (allVisibleSelected) {
       setSelectedIds(new Set());
@@ -1152,6 +1632,8 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const togglePageGroupSelect = useCallback(
     (groupItems: readonly InboxSearchItem[]) => {
       if (triageDisabled) return;
+      anchor.current = null;
+      interaction.current++;
       setBulkNotice(null);
       const ids = groupItems.map((it) => it.id);
       setSelectedIds((prev) => {
@@ -1212,54 +1694,113 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         body = { action: "mute_source", itemIds: targetIds };
       } else if (action === "read") {
         body = { action: "read", itemIds: targetIds };
+      } else if (action === "unsnooze") {
+        body = { action: "unsnooze", itemIds: targetIds };
       } else {
         body = { action: "done", itemIds: targetIds };
       }
 
-      setBulkNotice(null);
+      const serial = ++interaction.current;
+      const previous = selectedIdsRef.current;
+      const remaining = new Set(previous);
+      for (const id of targetIds) remaining.delete(id);
+      selectedIdsRef.current = remaining;
+      setSelectedIds(remaining);
+      anchor.current = null;
       setSnoozeTarget(null);
-      bulkTriage.mutate(body, {
-        onSuccess: (res) => {
-          setSelectedIds((prev) => {
-            const next = new Set(prev);
-            for (const id of targetIds) next.delete(id);
-            return next;
-          });
-          if (
-            action !== "read" &&
-            res.updated > 0 &&
-            res.skipped === 0 &&
-            focusedRowIdRef.current !== null &&
-            targetIds.includes(focusedRowIdRef.current)
-          ) {
-            focusedRowIdRef.current = null;
-            setFocusedRowId(null);
+      const focused = focusedRowIdRef.current;
+      const request = bulkTriage.mutateAsync(body);
+      if (action === "snooze") {
+        const undoItems = data?.items.filter((item) =>
+          targetIds.includes(item.id),
+        );
+        const preset = SNOOZE_PRESET_OPTIONS.find(
+          (o) => o.value === snoozePreset,
+        );
+        const label = preset
+          ? preset.label.startsWith("In ")
+            ? `Snoozed for ${preset.label.slice(3)}`
+            : `Snoozed until ${preset.label}`
+          : "Snoozed";
+        setBulkNotice({
+          kind: "info",
+          message: `${label} · ${targetIds.length} ${targetIds.length === 1 ? "item" : "items"}`,
+          onUndo: () => {
+            // An early Undo must follow this exact write, even across other batches.
+            void request.then(
+              (res) => {
+                const ids = res.updatedIds ?? (res.skipped ? [] : targetIds);
+                if (!res.updated || !ids.length) return;
+                // Don't reset selection or replace a newer batch's notice.
+                void bulkTriage
+                  .mutateAsync({ action: "unsnooze", itemIds: ids, undoItems })
+                  .then(
+                    (result) => {
+                      if (result.skipped)
+                        toast({
+                          title: `Woke ${result.updated} of ${ids.length} items.`,
+                          tone: "neutral",
+                        });
+                    },
+                    (error) =>
+                      toast({ title: formatBulkError(error), tone: "danger" }),
+                  );
+              },
+              () => {},
+            ); // The original request reports its own error below.
+          },
+        });
+      } else setBulkNotice(null);
+
+      // mutateAsync keeps callbacks for every overlapping batch.
+      void request.then(
+        (res) => {
+          if (!res.skipped && res.updated) return;
+          const message =
+            res.updated === 0
+              ? `No items updated (${res.skipped} already handled or skipped).`
+              : `Updated ${res.updated} ${res.updated === 1 ? "item" : "items"}; ${res.skipped} skipped.`;
+          if (serial !== interaction.current) {
+            toast({ title: message, tone: "neutral" });
+            return;
           }
-          if (res.skipped > 0 && res.updated === 0) {
-            setBulkNotice({
-              kind: "info",
-              message: `No items updated (${res.skipped} already handled or skipped).`,
-            });
-          } else if (res.skipped > 0 && res.updated > 0) {
-            setBulkNotice({
-              kind: "info",
-              message: `Updated ${res.updated} ${res.updated === 1 ? "item" : "items"}; ${res.skipped} skipped.`,
-            });
-          } else {
-            setBulkNotice(null);
+          if (focused && !focusedRowIdRef.current) {
+            focusedRowIdRef.current = focused;
+            setFocusedRowId(focused);
           }
+          setBulkNotice((previous) => ({
+            kind: "info",
+            message,
+            ...(res.updatedIds?.length && previous?.onUndo
+              ? { onUndo: previous.onUndo }
+              : {}),
+          }));
         },
-        onError: (err) => {
-          setBulkNotice({ kind: "error", message: formatBulkError(err) });
+        (err) => {
+          const message = formatBulkError(err);
+          if (serial !== interaction.current) {
+            toast({ title: message, tone: "danger" });
+            return;
+          }
+          selectedIdsRef.current = previous;
+          setSelectedIds(previous);
+          setBulkNotice({ kind: "error", message });
         },
-      });
+      );
     },
-    [triageDisabled, bulkTriage],
+    [triageDisabled, bulkTriage, data],
   );
 
   const handleRowDone = useCallback(
     (id: string) => {
       runBulkAction("done", undefined, [id]);
+    },
+    [runBulkAction],
+  );
+
+  const handleRowUnsnooze = useCallback(
+    (id: string) => {
+      runBulkAction("unsnooze", undefined, [id]);
     },
     [runBulkAction],
   );
@@ -1708,6 +2249,16 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         return;
       }
 
+      if (e.key !== "Enter") {
+        if (
+          !shortcutsEnabled ||
+          e.isComposing ||
+          !["?", "/", "j", "k", "x", "e", "h"].includes(e.key)
+        )
+          return;
+        if (shortcutsBlocked(e.target)) return;
+      }
+
       // Suppress global Inbox shortcuts (including / and ?) whenever a popover or inline form is open.
       if (
         savedOpen ||
@@ -1777,6 +2328,8 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         return;
       }
 
+      // Historical decision IDs are search results, not triage targets.
+      if (historySearch && (e.key === "e" || e.key === "h")) return;
       if (e.key === "e") {
         if (e.repeat || triageDisabled) return;
         const focusedRow = focusedRowIdRef.current
@@ -1789,6 +2342,11 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               ? [focusedRow.id]
               : [];
         if (targetIds.length === 0) return;
+        const allTargetsAreAsks = targetIds.every((id) => {
+          const it = visibleRows.find((i) => i.id === id);
+          return it?.kind === "ask";
+        });
+        if (allTargetsAreAsks) return;
         e.preventDefault();
         runBulkAction("done", undefined, targetIds);
         return;
@@ -1826,13 +2384,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         if (!row) return;
         e.preventDefault();
         const to = resolveItemHref(row);
-        if (
-          row.scope === "updates" &&
-          row.readAt === null &&
-          row.kind !== "away"
-        ) {
-          markRead.mutate([row.id]);
-        }
         void navigate({ href: to });
       }
     };
@@ -1840,9 +2391,10 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     visibleRows,
-    markRead,
+    historySearch,
     navigate,
     snoozeOpen,
+    shortcutsEnabled,
     shortcutsOpen,
     savedOpen,
     acOpen,
@@ -1858,30 +2410,12 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     setAcOpen(false);
     setSavedOpen(false);
     setShortcutsOpen(false);
+    setSortOpen(false);
     setSnoozeTarget(null);
     setActiveFilterId(null);
-    setQueryFromRaw("");
-    commitState({ scope, q: "", page: 1 });
-  };
-
-  const handleTabKeyDown = (
-    e: ReactKeyboardEvent<HTMLButtonElement>,
-    idx: number,
-  ) => {
-    const len = INBOX_VIEWS.length;
-    let nextIdx: number | null = null;
-    if (e.key === "ArrowRight") nextIdx = (idx + 1) % len;
-    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + len) % len;
-    else if (e.key === "Home") nextIdx = 0;
-    else if (e.key === "End") nextIdx = len - 1;
-    if (nextIdx === null) return;
-    e.preventDefault();
-    const nextView = INBOX_VIEWS[nextIdx];
-    if (!nextView) return;
-    if (nextView.id !== state.scope) {
-      handleSelectView(nextView.id);
-    }
-    tabRefs.current[nextIdx]?.focus();
+    const q = queryForTab(fullQuery);
+    setQueryFromRaw(q);
+    commitState({ scope, q, page: 1, sort: "newest" });
   };
 
   const handleSelectPreset = (presetId: string) => {
@@ -1892,14 +2426,23 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     setShortcutsOpen(false);
     setSnoozeTarget(null);
     setActiveFilterId(null);
-    setQueryFromRaw(preset.query);
-    commitState({ scope: preset.scope, q: preset.query, page: 1 });
+    const q = currentPresetId === preset.id ? "" : preset.query;
+    setQueryFromRaw(q);
+    commitState({ scope: preset.scope, q, page: 1 });
   };
+
+  const listLabel = "Inbox items";
 
   const handleGroupChange = (group: InboxSearchGroup) => {
     if (group === state.group) return;
     setExpandedGroups(new Set());
     commitState({ group, page: 1 });
+  };
+
+  const handleSortChange = (sort: InboxSearchSort) => {
+    setSortOpen(false);
+    if (sort === state.sort) return;
+    commitState({ sort, page: 1 });
   };
 
   const handleClearQuery = () => {
@@ -1955,31 +2498,39 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       : Math.min(total, (displayPage - 1) * pageSize + items.length);
   const startIdx = rawStartIdx > rawEndIdx ? rawEndIdx : rawStartIdx;
   const endIdx = rawEndIdx;
-  const hasSettledEmpty = Boolean(
-    data &&
-      !searchQuery.isPlaceholderData &&
-      !searchQuery.isError &&
-      data.total === 0,
-  );
+  // The input leads the URL by 180 ms. Even an empty response for the
+  // committed URL isn't final while the user is composing another query.
+  const isSearching =
+    isTyping ||
+    isPlaceholder ||
+    (searchQuery.isFetching && !searchQuery.isPending);
+  const isBusy = isSearching || searchQuery.isPending || isOutOfRangePage;
+  const showSkeleton = isOutOfRangePage || (items.length === 0 && isBusy);
+  const hasSettledEmpty = !isBusy && !searchQuery.isError && items.length === 0;
   const canPrev = state.page > 1 && !hasSettledEmpty;
   const canNext = !isOutOfRangePage && total > 0 && data?.hasMore === true;
-
   const warnings = data?.parsed.warnings ?? parsedLocal.warnings;
-  const isInitialLoading = (searchQuery.isPending && !data) || isOutOfRangePage;
 
+  // The gold badge follows the settled default search. Updates counts
+  // unread notices only, excluding machine failures even on other pages.
   const viewCountFor = (id: "needs_you" | "updates") => {
-    if (state.scope === id && !state.q.trim() && data) return data.total;
-    if (id === "needs_you" && me?.inbox) return me.inbox.needsYou;
-    if (id === "updates" && me?.inbox && me.inbox.unreadUpdates > 0) {
-      return me.inbox.unreadUpdates;
-    }
-    return undefined;
+    if (
+      state.scope === id &&
+      !state.q.trim() &&
+      data &&
+      data.scope === id &&
+      !searchQuery.isPlaceholderData
+    )
+      return id === "updates"
+        ? (me?.inbox?.unreadUpdates ??
+            data.total -
+              data.items.filter((x) => x.kind === "machine_update").length)
+        : data.total;
+    if (!me?.inbox) return undefined;
+    return id === "needs_you" ? me.inbox.needsYou : me.inbox.unreadUpdates;
   };
 
-  const allPillCount =
-    state.scope === "updates"
-      ? viewCountFor("updates")
-      : viewCountFor("needs_you");
+  const allPillCount = viewCountFor("needs_you");
 
   const presetCountFor = (presetId: string): number | undefined => {
     if (
@@ -2044,6 +2595,12 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const singleColAc = rightOptions.length === 0 && !facetsLoading;
   const hasSelection = selectedIds.size > 0;
+  const selectedAllAsks =
+    hasSelection &&
+    [...selectedIds].every((id) => {
+      const it = items.find((i) => i.id === id);
+      return it?.kind === "ask";
+    });
   const hasActiveQuery = queryChips.length > 0 || inputText.trim().length > 0;
   const isFilterSaving = createFilter.isPending || updateFilter.isPending;
   const isCurrentDraftSaving =
@@ -2054,8 +2611,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     currentPresetId === null &&
     activeSavedFilter === null &&
     state.q.trim().length === 0;
-  const activeTabIndex = INBOX_VIEWS.findIndex((v) => v.id === state.scope);
-  const rovingTabIndex = activeTabIndex >= 0 ? activeTabIndex : 0;
   const bulkSnoozeOpen = snoozeTarget?.kind === "bulk";
 
   const renderInboxRow = (item: InboxSearchItem, groupedChild = false) => {
@@ -2077,10 +2632,23 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         }}
         onToggleSelect={toggleRowSelect}
         onDone={handleRowDone}
+        onUnsnooze={handleRowUnsnooze}
         onToggleSnooze={handleToggleRowSnooze}
         onSelectSnooze={handleSelectRowSnooze}
+        swipeOn={swipeOn && !triageDisabled}
+        onSwipeSnooze={swipeSnooze}
+        onSwipeWake={swipeWake}
         onOpenHref={openHref}
-        onMarkRead={(id) => markRead.mutate([id])}
+        onClickProject={(label) => {
+          const tok = formatQualifierToken("project", label);
+          const nextChips = [...queryChips];
+          if (!nextChips.some((c) => c.label === tok)) {
+            nextChips.push({ label: tok, negated: false });
+          }
+          setQueryChips(nextChips);
+          const nextFull = composeInboxQuery(nextChips, inputText);
+          commitState({ q: nextFull, page: 1 });
+        }}
         rowRef={(el) => {
           if (el) rowRefs.current.set(item.id, el);
           else rowRefs.current.delete(item.id);
@@ -2134,6 +2702,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       const pageTitle = grp.artifact?.title ?? "General";
       const allAway = grp.items.every((it) => it.liveBucket === "away");
       const hasAsks = grp.items.some((it) => it.kind === "ask");
+      const allAsks = grp.items.every((it) => it.kind === "ask");
       const loadedCount = grp.items.length;
       const totalInGroup = Math.max(grp.totalInGroup, loadedCount);
       const isPartialGroup = totalInGroup > loadedCount;
@@ -2250,70 +2819,74 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     </a>
                   );
                 })()}
-              <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
+              {grp.items.some(isSnoozeTarget) && (
+                <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
+                  <button
+                    type="button"
+                    data-inbox-group-snooze={grp.key}
+                    className="oa-ib-btn oa-ib-btn-xs"
+                    disabled={triageDisabled}
+                    aria-haspopup="menu"
+                    aria-expanded={grpSnoozeOpen}
+                    aria-controls={grpSnoozeOpen ? grpSnoozeMenuId : undefined}
+                    aria-label={
+                      isPartialGroup
+                        ? `Snooze ${loadedCount} loaded ${loadedNoun} in ${pageTitle}`
+                        : `Snooze all in ${pageTitle}`
+                    }
+                    title={partialActionTitle}
+                    onClick={() => handleToggleGroupSnooze(grp.key, grp.items)}
+                  >
+                    {isPartialGroup
+                      ? `Snooze ${loadedCount} shown`
+                      : "Snooze all"}
+                  </button>
+                  {grpSnoozeOpen && (
+                    <div
+                      id={grpSnoozeMenuId}
+                      role="menu"
+                      aria-label="Snooze duration"
+                      data-inbox-snooze-menu=""
+                      className="oa-ib-snooze-menu oa-ib-snooze-menu-right"
+                    >
+                      {SNOOZE_PRESET_OPTIONS.map((opt, idx) => (
+                        <button
+                          key={opt.value}
+                          ref={idx === 0 ? snoozeFirstItemRef : undefined}
+                          type="button"
+                          role="menuitem"
+                          data-inbox-snooze-option={opt.value}
+                          className="oa-ib-snooze-item"
+                          disabled={triageDisabled}
+                          onClick={() =>
+                            runBulkAction("snooze", opt.value, grpItemIds)
+                          }
+                        >
+                          <span>{opt.label}</span>
+                          <span className="oa-ib-snooze-sub">{opt.detail}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {!historySearch && !allAsks && (
                 <button
                   type="button"
-                  data-inbox-group-snooze={grp.key}
+                  data-inbox-group-done={grp.key}
                   className="oa-ib-btn oa-ib-btn-xs"
                   disabled={triageDisabled}
-                  aria-haspopup="menu"
-                  aria-expanded={grpSnoozeOpen}
-                  aria-controls={grpSnoozeOpen ? grpSnoozeMenuId : undefined}
                   aria-label={
                     isPartialGroup
-                      ? `Snooze ${loadedCount} loaded ${loadedNoun} in ${pageTitle}`
-                      : `Snooze all in ${pageTitle}`
+                      ? `Mark ${loadedCount} loaded ${loadedNoun} done in ${pageTitle}`
+                      : `Done all in ${pageTitle}`
                   }
                   title={partialActionTitle}
-                  onClick={() => handleToggleGroupSnooze(grp.key, grp.items)}
+                  onClick={() => runBulkAction("done", undefined, grpItemIds)}
                 >
-                  {isPartialGroup
-                    ? `Snooze ${loadedCount} shown`
-                    : "Snooze all"}
+                  {isPartialGroup ? `Done ${loadedCount} shown` : "Done all"}
                 </button>
-                {grpSnoozeOpen && (
-                  <div
-                    id={grpSnoozeMenuId}
-                    role="menu"
-                    aria-label="Snooze duration"
-                    data-inbox-snooze-menu=""
-                    className="oa-ib-snooze-menu oa-ib-snooze-menu-right"
-                  >
-                    {SNOOZE_PRESET_OPTIONS.map((opt, idx) => (
-                      <button
-                        key={opt.value}
-                        ref={idx === 0 ? snoozeFirstItemRef : undefined}
-                        type="button"
-                        role="menuitem"
-                        data-inbox-snooze-option={opt.value}
-                        className="oa-ib-snooze-item"
-                        disabled={triageDisabled}
-                        onClick={() =>
-                          runBulkAction("snooze", opt.value, grpItemIds)
-                        }
-                      >
-                        <span>{opt.label}</span>
-                        <span className="oa-ib-snooze-sub">{opt.detail}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <button
-                type="button"
-                data-inbox-group-done={grp.key}
-                className="oa-ib-btn oa-ib-btn-xs"
-                disabled={triageDisabled}
-                aria-label={
-                  isPartialGroup
-                    ? `Mark ${loadedCount} loaded ${loadedNoun} done in ${pageTitle}`
-                    : `Done all in ${pageTitle}`
-                }
-                title={partialActionTitle}
-                onClick={() => runBulkAction("done", undefined, grpItemIds)}
-              >
-                {isPartialGroup ? `Done ${loadedCount} shown` : "Done all"}
-              </button>
+              )}
             </div>
           </div>
           {expanded && (
@@ -2326,11 +2899,302 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     });
   };
 
+  // #4515: on phones Saved filters joins the title row; on desktop it sits
+  // at the right of the tab bar.
+  const savedFiltersControl = (
+    <div className="oa-ib-saved-wrap" ref={savedWrapRef}>
+      <button
+        ref={savedTriggerRef}
+        type="button"
+        className="oa-ib-saved-trigger"
+        data-inbox-saved-trigger=""
+        aria-expanded={savedOpen}
+        aria-controls={savedOpen ? savedPopoverId : undefined}
+        onClick={() => {
+          setAcOpen(false);
+          setShortcutsOpen(false);
+          setSnoozeTarget(null);
+          setSavedOpen((open) => {
+            if (open) {
+              filterDraftSeqRef.current += 1;
+              deleteReqSeqRef.current += 1;
+              pendingFocusRestoreRef.current = null;
+              setFilterDialog(null);
+              setFilterError(null);
+              setConfirmDeleteId(null);
+            }
+            return !open;
+          });
+        }}
+      >
+        <Bookmark size={12} aria-hidden="true" />
+        <span className="oa-ib-mob-sr">Saved filters</span>
+        {savedFiltersQuery.data && (
+          <span
+            className={`oa-ib-tab-badge${savedFilters.length === 0 ? " oa-ib-mob-hide" : ""}`}
+            data-inbox-saved-count=""
+          >
+            {savedFilters.length}
+          </span>
+        )}
+        <span aria-hidden="true">▾</span>
+      </button>
+
+      {savedOpen && (
+        <div
+          id={savedPopoverId}
+          role="dialog"
+          aria-label="Saved filters"
+          data-inbox-saved-popover=""
+          className="oa-ib-popover oa-ib-saved-popover"
+        >
+          <div className="oa-ib-pop-title">Saved Filters</div>
+          <div className="oa-ib-saved-list" data-inbox-saved-list="">
+            {savedFiltersQuery.isPending && !savedFiltersQuery.data ? (
+              <div
+                className="oa-ib-saved-state"
+                data-inbox-saved-loading=""
+                aria-live="polite"
+              >
+                Loading filters…
+              </div>
+            ) : savedFiltersQuery.isError ? (
+              <div
+                role="alert"
+                className="oa-ib-saved-state error"
+                data-inbox-saved-error=""
+              >
+                <span>Couldn't load saved filters.</span>
+                <button
+                  type="button"
+                  className="oa-ib-btn oa-ib-btn-xs"
+                  onClick={() => void savedFiltersQuery.refetch()}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : savedFilters.length === 0 ? (
+              <div className="oa-ib-saved-state" data-inbox-saved-empty="">
+                No saved filters yet.
+              </div>
+            ) : (
+              savedFilters.map((f) => {
+                const active = activeSavedFilter?.id === f.id;
+                const pinned = pinnedFilterSet.has(f.id);
+                if (confirmDeleteId === f.id) {
+                  return (
+                    <div
+                      key={f.id}
+                      className="oa-ib-saved-confirm"
+                      data-inbox-saved-confirm={f.id}
+                    >
+                      <span>Delete “{f.name}”?</span>
+                      <div className="oa-ib-saved-confirm-btns">
+                        <button
+                          type="button"
+                          className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-danger-soft"
+                          disabled={deleteFilter.isPending}
+                          onClick={() => handleConfirmDeleteFilter(f.id)}
+                        >
+                          {deleteFilter.isPending ? "Deleting…" : "Delete"}
+                        </button>
+                        <button
+                          type="button"
+                          className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+                          disabled={deleteFilter.isPending}
+                          onClick={handleCancelDeleteConfirm}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div
+                    key={f.id}
+                    data-inbox-saved-row={f.id}
+                    className={`oa-ib-saved-row${active ? " active" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className="oa-ib-saved-row-btn"
+                      data-inbox-saved-filter={f.id}
+                      aria-label={f.name}
+                      aria-pressed={active}
+                      title={f.query}
+                      onClick={() => handleSelectSavedFilter(f)}
+                    >
+                      <div className="oa-ib-saved-name">{f.name}</div>
+                      <div className="oa-ib-saved-q">{f.query}</div>
+                    </button>
+                    <div className="oa-ib-saved-row-acts">
+                      <button
+                        type="button"
+                        className={`oa-ib-saved-mini-btn${pinned ? " pinned" : ""}`}
+                        data-inbox-saved-pin={f.id}
+                        aria-pressed={pinned}
+                        aria-label={
+                          pinned
+                            ? `Unpin ${f.name} from preset bar`
+                            : `Pin ${f.name} to preset bar`
+                        }
+                        title={
+                          pinned ? "Unpin from preset bar" : "Pin to preset bar"
+                        }
+                        onClick={() => togglePinFilter(f.id)}
+                      >
+                        {pinned ? "★" : "☆"}
+                      </button>
+                      <button
+                        ref={(el) => {
+                          if (el) editFilterBtnRefs.current.set(f.id, el);
+                          else editFilterBtnRefs.current.delete(f.id);
+                        }}
+                        type="button"
+                        className="oa-ib-saved-mini-btn"
+                        data-inbox-saved-edit={f.id}
+                        aria-label={`Rename ${f.name}`}
+                        title="Rename or edit filter"
+                        onClick={() => openEditFilter(f)}
+                      >
+                        <Pencil size={12} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="oa-ib-saved-mini-btn danger"
+                        data-inbox-saved-delete={f.id}
+                        aria-label={`Delete ${f.name}`}
+                        title="Delete saved filter"
+                        onClick={() => handleOpenDeleteConfirm(f.id)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="oa-ib-saved-footer">
+            {filterDialog ? (
+              <form
+                className="oa-ib-saved-form"
+                data-inbox-save-popover=""
+                aria-label={
+                  filterDialog.mode === "create"
+                    ? "Save inbox filter"
+                    : "Edit saved inbox filter"
+                }
+                onSubmit={handleSubmitFilter}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    closeFilterDialog(true);
+                  }
+                }}
+              >
+                <input
+                  ref={filterNameInputRef}
+                  type="text"
+                  data-inbox-save-name=""
+                  className="oa-ib-saved-field"
+                  aria-label="Saved filter name"
+                  placeholder="Filter name (e.g. Prod gates)"
+                  maxLength={INBOX_SAVED_FILTER_NAME_MAX}
+                  disabled={isCurrentDraftSaving}
+                  value={filterName}
+                  onChange={(e) => {
+                    filterDraftSeqRef.current += 1;
+                    setFilterName(e.currentTarget.value);
+                    if (filterError) setFilterError(null);
+                  }}
+                />
+                <input
+                  type="text"
+                  data-inbox-save-query-input=""
+                  className="oa-ib-saved-field mono"
+                  aria-label="Saved filter query"
+                  placeholder="Query (e.g. is:approval agent:live)"
+                  disabled={isCurrentDraftSaving}
+                  value={filterQuery}
+                  onChange={(e) => {
+                    filterDraftSeqRef.current += 1;
+                    setFilterQuery(e.currentTarget.value);
+                    if (filterError) setFilterError(null);
+                  }}
+                />
+                <label className="oa-ib-saved-pin-check">
+                  <input
+                    type="checkbox"
+                    data-inbox-save-pin=""
+                    disabled={isCurrentDraftSaving}
+                    checked={filterPin}
+                    onChange={(e) => {
+                      filterDraftSeqRef.current += 1;
+                      setFilterPin(e.currentTarget.checked);
+                    }}
+                  />
+                  <span>Pin to quick presets bar</span>
+                </label>
+                {filterError && (
+                  <p
+                    role="alert"
+                    className="oa-ib-save-err"
+                    data-inbox-save-error=""
+                  >
+                    {filterError}
+                  </p>
+                )}
+                <div className="oa-ib-saved-form-actions">
+                  <button
+                    type="button"
+                    data-inbox-save-cancel=""
+                    className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+                    disabled={isCurrentDraftSaving}
+                    onClick={() => closeFilterDialog(true)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    data-inbox-save-submit=""
+                    className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-primary"
+                    disabled={isFilterSaving}
+                  >
+                    {isFilterSaving
+                      ? "Saving…"
+                      : filterDialog.mode === "create"
+                        ? "Save filter"
+                        : "Save changes"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <button
+                ref={openSaveFormBtnRef}
+                type="button"
+                className="oa-ib-saved-new-btn"
+                data-inbox-open-save-form=""
+                onClick={() => openCreateFilter("open-save-form")}
+              >
+                + Save current filter
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div
       className={`oa-ib-wrap${hasSelection ? " has-selection" : ""}`}
       data-inbox-page=""
       data-inbox-search-v2=""
+      data-swipe-on={swipeOn ? "" : undefined}
     >
       {/* Row 1: Title + Group Toggle + Quiet ? Shortcuts Popover */}
       <div className="oa-ib-head">
@@ -2345,417 +3209,181 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             <button
               type="button"
               data-inbox-group="date"
+              aria-label="Group: Date"
               aria-pressed={state.group === "date"}
               className={state.group === "date" ? "active" : undefined}
               onClick={() => handleGroupChange("date")}
             >
-              Group: Date
+              <span>
+                <span className="oa-ib-mob-hide">Group: </span>
+                Date
+              </span>
             </button>
             <button
               type="button"
               data-inbox-group="page"
+              aria-label="Group: Page"
               aria-pressed={state.group === "page"}
               className={state.group === "page" ? "active" : undefined}
               onClick={() => handleGroupChange("page")}
             >
-              Group: Page
+              <span>
+                <span className="oa-ib-mob-hide">Group: </span>
+                Page
+              </span>
             </button>
           </div>
 
-          <div className="oa-ib-help-wrap" ref={shortcutsWrapRef}>
+          <div className="oa-ib-sort-wrap" ref={sortWrapRef}>
             <button
               type="button"
-              className="oa-ib-help-btn"
-              data-inbox-shortcuts-trigger=""
-              aria-expanded={shortcutsOpen}
-              aria-controls={shortcutsOpen ? shortcutsPopoverId : undefined}
-              aria-label="Keyboard shortcuts"
-              title="Keyboard shortcuts (?)"
+              className={`oa-ib-sort-trigger${state.sort !== "newest" ? " accent" : ""}`}
+              data-inbox-sort-trigger=""
+              aria-haspopup="listbox"
+              aria-expanded={sortOpen}
+              aria-label={`Sort: ${sortLabel(state.sort)}`}
               onClick={() => {
                 setAcOpen(false);
                 setSavedOpen(false);
+                setShortcutsOpen(false);
                 setSnoozeTarget(null);
-                setShortcutsOpen((o) => !o);
+                setSortOpen((o) => !o);
               }}
             >
-              ?
-            </button>
-            {shortcutsOpen && (
-              <div
-                id={shortcutsPopoverId}
-                role="dialog"
-                aria-label="Keyboard shortcuts"
-                data-inbox-shortcuts-popover=""
-                className="oa-ib-popover oa-ib-help-popover"
-              >
-                <div className="oa-ib-pop-title">Inbox Shortcuts</div>
-                <div className="oa-ib-help-row">
-                  <span>Focus filter</span>
-                  <span className="oa-ib-kbd">/</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Move focus</span>
-                  <span className="oa-ib-help-keys">
-                    <span className="oa-ib-kbd">j</span>
-                    <span className="oa-ib-kbd">k</span>
-                  </span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Select row</span>
-                  <span className="oa-ib-kbd">x</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Mark Done</span>
-                  <span className="oa-ib-kbd">e</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Snooze</span>
-                  <span className="oa-ib-kbd">h</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Open item</span>
-                  <span className="oa-ib-kbd">Enter</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Close / clear</span>
-                  <span className="oa-ib-kbd">Esc</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Shortcuts</span>
-                  <span className="oa-ib-kbd">?</span>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Row 2: Hairline TabStrip (Needs you / Updates) + Saved Filters Popover */}
-      <div className="oa-ib-tabbar">
-        <TabStrip
-          tab={state.scope}
-          count={INBOX_VIEWS.length}
-          className="oa-ib-tabstrip"
-        >
-          <div
-            role="tablist"
-            aria-label="Inbox views"
-            className="oa-ib-tablist"
-          >
-            {INBOX_VIEWS.map((v, idx) => {
-              const selected = state.scope === v.id;
-              const cnt = viewCountFor(v.id);
-              return (
-                <button
-                  key={v.id}
-                  ref={(el) => {
-                    tabRefs.current[idx] = el;
-                  }}
-                  id={`${tabIdPrefix}-trigger-${v.id}`}
-                  type="button"
-                  role="tab"
-                  tabIndex={idx === rovingTabIndex ? 0 : -1}
-                  data-inbox-view={v.id}
-                  aria-selected={selected}
-                  className="oa-ib-tab-btn"
-                  onClick={() => handleSelectView(v.id)}
-                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                >
-                  <span>{v.label}</span>
-                  {cnt !== undefined && cnt > 0 && (
-                    <span className="oa-ib-tab-badge">{cnt}</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </TabStrip>
-
-        <div className="oa-ib-saved-wrap" ref={savedWrapRef}>
-          <button
-            ref={savedTriggerRef}
-            type="button"
-            className="oa-ib-saved-trigger"
-            data-inbox-saved-trigger=""
-            aria-expanded={savedOpen}
-            aria-controls={savedOpen ? savedPopoverId : undefined}
-            onClick={() => {
-              setAcOpen(false);
-              setShortcutsOpen(false);
-              setSnoozeTarget(null);
-              setSavedOpen((open) => {
-                if (open) {
-                  filterDraftSeqRef.current += 1;
-                  deleteReqSeqRef.current += 1;
-                  pendingFocusRestoreRef.current = null;
-                  setFilterDialog(null);
-                  setFilterError(null);
-                  setConfirmDeleteId(null);
-                }
-                return !open;
-              });
-            }}
-          >
-            <Bookmark size={12} aria-hidden="true" />
-            <span>Saved filters</span>
-            {savedFiltersQuery.data && (
-              <span className="oa-ib-tab-badge" data-inbox-saved-count="">
-                {savedFilters.length}
+              <ArrowDownUp size={13} aria-hidden="true" />
+              <span className="oa-ib-sort-label oa-ib-mob-hide">
+                Sort: {sortLabel(state.sort)}
               </span>
-            )}
-            <span aria-hidden="true">▾</span>
-          </button>
-
-          {savedOpen && (
-            <div
-              id={savedPopoverId}
-              role="dialog"
-              aria-label="Saved filters"
-              data-inbox-saved-popover=""
-              className="oa-ib-popover oa-ib-saved-popover"
-            >
-              <div className="oa-ib-pop-title">Saved Filters</div>
-              <div className="oa-ib-saved-list" data-inbox-saved-list="">
-                {savedFiltersQuery.isPending && !savedFiltersQuery.data ? (
-                  <div
-                    className="oa-ib-saved-state"
-                    data-inbox-saved-loading=""
-                    aria-live="polite"
-                  >
-                    Loading filters…
-                  </div>
-                ) : savedFiltersQuery.isError ? (
-                  <div
-                    role="alert"
-                    className="oa-ib-saved-state error"
-                    data-inbox-saved-error=""
-                  >
-                    <span>Couldn't load saved filters.</span>
+              <span className="oa-ib-sort-label oa-ib-mob-only">
+                {sortShortLabel(state.sort)}
+              </span>
+              <ChevronDown size={12} aria-hidden="true" />
+            </button>
+            {sortOpen && (
+              <div
+                role="listbox"
+                aria-label="Sort order"
+                data-inbox-sort-menu=""
+                className="oa-ib-sort-menu"
+              >
+                {SORT_OPTIONS.map((opt) => {
+                  const active = state.sort === opt.value;
+                  return (
                     <button
+                      key={opt.value}
                       type="button"
-                      className="oa-ib-btn oa-ib-btn-xs"
-                      onClick={() => void savedFiltersQuery.refetch()}
+                      role="option"
+                      aria-selected={active}
+                      data-inbox-sort-option={opt.value}
+                      className={`oa-ib-sort-item${active ? " active" : ""}`}
+                      onClick={() => handleSortChange(opt.value)}
                     >
-                      Retry
+                      <span className="oa-ib-sort-check">
+                        {active ? "✓" : ""}
+                      </span>
+                      <span className="oa-ib-sort-opt-body">
+                        <span className="oa-ib-sort-opt-label">
+                          {opt.label}
+                          {opt.isDefault && (
+                            <span className="oa-ib-sort-default-badge">
+                              Default
+                            </span>
+                          )}
+                        </span>
+                        <span className="oa-ib-sort-opt-sub">
+                          {opt.sublabel}
+                        </span>
+                      </span>
                     </button>
-                  </div>
-                ) : savedFilters.length === 0 ? (
-                  <div className="oa-ib-saved-state" data-inbox-saved-empty="">
-                    No saved filters yet.
-                  </div>
-                ) : (
-                  savedFilters.map((f) => {
-                    const active = activeSavedFilter?.id === f.id;
-                    const pinned = pinnedFilterSet.has(f.id);
-                    if (confirmDeleteId === f.id) {
-                      return (
-                        <div
-                          key={f.id}
-                          className="oa-ib-saved-confirm"
-                          data-inbox-saved-confirm={f.id}
-                        >
-                          <span>Delete “{f.name}”?</span>
-                          <div className="oa-ib-saved-confirm-btns">
-                            <button
-                              type="button"
-                              className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-danger-soft"
-                              disabled={deleteFilter.isPending}
-                              onClick={() => handleConfirmDeleteFilter(f.id)}
-                            >
-                              {deleteFilter.isPending ? "Deleting…" : "Delete"}
-                            </button>
-                            <button
-                              type="button"
-                              className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
-                              disabled={deleteFilter.isPending}
-                              onClick={handleCancelDeleteConfirm}
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    }
-                    return (
-                      <div
-                        key={f.id}
-                        data-inbox-saved-row={f.id}
-                        className={`oa-ib-saved-row${active ? " active" : ""}`}
-                      >
-                        <button
-                          type="button"
-                          className="oa-ib-saved-row-btn"
-                          data-inbox-saved-filter={f.id}
-                          aria-label={f.name}
-                          aria-pressed={active}
-                          title={f.query}
-                          onClick={() => handleSelectSavedFilter(f)}
-                        >
-                          <div className="oa-ib-saved-name">{f.name}</div>
-                          <div className="oa-ib-saved-q">{f.query}</div>
-                        </button>
-                        <div className="oa-ib-saved-row-acts">
-                          <button
-                            type="button"
-                            className={`oa-ib-saved-mini-btn${pinned ? " pinned" : ""}`}
-                            data-inbox-saved-pin={f.id}
-                            aria-pressed={pinned}
-                            aria-label={
-                              pinned
-                                ? `Unpin ${f.name} from preset bar`
-                                : `Pin ${f.name} to preset bar`
-                            }
-                            title={
-                              pinned
-                                ? "Unpin from preset bar"
-                                : "Pin to preset bar"
-                            }
-                            onClick={() => togglePinFilter(f.id)}
-                          >
-                            {pinned ? "★" : "☆"}
-                          </button>
-                          <button
-                            ref={(el) => {
-                              if (el) editFilterBtnRefs.current.set(f.id, el);
-                              else editFilterBtnRefs.current.delete(f.id);
-                            }}
-                            type="button"
-                            className="oa-ib-saved-mini-btn"
-                            data-inbox-saved-edit={f.id}
-                            aria-label={`Rename ${f.name}`}
-                            title="Rename or edit filter"
-                            onClick={() => openEditFilter(f)}
-                          >
-                            <Pencil size={12} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            className="oa-ib-saved-mini-btn danger"
-                            data-inbox-saved-delete={f.id}
-                            aria-label={`Delete ${f.name}`}
-                            title="Delete saved filter"
-                            onClick={() => handleOpenDeleteConfirm(f.id)}
-                          >
-                            ×
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
+                  );
+                })}
               </div>
+            )}
+          </div>
 
-              <div className="oa-ib-saved-footer">
-                {filterDialog ? (
-                  <form
-                    className="oa-ib-saved-form"
-                    data-inbox-save-popover=""
-                    aria-label={
-                      filterDialog.mode === "create"
-                        ? "Save inbox filter"
-                        : "Edit saved inbox filter"
-                    }
-                    onSubmit={handleSubmitFilter}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        closeFilterDialog(true);
-                      }
-                    }}
-                  >
-                    <input
-                      ref={filterNameInputRef}
-                      type="text"
-                      data-inbox-save-name=""
-                      className="oa-ib-saved-field"
-                      aria-label="Saved filter name"
-                      placeholder="Filter name (e.g. Prod gates)"
-                      maxLength={INBOX_SAVED_FILTER_NAME_MAX}
-                      disabled={isCurrentDraftSaving}
-                      value={filterName}
-                      onChange={(e) => {
-                        filterDraftSeqRef.current += 1;
-                        setFilterName(e.currentTarget.value);
-                        if (filterError) setFilterError(null);
-                      }}
-                    />
-                    <input
-                      type="text"
-                      data-inbox-save-query-input=""
-                      className="oa-ib-saved-field mono"
-                      aria-label="Saved filter query"
-                      placeholder="Query (e.g. is:approval agent:live)"
-                      disabled={isCurrentDraftSaving}
-                      value={filterQuery}
-                      onChange={(e) => {
-                        filterDraftSeqRef.current += 1;
-                        setFilterQuery(e.currentTarget.value);
-                        if (filterError) setFilterError(null);
-                      }}
-                    />
-                    <label className="oa-ib-saved-pin-check">
-                      <input
-                        type="checkbox"
-                        data-inbox-save-pin=""
-                        disabled={isCurrentDraftSaving}
-                        checked={filterPin}
-                        onChange={(e) => {
-                          filterDraftSeqRef.current += 1;
-                          setFilterPin(e.currentTarget.checked);
-                        }}
-                      />
-                      <span>Pin to quick presets bar</span>
-                    </label>
-                    {filterError && (
-                      <p
-                        role="alert"
-                        className="oa-ib-save-err"
-                        data-inbox-save-error=""
-                      >
-                        {filterError}
-                      </p>
-                    )}
-                    <div className="oa-ib-saved-form-actions">
-                      <button
-                        type="button"
-                        data-inbox-save-cancel=""
-                        className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
-                        disabled={isCurrentDraftSaving}
-                        onClick={() => closeFilterDialog(true)}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        data-inbox-save-submit=""
-                        className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-primary"
-                        disabled={isFilterSaving}
-                      >
-                        {isFilterSaving
-                          ? "Saving…"
-                          : filterDialog.mode === "create"
-                            ? "Save filter"
-                            : "Save changes"}
-                      </button>
-                    </div>
-                  </form>
-                ) : (
-                  <button
-                    ref={openSaveFormBtnRef}
-                    type="button"
-                    className="oa-ib-saved-new-btn"
-                    data-inbox-open-save-form=""
-                    onClick={() => openCreateFilter("open-save-form")}
-                  >
-                    + Save current filter
-                  </button>
-                )}
-              </div>
+          {isPhone && savedFiltersControl}
+
+          {shortcutsEnabled && (
+            <div className="oa-ib-help-wrap" ref={shortcutsWrapRef}>
+              <button
+                type="button"
+                className="oa-ib-help-btn"
+                data-inbox-shortcuts-trigger=""
+                aria-expanded={shortcutsOpen}
+                aria-controls={shortcutsOpen ? shortcutsPopoverId : undefined}
+                aria-label="Keyboard shortcuts"
+                title="Keyboard shortcuts (?)"
+                onClick={() => {
+                  setAcOpen(false);
+                  setSavedOpen(false);
+                  setSnoozeTarget(null);
+                  setSortOpen(false);
+                  setShortcutsOpen((o) => !o);
+                }}
+              >
+                ?
+              </button>
+              {shortcutsOpen && (
+                <div
+                  id={shortcutsPopoverId}
+                  role="dialog"
+                  aria-label="Keyboard shortcuts"
+                  data-inbox-shortcuts-popover=""
+                  className="oa-ib-popover oa-ib-help-popover"
+                >
+                  <div className="oa-ib-pop-title">Inbox Shortcuts</div>
+                  <div className="oa-ib-help-row">
+                    <span>Focus filter</span>
+                    <span className="oa-ib-kbd">/</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Move focus</span>
+                    <span className="oa-ib-help-keys">
+                      <span className="oa-ib-kbd">j</span>
+                      <span className="oa-ib-kbd">k</span>
+                    </span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Select row</span>
+                    <span className="oa-ib-kbd">x</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Mark Done</span>
+                    <span className="oa-ib-kbd">e</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Snooze</span>
+                    <span className="oa-ib-kbd">h</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Open item</span>
+                    <span className="oa-ib-kbd">Enter</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Close / clear</span>
+                    <span className="oa-ib-kbd">Esc</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Shortcuts</span>
+                    <span className="oa-ib-kbd">?</span>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
       </div>
+
+      {/* Row 2: Hairline TabStrip (Needs you / Updates) + Saved Filters Popover */}
+      <InboxTabBar
+        scope={state.scope}
+        needsYouCount={viewCountFor("needs_you")}
+        updatesCount={viewCountFor("updates")}
+        allInbox={searchScope === "all"}
+        onSelect={handleSelectView}
+      >
+        {isPhone ? null : savedFiltersControl}
+      </InboxTabBar>
 
       {/* Row 3: Distinct Flat Filter Bar with Funnel Icon, Contextual Save & Autocomplete */}
       <div className="oa-ib-filter-zone" ref={searchWrapRef}>
@@ -2763,6 +3391,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         {/* biome-ignore lint/a11y/noStaticElementInteractions: click delegates focus to inner input */}
         <div
           className="oa-ib-filter-bar"
+          data-searching={isSearching || undefined}
           onClick={() => searchInputRef.current?.focus()}
         >
           <span className="oa-ib-filter-icon" aria-hidden="true">
@@ -2828,11 +3457,11 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             className="oa-ib-search-input"
             value={inputText}
             placeholder={
-              queryChips.length > 0
-                ? "Add filter or search…"
-                : foldersEnabled
-                  ? 'Filter inbox: type:ask agent:live folder:"Open Artifacts" -from:"Agent"...'
-                  : 'Filter inbox: type:ask agent:live -from:"Agent"...'
+              historySearch
+                ? "Refine search"
+                : queryChips.length > 0
+                  ? "Add filter or search…"
+                  : "Search Inbox"
             }
             onFocus={(e) => {
               setSavedOpen(false);
@@ -2921,10 +3550,19 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             onKeyDown={handleInputKeyDown}
           />
           <div className="oa-ib-filter-actions">
+            {isSearching && (
+              <span
+                data-inbox-search-spinner=""
+                className="oa-ib-search-spinner"
+                aria-hidden="true"
+              />
+            )}
             {!hasActiveQuery ? (
-              <span className="oa-ib-kbd oa-ib-mob-hide" aria-hidden="true">
-                /
-              </span>
+              shortcutsEnabled && (
+                <span className="oa-ib-kbd oa-ib-mob-hide" aria-hidden="true">
+                  /
+                </span>
+              )
             ) : (
               <>
                 <button
@@ -2996,9 +3634,11 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     ? "Live People & Agents"
                     : activeFacetKind === "folder"
                       ? "Live Folders"
-                      : foldersEnabled
-                        ? "Live Facets (Agents · Pages · Folders)"
-                        : "Live Facets (Agents · Pages)"}
+                      : activeFacetKind === "project"
+                        ? "Live Projects"
+                        : foldersEnabled
+                          ? "Live Facets (Agents · Pages · Folders)"
+                          : "Live Facets (Agents · Pages)"}
                 </div>
                 {facetsLoading && rightOptions.length === 0 ? (
                   <div className="oa-ib-ac-empty">Loading facets…</div>
@@ -3033,22 +3673,25 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         aria-label="Quick presets"
         data-inbox-preset-strip=""
       >
-        <button
-          type="button"
-          className="oa-ib-preset-pill"
-          data-inbox-preset="all"
-          aria-pressed={allPresetActive}
-          onClick={handleClearQuery}
-        >
-          <span>All</span>
-          {allPillCount !== undefined && (
-            <span className="oa-ib-preset-count">{allPillCount}</span>
-          )}
-        </button>
+        {state.scope !== "updates" && (
+          <button
+            type="button"
+            className="oa-ib-preset-pill"
+            data-inbox-preset="all"
+            aria-pressed={allPresetActive}
+            onClick={handleClearQuery}
+          >
+            <span>All</span>
+            {allPillCount !== undefined && (
+              <span className="oa-ib-preset-count">{allPillCount}</span>
+            )}
+          </button>
+        )}
 
-        {INBOX_PRESETS.map((preset) => {
+        {presets.map((preset) => {
           const active = currentPresetId === preset.id;
-          const cnt = presetCountFor(preset.id);
+          const cnt =
+            state.scope === "updates" ? undefined : presetCountFor(preset.id);
           const muted = !active && cnt === 0;
           return (
             <button
@@ -3056,6 +3699,11 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               type="button"
               data-inbox-preset={preset.id}
               aria-pressed={active}
+              title={
+                preset.id === "approvals"
+                  ? "High-stakes asks authorizing a deploy, delete, share, public change, or prod rollout"
+                  : undefined
+              }
               className={`oa-ib-preset-pill${muted ? " muted" : ""}`}
               onClick={() => handleSelectPreset(preset.id)}
             >
@@ -3106,6 +3754,18 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           className={`oa-ib-bulk-banner ${bulkNotice.kind}`}
         >
           <span>{bulkNotice.message}</span>
+          {bulkNotice.onUndo && (
+            <button
+              type="button"
+              className="oa-ib-btn oa-ib-btn-xs"
+              onClick={() => {
+                bulkNotice.onUndo?.();
+                setBulkNotice(null);
+              }}
+            >
+              Undo
+            </button>
+          )}
           <button
             type="button"
             className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
@@ -3117,36 +3777,64 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       )}
 
       {/* Row 5: Single Clean List Container */}
-      <div className="oa-ib-list-box">
+      <div className="oa-ib-list-box" data-history={historySearch || undefined}>
         {/* Integrated List Toolbar (swaps in-place for bulk triage) */}
         <div
-          className={`oa-ib-list-toolbar${hasSelection ? " bulk-active" : ""}`}
+          className={`oa-ib-list-toolbar${showSkeleton || hasSettledEmpty ? " oa-ib-list-head" : ""}${hasSelection ? " bulk-active" : ""}`}
           data-inbox-triage-bar=""
         >
           <div className="oa-ib-toolbar-left" data-inbox-summary="">
             <div className="oa-ib-select-all">
-              <TriCheckbox
-                checked={allVisibleSelected}
-                indeterminate={someVisibleSelected}
-                disabled={visibleRowIds.length === 0 || triageDisabled}
-                ariaLabel="Select all visible items"
-                dataAttr={{ "data-inbox-select-all": "" }}
-                onChange={toggleSelectAll}
-              />
+              {showSkeleton ? (
+                <span
+                  className="oa-ib-sk-check oa-ib-shimmer"
+                  aria-hidden="true"
+                />
+              ) : (
+                <TriCheckbox
+                  checked={allVisibleSelected}
+                  indeterminate={someVisibleSelected}
+                  disabled={visibleRowIds.length === 0 || triageDisabled}
+                  ariaLabel="Select all visible items"
+                  dataAttr={{ "data-inbox-select-all": "" }}
+                  onChange={toggleSelectAll}
+                />
+              )}
               {hasSelection ? (
                 <span className="oa-ib-mob-select-lbl">
                   {allVisibleSelected ? "All visible selected" : "Select all"}
                 </span>
-              ) : isInitialLoading ? (
-                <span>Loading…</span>
+              ) : showSkeleton ? (
+                <span>
+                  {isSearching ? "Searching inbox..." : "Loading inbox..."}
+                </span>
+              ) : isSearching ? (
+                <span role="status">Updating results...</span>
+              ) : historySearch && searchQuery.isError ? (
+                <span>Search unavailable</span>
+              ) : hasSettledEmpty ? (
+                <span>
+                  {state.q.trim() || state.scope !== "needs_you"
+                    ? "0 results"
+                    : "0 waiting"}
+                </span>
+              ) : historySearch ||
+                (state.scope === "updates" && !canPrev && !canNext) ? (
+                <span>
+                  {total} {total === 1 ? "result" : "results"}
+                </span>
               ) : total === 0 ? (
                 <span>0 items</span>
               ) : (
                 <span>
                   Showing {startIdx}-{endIdx} of {total}
-                  {splitMeta?.enabled
-                    ? ` · ${splitMeta.liveCount} live, ${splitMeta.awayCount} away`
-                    : ""}
+                  {state.sort !== "newest" &&
+                    ` · sorted by ${sortLabel(state.sort)}`}
+                  {splitMeta?.enabled && (
+                    <span className="oa-ib-mob-hide">
+                      {` · ${splitMeta.liveCount} live, ${splitMeta.awayCount} away`}
+                    </span>
+                  )}
                 </span>
               )}
             </div>
@@ -3161,81 +3849,93 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 <strong className="oa-ib-bulk-cnt" data-inbox-bulk-count="">
                   {selectedIds.size} selected
                 </strong>
-                <button
-                  type="button"
-                  data-inbox-bulk-done=""
-                  className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-primary"
-                  disabled={triageDisabled}
-                  onClick={() => runBulkAction("done")}
-                >
-                  <Check size={12} aria-hidden="true" />
-                  <span>Done</span>
-                </button>
-                <button
-                  type="button"
-                  data-inbox-bulk-read=""
-                  className="oa-ib-btn oa-ib-btn-xs"
-                  disabled={triageDisabled}
-                  onClick={() => runBulkAction("read")}
-                >
-                  Mark read
-                </button>
-                <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
+                {!historySearch && !selectedAllAsks && (
                   <button
                     type="button"
-                    data-inbox-bulk-snooze=""
-                    className="oa-ib-btn oa-ib-btn-xs"
-                    aria-haspopup="menu"
-                    aria-expanded={bulkSnoozeOpen}
-                    aria-controls={bulkSnoozeOpen ? snoozeMenuId : undefined}
+                    data-inbox-bulk-done=""
+                    className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-primary"
                     disabled={triageDisabled}
-                    onClick={() => {
-                      if (triageDisabled) return;
-                      setSnoozeTarget((curr) =>
-                        curr?.kind === "bulk" ? null : { kind: "bulk" },
-                      );
-                    }}
+                    onClick={() => runBulkAction("done")}
                   >
-                    <Clock size={12} aria-hidden="true" />
-                    <span>Snooze</span>
-                    <ChevronDown size={12} aria-hidden="true" />
+                    <Check size={12} aria-hidden="true" />
+                    <span>Done</span>
                   </button>
-                  {bulkSnoozeOpen && (
-                    <div
-                      id={snoozeMenuId}
-                      role="menu"
-                      aria-label="Snooze duration"
-                      data-inbox-snooze-menu=""
-                      className="oa-ib-snooze-menu"
+                )}
+                {!historySearch && (
+                  <button
+                    type="button"
+                    data-inbox-bulk-read=""
+                    className="oa-ib-btn oa-ib-btn-xs"
+                    disabled={triageDisabled}
+                    onClick={() => runBulkAction("read")}
+                  >
+                    Mark read
+                  </button>
+                )}
+                {items.some(
+                  (i) => selectedIds.has(i.id) && isSnoozeTarget(i),
+                ) && (
+                  <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
+                    <button
+                      type="button"
+                      data-inbox-bulk-snooze=""
+                      className="oa-ib-btn oa-ib-btn-xs"
+                      aria-haspopup="menu"
+                      aria-expanded={bulkSnoozeOpen}
+                      aria-controls={bulkSnoozeOpen ? snoozeMenuId : undefined}
+                      disabled={triageDisabled}
+                      onClick={() => {
+                        if (triageDisabled) return;
+                        setSnoozeTarget((curr) =>
+                          curr?.kind === "bulk" ? null : { kind: "bulk" },
+                        );
+                      }}
                     >
-                      {SNOOZE_PRESET_OPTIONS.map((opt, idx) => (
-                        <button
-                          key={opt.value}
-                          ref={idx === 0 ? snoozeFirstItemRef : undefined}
-                          type="button"
-                          role="menuitem"
-                          data-inbox-snooze-option={opt.value}
-                          className="oa-ib-snooze-item"
-                          disabled={triageDisabled}
-                          onClick={() => runBulkAction("snooze", opt.value)}
-                        >
-                          <span>{opt.label}</span>
-                          <span className="oa-ib-snooze-sub">{opt.detail}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  data-inbox-bulk-mute=""
-                  className="oa-ib-btn oa-ib-btn-xs"
-                  disabled={triageDisabled}
-                  onClick={() => runBulkAction("mute_source")}
-                >
-                  <BellOff size={12} aria-hidden="true" />
-                  <span>Mute source</span>
-                </button>
+                      <Clock size={12} aria-hidden="true" />
+                      <span>Snooze</span>
+                      <ChevronDown size={12} aria-hidden="true" />
+                    </button>
+                    {bulkSnoozeOpen && (
+                      <div
+                        id={snoozeMenuId}
+                        role="menu"
+                        aria-label="Snooze duration"
+                        data-inbox-snooze-menu=""
+                        className="oa-ib-snooze-menu"
+                      >
+                        {SNOOZE_PRESET_OPTIONS.map((opt, idx) => (
+                          <button
+                            key={opt.value}
+                            ref={idx === 0 ? snoozeFirstItemRef : undefined}
+                            type="button"
+                            role="menuitem"
+                            data-inbox-snooze-option={opt.value}
+                            className="oa-ib-snooze-item"
+                            disabled={triageDisabled}
+                            onClick={() => runBulkAction("snooze", opt.value)}
+                          >
+                            <span>{opt.label}</span>
+                            <span className="oa-ib-snooze-sub">
+                              {opt.detail}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {!historySearch && (
+                  <button
+                    type="button"
+                    data-inbox-bulk-mute=""
+                    className="oa-ib-btn oa-ib-btn-xs"
+                    disabled={triageDisabled}
+                    onClick={() => runBulkAction("mute_source")}
+                  >
+                    <BellOff size={12} aria-hidden="true" />
+                    <span>Mute source</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   data-inbox-bulk-clear=""
@@ -3245,6 +3945,8 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   onClick={() => {
                     setSelectedIds(new Set());
                     setSnoozeTarget(null);
+                    anchor.current = null;
+                    interaction.current++;
                     setBulkNotice(null);
                   }}
                 >
@@ -3255,95 +3957,94 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           </div>
 
           <div className="oa-ib-toolbar-right">
-            <nav className="oa-ib-pager" aria-label="Pagination controls">
-              <span className="oa-ib-mono" data-inbox-page-label="">
-                {isInitialLoading
-                  ? "…"
-                  : total === 0 || startIdx === 0
+            {searchScope === "all" ? (
+              <span className="oa-ib-all-scope">All Inbox</span>
+            ) : showSkeleton ? (
+              <span>{state.group === "page" ? "Page" : "Date"} · All</span>
+            ) : hasSettledEmpty ? (
+              <span>Settled</span>
+            ) : isSearching && !canPrev && !canNext ? (
+              <span className="oa-ib-search-label">Searching…</span>
+            ) : state.scope === "updates" && !canPrev && !canNext ? (
+              <strong>Updates</strong>
+            ) : (
+              <nav className="oa-ib-pager" aria-label="Pagination controls">
+                <span className="oa-ib-mono" data-inbox-page-label="">
+                  {total === 0 || startIdx === 0
                     ? `0 of ${total}`
                     : `${startIdx}-${endIdx} of ${total}`}
-              </span>
-              <button
-                type="button"
-                aria-label="Previous page"
-                data-inbox-prev=""
-                className="oa-ib-pager-btn"
-                disabled={!canPrev}
-                onClick={() =>
-                  commitState({ page: Math.max(1, state.page - 1) })
-                }
-              >
-                ‹
-              </button>
-              <button
-                type="button"
-                aria-label="Next page"
-                data-inbox-next=""
-                className="oa-ib-pager-btn"
-                disabled={!canNext}
-                onClick={() => commitState({ page: state.page + 1 })}
-              >
-                ›
-              </button>
-            </nav>
+                </span>
+                <button
+                  type="button"
+                  aria-label="Previous page"
+                  data-inbox-prev=""
+                  className="oa-ib-pager-btn"
+                  disabled={!canPrev}
+                  onClick={() =>
+                    commitState({ page: Math.max(1, state.page - 1) })
+                  }
+                >
+                  ‹
+                </button>
+                <button
+                  type="button"
+                  aria-label="Next page"
+                  data-inbox-next=""
+                  className="oa-ib-pager-btn"
+                  disabled={!canNext}
+                  onClick={() => commitState({ page: state.page + 1 })}
+                >
+                  ›
+                </button>
+              </nav>
+            )}
           </div>
+          {isSearching && (
+            <div className="oa-ib-refine-bar" aria-hidden="true" />
+          )}
         </div>
 
         {/* Results Stream inside Single Flat Box */}
-        <div className="oa-ib-stream-host" data-inbox-stream="">
-          {searchQuery.isError ? (
+        <div
+          className="oa-ib-stream-host"
+          data-inbox-stream=""
+          aria-busy={isBusy || undefined}
+        >
+          {searchQuery.isError && !isTyping ? (
             <div role="alert" data-inbox-error="" className="oa-ib-state-body">
-              <p>Couldn't load Inbox.</p>
+              {historySearch ? (
+                <>
+                  <h3>Couldn’t load results</h3>
+                  <p>Your search is still here.</p>
+                </>
+              ) : (
+                <p>Couldn't load Inbox.</p>
+              )}
               <button
                 type="button"
                 className="oa-ib-btn oa-ib-btn-xs"
                 onClick={() => void searchQuery.refetch()}
               >
-                Try again
+                {historySearch ? "Retry" : "Try again"}
               </button>
             </div>
-          ) : isInitialLoading ? (
-            <div className="oa-ib-loading-pad" aria-busy="true">
-              <span className="oa-sr">Loading…</span>
-              {[0, 1, 2].map((i) => (
-                <Skeleton key={i} className="h-[60px] rounded-md" />
-              ))}
-            </div>
-          ) : items.length === 0 ? (
-            <div data-inbox-empty="" className="oa-ib-state-body">
-              {state.q.trim() ? (
-                <>
-                  <p>
-                    No inbox items match{" "}
-                    <code className="oa-ib-state-code">{state.q.trim()}</code>.
-                  </p>
-                  <button
-                    type="button"
-                    data-inbox-clear-filters=""
-                    className="oa-ib-btn oa-ib-btn-accent-soft oa-ib-btn-xs"
-                    onClick={handleClearQuery}
-                  >
-                    Clear filters
-                  </button>
-                </>
-              ) : (
-                <p>
-                  {state.scope === "updates"
-                    ? "No updates yet."
-                    : state.scope === "decisions"
-                      ? "No decisions yet."
-                      : "Nothing is waiting on you."}
-                </p>
-              )}
-            </div>
+          ) : showSkeleton ? (
+            <InboxSkeleton phone={isPhone} />
+          ) : hasSettledEmpty ? (
+            <InboxEmpty
+              query={state.q.trim()}
+              scope={state.scope}
+              historySearch={historySearch}
+              onClear={handleClearQuery}
+            />
           ) : (
             <>
               {state.group === "page"
-                ? renderPageGroups(livePageGroups, "Inbox items")
+                ? renderPageGroups(livePageGroups, listLabel)
                 : liveItems.length > 0 && (
                     <ul
                       className="oa-ib-list"
-                      aria-label="Inbox items"
+                      aria-label={listLabel}
                       data-inbox-live-list=""
                     >
                       {liveItems.map((item) => renderInboxRow(item, false))}
@@ -3412,7 +4113,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
       {/* Bottom Pagination Bar when multiple pages exist */}
       {!searchQuery.isError &&
-        !isInitialLoading &&
+        !showSkeleton &&
         total > 0 &&
         (canPrev || canNext) && (
           <nav

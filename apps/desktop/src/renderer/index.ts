@@ -44,6 +44,7 @@ export {
   DesktopShell,
   type DesktopShellProps,
 } from "./DesktopShell.tsx";
+export { detectNativeChrome, type NativeChrome } from "./native-chrome.ts";
 export type {
   ConnectorItemState,
   ConnectorUiStatus,
@@ -55,3 +56,9 @@ export type {
   SyncedFolderState,
   UpdateBannerState,
 } from "./types.ts";
+export {
+  formatSavedWorkspaceInput,
+  resolveWorkspaceAddress,
+  type WorkspaceAddressKind,
+  type WorkspaceAddressResolution,
+} from "./workspace-address.ts";

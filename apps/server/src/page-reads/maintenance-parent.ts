@@ -174,7 +174,6 @@ export async function runDailyMaintenance(
     "uploads",
     "outbox",
     "comment-pictures",
-    "chat-pictures",
     "retention",
     "reindex",
     "delivery",

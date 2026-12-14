@@ -225,7 +225,8 @@ async function syncClientDoc(sock: Sock): Promise<Y.Doc> {
 
 describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
   it("fails closed when docs.suggesting_and_ask_bar is OFF (Commenter stays read-only)", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = undefined;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
+      `${DOCS_SUGGESTING_FLAG}=false`;
     const id = await mkDoc();
     const s = await openSock(id, commenter.cookie);
     const h = await s.hello;
@@ -1136,7 +1137,8 @@ describe("DocRoom Commenter ACL & Quonfig flag gating (#4142)", () => {
     sCheck.ws.close();
 
     // Flip the Quonfig flag OFF mid-session while Commenter socket stays open!
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = undefined;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
+      `${DOCS_SUGGESTING_FLAG}=false`;
 
     const b2 = Y.encodeStateVector(cDoc);
     cDoc.transact(() => {

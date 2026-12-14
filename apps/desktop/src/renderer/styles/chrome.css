@@ -123,23 +123,7 @@ summary:focus-visible {
   box-shadow: var(--oa-win-shadow);
 }
 
-.oa-win.onboard {
-  max-width: 740px;
-  min-height: auto;
-  margin: 0 auto;
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--oa-surface);
-  border: 1px solid var(--oa-divider);
-  box-shadow: var(--oa-win-shadow);
-}
-
-.oa-win.onboard-empty {
-  max-width: 600px;
-}
-
-[data-os="win"] .oa-win.solo,
-[data-os="win"] .oa-win.onboard {
+[data-os="win"] .oa-win.solo {
   border-radius: 8px;
 }
 
@@ -158,6 +142,18 @@ summary:focus-visible {
   z-index: 20;
 }
 
+/* The window has no system frame, so the title bar is its drag handle.
+   Controls and popovers inside it stay clickable. */
+.oa-titlebar {
+  -webkit-app-region: drag;
+}
+
+.oa-titlebar button,
+.oa-titlebar a,
+.oa-titlebar input {
+  -webkit-app-region: no-drag;
+}
+
 .oa-tb-left {
   display: flex;
   align-items: center;
@@ -173,6 +169,62 @@ summary:focus-visible {
   flex: none;
 }
 
+.oa-compact-agents {
+  display: none;
+}
+.oa-history {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+.oa-history button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--oa-text-2);
+}
+/* Navigation v1 applies only to the Desktop bar with history controls. */
+.oa-titlebar:has(.oa-history) {
+  --oa-chrome: #f7f8fa;
+  --oa-divider: #e1e5ec;
+  --oa-text: #15181c;
+  --oa-text-2: #464e59;
+  --oa-sunken: #e9ecf1;
+  --oa-accent: #2350d0;
+  background: var(--oa-chrome);
+}
+[data-theme="dark"] .oa-titlebar:has(.oa-history) {
+  --oa-chrome: #14171d;
+  --oa-divider: #262c37;
+  --oa-text: #edf0f6;
+  --oa-text-2: #b4bdcc;
+  --oa-sunken: #12151b;
+  --oa-accent: #7f9cff;
+}
+.oa-history button:enabled {
+  cursor: pointer;
+}
+.oa-history button:disabled {
+  opacity: 0.34;
+}
+.oa-history button:enabled:hover {
+  background: var(--oa-sunken);
+  color: var(--oa-text);
+}
+.oa-history button:enabled:active {
+  background: var(--oa-divider);
+}
+.oa-history button:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: -1px;
+}
 .oa-mac-lights {
   display: inline-flex;
   align-items: center;
@@ -244,6 +296,10 @@ summary:focus-visible {
   min-width: 0;
   flex: 1;
   overflow: hidden;
+}
+
+.oa-tab-strip button:focus-visible {
+  outline-offset: -2px;
 }
 
 .oa-tab-home {
@@ -416,6 +472,10 @@ summary:focus-visible {
   color: var(--oa-warning);
 }
 
+.oa-dot.failed {
+  color: var(--oa-danger);
+}
+
 .oa-btn {
   height: 32px;
   padding: 0 13px;
@@ -564,6 +624,83 @@ summary:focus-visible {
   border: 1px solid color-mix(in srgb, var(--oa-success) 30%, transparent);
 }
 
+.oa-banner.info {
+  background: var(--oa-surface-2);
+  color: var(--oa-text-2);
+  border: 1px solid var(--oa-border);
+}
+
+/* Full-window shell for the single-card screens (Edge States DoR v5): the real
+   OS window supplies the buttons, so the card has no title bar of its own. */
+.oa-solo-main {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.oa-win.oa-solo-shell {
+  flex: 1;
+  background: var(--oa-bg);
+}
+
+.oa-titlebar.seamless {
+  background: transparent;
+  border-bottom: 0;
+}
+
+.oa-solo-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--oa-text-2);
+}
+
+/* The name in a full-window card's regular title bar (DoR v11 #7). */
+.oa-solo-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--oa-text-2);
+}
+
+.oa-solo-stage {
+  flex: 1;
+  min-height: 580px;
+  padding: 12px 24px 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.oa-solo-card {
+  width: 100%;
+  max-width: 440px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  box-shadow:
+    0 14px 38px rgba(15, 18, 26, 0.08),
+    0 2px 6px rgba(15, 18, 26, 0.04);
+  display: flex;
+  flex-direction: column;
+}
+
+[data-theme="dark"] .oa-solo-card {
+  box-shadow:
+    0 22px 54px rgba(0, 0, 0, 0.48),
+    0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
+.oa-solo-card.wide {
+  max-width: 540px;
+}
+
+.oa-solo-card.onboard-full {
+  max-width: 740px;
+}
+
 /* Standalone Sign-In & Onboarding Cards */
 .oa-solo-body {
   padding: 34px 32px 30px;
@@ -578,6 +715,123 @@ summary:focus-visible {
   text-align: left;
   align-items: stretch;
   padding: 26px 28px;
+}
+
+.oa-solo-body.signin {
+  padding: 30px 32px 24px;
+  gap: 12px;
+}
+
+.oa-solo-body.signin-waiting {
+  padding: 36px 32px 32px;
+  gap: 12px;
+}
+
+.oa-signin-form {
+  width: 100%;
+  max-width: 368px;
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+}
+
+.oa-field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--oa-text-2);
+}
+
+.oa-field-hint-tag {
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--oa-text-muted);
+}
+
+.oa-resolve-row {
+  min-height: 28px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--oa-text-2);
+}
+
+.oa-resolve-row.valid {
+  background: var(--oa-accent-soft);
+  border-color: color-mix(in srgb, var(--oa-accent) 26%, transparent);
+  color: var(--oa-accent-fg);
+}
+
+.oa-resolve-row.invalid {
+  background: var(--oa-danger-soft);
+  border-color: color-mix(in srgb, var(--oa-danger) 28%, transparent);
+  color: var(--oa-danger);
+}
+
+.oa-resolve-url {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--oa-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.oa-resolve-kind {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--oa-surface) 75%, transparent);
+  color: var(--oa-accent-fg);
+  white-space: nowrap;
+}
+
+.oa-solo-footer {
+  padding: 13px 24px;
+  border-top: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--oa-text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.oa-solo-footer a {
+  font-weight: 600;
+  color: var(--oa-accent-fg);
+}
+
+.oa-host-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  font: 600 12px / 1.2 var(--oa-font-mono);
+  color: var(--oa-text);
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .oa-app-tile {
@@ -613,6 +867,20 @@ summary:focus-visible {
   line-height: 1.5;
 }
 
+/* Inside the full-window shell's card (Edge States DoR v5). */
+.oa-solo-card .oa-solo-body {
+  gap: 12px;
+}
+
+.oa-solo-card .oa-app-tile {
+  width: 52px;
+  height: 52px;
+}
+
+.oa-solo-card .oa-solo-p {
+  font-size: 13px;
+}
+
 .oa-input {
   width: 100%;
   height: 38px;
@@ -622,9 +890,24 @@ summary:focus-visible {
   background: var(--oa-surface);
   color: var(--oa-text);
   font-size: 13.5px;
+  outline: none;
+}
+
+.oa-input:focus {
+  border-color: var(--oa-accent);
+  box-shadow: 0 0 0 3px var(--oa-accent-soft);
+}
+
+.oa-input:focus-visible {
+  outline: none;
 }
 
 .oa-input.err {
+  border-color: var(--oa-danger);
+  box-shadow: 0 0 0 2px var(--oa-danger-soft);
+}
+
+.oa-input.err:focus {
   border-color: var(--oa-danger);
   box-shadow: 0 0 0 2px var(--oa-danger-soft);
 }
@@ -652,34 +935,168 @@ summary:focus-visible {
 }
 
 /* Onboarding 2-Col Grid */
-.oa-onboard-pad {
-  padding: 28px 32px;
-  background: var(--oa-surface);
+/* 1-Click Connect onboarding card (Edge-States Companion DoR v7) */
+.oa-onboard-body {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 26px 28px 22px;
   display: grid;
-  gap: 18px;
+  gap: 16px;
 }
 
-.oa-onboard-grid {
+.oa-onboard-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.oa-onboard-cols {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: 14px;
 }
 
-.oa-card-box {
+.oa-onboard-box {
   border-radius: 10px;
   border: 1px solid var(--oa-divider);
   background: var(--oa-surface-2);
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  /* A long folder path or file name must shorten, not widen the column. */
+  min-width: 0;
 }
 
-.oa-card-box-head {
+.oa-onboard-folder {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.oa-onboard-box-h {
   padding: 10px 13px;
   border-bottom: 1px solid var(--oa-divider);
   font-weight: 700;
   font-size: 12.5px;
   background: var(--oa-surface);
+}
+
+/* More apps than fit scroll inside the box; header, folder column and footer stay put. */
+.oa-ob-rows {
+  max-height: min(440px, 50vh);
+  overflow-y: auto;
+}
+
+.oa-ob-row {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--oa-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.oa-ob-row:last-child {
+  border-bottom: 0;
+}
+
+.oa-ob-row-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.oa-ob-name {
+  overflow-wrap: anywhere;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.oa-ob-name > img,
+.oa-ob-name > svg {
+  flex: none;
+}
+
+.oa-ob-name > strong {
+  font-size: 12.5px;
+}
+
+.oa-ob-note {
+  font-size: 11.5px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+/* A path longer than its row gives way in the middle, so the folder's own
+   name stays in view; only then does the name itself shorten. */
+.oa-onboard-path {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.oa-onboard-path-head,
+.oa-onboard-path-tail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oa-onboard-path-head {
+  flex: 0 1000 auto;
+  min-width: 0;
+}
+
+/* Keep room for the ellipsis itself. */
+.oa-onboard-path-head.long {
+  min-width: 1.4em;
+}
+
+/* The name never gives way while the middle still can; it only shortens
+   when it alone is wider than the row. */
+.oa-onboard-path-tail {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
+.oa-onboard-path-head.long + .oa-onboard-path-tail {
+  max-width: calc(100% - 1.4em);
+}
+
+.oa-ob-note > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.oa-ob-note.warn {
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+}
+
+.oa-ob-note.err {
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
+}
+
+.oa-onboard-workspace {
+  font-size: 11.5px;
+  color: var(--oa-text-muted);
+  padding-top: 9px;
+  border-top: 1px solid var(--oa-divider);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
 }
 
 .oa-sp-row {
@@ -691,6 +1108,27 @@ summary:focus-visible {
   font-size: 12.5px;
   border-bottom: 1px solid var(--oa-divider);
   background: transparent;
+}
+
+.oa-sp-command {
+  display: contents;
+}
+.oa-sp-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.oa-sp-folder {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oa-sp-label > svg,
+.oa-sp-row > .oa-pill,
+.oa-sp-row > .oa-kbd {
+  flex-shrink: 0;
 }
 
 .oa-sp-row:last-child {
@@ -850,7 +1288,27 @@ summary:focus-visible {
   margin-top: 6px;
 }
 
+/* Local names and paths can be a single unbroken string. */
+.oa-folder-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oa-folder-panel .oa-native-dialog {
+  min-width: 0;
+  max-height: 100%;
+}
+/* Keep both actions in view even when the path spans many lines. */
+.oa-unlink-copy {
+  display: grid;
+  gap: 12px;
+  overflow-y: auto;
+}
+.oa-folder-panel .oa-dialog-actions {
+  flex: none;
+}
+
 .oa-popover {
+  -webkit-app-region: no-drag;
   position: absolute;
   z-index: 30;
   width: 298px;
@@ -935,6 +1393,9 @@ summary:focus-visible {
 }
 
 .oa-spotlight {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
   width: 100%;
   max-width: 540px;
   border-radius: 14px;
@@ -946,7 +1407,12 @@ summary:focus-visible {
     0 0 0 1px rgba(255, 255, 255, 0.22) inset;
 }
 
+.oa-spotlight [role="listbox"] {
+  overflow-y: auto;
+  min-height: 0;
+}
 .oa-spotlight-input-row {
+  flex: none;
   padding: 12px 15px;
   border-bottom: 1px solid var(--oa-divider);
   display: flex;
@@ -966,8 +1432,254 @@ summary:focus-visible {
   outline: none;
 }
 
+/* Edge States v11 §§1, 2 and 7 use system type and translucent status fills
+   on first-run and recovery cards. */
+.oa-solo-shell:is(.signin, .onboard-empty, .onboard-wide),
+.oa-win:has(.oa-solo-body.recovery) {
+  --oa-font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable",
+    "Segoe UI", Inter, sans-serif;
+  --oa-font-mono:
+    ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--oa-font-sans);
+}
+
+.oa-solo-shell[data-theme="dark"]:is(.signin, .onboard-empty, .onboard-wide),
+.oa-win[data-theme="dark"]:has(.oa-solo-body.recovery) {
+  --oa-surface-2: #22262c;
+  --oa-sunken: #15181c;
+  --oa-divider: #2b3038;
+  --oa-border: #383e48;
+  --oa-text: #eef0f4;
+  --oa-text-2: #b8bfc9;
+  --oa-text-muted: #8a929e;
+  --oa-accent-text: #0e1320;
+  --oa-accent-soft: rgba(127, 156, 255, 0.16);
+  --oa-warning-soft: rgba(231, 180, 79, 0.16);
+  --oa-danger-soft: rgba(255, 127, 107, 0.16);
+}
+
+.oa-solo-shell.onboard-wide[data-theme="dark"] {
+  --oa-success-soft: rgba(91, 199, 127, 0.16);
+}
+
+/* Recovery & Offline (Edge-States Companion DoR v11 #7) */
+.oa-win:has(.oa-solo-body.recovery) .oa-tab-home.active {
+  border-color: var(--oa-divider);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.oa-titlebar[data-failed-tab] .oa-tab-strip,
+.oa-win:has(.oa-solo-body.recovery) .oa-tb-right {
+  gap: 10px;
+}
+
+.oa-titlebar[data-failed-tab] .oa-tab {
+  padding: 0 10px;
+  max-width: 158px;
+}
+
+.oa-titlebar[data-failed-tab] .oa-tab:not(:hover, :focus-within) .oa-tab-close {
+  opacity: 0;
+  position: absolute;
+  pointer-events: none;
+}
+
+.oa-recovery-stage {
+  flex: 1;
+  min-height: 590px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 20px 36px;
+  background: var(--oa-chrome);
+}
+
+.oa-solo-card.recovery {
+  max-width: 448px;
+}
+
+.oa-solo-card.rec-expired {
+  max-width: 444px;
+}
+
+.oa-solo-card.rec-keychain {
+  max-width: 468px;
+}
+
+.oa-solo-body.recovery {
+  padding: 30px 32px 24px;
+}
+
+.oa-solo-card .oa-solo-body.recovery {
+  gap: 15px;
+}
+
+.oa-solo-card .oa-solo-body.recovery.keychain {
+  gap: 14px;
+}
+
+.oa-rec-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.oa-rec-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border: 1px solid var(--oa-divider);
+}
+
+.oa-rec-icon.muted {
+  background: var(--oa-surface-2);
+  color: var(--oa-text-2);
+}
+
+.oa-rec-icon.err {
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
+  border-color: color-mix(in srgb, var(--oa-danger) 24%, transparent);
+}
+
+.oa-rec-h {
+  margin: 0;
+  font-size: 18.5px;
+  letter-spacing: -0.02em;
+}
+
+.oa-rec-h.expired {
+  font-size: 19px;
+}
+
+.oa-rec-p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--oa-text-2);
+}
+
+.oa-rec-detail {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  font-size: 12px;
+  color: var(--oa-text-2);
+}
+
+.oa-rec-url {
+  font: 500 11.5px / 1.35 var(--oa-font-mono);
+  color: var(--oa-text-2);
+  word-break: break-all;
+  min-width: 0;
+}
+
+.oa-rec-code {
+  font: 600 11px / 1.2 var(--oa-font-mono);
+  color: var(--oa-text-muted);
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--oa-sunken);
+  border: 1px solid var(--oa-divider);
+  flex: none;
+}
+
+.oa-rec-steps {
+  width: 100%;
+  text-align: left;
+  margin: 0;
+  padding: 10px 13px 10px 26px;
+  border-radius: 8px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--oa-text-2);
+  display: grid;
+  gap: 5px;
+}
+
+.oa-rec-steps strong {
+  color: var(--oa-text);
+  font-weight: 600;
+}
+
+.oa-rec-note {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-border);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--oa-text-2);
+}
+
+.oa-rec-note svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--oa-text-muted);
+}
+
+.oa-banner.rec-retry {
+  width: 100%;
+  padding: 8px 11px;
+  font-size: 12px;
+}
+
+.oa-rec-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.oa-rec-actions.fill {
+  width: 100%;
+}
+
+.oa-rec-actions.fill .oa-btn {
+  flex: 1;
+  height: 36px;
+  font-size: 13.5px;
+}
+
+.oa-rec-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  font: 500 12px / 1.3 var(--oa-font-sans);
+  color: var(--oa-accent-fg);
+}
+
+.oa-rec-link:hover {
+  text-decoration: underline;
+}
+
 /* Compact <= 640px / 390px Adaptation (Primary DoR v6 #5 + Companion DoR v2) */
 @media (max-width: 640px) {
+  .oa-titlebar[data-multi-tab] .oa-folder-detail,
+  .oa-titlebar[data-os="win"] .oa-folder-detail,
   .oa-tb-right .oa-pill-agents,
   .oa-tb-right .oa-pill-detail {
     display: none;
@@ -995,18 +1707,64 @@ summary:focus-visible {
   .oa-tab-more.oa-more-compact-only {
     display: inline-flex;
   }
-  .oa-onboard-pad {
-    padding: 16px;
-    gap: 14px;
+  /* Keep Home and the failed title readable with the picker and close
+     button both visible. Use the normal compact window-control insets. */
+  .oa-titlebar[data-failed-tab] {
+    .oa-tab-strip,
+    .oa-tab-btn,
+    .oa-tab.active {
+      gap: 4px;
+    }
+    .oa-tab.active {
+      display: inline-flex;
+      min-width: 88px;
+      padding: 0 6px;
+    }
   }
-  .oa-onboard-grid {
-    grid-template-columns: 1fr;
+  /* Leave the strip's full width for the failed page at rest. The
+     existing tab picker stays reachable by pointer and keyboard. */
+  .oa-titlebar[data-failed-tab]
+    .oa-tab-strip:not(:hover, :focus-within)
+    .oa-tab-more {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
   }
   .oa-solo-body {
     padding: 24px 18px 22px;
   }
   .oa-solo-body.left {
     padding: 20px 16px;
+  }
+  .oa-titlebar.seamless,
+  .oa-titlebar.titled {
+    padding: 0 14px;
+    gap: 10px;
+  }
+  .oa-titlebar.seamless .oa-tb-left,
+  .oa-titlebar.titled .oa-tb-left {
+    gap: 10px;
+  }
+  .oa-win:has(.oa-solo-body.recovery) .oa-titlebar:not([data-failed-tab]) {
+    gap: 10px;
+    padding: 0 14px;
+    .oa-tb-left {
+      gap: 10px;
+    }
+    .oa-home-compact {
+      display: none;
+    }
+    .oa-home-desktop {
+      display: inline;
+    }
+  }
+  .oa-solo-stage {
+    min-height: 520px;
+    padding: 8px 14px 28px;
+  }
+  .oa-solo-body.signin,
+  .oa-solo-body.recovery {
+    padding: 24px 20px 20px;
   }
   .oa-panel-body {
     padding: 14px 12px 18px;
@@ -1022,5 +1780,323 @@ summary:focus-visible {
     right: 8px;
     left: 8px;
     width: auto;
+  }
+}
+
+/* macOS Electron window: the system draws the real buttons at the title bar's
+   left edge, so keep their slot and do not draw a second set. */
+[data-native-chrome="mac"] .oa-win .oa-mac-lights {
+  width: var(--oa-native-lights-width, 60px);
+}
+
+[data-native-chrome="mac"] .oa-win .oa-ml {
+  visibility: hidden;
+}
+
+/* The real buttons stay 14px from the window edge at every width. */
+[data-native-chrome="mac"] .oa-win .oa-titlebar {
+  padding-left: 14px;
+}
+
+.oa-tab-home {
+  max-width: 180px;
+}
+.oa-home-desktop {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tabs-pop .oa-pop-list {
+  max-height: calc(100vh - 100px);
+  overflow-y: auto;
+}
+.oa-tab-backdrop {
+  position: absolute;
+  inset: 40px 0 0;
+  width: 100%;
+  height: calc(100vh - 40px);
+  pointer-events: none;
+}
+@media (max-width: 560px) {
+  /* #4659 keeps the history pair and a single picker at narrow widths. */
+  .oa-titlebar[data-os="mac"] {
+    padding-left: 14px;
+  }
+  .oa-titlebar .oa-win-ctl button {
+    width: 28px;
+  }
+  .oa-titlebar .oa-tab-strip {
+    gap: 2px;
+  }
+  .oa-titlebar .oa-tab-more {
+    padding: 0 6px;
+    background: transparent;
+    border-color: transparent;
+    font: 400 12px / 1 var(--oa-font-sans);
+    color: var(--oa-text-2);
+  }
+  .oa-titlebar .oa-tab-more:hover {
+    background: var(--oa-sunken);
+  }
+  .oa-titlebar .oa-compact-agents {
+    display: inline;
+  }
+  .oa-titlebar .oa-sync-summary {
+    display: none;
+  }
+  .oa-tab-home {
+    min-width: 0;
+    flex-shrink: 1;
+    padding: 0 6px;
+  }
+  .oa-home-compact {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .oa-tb-right {
+    gap: 4px;
+  }
+  .oa-popover.tabs-pop {
+    left: auto;
+    right: 14px;
+    width: 274px;
+  }
+}
+
+/* Keep the recovery picker, Settings and Windows caption buttons at full size. */
+@media (max-width: 480px) {
+  .oa-titlebar[data-os="win"][data-failed-tab] {
+    padding-inline: 4px;
+    gap: 2px;
+    .oa-tb-left,
+    .oa-tb-right,
+    .oa-tab-strip {
+      gap: 2px;
+    }
+  }
+}
+
+/* Bound the native panel so only its list scrolls beneath the titlebar. */
+.oa-win:has(.oa-agents, .oa-folder-panel) {
+  height: 100vh;
+  overflow: hidden;
+}
+.oa-agent-bus {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.oa-agent-bus .oa-pill {
+  margin-top: 6px;
+}
+.oa-agents {
+  overflow-y: auto;
+  min-width: 0;
+  max-width: 930px;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+}
+.oa-agents > * {
+  flex: none;
+}
+.oa-agents h1 {
+  margin: 0 0 3px;
+  color: var(--oa-text);
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+.oa-agents h2 {
+  margin: 0;
+  color: var(--oa-text-muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.oa-agent-toolbar,
+.oa-agent-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.oa-agent-toolbar {
+  justify-content: space-between;
+  color: var(--oa-text-2);
+}
+.oa-agents .oa-agent-path {
+  white-space: normal;
+  margin-top: 3px;
+}
+.oa-agents .oa-pill {
+  white-space: normal;
+  height: auto;
+}
+.oa-agents .oa-banner {
+  flex-wrap: wrap;
+}
+.oa-agents .oa-details-box {
+  background: var(--oa-surface-2);
+}
+.oa-agents .oa-details-inner {
+  display: grid;
+  gap: 12px;
+  padding: 12px 14px;
+}
+.oa-agents .oa-details-inner > button {
+  justify-self: start;
+}
+.oa-agent-notice {
+  position: sticky;
+  bottom: 0;
+  padding: 10px 14px;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  border-radius: 8px;
+}
+@media (max-width: 540px) {
+  .oa-agents .oa-agent-actions {
+    flex-basis: 100%;
+  }
+  .oa-agents .oa-agent-info {
+    flex: 1 1 0;
+  }
+}
+
+html.oa-tray-root,
+.oa-tray-root body,
+.oa-tray-root #root {
+  min-height: 0;
+  background: transparent;
+}
+.oa-tray-root .tray-pop {
+  width: 100%;
+  max-width: none;
+  box-shadow: none;
+  overflow-wrap: anywhere;
+}
+/* Edge States v11. The nested Open pill layers its fill over the row. */
+[data-theme="dark"] .tray-pop {
+  --oa-accent-fg: #a3b8ff;
+  --oa-accent-soft: rgba(127, 156, 255, 0.16);
+  --oa-success-soft: rgba(91, 199, 127, 0.16);
+  --oa-warning-soft: rgba(231, 180, 79, 0.16);
+  --oa-danger-soft: rgba(255, 127, 107, 0.16);
+}
+.tray-pop header {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--oa-divider);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.tray-pop h1 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13px;
+  margin: 0;
+}
+.oa-tray-decisions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 10px 4px;
+  max-height: 125px;
+  overflow: auto;
+}
+.tray-pop .oa-tray-decisions button,
+.oa-tray-folder {
+  text-align: left;
+  background: none;
+  border: 0;
+  color: var(--oa-text-muted);
+  cursor: pointer;
+  padding: 0;
+  max-width: 100%;
+  font-size: 11.5px;
+}
+.oa-tray-count {
+  color: var(--oa-text-muted);
+  font-size: 11.5px;
+}
+.oa-tray-decisions button + button:before {
+  content: "·\00a0";
+}
+.oa-tray-folder {
+  padding: 4px 10px 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.oa-tray-decisions button:hover,
+.oa-tray-folder:hover {
+  color: var(--oa-accent-fg);
+}
+
+.oa-setup-actions {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.oa-ob-note .oa-setup-actions .oa-btn {
+  color: var(--oa-text);
+}
+.oa-ob-note .oa-btn.accent {
+  color: var(--oa-accent-text);
+}
+.oa-ob-note.tip {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+.oa-ob-row:focus-within {
+  box-shadow: inset 2px 0 var(--oa-accent);
+}
+.oa-onboard-workspace strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oa-ob-row.live .oa-ob-row-top {
+  min-height: 28px;
+}
+.oa-setup-spin {
+  width: 11px;
+  height: 11px;
+  border: 1.6px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: oa-setup-turn 0.85s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .oa-setup-spin {
+    animation: none;
+  }
+}
+@keyframes oa-setup-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (max-width: 560px) {
+  .oa-onboard-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .oa-ob-row-top {
+    row-gap: 6px;
+  }
+}
+@media (max-width: 360px) {
+  .oa-onboard-body {
+    padding: 17px 13px;
+  }
+  .onboard-full .oa-solo-footer {
+    padding: 10px 13px;
   }
 }

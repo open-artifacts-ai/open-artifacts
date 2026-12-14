@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import {
   type Anchor,
   ASK_PASSES_MAX,
+  ASK_RETRACT_MS,
   ASK_TO_MAX,
   accessChangedCloseReason,
   COMMENT_BODY_MAX,
@@ -25,6 +26,7 @@ import {
   ERROR_CODES,
   type ErrorCode,
   HELD_LAPSE_MS,
+  isImmediateAsk,
   LIMITS,
   OWN_WORDS_MAX,
   type Page,
@@ -105,8 +107,10 @@ import {
   type LatestActivity,
   latestActivity,
   listThreads,
+  MEMORY_CARD_LOCKED,
   mayExtendAnswer,
   type NewExtras,
+  notificationOption,
   openCount,
   type ParticipantRow,
   PICKS_PER_PERSON_MAX,
@@ -780,6 +784,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .some((c) => c.name === "own_words")
       )
         sql.exec("alter table comment_ask_picks add column own_words text");
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_ask_picks') where name='retracted'",
+          )
+          .toArray().length
+      )
+        sql.exec(
+          "alter table comment_ask_picks add column retracted integer not null default 0",
+        );
       // #2323: comment_asks.replaces, for DOs created before it.
       if (
         !sql
@@ -820,6 +834,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .some((c) => c.name === "memory_proposal")
       )
         sql.exec("alter table comment_asks add column memory_proposal text");
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_asks') where name='irreversible'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_asks add column irreversible integer");
       // #1218: comment_answer_locks.option_id, for DOs created before it.
       if (
         !sql
@@ -2988,6 +3010,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     canDecide: boolean;
     requireUnedited: boolean;
     requireUnanswered?: boolean;
+    deferredOption?: string;
     allowIdempotentSameOption?: boolean;
     returnOnLockConflict?: boolean;
   }): {
@@ -3005,7 +3028,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (!r) fail("not_found", "Not found");
       const decider = r.ask.decider ?? r.author;
       const isDecider = a.by.kind === "user" && a.by.ref === decider;
-      if (!isDecider) fail("forbidden", "Only the people asked can answer");
+      if (!isDecider || a.by.ref !== r.author)
+        fail(
+          "forbidden",
+          "Only the person who requested this confirmation can answer",
+        );
       if (r.status === "resolved") fail("conflict", "This ask is closed");
       if (r.ask.replacedBy)
         fail("replaced", "A newer ask replaced this one: pick on that");
@@ -3036,6 +3063,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
           "conflict",
           "The original move confirmation card requires your direct approval.",
         );
+      // Also upgrade pre-registry cards when their first effect is reserved.
+      if (!r.ask.irreversible)
+        this.sql.exec(
+          "update comment_asks set irreversible=1 where comment_id=?",
+          a.commentId,
+        );
       if (a.requireUnanswered && r.ask.answer) {
         const sameAnswer =
           a.allowIdempotentSameOption === true &&
@@ -3056,7 +3089,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
             expiresAt: this.now() + ANSWER_LOCK_TTL_MS,
           };
         }
-        fail("conflict", "This ask has already been answered.");
+        // An explicitly deferred invitation has not authorized any action.
+        if (
+          !a.deferredOption ||
+          r.ask.answer.optionId !== a.deferredOption ||
+          r.ask.answer.by.ref !== a.by.ref ||
+          r.ask.answer.by.kind !== "user" ||
+          !r.ask.answer.by.typed
+        )
+          fail("conflict", "This ask has already been answered.");
       }
       const now = this.now();
       const lockId = acquireAnswerLock(
@@ -3122,6 +3163,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     allowAlreadyCommitted?: boolean;
     /** Optional expected `editedAt` revision guard (`null` requires an unedited card). */
     expectedEditedAt?: string | null;
+    notificationApproval?: boolean;
     /** #2263: the service verified a passkey assertion for this pick (required on a confirm ask). */
     verified?: "passkey";
     /** #2381: the caller may edit the page (a decider must still). */
@@ -3166,6 +3208,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
       const r = askRow(this.sql, a.threadId, a.commentId);
       if (!r) fail("not_found", "Not found");
+      // Close the gap between the iPhone's live read and the actual write.
+      // A handoff must not silently turn an approval into a weigh-in.
+      if (
+        a.notificationApproval &&
+        (r.editedAt ||
+          r.ask.answer ||
+          a.by.ref !== (r.ask.decider ?? r.author) ||
+          notificationOption(r.ask) !== a.optionId)
+      )
+        fail("conflict", "This notification no longer applies.");
       if (a.expectedEditedAt !== undefined && r.editedAt !== a.expectedEditedAt)
         fail(
           "conflict",
@@ -3320,8 +3372,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
       const clock = this.iso();
       // The answer timestamp also guards stale addenda, including two picks in one millisecond.
       const now =
-        isDecider && r.ask.answer && clock <= r.ask.answer.at
-          ? new Date(Date.parse(r.ask.answer.at) + 1).toISOString()
+        mine && clock <= mine.at
+          ? new Date(Date.parse(mine.at) + 1).toISOString()
           : clock;
       // The cap is for weigh-ins and for untyped picks kept beside a typed decision: a decision is never refused by it.
       if (
@@ -3366,6 +3418,78 @@ export class ArtifactRuntime extends DurableObject<Env> {
         comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
         unchanged,
         decided: isDecider && !keepTyped,
+      };
+    });
+    this.broadcastComments();
+    return this.indexedWords(out);
+  }
+
+  /** Check ownership, time and the exact displayed pick in the same transaction as the append. */
+  async commentsRetract(a: {
+    threadId: string;
+    commentId: string;
+    by: StoredActor;
+    rate: string;
+    expectedAt?: string;
+    canDecide: boolean;
+  }) {
+    const out = await this.wordMutation(() => {
+      this.countComment(a.rate, false);
+      const now = this.now();
+      const row = askRow(this.sql, a.threadId, a.commentId);
+      if (!row) fail("not_found", "Not found");
+      const { ask } = row;
+      if (
+        row.status !== "open" ||
+        ask.withdrawn ||
+        ask.replacedBy ||
+        ask.confirm ||
+        isImmediateAsk(ask) ||
+        ask.options.some((o) => o.action) ||
+        isAnswerLocked(this.sql, a.commentId, now)
+      )
+        fail("conflict", "This ask cannot be unsent.");
+      const by = a.by;
+      const decision = by.ref === (ask.decider ?? row.author);
+      const mine = [...(ask.history ?? [])]
+        .reverse()
+        .find((p) => p.by.ref === by.ref);
+      if (
+        by.kind !== "user" ||
+        !by.typed ||
+        by.agent ||
+        (decision
+          ? !a.canDecide
+          : !ask.to.some(
+              (p) => (p.kind === "user" ? p.key : p.owner) === by.ref,
+            )) ||
+        (!decision && (!mine || mine.decision)) ||
+        (decision && ask.answer && ask.answer.by.ref !== by.ref)
+      )
+        fail("forbidden", "You can only unsend your own pick.");
+      if (
+        !mine ||
+        mine.retracted ||
+        (decision ? ask.answer?.at !== mine.at : !!ask.answer) ||
+        (a.expectedAt !== undefined && mine.at !== a.expectedAt)
+      )
+        fail("conflict", "This pick is no longer active.");
+      if (mine.by.kind !== "user" || !mine.by.typed || mine.by.agent)
+        fail("forbidden", "Only the person who picked can unsend.");
+      if (!(now - Date.parse(mine.at) <= ASK_RETRACT_MS))
+        fail("retract_window_expired", "It’s too late to unsend.");
+      if (row.legacy) addPick(this.sql, a.commentId, mine);
+      const at = new Date(Math.max(now, Date.parse(mine.at) + 1)).toISOString();
+      addPick(this.sql, a.commentId, { by, at, optionId: "", retracted: true });
+      if (decision)
+        this.sql.exec(
+          "update comment_asks set answer = null where comment_id = ?",
+          a.commentId,
+        );
+      touchThread(this.sql, a.threadId, at);
+      return {
+        comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
+        decision,
       };
     });
     this.broadcastComments();
@@ -3493,6 +3617,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     by: StoredActor;
     rate: string;
     replacedBy?: { artifactId: string; threadId: string; commentId: string };
+    /** #4333: the server rolling back the memory confirmation card it failed to post (never a caller's withdraw). */
+    memoryProposalRollback?: boolean;
   }): Promise<{ comment: StoredComment; changed: boolean }> {
     const out = await this.wordMutation(() => {
       this.countComment(a.rate, false);
@@ -3507,6 +3633,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           a.by,
           this.iso(),
           a.replacedBy,
+          a.memoryProposalRollback === true,
         );
       } catch (e) {
         const m = /^oa:([a-z_]+):(.*)$/.exec(
@@ -4029,6 +4156,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
       // edited once anyone has picked, nor from the start when it names an
       // action or needs a passkey. Withdraw it and post a new card.
       const ask = askRow(this.sql, a.threadId, a.commentId);
+      // #4333: the server's memory confirmation card is never edited.
+      if (ask?.ask.memoryProposal) fail("forbidden", MEMORY_CARD_LOCKED);
       if (ask && ((ask.ask.history?.length ?? 0) > 0 || ask.ask.answer))
         fail(
           "already_answered",
@@ -4326,6 +4455,7 @@ type RpcMethods =
   | "commentsTake"
   | "commentsAdd"
   | "commentsReply"
+  | "commentsRetract"
   | "commentsAnswer"
   | "commentsAnswerReserve"
   | "commentsAnswerRelease"

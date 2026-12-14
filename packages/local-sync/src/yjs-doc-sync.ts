@@ -243,3 +243,23 @@ export function mergeYjsUpdates(
     merged.destroy();
   }
 }
+
+/** A state vector alone cannot confirm deletions. Reapplying an acknowledged
+ * transaction to a scratch replica must be a complete no-op. */
+export function includesDocUpdate(
+  state: Uint8Array,
+  update: Uint8Array,
+): boolean {
+  const replica = new Y.Doc();
+  try {
+    Y.applyUpdate(replica, state);
+    let missing = false;
+    replica.on("update", () => {
+      missing = true;
+    });
+    Y.applyUpdate(replica, update);
+    return !missing;
+  } finally {
+    replica.destroy();
+  }
+}

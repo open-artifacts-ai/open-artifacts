@@ -165,17 +165,20 @@ export function devConfig(): Record<string, unknown> {
     // A test-only page that frames /a/<id>/full (artifact-links.spec, embed mode).
     EMBED_ORIGINS: EMBEDDER,
     EMBED_ALLOW_SAME_SITE: "1",
-    // Page chat is off by default on an install; the chat specs need it (#3910).
     // The spaces suite (playwright.spaces.config.ts) also passes OA_E2E_FEATURES
     // for a direct-sign-in install with hosted features on.
     FLAG_OVERRIDES: [
       // The isolated real-test install exercises native Design and Slides in the full suite.
       // Explicit config/environment overrides below can still turn them off.
       "design.enabled=true",
+      "design.html_artboards=true",
       "slides.enabled=true",
       // #4296: readable links (/@<handle>/<slug>) for slug-urls.spec.ts. Off
       // is proved by the server tests and the mocked e2e/slug-urls-4296 spec.
       "artifacts.slug_urls=true",
+      // #4263: the first-party React runtime at /_oa/react-v1/ for
+      // react-runtime-4263.spec.ts. Off is the server tests' (404 on every path).
+      "artifacts.react_runtime=true",
       typeof cfg.vars?.FLAG_OVERRIDES === "string"
         ? cfg.vars.FLAG_OVERRIDES
         : "",
@@ -186,7 +189,6 @@ export function devConfig(): Record<string, unknown> {
     FEATURES: [
       typeof cfg.vars?.FEATURES === "string" ? cfg.vars.FEATURES : "",
       process.env.OA_E2E_FEATURES ?? "",
-      "page_chat",
     ]
       .filter(Boolean)
       .join(","),

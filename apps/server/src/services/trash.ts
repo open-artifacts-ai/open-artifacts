@@ -35,6 +35,7 @@ import { artifacts, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
+  artifactColumns,
   listTrashedFolders,
   notInTrashedFolderSql,
 } from "../page-reads/index.js";
@@ -47,7 +48,6 @@ import {
   shownLastAgent,
   toSummary,
 } from "./artifacts.js";
-import { isPageChatEnabled } from "./chat.js";
 import { isFoldersEnabled } from "./folders.js";
 import { spacesOn } from "./spaces.js";
 
@@ -183,7 +183,7 @@ export async function listTrash(
   }
   const rows = await db
     .select({
-      a: artifacts,
+      a: artifactColumns,
       ownerEmail: users.email,
       lastPub: lastPublisherSql,
       ownerName: users.name,
@@ -203,8 +203,6 @@ export async function listTrash(
     c,
     page.map((r) => r.lastPub),
   );
-  // #3947: page chat is a runtime flag; resolve it once for every row.
-  const pageChat = await isPageChatEnabled(env, c);
   const items = page.map((r): TrashItem => {
     const own = r.kind !== "shared";
     const level: AccessLevel = own ? "owner" : "manager";
@@ -222,7 +220,6 @@ export async function listTrash(
         c,
       ),
       level,
-      pageChat,
     );
     s.lastAgent = shownLastAgent(r.lastPub, c, lastFaces);
     return {

@@ -221,7 +221,7 @@ describe("publish into a space", () => {
     expect(mention.status).toBe(201);
     const count = () =>
       one<{ n: number }>(
-        "select count(*) as n from inbox_items where user_id=? and artifact_id=? and kind='mention' and level='needs_you'",
+        "select count(*) as n from inbox_items where user_id=? and artifact_id=? and kind='mention' and level='update'",
         viewer.userId,
         id,
       );

@@ -15,6 +15,7 @@ import {
   answerError,
   useAnswerAsk,
   useCommentErrorCtx,
+  useWithdrawAsk,
 } from "../../api/comments";
 import { useFlag } from "../../api/useFlag";
 import type { AskSlotRect, ReportedAskSlot } from "../bridge";
@@ -23,6 +24,7 @@ import { AuthorFace } from "./AuthorFace";
 import type { AskSlotStore } from "./askSlotStore";
 import { isSendingAnswer, isSendingAsk, myPickOf } from "./askState";
 import "./liveAsks.css";
+import { useAskUndo } from "./AskUndo";
 import { askedWho, isRiskyAsk } from "./asks";
 import { optionIdOf, textOf } from "./ownWords";
 import { useCommentsApi } from "./useComments";
@@ -196,10 +198,21 @@ function usePlacement(
         if (!popup) {
           el.style.transform = `translate3d(${marker.kind ? x : Math.round(x)}px, ${marker.kind ? rect.y : Math.round(rect.y)}px, 0)`;
         }
-        el.style.visibility = visible ? "visible" : "hidden";
-        el.style.pointerEvents = visible ? "auto" : "none";
-        if (marker.kind) el.toggleAttribute("inert", !visible);
-        if (!visible) onHidden?.();
+        // #4373: clip the overlay behind sticky/fixed bars inside the iframe.
+        const ct = rect.clipTop ?? 0;
+        const cb = rect.clipBottom ?? 0;
+        const fullyOccluded =
+          ct + cb >= (rect.height || height) - 1 && (ct > 0 || cb > 0);
+        if (!popup && !refChip && (ct > 0 || cb > 0)) {
+          el.style.clipPath = `inset(${ct}px 0px ${cb}px 0px)`;
+        } else {
+          el.style.clipPath = "";
+        }
+        const show = visible && !fullyOccluded;
+        el.style.visibility = show ? "visible" : "hidden";
+        el.style.pointerEvents = show ? "auto" : "none";
+        if (marker.kind) el.toggleAttribute("inert", !show);
+        if (!show) onHidden?.();
       };
       const unwatch = store.watch(marker, position);
       const observer =
@@ -265,6 +278,7 @@ function AskSlotCard({
 }) {
   const api = useCommentsApi();
   const answer = useAnswerAsk(slot.home.artifactId);
+  const undo = useAskUndo(slot.ask, slot.threadId, slot.commentId, answer);
   const errCtx = useCommentErrorCtx();
   const [err, setErr] = useState<unknown>(null);
   const mutSeqRef = useRef(0);
@@ -312,18 +326,30 @@ function AskSlotCard({
   const pickOption = (optionId: string) => {
     setErr(null);
     const seq = ++mutSeqRef.current;
-    answer.mutate(
-      {
-        thread: slot.threadId,
-        comment: slot.commentId,
-        optionId,
-      },
-      {
-        onError: (e) => {
-          if (seq !== mutSeqRef.current) return;
-          setErr(e);
-        },
-      },
+    undo.choose(
+      optionId,
+      () =>
+        answer.mutate(
+          {
+            waitForServer: undo.enabled,
+            keepalive: undo.enabled,
+            thread: slot.threadId,
+            comment: slot.commentId,
+            optionId,
+          },
+          {
+            onError: (e) => {
+              if (seq !== mutSeqRef.current) return;
+              setErr(e);
+            },
+          },
+        ),
+      () =>
+        ref.current
+          ?.querySelector<HTMLButtonElement>(
+            `[data-ask-slot-option="${CSS.escape(optionId)}"]`,
+          )
+          ?.focus({ preventScroll: true }),
     );
   };
 
@@ -439,12 +465,6 @@ function AskSlotCard({
     !slot.ask.closed &&
     decided === null &&
     who;
-  const canPickSignoff =
-    !viewerReadOnly &&
-    isSignoff &&
-    !risky &&
-    !slot.ask.closed &&
-    !!slot.ask.canSignOff;
   const contextHref = `${viewerPath(home.artifactId)}?thread=${encodeURIComponent(slot.threadId)}`;
 
   return (
@@ -525,18 +545,10 @@ function AskSlotCard({
               ? "Verification required — review and answer in context."
               : "Action ask — review and answer in context."}
           </p>
-        ) : canPickSignoff ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              data-ask-slot-option="ready"
-              disabled={myPick?.optionId === "ready"}
-              onClick={() => pickOption("ready")}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-[var(--oa-surface)] px-2.5 py-1.5 text-[13px] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {myPick?.optionId === "ready" ? "✓ Ready" : "Ready"}
-            </button>
-          </div>
+        ) : isSignoff ? (
+          <p data-ask-slot-readonly="" className={`m-0 ${TXT} ${MUTED}`}>
+            Sign-off (retired). Open the thread to read the recorded votes.
+          </p>
         ) : canPickStandard ? (
           <div className="flex flex-col gap-1.5">
             {slot.ask.role === "weigh" && myPickLabel && (
@@ -554,8 +566,9 @@ function AskSlotCard({
               className="flex flex-wrap gap-1.5"
             >
               {slot.ask.options.map((opt) => {
-                const isPicked =
-                  slot.ask.role === "weigh" && optionIdOf(myPick) === opt.id;
+                const isPicked = undo.selected
+                  ? undo.selected === opt.id
+                  : slot.ask.role === "weigh" && optionIdOf(myPick) === opt.id;
                 const isSendingPick = isPicked && isSendingAnswer(myPick);
                 return (
                   <button
@@ -563,7 +576,7 @@ function AskSlotCard({
                     type="button"
                     data-ask-slot-option={opt.id}
                     aria-pressed={isPicked ? "true" : undefined}
-                    disabled={isPicked}
+                    disabled={isPicked || undo.busy}
                     onClick={() => pickOption(opt.id)}
                     className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] disabled:cursor-not-allowed disabled:opacity-60 ${
                       isPicked
@@ -597,6 +610,7 @@ function AskSlotCard({
           </p>
         )}
 
+        {!viewerReadOnly && undo.footer}
         {err != null && (
           <p
             role="alert"
@@ -607,28 +621,13 @@ function AskSlotCard({
           </p>
         )}
 
-        <p className={`m-0 ${TXT}`}>
-          {here ? (
-            <button
-              type="button"
-              data-ask-slot-open=""
-              onClick={openInThread}
-              className="cursor-pointer border-0 bg-transparent p-0 text-left text-[12.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
-            >
-              View context in thread
-            </button>
-          ) : (
-            <a
-              href={contextHref}
-              target="_blank"
-              rel="noopener"
-              data-ask-slot-context=""
-              className="text-[12.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
-            >
-              View context on {home.title} ↗
-            </a>
-          )}
-        </p>
+        <SlotFooter
+          here={here}
+          home={home}
+          slot={slot}
+          contextHref={contextHref}
+          openInThread={openInThread}
+        />
       </section>
       {slot.note && (
         <p data-ask-slot-note="" className={`m-0 px-1 ${TXT} ${MUTED}`}>
@@ -637,6 +636,121 @@ function AskSlotCard({
         </p>
       )}
     </div>
+  );
+}
+
+function SlotFooter({
+  here,
+  home,
+  slot,
+  contextHref,
+  openInThread,
+}: {
+  here: boolean;
+  home: AskSlot["home"];
+  slot: AskSlot;
+  contextHref: string;
+  openInThread: () => void;
+}) {
+  const canWithdraw =
+    here &&
+    slot.author.me &&
+    !slot.ask.closed &&
+    !slot.ask.withdrawn &&
+    !slot.ask.replacedBy &&
+    !slot.ask.answer &&
+    !slot.ask.memoryProposal;
+  const contextLink = here ? (
+    <button
+      type="button"
+      data-ask-slot-open=""
+      onClick={openInThread}
+      className="cursor-pointer border-0 bg-transparent p-0 text-left text-[12.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+    >
+      View context in thread
+    </button>
+  ) : (
+    <a
+      href={contextHref}
+      target="_blank"
+      rel="noopener"
+      data-ask-slot-context=""
+      className="text-[12.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+    >
+      View context on {home.title} ↗
+    </a>
+  );
+  return (
+    <div
+      className={`m-0 flex flex-wrap items-center justify-between gap-2 ${TXT}`}
+    >
+      {contextLink}
+      {canWithdraw && (
+        <WithdrawSlotControl
+          artifactId={home.artifactId}
+          threadId={slot.threadId}
+          commentId={slot.commentId}
+        />
+      )}
+    </div>
+  );
+}
+
+function WithdrawSlotControl({
+  artifactId,
+  threadId,
+  commentId,
+}: {
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const withdraw = useWithdrawAsk(artifactId);
+  const errCtx = useCommentErrorCtx();
+  if (withdraw.isPending)
+    return (
+      <span className="text-[12px] text-muted-foreground">Withdrawing…</span>
+    );
+  if (withdraw.isError)
+    return (
+      <span role="alert" className="text-[12px] text-destructive">
+        {answerError(withdraw.error, errCtx)}
+      </span>
+    );
+  if (!confirming)
+    return (
+      <button
+        type="button"
+        data-withdraw-ask=""
+        onClick={() => setConfirming(true)}
+        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] text-muted-foreground underline underline-offset-2 hover:text-destructive"
+      >
+        Withdraw
+      </button>
+    );
+  return (
+    <span className="inline-flex items-center gap-1.5 text-[12px]">
+      <span className="text-muted-foreground">Withdraw ask?</span>
+      <button
+        type="button"
+        data-withdraw-confirm=""
+        onClick={() =>
+          withdraw.mutate({ thread: threadId, comment: commentId })
+        }
+        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] font-medium text-destructive underline underline-offset-2"
+      >
+        Withdraw
+      </button>
+      <button
+        type="button"
+        data-withdraw-cancel=""
+        onClick={() => setConfirming(false)}
+        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] text-muted-foreground underline underline-offset-2"
+      >
+        Cancel
+      </button>
+    </span>
   );
 }
 

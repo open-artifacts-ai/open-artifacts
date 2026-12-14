@@ -9,7 +9,11 @@ import type {
 import { type Caller, checkListSpace } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { folderRead, pageFolderRefs } from "../page-reads/index.js";
+import {
+  folderRead,
+  pageFolderRefs,
+  wantsAsksForMe,
+} from "../page-reads/index.js";
 import { list } from "./artifacts.js";
 import { requireDesignEnabled } from "./design-enabled.js";
 import { checkFolderSpace, toFolder } from "./folder-access.js";
@@ -200,7 +204,17 @@ export async function listFolderChildren(
   let pageCursor: string | undefined;
   let room = q.limit;
   const c = q.cursor;
-  if (c === undefined || c.startsWith("f.")) {
+  // #4339 / #4382: when filtering artifacts (asks, format, audience, agent),
+  // list only direct matching pages (no subfolders), so an empty result reads as none.
+  const artifactFiltered =
+    wantsAsksForMe(q) ||
+    q.format !== undefined ||
+    q.audience !== undefined ||
+    q.agent !== undefined;
+  if (artifactFiltered) {
+    if (c !== undefined && c !== PAGES_START && !c.startsWith("f."))
+      pageCursor = c;
+  } else if (c === undefined || c.startsWith("f.")) {
     const w = await childFolders(
       env,
       f.spaceId,

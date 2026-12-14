@@ -14,10 +14,8 @@ async function open(page: Page, width: number, theme: "light" | "dark") {
   await page.emulateMedia({ colorScheme: theme });
   await page.goto(`/a/${ID}?mock=asks&pictured=1`);
   await page.getByRole("button", { name: /asks? for you$/ }).click();
-  // #4019: on desktop wide the toolbar keeps "N asks for you" alongside the open column's chip.
-  await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(
-    width >= 960 ? 2 : 1,
-  );
+  // #4066 Option A: when Comments is open, the single-placement Ask pill hands off to the column header.
+  await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(1);
 }
 
 const cards = (page: Page) =>
