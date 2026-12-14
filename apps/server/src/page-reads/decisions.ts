@@ -9,13 +9,14 @@ import { logInfo, logWarn } from "../log.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import { matchesAsker } from "../services/comment-provenance.js";
-import { keywords } from "../services/user-word-keywords.js";
+import { queryKeywords } from "../services/user-word-keywords.js";
 import type { Word } from "../services/user-word-projection.js";
 import {
   fuseRanks,
   isAllowanceError,
   meaningIds,
   pauseRecall,
+  RECALL_MIN_SCORE,
   RECALL_TOP_K,
   recallBound,
   recallPausedUntil,
@@ -25,25 +26,60 @@ import { pageDb } from "./db.js";
 import { commentsReadableSql } from "./guard.js";
 import { notSealedRaw } from "./sealed.js";
 
-/**
- * The keyword list for a ranked query: entries that match at least one term
- * (the last term also as a prefix), best first by how many terms match, then
- * newest. `score` counts matched terms.
- */
-function keywordScore(query: string, guest: boolean) {
-  const terms = keywords(query).slice(0, 16);
+// Each term gets one vote, including all its inflections and any final
+// prefix. Separate EXISTS probes preserve the (entry_id,guest,term) index.
+function keywordProbes(query: string, guest: boolean) {
+  const terms = queryKeywords(query);
   if (!terms.length) throw new ApiError("bad_request", "q needs a keyword.");
-  return sql.join(
-    terms.map((term, index) => {
-      // Indexed terms contain only letters and numbers, all below U+10FFFF.
-      const match =
-        index === terms.length - 1
-          ? sql`k.term >= ${term} and k.term < ${`${term}\u{10ffff}`}`
-          : sql`k.term=${term}`;
-      return sql`(exists (select 1 from user_words_search k where k.entry_id=w.id and k.guest=${guest ? sql`1` : sql`0`} and ${match}))`;
-    }),
-    sql` + `,
+  const probe = (condition: SQL) =>
+    sql`exists (select 1 from user_words_search k where k.entry_id=w.id and k.guest=${guest ? sql`1` : sql`0`} and ${condition})`;
+  return terms.map(({ forms, prefix }) => {
+    const exact = forms.filter((f) => !prefix || !f.startsWith(prefix)).sort();
+    const checks: SQL[] = [];
+    if (prefix)
+      checks.push(
+        probe(sql`k.term >= ${prefix} and k.term < ${`${prefix}\u{10ffff}`}`),
+      );
+    // One covering-index range per family. Enumerating IN (json_each(...))
+    // re-reads every form per candidate. Folded tokens never contain '|'.
+    if (exact.length)
+      checks.push(
+        probe(
+          exact.length === 1
+            ? sql`k.term = ${exact[0]}`
+            : sql`k.term between ${exact[0]} and ${exact.at(-1)}
+                and instr(${`|${exact.join("|")}|`}, '|' || k.term || '|') > 0`,
+        ),
+      );
+    return sql`(${sql.join(checks, sql` or `)})`;
+  });
+}
+
+// The index stores distinct terms, so BM25 has binary term frequency.
+// Compute document frequencies and average distinct length *after* ACL,
+// guest and request filters. Materialize only keys, length and match bits.
+function keywordRanking(from: SQL, probes: SQL[], guest: boolean) {
+  const length = guest
+    ? sql`json_array_length(w.guest_keywords)`
+    : sql`json_array_length(w.keywords)`;
+  // With one term IDF is constant. Shorter entries win without a window.
+  if (probes.length === 1)
+    return sql`${from} and ${probes[0]} > 0 order by ${length}, ${NEWEST}`;
+  const flags = probes.map((_, n) => sql.raw(`term${n}`));
+  const bits = probes.map((probe, n) => sql`${probe} as ${flags[n]}`);
+  const weights = flags.map(
+    (flag) =>
+      sql`${flag} * ln((count(*) over () + 1.0) / (sum(${flag}) over () + 0.5))`,
   );
+  // Standard k1=1.2, b=0.75. The constant numerator cancels for tf=1.
+  return sql`from (
+    with matches as materialized (
+      select w.id, ${length} as len, ${sql.join(bits, sql`, `)} ${from}
+    )
+    select id, (${sql.join(weights, sql` + `)}) /
+      (1.3 + 0.9 * len / max(1, avg(len) over ())) as score from matches
+  ) ranked cross join user_words w where w.id=ranked.id and ranked.score > 0
+  order by ranked.score desc, ${NEWEST}`;
 }
 
 type Hit = {
@@ -118,13 +154,18 @@ function selectHits(
   { caller, guest, filters }: Scope,
   extra: {
     candidates?: SQL;
+    probes?: SQL[];
     cols?: SQL;
     join?: SQL;
     where?: SQL;
-    order: SQL;
     limit: number;
   },
 ) {
+  const from = sql`from ${extra.candidates ?? sql``}user_words w join artifacts on artifacts.id=w.artifact_id
+    ${extra.join ?? sql``}
+    left join spaces on spaces.id=artifacts.space_id
+    left join shares on shares.artifact_id=artifacts.id and shares.email=${normalizeEmail(caller.user.email)}
+    where ${and(...filters, ...(extra.where ? [extra.where] : []))}`;
   return pageDb(env).all<
     Hit & { vectorId?: string }
   >(sql`select w.kind, w.artifact_id as artifactId,
@@ -132,11 +173,7 @@ function selectHits(
     ${guest ? sql`w.guest_question` : sql`w.question`} as question,
     ${guest ? sql`w.guest_option_label` : sql`w.option_label`} as optionLabel,
     nullif(${guest ? sql`w.guest_text` : sql`w.text`}, '') as text, w.option_id as optionId, w.at, w.asker, w.eligible, w.signoff${extra.cols ?? sql``}
-    from ${extra.candidates ?? sql``}user_words w join artifacts on artifacts.id=w.artifact_id
-    ${extra.join ?? sql``}
-    left join spaces on spaces.id=artifacts.space_id
-    left join shares on shares.artifact_id=artifacts.id and shares.email=${normalizeEmail(caller.user.email)}
-    where ${and(...filters, ...(extra.where ? [extra.where] : []))} order by ${extra.order} limit ${extra.limit}`);
+    ${extra.probes ? keywordRanking(from, extra.probes, guest) : sql`${from} order by ${NEWEST}`} limit ${extra.limit}`);
 }
 const NEWEST = sql`w.at desc,w.artifact_id desc,w.comment_id desc,w.kind desc`;
 
@@ -158,7 +195,6 @@ async function recentKeywordHits(
     );
   }
   const hits = await selectHits(env, scope, {
-    order: NEWEST,
     limit: limit + 1,
   });
   const page = hits.slice(0, limit);
@@ -219,6 +255,7 @@ async function meaningHits(
     scope.caller.kind === "user" ? scope.caller.user.id : "",
     {
       text: i.q,
+      minScore: RECALL_MIN_SCORE,
       artifactId: i.artifactId,
       agent: i.agent,
       guest: scope.guest,
@@ -231,7 +268,6 @@ async function meaningHits(
     cols: sql`, v.vector_id as vectorId`,
     join: sql`join user_word_vectors v on v.artifact_id=w.artifact_id and v.comment_id=w.comment_id and v.user_id=w.user_id and v.kind=w.kind`,
     where: sql`v.rev=${sql.raw(revisionSql("w"))} and v.vector_id in (select value from json_each(${JSON.stringify(ids)}))`,
-    order: NEWEST,
     limit: RECALL_TOP_K,
   });
   const rank = (id: string) => ids.indexOf(id);
@@ -249,7 +285,7 @@ async function rankedHits(
   const offset = rankedOffset(i.cursor);
   const limit = i.limit ?? 25;
   const scope = wordScope(caller, i, opts);
-  const score = keywordScore(i.q, scope.guest);
+  const probes = keywordProbes(i.q, scope.guest);
   // The result limit comes after ranking. Bound the work first, using only
   // the user/date covering index. Carry these IDs into the authorized read
   // so concurrent inserts cannot expand the set between the two statements.
@@ -265,8 +301,8 @@ async function rankedHits(
     );
   const keyword = await selectHits(env, scope, {
     candidates: sql`json_each(${candidates.ids}) ids cross join `,
-    where: sql`w.id=ids.value and (${score}) > 0`,
-    order: sql`(${score}) desc, ${NEWEST}`,
+    where: sql`w.id=ids.value`,
+    probes,
     limit: MAX_RANKED,
   });
   let mode: "hybrid" | "keyword" = "keyword";
@@ -280,6 +316,12 @@ async function rankedHits(
     try {
       meaning = await meaningHits(env, scope, i);
       mode = "hybrid";
+      // Hybrid means the lookup succeeded. Record what actually survived
+      // the cutoff and the D1 recheck, without logging any query or IDs.
+      logInfo("user_words_recall_candidates", {
+        keyword: keyword.length,
+        meaning: meaning.length,
+      });
     } catch (e) {
       if (isAllowanceError(e)) await pauseRecall(env).catch(() => undefined);
       logWarn("user_words_recall_fallback", e, { reason: fallbackReason(e) });
@@ -366,7 +408,6 @@ export async function listDecisionRows(
   const scope = wordScope(caller, input, opts);
   const hits = (await selectHits(env, scope, {
     cols: sql`, w.ask_state as askState, w.ask_was as askWas, w.ask_final as askFinal`,
-    order: NEWEST,
     limit: input.limit,
   })) as (Hit & {
     askState: DecisionRow["askState"];

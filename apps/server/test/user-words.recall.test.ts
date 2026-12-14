@@ -26,6 +26,7 @@ import {
   embedUserWords,
   RECALL_DIMENSIONS,
   RECALL_METADATA_INDEXES,
+  RECALL_MIN_SCORE,
   RECALL_MODEL,
   RECALL_PAUSE_KEY,
   recallMode,
@@ -229,6 +230,32 @@ describe("recall by meaning", () => {
     expect(kw.entries.map((e: { text: string }) => e.text)).toEqual([
       "saffron for the paella",
     ]);
+  });
+
+  it("combines a keyword and a semantic hit, rejecting near misses below the calibrated cutoff", async () => {
+    const id = await pub();
+    const keyword = await say(owner, id, "launch");
+    const related = await say(owner, id, "release");
+    const noise = await say(owner, id, "unrelated");
+    await drain();
+    const hits = [
+      { id: await currentVector(related), score: 0.76 },
+      { id: await currentVector(noise), score: 0.7544 },
+    ];
+    expect(RECALL_MIN_SCORE).toBe(0.76);
+    const vectors = {
+      ...index,
+      query: async () => ({ matches: hits, count: hits.length }),
+    };
+    const c = await client(owner, withRecall(E, ai, vectors));
+    const r = await find(c, { artifactId: id, q: "launch" });
+    expect(r.entries.map((e) => e.commentId).sort()).toEqual(
+      [keyword, related].sort(),
+    );
+    hits.shift();
+    expect((await find(c, { artifactId: id, q: "narwhal" })).entries).toEqual(
+      [],
+    );
   });
 
   it("2: another user's words never come back, even when the index ignores its filter", async () => {
@@ -480,7 +507,7 @@ describe("recall by meaning", () => {
     const id = await pub();
     await env.DB.prepare(
       `insert into user_words(artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,keywords,guest_keywords,eligible,asker)
-       values(?,?,?,?,?,?,?,?,?,?,'[]','[]',0,null)`,
+       values(?,?,?,?,?,?,?,?,?,?,'["privatehandle","patching"]','["agent","patching"]',0,null)`,
     )
       .bind(
         id,
@@ -495,6 +522,16 @@ describe("recall by meaning", () => {
         "ask agent about patching",
       )
       .run();
+    const guest = {
+      kind: "user" as const,
+      user: { ...owner.member, role: "guest" as const },
+    };
+    const guestSearch = (q: string) =>
+      listUserDecisions(E, guest, null, { artifactId: id, q });
+    expect((await guestSearch("privatehandle absent")).entries).toEqual([]);
+    expect((await guestSearch("agent absent")).entries[0]?.text).toBe(
+      "ask agent about patching",
+    );
     const before = ai.documents().length;
     await drain();
     const sent = ai.documents().slice(before).join("\n");
@@ -550,6 +587,61 @@ describe("keyword fallback", () => {
       q: "what did we decide about bandaids",
     });
     expect(nat.entries.map((e) => e.commentId)).toEqual([one, both]);
+  });
+
+  it("ranks rare evidence ahead of repeated question words, folds inflections and keeps literals", async () => {
+    const id = await pub();
+    const flight = await say(owner, id, "TestFlight beta distribution");
+    const pin = await say(owner, id, "Keep the pinned header");
+    const flags = await say(owner, id, "Experimental features");
+    const lit = await say(owner, id, "IT");
+    await say(owner, id, "build");
+    for (let n = 0; n < 6; n++) {
+      await say(
+        owner,
+        id,
+        `What goes into the first build? Who should be able to switch on the build? ${n}`,
+      );
+    }
+    const c = await client(owner, E);
+    const top = async (q: string) =>
+      (await find(c, { artifactId: id, q })).entries[0]?.commentId;
+    expect(await top("What goes into the first TestFlight build?")).toBe(
+      flight,
+    );
+    expect(
+      await top("Who should be able to switch on experimental features?"),
+    ).toBe(flags);
+    // A one-word document wins length and recency, but loses on IDF.
+    expect(await top("build TestFlight")).toBe(flight);
+    expect(await top("pin toolbar")).toBe(pin);
+    expect(await top("IT")).toBe(lit);
+    expect(await top("What should we do about narwhals?")).toBeUndefined();
+    await say(owner, id, "pin");
+    expect(
+      (await find(c, { artifactId: id, q: "pinned" })).entries.map(
+        (e) => e.text,
+      ),
+    ).toContain("pin");
+  });
+
+  it("excludes revoked rows from document frequency as well as results", async () => {
+    const visible = await pub();
+    const revoked = await pub();
+    for (const id of [visible, revoked]) {
+      await putShare(E, owner.member, id, {
+        email: reader.email,
+        role: "commenter",
+      });
+    }
+    await say(reader, visible, "alpha");
+    const newer = await say(reader, visible, "beta");
+    await say(reader, revoked, "beta");
+    await deleteShare(E, owner.member, revoked, reader.email);
+    const c = await client(reader, E);
+    const r = await find(c, { q: "alpha beta" });
+    expect(r.entries.map((e) => e.text)).toEqual(["beta", "alpha"]);
+    expect(r.entries[0]?.commentId).toBe(newer);
   });
 
   it("10: an AI error falls back to keywords; a quota error pauses until 00:00 UTC", async () => {
@@ -1267,6 +1359,18 @@ describe("fuseRanks", () => {
         [c, a],
       ]).map((x) => x.commentId),
     ).toEqual(["a", "c", "b"]);
+  });
+  it("keeps a top hit above two weak ranks", () => {
+    const top = h("top", "2026-01-02");
+    const tail = h("tail", "2026-01-03");
+    const fillers = (key: string) =>
+      Array.from({ length: 20 }, (_, i) => h(key + i, "2026-01-01"));
+    expect(
+      fuseRanks([
+        [top, ...fillers("k"), tail],
+        [...fillers("v"), tail],
+      ])[0],
+    ).toBe(top);
   });
   it("breaks ties newest first, then by key", () => {
     const old = h("x", "2026-01-01");
