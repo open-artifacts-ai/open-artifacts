@@ -55,6 +55,7 @@ import { useCan, useHosted } from "../auth/permissions";
 import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { ForYouBell } from "../foryou/ForYou";
 import { useMuteToggle } from "../foryou/muteToggle";
+import { OpenInApp, useHasHandoff } from "../handoff/Handoff";
 import { toast } from "../layout/toast";
 import { UserAvatar } from "../layout/UserAvatar";
 import { AppLink } from "../library/AppLink";
@@ -159,6 +160,7 @@ export function TopNavV2({
   gone?: boolean;
 }) {
   const phone = usePhone();
+  const handoff = useHasHandoff() && authed;
   const navigate = useNavigate();
   const router = useRouter();
   const del = useDeleteArtifact(artifact.id);
@@ -812,6 +814,7 @@ export function TopNavV2({
 
         <div className="flex shrink-0 items-center gap-[5px]">
           {!phone && live}
+          {handoff && !phone && <OpenInApp title={artifact.title} />}
           {!phone && authed && <ForYouBell className="bell-pill" />}
           {viewer && <UserAvatar {...viewer} />}
         </div>
@@ -887,7 +890,7 @@ export function TopNavV2({
         className="flex flex-col bg-card min-[601px]:hidden"
         data-topnav-mobile=""
       >
-        <div className="mob-row">
+        <div className="mob-row" style={handoff ? { gap: 5 } : undefined}>
           {!outsider && (
             <InboxReturn>
               <button
@@ -943,6 +946,9 @@ export function TopNavV2({
             >
               {(publisher.person.name ?? "?")[0].toUpperCase()}
             </button>
+          )}
+          {phone && handoff && !editingTitle && (
+            <OpenInApp title={artifact.title} />
           )}
           {phone && authed && <ForYouBell className="bell-pill" />}
         </div>

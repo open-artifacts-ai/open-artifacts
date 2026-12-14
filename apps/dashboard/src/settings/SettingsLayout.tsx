@@ -8,6 +8,7 @@ import { useReferralsOn } from "../api/referrals";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { useMachinesAccess } from "../bus/access";
+import { usePreferencesAvailable } from "../handoff/Handoff";
 import { ATTENTION, AttentionDot } from "../layout/AttentionDot";
 import { SyncDot, shownDirectoryMode, syncDot } from "../layout/SyncBanner";
 import { AppLink } from "../library/AppLink";
@@ -49,6 +50,11 @@ const TABS: {
   {
     to: "/settings/profile",
     label: "Profile",
+    roles: ["owner", "admin", "member"],
+  },
+  {
+    to: "/settings/preferences",
+    label: "Preferences",
     roles: ["owner", "admin", "member"],
   },
   {
@@ -144,6 +150,7 @@ export function SettingsLayout() {
   // #3933 PR 2: the consolidated Agents view folds Settings › Agents into the
   // top-level Agents page, so its Settings tab goes away when the flag is on.
   const agentsConsolidated = useFlag("agents.consolidated_view");
+  const preferences = usePreferencesAvailable();
   const labs = useFlag(LABS_EARLY_ACCESS_FLAG);
   // cloud#862 Slice 3 (Design of Record zM5vcdAGCiDCTQP8): the owner's tab.
   const invites = useReferralsOn();
@@ -167,6 +174,7 @@ export function SettingsLayout() {
           (t) =>
             role &&
             t.roles.includes(role) &&
+            (t.to !== "/settings/preferences" || preferences) &&
             // #2009: no tab while directory sync is off (Solo, or Team that never synced).
             (!t.directory || (directory && shownDirectoryMode(me) !== "off")) &&
             // A hosted install with no billing answer still shows the tab: Plan says paid plans open soon (#2326).
