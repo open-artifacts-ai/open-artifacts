@@ -111,4 +111,10 @@ export interface QuickOpenItem {
   readonly badge?: string;
 }
 
-export type SignInMode = "input" | "waiting" | "error" | "cancelled";
+export type SignInMode =
+  | "opening"
+  | "expired"
+  | "input"
+  | "waiting"
+  | "error"
+  | "cancelled";

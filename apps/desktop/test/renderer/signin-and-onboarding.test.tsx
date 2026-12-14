@@ -4,8 +4,8 @@ import { OnboardingConnectView } from "../../src/renderer/components/OnboardingC
 import { SignInView } from "../../src/renderer/components/SignInView.tsx";
 import type { ConnectorItemState } from "../../src/renderer/types.ts";
 
-describe("SignInView (Companion DoR v11 #1 — Multi-Tenant Workspace Address)", () => {
-  it("resolves hosted slugs and custom domains live, submits on click and Enter, and renders Sign up footer", () => {
+describe("SignInView (first run v1)", () => {
+  it("resolves hosted slugs and custom domains live, submits on click and Enter, and returns to welcome", () => {
     const onStartSignIn = vi.fn();
     const onReopenBrowser = vi.fn();
     const onCancelSignIn = vi.fn();
@@ -21,32 +21,27 @@ describe("SignInView (Companion DoR v11 #1 — Multi-Tenant Workspace Address)",
       />,
     );
 
-    expect(screen.getByText("Sign in to Open Artifacts")).toBeInTheDocument();
-    expect(screen.getByText("Name or domain")).toBeVisible();
-    expect(screen.getByText(/continue in your browser/)).toBeInTheDocument();
-    const input = screen.getByLabelText(/Workspace address/i);
+    expect(screen.getByText("Welcome to Open Artifacts")).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(screen.getByText("Create workspace"));
+    expect(onStartSignIn).toHaveBeenCalledWith(
+      "https://signup.open-artifacts.app",
+    );
+    fireEvent.click(screen.getByText("Sign in"));
+    expect(screen.getByText("Sign in to your workspace")).toBeVisible();
+    const input = screen.getByLabelText(/Workspace name or website/i);
     const submitBtn = screen.getByRole("button", {
       name: "Continue in browser",
     });
 
     // Empty state disables submit and shows neutral helper text.
     expect(submitBtn).toBeDisabled();
-    expect(screen.getByText(/Type a hosted slug like/)).toBeInTheDocument();
-
-    // Sign up footer link points to signup.open-artifacts.app.
-    const signupLink = screen.getByRole("link", { name: "Sign up" });
-    expect(signupLink).toHaveAttribute(
-      "href",
-      "https://signup.open-artifacts.app",
-    );
-    expect(signupLink).toHaveAttribute("target", "_blank");
-
-    // Hosted slug resolves live to https://acme.open-artifacts.app + Hosted workspace badge.
+    expect(screen.getByText(/For example, acme/)).toBeVisible();
     fireEvent.change(input, { target: { value: "acme" } });
     expect(
-      screen.getByText("https://acme.open-artifacts.app"),
+      screen.getByText("You’ll sign in at acme.open-artifacts.app."),
     ).toBeInTheDocument();
-    expect(screen.getByText("Hosted workspace")).toBeInTheDocument();
+
     expect(submitBtn).toBeEnabled();
     fireEvent.click(submitBtn);
     expect(onStartSignIn).toHaveBeenCalledWith(
@@ -56,9 +51,9 @@ describe("SignInView (Companion DoR v11 #1 — Multi-Tenant Workspace Address)",
     // Custom domain resolves live and submits via Enter / form submit.
     fireEvent.change(input, { target: { value: "artifacts.example.com" } });
     expect(
-      screen.getByText("https://artifacts.example.com"),
+      screen.getByText("You’ll sign in at artifacts.example.com."),
     ).toBeInTheDocument();
-    expect(screen.getByText("Custom domain")).toBeInTheDocument();
+
     fireEvent.submit(input.closest("form") as HTMLFormElement);
     expect(onStartSignIn).toHaveBeenLastCalledWith(
       "https://artifacts.example.com",
@@ -70,12 +65,41 @@ describe("SignInView (Companion DoR v11 #1 — Multi-Tenant Workspace Address)",
     });
     expect(input).toHaveAttribute("aria-invalid", "true");
     expect(
-      screen.getByText("Workspace address must use HTTPS."),
+      screen.getByText(
+        "Use a workspace name or website, such as acme or docs.acme.com.",
+      ),
     ).toBeInTheDocument();
     expect(submitBtn).toBeDisabled();
+    fireEvent.click(screen.getByText("Create workspace"));
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 
-  it("renders neutral Browser Handoff on both platforms with host chip, Unreachable Error, Cancelled banner, and Windows caption controls", () => {
+  it("reopens signup, cancels with Escape and recovers from an expired link", () => {
+    const props = {
+      os: "mac",
+      theme: "dark",
+      waitingOrigin: "https://signup.open-artifacts.app",
+      onReopenBrowser: vi.fn(),
+      onCancelSignIn: vi.fn(),
+      onStartSignIn: vi.fn(),
+      onModeChange: vi.fn(),
+    } as const;
+    const { rerender } = render(<SignInView {...props} mode="waiting" />);
+    fireEvent.click(screen.getByText("Reopen browser"));
+    expect(props.onReopenBrowser).toHaveBeenCalledWith(props.waitingOrigin);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(props.onCancelSignIn).toHaveBeenCalledOnce();
+    rerender(<SignInView {...props} mode="expired" />);
+    expect(screen.getByText("This link has expired")).toBeVisible();
+    fireEvent.click(screen.getByText("Sign in again"));
+    expect(props.onModeChange).toHaveBeenCalledWith("input");
+    rerender(<SignInView {...props} mode="input" />);
+    expect(screen.getByRole("textbox")).toHaveFocus();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByText("Welcome to Open Artifacts")).toBeVisible();
+  });
+
+  it("renders neutral Browser Handoff on both platforms with destination, Unreachable Error, Cancelled, and Windows caption controls", () => {
     const onStartSignIn = vi.fn();
     const onReopenBrowser = vi.fn();
     const onCancelSignIn = vi.fn();
@@ -95,11 +119,9 @@ describe("SignInView (Companion DoR v11 #1 — Multi-Tenant Workspace Address)",
       />,
     );
 
+    expect(screen.getByText("Finish signing in")).toBeInTheDocument();
     expect(
-      screen.getByText("Waiting for sign-in in your browser..."),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("https://acme.open-artifacts.app"),
+      screen.getByText(/Sign in to acme.open-artifacts.app/),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("link", { name: "Sign up" }),
@@ -124,11 +146,9 @@ describe("SignInView (Companion DoR v11 #1 — Multi-Tenant Workspace Address)",
         onCancelSignIn={onCancelSignIn}
       />,
     );
+    expect(screen.getByText("Finish signing in")).toBeInTheDocument();
     expect(
-      screen.getByText("Waiting for sign-in in your browser..."),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("https://artifacts.example.com"),
+      screen.getByText(/Sign in to artifacts.example.com/),
     ).toBeInTheDocument();
 
     // Unreachable Error state hides resolve row, marks input invalid, shows error banner + Try again CTA.
@@ -146,21 +166,19 @@ describe("SignInView (Companion DoR v11 #1 — Multi-Tenant Workspace Address)",
         onCancelSignIn={onCancelSignIn}
       />,
     );
-    const errInput = screen.getByLabelText(/Workspace address/i);
+    const errInput = screen.getByLabelText(/Workspace name or website/i);
     expect(errInput).toHaveAttribute("aria-invalid", "true");
     expect(
-      screen.getByText(/Could not reach an Open Artifacts workspace at/),
+      screen.getByText(/We couldn’t reach this workspace/),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Try again in browser" }),
-    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
 
     // Typing clears error mode immediately.
     fireEvent.change(errInput, { target: { value: "acme" } });
     expect(onModeChange).toHaveBeenCalledWith("input");
     expect(onClearError).toHaveBeenCalledTimes(1);
 
-    // Cancelled state shows info status banner + Continue in browser.
+    // Cancellation keeps a retry path.
     rerender(
       <SignInView
         os="mac"
@@ -174,12 +192,8 @@ describe("SignInView (Companion DoR v11 #1 — Multi-Tenant Workspace Address)",
         onCancelSignIn={onCancelSignIn}
       />,
     );
-    expect(screen.getByRole("status")).toHaveTextContent(
-      /Browser sign-in was cancelled or timed out/,
-    );
-    expect(
-      screen.getByRole("button", { name: "Continue in browser" }),
-    ).toBeEnabled();
+    expect(screen.getByText("Sign-in cancelled")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
 
     // Windows caption controls wire handlers when provided and disable cleanly when omitted.
     const onMin = vi.fn();

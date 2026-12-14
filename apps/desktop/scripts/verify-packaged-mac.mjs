@@ -237,6 +237,13 @@ try {
   // 3. Exercise the packaged bridge, real loopback, async safeStorage and
   // Chromium cookie jar. Only the external browser and HTTPS server are fixtures.
   const origin = "https://workspace.example.com";
+  await chromeWin
+    .getByRole("heading", { name: "Welcome to Open Artifacts", exact: true })
+    .waitFor();
+  await expect(
+    chromeWin.getByRole("button", { name: "Create workspace", exact: true }),
+  ).toBeVisible();
+  await chromeWin.getByRole("button", { name: "Sign in", exact: true }).click();
   await chromeWin.locator("#oa-workspace-address-input").waitFor();
   await app.evaluate(({ session, shell }, origin) => {
     const server = session.fromPartition("persist:oa-servers");
