@@ -1,4 +1,4 @@
-import { type Env, LOGICAL_NAME } from "../env.js";
+import { type Env, LOGICAL_NAME, WORKSPACE_NAME_KEY } from "../env.js";
 import app, * as single from "../index.js";
 import { type SharedEnv, type TenantConfig, withTenantEnv } from "./env.js";
 import { validInstall } from "./namespace.js";
@@ -28,7 +28,7 @@ function tenantEnv(
   ctx: DurableObjectState,
   base: SharedEnv,
 ): [DurableObjectState, Env] {
-  const stored = ctx.storage.kv.get<string>("workspace:name");
+  const stored = ctx.storage.kv.get<string>(WORKSPACE_NAME_KEY);
   const name = ctx.id.name ?? stored;
   if (!name || (stored && stored !== name))
     throw new Error("Missing workspace identity");
@@ -36,7 +36,7 @@ function tenantEnv(
   const installId = name.slice(0, split);
   if (split < 0 || !validInstall(installId))
     throw new Error("Invalid workspace identity");
-  if (!stored) ctx.storage.kv.put("workspace:name", name);
+  if (!stored) ctx.storage.kv.put(WORKSPACE_NAME_KEY, name);
   const env = { [LOGICAL_NAME]: name.slice(split + 1) } as Env & {
     [LOGICAL_NAME]: string;
   };

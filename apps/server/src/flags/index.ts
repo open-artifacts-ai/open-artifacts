@@ -56,7 +56,7 @@ const TTL_MS = 30_000;
 const PRIMARY = "https://primary.quonfig.com";
 const SECONDARY = "https://secondary.quonfig.com";
 const FETCH_TIMEOUT_MS = 3_000;
-const MAX_MEMORY_ENTRIES = 16;
+const MAX_MEMORY_ENTRIES = 64;
 
 type MemoryEntry = { snapshot: FlagSnapshot; at: number };
 // Keyed by the SDK-key+environment digest so different keys/envs never collide.

@@ -1,5 +1,6 @@
 import {
   applyD1Migrations,
+  evictDurableObject,
   runInDurableObject,
   waitOnExecutionContext,
 } from "cloudflare:test";
@@ -525,4 +526,47 @@ it("rolls a failed migration back and only appends missing migrations", async ()
       steps.length,
     );
   });
+});
+
+it("keeps the hub's wake identity through a wipe and erases its member state", async () => {
+  const hubs = [A, B].map((config) => {
+    const hub = make(config).BUS_HUB?.getByName("bus:u");
+    if (!hub) throw new Error("missing bus");
+    return hub;
+  });
+  const [a, b] = hubs;
+  await Promise.all(hubs.map((hub) => hub.setClearedRolesAcknowledged(true)));
+  await runInDurableObject(a, (_obj, ctx) => {
+    ctx.storage.kv.put("erase-me", "member data");
+  });
+  await a.wipe();
+  await a.wipe();
+  await runInDurableObject(a, (_obj, ctx) => {
+    expect(ctx.storage.kv.get("workspace:name")).toBe(`${A.installId}:bus:u`);
+    expect(ctx.storage.kv.get("erase-me")).toBeUndefined();
+  });
+  await evictDurableObject(a);
+  // Wake through the physical ID without a name, as on a hibernation wake.
+  const ns = base.BUS_HUB;
+  if (!ns) throw new Error("missing bus");
+  const unnamed = ns.idFromString(a.id.toString());
+  expect(unnamed.name).toBeUndefined();
+  expect(await ns.get(unnamed).clearedRolesAcknowledged()).toBe(false);
+  expect(await b.clearedRolesAcknowledged()).toBe(true);
+});
+
+it("omits unset optional variables and compares hosts like the router", () => {
+  const vars = {
+    ...A.vars,
+    QUONFIG_ENV: undefined,
+    APP_HOST: ` ${A.vars.APP_HOST.toUpperCase()}.:443 `,
+  };
+  const env = withTenantEnv(base, { ...A, vars });
+  expect(env).not.toHaveProperty("QUONFIG_ENV");
+  expect(env).toBe(withTenantEnv(base, A));
+  for (const CONTENT_HOST of [A.vars.APP_HOST, " .:443 "]) {
+    expect(() =>
+      withTenantEnv(base, { ...A, vars: { ...vars, CONTENT_HOST } }),
+    ).toThrow("Invalid workspace configuration");
+  }
 });

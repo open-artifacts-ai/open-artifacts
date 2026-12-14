@@ -413,6 +413,7 @@ export interface Env {
 }
 
 // Present only on the private env of a workspace-prefixed Durable Object.
+export const WORKSPACE_NAME_KEY = "workspace:name";
 export const LOGICAL_NAME = Symbol("logical DO name");
 export function objectName(
   ctx: DurableObjectState,

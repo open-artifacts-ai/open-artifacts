@@ -1,3 +1,4 @@
+import { normalizeHost } from "@oa/shared";
 import { isolateRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
 import { INSTALL_SCOPE } from "../install-cache.js";
@@ -51,27 +52,32 @@ const MAX_WORKSPACES = 64;
 
 export function withTenantEnv(
   base: SharedEnv,
-  { installId, vars }: TenantConfig,
+  { installId, vars: input }: TenantConfig,
 ): Env {
+  // Dispatch may leave optional variables explicitly undefined. Omit them
+  // from both the runtime env and the cache key.
+  const vars = Object.fromEntries(
+    Object.entries(input ?? {}).filter(([, value]) => value !== undefined),
+  ) as TenantConfig["vars"];
+  if (
+    Object.entries(vars).some(
+      ([key, v]) => !/^[_A-Z0-9]+$/.test(key) || typeof v !== "string",
+    )
+  )
+    throw new Error("Invalid workspace variable");
+  vars.APP_HOST = normalizeHost(vars.APP_HOST ?? "");
+  vars.CONTENT_HOST = normalizeHost(vars.CONTENT_HOST ?? "");
   if (
     !validInstall(installId) ||
-    !vars?.APP_HOST?.trim() ||
-    !vars.CONTENT_HOST?.trim() ||
+    !vars.APP_HOST ||
+    !vars.CONTENT_HOST ||
     vars.APP_HOST === vars.CONTENT_HOST ||
     !vars.SESSION_SECRET ||
     !vars.CONTENT_SIGNING_KEY ||
     !vars.OWNER_EMAIL
   )
     throw new Error("Invalid workspace configuration");
-  // Only dispatch-supplied scalar variables. Never inherit another install's
-  // secrets, OAuth KV, account-wide usage credentials or invocation gates.
   const entries = Object.entries(vars);
-  if (
-    entries.some(
-      ([key, v]) => !/^[_A-Z0-9]+$/.test(key) || typeof v !== "string",
-    )
-  )
-    throw new Error("Invalid workspace variable");
   const key = JSON.stringify(
     entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   );

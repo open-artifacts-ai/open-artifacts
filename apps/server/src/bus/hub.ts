@@ -83,7 +83,12 @@ import {
   capOfCaller,
 } from "../auth/authz.js";
 import { can } from "../auth/policy.js";
-import { type Env, objectName } from "../env.js";
+import {
+  type Env,
+  LOGICAL_NAME,
+  objectName,
+  WORKSPACE_NAME_KEY,
+} from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
@@ -7806,7 +7811,15 @@ export class BusHub extends DurableObject<Env> {
       closeSocket(ws, LIMITS.revokeCloseCode, "erased");
     }
     await this.ctx.storage.deleteAlarm();
+    // The hub is reused after erasure. A hibernation wake may lack id.name,
+    // so preserve only the shared Worker's routing identity.
+    const workspace =
+      LOGICAL_NAME in this.env
+        ? this.ctx.storage.kv.get<string>(WORKSPACE_NAME_KEY)
+        : undefined;
     await this.ctx.storage.deleteAll();
+    if (workspace !== undefined)
+      this.ctx.storage.kv.put(WORKSPACE_NAME_KEY, workspace);
     this.#held.clear();
     this.#heldBytes = 0;
     this.#armWant = null;
