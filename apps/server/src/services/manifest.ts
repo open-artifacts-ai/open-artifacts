@@ -72,9 +72,9 @@ export type Plan = {
   format: Format;
   language: string | null;
   /**
-   * No `format` and the entry's name implies none: the bytes decide. Text is
-   * `code` (language "text"); anything else is unsupported_format. An
-   * uploaded entry is checked in materialize.
+   * Neither the caller nor the entry name specifies a format. Text defaults
+   * to code until an existing artifact can supply its text format. Other
+   * bytes are unsupported_format, including uploads checked in materialize.
    */
   byBytes?: true;
 };
@@ -338,6 +338,7 @@ function planInlineFiles(
       entry,
       format,
       language,
+      ...(byBytes ? { byBytes: true as const } : {}),
     };
   }
 
