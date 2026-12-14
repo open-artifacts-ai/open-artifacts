@@ -9,10 +9,14 @@ import {
 } from "@oa/provisioning-contract/members";
 import { newId } from "@oa/shared";
 import { beforeEach, describe, expect, it } from "vitest";
-import { withRetries } from "../src/db/retry.js";
-import { maintenanceBudget, withMaintenanceBudget, maintenanceUnit } from "../src/services/maintenance-budget.js";
 import { withBrokerProps } from "../src/auth/broker-transport.js";
+import { withRetries } from "../src/db/retry.js";
 import type { Env } from "../src/env.js";
+import {
+  maintenanceBudget,
+  maintenanceUnit,
+  withMaintenanceBudget,
+} from "../src/services/maintenance-budget.js";
 import {
   drainMemberDelta,
   FULL_LEASE_MS,
@@ -610,11 +614,18 @@ describe("fixed original-invocation membership maintenance", () => {
     const g = fakeGate(() => undefined);
     const budget = maintenanceBudget(E.DB, 47);
     const e = withRetries({ ...E, DB: budget.DB });
-    await withGate(g.gate, () => withMaintenanceBudget(budget, () =>
-      maintenanceUnit(e, 40, (owned) => memberIndexTick(owned, () => Date.now(), true))));
+    await withGate(g.gate, () =>
+      withMaintenanceBudget(budget, () =>
+        maintenanceUnit(e, 40, (owned) =>
+          memberIndexTick(owned, () => Date.now(), true),
+        ),
+      ),
+    );
     expect(g.calls).toHaveLength(1);
     expect(g.calls[0]?.mode).toBe("delta");
-    expect((g.calls[0]?.upserts.length ?? 0) + (g.calls[0]?.removes.length ?? 0)).toBe(1);
+    expect(
+      (g.calls[0]?.upserts.length ?? 0) + (g.calls[0]?.removes.length ?? 0),
+    ).toBe(1);
     expect((await outbox()).length).toBe(1);
     expect(budget.census.statements).toBeLessThanOrEqual(40);
     expect(budget.census.rejected).toBe(0);

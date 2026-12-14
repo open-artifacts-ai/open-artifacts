@@ -43,7 +43,6 @@ import {
   sendSetupReminders,
 } from "../services/setup-reminder.js";
 import { embedUserWords } from "../services/user-word-recall.js";
-import { embedMemoryPages, reconcileUserWords } from "./memory-recall.js";
 import { purgeFolders } from "./folders-lifecycle.js";
 import { reconcileHeld } from "./held-recovery.js";
 import { sweepSupersededInlineEditKeys } from "./inline-edit.js";
@@ -51,6 +50,7 @@ import {
   sweepPendingPictures as sweepPictures,
   sweepExpiredUploads as sweepUploads,
 } from "./maintenance-storage.js";
+import { embedMemoryPages, reconcileUserWords } from "./memory-recall.js";
 
 type SimpleJob =
   | "uploads"
@@ -244,12 +244,16 @@ export async function runMaintenance(
       withReadBudget(async () => {
         switch (request.job) {
           case "recall-reconcile": {
-            const out = await maintenanceUnit(env, 32, (e) => reconcileUserWords(e, request.at));
+            const out = await maintenanceUnit(env, 32, (e) =>
+              reconcileUserWords(e, request.at),
+            );
             unfinished = !out.admitted;
             return 0;
           }
           case "memory-embed": {
-            const out = await maintenanceUnit(env, 24, (e) => embedMemoryPages(e, request.at));
+            const out = await maintenanceUnit(env, 24, (e) =>
+              embedMemoryPages(e, request.at),
+            );
             unfinished = !out.admitted;
             return 0;
           }

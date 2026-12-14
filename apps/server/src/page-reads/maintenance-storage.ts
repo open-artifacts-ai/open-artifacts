@@ -1,9 +1,8 @@
 import { COMMENT_PICTURE_PENDING_TTL_MS, LIMITS } from "@oa/shared";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
-import { purgeUploadChunks } from "./upload-chunks.js";
 import { maintenanceUnit } from "../services/maintenance-budget.js";
-
+import { purgeUploadChunks } from "./upload-chunks.js";
 
 const SWEEP_BATCH = 500;
 
@@ -16,7 +15,9 @@ export async function sweepExpiredUploads(
   env: Env,
   now: number,
 ): Promise<number> {
-  const result = await maintenanceUnit(env, 10, (e) => sweepUploadsUnit(e, now));
+  const result = await maintenanceUnit(env, 10, (e) =>
+    sweepUploadsUnit(e, now),
+  );
   return result.admitted ? result.value : 0;
 }
 
@@ -30,7 +31,10 @@ async function sweepUploadsUnit(env: Env, now: number): Promise<number> {
     .bind(cutoff, SWEEP_BATCH)
     .all<{ id: string; r2_key: string }>();
   if (results.length) {
-    await purgeUploadChunks(env, results.map((r) => r.id));
+    await purgeUploadChunks(
+      env,
+      results.map((r) => r.id),
+    );
     await env.FILES.delete(results.map((r) => r.r2_key));
     await db
       .prepare(
@@ -61,10 +65,7 @@ export async function sweepPendingPictures(
   return result.admitted ? result.value : 0;
 }
 
-async function sweepPicturesUnit(
-  env: Env,
-  now: number,
-): Promise<number> {
+async function sweepPicturesUnit(env: Env, now: number): Promise<number> {
   const { results } = await stmt(
     env.DB,
     `select id, r2_key from comment_pictures

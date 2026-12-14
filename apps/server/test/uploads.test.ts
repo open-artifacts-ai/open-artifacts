@@ -393,11 +393,19 @@ describe("sweepUploads", () => {
     await env.FILES.put(chunkKey, "s");
     await env.DB.prepare(
       "insert into upload_chunks(upload_id, idx, r2_key, size, created_at) values (?,0,?,1,0)",
-    ).bind(stale.uploadId, chunkKey).run();
+    )
+      .bind(stale.uploadId, chunkKey)
+      .run();
     const n = await sweepUploads(env, Date.now());
     expect(n).toBeGreaterThanOrEqual(1);
     expect(await env.FILES.head(chunkKey)).toBeNull();
-    expect(await env.DB.prepare("select count(*) n from upload_chunks where upload_id=?").bind(stale.uploadId).first<number>("n")).toBe(0);
+    expect(
+      await env.DB.prepare(
+        "select count(*) n from upload_chunks where upload_id=?",
+      )
+        .bind(stale.uploadId)
+        .first<number>("n"),
+    ).toBe(0);
     expect(await upload(stale.uploadId)).toBeNull();
     expect(await env.FILES.head(staleKey)).toBeNull();
     expect(

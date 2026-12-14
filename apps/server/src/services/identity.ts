@@ -703,10 +703,12 @@ export async function resetIdentity(
     ).bind(userId, Date.now(), owner, provider, ...proofArgs),
     // Main gateway grants are separate D1 authority. Close known and unseen
     // grants under the same exact pre-reset actor/link/epoch predicate.
-    stmt(env.DB,
+    stmt(
+      env.DB,
       `update gateway_grants set revoked_at=?2 where user_id=?1 and revoked_at is null and ${preResettable}`,
     ).bind(userId, Date.now(), owner, provider, ...proofArgs),
-    stmt(env.DB,
+    stmt(
+      env.DB,
       `insert into settings(key,value) select 'gateway_revoked:'||?1,cast(?2 as text)
        where ${preResettable}
        on conflict(key) do update set value=cast(max(cast(settings.value as integer),cast(excluded.value as integer)) as text)`,

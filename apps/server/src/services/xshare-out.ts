@@ -79,7 +79,8 @@ async function send(env: Env, r: Outbound) {
 /** Neutral resubmission. Never expose a downstream receipt or retry count.
  * Claim a short lease first, and never overwrite a concurrent revision. */
 export async function drainSharing(env: Env, limit = 20) {
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) throw new RangeError("invalid sharing frame limit");
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20)
+    throw new RangeError("invalid sharing frame limit");
   if (!sharingGate()) return;
   try {
     if (!(await sharingEnabled(env))) return;

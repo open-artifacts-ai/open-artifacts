@@ -781,11 +781,26 @@ describe("resetIdentity", () => {
     const links = async (provider: string) =>
       count("identities where user_id = ? and provider = ?", uid, provider);
     const gatewayGrant = newId();
-    await env.DB.prepare("insert into gateway_grants(grant_id,user_id,first_seen_at,last_seen_at) values (?,?,1,1)")
-      .bind(gatewayGrant, uid).run();
+    await env.DB.prepare(
+      "insert into gateway_grants(grant_id,user_id,first_seen_at,last_seen_at) values (?,?,1,1)",
+    )
+      .bind(gatewayGrant, uid)
+      .run();
     await resetIdentity(env, admin, uid, undefined, "github");
-    expect((await env.DB.prepare("select revoked_at from gateway_grants where grant_id=?").bind(gatewayGrant).first<{ revoked_at: number | null }>())?.revoked_at).toEqual(expect.any(Number));
-    expect(await env.DB.prepare("select value from settings where key=?").bind("gateway_revoked:"+uid).first<string>("value")).not.toBeNull();
+    expect(
+      (
+        await env.DB.prepare(
+          "select revoked_at from gateway_grants where grant_id=?",
+        )
+          .bind(gatewayGrant)
+          .first<{ revoked_at: number | null }>()
+      )?.revoked_at,
+    ).toEqual(expect.any(Number));
+    expect(
+      await env.DB.prepare("select value from settings where key=?")
+        .bind("gateway_revoked:" + uid)
+        .first<string>("value"),
+    ).not.toBeNull();
     expect(await links("github")).toBe(0);
     expect(await links("google")).toBe(1);
     expect(await subjectOf(uid)).toBe(`RG-${email}`);

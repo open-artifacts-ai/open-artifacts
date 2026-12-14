@@ -218,10 +218,15 @@ const DELETE_OUTBOX =
   "delete from member_index_outbox where email = ?1 and id <= ?2";
 
 /** One delta batch. Returns false when the outbox was empty or the send failed. */
-async function deltaBatch(env: Env, now: number, limit = MEMBER_SYNC_MAX_ENTRIES): Promise<boolean> {
+async function deltaBatch(
+  env: Env,
+  now: number,
+  limit = MEMBER_SYNC_MAX_ENTRIES,
+): Promise<boolean> {
   const key = env.MEMBER_HASH_KEY?.trim() ?? "";
   const queued =
-    (await stmt(env.DB, NEXT_OUTBOX).bind(limit).all<OutboxEmail>()).results ?? [];
+    (await stmt(env.DB, NEXT_OUTBOX).bind(limit).all<OutboxEmail>()).results ??
+    [];
   if (queued.length === 0) return false;
   const upserts = new Map<string, MemberSyncUpsert>();
   const removes = new Set<string>();
@@ -464,7 +469,12 @@ export async function memberIndexTick(
       full = { ...full, lease_until: now() + FULL_LEASE_MS };
       await writeSetting(env, MEMBER_FULL_KEY, JSON.stringify(full));
     }
-    await fullSync(env, now, full, fixedMaintenance ? 1 : MAX_FULL_PAGES_PER_TICK);
+    await fullSync(
+      env,
+      now,
+      full,
+      fixedMaintenance ? 1 : MAX_FULL_PAGES_PER_TICK,
+    );
   } catch (e) {
     logWarn("member_index_failed", e);
   }

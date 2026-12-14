@@ -30,8 +30,8 @@ import {
   maintenanceUnit,
   withMaintenanceBudget,
 } from "./services/maintenance-budget.js";
-import { clearSuspended, markSuspended } from "./services/suspend.js";
 import { memberIndexTick } from "./services/member-index.js";
+import { clearSuspended, markSuspended } from "./services/suspend.js";
 import { drainSharing } from "./services/xshare-out.js";
 
 /**
@@ -380,12 +380,18 @@ async function run(
  * first_comment events (their own marker). Both are one read once finished
  * (and the second nothing unless analytics is on). Never rejects.
  */
-function tickRecall(env: Env, ctx: ExecutionContext, frame: ScheduledFrame, at: number): void {
+function tickRecall(
+  env: Env,
+  ctx: ExecutionContext,
+  frame: ScheduledFrame,
+  at: number,
+): void {
   const work = (async () => {
     for (const job of ["recall-reconcile", "words", "memory-embed"] as const) {
       const report = await runFixedMaintenanceChild(env, { job, at });
       frame.children.push(report);
-      if (report.errors?.length) throw new AggregateError(report.errors, "recall_maintenance_failed");
+      if (report.errors?.length)
+        throw new AggregateError(report.errors, "recall_maintenance_failed");
     }
   })();
   ctx.waitUntil(work);
