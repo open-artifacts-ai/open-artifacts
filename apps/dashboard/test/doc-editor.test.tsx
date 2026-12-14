@@ -1167,7 +1167,7 @@ describe("DocEditor", () => {
     });
   });
 
-  it("shows the generic delayed-connection status until a real hello, and unmount cancels it", async () => {
+  it("keeps delayed connection and the loading timeout until a real hello, and unmount cancels them", async () => {
     const p = fakeProviders();
     const view = render(<DocEditor {...base} canEdit makeProvider={p.make} />);
     const f = p.made.last;
@@ -1181,16 +1181,24 @@ describe("DocEditor", () => {
     expect(screen.queryByText(CONNECTION_DELAYED)).toBeNull();
     act(() => vi.advanceTimersByTime(1));
     expect(screen.getByRole("status")).toHaveTextContent(CONNECTION_DELAYED);
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Taking longer than usual",
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "This document hasn't finished syncing yet.",
+    );
+    expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
     expect(screen.queryByRole("toolbar")).toBeNull();
     f.refuse = false;
     act(() => f.connect(false));
     await screen.findByRole("toolbar");
     expect(screen.queryByText(CONNECTION_DELAYED)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
     view.unmount();
     act(() => vi.advanceTimersByTime(STALLED_MS * 2));
     expect(f.destroyed).toBe(true);
     expect(screen.queryByText(CONNECTION_DELAYED)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("unmount cancels the pending delayed-connection notice", () => {
