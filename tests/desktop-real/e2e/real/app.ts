@@ -63,6 +63,7 @@ export async function launchDesktop(target: Target): Promise<Desktop> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env))
     if (typeof v === "string") env[k] = v;
+  env.OA_DESKTOP_HEADLESS ??= "1";
   env.OA_DESKTOP_USER_DATA_DIR = userDataDir;
   env.OA_DESKTOP_HOME_URL = target.origin;
   env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";

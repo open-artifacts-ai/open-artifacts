@@ -420,7 +420,9 @@ export const SURFACES: readonly Surface[] = [
       await expect(heading).toHaveAttribute("contenteditable", /.*/, FRAME);
       const token = `inline-${variant.key}-${uniq()}`;
       await heading.click();
-      await view.keyboard.press("End");
+      // In offscreen Electron the click can leave focus on the iframe.
+      // Target the editable heading for the first keystroke.
+      await heading.press("End");
       await view.keyboard.type(` ${token}`);
       await expect(heading).toContainText(token);
       await view.locator("[data-inline-edit-done]").click();
