@@ -331,6 +331,7 @@ const actorOf = (w: CommentWho): StoredActor =>
                         identityId: w.agent.identity.identityId,
                         name: w.agent.identity.name,
                         kind: w.agent.identity.kind,
+                        namespace: w.agent.identity.namespace,
                       },
                     }
                   : {}),

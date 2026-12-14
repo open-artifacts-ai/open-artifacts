@@ -1,6 +1,7 @@
 import {
   type ArtifactSummary,
   AUTH,
+  type Capabilities,
   PdfExportResultSchema,
   R,
   viewerPath,
@@ -12,7 +13,10 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  Button as ShButton,
+  Popover,
+  PopoverClose,
+  PopoverContent,
+  PopoverTrigger,
   Tooltip,
   TooltipContent,
   TooltipProvider,
@@ -21,13 +25,29 @@ import {
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
   ChevronDown,
-  Lock,
+  Clock,
+  Copy,
+  Download,
+  Ellipsis,
+  ExternalLink,
+  FileDown,
+  FolderInput,
+  Info,
+  Link,
+  type LucideIcon,
   Maximize2,
   MessageSquare,
   MessageSquarePlus,
+  Pen,
+  Printer,
+  Signature,
+  Trash2,
+  X,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { Fragment, type ReactNode, useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import { useDeleteArtifact, useVersionInfo } from "../api/queries";
 import { useFlag } from "../api/useFlag";
@@ -36,13 +56,16 @@ import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { ForYouBell } from "../foryou/ForYou";
 import { useMuteToggle } from "../foryou/muteToggle";
 import { toast } from "../layout/toast";
+import { UserAvatar } from "../layout/UserAvatar";
 import { AppLink } from "../library/AppLink";
 import { canMoveArtifactToFolder } from "../library/LibraryItems";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
+import { useAttachments } from "./attachments/useAttachments";
 import { CopyDialog } from "./CopyDialog";
 import { usePhone } from "./comments/surfaces";
 import { PenIcon } from "./InlineEditBanner";
-import { VersionsDot } from "./LiveChip";
+import { ACCESS, Share } from "./panels/Share";
+import "./topNavV2.css";
 import {
   PublisherLine,
   usePictureOnly,
@@ -52,19 +75,29 @@ import { VERSIONS_PANEL_ID } from "./panels/Versions";
 import { fullPath } from "./paths";
 import { publisherFor } from "./publisher";
 import { EditableTitle } from "./TitleBar";
-import { TXT, VisibilityBadge } from "./ui";
+import { VisibilityBadge } from "./ui";
 import { useOfferUndo } from "./useOfferUndo";
-import { versionDate } from "./versionDate";
 
-const B1 = "h-[26px] px-2 text-[length:12px] font-medium";
-const B2 = "h-[30px] px-2.5 text-[length:var(--oa-text-sm)]";
+type Command = {
+  label: string;
+  icon: LucideIcon;
+  disabled?: boolean;
+  danger?: boolean;
+  onSelect: () => void;
+};
 
 export function TopNavV2({
   artifact,
   version,
   explicitVersion,
   authed,
+  shareOpen,
   onShare,
+  usedCaps,
+  viewer,
+  onLatest,
+  onInfo,
+  filesOpen,
   onPrint,
   versionsOpen,
   onVersions,
@@ -96,7 +129,7 @@ export function TopNavV2({
   meId?: string | null;
   org?: string;
   outsider?: boolean;
-  asks?: { count: number; onClick: () => void; inPanel?: boolean };
+  asks?: { count: number; onClick: () => void };
   comments?: {
     open: number;
     expanded: boolean;
@@ -108,7 +141,13 @@ export function TopNavV2({
   version: number;
   explicitVersion: boolean;
   authed: boolean;
-  onShare: () => void;
+  shareOpen?: boolean;
+  onShare: (open: boolean) => void;
+  usedCaps?: ReadonlySet<keyof Capabilities>;
+  viewer?: { name: string | null; email: string } | null;
+  onLatest?: () => void;
+  onInfo?: () => void;
+  filesOpen?: boolean;
   onPrint: () => void;
   versionsOpen: boolean;
   onVersions: () => void;
@@ -140,11 +179,15 @@ export function TopNavV2({
   const can = useCan(artifact);
   const memoryEnabled = useFlag("memory.enabled");
   const isMemoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
-  const canShare =
+  const canManageShare =
     authed && !outsider && (can.share || can.setVisibility || isMemoryLocked);
   const canDelete = authed && can.delete;
   const canCreate =
-    authed && !outsider && hosted.cap === null && !hosted.soloPaused;
+    authed &&
+    !outsider &&
+    can.edit &&
+    hosted.cap === null &&
+    !hosted.soloPaused;
   const relinkFlag = useFlag("artifacts.relink_agent");
   const canRelink =
     authed && !outsider && can.edit && !isMemoryLocked && relinkFlag;
@@ -189,23 +232,11 @@ export function TopNavV2({
   const openFull = () => window.open(full, "_blank", "noopener");
   const go = (to: string) => void navigate({ to: to as string });
 
-  const suffix =
-    version === artifact.currentVersion
-      ? "Current"
-      : info
-        ? versionDate(info.createdAt)
-        : "";
-  const verLabel = `v${version}${suffix ? ` · ${suffix}` : ""}`;
-
-  const waiting = !!comments && !!asks && asks.count > 0;
-  const pill = waiting && !asks.inPanel && !phone;
-  const mobilePill = waiting && !asks.inPanel && phone;
-  const goldComments =
-    phone && waiting && !asks.inPanel && !comments?.selecting;
+  const files = useAttachments(artifact.id, !!onAttachments).data?.items.length;
+  const waiting = comments && asks && asks.count > 0;
   const asksLabel = `${asks?.count ?? 0} ask${asks?.count === 1 ? "" : "s"} for you`;
   const canRename = authed && !outsider && can.edit && !gone && !titleReadOnly;
 
-  const isOlder = version !== artifact.currentVersion;
   const v1 = useVersionInfo(
     artifact.id,
     1,
@@ -283,102 +314,387 @@ export function TopNavV2({
     }
   };
 
-  const items: (
-    | "separator"
-    | {
-        label: string;
-        danger?: boolean;
-        disabled?: boolean;
-        onSelect: () => void;
-      }
-  )[] = [
-    { label: "Print / Save as PDF", disabled: gone, onSelect: onPrint },
-    ...(pdfExportEnabled
-      ? [
-          {
-            label: downloadingPdf ? "Exporting PDF..." : "Download PDF",
-            disabled: gone || downloadingPdf,
-            onSelect: () => void downloadPdf(),
-          },
-        ]
-      : []),
-    {
-      label: "Copy link",
-      onSelect: () =>
-        void navigator.clipboard
-          ?.writeText(
-            location.origin +
-              (artifact.format === "design" ? next : viewerPath(artifact.id)),
-          )
-          .then(
-            () => toast({ title: "Link copied", tone: "success" }),
-            () => {},
-          ),
-    },
-    {
-      label: "Copy full-screen link",
-      onSelect: () =>
-        void navigator.clipboard?.writeText(location.origin + full).then(
-          () => toast({ title: "Full-screen link copied", tone: "success" }),
-          () => {},
-        ),
-    },
-    ...(authed && onRequestSignatures
-      ? [
-          {
-            label: "Request signatures",
-            disabled: gone,
-            onSelect: onRequestSignatures,
-          },
-        ]
-      : []),
-    ...(authed && canCreate
-      ? [
-          {
-            label: "Make a copy",
-            disabled: gone,
-            onSelect: () => setCopying(true),
-          },
-        ]
-      : []),
-    ...(canMoveFolder
-      ? [
-          {
-            label: "Move to folder...",
-            disabled: gone,
-            onSelect: () => setMovingFolder(true),
-          },
-        ]
-      : []),
-    ...(authed && entry
-      ? [
-          {
-            label: "Download entry",
-            onSelect: () => {
-              const a = document.createElement("a");
-              a.href = R.versionFile(artifact.id, version, entry);
-              a.download = entry.split("/").pop() ?? entry;
-              a.click();
+  const copyLink = () => {
+    const path = artifact.format === "design" ? next : viewerPath(artifact.id);
+    void navigator.clipboard?.writeText(location.origin + path).then(
+      () => toast({ title: "Link copied", tone: "success" }),
+      () => toast({ title: "Couldn't copy link", tone: "danger" }),
+    );
+  };
+  const showProperties = properties?.onClick ?? onInfo;
+  const groups: Command[][] = [
+    [
+      ...(phone && inlineEdit
+        ? [
+            {
+              label: inlineEdit.active ? "Finish editing" : "Edit",
+              icon: Pen,
+              disabled: gone || inlineEdit.disabled,
+              onSelect: inlineEdit.onToggle,
             },
-          },
-        ]
-      : []),
-    ...(pageMute.available && pageMute.loaded
-      ? [
-          {
-            label: pageMute.muted ? "Muted · Unmute" : "Mute",
-            onSelect: pageMute.toggle,
-          },
-        ]
-      : []),
+          ]
+        : []),
+      ...(phone
+        ? [
+            {
+              label: "Full screen",
+              icon: Maximize2,
+              disabled: gone,
+              onSelect: openFull,
+            },
+          ]
+        : []),
+      ...(authed
+        ? [
+            {
+              label: "Version history",
+              icon: Clock,
+              disabled: gone,
+              onSelect: onVersions,
+            },
+          ]
+        : []),
+      ...(authed && showProperties
+        ? [
+            {
+              label: "Properties",
+              icon: Info,
+              disabled: gone,
+              onSelect: showProperties,
+            },
+          ]
+        : []),
+    ],
+    [
+      {
+        label: "Print / Save as PDF",
+        icon: Printer,
+        disabled: gone,
+        onSelect: onPrint,
+      },
+      ...(pdfExportEnabled
+        ? [
+            {
+              label: downloadingPdf ? "Exporting PDF..." : "Download PDF",
+              icon: FileDown,
+              disabled: gone || downloadingPdf,
+              onSelect: () => void downloadPdf(),
+            },
+          ]
+        : []),
+      { label: "Copy link", icon: Link, onSelect: copyLink },
+      {
+        label: "Copy full-screen link",
+        icon: ExternalLink,
+        onSelect: () =>
+          void navigator.clipboard?.writeText(location.origin + full).then(
+            () => toast({ title: "Full-screen link copied", tone: "success" }),
+            () => toast({ title: "Couldn't copy link", tone: "danger" }),
+          ),
+      },
+    ],
+    [
+      ...(authed && can.edit && onRequestSignatures
+        ? [
+            {
+              label: "Request signatures",
+              icon: Signature,
+              disabled: gone,
+              onSelect: onRequestSignatures,
+            },
+          ]
+        : []),
+      ...(canCreate
+        ? [
+            {
+              label: "Make a copy",
+              icon: Copy,
+              disabled: gone,
+              onSelect: () => setCopying(true),
+            },
+          ]
+        : []),
+      ...(canMoveFolder
+        ? [
+            {
+              label: "Move to folder",
+              icon: FolderInput,
+              disabled: gone,
+              onSelect: () => setMovingFolder(true),
+            },
+          ]
+        : []),
+      ...(authed && entry
+        ? [
+            {
+              label: "Download entry",
+              icon: Download,
+              onSelect: () => {
+                const a = document.createElement("a");
+                a.href = R.versionFile(artifact.id, version, entry);
+                a.download = entry.split("/").pop() ?? entry;
+                a.click();
+              },
+            },
+          ]
+        : []),
+      ...(pageMute.available && pageMute.loaded
+        ? [
+            {
+              label: pageMute.muted ? "Muted · Unmute" : "Mute",
+              icon: pageMute.muted ? Bell : BellOff,
+              onSelect: pageMute.toggle,
+            },
+          ]
+        : []),
+    ],
     ...(canDelete
       ? [
-          "separator" as const,
-          { label: "Delete", danger: true, onSelect: () => setConfirm(true) },
+          [
+            {
+              label: "Delete",
+              icon: Trash2,
+              danger: true,
+              onSelect: () => setConfirm(true),
+            },
+          ],
         ]
       : []),
   ];
-
+  const actions = (
+    <>
+      {(newer || (explicitVersion && version < artifact.currentVersion)) &&
+        !gone && (
+          <button
+            type="button"
+            className="vbtn newVersion"
+            title="Open the latest version"
+            onClick={() =>
+              explicitVersion ? go(viewerPath(artifact.id)) : onLatest?.()
+            }
+          >
+            New version
+          </button>
+        )}
+      {!phone && inlineEdit && (
+        <button
+          type="button"
+          className="vbtn"
+          aria-label="Edit artifact"
+          aria-pressed={inlineEdit.active}
+          disabled={gone || inlineEdit.disabled}
+          onClick={inlineEdit.onToggle}
+        >
+          <PenIcon className="size-[13px]" />
+          {inlineEdit.active ? "Editing" : "Edit"}
+        </button>
+      )}
+      {!phone && (
+        <>
+          <span className="vsep" />
+          {docMode}
+        </>
+      )}
+      {waiting && (
+        <button
+          type="button"
+          className={phone ? "vbtn ask-solid" : "vbtn ask"}
+          data-asks-for-you=""
+          aria-label={asksLabel}
+          disabled={gone}
+          onClick={asks.onClick}
+        >
+          {asks.count} ask{asks.count === 1 ? "" : "s"}
+        </button>
+      )}
+      {comments && (
+        <button
+          type="button"
+          className="vbtn"
+          title={comments.selecting ? "Comment on selection" : "Comments"}
+          aria-label={
+            comments.selecting
+              ? "Comment on selection"
+              : comments.open
+                ? `Comments, ${comments.open} open`
+                : "Comments"
+          }
+          aria-expanded={comments.selecting ? undefined : comments.expanded}
+          data-oa-keep-selection=""
+          disabled={gone}
+          onClick={comments.onClick}
+        >
+          {comments.selecting ? (
+            <MessageSquarePlus size={14} />
+          ) : (
+            <>
+              <MessageSquare size={14} />
+              <span className="cnt">{comments.open}</span>
+            </>
+          )}
+        </button>
+      )}
+      {onAttachments && (
+        <button
+          type="button"
+          className="vbtn"
+          title="Files"
+          aria-label={
+            files === undefined ? "Files" : `Files, ${files} attached`
+          }
+          aria-expanded={filesOpen}
+          disabled={gone}
+          onClick={onAttachments}
+        >
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16">
+            <path
+              d="M11.6 7.4l-4.5 4.5a2.6 2.6 0 0 1-3.7-3.7l5.2-5.2a1.7 1.7 0 1 1 2.4 2.4L5.9 10.5a.85.85 0 0 1-1.2-1.2l4.4-4.4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          {!!files && <span className="cnt">{files}</span>}
+        </button>
+      )}
+      {authed && !outsider && (
+        <Popover open={shareOpen} onOpenChange={onShare}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="vbtn share-calm"
+              aria-label="Share"
+              title="Share"
+              disabled={gone}
+              data-memory-share-locked-btn={isMemoryLocked ? "" : undefined}
+            >
+              <svg
+                aria-hidden="true"
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  d="M21 3L10 14M21 3l-6.5 18-3.8-7.7L3 9.5 21 3z"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            aria-label="Share artifact"
+            align="end"
+            sideOffset={phone ? 10 : 14}
+            alignOffset={phone ? -27 : -70}
+            collisionPadding={10}
+            className="oa-nav-share"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <strong className="truncate text-[13.5px]">
+                Share "{artifact.title}"
+              </strong>
+              <PopoverClose
+                aria-label="Close share"
+                className="grid size-6 shrink-0 place-items-center"
+              >
+                <X size={13} />
+              </PopoverClose>
+            </div>
+            <ShareActions
+              {...{
+                artifact,
+                org,
+                usedCaps,
+                canManageShare,
+                isMemoryLocked,
+                copyLink,
+              }}
+            />
+          </PopoverContent>
+        </Popover>
+      )}
+      {!phone &&
+        (gone ? (
+          <button
+            type="button"
+            className="vbtn icon"
+            disabled
+            aria-label="Full screen"
+          >
+            <Maximize2 size={14} />
+          </button>
+        ) : (
+          <a
+            className="vbtn icon"
+            href={full}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Open full screen"
+            title="Full screen"
+          >
+            <Maximize2 size={14} />
+          </a>
+        ))}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className="vbtn icon"
+            aria-label="More actions"
+            title="More actions"
+            data-viewer-more=""
+          >
+            <Ellipsis size={15} />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          sideOffset={8}
+          collisionPadding={10}
+          className="oa-nav-menu"
+          aria-label="More actions"
+        >
+          {groups
+            .filter((group) => group.length)
+            .map((group, i) => (
+              <Fragment key={group[0]?.label}>
+                {i > 0 && <DropdownMenuSeparator />}
+                {group.map(({ icon: Icon, ...it }) => (
+                  <DropdownMenuItem
+                    key={it.label}
+                    variant={it.danger ? "destructive" : "default"}
+                    disabled={it.disabled}
+                    onSelect={it.onSelect}
+                    aria-controls={
+                      it.onSelect === onVersions && versionsOpen
+                        ? VERSIONS_PANEL_ID
+                        : undefined
+                    }
+                  >
+                    <Icon size={16} aria-hidden="true" />
+                    {it.label}
+                  </DropdownMenuItem>
+                ))}
+              </Fragment>
+            ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {!authed && (
+        <a
+          className="vbtn"
+          href={`${AUTH.login}?next=${encodeURIComponent(next)}`}
+        >
+          Log in
+        </a>
+      )}
+    </>
+  );
   const breadcrumb = artifact.folderBreadcrumb ?? [];
   const leafFolder = artifact.folder;
 
@@ -386,7 +702,7 @@ export function TopNavV2({
     <>
       {/* Bar 1: 36px navigation/mode bar */}
       <div
-        className="flex h-9 items-center justify-between gap-3 border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-chrome)] px-3.5 max-[600px]:hidden"
+        className="flex h-9 items-center justify-between gap-2.5 border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-chrome)] px-4 max-[600px]:hidden"
         data-topnav-bar1=""
       >
         <nav
@@ -397,8 +713,23 @@ export function TopNavV2({
             <>
               <AppLink
                 href="/"
-                className="font-semibold whitespace-nowrap text-foreground"
+                className="inline-flex items-center gap-1.5 font-semibold whitespace-nowrap text-foreground"
               >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 32 32"
+                  aria-hidden="true"
+                >
+                  <path
+                    fill="currentColor"
+                    d="M22 2H5a3 3 0 0 0-3 3v17l4 4V6h20zM10 30h17a3 3 0 0 0 3-3V10l-4-4v20H6z"
+                  />
+                  <path
+                    fill="var(--oa-accent)"
+                    d="M22 2h5a3 3 0 0 1 3 3v5zM2 22v5a3 3 0 0 0 3 3h5zM12 10h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"
+                  />
+                </svg>{" "}
                 Open Artifacts
               </AppLink>
               <span
@@ -475,95 +806,16 @@ export function TopNavV2({
           )}
         </nav>
 
-        <div className="flex shrink-0 items-center gap-[3px]">
-          {live}
-          {isOlder && (
-            <ShButton
-              variant="outline"
-              size="xs"
-              className={`${B1} border-[var(--oa-accent-border)] bg-[var(--oa-accent-soft)] font-semibold text-[var(--oa-accent)]`}
-              onClick={() =>
-                void navigate({
-                  to: viewerPath(artifact.id) as string,
-                })
-              }
-            >
-              v{artifact.currentVersion} available
-            </ShButton>
-          )}
-          {authed && (
-            <ShButton
-              variant="outline"
-              size="xs"
-              className={`${B1} ${isOlder ? "border-[var(--oa-warning)] bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]" : ""}`}
-              aria-label={`Version: ${verLabel}`}
-              aria-expanded={versionsOpen}
-              aria-controls={versionsOpen ? VERSIONS_PANEL_ID : undefined}
-              data-versions-chip
-              disabled={gone}
-              onClick={onVersions}
-            >
-              {verLabel}
-              <ChevronDown
-                className="size-3 shrink-0 opacity-70"
-                aria-hidden="true"
-              />
-              {newer && !gone && <VersionsDot />}
-            </ShButton>
-          )}
-          {inlineEdit && (
-            <ShButton
-              variant="outline"
-              size="xs"
-              className={`${B1} ${inlineEdit.active ? "border-[var(--oa-accent-border)] bg-[var(--oa-accent-soft)] font-semibold text-[var(--oa-accent)]" : ""}`}
-              aria-label="Edit artifact"
-              aria-pressed={inlineEdit.active}
-              disabled={gone || inlineEdit.disabled}
-              onClick={inlineEdit.onToggle}
-            >
-              <PenIcon className="size-3" />
-              {inlineEdit.active ? "Editing" : "Edit"}
-            </ShButton>
-          )}
-          <div
-            className="mx-[3px] h-[15px] w-px shrink-0 bg-[var(--oa-divider)]"
-            aria-hidden="true"
-          />
-          {authed && <ForYouBell className="size-[26px]" />}
-          {gone ? (
-            <ShButton
-              variant="ghost"
-              size="xs"
-              className={B1}
-              disabled
-              aria-label="Full screen"
-            >
-              <Maximize2 className="size-3" aria-hidden="true" />
-            </ShButton>
-          ) : (
-            <ShButton
-              asChild
-              variant="ghost"
-              size="xs"
-              className={`${B1} text-muted-foreground hover:text-foreground`}
-            >
-              <a
-                href={full}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="Open full screen"
-              >
-                <Maximize2 className="size-3" aria-hidden="true" />
-              </a>
-            </ShButton>
-          )}
+        <div className="flex shrink-0 items-center gap-[5px]">
+          {!phone && live}
+          {!phone && authed && <ForYouBell className="bell-pill" />}
+          {viewer && <UserAvatar {...viewer} />}
         </div>
       </div>
-
-      {/* Bar 2: 48px identity/collaboration bar */}
+      {/* Bar 2: 46px identity/collaboration bar */}
       <div
         ref={bar2}
-        className="flex h-12 items-center gap-3 border-0 border-b border-border bg-card px-3.5 max-[600px]:hidden"
+        className="flex min-h-[46px] items-center gap-3 border-0 border-b border-[var(--oa-divider)] bg-card px-4 py-1.5 max-[600px]:hidden"
         data-topnav-bar2=""
       >
         <div ref={bar2Left} className="flex min-w-0 flex-1 items-center gap-2">
@@ -623,174 +875,47 @@ export function TopNavV2({
         </div>
 
         <div ref={bar2Right} className="flex shrink-0 items-center gap-[5px]">
-          {docMode}
-          {pill && (
-            <ShButton
-              variant="outline"
-              size="xs"
-              data-asks-for-you
-              aria-label={asksLabel}
-              className={`${B2} border-0 bg-[var(--oa-warning-soft)] font-semibold text-[var(--oa-warning)] shadow-[inset_0_0_0_1px_var(--oa-warning)] hover:bg-[var(--oa-warning-soft)] hover:text-[var(--oa-warning)] dark:bg-[var(--oa-warning-soft)] dark:hover:bg-[var(--oa-warning-soft)]`}
-              disabled={gone}
-              onClick={asks?.onClick}
-            >
-              {asks?.count} ask{asks?.count === 1 ? "" : "s"} for you
-            </ShButton>
-          )}
-          {comments && (
-            <ShButton
-              variant="outline"
-              size="xs"
-              className={`${B2} ${
-                comments.selecting
-                  ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)] hover:bg-[var(--oa-accent-soft)]"
-                  : goldComments
-                    ? `border-[var(--oa-warning)] bg-[var(--oa-warning)] font-semibold text-[var(--oa-surface)] hover:bg-[var(--oa-warning)] dark:bg-[var(--oa-warning)] dark:hover:bg-[var(--oa-warning)]`
-                    : ""
-              }`}
-              aria-label={
-                goldComments
-                  ? asksLabel
-                  : comments.selecting
-                    ? "Comment on selection"
-                    : comments.open > 0
-                      ? `Comments, ${comments.open} open`
-                      : "Comments"
-              }
-              aria-expanded={
-                comments.selecting || goldComments
-                  ? undefined
-                  : comments.expanded
-              }
-              data-asks-for-you={goldComments ? "" : undefined}
-              disabled={gone}
-              data-oa-keep-selection=""
-              onClick={goldComments && asks ? asks.onClick : comments.onClick}
-            >
-              {comments.selecting ? (
-                <MessageSquarePlus aria-hidden="true" className="size-3.5" />
-              ) : (
-                <MessageSquare aria-hidden="true" className="size-3.5" />
-              )}
-              {goldComments && asks
-                ? `${asks.count} ask${asks.count === 1 ? "" : "s"}`
-                : comments.selecting
-                  ? "Comment on selection"
-                  : "Comments"}{" "}
-              {!comments.selecting && !goldComments && comments.open > 0 && (
-                <span className="rounded-full bg-primary px-1.5 text-[length:var(--oa-text-xs)] text-primary-foreground">
-                  {comments.open}
-                </span>
-              )}
-            </ShButton>
-          )}
-          {canShare && (
-            <ShButton
-              size="xs"
-              variant={isMemoryLocked ? "outline" : "default"}
-              className={B2}
-              disabled={gone}
-              data-memory-share-locked-btn={isMemoryLocked ? "" : undefined}
-              onClick={onShare}
-            >
-              {isMemoryLocked && (
-                <Lock className="size-3 flex-none" aria-hidden="true" />
-              )}
-              Share
-            </ShButton>
-          )}
-          {authed ? (
-            <TooltipProvider>
-              <DropdownMenu>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <DropdownMenuTrigger asChild>
-                      <ShButton
-                        variant="outline"
-                        size="xs"
-                        className={B2}
-                        aria-label="More actions"
-                      >
-                        &bull;&bull;&bull;
-                      </ShButton>
-                    </DropdownMenuTrigger>
-                  </TooltipTrigger>
-                  <TooltipContent>More actions</TooltipContent>
-                </Tooltip>
-                <DropdownMenuContent align="end" className={TXT}>
-                  {properties && (
-                    <DropdownMenuItem
-                      disabled={gone}
-                      onSelect={properties.onClick}
-                    >
-                      Properties
-                    </DropdownMenuItem>
-                  )}
-                  {properties && <DropdownMenuSeparator />}
-                  {items.map((it) =>
-                    it === "separator" ? (
-                      <DropdownMenuSeparator key="separator" />
-                    ) : (
-                      <DropdownMenuItem
-                        key={it.label}
-                        variant={it.danger ? "destructive" : "default"}
-                        disabled={it.disabled}
-                        onSelect={it.onSelect}
-                      >
-                        {it.label}
-                      </DropdownMenuItem>
-                    ),
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </TooltipProvider>
-          ) : (
-            <ShButton
-              asChild
-              size="xs"
-              className={`${B2} text-primary-foreground hover:text-primary-foreground`}
-            >
-              <a href={`${AUTH.login}?next=${encodeURIComponent(next)}`}>
-                Log in
-              </a>
-            </ShButton>
-          )}
+          {!phone && actions}
         </div>
       </div>
-
-      {/* Mobile: single compact bar (phones, below 600px) */}
       <div
-        className="flex flex-col gap-1.5 border-0 border-b border-border bg-card px-3 py-2 min-[601px]:hidden"
+        className="flex flex-col bg-card min-[601px]:hidden"
         data-topnav-mobile=""
       >
-        <div className="flex min-w-0 items-center gap-[7px]">
+        <div className="mob-row">
           {!outsider && (
-            <ShButton
-              variant="ghost"
-              size="icon"
-              className="-ml-1.5 size-8 shrink-0"
+            <button
+              type="button"
+              className="vbtn icon"
               aria-label="Back"
               onClick={back}
             >
-              <ArrowLeft aria-hidden="true" className="size-4" />
-            </ShButton>
+              <ArrowLeft size={15} />
+            </button>
           )}
-          {iconFormat && <FormatIcon format={iconFormat} />}
-          {/* #4589: one EditableTitle at a time, in whichever bar shows (both are mounted; CSS hides one). */}
-          {canRename && phone ? (
-            <EditableTitle
-              artifact={artifact}
-              editing={editingTitle}
-              onEditingChange={setEditingTitle}
-              fresh={freshTitle}
-              onFreshEnter={onFreshTitleEnter}
-              compact
+          <div className="mob-title-wrap">
+            {/* #4589: one EditableTitle at a time, in whichever bar shows (both are mounted; CSS hides one). */}
+            {canRename && phone ? (
+              <EditableTitle
+                artifact={artifact}
+                editing={editingTitle}
+                onEditingChange={setEditingTitle}
+                fresh={freshTitle}
+                onFreshEnter={onFreshTitleEnter}
+                compact
+              />
+            ) : (
+              <h1 className="min-w-0 flex-1 truncate text-[length:14.5px] font-semibold leading-tight">
+                {artifact.title}
+              </h1>
+            )}
+            <VisibilityBadge
+              visibility={artifact.visibility}
+              org={org}
+              iconOnly
             />
-          ) : (
-            <h1 className="min-w-0 flex-1 truncate text-[length:14.5px] font-semibold leading-tight">
-              {artifact.title}
-            </h1>
-          )}
+          </div>
+          {phone && live}
           {publisher && (
             <button
               type="button"
@@ -812,135 +937,10 @@ export function TopNavV2({
               {(publisher.person.name ?? "?")[0].toUpperCase()}
             </button>
           )}
+          {phone && authed && <ForYouBell className="bell-pill" />}
         </div>
-        <div className="flex items-center justify-between gap-1.5">
-          <div className="flex items-center gap-1">
-            {mobilePill && (
-              <ShButton
-                variant="outline"
-                size="xs"
-                data-asks-for-you
-                aria-label={asksLabel}
-                className="h-[26px] border-0 bg-[var(--oa-warning-soft)] px-2 text-[length:12px] font-semibold text-[var(--oa-warning)] shadow-[inset_0_0_0_1px_var(--oa-warning)]"
-                disabled={gone}
-                onClick={asks?.onClick}
-              >
-                {asks?.count} ask{asks?.count === 1 ? "" : "s"}
-              </ShButton>
-            )}
-            {comments && (
-              <ShButton
-                variant="outline"
-                size="xs"
-                className={`h-[26px] gap-1 px-2 text-[length:12px] ${comments.expanded ? "bg-accent" : ""}`}
-                aria-label={
-                  comments.open > 0
-                    ? `Comments, ${comments.open} open`
-                    : "Comments"
-                }
-                aria-expanded={comments.expanded}
-                data-topnav-mobile-comments=""
-                data-oa-keep-selection=""
-                disabled={gone}
-                onClick={comments.onClick}
-              >
-                <MessageSquare aria-hidden="true" className="size-3.5" />
-                {comments.open > 0 && (
-                  <span className="rounded-full bg-primary px-1.5 text-[length:var(--oa-text-xs)] text-primary-foreground">
-                    {comments.open}
-                  </span>
-                )}
-              </ShButton>
-            )}
-            {authed && (
-              <ShButton
-                variant="outline"
-                size="xs"
-                className={`h-[26px] px-2 text-[length:12px] ${isOlder ? "border-[var(--oa-warning)] bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]" : ""}`}
-                aria-expanded={versionsOpen}
-                data-versions-chip
-                disabled={gone}
-                onClick={onVersions}
-              >
-                v{version}
-                <ChevronDown className="size-3 opacity-70" aria-hidden="true" />
-              </ShButton>
-            )}
-          </div>
-          <div className="flex items-center gap-1">
-            {canShare && (
-              <ShButton
-                size="xs"
-                variant={isMemoryLocked ? "outline" : "default"}
-                className="h-[26px] px-2 text-[length:12px]"
-                disabled={gone}
-                onClick={onShare}
-              >
-                Share
-              </ShButton>
-            )}
-            {/* #4505: signed-out viewers get the menu too (Full screen, Print, Copy link); the auth-only items are already absent from `items`. */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <ShButton
-                  variant="outline"
-                  size="xs"
-                  className="h-[26px] px-2 text-[length:12px]"
-                  aria-label="More actions"
-                >
-                  &bull;&bull;&bull;
-                </ShButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className={TXT}>
-                {inlineEdit && (
-                  <DropdownMenuItem
-                    disabled={gone || inlineEdit.disabled}
-                    onSelect={inlineEdit.onToggle}
-                  >
-                    {inlineEdit.active ? "Finish editing" : "Edit"}
-                  </DropdownMenuItem>
-                )}
-                {onAttachments && (
-                  <DropdownMenuItem disabled={gone} onSelect={onAttachments}>
-                    Attachments
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuItem disabled={gone} onSelect={openFull}>
-                  Full screen
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                {items.map((it) =>
-                  it === "separator" ? (
-                    <DropdownMenuSeparator key="separator" />
-                  ) : (
-                    <DropdownMenuItem
-                      key={it.label}
-                      variant={it.danger ? "destructive" : "default"}
-                      disabled={it.disabled}
-                      onSelect={it.onSelect}
-                    >
-                      {it.label}
-                    </DropdownMenuItem>
-                  ),
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            {authed && <ForYouBell className="size-[26px]" />}
-            {!authed && (
-              <ShButton
-                asChild
-                size="xs"
-                className="h-[26px] px-2 text-[length:12px] text-primary-foreground hover:text-primary-foreground"
-              >
-                <a href={`${AUTH.login}?next=${encodeURIComponent(next)}`}>
-                  Log in
-                </a>
-              </ShButton>
-            )}
-          </div>
-        </div>
+        <div className="mob-row sub">{phone && actions}</div>
       </div>
-
       <ConfirmDialog
         open={confirm}
         onClose={() => setConfirm(false)}
@@ -987,6 +987,64 @@ export function TopNavV2({
           }}
           onClose={() => setMovingFolder(false)}
         />
+      )}
+    </>
+  );
+}
+
+// The access row expands to the existing permission controls. Both sharing
+// implementations retain their invite validation, roles and delivery notices.
+function ShareActions({
+  artifact,
+  org,
+  usedCaps,
+  canManageShare,
+  isMemoryLocked,
+  copyLink,
+}: {
+  artifact: ArtifactSummary;
+  org: string;
+  usedCaps?: ReadonlySet<keyof Capabilities>;
+  canManageShare: boolean;
+  isMemoryLocked: boolean;
+  copyLink: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [label, description] = ACCESS(artifact.visibility, org, artifact.space);
+  const summary = (
+    <>
+      <VisibilityBadge visibility={artifact.visibility} org={org} />
+      <span className="text-right text-[11.5px] text-muted-foreground">
+        {artifact.visibility === "private" && !artifact.space
+          ? "Only invited people"
+          : description}
+      </span>
+    </>
+  );
+  if (isMemoryLocked) return <Share artifact={artifact} usedCaps={usedCaps} />;
+  return (
+    <>
+      {canManageShare ? (
+        <button
+          type="button"
+          className="access-summary"
+          aria-label={`Manage access, ${label}`}
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {summary}
+        </button>
+      ) : (
+        <div className="access-summary">{summary}</div>
+      )}
+      {canManageShare && (
+        <Share artifact={artifact} usedCaps={usedCaps} compact={!expanded} />
+      )}
+      {!canManageShare && (
+        <button type="button" className="vbtn self-start" onClick={copyLink}>
+          <Link size={13} />
+          Copy link
+        </button>
       )}
     </>
   );

@@ -40,6 +40,7 @@ import {
   stageBusRuntime,
 } from "../scripts/stage-bus.mjs";
 import { buildElectronCookieSetDetails } from "../src/main/electron-main.ts";
+import type { TabBarSnapshot } from "../src/main/tab-manager.ts";
 import { mockDocState } from "./mock-doc.ts";
 
 const E2E_DIR = dirname(fileURLToPath(import.meta.url));
@@ -448,6 +449,7 @@ async function launchDesktopForTest(opts: {
   /** A throwaway home folder, so connector configs are never the real ones. */
   homeDir?: string;
   withBus?: boolean;
+  initialLink?: string;
 }): Promise<ElectronApplication> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -469,10 +471,11 @@ async function launchDesktopForTest(opts: {
   return test.step("Launch isolated Electron", () =>
     electron.launch({
       executablePath: electronBinaryPath,
-      args:
-        process.platform === "darwin"
-          ? [DESKTOP_ROOT, "--use-mock-keychain"]
-          : [DESKTOP_ROOT],
+      args: [
+        DESKTOP_ROOT,
+        ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
+        ...(opts.initialLink ? [opts.initialLink] : []),
+      ],
       env,
       timeout: 20_000,
     }));
@@ -507,6 +510,71 @@ async function signInToMock(
     await window.oaDesktop?.auth.startSignIn(url);
   }, origin);
   await expect(win.locator(".oa-tab-home").first()).toBeVisible();
+}
+
+function handoff(url: string) {
+  return `open-artifacts://open?url=${encodeURIComponent(url)}`;
+}
+
+async function deliverLink(
+  app: ElectronApplication,
+  event: "open-url" | "second-instance",
+  url: string,
+) {
+  await app.evaluate(
+    ({ app }, { event, link }) => {
+      if (event === "open-url") app.emit(event, {}, link);
+      else app.emit(event, {}, ["OpenArtifacts", link], "", {});
+    },
+    { event, link: handoff(url) },
+  );
+}
+
+async function visibleWorkspaceUrls(app: ElectronApplication) {
+  return app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (!win.isVisible()) return [];
+    return win.contentView.children.flatMap((view: unknown) => {
+      const child = view as {
+        getVisible(): boolean;
+        webContents: { getURL(): string };
+      };
+      return child.getVisible() ? [child.webContents.getURL()] : [];
+    });
+  });
+}
+
+async function captureLinkNotice(app: ElectronApplication) {
+  await app.evaluate(({ dialog }) => {
+    const state = globalThis as { linkNotice?: string };
+    state.linkNotice = "";
+    dialog.showMessageBox = async (...args: unknown[]) => {
+      state.linkNotice = (args.at(-1) as { detail: string }).detail;
+      return { response: 0, checkboxChecked: false };
+    };
+  });
+}
+
+function linkNotice(app: ElectronApplication) {
+  return app.evaluate(() => (globalThis as { linkNotice?: string }).linkNotice);
+}
+
+async function routeTestWorkspace(app: ElectronApplication, origin: string) {
+  // The form accepts HTTPS domains only. Route the test workspace to our
+  // loopback server without changing the app's address or IPC validation.
+  await app.evaluate(({ shell, session }, origin) => {
+    const request = globalThis.fetch;
+    const local = (url: string) =>
+      url.replace("https://workspace.test", origin);
+    shell.openExternal = async (url: string) => {
+      await request(local(url));
+    };
+    globalThis.fetch = (input, init) =>
+      request(typeof input === "string" ? local(input) : input, init);
+    session
+      .fromPartition("persist:oa-servers")
+      .protocol.handle("https", (req: Request) => request(local(req.url)));
+  }, origin);
 }
 
 test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () => {
@@ -1126,6 +1194,163 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     } finally {
       await app.close();
       await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("P37 restores a hidden window, reuses exact tabs and rejects unsafe handoffs", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-links-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const chrome = await getChromeWindow(app);
+      await signInToMock(app, chrome, mock.origin);
+      await app.evaluate(({ BrowserWindow, shell }) => {
+        BrowserWindow.getAllWindows()[0].hide();
+        const external: string[] = [];
+        (globalThis as { externalUrls?: string[] }).externalUrls = external;
+        shell.openExternal = async (url: string) => {
+          external.push(url);
+        };
+      });
+      const target = `${mock.origin}/a/first?view=1&mode=read#note`;
+      await deliverLink(app, "second-instance", target);
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
+      const tabs = () =>
+        chrome.evaluate(async () => {
+          const snapshot =
+            (await window.oaDesktop?.tabs.list()) as TabBarSnapshot;
+          return [...snapshot.visibleTabs, ...snapshot.overflowTabs].map(
+            ({ id, url }) => ({ id, url }),
+          );
+        });
+      const first = await tabs();
+      expect(first.map((tab) => tab.url)).toEqual([target]);
+      await deliverLink(app, "open-url", `${mock.origin}/`);
+      await expect
+        .poll(() => visibleWorkspaceUrls(app))
+        .toEqual([`${mock.origin}/`]);
+      await deliverLink(app, "open-url", target);
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
+      expect(await tabs()).toEqual(first);
+      const other = `${target}2`;
+      await deliverLink(app, "second-instance", other);
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([other]);
+      const before = await tabs();
+      expect(before.map((tab) => tab.url)).toEqual([target, other]);
+      for (const url of [
+        "https://other.example/a/secret",
+        "javascript:alert(1)",
+        "data:text/html,test",
+        "file:///inbox",
+        "http://example.org/inbox",
+        `${mock.origin.replace("://", "://user:pass@")}/inbox`,
+        `${mock.origin}/api/me`,
+        `${mock.origin}/a/%2e%2e/inbox`,
+      ]) {
+        await captureLinkNotice(app);
+        await deliverLink(app, "open-url", url);
+        expect(await linkNotice(app)).toContain(
+          url.startsWith("https:") ? "another workspace" : "a workspace page",
+        );
+        expect(await visibleWorkspaceUrls(app)).toEqual([other]);
+        expect(await tabs()).toEqual(before);
+      }
+      expect(
+        await app.evaluate(
+          () => (globalThis as { externalUrls?: string[] }).externalUrls,
+        ),
+      ).toEqual([]);
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("P37 holds cold-launch argv until interactive sign-in and lands directly on the requested page", async () => {
+    const mock = await startMockServer({ secureCookie: true });
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-link-argv-"));
+    const target = "https://workspace.test/inbox?filter=mine#first";
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+      initialLink: handoff(target),
+    });
+    try {
+      const win = await getChromeWindow(app);
+      await routeTestWorkspace(app, mock.origin);
+      await win.getByLabel(/Workspace address/).fill("workspace.test");
+      expect(await visibleWorkspaceUrls(app)).toEqual([]);
+      await win.getByRole("button", { name: "Continue in browser" }).click();
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
+      await expect(win.locator(".oa-tab-home").first()).toBeVisible();
+      await expect(win.locator(".oa-onboard-box")).toHaveCount(0);
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("P37 opens cold-launch argv after restoring an authenticated session", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-link-restore-"));
+    const launch = (initialLink?: string) =>
+      launchDesktopForTest({
+        homeOrigin: mock.origin,
+        userDataDir,
+        initialLink,
+      });
+    let app = await launch();
+    try {
+      await signInToMock(app, await getChromeWindow(app), mock.origin);
+      await app.evaluate(({ session }) =>
+        session.fromPartition("persist:oa-servers").cookies.flushStore(),
+      );
+      await app.close();
+      const target = `${mock.origin}/folders/project`;
+      app = await launch(handoff(target));
+      await getChromeWindow(app);
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("P37 discards a pending link on sign-in to a different workspace", async () => {
+    const mock = await startMockServer();
+    const other = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-link-origin-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const win = await getChromeWindow(app);
+      await expect(win.getByLabel(/Workspace address/)).toBeVisible();
+      await captureLinkNotice(app);
+      await deliverLink(app, "open-url", `${mock.origin}/settings`);
+      expect(await linkNotice(app)).toBe("");
+      await signInToMock(app, win, other.origin);
+      expect(await linkNotice(app)).toContain("another workspace");
+      await expect
+        .poll(() => visibleWorkspaceUrls(app))
+        .toEqual([`${other.origin}/`]);
+      await signInToMock(app, win, mock.origin);
+      await expect
+        .poll(() => visibleWorkspaceUrls(app))
+        .toEqual([`${mock.origin}/`]);
+      await expect(win.locator(".oa-tab:visible")).toHaveCount(0);
+    } finally {
+      await app.close();
+      await mock.close();
+      await other.close();
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });
@@ -1829,16 +2054,23 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           });
           expect(labelLines).toBe(1);
         }
-        await reader.press("End");
+        // On macOS the first End can leave the newly focused reader at 0.
+        // Retry the key only until scrolling starts, then let it settle.
+        await expect
+          .poll(async () => {
+            const top = await reader.evaluate((node) => node.scrollTop);
+            if (top === 0) await offline.keyboard.press("End");
+            return top;
+          })
+          .toBeGreaterThan(0);
+        // At 125% display scaling the rounded heights can leave a 1.4px gap.
         await expect
           .poll(() =>
-            reader.evaluate(
-              (node) =>
-                node.scrollTop > 0 &&
-                node.scrollHeight - node.clientHeight - node.scrollTop < 1,
+            reader.evaluate((node) =>
+              Math.abs(node.scrollHeight - node.clientHeight - node.scrollTop),
             ),
           )
-          .toBe(true);
+          .toBeLessThanOrEqual(2);
         expect(
           await offline.evaluate(
             () =>
@@ -1936,21 +2168,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         homeDir,
       });
       const win = await getChromeWindow(app);
-      // The form accepts HTTPS domains only. Route the test workspace to our
-      // loopback server without changing the app's address or IPC validation.
-      await app.evaluate(({ shell, session }, origin) => {
-        const request = globalThis.fetch;
-        const local = (url: string) =>
-          url.replace("https://workspace.test", origin);
-        shell.openExternal = async (url: string) => {
-          await request(local(url));
-        };
-        globalThis.fetch = (input, init) =>
-          request(typeof input === "string" ? local(input) : input, init);
-        session
-          .fromPartition("persist:oa-servers")
-          .protocol.handle("https", (req: Request) => request(local(req.url)));
-      }, mock.origin);
+      await routeTestWorkspace(app, mock.origin);
 
       const shortcut = process.platform === "darwin" ? "Meta+k" : "Control+k";
       await win.getByLabel(/Workspace address/).fill("workspace.test");

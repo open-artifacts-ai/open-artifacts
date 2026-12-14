@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { run } from "../src/index.ts";
+import { describe, expect, it, vi } from "vitest";
+import { run, STEPS } from "../src/index.ts";
+import { recall } from "../src/steps/recall.ts";
 import { renderConfig, stripComments } from "../src/steps/resources.ts";
 import {
   linkFor,
@@ -156,6 +157,38 @@ describe("recall step", () => {
     expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
     expect(w.vectorizeOps).toEqual([]);
     expect(cfg(w).vectorize[0].index_name).toBe(INDEX);
+  });
+
+  it("--upgrade keeps both bindings when Wrangler capitalizes Vectorize types and metric", async () => {
+    const w = world();
+    expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
+    const index = w.vectorize[0];
+    if (!index) throw new Error("expected setup to create the recall index");
+    index.metric = "Cosine";
+    index.meta = {
+      u: "String",
+      a: "String",
+      t: "Number",
+      s: "String",
+      fa: "String",
+      ga: "String",
+    };
+    w.vectorizeOps.length = 0;
+
+    const check = vi.fn(recall.check);
+    const steps = STEPS.map((step) =>
+      step === recall ? { ...step, check } : step,
+    );
+    expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT, steps)).toBe(0);
+    expect(check).toHaveResolvedWith("done");
+    const opts = check.mock.calls[0]?.[1].opts;
+    expect(opts?.recallIncompatible).toBeUndefined();
+    expect(opts?.recall).toBe(true);
+    expect(w.vectorizeOps).toEqual([]);
+    expect(cfg(w).ai).toEqual({ binding: "AI" });
+    expect(cfg(w).vectorize).toEqual([
+      { binding: "RECALL_INDEX", index_name: INDEX },
+    ]);
   });
 
   it("--upgrade leaves an incompatible index alone too", async () => {

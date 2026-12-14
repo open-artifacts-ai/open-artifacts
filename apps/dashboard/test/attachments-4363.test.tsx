@@ -750,3 +750,53 @@ describe("artifacts.attachments flag ON (#4363)", () => {
     });
   });
 });
+
+it("updates both Files counts after detaching the last file and exposes the empty Attach action (#4700)", async () => {
+  server.use(
+    ...createHandlers({
+      flags: { [ARTIFACT_ATTACHMENTS_FLAG]: true, "viewer.top_nav_v2": true },
+    }),
+  );
+  const items = SAMPLE_ITEMS.slice(0, 1);
+  serveAttachments(LANDING.id, items);
+  server.use(
+    http.delete(
+      `*/api/v1/artifacts/${LANDING.id}/attachments/:attachedId`,
+      () => {
+        items.pop();
+        return new HttpResponse(null, { status: 204 });
+      },
+    ),
+  );
+  mount(viewerPath(LANDING.id));
+  fireEvent.click(
+    await screen.findByRole(
+      "button",
+      { name: "Files, 1 attached" },
+      { timeout: FIRST_LOAD_MS },
+    ),
+  );
+  expect(
+    await screen.findByRole("tab", { name: /^Files\s*1$/ }),
+  ).toHaveAttribute("aria-selected", "true");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Detach Meeting notes" }),
+  );
+  const dialog = await screen.findByRole("alertdialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Detach" }));
+  expect(
+    await screen.findByRole("button", { name: "Files, 0 attached" }),
+  ).toBeInTheDocument();
+  expect(
+    await screen.findByRole("tab", { name: /^Files\s*0$/ }),
+  ).toHaveAttribute("aria-selected", "true");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Attach file or page" }),
+  );
+  expect(
+    screen.getByRole("button", { name: "Upload file" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "Link existing" }),
+  ).toBeInTheDocument();
+});

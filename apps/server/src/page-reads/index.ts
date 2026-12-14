@@ -143,6 +143,8 @@ export {
   readAgentInboxItems,
   readInboxBulkTargetsByArtifact,
   readInboxBulkTargetsByIds,
+  inboxProjectRef,
+  readInboxAskAgents,
   readInboxDecisionActors,
   readInboxUnreadUpdatesPage,
   readInboxUpdateRows,

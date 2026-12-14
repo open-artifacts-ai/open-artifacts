@@ -33,7 +33,7 @@ import { runtimeStub } from "../runtime/do.js";
 import { apnsDeviceUsers } from "./apns.js";
 import { emailCommentRecipients } from "./comment-email.js";
 import { isOutsideUser } from "./mention-guards.js";
-import { agentMuteKeys, queueMentionPush, queuePush } from "./push.js";
+import { agentMuteKeys, deliverPushEvent, queueMentionPush } from "./push.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
 
@@ -200,12 +200,11 @@ export async function writeInboxItems(
         askerName: r.actor.agent?.name ?? r.actor.name ?? "Someone",
         excerpt: r.excerpt,
       };
-      // #3024 step 3: a reply in a thread or a share only interrupts at
-      // "Everything for me"; a mention is asks and @-mentions. Both are queued
-      // here and the account's level decides at queue time and again at send.
+      // The member's Durable Object sends now or arms the next alarm.
+      // Inserting into push_pending alone won't wake it.
       if (isPersonalMention(r)) await queueMentionPush(env, r.userId, item);
       else
-        await queuePush(env, [r.userId], {
+        await deliverPushEvent(env, [r.userId], {
           ...item,
           kind: "ask",
           agentKey: r.kind === "reply" ? agentMuteKeys(r.actor) : null,

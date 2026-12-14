@@ -1,6 +1,6 @@
 // #4505: under viewer.top_nav_v2 the 390px bar keeps every core control and
 // never overflows sideways. Comments is always a direct button; Edit, Full
-// screen and Attachments live in the ••• menu. No sleeps: locators only.
+// screen and Version history live in the ••• menu. No sleeps: locators only.
 import { expect, type Page, test } from "@playwright/test";
 
 const ID = "Cd5fGhJkLm6nPqRs"; // Landing page, owned by the mock user
@@ -49,6 +49,11 @@ for (const theme of ["light", "dark"] as const) {
           await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
           await page.setViewportSize({ width: 390, height: 844 });
           await page.emulateMedia({ colorScheme: theme });
+          await page
+            .context()
+            .route("**/api/v1/artifacts/*/attachments", (route) =>
+              route.fulfill({ json: { items: [] } }),
+            );
           await page.goto(url({ asks, edit, attachments }));
           const bar = page.locator("[data-topnav-mobile]");
           const comments = bar.getByRole("button", { name: /^Comments/ });
@@ -56,7 +61,7 @@ for (const theme of ["light", "dark"] as const) {
           await expect(
             bar.getByRole("button", { name: "Share" }),
           ).toBeVisible();
-          await expect(bar.locator("[data-versions-chip]")).toBeVisible();
+          await expect(bar.locator("[data-versions-chip]")).toHaveCount(0);
           await expect(bar.locator("[data-for-you-bell]")).toBeVisible();
           const pill = bar.locator("[data-asks-for-you]");
           if (asks) {
@@ -71,6 +76,9 @@ for (const theme of ["light", "dark"] as const) {
           ).toBeVisible();
           await expectNoOverflow(page);
 
+          await expect(bar.getByRole("button", { name: /^Files/ })).toHaveCount(
+            attachments ? 1 : 0,
+          );
           await bar.getByRole("button", { name: "More actions" }).click();
           const menu = page.getByRole("menu");
           await expect(
@@ -80,17 +88,18 @@ for (const theme of ["light", "dark"] as const) {
             menu.getByRole("menuitem", { name: "Edit" }),
           ).toHaveCount(edit ? 1 : 0);
           await expect(
-            menu.getByRole("menuitem", { name: "Attachments" }),
-          ).toHaveCount(attachments ? 1 : 0);
-          await expect(
             menu.getByRole("menuitem", { name: /^Comments/ }),
           ).toHaveCount(0);
           await expectNoOverflow(page);
 
+          await expect(
+            menu.getByRole("menuitem", { name: "Version history" }),
+          ).toBeVisible();
           if (attachments) {
-            await menu.getByRole("menuitem", { name: "Attachments" }).click();
+            await page.keyboard.press("Escape");
+            await bar.getByRole("button", { name: /^Files/ }).click();
             await expect(
-              page.getByRole("tab", { name: /Attachments/ }),
+              page.getByRole("tab", { name: /Files/ }),
             ).toBeVisible();
           } else {
             await page.keyboard.press("Escape");

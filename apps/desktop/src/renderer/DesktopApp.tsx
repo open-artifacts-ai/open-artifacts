@@ -623,11 +623,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           setLiveAgentCount(payload.liveAgentCount);
           return;
         }
-        if ("screen" in payload && payload.screen === "workspace")
-          setScreen("workspace");
         if (
           "screen" in payload &&
-          (payload.screen === "connectors" || payload.screen === "folder")
+          (payload.screen === "connectors" ||
+            payload.screen === "folder" ||
+            payload.screen === "workspace")
         ) {
           setDuplicateId(
             "duplicate" in payload &&

@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.484.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.3...v0.484.0) (2026-12-14)
+
+
+### Features
+
+* **desktop:** route workspace deep links to authenticated tabs ([#4656](https://github.com/open-artifacts-ai/open-artifacts/issues/4656) Slice 1) ([#4706](https://github.com/open-artifacts-ai/open-artifacts/issues/4706)) ([2286969](https://github.com/open-artifacts-ai/open-artifacts/commit/228696947eacb6ca1d25ca4aa8a42e6ab791637a))
+* **viewer:** anchored Share, flat shelf and version history ([#4700](https://github.com/open-artifacts-ai/open-artifacts/issues/4700)) ([#4702](https://github.com/open-artifacts-ai/open-artifacts/issues/4702)) ([faceca9](https://github.com/open-artifacts-ai/open-artifacts/commit/faceca9019c95d9cdeb413e576b5de456b58c16e))
+
+
+### Bug Fixes
+
+* **desktop:** stabilize P55 keyboard scrolling on macOS ([#4716](https://github.com/open-artifacts-ai/open-artifacts/issues/4716)) ([4603519](https://github.com/open-artifacts-ai/open-artifacts/commit/4603519af9c1acf1a59a402e9cf072e4968e3c3b))
+* **inbox:** resolve projects for agent asks and messages on human-created Docs ([#4600](https://github.com/open-artifacts-ai/open-artifacts/issues/4600)) ([#4712](https://github.com/open-artifacts-ai/open-artifacts/issues/4712)) ([eb8da9e](https://github.com/open-artifacts-ai/open-artifacts/commit/eb8da9ec4c7effe9ad946157a053fb88360d3259))
+* **setup:** keep recall bindings when Vectorize capitalizes types or metric ([#4714](https://github.com/open-artifacts-ai/open-artifacts/issues/4714)) ([4441b19](https://github.com/open-artifacts-ai/open-artifacts/commit/4441b19d145d686b8a50502a2c1be8dfc6f2ef4d))
+
+## [0.483.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.2...v0.483.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* **push:** wake delivery for replies and shares and honor repeat snoozes ([#4709](https://github.com/open-artifacts-ai/open-artifacts/issues/4709)) ([38d6184](https://github.com/open-artifacts-ai/open-artifacts/commit/38d6184dca613bab6453d47d45c6ac8d2c0dd99e))
+
+## [0.483.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.1...v0.483.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **server:** run self-hosted recall every two minutes ([#4703](https://github.com/open-artifacts-ai/open-artifacts/issues/4703)) ([babe6b1](https://github.com/open-artifacts-ai/open-artifacts/commit/babe6b1c6e33192741a84ced9748842ca5d7d3e7))
+
 ## [0.483.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.0...v0.483.1) (2026-12-13)
 
 
