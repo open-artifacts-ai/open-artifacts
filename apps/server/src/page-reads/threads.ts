@@ -225,6 +225,7 @@ export async function reserveAskAnswerLock(
     canDecide: boolean;
     requireUnedited: boolean;
     requireUnanswered?: boolean;
+    deferredOption?: string;
     allowIdempotentSameOption?: boolean;
     returnOnLockConflict?: boolean;
   },

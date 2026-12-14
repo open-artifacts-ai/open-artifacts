@@ -6,6 +6,7 @@ import {
   newId,
 } from "@oa/shared";
 import { authorize, callerOf } from "../auth/authz.js";
+import { KEEP_UNSENT, SEND_PREFIX } from "../db/ask-effects.js";
 import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
@@ -23,8 +24,6 @@ import {
   createSignatureRequest,
   readSignatureRequest,
 } from "./service.js";
-
-const SEND_PREFIX = "send_signing_invites_";
 
 export async function createAgentSignatureRequest(
   env: Env,
@@ -74,12 +73,16 @@ export async function createAgentSignatureRequest(
               question: `Send signing invitations for version ${version} (SHA-256 ${contentHash}) to the recipients listed here?`,
               options: [
                 { id: SEND_PREFIX + requestId, label: "Send invitations" },
-                { id: "keep_unsent", label: "Keep unsent" },
+                { id: KEEP_UNSENT, label: "Keep unsent" },
               ],
               to: [{ key: user.id }],
             },
           },
-          { moderator: true, after: { version: artifact.currentVersion } },
+          {
+            irreversible: true,
+            moderator: true,
+            after: { version: artifact.currentVersion },
+          },
         );
         const first = thread.comments[0];
         if (!first?.ask) throw new Error("Missing signature confirmation card");

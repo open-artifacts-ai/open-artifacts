@@ -509,8 +509,8 @@ export async function moveFolder(
         ...(opts.confirmBindingId
           ? [
               env.DB.prepare(
-                "update folder_move_confirms set status = 'confirmed' where id = ? and status = 'pending'",
-              ).bind(opts.confirmBindingId),
+                "update ask_effects set status = 'committed', decided_at=? where kind='folder_move' and id = ? and status = 'pending' and expires_at > ?",
+              ).bind(now, opts.confirmBindingId, now),
               prepFrag(
                 env,
                 q`insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at)
@@ -828,8 +828,8 @@ export async function moveArtifactFolder(
         ...(opts.confirmBindingId
           ? [
               env.DB.prepare(
-                "update folder_move_confirms set status = 'confirmed' where id = ? and status = 'pending'",
-              ).bind(opts.confirmBindingId),
+                "update ask_effects set status = 'committed', decided_at=? where kind='folder_move' and id = ? and status = 'pending' and expires_at > ?",
+              ).bind(now, opts.confirmBindingId, now),
               prepFrag(
                 env,
                 q`insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at)

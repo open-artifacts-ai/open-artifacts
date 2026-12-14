@@ -710,9 +710,7 @@ describe("a pending memory_always_on card cannot be tampered with", () => {
       ?.comments;
   const statusOf = async (c: Card) =>
     (
-      await E.DB.prepare(
-        "select status from memory_always_on_proposals where id = ?",
-      )
+      await E.DB.prepare("select status from memory_ask_proposals where id = ?")
         .bind(c.proposalId)
         .first<{ status: string }>()
     )?.status;

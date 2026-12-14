@@ -22,9 +22,9 @@ import {
   markFolderMoveConfirmStatus,
 } from "../src/page-reads/index.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
+import { prepareAskEffect } from "../src/services/ask-effects.js";
 import { answerAsk } from "../src/services/comments.js";
 import {
-  folderMoveDecision,
   formatMovePreviewBody,
   type MovePreviewResult,
 } from "../src/services/folder-move-confirm.js";
@@ -305,6 +305,103 @@ describe("flag gating (folders.enabled)", () => {
 });
 
 describe("MCP move_artifact_folder into an unshared folder", () => {
+  it("adopts a pre-upgrade move card and commits exactly once", async () => {
+    const dest = await makeFolderApi(owner.cookie, { name: `legacy-${tag}` });
+    const page = await makePageApi(owner.cookie, { title: `legacy-${tag}` });
+    const c = await connectClient(ownerPat);
+    const prev = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    const { card } = prev.structuredContent as MovePreviewResult;
+    if (!card) throw new Error("Missing card");
+    const ref = `artifact:${page.id}:${card.threadId}:${card.commentId}`;
+    // Simulate an old worker writing after 0109 was installed.
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into folder_move_confirms select * from folder_move_asks where comment_id=?",
+      ).bind(card.commentId),
+      env.DB.prepare("delete from ask_effects where ask_ref=?").bind(ref),
+    ]);
+    const bound = await readAskCardBrowser(owner.cookie, card);
+    expect(bound.comment.body).toContain("No new people");
+    const confirm = () =>
+      answerCard(bound.answerPath, bound.confirmOptionId, owner.cookie);
+    const first = await confirm();
+    expect(first.status, await first.clone().text()).toBe(200);
+    const receipt = await env.DB.prepare(
+      "select status,result_json,ask_artifact_id,target_artifact_id from ask_effects where ask_ref=?",
+    )
+      .bind(ref)
+      .first<{ status: string; result_json: string }>();
+    expect(receipt).toMatchObject({
+      status: "committed",
+      ask_artifact_id: page.id,
+      target_artifact_id: page.id,
+    });
+    expect(await (await confirm()).json()).toMatchObject(
+      JSON.parse(receipt?.result_json ?? "null").result,
+    );
+    expect(
+      (await answerCard(bound.answerPath, bound.cancelOptionId, owner.cookie))
+        .status,
+    ).toBe(409);
+  });
+
+  it("never treats a server card without its binding as an ordinary answer", async () => {
+    const dest = await makeFolderApi(owner.cookie, { name: `unbound-${tag}` });
+    const page = await makePageApi(owner.cookie, { title: `unbound-${tag}` });
+    const c = await connectClient(ownerPat);
+    const prev = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    const { card } = prev.structuredContent as MovePreviewResult;
+    if (!card) throw new Error("Missing card");
+    const bound = await readAskCard(c, card);
+    const ref = `artifact:${page.id}:${card.threadId}:${card.commentId}`;
+    await env.DB.prepare("delete from ask_effects where ask_ref=?")
+      .bind(ref)
+      .run();
+    const res = await answerCard(
+      bound.answerPath,
+      bound.cancelOptionId,
+      owner.cookie,
+    );
+    expect(res.status).toBe(409);
+    expect((await readAskCard(c, card)).comment.ask?.answer).toBeUndefined();
+  });
+
+  it("expires an abandoned move without recording an answer", async () => {
+    const dest = await makeFolderApi(owner.cookie, { name: `expired-${tag}` });
+    const page = await makePageApi(owner.cookie, { title: `expired-${tag}` });
+    const c = await connectClient(ownerPat);
+    const prev = await tool(c, "move_artifact_folder", {
+      id: page.id,
+      folderId: dest.id,
+    });
+    const { card } = prev.structuredContent as MovePreviewResult;
+    if (!card) throw new Error("Missing card");
+    const bound = await readAskCard(c, card);
+    const ref = `artifact:${page.id}:${card.threadId}:${card.commentId}`;
+    await env.DB.prepare("update ask_effects set expires_at=0 where ask_ref=?")
+      .bind(ref)
+      .run();
+    const res = await answerCard(
+      bound.answerPath,
+      bound.confirmOptionId,
+      owner.cookie,
+    );
+    expect(res.status).toBe(409);
+    expect((await errOf(res)).code).toBe("preview_stale");
+    expect((await readAskCard(c, card)).comment.ask?.answer).toBeUndefined();
+    expect(
+      await env.DB.prepare("select status from ask_effects where ask_ref=?")
+        .bind(ref)
+        .first("status"),
+    ).toBe("expired");
+  });
+
   it("previews 0 new people, enforces human browser confirmation, blocks PAT/copied/edited/cancelled cards, and moves atomically", async () => {
     const dest = await makeFolderApi(owner.cookie, {
       name: `private-dest-${tag}`,
@@ -466,13 +563,24 @@ describe("MCP move_artifact_folder into an unshared folder", () => {
       .first<{ action: string }>();
     expect(auditRow?.action).toBe("artifact.move");
 
-    // Re-confirming the already-completed card is refused cleanly (409).
+    // A retry returns the original receipt without executing another move.
     const replay = await answerCard(
       card2.answerPath,
       card2.confirmOptionId,
       owner.cookie,
     );
-    expect(replay.status).toBe(409);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({
+      move: confirmedJson.move,
+      ask: { irreversible: true },
+    });
+    expect(
+      await env.DB.prepare(
+        "select count(*) from audit_events where target_id=? and action='artifact.move'",
+      )
+        .bind(page.id)
+        .first("count(*)"),
+    ).toBe(1);
 
     // Calling move_artifact_folder again to the same folder is a no-op (no card).
     const noop = await tool(c, "move_artifact_folder", {
@@ -1395,7 +1503,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     ).toBeUndefined();
   });
 
-  it("cleans up abandoned expired pending bindings while preserving unexpired pending bindings", async () => {
+  it("expires abandoned pending bindings while preserving unexpired pending bindings", async () => {
     const dest = await makeFolderApi(owner.cookie, {
       name: `CleanupDest-${tag}`,
     });
@@ -1421,12 +1529,12 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
 
     // Backdate only the first pending row so it is expired.
     await env.DB.prepare(
-      "update folder_move_confirms set expires_at = ? where comment_id = ?",
+      "update ask_effects set expires_at = ? where json_extract(payload_json,'$.commentId') = ?",
     )
       .bind(Date.now() - 1_000, r1.card.commentId)
       .run();
 
-    // Recording a third pending binding sweeps expired pending rows cleanly.
+    // Recording a third binding expires only the stale row.
     const p3 = await tool(c, "move_artifact_folder", {
       id: page.id,
       folderId: dest.id,
@@ -1435,25 +1543,13 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     const r3 = p3.structuredContent as MovePreviewResult;
     if (!r3.card) throw new Error("Missing third card");
 
-    const row1 = await env.DB.prepare(
-      "select id from folder_move_confirms where comment_id = ?",
-    )
-      .bind(r1.card.commentId)
-      .first();
-    const row2 = await env.DB.prepare(
-      "select id from folder_move_confirms where comment_id = ?",
-    )
-      .bind(r2.card.commentId)
-      .first();
-    const row3 = await env.DB.prepare(
-      "select id from folder_move_confirms where comment_id = ?",
-    )
-      .bind(r3.card.commentId)
-      .first();
-
-    expect(row1).toBeNull();
-    expect(row2).toBeTruthy();
-    expect(row3).toBeTruthy();
+    const status = (commentId: string) =>
+      env.DB.prepare("select status from folder_move_asks where comment_id = ?")
+        .bind(commentId)
+        .first("status");
+    expect(await status(r1.card.commentId)).toBe("expired");
+    expect(await status(r2.card.commentId)).toBe("pending");
+    expect(await status(r3.card.commentId)).toBe("pending");
   });
 
   it("binds full sourcePath so renaming a source-only ancestor invalidates confirmation for both move_artifact_folder and move_folder", async () => {
@@ -1600,7 +1696,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
 
     const finalCard = await readAskCardBrowser(owner.cookie, res.card);
     const dbRow = await env.DB.prepare(
-      "select id, status, confirm_token as confirmToken from folder_move_confirms where comment_id = ?",
+      "select id, status, confirm_token as confirmToken from folder_move_asks where comment_id = ?",
     )
       .bind(res.card.commentId)
       .first<{ id: string; status: string; confirmToken: string }>();
@@ -1795,7 +1891,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     expect(
       (
         await env.DB.prepare(
-          "select status from folder_move_confirms where comment_id = ?",
+          "select status from folder_move_asks where comment_id = ?",
         )
           .bind(rateRes.card.commentId)
           .first<{ status: string }>()
@@ -1849,7 +1945,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     expect(
       (
         await env.DB.prepare(
-          "select status from folder_move_confirms where comment_id = ?",
+          "select status from folder_move_asks where comment_id = ?",
         )
           .bind(res.card.commentId)
           .first<{ status: string }>()
@@ -1876,7 +1972,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     expect(
       (
         await env.DB.prepare(
-          "select status from folder_move_confirms where comment_id = ?",
+          "select status from folder_move_asks where comment_id = ?",
         )
           .bind(res.card.commentId)
           .first<{ status: string }>()
@@ -1903,7 +1999,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     expect(
       (
         await env.DB.prepare(
-          "select status from folder_move_confirms where comment_id = ?",
+          "select status from folder_move_asks where comment_id = ?",
         )
           .bind(res.card.commentId)
           .first<{ status: string }>()
@@ -1997,7 +2093,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     //    clean up the expired lock row instead of leaving an unanswered card!
     const ownerUser = await getUser(env, owner.userId);
     if (!ownerUser) throw new Error("Missing owner user");
-    const decision = await folderMoveDecision(
+    const decision = await prepareAskEffect(
       ON,
       page.id,
       res.card.threadId,
@@ -2006,7 +2102,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
       ownerUser,
       true,
     );
-    expect(decision?.mode).toBe("confirm");
+    expect(decision?.beforeCommit.requireUnedited).toBe(true);
     if (!decision) throw new Error("Expected confirm decision");
 
     const answered = await answerAsk(
@@ -2024,7 +2120,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
       {
         requireUnedited: true,
         run: async () => {
-          await decision.run();
+          await decision.beforeCommit.run();
           // Simulate the 5-minute lock expiring while `beforeCommit()` ran.
           await runInDurableObject(
             doStub as unknown as DurableObjectStub<ArtifactRuntime>,
@@ -2054,7 +2150,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     expect(
       (
         await env.DB.prepare(
-          "select status from folder_move_confirms where comment_id = ?",
+          "select status from folder_move_asks where comment_id = ?",
         )
           .bind(res.card.commentId)
           .first<{ status: string }>()
@@ -2152,7 +2248,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     if (!res1.card) throw new Error("Missing card 1");
     const card1 = await readAskCardBrowser(owner.cookie, res1.card);
     const row1 = await env.DB.prepare(
-      "select id from folder_move_confirms where comment_id = ?",
+      "select id from folder_move_asks where comment_id = ?",
     )
       .bind(res1.card.commentId)
       .first<{ id: string }>();
@@ -2210,14 +2306,13 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
         ?.optionId,
     ).toBe(card1.confirmOptionId);
 
-    // Once the card IS answered, another Confirm retry MUST return 409 conflict.
+    // A repeated Confirm replays the recovered receipt.
     const secondConfirm = await answerCard(
       card1.answerPath,
       card1.confirmOptionId,
       owner.cookie,
     );
-    expect(secondConfirm.status).toBe(409);
-    expect((await errOf(secondConfirm)).code).toBe("conflict");
+    expect(secondConfirm.status).toBe(200);
 
     // 2. Cancelled binding in D1 whose Ask card is still unanswered.
     const page2 = await makePageApi(owner.cookie, {
@@ -2232,7 +2327,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     if (!res2.card) throw new Error("Missing card 2");
     const card2 = await readAskCardBrowser(owner.cookie, res2.card);
     const row2 = await env.DB.prepare(
-      "select id, confirm_token as confirmToken from folder_move_confirms where comment_id = ?",
+      "select id, confirm_token as confirmToken from folder_move_asks where comment_id = ?",
     )
       .bind(res2.card.commentId)
       .first<{ id: string; confirmToken: string }>();
@@ -2271,14 +2366,13 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
         ?.optionId,
     ).toBe(card2.cancelOptionId);
 
-    // Once the card IS answered, another Cancel retry MUST return 409 conflict.
+    // A repeated Cancel replays the recovered receipt.
     const secondCancel = await answerCard(
       card2.answerPath,
       card2.cancelOptionId,
       owner.cookie,
     );
-    expect(secondCancel.status).toBe(409);
-    expect((await errOf(secondCancel)).code).toBe("conflict");
+    expect(secondCancel.status).toBe(200);
   });
 
   it("binds top-level shared space name into ConfirmOp and rejects confirmation if the shared space is renamed", async () => {
@@ -2496,7 +2590,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     expect(
       (
         await env.DB.prepare(
-          "select status from folder_move_confirms where comment_id = ?",
+          "select status from folder_move_asks where comment_id = ?",
         )
           .bind(res.card.commentId)
           .first<{ status: string }>()
@@ -2507,7 +2601,7 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     //    both non-interactive PAT ownWords (403) and interactive ownWords (400) are still
     //    rejected, leaving the card clean for same-actor Confirm recovery.
     const bindingRow = await env.DB.prepare(
-      "select id from folder_move_confirms where comment_id = ?",
+      "select id from folder_move_asks where comment_id = ?",
     )
       .bind(res.card.commentId)
       .first<{ id: string }>();
