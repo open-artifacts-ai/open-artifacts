@@ -56,22 +56,51 @@ for (const width of [1280, 390]) {
         const change = row.getByRole("button", { name: "Change", exact: true });
         await expect(change).toBeVisible();
         const bounds = await change.boundingBox();
-        expect(bounds?.width).toBeGreaterThanOrEqual(60);
+        if (!bounds) throw Error("Missing Change link");
         const height = width === 390 ? 40 : 26;
-        expect(bounds?.height).toBeGreaterThanOrEqual(height);
+        expect(bounds.height).toBeGreaterThanOrEqual(height);
         await expect(receipt).toBeVisible();
         const status = await receipt.boundingBox();
-        expect(bounds?.y).toBeGreaterThanOrEqual(
+        expect(bounds.y).toBeGreaterThanOrEqual(
           (status?.y ?? 0) + (status?.height ?? 0),
         );
         await expect(row.getByText("·", { exact: true })).toHaveCount(
           vote ? 0 : 1,
         );
-        if (!vote) {
-          const add = row.getByRole("button", { name: "Add to your answer" });
-          const box = await add.boundingBox();
-          expect(box?.height).toBeGreaterThanOrEqual(height);
-          expect(box?.y).toBe(bounds?.y);
+        if (vote) {
+          expect(bounds.width).toBeGreaterThanOrEqual(60);
+          return;
+        }
+        const add = row.getByRole("button", { name: "Add to your answer" });
+        const box = await add.boundingBox();
+        const dot = await row.getByText("·", { exact: true }).boundingBox();
+        if (!dot || !box || !status) throw Error("Missing decided footer");
+        expect(box.height).toBeGreaterThanOrEqual(height);
+        expect(box.y).toBe(bounds.y);
+        expect(bounds.x).toBe(status.x);
+        expect(dot.x - bounds.x - bounds.width).toBe(8);
+        expect(box.x - dot.x - dot.width).toBe(8);
+        // The text is narrower than its centered hit area.
+        expect(bounds.width).toBeLessThan(60);
+        expect(
+          await change.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return [-29, 29].every(
+              (offset) =>
+                document.elementFromPoint(
+                  r.x + r.width / 2 + offset,
+                  r.y + r.height / 2,
+                ) === el,
+            );
+          }),
+        ).toBe(true);
+        const sent = target.locator(".snack.sent");
+        if (await sent.isVisible()) {
+          await expect(sent).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+          await expect(sent).toHaveCSS("box-shadow", "none");
+          expect((await sent.getByRole("status").boundingBox())?.x).toBe(
+            status.x,
+          );
         }
       };
       await shot("pending");
@@ -117,6 +146,23 @@ for (const width of [1280, 390]) {
       await expect(button("Add to your answer")).toBeVisible();
       await checkActions(card);
       await shot("late");
+      const links = card.locator("[data-ask-decided-links]");
+      const dot = links.getByText("·", { exact: true });
+      await links.evaluate((el) => {
+        el.style.width = "215px";
+      });
+      await expect(dot).toBeHidden();
+      await expect(links.locator(".ask-undo-actions")).toHaveCSS(
+        "flex-direction",
+        "column",
+      );
+      await links.evaluate((el) => {
+        el.style.width = "216px";
+      });
+      await expect(dot).toBeVisible();
+      await links.evaluate((el) => {
+        el.style.removeProperty("width");
+      });
       expect(writes).toEqual(["POST", "DELETE", "POST"]);
 
       const vote = page

@@ -349,6 +349,16 @@ function ownAgentLabel(a: {
   return !name || /^agent$/i.test(name) ? "agent" : name;
 }
 
+// The receipt names the session or role that asked, even for your own agent.
+function deliveryAgentName(author: CommentAuthor): string {
+  if (author.kind !== "agent") return "";
+  const name = author.name.trim();
+  if (author.me && (!name || /^agent$/i.test(name))) {
+    return `Your ${ownAgentLabel(author)}`;
+  }
+  return name;
+}
+
 function busyDuration(
   busySince?: string,
   now = Date.now(),
@@ -1805,12 +1815,7 @@ export function AskBlock({
     !risky &&
     (ask.to.filter((p) => p.kind !== "agent").length > 1 ||
       (!!decider && people > 0));
-  const askerAgentName =
-    c.author.kind === "agent"
-      ? c.author.me
-        ? `Your ${ownAgentLabel(c.author)}`
-        : (c.author.name ?? "").trim()
-      : "";
+  const askerAgentName = deliveryAgentName(c.author);
   const ownBox =
     ownDecided && ask.answer ? (
       <div
@@ -1974,7 +1979,10 @@ export function AskBlock({
       <div className="ask-undo-actions">
         {change}
         {change && add && (
-          <span aria-hidden="true" className="text-[var(--oa-border-strong)]">
+          <span
+            aria-hidden="true"
+            className="dot text-[var(--oa-border-strong)]"
+          >
             ·
           </span>
         )}
@@ -2813,7 +2821,10 @@ export function AskBlock({
                   data-ask-decided-links=""
                   className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-[var(--oa-text-2)]"
                 >
-                  <span data-ask-decided-foot="">
+                  <span
+                    data-ask-decided-foot=""
+                    className="[overflow-wrap:anywhere]"
+                  >
                     Decided {clockTime(ask.answer.at)}.
                     {ask.answerDelivery?.state === "delivered" && askerAgentName
                       ? ownDecided

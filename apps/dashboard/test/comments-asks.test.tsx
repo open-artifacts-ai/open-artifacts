@@ -2692,11 +2692,35 @@ describe("#2381 deciders on the card", () => {
       `Decided ${decidedClock}. Maya's Claude was told.`,
     ],
     [
-      "viewer's own agent asker, answerDelivery delivered -> reuses ownAgentLabel",
+      "own named agent uses its trimmed role instead of the product",
       {
         kind: "agent",
         id: "a-me",
-        name: "Atlas",
+        name: "  Product  ",
+        product: "Antigravity",
+        me: true,
+      },
+      { state: "delivered" as const, at: deliveryAt },
+      `Decided ${decidedClock}. Product was told.`,
+    ],
+    [
+      "own named agent without confirmed delivery omits the receipt",
+      {
+        kind: "agent",
+        id: "a-me",
+        name: "Product",
+        product: "Antigravity",
+        me: true,
+      },
+      undefined,
+      `Decided ${decidedClock}.`,
+    ],
+    [
+      "own generic agent keeps the product fallback",
+      {
+        kind: "agent",
+        id: "a-me",
+        name: " Agent ",
         product: "Codex",
         me: true,
       },
