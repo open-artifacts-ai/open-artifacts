@@ -917,14 +917,48 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   } | null>(null);
   const bulkBanner = useRef<HTMLDivElement>(null);
   const withdrawal = bulkNotice?.withdrawal;
-  // The selection bar follows the viewport, but feedback sits above the list.
-  // Reveal both the pending notice and its result, even if the user scrolled again.
+  const scrolling = useRef<EventTarget | null>(null);
   useLayoutEffect(() => {
-    if (withdrawal)
-      bulkBanner.current?.scrollIntoView({
-        block: "nearest",
-        behavior: "instant",
-      });
+    const banner = bulkBanner.current;
+    const activeScroll = scrolling.current;
+    scrolling.current = null;
+    if (!banner || !withdrawal) return;
+
+    const reveal = () =>
+      banner.scrollIntoView({ block: "nearest", behavior: "instant" });
+    reveal();
+    if (!("onscrollend" in document)) return;
+
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    const options = { capture: true, passive: true, signal: controller.signal };
+
+    if (withdrawal === "pending") {
+      // Phones scroll the document, desktop scrolls the main pane. Ignore
+      // independent scrollers such as the horizontal filter strip.
+      const main = banner.closest("#oa-main");
+      const track = (event: Event) => {
+        if (event.target === document || event.target === main)
+          scrolling.current = event.type === "scroll" ? event.target : null;
+      };
+      document.addEventListener("scroll", track, options);
+      document.addEventListener("scrollend", track, options);
+    } else if (activeScroll) {
+      // Momentum can outlive the POST and undo the instant reveal. Recheck
+      // only that gesture. Any new input gives control back to the user.
+      for (const type of ["wheel", "touchstart", "pointerdown", "keydown"])
+        window.addEventListener(type, cancel, options);
+      activeScroll.addEventListener(
+        "scrollend",
+        () => {
+          cancel();
+          // Nearest leaves an already visible banner in place.
+          reveal();
+        },
+        { signal: controller.signal },
+      );
+    }
+    return cancel;
   }, [withdrawal]);
 
   const [activeFilterId, setActiveFilterId] = useState<string | null>(null);

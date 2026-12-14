@@ -456,6 +456,27 @@ async function mockTriageEnv(
   return { bulkCalls };
 }
 
+function withdrawAsks(count: number) {
+  const decision = LIVE_1.decision;
+  if (!decision) throw new Error("Missing ask fixture");
+  return Array.from({ length: count }, (_, i) => {
+    const commentId = `c_${i + 1}`,
+      threadId = `t_${i + 1}`;
+    return {
+      ...LIVE_1,
+      id: `ask:${commentId}`,
+      canWithdraw: true,
+      withdrawTarget: { threadId, commentId },
+      decision: {
+        ...decision,
+        threadId,
+        commentId,
+        question: `Publish draft ${i + 1}?`,
+      },
+    };
+  });
+}
+
 for (const vp of [
   { width: 1280, height: 800, label: "desktop-1280" },
   { width: 390, height: 844, label: "mobile-390" },
@@ -468,24 +489,7 @@ for (const vp of [
         await page.clock.setFixedTime(FIXED_NOW);
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: vp.width, height: vp.height });
-        const decision = LIVE_1.decision;
-        if (!decision) throw new Error("Missing ask fixture");
-        const asks = Array.from({ length: 20 }, (_, i) => {
-          const commentId = `c_${i + 1}`,
-            threadId = `t_${i + 1}`;
-          return {
-            ...LIVE_1,
-            id: `ask:${commentId}`,
-            canWithdraw: true,
-            withdrawTarget: { threadId, commentId },
-            decision: {
-              ...decision,
-              threadId,
-              commentId,
-              question: `Publish draft ${i + 1}?`,
-            },
-          };
-        });
+        const asks = withdrawAsks(20);
         let release = () => {};
         const gate = new Promise<void>((resolve) => {
           release = resolve;
@@ -908,3 +912,90 @@ test("keyboard shortcuts (j -> x -> e, j -> h) work outside inputs and ignore ty
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-inbox-shortcuts-popover]")).toBeHidden();
 });
+
+async function failedWithdrawalDuringMomentum(page: Page) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let rejectPost = () => {};
+  const gate = new Promise<void>((resolve) => {
+    rejectPost = resolve;
+  });
+  await mockTriageEnv(page, gate, withdrawAsks(24), "error");
+  await page.goto("/inbox?mock=off");
+  const rows = page.locator("[data-inbox-row-checkbox]");
+  await expect(rows).toHaveCount(24);
+  await rows.nth(11).check();
+  await page.locator("[data-inbox-bulk-withdraw]").click();
+  await page.locator("[data-inbox-bulk-confirm]").click();
+  await expect(rows).toHaveCount(23);
+  await page.mouse.move(180, 420);
+
+  // Headless Chromium can finish a wheel in one frame. Hold scrollend until
+  // the failed POST has revealed Retry, then deliver the remaining delta
+  // without a second input event, just like compositor momentum.
+  const finish = await page.evaluateHandle(async () => {
+    await document.fonts.ready;
+    await new Promise<void>((resolve) => {
+      document.addEventListener("scrollend", () => resolve(), { once: true });
+      window.scrollTo({
+        top: document.documentElement.scrollHeight - innerHeight - 240,
+        behavior: "instant",
+      });
+    });
+    const hold = (event: Event) => event.stopImmediatePropagation();
+    window.addEventListener("scrollend", hold, true);
+    return () =>
+      new Promise<void>((resolve) => {
+        window.removeEventListener("scrollend", hold, true);
+        document.addEventListener("scrollend", () => resolve(), { once: true });
+        window.scrollBy({ top: 1600 - 240, behavior: "instant" });
+      });
+  });
+  try {
+    await page.mouse.wheel(0, 1600);
+    await page.waitForFunction(
+      () =>
+        window.scrollY + innerHeight >=
+        document.documentElement.scrollHeight - 1,
+    );
+  } finally {
+    rejectPost();
+  }
+  const retry = page.getByRole("button", { name: "Retry" });
+  await expect(retry).toBeInViewport({ ratio: 1 });
+  return { retry, finish };
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test(`withdraw Retry survives wheel momentum once at 390px ${theme}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    const { retry, finish } = await failedWithdrawalDuringMomentum(page);
+    await finish.evaluate((fn) => fn());
+    await expect(retry).toBeInViewport({ ratio: 1 });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          document.addEventListener("scrollend", () => resolve(), {
+            once: true,
+          });
+          window.scrollBy({ top: 800, behavior: "instant" });
+        }),
+    );
+    await expect(retry).not.toBeInViewport();
+  });
+}
+
+for (const input of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+  test(`new ${input} cancels the withdraw momentum reveal`, async ({
+    page,
+  }) => {
+    const { retry, finish } = await failedWithdrawalDuringMomentum(page);
+    await page.evaluate(
+      (type) => document.dispatchEvent(new Event(type, { bubbles: true })),
+      input,
+    );
+    await finish.evaluate((fn) => fn());
+    await expect(retry).not.toBeInViewport();
+  });
+}
