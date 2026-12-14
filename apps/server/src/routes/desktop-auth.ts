@@ -44,6 +44,7 @@ import { audit, auditText, userActor } from "../services/audit.js";
 import {
   busOn,
   closeDesktopMachines,
+  DESKTOP_TOKEN_SQL,
   desktopMachinesOfToken,
   MAX_ACTIVE_MACHINES,
 } from "../services/bus.js";
@@ -131,15 +132,14 @@ const CODE_RE = /^[A-Za-z0-9_-]{32,128}$/;
 const VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in redirect_uri
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-// #4270: the machine of a desktop sign-in. Only in the batch that made the
-// token (?6, checked unrevoked and the member's own), for an active member
-// under the machine cap: the same floor the device flow's redeem keeps.
+// Both the exchange and on-demand enrollment require an active member's
+// unrevoked Desktop token and a free machine slot at the instant of insertion.
 const ENROLL_MACHINE = `insert into bus_machines
   (id, user_id, label, token_hash, created_at, desktop_token_id)
   select ?1, ?2, ?3, ?4, ?5, ?6
   where exists (select 1 from tokens t
       where t.id = ?6 and t.user_id = ?2 and t.revoked_at is null
-        and t.scope = 'full' and t.desktop_client = 'desktop')
+        and t.scope = 'full' and ${DESKTOP_TOKEN_SQL})
     and not exists (select 1 from bus_machines where desktop_token_id = ?6 and revoked_at is null)
     and exists (select 1 from users u where u.id = ?2 and u.status = 'active')
     and (select count(*) from bus_machines m
@@ -210,8 +210,8 @@ async function enrollDesktopMachine(c: Context<AppEnv>) {
     c.var.tokenScope !== "full" ||
     !tokenId ||
     !(await db
-      .prepare(`select 1 from tokens where id=? and user_id=? and revoked_at is null
-      and scope='full' and desktop_client='desktop'`)
+      .prepare(`select 1 from tokens t where t.id=? and t.user_id=? and t.revoked_at is null
+      and t.scope='full' and ${DESKTOP_TOKEN_SQL}`)
       .bind(tokenId, user.id)
       .first())
   )

@@ -29,6 +29,7 @@ import { revokeUserLive } from "../runtime/revoke.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import {
   closeDesktopMachines,
+  DESKTOP_TOKEN_SQL,
   desktopMachinesOfToken,
   expireBusRoleProposalsOf,
   revokeDesktopMachinesWithToken,
@@ -277,10 +278,10 @@ export function mountTokens(app: AppType): void {
     // token.revoke (id and label) is written in the same batch, only when the
     // revoke changed a row. The label is read first so it is stored cleaned.
     const was = await c.env.DB.prepare(
-      "select label, desktop_client from tokens where id = ? and user_id = ?",
+      `select t.label, ${DESKTOP_TOKEN_SQL} as desktop from tokens t where t.id = ? and t.user_id = ?`,
     )
       .bind(id, user.id)
-      .first<{ label: string; desktop_client: string | null }>();
+      .first<{ label: string; desktop: number | null }>();
     // #4270: the bus machine a desktop sign-in enrolled goes with its token
     // (the app's sign-out), in the same batch.
     // On-demand enrollment can race the snapshot. Never commit sign-out
@@ -354,9 +355,7 @@ export function mountTokens(app: AppType): void {
     await revokeUserLive(
       c.env,
       user.id,
-      was?.desktop_client === "desktop"
-        ? "desktop_token_revoked"
-        : "token_revoked",
+      was?.desktop ? "desktop_token_revoked" : "token_revoked",
       c.executionCtx,
     );
     // #1403: the pending bus role proposals this PAT made lapse with it.

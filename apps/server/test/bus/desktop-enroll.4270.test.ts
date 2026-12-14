@@ -520,6 +520,45 @@ describe("on-demand Desktop enrollment (#4847)", () => {
       expect((await enroll(token)).status).toBe(403);
     expect(await machinesOf(u.userId)).toHaveLength(0);
   });
+  it("recognizes pre-upgrade PKCE consent after a rename, but refuses a matching personal token", async () => {
+    const u = await member();
+    const { body } = await desktopSignIn(u);
+    // Simulate the unmarked token left by a sign-in before migration 0111,
+    // with no prior machine to identify it by.
+    await e.DB.prepare(
+      "update tokens set desktop_client=null, label='My laptop' where id=?",
+    )
+      .bind(body.token_id)
+      .run();
+    const personal = await api(app, R.tokens, u.cookie, {
+      method: "POST",
+      body: { label: "Open Artifacts Desktop" },
+    });
+    expect(personal.status).toBe(201);
+    const { token } = (await personal.json()) as { token: string };
+    expect((await enroll(token)).status).toBe(403);
+    expect((await enroll(body.session_token)).status).toBe(200);
+    expect(await machinesOf(u.userId)).toHaveLength(1);
+  });
+  it("can replace a revoked pre-upgrade machine even after its sign-in audit expired", async () => {
+    const u = await member();
+    const { body } = await desktopSignIn(u, {
+      tokenParams: { bus_machine_label: "Old laptop" },
+    });
+    await e.DB.batch([
+      e.DB.prepare("update tokens set desktop_client=null where id=?").bind(
+        body.token_id,
+      ),
+      e.DB.prepare(
+        "delete from audit_events where target_type='token' and target_id=?",
+      ).bind(body.token_id),
+      e.DB.prepare(
+        "update bus_machines set revoked_at=? where desktop_token_id=?",
+      ).bind(Date.now(), body.token_id),
+    ]);
+    expect((await enroll(body.session_token)).status).toBe(200);
+    expect(await machinesOf(u.userId)).toHaveLength(2);
+  });
   it("fails closed when Desktop or bus is off and refuses arbitrary origins", async () => {
     const u = await member();
     const {
