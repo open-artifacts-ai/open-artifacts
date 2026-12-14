@@ -983,6 +983,7 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
   });
 
   it("disabling shortcuts in another tab stops triage on a focused Inbox row", async () => {
+    localStorage.setItem("oa:shortcuts", "on");
     const { bulkRequests } = setupMock({
       palette: true,
       items: [MENTION_1, LIVE_2],

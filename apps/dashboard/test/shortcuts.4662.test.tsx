@@ -3,7 +3,7 @@ import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { listenForNavigation } from "../src/layout/shortcuts";
+import { frameChord, listenForNavigation } from "../src/layout/shortcuts";
 import { navItems } from "../src/palette/groups";
 import { installHarness, mount, server } from "./harness";
 
@@ -24,7 +24,7 @@ describe("G navigation", () => {
     vi.useRealTimers();
   });
 
-  it("uses the same five routes as the palette, leaving commands in place when off", () => {
+  it("uses the same five routes as the palette", () => {
     const access = {
       guest: false,
       canUseBus: true,
@@ -32,9 +32,6 @@ describe("G navigation", () => {
       memoryEnabled: true,
     };
     const items = navItems(access);
-    const off = navItems(access, undefined, false);
-    expect(off.map((i) => i.href)).toEqual(items.map((i) => i.href));
-    expect(off.every((i) => !i.shortcut)).toBe(true);
     const go = vi.fn();
     stop = listenForNavigation(go, true, true);
     for (const [key, href] of Object.entries(routes)) {
@@ -47,6 +44,38 @@ describe("G navigation", () => {
       expect(go).toHaveBeenLastCalledWith(href);
     }
     expect(go).toHaveBeenCalledTimes(5);
+  });
+
+  it("accepts Shift held throughout or pressed between the keys", () => {
+    const go = vi.fn();
+    stop = listenForNavigation(go, false, false);
+    fireEvent.keyDown(window, { key: "G", shiftKey: true });
+    fireEvent.keyDown(window, { key: "I", shiftKey: true });
+    fireEvent.keyDown(window, { key: "g" });
+    fireEvent.keyDown(window, { key: "Shift", shiftKey: true });
+    fireEvent.keyDown(window, { key: "L", shiftKey: true });
+    expect(go.mock.calls).toEqual([["/inbox"], ["/"]]);
+  });
+
+  it("routes focused frame chords through the same overlay and access checks", () => {
+    const go = vi.fn();
+    stop = listenForNavigation(go, false, false);
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    try {
+      frameChord(frame, "I");
+      frame.focus();
+      frameChord(frame, "A");
+      frameChord(frame, "D");
+      frame.setAttribute("role", "dialog");
+      frameChord(frame, "L");
+      expect(go).not.toHaveBeenCalled();
+      frame.removeAttribute("role");
+      frameChord(frame, "L");
+      expect(go.mock.calls).toEqual([["/"]]);
+    } finally {
+      frame.remove();
+    }
   });
 
   it("expires at 800 ms and cancels on intervening keys, modifiers, IME or loss of focus", () => {
@@ -73,7 +102,6 @@ describe("G navigation", () => {
       "ctrlKey",
       "altKey",
       "metaKey",
-      "shiftKey",
       "repeat",
       "isComposing",
     ]) {
@@ -153,7 +181,48 @@ describe("Profile shortcut preference", () => {
     expect(fireEvent.keyDown(window, { key: "i" })).toBe(true);
     expect(router.state.location.pathname).toBe("/settings/profile");
   });
+  it.each([null, "off", "true"])(
+    "keeps global shortcuts off for %s until explicit opt-in",
+    async (stored) => {
+      if (stored) localStorage.setItem("oa:shortcuts", stored);
+      const router = profile(true);
+      const toggle = await screen.findByRole("switch", {
+        name: "Keyboard shortcuts",
+      });
+      expect(toggle).not.toBeChecked();
+      for (const mod of ["ctrlKey", "metaKey"])
+        expect(fireEvent.keyDown(window, { key: "k", [mod]: true })).toBe(true);
+      fireEvent.keyDown(window, { key: "g" });
+      expect(fireEvent.keyDown(window, { key: "i" })).toBe(true);
+      expect(router.state.location.pathname).toBe("/settings/profile");
+      fireEvent.click(toggle);
+      expect(toggle).toBeChecked();
+      expect(fireEvent.keyDown(window, { key: "k", metaKey: true })).toBe(
+        false,
+      );
+      expect(
+        await screen.findByRole("dialog", { name: "Command palette" }),
+      ).toBeVisible();
+    },
+  );
+  it("fails closed when the saved preference is unreadable", async () => {
+    const get = Storage.prototype.getItem;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (
+      this: Storage,
+      key,
+    ) {
+      if (key === "oa:shortcuts") throw new Error("blocked");
+      return get.call(this, key);
+    });
+    profile(true);
+    expect(
+      await screen.findByRole("switch", { name: "Keyboard shortcuts" }),
+    ).not.toBeChecked();
+    expect(fireEvent.keyDown(window, { key: "k", ctrlKey: true })).toBe(true);
+  });
+
   it("retains the previous preference on write failure and retries immediately", async () => {
+    localStorage.setItem("oa:shortcuts", "on");
     profile(true);
     const toggle = await screen.findByRole("switch", {
       name: "Keyboard shortcuts",

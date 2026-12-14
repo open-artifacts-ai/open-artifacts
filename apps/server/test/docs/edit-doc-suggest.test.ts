@@ -66,6 +66,7 @@ let guestCommenter: {
 
 const savedPlan = (env as { PLAN?: string }).PLAN;
 const savedFlagOverrides = (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES;
+const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 
 async function mkMember(prefix: string, patLabel: string): Promise<UserCtx> {
@@ -95,7 +96,7 @@ beforeAll(async () => {
 afterAll(() => {
   (env as { PLAN?: string }).PLAN = savedPlan;
   (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = savedFlagOverrides;
-  DOC_SWITCH.creation = false;
+  DOC_SWITCH.creation = savedDocSwitch;
 });
 
 async function mkDoc(

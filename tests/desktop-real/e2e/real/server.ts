@@ -37,6 +37,7 @@ const WRANGLER = join(SERVER, "node_modules/wrangler/bin/wrangler.js");
  */
 const FLAGS = [
   "desktop.app=true",
+  "app.command_palette=true",
   "desktop.local_sync=true",
   "memory.enabled=true",
   "artifacts.inline_edit=true",

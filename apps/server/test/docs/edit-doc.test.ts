@@ -33,6 +33,7 @@ let viewer: { cookie: string; userId: string; member: Member; email: string };
 let ownerPat: string;
 let viewerPat: string;
 let ownerPatId: string;
+const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 const savedPlan = (env as { PLAN?: string }).PLAN;
 beforeAll(async () => {
@@ -51,7 +52,7 @@ beforeAll(async () => {
 });
 afterAll(() => {
   (env as { PLAN?: string }).PLAN = savedPlan;
-  DOC_SWITCH.creation = false;
+  DOC_SWITCH.creation = savedDocSwitch;
 });
 
 const T0 = 1_800_000_000_000;

@@ -1525,6 +1525,11 @@ export function createDesktopRuntime(
     const view = viewsByTabId.get(tab.id);
     if (!view?.workspaceContents || !isWorkspace(view.workspaceContents))
       return;
+    if (action === "export" && !viewVisible) {
+      show("workspace");
+      viewVisible = true;
+      syncBoundsAndVisibility();
+    }
     try {
       await view.command?.(action, query);
     } catch {

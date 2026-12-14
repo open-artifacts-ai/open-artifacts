@@ -273,12 +273,14 @@ export interface ElectronModuleLike {
       readonly mainFrame: {
         url: string;
         origin: string;
+        executeJavaScript?(source: string): Promise<unknown>;
         frames?: readonly {
           url: string;
           executeJavaScript(source: string): Promise<unknown>;
         }[];
         send(channel: string): void;
       };
+      isFocused?(): boolean;
       navigationHistory?: HostWebContentsViewAdapter["navigationHistory"];
       executeJavaScript?(
         source: string,
@@ -860,7 +862,7 @@ export async function bootElectronDesktop(
         "will-frame-navigate",
       ])
         wc.on(event, (e) => (e as { preventDefault(): void }).preventDefault());
-      wc.on("before-input-event", shortcut);
+      wc.on("before-input-event", (event, input) => shortcut(event, input));
       wc.on("destroyed", () => {
         if (panel === child) panel = undefined;
       });
@@ -954,7 +956,10 @@ export async function bootElectronDesktop(
   let trayDestroyed = false;
   let trayHost: DesktopTrayHost | undefined;
   let popover: ReturnType<typeof createTrayWindow> | undefined;
-  function shortcut(event: unknown, input: unknown) {
+  type ViewContents = InstanceType<
+    ElectronModuleLike["WebContentsView"]
+  >["webContents"];
+  function shortcut(event: unknown, input: unknown, workspace?: ViewContents) {
     const key = input as {
       type: string;
       control: boolean;
@@ -992,8 +997,42 @@ export async function bootElectronDesktop(
         )[name];
     if (!action) return;
     (event as { preventDefault(): void }).preventDefault();
-    if (!key.isAutoRepeat) runCommand(action);
+    if (key.isAutoRepeat) return;
+    if (workspace && action === "quick-open") {
+      void workspaceQuickOpen(workspace);
+      return;
+    }
+    runCommand(action);
   }
+
+  async function workspaceQuickOpen(workspace: ViewContents) {
+    if (!runtimeRef?.isWorkspace(workspace)) {
+      runCommand("quick-open");
+      return;
+    }
+    // Consume the native key once. Neither AppKit nor offscreen WebContentsView
+    // reliably runs the menu accelerator for an unhandled Cmd/Ctrl+K. Let the
+    // focused dashboard control (Doc Insert Link) and then the palette claim it
+    // via preventDefault. Never inject into an artifact frame or grant a script
+    // user activation.
+    const frame = workspace.mainFrame;
+    const modifier = platform === "darwin" ? "metaKey" : "ctrlKey";
+    const unhandled = await frame
+      .executeJavaScript?.(
+        `(document.activeElement ?? document).dispatchEvent(new KeyboardEvent("keydown", {
+        key: "k", code: "KeyK", ${modifier}: true, bubbles: true, cancelable: true, composed: true
+      }))`,
+      )
+      .catch(() => false); // Navigation destroyed the document.
+    if (
+      unhandled === true &&
+      runtimeRef.isWorkspace(workspace) &&
+      workspace.mainFrame === frame &&
+      (headless || workspace.isFocused?.())
+    )
+      runCommand("quick-open");
+  }
+
   function runCommand(action: string) {
     const host = runtimeRef;
     if (!host) return;
@@ -1047,7 +1086,9 @@ export async function bootElectronDesktop(
       : host.command(action);
     void result.catch(() => notice("Unable to complete this action."));
   }
-  mainWindow.webContents.on?.("before-input-event", shortcut);
+  mainWindow.webContents.on?.("before-input-event", (event, input) =>
+    shortcut(event, input),
+  );
 
   if (Tray && Menu && nativeImage) {
     const iconName =
@@ -1312,7 +1353,9 @@ export async function bootElectronDesktop(
       const view = new WebContentsView({
         webPreferences: { ...prefs, ...testRendering },
       });
-      view.webContents.on("before-input-event", shortcut);
+      view.webContents.on("before-input-event", (event, input) =>
+        shortcut(event, input, view.webContents),
+      );
       view.webContents.on("before-input-event", onHistoryKey);
       const wc = view.webContents;
       const valid = () => !!runtimeRef?.isWorkspace(wc);

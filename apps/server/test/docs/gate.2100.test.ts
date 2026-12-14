@@ -20,6 +20,7 @@ const saved: Vars = {};
 let owner: { cookie: string; userId: string };
 let pat: string;
 
+const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 beforeAll(async () => {
   saved.PLAN = vars.PLAN;
@@ -30,7 +31,7 @@ beforeAll(async () => {
 });
 afterAll(() => {
   Object.assign(vars, saved);
-  DOC_SWITCH.creation = false;
+  DOC_SWITCH.creation = savedDocSwitch;
 });
 
 /** Runs `f` as the deployment `v` (the Worker's vars), then puts them back. */
