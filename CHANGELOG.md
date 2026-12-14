@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.500.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.499.0...v0.500.0) (2026-12-14)
+
+
+### Features
+
+* **desktop:** add signed macOS and Windows release workflow ([#4775](https://github.com/open-artifacts-ai/open-artifacts/issues/4775)) ([935c526](https://github.com/open-artifacts-ai/open-artifacts/commit/935c5264d9b7e69a4ca39099fb859827c3146fa4))
+
 ## [0.499.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.498.0...v0.499.0) (2026-12-14)
 
 
