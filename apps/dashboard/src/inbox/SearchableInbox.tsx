@@ -32,6 +32,7 @@ import {
   Folder,
   Pencil,
   User,
+  X,
 } from "lucide-react";
 import {
   type FormEvent,
@@ -423,6 +424,10 @@ function InboxWithdrawBtn({
       </button>
     </span>
   );
+}
+
+function askCount(n: number) {
+  return `${n} ${n === 1 ? "ask" : "asks"}`;
 }
 
 function isSnoozeTarget(item: InboxSearchItem) {
@@ -906,6 +911,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     kind: "error" | "info";
     message: string;
     onUndo?: () => void;
+    withdrawal?: "pending" | "success" | "partial" | "error";
+    retryIds?: string[];
   } | null>(null);
   const [activeFilterId, setActiveFilterId] = useState<string | null>(null);
   const [filterDialog, setFilterDialog] = useState<FilterDialogState>(null);
@@ -1665,6 +1672,32 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     [triageDisabled],
   );
 
+  // Bind confirmation to the exact selection and eligible subset, including
+  // loaded rows in a collapsed page group. A refresh can change either.
+  const withdrawIds = items
+    .filter((i) => selectedIds.has(i.id) && i.kind === "ask" && i.canWithdraw)
+    .map((i) => i.id);
+  const withdrawKey = JSON.stringify([[...selectedIds], withdrawIds]);
+  const [confirmKey, setConfirmKey] = useState<string | null>(null);
+  const confirmingWithdraw = !triageDisabled && confirmKey === withdrawKey;
+  const withdrawButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  const questionId = useId();
+  const impactId = useId();
+  useEffect(() => {
+    if (confirmingWithdraw) cancelButton.current?.focus();
+    else {
+      setConfirmKey(null);
+      if (restoreFocus.current) withdrawButton.current?.focus();
+      restoreFocus.current = false;
+    }
+  }, [confirmingWithdraw]);
+  const cancelWithdraw = useCallback(() => {
+    restoreFocus.current = true;
+    setConfirmKey(null);
+  }, []);
+
   const runBulkAction = useCallback(
     (
       action: InboxBulkBody["action"],
@@ -1690,14 +1723,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           timeZone: browserTimeZone(),
           itemIds: targetIds,
         };
-      } else if (action === "mute_source") {
-        body = { action: "mute_source", itemIds: targetIds };
-      } else if (action === "read") {
-        body = { action: "read", itemIds: targetIds };
-      } else if (action === "unsnooze") {
-        body = { action: "unsnooze", itemIds: targetIds };
       } else {
-        body = { action: "done", itemIds: targetIds };
+        body = { action, itemIds: targetIds };
       }
 
       const serial = ++interaction.current;
@@ -1710,7 +1737,14 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       setSnoozeTarget(null);
       const focused = focusedRowIdRef.current;
       const request = bulkTriage.mutateAsync(body);
-      if (action === "snooze") {
+      if (action === "withdraw") {
+        setConfirmKey(null);
+        setBulkNotice({
+          kind: "info",
+          withdrawal: "pending",
+          message: `Withdrawing ${askCount(targetIds.length)}`,
+        });
+      } else if (action === "snooze") {
         const undoItems = data?.items.filter((item) =>
           targetIds.includes(item.id),
         );
@@ -1755,6 +1789,38 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       // mutateAsync keeps callbacks for every overlapping batch.
       void request.then(
         (res) => {
+          if (action === "withdraw") {
+            const skipped = res.skipped;
+            const message =
+              (res.updated ? `${askCount(res.updated)} withdrawn.` : "") +
+              (skipped
+                ? (res.updated ? " " : "") +
+                  (skipped === 1
+                    ? "One ask couldn’t be withdrawn. It’s still selected."
+                    : `${skipped} asks couldn’t be withdrawn. They’re still selected.`)
+                : "");
+            if (serial !== interaction.current) {
+              toast({
+                title: skipped
+                  ? `${res.updated} withdrawn, ${skipped} skipped.`
+                  : message,
+                tone: "neutral",
+              });
+              return;
+            }
+            if (skipped) {
+              const restored = new Set(previous);
+              for (const id of res.updatedIds ?? []) restored.delete(id);
+              selectedIdsRef.current = restored;
+              setSelectedIds(restored);
+            }
+            setBulkNotice({
+              kind: "info",
+              withdrawal: skipped ? "partial" : "success",
+              message,
+            });
+            return;
+          }
           if (!res.skipped && res.updated) return;
           const message =
             res.updated === 0
@@ -1784,7 +1850,15 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           }
           selectedIdsRef.current = previous;
           setSelectedIds(previous);
-          setBulkNotice({ kind: "error", message });
+          if (action === "withdraw") {
+            const n = targetIds.length;
+            setBulkNotice({
+              kind: "error",
+              withdrawal: "error",
+              retryIds: targetIds,
+              message: `Couldn’t withdraw ${askCount(n)}. ${n === 1 ? "The ask is" : `All ${n} are`} back in your Inbox.`,
+            });
+          } else setBulkNotice({ kind: "error", message });
         },
       );
     },
@@ -2221,6 +2295,10 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableTarget(e.target)) return;
 
+      if (confirmingWithdraw) {
+        if (e.key === "Escape") cancelWithdraw();
+        return;
+      }
       if (e.key === "Escape") {
         if (snoozeOpen) {
           setSnoozeTarget(null);
@@ -2393,6 +2471,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     visibleRows,
     historySearch,
     navigate,
+    confirmingWithdraw,
+    cancelWithdraw,
     snoozeOpen,
     shortcutsEnabled,
     shortcutsOpen,
@@ -2595,6 +2675,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const singleColAc = rightOptions.length === 0 && !facetsLoading;
   const hasSelection = selectedIds.size > 0;
+  const keepCount = selectedIds.size - withdrawIds.length;
   const selectedAllAsks =
     hasSelection &&
     [...selectedIds].every((id) => {
@@ -3752,8 +3833,29 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           data-inbox-bulk-error={bulkNotice.kind === "error" ? "" : undefined}
           data-inbox-bulk-notice={bulkNotice.kind}
           className={`oa-ib-bulk-banner ${bulkNotice.kind}`}
+          data-withdrawal={bulkNotice.withdrawal}
         >
+          {bulkNotice.withdrawal === "pending" && (
+            <Clock size={12} aria-hidden="true" />
+          )}
           <span>{bulkNotice.message}</span>
+          {bulkNotice.retryIds && (
+            <button
+              type="button"
+              className="oa-ib-btn oa-ib-btn-xs"
+              disabled={triageDisabled}
+              onClick={() => {
+                const ids = withdrawIds.filter((id) =>
+                  bulkNotice.retryIds?.includes(id),
+                );
+                setBulkNotice(null);
+                setSelectedIds(new Set(ids));
+                if (ids.length) setConfirmKey(JSON.stringify([ids, ids]));
+              }}
+            >
+              Retry
+            </button>
+          )}
           {bulkNotice.onUndo && (
             <button
               type="button"
@@ -3766,13 +3868,20 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               Undo
             </button>
           )}
-          <button
-            type="button"
-            className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
-            onClick={() => setBulkNotice(null)}
-          >
-            Dismiss
-          </button>
+          {bulkNotice.withdrawal !== "pending" && (
+            <button
+              type="button"
+              aria-label="Dismiss"
+              className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+              onClick={() => setBulkNotice(null)}
+            >
+              {bulkNotice.withdrawal ? (
+                <X size={14} aria-hidden="true" />
+              ) : (
+                "Dismiss"
+              )}
+            </button>
+          )}
         </div>
       )}
 
@@ -3839,7 +3948,47 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               )}
             </div>
 
-            {hasSelection && (
+            {confirmingWithdraw && (
+              <div
+                className="oa-ib-bulk-bar oa-ib-confirm"
+                role="toolbar"
+                aria-label="Bulk triage actions"
+                data-inbox-bulk-bar=""
+              >
+                <div className="oa-ib-confirm-copy">
+                  <strong id={questionId}>
+                    Withdraw {askCount(withdrawIds.length)}?
+                  </strong>
+                  <span id={impactId}>
+                    {keepCount > 0 &&
+                      `${keepCount} ${keepCount === 1 ? "item stays" : "items stay"} selected. `}
+                    This can’t be undone.
+                  </span>
+                </div>
+                <div className="oa-ib-confirm-actions">
+                  <button
+                    type="button"
+                    className="oa-ib-btn oa-ib-btn-xs oa-ib-confirm-danger"
+                    data-inbox-bulk-confirm=""
+                    aria-describedby={`${questionId} ${impactId}`}
+                    onClick={() =>
+                      runBulkAction("withdraw", undefined, withdrawIds)
+                    }
+                  >
+                    Withdraw
+                  </button>
+                  <button
+                    ref={cancelButton}
+                    type="button"
+                    className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+                    onClick={cancelWithdraw}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+            {hasSelection && !confirmingWithdraw && (
               <div
                 className="oa-ib-bulk-bar"
                 role="toolbar"
@@ -3893,7 +4042,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     >
                       <Clock size={12} aria-hidden="true" />
                       <span>Snooze</span>
-                      <ChevronDown size={12} aria-hidden="true" />
                     </button>
                     {bulkSnoozeOpen && (
                       <div
@@ -3936,6 +4084,23 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     <span>Mute source</span>
                   </button>
                 )}
+                {withdrawIds.length > 0 && (
+                  <button
+                    ref={withdrawButton}
+                    type="button"
+                    data-inbox-bulk-withdraw=""
+                    aria-label="Withdraw selected asks"
+                    className="oa-ib-btn oa-ib-btn-xs"
+                    disabled={triageDisabled}
+                    onClick={() => {
+                      setSnoozeTarget(null);
+                      setBulkNotice(null);
+                      setConfirmKey(withdrawKey);
+                    }}
+                  >
+                    Withdraw
+                  </button>
+                )}
                 <button
                   type="button"
                   data-inbox-bulk-clear=""
@@ -3956,7 +4121,10 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             )}
           </div>
 
-          <div className="oa-ib-toolbar-right">
+          <div
+            className="oa-ib-toolbar-right"
+            hidden={hasSelection && !canNext && !canPrev}
+          >
             {searchScope === "all" ? (
               <span className="oa-ib-all-scope">All Inbox</span>
             ) : showSkeleton ? (

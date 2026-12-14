@@ -5143,17 +5143,17 @@ export const MEMORY_PROPOSAL_ROLLBACK = Symbol("memory-proposal-rollback");
  * (#4333), unless `rollback` is MEMORY_PROPOSAL_ROLLBACK: the server itself
  * withdrawing the card it failed to finish posting.
  */
-export async function withdrawAsk(
+export async function withdrawAsk<V extends CommentViewer | null>(
   env: Env,
   artifactId: string,
   threadId: string,
   commentId: string,
   who: CommentWho,
-  viewer: CommentViewer,
+  viewer: V,
   replacedBy?: ReplacesRef,
   preAuth?: typeof CROSS_REPLACE_PREAUTH,
   rollback?: typeof MEMORY_PROPOSAL_ROLLBACK,
-): Promise<Comment> {
+): Promise<V extends null ? boolean : Comment> {
   if (who.kind !== "user") throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
   if (preAuth !== CROSS_REPLACE_PREAUTH) {
     if (await isGuestMember(env, who.id))
@@ -5170,7 +5170,7 @@ export async function withdrawAsk(
     // (or another card replacing it) does not keep the old one standing, while
     // a plainly withdrawn card is dead and rejected.
     if (replacedBy)
-      await checkCrossReplace(env, who, replacedBy, viewer.caller, true);
+      await checkCrossReplace(env, who, replacedBy, viewer?.caller, true);
   }
   const out = await call(() =>
     stub(env, artifactId).commentsWithdraw({
@@ -5208,7 +5208,11 @@ export async function withdrawAsk(
       logWarn("ask_withdraw_audit_failed", e, { artifactId });
     }
   }
-  return commentView(env, out.comment, viewer);
+  // Inbox batches need only the transition bit, not a rendered comment per ask.
+  const result = viewer
+    ? await commentView(env, out.comment, viewer)
+    : out.changed;
+  return result as V extends null ? boolean : Comment;
 }
 
 /**

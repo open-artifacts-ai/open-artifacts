@@ -479,9 +479,15 @@ function setupMock(opts?: {
           action: payload.action,
           updated: res.updated,
           skipped: res.skipped,
+          ...(payload.action === "withdraw" && res.skipped
+            ? { updatedIds: res.removeIds }
+            : {}),
         });
       }
-      if (payload.action === "done" && payload.itemIds) {
+      if (
+        (payload.action === "done" || payload.action === "withdraw") &&
+        payload.itemIds
+      ) {
         const drop = new Set(payload.itemIds);
         items = items.filter((i) => !drop.has(i.id));
       }
@@ -2479,6 +2485,164 @@ describe("Safe multi-select and background triage", () => {
     fireEvent.click(button("snooze"));
     fireEvent.click(screen.getByRole("menuitem", { name: /In 4 hours/ }));
   }
+  const mine = [LIVE_1, LIVE_2].map((ask) => ({
+    ...ask,
+    artifact: LIVE_1.artifact,
+    canWithdraw: true,
+    withdrawTarget: {
+      threadId: ask.decision?.threadId ?? "",
+      commentId: ask.id.slice(4),
+    },
+  }));
+  const other = { ...LIVE_1, id: "ask:foreign" };
+  const selectAll = () =>
+    fireEvent.click(screen.getByLabelText("Select all visible items"));
+
+  it("offers Withdraw only for eligible asks and disarms on Escape, Cancel or selection change", async () => {
+    const { bulkRequests } = setupMock({ items: [other, ...mine] });
+    mount("/inbox");
+    await ready();
+    fireEvent.click(rows()[0] as HTMLInputElement);
+    expect(button("withdraw")).toBeNull();
+    fireEvent.click(rows()[1] as HTMLInputElement);
+    fireEvent.click(button("withdraw"));
+    expect(screen.getByText("Withdraw 1 ask?")).toBeVisible();
+    expect(
+      screen.getByText("1 item stays selected. This can’t be undone."),
+    ).toBeVisible();
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    fireEvent.keyDown(cancel, { key: "Escape" });
+    expect(button("withdraw")).toHaveFocus();
+    fireEvent.click(button("withdraw"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(button("withdraw")).toHaveFocus();
+    fireEvent.click(button("withdraw"));
+    fireEvent.click(rows()[2] as HTMLInputElement);
+    expect(button("confirm")).toBeNull();
+    expect(button("count")).toHaveTextContent("3 selected");
+    expect(bulkRequests).toHaveLength(0);
+  });
+
+  it("withdraws only eligible asks in a mixed selection and restores exactly the skipped row", async () => {
+    const hold = gate();
+    const { bulkRequests } = setupMock({
+      items: [...mine, other],
+      delayBulk: () => hold.pending,
+      bulkResult: () => ({ updated: 1, skipped: 1, removeIds: [LIVE_2.id] }),
+    });
+    mount("/inbox");
+    await ready();
+    try {
+      selectAll();
+      fireEvent.click(button("withdraw"));
+      expect(button("confirm")).toHaveAccessibleDescription(
+        "Withdraw 2 asks? 1 item stays selected. This can’t be undone.",
+      );
+      fireEvent.click(button("confirm"));
+      await screen.findByText("Withdrawing 2 asks");
+      await waitFor(() => expect(rows()).toHaveLength(1));
+      expect(rows()[0]).toBeChecked();
+      expect(button("count")).toHaveTextContent("1 selected");
+      expect(lastClient.getQueryData(qk.me)).toMatchObject({
+        inbox: { needsYou: 1 },
+      });
+      await waitFor(() =>
+        expect(bulkRequests.map((r) => r.body)).toEqual([
+          { action: "withdraw", itemIds: [LIVE_1.id, LIVE_2.id] },
+        ]),
+      );
+    } finally {
+      hold.release();
+    }
+    await screen.findByText(
+      "1 ask withdrawn. One ask couldn’t be withdrawn. It’s still selected.",
+    );
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(rows().every((r) => r.checked)).toBe(true);
+    expect(lastClient.getQueryData(qk.me)).toMatchObject({
+      inbox: { needsYou: 2 },
+    });
+    expect(screen.queryByText("Undo")).toBeNull();
+  });
+
+  it("withdraws the loaded asks from a collapsed page group, without targeting the whole page", async () => {
+    const { bulkRequests } = setupMock({ items: mine });
+    mount("/inbox?group=page");
+    const box = await waitFor(() => {
+      const group = document.querySelector(
+        '[data-inbox-group-checkbox="live:a_rel"]',
+      ) as HTMLInputElement;
+      expect(group).toBeEnabled();
+      return group;
+    });
+    expect(rows()).toHaveLength(0);
+    fireEvent.click(box);
+    fireEvent.click(button("withdraw"));
+    expect(screen.getByText("This can’t be undone.")).toBeVisible();
+    fireEvent.click(button("confirm"));
+    await screen.findByText("2 asks withdrawn.");
+    expect(button("bar")).toBeNull();
+    expect(bulkRequests.map((r) => r.body)).toEqual([
+      { action: "withdraw", itemIds: [LIVE_1.id, LIVE_2.id] },
+    ]);
+    expect(document.querySelector("[data-inbox-group-checkbox]")).toBeNull();
+  });
+
+  it("rolls back a refused withdrawal and checks live eligibility again on Retry", async () => {
+    const hold = gate();
+    const { bulkRequests } = setupMock({
+      items: mine,
+      failBulk: true,
+      delayBulk: () => hold.pending,
+    });
+    mount("/inbox");
+    await ready();
+    try {
+      selectAll();
+      fireEvent.click(button("withdraw"));
+      fireEvent.click(button("confirm"));
+      await waitFor(() => expect(rows()).toHaveLength(0));
+      expect(button("bar")).toBeNull();
+      expect(lastClient.getQueryData(qk.me)).toMatchObject({
+        inbox: { needsYou: 0 },
+      });
+    } finally {
+      hold.release();
+    }
+    await screen.findByText(
+      "Couldn’t withdraw 2 asks. All 2 are back in your Inbox.",
+    );
+    await waitFor(() => expect(lastClient.isFetching()).toBe(0));
+    expect(rows().map((r) => r.checked)).toEqual([true, true]);
+    expect(lastClient.getQueryData(qk.me)).toMatchObject({
+      inbox: { needsYou: 2 },
+    });
+    const revoke = (id: string) =>
+      lastClient.setQueriesData<InboxSearchResponse>(
+        { queryKey: inboxSearchKeys.lists() },
+        (page) =>
+          page && {
+            ...page,
+            items: page.items.map((i) =>
+              i.id === id ? { ...i, canWithdraw: false } : i,
+            ),
+          },
+      );
+    revoke(LIVE_1.id);
+    await waitFor(() =>
+      expect(
+        document.querySelectorAll("[data-inbox-row-withdraw]"),
+      ).toHaveLength(1),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByText("Withdraw 1 ask?")).toBeVisible();
+    revoke(LIVE_2.id);
+    await waitFor(() => expect(button("confirm")).toBeNull());
+    expect(button("withdraw")).toBeNull();
+    expect(bulkRequests).toHaveLength(1);
+  });
+
   it("only the title navigates, and Shift on padding or checkbox toggles the visible range", async () => {
     setupMock({ items: [LIVE_1, LIVE_2, MENTION_1, MENTION_2] });
     const router = mount("/inbox");
