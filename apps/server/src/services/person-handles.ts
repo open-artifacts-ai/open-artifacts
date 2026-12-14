@@ -23,13 +23,9 @@ export async function handleAvailability(
   }
 }
 
-/** Resolve whole @tokens against current handles. Email addresses are plain text. */
-export async function mentionedHandles(
-  env: Env,
-  body: string,
-  artifactId: string,
-): Promise<Record<string, string>> {
-  const tokens = [
+/** Extract whole @tokens. Email addresses are plain text. */
+export function mentionTokens(body: string): string[] {
+  return [
     ...new Set(
       Array.from(
         body.matchAll(/(?:^|\s)@([a-z0-9._-]+)(?=$|[\s,;:!?)\]])/gi),
@@ -37,6 +33,13 @@ export async function mentionedHandles(
       ),
     ),
   ];
+}
+
+export async function mentionedHandles(
+  env: Env,
+  tokens: string[],
+  artifactId: string,
+): Promise<Record<string, string>> {
   const handles = [
     ...new Set(
       tokens

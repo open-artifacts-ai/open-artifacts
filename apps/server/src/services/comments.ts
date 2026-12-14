@@ -211,6 +211,7 @@ import {
   MentionGate,
   OWN_AGENTS_ONLY,
   TOO_MANY_MENTIONS,
+  takeSiblingMention,
 } from "./mention-guards.js";
 import { markWelcomeTouched, noteCommented } from "./onboarding.js";
 import {
@@ -2472,6 +2473,8 @@ export type CommentExtras = {
 
 /** Who may mention and ask. `moderator`: the owner or an editor. */
 export type ExtrasOpts = {
+  /** MCP only. New threads use the preallocated id for the shared wake cap. */
+  siblingMentions?: { names: string[]; threadId: string };
   moderator?: boolean;
   /** #3376 part 2: caller has "share" permission on the artifact. */
   canShare?: boolean;
@@ -2495,6 +2498,8 @@ export type ExtrasOpts = {
 };
 
 type Resolved = {
+  /** A self-mention must not fall through to the page publisher. */
+  skipPage?: boolean;
   extras: NewExtras | undefined;
   /** Every agent the comment reaches, once, with why (ask beats mention). */
   agents: { agent: RosterAgent; kind: CommentNoticeKind }[];
@@ -2908,6 +2913,67 @@ const AGENT_KEY = /^agent:[0-9a-f]{32}$/;
 const unknownKey = (key: string) =>
   new ApiError("bad_request", `Unknown agent or person: ${key}`);
 
+// #4732: resolve MCP mentions only from the caller's own live snapshot.
+// A held role and its public session name both address the same role key.
+async function siblingTargets(
+  env: Env,
+  artifactId: string,
+  who: Extract<CommentWho, { kind: "user" }>,
+  names: string[],
+  explicit: KeyRef[],
+) {
+  const own = (await viewerRosterAgents(env, artifactId, who.id)).filter(
+    (a) => a.userId === who.id && a.online,
+  );
+  const targets = new Map<string, RosterAgent>();
+  const aliases = new Set<string>();
+  for (const { key } of explicit) {
+    const a = own.find((a) => a.key === key);
+    if (!a) throw unknownKey(key);
+    targets.set(key, a);
+    aliases.add(a.name.toLowerCase());
+    if (a.session) aliases.add(a.session.toLowerCase());
+  }
+  const id = who.agent?.identity;
+  for (const name of names) {
+    if (aliases.has(name)) continue;
+    const matches = own.filter(
+      (a) => a.name.toLowerCase() === name || a.session?.toLowerCase() === name,
+    );
+    const local = matches.filter((a) => a.address.namespace === id?.namespace);
+    const scope = local.length ? local : matches;
+    const roles = scope.filter(
+      (a) => roleIdFromKey(a.key) && a.name.toLowerCase() === name,
+    );
+    const best = roles.length ? roles : scope;
+    // Never guess between equally good matches in different namespaces.
+    if (best.length === 1 && best[0]) targets.set(best[0].key, best[0]);
+  }
+  const selected = [...targets.values()];
+  // A role may hide its holder's session name. Check the proven identity's
+  // current role intervals as well as the visible session address.
+  const face =
+    id && selected.some((a) => roleIdFromKey(a.key))
+      ? (await agentFacesOf(env, who.id, [id.identityId])).get(id.identityId)
+      : undefined;
+  const self = (id?.name ?? who.agent?.name)?.toLowerCase();
+  const agents: RosterAgent[] = [];
+  const skipped: string[] = [];
+  for (const a of selected) {
+    const roleId = roleIdFromKey(a.key);
+    const heldByAuthor =
+      roleId &&
+      face?.intervals?.some((r) => r.until === null && r.roleId === roleId);
+    const sameSession =
+      self &&
+      (!id || a.address.namespace === id.namespace) &&
+      (a.name.toLowerCase() === self || a.session?.toLowerCase() === self);
+    if (heldByAuthor || sameSession) skipped.push(a.key);
+    else agents.push(a);
+  }
+  return { agents, skipped };
+}
+
 /**
  * Checks and resolves mentions and ask. 403 forbidden unless the
  * caller is the owner or an editor (mentions) or a signed-in person
@@ -2928,11 +2994,23 @@ async function resolveExtras(
     mentionKind: "mention",
     participants: [],
   };
+  const siblings =
+    opts.siblingMentions && who.kind === "user"
+      ? await siblingTargets(
+          env,
+          artifactId,
+          who,
+          opts.siblingMentions.names,
+          x.mentions ?? [],
+        )
+      : undefined;
+  if (siblings?.skipped.length) none.skipPage = true;
+  const mentionCount = siblings?.agents.length ?? x.mentions?.length ?? 0;
   const wantsPeople = (x.people?.length ?? 0) > 0;
-  const wantsTargets = (x.mentions?.length ?? 0) > 0 || wantsPeople;
+  const wantsTargets = mentionCount > 0 || wantsPeople;
   if (!wantsTargets && !x.ask) return none;
   // #2770: people count toward the same per-comment mention cap as agents.
-  if ((x.mentions?.length ?? 0) + (x.people?.length ?? 0) > MENTIONS_MAX)
+  if (mentionCount + (x.people?.length ?? 0) > MENTIONS_MAX)
     throw new ApiError(
       "bad_request",
       `A comment mentions at most ${MENTIONS_MAX} agents and people together`,
@@ -2966,7 +3044,10 @@ async function resolveExtras(
   const askIn = parsed?.success ? parsed.data : undefined;
   if (askIn?.slot) await assertSlotAvailable(env, artifactId, askIn.slot);
   const viewerId = who.kind === "user" ? who.id : null;
-  const roster = await agentRoster(env, artifactId, viewerId, false);
+  const roster =
+    siblings && !askIn
+      ? []
+      : await agentRoster(env, artifactId, viewerId, false);
   // The viewer's own running agents (#1535) are keyed by a hash of their
   // address, so a key the follows do not hold can only be resolved by reading
   // the viewer's hub. That read happens once per POST (memoised), only for a
@@ -2996,9 +3077,11 @@ async function resolveExtras(
     if (!a) throw unknownKey(key);
     return a;
   };
-  const mentioned: RosterAgent[] = [];
-  for (const key of new Set((x.mentions ?? []).map((m) => m.key)))
-    mentioned.push(await agentOf(key));
+  const mentioned: RosterAgent[] = siblings?.agents ?? [];
+  if (!siblings) {
+    for (const key of new Set((x.mentions ?? []).map((m) => m.key)))
+      mentioned.push(await agentOf(key));
+  }
   // #2770: people by user id, never through the agent resolver. A guest or an
   // outside member names no one. Each must be able to read the artifact now;
   // anyone else (unknown, removed, no access) is the same refusal, so the
@@ -3157,6 +3240,8 @@ async function resolveExtras(
   const agents = new Map<string, Resolved["agents"][number]>();
   for (const a of mentioned) agents.set(a.key, { agent: a, kind: "mention" });
   for (const a of asked) agents.set(a.key, { agent: a, kind: "ask" });
+  // An ask to the same key must not restore a skipped self-mention.
+  for (const key of siblings?.skipped ?? []) agents.delete(key);
   // #2559: guards on waking another person's agent (mention or ask).
   let notice: string | undefined;
   const others = [...agents.values()].filter(
@@ -3216,6 +3301,22 @@ async function resolveExtras(
       if (!wake) agents.delete(e.agent.key);
     }
   }
+  if (opts.siblingMentions) {
+    for (const target of mentioned) {
+      if (
+        !(await takeSiblingMention(
+          env,
+          artifactId,
+          opts.siblingMentions.threadId,
+        ))
+      ) {
+        // Keep the stored target. deliver() records unsent mentions as gone.
+        agents.delete(target.key);
+        notice =
+          "Agent mention limit reached in this thread. Try again next minute.";
+      }
+    }
+  }
   if (!notice && unsharedPeople.length > 0 && !opts.canShare) {
     const faces = await askerFaces(
       env,
@@ -3228,6 +3329,7 @@ async function resolveExtras(
   // #3164: a mention no longer creates a page follow; later replies reach the
   // mentioned agent through thread_reply participants (#1900).
   return {
+    skipPage: none.skipPage,
     extras: {
       ...none.extras,
       ...(ask ? { ask } : {}),
@@ -3518,6 +3620,7 @@ async function addThreadInner(
     // Members only (#1968): not a signed-out visitor, a guest or a guest-role member.
     // #2610: a note, a comment on selected text and a pin alike, unless the chip was removed.
     raw.notifyPageAgent !== false &&
+    !r0.skipPage &&
     body !== "" &&
     r0.mentions.length === 0 &&
     r0.agents.length === 0 &&
