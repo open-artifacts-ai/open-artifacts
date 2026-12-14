@@ -202,6 +202,8 @@ export type FolderSyncStatus =
   | "error";
 
 interface FolderActions {
+  /** Confirmed artifact bindings. Inactive folders keep their last verified files. */
+  readonly syncedArtifactIds?: readonly string[];
   readonly prompt?: SyncPrompt;
   readonly trashedFiles?: readonly { artifactId: string; relPath: string }[];
 }
@@ -340,25 +342,46 @@ export async function syncFolderOnce(
 
   const { store, instanceOrigin, folderId } = opts;
   const prompt = store.getPrompt(instanceOrigin, folderId);
-  const paused = (action?: SyncPrompt): FolderSyncPassResult => ({
-    folderId,
-    status: "paused",
-    prompt: action,
-    syncedCount: action
-      ? 0
-      : store
-          .listFiles(instanceOrigin, folderId)
-          .filter((f) => f.syncState === "synced").length,
-    pendingCount:
-      action?.kind === "confirm-delete" ? action.artifactIds.length : 0,
-    uploaded: 0,
-    pulled: 0,
-    merged: 0,
-    conflictCopies: 0,
-    deletedLocal: 0,
-    archivedRemote: 0,
-    skippedFiles: [],
-  });
+  // An ID alone can be a pending upload or an unhydrated Doc. A completed
+  // baseline survives a local edit while the remote is unavailable.
+  const inactiveBindings = (
+    files: readonly SyncedFileRecord[],
+    excluded = isConflictCopy,
+  ) =>
+    files.flatMap((f) =>
+      f.artifactId &&
+      !excluded(f.relPath) &&
+      (f.syncState === "synced" ||
+        (f.baseVersion !== null &&
+          f.baseHash &&
+          (f.format !== "doc" || f.yjsState)))
+        ? [f.artifactId]
+        : [],
+    );
+  const paused = (action?: SyncPrompt): FolderSyncPassResult => {
+    const files =
+      action?.kind === "attach"
+        ? []
+        : store.listFiles(instanceOrigin, folderId);
+    return {
+      folderId,
+      status: "paused",
+      prompt: action,
+      syncedArtifactIds: folder.remoteFolderId ? inactiveBindings(files) : [],
+      syncedCount: action
+        ? 0
+        : files.filter((f) => f.syncState === "synced").length,
+      pendingCount:
+        action?.kind === "confirm-delete" ? action.artifactIds.length : 0,
+      uploaded: 0,
+      pulled: 0,
+      merged: 0,
+      conflictCopies: 0,
+      deletedLocal: 0,
+      archivedRemote: 0,
+      skippedFiles: [],
+    };
+  };
   if (
     folder.paused ||
     prompt?.kind === "attach" ||
@@ -388,6 +411,7 @@ export async function syncFolderOnce(
     return {
       folderId: folder.folderId,
       status: "error",
+      syncedArtifactIds: folder.remoteFolderId ? inactiveBindings(tracked) : [],
       syncedCount: tracked.filter((f) => f.syncState === "synced").length,
       pendingCount: tracked.filter((f) => f.syncState !== "synced").length,
       uploaded: 0,
@@ -489,6 +513,9 @@ export async function syncFolderOnce(
       return {
         folderId: folder.folderId,
         status: "offline",
+        syncedArtifactIds: remoteFolderId
+          ? inactiveBindings(storedFiles, protectedPath)
+          : [],
         syncedCount: opts.store
           .listFiles(opts.instanceOrigin, folder.folderId)
           .filter((f) => f.syncState === "synced" && !protectedPath(f.relPath))
@@ -507,6 +534,9 @@ export async function syncFolderOnce(
     return {
       folderId: folder.folderId,
       status: "error",
+      syncedArtifactIds: remoteFolderId
+        ? inactiveBindings(storedFiles, protectedPath)
+        : [],
       syncedCount: storedFiles.filter(
         (f) => f.syncState === "synced" && !protectedPath(f.relPath),
       ).length,
@@ -1502,9 +1532,9 @@ export async function syncFolderOnce(
     opts.instanceOrigin,
     folder.folderId,
   );
-  const syncedCount = finalTracked.filter(
+  const synced = finalTracked.filter(
     (f) => f.syncState === "synced" && !protectedPath(f.relPath),
-  ).length;
+  );
   const pendingCount = finalTracked.filter(
     (f) => f.syncState !== "synced",
   ).length;
@@ -1518,7 +1548,11 @@ export async function syncFolderOnce(
   return {
     folderId: folder.folderId,
     status,
-    syncedCount,
+    syncedCount: synced.length,
+    syncedArtifactIds:
+      status === "synced"
+        ? synced.flatMap((f) => (f.artifactId ? [f.artifactId] : []))
+        : inactiveBindings(finalTracked, protectedPath),
     pendingCount,
     uploaded,
     pulled,
@@ -1780,6 +1814,7 @@ export function createFolderSyncEngine(
           prompt: result.prompt,
           trashedFiles: result.trashedFiles,
           syncedCount: result.syncedCount,
+          syncedArtifactIds: result.syncedArtifactIds,
           pendingCount: result.pendingCount,
           skippedFiles: result.skippedFiles,
           lastSyncedAt,

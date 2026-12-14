@@ -53,6 +53,7 @@ import {
   isWorkspaceDocument,
   registerWorkspaceIpc,
   type WorkspaceContents,
+  workspaceFolder,
 } from "./workspace-ipc.ts";
 
 export const TITLEBAR_HEIGHT_PX = 40;
@@ -604,7 +605,8 @@ export function createDesktopRuntime(
     const activeEngine = liveSyncEngine;
     const justStarted = new Set<string>();
     for (const rec of syncStore.listFolders(origin)) {
-      if (!rec.paused && !activeEngine.getSnapshot(rec.folderId)) {
+      // Paused folders restore their bindings without attaching a watcher or contacting the server.
+      if (!activeEngine.getSnapshot(rec.folderId)) {
         justStarted.add(rec.folderId);
         void activeEngine.startFolder(rec.folderId);
       }
@@ -1093,14 +1095,8 @@ export function createDesktopRuntime(
     state: () => ({
       liveAgentCount,
       connectedAppCount,
-      folders: listFolderSummaries().map(
-        ({ id, name, status, syncedCount }) => ({
-          id,
-          name,
-          syncedCount,
-          status:
-            folderSnapshots.get(id)?.status === "offline" ? "offline" : status,
-        }),
+      folders: listFolderSummaries().map((folder) =>
+        workspaceFolder(folder, folderSnapshots.get(folder.id)),
       ),
     }),
     showPanel: (screen, folderId) =>
