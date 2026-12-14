@@ -1,5 +1,6 @@
 /* #4662, smTHJnQqMLvDuzdW v1, web Profile card. */
 .oa-shortcut {
+  -webkit-font-smoothing: antialiased;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 44px;
   align-items: center;
