@@ -138,7 +138,10 @@ export async function launchDesktop(
     // The app has no download handler of its own, so Electron would open a
     // native Save dialog. The walk names the file instead, inside the
     // throwaway profile, and records how the download ended.
-    await app.evaluate(({ session }, dir) => {
+    await app.evaluate(async ({ app, session }, dir) => {
+      // Playwright can attach to the main process before Electron has
+      // initialized its session store, especially on macOS.
+      await app.whenReady();
       const g = globalThis as unknown as {
         __oaWalkDownloads?: Array<Record<string, string>>;
       };
