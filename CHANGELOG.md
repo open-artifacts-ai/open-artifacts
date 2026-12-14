@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.494.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.493.0...v0.494.0) (2026-12-14)
+
+
+### Features
+
+* **desktop:** add Settings, live tray, close-to-tray and notifications (Wave 2 A4) ([#4707](https://github.com/open-artifacts-ai/open-artifacts/issues/4707)) ([bee786f](https://github.com/open-artifacts-ai/open-artifacts/commit/bee786f7b98787be0992d43050fcd3c82bf7968c))
+
+
+### Bug Fixes
+
+* **asks:** align decided footer actions and name the asking agent ([#4752](https://github.com/open-artifacts-ai/open-artifacts/issues/4752)) ([#4757](https://github.com/open-artifacts-ai/open-artifacts/issues/4757)) ([aea4741](https://github.com/open-artifacts-ai/open-artifacts/commit/aea47411891a2169689a190b4324a80241f05b5b))
+* **bus:** recognize Linux Codex writers when procfs denies fd access ([#4755](https://github.com/open-artifacts-ai/open-artifacts/issues/4755)) ([3b18a48](https://github.com/open-artifacts-ai/open-artifacts/commit/3b18a48daccd6d26fc1180b972fb76987e61f6aa))
+* **dashboard:** align Viewer Info actions in the flat shelf ([#4741](https://github.com/open-artifacts-ai/open-artifacts/issues/4741)) ([#4749](https://github.com/open-artifacts-ai/open-artifacts/issues/4749)) ([1e07ad4](https://github.com/open-artifacts-ai/open-artifacts/commit/1e07ad4364c4177b7dbe3522368a1e13301b3bb2))
+* **server:** preserve text format on extensionless version updates ([#4743](https://github.com/open-artifacts-ai/open-artifacts/issues/4743)) ([#4751](https://github.com/open-artifacts-ai/open-artifacts/issues/4751)) ([057cbe9](https://github.com/open-artifacts-ai/open-artifacts/commit/057cbe989d750d53156e107695f1519d2ca17ca0))
+
 ## [0.493.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.492.1...v0.493.0) (2026-12-14)
 
 
