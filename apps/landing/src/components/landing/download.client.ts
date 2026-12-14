@@ -6,22 +6,15 @@ async function offerDownload() {
     /iPhone|iPad|Android/i.test(navigator.userAgent) ||
     (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
   ) {
-    for (const link of document.querySelectorAll<HTMLElement>(
-      "[data-download]",
-    ))
-      link.hidden = true;
     return;
   }
-  const platform = await desktopPlatform(navigator);
   const installers: LandingDownloads = JSON.parse(
     document.body.dataset.installers ?? "{}",
   );
+  if (!Object.keys(installers).length) return;
+  const platform = await desktopPlatform(navigator);
   // An unidentified chip must go through the chooser, never a guessed installer.
-  const url = platform
-    ? installers[platform]
-    : Object.values(installers).length
-      ? "/download/"
-      : undefined;
+  const url = platform ? installers[platform] : "/download/";
   if (!url) return;
   const demo = document.querySelector<HTMLAnchorElement>("[data-demo]");
   const browser = document.querySelector<HTMLElement>("[data-browser]");

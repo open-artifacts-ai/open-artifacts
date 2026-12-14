@@ -1,4 +1,4 @@
-import { type Browser, chromium } from "playwright";
+import { type Browser, chromium, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createTestHarness } from "wrangler";
 
@@ -198,6 +198,37 @@ it("preserves old deep links, search parameters and back navigation", async () =
   await page.close();
 });
 
+async function mockInstallers(page: Page, installers: Record<string, string>) {
+  // Exercise the real compiled client with a deterministic release fixture.
+  await page.route(
+    (url) => ["/", "/pricing", "/pricing/"].includes(url.pathname),
+    async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(
+        /data-installers="[^"]*"/,
+        `data-installers='${JSON.stringify(installers)}'`,
+      );
+      await route.fulfill({ response, body });
+    },
+  );
+}
+
+it("keeps Home and Pricing browser-first without signed installers", async () => {
+  const page = await browser.newPage();
+  await mockInstallers(page, {});
+  for (const path of ["/", "/pricing/"]) {
+    await page.goto(new URL(path, base).href);
+    expect(await page.locator("[data-download]:visible").count()).toBe(0);
+    const closer = page.locator("#get .cta a:visible");
+    expect(await closer.allInnerTexts()).toEqual(["Open in your browser"]);
+    if (path === "/") {
+      expect(await page.locator("[data-demo]").isVisible()).toBe(true);
+      expect(await page.locator("[data-browser]").isVisible()).toBe(true);
+    }
+  }
+  await page.close();
+});
+
 it("offers only matching installers and keeps the browser path on mobile", async () => {
   for (const [platform, architecture, file] of [
     ["macOS", "arm", "apple.dmg"],
@@ -221,23 +252,11 @@ it("offers only matching installers and keeps the browser path on mobile", async
       },
       { platform, architecture },
     );
-    // Exercise the real compiled client with a deterministic release fixture.
-    await page.route(
-      (url) => ["/", "/pricing", "/pricing/"].includes(url.pathname),
-      async (route) => {
-        const response = await route.fetch();
-        const installers = {
-          "mac-arm64": "/apple.dmg",
-          "mac-x64": "/intel.dmg",
-          "win-x64": "/setup.exe",
-        };
-        const body = (await response.text()).replace(
-          /data-installers="[^"]*"/,
-          `data-installers='${JSON.stringify(installers)}'`,
-        );
-        await route.fulfill({ response, body });
-      },
-    );
+    await mockInstallers(page, {
+      "mac-arm64": "/apple.dmg",
+      "mac-x64": "/intel.dmg",
+      "win-x64": "/setup.exe",
+    });
     await page.goto(base.href);
     const links = page.locator("[data-download]");
     expect(
