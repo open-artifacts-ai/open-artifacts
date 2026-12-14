@@ -18,7 +18,7 @@ const E = {
   ...env,
   PLAN: "paid",
   DOCS_PREVIEW: "1",
-  FLAG_OVERRIDES: "inbox.search_v2=true",
+  FLAG_OVERRIDES: "docs.enabled,inbox.search_v2=true",
 } as Env;
 const oa = "github.com/open-artifacts-ai/open-artifacts";
 const billing = "github.com/acme/billing_service";

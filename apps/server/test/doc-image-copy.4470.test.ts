@@ -26,7 +26,7 @@ const E = (flags: string, overrides?: Partial<Env>): Env =>
     FEATURES: undefined,
     QUONFIG_SDK_KEY: undefined,
     QUONFIG_ENV: undefined,
-    FLAG_OVERRIDES: flags,
+    FLAG_OVERRIDES: ["docs.enabled", flags].filter(Boolean).join(","),
     ...overrides,
   }) as unknown as Env;
 const ON = E("docs.images=true");
