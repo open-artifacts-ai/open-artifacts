@@ -122,7 +122,12 @@ function ConnectorRow({
   onDisconnect,
   onRestartApp,
   onRedetect,
-}: SwitchProps & { item: ConnectorItemState; host: string }) {
+  sharedError,
+}: SwitchProps & {
+  item: ConnectorItemState;
+  host: string;
+  sharedError?: string;
+}) {
   const [details, setDetails] = useState(false);
   const stateId = useId();
   const { id, displayName: name, status, workspaceHost: other } = item;
@@ -138,7 +143,9 @@ function ConnectorRow({
   ].includes(status);
   const connected = verified(item);
   const reopen = status === "restart_needed";
-  const issue = !busy && repairIssue(item);
+  const rawIssue = !busy && repairIssue(item);
+  const issue =
+    rawIssue && sharedError && rawIssue === sharedError ? undefined : rawIssue;
   const damage =
     status === "config_error" || item.detectedStatus === "config_error";
   const on = connected || reopen;
@@ -431,6 +438,27 @@ export function ConnectorSetup({
       Re-check
     </button>
   );
+  const errorCounts = new Map<string, number>();
+  for (const item of detected) {
+    if (
+      !item.error ||
+      [
+        "checking",
+        "checking_request",
+        "starting",
+        "retrying",
+        "connecting",
+        "disconnecting",
+        "backup",
+        "repairing",
+      ].includes(item.status)
+    )
+      continue;
+    errorCounts.set(item.error, (errorCounts.get(item.error) ?? 0) + 1);
+  }
+  const sharedError = [...errorCounts.entries()].find(
+    ([, count]) => count >= 2,
+  )?.[0];
   return (
     <div className="oa-setup oa-onboard-body">
       <div className="oa-onboard-head">
@@ -458,6 +486,16 @@ export function ConnectorSetup({
           </span>
         )}
       </div>
+      {sharedError && (
+        <div className="oa-row-bar bad" role="alert">
+          <span>{sharedError}</span>
+          <div className="oa-app-actions">
+            <button type="button" className="oa-btn sm" onClick={onRedetect}>
+              Re-check
+            </button>
+          </div>
+        </div>
+      )}
       <div className="oa-onboard-box">
         {groups.length ? (
           groups.map(({ label, apps }, index) => (
@@ -471,6 +509,7 @@ export function ConnectorSetup({
                   key={item.id}
                   item={item}
                   host={host}
+                  sharedError={sharedError}
                   {...props}
                 />
               ))}

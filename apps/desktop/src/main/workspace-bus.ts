@@ -377,6 +377,7 @@ export function createWorkspaceBus(
     if (!machine && enroll) {
       const answer = (await enroll(origin, current?.fingerprint)) as
         | {
+            unsupported?: boolean;
             current?: boolean;
             hub?: string;
             machine_id?: string;
@@ -386,7 +387,17 @@ export function createWorkspaceBus(
         | undefined;
       if (id !== generation || origin !== active)
         throw new Error("Workspace changed.");
-      if (
+      if (answer?.unsupported === true) {
+        if (!current)
+          throw new Error(
+            "This workspace needs an update before Desktop can connect AI apps automatically.",
+          );
+        if (
+          machineSlot(home, origin).current?.fingerprint !== current.fingerprint
+        )
+          throw new Error("Enrollment changed. Re-check this app.");
+        ours = false;
+      } else if (
         current &&
         answer?.current === true &&
         answer.hub === origin &&

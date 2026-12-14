@@ -589,6 +589,7 @@ export function createDesktopRuntime(
     if (generation !== signInGeneration || origin !== signedInOrigin()) return;
     if (!response.ok) {
       if (path !== R.desktopEnrollMachine) return;
+      if (response.status === 404) return { unsupported: true };
       const error =
         result && typeof result === "object" && "error" in result
           ? result.error

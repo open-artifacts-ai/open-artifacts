@@ -172,6 +172,28 @@ describe("ConnectorsPanel (Variation A v4)", () => {
     expect(onConnect).toHaveBeenCalledWith("cursor");
     expect(screen.queryByText(/Prove publish/)).toBeNull();
   });
+
+  it("collapses identical workspace-level errors across multiple apps into one shared alert", () => {
+    const onRedetect = vi.fn();
+    const shared =
+      "This workspace needs an update before Desktop can connect AI apps automatically.";
+    render(
+      <ConnectorsPanel
+        theme="light"
+        connectors={[
+          { ...cursor, status: "settings_added", error: shared },
+          { ...vscode, status: "settings_added", error: shared },
+        ]}
+        onConnect={vi.fn()}
+        onRedetect={onRedetect}
+      />,
+    );
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent(shared);
+    fireEvent.click(within(alerts[0] as HTMLElement).getByText("Re-check"));
+    expect(onRedetect).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {

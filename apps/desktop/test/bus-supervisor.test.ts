@@ -508,6 +508,45 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     expect(existsSync(file)).toBe(false);
   });
 
+  it("reuses an existing local profile on older servers (404) and explains the update needed when unenrolled", async () => {
+    const home = makeRuntimeDir().resourcesDir;
+    const origin = "https://legacy.example";
+    const supervisor = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      getStatus: () => ({
+        state: "stopped" as const,
+        pid: null,
+        restarts: 0,
+        lastExitCode: null,
+        lastError: null,
+      }),
+    };
+    const bus = createWorkspaceBus(home, supervisor, async () => null);
+    bus.setEnrollmentHandler?.(async () => ({ unsupported: true }));
+    bus.start(origin);
+    await expect(bus.ensureEnrollment?.(origin)).rejects.toThrow(
+      "This workspace needs an update before Desktop can connect AI apps automatically.",
+    );
+
+    const primary = join(home, "machine.json");
+    writeFileSync(
+      primary,
+      JSON.stringify({
+        hub: origin,
+        machine_id: "E".repeat(16),
+        machine_token: `oa_machine_${"F".repeat(32)}`,
+        label: "Existing CLI",
+      }),
+      { mode: 0o600 },
+    );
+    await expect(bus.ensureEnrollment?.(origin)).resolves.toEqual({
+      name: undefined,
+    });
+    await bus.stop(true);
+    expect(existsSync(primary)).toBe(true);
+  });
+
   it("does not follow a linked instance directory or store a late enrollment after sign-out", async () => {
     const home = makeRuntimeDir().resourcesDir;
     const origin = "https://hq.example";
