@@ -36,7 +36,11 @@ import {
   shortcutText,
   Toolbar,
 } from "../src/viewer/doc/Toolbar";
-import { CONNECTION_DELAYED, STALLED_MS } from "../src/viewer/doc/useDocRoom";
+import {
+  CONNECTION_DELAYED,
+  STALLED_MS,
+  UPDATE_BATCH_MS,
+} from "../src/viewer/doc/useDocRoom";
 import { installClock, settle } from "./clock";
 import { type FakeProvider, fakeProviders } from "./doc-fake-provider";
 
@@ -1481,6 +1485,50 @@ describe("DocEditor", () => {
       } finally {
         add.mockRestore();
         remove.mockRestore();
+      }
+    });
+
+    it("keeps a desktop close blocked after socket drain until storage ACK", async () => {
+      const p = fakeProviders();
+      const unblocked = vi.fn();
+      const priorDesktop = Object.getOwnPropertyDescriptor(window, "oaDesktop");
+      Object.defineProperty(window, "oaDesktop", {
+        configurable: true,
+        value: { isDesktop: true },
+      });
+      window.addEventListener("oa-doc-unblocked", unblocked);
+      const leave = () => {
+        const e = new Event("beforeunload", { cancelable: true });
+        window.dispatchEvent(e);
+        return e.defaultPrevented;
+      };
+      try {
+        const view = render(
+          <DocEditor {...base} canEdit makeProvider={p.make} />,
+        );
+        const f = p.made.last as NonNullable<typeof p.made.last>;
+        f.autoHello = { updateAcks: true };
+        act(() => f.connect());
+        await screen.findByRole("toolbar");
+        expect(leave()).toBe(false);
+        act(() => f.doc.getText("t").insert(0, "pending storage"));
+        expect(leave()).toBe(true);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(UPDATE_BATCH_MS + 100);
+        });
+        expect(f.sentUpdates).not.toHaveLength(0);
+        expect(f.ws?.bufferedAmount).toBe(0);
+        expect(leave()).toBe(true);
+        expect(unblocked).not.toHaveBeenCalled();
+        act(() => f.frame('{"type":"update_ack"}'));
+        expect(leave()).toBe(false);
+        expect(unblocked).toHaveBeenCalledOnce();
+        view.unmount();
+      } finally {
+        window.removeEventListener("oa-doc-unblocked", unblocked);
+        if (priorDesktop)
+          Object.defineProperty(window, "oaDesktop", priorDesktop);
+        else Reflect.deleteProperty(window, "oaDesktop");
       }
     });
 

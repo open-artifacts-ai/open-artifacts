@@ -1044,8 +1044,11 @@ it("a negotiated room stays saving after drain until storage acknowledges", () =
   type(room, "stored proof");
   vi.advanceTimersByTime(UPDATE_BATCH_MS + 100);
   expect(room.getSnapshot().status).toBe("saving");
+  expect(fake.ws?.bufferedAmount).toBe(0);
+  expect(room.getSnapshot().pendingWrites).toBe(true);
   fake.frame('{"type":"update_ack"}');
   expect(room.getSnapshot().status).toBe("saved");
+  expect(room.getSnapshot().pendingWrites).toBeUndefined();
   room.destroy();
 });
 
