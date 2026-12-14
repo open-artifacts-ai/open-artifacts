@@ -2393,7 +2393,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
 });
 
 it.each([false, true])(
-  "folder New page respects docs.enabled=%s even when server Docs capability is on",
+  "legacy folder New page respects docs.enabled=%s even when server Docs capability is on",
   async (enabled) => {
     server.use(
       ...createHandlers({
@@ -2401,6 +2401,7 @@ it.each([false, true])(
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
           "folders.enabled": true,
+          "library.header_v2": false,
           "docs.enabled": enabled,
         },
       }),
