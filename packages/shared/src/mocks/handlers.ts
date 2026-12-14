@@ -180,7 +180,7 @@ export type MockOptions = {
   emailEnabled?: boolean;
   /** Me.instance.plan, and GET /usage `plan` and its limits (default "free"). */
   plan?: Plan;
-  /** Me.instance.docs (#1100): New doc, or the note that docs need Workers Paid. */
+  /** Me.instance.docs: creation capability, or an older instance's update notice. */
   docs?: "on" | "needs_paid";
   update?: InstanceUpdate | null;
   /** Comments writes answer 429 with this Retry-After, in seconds (#682). */
