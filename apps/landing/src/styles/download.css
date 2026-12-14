@@ -1,0 +1,167 @@
+/* Desktop Companion v3 §7. Keep the Desktop palette local to this page. */
+.dl-frame {
+  max-width: 1340px;
+  margin: 0 auto;
+  padding: 14px 16px 0;
+  --oa-font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter,
+    sans-serif;
+  --oa-surface: #ffffff;
+  --oa-surface-2: #f6f7fa;
+  --oa-divider: #e0e4ea;
+  --oa-border: #c8cfd9;
+  --oa-border-strong: #8d96a4;
+  --oa-text: #15181c;
+  --oa-text-2: #464e59;
+  --oa-text-muted: #656e7b;
+  --oa-accent: #2350d0;
+  --oa-accent-fg: #1d45b8;
+  --oa-accent-soft: #e7edfc;
+  --oa-accent-text: #ffffff;
+  --oa-shadow-1: 0 2px 6px rgba(15, 18, 26, 0.06);
+}
+@media (prefers-color-scheme: dark) {
+  .dl-frame {
+    --oa-surface: #1b1f27;
+    --oa-surface-2: #222731;
+    --oa-divider: #2a303b;
+    --oa-border: #363e4c;
+    --oa-border-strong: #5c6678;
+    --oa-text: #eef1f6;
+    --oa-text-2: #b8c0ce;
+    --oa-text-muted: #8993a3;
+    --oa-accent: #7f9cff;
+    --oa-accent-fg: #a4b9ff;
+    --oa-accent-soft: rgba(127, 156, 255, 0.16);
+    --oa-accent-text: #10131a;
+    --oa-shadow-1: 0 2px 8px rgba(0, 0, 0, 0.36);
+  }
+}
+@media (max-width: 640px) {
+  .dl-frame {
+    padding: 10px 10px 0;
+  }
+}
+.dl-hero {
+  padding: 36px 24px 32px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+
+  margin: 0 auto;
+  max-width: 1280px;
+  border-radius: 13px;
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  border: 1px solid var(--oa-border);
+  box-shadow: var(--oa-shadow-1);
+  font: 400 13.5px / 1.45 var(--oa-font-sans);
+}
+.dl-mark {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  display: grid;
+  place-items: center;
+}
+.dl-hero h1 {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  text-wrap: wrap;
+}
+.dl-hero p {
+  max-width: 520px;
+  color: var(--oa-text-2);
+}
+.dl-cards {
+  width: 100%;
+  max-width: 780px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  gap: 12px;
+  text-align: left;
+}
+.dl-card {
+  padding: 16px;
+  border-radius: 11px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dl-card.hi {
+  border-color: var(--oa-accent);
+  background: var(--oa-accent-soft);
+}
+.dl-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.dl-pill {
+  font: 600 11px / 1.2 var(--oa-font-sans);
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  flex: none;
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+.dl-description {
+  font-size: 12px;
+  color: var(--oa-text-2);
+}
+.dl-button {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font: 500 12.5px / 1 var(--oa-font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  margin-top: auto;
+  text-decoration: none;
+}
+.dl-button:hover {
+  background: var(--oa-surface-2);
+  border-color: var(--oa-border-strong);
+}
+.dl-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.hi .dl-button {
+  background: var(--oa-accent);
+  border-color: var(--oa-accent);
+  color: var(--oa-accent-text);
+  font-weight: 600;
+}
+.dl-release {
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 4px;
+}
+.dl-release a {
+  color: var(--oa-accent-fg);
+  text-decoration: none;
+}
+.dl-release a:hover {
+  text-decoration: underline;
+}
