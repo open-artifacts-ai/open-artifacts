@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.501.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.1...v0.501.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **dashboard:** remove unapproved top-bar PlanChip ([#4811](https://github.com/open-artifacts-ai/open-artifacts/issues/4811)) ([7b8cf27](https://github.com/open-artifacts-ai/open-artifacts/commit/7b8cf277a8c72bcf61681551efb32b4b795e2407))
+
 ## [0.501.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.0...v0.501.1) (2026-12-14)
 
 
