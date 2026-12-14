@@ -63,7 +63,11 @@ export async function launchDesktop(
   const userDataDir = mkdtempSync(join(tmpdir(), "oa-real-profile-"));
   // Every AI app config and every path under "home" lives here, never in the
   // real home folder of whoever runs the walk.
-  const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "oa-real-home-")));
+  // The macOS runner's long TMPDIR puts daemon.sock outside the test home
+  // via the Unix socket fallback. Keep the connector walk's IPC local.
+  const homeBase =
+    options.connectors && process.platform === "darwin" ? "/tmp" : tmpdir();
+  const homeDir = realpathSync(mkdtempSync(join(homeBase, "oa-real-home-")));
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env))
     if (typeof v === "string") env[k] = v;

@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -14,7 +15,10 @@ import {
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
+import {
+  daemonSocketPath,
+  PIPE_SECRET_FILE,
+} from "@oa/bus-adapter-claude-code";
 import {
   CONNECTOR_REGISTRY,
   type ConnectorId,
@@ -475,8 +479,16 @@ for (const existing of [false, true]) {
         const saved = join(root, "instances", `${slug}.json`);
         const name = `open-artifacts-${slug}`;
         const attempts = await Promise.all(clients.map(connect));
-        for (const result of attempts)
-          expect(result).toMatchObject({ ok: true, status: "connected" });
+        for (const [index, result] of attempts.entries()) {
+          // Retain the failed app and its diagnostic in CI without printing
+          // the config, launch environment or any machine credentials.
+          const error = (result as { error?: string })?.error;
+          expect(error, clients[index]).toBeUndefined();
+          expect(result, clients[index]).toMatchObject({
+            ok: true,
+            status: "connected",
+          });
+        }
         expect(readFileSync(main, "utf8") === primary).toBe(true);
         expect(json(saved).hub).toBe(target.origin);
         if (process.platform !== "win32") {
@@ -546,10 +558,7 @@ for (const existing of [false, true]) {
 
 test("Claude Desktop and Cursor both verify while the helper socket is unavailable", async () => {
   const target = resolveTarget();
-  test.skip(
-    target.kind !== "local" || process.platform === "win32",
-    "Unix socket in an isolated HOME",
-  );
+  test.skip(target.kind !== "local");
   const leg = await openBrowserLeg(target);
   const desktop = await launchDesktop(target, { connectors: true });
   const { chrome } = desktop;
@@ -558,14 +567,18 @@ test("Claude Desktop and Cursor both verify while the helper socket is unavailab
     const home = await desktop.app.evaluate(({ app }) => app.getPath("home"));
     const root = join(home, ".oa-bus");
     mkdirSync(root, { mode: 0o700 });
-    const socket = daemonSocketPath(root);
+    const windows = process.platform === "win32";
+    const obstruction = windows
+      ? join(root, PIPE_SECRET_FILE)
+      : daemonSocketPath(root);
     test.skip(
-      dirname(socket) !== root,
+      dirname(obstruction) !== root,
       "Only reserve a path inside the test profile",
     );
-    // A regular file where the socket should be forces a real, safe refusal.
-    // Neither Desktop nor the launcher may unlink it to get a connection.
-    writeFileSync(socket, "reserved", { mode: 0o600, flag: "wx" });
+    // Both are real IPC refusals. Windows requires a regular pipe secret
+    // file and Unix requires a socket. Neither may replace an unsafe path.
+    if (windows) mkdirSync(obstruction);
+    else writeFileSync(obstruction, "reserved", { mode: 0o600, flag: "wx" });
     for (const id of ["claude-desktop", "cursor"] as const)
       put(config(home, id), "{}");
     await signIn(desktop, target, leg);
@@ -595,9 +608,14 @@ test("Claude Desktop and Cursor both verify while the helper socket is unavailab
       state: "error",
       hubConnected: false,
     });
-    expect(readFileSync(socket, "utf8")).toBe("reserved");
     if (process.env.OA_DESKTOP_PROOF) await snapshots(desktop, "offline");
-    unlinkSync(socket);
+    if (windows) {
+      expect(statSync(obstruction).isDirectory()).toBe(true);
+      rmdirSync(obstruction);
+    } else {
+      expect(readFileSync(obstruction, "utf8")).toBe("reserved");
+      unlinkSync(obstruction);
+    }
     await chrome.getByRole("button", { name: "Helper offline" }).click();
     await chrome
       .getByRole("dialog", { name: "Desktop helper" })

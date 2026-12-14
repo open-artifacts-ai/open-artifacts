@@ -188,7 +188,14 @@ export const SURFACES: readonly Surface[] = [
         await expect(
           header.getByRole("button", { name: "Done" }),
         ).toBeVisible();
-        const fits = await header.evaluate((el) => {
+        // "Done" becomes visible while the sheet is still sliding in. Its
+        // fractional translation can put two aligned edges on different pixels.
+        const sheet = view.locator(
+          '[data-sidebar="sidebar"][data-mobile="true"]',
+        );
+        await expect(sheet).toBeInViewport({ ratio: 1 });
+        const fits = await header.evaluate(async (el) => {
+          await document.fonts.ready;
           const box = el.getBoundingClientRect();
           return ["a", "button"].every((selector) => {
             const item = el.querySelector(selector)?.getBoundingClientRect();
