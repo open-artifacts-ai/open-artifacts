@@ -101,6 +101,7 @@ export async function startArtifactsProxy(
   const proxy = new ArtifactsMcpProxy({
     instance: expectedOrigin,
     desktopAttempt: process.env.OA_DESKTOP_SETUP,
+    desktopClient: process.env.OA_DESKTOP_CLIENT,
     endpoint: "/mcp",
     instanceName: target.name,
     tokens,

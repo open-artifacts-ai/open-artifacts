@@ -115,7 +115,9 @@ it("self-hosted: the Departed card shows, with no spaces in the copy or the dial
       name: "Transfer Carol Departed's 2 artifacts",
     }),
   ).toBeVisible();
-  expect(within(d).queryByRole("radio", { name: /To a space/ })).toBeNull();
+  expect(
+    within(d).queryByRole("radio", { name: /To a shared folder/ }),
+  ).toBeNull();
   expect(
     within(d).getByRole("combobox", { name: "Give them to" }),
   ).toBeVisible();
@@ -191,7 +193,7 @@ it("the Departed card lists Carol with counts, never titles", async () => {
   const row = await carolRow();
   await waitFor(() =>
     expect(row).toHaveTextContent(
-      "2 personal artifacts (plus 1 in trash) · their space artifacts stay put",
+      "2 personal artifacts (plus 1 in trash) · their shared folder artifacts stay put",
     ),
   );
   expect(row).toHaveTextContent("Suspended");
@@ -259,7 +261,7 @@ it("the dialog: title with the count, the trash note, and the choices", async ()
   );
   expect(within(d).getByRole("radio", { name: /To a person/ })).toBeChecked();
   expect(
-    within(d).getByRole("radio", { name: /To a space/ }),
+    within(d).getByRole("radio", { name: /To a shared folder/ }),
   ).not.toBeChecked();
   expect(within(d).getByRole("button", { name: "Transfer 2" })).toBeDisabled();
   expect(within(d).getByRole("button", { name: "Later" })).toBeVisible();
@@ -299,10 +301,10 @@ it("to a space: the helper says who can open them, and it posts the space", asyn
   const d = await openFromCard();
   fireEvent.click(
     within(d).getByRole("radio", {
-      name: "To a space · people with access to it can see them",
+      name: "To a shared folder · people with access to it can see them",
     }),
   );
-  await chooseOption("Space", "Engineering");
+  await chooseOption("Shared folder", "Engineering");
   expect(d).toHaveTextContent(
     "Everyone with access to Engineering can open them, by their role. These artifacts can't be moved back to anyone's Personal afterwards.",
   );
@@ -970,7 +972,7 @@ describe("the dialog on what the install can do", () => {
     mountHosted("/", { ...notices, spaces: true });
     const d = await open();
     expect(
-      await within(d).findByRole("radio", { name: /To a space/ }),
+      await within(d).findByRole("radio", { name: /To a shared folder/ }),
     ).toBeTruthy();
     expect(within(d).getByRole("radio", { name: /To a person/ })).toBeChecked();
     expect(
@@ -979,7 +981,7 @@ describe("the dialog on what the install can do", () => {
       }),
     ).toBeTruthy();
     expect(
-      within(d).getByText("Their space artifacts stay where they are."),
+      within(d).getByText("Their shared folder artifacts stay where they are."),
     ).toBeTruthy();
     fireEvent.click(within(d).getByRole("combobox", { name: "Give them to" }));
     fireEvent.click(await screen.findByRole("option", { name: "Bob Builder" }));
@@ -1021,14 +1023,14 @@ describe("the dialog on what the install can do", () => {
     const d = await open();
     fireEvent.click(
       await within(d).findByRole("radio", {
-        name: "To a space · people with access to it can see them",
+        name: "To a shared folder · people with access to it can see them",
       }),
     );
-    fireEvent.click(within(d).getByRole("combobox", { name: "Space" }));
+    fireEvent.click(within(d).getByRole("combobox", { name: "Shared folder" }));
     fireEvent.click(await screen.findByRole("option", { name: "Engineering" }));
     expect(
       await within(d).findByText(
-        "You won't see titles or contents. owner1@outside.example loses access. Anyone with access to the space can see them. This artifact can't be moved back to anyone's Personal afterwards.",
+        "You won't see titles or contents. owner1@outside.example loses access. Anyone with access to the shared folder can see them. This artifact can't be moved back to anyone's Personal afterwards.",
       ),
     ).toBeVisible();
     expect(within(d).queryByText(/Everyone with access/)).toBeNull();
@@ -1113,9 +1115,11 @@ describe("the dialog on what the install can do", () => {
       mountHosted("/", { ...gone, spaces: true });
       const d = await openGone();
       fireEvent.click(
-        await within(d).findByRole("radio", { name: /To a space/ }),
+        await within(d).findByRole("radio", { name: /To a shared folder/ }),
       );
-      fireEvent.click(within(d).getByRole("combobox", { name: "Space" }));
+      fireEvent.click(
+        within(d).getByRole("combobox", { name: "Shared folder" }),
+      );
       fireEvent.click(
         await screen.findByRole("option", { name: "Engineering" }),
       );

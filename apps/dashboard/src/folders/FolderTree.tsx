@@ -1,4 +1,4 @@
-import type { Folder } from "@oa/shared";
+import type { Folder, MySpace } from "@oa/shared";
 import { useSidebar } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -37,6 +37,7 @@ import {
 } from "../library/ContextMenu";
 import { sharedSpaceName } from "../spaces/label";
 import { type DropTargetInfo, useFolderDnd } from "./FolderDndContext";
+import { SharedFolderRow } from "./SharedFolderRow";
 import "./folderTree.css";
 
 const FOLDER_ROUTE_RE = /^\/(?:f|folders)\/([^/]+)\/?$/i;
@@ -159,7 +160,7 @@ function FolderBranch({
       return "My Artifacts";
     }
     const sp = hosted.spaces.find((s) => s.id === folder.spaceId);
-    return sp ? sharedSpaceName(sp.name) : "Space";
+    return sp ? sharedSpaceName(sp.name) : "Shared folder";
   })();
 
   const dropInfo: DropTargetInfo = {
@@ -472,50 +473,89 @@ function FolderBranch({
 }
 
 /**
- * Collapsible folder tree for a single space (or personal My Artifacts when spaceId is omitted).
- * Strictly gated by `folders.enabled`: returns null and fires zero requests when off.
+ * Collapsible folder tree for a shared root or the personal My Artifacts group.
+ * When folders are off only shared root links remain. No folder requests fire.
  * #4374: sealed Memory folders are filtered out of the tree (Memory moves to Primary nav).
  */
 export function FolderTree({
-  spaceId,
+  root,
+  activeRoot = false,
+  inActivePath = false,
   activeFolderId,
   ancestorIds,
 }: {
-  spaceId?: string;
+  root?: MySpace;
+  activeRoot?: boolean;
+  inActivePath?: boolean;
   activeFolderId?: string;
   ancestorIds: ReadonlySet<string>;
 }) {
   const enabled = useFlag("folders.enabled");
+  const spaceId = root?.id;
   const topQ = useTopFolders(spaceId, { enabled });
-  if (!enabled) return null;
   // #4374+#4384: filter sealed Memory folders from the tree — Memory is now in Primary nav.
   const folders = (topQ.data?.pages.flatMap((p) => p.items) ?? []).filter(
     (f) => f.kind !== "sealed",
   );
-  if (folders.length === 0) return null;
+  const { hasNextPage, isFetching, isError, fetchNextPage } = topQ;
+  // A page containing only sealed folders doesn't establish that this is a leaf.
+  useEffect(() => {
+    if (enabled && !folders.length && hasNextPage && !isFetching && !isError)
+      void fetchNextPage();
+  }, [
+    enabled,
+    folders.length,
+    hasNextPage,
+    isFetching,
+    isError,
+    fetchNextPage,
+  ]);
 
-  return (
-    <ul className="oa-ft-list" data-folder-tree={spaceId ?? "personal"}>
-      {folders.map((f) => (
-        <FolderBranch
-          key={f.id}
-          folder={f}
-          activeFolderId={activeFolderId}
-          ancestorIds={ancestorIds}
-          depth={0}
-        />
-      ))}
-      {topQ.hasNextPage && (
-        <li className="oa-ft-load-more" style={{ paddingLeft: padLeft(0) }}>
-          <button
-            type="button"
-            disabled={topQ.isFetchingNextPage}
-            onClick={() => void topQ.fetchNextPage()}
+  const tree =
+    enabled && folders.length > 0 ? (
+      <ul className="oa-ft-list" data-folder-tree={spaceId ?? "personal"}>
+        {folders.map((f) => (
+          <FolderBranch
+            key={f.id}
+            folder={f}
+            activeFolderId={activeFolderId}
+            ancestorIds={ancestorIds}
+            depth={root ? 1 : 0}
+          />
+        ))}
+        {topQ.hasNextPage && (
+          <li
+            className="oa-ft-load-more"
+            style={{ paddingLeft: padLeft(root ? 1 : 0) }}
           >
-            {topQ.isFetchingNextPage ? "Loading…" : "Load more…"}
-          </button>
-        </li>
-      )}
-    </ul>
+            <button
+              type="button"
+              disabled={topQ.isFetchingNextPage}
+              onClick={() => void topQ.fetchNextPage()}
+            >
+              {topQ.isFetchingNextPage ? "Loading…" : "Load more…"}
+            </button>
+          </li>
+        )}
+      </ul>
+    ) : null;
+  if (!root) return tree;
+  return (
+    <SharedFolderRow
+      root={root}
+      active={activeRoot}
+      inActivePath={inActivePath}
+      loading={enabled && (activeRoot || inActivePath) && !tree && isFetching}
+      retry={
+        enabled && isError
+          ? () =>
+              void (topQ.isFetchNextPageError
+                ? fetchNextPage()
+                : topQ.refetch())
+          : undefined
+      }
+    >
+      {tree}
+    </SharedFolderRow>
   );
 }

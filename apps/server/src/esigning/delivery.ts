@@ -2,8 +2,8 @@ import {
   ESIGNING_FLAG,
   type Member,
   newId,
-  planOf,
   viewerPath,
+  workerPlanOf,
 } from "@oa/shared";
 import { callerOf, planOfMember } from "../auth/authz.js";
 import { emailEnabled, sendEmail } from "../email/send.js";
@@ -36,7 +36,7 @@ export async function checkInviteEligibility(
   await enabled(env, user);
   if (!emailEnabled(env)) return;
   const plan = planOfMember(user);
-  const tier = plan?.tier ?? planOf(env.PLAN);
+  const tier = plan?.tier ?? workerPlanOf(env);
   const unpaidTrial =
     (tier === "solo" || tier === "trial") &&
     !plan?.hasCustomer &&

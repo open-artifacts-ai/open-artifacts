@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.503.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.502.1...v0.503.0) (2026-12-14)
+
+
+### Features
+
+* **desktop:** support dev-only OA_DESKTOP_HEADLESS=1 for non-intrusive E2E ([#4787](https://github.com/open-artifacts-ai/open-artifacts/issues/4787)) ([d2017d9](https://github.com/open-artifacts-ai/open-artifacts/commit/d2017d94b4d252fe8e19b3924aaacf2ed37018d6))
+
+
+### Bug Fixes
+
+* apply paid Worker limits on hosted and hide unavailable GitHub MCP tools ([#4829](https://github.com/open-artifacts-ai/open-artifacts/issues/4829)) ([26ca844](https://github.com/open-artifacts-ai/open-artifacts/commit/26ca844231a6256a1aedce714fcc067545cc178c))
+
+## [0.502.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.502.0...v0.502.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **dashboard:** unify hosted folder navigation and retire Spaces ([#4822](https://github.com/open-artifacts-ai/open-artifacts/issues/4822)) ([d7be7a4](https://github.com/open-artifacts-ai/open-artifacts/commit/d7be7a426c71e7b3dd1e7fb4c1a1ed59094f159a))
+* **desktop:** overhaul 1-click AI setup, helper detection and competitor parity ([#4778](https://github.com/open-artifacts-ai/open-artifacts/issues/4778)) ([#4785](https://github.com/open-artifacts-ai/open-artifacts/issues/4785)) ([1fc6b6d](https://github.com/open-artifacts-ai/open-artifacts/commit/1fc6b6d60b3f02d4f036286f792822d16ec22204))
+
 ## [0.502.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.501.3...v0.502.0) (2026-12-14)
 
 

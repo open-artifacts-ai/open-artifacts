@@ -158,7 +158,7 @@ describe("Create artifact dialog: Folder picker (#4329)", () => {
     await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
     const d = await openUpload();
     const box = await folder();
-    const space = within(d).getByRole("combobox", { name: "Space" });
+    const space = within(d).getByRole("combobox", { name: "Top-level folder" });
     const fields = [...d.querySelectorAll("[role=combobox], input")];
     const title = within(d).getByLabelText("Title");
     expect(fields.indexOf(title)).toBeLessThan(fields.indexOf(space));
@@ -179,7 +179,9 @@ describe("Create artifact dialog: Folder picker (#4329)", () => {
     const box = await folder();
     expect(box).toHaveTextContent("Q4 Launch");
 
-    fireEvent.click(within(d).getByRole("combobox", { name: "Space" }));
+    fireEvent.click(
+      within(d).getByRole("combobox", { name: "Top-level folder" }),
+    );
     fireEvent.click(await screen.findByRole("option", { name: "Engineering" }));
 
     expect(box).toHaveTextContent("None (Engineering root)");
@@ -221,7 +223,9 @@ describe("Create artifact dialog: Folder picker (#4329)", () => {
     await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
     const d = await openUpload();
     await folder();
-    fireEvent.click(within(d).getByRole("combobox", { name: "Space" }));
+    fireEvent.click(
+      within(d).getByRole("combobox", { name: "Top-level folder" }),
+    );
     fireEvent.click(await screen.findByRole("option", { name: "Engineering" }));
     const body = await create(posts);
     expect(body).toMatchObject({ spaceId: ENG });
@@ -239,7 +243,9 @@ describe("Create artifact dialog: Folder picker (#4329)", () => {
     );
     mount("/");
     const d = await openUpload();
-    fireEvent.click(within(d).getByRole("combobox", { name: "Space" }));
+    fireEvent.click(
+      within(d).getByRole("combobox", { name: "Top-level folder" }),
+    );
     fireEvent.click(await screen.findByRole("option", { name: "Engineering" }));
     expect(
       await within(d).findByText(

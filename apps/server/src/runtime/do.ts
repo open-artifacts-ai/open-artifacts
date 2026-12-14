@@ -31,12 +31,12 @@ import {
   OWN_WORDS_MAX,
   type Page,
   type PassAskBody,
-  planOf,
   QUERY_TOO_LARGE_MESSAGE,
   type StorageEntry,
   type StorageKey,
   StorageKeyNameSchema,
   StorageSetBodySchema,
+  workerPlanOf,
 } from "@oa/shared";
 import { withRetries } from "../db/retry.js";
 import { type Env, objectName } from "../env.js";
@@ -1473,7 +1473,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       fail("bad_request", "invalid JSON");
     }
     const p = dataResetBodySchema(
-      dataResetDocLimit(planOf(this.env.PLAN)),
+      dataResetDocLimit(workerPlanOf(this.env)),
     ).safeParse(raw);
     if (!p.success)
       fail(

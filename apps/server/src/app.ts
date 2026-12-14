@@ -1,4 +1,4 @@
-import { AUTH, planOf } from "@oa/shared";
+import { AUTH, workerPlanOf } from "@oa/shared";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 import { withBrokerProps } from "./auth/broker-transport.js";
@@ -231,7 +231,7 @@ export function createApp(
     const oauthStore = await oauthStoreHealth(c.env);
     return c.json({
       ok: true,
-      plan: planOf(c.env.PLAN),
+      plan: workerPlanOf(c.env),
       version: VERSION,
       oauthStore,
       // Whether list_user_decisions can match by meaning right now.

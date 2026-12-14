@@ -91,13 +91,64 @@ describe("MCP tools over PAT", () => {
   it("tools/list exposes the public tools and the bus tool with spaces off", async () => {
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      [...TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
+      [...TOOLS, ...BUS_TOOLS].sort(),
     );
     for (const t of tools) {
       expect(t.description?.length ?? 0).toBeGreaterThan(10);
       expect(t.inputSchema.type).toBe("object");
     }
   });
+
+  it.each([
+    [
+      "hosted even with credentials",
+      {
+        HOSTED: "1",
+        PLAN: undefined,
+        GITHUB_APP_ID: "123",
+        GITHUB_APP_PRIVATE_KEY: "fixture",
+      },
+      false,
+    ],
+    ["unconfigured", {}, false],
+    [
+      "webhooks only",
+      { GITHUB_APP_ID: "123", GITHUB_WEBHOOK_SECRET: "fixture" },
+      false,
+    ],
+    [
+      "invalid app ID",
+      { GITHUB_APP_ID: "bad", GITHUB_APP_PRIVATE_KEY: "fixture" },
+      false,
+    ],
+    [
+      "self-host with key",
+      { GITHUB_APP_ID: "123", GITHUB_APP_PRIVATE_KEY: "fixture" },
+      true,
+    ],
+    [
+      "self-host with rotated key",
+      { GITHUB_APP_ID: "123", GITHUB_APP_PRIVATE_KEY_NEXT: "fixture" },
+      true,
+    ],
+  ] as const)(
+    "GitHub discovery and direct calls: %s",
+    async (_, over, enabled) => {
+      const c = await connect(ownerPat, { env: E(over) });
+      try {
+        const names = (await c.listTools()).tools.map((t) => t.name);
+        expect(names).toContain("get_artifact");
+        expect(names.filter((n) => n.startsWith("github_")).sort()).toEqual(
+          enabled ? [...GITHUB_TOOLS].sort() : [],
+        );
+        if (!enabled)
+          for (const name of GITHUB_TOOLS)
+            await expect(tool(c, name, {})).rejects.toThrow(/not found/i);
+      } finally {
+        await c.close();
+      }
+    },
+  );
 
   it("refuses all e-signing tools with the flag off, before any request is written", async () => {
     const { id } = await publishMd(client, "Terms");
@@ -1024,7 +1075,7 @@ describe("MCP 2026-07-28 era (per-request envelope)", () => {
   it("lists tools and publishes", async () => {
     const c = await connect(ownerPat, { modern: true });
     expect((await c.listTools()).tools).toHaveLength(
-      TOOLS.length + BUS_TOOLS.length + GITHUB_TOOLS.length,
+      TOOLS.length + BUS_TOOLS.length,
     );
     const pub = await publishMd(c, "# modern");
     const got = sc<{ content: string; version: { agent: unknown } }>(
@@ -1296,7 +1347,7 @@ describe("MCP spaces (P3 T10)", () => {
     });
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      [...TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
+      [...TOOLS, ...BUS_TOOLS].sort(),
     );
     for (const t of tools)
       expect(t.description ?? "", t.name).not.toMatch(SPACES_WORDS);
@@ -1313,7 +1364,7 @@ describe("MCP spaces (P3 T10)", () => {
     });
     const onTools = (await on.listTools()).tools;
     expect(onTools.map((t) => t.name).sort()).toEqual(
-      [...SPACES_TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
+      [...SPACES_TOOLS, ...BUS_TOOLS].sort(),
     );
     expect(
       onTools.find((t) => t.name === "publish_artifact")?.description,
@@ -1436,6 +1487,8 @@ describe("MCP tool annotations (#4216)", () => {
         FEATURES: "spaces",
         PLAN: "paid",
         DOCS_PREVIEW: "1",
+        GITHUB_APP_ID: "123",
+        GITHUB_APP_PRIVATE_KEY: "fixture",
         FLAG_OVERRIDES:
           "memory.enabled=1,artifacts.esigning=1,artifacts.pdf_export=1,streams.enabled=1,slides.enabled=1",
       }),

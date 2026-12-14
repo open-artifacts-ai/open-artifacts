@@ -11,9 +11,9 @@ import {
   type NoticeId,
   PersonHandleSchema,
   parseTier,
-  planOf,
   R,
   type Tier,
+  workerPlanOf,
 } from "@oa/shared";
 import type { Context } from "hono";
 import { canConnect } from "../auth/agents.js";
@@ -111,7 +111,7 @@ async function toMe(
       appUrl,
       mcpUrl: appUrl + MCP_PATH,
       emailEnabled: emailEnabled(c.env),
-      plan: planOf(c.env.PLAN),
+      plan: workerPlanOf(c.env),
       ...(docsState(c.env) ? { docs: docsState(c.env) } : {}),
       // Hosted tenants are upgraded by the platform: no self-host nudge
       // (review item 39).

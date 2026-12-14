@@ -701,8 +701,8 @@ function ShareV1({
             id="oa-share-public-off"
             className={`mt-[var(--oa-space-1)] ${MUTED}`}
           >
-            Sharing by link is off for {space.name}. A space manager can turn it
-            on.
+            Sharing by link is off for {space.name}. A folder manager can turn
+            it on.
           </p>
         )}
         {vis && changed && (

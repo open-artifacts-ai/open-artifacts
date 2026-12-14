@@ -16,6 +16,7 @@ import {
 } from "../src/main/bus-supervisor.ts";
 import {
   createWorkspaceBus,
+  liveClients,
   machineForOrigin,
 } from "../src/main/workspace-bus.ts";
 
@@ -53,6 +54,148 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     writeFileSync(join(runtimeDir, "oa-bus.mjs"), "// stub\n");
     return { resourcesDir, entryRelPath: "runtime/oa-bus.mjs" };
   }
+
+  it("attaches to a private id-less CLI, refuses a different label or changed credential and never adopts it", async () => {
+    const home = makeRuntimeDir().resourcesDir;
+    const origin = "https://team.example";
+    const path = join(home, "machine.json");
+    const legacy = {
+      hub: origin,
+      label: "Local CLI",
+      machine_token: `oa_machine_${"B".repeat(32)}`,
+    };
+    expect(machineForOrigin(legacy, origin)).toBeUndefined();
+    writeFileSync(path, JSON.stringify(legacy), { mode: 0o600 });
+    const supervisor = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      getStatus: () => ({
+        state: "stopped" as const,
+        pid: null,
+        restarts: 0,
+        lastExitCode: null,
+        lastError: null,
+      }),
+    };
+    const reply = {
+      v: 1 as const,
+      type: "status" as const,
+      id: "status",
+      pid: 89,
+      version: "0.497.0",
+      label: legacy.label,
+      machine_id: "",
+      hub: "connected" as const,
+      namespaces: [],
+    };
+    const inspect = vi.fn().mockResolvedValue(reply);
+    const bus = createWorkspaceBus(home, supervisor, inspect);
+    const start = () =>
+      new Promise<string>((resolve) => {
+        bus.subscribe?.(() => {
+          const state = bus.getStatus().state;
+          if (state !== "starting") resolve(state);
+        });
+        bus.start(origin);
+      });
+    vi.useFakeTimers();
+    try {
+      expect(bus.shouldEnroll?.()).toBe(false);
+      inspect.mockResolvedValueOnce({ ...reply, label: "Another CLI" });
+      expect(await start()).toBe("error");
+      inspect.mockResolvedValueOnce({ ...reply, machine_id: "C".repeat(16) });
+      expect(await start()).toBe("error");
+      expect(await start()).toBe("running");
+      expect(bus.getStatus()).toMatchObject({ pid: 89, hubConnected: true });
+      expect(JSON.stringify(bus.getStatus())).not.toContain("oa_machine");
+      await bus.stop(true);
+      expect(readFileSync(path, "utf8")).toBe(JSON.stringify(legacy));
+      expect(await start()).toBe("running");
+      writeFileSync(
+        path,
+        JSON.stringify({
+          ...legacy,
+          machine_token: `oa_machine_${"D".repeat(32)}`,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(bus.getStatus().state).toBe("error");
+      expect(supervisor.start).not.toHaveBeenCalled();
+    } finally {
+      await bus.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("intersects authenticated and local live sessions, rejecting ambiguous machines, away agents and unlinked Claude", () => {
+    const agents = ["codex", "antigravity", "claude-code"].map((kind) => ({
+      name: kind,
+      kind,
+      machine: "CLI",
+      state: "live" as const,
+    }));
+    const reply = {
+      v: 1 as const,
+      type: "status" as const,
+      id: "status",
+      pid: 89,
+      version: "0.497.0",
+      label: "CLI",
+      machine_id: "",
+      hub: "connected" as const,
+      namespaces: [{ namespace: "repo", agents }],
+      claude_sessions: [{ name: "claude-code", state: "linked", cwd: "/" }],
+    };
+    const roster = {
+      live: true,
+      agents: agents.map((a) => ({
+        ...a,
+        machineId: "M".repeat(16),
+        linked: true,
+        machineLabel: a.machine,
+        namespace: "repo",
+      })),
+    };
+    expect([...liveClients(reply, roster)]).toEqual([
+      "codex",
+      "antigravity",
+      "claude-code",
+    ]);
+    expect(
+      liveClients(reply, {
+        ...roster,
+        agents: roster.agents.map((a) => ({ ...a, linked: false })),
+      }).size,
+    ).toBe(0);
+    expect(liveClients({ ...reply, hub: "connecting" }, roster).size).toBe(0);
+    expect(
+      liveClients({ ...reply, machine_id: "N".repeat(16) }, roster).size,
+    ).toBe(0);
+    expect(
+      liveClients({ ...reply, claude_sessions: [] }, roster).has("claude-code"),
+    ).toBe(false);
+    expect(
+      liveClients(reply, {
+        ...roster,
+        agents: roster.agents.map((a) => ({ ...a, namespace: "other" })),
+      }).size,
+    ).toBe(0);
+    expect(
+      liveClients(reply, {
+        ...roster,
+        agents: roster.agents.map((a) => ({ ...a, state: "away" })),
+      }).size,
+    ).toBe(0);
+    expect(
+      liveClients(reply, {
+        ...roster,
+        agents: [
+          ...roster.agents,
+          { ...roster.agents[0], machineId: "N".repeat(16) },
+        ],
+      }).size,
+    ).toBe(0);
+  });
 
   it("starts only after enrollment, switches without overlapping children and preserves CLI-owned machines", async () => {
     const home = join(makeRuntimeDir().resourcesDir, ".oa-bus");

@@ -46,6 +46,7 @@ export function createTrayWindow(
   ) => void,
   action: (id: string) => Promise<void>,
   poll: () => void,
+  headless = false,
 ) {
   let popup: InstanceType<ElectronModuleLike["BrowserWindow"]> | undefined;
   let state: TrayMenuState | undefined;
@@ -100,6 +101,7 @@ export function createTrayWindow(
       return;
     position();
     phase = "shown";
+    if (headless) return;
     // On macOS show() already makes the panel key. Don't order it front twice.
     popup.show();
     if (!mac && phase === "shown") popup.focus();
@@ -122,7 +124,11 @@ export function createTrayWindow(
       transparent: true,
       alwaysOnTop: true,
       fullscreenable: false,
-      webPreferences: webPreferencesForZone("chrome", { preloadPath }),
+      ...(headless ? { focusable: false, paintWhenInitiallyHidden: true } : {}),
+      webPreferences: {
+        ...webPreferencesForZone("chrome", { preloadPath }),
+        ...(headless ? { offscreen: true, backgroundThrottling: false } : {}),
+      },
     });
     popup = win;
     guard(win.webContents);
@@ -133,7 +139,7 @@ export function createTrayWindow(
     win.on("focus", cancelRecovery);
     win.on("blur", () => {
       if (phase !== "shown") return;
-      if (!mac || !e.app.isActive?.()) return hide();
+      if (headless || !mac || !e.app.isActive?.()) return hide();
       // Let AppKit finish dispatching focus events on this turn. Only
       // reclaim an orphaned key panel while our app still owns focus.
       cancelRecovery();
@@ -186,7 +192,7 @@ export function createTrayWindow(
       typeof data !== "string" ||
       !state ||
       phase !== "shown" ||
-      !popup.isVisible?.()
+      (!headless && !popup.isVisible?.())
     )
       throw new Error("Invalid tray action");
     const valid =

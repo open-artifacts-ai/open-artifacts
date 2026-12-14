@@ -82,7 +82,7 @@ import { DOC_GATED_TOOLS, DOC_SWITCH } from "../src/services/doc-switch.js";
 import { docsAvailable } from "../src/services/docs-available.js";
 import { VERSION } from "../src/version.gen.js";
 import { login } from "./helpers.js";
-import { APP, callWorker, connect, E } from "./mcp-helpers.js";
+import { APP, callWorker, connect, E, GITHUB_TOOLS } from "./mcp-helpers.js";
 
 const CONTENT = "https://content.localhost";
 const NAME_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -338,18 +338,46 @@ describe("skill.md drift", () => {
     expect(list?.inputSchema.safeParse({ includeDeleted: true }).success).toBe(
       true,
     );
-    // Spaces off (the default test env): every tool but list_spaces.
+    // The default test install has neither spaces nor GitHub reads.
     // Doc-gated tools join the skill once the doc switch is open.
     const docs = docsAvailable(env as never) ? 0 : DOC_GATED_TOOLS.length;
-    const n = TOOL_DEFS.length - 1 - docs;
+    const n = TOOL_DEFS.length - GITHUB_TOOLS.length - 1 - docs;
     const setupMd = await skillPart("setup");
     // Count declarations, so an unrelated limit such as "25 MB" is ignored.
     expect(setupMd.match(/tools\/list shows the \d+ tools/g)).toEqual([
       `tools/list shows the ${n} tools`,
     ]);
     expect(await skillPart("setup", E({ FEATURES: "spaces" }))).toContain(
-      `tools/list shows the ${TOOL_DEFS.length - docs} tools`,
+      `tools/list shows the ${TOOL_DEFS.length - GITHUB_TOOLS.length - docs} tools`,
     );
+  });
+
+  it("varies the tools and setup cache by GitHub availability, never by credentials", async () => {
+    const off = E();
+    const settings = {
+      GITHUB_APP_ID: "123",
+      GITHUB_APP_PRIVATE_KEY: "fixture",
+    };
+    const on = E(settings);
+    const hosted = E({ ...settings, HOSTED: "1" });
+    for (const part of ["tools", "setup"] as const) {
+      expect(skillPartEtag(part, on)).not.toBe(skillPartEtag(part, off));
+      expect(skillPartEtag(part, on)).toBe(
+        skillPartEtag(
+          part,
+          E({ ...settings, GITHUB_APP_PRIVATE_KEY: "rotated" }),
+        ),
+      );
+    }
+    for (const instance of [off, on, hosted, off]) {
+      const sections = toolSections(await skillPart("tools", instance));
+      expect(
+        [...sections.keys()].filter((k) => k.startsWith("github_")).sort(),
+      ).toEqual(instance === on ? [...GITHUB_TOOLS].sort() : []);
+      expect(await skillPart("setup", instance)).toContain(
+        `tools/list shows the ${sections.size} tools`,
+      );
+    }
   });
 
   it("an install without spaces gets a skill with no spaces lines; with spaces they are back", async () => {
@@ -1166,7 +1194,9 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       expect(toolSections(toolsMd).has("edit_doc")).toBe(false);
       expect(toolsMd).not.toContain("doc-tool");
       expect(setupMd).not.toContain("@@tools");
-      expect(Number(count(setupMd))).toBe(TOOL_DEFS.length - 1 - 1);
+      expect(Number(count(setupMd))).toBe(
+        TOOL_DEFS.length - GITHUB_TOOLS.length - 1 - 1,
+      );
       expect(skillPartEtag("tools", free)).not.toContain("-docs");
     });
   });
@@ -1183,7 +1213,9 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         const setupMd = await skillPart("setup", e);
         expect(toolSections(toolsMd).has("edit_doc")).toBe(true);
         expect(toolsMd).not.toContain("doc-tool");
-        expect(Number(count(setupMd))).toBe(TOOL_DEFS.length - 1);
+        expect(Number(count(setupMd))).toBe(
+          TOOL_DEFS.length - GITHUB_TOOLS.length - 1,
+        );
         expect(skillPartEtag("tools", e)).toContain("-docs");
       }
       expect(skillPartEtag("tools", E({ PLAN: "paid", HOSTED: "" }))).not.toBe(
