@@ -312,6 +312,7 @@ export type BuildInput = {
   recent: PaletteItem[];
   /** Server hits for the (debounced) query; undefined until they arrive. */
   hits: PaletteItem[] | undefined;
+  decisions?: PaletteItem[];
   /** The query is waiting on the debounce or the request. */
   loading: boolean;
   folders: PaletteItem[];
@@ -373,6 +374,7 @@ export function buildGroups(i: BuildInput): PaletteGroup[] {
       items: hits,
     });
   }
+  add({ id: "decisions", label: "Past decisions", items: i.decisions ?? [] });
   add({
     id: "folders",
     label: "Folders",

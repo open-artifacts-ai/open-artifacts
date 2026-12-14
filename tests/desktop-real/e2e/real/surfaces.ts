@@ -209,35 +209,33 @@ export const SURFACES: readonly Surface[] = [
     id: "inbox",
     label: "Inbox",
     async run(ctx) {
-      const { view } = ctx;
+      const { view, ws, variant } = ctx;
       await open(ctx, "/");
       await sidebar(ctx, /^Inbox/);
       await expect(view).toHaveURL(/\/inbox/);
       await expect(
         view.getByRole("heading", { name: "Inbox", exact: true }),
       ).toBeVisible();
-      for (const tab of [/^Needs you/, /^Updates/, /^Decisions/])
-        await expect(view.getByRole("tab", { name: tab })).toBeVisible();
-      // The agent's asks are waiting for this person.
-      await expect(view.getByText(/Showing \d+-\d+ of \d+/)).toBeVisible();
-    },
-  },
-  {
-    id: "decisions",
-    label: "Decisions",
-    async run(ctx) {
-      const { view, ws, variant } = ctx;
-      await open(ctx, "/inbox");
-      // The tabs mount before the first Inbox query finishes. Wait for its
-      // rows before switching queries, just as in the Inbox cell above.
-      await expect(view.getByText(/Showing \d+-\d+ of \d+/)).toBeVisible();
-      await view.getByRole("tab", { name: /^Decisions/ }).click();
-      await expect(view).toHaveURL(/tab=decisions/);
+      const tabs = view.getByRole("tablist", { name: "Inbox views" });
+      await expect(tabs.getByRole("tab")).toHaveCount(2);
+      await expect(
+        tabs.getByRole("tab", { name: /^Needs you/, selected: true }),
+      ).toBeVisible();
+      await expect(tabs.getByRole("tab", { name: /^Updates/ })).toBeVisible();
+      // The seeded agent can be in the collapsed Away group.
       const ask = ws.asks[variant.key];
       if (!ask) throw new Error(`no ask seeded for ${variant.key}`);
-      await expect(
-        view.getByRole("link", { name: ask.question }).first(),
-      ).toBeVisible();
+      const question = view.getByRole("link", {
+        name: ask.question,
+        exact: true,
+      });
+      const away = view.getByRole("button", {
+        name: /^Away or stale agents/,
+        expanded: false,
+      });
+      await expect(question.or(away).first()).toBeVisible();
+      if (await away.isVisible()) await away.click();
+      await expect(question).toBeVisible();
     },
   },
   {
@@ -445,6 +443,25 @@ export const SURFACES: readonly Surface[] = [
         view.getByRole("button", {
           name: new RegExp(`${ask.pick}.*You decided`),
         }),
+      ).toBeVisible();
+    },
+  },
+  {
+    id: "decisions",
+    label: "Inbox decision history",
+    async run(ctx) {
+      const { view, ws, variant } = ctx;
+      const ask = ws.asks[variant.key];
+      if (!ask) throw new Error(`no ask seeded for ${variant.key}`);
+      // #4739: past decisions are an all-Inbox search, reached from old bookmarks too.
+      await open(ctx, "/decisions");
+      await expect(view).toHaveURL(/\/inbox\?q=is%3Adecided$/);
+      await expect(view.getByText("All Inbox", { exact: true })).toBeVisible();
+      const row = view.getByRole("listitem").filter({
+        has: view.getByRole("link", { name: ask.question, exact: true }),
+      });
+      await expect(
+        row.getByText(`Decided: ${ask.pick}`, { exact: true }),
       ).toBeVisible();
     },
   },

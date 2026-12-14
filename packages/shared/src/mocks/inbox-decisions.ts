@@ -1,5 +1,4 @@
-// #4358: seeded decisions for Inbox > Decisions under VITE_MOCK=1, so the
-// running app can be compared with the design of record (fLCuN8YEirGdSwqj).
+// #4666: seeded Inbox history for comparing searches with TH7VsQjmwGbod9Uf.
 // `?mock=inbox-decisions` seeds 84 rows (two open asks, changed decisions with
 // their prior pick, own-words answers); `?mock=inbox-decisions-503` fails the
 // list call to show the retry state.
@@ -233,7 +232,7 @@ export function createInboxDecisionsMock(mode: InboxDecisionsMockMode) {
 
   /** Null when the call is not ours (another scope), so the caller falls back. */
   const search = (q: InboxSearchQuery): InboxSearchResponse | "fail" | null => {
-    if (q.scope !== "decisions") return null;
+    if (q.scope !== "decisions" && q.scope !== "all") return null;
     if (mode === "fail" && q.limit !== 1) return "fail";
     const hits = items.filter((it) => matches(it, q.q));
     const start = (q.page - 1) * q.limit;
@@ -250,7 +249,7 @@ export function createInboxDecisionsMock(mode: InboxDecisionsMockMode) {
   };
 
   const facets = (q: InboxFacetsQuery): InboxFacetsResponse | null => {
-    if (q.scope !== "decisions") return null;
+    if (q.scope !== "decisions" && q.scope !== "all") return null;
     const needle = q.q.trim().toLowerCase();
     const map = new Map<string, InboxFacetItem>();
     for (const it of items) {

@@ -177,9 +177,46 @@ describe("MCP signing confirmation", () => {
         f.who.cookie,
         f.on,
       );
-      expect(confirmed.status, await confirmed.text()).toBe(200);
+      expect(confirmed.status, await confirmed.clone().text()).toBe(200);
+      expect(await confirmed.json()).toMatchObject({
+        ask: { irreversible: true },
+        invitations: { sent: 1, skipped: 0 },
+      });
     }
     expect(f.signerMail()).toHaveLength(1);
+  });
+
+  it("refuses an edited recipient list before recording approval or sending", async () => {
+    const f = await fixture();
+    const card = await f.createRequest();
+    await env.DB.prepare("UPDATE users SET created_at=? WHERE id=?")
+      .bind(Date.now() - 2 * 86400000, f.who.userId)
+      .run();
+    const edited = await tool(f.client, "edit_comment", {
+      id: f.id,
+      threadId: card.threadId,
+      commentId: card.commentId,
+      body: "A different list",
+    });
+    expect(edited.isError, textOf(edited)).toBeFalsy();
+    const response = await pick(card.path, card.optionId, f.who.cookie, f.on);
+    expect(response.status).toBe(409);
+    expect(f.signerMail()).toHaveLength(0);
+    expect(
+      await env.DB.prepare(
+        "select status,ask_artifact_id from ask_effects where id=?",
+      )
+        .bind(card.request.id)
+        .first(),
+    ).toEqual({ status: "pending", ask_artifact_id: f.id });
+    const read = await tool(f.client, "list_comments", {
+      id: f.id,
+      threadId: card.threadId,
+    });
+    const ask = (read.structuredContent as CommentList).threads[0]?.comments[0]
+      ?.ask;
+    expect(ask?.irreversible).toBe(true);
+    expect(ask?.answer).toBeUndefined();
   });
 
   it("withdraws idempotently and prevents a stale confirmation from sending", async () => {

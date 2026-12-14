@@ -41,27 +41,38 @@ export function InboxSkeleton({ phone }: { phone: boolean }) {
 export function InboxEmpty({
   query,
   scope,
+  historySearch,
   onClear,
 }: {
   query: string;
   scope: InboxSearchScope;
+  historySearch: boolean;
   onClear: () => void;
 }) {
   const title =
     scope === "updates"
       ? "You’re all caught up."
-      : scope === "decisions"
-        ? "No decisions yet."
-        : "Nothing is waiting on you.";
+      : "Nothing is waiting on you.";
   return (
     <div data-inbox-empty="" className="oa-ib-empty">
       {query ? (
         <>
-          <span className="oa-ib-empty-icon" aria-hidden="true">
-            <Search size={20} />
-          </span>
-          <h3>No inbox items match "{query}"</h3>
-          <p>Try broadening your search terms or clearing active filters.</p>
+          {historySearch ? (
+            <>
+              <h3>No matching results</h3>
+              <p>Try fewer words or clear the filters.</p>
+            </>
+          ) : (
+            <>
+              <span className="oa-ib-empty-icon" aria-hidden="true">
+                <Search size={20} />
+              </span>
+              <h3>No inbox items match "{query}"</h3>
+              <p>
+                Try broadening your search terms or clearing active filters.
+              </p>
+            </>
+          )}
           <button
             type="button"
             className="oa-ib-btn"

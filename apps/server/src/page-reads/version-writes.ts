@@ -64,6 +64,7 @@ import {
 import { audit, userActor } from "../services/audit.js";
 import { restoreDocVersion } from "../services/doc-edit.js";
 import {
+  apiFormat,
   docPlanInput,
   docsNeedPaid,
   docsUnavailable,
@@ -718,6 +719,15 @@ export async function publishNative(
           "bad_request",
           "This artifact has no Design properties.",
         );
+      // Ambiguous entries already default to code. Only ordinary HTML and
+      // Markdown share its text checks. Slides also store HTML on disk.
+      if (plan?.byBytes) {
+        const current = apiFormat(a.format, a.doc, a.nativeDesign, a.slides);
+        if (current === "html" || current === "markdown") {
+          plan.format = current;
+          plan.language = null;
+        }
+      }
       const sharing =
         input.visibility !== undefined ||
         input.capabilities !== undefined ||

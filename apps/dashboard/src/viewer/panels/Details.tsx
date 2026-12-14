@@ -46,6 +46,7 @@ export function Details({
   const { features, personalSpaceId } = useHosted();
   const spaces = features.includes("spaces");
   const targets = useMoveTargets(artifact);
+  const canMove = spaces && can.move && targets.length > 0;
   const [moving, setMoving] = useState(false);
   const slidesOn = useFlag("slides.enabled");
   const info = useVersionInfo(id, version).data;
@@ -69,6 +70,12 @@ export function Details({
   const t = title.trim();
   const valid = t.length >= 1 && t.length <= 200 && desc.length <= 2000;
   const dirty = t !== artifact.title || desc !== (artifact.description ?? "");
+
+  const saveProps = {
+    type: "submit",
+    "aria-busy": patch.isPending,
+    disabled: !valid || !dirty || patch.isPending,
+  } as const;
 
   const save = () =>
     saveOnce((done) =>
@@ -143,14 +150,15 @@ export function Details({
             />
           </div>
           {conflict && <ConflictNote />}
-          <Button
-            type="submit"
-            variant="default"
-            aria-busy={patch.isPending}
-            disabled={!valid || !dirty || patch.isPending}
-          >
-            Save
-          </Button>
+          {flat ? (
+            <div className="info-save">
+              <button className="btn-sm pri" {...saveProps}>
+                {patch.isPending ? "Saving" : "Save"}
+              </button>
+            </div>
+          ) : (
+            <Button {...saveProps}>Save</Button>
+          )}
         </form>
       )}
       <dl className="oa-dl">
@@ -216,36 +224,59 @@ export function Details({
           </>
         )}
       </dl>
-      {spaces && can.move && targets.length > 0 && (
-        <Button variant="outline" onClick={() => setMoving(true)}>
-          Move
-        </Button>
+      {flat ? (
+        (canMove || can.delete) && (
+          <div className="info-actions">
+            {canMove && (
+              <button
+                type="button"
+                className="btn-sm"
+                onClick={() => setMoving(true)}
+              >
+                Move
+              </button>
+            )}
+            {can.delete && (
+              <button
+                type="button"
+                className="btn-sm info-trash"
+                onClick={() => setConfirm(true)}
+              >
+                Move to trash
+              </button>
+            )}
+          </div>
+        )
+      ) : (
+        <>
+          {canMove && (
+            <Button variant="outline" onClick={() => setMoving(true)}>
+              Move
+            </Button>
+          )}
+          {can.delete && (
+            <Button variant="destructive" onClick={() => setConfirm(true)}>
+              Delete artifact
+            </Button>
+          )}
+        </>
       )}
       {/* Outside the gate: a finished move can leave no targets. */}
       {moving && (
         <MoveDialog artifact={artifact} onClose={() => setMoving(false)} />
       )}
       {can.delete && (
-        <>
-          <Button
-            variant={flat ? "outline" : "destructive"}
-            className={flat ? "text-destructive" : undefined}
-            onClick={() => setConfirm(true)}
-          >
-            {flat ? "Move to trash" : "Delete artifact"}
-          </Button>
-          <ConfirmDialog
-            open={confirm}
-            onClose={() => setConfirm(false)}
-            title="Delete artifact?"
-            body={<p>"{artifact.title}" will be recoverable for 30 days.</p>}
-            confirm="Delete"
-            danger
-            pending="Deleting…"
-            busy={del.isPending}
-            onConfirm={remove}
-          />
-        </>
+        <ConfirmDialog
+          open={confirm}
+          onClose={() => setConfirm(false)}
+          title="Delete artifact?"
+          body={<p>"{artifact.title}" will be recoverable for 30 days.</p>}
+          confirm="Delete"
+          danger
+          pending="Deleting…"
+          busy={del.isPending}
+          onConfirm={remove}
+        />
       )}
     </div>
   );

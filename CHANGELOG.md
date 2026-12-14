@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.495.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.495.0...v0.495.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **desktop:** update the real workspace matrix for two Inbox tabs and decision history ([#4762](https://github.com/open-artifacts-ai/open-artifacts/issues/4762)) ([b3dc105](https://github.com/open-artifacts-ai/open-artifacts/commit/b3dc105e5c6aaa7d02250b28526b4d1f690c1832))
+
+## [0.495.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.494.0...v0.495.0) (2026-12-14)
+
+
+### Features
+
+* **asks:** add unified ask_effects table and AskEffectRegistry ([#4730](https://github.com/open-artifacts-ai/open-artifacts/issues/4730) Phase 1) ([#4744](https://github.com/open-artifacts-ai/open-artifacts/issues/4744)) ([b079854](https://github.com/open-artifacts-ai/open-artifacts/commit/b079854879128ec697d52199511dfa27498cdbf8))
+
+## [0.494.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.493.0...v0.494.0) (2026-12-14)
+
+
+### Features
+
+* **desktop:** add Settings, live tray, close-to-tray and notifications (Wave 2 A4) ([#4707](https://github.com/open-artifacts-ai/open-artifacts/issues/4707)) ([bee786f](https://github.com/open-artifacts-ai/open-artifacts/commit/bee786f7b98787be0992d43050fcd3c82bf7968c))
+
+
+### Bug Fixes
+
+* **asks:** align decided footer actions and name the asking agent ([#4752](https://github.com/open-artifacts-ai/open-artifacts/issues/4752)) ([#4757](https://github.com/open-artifacts-ai/open-artifacts/issues/4757)) ([aea4741](https://github.com/open-artifacts-ai/open-artifacts/commit/aea47411891a2169689a190b4324a80241f05b5b))
+* **bus:** recognize Linux Codex writers when procfs denies fd access ([#4755](https://github.com/open-artifacts-ai/open-artifacts/issues/4755)) ([3b18a48](https://github.com/open-artifacts-ai/open-artifacts/commit/3b18a48daccd6d26fc1180b972fb76987e61f6aa))
+* **dashboard:** align Viewer Info actions in the flat shelf ([#4741](https://github.com/open-artifacts-ai/open-artifacts/issues/4741)) ([#4749](https://github.com/open-artifacts-ai/open-artifacts/issues/4749)) ([1e07ad4](https://github.com/open-artifacts-ai/open-artifacts/commit/1e07ad4364c4177b7dbe3522368a1e13301b3bb2))
+* **server:** preserve text format on extensionless version updates ([#4743](https://github.com/open-artifacts-ai/open-artifacts/issues/4743)) ([#4751](https://github.com/open-artifacts-ai/open-artifacts/issues/4751)) ([057cbe9](https://github.com/open-artifacts-ai/open-artifacts/commit/057cbe989d750d53156e107695f1519d2ca17ca0))
+
+## [0.493.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.492.1...v0.493.0) (2026-12-14)
+
+
+### Features
+
+* **inbox:** replace the Decisions tab with searchable history ([#4666](https://github.com/open-artifacts-ai/open-artifacts/issues/4666)) ([#4739](https://github.com/open-artifacts-ai/open-artifacts/issues/4739)) ([7c1c046](https://github.com/open-artifacts-ai/open-artifacts/commit/7c1c046db9e98bbaa974255c18d45a27230d0b48))
+
+## [0.492.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.492.0...v0.492.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **dashboard:** keep Readable link compact with one focus outline ([#4740](https://github.com/open-artifacts-ai/open-artifacts/issues/4740)) ([#4745](https://github.com/open-artifacts-ai/open-artifacts/issues/4745)) ([16e8724](https://github.com/open-artifacts-ai/open-artifacts/commit/16e8724145799b7a33b6995c42e8914891b2769b))
+
 ## [0.492.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.491.0...v0.492.0) (2026-12-14)
 
 

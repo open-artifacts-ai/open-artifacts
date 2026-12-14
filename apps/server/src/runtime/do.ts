@@ -834,6 +834,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .some((c) => c.name === "memory_proposal")
       )
         sql.exec("alter table comment_asks add column memory_proposal text");
+      if (
+        !sql
+          .exec(
+            "select name from pragma_table_info('comment_asks') where name='irreversible'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_asks add column irreversible integer");
       // #1218: comment_answer_locks.option_id, for DOs created before it.
       if (
         !sql
@@ -3002,6 +3010,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     canDecide: boolean;
     requireUnedited: boolean;
     requireUnanswered?: boolean;
+    deferredOption?: string;
     allowIdempotentSameOption?: boolean;
     returnOnLockConflict?: boolean;
   }): {
@@ -3019,7 +3028,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
       if (!r) fail("not_found", "Not found");
       const decider = r.ask.decider ?? r.author;
       const isDecider = a.by.kind === "user" && a.by.ref === decider;
-      if (!isDecider) fail("forbidden", "Only the people asked can answer");
+      if (!isDecider || a.by.ref !== r.author)
+        fail(
+          "forbidden",
+          "Only the person who requested this confirmation can answer",
+        );
       if (r.status === "resolved") fail("conflict", "This ask is closed");
       if (r.ask.replacedBy)
         fail("replaced", "A newer ask replaced this one: pick on that");
@@ -3050,6 +3063,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
           "conflict",
           "The original move confirmation card requires your direct approval.",
         );
+      // Also upgrade pre-registry cards when their first effect is reserved.
+      if (!r.ask.irreversible)
+        this.sql.exec(
+          "update comment_asks set irreversible=1 where comment_id=?",
+          a.commentId,
+        );
       if (a.requireUnanswered && r.ask.answer) {
         const sameAnswer =
           a.allowIdempotentSameOption === true &&
@@ -3070,7 +3089,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
             expiresAt: this.now() + ANSWER_LOCK_TTL_MS,
           };
         }
-        fail("conflict", "This ask has already been answered.");
+        // An explicitly deferred invitation has not authorized any action.
+        if (
+          !a.deferredOption ||
+          r.ask.answer.optionId !== a.deferredOption ||
+          r.ask.answer.by.ref !== a.by.ref ||
+          r.ask.answer.by.kind !== "user" ||
+          !r.ask.answer.by.typed
+        )
+          fail("conflict", "This ask has already been answered.");
       }
       const now = this.now();
       const lockId = acquireAnswerLock(

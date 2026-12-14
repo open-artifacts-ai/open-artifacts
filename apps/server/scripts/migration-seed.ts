@@ -57,6 +57,7 @@ export const SHAPE = {
   user_words: 12_000,
   user_word_vectors: 6_000,
   artifact_asks: 3_000, // asks are rare: about one live artifact in a hundred
+  ask_effects: 600, // #4730: page Ask bindings and receipts
   artifact_ask_slots: 3_000, // #2426 B, #2536: a slot for most asks
   held_requests: 500, // #2577: requests to someone else's agent, held for their person
   held_request_items: 800,
@@ -1896,6 +1897,51 @@ export const RULES: Record<string, Rule> = {
         kid: `oa-ed25519-${i.toString(16).padStart(16, "0")}`,
         x: `${i.toString(16).padStart(16, "0")}${"A".repeat(27)}`,
         created_at: c.time(),
+      };
+    },
+  },
+  ask_effects: {
+    rows: (c) => c.count("ask_effects"),
+    row(i, c) {
+      const page = c.artifacts[i % c.artifacts.length];
+      const user = c.users[i % c.users.length];
+      if (!page || !user) return null;
+      const id = c.id("effect");
+      const created = c.time();
+      const threadId = `effect_thread_${i}`;
+      const commentId = `effect_comment_${i}`;
+      const optionId = `confirm_folder_move_${id}`;
+      const committed = i % 2 === 0;
+      return {
+        id,
+        ask_ref: `artifact:${page.id}:${threadId}:${commentId}`,
+        kind: "folder_move",
+        actor_id: user.id,
+        ask_artifact_id: page.id,
+        target_artifact_id: page.id,
+        confirm_option_id: optionId,
+        cancel_option_id: "cancel_folder_move",
+        payload_json: JSON.stringify({
+          askArtifactId: page.id,
+          threadId,
+          commentId,
+          action: "artifact.move_folder",
+          itemId: page.id,
+          destinationId: null,
+          confirmToken: `tok_${i}.sig`,
+          previewBody: "Move preview",
+          previewQuestion: "Confirm move?",
+        }),
+        status: committed ? "committed" : "pending",
+        result_json: committed
+          ? JSON.stringify({
+              optionId,
+              result: { move: { kind: "artifact", alreadyCompleted: true } },
+            })
+          : null,
+        created_at: created,
+        expires_at: created + 600_000,
+        decided_at: committed ? created + 1000 : null,
       };
     },
   },

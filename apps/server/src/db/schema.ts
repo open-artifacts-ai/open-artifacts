@@ -2493,3 +2493,59 @@ export const artifactAttachments = sqliteTable(
     ),
   ],
 );
+
+// #4730. Page references today, standalone system references in Phase 2.
+export const askEffects = sqliteTable(
+  "ask_effects",
+  {
+    id: text("id").primaryKey(),
+    askRef: text("ask_ref").notNull().unique(),
+    kind: text("kind").notNull(),
+    actorId: text("actor_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    askArtifactId: text("ask_artifact_id").references(() => artifacts.id, {
+      onDelete: "cascade",
+    }),
+    targetArtifactId: text("target_artifact_id").references(
+      () => artifacts.id,
+      { onDelete: "cascade" },
+    ),
+    confirmOptionId: text("confirm_option_id").notNull(),
+    cancelOptionId: text("cancel_option_id"),
+    requireUnedited: integer("require_unedited", { mode: "boolean" })
+      .notNull()
+      .default(true),
+    payloadJson: text("payload_json").notNull(),
+    status: text("status", {
+      enum: ["pending", "committed", "cancelled", "expired"],
+    })
+      .notNull()
+      .default("pending"),
+    resultJson: text("result_json"),
+    expiresAt: integer("expires_at"),
+    createdAt: integer("created_at").notNull(),
+    decidedAt: integer("decided_at"),
+  },
+  (t) => [
+    index("ask_effects_expiry")
+      .on(t.expiresAt)
+      .where(sql`${t.expiresAt} is not null`),
+    index("ask_effects_actor").on(t.actorId, t.kind, t.status),
+    index("ask_effects_ask_artifact").on(t.askArtifactId),
+    index("ask_effects_target").on(t.targetArtifactId, t.status),
+    index("ask_effects_card").on(
+      sql`json_extract(${t.payloadJson},'$.commentId')`,
+    ),
+    check(
+      "ask_effects_status_check",
+      sql`${t.status} in ('pending','committed','cancelled','expired')`,
+    ),
+    check("ask_effects_unedited_check", sql`${t.requireUnedited} in (0,1)`),
+    check("ask_effects_payload_check", sql`json_valid(${t.payloadJson})`),
+    check(
+      "ask_effects_result_check",
+      sql`${t.resultJson} is null or json_valid(${t.resultJson})`,
+    ),
+  ],
+);

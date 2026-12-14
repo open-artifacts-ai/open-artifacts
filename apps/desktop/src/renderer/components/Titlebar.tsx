@@ -6,7 +6,7 @@ import type {
   SyncedFolderState,
   UpdateBannerState,
 } from "../types.ts";
-import { OaMark } from "./Icons.tsx";
+import { OaMark, UiIcon } from "./Icons.tsx";
 import { TabOverflowPopover } from "./TabOverflowPopover.tsx";
 
 function folderStatus(statuses: readonly SyncedFolderState["status"][] = []) {
@@ -46,6 +46,7 @@ export interface TitlebarProps {
   onCloseTab: (tabId: string) => void;
   onToggleUpdatePopover?: () => void;
   onOverflowOpenChange?: (open: boolean) => void;
+  onSettings?: () => void;
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
   onWindowClose?: () => void;
@@ -73,6 +74,7 @@ export function Titlebar({
   onCloseTab,
   onToggleUpdatePopover,
   onOverflowOpenChange,
+  onSettings,
   onWindowMinimize,
   onWindowMaximize,
   onWindowClose,
@@ -346,6 +348,17 @@ export function Titlebar({
           </span>
         )}
 
+        {onSettings && (
+          <button
+            type="button"
+            className="oa-settings-trigger"
+            aria-label="Desktop Settings"
+            title="Desktop Settings"
+            onClick={onSettings}
+          >
+            <UiIcon name="gear" size={15} />
+          </button>
+        )}
         <div className="oa-win-ctl">
           <button
             type="button"

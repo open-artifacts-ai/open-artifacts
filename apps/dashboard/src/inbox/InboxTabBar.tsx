@@ -2,7 +2,6 @@ import type { InboxSearchScope } from "@oa/shared";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
-  useEffect,
   useId,
   useRef,
 } from "react";
@@ -11,36 +10,18 @@ import { INBOX_VIEWS, type InboxViewDef } from "./searchModel";
 
 type ViewId = InboxViewDef["id"];
 
-/**
- * Decisions renders its own view, so arrowing into or out of it remounts the
- * bar. The keyboard's target tab is kept here and focused on the next mount.
- */
-let focusOnMount: ViewId | null = null;
-
-/**
- * #4358: Inbox tab bar, `Needs you | Updates | Decisions` (design of record
- * fLCuN8YEirGdSwqj). Needs you and Decisions badges are gold: they count what
- * waits on you. `children` sits at the right of the bar (Saved filters).
- *
- * #4420: the Decisions badge reads `me.inbox.openDecisions` from the `/me`
- * endpoint instead of firing a separate search query, so it matches the
- * needsYou semantics (excluding snoozed/later asks).
- *
- * #4550: the Updates badge comes from the caller too (`me.inbox.unreadUpdates`
- * or the settled Updates search), so it shows on load with no extra fetch.
- */
 export function InboxTabBar({
   scope,
   needsYouCount,
   updatesCount,
-  openDecisionsCount,
+  allInbox,
   onSelect,
   children,
 }: {
   scope: InboxSearchScope;
   needsYouCount: number | undefined;
   updatesCount: number | undefined;
-  openDecisionsCount: number | undefined;
+  allInbox: boolean;
   onSelect: (id: ViewId) => void;
   children?: ReactNode;
 }) {
@@ -49,15 +30,7 @@ export function InboxTabBar({
   const counts: Record<ViewId, number | undefined> = {
     needs_you: needsYouCount,
     updates: updatesCount,
-    decisions: openDecisionsCount,
   };
-  useEffect(() => {
-    const want = focusOnMount;
-    focusOnMount = null;
-    if (!want) return;
-    const idx = INBOX_VIEWS.findIndex((v) => v.id === want);
-    tabRefs.current[idx]?.focus();
-  }, []);
   const activeIdx = INBOX_VIEWS.findIndex((v) => v.id === scope);
   const roving = activeIdx >= 0 ? activeIdx : 0;
 
@@ -72,10 +45,7 @@ export function InboxTabBar({
     e.preventDefault();
     const view = INBOX_VIEWS[next];
     if (!view) return;
-    if (view.id !== scope) {
-      if (view.id === "decisions" || scope === "decisions") {
-        focusOnMount = view.id;
-      }
+    if (allInbox || view.id !== scope) {
       onSelect(view.id);
     }
     tabRefs.current[next]?.focus();
@@ -103,21 +73,14 @@ export function InboxTabBar({
                 role="tab"
                 tabIndex={idx === roving ? 0 : -1}
                 data-inbox-view={v.id}
-                aria-selected={scope === v.id}
+                aria-selected={!allInbox && scope === v.id}
                 className="oa-ib-tab-btn"
                 onClick={() => onSelect(v.id)}
                 onKeyDown={(e) => onKeyDown(e, idx)}
               >
                 <span>{v.label}</span>
                 {cnt !== undefined && cnt > 0 && (
-                  <span
-                    className={`oa-ib-tab-badge${gold ? " gold" : ""}`}
-                    title={
-                      v.id === "decisions"
-                        ? `${cnt} open ${cnt === 1 ? "ask" : "asks"} waiting on you`
-                        : undefined
-                    }
-                  >
+                  <span className={`oa-ib-tab-badge${gold ? " gold" : ""}`}>
                     {cnt}
                   </span>
                 )}

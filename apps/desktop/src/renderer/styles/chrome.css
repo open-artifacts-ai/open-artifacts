@@ -1864,6 +1864,19 @@ summary:focus-visible {
   }
 }
 
+/* Keep the recovery picker, Settings and Windows caption buttons at full size. */
+@media (max-width: 480px) {
+  .oa-titlebar[data-os="win"][data-failed-tab] {
+    padding-inline: 4px;
+    gap: 2px;
+    .oa-tb-left,
+    .oa-tb-right,
+    .oa-tab-strip {
+      gap: 2px;
+    }
+  }
+}
+
 /* Bound the native panel so only its list scrolls beneath the titlebar. */
 .oa-win:has(.oa-agents, .oa-folder-panel) {
   height: 100vh;
@@ -1950,6 +1963,78 @@ summary:focus-visible {
   .oa-agents .oa-agent-info {
     flex: 1 1 0;
   }
+}
+
+html.oa-tray-root,
+.oa-tray-root body,
+.oa-tray-root #root {
+  min-height: 0;
+  background: transparent;
+}
+.oa-tray-root .tray-pop {
+  width: 100%;
+  max-width: none;
+  box-shadow: none;
+  overflow-wrap: anywhere;
+}
+/* Edge States v11. The nested Open pill layers its fill over the row. */
+[data-theme="dark"] .tray-pop {
+  --oa-accent-fg: #a3b8ff;
+  --oa-accent-soft: rgba(127, 156, 255, 0.16);
+  --oa-success-soft: rgba(91, 199, 127, 0.16);
+  --oa-warning-soft: rgba(231, 180, 79, 0.16);
+  --oa-danger-soft: rgba(255, 127, 107, 0.16);
+}
+.tray-pop header {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--oa-divider);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.tray-pop h1 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+  font-size: 13px;
+  margin: 0;
+}
+.oa-tray-decisions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 10px 4px;
+  max-height: 125px;
+  overflow: auto;
+}
+.tray-pop .oa-tray-decisions button,
+.oa-tray-folder {
+  text-align: left;
+  background: none;
+  border: 0;
+  color: var(--oa-text-muted);
+  cursor: pointer;
+  padding: 0;
+  max-width: 100%;
+  font-size: 11.5px;
+}
+.oa-tray-count {
+  color: var(--oa-text-muted);
+  font-size: 11.5px;
+}
+.oa-tray-decisions button + button:before {
+  content: "·\00a0";
+}
+.oa-tray-folder {
+  padding: 4px 10px 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.oa-tray-decisions button:hover,
+.oa-tray-folder:hover {
+  color: var(--oa-accent-fg);
 }
 
 .oa-setup-actions {

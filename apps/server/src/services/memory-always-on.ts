@@ -18,14 +18,12 @@ import {
   type MemoryWriteGuard,
   verifyMemoryWriteCredential,
 } from "../mcp/memory-auth.js";
-import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import {
   alwaysOnSessionCharsFor,
   askExistsInStore,
   confirmMemoryAlwaysOnProposal,
   deletePendingMemoryAlwaysOnProposal,
   discardMemoryAlwaysOnProposal,
-  findMemoryAlwaysOnProposalByCard,
   isDiscardedV1ProposalOption,
   listRejectedMemoryAlwaysOnCards,
   MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
@@ -151,7 +149,7 @@ export async function withdrawRejectedMemoryAlwaysOnCards(
 
 /**
  * Posts a server-authored tap-confirm Ask card on the saved global memory page
- * and binds it in `memory_always_on_proposals` (Leo's decision La72ZFBH7y8rU2RR:
+ * and binds it in `ask_effects` (Leo's decision La72ZFBH7y8rU2RR:
  * confirm-card). The rule remains `always_on = 0` until the owner confirms.
  */
 export async function attachAlwaysOnConfirmCard(args: {
@@ -276,6 +274,7 @@ export async function attachAlwaysOnConfirmCard(args: {
         },
       },
       {
+        irreversible: true,
         moderator: true,
         after: { version },
         preallocatedIds: { threadId, commentId },
@@ -390,219 +389,80 @@ export type MemoryAlwaysOnDecisionResult = {
   reverted?: boolean;
 };
 
-export type MemoryAlwaysOnDecisionHandler = {
-  proposal: MemoryAlwaysOnProposalRow;
-  action: "confirm" | "reject" | "discard";
-  run: () => Promise<MemoryAlwaysOnDecisionResult>;
-  idempotentResult: () => Promise<MemoryAlwaysOnDecisionResult>;
-  /**
-   * For `"discard"`, returns true iff D1 already durably committed
-   * `status = 'discarded'` for this exact commentId, owner, and discard option,
-   * so an overlapping identical caller hitting an in-flight DO lock can still
-   * complete idempotently with HTTP 200 and the committed fresh D1 result.
-   */
-  isAlreadyCommitted?: () => Promise<boolean>;
-};
-
-/**
- * Intercepts an Ask card answer on a bound memory always-on confirmation card.
- * Returns null if the card is not a memory always-on proposal. Requires an
- * interactive browser session of the owner (agents/tokens can never self-confirm).
- */
-export async function memoryAlwaysOnDecision(
+/** Memory mutations keep their SQL guards and budget checks inside the
+ * domain. The registry authenticates the pick and serializes execution. */
+export async function executeMemoryDecision(
   env: Env,
-  artifactId: string,
-  threadId: string,
-  commentId: string,
-  pick: string | { ownWords: string },
-  user: Member | null | undefined,
-  isInteractive: boolean,
+  user: Member,
+  proposal: MemoryAlwaysOnProposalRow,
+  pick: string,
   ctx?: Pick<ExecutionContext, "waitUntil">,
-): Promise<MemoryAlwaysOnDecisionHandler | null> {
-  const proposal = await findMemoryAlwaysOnProposalByCard(
-    env,
+): Promise<MemoryAlwaysOnDecisionResult> {
+  const { artifactId, version, id } = proposal;
+  if (pick === MEMORY_ALWAYS_ON_CONFIRM_PREFIX + id) {
+    const { limit } = await resolveMemoryAlwaysOnLimit(env, user, ctx, {
+      allowStale: false,
+    });
+    const result = await confirmMemoryAlwaysOnProposal(
+      env,
+      proposal,
+      Date.now(),
+      { maxBlockChars: limit },
+    );
+    return {
+      alwaysOn: true,
+      artifactId,
+      version,
+      demotedIds: result.demotedIds,
+    };
+  }
+  if (pick === MEMORY_ALWAYS_ON_REJECT_PREFIX + id) {
+    await rejectMemoryAlwaysOnProposal(env, id);
+    return { alwaysOn: false, artifactId, version };
+  }
+  if (pick !== MEMORY_ALWAYS_ON_DISCARD_PREFIX + id)
+    throw new ApiError("bad_request", "Unknown memory confirmation option.");
+  const res = await discardMemoryAlwaysOnProposal(env, user, proposal, ctx);
+  if (!res.discarded) return readDiscardResult(env, user, proposal);
+  return {
+    alwaysOn: false,
+    discarded: true,
+    ...(res.reverted ? { reverted: true } : {}),
     artifactId,
-    threadId,
-    commentId,
-  );
-  if (!proposal) return null;
-  if (!user || !isInteractive) {
-    throw new ApiError(
-      "human_session_required",
-      "Confirming an always-on memory rule requires an interactive browser session.",
-    );
-  }
-  if (user.id !== proposal.userId) {
-    throw new ApiError(
-      "not_decider",
-      "Only the memory owner can decide this rule.",
-    );
-  }
-  const opt = typeof pick === "string" ? pick : "";
-  const confirmId = `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${proposal.id}`;
-  const rejectId = `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${proposal.id}`;
-  const discardId = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${proposal.id}`;
-  if (opt === confirmId) {
-    // #3947: fail closed (allowStale: false) when memory.enabled is off so
-    // switching the flag off blocks pending always-on confirmations.
-    if (!(await isMemoryEnabled(env, ctx, user))) {
-      throw new ApiError(
-        "not_found",
-        "Shared memory is not enabled on this instance.",
-      );
-    }
-    return {
-      proposal,
-      action: "confirm",
-      run: async () => {
-        if (!(await isMemoryEnabled(env, ctx, user))) {
-          throw new ApiError(
-            "not_found",
-            "Shared memory is not enabled on this instance.",
-          );
-        }
-        // #4336: confirm against the workspace's effective Always-on limit.
-        const { limit } = await resolveMemoryAlwaysOnLimit(env, user, ctx, {
-          allowStale: false,
-        });
-        const res = await confirmMemoryAlwaysOnProposal(
-          env,
-          proposal,
-          Date.now(),
-          { maxBlockChars: limit },
-        );
-        return {
-          alwaysOn: true,
-          artifactId: res.artifactId,
-          version: res.version,
-          demotedIds: res.demotedIds,
-        };
-      },
-      idempotentResult: async () => ({
-        alwaysOn: true,
-        artifactId: proposal.artifactId,
-        version: proposal.version,
-        demotedIds: [],
-      }),
-    };
-  }
-  if (opt === rejectId) {
-    return {
-      proposal,
-      action: "reject",
-      run: async () => {
-        await rejectMemoryAlwaysOnProposal(env, proposal.id);
-        return {
-          alwaysOn: false,
-          artifactId: proposal.artifactId,
-          version: proposal.version,
-        };
-      },
-      idempotentResult: async () => ({
+    version: res.version ?? version,
+  };
+}
+
+// A concurrent discard may have finalized just after the caller read its binding.
+export async function readDiscardResult(
+  env: Env,
+  user: Member,
+  proposal: MemoryAlwaysOnProposalRow,
+): Promise<MemoryAlwaysOnDecisionResult> {
+  const state = await readMemoryAlwaysOnDiscardState(env, proposal.id, user.id);
+  const fresh = state.proposal ?? proposal;
+  if (fresh.version > 1) {
+    if (fresh.revertedVersion !== null) {
+      return {
         alwaysOn: false,
-        artifactId: proposal.artifactId,
-        version: proposal.version,
-      }),
-    };
-  }
-  if (opt === discardId) {
-    // #3947: fail closed (allowStale: false) when memory.enabled is off so
-    // disabling the flag blocks pending cards from trashing/reverting drafts.
-    if (!(await isMemoryEnabled(env, ctx, user))) {
-      throw new ApiError(
-        "not_found",
-        "Shared memory is not enabled on this instance.",
-      );
-    }
-    const resolveFreshDiscardResult =
-      async (): Promise<MemoryAlwaysOnDecisionResult> => {
-        const state = await readMemoryAlwaysOnDiscardState(
-          env,
-          proposal.id,
-          user.id,
-        );
-        const fresh = state.proposal ?? proposal;
-        if (fresh.version > 1) {
-          if (fresh.revertedVersion !== null) {
-            return {
-              alwaysOn: false,
-              discarded: true,
-              reverted: true,
-              artifactId: fresh.artifactId,
-              version: fresh.revertedVersion,
-            };
-          }
-          return {
-            alwaysOn: false,
-            discarded: false,
-            artifactId: fresh.artifactId,
-            version: state.currentVersion ?? fresh.version,
-          };
-        }
-        const trashed = fresh.discardedArtifact === 1;
-        return {
-          alwaysOn: false,
-          discarded: trashed,
-          artifactId: fresh.artifactId,
-          version: trashed
-            ? fresh.version
-            : (state.currentVersion ?? fresh.version),
-        };
+        discarded: true,
+        reverted: true,
+        artifactId: fresh.artifactId,
+        version: fresh.revertedVersion,
       };
+    }
     return {
-      proposal,
-      action: "discard",
-      run: async () => {
-        if (!(await isMemoryEnabled(env, ctx, user))) {
-          throw new ApiError(
-            "not_found",
-            "Shared memory is not enabled on this instance.",
-          );
-        }
-        const res = await discardMemoryAlwaysOnProposal(
-          env,
-          user,
-          proposal,
-          ctx,
-        );
-        if (!res.discarded) {
-          return await resolveFreshDiscardResult();
-        }
-        return {
-          alwaysOn: false,
-          discarded: res.discarded,
-          ...(res.reverted ? { reverted: true } : {}),
-          artifactId: proposal.artifactId,
-          version: res.version ?? proposal.version,
-        };
-      },
-      idempotentResult: resolveFreshDiscardResult,
-      isAlreadyCommitted: async () => {
-        const state = await readMemoryAlwaysOnDiscardState(
-          env,
-          proposal.id,
-          user.id,
-        );
-        const fresh = state.proposal;
-        if (
-          !fresh ||
-          fresh.commentId !== commentId ||
-          fresh.userId !== user.id ||
-          fresh.status !== "discarded"
-        ) {
-          return false;
-        }
-        // Finalized iff discarded_artifact is non-null (1 = trashed, 0 = owner-edit/rename no-op)
-        // or reverted_version is non-null (v2+ reverted). When both are NULL, the discard is
-        // still in-flight or was interrupted by a transient error — NOT finalized.
-        return (
-          fresh.discardedArtifact !== null || fresh.revertedVersion !== null
-        );
-      },
+      alwaysOn: false,
+      discarded: false,
+      artifactId: fresh.artifactId,
+      version: state.currentVersion ?? fresh.version,
     };
   }
-  throw new ApiError(
-    "bad_request",
-    "Pick one of the confirmation options on this always-on memory card.",
-  );
+  const trashed = fresh.discardedArtifact === 1;
+  return {
+    alwaysOn: false,
+    discarded: trashed,
+    artifactId: fresh.artifactId,
+    version: trashed ? fresh.version : (state.currentVersion ?? fresh.version),
+  };
 }

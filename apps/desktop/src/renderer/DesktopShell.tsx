@@ -40,6 +40,8 @@ function hostOfUrl(url: string): string {
 }
 
 export type DesktopChromeScreen =
+  | "settings"
+  | "switch"
   | "signin"
   | "onboarding"
   | "workspace"
@@ -53,6 +55,9 @@ export interface DesktopShellProps {
   /** Set when the operating system draws the window buttons itself (macOS Electron window). */
   nativeChrome?: NativeChrome;
   screen: DesktopChromeScreen;
+  settingsView?: React.ReactNode;
+  onSettings?: () => void;
+  quickOpenRequest?: number;
   signInMode?: SignInMode;
   signInServerError?: string | null;
   signInWorkspaceInput?: string;
@@ -157,6 +162,9 @@ export function DesktopShell({
   theme,
   nativeChrome = null,
   screen,
+  settingsView,
+  onSettings,
+  quickOpenRequest,
   signInMode = "input",
   signInServerError = null,
   signInWorkspaceInput,
@@ -241,6 +249,9 @@ export function DesktopShell({
   );
   const [overflowOpen, setOverflowOpen] = useState(overflowOpenDefault);
   const [quickOpen, setQuickOpen] = useState(quickOpenDefault);
+  useEffect(() => {
+    if (quickOpenRequest) setQuickOpen(true);
+  }, [quickOpenRequest]);
   const [showQuitGuard, setShowQuitGuard] = useState(
     Boolean(quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0),
   );
@@ -301,8 +312,15 @@ export function DesktopShell({
   }, [nativeChrome]);
 
   useEffect(() => {
-    if (screen === "signin" || screen === "onboarding") {
+    if (
+      screen === "signin" ||
+      screen === "onboarding" ||
+      screen === "settings" ||
+      screen === "switch"
+    ) {
       setQuickOpen(false);
+      setOverflowOpen(false);
+      setUpdatePopoverOpen(false);
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -319,6 +337,7 @@ export function DesktopShell({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [screen, showQuitGuard]);
 
+  if (screen === "settings" || screen === "switch") return settingsView;
   if (screen === "signin" && soloRecovery === "keychain_unavailable") {
     return (
       <main className="oa-solo-main" data-os={os} data-theme={theme}>
@@ -476,6 +495,7 @@ export function DesktopShell({
       <Titlebar
         os={os}
         snapshot={tabSnapshot}
+        onSettings={screen === "workspace" ? onSettings : undefined}
         suppressActiveTab={screen !== "workspace"}
         offline={offline}
         busOffline={busOfflineInTitlebar}

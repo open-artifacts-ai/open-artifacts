@@ -404,11 +404,6 @@
     border-top: 1px solid var(--oa-divider);
     padding-top: 10px;
   }
-  & .oa-details > button {
-    align-self: flex-start;
-    height: 28px;
-    font-size: 12px;
-  }
   & [data-thread] {
     background: var(--oa-surface-2);
     border: 1px solid var(--oa-divider);
@@ -578,5 +573,90 @@
   }
   & .vbtn.newVersion {
     font-size: 11.5px;
+  }
+}
+
+/* Info actions, Viewer v9 amendment (3RuDST4G9LAHCwA2/v/1). */
+[data-flat-shelf] .oa-details {
+  form > [role="status"] {
+    margin-bottom: 8px;
+  }
+  .info-save {
+    display: flex;
+    justify-content: flex-end;
+    margin: 0;
+    flex-direction: row;
+  }
+  .info-actions {
+    display: flex;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--oa-divider);
+  }
+  .info-save .btn-sm,
+  .info-actions .btn-sm {
+    position: relative;
+    box-sizing: border-box;
+    box-shadow: none;
+    opacity: 1;
+    flex: none;
+  }
+  .info-save .btn-sm {
+    min-width: 80px;
+    font-weight: 600;
+  }
+  .info-save .btn-sm:disabled:not([aria-busy="true"]) {
+    color: var(--oa-text-muted);
+    border-color: var(--oa-divider);
+    background: var(--oa-surface-2);
+    cursor: default;
+  }
+  .info-save .btn-sm[aria-busy="true"] {
+    cursor: progress;
+  }
+  .info-save .btn-sm[aria-busy="true"]::before {
+    content: "";
+    box-sizing: border-box;
+    width: 12px;
+    height: 12px;
+    border: 1.5px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .info-save .btn-sm[aria-busy="true"]::before {
+      animation: info-turn 0.75s linear infinite;
+    }
+  }
+  .info-actions .info-trash {
+    color: var(--oa-danger);
+  }
+  .info-actions .btn-sm:hover {
+    border-color: var(--oa-border-strong);
+  }
+  .info-actions .info-trash:hover {
+    background: var(--oa-danger-soft);
+    border-color: currentColor;
+  }
+  .info-save .pri:enabled:hover {
+    background: color-mix(in srgb, var(--oa-accent) 90%, var(--oa-text));
+  }
+  .btn-sm:focus-visible {
+    outline: 2px solid var(--oa-accent);
+    outline-offset: 2px;
+  }
+  @media (pointer: coarse) {
+    .btn-sm::after {
+      content: "";
+      position: absolute;
+      inset: -9px -1px;
+    }
+  }
+}
+@keyframes info-turn {
+  to {
+    transform: rotate(1turn);
   }
 }

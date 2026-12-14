@@ -105,7 +105,7 @@ async function alwaysOnRow(id: string) {
 
 async function proposalStatus(id: string) {
   const r = await env.DB.prepare(
-    `select status from memory_always_on_proposals where artifact_id = ? order by created_at desc limit 1`,
+    `select status from memory_ask_proposals where artifact_id = ? order by created_at desc limit 1`,
   )
     .bind(id)
     .first<{ status: string }>();

@@ -28,7 +28,7 @@ describe("native macOS Menu Bar & Windows 11 System Tray menu model (Edge-States
     expect(ids).toContain("quit");
 
     expect(macMenu.find((i) => i.id === "needs-decision")?.label).toBe(
-      "2 items need your decision",
+      "2 items need your answer",
     );
     expect(macMenu.find((i) => i.id === "quick-open")?.accelerator).toBe(
       "Cmd+K",
@@ -45,7 +45,9 @@ describe("native macOS Menu Bar & Windows 11 System Tray menu model (Edge-States
       syncStatus: "paused",
       pendingDecisions: 0,
       paused: true,
-      folders: [],
+      folders: [
+        { folderId: "f1", displayName: "Q4", fileCount: 3, paused: true },
+      ],
     });
 
     expect(winMenu.find((i) => i.id === "needs-decision")).toBeUndefined();

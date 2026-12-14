@@ -151,7 +151,8 @@
     background: #262a31;
   }
   .snack.sent {
-    background: var(--oa-surface-2);
+    padding-inline-start: 0;
+    background: transparent;
     color: var(--oa-text-2);
     box-shadow: none;
   }
@@ -207,6 +208,42 @@
     }
     .count {
       width: 100%;
+    }
+  }
+}
+
+/* Only paired links use the label width. Keep Change's 60px hit area. */
+[data-ask-decided-links]:has(.ask-undo-actions > .dot) {
+  container-type: inline-size;
+}
+.ask-undo-actions:has(> .dot) {
+  column-gap: 8px;
+  row-gap: 0;
+  .dot {
+    pointer-events: none;
+  }
+  button {
+    padding-inline: 0;
+  }
+  [data-change-answer] {
+    min-width: 0;
+    position: relative;
+    width: max-content;
+    padding: 0;
+    &::after {
+      content: "";
+      position: absolute;
+      inset-block: 0;
+      left: 50%;
+      width: 60px;
+      transform: translateX(-50%);
+    }
+  }
+  @container (max-width: 215px) {
+    flex-direction: column;
+    align-items: flex-start;
+    .dot {
+      display: none;
     }
   }
 }

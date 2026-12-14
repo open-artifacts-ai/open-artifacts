@@ -400,14 +400,14 @@ describe("QuickOpenModal, QuitGuardDialog & TrayPopover (DoR v6 #4 + Companion D
       />,
     );
 
-    expect(screen.getByText("2 items need your decision")).toBeInTheDocument();
+    expect(screen.getByText("2 items need your answer")).toBeInTheDocument();
     expect(screen.getByText("Open Workspace")).toBeInTheDocument();
     expect(screen.getByText("⌘K")).toBeInTheDocument();
     expect(screen.getByText("⌘Q")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByText("2 items need your decision"));
+    fireEvent.click(screen.getByText("2 items need your answer"));
     expect(onAction).toHaveBeenCalledWith("needs-decision");
     fireEvent.click(screen.getByText("Pause sync"));
-    expect(onAction).toHaveBeenCalledWith("toggle-pause");
+    expect(onAction).toHaveBeenCalledWith("pause:f1");
   });
 });

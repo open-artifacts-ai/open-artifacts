@@ -32,6 +32,7 @@
     "@oa/bus-ipc": "workspace:*",
     "@oa/desktop-core": "workspace:*",
     "@oa/local-sync": "workspace:*",
+    "@oa/shared": "workspace:*",
     "@oa/ui": "workspace:*",
     "react": "19.3.1",
     "react-dom": "19.3.1",

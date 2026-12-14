@@ -11,12 +11,11 @@ public enum LoadState: Sendable, Equatable {
 @MainActor
 @Observable
 public final class InboxModel {
-  public enum Segment: String, CaseIterable, Sendable { case needsYou, updates, decisions }
+  public enum Segment: String, CaseIterable, Sendable { case needsYou, updates }
 
   public private(set) var state: LoadState = .idle
   public private(set) var needsYou: [InboxItem] = []
   public private(set) var updates: [InboxItem] = []
-  public private(set) var decisions: [InboxItem] = []
   public private(set) var needsYouCount = 0
   /// The open ask behind each ask item, keyed by inbox item id, for inline answering.
   public private(set) var asks: [String: AskRef] = [:]
@@ -49,7 +48,6 @@ public final class InboxModel {
     switch segment {
     case .needsYou: needsYou
     case .updates: updates
-    case .decisions: decisions
     }
   }
 
@@ -66,9 +64,7 @@ public final class InboxModel {
       let inbox = try await source.inbox()
       needsYou = inbox.needsYou
       // Older workspaces may still include read history after Done.
-      let unread = inbox.updates.filter { $0.readAt == nil }
-      updates = unread.filter { $0.kind != "decision" }
-      decisions = unread.filter { $0.kind == "decision" }
+      updates = inbox.updates.filter { $0.readAt == nil }
       needsYouCount = inbox.counts.needsYou
       // Forget answers and picks for items the server no longer lists.
       let live = Set(needsYou.map(\.id))
@@ -80,7 +76,7 @@ public final class InboxModel {
       await loadAsks()
     } catch {
       // With items on screen, a failed refresh is a banner, not a blank page.
-      if state == .loaded, !(needsYou.isEmpty && updates.isEmpty && decisions.isEmpty) {
+      if state == .loaded, !(needsYou.isEmpty && updates.isEmpty) {
         actionError = "Couldn't refresh. \(Self.message(for: error))"
       } else {
         state = .failed(Self.message(for: error))
@@ -170,18 +166,16 @@ public final class InboxModel {
   private struct Snapshot {
     let needsYou: [InboxItem]
     let updates: [InboxItem]
-    let decisions: [InboxItem]
     let needsYouCount: Int
   }
 
   private func remove(_ id: String) -> Snapshot {
-    let snapshot = Snapshot(needsYou: needsYou, updates: updates, decisions: decisions, needsYouCount: needsYouCount)
+    let snapshot = Snapshot(needsYou: needsYou, updates: updates, needsYouCount: needsYouCount)
     if needsYou.contains(where: { $0.id == id }) {
       needsYou.removeAll { $0.id == id }
       needsYouCount = max(0, needsYouCount - 1)
     }
     updates.removeAll { $0.id == id }
-    decisions.removeAll { $0.id == id }
     return snapshot
   }
 
@@ -189,7 +183,6 @@ public final class InboxModel {
   private func restore(_ s: Snapshot) {
     needsYou = s.needsYou
     updates = s.updates
-    decisions = s.decisions
     needsYouCount = s.needsYouCount
   }
 
