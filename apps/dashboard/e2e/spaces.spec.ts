@@ -106,6 +106,34 @@ test("paid empty workspace has only the personal tree and no setup prompt", asyn
   ).toHaveCount(0);
 });
 
+for (const scene of ["normal", "empty"] as const) {
+  test(`Upload groups writable shared folders only (${scene})`, async ({
+    page,
+  }) => {
+    await paid(page, scene);
+    await page.goto("/?mock=off");
+    await page.getByTestId("upload-files").setInputFiles({
+      name: "draft.md",
+      mimeType: "text/markdown",
+      buffer: Buffer.from("# Draft"),
+    });
+    await page.getByRole("combobox", { name: "Top-level folder" }).click();
+    const list = page.getByRole("listbox");
+    const group = list.getByRole("group", { name: "Shared folders" });
+    if (scene === "empty") {
+      await expect(list.getByRole("option")).toHaveText(["Personal"]);
+      await expect(list.getByText("Shared folders")).toHaveCount(0);
+    } else {
+      await expect(group.getByText("Shared folders")).toBeVisible();
+      await expect(group.getByRole("option")).toHaveText(["Engineering"]);
+      await expect(list.getByRole("option")).toHaveText([
+        "Personal",
+        "Engineering",
+      ]);
+    }
+  });
+}
+
 test("saved settings link drops stale selection and opens Library", async ({
   page,
   baseURL,

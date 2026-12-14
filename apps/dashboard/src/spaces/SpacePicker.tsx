@@ -1,10 +1,10 @@
-// The top-level folder select in the upload dialog (Design D4, 2026-10-22): Personal
-// first, then the shared spaces you can publish to, by name. Spaces you can't
-// publish to are hidden (canPublishTo); a capped caller gets none.
+// Copy and Upload offer Personal first, then writable shared roots by name.
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@oa/ui/shadcn";
@@ -30,15 +30,11 @@ export function SpacePicker({
 }) {
   const { spaces, personalSpaceId, cap } = useHosted();
   const id = useId();
-  const options = [
-    ...(personalSpaceId && canPublishTo({ kind: "personal", myRole: null }, cap)
-      ? [{ value: personalSpaceId, label: "Personal" }]
-      : []),
-    ...spaces
-      .filter((s) => canPublishTo(s, cap))
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((s) => ({ value: s.id, label: sharedSpaceName(s.name) })),
-  ];
+  const personal =
+    personalSpaceId && canPublishTo({ kind: "personal", myRole: null }, cap);
+  const shared = spaces
+    .filter((s) => s.kind === "shared" && canPublishTo(s, cap))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const helpText =
     help ??
     (value && value === personalSpaceId
@@ -61,15 +57,28 @@ export function SpacePicker({
           <SelectValue placeholder="Choose a folder" />
         </SelectTrigger>
         <SelectContent position="popper">
-          {options.map((o) => (
+          {personal && (
             <SelectItem
-              key={o.value}
-              value={o.value}
+              value={personalSpaceId}
               className="text-[length:var(--oa-text-sm)]"
             >
-              {o.label}
+              Personal
             </SelectItem>
-          ))}
+          )}
+          {shared.length > 0 && (
+            <SelectGroup>
+              <SelectLabel className="font-medium">Shared folders</SelectLabel>
+              {shared.map((s) => (
+                <SelectItem
+                  key={s.id}
+                  value={s.id}
+                  className="text-[length:var(--oa-text-sm)]"
+                >
+                  {sharedSpaceName(s.name)}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          )}
         </SelectContent>
       </Select>
       <small

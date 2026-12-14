@@ -152,6 +152,11 @@ describe("Make a copy (#3461)", () => {
     expect(spaceTrigger).toHaveTextContent("Personal");
     fireEvent.click(spaceTrigger);
     const listbox = await screen.findByRole("listbox");
+    const shared = within(listbox).getByRole("group", {
+      name: "Shared folders",
+    });
+    expect(within(shared).getByText("Shared folders")).toBeVisible();
+    expect(within(shared).getByRole("option")).toHaveTextContent("Engineering");
     const opts = within(listbox)
       .getAllByRole("option")
       .map((o) => o.textContent?.trim());

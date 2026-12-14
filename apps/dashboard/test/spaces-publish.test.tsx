@@ -32,7 +32,7 @@ const openUpload = async () => {
 };
 const space = () => screen.findByRole("combobox", { name: "Top-level folder" });
 
-it("the Space select follows Title (#4329 DoR), with its helper; Personal, then publishable spaces by name", async () => {
+it("Upload lists Personal before the shared folders you can publish to", async () => {
   mountHosted("/");
   const d = await openUpload();
   const box = await space();
@@ -47,9 +47,25 @@ it("the Space select follows Title (#4329 DoR), with its helper; Personal, then 
   ).toBeVisible();
   expect(box).toHaveTextContent("Personal");
   fireEvent.click(box);
+  const list = await screen.findByRole("listbox");
+  const shared = within(list).getByRole("group", { name: "Shared folders" });
+  expect(within(shared).getByText("Shared folders")).toBeVisible();
+  expect(within(shared).getByRole("option")).toHaveTextContent("Engineering");
   expect(
     (await screen.findAllByRole("option")).map((o) => o.textContent),
   ).toEqual(["Personal", "Engineering"]); // Exec (viewer) is hidden
+});
+
+it("omits the shared group when every shared folder is read-only", async () => {
+  mountHosted("/", true, (me) => ({
+    ...me,
+    spaces: me.spaces?.map((space) => ({ ...space, myRole: "viewer" })),
+  }));
+  await openUpload();
+  fireEvent.click(await space());
+  const list = within(await screen.findByRole("listbox"));
+  expect(list.getByRole("option")).toHaveTextContent("Personal");
+  expect(list.queryByText("Shared folders")).toBeNull();
 });
 
 it("the helper follows the selection: Personal, then a space", async () => {

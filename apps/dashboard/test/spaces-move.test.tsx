@@ -110,6 +110,9 @@ it("targets: spaces you can publish to, with your role; Personal shown but not a
     "OpsEditor",
     "PersonalNot allowed",
   ]);
+  const shared = within(d).getByRole("group", { name: "Shared folders" });
+  expect(within(shared).getByText("Shared folders")).toBeVisible();
+  expect(within(shared).getAllByRole("radio")).toEqual([radios[0]]);
   expect(radios[1]).toBeDisabled();
   expect(
     within(d).getByText(
