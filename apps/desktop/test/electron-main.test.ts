@@ -744,6 +744,10 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         );
         for (const key of ["show", "paintWhenInitiallyHidden", "focusable"])
           expect(mock.windowOptions[0]).not.toHaveProperty(key);
+
+        // A Windows Vitest worker path in argv can already focus the window at boot.
+        mock.show.mockClear();
+        mock.focus.mockClear();
         for (const fn of mock.appListeners.get("activate") ?? []) fn();
         expect(mock.show).toHaveBeenCalledOnce();
         expect(mock.focus).toHaveBeenCalledOnce();
@@ -766,15 +770,12 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         expect(() =>
           booted.runtime.tabManager.openTab("http://127.0.0.1:4100/a/1"),
         ).toThrow();
-
-        for (const fn of mock.appListeners.get("will-quit") ?? []) {
-          fn();
-        }
       } finally {
         for (const [k, v] of Object.entries(prevEnv)) {
           if (v === undefined) delete process.env[k];
           else process.env[k] = v;
         }
+        for (const fn of mock.appListeners.get("will-quit") ?? []) fn();
       }
     },
   );
