@@ -600,7 +600,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       );
       expect(
         within(dlg).queryByText(
-          /Only people with access to the parent shared folder can open this folder/i,
+          /Only people who already have access can open this folder\./i,
         ),
       ).not.toBeInTheDocument();
 

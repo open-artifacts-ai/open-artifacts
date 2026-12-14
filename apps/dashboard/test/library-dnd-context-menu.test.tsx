@@ -27,6 +27,7 @@ import {
   installHarness,
   lastClient,
   mount,
+  mountHosted,
   server,
 } from "./harness";
 
@@ -1458,6 +1459,38 @@ describe("Library DnD & Context Menu (#4194)", () => {
 
       fireEvent.dragEnd(unfiledCard);
       vi.useRealTimers();
+    });
+
+    it("marks the shared root read-only for a plan-capped manager who can still drag personal pages", async () => {
+      setViewport(1280, 900);
+      mountHosted("/", true, (me) => ({
+        ...me,
+        flags: {
+          ...me.flags,
+          "folders.enabled": true,
+          "library.dnd_context_menu": true,
+        },
+        auth: {
+          method: "google",
+          readOnly: true,
+          cap: "plan",
+          expiresAt: null,
+        },
+      }));
+      const nav = await screen.findByRole("navigation", {
+        name: "Shared folders",
+      });
+      const root = within(nav)
+        .getByRole("link", { name: "Engineering" })
+        .closest("[data-drop-target]") as HTMLElement;
+      const card = (
+        await screen.findByRole("link", { name: "Landing page" })
+      ).closest("article") as HTMLElement;
+      const dataTransfer = makeDataTransfer();
+      fireEvent.dragStart(card, { dataTransfer });
+      fireEvent.dragOver(root, { dataTransfer });
+      expect(within(root).getByText("Read-only")).toBeVisible();
+      fireEvent.dragEnd(card);
     });
 
     it("supports breadcrumb drop target inside nested FolderView", async () => {

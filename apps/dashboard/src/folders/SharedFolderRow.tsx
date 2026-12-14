@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useHosted } from "../auth/permissions";
 import { type DropTargetInfo, useFolderDnd } from "./FolderDndContext";
 
 export function SharedFolderRow({
@@ -32,6 +33,7 @@ export function SharedFolderRow({
   const navigate = useNavigate();
   const { setOpenMobile } = useSidebar();
   const dnd = useFolderDnd();
+  const hosted = useHosted();
   const [toggled, setToggled] = useState<boolean | null>(null);
   // Reveal a newly opened descendant even after a manual collapse.
   const [wasInPath, setWasInPath] = useState(inActivePath);
@@ -75,7 +77,7 @@ export function SharedFolderRow({
     folderId: null,
     name: label,
     spaceId: id,
-    readOnly: root.myRole !== "manager",
+    readOnly: hosted.cap !== null || root.myRole !== "manager",
     isRail: true,
   };
   const activeDrop = dnd.enabled && dnd.dragging ? dropState : null;
