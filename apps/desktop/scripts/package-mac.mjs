@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -351,16 +351,57 @@ function signTarget(targetPath, identity, entitlementsPath) {
   );
 }
 
-export function notaryArgs(dmgPath, { profile, keychain }) {
+function notaryCredentials({ profile, keychain }) {
+  return [
+    "--keychain-profile",
+    profile,
+    ...(keychain ? ["--keychain", keychain] : []),
+  ];
+}
+
+export function notaryArgs(dmgPath, signing) {
   return [
     "notarytool",
     "submit",
     dmgPath,
-    "--keychain-profile",
-    profile,
-    ...(keychain ? ["--keychain", keychain] : []),
+    ...notaryCredentials(signing),
     "--wait",
+    "--output-format",
+    "json",
   ];
+}
+
+export function notarizeMacRelease(
+  dmgPath,
+  appBundlePath,
+  signing,
+  run = spawnSync,
+) {
+  const xcrun = "/usr/bin/xcrun";
+  const result = run(xcrun, notaryArgs(dmgPath, signing), {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  if (result.error) throw result.error;
+  // A rejected submission may still have a successful CLI exit status.
+  const { status, id } = JSON.parse(result.stdout);
+  if (status === "Invalid" && id) {
+    run(xcrun, ["notarytool", "log", id, ...notaryCredentials(signing)], {
+      stdio: "inherit",
+    });
+  }
+  if (result.status !== 0 || status !== "Accepted") {
+    throw new Error(`Notarization ${id} failed (${status})`);
+  }
+
+  // The DMG submission also covers the app that Gatekeeper checks locally.
+  for (const path of [dmgPath, appBundlePath]) {
+    const staple = run(xcrun, ["stapler", "staple", path], {
+      stdio: "inherit",
+    });
+    if (staple.error) throw staple.error;
+    if (staple.status !== 0) throw new Error(`Failed to staple ${path}`);
+  }
 }
 
 /**
@@ -397,6 +438,13 @@ export function signMacAppBundle(
           if (lib.endsWith(".dylib")) {
             sign(join(libsDir, lib), identity, null);
           }
+        }
+      }
+      // Squirrel.framework ships its extensionless ShipIt helper here.
+      const resources = join(versionsA, "Resources");
+      if (existsSync(resources)) {
+        for (const file of nestedMachOs(resources)) {
+          sign(file, identity, nestedEntitlementsPath);
         }
       }
       sign(fwPath, identity, nestedEntitlementsPath);
@@ -599,12 +647,7 @@ export async function packageMacApp(opts = {}) {
       ["--force", "--timestamp", "--sign", identity, dmgPath],
       { stdio: "inherit" },
     );
-    execFileSync("/usr/bin/xcrun", notaryArgs(dmgPath, signing), {
-      stdio: "inherit",
-    });
-    execFileSync("/usr/bin/xcrun", ["stapler", "staple", dmgPath], {
-      stdio: "inherit",
-    });
+    notarizeMacRelease(dmgPath, appBundlePath, signing);
   }
 
   const dmgSha256 = sha256File(dmgPath);

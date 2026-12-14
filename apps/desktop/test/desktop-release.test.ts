@@ -11,6 +11,7 @@ import {
 import {
   codeSignArgs,
   macSigning,
+  notarizeMacRelease,
   notaryArgs,
 } from "../scripts/package-mac.mjs";
 import { windowsSigner } from "../scripts/package-win.mjs";
@@ -47,10 +48,83 @@ describe("desktop signing", () => {
       "--keychain",
       keychain,
       "--wait",
+      "--output-format",
+      "json",
     ]);
     expect(
       notaryArgs("Desktop.dmg", { profile, keychain: undefined }),
     ).not.toContain("--keychain");
+  });
+
+  it("staples both the accepted DMG and the app assessed by Gatekeeper", () => {
+    const run = vi
+      .fn()
+      .mockReturnValueOnce({
+        status: 0,
+        stdout: JSON.stringify({ status: "Accepted", id: "ticket" }),
+      })
+      .mockReturnValue({ status: 0 });
+    notarizeMacRelease(
+      "Desktop.dmg",
+      "Desktop.app",
+      { profile, keychain },
+      run,
+    );
+    expect(run.mock.calls.slice(1).map((call) => call[1])).toEqual([
+      ["stapler", "staple", "Desktop.dmg"],
+      ["stapler", "staple", "Desktop.app"],
+    ]);
+  });
+
+  it.each([0, 1])(
+    "prints the rejection log without stapling on Invalid (exit %i)",
+    (exit) => {
+      const run = vi.fn().mockReturnValueOnce({
+        status: exit,
+        stdout: JSON.stringify({ status: "Invalid", id: "submission" }),
+      });
+      expect(() =>
+        notarizeMacRelease(
+          "Desktop.dmg",
+          "Desktop.app",
+          { profile, keychain },
+          run,
+        ),
+      ).toThrow(/Invalid/);
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(run).toHaveBeenLastCalledWith(
+        "/usr/bin/xcrun",
+        [
+          "notarytool",
+          "log",
+          "submission",
+          "--keychain-profile",
+          profile,
+          "--keychain",
+          keychain,
+        ],
+        { stdio: "inherit" },
+      );
+    },
+  );
+
+  it("stops if app stapling fails", () => {
+    const run = vi
+      .fn()
+      .mockReturnValueOnce({
+        status: 0,
+        stdout: '{"status":"Accepted","id":"ticket"}',
+      })
+      .mockReturnValueOnce({ status: 0 })
+      .mockReturnValueOnce({ status: 1 });
+    expect(() =>
+      notarizeMacRelease(
+        "Desktop.dmg",
+        "Desktop.app",
+        { profile, keychain },
+        run,
+      ),
+    ).toThrow(/staple Desktop.app/);
   });
 
   it("keeps ad hoc builds separate and rejects incomplete signing environments", () => {
