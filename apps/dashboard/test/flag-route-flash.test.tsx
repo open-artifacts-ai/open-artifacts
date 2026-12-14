@@ -169,7 +169,7 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
   });
 
   it.each([true, false])(
-    "/decisions redirects to Inbox > Decisions without flashing Page not found (asks.phase2=%s, #4358)",
+    "/decisions redirects to decision search without flashing Page not found (asks.phase2=%s, #4358)",
     async (on) => {
       const me = deferMe(() =>
         HttpResponse.json(meWithFlags({ "asks.phase2": on })),
@@ -180,7 +180,7 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
         await waitFor(() =>
           expect(router.state.location.pathname).toBe("/inbox"),
         );
-        expect(router.state.location.search).toEqual({ tab: "decisions" });
+        expect(router.state.location.search).toEqual({ q: "is:decided" });
         expect(watcher.saw()).toBe(false);
         me.release();
         await screen.findByRole("heading", { level: 1, name: "Inbox" });

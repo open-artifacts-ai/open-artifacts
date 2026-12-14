@@ -214,8 +214,9 @@ struct ModelTests {
     await m.load()
     #expect(m.state == .loaded)
     #expect(m.needsYou.count == 3)
-    #expect(m.updates.map(\.kind) == ["reply", "share"])
-    #expect(m.decisions.map(\.kind) == ["decision"])
+    #expect(InboxModel.Segment.allCases == [.needsYou, .updates])
+    m.segment = .updates
+    #expect(m.visibleItems.map(\.kind) == ["reply", "share", "decision"])
     #expect(m.badgeCount == 3)
     #expect(m.asks["ask:c-dor-ask"]?.ask.options.count == 2)
     #expect(m.asks["ask:c-memo-ask"]?.commentId == "c-memo-ask")

@@ -242,7 +242,7 @@ struct DemoFixtures {
       // ask sits on the memo), and beside "All caught up" too, where the
       // mock's count is hardcoded. The fixture reproduces the drawing; a
       // real server sends 0 with an empty list.
-      counts: InboxCounts(needsYou: 3, unreadUpdates: 2)
+      counts: InboxCounts(needsYou: 3, unreadUpdates: 3)
     )
   }
 

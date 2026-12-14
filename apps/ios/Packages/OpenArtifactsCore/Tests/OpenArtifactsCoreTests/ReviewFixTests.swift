@@ -125,7 +125,7 @@ struct ReviewFixTests {
     await model.load()
     let original = try await source.inbox()
     let reply = try #require(model.updates.first)
-    let decision = try #require(model.decisions.first)
+    let decision = try #require(model.updates.first { $0.kind == "decision" })
     await model.markDone(reply)
     await model.markDone(decision)
     let history = original.updates.map { item -> InboxItem in
@@ -139,7 +139,6 @@ struct ReviewFixTests {
     for inbox in [model, InboxModel(source: source)] {
       await inbox.load()
       #expect(inbox.updates.map(\.kind) == ["share"])
-      #expect(inbox.decisions.isEmpty)
       #expect(inbox.badgeCount == 3)
     }
   }
@@ -157,7 +156,7 @@ struct ReviewFixTests {
     #expect(m.actionError?.hasPrefix("Couldn't snooze that.") == true)
     m.actionError = nil
     await m.markDone(m.updates[0])
-    #expect(m.updates.count == 2)
+    #expect(m.updates.count == 3)
     #expect(m.actionError?.hasPrefix("Couldn't mark that done.") == true)
   }
 

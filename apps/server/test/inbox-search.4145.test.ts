@@ -485,6 +485,26 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     );
   });
 
+  it("returns the current pick, previous pick and thread for both all-Inbox history filters (#4666)", async () => {
+    for (const q of ["is:decided", "is:changed"]) {
+      const response = await searchApi(alice.cookie, { scope: "all", q });
+      const { items } = InboxSearchResponseSchema.parse(await response.json());
+      expect(items.map((item) => item.id)).toEqual([
+        `dec:${roadmapPageId}:${decidedChangedCommentId}`,
+      ]);
+      const row = items[0];
+      expect(row?.decision).toMatchObject({
+        status: "decided",
+        answer: "Hold back",
+        changed: true,
+        was: { label: "Yes, ship it" },
+      });
+      expect(row?.href).toBe(
+        `/a/${roadmapPageId}?thread=${row?.decision?.threadId}`,
+      );
+    }
+  });
+
   it("supports is:, type:/reason:, from:/author:, agent:, page:/artifact:, folder:, date ranges, negation, and free text", async () => {
     // is:waiting + agent:live + agent:claude-code
     const rWaiting = await searchApi(alice.cookie, {

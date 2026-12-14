@@ -1085,7 +1085,7 @@ async function startMocks() {
     },
     // ?mock=decisions (#2381 S2): decided asks for the Decisions tab.
     commentDecisions: params.get("mock") === "decisions",
-    // ?mock=inbox-decisions (#4358): 84 seeded rows for Inbox > Decisions;
+    // ?mock=inbox-decisions (#4358): 84 seeded rows for past decision searches;
     // ?mock=inbox-decisions-503 fails its list call to show the retry state.
     ...(params.get("mock") === "inbox-decisions" && {
       inboxDecisions: "seed" as const,

@@ -1,5 +1,3 @@
-// #4358: Inbox > Decisions (design of record fLCuN8YEirGdSwqj). The left-rail
-// Decisions page folded into a third Inbox tab powered by inbox.search_v2.
 import {
   INBOX_SEARCH_V2_FLAG,
   type InboxFacetsResponse,
@@ -12,12 +10,7 @@ import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
-import {
-  applyDecisionPill,
-  decisionPillOf,
-  legacyDecisionsSearch,
-  toInboxUrlSearch,
-} from "../src/inbox/searchModel";
+import { isDecisionSearch } from "../src/inbox/searchModel";
 import { installHarness, mount, server } from "./harness";
 
 installHarness();
@@ -122,14 +115,14 @@ function respond(
     page: Number(url.searchParams.get("page") ?? "1"),
     pageSize: Number(url.searchParams.get("limit") ?? "25"),
     hasMore: false,
-    scope: "decisions",
+    scope: url.searchParams.get("scope") as InboxSearchResponse["scope"],
     group: "date",
     parsed: parseInboxQuery(q),
     ...over,
   };
 }
 
-/** Server stand-in for scope=decisions: filters by is:, page: and text. */
+/** Server stand-in for scope=all: filters by is:, page: and text. */
 function filterDecisions(q: string): InboxSearchItem[] {
   const parsed = parseInboxQuery(q);
   return ALL.filter((it) => {
@@ -175,7 +168,7 @@ function setup(opts?: {
       if (custom) return custom;
       const q = url.searchParams.get("q") ?? "";
       const scope = url.searchParams.get("scope");
-      const items = scope === "decisions" ? filterDecisions(q) : [];
+      const items = scope === "all" ? filterDecisions(q) : [];
       return HttpResponse.json(respond(url, items));
     }),
     http.get(`*${R.inboxFacets}`, ({ request }) => {
@@ -224,241 +217,90 @@ function setup(opts?: {
 const listCalls = (calls: URL[]) =>
   calls.filter(
     (u) =>
-      u.searchParams.get("scope") === "decisions" &&
+      u.searchParams.get("scope") === "all" &&
       u.searchParams.get("limit") === "25",
   );
 
 const tablist = () => screen.getByRole("tablist", { name: "Inbox views" });
 
-describe("Inbox > Decisions tab (#4358)", () => {
-  it("renders the third tab with the open-ask badge, status pills with counts, and DoR rows", async () => {
+describe("Past decisions in the two-tab Inbox (#4666)", () => {
+  it("searches all Inbox, keeps both tab counts, and links to the original thread", async () => {
     const { searchCalls } = setup();
-    mount("/inbox?tab=decisions");
-
-    const list = await screen.findByRole("list", { name: "Decisions" });
+    mount("/inbox?q=is%3Adecided");
+    const link = await screen.findByRole("link", {
+      name: CHANGED.decision?.question,
+    });
+    expect(link).toHaveAttribute("href", CHANGED.href);
     const tabs = within(tablist()).getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent?.replace(/\d+/g, ""))).toEqual([
-      "Needs you",
-      "Updates",
-      "Decisions",
-    ]);
-    const decisionsTab = within(tablist()).getByRole("tab", {
-      name: /Decisions/,
-    });
-    expect(decisionsTab).toHaveAttribute("aria-selected", "true");
-    // Badge = open asks waiting on you (me.inbox.openDecisions), gold.
-    await waitFor(() => expect(decisionsTab).toHaveTextContent("Decisions1"));
-    expect(decisionsTab.querySelector(".oa-ib-tab-badge.gold")).not.toBeNull();
+    expect(tabs.map((t) => t.textContent)).toEqual(["Needs you4", "Updates6"]);
+    expect(tablist().querySelector('[aria-selected="true"]')).toBeNull();
+    expect(tablist().querySelectorAll(".gold")).toHaveLength(1);
+    expect(screen.getByText("All Inbox")).toBeVisible();
+    expect(screen.getByText("Decided: Experimental")).toBeVisible();
+    expect(screen.getByText("Changed")).toBeVisible();
+    expect(screen.getByText("Was: Labs")).toBeVisible();
+    expect(screen.getByText("Decided: Fold into Inbox")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Decided/ })).toBeNull();
+    expect(listCalls(searchCalls)).toHaveLength(1);
     expect(
-      within(tablist()).getByRole("tab", { name: /Needs you/ }),
-    ).toHaveTextContent("4");
-
-    // Server list call: inbox.search_v2 with scope=decisions.
-    const first = listCalls(searchCalls)[0];
-    expect(first?.searchParams.get("q")).toBeNull();
-    expect(first?.searchParams.get("page")).toBe("1");
-
-    // Decision pills with server counts; All pressed.
-    const pills = screen.getByRole("group", { name: "Decision filter" });
-    await waitFor(() =>
-      expect(
-        within(pills).getByRole("button", { name: /^All/ }),
-      ).toHaveTextContent("All4"),
-    );
-    expect(within(pills).getByRole("button", { name: /^All/ })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    expect(
-      within(pills).getByRole("button", { name: /Open asks/ }),
-    ).toHaveTextContent("1");
-    expect(
-      within(pills).getByRole("button", { name: /^Decided/ }),
-    ).toHaveTextContent("3");
-    expect(
-      within(pills).getByRole("button", { name: /Changed/ }),
-    ).toHaveTextContent("1");
-
-    // Rows rendered via unified SearchableInbox.
-    const rows = within(list).getAllByRole("listitem");
-    expect(rows).toHaveLength(4);
-    const open = rows[0] as HTMLElement;
-    expect(within(open).getByRole("link")).toHaveAttribute(
-      "href",
-      "/a/a_att?thread=t_open",
-    );
-    expect(open).toHaveTextContent("Where should attachments live?");
-
-    // Changed decision: answer pill, Changed pill.
-    const changed = rows[1] as HTMLElement;
-    expect(changed).toHaveTextContent("Decided: Experimental");
-    expect(changed).toHaveTextContent("Changed");
-
-    // Pagination: all items fit on one page.
-    expect(document.querySelector("[data-inbox-page-label]")).toHaveTextContent(
-      "1-4 of 4",
-    );
+      searchCalls.some((u) => u.searchParams.get("scope") === "decisions"),
+    ).toBe(false);
   });
 
-  it("pills and is: tokens stay in sync both ways, and the URL is /inbox?tab=decisions&q=…", async () => {
-    const { searchCalls } = setup();
-    const router = mount("/inbox?tab=decisions");
-    await screen.findByRole("list", { name: "Decisions" });
-    const pills = screen.getByRole("group", { name: "Decision filter" });
-
-    fireEvent.click(within(pills).getByRole("button", { name: /Changed/ }));
-    await waitFor(() =>
-      expect(router.state.location.search).toEqual({
-        tab: "decisions",
-        q: "is:changed",
-      }),
-    );
-    expect(
-      within(pills).getByRole("button", { name: /Changed/ }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(
-      document.querySelector('[data-inbox-token="is:changed"]'),
-    ).not.toBeNull();
-    await waitFor(() =>
-      expect(
-        within(screen.getByRole("list", { name: "Decisions" })).getAllByRole(
-          "listitem",
-        ),
-      ).toHaveLength(1),
-    );
-    expect(
-      listCalls(searchCalls).some(
-        (u) => u.searchParams.get("q") === "is:changed",
-      ),
-    ).toBe(true);
-
-    // Another pill swaps the status token, keeping the rest.
-    await router.navigate({
-      to: "/inbox",
-      search: { tab: "decisions", q: "is:changed queue" } as never,
-    });
-    fireEvent.click(within(pills).getByRole("button", { name: /Open asks/ }));
-    await waitFor(() =>
-      expect(router.state.location.search).toEqual({
-        tab: "decisions",
-        q: "is:open queue",
-      }),
-    );
-
-    // Removing the is: token returns the pills to All.
-    fireEvent.click(screen.getByRole("button", { name: "Remove is:open" }));
-    await waitFor(() =>
-      expect(router.state.location.search).toEqual({
-        tab: "decisions",
-        q: "queue",
-      }),
-    );
-    expect(within(pills).getByRole("button", { name: /^All/ })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-  });
-
-  it("page: autocomplete fetches live page facets and applies a page: token", async () => {
-    const { facetCalls } = setup();
-    const router = mount("/inbox?tab=decisions");
-    await screen.findByRole("list", { name: "Decisions" });
-    const input = screen.getByRole("combobox", { name: "Search inbox query" });
-
-    fireEvent.focus(input);
-    fireEvent.change(input, { target: { value: "page:doc" } });
-    const listbox = await screen.findByRole("listbox", {
-      name: "Search qualifier suggestions",
-    });
-    await waitFor(() =>
-      expect(
-        facetCalls.some(
-          (u) =>
-            u.searchParams.get("kind") === "page" &&
-            u.searchParams.get("scope") === "decisions" &&
-            u.searchParams.get("q") === "doc",
-        ),
-      ).toBe(true),
-    );
-
-    // The facet request going out is not the option being there: Enter only
-    // applies an option once the response has rendered and the first one is
-    // highlighted. Before that, Enter commits the raw text ("page:doc").
-    await waitFor(() =>
-      expect(
-        within(listbox).getByRole("option", { name: /Document Attachments/ }),
-      ).toHaveAttribute("aria-selected", "true"),
-    );
-
-    // Keyboard: Enter applies the first option.
-    fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() =>
-      expect(router.state.location.search).toEqual({
-        tab: "decisions",
-        q: 'page:"Document Attachments"',
-      }),
-    );
-    const token = document.querySelector(
-      '[data-inbox-token="page:\\"Document Attachments\\""]',
-    );
-    expect(token).not.toBeNull();
-    await waitFor(() =>
-      expect(
-        within(screen.getByRole("list", { name: "Decisions" })).getAllByRole(
-          "listitem",
-        ),
-      ).toHaveLength(1),
-    );
-  });
-
-  it("typing is:decided via the search bar applies the Decided pill", async () => {
+  it("allows marking search results without offering triage on settled asks", async () => {
     setup();
-    const router = mount("/inbox?tab=decisions");
-    await screen.findByRole("list", { name: "Decisions" });
-    const input = screen.getByRole("combobox", { name: "Search inbox query" });
-    fireEvent.change(input, { target: { value: "is:decided " } });
-    await waitFor(() =>
-      expect(router.state.location.search).toEqual({
-        tab: "decisions",
-        q: "is:decided",
-      }),
+    mount("/inbox?q=is%3Achanged");
+    await screen.findByText("Was: Labs");
+    fireEvent.click(screen.getByRole("checkbox", { name: /Select Tab name/ }));
+    expect(screen.getByText("1 selected")).toBeVisible();
+    fireEvent.keyDown(window, { key: "h" });
+    expect(screen.queryByRole("menu", { name: "Snooze duration" })).toBeNull();
+    const actions = screen.getByRole("toolbar", {
+      name: "Bulk triage actions",
+    });
+    expect(within(actions).getAllByRole("button")).toHaveLength(1);
+    fireEvent.click(
+      within(actions).getByRole("button", { name: "Clear selection" }),
     );
-    const pills = screen.getByRole("group", { name: "Decision filter" });
-    expect(
-      within(pills).getByRole("button", { name: /^Decided/ }),
-    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("1 selected")).toBeNull();
   });
 
-  it("typed from:, folder: and date qualifiers become tokens and reach the server", async () => {
-    const { searchCalls } = setup();
-    const router = mount("/inbox?tab=decisions");
-    await screen.findByRole("list", { name: "Decisions" });
-    const input = screen.getByRole("combobox", { name: "Search inbox query" });
-    fireEvent.focus(input);
-    fireEvent.change(input, { target: { value: "from:me " } });
-    fireEvent.change(input, { target: { value: "folder:none " } });
-    fireEvent.change(input, { target: { value: "after:7d queue" } });
-    fireEvent.keyDown(input, { key: "Enter" });
+  it.each(["needs_you", "updates"])(
+    "returns to %s on clearing history",
+    async (scope) => {
+      setup();
+      const router = mount(`/inbox?scope=${scope}&q=is%3Achanged`);
+      await screen.findByText("Was: Labs");
+      expect(screen.queryByText("Decided: Fold into Inbox")).toBeNull();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Remove is:changed" }),
+      );
+      await waitFor(() =>
+        expect(router.state.location.search).toEqual(
+          scope === "updates" ? { scope } : {},
+        ),
+      );
+      expect(
+        within(tablist()).getByRole("tab", { selected: true }),
+      ).toHaveAttribute("data-inbox-view", scope);
+    },
+  );
+
+  it("keeps the free text on a tab click", async () => {
+    setup();
+    const router = mount("/inbox?q=is%3Adecided%20Experimental");
+    await screen.findByText("Was: Labs");
+    fireEvent.click(within(tablist()).getByRole("tab", { name: /Updates/ }));
     await waitFor(() =>
       expect(router.state.location.search).toEqual({
-        tab: "decisions",
-        q: "from:me folder:none after:7d queue",
+        q: "Experimental",
+        scope: "updates",
       }),
     );
-    for (const t of ["from:me", "folder:none", "after:7d"]) {
-      expect(
-        document.querySelector(`[data-inbox-token="${t}"]`),
-      ).not.toBeNull();
-    }
-    expect(input).toHaveValue("queue");
-    await waitFor(() =>
-      expect(
-        listCalls(searchCalls).some(
-          (u) =>
-            u.searchParams.get("q") === "from:me folder:none after:7d queue",
-        ),
-      ).toBe(true),
-    );
+  });
+
+  it("ignores negated and quoted decision terms", () => {
+    expect(isDecisionSearch('-is:changed "is:decided"')).toBe(false);
   });
 
   it("pages on the server with Prev/Next pagination", async () => {
@@ -482,24 +324,24 @@ describe("Inbox > Decisions tab (#4358)", () => {
       },
     });
     mount("/inbox?tab=decisions");
-    const list = await screen.findByRole("list", { name: "Decisions" });
+    const list = await screen.findByRole("list", { name: "Inbox items" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(25);
-    expect(document.querySelector("[data-inbox-page-label]")).toHaveTextContent(
-      "1-25 of 45",
-    );
+    expect(
+      document.querySelector("[data-inbox-footer-pager]"),
+    ).toHaveTextContent("1-25 of 45");
 
     // Next page.
-    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
     await waitFor(() =>
       expect(
-        within(screen.getByRole("list", { name: "Decisions" })).getAllByRole(
+        within(screen.getByRole("list", { name: "Inbox items" })).getAllByRole(
           "listitem",
         ),
       ).toHaveLength(20),
     );
-    expect(document.querySelector("[data-inbox-page-label]")).toHaveTextContent(
-      "26-45 of 45",
-    );
+    expect(
+      document.querySelector("[data-inbox-footer-pager]"),
+    ).toHaveTextContent("26-45 of 45");
 
     // Pages sent to the server.
     expect(
@@ -517,17 +359,15 @@ describe("Inbox > Decisions tab (#4358)", () => {
       expect(el).not.toBeNull();
       return el as HTMLElement;
     });
-    expect(empty).toHaveTextContent("No inbox items match");
+    expect(empty).toHaveTextContent("No matching results");
     fireEvent.click(
       within(empty).getByRole("button", { name: "Clear filters" }),
     );
-    await waitFor(() =>
-      expect(router.state.location.search).toEqual({ tab: "decisions" }),
-    );
-    await screen.findByRole("list", { name: "Decisions" });
+    await waitFor(() => expect(router.state.location.search).toEqual({}));
+    await screen.findByText("Nothing is waiting on you.");
   });
 
-  it("shows the error state and recovers on Try again", async () => {
+  it("shows the error state and recovers on Retry", async () => {
     let fail = true;
     setup({
       onSearch: (url) =>
@@ -540,82 +380,13 @@ describe("Inbox > Decisions tab (#4358)", () => {
     });
     mount("/inbox?tab=decisions&q=is%3Achanged");
     const alert = await screen.findByRole("alert", {}, { timeout: 4000 });
-    expect(alert).toHaveTextContent("Couldn't load Inbox.");
+    expect(alert).toHaveTextContent("Couldn’t load results");
     expect(
       document.querySelector('[data-inbox-token="is:changed"]'),
     ).not.toBeNull();
     fail = false;
-    fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
-    const list = await screen.findByRole("list", { name: "Decisions" });
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    const list = await screen.findByRole("list", { name: "Inbox items" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(1);
-  });
-
-  it("switches to Needs you and back from the tab bar", async () => {
-    setup();
-    const router = mount("/inbox?tab=decisions&q=is%3Aopen");
-    await screen.findByRole("list", { name: "Decisions" });
-    fireEvent.click(within(tablist()).getByRole("tab", { name: /Needs you/ }));
-    await waitFor(() => expect(router.state.location.searchStr).toBe(""));
-    await screen.findByRole("combobox", { name: "Search inbox query" });
-    expect(
-      within(tablist()).getByRole("tab", { name: /Needs you/ }),
-    ).toHaveAttribute("aria-selected", "true");
-    fireEvent.click(within(tablist()).getByRole("tab", { name: /Decisions/ }));
-    await waitFor(() =>
-      expect(router.state.location.searchStr).toBe("?tab=decisions"),
-    );
-    await screen.findByRole("list", { name: "Decisions" });
-  });
-});
-
-describe("Decisions search model helpers (#4358)", () => {
-  it("decisionPillOf reads the first positive status token", () => {
-    expect(decisionPillOf("")).toBe("all");
-    expect(decisionPillOf("queue is:changed")).toBe("changed");
-    expect(decisionPillOf("-is:open is:decided")).toBe("decided");
-    expect(decisionPillOf("is:unread")).toBe("all");
-  });
-
-  it("applyDecisionPill swaps the status token and keeps the rest", () => {
-    expect(applyDecisionPill("", "open")).toBe("is:open");
-    expect(applyDecisionPill('is:changed page:"Q4 Roadmap"', "decided")).toBe(
-      'is:decided page:"Q4 Roadmap"',
-    );
-    expect(applyDecisionPill("is:open queue", "all")).toBe("queue");
-    expect(applyDecisionPill("-is:open", "changed")).toBe(
-      "is:changed -is:open",
-    );
-  });
-
-  it("toInboxUrlSearch addresses the Decisions tab as ?tab=decisions", () => {
-    expect(
-      toInboxUrlSearch({
-        q: "is:open",
-        scope: "decisions",
-        group: "date",
-        page: 1,
-      }),
-    ).toEqual({ tab: "decisions", q: "is:open" });
-    expect(
-      toInboxUrlSearch({ q: "", scope: "updates", group: "date", page: 1 }),
-    ).toEqual({ scope: "updates" });
-  });
-
-  it("legacyDecisionsSearch maps old /decisions params", () => {
-    expect(legacyDecisionsSearch({})).toEqual({ tab: "decisions" });
-    expect(legacyDecisionsSearch({ q: "  queue " })).toEqual({
-      tab: "decisions",
-      q: "queue",
-    });
-    expect(legacyDecisionsSearch({ filter: "mine" })).toEqual({
-      tab: "decisions",
-      q: "is:decided",
-    });
-    expect(legacyDecisionsSearch({ filter: "bogus", page: "3" })).toEqual({
-      tab: "decisions",
-    });
-    expect(
-      legacyDecisionsSearch({ q: "x", filter: "open", page: "a_plan", foo: 1 }),
-    ).toEqual({ tab: "decisions", q: "is:open x page:a_plan" });
   });
 });

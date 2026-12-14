@@ -2,7 +2,7 @@
 // Design of record: artifact qa4kyjboqSssYV3C v1. Everything mounts only while
 // the flag is on; off, none of this renders and no key listener exists.
 import { type Me, PageSchema, R, SearchHitSchema } from "@oa/shared";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -15,8 +15,11 @@ import {
 import { createPortal } from "react-dom";
 import { api } from "../api/client";
 import { useTopFolders } from "../api/folders";
+import { useInboxSearch } from "../api/inbox-search";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
+import { safePath } from "../foryou/model";
+import { isDecisionSearch } from "../inbox/searchModel";
 import {
   useCreateDesign,
   useCreateDoc,
@@ -227,7 +230,6 @@ function Row({
 
 function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const navigate = useNavigate();
-  const qc = useQueryClient();
   const mac = useMemo(isMacPlatform, []);
   // The phone sheet (< 640px) has a shorter prompt, as in the DoR.
   const phone = useMemo(
@@ -290,6 +292,17 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
         signal,
       ),
   });
+  const searchDecisions = decisionsEnabled && !guest && debounced !== "";
+  const decisionsQ = useInboxSearch(
+    {
+      q: isDecisionSearch(debounced) ? debounced : `is:decided ${debounced}`,
+      scope: "decisions",
+      group: "date",
+      page: 1,
+      limit: 5,
+    },
+    searchDecisions,
+  );
   const foldersQ = useTopFolders(undefined, {
     enabled: access.foldersEnabled,
   });
@@ -355,6 +368,26 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
         .filter((a) => formatVisible(a.format, access))
         .map((a) => artifactItem(a, { folders: access.foldersEnabled })),
       hits,
+      decisions:
+        settled && searchDecisions && !decisionsQ.isPlaceholderData
+          ? decisionsQ.data?.items.flatMap((item): PaletteItem[] => {
+              const href = safePath(item.href);
+              const d = item.decision;
+              if (!href || d?.status !== "decided") return [];
+              return [
+                {
+                  id: `past-${item.id}`,
+                  kind: "nav",
+                  icon: "history",
+                  title: d.question,
+                  sub: [item.artifact?.title, d.answer]
+                    .filter(Boolean)
+                    .join(" · "),
+                  href,
+                },
+              ];
+            })
+          : undefined,
       loading,
       folders: folders.map(folderItem),
       desktop: desktopRows,
@@ -370,7 +403,10 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
     });
   })();
 
-  const empty = groups.length === 0 && !loading;
+  const empty =
+    groups.length === 0 &&
+    !loading &&
+    !(searchDecisions && decisionsQ.isFetching);
   const fallbacks: PaletteItem[] = (() => {
     if (!empty) return [];
     const label = trimmed || "your query";

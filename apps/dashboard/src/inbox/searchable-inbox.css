@@ -256,7 +256,7 @@
   display: none;
 }
 
-/* #4358: Needs you | Updates | Decisions, per design of record fLCuN8YEirGdSwqj. */
+/* #4666: Needs you and Updates, TH7VsQjmwGbod9Uf v3. */
 .oa-ib-tab-btn {
   position: relative;
   height: 36px;
@@ -1362,6 +1362,7 @@
   pointer-events: none;
 }
 
+.oa-ib-row.decided .oa-ib-row-actions,
 .oa-ib-row.update .oa-ib-row-actions,
 .oa-ib-row:hover .oa-ib-row-actions,
 .oa-ib-row:focus-within .oa-ib-row-actions,
@@ -1463,6 +1464,46 @@
   overflow-wrap: anywhere;
 }
 
+.oa-ib-all-scope {
+  color: var(--oa-text-2);
+  font: 600 12px / 1 var(--oa-font-sans);
+}
+.oa-ib-row.decided {
+  grid-template-columns: 18px 28px minmax(0, 1fr) auto;
+  gap: 12px;
+  padding: 12px 14px;
+}
+.oa-ib-row.decided .oa-ib-row-body {
+  gap: 5px;
+}
+.oa-ib-row.decided .oa-ib-row-title {
+  font-weight: 600;
+}
+.oa-ib-answer,
+.oa-ib-was {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.oa-ib-answer {
+  font-size: 13px;
+  font-weight: 580;
+  color: var(--oa-success);
+}
+.oa-ib-answer svg {
+  flex: none;
+  margin-top: 2px;
+}
+.oa-ib-was {
+  align-items: center;
+  font-size: 12px;
+  color: var(--oa-text-2);
+  gap: 7px;
+  flex-wrap: wrap;
+}
 .oa-ib-row.muted .oa-ib-row-title {
   color: var(--oa-text-2);
 }
@@ -1521,9 +1562,12 @@
   line-height: 1;
 }
 
-.oa-ib-pill-ok {
-  background: var(--oa-success-soft);
-  color: var(--oa-success-fg);
+.oa-ib-was .oa-ib-pill {
+  height: auto;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
 }
 
 .oa-ib-pill-warn {
@@ -2108,8 +2152,13 @@
     gap: 8px;
     padding: 10px;
   }
-  .oa-ib-row-actions {
-    display: none;
+  .oa-ib-row.decided {
+    grid-template-columns: 28px minmax(0, 1fr);
+    gap: 10px;
+    padding: 11px 12px;
+  }
+  .oa-ib-row.decided .oa-ib-row-title {
+    font-size: 14px;
   }
   .oa-ib-row.grouped-child {
     padding-left: 20px;
@@ -2117,6 +2166,11 @@
   .oa-ib-chk-wrap {
     margin-inline: -8px;
     padding-top: 14.5px;
+  }
+  .oa-ib-list-box[data-history] [data-inbox-select-all],
+  .oa-ib-row.decided .oa-ib-chk-wrap,
+  .oa-ib-row-actions {
+    display: none;
   }
   .oa-ib-list-toolbar:not(.oa-ib-list-head) {
     height: 36px;

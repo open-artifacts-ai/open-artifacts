@@ -64,7 +64,7 @@ struct DemoFixtureTests {
     #expect(m.state == .loaded)
     #expect(m.needsYou.isEmpty)
     #expect(m.badgeCount == 3)
-    #expect(m.updates.count == 2)
+    #expect(m.updates.count == 3)
   }
 
   @Test("demo screen names pick their scenario")

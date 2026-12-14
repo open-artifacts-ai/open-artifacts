@@ -4,7 +4,7 @@ import OpenArtifactsCore
 #if canImport(UIKit)
 import UIKit
 
-/// DoR screen 2: Native Inbox (Needs you / Updates / Decisions), inline ask
+/// DoR screen 2: Native Inbox (Needs you / Updates), inline ask
 /// answering, honest swipe actions (#4433).
 struct InboxView: View {
   @Bindable var model: InboxModel
@@ -21,7 +21,6 @@ struct InboxView: View {
             items: [
               .init(tag: InboxModel.Segment.needsYou, title: "Needs you", badge: model.badgeCount),
               .init(tag: .updates, title: "Updates"),
-              .init(tag: .decisions, title: "Decisions"),
             ],
             selection: $model.segment
           )
@@ -168,11 +167,6 @@ struct InboxView: View {
       StateMessage(
         systemImage: "tray", title: "No updates", message: "Replies, shares and mentions land here.",
         tint: OA.muted, tintSoft: OA.fill
-      )
-    case .decisions:
-      StateMessage(
-        systemImage: "checkmark.seal", title: "No decisions yet",
-        message: "Asks you answer show up here with what you picked.", tint: OA.muted, tintSoft: OA.fill
       )
     }
   }

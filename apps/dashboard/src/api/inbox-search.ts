@@ -1,6 +1,5 @@
 import {
   INBOX_SEARCH_DEFAULT_LIMIT,
-  INBOX_SEARCH_MAX_PAGE,
   type InboxBulkResponse,
   InboxBulkResponseSchema,
   type InboxFacetKind,
@@ -21,7 +20,6 @@ import {
   R,
 } from "@oa/shared";
 import {
-  useInfiniteQuery,
   useMutation,
   useQueries,
   useQuery,
@@ -96,35 +94,6 @@ export function useInboxSearch(params: InboxSearchParams, enabled: boolean) {
         parseInboxQuery(params.q).filters.is.includes("snoozed")
         ? previous
         : undefined,
-    staleTime: 10_000,
-    retry: (count, err) =>
-      !(err instanceof ApiClientError && err.status < 500) && count < 1,
-  });
-}
-
-/**
- * #4358: server-paged search that appends pages behind "Show more" (Inbox >
- * Decisions). Each page is one bounded `/inbox/search` call; never a client
- * list of everything.
- */
-export function useInboxSearchPages(
-  params: Omit<InboxSearchParams, "page">,
-  enabled: boolean,
-) {
-  return useInfiniteQuery({
-    queryKey: inboxSearchKeys.pages(params),
-    initialPageParam: 1,
-    queryFn: ({ pageParam, signal }) =>
-      api.get(
-        buildInboxSearchUrl({ ...params, page: pageParam }),
-        InboxSearchResponseSchema,
-        signal,
-      ),
-    getNextPageParam: (last: InboxSearchResponse) =>
-      last.hasMore && last.page < INBOX_SEARCH_MAX_PAGE
-        ? last.page + 1
-        : undefined,
-    enabled,
     staleTime: 10_000,
     retry: (count, err) =>
       !(err instanceof ApiClientError && err.status < 500) && count < 1,
