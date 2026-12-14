@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.489.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.488.0...v0.489.0) (2026-12-14)
+
+
+### Features
+
+* **desktop,viewer:** add per-tab Back and Forward and return to Inbox ([#4659](https://github.com/open-artifacts-ai/open-artifacts/issues/4659)) ([#4727](https://github.com/open-artifacts-ai/open-artifacts/issues/4727)) ([72ab82a](https://github.com/open-artifacts-ai/open-artifacts/commit/72ab82ad4ad537d938190ca6d168716ec8855254))
+
 ## [0.488.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.487.0...v0.488.0) (2026-12-14)
 
 
