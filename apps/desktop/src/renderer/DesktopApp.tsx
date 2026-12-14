@@ -1122,7 +1122,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
                 ? (signInError ?? "Sign-in failed. Try again.")
                 : signInMode === "cancelled"
                   ? "Sign-in cancelled."
-                  : null
+                  : signInMode === "expired"
+                    ? "This link has expired. Sign in again."
+                    : null
             }
             onSwitch={openSwitch}
             onCancel={cancelSwitch}

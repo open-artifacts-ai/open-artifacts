@@ -493,7 +493,7 @@ summary:focus-visible {
   box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
 }
 
-.oa-btn:hover:not(:disabled, .accent) {
+.oa-btn:hover:not(:disabled, .accent, .danger, .dark) {
   background: var(--oa-surface-2);
   border-color: var(--oa-border-strong);
 }
