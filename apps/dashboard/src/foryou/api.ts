@@ -5,11 +5,14 @@
  */
 import {
   BusRoleProposalDecidedSchema,
+  type BusRoles,
   type InboxMute,
   type InboxMuteBody,
   InboxMuteSchema,
   type InboxMutes,
   InboxMutesSchema,
+  type InboxSearchItem,
+  type InboxSearchResponse,
   type InboxSnoozeUntil,
   type Me,
   type NotificationPrefs,
@@ -25,7 +28,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { api } from "../api/client";
+import { ApiClientError, api } from "../api/client";
 import { DashboardMeSchema } from "../api/contract";
 import { errorCopy } from "../api/errorCopy";
 import { qk } from "../api/queries";
@@ -46,6 +49,145 @@ const inboxSearchFacetsKey = ["inbox-search", "facets"] as const;
 export const INBOX_REFRESH_MS = 60_000;
 
 type Pages = InfiniteData<Inbox, string | null>;
+type SearchResults = InboxSearchResponse | InfiniteData<InboxSearchResponse>;
+
+function matchesSearchPreset(
+  page: InboxSearchResponse,
+  item: InboxSearchItem,
+): boolean {
+  if (page.scope === "needs_you" && item.level !== "needs_you") return false;
+  if (page.scope === "updates" && item.level !== "update") return false;
+  if (page.scope === "decisions" && item.kind !== "ask") return false;
+  switch (page.parsed.raw.trim()) {
+    case "":
+      return !item.snoozed;
+    case "is:snoozed":
+      return item.snoozed;
+    case "agent:live":
+      return !item.snoozed && item.agentState === "live";
+    case "type:ask agent:live":
+      return !item.snoozed && item.kind === "ask" && item.agentState === "live";
+    case "is:approval is:unread":
+      return !item.snoozed && item.urgency === "approval" && !item.readAt;
+    case "is:unread":
+      return item.readAt === null;
+    default:
+      return false;
+  }
+}
+
+function editSearchPage(
+  page: InboxSearchResponse,
+  matches: (item: InboxSearchItem) => boolean,
+  matchedItems: Map<string, InboxSearchItem>,
+): InboxSearchResponse {
+  let removedLive = 0;
+  let removedAway = 0;
+  const removedIds = new Set<string>();
+
+  const recordRemoved = (item: InboxSearchItem) => {
+    if (removedIds.has(item.id)) return;
+    removedIds.add(item.id);
+    if (item.liveBucket === "away") removedAway++;
+    else removedLive++;
+  };
+
+  const items = page.items.filter((item) => {
+    if (!matches(item)) return true;
+    recordRemoved(item);
+    return false;
+  });
+
+  const groups = page.groups?.flatMap((group) => {
+    const nextItems = group.items.filter((item) => {
+      if (!matches(item)) return true;
+      recordRemoved(item);
+      return false;
+    });
+    if (nextItems.length === 0) return [];
+    const diff = group.items.length - nextItems.length;
+    if (diff === 0) return [group];
+    return [
+      {
+        ...group,
+        items: nextItems,
+        count: nextItems.length,
+        totalInGroup: Math.max(0, group.totalInGroup - diff),
+      },
+    ];
+  });
+
+  for (const [id, item] of matchedItems) {
+    if (removedIds.has(id)) continue;
+    if (!matchesSearchPreset(page, item)) continue;
+    recordRemoved(item);
+  }
+
+  const removed = removedLive + removedAway;
+  if (removed === 0) return page;
+
+  const split = page.splitLiveAway;
+  return {
+    ...page,
+    total: Math.max(0, page.total - removed),
+    items,
+    ...(split
+      ? {
+          splitLiveAway: {
+            ...split,
+            liveCount: Math.max(0, split.liveCount - removedLive),
+            awayCount: Math.max(0, split.awayCount - removedAway),
+          },
+        }
+      : {}),
+    ...(groups ? { groups } : {}),
+  };
+}
+
+function removeFromInboxSearch(
+  qc: QueryClient,
+  matches: (item: InboxSearchItem) => boolean,
+): boolean {
+  const entries = qc.getQueriesData<SearchResults>({
+    queryKey: inboxSearchListsKey,
+  });
+  const matchedItems = new Map<string, InboxSearchItem>();
+  for (const [, data] of entries) {
+    if (!data) continue;
+    const pages = "pages" in data ? data.pages : [data];
+    for (const page of pages) {
+      for (const item of page.items) {
+        if (matches(item)) matchedItems.set(item.id, item);
+      }
+      for (const group of page.groups ?? []) {
+        for (const item of group.items) {
+          if (matches(item)) matchedItems.set(item.id, item);
+        }
+      }
+    }
+  }
+  if (matchedItems.size === 0) return false;
+  let removedNeedsYou = false;
+  for (const item of matchedItems.values()) {
+    if (item.level === "needs_you" && !item.snoozed) removedNeedsYou = true;
+  }
+  for (const [key, data] of entries) {
+    if (!data) continue;
+    if ("pages" in data) {
+      const next: InfiniteData<InboxSearchResponse> = {
+        ...data,
+        pages: data.pages.map((p) => editSearchPage(p, matches, matchedItems)),
+      };
+      qc.setQueryData<SearchResults>(key, next);
+    } else {
+      qc.setQueryData<SearchResults>(
+        key,
+        editSearchPage(data, matches, matchedItems),
+      );
+    }
+  }
+  return removedNeedsYou;
+}
 
 /** The pages as one list: Needs you, Later and the counts come with the first page; Updates run on. */
 export function flatInbox(d: InfiniteData<Inbox, unknown>): Inbox | undefined {
@@ -339,12 +481,28 @@ export const useMute = () => {
 export const useDropItem = () => {
   const qc = useQueryClient();
   return (id: string) => {
-    editPages(qc, (p) => ({
+    const { deltaNeeds } = editPages(qc, (p) => ({
       ...p,
       needsYou: p.needsYou.filter((x) => x.id !== id),
     }));
-    void qc.invalidateQueries({ queryKey: inboxKey });
-    void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+    const removedFromSearch = removeFromInboxSearch(
+      qc,
+      (item) => item.id === id,
+    );
+    if (deltaNeeds === 0 && removedFromSearch) {
+      qc.setQueryData<Me>(qk.me, (cur) =>
+        cur?.inbox
+          ? {
+              ...cur,
+              inbox: {
+                ...cur.inbox,
+                needsYou: Math.max(0, cur.inbox.needsYou - 1),
+              },
+            }
+          : cur,
+      );
+    }
+    invalidateAllInbox(qc);
   };
 };
 
@@ -427,10 +585,40 @@ export const useUnmuteBy = () => {
 };
 
 /**
- * #3132: the answer on a handover card (POST R.busRoleProposal). The card's own
- * error line says why a refusal happened (it stays on the card); on any
- * outcome the inbox, the bell and the roles list are read again, so the card
- * goes (or says what changed).
+ * Whether a role-proposal decision error means the proposal is already gone on
+ * the server (answered elsewhere, expired, or deleted), so the card should
+ * stay dismissed instead of rolling back.
+ */
+export function isTerminalRoleProposalError(e: unknown): boolean {
+  if (!(e instanceof ApiClientError)) return false;
+  if (e.status === 404) return true;
+  if (e.status === 409) {
+    const reason = (e.details as { reason?: unknown } | undefined)?.reason;
+    return reason === "used" || reason === "expired";
+  }
+  return false;
+}
+
+export const roleProposalErrorKey = (id: string) =>
+  ["bus", "role-proposal-error", id] as const;
+
+/** Persisted non-terminal refusal/failure for a role card (survives rollback remounts). */
+export function useRoleProposalError(id: string): unknown {
+  const { data } = useQuery<unknown>({
+    queryKey: roleProposalErrorKey(id),
+    queryFn: () => null,
+    enabled: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  return data ?? null;
+}
+
+/**
+ * #3132 / #4835: the answer on a handover card (POST R.busRoleProposal).
+ * Optimistically removes the proposal from Inbox (SearchableInbox + legacy)
+ * and Agents > Roles at once; rolls back only on non-terminal failure (network
+ * error or refusal other than `409 used`/`expired` and `404`). On any outcome
+ * every inbox query (lists, facets, legacy, `/me`) and `qk.busRoles` refresh.
  */
 export const useDecideRoleProposal = () => {
   const qc = useQueryClient();
@@ -442,9 +630,120 @@ export const useDecideRoleProposal = () => {
         { decision: v.decision },
         BusRoleProposalDecidedSchema,
       ),
+    onMutate: (v) => {
+      qc.removeQueries({ queryKey: roleProposalErrorKey(v.id), exact: true });
+      for (const queryKey of [
+        inboxKey,
+        inboxSearchListsKey,
+        qk.me,
+        qk.busRoles,
+      ]) {
+        void qc.cancelQueries({
+          queryKey,
+          exact: queryKey === qk.me,
+          predicate: (q) => q.state.data !== undefined,
+        });
+      }
+      const prevInbox = qc.getQueriesData<Pages>({ queryKey: inboxKey });
+      const prevSearch = qc.getQueriesData<SearchResults>({
+        queryKey: inboxSearchListsKey,
+      });
+      const prevMe = qc.getQueryData<Me>(qk.me);
+      const prevBusRoles = qc.getQueryData<BusRoles>(qk.busRoles);
+
+      const itemId = `role:${v.id}`;
+      const { deltaNeeds } = editPages(qc, (p) => ({
+        ...p,
+        needsYou: p.needsYou.filter((x) => x.id !== itemId),
+        later: p.later.filter((x) => x.id !== itemId),
+      }));
+      const removedFromSearch = removeFromInboxSearch(
+        qc,
+        (item) => item.id === itemId || item.role?.proposalId === v.id,
+      );
+      let removedFromBusRoles = false;
+      if (prevBusRoles) {
+        const proposal = prevBusRoles.proposals.find((p) => p.id === v.id);
+        if (proposal) {
+          removedFromBusRoles = true;
+          let roles = prevBusRoles.roles;
+          if (v.decision === "confirm" && proposal.roleId) {
+            if (proposal.action === "clear") {
+              roles = roles.filter((r) => r.id !== proposal.roleId);
+            } else if (proposal.agentId) {
+              roles = roles.map((r) => {
+                if (r.id !== proposal.roleId) return r;
+                const { awayHolder: _away, ...rest } = r;
+                return {
+                  ...rest,
+                  agentId: proposal.agentId,
+                  holderName: proposal.agentName,
+                  vacant: false,
+                };
+              });
+            }
+          }
+          qc.setQueryData<BusRoles>(qk.busRoles, {
+            ...prevBusRoles,
+            roles,
+            proposals: prevBusRoles.proposals.filter((p) => p.id !== v.id),
+          });
+        }
+      }
+      if (deltaNeeds === 0 && (removedFromSearch || removedFromBusRoles)) {
+        qc.setQueryData<Me>(qk.me, (cur) =>
+          cur?.inbox
+            ? {
+                ...cur,
+                inbox: {
+                  ...cur.inbox,
+                  needsYou: Math.max(0, cur.inbox.needsYou - 1),
+                },
+              }
+            : cur,
+        );
+      }
+      return { prevInbox, prevSearch, prevMe, prevBusRoles };
+    },
+    onSuccess: (res) => {
+      if (!res) return;
+      qc.setQueryData<BusRoles>(qk.busRoles, (cur) => {
+        if (!cur) return cur;
+        let roles = cur.roles;
+        if (res.role) {
+          const updated = res.role;
+          roles = roles.some((r) => r.id === updated.id)
+            ? roles.map((r) => (r.id === updated.id ? updated : r))
+            : [...roles, updated];
+        } else if (
+          res.proposal.action === "clear" &&
+          res.proposal.status === "applied" &&
+          res.proposal.roleId
+        ) {
+          roles = roles.filter((r) => r.id !== res.proposal.roleId);
+        }
+        return {
+          ...cur,
+          roles,
+          proposals: cur.proposals.filter((p) => p.id !== res.proposal.id),
+        };
+      });
+    },
+    onError: (e, v, ctx) => {
+      if (isTerminalRoleProposalError(e)) return;
+      if (ctx?.prevInbox) {
+        for (const [key, data] of ctx.prevInbox) qc.setQueryData(key, data);
+      }
+      if (ctx?.prevSearch) {
+        for (const [key, data] of ctx.prevSearch) qc.setQueryData(key, data);
+      }
+      if (ctx?.prevMe !== undefined) qc.setQueryData(qk.me, ctx.prevMe);
+      if (ctx?.prevBusRoles !== undefined)
+        qc.setQueryData(qk.busRoles, ctx.prevBusRoles);
+      qc.setQueryData(roleProposalErrorKey(v.id), e);
+    },
     onSettled: () => {
-      void qc.invalidateQueries({ queryKey: inboxKey });
-      void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+      invalidateAllInbox(qc);
       void qc.invalidateQueries({ queryKey: qk.busRoles });
     },
   });

@@ -10,7 +10,11 @@ import {
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { ApiClientError } from "../api/client";
-import { useDecideRoleProposal } from "../foryou/api";
+import {
+  isTerminalRoleProposalError,
+  useDecideRoleProposal,
+  useRoleProposalError,
+} from "../foryou/api";
 
 /** Why a Yes was refused (409 details.reason), in plain words; nothing was moved. */
 const REFUSED: Record<string, string> = {
@@ -46,6 +50,13 @@ export function RoleCard({
   now?: number;
 }) {
   const decide = useDecideRoleProposal();
+  const persistedError = useRoleProposalError(card.proposalId);
+  const dismissed =
+    decide.isPending ||
+    decide.isSuccess ||
+    (decide.isError && isTerminalRoleProposalError(decide.error));
+  if (dismissed) return null;
+  const error = decide.isError ? decide.error : persistedError;
   const yes =
     card.action === "clear"
       ? "Yes, remove it"
@@ -82,12 +93,12 @@ export function RoleCard({
           No
         </Button>
       </span>
-      {decide.isError && (
+      {error != null && (
         <p
           role="alert"
           className="m-0 text-[length:var(--oa-text-sm)] text-destructive"
         >
-          {roleDecideError(decide.error)}
+          {roleDecideError(error)}
         </p>
       )}
     </div>
