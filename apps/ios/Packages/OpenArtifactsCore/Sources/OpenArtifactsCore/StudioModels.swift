@@ -416,6 +416,65 @@ public final class ReaderModel {
     self.data = data
   }
 
+  public var discussion: (any ReaderCommentSource)? { data as? any ReaderCommentSource }
+  public private(set) var actionError: String?
+  private var commentsRevision = UUID()
+
+  public func clearError() { actionError = nil }
+
+  @discardableResult
+  public func post(_ draft: CommentDraft, quote: ReaderQuote?, replyTo thread: String?) async -> Bool {
+    guard !sending, let discussion, !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          draft.query == nil else { return false }
+    guard draft.recipients.count <= 10 else {
+      actionError = "Choose up to 10 people and agents."
+      return false
+    }
+    sending = true
+    actionError = nil
+    defer { sending = false }
+    do {
+      let posted = try await discussion.submit(artifactId: artifactId, draft: draft, quote: quote, thread: thread)
+      commentsRevision = UUID()
+      switch posted {
+      case .thread(let created):
+        threads.removeAll { $0.id == created.id }
+        threads.insert(created, at: 0)
+      case .reply(let reply):
+        if let i = threads.firstIndex(where: { $0.id == thread }) {
+          if !threads[i].comments.contains(where: { $0.id == reply.id }) {
+            threads[i].comments.append(reply)
+          }
+        } else {
+          await loadComments()
+        }
+      case .refresh: await loadComments()
+      }
+      return true
+    } catch {
+      actionError = InboxModel.message(for: error)
+      return false
+    }
+  }
+
+  public func toggleResolved(_ thread: CommentThread) async {
+    guard !sending, let discussion, let index = threads.firstIndex(of: thread) else { return }
+    sending = true
+    defer { sending = false }
+    actionError = nil
+    let resolved = thread.status == "open"
+    commentsRevision = UUID()
+    threads[index] = thread.withStatus(resolved ? "resolved" : "open")
+    do {
+      let updated = try await discussion.changeStatus(artifactId: artifactId, thread: thread.id, resolved: resolved)
+      guard updated.id == thread.id else { throw APIError.decodingError("Unexpected thread") }
+      if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i] = updated }
+    } catch {
+      if let i = threads.firstIndex(where: { $0.id == thread.id }) { threads[i] = thread }
+      actionError = InboxModel.message(for: error)
+    }
+  }
+
   public func load() async {
     async let s: Void = loadSource()
     async let c: Void = loadComments()
@@ -440,11 +499,16 @@ public final class ReaderModel {
   }
 
   public func loadComments() async {
+    let revision = UUID()
+    commentsRevision = revision
     if commentsState == .idle { commentsState = .loading }
     do {
-      threads = try await data.comments(artifactId: artifactId).threads
+      let list = try await data.comments(artifactId: artifactId)
+      guard revision == commentsRevision else { return }
+      threads = list.threads
       commentsState = .loaded
     } catch {
+      guard revision == commentsRevision else { return }
       commentsState = .failed(InboxModel.message(for: error))
     }
   }
@@ -501,6 +565,10 @@ public final class ReaderModel {
 
   @discardableResult
   public func answer(_ card: AskCard, optionId: String) async -> Bool {
+    guard !sending else { return false }
+    sending = true
+    defer { sending = false }
+    actionError = nil
     do {
       try await data.answerAsk(
         artifactId: artifactId, threadId: card.threadId, commentId: card.comment.id, optionId: optionId
@@ -508,7 +576,7 @@ public final class ReaderModel {
       await loadComments()
       return true
     } catch {
-      commentsState = .failed(InboxModel.message(for: error))
+      actionError = InboxModel.message(for: error)
       return false
     }
   }

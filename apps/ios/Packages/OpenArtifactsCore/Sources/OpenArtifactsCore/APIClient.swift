@@ -128,7 +128,8 @@ public actor APIClient {
   }
 
   public func comments(artifactId: String) async throws -> CommentList {
-    try await get("/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments")
+    try await get("/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments",
+                  queryItems: [URLQueryItem(name: "status", value: "all")])
   }
 
   /// Answer an ask with one of its options.

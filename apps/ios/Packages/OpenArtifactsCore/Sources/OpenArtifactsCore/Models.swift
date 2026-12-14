@@ -41,10 +41,12 @@ public struct MeInstance: Sendable, Codable, Equatable {
 public struct MeResponse: Sendable, Codable, Equatable {
   public let user: MeUser
   public let instance: MeInstance
+  public let flags: [String: Bool]?
 
   public init(user: MeUser, instance: MeInstance) {
     self.user = user
     self.instance = instance
+    self.flags = nil
   }
 }
 
@@ -57,7 +59,15 @@ public struct Author: Sendable, Codable, Equatable, Hashable {
   public let name: String
   public let handle: String?
 
-  public init(kind: Kind, id: String? = nil, name: String, handle: String? = nil) {
+  public let animal: MentionTarget.Animal?
+  public let product: String?
+  public let me: Bool?
+
+  public init(kind: Kind, id: String? = nil, name: String, handle: String? = nil,
+              animal: MentionTarget.Animal? = nil, product: String? = nil, me: Bool? = nil) {
+    self.animal = animal
+    self.product = product
+    self.me = me
     self.kind = kind
     self.id = id
     self.name = name
@@ -351,10 +361,17 @@ public struct CommentThread: Sendable, Codable, Equatable, Identifiable {
   public let id: String
   public let status: String
   public let createdAt: String
+  public let anchor: ThreadAnchor?
+  public let resolvedBy: Author?
+  public let resolvedAt: String?
   /** The first comment is the root. */
-  public let comments: [Comment]
+  public internal(set) var comments: [Comment]
 
-  public init(id: String, status: String = "open", createdAt: String, comments: [Comment]) {
+  public init(id: String, status: String = "open", createdAt: String, comments: [Comment],
+              quote: ReaderQuote? = nil, resolvedBy: Author? = nil, resolvedAt: String? = nil) {
+    anchor = quote.map(ThreadAnchor.init)
+    self.resolvedBy = resolvedBy
+    self.resolvedAt = resolvedAt
     self.id = id
     self.status = status
     self.createdAt = createdAt

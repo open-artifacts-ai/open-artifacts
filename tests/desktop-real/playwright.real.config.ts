@@ -3,6 +3,7 @@
 // install (see e2e/real/target.ts and e2e/real/staging-walk.mjs). The stand-in
 // suite is playwright.config.ts.
 import { defineConfig } from "@playwright/test";
+import { realTimeout } from "./e2e/real/timeouts.ts";
 
 // Read by the dashboard's real-server fixtures at import time, in this process
 // and in every worker (they inherit the env). Its own port, so this suite and
@@ -20,7 +21,11 @@ export default defineConfig({
   retries: 0,
   timeout: 15 * 60_000,
   globalTimeout: 30 * 60_000,
-  expect: { timeout: 15_000 },
+  expect: { timeout: realTimeout() },
+  use:
+    process.platform === "win32"
+      ? { actionTimeout: realTimeout(), navigationTimeout: realTimeout() }
+      : {},
   forbidOnly: Boolean(process.env.CI),
   reporter: "list",
 });
