@@ -213,13 +213,13 @@ export function Details({
         <dd>{personName(artifact.owner)}</dd>
         {spaces && artifact.space && (
           <>
-            <dt>Space</dt>
+            <dt>Folder</dt>
             <dd>
               {artifact.space.kind === "shared"
                 ? artifact.space.name
                 : artifact.space.id === personalSpaceId
                   ? "Personal"
-                  : `${personNameAtStart(artifact.owner)}'s personal space`}
+                  : `${personNameAtStart(artifact.owner)}'s personal folder`}
             </dd>
           </>
         )}

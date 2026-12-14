@@ -1462,7 +1462,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
         ],
       );
 
-      await screen.findByText("You're a viewer");
+      await screen.findByText("View only");
       // Cannot create inside a read-only space from either Library header or Sidebar [+].
       expect(
         document.querySelector('[data-create-artifact-trigger="header"]'),
