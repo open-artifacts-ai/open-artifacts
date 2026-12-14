@@ -52,6 +52,7 @@ export function QuitGuardDialog({
       <div
         ref={dialogRef}
         className="oa-native-dialog"
+        style={{ minWidth: 0, maxHeight: "100%" }}
         role="dialog"
         aria-modal="true"
         aria-labelledby="oa-quit-guard-title"
@@ -61,7 +62,17 @@ export function QuitGuardDialog({
           {closingTab ? "closing this tab" : "quitting"}?
         </h2>
 
-        <div style={{ display: "grid", gap: 6 }}>
+        <div
+          style={{
+            display: "grid",
+            minWidth: 0,
+            minHeight: 0,
+            overflowY: "auto",
+            overflowX: "hidden",
+            gridTemplateColumns: "minmax(0, 1fr)",
+            gap: 6,
+          }}
+        >
           {dirtyTabs.map((tab) => (
             <div
               key={tab.id}
@@ -69,6 +80,9 @@ export function QuitGuardDialog({
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "space-between",
+                minWidth: 0,
+                overflow: "hidden",
+                gap: 8,
                 padding: "9px 11px",
                 borderRadius: 8,
                 background: "var(--oa-surface-2)",
@@ -83,12 +97,29 @@ export function QuitGuardDialog({
                   gap: 7,
                   fontWeight: 600,
                   minWidth: 0,
+                  overflow: "hidden",
                 }}
               >
                 <span className="oa-dot dirty" aria-hidden="true" />
-                <span className="oa-tab-lbl">{tab.title}</span>
+                <span
+                  style={{
+                    minWidth: 0,
+                    overflow: "hidden",
+                    whiteSpace: "nowrap",
+                    textOverflow: "ellipsis",
+                  }}
+                  title={tab.title}
+                >
+                  {tab.title}
+                </span>
               </span>
-              <span style={{ fontSize: 11.5, color: "var(--oa-text-muted)" }}>
+              <span
+                style={{
+                  flexShrink: 0,
+                  fontSize: 11.5,
+                  color: "var(--oa-text-muted)",
+                }}
+              >
                 Unsaved
               </span>
             </div>

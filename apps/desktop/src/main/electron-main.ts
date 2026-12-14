@@ -16,6 +16,7 @@ import {
   decideNavigation,
   type HardenedWebPreferences,
   normalizeInstanceOrigin,
+  PARTITION_LOCAL_PAGES,
   PARTITION_SERVERS,
   verifyContainedPath,
   webPreferencesForZone,
@@ -80,6 +81,10 @@ export interface ElectronCookiesLike {
   remove(url: string, name: string): Promise<void>;
 }
 
+interface PermissionDetails {
+  isMainFrame?: boolean;
+  requestingUrl?: string;
+}
 export interface ElectronSessionLike {
   webRequest?: {
     onResponseStarted(
@@ -99,9 +104,45 @@ export interface ElectronSessionLike {
       webContents: unknown,
       permission: string,
       callback: (permissionGranted: boolean) => void,
+      details?: PermissionDetails,
     ) => void,
   ): void;
-  setPermissionCheckHandler?(handler: () => boolean): void;
+  setPermissionCheckHandler?(
+    handler: (
+      wc?: unknown,
+      permission?: string,
+      origin?: string,
+      details?: PermissionDetails,
+    ) => boolean,
+  ): void;
+}
+
+// Never inherit Chromium's default grants in a session that embeds untrusted pages.
+export function guardContentPermissions(
+  session: ElectronSessionLike,
+  workspaceOrigin?: (wc: unknown) => string | undefined,
+) {
+  function allow(
+    wc?: unknown,
+    permission?: string,
+    requesting?: string,
+    details?: PermissionDetails,
+  ) {
+    if (
+      !wc ||
+      details?.isMainFrame !== true ||
+      !requesting ||
+      (permission !== "fullscreen" &&
+        permission !== "clipboard-sanitized-write")
+    )
+      return false;
+    const origin = workspaceOrigin?.(wc);
+    return !!origin && URL.parse(requesting)?.origin === origin;
+  }
+  session.setPermissionCheckHandler?.(allow);
+  session.setPermissionRequestHandler?.((wc, permission, done, details) =>
+    done(allow(wc, permission, details?.requestingUrl, details)),
+  );
 }
 
 export interface ElectronNativeImageLike {
@@ -197,7 +238,10 @@ export interface ElectronModuleLike {
       removeChildView(view: unknown): void;
     };
     webContents: {
-      readonly mainFrame?: { url: string };
+      readonly mainFrame?: {
+        url: string;
+        executeJavaScript(source: string): Promise<unknown>;
+      };
       send(channel: string, payload: unknown): void;
       on?(event: string, listener: (...args: unknown[]) => void): void;
       insertCSS?(css: string): Promise<unknown>;
@@ -223,6 +267,10 @@ export interface ElectronModuleLike {
       readonly mainFrame: {
         url: string;
         origin: string;
+        frames?: readonly {
+          url: string;
+          executeJavaScript(source: string): Promise<unknown>;
+        }[];
         send(channel: string): void;
       };
       navigationHistory?: HostWebContentsViewAdapter["navigationHistory"];
@@ -235,7 +283,13 @@ export interface ElectronModuleLike {
       getZoomLevel?(): number;
       findInPage?(query: string): void;
       stopFindInPage?(action: string): void;
-      printToPDF?(options: { printBackground: boolean }): Promise<Buffer>;
+      insertCSS?(css: string, options: { cssOrigin: "user" }): Promise<string>;
+      removeInsertedCSS?(key: string): Promise<void>;
+      printToPDF?(options: {
+        printBackground: boolean;
+        pageSize?: { width: number; height: number };
+        margins?: { top: number; left: number; right: number; bottom: number };
+      }): Promise<Buffer>;
       capturePage?(): Promise<{ toDataURL(): string }>;
       isDestroyed(): boolean;
       loadURL(url: string): Promise<void>;
@@ -247,8 +301,7 @@ export interface ElectronModuleLike {
           features?: string;
           postBody?: unknown;
         }) => {
-          action: "deny" | "allow";
-          overrideBrowserWindowOptions?: Record<string, unknown>;
+          action: "deny";
         },
       ): void;
       close?(): void;
@@ -991,24 +1044,34 @@ export async function bootElectronDesktop(
   // Electron has one listener per session event. Keep only the pending
   // main document for each view and grant nothing until it commits.
   const pendingPolicies = new WeakMap<object, { url: string; csp: string }>();
-  electron.session
-    ?.fromPartition(PARTITION_SERVERS)
-    .webRequest?.onResponseStarted(
-      ({ webContents, resourceType, statusCode, url, responseHeaders }) => {
-        if (!webContents || resourceType !== "mainFrame") return;
-        pendingPolicies.delete(webContents);
-        if (statusCode < 200 || statusCode >= 300) return;
-        const policies = Object.entries(responseHeaders ?? {})
-          .filter(([name]) => name.toLowerCase() === "content-security-policy")
-          .flatMap(([, values]) => values);
-        if (policies.length === 1) {
-          pendingPolicies.set(webContents, {
-            url: url.split("#")[0],
-            csp: policies[0],
-          });
-        }
-      },
-    );
+  const servers = electron.session?.fromPartition(PARTITION_SERVERS);
+  if (servers)
+    guardContentPermissions(servers, (wc) => {
+      const contents = wc as InstanceType<
+        ElectronModuleLike["WebContentsView"]
+      >["webContents"];
+      return runtimeRef?.isWorkspace(contents)
+        ? contents.mainFrame.origin
+        : undefined;
+    });
+  const localPages = electron.session?.fromPartition(PARTITION_LOCAL_PAGES);
+  if (localPages) guardContentPermissions(localPages);
+  servers?.webRequest?.onResponseStarted(
+    ({ webContents, resourceType, statusCode, url, responseHeaders }) => {
+      if (!webContents || resourceType !== "mainFrame") return;
+      pendingPolicies.delete(webContents);
+      if (statusCode < 200 || statusCode >= 300) return;
+      const policies = Object.entries(responseHeaders ?? {})
+        .filter(([name]) => name.toLowerCase() === "content-security-policy")
+        .flatMap(([, values]) => values);
+      if (policies.length === 1) {
+        pendingPolicies.set(webContents, {
+          url: url.split("#")[0],
+          csp: policies[0],
+        });
+      }
+    },
+  );
 
   const sourcePath = join(here, "workspace.js");
   const source = existsSync(sourcePath) ? readFileSync(sourcePath, "utf8") : "";
@@ -1128,21 +1191,34 @@ export async function bootElectronDesktop(
         valid,
       );
       let presenter: InstanceType<typeof BrowserWindow> | undefined;
+      let presenterTarget = "";
       const invalidate = () => {
         document.reset();
         presenter?.destroy?.();
         presenter = undefined;
       };
       wc.on("did-navigate", invalidate);
-      wc.on("did-create-window", (child, details) => {
-        const win = child as InstanceType<typeof BrowserWindow>;
-        const url = (details as { url: string }).url;
-        if (!valid() || !presenterUrl(wc.mainFrame.url, url)) {
-          win.destroy?.();
-          return;
-        }
+      wc.on("did-navigate-in-page", (_, next, main) => {
+        if (main && presenter && !presenterUrl(String(next), presenterTarget))
+          presenter.destroy?.();
+      });
+      // Only the active workspace's main-frame bridge can create this window.
+      // No renderer receives an opener or a WindowProxy.
+      async function openPresenter(url: string) {
+        if (!valid() || !presenterUrl(wc.mainFrame.url, url)) throw new Error();
+        const win = new BrowserWindow({
+          show: false,
+          title: "Presenter",
+          width: 1100,
+          height: 760,
+          minWidth: 390,
+          minHeight: 540,
+          autoHideMenuBar: true,
+          webPreferences: webPreferencesForZone("server"),
+        });
         presenter?.destroy?.();
         presenter = win;
+        presenterTarget = url;
         win.on("closed", () => {
           if (presenter === win) presenter = undefined;
         });
@@ -1160,7 +1236,7 @@ export async function bootElectronDesktop(
         function guard(event: unknown, isRedirect: boolean) {
           const nav = event as FrameNavigation;
           if (nav.isMainFrame) {
-            if (isRedirect) nav.preventDefault();
+            nav.preventDefault();
             return;
           }
           if (
@@ -1181,47 +1257,72 @@ export async function bootElectronDesktop(
         win.webContents.on?.("will-frame-navigate", (event) =>
           guard(event, false),
         );
-        win.webContents.on?.("will-navigate", (event, target) => {
-          // Chromium also emits this for the initial window.open navigation.
-          if (valid() && win === presenter && target === url) return;
-          (event as { preventDefault(): void }).preventDefault();
-          if (
-            !valid() ||
-            win !== presenter ||
-            win.webContents.mainFrame?.url !== url
-          )
-            return;
-          if (target === new URL("/__desktop/swap", url).href) {
-            const displays = electron.screen?.getAllDisplays?.() ?? [];
-            const here = mainWindow.getBounds?.(),
-              there = win.getBounds?.();
-            if (displays.length < 2 || !here || !there) {
-              notice("Connect a second display to swap screens.");
-              return;
-            }
-            const current = electron.screen?.getDisplayMatching(here).workArea;
-            const other = displays.find(
-              (d) => d.workArea.x !== current?.x || d.workArea.y !== current?.y,
-            );
-            if (current && other) {
-              mainWindow.setBounds?.(other.workArea);
-              win.setBounds?.(current);
+        win.webContents.on?.("will-navigate", (event) =>
+          (event as FrameNavigation).preventDefault(),
+        );
+        try {
+          await win.loadURL(url);
+          const frame = win.webContents.mainFrame;
+          const active = () =>
+            presenter === win &&
+            valid() &&
+            presenterUrl(wc.mainFrame.url, url) &&
+            win.webContents.mainFrame === frame &&
+            frame?.url === url;
+          if (!frame || !active()) throw new Error();
+          // Listen in the committed console document only. Neither a navigation
+          // nor a DOM event dispatched inside a preview frame can control it.
+          async function controls() {
+            while (active()) {
+              const command = await frame?.executeJavaScript(
+                'new Promise(resolve=>window.addEventListener("oa-presenter-command", e=>resolve(e.detail), {once:true}))',
+              );
+              if (!active()) return;
+              if (command === "swap") {
+                const displays = electron.screen?.getAllDisplays?.() ?? [];
+                const here = mainWindow.getBounds?.(),
+                  there = win.getBounds?.();
+                if (displays.length < 2 || !here || !there) {
+                  notice("Connect a second display to swap screens.");
+                  continue;
+                }
+                const current =
+                  electron.screen?.getDisplayMatching(here).workArea;
+                const other = displays.find(
+                  (d) =>
+                    d.workArea.x !== current?.x || d.workArea.y !== current?.y,
+                );
+                if (current && other) {
+                  mainWindow.setBounds?.(other.workArea);
+                  win.setBounds?.(current);
+                }
+              }
+              if (command === "end") {
+                void wc
+                  .executeJavaScript?.(
+                    'window.dispatchEvent(new Event("oa-end-presenter"))',
+                  )
+                  .catch(() => {});
+                win.destroy?.();
+                return;
+              }
             }
           }
-          if (target === new URL("/__desktop/end", url).href) {
-            void wc
-              .executeJavaScript?.(
-                'window.dispatchEvent(new Event("oa-end-presenter"))',
-              )
-              .catch(() => {});
-            win.destroy?.();
-          }
-        });
-      });
+          void controls().catch(() => {
+            if (presenter === win) win.destroy?.();
+          });
+          win.show();
+          win.focus();
+        } catch (error) {
+          if (presenter === win) win.destroy?.();
+          throw error;
+        }
+      }
       view.setVisible(false);
       mainWindow.contentView.addChildView(view);
       return {
         invalidate,
+        openPresenter,
         notifyWorkspace: document.notify,
         command: (action, query) =>
           pageCommand(wc, dialog, valid, action, query),
@@ -1306,26 +1407,8 @@ export async function bootElectronDesktop(
         },
         setWindowOpenHandler: (handler) => {
           view.webContents.setWindowOpenHandler((details) => {
-            if (
-              valid() &&
-              !details.features &&
-              !details.postBody &&
-              presenterUrl(wc.mainFrame.url, details.url)
-            ) {
-              return {
-                action: "allow",
-                overrideBrowserWindowOptions: {
-                  title: "Presenter",
-                  width: 1100,
-                  height: 760,
-                  minWidth: 390,
-                  minHeight: 540,
-                  autoHideMenuBar: true,
-                  webPreferences: webPreferencesForZone("server"),
-                },
-              };
-            }
-            if (URL.parse(details.url)?.pathname.endsWith("/presenter"))
+            const path = URL.parse(details.url)?.pathname;
+            if (path?.endsWith("/presenter") || path?.startsWith("/__desktop/"))
               return { action: "deny" };
             return handler(
               details as {
@@ -1619,7 +1702,10 @@ export async function bootElectronDesktop(
 
   await mainWindow.loadURL(`${APP_SCHEME}//${CHROME_ORIGIN_HOST}/`);
   receiveFile = runtime.openFile;
-  if (startupFile) receiveFile(startupFile);
+  if (startupFile) {
+    receiveFile(startupFile);
+    startupFile = undefined;
+  }
   receiveLink = runtime.handleWorkspaceLink;
   if (startupLink) {
     receiveLink(startupLink);

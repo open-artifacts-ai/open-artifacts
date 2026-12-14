@@ -1308,6 +1308,9 @@ importers:
       '@types/node':
         specifier: ^22.19.0
         version: 22.20.5
+      pdfjs-dist:
+        specifier: ^5.7.284
+        version: 5.7.284
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

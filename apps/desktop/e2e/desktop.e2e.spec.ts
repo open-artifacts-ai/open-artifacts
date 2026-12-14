@@ -1276,7 +1276,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     try {
       const first = await getChromeWindow(app);
       await signInToMock(app, first, mock.origin);
-      const urls = ["one", "two", "three", "four", "five"].map(
+      const urls = ["one", "two", "three", "four", "five", "six", "seven"].map(
         (id) => `${mock.origin}/a/${id}`,
       );
       for (const url of urls) await deliverLink(app, "open-url", url);
@@ -1304,11 +1304,24 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         .pages()
         .find((p) => p.url() === target);
       if (!page) throw Error("Restored page missing");
-      await page.evaluate(() =>
-        window.addEventListener("beforeunload", (event) =>
-          event.preventDefault(),
-        ),
-      );
+      const dirty = () =>
+        app
+          .context()
+          .pages()
+          .filter((p) => urls.includes(p.url()));
+      await expect.poll(() => dirty().length).toBe(urls.length);
+      for (const doc of dirty()) {
+        await doc.evaluate(() => {
+          document.title = "Quarterly operating results ".repeat(6);
+          const veto = (event: BeforeUnloadEvent) => event.preventDefault();
+          window.addEventListener("beforeunload", veto);
+          window.addEventListener(
+            "release-veto",
+            () => window.removeEventListener("beforeunload", veto),
+            { once: true },
+          );
+        });
+      }
       const menu = (action: string) =>
         app.evaluate(
           ({ Menu }, id) =>
@@ -1318,11 +1331,54 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await menu("quit");
       const guard = chrome.getByRole("dialog");
       await expect(guard).toContainText("before quitting");
+      async function checkRows(count: number) {
+        const badges = guard.getByText("Unsaved", { exact: true });
+        await expect(badges).toHaveCount(count);
+        for (const width of [390, 1280]) {
+          await app.evaluate(
+            ({ BrowserWindow }, width) =>
+              BrowserWindow.getAllWindows()[0]?.setContentSize(width, 720),
+            width,
+          );
+          await expect
+            .poll(() => chrome.evaluate(() => innerWidth))
+            .toBe(width);
+          expect(
+            await badges.evaluateAll((nodes) =>
+              nodes.every((node) => {
+                const row = node.parentElement;
+                const card = node.closest('[role="dialog"]');
+                const title = row?.querySelector("[title]");
+                return (
+                  !!row &&
+                  !!card &&
+                  !!title &&
+                  title.scrollWidth > title.clientWidth &&
+                  row.scrollWidth === row.clientWidth &&
+                  card.scrollWidth === card.clientWidth &&
+                  node.getBoundingClientRect().right <=
+                    row.getBoundingClientRect().right &&
+                  row.getBoundingClientRect().right <=
+                    card.getBoundingClientRect().right
+                );
+              }),
+            ),
+          ).toBe(true);
+        }
+      }
+      await checkRows(7);
       await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([]);
       await guard.getByText("Cancel").click();
       await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
       await menu("close");
       await expect(guard).toContainText("closing this tab");
+      await checkRows(1);
+      for (const doc of dirty()) {
+        if (doc !== page)
+          await doc.evaluate(() =>
+            window.dispatchEvent(new Event("release-veto")),
+          );
+      }
       await guard.getByText("Close anyway").click();
       await expect.poll(list).toEqual(urls.filter((url) => url !== target));
       await chrome.evaluate(() => window.oaDesktop?.auth.signOut());
@@ -1955,6 +2011,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         "isDesktop",
         "openAgentsPanel",
         "openDesktopSettings",
+        "openPresenter",
         "openSyncedFolders",
         "openTab",
         "pickAndAddFolder",

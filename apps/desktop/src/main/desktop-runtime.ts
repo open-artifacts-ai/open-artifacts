@@ -78,6 +78,7 @@ export interface ContentBounds {
 
 export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
   workspaceContents?: WorkspaceContents;
+  openPresenter?(url: string): Promise<void>;
   command?(action: string, query?: string): Promise<void>;
   notifyWorkspace?(
     dispatch: (
@@ -1464,6 +1465,12 @@ export function createDesktopRuntime(
         navigateHistory(direction);
     },
     generation: () => signInGeneration,
+    async openPresenter(sender, url) {
+      const view = viewsByTabId.get(tabManager.getTabBarSnapshot().activeTabId);
+      if (!view?.openPresenter || view.workspaceContents !== sender)
+        throw new Error("Inactive workspace");
+      await view.openPresenter(url);
+    },
     contents: workspaceContents,
     state: () => ({
       liveAgentCount,

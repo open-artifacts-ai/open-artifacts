@@ -30,6 +30,82 @@ export function presenterUrl(source: string, target: string) {
   );
 }
 
+// Keep the signed, sandboxed page in place. Printing the shell unmodified
+// would print the browser shortcut hint, and reloading loses live edits.
+async function printPage(wc: Contents, valid: () => boolean) {
+  if (!wc.printToPDF || !wc.executeJavaScript) throw new Error();
+  const main = wc.mainFrame;
+  const source = await wc.executeJavaScript(`(()=>{
+    const root=Array.from(document.querySelectorAll(".oa-viewer")).find(v=>!v.closest("[inert]") && v.getClientRects().length);
+    if(!root || document.querySelector("[data-esign-certificate]")) return;
+    if(root.querySelector(".oa-doc .ProseMirror")){
+      if(root.hasAttribute("data-print-doc")) return;
+      root.setAttribute("data-print-doc","");
+      return "doc";
+    }
+    return root.querySelector("iframe.oa-vframe[data-painted]")?.src;
+  })()`);
+  const active = () => valid() && wc.mainFrame === main;
+  if (source === "doc") {
+    try {
+      if (!active()) throw new Error();
+      return await wc.printToPDF({ printBackground: true });
+    } finally {
+      if (active())
+        await wc.executeJavaScript(
+          'document.querySelector(".oa-viewer[data-print-doc]")?.removeAttribute("data-print-doc")',
+        );
+    }
+  }
+  if (
+    !active() ||
+    typeof source !== "string" ||
+    !wc.insertCSS ||
+    !wc.removeInsertedCSS
+  )
+    throw new Error();
+  const frame = main.frames?.find(
+    (f) => f.url.split("#")[0] === source.split("#")[0],
+  );
+  if (!frame) throw new Error();
+  // Only accept bounded numeric dimensions from the untrusted frame. Give
+  // replaced content a full-size sheet so Chromium doesn't clip at page one.
+  const size = await frame.executeJavaScript(
+    `[innerWidth,Math.max(innerHeight,document.documentElement.scrollHeight,document.body.scrollHeight)]`,
+  );
+  if (
+    !active() ||
+    !Array.isArray(size) ||
+    size.length !== 2 ||
+    !size.every((n) => Number.isSafeInteger(n) && n > 0 && n <= 18000)
+  )
+    throw new Error();
+  const [width, height] = size;
+  const target = "iframe.oa-vframe[data-painted]";
+  const key = await wc.insertCSS(
+    `@media print {
+    body [inert], body [inert]:has(${target}), body :not(:has(${target}),${target}) { display:none !important; }
+    :is(html, body, body :has(${target}), ${target}) {
+      display:block !important; position:static !important; overflow:visible !important;
+      margin:0 !important; padding:0 !important; border:0 !important; transform:none !important;
+      width:${width}px !important; height:${height}px !important;
+      max-height:none !important; max-width:none !important;
+    }
+  }`,
+    { cssOrigin: "user" },
+  );
+  try {
+    if (!active() || !main.frames?.includes(frame)) throw new Error();
+    return await wc.printToPDF({
+      printBackground: true,
+      pageSize: { width: width / 96, height: height / 96 },
+      margins: { top: 0, bottom: 0, left: 0, right: 0 },
+    });
+  } finally {
+    await wc.removeInsertedCSS(key);
+  }
+}
+
 export async function pageCommand(
   wc: Contents,
   dialog: ElectronModuleLike["dialog"],
@@ -54,7 +130,10 @@ export async function pageCommand(
         wc.mainFrame.url !== page
       )
         return;
-      const bytes = await wc.printToPDF({ printBackground: true });
+      const bytes = await printPage(
+        wc,
+        () => valid() && wc.mainFrame.url === page,
+      );
       if (!valid() || wc.mainFrame.url !== page) return;
       const path = selection.filePath;
       if (!/\.pdf$/i.test(path)) throw new Error();

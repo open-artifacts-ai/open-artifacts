@@ -58,23 +58,36 @@ function localPath(input: string) {
   let path = input;
   if (process.platform === "darwin")
     path = path.replace(/^\/(tmp|var)\//, "/private/$1/");
+  // Native realpath expands Windows 8.3 names. Check every component
+  // before resolving so accepting that expansion never authorizes a link.
+  const root = parse(path).root;
+  let part = root;
+  for (const name of path.slice(root.length).split(sep)) {
+    part = join(part, name);
+    if (lstatSync(part).isSymbolicLink()) throw new Error();
+  }
   const real = realpathSync.native(path);
-  if (relative(real, path) !== "" || lstatSync(path).isSymbolicLink())
-    throw new Error();
+  if (real.split(sep).some((p) => p.startsWith("."))) throw new Error();
   return real;
+}
+function within(rel: string) {
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+function displayPath(home: string, path: string) {
+  const rel = relative(home, path);
+  if (!rel) return "~ (Home folder)";
+  return within(rel) ? `~/${rel.split(sep).join("/")}` : path;
 }
 export function allowedRoot(input: string, home = homedir()) {
   try {
     const path = localPath(input);
     if (!lstatSync(path).isDirectory() || dirname(path) === path) return false;
-    const rel = relative(path, home);
-    if (
-      !rel ||
-      (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel))
-    )
-      return false;
+    const canonicalHome = realpathSync.native(home);
+    if (within(relative(path, canonicalHome))) return false;
+    const rel = relative(canonicalHome, path);
+    // A managed home may itself live under AppData or Library.
     return (
-      !path
+      !(within(rel) ? rel : path)
         .split(sep)
         .some(
           (p) =>
@@ -298,9 +311,8 @@ export function workspaceFiles(host: Host) {
         title: hit.title.slice(0, 256),
         kind: "artifact",
         subtitle:
-          [hit.folder?.name, hit.currentVersion ? `v${hit.currentVersion}` : ""]
-            .filter(Boolean)
-            .join(" · ") || "Library",
+          hit.folder?.name || (hit.currentVersion ? undefined : "Library"),
+        version: hit.currentVersion ?? undefined,
         badge: host.synced(hit.id) ? "Synced" : undefined,
       }));
   }
@@ -405,14 +417,14 @@ export function workspaceFiles(host: Host) {
     try {
       const file = inspect(input);
       for (const record of host.store.listFolders(origin)) {
-        const rel = relative(record.rootPath, file.path);
-        if (
-          !rel ||
-          isAbsolute(rel) ||
-          rel === ".." ||
-          rel.startsWith(`..${sep}`)
-        )
+        let root: string;
+        try {
+          root = localPath(record.rootPath);
+        } catch {
           continue;
+        }
+        const rel = relative(root, file.path);
+        if (!rel || !within(rel)) continue;
         const tracked = host.store.getFile(
           record.instanceOrigin,
           record.folderId,
@@ -423,6 +435,7 @@ export function workspaceFiles(host: Host) {
         } else host.navigate(`folder:${record.folderId}`);
         return true;
       }
+      const home = realpathSync.native(host.home ?? homedir());
       outside = file;
       const parent = dirname(file.path);
       state = {
@@ -431,18 +444,8 @@ export function workspaceFiles(host: Host) {
         destination: "Library",
         rows: [],
         outside: {
-          path:
-            host.home && parent === host.home
-              ? `~/${file.name}`
-              : host.home && file.path.startsWith(host.home + sep)
-                ? `~/${relative(host.home, file.path)}`
-                : file.path,
-          parent:
-            host.home && parent === host.home
-              ? "~ (Home folder)"
-              : host.home && parent.startsWith(host.home + sep)
-                ? `~/${relative(host.home, parent)}`
-                : parent,
+          path: displayPath(home, file.path),
+          parent: displayPath(home, parent),
           host: new URL(origin).host,
           syncAvailable: host.canSync(),
           allowed: host.canSync() && allowedRoot(parent, host.home),
@@ -523,8 +526,14 @@ export function workspaceFiles(host: Host) {
           inspect(outside.path).identity !== outside.identity
         )
           throw new Error();
-        await host.sync(parent);
-        reset();
+        busy = true;
+        const current = batch;
+        try {
+          await host.sync(parent);
+          if (current === batch) reset();
+        } finally {
+          if (current === batch) busy = false;
+        }
         return;
       }
       if (req.action === "copy") {

@@ -220,6 +220,9 @@ export function QuickOpenModal({
                           {item.subtitle}
                         </span>
                       )}
+                      {item.version && (
+                        <span className="oa-sp-version">· v{item.version}</span>
+                      )}
                     </span>
                   </span>
                   {item.kind === "artifact" && !item.badge && isSelected && (

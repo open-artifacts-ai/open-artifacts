@@ -364,14 +364,22 @@ function PresenterContent({
           <time>{time(seconds)}</time>
           <button
             type="button"
-            onClick={() => location.assign("/__desktop/swap")}
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent("oa-presenter-command", { detail: "swap" }),
+              )
+            }
           >
             Swap displays
           </button>
           <button
             type="button"
             className="end"
-            onClick={() => location.assign("/__desktop/end")}
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent("oa-presenter-command", { detail: "end" }),
+              )
+            }
           >
             End
           </button>
@@ -486,7 +494,9 @@ function PresenterContent({
                 title="Next slide preview"
               />
             </div>
-            {!nextTarget && <div className="oa-presenter-end">End of deck</div>}
+            {current && !nextTarget && (
+              <div className="oa-presenter-end">End of deck</div>
+            )}
             {!desktop && next && (
               <p className="oa-presenter-next-title">{next.title}</p>
             )}

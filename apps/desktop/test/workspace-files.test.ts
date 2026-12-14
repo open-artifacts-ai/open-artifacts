@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { openSyncStateStore } from "@oa/local-sync";
 import { R } from "@oa/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -28,7 +28,7 @@ import {
 const origin = "https://workspace.example";
 let home: string, folder: string, file: string;
 beforeEach(() => {
-  home = realpathSync(mkdtempSync(join(tmpdir(), "oa-import-")));
+  home = realpathSync.native(mkdtempSync(join(tmpdir(), "oa-import-")));
   folder = join(home, "Downloads");
   mkdirSync(folder);
   file = join(folder, "Plan.md");
@@ -36,7 +36,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(home, { force: true, recursive: true }));
 
-function setup() {
+function setup(homePath = home + sep) {
   const store = openSyncStateStore(":memory:");
   const navigate = vi.fn();
   const sync = vi.fn(async () => {});
@@ -44,7 +44,7 @@ function setup() {
   const request = vi.fn<typeof fetch>();
   const files = workspaceFiles({
     store,
-    home,
+    home: homePath,
     origin: () => origin,
     token: async () => "session",
     generation: () => 0,
@@ -80,7 +80,9 @@ it("never implicitly uploads on Open With and checks identity again after consen
     expect(state()).toMatchObject({
       stage: "openwith",
       outside: {
-        path: `~/${join("Downloads", "Plan.md")}`,
+        path: "~/Downloads/Plan.md",
+        parent: "~/Downloads",
+        allowed: true,
         host: "workspace.example",
       },
     });
@@ -103,6 +105,45 @@ it("never implicitly uploads on Open With and checks identity again after consen
     expect(navigate).toHaveBeenCalledWith("/a/private");
     expect(state()).toBeNull();
     expect(readFileSync(file, "utf8")).toBe("A different document");
+  } finally {
+    store.close();
+  }
+});
+it("disables Home through OS aliases and trailing separators", () => {
+  const alias =
+    process.platform === "darwin"
+      ? home.replace(/^\/private\/var\//, "/var/")
+      : home;
+  const { files, store, state } = setup(alias + sep);
+  try {
+    const path = join(home, "Home.md");
+    writeFileSync(path, "home");
+    expect(files.openFile(path)).toBe(true);
+    expect(state()?.outside).toMatchObject({
+      parent: "~ (Home folder)",
+      path: "~/Home.md",
+      allowed: false,
+    });
+    expect(allowedRoot(home, alias + sep)).toBe(false);
+    expect(allowedRoot(home, folder)).toBe(false);
+    const nested = join(home, "AppData", "Local", "Temp", "user");
+    mkdirSync(join(nested, "Docs"), { recursive: true });
+    expect(allowedRoot(join(nested, "Docs"), nested)).toBe(true);
+    expect(allowedRoot(join(nested, "Docs"), home)).toBe(false);
+  } finally {
+    store.close();
+  }
+});
+it("only starts one parent sync for concurrent requests", async () => {
+  const { files, store, state, sync } = setup();
+  try {
+    expect(files.openFile(file)).toBe(true);
+    await Promise.all([
+      files.action({ action: "sync" }),
+      files.action({ action: "sync" }),
+    ]);
+    expect(sync).toHaveBeenCalledExactlyOnceWith(folder);
+    expect(state()).toBeNull();
   } finally {
     store.close();
   }

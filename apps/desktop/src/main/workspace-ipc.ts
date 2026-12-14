@@ -93,6 +93,10 @@ const request = z.discriminatedUnion("action", [
   }),
   z.strictObject({ action: z.literal("pick") }),
   z.strictObject({
+    action: z.literal("presenter"),
+    url: z.string().url().max(4096),
+  }),
+  z.strictObject({
     action: z.literal("tab"),
     url: z.string().min(1).max(4096),
     title: z.string().trim().max(256).optional(),
@@ -102,6 +106,7 @@ const request = z.discriminatedUnion("action", [
 export function registerWorkspaceIpc(opts: {
   ipcMain: IpcMainAdapter;
   dialog: OpenDialogAdapter;
+  openPresenter?(sender: unknown, url: string): Promise<void>;
   navigateHistory?(sender: unknown, direction: "back" | "forward"): void;
   origin(): string | null;
   generation(): number;
@@ -136,6 +141,9 @@ export function registerWorkspaceIpc(opts: {
     if (!parsed.success) throw new Error("Invalid workspace request");
     const data = parsed.data;
     switch (data.action) {
+      case "presenter":
+        if (!opts.openPresenter) throw new Error("Presenter unavailable");
+        return opts.openPresenter(event.sender, data.url);
       case "history":
         return opts.navigateHistory?.(event.sender, data.direction);
       case "authorize":

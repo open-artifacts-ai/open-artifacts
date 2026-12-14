@@ -21,6 +21,7 @@ function setup() {
       folders: [],
     })),
     openTab: vi.fn(),
+    openPresenter: vi.fn(async () => {}),
     showPanel: vi.fn(),
     addFolder: vi.fn(async () => ({ localPath: "/private" })),
     dialog: {
@@ -43,6 +44,28 @@ function setup() {
 }
 
 describe("workspace IPC", () => {
+  it("only accepts Presenter requests from the registered top frame", async () => {
+    const { invoke, event, openPresenter } = setup();
+    const request = {
+      action: "presenter",
+      url: `${origin}/a/page/v/1/presenter#session=0123456789abcdefghijkL`,
+    };
+    await expect(
+      invoke({ ...event, senderFrame: { ...event.senderFrame } }, request),
+    ).rejects.toThrow("Unauthorized");
+    await expect(invoke(event, { ...request, action: "swap" })).rejects.toThrow(
+      "Invalid",
+    );
+    await expect(invoke(event, { ...request, action: "end" })).rejects.toThrow(
+      "Invalid",
+    );
+    expect(openPresenter).not.toHaveBeenCalled();
+    await invoke(event, request);
+    expect(openPresenter).toHaveBeenCalledExactlyOnceWith(
+      event.sender,
+      request.url,
+    );
+  });
   it("projects verified bindings and safe explanations without chrome paths", () => {
     const summary = {
       id: "fld",

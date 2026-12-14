@@ -280,7 +280,7 @@
     cursor: default;
   }
   .next {
-    color: white;
+    color: var(--oa-accent-text, white);
     background: var(--oa-accent);
   }
   .end {

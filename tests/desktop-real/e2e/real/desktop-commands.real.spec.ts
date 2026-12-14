@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import {
   assertRealDashboard,
   launchDesktop,
@@ -29,9 +30,20 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
     const view = await workspaceView(desktop, target);
     await assertRealDashboard(view, target);
     const home = await app.evaluate(({ app }) => app.getPath("home"));
-    const title = `Paper${uniq()}`;
+    async function resize(width: number) {
+      await app.evaluate(
+        ({ BrowserWindow }, width) =>
+          BrowserWindow.getAllWindows()[0]?.setContentSize(width, 820),
+        width,
+      );
+      await expect.poll(() => chrome.evaluate(() => innerWidth)).toBe(width);
+    }
+    const title = `Paper${uniq()}${"Quarterly".repeat(12)}`;
     const file = join(home, `${title}.md`);
-    writeFileSync(file, "# Quarterly operating results");
+    writeFileSync(
+      file,
+      `# Quarterly operating results\n\n${"Operating costs and revenue.\n\n".repeat(60)}End of financial report.`,
+    );
     await menu("next");
     await expect(chrome.locator("[data-oa-webview-slot]")).toBeVisible();
     await app.evaluate(
@@ -42,7 +54,10 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
     await expect(
       dialog.getByRole("button", { name: /Sync parent/ }),
     ).toBeDisabled();
+    await menu("quick-open");
+    await menu("find");
     await dialog.getByText("Cancel").click();
+    await expect(dialog).toHaveCount(0);
     await app.evaluate(({ dialog }, path) => {
       dialog.showOpenDialog = async () => ({
         canceled: false,
@@ -56,10 +71,29 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
     await expect(dialog).toHaveCount(0);
     await menu("quick-open");
     const query = chrome.getByRole("combobox");
-    await query.fill(title);
+    await query.fill(title.slice(0, 20));
     await expect(
       dialog.getByRole("option", { name: new RegExp(title) }),
     ).toBeVisible();
+    const option = dialog.getByRole("option", { name: new RegExp(title) });
+    for (const width of [390, 1100]) {
+      await resize(width);
+      await expect(option.locator(".oa-sp-version")).toHaveText("· v1");
+      expect(
+        await option.evaluate((row) => {
+          const title = row.querySelector("strong");
+          const version = row.querySelector(".oa-sp-version");
+          if (!title || !version) return false;
+          return (
+            title.scrollWidth > title.clientWidth &&
+            getComputedStyle(title).textOverflow === "ellipsis" &&
+            version.scrollWidth <= version.clientWidth &&
+            version.getBoundingClientRect().right <= innerWidth &&
+            row.scrollWidth === row.clientWidth
+          );
+        }),
+      ).toBe(true);
+    }
     await query.press("Enter");
     const doc = () =>
       app
@@ -71,14 +105,53 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
     if (!current) throw Error("Missing imported page");
     await assertRealDashboard(current, target);
     await expect(current.locator("body")).toContainText(title);
-    const pdf = join(home, "Export.pdf");
-    await app.evaluate(({ dialog }, path) => {
-      dialog.showSaveDialog = async () => ({ filePath: path, canceled: false });
-    }, pdf);
-    await menu("export");
-    await expect
-      .poll(() => existsSync(pdf) && readFileSync(pdf).toString("ascii", 0, 4))
-      .toBe("%PDF");
+    async function checkPdf(name: string, ...expected: string[]) {
+      const pdf = join(home, `${name}.pdf`);
+      await app.evaluate(({ dialog }, path) => {
+        dialog.showSaveDialog = async () => ({
+          filePath: path,
+          canceled: false,
+        });
+      }, pdf);
+      await menu("export");
+      await expect
+        .poll(
+          () => existsSync(pdf) && readFileSync(pdf).toString("ascii", 0, 4),
+        )
+        .toBe("%PDF");
+      const pdfTask = getDocument({
+        data: new Uint8Array(readFileSync(pdf)),
+        useSystemFonts: true,
+      });
+      try {
+        const document = await pdfTask.promise;
+        const lines: string[] = [];
+        for (let page = 1; page <= document.numPages; page++) {
+          const content = await (await document.getPage(page)).getTextContent();
+          for (const item of content.items)
+            if ("str" in item) lines.push(item.str);
+        }
+        const text = lines.join("").replace(/\s/g, "");
+        expect(text).not.toContain("Toprinttheentireartifact");
+        for (const line of expected)
+          expect(text).toContain(line.replace(/\s/g, ""));
+      } finally {
+        await pdfTask.destroy();
+      }
+    }
+    await expect(
+      current.locator("iframe.oa-vframe[data-painted]"),
+    ).toBeVisible();
+    await checkPdf(
+      "Markdown",
+      "Quarterly operating results",
+      "End of financial report.",
+    );
+    await current.goto(`${target.origin}/a/${seed.html.id}`);
+    await expect(
+      current.frameLocator("iframe.oa-vframe").locator("#out"),
+    ).toHaveText(seed.html.marker);
+    await checkPdf("HTML", seed.html.marker);
     await chrome.evaluate(
       (url) =>
         (
@@ -96,13 +169,34 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
     await expect.poll(() => !!findPage(seed.slides.id)).toBe(true);
     const audience = findPage(seed.slides.id);
     if (!audience) throw Error("Missing audience");
-    await expect(audience.locator("iframe").first()).toBeVisible();
+    await expect(audience.locator("iframe.oa-vframe").first()).toBeVisible();
     await menu("presenter");
     await expect.poll(() => !!findPage("/presenter")).toBe(true);
     const presenter = findPage("/presenter");
     if (!presenter) throw Error("Missing presenter");
     const bar = presenter.locator(".desktop-presenter-toolbar");
     await expect(bar).toContainText("Slide 1 /");
+    expect(await presenter.evaluate(() => window.opener === null)).toBe(true);
+    // A real sandboxed deck has allow-popups. It must get no opener
+    // and no native control channel, even while Presenter is active.
+    const windows = () =>
+      app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
+    const count = await windows();
+    const forged =
+      target.origin +
+      "/a/" +
+      seed.slides.id +
+      "/v/1/presenter#session=0123456789abcdefghijkL";
+    expect(
+      await audience
+        .frameLocator("iframe.oa-vframe")
+        .locator("body")
+        .evaluate((_, url) => {
+          const opened = window.open(url, "_blank");
+          return opened === null && !("oaDesktop" in window);
+        }, forged),
+    ).toBe(true);
+    expect(await windows()).toBe(count);
     for (const page of [current, audience, presenter]) {
       expect(
         await page.evaluate(() =>
@@ -116,10 +210,30 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
         .frameLocator('iframe[title="Next slide preview"]')
         .locator('.os-page:not([hidden]) [data-slide-id="opportunity"]'),
     ).toBeAttached();
+    const preview = presenter.frameLocator(
+      'iframe[title="Next slide preview"]',
+    );
+    for (const command of ["swap", "end"]) {
+      expect(
+        await preview.locator("body").evaluate(
+          (_, { command, origin }) => {
+            window.dispatchEvent(
+              new CustomEvent("oa-presenter-command", { detail: command }),
+            );
+            return (
+              window.open(`${origin}/__desktop/${command}`, "_blank") === null
+            );
+          },
+          { command, origin: target.origin },
+        ),
+      ).toBe(true);
+    }
+    expect(await windows()).toBe(count);
     await presenter.getByText("Next →").click();
     await expect(bar).toContainText("Slide 2 /");
     await bar.getByText("End", { exact: true }).click();
     await expect.poll(() => presenter.isClosed()).toBe(true);
+    await checkPdf("Slides", "Great work starts with clear focus.");
 
     // Hold actual room traffic after the editor has joined. The Doc's own
     // beforeunload listener must keep this tab alive until the queue drains.
@@ -128,6 +242,7 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
     await audience.goto(`${target.origin}/a/${plan.id}`);
     const editor = audience.locator(".ProseMirror");
     await expect(editor).toContainText(plan.heading);
+    await checkPdf("Doc", plan.heading, "Second paragraph for edits.");
     const mode = audience.getByRole("button", { name: /^Document mode:/ });
     await expect(mode).toBeVisible();
     if (!/Editing/.test((await mode.getAttribute("aria-label")) ?? "")) {
@@ -173,11 +288,39 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
           ),
         )
         .toBe(false);
+      await resize(390);
+      const longTitle = `${plan.title} ${"Quarterly".repeat(12)}`;
+      await audience.evaluate((title) => {
+        document.title = title;
+      }, longTitle);
+      const checkGuard = async () => {
+        await expect(dialog).toContainText(longTitle);
+        const badge = dialog.getByText("Unsaved", { exact: true });
+        await expect(badge).toBeVisible();
+        expect(
+          await badge.evaluate((node) => {
+            const title = node.parentElement?.querySelector("[title]");
+            const dialog = node.closest('[role="dialog"]');
+            return (
+              !!title &&
+              !!dialog &&
+              title.scrollWidth > title.clientWidth &&
+              getComputedStyle(title).textOverflow === "ellipsis" &&
+              node.getBoundingClientRect().right <= innerWidth &&
+              dialog.scrollWidth === dialog.clientWidth
+            );
+          }),
+        ).toBe(true);
+      };
       await menu("quit");
-      await expect(dialog).toContainText(plan.title);
+      await checkGuard();
+      await menu("quick-open");
+      await menu("find");
       await dialog.getByText("Cancel").click();
+      await expect(dialog).toHaveCount(0);
       await menu("close");
       await expect(dialog).toContainText("closing this tab");
+      await checkGuard();
       await dialog.getByRole("button", { name: /Wait & save/ }).click();
       await release();
       await expect.poll(() => audience.isClosed()).toBe(true);

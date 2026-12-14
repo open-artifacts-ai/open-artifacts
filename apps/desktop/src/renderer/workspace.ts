@@ -1,16 +1,28 @@
 import type { DesktopSidebarState, WorkspaceBridge } from "@oa/desktop-core";
 import { installMacHistory } from "../preload/mac-history.ts";
 
+// Each injection evaluates a fresh bundle, but the public API and its
+// subscriptions belong to the lifetime of the surviving document.
+const binding = Symbol.for("oa.workspace.binding");
+type Connection = {
+  request<T>(action: string, args?: object): Promise<T>;
+  listeners: Set<(state: DesktopSidebarState) => void>;
+  disconnect(): void;
+};
+
 // Browser-only adapter installed in an authenticated top-level document.
 // Main waits for one request at a time. No Electron objects enter the page.
 export function install(key: string, mac: boolean) {
+  const host = window as Window & { [binding]?: Connection };
+  const previous = host[binding];
+  previous?.disconnect();
   let wake: ((value: unknown) => void) | undefined;
   const queue: {
     data: object;
     resolve: (value: unknown) => void;
     reject: () => void;
   }[] = [];
-  const request = <T = void>(action: string, args = {}) =>
+  const enqueue = <T = void>(action: string, args = {}) =>
     new Promise<T>((resolve, reject) => {
       if (queue.length >= 64) {
         reject(new Error("Busy"));
@@ -26,10 +38,25 @@ export function install(key: string, mac: boolean) {
         wake = undefined;
       }
     });
+  const listeners =
+    previous?.listeners ?? new Set<(state: DesktopSidebarState) => void>();
+  const connection: Connection = {
+    request: enqueue,
+    listeners,
+    disconnect() {
+      wake?.(undefined);
+      for (const pending of queue.splice(0)) pending.reject();
+      Reflect.deleteProperty(window, key);
+    },
+  };
+  host[binding] = connection;
+  const request = <T = void>(action: string, args?: object) =>
+    host[binding]?.request<T>(action, args) ??
+    Promise.reject(new Error("Workspace disconnected"));
   const read = () => request<DesktopSidebarState>("state");
-  const listeners = new Set<(state: DesktopSidebarState) => void>();
   const api: WorkspaceBridge = {
     isDesktop: true,
+    openPresenter: (url) => request("presenter", { url }),
     openDesktopSettings: () => request("settings"),
     openAgentsPanel: () => request("agents"),
     openSyncedFolders: (folderId) => request("folders", { folderId }),
@@ -44,32 +71,34 @@ export function install(key: string, mac: boolean) {
     },
   };
 
-  Object.defineProperty(window, key, {
-    value: {
-      next: () =>
-        new Promise((resolve) => {
-          if (queue.length) resolve(queue[0]?.data);
-          else wake = resolve;
-        }),
-      reply: (ok: boolean, result: unknown) => {
-        const item = queue.shift();
-        if (ok) item?.resolve(result);
-        else item?.reject();
-      },
-      changed: () => {
-        if (listeners.size)
-          void read()
-            .then((state) => {
-              for (const listener of listeners) listener(state);
-            })
-            .catch(() => {});
-      },
+  const transport = {
+    next: () =>
+      new Promise((resolve) => {
+        if (queue.length) resolve(queue[0]?.data);
+        else wake = resolve;
+      }),
+    reply: (ok: boolean, result: unknown) => {
+      const item = queue.shift();
+      if (ok) item?.resolve(result);
+      else item?.reject();
     },
-  });
-  Object.defineProperty(window, "oaDesktop", { value: Object.freeze(api) });
-  if (mac)
-    installMacHistory(
-      (direction) => void request("history", { direction }).catch(() => {}),
-    );
+    changed: () => {
+      if (host[binding] === connection && listeners.size)
+        void read()
+          .then((state) => {
+            for (const listener of listeners) listener(state);
+          })
+          .catch(() => {});
+    },
+  };
+  Object.defineProperty(window, key, { value: transport, configurable: true });
+  if (previous) transport.changed();
+  else {
+    Object.defineProperty(window, "oaDesktop", { value: Object.freeze(api) });
+    if (mac)
+      installMacHistory(
+        (direction) => void request("history", { direction }).catch(() => {}),
+      );
+  }
   window.dispatchEvent(new Event("oa-desktop-ready"));
 }

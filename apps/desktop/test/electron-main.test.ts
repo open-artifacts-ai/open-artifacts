@@ -6,6 +6,8 @@ import {
   bootElectronDesktop,
   type ElectronCookieSetDetails,
   type ElectronModuleLike,
+  type ElectronSessionLike,
+  guardContentPermissions,
   registerDesktopSchemes,
 } from "../src/main/electron-main.ts";
 import { startLoopbackOAuthSession } from "../src/main/oauth-loopback.ts";
@@ -304,6 +306,83 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     }
   });
 
+  it("installs fail-closed checks and requests on both content sessions", async () => {
+    const { electron } = makeMockElectron();
+    const sessions = new Map<string, ReturnType<typeof capture>>();
+    function capture() {
+      const check =
+        vi.fn<NonNullable<ElectronSessionLike["setPermissionCheckHandler"]>>();
+      const request =
+        vi.fn<
+          NonNullable<ElectronSessionLike["setPermissionRequestHandler"]>
+        >();
+      return {
+        setPermissionCheckHandler: check,
+        setPermissionRequestHandler: request,
+      };
+    }
+    electron.session = {
+      fromPartition(id) {
+        const session = sessions.get(id) ?? capture();
+        sessions.set(id, session);
+        return session;
+      },
+    };
+    const booted = await bootElectronDesktop(electron);
+    const workspace = {};
+    const origin = "https://workspace.example";
+    const details = { isMainFrame: true, requestingUrl: `${origin}/a/page` };
+    function verify(
+      session: ReturnType<typeof capture>,
+      wc: object,
+      permission: string,
+      main: boolean,
+      allowed: boolean,
+    ) {
+      const check = session.setPermissionCheckHandler.mock.calls[0]?.[0];
+      const request = session.setPermissionRequestHandler.mock.calls[0]?.[0];
+      const info = { ...details, isMainFrame: main };
+      expect(check?.(wc, permission, origin, info)).toBe(allowed);
+      const done = vi.fn();
+      request?.(wc, permission, done, info);
+      expect(done).toHaveBeenCalledExactlyOnceWith(allowed);
+    }
+    try {
+      for (const id of ["persist:oa-servers", "persist:oa-local-pages"]) {
+        const session = sessions.get(id);
+        if (!session) throw Error(id);
+        for (const permission of [
+          "media",
+          "geolocation",
+          "clipboard-read",
+          "notifications",
+          "window-management",
+          "fullscreen",
+          "clipboard-sanitized-write",
+        ]) {
+          verify(session, workspace, permission, true, false);
+          verify(session, workspace, permission, false, false);
+        }
+      }
+      const trusted = capture();
+      guardContentPermissions(trusted, (wc) =>
+        wc === workspace ? origin : undefined,
+      );
+      for (const permission of ["fullscreen", "clipboard-sanitized-write"]) {
+        verify(trusted, workspace, permission, true, true);
+        verify(trusted, workspace, permission, false, false);
+        verify(trusted, {}, permission, true, false);
+        const check = trusted.setPermissionCheckHandler.mock.calls[0]?.[0];
+        expect(check?.(workspace, permission, origin)).toBe(false);
+        expect(
+          check?.(workspace, permission, "https://other.example", details),
+        ).toBe(false);
+      }
+      verify(trusted, workspace, "media", true, false);
+    } finally {
+      booted?.runtime.stop();
+    }
+  });
   it("only adopts a successful main-frame CSP on a matching document commit", async () => {
     const { electron } = makeMockElectron();
     const onResponseStarted = vi.fn();
@@ -669,6 +748,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         get.mockRejectedValueOnce(new Error("jar busy"));
       mock.electron.session = {
         fromPartition: (partition) => {
+          if (partition === "persist:oa-local-pages") return {};
           expect(partition).toBe("persist:oa-servers");
           return {
             cookies: {

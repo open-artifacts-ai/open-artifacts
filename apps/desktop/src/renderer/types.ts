@@ -85,6 +85,7 @@ export interface SyncedFolderState {
 }
 
 export interface QuickOpenItem {
+  readonly version?: number;
   readonly id: string;
   readonly title: string;
   readonly subtitle?: string;

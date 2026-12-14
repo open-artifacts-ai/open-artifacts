@@ -255,9 +255,7 @@ export function DesktopShell({
   );
   const [overflowOpen, setOverflowOpen] = useState(overflowOpenDefault);
   const [quickOpen, setQuickOpen] = useState(quickOpenDefault);
-  useEffect(() => {
-    if (quickOpenRequest) setQuickOpen((open) => !open);
-  }, [quickOpenRequest]);
+  const consumedQuickOpen = useRef(0);
   const [showQuitGuard, setShowQuitGuard] = useState(
     Boolean(quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0),
   );
@@ -266,8 +264,13 @@ export function DesktopShell({
   const closeUpdatePopover = useCallback(() => setUpdatePopoverOpen(false), []);
 
   useEffect(() => {
-    if (overlayOpen || showQuitGuard) setQuickOpen(false);
-  }, [overlayOpen, showQuitGuard]);
+    const request = quickOpenRequest ?? 0;
+    const fresh = request !== consumedQuickOpen.current;
+    consumedQuickOpen.current = request;
+    if (overlayOpen || showQuitGuard || quitGuardDirtyTabs?.length)
+      setQuickOpen(false);
+    else if (fresh && request) setQuickOpen((open) => !open);
+  }, [overlayOpen, showQuitGuard, quitGuardDirtyTabs, quickOpenRequest]);
   const webviewVisible =
     !overlayOpen &&
     screen === "workspace" &&

@@ -501,9 +501,16 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [updateState, setUpdateState] = useState<UpdateBannerState>({
     status: "idle",
   });
-  const [quitGuardDirtyTabs, setQuitGuardDirtyTabs] = useState<
-    DesktopTabSummary[]
-  >([]);
+  // Menu events can arrive in the same tick, before React commits the dialog.
+  const modal = useRef({ importing: false, guarding: false });
+  const [quitGuardDirtyTabs, updateDirtyTabs] = useState<DesktopTabSummary[]>(
+    [],
+  );
+
+  const setQuitGuardDirtyTabs = useCallback((tabs: DesktopTabSummary[]) => {
+    modal.current.guarding = tabs.length > 0;
+    updateDirtyTabs(tabs);
+  }, []);
 
   useEffect(() => {
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -539,6 +546,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         // An unreachable workspace keeps its session: stay in the shell,
         // where the Home tab shows Launch Offline, and off Sign In.
         if (!auth.signedIn && auth.issue !== "unreachable") {
+          setQuitGuardDirtyTabs([]);
+          setImportState(null);
+          modal.current.importing = false;
+          setCommand("");
           setFolders([]);
           setDuplicateId(undefined);
           setSelectedFolderId(undefined);
@@ -606,7 +617,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setScreen("signin");
       }
     },
-    [bridge],
+    [bridge, setQuitGuardDirtyTabs],
   );
 
   useEffect(() => {
@@ -631,12 +642,14 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     const unsubState = bridge.events.onStateChanged((payload) => {
       if (payload && typeof payload === "object") {
         if ("importState" in payload) {
+          modal.current.importing = !!payload.importState;
           setImportState(payload.importState as ImportState | null);
           setCommand("");
           return;
         }
         if ("command" in payload && typeof payload.command === "string") {
-          setCommand(payload.command);
+          if (!modal.current.importing && !modal.current.guarding)
+            setCommand(payload.command);
           return;
         }
         if ("tabs" in payload) {
@@ -652,6 +665,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           return;
         }
         if ("screen" in payload && payload.screen === "quick-open") {
+          if (modal.current.importing || modal.current.guarding) return;
           setScreen("workspace");
           requestQuickOpen((n) => n + 1);
         }
@@ -684,7 +698,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       unsubQuit();
       unsubState();
     };
-  }, [bridge, refreshState]);
+  }, [bridge, refreshState, setQuitGuardDirtyTabs]);
 
   const workspaceHost = (() => {
     if (!workspaceOrigin) return "";
