@@ -51,6 +51,13 @@ final class SpeechDictation {
     let screen = LaunchOptions.demoScreen
     guard screen != "voice-denied" else { return state.permission(granted: false) }
     state.permission(granted: true)
+    if screen.hasPrefix("m1-") {
+      state.partial("Add the renewal chart and link the December cohort.")
+      state.tick(6)
+      if screen == "m1-review" { state.stop() }
+      if screen == "m1-voicefail" { state.fail("Dictation stopped. Check microphone and speech access or finish typing.") }
+      return
+    }
     state.partial("@Product highlight the 2.8x conversion rate in Slide 4 and add a quick note on iPhone beta timing.")
     // The DoR's bar heights: 10, 22, 15, 26, 12, 20, 9 (9 + 19 * level).
     for v in [1.0, 13, 6, 17, 3, 11, 0] { state.level(v / 19) }

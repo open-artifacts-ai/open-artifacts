@@ -9,6 +9,7 @@ import UIKit
 struct ReaderView: View {
   @State var model: ReaderModel
   let backTitle: String
+  @State private var nativeComments: Bool?
   @State private var sheetOpen: Bool
   @State private var voiceOpen: Bool
   /// Voice was opened from the sheet's mic: closing it goes back to the sheet.
@@ -27,6 +28,23 @@ struct ReaderView: View {
   }
 
   var body: some View {
+    Group {
+      if nativeComments == true {
+        NativeReader(model: model, backTitle: backTitle, openSheet: sheetOpen,
+                     openVoice: voiceOpen, replyThreadId: replyThreadId)
+      } else if nativeComments == false {
+        legacyReader
+      } else {
+        ProgressView()
+      }
+    }
+    .task {
+      guard nativeComments == nil else { return }
+      nativeComments = await model.discussion?.nativeCommentsEnabled() ?? false
+    }
+  }
+
+  private var legacyReader: some View {
     VStack(spacing: 0) {
       nav
       // The DoR's body: the page, the dock, and the sheets with their scrim.

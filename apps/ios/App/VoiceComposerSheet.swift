@@ -260,4 +260,102 @@ private struct DeniedCard: View {
     .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
   }
 }
+
+struct NativeVoiceComposer: View {
+  @Bindable var session: ReaderConversation
+  @State private var dictation = SpeechDictation()
+  @State private var focus: Int?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      MentionList(session: session, query: session.draft.query ?? "", quick: true) { target in
+        if dictation.state.isListening {
+          guard !dictation.state.text.contains(target.token) else { return }
+          session.draft.selection = NSRange(location: 0, length: 0)
+          session.draft.insert(target)
+          dictation.state.mention(String(target.token.dropFirst()))
+        } else {
+          session.draft.insert(target)
+        }
+      }
+      .disabled(dictation.isFinishing || dictation.state.phase == .requestingPermission)
+      Group {
+        if dictation.state.phase == .review {
+          MentionEditor(draft: $session.draft, focus: focus, label: "Transcript")
+        } else {
+          ScrollView {
+            Text(session.draft.text).font(.oa(15)).lineSpacing(3)
+              .frame(maxWidth: .infinity, alignment: .leading)
+          }
+        }
+      }
+      .padding(13).frame(height: 104).background(OA.surface2, in: RoundedRectangle(cornerRadius: 10))
+      .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(OA.sep, lineWidth: 1))
+      switch dictation.state.phase {
+      case .idle, .requestingPermission: ProgressView("Asking for microphone access…")
+      case .listening:
+        wave
+        HStack(spacing: 9) {
+          Button("Stop & edit") { Task { _ = await dictation.stop() } }
+            .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
+          Button("Send now") {
+            Task {
+              guard await dictation.stop() else { return }
+              session.draft.update(dictation.state.text)
+              await session.send()
+            }
+          }.buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+            .disabled(dictation.state.transcript.isEmpty || session.draft.query != nil)
+        }.disabled(dictation.isFinishing)
+      case .review:
+        Text("Check your transcript before sending.").font(.oa(13)).foregroundStyle(OA.text2)
+        HStack(spacing: 9) {
+          record
+          Button(session.threadID == nil ? "Send comment" : "Send reply") { Task { await session.send() } }
+            .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+            .disabled(session.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                      session.draft.query != nil)
+        }
+      case .denied: failure("Allow microphone and speech access in Settings or finish typing.", denied: true)
+      case .failed(let reason): failure(reason, denied: false)
+      }
+    }
+    .task { await dictation.start(base: session.draft.text) }
+    .onChange(of: dictation.state.text) { _, value in session.draft.update(value) }
+    .onDisappear { _ = dictation.cancel() }
+  }
+
+  private var record: some View {
+    Button("Record again") { Task { await dictation.start(base: session.draft.text) } }
+      .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
+  }
+
+  @ViewBuilder private func failure(_ message: String, denied: Bool) -> some View {
+    Text(message).font(.oa(14)).foregroundStyle(OA.danger).padding(12)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 12))
+    HStack(spacing: 9) {
+      if denied {
+        Button("Open Settings") { SpeechDictation.openSystemSettings() }
+          .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
+      } else { record }
+      Button("Type instead") { dictation.typeInstead(); focus = 1 }
+        .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+    }
+  }
+
+  private var wave: some View {
+    HStack {
+      OAIcon(.mic, size: 16)
+      Text("Listening · \(dictation.state.elapsedLabel)").font(.oa(15, .semibold)).monospacedDigit()
+      Spacer()
+      let heights: [Double] = LaunchOptions.demoMode ? [8,14,9,24,16,32,28,12,22,10,26,14,6] : dictation.state.barHeights
+      HStack(spacing: 3) {
+        ForEach(heights.indices, id: \.self) { i in Capsule().frame(width: 3, height: heights[i]) }
+      }.accessibilityHidden(true)
+    }
+    .padding(.horizontal, 12).frame(height: 53).foregroundStyle(OA.accentFg)
+    .background(OA.accentSoft, in: RoundedRectangle(cornerRadius: 12))
+  }
+}
 #endif

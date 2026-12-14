@@ -1,5 +1,5 @@
 // #290, option A: the full-screen view's peek chip, and Full screen's icon.
-import { viewerPath } from "@oa/shared";
+import { DEFAULT_RUNTIME_FLAGS, R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
@@ -11,11 +11,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeQueryClient } from "../src/api/queryClient";
 import { RedirectProvider } from "../src/auth/redirect";
 import { createAppRouter } from "../src/router";
-import { installHarness } from "./harness";
+import { installHarness, server } from "./harness";
 
 vi.mock("../src/viewer/bridge", () => ({
   createBridge: () => ({
@@ -61,6 +62,31 @@ afterEach(() => {
 });
 
 describe("full-screen controls, top level", () => {
+  it.each([
+    [true, "?embed=ios", false],
+    [false, "?embed=ios", true],
+    [true, "", true],
+    [true, "?embed=1", true],
+  ] as const)(
+    "native comments %s, query %s, controls %s",
+    async (on, query, visible) => {
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            flags: { ...DEFAULT_RUNTIME_FLAGS, "mobile.native_comments": on },
+          }),
+        ),
+      );
+      mount(FULL + query);
+      await waitFor(() =>
+        expect(document.querySelector(".oa-vframe")).toBeInTheDocument(),
+      );
+      expect(!!document.querySelector(".oa-fsbar")).toBe(visible);
+      expect(!!document.querySelector("[data-oa-ios-version]")).toBe(!visible);
+    },
+  );
+
   it("Exit is an icon with a stable name, in the group with Comments", async () => {
     mount(FULL);
     const a = await chip();

@@ -420,7 +420,11 @@ function Viewer({
     tab?: string;
     thread?: unknown;
     copied?: unknown;
+    embed?: unknown;
   };
+  // Presentation only. Never change framed embed detection, identity or access.
+  const nativeComments = useFlag("mobile.native_comments");
+  const iosReader = chromeless && nativeComments && search.embed === "ios";
   const requestedTab: PanelTab = isPanelTab(search.tab)
     ? search.tab
     : "versions";
@@ -3059,7 +3063,7 @@ function Viewer({
             </>
           )}
           {/* Before the frame in the DOM (it floats, fixed), so Tab and screen readers reach Comments and Exit before the artifact. */}
-          {chromeless && (
+          {chromeless && !iosReader && (
             <FullScreenEscape
               artifact={artifact}
               live={
@@ -3105,7 +3109,10 @@ function Viewer({
               gone={gone !== null}
             />
           )}
-          <div className="oa-vbody">
+          <div
+            className="oa-vbody"
+            data-oa-ios-version={iosReader ? version : undefined}
+          >
             {isDoc && shown && (
               <div className="oa-vmain">
                 <DocEditor
