@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.508.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.507.3...v0.508.0) (2026-12-15)
+
+
+### Features
+
+* **multitenant:** migrate artifact, bus and document Durable Object state ([#4867](https://github.com/open-artifacts-ai/open-artifacts/issues/4867)) ([a535c98](https://github.com/open-artifacts-ai/open-artifacts/commit/a535c98f18ba2943429724e620df4e034081e7fb))
+
 ## [0.507.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.507.2...v0.507.3) (2026-12-15)
 
 
