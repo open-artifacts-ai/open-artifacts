@@ -361,7 +361,10 @@ export function EditableTitle({
       </h1>
     );
   return (
-    <h1 className={compact ? H1_COMPACT_EDITING : H1_EDITING}>
+    <h1
+      className={compact ? H1_COMPACT_EDITING : H1_EDITING}
+      data-oa-composing=""
+    >
       <Input
         ref={inputRef}
         className={`oa-vt-input h-8 w-full min-w-0 ${compact ? "" : "max-w-[480px] "}text-[length:var(--oa-text-lg)]`}

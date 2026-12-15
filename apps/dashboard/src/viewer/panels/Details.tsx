@@ -71,6 +71,11 @@ export function Details({
   const t = title.trim();
   const valid = t.length >= 1 && t.length <= 200 && desc.length <= 2000;
   const dirty = t !== artifact.title || desc !== (artifact.description ?? "");
+  const composing =
+    title !== artifact.title ||
+    desc !== (artifact.description ?? "") ||
+    patch.isPending ||
+    conflict;
 
   const saveProps = {
     type: "submit",
@@ -121,6 +126,7 @@ export function Details({
     <div className="oa-details">
       {can.edit && (
         <form
+          data-oa-composing={composing ? "" : undefined}
           onSubmit={(e) => {
             e.preventDefault();
             if (valid && dirty) save();
