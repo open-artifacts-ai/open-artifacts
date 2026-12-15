@@ -128,13 +128,26 @@ for (const [width, flat] of [
     await expect(link).toBeInViewport();
     // Hit-test a real link, which would take the click if the card painted on top.
     if (width < 960) {
-      const hitPanel = await link.evaluate((el) => {
-        const { x, y, width, height } = el.getBoundingClientRect();
-        return !!document
-          .elementFromPoint(x + width / 2, y + height / 2)
-          ?.closest('aside[aria-label="Side panel"]');
-      });
-      expect(hitPanel).toBe(true);
+      const sheet = flat && width === 390;
+      const hitAtLink = () =>
+        link.evaluate((el) => {
+          const { x, y, width, height } = el.getBoundingClientRect();
+          const top = document.elementFromPoint(x + width / 2, y + height / 2);
+          return {
+            panel: !!top?.closest('aside[aria-label="Side panel"]'),
+            backdrop: !!top?.closest("[data-sheet-backdrop]"),
+          };
+        });
+      if (sheet) {
+        // Half-height phone Comments sheet shields the page behind its backdrop,
+        // and expanding it covers the embedded ask directly with the sheet.
+        expect((await hitAtLink()).backdrop).toBe(true);
+        await panel.locator("[data-sheet-handle]").click();
+        await expect(panel).toHaveAttribute("data-sheet-height", "full");
+        await expect.poll(async () => (await hitAtLink()).panel).toBe(true);
+      } else {
+        expect((await hitAtLink()).panel).toBe(true);
+      }
     } else {
       await link.click({ trial: true });
     }
