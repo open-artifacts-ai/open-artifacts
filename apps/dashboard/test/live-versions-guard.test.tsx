@@ -123,6 +123,7 @@ describe("useLiveVersions safety & copy guards (#4863)", () => {
     );
 
     // Clicking "New version" (view) explicitly swaps straight to v4 even while chrome/touched.
+    // A duplicate same-tick view() right after ready(4) must not re-queue v4 or block v5.
     frameState.touched = true;
     act(() => {
       result.current.view();
@@ -130,10 +131,17 @@ describe("useLiveVersions safety & copy guards (#4863)", () => {
     expect(result.current.preload).toMatchObject({ version: 4, mode: "view" });
     act(() => {
       result.current.ready(4);
+      result.current.view();
     });
     expect(result.current.shown).toBe(4);
     expect(result.current.held).toBeNull();
     expect(result.current.preload).toBeNull();
+
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 5 });
+    });
+    await settle(DEBOUNCE_MS + 50);
+    expect(result.current.held?.version).toBe(5);
   });
 
   it("touched() during preload promotes newer deferred version so one click loads the latest", async () => {

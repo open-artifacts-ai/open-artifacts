@@ -303,6 +303,17 @@ export function useLiveVersions(o: {
       setPreload((p) => (p && p.version <= maxVersion ? null : p));
     }
   }, []);
+  const clearHeld = useCallback((maxVersion?: number) => {
+    const cur = now.current.held;
+    if (maxVersion === undefined || (cur && cur.version <= maxVersion)) {
+      now.current.held = null;
+    }
+    if (maxVersion === undefined) {
+      setHeld(null);
+    } else {
+      setHeld((h) => (h && h.version <= maxVersion ? null : h));
+    }
+  }, []);
 
   const decide = useCallback(
     (u: LiveUpdate) => {
@@ -317,13 +328,15 @@ export function useLiveVersions(o: {
       const frame = n.o.frame();
       if (n.o.doc) {
         // Already current: no chip, and no layer to preload (#2751).
+        now.current.shown = u.version;
         setShown(u.version);
         return;
       }
       // The native canvas updates in place, preserving its editor state.
       if (frame.nativeDesign) {
+        now.current.shown = u.version;
         setShown(u.version);
-        setHeld(null);
+        clearHeld();
         setSwapped({ ...u, prev: n.shown });
         announce(updateCopy(u, false, n.o.chromeless));
         return;
@@ -334,8 +347,7 @@ export function useLiveVersions(o: {
         chromeOpen: n.o.chromeOpen(),
       });
       if (safe) {
-        now.current.held = null;
-        setHeld(null);
+        clearHeld();
         const nextPreload = { ...u, prev: n.shown, mode: "swap" as const };
         now.current.preload = nextPreload;
         setPreload(nextPreload);
@@ -345,7 +357,7 @@ export function useLiveVersions(o: {
       setHeld(u);
       announce(updateCopy(u, true, n.o.chromeless, n.o.actionLabel));
     },
-    [announce, isStaleVersion, isInlineSaveInFlight, holdDuringSave],
+    [announce, clearHeld, isStaleVersion, isInlineSaveInFlight, holdDuringSave],
   );
 
   // Coalescing: restart the debounce on each event; act once, on the highest.
@@ -593,7 +605,7 @@ export function useLiveVersions(o: {
         heldDuringSave.current = null;
       }
       setLatest((l) => Math.max(l, version));
-      setHeld((h) => (h && h.version <= version ? null : h));
+      clearHeld(version);
       clearPreload(version);
       setSwapped((s) => (s && s.version <= version ? null : s));
       qc.setQueryData<ArtifactSummary>(qk.artifact(id), (a) =>
@@ -608,6 +620,7 @@ export function useLiveVersions(o: {
       qc,
       id,
       cancelDeferredPromotion,
+      clearHeld,
       clearPreload,
       isStaleVersion,
       scheduleDeferredPromotion,
@@ -631,8 +644,7 @@ export function useLiveVersions(o: {
       qc.setQueryDefaults(qk.artifact(id), { enabled: false });
       void qc.cancelQueries({ queryKey: qk.artifact(id) });
       setGone(g);
-      now.current.held = null;
-      setHeld(null);
+      clearHeld();
       setSwapped(null);
       clearPreload();
       announce(
@@ -641,7 +653,7 @@ export function useLiveVersions(o: {
           : say.unavailable,
       );
     },
-    [announce, cancelDeferredPromotion, clearPreload, qc, id],
+    [announce, cancelDeferredPromotion, clearHeld, clearPreload, qc, id],
   );
 
   // A gone frame, a data socket's 4403 or a focus refetch: ask the API.
@@ -804,6 +816,7 @@ export function useLiveVersions(o: {
           return;
         }
       }
+      now.current.shown = version;
       setShown(version);
       clearPreload();
       clearTimeout(fade.current);
@@ -815,7 +828,7 @@ export function useLiveVersions(o: {
         setSwapped({ version, prev: p.prev, restoredFrom: p.restoredFrom });
         announce(updateCopy(p, false, now.current.o.chromeless));
       } else setSwapped(null);
-      setHeld((h) => (h && h.version > version ? h : null));
+      clearHeld(version);
       const d = deferred.current;
       deferred.current = null;
       // A newer version landed while this one loaded: decide again, on the
@@ -824,6 +837,7 @@ export function useLiveVersions(o: {
     },
     [
       announce,
+      clearHeld,
       clearPreload,
       consumeDeferredNewer,
       decide,
@@ -910,14 +924,14 @@ export function useLiveVersions(o: {
           heldDuringSave.current = null;
         }
         setLatest((l) => Math.max(l, next));
-        now.current.held = null;
-        setHeld(null);
+        clearHeld();
         clearPreload();
         setSwapped((s) => (s && s.version <= next ? null : s));
+        now.current.shown = next;
         setShown(next);
       }
     },
-    [cancelDeferredPromotion, clearPreload],
+    [cancelDeferredPromotion, clearHeld, clearPreload],
   );
 
   return {
