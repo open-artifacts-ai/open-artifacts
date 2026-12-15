@@ -239,8 +239,13 @@ for (const width of [390, 1280]) {
     const before = await frame.getAttribute("src");
     const latest = page.getByRole("button", { name: "New version" });
     await expect(latest).toHaveCount(0);
-    await publish(page);
+    const v = await publish(page);
     await expect(latest).toBeVisible({ timeout: LIVE_MS });
+    await expect(
+      page.locator('[role="status"][aria-live="polite"]'),
+    ).toContainText(
+      `Version ${v} is available. New version is in the title bar.`,
+    );
     await expect(frame).toHaveCount(1);
     expect(await frame.getAttribute("src")).toBe(before);
     await latest.click();
@@ -253,3 +258,22 @@ for (const width of [390, 1280]) {
     expect(await frame.getAttribute("src")).not.toBe(before);
   });
 }
+
+test("flagged viewer holds an active title rename without discarding the draft", async ({
+  page,
+}) => {
+  await page.goto(`/a/${LANDING}?flags=viewer.top_nav_v2`);
+  await loaded(page);
+  const frame = page.locator("iframe.oa-vframe");
+  const before = await frame.getAttribute("src");
+  await page.locator("[data-rename-title]").click();
+  const titleInput = page.getByRole("textbox", { name: "Title" });
+  await expect(titleInput).toBeVisible();
+  await titleInput.fill("Draft title in progress");
+  await publish(page);
+  await expect(page.getByRole("button", { name: "New version" })).toBeVisible({
+    timeout: LIVE_MS,
+  });
+  await expect(titleInput).toHaveValue("Draft title in progress");
+  expect(await frame.getAttribute("src")).toBe(before);
+});

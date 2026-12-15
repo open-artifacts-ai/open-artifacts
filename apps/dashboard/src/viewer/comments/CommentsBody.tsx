@@ -1164,8 +1164,8 @@ function CommentComposer({
   const canSend = withPictures
     ? (body !== "" || pics.refs.length > 0) && pics.ready && !needWords
     : body !== "";
-  // Words in the box, or an edit in progress: a live swap must not drop them.
-  const composing = body !== "" || initial !== "";
+  // Words, attached pictures, or an edit in progress: a live swap must not drop them.
+  const composing = body !== "" || initial !== "" || withPictures;
   // #3999: persist drafts only on actual text changes while this layer is shown
   // (never from a hidden v2 preload layer), and re-hydrate when shown flips false -> true.
   const prevTextRef = useRef(text);

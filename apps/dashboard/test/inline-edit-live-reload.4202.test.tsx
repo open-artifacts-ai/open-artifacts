@@ -330,7 +330,7 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     expect(result.current.swapped?.version).toBe(3);
   });
 
-  it("promotes deferred N+1 when preload(N) became held(N) on frame touch and recordInlineVersion(N) clears held(N)", async () => {
+  it("promotes deferred N+1 when preload(N) becomes held on frame touch and preserves held(N+1) across recordInlineVersion(N)", async () => {
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -370,15 +370,15 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     await settle(DEBOUNCE_MS + 50);
     expect(result.current.preload?.version).toBe(3);
 
-    // User touches the frame -> preload(3) clears and turns into held(3); deferred(4) remains parked.
+    // User touches the frame -> preload(3) clears and immediately promotes deferred(4) into held(4).
     frameState.touched = true;
     act(() => {
       result.current.touched();
     });
     expect(result.current.preload).toBeNull();
-    expect(result.current.held?.version).toBe(3);
+    expect(result.current.held?.version).toBe(4);
 
-    // recordInlineVersion(3) clears held(3) and MUST promote deferred(4) cleanly (as held chip since touched)!
+    // recordInlineVersion(3) MUST preserve the newer held(4) cleanly!
     act(() => {
       result.current.recordInlineVersion(3);
     });
@@ -428,16 +428,9 @@ describe("useLiveVersions inline-save race protection (#4202)", () => {
     await settle(DEBOUNCE_MS + 50);
     expect(result.current.preload?.version).toBe(3);
 
-    // Frame is touched -> preload(3) becomes held(3) while v4 stays in deferred.
-    frameState.touched = true;
-    act(() => {
-      result.current.touched();
-    });
-    expect(result.current.preload).toBeNull();
-    expect(result.current.held?.version).toBe(3);
-
-    // Clearing held(3) queues deferred promotion of v4 on a 0ms timer;
+    // Cancelling preload(3) queues deferred promotion of v4 on a 0ms timer;
     // recordInlineVersion(5) arrives BEFORE that timer fires -> v4 MUST be dropped!
+    frameState.touched = true;
     act(() => {
       result.current.recordInlineVersion(3);
     });

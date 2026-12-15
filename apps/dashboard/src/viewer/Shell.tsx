@@ -3867,6 +3867,7 @@ function ArtifactShell({
     },
     [],
   );
+  const topNavV2 = useFlag("viewer.top_nav_v2");
   const live = useLiveVersions({
     id,
     data,
@@ -3875,6 +3876,7 @@ function ArtifactShell({
     embed,
     doc: data ? isDocArtifact(data) : false,
     inlineSaveInFlight,
+    actionLabel: topNavV2 && !chromeless ? "New version" : undefined,
     frame: () =>
       frames.current.get(shownRef.current ?? -1) ?? {
         hello: false,
