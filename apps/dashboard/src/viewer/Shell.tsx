@@ -3867,9 +3867,7 @@ function ArtifactShell({
     },
     [],
   );
-  const topNavV2 = useFlag("viewer.top_nav_v2");
   const live = useLiveVersions({
-    manual: topNavV2 && !chromeless,
     id,
     data,
     explicit: v,
