@@ -334,10 +334,11 @@ export function useLiveVersions(o: {
       }
       // The native canvas updates in place, preserving its editor state.
       if (frame.nativeDesign) {
+        const prev = n.shown;
         now.current.shown = u.version;
         setShown(u.version);
         clearHeld();
-        setSwapped({ ...u, prev: n.shown });
+        setSwapped({ ...u, prev });
         announce(updateCopy(u, false, n.o.chromeless));
         return;
       }

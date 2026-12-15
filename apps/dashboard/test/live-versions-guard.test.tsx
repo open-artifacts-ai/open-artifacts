@@ -261,6 +261,42 @@ describe("useLiveVersions safety & copy guards (#4863)", () => {
     });
     expect(result.current.preload).toMatchObject({ version: 4, mode: "view" });
   });
+
+  it("preserves swapped.prev on in-place nativeDesign updates", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const frameState: FrameState = {
+      nativeDesign: true,
+      hello: true,
+      touched: true,
+      engaged: false,
+    };
+
+    const { result } = renderHook(
+      () =>
+        useLiveVersions({
+          id: LANDING.id,
+          data: { ...LANDING, currentVersion: 2 },
+          explicit: undefined,
+          chromeless: false,
+          embed: false,
+          frame: () => frameState,
+          chromeOpen: () => false,
+        }),
+      { wrapper: makeWrapper(qc) },
+    );
+
+    await waitFor(() => expect(events.connections(LANDING.id)).toBe(1));
+
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 3 });
+    });
+    await settle(DEBOUNCE_MS + 50);
+
+    expect(result.current.shown).toBe(3);
+    expect(result.current.swapped).toMatchObject({ version: 3, prev: 2 });
+  });
 });
 
 describe("composing markers protect viewer edits from live swap (#4863)", () => {
