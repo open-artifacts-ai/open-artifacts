@@ -4884,12 +4884,14 @@ export class BusHub extends DurableObject<Env> {
     this.#codexMiss.clear();
   }
 
-  async exportMigrationSnapshot() {
-    await this.#rekeyed;
-    // Unacked inline deliveries would otherwise expire as lost bodies on
-    // the new hub. Persist them just as the ack-timeout alarm does.
-    for (const [id, held] of this.#held) this.#persistHeld(id, held);
-    return exportSnapshot(this.ctx.storage, "bus_hub");
+  exportMigrationSnapshot() {
+    return migrateExclusively(this.ctx, async () => {
+      await this.#rekeyed;
+      // Unacked inline deliveries would otherwise expire as lost bodies on
+      // the new hub. Persist them just as the ack-timeout alarm does.
+      for (const [id, held] of this.#held) this.#persistHeld(id, held);
+      return exportSnapshot(this.ctx.storage, "bus_hub");
+    });
   }
 
   importMigrationSnapshot(payload: DoSnapshotPayload) {
