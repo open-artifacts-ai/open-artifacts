@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.508.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.508.0...v0.508.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **multitenant:** harden BusHub export exclusivity and dot-segment DO names ([#4867](https://github.com/open-artifacts-ai/open-artifacts/issues/4867)) ([#4870](https://github.com/open-artifacts-ai/open-artifacts/issues/4870)) ([66a82f2](https://github.com/open-artifacts-ai/open-artifacts/commit/66a82f24cb4cd6f6f6f7da7e15467c3dd2be5d40))
+
 ## [0.508.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.507.3...v0.508.0) (2026-12-15)
 
 
