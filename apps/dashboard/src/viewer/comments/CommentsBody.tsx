@@ -719,7 +719,6 @@ function CommentComposer({
   // A seed that asks for it (a doc's quote, #1100): the cursor goes right
   // after its text once the box shows it.
   const [caretTo, setCaretTo] = useState<number | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the seed
   useEffect(() => {
     if (!seed) return;
     if (seed !== seeded.current) {
@@ -1908,7 +1907,7 @@ function Who({
     <div className="flex min-w-0 items-start gap-2">
       <PersonCard
         a={a}
-        trigger={(open, props) => (
+        trigger={(_open, props) => (
           <span {...props} className="inline-block">
             <AuthorFace a={a} />
           </span>
@@ -2886,26 +2885,6 @@ function NewThread({
   );
 }
 
-// Short visual viewports need the space normally occupied by the viewer and tab bars.
-function useShelfKeyboard(flat: boolean) {
-  const [keyboard, setKeyboard] = useState<"short" | "open">();
-  useLayoutEffect(() => {
-    if (!flat) {
-      setKeyboard(undefined);
-      return;
-    }
-    const sync = () => {
-      const height = window.visualViewport?.height ?? window.innerHeight;
-      setKeyboard(
-        keyboardInset() ? (height < 420 ? "short" : "open") : undefined,
-      );
-    };
-    sync();
-    return onViewport(sync);
-  }, [flat]);
-  return keyboard;
-}
-
 function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
   const create = useCreateThread(api.artifactId, api.guest);
   const lost = useLost(lostKey.note(api.artifactId));
@@ -2924,7 +2903,6 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
     [quote, api.artifactId],
   );
   const compact = useContext(Compact);
-  const keyboard = useShelfKeyboard(flat && !api.draft);
   // #2610: the page's agent this thread will notify, removable.
   const notify = usePageAgentChip(api);
   const notifyBase = notify.agent
@@ -2939,7 +2917,7 @@ function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
       }
     : undefined;
   return (
-    <div className="flex flex-col gap-2" data-shelf-keyboard={keyboard}>
+    <div className="flex flex-col gap-2">
       {api.guest && <GuestName api={api} />}
       <Composer
         label="Comment on the whole page"
@@ -3490,11 +3468,7 @@ export function CommentsBody({
   );
   return flat ? (
     <>
-      <fieldset
-        aria-label="Filter comments"
-        data-comments-header=""
-        className="filter-pills"
-      >
+      <fieldset aria-label="Filter comments" className="filter-pills">
         {(
           [
             ["all", "All", openStandaloneCount + suggestions.length],

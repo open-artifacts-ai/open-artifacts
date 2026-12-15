@@ -897,27 +897,115 @@
   }
 
   @media (max-width: 600px) {
-    &:has(.filter-pills) .shelf-tabs-row {
-      height: 44px;
-      .stab,
-      > button.vbtn {
-        height: 44px;
+    /* #4862 · ECDqJB3ywZ1DS6NE/v/2. Keep the handle and tab row outside
+       the shared scroller. Direct Files, Info and version panels stay as-is. */
+    &[data-sheet-height] {
+      position: fixed;
+      inset: auto env(safe-area-inset-right) var(--oa-kb, 0px)
+        env(safe-area-inset-left);
+      z-index: 30;
+      height: 50dvh;
+      overflow: clip;
+      border: 1px solid var(--oa-border);
+      border-bottom: 0;
+      border-radius: 12px 12px 0 0;
+      background: var(--oa-surface-2);
+      box-shadow: 0 -6px 24px #1218311c;
+      transition: height 190ms ease-out;
+      &[data-sheet-height="full"] {
+        height: 90dvh;
       }
-      > button.vbtn {
-        width: 44px;
+      &[data-dragging] {
+        height: clamp(50dvh, var(--oa-sheet-drag), 90dvh);
+        transition: none;
       }
-    }
-    .filter-pills {
-      padding-top: 8px;
-    }
-    .fpill {
-      height: 30px;
-      font-size: 12px;
-    }
-    .shelf-write {
-      padding-top: 8px;
+      @media (prefers-reduced-motion: reduce) {
+        transition: none;
+      }
+      [data-sheet-handle] {
+        height: 20px;
+        user-select: none;
+        -webkit-user-select: none;
+        &:active {
+          cursor: grabbing;
+        }
+        span {
+          background: var(--oa-border-strong);
+        }
+      }
+      .shelf-tabs-row {
+        flex: none;
+        height: 45px;
+        padding: 0 10px;
+        background: var(--oa-surface-2);
+        .shelf-tabs {
+          gap: 1px;
+          height: 44px;
+        }
+        .stab {
+          height: 44px;
+          min-width: 44px;
+          margin: 0;
+          padding: 0 8px;
+          font-size: 13px;
+          color: var(--oa-text-2);
+          .scnt {
+            font-size: 11px;
+          }
+          &[aria-selected="true"] {
+            color: var(--oa-text);
+          }
+        }
+        > button.vbtn {
+          flex: none;
+          width: 44px;
+          height: 44px;
+          margin: 0;
+        }
+      }
+      .shelf-comments {
+        position: relative;
+        overflow-y: auto;
+        overflow-anchor: none;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        padding: 12px 14px max(16px, env(safe-area-inset-bottom));
+      }
+      .shelf-threads {
+        flex: none;
+        overflow: visible;
+        /* There is no sticky filter row inside this scroller. */
+        [data-pill-dir="up"] {
+          top: 8px;
+        }
+        [data-compact] {
+          min-height: 0;
+          padding: 0;
+        }
+        [data-thread]:not(:has([data-needs-you])) {
+          background: var(--oa-surface);
+        }
+      }
+      .filter-pills {
+        min-width: 0;
+        padding: 0 0 12px;
+      }
+      .fpill {
+        height: 30px;
+        font-size: 12px;
+      }
+      .shelf-write {
+        padding: 0 0 12px;
+        border: 0;
+        max-height: none;
+        overflow: visible;
+      }
     }
     .shelf-field {
+      box-shadow: none;
+      &:focus-within {
+        box-shadow: 0 0 0 1px var(--oa-accent);
+      }
       textarea {
         font-size: 16px;
         max-height: 160px;
@@ -965,13 +1053,11 @@
         min-height: 48px;
       }
     }
-    &:has(.shelf-write [data-shelf-keyboard]) {
-      top: max(0px, calc(100% - 100dvh + var(--oa-vv-top)));
-      bottom: var(--oa-kb);
+    &[data-sheet-height][data-shelf-keyboard] {
+      height: calc(var(--oa-vvh) * 100 - 16px);
+      border: 0;
+      transition: none;
       .shelf-field textarea {
-        max-height: 106px;
-      }
-      .shelf-field:has([role="listbox"]) textarea {
         max-height: 84px;
       }
       [role="listbox"] {
@@ -983,32 +1069,20 @@
       .shelf-picker-label {
         display: none;
       }
-    }
-    &:has(.shelf-write [data-shelf-keyboard="short"]) {
-      position: fixed;
-      top: var(--oa-vv-top);
-      .shelf-tabs-row {
+      &[data-shelf-keyboard="open"] {
+        .shelf-field:not(:has([role="listbox"])) textarea {
+          max-height: 106px;
+        }
+      }
+      &:not([data-shelf-keyboard="open"]) .filter-pills,
+      &[data-shelf-keyboard="tiny"] .shelf-tabs-row {
         display: none;
-      }
-      .shelf-write {
-        padding-bottom: 6px;
-      }
-      &:has(.shelf-field [role="listbox"]) {
-        .filter-pills {
-          display: none;
-        }
-        .shelf-write {
-          max-height: calc(100% - 64px);
-        }
       }
     }
   }
   @media (max-width: 355px) {
-    .shelf-write {
+    &[data-sheet-height] .shelf-comments {
       padding-inline: 8px;
-    }
-    .filter-pills {
-      padding-left: 8px;
     }
     .shelf-notify [data-avatar] {
       display: none;
