@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Env } from "../env.js";
+import { transferDoSnapshot } from "../page-reads/index.js";
 import { restore, type Snapshot, snapshot } from "./snapshot.js";
 
 const kinds = z.enum(["artifact_runtime", "bus_hub", "doc_room"]);
@@ -212,23 +213,15 @@ export async function handleDoMigration(
   } catch {
     return missing();
   }
-  const ns = {
-    artifact_runtime: env.ARTIFACT_RUNTIME,
-    bus_hub: env.BUS_HUB,
-    doc_room: env.DOC_ROOM,
-  }[kind.data];
-  if (!ns || !name) return missing();
-  if (req.method === "GET")
-    return Response.json(
-      await ns.get(ns.idFromName(name)).exportMigrationSnapshot(),
-    );
-  let data: DoSnapshotPayload;
-  try {
-    data = parse(kind.data, await req.json());
-  } catch {
-    return new Response("Invalid migration snapshot", { status: 400 });
+  if (!name) return missing();
+  let data: DoSnapshotPayload | undefined;
+  if (req.method === "PUT") {
+    try {
+      data = parse(kind.data, await req.json());
+    } catch {
+      return new Response("Invalid migration snapshot", { status: 400 });
+    }
   }
-  return Response.json(
-    await ns.get(ns.idFromName(name)).importMigrationSnapshot(data),
-  );
+  const result = await transferDoSnapshot(env, kind.data, name, data);
+  return result ? Response.json(result) : missing();
 }
