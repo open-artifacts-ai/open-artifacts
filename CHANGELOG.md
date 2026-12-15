@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.507.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.507.2...v0.507.3) (2026-12-15)
+
+
+### Bug Fixes
+
+* **viewer:** restore the draggable mobile Comments sheet ([#4866](https://github.com/open-artifacts-ai/open-artifacts/issues/4866)) ([5c7b82d](https://github.com/open-artifacts-ai/open-artifacts/commit/5c7b82d8f4aa200f2217bfac38fbc1758b9350b9))
+
 ## [0.507.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.507.1...v0.507.2) (2026-12-15)
 
 
