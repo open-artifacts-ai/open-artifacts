@@ -292,6 +292,18 @@ export function useLiveVersions(o: {
     [],
   );
 
+  const clearPreload = useCallback((maxVersion?: number) => {
+    const cur = now.current.preload;
+    if (maxVersion === undefined || (cur && cur.version <= maxVersion)) {
+      now.current.preload = null;
+    }
+    if (maxVersion === undefined) {
+      setPreload(null);
+    } else {
+      setPreload((p) => (p && p.version <= maxVersion ? null : p));
+    }
+  }, []);
+
   const decide = useCallback(
     (u: LiveUpdate) => {
       if (unmounted.current || isStaleVersion(u.version)) return;
@@ -322,10 +334,14 @@ export function useLiveVersions(o: {
         chromeOpen: n.o.chromeOpen(),
       });
       if (safe) {
+        now.current.held = null;
         setHeld(null);
-        setPreload({ ...u, prev: n.shown, mode: "swap" });
+        const nextPreload = { ...u, prev: n.shown, mode: "swap" as const };
+        now.current.preload = nextPreload;
+        setPreload(nextPreload);
         return;
       }
+      now.current.held = u;
       setHeld(u);
       announce(updateCopy(u, true, n.o.chromeless, n.o.actionLabel));
     },
@@ -578,7 +594,7 @@ export function useLiveVersions(o: {
       }
       setLatest((l) => Math.max(l, version));
       setHeld((h) => (h && h.version <= version ? null : h));
-      setPreload((p) => (p && p.version <= version ? null : p));
+      clearPreload(version);
       setSwapped((s) => (s && s.version <= version ? null : s));
       qc.setQueryData<ArtifactSummary>(qk.artifact(id), (a) =>
         a && version > a.currentVersion ? { ...a, currentVersion: version } : a,
@@ -592,6 +608,7 @@ export function useLiveVersions(o: {
       qc,
       id,
       cancelDeferredPromotion,
+      clearPreload,
       isStaleVersion,
       scheduleDeferredPromotion,
       isInlineSaveInFlight,
@@ -614,16 +631,17 @@ export function useLiveVersions(o: {
       qc.setQueryDefaults(qk.artifact(id), { enabled: false });
       void qc.cancelQueries({ queryKey: qk.artifact(id) });
       setGone(g);
+      now.current.held = null;
       setHeld(null);
       setSwapped(null);
-      setPreload(null);
+      clearPreload();
       announce(
         g === "deleted" && now.current.o.data?.access === "owner"
           ? say.deleted
           : say.unavailable,
       );
     },
-    [announce, cancelDeferredPromotion, qc, id],
+    [announce, cancelDeferredPromotion, clearPreload, qc, id],
   );
 
   // A gone frame, a data socket's 4403 or a focus refetch: ask the API.
@@ -746,7 +764,7 @@ export function useLiveVersions(o: {
         return;
       }
       if (isStaleVersion(version)) {
-        setPreload((cur) => (cur && cur.version <= version ? null : cur));
+        clearPreload(version);
         const d = deferred.current;
         if (d) {
           deferred.current = null;
@@ -759,7 +777,7 @@ export function useLiveVersions(o: {
       if (p.mode === "swap") {
         const n = now.current;
         if (n.gone || !n.following || n.shown === undefined) {
-          setPreload(null);
+          clearPreload();
           deferred.current = null;
           return;
         }
@@ -768,7 +786,7 @@ export function useLiveVersions(o: {
           restoredFrom: p.restoredFrom,
         };
         if (isInlineSaveInFlight()) {
-          setPreload(null);
+          clearPreload();
           holdDuringSave(consumeDeferredNewer(base), false, true);
           return;
         }
@@ -778,15 +796,16 @@ export function useLiveVersions(o: {
           chromeOpen: n.o.chromeOpen(),
         });
         if (!safe) {
-          setPreload(null);
+          clearPreload();
           const u = consumeDeferredNewer(base);
+          now.current.held = u;
           setHeld(u);
           announce(updateCopy(u, true, n.o.chromeless, n.o.actionLabel));
           return;
         }
       }
       setShown(version);
-      setPreload(null);
+      clearPreload();
       clearTimeout(fade.current);
       if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
         setLeaving(p.prev);
@@ -805,6 +824,7 @@ export function useLiveVersions(o: {
     },
     [
       announce,
+      clearPreload,
       consumeDeferredNewer,
       decide,
       holdDuringSave,
@@ -819,7 +839,7 @@ export function useLiveVersions(o: {
     const p = now.current.preload;
     if (!p) return;
     if (isStaleVersion(p.version)) {
-      setPreload((cur) => (cur && cur.version <= p.version ? null : cur));
+      clearPreload(p.version);
       const d = deferred.current;
       if (d) {
         deferred.current = null;
@@ -830,7 +850,7 @@ export function useLiveVersions(o: {
       return;
     }
     if (p.mode !== "swap") return;
-    setPreload(null);
+    clearPreload();
     const u = consumeDeferredNewer({
       version: p.version,
       restoredFrom: p.restoredFrom,
@@ -839,12 +859,14 @@ export function useLiveVersions(o: {
       holdDuringSave(u, false, true);
       return;
     }
+    now.current.held = u;
     setHeld(u);
     announce(
       updateCopy(u, true, now.current.o.chromeless, now.current.o.actionLabel),
     );
   }, [
     announce,
+    clearPreload,
     consumeDeferredNewer,
     holdDuringSave,
     isInlineSaveInFlight,
@@ -856,7 +878,9 @@ export function useLiveVersions(o: {
   const view = useCallback(() => {
     const n = now.current;
     if (!n.held || n.shown === undefined || n.preload) return;
-    setPreload({ ...n.held, prev: n.shown, mode: "view" });
+    const nextPreload = { ...n.held, prev: n.shown, mode: "view" as const };
+    now.current.preload = nextPreload;
+    setPreload(nextPreload);
   }, []);
 
   /** Jump straight to `targetVersion` (or latest known) after an inline-edit conflict reload (#4143). */
@@ -886,13 +910,14 @@ export function useLiveVersions(o: {
           heldDuringSave.current = null;
         }
         setLatest((l) => Math.max(l, next));
+        now.current.held = null;
         setHeld(null);
-        setPreload(null);
+        clearPreload();
         setSwapped((s) => (s && s.version <= next ? null : s));
         setShown(next);
       }
     },
-    [cancelDeferredPromotion],
+    [cancelDeferredPromotion, clearPreload],
   );
 
   return {

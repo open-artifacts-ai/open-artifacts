@@ -191,6 +191,68 @@ describe("useLiveVersions safety & copy guards (#4863)", () => {
     });
     expect(result.current.preload).toMatchObject({ version: 4, mode: "view" });
   });
+
+  it("same-tick touched() + ready(3) keeps promoted deferred v4 instead of reverting to v3", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const frameState: FrameState = {
+      hello: true,
+      touched: false,
+      engaged: false,
+    };
+
+    const { result } = renderHook(
+      () =>
+        useLiveVersions({
+          id: LANDING.id,
+          data: { ...LANDING, currentVersion: 2 },
+          explicit: undefined,
+          chromeless: false,
+          embed: false,
+          actionLabel: "New version",
+          frame: () => frameState,
+          chromeOpen: () => false,
+        }),
+      { wrapper: makeWrapper(qc) },
+    );
+
+    await waitFor(() => expect(events.connections(LANDING.id)).toBe(1));
+
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 3 });
+    });
+    await settle(DEBOUNCE_MS + 50);
+    expect(result.current.preload?.version).toBe(3);
+
+    act(() => {
+      events.emitVersion(LANDING.id, { version: 4 });
+    });
+    await settle(DEBOUNCE_MS + 50);
+    expect(result.current.preload?.version).toBe(3);
+
+    // Both callbacks fire before React commits the state update from touched().
+    frameState.touched = true;
+    act(() => {
+      result.current.touched();
+      result.current.ready(3);
+    });
+
+    expect(result.current.shown).toBe(2);
+    expect(result.current.preload).toBeNull();
+    expect(result.current.held).toEqual({
+      version: 4,
+      restoredFrom: undefined,
+    });
+    expect(result.current.announcement).toBe(
+      "Version 4 is available. New version is in the title bar.",
+    );
+
+    act(() => {
+      result.current.view();
+    });
+    expect(result.current.preload).toMatchObject({ version: 4, mode: "view" });
+  });
 });
 
 describe("composing markers protect viewer edits from live swap (#4863)", () => {
