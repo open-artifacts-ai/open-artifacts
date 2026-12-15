@@ -92,10 +92,13 @@ for (const width of [390, 1280]) {
         await expect(invite).toHaveCSS("background-color", "rgb(35, 80, 208)");
         const copy = dialog.getByRole("button", { name: "Copy link" });
         const access = dialog.getByRole("button", { name: /Manage access/ });
-        expect((await copy.boundingBox())?.x).toBeCloseTo(
-          await access.evaluate((el) => el.getBoundingClientRect().x),
-          0,
-        );
+        // Measure in one frame, even while the dialog is sliding into view.
+        const [copyX, accessX] = await copy
+          .or(access)
+          .evaluateAll((buttons) =>
+            buttons.map((el) => el.getBoundingClientRect().x),
+          );
+        expect(copyX).toBeCloseTo(accessX, 0);
         await access.click();
         await expect(
           dialog.getByText("General access", { exact: true }),
@@ -116,14 +119,17 @@ for (const width of [390, 1280]) {
         const post = shelf.getByRole("button", { name: "Post", exact: true });
         await expect(note).toBeInViewport({ ratio: 1 });
         await expect(post).toBeInViewport({ ratio: 1 });
-        const bottom = await post.evaluate(
-          (el) => el.getBoundingClientRect().y,
+        const postY = await post.evaluate((el) => el.getBoundingClientRect().y);
+        expect(postY).toBeLessThan(
+          await shelf
+            .locator("[data-thread]")
+            .first()
+            .evaluate((el) => el.getBoundingClientRect().top),
         );
-        expect(bottom).toBeGreaterThan(740);
         await expect(shelf.locator("[data-thread]").nth(3)).toBeAttached();
         await shelf.locator("[data-thread]").last().scrollIntoViewIfNeeded();
         expect(await post.evaluate((el) => el.getBoundingClientRect().y)).toBe(
-          bottom,
+          postY,
         );
         await note.fill("Keep my draft");
         await expect(post).toBeEnabled();
