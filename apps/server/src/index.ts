@@ -44,6 +44,7 @@ import {
   mintMcpCaller,
   refuseReadOnlyMcpCall,
 } from "./mcp/server.js";
+import { handleDoMigration } from "./multitenant/do-snapshot.js";
 import { type AgentAttr, lateVersion } from "./services/agent-usage.js";
 import { analyticsOn, mcpTrackingOn } from "./services/analytics.js";
 import { busOn, hubNoticeDelivery, reportLink } from "./services/bus.js";
@@ -417,6 +418,10 @@ async function mcpWithMachineUnguarded(
 // invocation (withReadBudget).
 export default {
   fetch(req, env, ctx) {
+    if ((ctx.props as { MIGRATION?: unknown })?.MIGRATION === true)
+      return env.HOSTED === "1"
+        ? handleDoMigration(req, env)
+        : new Response("Not found", { status: 404 });
     const e = withRetries(env);
     // The platform's broker capabilities (ctx.props) for this invocation,
     // then (hosted) the billing plan, read once for every features check.

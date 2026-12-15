@@ -48,6 +48,13 @@ import {
   type OversizedDataDocSummary,
   summarizeOversizedDoc,
 } from "../mcp/size-budget.js";
+import {
+  closeMigrationSockets,
+  type DoSnapshotPayload,
+  exportSnapshot,
+  importSnapshot,
+  migrateExclusively,
+} from "../multitenant/do-snapshot.js";
 import { persistInlineEditFromRoom } from "../page-reads/index.js";
 import {
   ASKER_NOTICE_WINDOW_MS,
@@ -588,6 +595,45 @@ export class ArtifactRuntime extends DurableObject<Env> {
     // D1 reads (the indexer, the thumbnailer) retry on a storage failure
     // (db/retry.ts), one wrapper per env.
     super(ctx, withRetries(env));
+  }
+
+  async exportMigrationSnapshot() {
+    await this.delivery;
+    this.ensureSchema();
+    return exportSnapshot(this.ctx.storage, "artifact_runtime");
+  }
+
+  importMigrationSnapshot(payload: DoSnapshotPayload) {
+    return migrateExclusively(this.ctx, async () => {
+      await this.delivery;
+      this.ensureSchema();
+      const result = importSnapshot(
+        this.ctx.storage,
+        "artifact_runtime",
+        payload,
+      );
+      closeMigrationSockets(this.ctx);
+      this.rate.clear();
+      this.rateMinute = -1;
+      this.commentRate.clear();
+      this.commentMinute = -1;
+      this.indexedAt = Number.NEGATIVE_INFINITY;
+      for (const waiter of this.indexWaiters) waiter.done();
+      this.inlineEditRoomState = null;
+      this.delivery = Promise.resolve();
+      this.wordPreparing = 0;
+      const due = [
+        this.pendingIndex()?.due,
+        this.pendingThumbnail()?.due,
+        this.pendingHeldRetry()?.due,
+        this.wordRetry()?.due,
+        this.ctx.storage.kv.get<{ flushDueAt: number | null }>("ie:room")
+          ?.flushDueAt,
+      ];
+      await this.ctx.storage.deleteAlarm();
+      for (const at of due) if (at != null) await this.armAt(at);
+      return result;
+    });
   }
 
   /** The instance's data-doc limit (env PLAN, DATA_DOC_BYTES). */
@@ -2461,6 +2507,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
 
   override async webSocketClose(ws: WebSocket, code: number): Promise<void> {
     if (this.ctx.getTags(ws).includes(INLINE_EDIT_TAG)) {
+      if (!ws.deserializeAttachment()) return;
       await this.inlineEditRoom().handleClose(ws, code);
       return;
     }
@@ -2473,6 +2520,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
 
   override async webSocketError(ws: WebSocket): Promise<void> {
     if (this.ctx.getTags(ws).includes(INLINE_EDIT_TAG)) {
+      if (!ws.deserializeAttachment()) return;
       await this.inlineEditRoom().handleClose(ws, 1006);
     }
   }
