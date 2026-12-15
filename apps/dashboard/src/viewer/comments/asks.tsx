@@ -1356,7 +1356,6 @@ export function AskBlock({
     setRefocus(null);
   }, [refocus, answer.isPending, picked, undo.enabled]);
   // A later answer, even one made elsewhere, ends the old failure and the Change mode.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `picked` is the trigger.
   useEffect(() => {
     // The rollback after a failed pick (or a 409's refetch) returns to unanswered
     // or to the previously confirmed pick: keep that failure visible. A new answer ends it.
@@ -3519,23 +3518,43 @@ export function MentionMenu({
   /** #3143: composer field ref so the menu can float at ~360px wide without clipping in the narrow comments column. */
   anchorRef?: { current: HTMLElement | null };
 }) {
-  const [pos, setPos] = useState<MentionMenuPos | null>(null);
+  const [pos, setPos] = useState<MentionMenuPos | { maxHeight: number } | null>(
+    null,
+  );
   useLayoutEffect(() => {
     const el = anchorRef?.current;
     if (!el) return;
     const shelf = shelfNote ? el.closest(".shelf-write") : null;
-    const place = () => {
+    const place = (reveal = false) => {
       const r = el.getBoundingClientRect();
       if (r.width === 0 && r.height === 0) return;
       const vv = window.visualViewport;
       if (shelf) {
+        const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+        // The phone note scrolls with the threads. Attach its menu to the
+        // card so it clips at the same edge, never over the tabs or handle.
+        const box = shelf.closest<HTMLElement>(
+          "[data-sheet-height] .shelf-comments",
+        );
+        if (box) {
+          // 6px gap, 8px bottom inset, one 48px option plus padding and borders.
+          const viewport = box.getBoundingClientRect();
+          const room = viewport.bottom - r.bottom - 14;
+          if (
+            reveal &&
+            r.bottom > viewport.top &&
+            el.contains(document.activeElement)
+          )
+            box.scrollTop = Math.max(0, box.scrollTop + 56 - room);
+          setPos({ maxHeight: Math.max(56, Math.min(230, room)) });
+          return;
+        }
         // Anchor to the whole card, including the toolbar, even when a
         // short visual viewport would make the usual picker flip upward.
         const top = Math.min(
           r.bottom + 6,
           shelf.getBoundingClientRect().bottom,
         );
-        const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
         setPos({
           top,
           left: r.left,
@@ -3555,28 +3574,35 @@ export function MentionMenu({
         }),
       );
     };
-    place();
-    const offViewport = onViewport(place);
+    // Fit a row only after layout settles. Scrolling must never pull the
+    // reader back to the note.
+    const resize = () => place(true);
+    const scroll = () => place();
+    scroll();
+    const offViewport = onViewport(scroll);
     const sheet = el.closest("[data-sheet-height]");
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver === "function") {
-      ro = new ResizeObserver(place);
+      ro = new ResizeObserver(resize);
       ro.observe(el);
       if (shelf) {
         ro.observe(shelf);
         if (shelf.parentElement) ro.observe(shelf.parentElement);
+        // The filters can disappear without changing the note's size.
+        const filters = sheet?.querySelector(".filter-pills");
+        if (filters) ro.observe(filters);
       }
       if (sheet) ro.observe(sheet);
     }
-    sheet?.addEventListener("transitionend", place);
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
+    sheet?.addEventListener("transitionend", resize);
+    window.addEventListener("resize", resize);
+    window.addEventListener("scroll", scroll, true);
     return () => {
       offViewport();
       ro?.disconnect();
-      sheet?.removeEventListener("transitionend", place);
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
+      sheet?.removeEventListener("transitionend", resize);
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("scroll", scroll, true);
     };
   }, [anchorRef, shelfNote]);
   useLayoutEffect(() => {
@@ -3829,19 +3855,11 @@ export function MentionMenu({
     recentEnd + (sessionOffset < 0 ? rest.length : sessionOffset);
   const isLoading = matches.length === 0 && loading;
   const menuClassName = pos
-    ? "fixed z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
+    ? `${"left" in pos ? "fixed" : "absolute inset-x-0 top-[calc(100%+6px)]"} z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md`
     : anchorRef
       ? "fixed invisible z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
       : "rounded-md border border-border bg-background";
-  const menuStyle = pos
-    ? {
-        ...(pos.top !== undefined ? { top: pos.top } : {}),
-        ...(pos.bottom !== undefined ? { bottom: pos.bottom } : {}),
-        left: pos.left,
-        width: pos.width,
-        maxHeight: pos.maxHeight,
-      }
-    : undefined;
+  const menuStyle = pos ?? undefined;
   if (isLoading) {
     return (
       <div

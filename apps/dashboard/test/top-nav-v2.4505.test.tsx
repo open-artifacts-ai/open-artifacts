@@ -140,6 +140,92 @@ describe("TopNavV2 at 390px (#4505)", () => {
   beforeEach(() => phoneViewport());
   afterEach(() => vi.restoreAllMocks());
 
+  it("opens Comments halfway, keeps a drag separate from a tap and expands a focused draft (#4862)", async () => {
+    mockFlags(true);
+    mount(viewerPath(LANDING.id));
+    const opener = await within(await mobileBar()).findByRole("button", {
+      name: /^Comments/,
+    });
+    opener.focus();
+    fireEvent.click(opener);
+    const panel = await screen.findByRole("complementary", {
+      name: "Side panel",
+    });
+    expect(panel).toHaveAttribute("data-sheet-height", "half");
+    const handle = within(panel).getByRole("button", {
+      name: "Expand comments",
+    });
+    const drag = (distance: number) => {
+      fireEvent.pointerDown(handle, { clientY: 400, pointerId: 1 });
+      fireEvent.pointerMove(handle, { clientY: 400 + distance, pointerId: 1 });
+      fireEvent.pointerUp(handle, { clientY: 400 + distance, pointerId: 1 });
+      fireEvent.click(handle, { detail: 1 });
+    };
+    drag(-31);
+    expect(panel).toHaveAttribute("data-sheet-height", "full");
+    expect(handle).toHaveAttribute("aria-expanded", "true");
+    drag(31);
+    drag(80);
+    expect(panel).toHaveAttribute("data-sheet-height", "half");
+    fireEvent.pointerDown(handle, { clientY: 400 });
+    fireEvent.pointerMove(handle, { clientY: 240 });
+    fireEvent.pointerCancel(handle);
+    fireEvent.pointerUp(handle, { clientY: 240 });
+    expect(panel).toHaveAttribute("data-sheet-height", "half");
+    fireEvent.keyDown(handle, { key: "ArrowUp" });
+    expect(panel).toHaveAttribute("data-sheet-height", "full");
+    fireEvent.keyDown(handle, { key: "ArrowDown" });
+    expect(panel).toHaveAttribute("data-sheet-height", "half");
+    const note = within(panel).getByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.focus(note);
+    expect(panel).toHaveAttribute("data-sheet-height", "full");
+    fireEvent.change(note, { target: { value: "Keep this draft" } });
+    fireEvent.keyDown(note, { key: "Escape" });
+    expect(panel).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => expect(panel).not.toBeInTheDocument());
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("only starts the sheet on Comments and preserves it when inspecting another tab (#4862)", async () => {
+    mockFlags(true);
+    mount(viewerPath(LANDING.id));
+    fireEvent.click(
+      await within(await mobileBar()).findByRole("button", { name: /^Files/ }),
+    );
+    const panel = await screen.findByRole("complementary", {
+      name: "Side panel",
+    });
+    expect(panel).not.toHaveAttribute("data-sheet-height");
+    const comments = within(panel).getByRole("tab", { name: /Comments/ });
+    fireEvent.mouseDown(comments, { button: 0 });
+    const handle = await within(panel).findByRole("button", {
+      name: "Expand comments",
+    });
+    fireEvent.click(handle);
+    const note = within(panel).getByRole("textbox", {
+      name: "Comment on the whole page",
+    });
+    fireEvent.change(note, { target: { value: "Keep this draft" } });
+    fireEvent.mouseDown(within(panel).getByRole("tab", { name: "Info" }), {
+      button: 0,
+    });
+    await waitFor(() =>
+      expect(comments).toHaveAttribute("aria-selected", "false"),
+    );
+    expect(note).not.toBeVisible();
+    expect(panel).toHaveAttribute("data-sheet-height", "full");
+    fireEvent.mouseDown(comments, { button: 0 });
+    await waitFor(() => expect(note).toBeVisible());
+    expect(note).toHaveValue("Keep this draft");
+    const backdrop = document.querySelector("[data-sheet-backdrop]");
+    expect(backdrop).not.toBeNull();
+    fireEvent.click(backdrop as Element);
+    await waitFor(() => expect(panel).not.toBeInTheDocument());
+  });
+
   it("0 asks: Comments is a direct button, no ask pill", async () => {
     mockFlags(false);
     mount(viewerPath(LANDING.id));

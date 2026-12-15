@@ -1,7 +1,13 @@
 import type { CommentThread } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { MessageSquare, X } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { TXT } from "../ui";
 import { ActionRowOutlet, ActionRowProvider } from "./actionRow";
 import { CommentsBody } from "./CommentsBody";
@@ -122,6 +128,126 @@ export function CommentsColumn({
   );
 }
 
+export function SheetBackdrop({
+  onClose,
+  flat = false,
+}: {
+  onClose: () => void;
+  flat?: boolean;
+}) {
+  // #3053: Esc closes the sheet from anywhere but a field or a modal above it,
+  // not only while focus is inside the sheet's own section. A reader whose
+  // focus sat on the page (or the frame had it last) pressed Esc and kept the
+  // sheet, and the dimmed backdrop behind it, up.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
+      const t = e.target;
+      if (
+        t instanceof HTMLElement &&
+        (t.isContentEditable || t.closest(MODAL_OR_FIELD) !== null)
+      )
+        return;
+      onClose();
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, [onClose]);
+  return (
+    <div
+      data-sheet-backdrop=""
+      aria-hidden="true"
+      className={`fixed inset-0 bg-black/40 min-[601px]:hidden ${flat ? "z-[25]" : "z-20"}`}
+      // Keep the field's focus through the press: a blur lowers the
+      // keyboard, the sheet drops with it, and the tap's click is lost.
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onClose}
+    />
+  );
+}
+
+function clearDrag(sheet?: HTMLElement | null) {
+  sheet?.style.removeProperty("--oa-sheet-drag");
+  sheet?.removeAttribute("data-dragging");
+}
+
+/** Both phone sheets use the same snap distance. The flat shelf also follows the pointer. */
+export function SheetHandle({
+  full,
+  setFull,
+  preview,
+}: {
+  full: boolean;
+  setFull: (full: boolean) => void;
+  preview?: RefObject<HTMLElement | null>;
+}) {
+  const drag = useRef<{ id: number; y: number; height: number } | null>(null);
+  const dragged = useRef(false);
+  useEffect(() => {
+    // Rotation can unmount the handle mid-drag while the panel stays mounted.
+    const sheet = preview?.current;
+    return () => clearDrag(sheet);
+  }, [preview]);
+  const finish = (id: number) => {
+    const start = drag.current;
+    if (start?.id !== id) return;
+    drag.current = null;
+    clearDrag(preview?.current);
+    return start;
+  };
+  return (
+    <button
+      type="button"
+      data-sheet-handle=""
+      aria-label={full ? "Shrink comments" : "Expand comments"}
+      aria-expanded={full}
+      className="flex w-full flex-none cursor-grab touch-none items-center justify-center border-0 bg-transparent py-2 min-[601px]:hidden"
+      onClick={() => {
+        if (dragged.current) dragged.current = false;
+        else setFull(!full);
+      }}
+      onKeyDown={(e) => {
+        dragged.current = false;
+        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+          e.preventDefault();
+          setFull(e.key === "ArrowUp");
+        }
+      }}
+      onPointerDown={(e) => {
+        if (e.button !== 0 || drag.current) return;
+        drag.current = {
+          id: e.pointerId,
+          y: e.clientY,
+          height: preview?.current?.getBoundingClientRect().height ?? 0,
+        };
+        dragged.current = false;
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        const start = drag.current;
+        const sheet = preview?.current;
+        if (!sheet || start?.id !== e.pointerId) return;
+        sheet.dataset.dragging = "";
+        sheet.style.setProperty(
+          "--oa-sheet-drag",
+          `${start.height + start.y - e.clientY}px`,
+        );
+      }}
+      onPointerCancel={(e) => finish(e.pointerId)}
+      onLostPointerCapture={(e) => finish(e.pointerId)}
+      onPointerUp={(e) => {
+        const start = finish(e.pointerId);
+        if (!start) return;
+        const dy = e.clientY - start.y;
+        dragged.current = Math.abs(dy) > 30;
+        if (dragged.current) setFull(dy < 0);
+      }}
+    >
+      <span className="h-1 w-10 rounded-full bg-border" />
+    </button>
+  );
+}
+
 /** Full screen: an overlay at the right; phones: a bottom sheet. */
 export function CommentsDialog({
   textFormat,
@@ -155,26 +281,6 @@ export function CommentsDialog({
   // overlay keeps it in the card, like the column and the panel.
   const onPhone = useSyncExternalStore(phone.subscribe, phone.get, () => false);
   const floating = onPhone && height === "pin";
-  const drag = useRef<number | null>(null);
-  // #3053: Esc closes the sheet from anywhere but a field or a modal above it,
-  // not only while focus is inside the sheet's own section. A reader whose
-  // focus sat on the page (or the frame had it last) pressed Esc and kept the
-  // sheet, and the dimmed backdrop behind it, up.
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
-      const t = e.target;
-      if (
-        t instanceof HTMLElement &&
-        (t.isContentEditable || t.closest(MODAL_OR_FIELD) !== null)
-      )
-        return;
-      onClose();
-    };
-    document.addEventListener("keydown", key);
-    return () => document.removeEventListener("keydown", key);
-  }, [onClose]);
-  const dragged = useRef(false);
   const [opener] = useState(
     () => returnFocusTo ?? (document.activeElement as HTMLElement | null),
   );
@@ -188,15 +294,7 @@ export function CommentsDialog({
   }, [opener]);
   return (
     <>
-      <div
-        data-sheet-backdrop=""
-        aria-hidden="true"
-        className="fixed inset-0 z-20 bg-black/40 min-[601px]:hidden"
-        // Keep the field's focus through the press: a blur lowers the
-        // keyboard, the sheet drops with it, and the tap's click is lost.
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={onClose}
-      />
+      <SheetBackdrop onClose={onClose} />
       <section
         ref={ref}
         tabIndex={-1}
@@ -217,36 +315,7 @@ export function CommentsDialog({
           }
         }}
       >
-        <button
-          type="button"
-          data-sheet-handle=""
-          aria-label={full ? "Shrink comments" : "Expand comments"}
-          className="flex w-full flex-none cursor-grab touch-none items-center justify-center border-0 bg-transparent py-2 min-[601px]:hidden"
-          onClick={() => {
-            if (dragged.current) dragged.current = false;
-            else setFull((f) => !f);
-          }}
-          onPointerDown={(e) => {
-            drag.current = e.clientY;
-            dragged.current = false;
-            e.currentTarget.setPointerCapture?.(e.pointerId);
-          }}
-          onPointerCancel={() => {
-            drag.current = null;
-            dragged.current = false;
-          }}
-          onPointerUp={(e) => {
-            const from = drag.current;
-            drag.current = null;
-            if (from == null) return;
-            const dy = e.clientY - from;
-            dragged.current = Math.abs(dy) > 30;
-            if (dy < -30) setFull(true);
-            else if (dy > 30) setFull(false);
-          }}
-        >
-          <span className="h-1 w-10 rounded-full bg-border" />
-        </button>
+        <SheetHandle full={full} setFull={setFull} />
         {/* #2179: the header sits above the sheet's scroller, so it never
             scrolls away. */}
         <div

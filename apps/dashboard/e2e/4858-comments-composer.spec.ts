@@ -61,6 +61,10 @@ for (const width of [1280, 390]) {
         name: "Mention a person or agent",
       });
       const post = page.getByRole("button", { name: "Post", exact: true });
+      const sheet = page.locator("[data-flat-shelf][data-sheet-height]");
+      if (phone)
+        await expect(sheet).toHaveAttribute("data-sheet-height", "half");
+      else await expect(page.locator("[data-sheet-handle]")).toHaveCount(0);
       await expect(note).toHaveCSS("height", "84px");
       await expect(note).toHaveCSS("font-size", phone ? "16px" : "14px");
       await expect(post).toBeDisabled();
@@ -75,6 +79,8 @@ for (const width of [1280, 390]) {
         await filters.evaluate((el) => el.getBoundingClientRect().bottom),
       );
       await note.focus();
+      if (phone)
+        await expect(sheet).toHaveAttribute("data-sheet-height", "full");
       await note.blur();
       await expect(note).toHaveCSS("height", "84px");
       await note.fill("a line\n".repeat(12));
@@ -98,9 +104,19 @@ for (const width of [1280, 390]) {
         ? ([
             [460, 0],
             [360, 120],
+            [300, 160],
           ] as const)
         : ([[844, 0]] as const)) {
-        if (phone) await keyboard(page, height, top);
+        if (phone) {
+          await keyboard(page, height, top);
+          await expect(sheet).toHaveCSS("height", `${height - 16}px`);
+          await expect
+            .poll(() => sheet.evaluate((el) => el.getBoundingClientRect().top))
+            .toBe(top + 16);
+          await expect(sheet.getByRole("tablist")).toHaveCount(
+            height < 320 ? 0 : 1,
+          );
+        }
         await checkFit(page, top, top + height);
         await expect
           .poll(() => menu.evaluate((el) => el.getBoundingClientRect().top))
@@ -132,7 +148,11 @@ for (const width of [1280, 390]) {
       else await note.press("Enter");
       await expect(menu).toBeHidden();
       await expect(note).toHaveValue(/^Can you check this, @.+ $/);
-      if (phone) await keyboard(page, 844, 0);
+      if (phone) {
+        await keyboard(page, 844, 0);
+        await expect(sheet).toHaveAttribute("data-sheet-height", "full");
+        await expect(sheet.getByRole("tablist")).toBeVisible();
+      }
       await note.fill("Keep the draft");
       await filters.getByRole("button", { name: /^Resolved/ }).click();
       await page.getByRole("button", { name: "Close panel" }).click();
@@ -198,6 +218,24 @@ for (const width of [1280, 390]) {
       await retry.click();
       const picture = field.locator('[data-attached-picture="done"]');
       await expect(picture).toBeVisible();
+      if (phone) {
+        await note.fill(`${text} @`);
+        const first = field.getByRole("option").first();
+        await expect(first).toBeVisible();
+        for (const height of [360, 320, 300]) {
+          await keyboard(page, height, 120);
+          await expect(first).toBeInViewport({ ratio: 1 });
+          await expect
+            .poll(() =>
+              first.evaluate((el) => el.getBoundingClientRect().bottom),
+            )
+            .toBeLessThanOrEqual(120 + height);
+        }
+        await keyboard(page, 460, 0);
+        await checkFit(page, 0, 460);
+        await note.press("Escape");
+        await note.fill(text);
+      }
       await field.getByRole("button", { name: "Post", exact: true }).click();
       await expect(field.getByRole("alert")).toHaveText(
         "Couldn’t post. Your draft is still here.",
