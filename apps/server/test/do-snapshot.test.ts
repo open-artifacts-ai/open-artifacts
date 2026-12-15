@@ -343,3 +343,10 @@ it("preserves int64 extremes and blobs over JSON", async () => {
     await stub.exportMigrationSnapshot(),
   );
 });
+
+it("rejects dot-segment DO names in the internal migration endpoint", async () => {
+  for (const seg of ["%2e", "%2e%2e"]) {
+    const res = await request(`migration.internal/do/artifact_runtime/${seg}`);
+    expect(res.status).toBe(404);
+  }
+});

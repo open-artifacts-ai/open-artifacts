@@ -213,7 +213,7 @@ export async function handleDoMigration(
   } catch {
     return missing();
   }
-  if (!name) return missing();
+  if (!name || name === "." || name === "..") return missing();
   let data: DoSnapshotPayload | undefined;
   if (req.method === "PUT") {
     try {
