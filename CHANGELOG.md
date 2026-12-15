@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.507.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.507.1...v0.507.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **viewer:** restore safe auto-reload on new versions in top_nav_v2 ([#4864](https://github.com/open-artifacts-ai/open-artifacts/issues/4864)) ([6b2c5e8](https://github.com/open-artifacts-ai/open-artifacts/commit/6b2c5e87dce342c7fe752a4140b480a076cddd39))
+
 ## [0.507.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.507.0...v0.507.1) (2026-12-15)
 
 
