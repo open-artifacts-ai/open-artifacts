@@ -101,9 +101,11 @@ const RPC_ALLOWLIST = [
   "dismissClearedRole",
   "expireLinkProposalsOf",
   "expireRoleProposalsOf",
+  "exportMigrationSnapshot",
   // #3132: the holder hands its role on (only from MCP bus_role_propose by the linked holder).
   "handOverRole",
   "identityOf",
+  "importMigrationSnapshot",
   // #2552: a fieldless frame to one machine of the member; the named version changed.
   "installNow",
   "linkReport",

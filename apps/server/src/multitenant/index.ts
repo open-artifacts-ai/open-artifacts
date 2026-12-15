@@ -4,6 +4,7 @@ import { type SharedEnv, type TenantConfig, withTenantEnv } from "./env.js";
 import { validInstall } from "./namespace.js";
 
 export { WorkspaceDbDO } from "./database.js";
+export { type DoSnapshotPayload, handleDoMigration } from "./do-snapshot.js";
 
 // Only this entry is bound in a shared deployment. Dispatch passes TENANT
 // beside its invocation-only broker, billing and login gates, never in HTTP.

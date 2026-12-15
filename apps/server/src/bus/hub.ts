@@ -91,6 +91,13 @@ import {
 } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import {
+  closeMigrationSockets,
+  type DoSnapshotPayload,
+  exportSnapshot,
+  importSnapshot,
+  migrateExclusively,
+} from "../multitenant/do-snapshot.js";
 import { runtimeStub } from "../runtime/do.js";
 import { INDEX_REPORT_MS, socketIndexStub } from "../runtime/presence.js";
 import {
@@ -4845,6 +4852,63 @@ export class BusHub extends DurableObject<Env> {
     });
   }
 
+  #persistHeld(id: string, h: Held) {
+    const sql = this.ctx.storage.sql;
+    storeBody(sql, id, h.toAgent, h.body, h.createdAt, h.expiresAt);
+    sql.exec("update receipts set held_at = null where id = ?", id);
+    this.#release(id);
+  }
+
+  #resetHubState() {
+    this.#held.clear();
+    this.#heldBytes = 0;
+    this.#armWant = null;
+    this.#replayQueue.clear();
+    this.#machineBudgets.clear();
+    this.#sendKeys = null;
+    this.#nativeWaitMiss.clear();
+    this.#wakeAllNativeWaiters();
+    this.#proofWaitMiss.clear();
+    this.#wakeAllProofWaiters();
+    this.#hubBytes = null;
+    this.#away = undefined;
+    this.#awayAt = this.#indexedAt = this.#runVersionAt = -Infinity;
+    this.#updState = { named: null, paused: false };
+    this.#namedKnown = false;
+    this.#rateClosed = new WeakSet();
+    this.#noticeFlush = new WeakMap();
+    this.#codexStarts = [];
+    this.#codexAdmitted.clear();
+    this.#codexFlight.clear();
+    this.#codexItems.clear();
+    this.#codexMiss.clear();
+  }
+
+  async exportMigrationSnapshot() {
+    await this.#rekeyed;
+    // Unacked inline deliveries would otherwise expire as lost bodies on
+    // the new hub. Persist them just as the ack-timeout alarm does.
+    for (const [id, held] of this.#held) this.#persistHeld(id, held);
+    return exportSnapshot(this.ctx.storage, "bus_hub");
+  }
+
+  importMigrationSnapshot(payload: DoSnapshotPayload) {
+    return migrateExclusively(this.ctx, async () => {
+      await this.#rekeyed;
+      const result = importSnapshot(this.ctx.storage, "bus_hub", payload);
+      for (const ws of this.ctx.getWebSockets()) {
+        this.#closeCodexSocket(ws);
+      }
+      closeMigrationSockets(this.ctx);
+      this.#resetHubState();
+      await this.ctx.storage.deleteAlarm();
+      // As on eviction, live means an open session. Only an open socket
+      // means connected. Start offline clocks and rearm pending work.
+      await this.#armOnWake();
+      return result;
+    });
+  }
+
   #now(): number {
     return this.#clock ?? Date.now();
   }
@@ -7821,19 +7885,10 @@ export class BusHub extends DurableObject<Env> {
     await this.ctx.storage.deleteAll();
     if (workspace !== undefined)
       this.ctx.storage.kv.put(WORKSPACE_NAME_KEY, workspace);
-    this.#held.clear();
-    this.#heldBytes = 0;
-    this.#armWant = null;
-    this.#replayQueue.clear();
-    this.#machineBudgets.clear();
-    this.#sendKeys = null;
     // The instance stays usable (empty), as on a first wake.
     this.ctx.storage.sql.exec(HUB_SCHEMA);
     migrateHub(this.ctx.storage.sql);
-    this.#nativeWaitMiss.clear();
-    this.#wakeAllNativeWaiters();
-    this.#proofWaitMiss.clear();
-    this.#wakeAllProofWaiters();
+    this.#resetHubState();
     logEvent("wiped");
     if (closed > 0) await this.#goneFromIndex();
   }
@@ -12576,9 +12631,7 @@ export class BusHub extends DurableObject<Env> {
         more = true;
         break;
       }
-      storeBody(sql, id, h.toAgent, h.body, h.createdAt, h.expiresAt);
-      sql.exec("update receipts set held_at = null where id = ?", id);
-      this.#release(id);
+      this.#persistHeld(id, h);
     }
 
     // 2. Lost bodies: held_at set, no mail row and not in memory means the

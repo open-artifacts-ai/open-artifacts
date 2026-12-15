@@ -1,7 +1,8 @@
 // Logical, same-schema snapshots for provisioning. Identifiers and trigger SQL
 // always come from the destination schema. The caller only supplies row data.
 const quote = (id: string) => `"${id.replaceAll('"', '""')}"`;
-function layout(sql: SqlStorage) {
+type ColumnOrder = "cid" | "name";
+function layout(sql: SqlStorage, columnOrder: ColumnOrder) {
   return sql
     .exec<{ name: string; wr: number }>(`select name,wr from pragma_table_list
     where schema='main' and type in ('table','virtual')
@@ -16,6 +17,9 @@ function layout(sql: SqlStorage) {
         )
         .toArray();
       const names = columns.map((c) => c.name);
+      // ALTER TABLE appends columns. An upgraded object can have the same
+      // logical schema as a fresh one in a different physical order.
+      if (columnOrder === "name") names.sort();
       if (!wr) names.unshift("_rowid_");
       const order = wr
         ? columns
@@ -35,10 +39,15 @@ function projection(column: string) {
   const c = quote(column);
   return `CASE WHEN typeof(${c})='integer' AND ${c} NOT BETWEEN -9007199254740991 AND 9007199254740991 THEN CAST(${c} AS TEXT) ELSE ${c} END, typeof(${c})`;
 }
+function checkFinite(value: Cell) {
+  if (typeof value === "number" && !Number.isFinite(value))
+    throw new Error("Non-finite snapshot REAL");
+}
 function decode(values: SqlStorageValue[]) {
   const row: Cell[] = [];
   for (let i = 0; i < values.length; i += 2) {
     const value = values[i];
+    checkFinite(value);
     row.push(
       values[i + 1] === "integer" && typeof value === "string"
         ? { integer: value }
@@ -53,8 +62,11 @@ export type Snapshot = {
   rows: Cell[][];
 }[];
 
-export function snapshot(sql: SqlStorage): Snapshot {
-  return layout(sql).map(({ name, columns, order }) => {
+export function snapshot(
+  sql: SqlStorage,
+  columnOrder: ColumnOrder = "cid",
+): Snapshot {
+  return layout(sql, columnOrder).map(({ name, columns, order }) => {
     const rows = Array.from(
       sql
         .exec(
@@ -67,8 +79,12 @@ export function snapshot(sql: SqlStorage): Snapshot {
   });
 }
 
-export function restore(sql: SqlStorage, data: Snapshot) {
-  const tables = layout(sql);
+export function restore(
+  sql: SqlStorage,
+  data: Snapshot,
+  columnOrder: ColumnOrder = "cid",
+) {
+  const tables = layout(sql, columnOrder);
   if (data.length !== tables.length)
     throw new Error("Snapshot schema mismatch");
   const triggers = sql
@@ -109,6 +125,7 @@ export function restore(sql: SqlStorage, data: Snapshot) {
           values.push(cell.integer);
           return "cast(? as integer)";
         }
+        checkFinite(cell);
         values.push(cell);
         return "?";
       });

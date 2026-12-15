@@ -16,7 +16,10 @@ import { runtimeFlags } from "../../src/flags/index.js";
 import { oauthEnv } from "../../src/mcp/oauth-store.js";
 import { migrate } from "../../src/multitenant/database.js";
 import { type SharedEnv, withTenantEnv } from "../../src/multitenant/env.js";
-import shared from "../../src/multitenant/index.js";
+import shared, {
+  type DoSnapshotPayload,
+  handleDoMigration,
+} from "../../src/multitenant/index.js";
 import migrations from "../../src/multitenant/migrations.gen.json";
 import {
   getCachedAskSlots,
@@ -569,4 +572,48 @@ it("omits unset optional variables and compares hosts like the router", () => {
       withTenantEnv(base, { ...A, vars: { ...vars, CONTENT_HOST } }),
     ).toThrow("Invalid workspace configuration");
   }
+});
+
+it("scopes migration reads and writes to the selected workspace, including after eviction", async () => {
+  const a = make(A),
+    b = make(B);
+  const target = (e: typeof a) => e.ARTIFACT_RUNTIME.getByName("same:name");
+  await a.ARTIFACT_RUNTIME.getByName("source").set(
+    "items",
+    "k",
+    { tenant: "A" },
+    "u:u",
+  );
+  await b.ARTIFACT_RUNTIME.getByName("source").set(
+    "items",
+    "k",
+    { tenant: "B" },
+    "u:u",
+  );
+  await target(b).set("items", "k", { tenant: "B" }, "u:u");
+  const before = await target(b).exportMigrationSnapshot();
+  const url = "https://migration.internal/do/artifact_runtime/";
+  const res = await handleDoMigration(new Request(`${url}source`), a);
+  const data = await res.json<DoSnapshotPayload>();
+  expect(data).toEqual(
+    await a.ARTIFACT_RUNTIME.getByName("source").exportMigrationSnapshot(),
+  );
+  const put = await handleDoMigration(
+    new Request(`${url}same%3Aname`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+    a,
+  );
+  expect(await put.json()).toEqual({ sha256: data.sha256 });
+  await evictDurableObject(target(a));
+  expect(await target(a).get("items", "k")).toMatchObject({
+    data: { tenant: "A" },
+  });
+  expect(await target(b).exportMigrationSnapshot()).toEqual(before);
+  await runInDurableObject(target(a), (_, ctx) => {
+    expect(ctx.storage.kv.get("workspace:name")).toBe(
+      `${A.installId}:same:name`,
+    );
+  });
 });
