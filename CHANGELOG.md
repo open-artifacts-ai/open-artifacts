@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.507.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.507.0...v0.507.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **viewer:** keep a full-size Comments composer above the thread list ([#4859](https://github.com/open-artifacts-ai/open-artifacts/issues/4859)) ([68adfe4](https://github.com/open-artifacts-ai/open-artifacts/commit/68adfe48299ba2bdd1d46e985fa4d526ac4de897))
+
 ## [0.507.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.506.0...v0.507.0) (2026-12-14)
 
 
