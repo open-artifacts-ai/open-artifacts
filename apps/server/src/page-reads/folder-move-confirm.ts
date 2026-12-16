@@ -67,8 +67,6 @@ export type FolderMoveConfirmRow = {
   expiresAt: number;
 };
 
-const META_PRINCIPAL = "__meta";
-
 /**
  * Resolves the human-readable people (email, display name, role) who newly
  * gain, shift, or lose live access under a stored `confirm_effects` preview
@@ -81,18 +79,25 @@ export async function resolveConfirmTokenPeople(
   const parsed = await parseConfirmTokenId(env, confirmToken);
   if (!parsed) return { gained: [], roleChanges: [], lost: [] };
 
+  // Group before expanding classes. The token primary key guarantees a single
+  // row per principal, kind and resource, so these counts are disjoint per
+  // person. No list of pages (or repeated capability vector) leaves D1.
   // page-read-ok: already authorized by Step 1 preview computation for this mover
   const { results } = await env.DB.prepare(
-    `select principal, resource_kind, resource_id, before, after
-     from confirm_effects
-     where token_id = ? and principal <> ? and resource_kind in ('artifact', 'folder')`,
+    `with counts as materialized (
+       select principal, resource_kind, before, after, count(*) as n
+       from confirm_effects where token_id = ?1 and resource_kind in ('artifact', 'folder')
+       group by principal, resource_kind, before, after
+     )
+     select coalesce(m.user_id, c.principal) as principal, c.resource_kind, c.before, c.after, c.n
+     from counts c left join confirm_effect_members m on m.token_id = ?1 and m.class_key = c.principal`,
   )
-    .bind(parsed.tokenId, META_PRINCIPAL)
-    .all<EffectRow>();
+    .bind(parsed.tokenId)
+    .all<Omit<EffectRow, "resource_id"> & { n: number }>();
 
   const gainByPrincipal = new Map<
     string,
-    { role: ShareRole; pages: Set<string>; folders: Set<string> }
+    { role: ShareRole; pages: number; folders: number }
   >();
   const shiftByKey = new Map<
     string,
@@ -100,14 +105,11 @@ export async function resolveConfirmTokenPeople(
       principal: string;
       from: ShareRole;
       to: ShareRole;
-      pages: Set<string>;
-      folders: Set<string>;
+      pages: number;
+      folders: number;
     }
   >();
-  const lossByPrincipal = new Map<
-    string,
-    { pages: Set<string>; folders: Set<string> }
-  >();
+  const lossByPrincipal = new Map<string, { pages: number; folders: number }>();
 
   const principals = new Set<string>();
 
@@ -126,22 +128,22 @@ export async function resolveConfirmTokenPeople(
       principals.add(row.principal);
       let entry = gainByPrincipal.get(row.principal);
       if (!entry) {
-        entry = { role: aWord, pages: new Set(), folders: new Set() };
+        entry = { role: aWord, pages: 0, folders: 0 };
         gainByPrincipal.set(row.principal, entry);
       } else if (ROLE_RANK[aWord] > ROLE_RANK[entry.role]) {
         entry.role = aWord;
       }
-      if (row.resource_kind === "artifact") entry.pages.add(row.resource_id);
-      else entry.folders.add(row.resource_id);
+      if (row.resource_kind === "artifact") entry.pages += row.n;
+      else entry.folders += row.n;
     } else if (bWord !== null && aWord === null) {
       principals.add(row.principal);
       let entry = lossByPrincipal.get(row.principal);
       if (!entry) {
-        entry = { pages: new Set(), folders: new Set() };
+        entry = { pages: 0, folders: 0 };
         lossByPrincipal.set(row.principal, entry);
       }
-      if (row.resource_kind === "artifact") entry.pages.add(row.resource_id);
-      else entry.folders.add(row.resource_id);
+      if (row.resource_kind === "artifact") entry.pages += row.n;
+      else entry.folders += row.n;
     } else if (bWord !== null && aWord !== null && bWord !== aWord) {
       principals.add(row.principal);
       const key = `${row.principal}\n${bWord}\n${aWord}`;
@@ -151,13 +153,13 @@ export async function resolveConfirmTokenPeople(
           principal: row.principal,
           from: bWord,
           to: aWord,
-          pages: new Set(),
-          folders: new Set(),
+          pages: 0,
+          folders: 0,
         };
         shiftByKey.set(key, entry);
       }
-      if (row.resource_kind === "artifact") entry.pages.add(row.resource_id);
-      else entry.folders.add(row.resource_id);
+      if (row.resource_kind === "artifact") entry.pages += row.n;
+      else entry.folders += row.n;
     }
   }
 
@@ -167,13 +169,12 @@ export async function resolveConfirmTokenPeople(
   }
 
   const usersById = new Map<string, { email: string; name: string | null }>();
-  for (let i = 0; i < userIds.length; i += 50) {
-    const chunk = userIds.slice(i, i + 50);
+  if (userIds.length) {
     const { results: rows } = await env.DB.prepare(
       `select id, email, name, display_name as displayName
-       from users where id in (${chunk.map(() => "?").join(",")})`,
+       from users where id in (select value from json_each(?))`,
     )
-      .bind(...chunk)
+      .bind(JSON.stringify(userIds))
       .all<{
         id: string;
         email: string;
@@ -211,8 +212,8 @@ export async function resolveConfirmTokenPeople(
     .map(([principal, info]) => ({
       ...identityOf(principal),
       role: info.role,
-      pages: info.pages.size,
-      folders: info.folders.size,
+      pages: info.pages,
+      folders: info.folders,
     }))
     .sort(
       (a, b) =>
@@ -224,8 +225,8 @@ export async function resolveConfirmTokenPeople(
       ...identityOf(info.principal),
       from: info.from,
       to: info.to,
-      pages: info.pages.size,
-      folders: info.folders.size,
+      pages: info.pages,
+      folders: info.folders,
     }))
     .sort((a, b) => {
       const aWiden = ROLE_RANK[a.to] > ROLE_RANK[a.from] ? 0 : 1;
@@ -236,8 +237,8 @@ export async function resolveConfirmTokenPeople(
   const lost: AccessChangePersonLoss[] = [...lossByPrincipal.entries()]
     .map(([principal, info]) => ({
       ...identityOf(principal),
-      pages: info.pages.size,
-      folders: info.folders.size,
+      pages: info.pages,
+      folders: info.folders,
     }))
     .sort((a, b) => a.email.localeCompare(b.email));
 

@@ -477,6 +477,10 @@ export const artifacts = sqliteTable(
       "artifacts_allow_anon_check",
       sql`${t.allowAnonymousWrites} in (0, 1)`,
     ),
+    // #3827 traverses live and trashed pages together in id order.
+    index("artifacts_folder_range")
+      .on(t.spaceId, t.folderId, t.id)
+      .where(sql`${t.folderId} is not null`),
     // #1499: a folder's live pages, and the rows a folder trash took.
     index("artifacts_folder_live")
       .on(t.folderId, t.spaceId)
@@ -2190,6 +2194,7 @@ export const confirmEffects = sqliteTable(
       columns: [t.tokenId, t.principal, t.resourceKind, t.resourceId],
     }),
     index("confirm_effects_created").on(t.createdAt),
+    index("confirm_effects_range").on(t.tokenId, t.resourceKind, t.resourceId),
     check(
       "confirm_effects_kind_check",
       inList("resource_kind", ["artifact", "folder", "account", "delivery"]),

@@ -12,7 +12,7 @@ it("adds nullable system answer reservations without rewriting Phase 1 cards or 
   const db = new DatabaseSync(":memory:");
   try {
     const dir = join(__dirname, "../../migrations");
-    const next = "0113_system_ask_reservations.sql";
+    const next = "0114_system_ask_reservations.sql";
     const apply = (name: string) =>
       applyMigration(db, name, readFileSync(join(dir, name), "utf8"));
     db.exec(D1_MIGRATIONS);
