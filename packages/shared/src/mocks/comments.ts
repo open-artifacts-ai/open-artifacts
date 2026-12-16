@@ -13,6 +13,7 @@ import {
   type Comment,
   type CommentAuthor,
   type CommentThread,
+  deletedComment,
   isImmediateAsk,
   ReplyBodySchema,
   type ThreadAgent,
@@ -2750,16 +2751,22 @@ export function createCommentMock({
       const c = t?.comments.find((x) => x.id === params.cid);
       if (!t || !c) return err("not_found", "Not found");
       if (!c.can.delete) return err("forbidden", "Not yours to delete");
+      if (c.author.me && (c.ask?.answer || c.ask?.picks?.length))
+        return err(
+          "already_answered",
+          "A card with recorded picks can't be deleted.",
+        );
       if (
-        guestShare === "commenter" &&
-        t.comments[0] === c &&
-        t.comments.length > 1
-      ) {
-        c.body = "Comment deleted";
-        c.can = { edit: false, delete: false };
-        c.editedAt = null;
-        delete c.pictures;
-      } else if (t.comments[0] === c) l.splice(l.indexOf(t), 1);
+        c.author.me &&
+        (c.ask?.replaces || c.ask?.replacedBy || c.ask?.withdrawn?.replacedBy)
+      )
+        return err(
+          "already_replaced",
+          "A card linked to a replacement can't be deleted.",
+        );
+      if (c.author.me && t.comments[0] === c && t.comments.length > 1)
+        t.comments[0] = deletedComment(c);
+      else if (t.comments[0] === c) l.splice(l.indexOf(t), 1);
       else t.comments.splice(t.comments.indexOf(c), 1);
       emit(String(params.id), open(String(params.id)));
       return new HttpResponse(null, { status: 204 });

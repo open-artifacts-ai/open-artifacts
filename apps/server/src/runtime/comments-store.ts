@@ -1927,6 +1927,26 @@ export function withdrawTargets(
   for (const id of askers) refundAskerIfAllGone(sql, id);
 }
 
+/** A legacy answer can predate pick rows. Even retracted picks are part of the record. */
+export function hasAskPicks(ask: StoredAsk | undefined): boolean {
+  return !!ask?.answer || !!ask?.history?.length;
+}
+
+/** Self-deletion must not erase a pick or make a superseded card answerable again. */
+export function askDeleteError(ask: StoredAsk | undefined) {
+  if (hasAskPicks(ask))
+    return {
+      code: "already_answered",
+      message: "A card with recorded picks can't be deleted.",
+    } as const;
+  if (ask?.replaces || ask?.replacedBy || ask?.withdrawn?.replacedBy)
+    return {
+      code: "already_replaced",
+      message: "A card linked to a replacement can't be deleted.",
+    } as const;
+  return null;
+}
+
 /** Drops the ask and targets of comments (`commentId`, or every comment of `threadId`). */
 export function deleteExtras(
   sql: SqlStorage,

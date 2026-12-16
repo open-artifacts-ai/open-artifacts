@@ -66,6 +66,7 @@ import {
   storeCall,
 } from "../page-reads/index.js";
 import {
+  askDeleteError,
   askMembers,
   bodyOk,
   type HeldAgent,
@@ -1776,7 +1777,9 @@ const commentOfRaw = (
             author.me &&
             (!(viewer.userId && viewer.guest) ||
               Date.now() < Date.parse(c.createdAt) + GUEST_EDIT_MS),
-          delete: (!c.deleted && author.me) || viewer.moderator === true,
+          delete: author.me
+            ? !c.deleted && !askDeleteError(c.ask)
+            : viewer.moderator === true,
         },
     ...(c.ask
       ? {
@@ -5555,7 +5558,7 @@ export async function editComment(
 /**
  * Deletes a comment. `who` is the caller as an author (null: a guest with no
  * id); `moderator`: the caller's level may delete anyone's (editor and up).
- * A shared guest leaves the root as a placeholder when it has replies.
+ * The author's own root stays as a placeholder when it has replies.
  */
 export async function deleteComment(
   env: Env,
@@ -5574,13 +5577,14 @@ export async function deleteComment(
       commentId,
       by: a ? { kind: a.kind, ref: a.ref } : null,
       moderator,
+      // Older runtimes still need this to preserve shared guests' replies.
       guestShare,
       ...(who ? { rate: rateKeyOf(who) } : {}),
     }),
   );
   await indexDeleted(env, artifactId, threadId, commentId, r?.root === true);
   invalidateAskSlotsCache(artifactId, env);
-  // #2508: the comment's pictures go with it (the whole thread's with a root).
+  // #2508: only a whole-thread deletion removes the replies' pictures.
   await deleteCommentPictures(env, threadId, commentId, r?.root === true).catch(
     (e) => logWarn("comment_pictures_delete_failed", e, { artifactId }),
   );

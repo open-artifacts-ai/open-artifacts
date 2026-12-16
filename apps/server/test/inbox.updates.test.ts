@@ -1125,7 +1125,22 @@ describe("inbox items follow their comment, and the read routes are for a person
     expect((await rowsFor(id, owner)).map((x) => x.excerpt)).toEqual(["root"]);
   });
 
-  it("a deleted thread takes every item of the thread", async () => {
+  it("deleting one's own root removes its inbox items but keeps reply items", async () => {
+    const id = await mkArtifact();
+    const t = await thread(id, me, "root");
+    const r = await reply(id, t.id, other, "second");
+    const cid = t.comments[0].id;
+    expect((await rowsFor(id, owner)).map((item) => item.c)).toContain(cid);
+    await deleteComment(E, id, t.id, cid, who(me), false);
+    expect((await rowsFor(id, owner)).map((item) => item.c)).not.toContain(cid);
+    expect(await rowsFor(id, me)).toContainEqual({
+      kind: "reply",
+      excerpt: "second",
+      c: r.id,
+    });
+  });
+
+  it("moderating a thread takes every item of the thread", async () => {
     const id = await mkArtifact();
     const t = await thread(id, me, "root");
     await reply(id, t.id, other, "second");
@@ -1135,8 +1150,8 @@ describe("inbox items follow their comment, and the read routes are for a person
       id,
       t.id,
       t.comments[0]?.id as string,
-      who(me),
-      false,
+      who(owner),
+      true,
     );
     expect(await rowsOf(id)).toEqual([]);
   });
