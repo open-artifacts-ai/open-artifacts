@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.515.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.514.0...v0.515.0) (2026-12-16)
+
+
+### Features
+
+* **desktop:** wire /memory/mcp automatically in 1-click AI app switches ([#4899](https://github.com/open-artifacts-ai/open-artifacts/issues/4899)) ([3c5e128](https://github.com/open-artifacts-ai/open-artifacts/commit/3c5e128a06fd1a206f20736c39939613a636809e))
+* **ios:** open saved workspace links and serve Apple site association ([#4656](https://github.com/open-artifacts-ai/open-artifacts/issues/4656) Slice 3) ([#4903](https://github.com/open-artifacts-ai/open-artifacts/issues/4903)) ([3c6cd30](https://github.com/open-artifacts-ai/open-artifacts/commit/3c6cd304f7aea25923958ad94230266bd12f2a52))
+
+
+### Bug Fixes
+
+* **inbox:** keep live and recent Asks out of the seven-day drawer ([#4906](https://github.com/open-artifacts-ai/open-artifacts/issues/4906)) ([9df12dd](https://github.com/open-artifacts-ai/open-artifacts/commit/9df12dd0071fda77daada5286a74a31a052e6431))
+
 ## [0.514.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.513.0...v0.514.0) (2026-12-16)
 
 
