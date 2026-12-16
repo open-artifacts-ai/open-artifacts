@@ -43,7 +43,7 @@ async function discussion(browser: Browser, page: Page, pat: string) {
   const other = await browser.newPage({ baseURL: APP });
   let reply: Comment;
   try {
-    await loginAs(other, freshEmail("reviewer"), "member");
+    await loginAs(other, freshEmail("regional-reviewer"), "member");
     reply = await post(other, path, { body: "Friday morning works for me." });
   } finally {
     await other.close();
@@ -93,6 +93,19 @@ test("Inbox carries the exact folded reply through to its timestamp and Copy lin
     reply.id,
   );
   await expect(timestamp(target)).toHaveAttribute("href", href);
+  // The reviewer's long name must leave separate hit areas for the link
+  // and the menu, even if the center of the link is still clickable.
+  const timeBox = await timestamp(target).boundingBox();
+  const menuBox = await actions(target).boundingBox();
+  if (!timeBox || !menuBox) throw Error("Missing reply header controls");
+  expect(timeBox.x + timeBox.width).toBeLessThanOrEqual(menuBox.x);
+  await timestamp(target).hover();
+  await expect(timestamp(target)).toHaveCSS(
+    "text-decoration-line",
+    "underline",
+  );
+  await timestamp(target).click();
+  await expect(target).toBeFocused();
   const ring = await target.evaluate((el) => {
     const s = getComputedStyle(el, "::after");
     return [s.animationName, s.boxShadow, s.borderRadius];

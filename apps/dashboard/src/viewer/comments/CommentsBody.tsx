@@ -1924,6 +1924,7 @@ function Who({
       />
       <div className="flex min-w-0 flex-col self-center">
         <p
+          data-comment-byline={link ? "" : undefined}
           className={`m-0 flex min-w-0 items-baseline gap-x-1 ${CTXT} ${hideTime && link ? "flex-wrap" : ""}`}
         >
           <PersonCard
