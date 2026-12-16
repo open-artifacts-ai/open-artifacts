@@ -1,4 +1,4 @@
-// #4145 Slice 2: Bulk inbox triage ("done" | "read" | "snooze" | "mute_source" | "withdraw")
+// #4145 Slice 2: Bulk inbox triage ("done" | "read" | "unread" | "snooze" | "mute_source" | "withdraw")
 // targeting bounded itemIds (1..50) or an ACL-checked artifactId (capped at 50).
 // Reuses existing inbox-items (markRead), inbox-later (laterUntil),
 // inbox (tellAsker), inbox-mutes (addMute / mutedSet), and page-reads ACL queries.
@@ -22,6 +22,7 @@ import {
   readInboxBulkTargetsByArtifact,
   readInboxBulkTargetsByIds,
   recordInboxLaterKeys,
+  setInboxUpdateState,
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { receiverCanOpen } from "./agent-requests.js";
@@ -218,8 +219,19 @@ export async function bulkTriageInbox(
       );
     }
 
-    if (body.action === "read" || body.action === "done") {
-      return applyReadOrDone(env, who, body.action, res.items, []);
+    if (
+      body.action === "read" ||
+      body.action === "done" ||
+      body.action === "unread"
+    ) {
+      return applyUpdateState(
+        env,
+        who,
+        body.action,
+        res.items,
+        res.items.length,
+        nowMs,
+      );
     }
 
     if (body.action === "unsnooze") {
@@ -251,47 +263,31 @@ export async function bulkTriageInbox(
       requestedIds.length,
     );
 
-  if (body.action === "read" || body.action === "done") {
-    const seen = new Set<string>();
-    const targets: InboxBulkTarget[] = [];
-    const requestedAwayIds: string[] = [];
-    let unresolvedCount = 0;
-    for (const id of requestedIds) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      if (id.startsWith("away:")) {
-        requestedAwayIds.push(id);
-        continue;
-      }
-      const t = resolvedMap.get(id);
-      if (t) targets.push(t);
-      else unresolvedCount += 1;
-    }
-    const validAwayIds: string[] = [];
-    if (requestedAwayIds.length > 0) {
+  if (
+    body.action === "read" ||
+    body.action === "done" ||
+    body.action === "unread"
+  ) {
+    let awayId: string | undefined;
+    if (
+      body.action !== "unread" &&
+      requestedIds.some((id) => id.startsWith("away:"))
+    ) {
       const currentAway = await awayItem(env, who, nowMs, {
         excludeMemory: opts?.excludeMemory,
       });
-      if (currentAway && requestedAwayIds.includes(currentAway.id)) {
-        validAwayIds.push(currentAway.id);
-      }
+      if (currentAway && requestedIds.includes(currentAway.id))
+        awayId = currentAway.id;
     }
-    const result = await applyReadOrDone(
+    return applyUpdateState(
       env,
       who,
       body.action,
-      targets,
-      validAwayIds,
+      [...resolvedMap.values()],
+      requestedIds.length,
+      nowMs,
+      awayId,
     );
-    if (unresolvedCount > 0) {
-      result.skipped += unresolvedCount;
-    }
-    return {
-      ok: true,
-      action: body.action,
-      updated: result.updated,
-      skipped: Math.max(0, requestedIds.length - result.updated),
-    };
   }
 
   if (body.action === "snooze") {
@@ -398,40 +394,30 @@ async function applyWithdraw(
   };
 }
 
-async function applyReadOrDone(
+async function applyUpdateState(
   env: Env,
   who: MeCaller,
-  action: "read" | "done",
+  action: "read" | "done" | "unread",
   targets: readonly InboxBulkTarget[],
-  awayIds: readonly string[],
+  totalRequested: number,
+  now: number,
+  awayId?: string,
 ): Promise<InboxBulkResponse> {
-  const unreadItemIds: string[] = [];
-  const doneMentionLaterKeys: string[] = [];
-
-  for (const t of targets) {
-    if (t.kind !== "inbox_item") continue;
-    if (t.readAt === null) {
-      unreadItemIds.push(t.id);
-      if (action === "done" && t.inboxLevel === "needs_you") {
-        doneMentionLaterKeys.push(`mention:${t.id}`);
-      }
-    }
-  }
-
-  const idsToMark = [...unreadItemIds, ...awayIds];
-  const updated =
-    idsToMark.length > 0 ? await markRead(env, who.user.id, idsToMark) : 0;
-
-  if (action === "done" && doneMentionLaterKeys.length > 0) {
-    await clearInboxLaterKeys(env, who, doneMentionLaterKeys);
-  }
-
-  const totalCount = targets.length + awayIds.length;
+  const updatedIds = await setInboxUpdateState(env, who, targets, action, now);
+  // A quiet-hours summary has a settings marker, never an inbox_items row.
+  if (awayId && (await markRead(env, who.user.id, [awayId])))
+    updatedIds.push(awayId);
+  const updated = updatedIds.length;
+  const skipped = totalRequested - updated;
   return {
     ok: true,
     action,
     updated,
-    skipped: Math.max(0, totalCount - updated),
+    skipped,
+    ...(updated && skipped ? { updatedIds } : {}),
+    ...(updated && action !== "unread"
+      ? { updatedAt: new Date(now).toISOString() }
+      : {}),
   };
 }
 

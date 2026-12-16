@@ -836,10 +836,12 @@ export const inboxItems = sqliteTable(
     agentName: text("agent_name"),
     createdAt: integer("created_at").notNull(),
     readAt: integer("read_at"),
+    doneAt: integer("done_at"),
   },
   (t) => [
     uniqueIndex("inbox_items_key_idx").on(t.userId, t.key),
     index("inbox_items_read_idx").on(t.userId, t.readAt),
+    index("inbox_items_done_idx").on(t.userId, t.doneAt),
     index("inbox_items_created_idx").on(t.userId, t.createdAt),
     check(
       "inbox_items_kind",

@@ -1698,6 +1698,9 @@
   display: flex;
   align-items: baseline;
 }
+.oa-ib-row.update.read .oa-ib-row-title {
+  font-weight: 400;
+}
 .oa-ib-row.update .oa-ib-unread-dot {
   flex: none;
 }

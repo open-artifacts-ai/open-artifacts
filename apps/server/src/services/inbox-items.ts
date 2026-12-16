@@ -669,7 +669,7 @@ const mineOn = (caller: Me, opts?: InboxOpts) =>
     unsealed(opts),
     eq(inboxItems.userId, caller.user.id),
     // Personal mentions written before #4676 still have level needs_you.
-    sql`(level = 'update' or kind = 'mention')`,
+    sql`(level = 'update' or kind = 'mention') and done_at is null`,
     sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
   );
 
@@ -829,7 +829,7 @@ export async function markRead(
   for (let i = 0; i < uniq.length; i += CHUNK) {
     const part = uniq.slice(i, i + CHUNK);
     const r = await env.DB.prepare(
-      `update inbox_items set read_at = ? where user_id = ? and read_at is null and id in (${part.map(() => "?").join(",")})`,
+      `update inbox_items set read_at = ? where user_id = ? and done_at is null and read_at is null and id in (${part.map(() => "?").join(",")})`,
     )
       .bind(now, userId, ...part)
       .run();
@@ -842,7 +842,7 @@ export async function markRead(
 export async function markAllRead(env: Env, userId: string): Promise<number> {
   const r = await stmt(
     env.DB,
-    `update inbox_items set read_at = ? where user_id = ? and (level = 'update' or kind = 'mention') and read_at is null`,
+    `update inbox_items set read_at = ? where user_id = ? and (level = 'update' or kind = 'mention') and done_at is null and read_at is null`,
   )
     .bind(Date.now(), userId)
     .run();

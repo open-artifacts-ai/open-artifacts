@@ -57,12 +57,6 @@ import { shownEffectiveName } from "./users.js";
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
 type SearchOpts = {
   excludeMemory?: boolean;
-  /**
-   * Load unread update rows only (the Updates tab's default view): the
-   * MAX_SEARCH_UPDATES window then holds the unread ones, not the newest
-   * rows of any state, so the total matches `/me`'s unreadUpdates (#4550).
-   */
-  unreadUpdatesOnly?: boolean;
   foldersEnabled?: boolean;
   /** @internal Test hook observing the request loader after Phase 1 and after Phase 2. */
   onThreadLoader?: (
@@ -1010,6 +1004,7 @@ async function updateItemsFromRows(
         : viewerPath(r.artifactId),
       createdAt: iso(r.createdAt),
       readAt: r.readAt === null ? null : iso(r.readAt),
+      doneAt: r.doneAt === null ? null : iso(r.doneAt),
     };
     const outsiderTarget: OutsiderTarget | undefined =
       outsider && r.kind !== "share"
@@ -1262,7 +1257,14 @@ async function gatherInboxCandidates(
     needUpdates
       ? readInboxUpdateRows(env, caller, {
           ...opts,
-          unreadOnly: opts.unreadUpdatesOnly === true,
+          done: filters?.is.includes("done"),
+          read:
+            filters?.is.includes("unread") || filters?.notIs.includes("read")
+              ? false
+              : filters?.is.includes("read") ||
+                  filters?.notIs.includes("unread")
+                ? true
+                : undefined,
         })
       : Promise.resolve<InboxSearchUpdateRow[]>([]),
     needUpdates && !needInbox ? machineFailures(env, caller) : [],
@@ -1519,7 +1521,11 @@ function matchesIsValue(
 ): boolean {
   switch (val) {
     case "unread":
-      return item.readAt === null && item.decision?.status !== "decided";
+      return (
+        !item.doneAt &&
+        item.readAt === null &&
+        item.decision?.status !== "decided"
+      );
     case "read":
       return item.readAt !== null || item.decision?.status === "decided";
     case "open":
@@ -1536,7 +1542,7 @@ function matchesIsValue(
     case "done":
       return (
         item.decision?.status === "decided" ||
-        (item.scope === "updates" && item.readAt !== null)
+        (item.scope === "updates" && !!item.doneAt)
       );
     case "waiting":
       return item.urgency === "waiting";
@@ -1996,14 +2002,6 @@ function predictPageGroupedPhase2Candidates(
   return reachable;
 }
 
-/** The query asks for read updates too: is:read, is:done or -is:unread (#4389). */
-function asksForReadUpdates(parsed: ReturnType<typeof parseInboxQuery>) {
-  return (
-    parsed.filters.is.some((v) => v === "read" || v === "done") ||
-    parsed.filters.notIs.includes("unread")
-  );
-}
-
 /**
  * ACL-scoped GitHub-style inbox search (#4145 Slice 1).
  * Supports Q1 qualifiers, Q2 `group=date|page` & 25/page pagination, and Q4
@@ -2020,15 +2018,12 @@ export async function searchInbox(
   const foldersEnabled =
     opts.foldersEnabled ?? (await isFoldersEnabled(env, caller));
   const outsider = isOutsiderViewer(caller);
-  const unreadUpdatesOnly =
-    query.scope === "updates" && !asksForReadUpdates(parsed);
   const preFiltered = await gatherInboxCandidates(
     env,
     caller,
     query.scope,
     {
       ...opts,
-      unreadUpdatesOnly,
       includeSnoozed: parsed.filters.is.includes("snoozed"),
     },
     nowMs,
@@ -2199,19 +2194,9 @@ export async function searchInbox(
     opts.onThreadLoader?.("after_phase1", loader);
 
     // 3. Evaluate complete structural filters now that decision DO fields are set.
-    let structurallyMatched = withHydratedDecisions.filter((c) =>
+    const structurallyMatched = withHydratedDecisions.filter((c) =>
       matchesInboxStructuralFilters(c, parsed, nowMs),
     );
-
-    // #4389: Updates tab defaults to unread-only unless the user explicitly
-    // asks for read/done items via is:read, is:done, or -is:unread.
-    // The rows are already unread-only (loaded so); this keeps the rule for
-    // decision rows and any future source.
-    if (unreadUpdatesOnly) {
-      structurallyMatched = structurallyMatched.filter(
-        (c) => c.item.kind === "machine_update" || c.item.readAt === null,
-      );
-    }
 
     let matchedCandidates: CandidateItem[];
     if (outsider && hasTextFilters) {

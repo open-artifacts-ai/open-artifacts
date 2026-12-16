@@ -276,6 +276,7 @@ const API = [
   "recheck",
   "recordFolderMoveConfirm",
   "recordInboxLaterKeys",
+  "setInboxUpdateState",
   "recordMemoryAlwaysOnProposal",
   "refuseMemoryWrite",
   "rejectMemoryAlwaysOnProposal",

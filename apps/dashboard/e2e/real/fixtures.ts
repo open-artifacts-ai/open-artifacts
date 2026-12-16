@@ -162,6 +162,7 @@ export function devConfig(): Record<string, unknown> {
   cfg.vars = {
     ...cfg.vars,
     ENVIRONMENT: "dev",
+    ...(process.env.HOSTED === "1" ? { HOSTED: "1" } : {}),
     // A test-only page that frames /a/<id>/full (artifact-links.spec, embed mode).
     EMBED_ORIGINS: EMBEDDER,
     EMBED_ALLOW_SAME_SITE: "1",

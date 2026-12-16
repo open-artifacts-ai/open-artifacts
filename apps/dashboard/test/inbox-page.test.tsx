@@ -133,10 +133,13 @@ describe("Inbox page (#3017)", () => {
   });
 
   it("Updates tab shares read state and supports Mark all read", async () => {
-    withInbox();
+    const data = sampleInbox();
+    withInbox(data);
     let markedAll = false;
     server.use(
       http.post(`*${R.meInboxReadAll}`, () => {
+        data.updates = [{ ...updateItem, readAt: new Date().toISOString() }];
+        data.counts.unreadUpdates = 0;
         markedAll = true;
         return new HttpResponse(null, { status: 204 });
       }),
@@ -145,6 +148,10 @@ describe("Inbox page (#3017)", () => {
     await screen.findByRole("link", { name: /Sam replied: Looks good/ });
     fireEvent.click(screen.getByRole("button", { name: "Mark all read" }));
     await waitFor(() => expect(markedAll).toBe(true));
+    await waitFor(() =>
+      expect(document.querySelector("[data-unread-dot]")).toBeNull(),
+    );
+    expect(screen.getByRole("link", { name: updateItem.text })).toBeVisible();
   });
 
   it("bell panel ends with Open Inbox and navigates to /inbox", async () => {

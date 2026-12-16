@@ -152,6 +152,7 @@ export {
   readProjectsForPages,
   readVisibleFoldersForPages,
   recordInboxLaterKeys,
+  setInboxUpdateState,
 } from "./inbox-search.js";
 export {
   asksForMeSql,

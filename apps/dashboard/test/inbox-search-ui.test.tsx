@@ -1328,6 +1328,13 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     },
   );
 
+  it("routes Read and Done to Updates only for positive qualifiers", () => {
+    expect(scopeForQuery("needs_you", "is:done from:Sam")).toBe("updates");
+    expect(scopeForQuery("needs_you", "is:read")).toBe("updates");
+    expect(scopeForQuery("needs_you", '-is:done "is:read"')).toBe("needs_you");
+    expect(scopeForQuery("all", "is:done")).toBe("all");
+  });
+
   it("keeps the active scope for excluded or quoted qualifiers and cross-inbox searches", () => {
     expect(scopeForQuery("needs_you", "-type:mention -type:reply")).toBe(
       "needs_you",
@@ -1987,7 +1994,7 @@ it("keeps snoozed rows out of All while its search is pending", async () => {
   }
 });
 
-it("removes a viewed thread once across Updates, filters and the bell and rolls back only the failed view", async () => {
+it("keeps a viewed thread in Updates, clears Unread and the bell, and rolls back only the failed view", async () => {
   const items: InboxSearchItem[] = [
     MENTION_ITEM,
     { ...MENTION_ITEM, id: "reply", kind: "reply" },
@@ -2047,10 +2054,17 @@ it("removes a viewed thread once across Updates, filters and the bell and rolls 
   );
   await waitFor(() => expect(unread()).toEqual(["other", "share"]));
   expect(me()).toEqual({ ...counts, unreadUpdates: 2 });
-  expect(resultFor()?.items.map((i) => i.id)).toEqual(["other", "share"]);
+  expect(resultFor()?.items.map((i) => i.id)).toEqual(items.map((i) => i.id));
+  expect(resultFor()?.items.map((i) => !!i.readAt)).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ]);
+  expect(resultFor()?.groups?.[0]?.count).toBe(4);
   expect(resultFor("is:unread")?.groups?.[0]?.count).toBe(2);
-  expect(resultFor("type:mention")?.total).toBe(0);
-  expect(resultFor("type:reply")?.total).toBe(0);
+  expect(resultFor("type:mention")?.total).toBe(1);
+  expect(resultFor("type:reply")?.total).toBe(1);
   await act(async () => {
     await result.current.mutateAsync({ artifactId: "a_edit" });
   });
@@ -2059,6 +2073,12 @@ it("removes a viewed thread once across Updates, filters and the bell and rolls 
   await waitFor(() => expect(unread()).toEqual(["m_1", "reply", "other"]));
   expect(me()).toEqual({ ...counts, unreadUpdates: 3 });
   expect(resultFor("is:unread")?.total).toBe(3);
+  expect(resultFor()?.items.map((i) => !!i.readAt)).toEqual([
+    false,
+    false,
+    false,
+    true,
+  ]);
   expect(resultFor("type:mention")?.items).toEqual([MENTION_ITEM]);
   expect(resultFor("type:reply")?.total).toBe(1);
 });
