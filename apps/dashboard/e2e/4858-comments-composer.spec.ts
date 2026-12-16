@@ -313,9 +313,19 @@ for (const width of [1280, 390]) {
         await expect(
           dialog.getByRole("link", { name: "Open original" }),
         ).toHaveAttribute("href", /^blob:/);
-        if (phone)
-          await dialog.getByRole("button", { name: "Previous picture" }).tap();
-        else await page.keyboard.press("ArrowLeft");
+        if (phone) {
+          // Only one set of arrows as they move between the caption and the sides.
+          const previous = dialog.getByRole("button", {
+            name: "Previous picture",
+          });
+          const next = dialog.getByRole("button", { name: "Next picture" });
+          for (const w of [600, 601, width]) {
+            await page.setViewportSize({ width: w, height: 844 });
+            await expect(previous).toHaveCount(1);
+            await expect(next).toHaveCount(1);
+          }
+          await previous.tap();
+        } else await page.keyboard.press("ArrowLeft");
         await expect(
           dialog.getByRole("img", { name: "one.png" }),
         ).toBeVisible();

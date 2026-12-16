@@ -222,7 +222,7 @@ export function Lightbox({
         {/* A click on the space around the picture closes, as a click outside. */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: a pointer shortcut; Esc and Close are the keyboard ways out. */}
         <div
-          className="flex min-h-0 flex-1 items-center justify-center gap-3 px-3.5 py-1.5 max-[600px]:px-0"
+          className="flex min-h-0 flex-1 items-center justify-center gap-3 px-3.5 py-1.5 max-[601px]:px-0"
           onClick={(e) => e.target === e.currentTarget && onClose()}
           role="presentation"
         >
@@ -230,7 +230,7 @@ export function Lightbox({
             <button
               type="button"
               aria-label={PICTURE_WORDS.previous}
-              className={`${nav} max-[600px]:hidden`}
+              className={`${nav} max-[601px]:hidden`}
               onClick={() => go(-1)}
             >
               <ChevronLeft className="size-4" aria-hidden="true" />
@@ -246,7 +246,7 @@ export function Lightbox({
             <button
               type="button"
               aria-label={PICTURE_WORDS.next}
-              className={`${nav} max-[600px]:hidden`}
+              className={`${nav} max-[601px]:hidden`}
               onClick={() => go(1)}
             >
               <ChevronRight className="size-4" aria-hidden="true" />

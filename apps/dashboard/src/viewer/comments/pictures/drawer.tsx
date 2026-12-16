@@ -357,7 +357,7 @@ export function AttachButton({ d, disabled }: DrawerProps) {
         data-attach-picture=""
         disabled={disabled}
         onClick={() => input.current?.click()}
-        className="inline-grid size-[30px] flex-none cursor-pointer place-items-center rounded-lg border border-border bg-background p-0 text-muted-foreground hover:text-foreground max-[600px]:before:absolute max-[600px]:before:-inset-[7px] max-[600px]:relative"
+        className="inline-grid size-[30px] flex-none cursor-pointer place-items-center rounded-lg border border-border bg-background p-0 text-muted-foreground hover:text-foreground max-[601px]:before:absolute max-[601px]:before:-inset-[7px] max-[601px]:relative"
       >
         <svg
           viewBox="0 0 24 24"
