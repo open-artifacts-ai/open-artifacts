@@ -4,9 +4,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  watch,
   writeFileSync,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -547,10 +547,6 @@ describe("the updater loop (enabled by a test only)", () => {
 
   it("switches when the login flag clears between ticks with no other activity", async () => {
     const { home } = world();
-    let sawLogin!: () => void;
-    const loginSeen = new Promise<void>((resolve) => {
-      sawLogin = resolve;
-    });
     let switched!: (code: number) => void;
     const exit = new Promise<number>((resolve) => {
       switched = resolve;
@@ -566,12 +562,6 @@ describe("the updater loop (enabled by a test only)", () => {
       serverVersion: () => "1.2.0",
       log: () => {},
       every: () => () => {},
-      fsWatch: (path, options, listener) =>
-        watch(path, options, (event, name) => {
-          listener(event, name);
-          if (path === home && name && join(path, name) === loginFlagFile(home))
-            sawLogin();
-        }),
       loginActive: () => loginActive(home),
       fetch: async () => f.rel,
       verify: () => f.ver,
@@ -580,11 +570,14 @@ describe("the updater loop (enabled by a test only)", () => {
     u.start();
     try {
       const done = markLoginActive(home);
-      // FSEvents can coalesce creation and deletion in the same turn.
-      // Keep the flag present until the updater's real watcher sees it.
-      await loginSeen;
       expect((await u.instructFromInstance("1.1.0")).kind).toBe("staged");
       expect(currentVersion(home)).toBe("1.0.0");
+      // Staging attaches a watcher to the active flag. Node 24's kqueue
+      // backend registers it at the next I/O poll (libuv#5443). Confirm
+      // the flag asynchronously before unlinking it, as a separate login
+      // process would, so the delete cannot precede registration.
+      const active = await readFile(loginFlagFile(home), "utf8");
+      expect(active.split(" ")[0]).toBe(String(process.pid));
       done();
       expect(await exit).toBe(1);
       expect(currentVersion(home)).toBe("1.1.0");

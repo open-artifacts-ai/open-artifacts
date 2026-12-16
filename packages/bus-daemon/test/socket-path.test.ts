@@ -17,6 +17,7 @@ import {
   daemonSocketPath,
   MAX_SOCKET_PATH,
   shortSocketDir,
+  socketBase,
 } from "@oa/bus-adapter-claude-code";
 import { connectDaemon } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it } from "vitest";
@@ -44,7 +45,7 @@ function longHome(): string {
 describe("socket paths", () => {
   it("a short home keeps <home>/daemon.sock and <home>/claude-return", () => {
     // macOS's canonical TMPDIR can already be too long for a return socket.
-    const h = realpathSync(mkdtempSync("/tmp/ob-short-"));
+    const h = realpathSync(mkdtempSync(join(socketBase(), "ob-short-")));
     made.push(h);
     expect(daemonSocketPath(h)).toBe(join(h, "daemon.sock"));
     expect(claudeReturnDir(h)).toBe(join(h, "claude-return"));
