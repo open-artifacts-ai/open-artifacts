@@ -39,6 +39,7 @@ final class StudioEnvironment {
   var triage: NativeTriage?
   /// The selected tab, shared by the tab roots' `StudioTabBar`.
   var tab: OATab = .inbox
+  var agentsPath: [StudioRoute] = []
   /// The amber count on the Inbox tab (kept current by `TabShell`).
   var inboxBadge = 0
   /// Opens the workspace switcher; the app root presents it.
@@ -57,6 +58,13 @@ final class StudioEnvironment {
   }
 
   func showWorkspaces() { showWorkspacesAction() }
+
+  /// A failed machine check in Updates must reach the roster even if a
+  /// folder or a page was still open on the Agents tab.
+  func showAgentStatus() {
+    agentsPath.removeAll()
+    tab = .agents
+  }
 
   /// The page's web address, for the share sheet.
   func pageURL(artifactId: String) -> URL? {

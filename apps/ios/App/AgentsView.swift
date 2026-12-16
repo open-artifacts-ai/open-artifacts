@@ -4,14 +4,14 @@ import SwiftUI
 struct AgentsView: View {
   @Environment(StudioEnvironment.self) private var env
   @Environment(\.scenePhase) private var scenePhase
-  @State private var path: [StudioRoute] = []
   @State private var opening: FolderRef?
   @State private var error: String?
 
-  private var visible: Bool { scenePhase == .active && env.tab == .agents && path.isEmpty }
+  private var visible: Bool { scenePhase == .active && env.tab == .agents && env.agentsPath.isEmpty }
 
   var body: some View {
-    NavigationStack(path: $path) {
+    @Bindable var env = env
+    NavigationStack(path: $env.agentsPath) {
       VStack(spacing: 0) {
         if let studio = env.triage {
           TriageHeader(title: "Agents") { EmptyView() } bottom: { EmptyView() }
@@ -31,14 +31,15 @@ struct AgentsView: View {
               guard let opening else { return }
               do {
                 let folder = try await studio.client.linkedFolder(opening)
-                guard !Task.isCancelled else { return }
-                path.append(.folder(folder, backTitle: "Agents"))
+                guard !Task.isCancelled, visible else { return }
+                env.agentsPath.append(.folder(folder, backTitle: "Agents"))
               } catch {
                 guard !Task.isCancelled else { return }
                 self.error = "Couldn’t open this folder. Refresh Agents and try again."
               }
               self.opening = nil
             }
+            .onChange(of: visible) { _, visible in if !visible { opening = nil } }
         } else {
           StudioHeader(title: "Agents", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
             EmptyView()

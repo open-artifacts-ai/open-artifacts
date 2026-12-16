@@ -131,7 +131,12 @@ final class TriageSurfaceTests: XCTestCase {
   }
 
   func testPresenceAndRecovery() async throws {
-    let session = try await session(.agents)
+    let session = try await session(.inbox)
+    session.env.agentsPath = [.reader(ReaderTarget(artifactId: "memo", title: "Q4 Board Memo",
+                                                  version: 2, backTitle: "Agents", openSheet: false))]
+    session.env.showAgentStatus()
+    XCTAssertEqual(session.env.tab, .agents)
+    XCTAssertTrue(session.env.agentsPath.isEmpty)
     let model = session.native.agents
     await model.refresh()
     XCTAssertEqual(model.groups.count, 2)

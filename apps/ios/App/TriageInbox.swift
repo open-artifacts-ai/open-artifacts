@@ -168,7 +168,7 @@ struct TriageInbox: View {
 
   private func open(_ item: InboxItem) {
     model.revealedID = nil
-    if item.kind == "machine_update" { env.tab = .agents; return }
+    if item.kind == "machine_update" { env.showAgentStatus(); return }
     // The existing handover confirmation is a workspace page, not an
     // artifact. Only follow the server's same-origin role proposal route.
     if item.kind == "role", item.href.hasPrefix("/agents/roles?proposal="),
