@@ -357,14 +357,38 @@ test("#4788 version history stays inside the same review entry and clears on Nex
   });
   expect(updated.ok()).toBe(true);
   await trayFlag(page, true);
+  // A slow permalink lookup must not reopen Comments over a panel the
+  // reader has chosen, including after switching versions.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    (url) => url.pathname === R.comments(board.id),
+    async (route) => {
+      await held;
+      await route.continue();
+    },
+  );
   await page.goto(freshSignInUrl(member.email, filtered));
   const { link, tray, title, button, full, opened } = review(page);
-  await link(board).click();
-  await expect(title).toHaveText("Updated board memo");
-  await button("More actions").click();
-  await page.getByRole("menuitem", { name: "Version history" }).click();
-  await tray.locator('[data-version="1"]').click();
+  const older = tray.locator('[data-version="1"]');
+  try {
+    await link(board).click();
+    await expect(title).toHaveText("Updated board memo");
+    await button("More actions").click();
+    await page.getByRole("menuitem", { name: "Version history" }).click();
+    await expect(older).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(button("Comments, 1 open")).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  await older.click();
   await expect(title).toHaveText(board.title);
+  await expect(older).toHaveAttribute("aria-current", "true");
   await expect(full).toHaveAttribute(
     "href",
     new RegExp(`^/a/${board.id}/v/1\\?thread=${board.threadId}`),
@@ -373,6 +397,10 @@ test("#4788 version history stays inside the same review entry and clears on Nex
     (url) =>
       url.pathname === "/inbox" && url.searchParams.get("openVersion") === "1",
   );
+  await button("Comments, 1 open").click();
+  await expect(
+    tray.locator(`[data-thread="${board.threadId}"][data-active]`),
+  ).toBeVisible();
   await button("Next (J)").click();
   await opened(last, 3);
   expect(new URL(page.url()).searchParams.has("openVersion")).toBe(false);

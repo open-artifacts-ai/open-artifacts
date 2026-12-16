@@ -2490,6 +2490,9 @@ function Viewer({
       threadDone.current = null;
       return;
     }
+    // The tray opens on Comments. If the reader switched panels before a
+    // reply loaded, defer its reveal until they return to Comments.
+    if (embedded && embedded.panel !== "comments") return;
     if (!shown || cmt.loading || cmt.error) return;
     if (
       threadDone.current?.thread === wantThread &&
