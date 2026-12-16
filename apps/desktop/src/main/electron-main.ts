@@ -1157,7 +1157,10 @@ export async function bootElectronDesktop(
   const exchangeAuthCode = opts.exchangeAuthCode ?? exchangeDesktopAuthCode;
   const startLoopbackSession =
     opts.startLoopbackOAuthSession ?? startLoopbackOAuthSession;
-  const fetchImpl = opts.fetchFn ?? fetch;
+  // Resolve the current workspace transport at request time, including on
+  // the first sign-in after the new workspace returns via a deep link.
+  const fetchImpl: typeof fetch =
+    opts.fetchFn ?? ((input, init) => fetch(input, init));
   const revocations = sessionRevocations(
     join(userDataDir, "pending-revocations"),
     safeStorage,
