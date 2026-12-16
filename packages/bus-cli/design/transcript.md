@@ -251,9 +251,9 @@ The second line is cut after "then" so that every line fits in 80 columns.
 
 ## login
 
-`oa-bus login`. It always runs the approval flow, as in state 1, and
-stops after saving the token: no harness or daemon step follows. When the hub
-answers, the spinner line is replaced by:
+`oa-bus login` runs the approval flow, as in state 1, and stops after
+saving the token. On a fresh install or when renewing main, the spinner
+line is replaced by the following output when the hub answers.
 
 ```
 [[success]]✓[[/success]]  Approved as leo-macbook-pro
@@ -267,6 +267,22 @@ Printed when a daemon is still running with the token login just replaced.
 ```
 [[warning]]![[/warning]]  The daemon (pid 48213) still uses the old token.
    Run oa-bus install to restart it with the new one.
+```
+
+For an existing secondary, `oa-bus login --instance https://work.example.org`
+uses the same flow and names the file it updated.
+
+```
+[[success]]✓[[/success]]  Token saved to ~/.oa-bus/instances/work.json  [[muted]]oa_machine_…7f3a[[/muted]]
+```
+
+With main already configured, an unknown origin stops before the browser
+opens and exits with code 1. The hint uses `<url>` if the address cannot be
+shown safely in full.
+
+```
+[[danger]]×[[/danger]]  Main is already set to a different instance.
+   To add another instance, run oa-bus add https://other.example.org
 ```
 
 ## install --check

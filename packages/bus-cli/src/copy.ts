@@ -691,6 +691,20 @@ export function copy(
       next(`Run ${bus} --instance <your instance URL>,`),
       next("or set OA_BUS_INSTANCE."),
     ],
+    loginMismatch: (address?: string) => {
+      const hint = `To add another instance, run ${bus} add `;
+      // Never suggest a truncated command or interpolate shell metacharacters.
+      const url =
+        address &&
+        /^[\w.:/[\]-]+$/.test(address) &&
+        len(hint + address) + 3 <= WIDTH
+          ? address
+          : "<url>";
+      return [
+        fail("Main is already set to a different instance."),
+        next(hint + url),
+      ];
+    },
     hubMismatch: (approved: string, asked: string, askedUrl: string) => {
       // Both hosts share the line: each keeps at least 20 columns.
       const a = clip(approved, 39 + Math.min(len(asked), 20));

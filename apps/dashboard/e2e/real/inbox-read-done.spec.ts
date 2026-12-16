@@ -23,7 +23,7 @@ for (const width of [1280, 390]) {
     member,
     browser,
   }) => {
-    const hosted = process.env.HOSTED === "1";
+    const hosted = process.env.OA_E2E_HOSTED === "1";
     const me = await (await page.request.get(R.me)).json();
     expect(me.instance.hosted).toBe(hosted);
     await page.setViewportSize({ width, height: width === 390 ? 844 : 800 });
