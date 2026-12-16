@@ -68,6 +68,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "comments.permalinks": false,
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,
+      "bus.send_only": false,
       "artifacts.pdf_export": true,
       "artifacts.streams": false,
       "asks.phase2": true,
