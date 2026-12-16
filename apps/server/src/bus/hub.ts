@@ -114,6 +114,7 @@ import {
   NATIVE_ARRIVE_WAIT_MS,
   PROOF_LOOKUP_MS,
   type PresenceTarget,
+  recordBusSystemAsk,
 } from "../services/bus.js";
 import type { DeliveryOutcome } from "../services/bus-delivery.js";
 import { agentKey, roleKey } from "../services/comment-agents.js";
@@ -156,6 +157,8 @@ import {
   type LinkProposalAction,
   type LinkProposeResult,
   type LinkViewResult,
+  type ProposalKey,
+  pendingLinkProposals,
   proposeLink,
   viewLinkProposal,
 } from "./link-proposals.js";
@@ -180,6 +183,7 @@ import {
 import {
   decideReachProposal,
   expireReachProposalsOfMachine,
+  pendingReachProposals,
   proposeReach,
   type ReachAudit,
   type ReachDecideResult,
@@ -5423,6 +5427,9 @@ export class BusHub extends DurableObject<Env> {
         q.priorAgentId,
         `${q.agentName} asks to take over your role "${q.name}" in ${q.namespace}. The owner can review the request at ${url}`,
       );
+    // Automatic takeovers originate here, outside proposeBusRole.
+    const owner = this.#userId();
+    if (owner) this.ctx.waitUntil(recordBusSystemAsk(this.env, owner, q));
     this.ctx.waitUntil(this.#notifyAwayTakeover(q));
     this.#say(
       a.id,
@@ -7330,8 +7337,18 @@ export class BusHub extends DurableObject<Env> {
     return r;
   }
 
+  /** #4730: live system prompts for this member only. No token hashes. */
+  async pendingNamespaceProposals() {
+    const sql = this.ctx.storage.sql;
+    const now = this.#now();
+    return [
+      ...pendingLinkProposals(sql, OWNER_ORG_ID, now),
+      ...pendingReachProposals(sql, OWNER_ORG_ID, now),
+    ];
+  }
+
   /** #1567: the link proposal behind `tokenHash`, for the confirm page. Worker only. */
-  async viewLinkProposal(tokenHash: string): Promise<LinkViewResult> {
+  async viewLinkProposal(tokenHash: ProposalKey): Promise<LinkViewResult> {
     return viewLinkProposal(
       this.ctx.storage.sql,
       OWNER_ORG_ID,
@@ -7347,7 +7364,7 @@ export class BusHub extends DurableObject<Env> {
    * token). Both sides' sockets hear `roster_changed` when a link changed.
    */
   async decideLinkProposal(
-    tokenHash: string,
+    tokenHash: ProposalKey,
     decision: "confirm" | "reject",
   ): Promise<LinkDecideResult> {
     const { changed, ...r } = decideLinkProposal(
@@ -7394,7 +7411,7 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /** #1346: the reach proposal behind `tokenHash`, for the confirm page. Worker only. */
-  async viewReachProposal(tokenHash: string): Promise<ReachViewResult> {
+  async viewReachProposal(tokenHash: ProposalKey): Promise<ReachViewResult> {
     return viewReachProposal(
       this.ctx.storage.sql,
       OWNER_ORG_ID,
@@ -7411,7 +7428,7 @@ export class BusHub extends DurableObject<Env> {
    * were added.
    */
   async decideReachProposal(
-    tokenHash: string,
+    tokenHash: ProposalKey,
     decision: "confirm" | "reject",
   ): Promise<ReachDecideResult> {
     const r = decideReachProposal(

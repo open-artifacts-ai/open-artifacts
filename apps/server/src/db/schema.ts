@@ -2498,12 +2498,15 @@ export const artifactAttachments = sqliteTable(
   ],
 );
 
-// #4730. Page references today, standalone system references in Phase 2.
+// #4730. artifact:<page>:<thread>:<comment> or system:<id> with a null host.
 export const askEffects = sqliteTable(
   "ask_effects",
   {
     id: text("id").primaryKey(),
     askRef: text("ask_ref").notNull().unique(),
+    // A standalone card has no ArtifactRuntime to reserve its answer.
+    claimToken: text("claim_token"),
+    claimUntil: integer("claim_until"),
     kind: text("kind").notNull(),
     actorId: text("actor_id")
       .notNull()

@@ -102,6 +102,19 @@ export function safePath(
   }
 }
 
+// After safePath, send only Worker-served system confirmations to the
+// browser. Entering the SPA first would leave a fragment-only navigation
+// on the same document, so the confirmation page would never load.
+export function serverReview(href: string) {
+  if (
+    /^\/bus\/stream-keys\/approve\/[\w-]+$/.test(href) ||
+    /^\/bus\/links\/confirm#system:link_[\w-]+$/.test(href) ||
+    /^\/bus\/reach\/confirm#system:reach_[\w-]+$/.test(href)
+  ) {
+    return { href, reloadDocument: true };
+  }
+}
+
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;

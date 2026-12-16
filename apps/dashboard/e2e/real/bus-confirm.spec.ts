@@ -4,6 +4,7 @@
 // confirm, which the server tests can't see.
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { InboxSchema, R, SIGN_IN_PAGE, SystemAskSchema } from "@oa/shared";
 import type { Page } from "@playwright/test";
 import { withDeadline } from "../staging/with-deadline";
 import {
@@ -102,6 +103,55 @@ async function holdApproveBody(page: Page, status?: number) {
 // Every code a test leaves outstanding is spent after it, bounded.
 test.afterEach(async () => {
   await spendDeviceCodes();
+});
+
+// An SPA redirect after pushState can spin forever on the same fragment.
+// Click the actual Inbox row, let the Worker serve the form and check that
+// the answer reaches the same card without exposing the machine's secret.
+test("#4730 open a standalone link Ask from Inbox and reject it once", async ({
+  page,
+}) => {
+  const email = freshEmail("system-ask");
+  await loginAs(page, email, "member");
+  const token = await approveMachine(page);
+  const a = `alpha-${uniq()}`;
+  const b = `bravo-${uniq()}`;
+  const agent = await openAgent(token, a);
+  try {
+    const proposal = await page.request.post(R.busLinkProposals, {
+      headers: { authorization: `Bearer ${token}` },
+      data: { action: "link", a, b },
+    });
+    expect(proposal.ok()).toBe(true);
+    const secret = new URL((await proposal.json()).confirmUrl).hash.slice(1);
+    expect(secret).toBeTruthy();
+    await page.goto(freshSignInUrl(email, "/inbox"));
+    const inbox = async () =>
+      InboxSchema.parse(await (await page.request.get(R.meInbox)).json());
+    const items = (await inbox()).needsYou;
+    expect(JSON.stringify(items)).not.toContain(secret);
+    const row = items.find((item) => item.systemAsk?.kind === "bus_reach_link");
+    if (!row?.systemAsk) throw new Error("Missing link Ask");
+    const id = row.systemAsk.id;
+    expect(row.href).toBe(`/bus/links/confirm#system:${id}`);
+    await page.locator(`a[href="${row.href}"]`).first().click();
+    await expect(page.getByRole("heading", { name: /^Link / })).toContainText(
+      a,
+    );
+    await page.getByRole("button", { name: "Reject", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Change turned down" }),
+    ).toBeVisible();
+    const receipt = await page.request.get(R.systemAsk(id));
+    expect(
+      SystemAskSchema.parse(await receipt.json()).ask.answer?.optionId,
+    ).toBe("reject");
+    expect(
+      (await inbox()).needsYou.some((item) => item.systemAsk?.id === id),
+    ).toBe(false);
+  } finally {
+    agent.close();
+  }
 });
 
 test("a refused approval fails at once with its status, while the body and the device token are held", async ({
@@ -214,9 +264,18 @@ for (const k of KINDS) {
     await p.goto(url, { timeout: 15_000 }).catch(() => {});
     // The hop keeps the secret in this tab and sends the browser to sign-in
     // without it: `next` is the page's path.
-    await expect
-      .poll(() => requested.some((u) => u.includes("access.e2e.invalid")))
-      .toBe(true);
+    if (process.env.OA_E2E_HOSTED === "1" || process.env.OA_E2E_FEATURES) {
+      // These fixtures use direct sign-in. The same next path must survive
+      // the hop to the sign-in page without leaking the fragment.
+      await expect(p).toHaveURL(
+        (u) =>
+          u.pathname === SIGN_IN_PAGE && u.searchParams.get("next") === k.base,
+      );
+    } else {
+      await expect
+        .poll(() => requested.some((u) => u.includes("access.e2e.invalid")))
+        .toBe(true);
+    }
     expect(p.url()).not.toContain(secret);
     const login = requested.find((u) => u.includes("/auth/login"));
     expect(login, requested.join("\n")).toBeTruthy();

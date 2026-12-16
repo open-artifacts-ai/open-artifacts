@@ -21,6 +21,9 @@ export const R = {
   /** GET (?cursor) -> Inbox: needs-you, later and update items for the caller. */
   meHandle: "/api/v1/me/handle",
   meInbox: "/api/v1/me/inbox",
+  /** Interactive sessions only. Pending system cards are listed in meInbox. */
+  systemAsk: (id: string) => `/api/v1/me/system-asks/${seg(id)}`,
+  systemAskAnswer: (id: string) => `/api/v1/me/system-asks/${seg(id)}/answer`,
   /** GET (InboxSearchQuery) -> InboxSearchResponse (#4145): ACL-scoped GitHub-style inbox search (gated behind `inbox.search_v2`). */
   inboxSearch: "/api/v1/inbox/search",
   /** GET (InboxFacetsQuery) -> InboxFacetsResponse (#4145): top 10 ACL-filtered inbox facet matches with live counts (gated behind `inbox.search_v2`). */

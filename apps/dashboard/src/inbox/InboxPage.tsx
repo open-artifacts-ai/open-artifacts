@@ -10,6 +10,7 @@ import {
   backText,
   contextLine,
   safePath,
+  serverReview,
   unread,
   waitMs,
 } from "../foryou/model";
@@ -42,7 +43,7 @@ function useOpenHref() {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
       return;
     e.preventDefault();
-    void navigate({ href: to });
+    void navigate(serverReview(to) ?? { href: to });
   };
 }
 

@@ -2506,6 +2506,11 @@ const code =
   (...c: string[]) =>
   (r: Answer) =>
     c.includes(r.code);
+/** #4730: a missing card reached its handler, distinct from a policy or flag denial. */
+const noSystemAsk = (r: Answer) =>
+  r.status === 404 &&
+  r.code === "not_found" &&
+  r.message === "No such system Ask";
 /** #2577: the 404 of a request the caller does not hold (see NO_HELD in services/agent-requests.ts). */
 const noHeld = (r: Answer) =>
   r.code === "not_found" && r.message === "No such held request";
@@ -3259,6 +3264,16 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: code("reauth_required"),
     },
   },
+  "POST /api/v1/me/system-asks/:id/answer": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "/api/v1/me/system-asks/probe/answer",
+        body: { optionId: "reject" },
+      }),
+      allow: noSystemAsk,
+    },
+  },
   // #2577: the receiver's held requests. A browser session of the receiver
   // only; an allowed caller has no such request, so a 404 with its own text before
   // anything is written (a capped caller's 404 from the cap guard says "Not found").
@@ -3806,6 +3821,9 @@ function orgProbe(
           : fill(path, t);
     if (method === "GET") {
       const r = await send(io, base, p, cred);
+      // A missing binding is distinct from a denial at the policy gate.
+      if (route === "GET /api/v1/me/system-asks/:id")
+        return classify(route, r, noSystemAsk);
       // A 409 is allowed only as member_active (past the transfer guard).
       // A guest on a member-only read (members_only): seen, refused.
       if (r.status === 403 && r.code === "members_only") return "deny";
@@ -4067,6 +4085,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/passkeys/register/finish", U],
   ["POST /api/v1/passkeys/:id/challenge", U],
   // #2577: held requests to the caller's agents. A browser session only.
+  ["GET /api/v1/me/system-asks/:id", org("mcp.connect")],
+  ["POST /api/v1/me/system-asks/:id/answer", org("mcp.connect")],
   ["GET /api/v1/me/agent-asks/held", U, [200]],
   ["POST /api/v1/me/agent-asks/held/:id/allow", U],
   ["POST /api/v1/me/agent-asks/held/:id/allow/challenge", U],

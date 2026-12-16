@@ -192,7 +192,8 @@ describe("the inbox", () => {
     expect(JSON.stringify(items)).not.toContain("memory");
     // The count reads the same filter: only the open page's ask.
     expect(
-      (await needsYouCount(E, callerOf(ed.member) as never)).needsYou,
+      (await needsYouCount(E, requestCallerFor(callerOf(ed.member)) as never))
+        .needsYou,
     ).toBe(1);
     // The owner's own Memory is still theirs: an ask to the owner would list.
   });
@@ -216,10 +217,20 @@ describe("held agent requests and the shared-space trash", () => {
     const titled = (items: { artifact?: { title: string } | null }[]) =>
       items.map((i) => i.artifact?.title);
     expect(
-      titled(await heldRequestItems(E, callerOf(ed.member) as never)),
+      titled(
+        await heldRequestItems(
+          E,
+          requestCallerFor(callerOf(ed.member)) as never,
+        ),
+      ),
     ).not.toContain("memory");
     expect(
-      titled(await heldRequestItems(E, callerOf(own.member) as never)),
+      titled(
+        await heldRequestItems(
+          E,
+          requestCallerFor(callerOf(own.member)) as never,
+        ),
+      ),
     ).toContain("memory");
   });
 

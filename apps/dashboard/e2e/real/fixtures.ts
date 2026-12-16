@@ -182,6 +182,8 @@ export function devConfig(): Record<string, unknown> {
       "artifacts.slug_urls=true",
       // #4790: exercise Inbox and viewer permalinks against real comment IDs.
       "comments.permalinks=true",
+      // #4730: exercise the Inbox-to-Worker confirmation handoff in bus-confirm.
+      "asks.system=true",
       // #4263: the first-party React runtime at /_oa/react-v1/ for
       // react-runtime-4263.spec.ts. Off is the server tests' (404 on every path).
       "artifacts.react_runtime=true",
@@ -204,7 +206,14 @@ export function devConfig(): Record<string, unknown> {
     ...(hosted && {
       HOSTED: "1",
       TIER: "team",
-      FEATURES: [...TIER_FEATURES.team, "usage_off"].join(","),
+      FEATURES: [
+        ...TIER_FEATURES.team,
+        "usage_off",
+        // Allow hosted runs to provision the same optional bus as self-host.
+        process.env.OA_E2E_FEATURES,
+      ]
+        .filter(Boolean)
+        .join(","),
       AUTH_PROVIDERS: "email",
       AUTH_DOMAIN_JOIN: "invite",
     }),

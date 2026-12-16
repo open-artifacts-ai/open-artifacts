@@ -59,10 +59,12 @@ import {
 import { isFoldersEnabled } from "./folders.js";
 import { inboxOf, machineFailures } from "./inbox.js";
 import { itemExcerpt } from "./inbox-items.js";
+import type { SystemInboxAccess } from "./system-asks.js";
 import { shownEffectiveName } from "./users.js";
 
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
 type SearchOpts = {
+  systemAsks?: SystemInboxAccess;
   excludeMemory?: boolean;
   permalinks?: boolean;
   foldersEnabled?: boolean;

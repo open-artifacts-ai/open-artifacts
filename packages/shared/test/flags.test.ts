@@ -34,6 +34,7 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.esigning",
       "docs.suggesting_and_ask_bar",
       "inbox.search_v2",
+      "asks.system",
       "inbox.slide_over_tray",
       "artifacts.inline_edit",
       "library.header_v2",
@@ -147,6 +148,7 @@ describe("runtime flag registry (#3947)", () => {
     const {
       "slides.enabled": _omittedSlides,
       "inbox.search_v2": _omittedInbox,
+      "asks.system": _omittedSystemAsks,
       "artifacts.inline_edit": _omittedInlineEdit,
       ...olderServerFlags
     } = DEFAULT_RUNTIME_FLAGS;
@@ -154,6 +156,7 @@ describe("runtime flag registry (#3947)", () => {
       ...DEFAULT_RUNTIME_FLAGS,
       "slides.enabled": false,
       "inbox.search_v2": false,
+      "asks.system": false,
       "artifacts.inline_edit": false,
     });
   });

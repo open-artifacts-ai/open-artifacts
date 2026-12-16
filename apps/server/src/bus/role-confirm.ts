@@ -19,7 +19,6 @@ import { logError } from "../log.js";
 import type { AppType } from "../routes/index.js";
 import {
   busOn,
-  decideBusRoleProposal,
   ROLE_CONFIRM_PATH,
   ROLE_TOKEN,
   viewBusRoleProposal,
@@ -37,6 +36,7 @@ import {
 import { busConfigRefusal } from "./cap.js";
 import type { ProposalRefusalReason } from "./role-proposals.js";
 import { busOff } from "./routes.js";
+import { decideForm } from "./system-confirm.js";
 
 // #1372: the confirm link of an AI agent's role proposal
 // (`<origin>/bus/roles/confirm#<secret>`, from MCP bus_role_propose). The
@@ -480,12 +480,7 @@ export function mountRoleConfirm(app: AppType): void {
     if (decision !== "confirm" && decision !== "reject")
       return messagePage("Not saved", "Invalid form.", 400);
     try {
-      const r = await decideBusRoleProposal(
-        c.env,
-        who.user.id,
-        secret,
-        decision,
-      );
+      const r = await decideForm(c, who.user, "role", secret, decision);
       if (r === null) return refused(c, "unknown");
       if (!r.ok) return refused(c, r.reason, r.conflictMessage);
       const p = r.proposal;
