@@ -1,7 +1,7 @@
+import { CONNECTOR_DOCS_URLS } from "@oa/desktop-core";
 import { type Browser, chromium } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createTestHarness } from "wrangler";
-import { CONNECTOR_DOCS_URLS } from "../../../packages/desktop-core/src/connectors.ts";
 
 const server = createTestHarness({
   workers: [{ configPath: "./wrangler.jsonc" }],

@@ -1,9 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { CONNECTOR_DOCS_URLS, CONNECTOR_REGISTRY } from "@oa/desktop-core";
 import { describe, expect, it } from "vitest";
-import {
-  CONNECTOR_DOCS_URLS,
-  CONNECTOR_REGISTRY,
-} from "../../../packages/desktop-core/src/connectors.ts";
 
 const site = "https://open-artifacts.com";
 const dist = new URL("../dist/", import.meta.url);

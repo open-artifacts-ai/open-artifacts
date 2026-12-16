@@ -374,6 +374,9 @@ importers:
       '@oa/dashboard':
         specifier: workspace:*
         version: link:../dashboard
+      '@oa/desktop-core':
+        specifier: workspace:*
+        version: link:../../packages/desktop-core
       '@oa/server':
         specifier: workspace:*
         version: link:../server
