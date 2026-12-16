@@ -43,8 +43,9 @@ function longHome(): string {
 
 describe("socket paths", () => {
   it("a short home keeps <home>/daemon.sock and <home>/claude-return", () => {
-    // Canonical: /var/folders is /private/var/folders on macOS.
-    const h = realpathSync(mkdtempSync(join(tmpdir(), "ob-short-")));
+    // macOS's canonical TMPDIR can already be too long for a return socket.
+    const h = realpathSync(mkdtempSync("/tmp/ob-short-"));
+    made.push(h);
     expect(daemonSocketPath(h)).toBe(join(h, "daemon.sock"));
     expect(claudeReturnDir(h)).toBe(join(h, "claude-return"));
   });
