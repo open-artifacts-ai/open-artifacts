@@ -59,6 +59,17 @@ for (const width of [1280, 390]) {
           await page.evaluate(() => document.documentElement.scrollWidth),
           path,
         ).toBe(width);
+        if (path === "/docs/mcp-tools/" || path === "/docs/setup/") {
+          const firstColWidths = await page
+            .locator(".prose table tr td:first-child")
+            .evaluateAll((cells) =>
+              cells.map((c) => c.getBoundingClientRect().width),
+            );
+          expect(
+            Math.min(...firstColWidths),
+            `${path} key column width`,
+          ).toBeGreaterThanOrEqual(path === "/docs/mcp-tools/" ? 120 : 90);
+        }
         if (width === 390) {
           expect(
             await page
