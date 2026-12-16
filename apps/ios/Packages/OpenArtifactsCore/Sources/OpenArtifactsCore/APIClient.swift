@@ -16,6 +16,9 @@ public actor APIClient {
   private let transport: any HTTPTransport
   private let oauthClient: OAuthClient?
   private var isRefreshing = false
+  /// Workspace-local, version-specific display metadata only. Discarded
+  /// with this client when the account changes.
+  var codeFormats: [String: (version: Int, format: LibraryFormat)] = [:]
 
   public init(
     workspace: WorkspaceAddress,

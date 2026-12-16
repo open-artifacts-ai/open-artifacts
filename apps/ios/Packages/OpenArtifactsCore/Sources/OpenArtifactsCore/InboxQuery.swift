@@ -84,6 +84,7 @@ public struct InboxQuery: Equatable, Sendable {
 
   var segment: InboxModel.Segment? {
     guard !history else { return nil }
+    if tokens.contains(where: { $0.negated && $0.qualifier == "is" && $0.value == "open" }) { return .updates }
     if !positive.isDisjoint(with: ["type:mention", "type:reply", "type:share", "type:comment", "is:done", "is:read"]) {
       return .updates
     }
@@ -136,17 +137,26 @@ public struct InboxFilters: Codable, Equatable, Sendable {
   var scope: String { history ? "all" : (segment == .needsYou ? "needs_you" : "updates") }
   var query: String {
     let parsed = InboxQuery(text)
-    let extra = InboxQuery(chip.query).removing(parsed.positive)
-    return [parsed.serverText, extra].filter { !$0.isEmpty }.joined(separator: " ")
+    let server = parsed.serverText
+    let extra = InboxQuery(chip.query).removing(InboxQuery(server).positive)
+    return [server, extra].filter { !$0.isEmpty }.joined(separator: " ")
   }
-  var savedQuery: String { query.isEmpty ? (segment == .needsYou ? "is:open" : "-is:open") : query }
+  // Saved filters have no separate scope. Keep the segment portable by
+  // applying the server's structural scope predicate to ambiguous queries.
+  var savedQuery: String {
+    let expression = query
+    let parsed = InboxQuery(expression)
+    if parsed.history || parsed.segment != nil { return expression }
+    let marker = segment == .needsYou ? "is:open" : "-is:open"
+    return expression.isEmpty ? marker : expression + " " + marker
+  }
   var showsOwnAsks: Bool { segment == .updates && !hasFilters }
   var countsAll: Bool { segment == .needsYou && !hasFilters }
 
   private static let scopeTerms: Set<String> = [
     "type:mention", "type:reply", "type:ask", "type:share", "type:comment", "type:request", "type:role",
     "is:decided", "is:changed", "is:blocking", "is:waiting", "is:open", "is:snoozed",
-    "is:approval", "is:unread", "is:read", "is:done", "agent:live",
+    "is:approval", "is:unread", "is:read", "is:done",
   ]
 
   public mutating func select(_ tab: InboxModel.Segment) {

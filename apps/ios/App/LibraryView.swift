@@ -416,6 +416,7 @@ struct ArtifactCard: View {
   let item: ArtifactSummary
   let inFolder: Bool
   @Environment(StudioEnvironment.self) private var env
+  @State private var entry: LibraryFormat?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -438,8 +439,14 @@ struct ArtifactCard: View {
         if env.triage != nil {
           Text(item.title).oaText(13.5, 700).foregroundStyle(OA.text).lineLimit(2)
           let time = Presentation.relativeTime(item.updatedAt).replacingOccurrences(of: " ago", with: "")
-          Text([Presentation.formatLabel(item.format), time].filter { !$0.isEmpty }.joined(separator: " · "))
+          Text([entry?.label ?? Presentation.formatLabel(item.format), time].filter { !$0.isEmpty }.joined(separator: " · "))
             .oaText(11.5).foregroundStyle(OA.muted).lineLimit(1)
+            .task(id: item.currentVersion) {
+              entry = nil
+              if item.format == "code", let client = env.triage?.client {
+                entry = try? await client.codeEntryFormat(item)
+              }
+            }
         } else {
           Text(item.title).oaText(12.5, 650).foregroundStyle(OA.text).lineLimit(inFolder ? 2 : 1)
           Text(Presentation.artifactMeta(item)).oaText(11).foregroundStyle(OA.muted).lineLimit(1)

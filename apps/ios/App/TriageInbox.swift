@@ -178,7 +178,7 @@ struct TriageInbox: View {
     }
     if item.kind == "away" { model.filters.select(InboxChip.unread); return }
     guard let artifact = item.artifact else { return }
-    let discussion = ["ask", "request", "mention", "comment", "reply"].contains(item.kind)
+    let discussion = item.decision?.status != "decided" && ["ask", "request", "mention", "comment", "reply"].contains(item.kind)
       && !(model.filters.segment == .updates && item.isOwnOpenAsk)
     path.append(.reader(ReaderTarget(
       artifactId: artifact.id, title: artifact.title, version: 0, backTitle: "Inbox",

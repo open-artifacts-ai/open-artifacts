@@ -117,7 +117,7 @@ extension APIClient {
       try await withThrowingTaskGroup(of: (Int, LibraryFormat).self) { group in
         for index in indices[start...].prefix(4) {
           let item = items[index]
-          group.addTask { (index, try await self.entryFormat(item)) }
+          group.addTask { (index, try await self.codeEntryFormat(item)) }
         }
         for try await (index, format) in group { items[index].format = format.rawValue }
       }
@@ -125,12 +125,23 @@ extension APIClient {
     return FolderChildren(folders: page.folders, items: items, nextCursor: page.nextCursor)
   }
 
-  private func entryFormat(_ item: ArtifactSummary) async throws -> LibraryFormat {
+  public func codeEntryFormat(_ item: ArtifactSummary) async throws -> LibraryFormat {
+    guard item.format == "code", (1...999_999_999).contains(item.currentVersion) else {
+      throw APIError.decodingError("Invalid code version")
+    }
+    if let cached = codeFormats[item.id], cached.version == item.currentVersion { return cached.format }
     struct Version: Decodable { let version: Int; let entry: String }
-    let versions: [Version] = try await get("/api/v1/artifacts/\(try Self.pathSegment(item.id))/versions")
+    let versions: [Version] = try await get(
+      "/api/v1/artifacts/\(try Self.pathSegment(item.id))/versions",
+      queryItems: item.currentVersion == 999_999_999 ? [] :
+        [URLQueryItem(name: "before", value: String(item.currentVersion + 1))]
+    )
     guard let version = versions.first(where: { $0.version == item.currentVersion }) else {
       throw APIError.decodingError("Current version unavailable")
     }
-    return .codeFormat(entry: version.entry)
+    let format = LibraryFormat.codeFormat(entry: version.entry)
+    if codeFormats.count >= 256 { codeFormats.removeAll(keepingCapacity: true) }
+    codeFormats[item.id] = (version: item.currentVersion, format: format)
+    return format
   }
 }

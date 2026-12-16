@@ -85,16 +85,20 @@ public final class InboxSearchModel {
     return filters.sections(rows.filter { pending[$0.id] == nil })
   }
   public var suggestions: [String] {
-    let sample = rows.first(where: { $0.actor?.kind == .agent })
+    let agents = rows.filter { $0.actor?.kind == .agent }
+    let sample = agents.first ?? rows.first
     func term(_ key: String, _ value: String?) -> String {
       guard let value, !value.isEmpty else { return key + ":" }
-      let word = value.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? value
+      let word = (key == "from" || key == "agent") ? value :
+        (value.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? value)
+      guard word.count <= 30 else { return key + ":" }
       let escaped = word.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-      return key + ":" + (word == escaped ? word : "\"\(escaped)\"")
+      let quoted = word != escaped || word.contains(where: \.isWhitespace) || word.contains("'")
+      return key + ":" + (quoted ? "\"\(escaped)\"" : word)
     }
     return [term("project", sample?.project?.label), term("from", sample?.actor?.name),
             term("folder", sample?.folder?.name), "type:ask", "is:blocking",
-            term("agent", sample?.actor?.name), term("page", sample?.artifact?.title),
+            term("agent", agents.last?.actor?.name), term("page", sample?.artifact?.title),
             "is:decided", "is:changed", "type:mention"]
   }
 
@@ -112,10 +116,11 @@ public final class InboxSearchModel {
       }
       try Task.checkCancellation()
       async let search = client.searchInbox(query: selection.query, scope: selection.scope, order: selection.order)
-      let own = selection.showsOwnAsks ? try await client.openAsks(own: true) : []
+      let own = selection.showsOwnAsks ? try? await client.openAsks(own: true) : []
       let page = try await search
       guard token == revision, filters == selection, !Task.isCancelled else { return }
-      rows = own
+      rows = own ?? []
+      if own == nil { error = "Couldn’t load your open asks. Pull to retry." }
       append(page, selection: selection)
       if selection.countsAll { total = page.total }
       result = selection
@@ -243,7 +248,11 @@ public final class InboxSearchModel {
   public func save(name: String) async -> Bool {
     let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
     let view = filters
-    guard !saving, !name.isEmpty, name.utf16.count <= 64, view.savedQuery.utf16.count <= 500 else { return false }
+    guard !saving, !name.isEmpty, name.utf16.count <= 64 else { return false }
+    guard view.savedQuery.utf16.count <= 500, InboxQuery(view.savedQuery).tokens.count <= 20 else {
+      saveError = "Use up to 500 characters and 20 search terms, including the quick view."
+      return false
+    }
     saving = true
     defer { saving = false }
     saveError = nil
@@ -266,7 +275,7 @@ public final class InboxSearchModel {
     } else {
       var view = InboxFilters()
       if search.query == "-is:open" { view.select(.updates) }
-      else { view.search(search.query) }
+      else if search.query != "is:open" { view.search(search.query) }
       filters = view
     }
   }

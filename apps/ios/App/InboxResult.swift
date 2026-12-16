@@ -33,12 +33,12 @@ struct InboxResult: View {
   /// supports snoozing asks/requests and completing stored Updates.
   private var actions: [OASwipeAction] {
     if item.canSnooze {
-      return [.init(id: "snooze", title: "Snooze", subtitle: "", color: OA.swipeSnooze,
-                    label: "Snooze", action: snooze)]
+      return [.init(id: "snooze", title: "Snooze", subtitle: "", color: Color(red: 0.69, green: 0.39, blue: 0),
+                    label: "Snooze", symbol: "clock", action: snooze)]
     }
     if item.canMarkDone {
       return [.init(id: "done", title: "Done", subtitle: "", color: OA.swipeDone,
-                    label: "Done", action: done)]
+                    label: "Done", symbol: "checkmark", action: done)]
     }
     return []
   }
@@ -142,7 +142,7 @@ struct InboxResult: View {
         Text("Waiting for \(recipients.map(\.name).formatted())").oaText(13).foregroundStyle(OA.text2)
       }
       HStack(spacing: 9) {
-        Button("Open memo", action: open)
+        Button(pageTitle.localizedCaseInsensitiveContains("memo") ? "Open memo" : "Open page", action: open)
           .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
           .accessibilityLabel("Open \(pageTitle)")
         if own != nil {

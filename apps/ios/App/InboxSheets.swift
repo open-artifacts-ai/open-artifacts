@@ -79,7 +79,7 @@ struct SnoozeSheet: View {
   let item: InboxItem
   let close: () -> Void
   let choose: (Date) -> Void
-  @State private var custom = false
+  @State var custom = false
   @State private var picked = SnoozePreset.tomorrow.date(from: .now) ?? Date.now.addingTimeInterval(3600)
 
   var body: some View {

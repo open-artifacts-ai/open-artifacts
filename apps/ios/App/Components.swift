@@ -75,6 +75,7 @@ struct OASwipeAction: Identifiable {
   let color: Color
   /// VoiceOver's name for the action ("Snooze 1 hour").
   let label: String
+  var symbol: String? = nil
   let action: () -> Void
 }
 
@@ -122,8 +123,13 @@ struct OASwipeRow<Front: View>: View {
                 action.action()
               } label: {
                 VStack(spacing: 4) {
-                  Text(action.title).oaText(11.5, 600, lineHeight: 1.15)
-                  Text(action.subtitle).oaText(10, 600, lineHeight: 1.15).opacity(0.85)
+                  if let symbol = action.symbol {
+                    Image(systemName: symbol).font(.oa(16))
+                    Text(action.title).oaText(13)
+                  } else {
+                    Text(action.title).oaText(11.5, 600, lineHeight: 1.15)
+                    Text(action.subtitle).oaText(10, 600, lineHeight: 1.15).opacity(0.85)
+                  }
                 }
                 .lineLimit(1)
                 .foregroundStyle(.white)

@@ -11,7 +11,6 @@ struct LibraryBrowser: View {
 
   @State var model: LibraryModel
   let backTitle: String
-  @State private var draft = LibraryFilters()
   @State private var showingFilters = false
   @State private var displayed: Selection?
   @State private var requested: Selection?
@@ -24,10 +23,7 @@ struct LibraryBrowser: View {
   var body: some View {
     VStack(spacing: 0) {
       TriageHeader(title: title, backTitle: model.folder == nil ? nil : backTitle) {
-        Button {
-          draft = model.filters
-          showingFilters = true
-        } label: {
+        Button { showingFilters = true } label: {
           HStack(spacing: 8) {
             Image(systemName: "line.3.horizontal.decrease")
             Text(model.filters.count == 0 ? "Filter" : "Filter (\(model.filters.count))")
@@ -49,18 +45,16 @@ struct LibraryBrowser: View {
             FolderStrip(folders: model.visibleFolders, parent: title, compact: true)
           }
           if model.filters.count > 0 {
-            OAFlowLayout(spacing: 8) {
+            OAFlowLayout(spacing: 4) {
               ForEach(model.filters.summary, id: \.self) { label in
-                Button { model.filters.remove(label) } label: {
-                  HStack(spacing: 4) {
-                    Text(label)
-                    Image(systemName: "xmark")
-                  }.font(.oa(12)).foregroundStyle(OA.accentFg)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Remove \(label) filter")
+                if label != model.filters.summary.first { Text("·").accessibilityHidden(true) }
+                Button(label) { model.filters.remove(label) }
+                  .accessibilityLabel("Remove \(label) filter")
               }
+              Button { model.clearFilters() } label: { Image(systemName: "xmark").font(.oa(11)) }
+                .accessibilityLabel("Clear search and filters")
             }
+            .font(.oa(12)).foregroundStyle(OA.accentFg).buttonStyle(.plain)
           }
           HStack {
             TriageCaption(text: model.folder == nil ? "Recent" : "In this folder")
@@ -79,7 +73,9 @@ struct LibraryBrowser: View {
     .background(OA.bg.ignoresSafeArea())
     .toolbar(.hidden, for: .navigationBar)
     .task(id: selection) { await update(selection) }
-    .oaSheet(isPresented: $showingFilters) { filterSheet }
+    .oaSheet(isPresented: $showingFilters) {
+      LibraryFilterSheet(model: model) { showingFilters = false }
+    }
   }
 
   private func update(_ next: Selection) async {
@@ -121,9 +117,21 @@ struct LibraryBrowser: View {
       }
     }
   }
+}
 
-  @ViewBuilder private var filterSheet: some View {
-    TriageSheetTitle(title: "Filter Library") { showingFilters = false }
+struct LibraryFilterSheet: View {
+  let model: LibraryModel
+  let close: () -> Void
+  @State private var draft: LibraryFilters
+
+  init(model: LibraryModel, close: @escaping () -> Void) {
+    self.model = model
+    self.close = close
+    _draft = State(initialValue: model.filters)
+  }
+
+  var body: some View {
+    TriageSheetTitle(title: "Filter Library", close: close)
     Text("Format").oaText(15, 700).foregroundStyle(OA.text)
     OAFlowLayout(spacing: 8) {
       FilterChip(title: "All", selected: draft.formats.isEmpty, wrapped: true) { draft.formats.removeAll() }
@@ -135,10 +143,10 @@ struct LibraryBrowser: View {
     FilterStrip(choices: LibraryFilters.Scope.allCases, selected: draft.scope) { draft.scope = $0 }
     FilterButtons(label: "Show results") {
       model.clearFilters()
-      showingFilters = false
+      close()
     } apply: {
       model.filters = draft
-      showingFilters = false
+      close()
     }
   }
 }
