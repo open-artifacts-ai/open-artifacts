@@ -3,7 +3,7 @@
 // after a comment was answered in its thread.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PEER_UPDATE_RULE } from "@oa/bus-protocol";
+import { NON_BLOCKING_ASK_RULE, PEER_UPDATE_RULE } from "@oa/bus-protocol";
 import { describe, expect, it } from "vitest";
 
 const style = readFileSync(
@@ -12,7 +12,7 @@ const style = readFileSync(
 );
 
 describe("#3649: thread answers stay out of chat", () => {
-  it("keeps the installed and plugin styles on the same peer rule (#4875)", () => {
+  it("keeps the installed and plugin styles on the same peer and Ask rules (#4875, #4887)", () => {
     const plugin = readFileSync(
       join(
         import.meta.dirname,
@@ -21,7 +21,9 @@ describe("#3649: thread answers stay out of chat", () => {
       "utf8",
     );
     expect(plugin).toBe(style);
-    expect(style.replaceAll("`", "")).toContain(PEER_UPDATE_RULE);
+    const plain = style.replaceAll("`", "");
+    expect(plain).toContain(PEER_UPDATE_RULE);
+    expect(plain).toContain(NON_BLOCKING_ASK_RULE);
   });
 
   it("exempts a turn that answered a comment from the one-line rule", () => {

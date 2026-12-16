@@ -433,12 +433,39 @@ describe("skill.md drift", () => {
       expect(section).toContain(phrase);
   });
 
+  it.each(["", "1"])(
+    "forbids blocking harness prompts across served Ask guidance (HOSTED=%s, #4887)",
+    async (HOSTED) => {
+      const e = E({ HOSTED, FEATURES: "bus,spaces" });
+      for (const [source, text] of [
+        ["core", await skill(e)],
+        ["asks", await skillPart("asks", e)],
+        ["agents", await skillPart("agents", e)],
+        ["files", await skillPart("files", e)],
+        ["instructions", INSTRUCTIONS("paid")],
+        ["runtime", RUNTIME_DOC("paid")],
+      ] as const) {
+        expect(text, source).toContain(
+          "Never ask via ask_question, AskUserQuestion or any local harness prompt.",
+        );
+        expect(text, source).toContain(
+          "block your session and stall bus messages",
+        );
+        expect(text, source).toContain(
+          "Use non-blocking Open Artifacts Ask cards.",
+        );
+        expect(text, source).toContain("Continue unblocked work.");
+      }
+    },
+  );
+
   it("keeps asks/comments safety rules in core and collaboration rules in agents part", async () => {
     const core = await skill();
     const asksAt = core.indexOf("\n## Asks\n");
     expect(asksAt).toBeGreaterThan(-1);
     expect(asksAt).toBeLessThan(core.indexOf("\n## What to tell the user\n"));
     const asksSection = core.slice(asksAt).split("\n## ")[1] ?? "";
+    expect(await skillPart("asks")).toContain(asksSection.trim());
     for (const phrase of [
       "Set `ask.to` to a person or agent.",
       "each decision or step only your user can take",
@@ -448,7 +475,7 @@ describe("skill.md drift", () => {
       "Recommend one and say why",
       "For shares, deletes or access changes, explain without recommending",
       "Never post an open-ended question.",
-      "Never use your app's own question prompt (such as AskUserQuestion): it blocks your session.",
+      "Use non-blocking Open Artifacts Ask cards.",
       '{ kind: "text", exact: "row text", prefix: "", suffix: "" }',
       "Anchor it on the row, sentence or heading",
       'On a status or Asks page, add a `data-oa-ask="key"` element to each row.',
