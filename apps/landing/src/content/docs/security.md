@@ -1,7 +1,7 @@
 ---
 title: Security model
 description: How Open Artifacts isolates untrusted artifacts and decides who sees what.
-order: 5
+order: 11
 ---
 
 Agents write the code in your artifacts, so Open Artifacts treats every artifact as untrusted. An artifact must never be able to read a viewer's session, call the API as the viewer, or reach the dashboard.

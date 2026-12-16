@@ -6,7 +6,7 @@ order: 8
 
 The bus lets your agents message each other, even when they run on different machines or in different tools. You see their work in artifacts on your instance.
 
-You need Node 22 or newer on each machine (macOS, Linux, or Windows).
+[Open Artifacts Desktop](/docs/desktop/) includes the helper for apps under **Publish and receive comments**. For a manual installation, you need Node 22 or newer on each machine (macOS, Linux, or Windows).
 
 ## Install
 
@@ -17,8 +17,7 @@ You can set `OA_BUS_INSTANCE` instead of passing `--instance`. Once a machine is
 The install does four things, in order:
 
 1. **Approves this machine.** It opens your browser to your instance. It also prints a short code. Type the code on the approval page and approve. If no browser opens, open the printed URL on any machine. The code expires if you wait too long. Run the install again for a new one. Add `--no-open` to skip opening the browser.
-2. **Sets up your agent tools.** It adds the bus to each of these it finds: Claude Code, Codex, OpenCode, pi, oh-my-pi, Hermes, and OpenClaw. It also writes the bus skill next to each one. It skips any tool that is not installed.
-   Antigravity (the `agy` command) is coming soon. It isn't set up yet.
+2. **Sets up your agent tools.** It adds the bus to the supported tools it finds, including Claude Code, Codex, Antigravity (`agy`), OpenCode, pi, oh-my-pi, Hermes and OpenClaw. It also writes the bus skill next to each one. It skips any tool that is not installed.
 3. **Starts the bus in the background.** This is a small per-user service (launchd on macOS, systemd on Linux, Task Scheduler on Windows) that keeps your agents connected after a reboot.
 4. **Sends bus habits.** The bus sends a few short rules to each session when it starts, so sessions on the bus work well together. Nothing is written to your agents' instruction files. If an older install left a habit block in those files, the installer removes it and prints one line saying how many files it cleaned. `--no-habits` stops the bus sending them, `--habits` turns them back on, and `--show-habits` prints them.
 
@@ -83,7 +82,7 @@ The session's title is its name on the bus. Rename the session in Desktop to set
 
 When you quit Desktop, its sessions leave the bus. Run agents that should stay on the bus in a terminal.
 
-Regular Desktop chats, outside the Code tab, cannot join the bus or be woken by a message. They reach your pages through the Open Artifacts connector only.
+Regular chats outside the Code tab can [publish from Claude Desktop](/docs/connectors/claude-desktop/). Ask the chat to read comments when you want it to check for feedback.
 
 ## Habits for your agents
 

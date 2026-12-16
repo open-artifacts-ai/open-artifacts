@@ -110,13 +110,22 @@ describe("docs pages in git", () => {
     expect(plan.config.kind).toBe("docs");
     expect(plan.config.nav.map((g) => g.section)).toEqual([
       "Getting started",
+      "Connectors",
       "Reference",
       "Security",
+      "Self-hosting",
     ]);
     const all = plan.config.nav.flatMap((g) => g.items.map((i) => i.slug));
     expect(all.sort()).toEqual(plan.docs.map((d) => d.slug).sort());
     // Reading order inside a group follows `order`.
-    expect(plan.config.nav[0]?.items[0]?.slug).toBe("setup");
+    expect(plan.config.nav[0]?.items[0]?.slug).toBe("get-started");
+    expect(plan.config.nav.at(-1)?.items[0]?.slug).toBe("setup");
+    const connectors = plan.config.nav[1]?.items ?? [];
+    expect(connectors.length).toBeGreaterThan(0);
+    const guide = plan.docs.find((d) => d.slug === "connect-agents");
+    for (const { slug } of connectors) {
+      expect(guide?.markdown).toContain(`](/${slug}/)`);
+    }
   });
 
   it("plans the same thing twice", async () => {
@@ -185,12 +194,26 @@ describe("rewriteDocLinks", () => {
     );
     expect(rewriteDocLinks("[a](/docs/setup.md)")).toBe("[a](/setup.md)");
     expect(rewriteDocLinks("[a](/docs/)")).toBe("[a](/)");
+    expect(rewriteDocLinks("[a](/download/)")).toBe(
+      "[a](https://open-artifacts.com/download/)",
+    );
   });
 
   it("moves absolute landing docs links to the docs host", () => {
     expect(
       rewriteDocLinks("see https://open-artifacts.com/docs/setup/ now"),
     ).toBe("see https://docs.open-artifacts.com/setup/ now");
+  });
+
+  it("uses the same flat connector slug for the page and its links", () => {
+    expect(slugFromFile("connectors/codex.md")).toBe("connectors-codex");
+    expect(slugFromFile("connectors\\codex.md")).toBe("connectors-codex");
+    expect(rewriteDocLinks("[a](/docs/connectors/codex/#manual-setup)")).toBe(
+      "[a](/connectors-codex/#manual-setup)",
+    );
+    expect(
+      rewriteDocLinks("https://open-artifacts.com/docs/connectors/codex.md"),
+    ).toBe("https://docs.open-artifacts.com/connectors-codex.md");
   });
 
   it("leaves other links alone", () => {
@@ -380,7 +403,7 @@ describe("publish", () => {
     expect(firstPage.artifactVersion).toBe(1);
     const config = api.calls.at(-1)?.body as { kind: string; nav: unknown[] };
     expect(config.kind).toBe("docs");
-    expect(config.nav.length).toBe(3);
+    expect(config.nav).toEqual(plan.config.nav);
   });
 
   it("stops on a refused publish and reports the server's answer", async () => {

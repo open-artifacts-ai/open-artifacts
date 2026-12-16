@@ -12,7 +12,9 @@ import {
 // docs can't drift when Backend changes one.
 const src = fileURLToPath(new URL("../src/content/docs/", import.meta.url));
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
-const docs = readdirSync(src).filter((f) => f.endsWith(".md"));
+const docs = readdirSync(src, { recursive: true, encoding: "utf8" }).filter(
+  (f) => f.endsWith(".md"),
+);
 const read = (dir: string, f: string) => readFileSync(`${dir}${f}`, "utf8");
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

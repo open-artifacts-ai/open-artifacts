@@ -592,6 +592,16 @@ code,
   font-size: var(--oa-text-sm);
   overflow-x: auto;
 }
+/* Long URLs and config keys must fit narrow docs tables. Wrap commands
+   visually on phones without adding line breaks to copied snippets. */
+.docs .prose code {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 639px) {
+  .docs pre {
+    white-space: pre-wrap;
+  }
+}
 .prose blockquote {
   padding-left: 16px;
   border-left: 2px solid var(--oa-border-strong);

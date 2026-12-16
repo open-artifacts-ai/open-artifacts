@@ -1,7 +1,7 @@
 ---
 title: MCP tools
 description: The tools every instance's MCP server exposes, and what each one takes.
-order: 3
+order: 9
 ---
 
 Tool inputs are JSON Schema. Each tool returns plain text plus structured output. Calls act as the logged-in user (or the token's owner), and an artifact you can't access is reported as not found.

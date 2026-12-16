@@ -7,8 +7,8 @@ import {
 } from "../../apps/landing/src/lib/placeholders.ts";
 
 /**
- * Docs-to-Hub sync (#3313): apps/landing/src/content/docs/*.md stay the source
- * of truth in git, and this module turns them into what the Docs Hub serves:
+ * Docs-to-Hub sync (#3313): the Markdown files in DOCS_DIR stay the source of
+ * truth in git, and this module turns them into what the Docs Hub serves:
  * one public Markdown artifact per page, plus the Hub's "pages" and "config"
  * documents.
  *
@@ -42,10 +42,10 @@ const SECTION_BY_SLUG: Record<string, string> = {
   "claude-and-chatgpt": "Getting started",
   "connect-agents": "Getting started",
   hosted: "Getting started",
-  "self-hosting-costs": "Getting started",
-  setup: "Getting started",
-  uninstall: "Getting started",
-  upgrade: "Getting started",
+  "self-hosting-costs": "Self-hosting",
+  setup: "Self-hosting",
+  uninstall: "Self-hosting",
+  upgrade: "Self-hosting",
   "move-from-claude": "Getting started",
   "mcp-tools": "Reference",
   "runtime-api": "Reference",
@@ -53,7 +53,13 @@ const SECTION_BY_SLUG: Record<string, string> = {
 };
 
 /** Sidebar group order; anything else sorts after these, alphabetically. */
-const SECTION_ORDER = ["Getting started", "Reference", "Security"];
+const SECTION_ORDER = [
+  "Getting started",
+  "Connectors",
+  "Reference",
+  "Security",
+  "Self-hosting",
+];
 
 export type DocSource = {
   /** Flat URL slug, from the file name. */
@@ -161,6 +167,11 @@ export function splitFrontmatter(
  */
 export function rewriteDocLinks(markdown: string): string {
   return markdown
+    .replaceAll("](/download/)", "](https://open-artifacts.com/download/)")
+    .replace(
+      /(\]\(|https:\/\/open-artifacts\.com)\/docs\/connectors\/(?=[a-z0-9])/g,
+      "$1/docs/connectors-",
+    )
     .replaceAll("https://open-artifacts.com/docs/", `${DOCS_SITE}/`)
     .replaceAll("](/docs/", "](/");
 }
@@ -177,9 +188,9 @@ export function fillBody(
   return filled;
 }
 
-/** Hub page slug from a docs file name: `self-hosting-costs.md` -> the same, no extension. */
+/** The Hub has flat keys. Keep the connector namespace on its page and links. */
 export function slugFromFile(name: string): string {
-  return name.replace(/\.md$/, "");
+  return name.replace(/^connectors[\\/]/, "connectors-").replace(/\.md$/, "");
 }
 
 /** One Hub "pages" document for a source page. */
@@ -225,7 +236,7 @@ export function buildHubConfig(
     title: opts.title ?? "Open Artifacts docs",
     tagline:
       opts.tagline ??
-      "Set up, run and extend your own Open Artifacts instance.",
+      "Get started with Desktop, connect AI apps or self-host Open Artifacts.",
     kind: "docs",
     nav,
     ...(opts.homeSlug === undefined ? {} : { homeSlug: opts.homeSlug }),
@@ -241,7 +252,9 @@ export async function readDocs(
   placeholders?: Record<string, string>,
 ): Promise<DocSource[]> {
   const fill = placeholders ?? (await docsPlaceholders());
-  const names = (await readdir(dir)).filter((n) => n.endsWith(".md")).sort();
+  const names = (await readdir(dir, { recursive: true }))
+    .filter((n) => n.endsWith(".md"))
+    .sort();
   if (names.length === 0) throw new Error(`${dir}: no docs pages found`);
   const docs: DocSource[] = [];
   const seen = new Set<string>();

@@ -1,10 +1,12 @@
 ---
-title: Set up Open Artifacts
+title: Self-host on Cloudflare
 description: Deploy your own instance to Cloudflare. Your agent does every step except the Cloudflare login.
-order: 1
+order: 12
 ---
 
-Open Artifacts runs on your own Cloudflare account and domain. The easiest way to install it is to tell your coding agent:
+Use this guide if you want to run Open Artifacts on your own Cloudflare account and domain. To use a hosted workspace, [get started with Desktop](/docs/get-started/).
+
+For a self-hosted install, give your coding agent this prompt.
 
 > install open-artifacts.com/llms.txt at artifacts.example.com
 
