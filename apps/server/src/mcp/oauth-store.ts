@@ -1,4 +1,4 @@
-import { type Grant, OAuthError } from "@cloudflare/workers-oauth-provider";
+import type { Grant } from "@cloudflare/workers-oauth-provider";
 import { retryingKv } from "../db/retry.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
@@ -495,6 +495,9 @@ class TokenEndpointStore extends StoreBase {
     // this request's unissued access token. Never delete a newer grant.
     if (written && (!winner || written !== grant.key))
       await this.store.delete(written);
+    // Store helpers also run in Node. Only the Worker token endpoint can
+    // load the provider, which imports cloudflare:workers.
+    const { OAuthError } = await import("@cloudflare/workers-oauth-provider");
     if (!winner)
       throw new OAuthError("invalid_grant", {
         description: "Invalid refresh token",
