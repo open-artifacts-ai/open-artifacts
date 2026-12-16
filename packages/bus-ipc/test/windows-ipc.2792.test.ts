@@ -43,6 +43,8 @@ import {
   splitWindowsCommandLine,
   WIN_OWNER_SID_CACHE_MAX,
   WIN_OWNER_SID_CACHE_TTL_MS,
+  WIN_PROC_TIMEOUT_MS,
+  type WinExecAsyncDeps,
   type WinExecDeps,
   winAncestorChain,
   winBasename,
@@ -754,7 +756,7 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
     expect(winBasename("/usr/local/bin/agy", true)).toBe("agy");
   });
 
-  it("invokes powershell.exe with -NoProfile -NonInteractive -Command and windowsHide", async () => {
+  it("runs sync and async CIM probes with only Windows' own PowerShell modules (#4813)", async () => {
     const row = JSON.stringify({
       ProcessId: 555,
       ParentProcessId: 111,
@@ -763,33 +765,46 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
       CommandLine: '"C:\\nodejs\\node.exe" dist\\index.js daemon',
       CreationDateUtc: "2026-12-10T18:01:02.0000000Z",
     });
-    const execSync = vi.fn(() => row);
-    const info = winProcessInfo(555, {
-      execSync,
-      env: { SystemRoot: "C:\\Windows" },
-    });
-    expect(info?.pid).toBe(555);
-    expect(execSync).toHaveBeenCalledWith(
-      expect.stringMatching(/powershell\.exe$/i),
-      [
+    const env = {
+      SystemRoot: "C:\\Windows",
+      PsModulePath: "C:\\Program Files\\PowerShell\\7\\Modules",
+      PSMODULEPATH: "C:\\extra-modules",
+    };
+    const execSync = vi.fn<NonNullable<WinExecDeps["execSync"]>>(() => row);
+    const exec = vi.fn<NonNullable<WinExecAsyncDeps["exec"]>>(async () => row);
+    expect(winProcessInfo(555, { execSync, env })?.pid).toBe(555);
+    expect((await winProcessInfoAsync(555, { exec, env }))?.ppid).toBe(111);
+    for (const [ps, args, opts] of [
+      ...execSync.mock.calls,
+      ...exec.mock.calls,
+    ]) {
+      expect(ps).toMatch(/powershell\.exe$/i);
+      expect(args).toEqual([
         "-NoProfile",
         "-NonInteractive",
         "-InputFormat",
         "None",
         "-Command",
-        expect.stringContaining('Win32_Process -Filter "ProcessId=555"'),
-      ],
-      expect.objectContaining({ windowsHide: true, encoding: "utf8" }),
-    );
+        expect.stringMatching(
+          /^\$env:PSModulePath = \$PSHOME \+ '\\Modules'; Get-CimInstance Win32_Process -Filter "ProcessId=555"/,
+        ),
+      ]);
+      expect(opts).toMatchObject({
+        windowsHide: true,
+        encoding: "utf8",
+        timeout: WIN_PROC_TIMEOUT_MS,
+      });
+      expect(Object.keys(opts.env).map((k) => k.toLowerCase())).not.toContain(
+        "psmodulepath",
+      );
+    }
     expect(winProcessArgs(555, { execSync })).toBe(
       '"C:\\nodejs\\node.exe" dist\\index.js daemon',
     );
 
-    const exec = vi.fn(async () => row);
     expect(await winProcessArgsAsync(555, { exec })).toBe(
       '"C:\\nodejs\\node.exe" dist\\index.js daemon',
     );
-    expect((await winProcessInfoAsync(555, { exec }))?.ppid).toBe(111);
   });
 
   it("propagates ETIMEDOUT when throwOnTimeout is true, returns null otherwise", () => {
@@ -978,19 +993,28 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
   });
 
   it.skipIf(process.platform !== "win32")(
-    "live Windows host: inspects current Node process via Get-CimInstance and rotates real named pipe",
-    async () => {
-      const info = winProcessInfo(process.pid);
+    "live Windows host: inspects the current Node process via Get-CimInstance",
+    () => {
+      const info = winProcessInfo(process.pid, { throwOnTimeout: true });
       expect(info).not.toBeNull();
       expect(info?.pid).toBe(process.pid);
       expect(info?.creationDate).toBeTruthy();
       expect(procStartOf(process.pid)).toBe(info?.creationDate);
-      const mySid = winCurrentUserSid();
+      const mySid = winCurrentUserSid({ throwOnTimeout: true });
       expect(mySid).toMatch(/^S-1-/);
       expect(
-        winProcessOwnerSid(process.pid, { procStartMs: info?.creationDate }),
+        winProcessOwnerSid(process.pid, {
+          procStartMs: info?.creationDate,
+          throwOnTimeout: true,
+        }),
       ).toBe(mySid);
+    },
+    30_000,
+  );
 
+  it.skipIf(process.platform !== "win32")(
+    "live Windows host: rotates the real named pipe on restart",
+    async () => {
       const busHome = mkTmpDir();
       const s1 = await serveDaemon({
         path: "\\\\.\\pipe\\oa-bus-placeholder",
@@ -1005,8 +1029,11 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
         onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
         onFrame: () => undefined,
       });
-      expect(s2.path).not.toBe(s1.path);
-      await s2.close();
+      try {
+        expect(s2.path).not.toBe(s1.path);
+      } finally {
+        await s2.close();
+      }
     },
     30_000,
   );
