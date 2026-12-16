@@ -33,6 +33,16 @@ describe("claude mcp tools", () => {
     for (const t of TOOLS) expect(t.description).not.toMatch(/claude/i);
   });
 
+  it("reserves send_message for off-page work and the two mention exceptions (#4875)", () => {
+    const send = TOOLS.find((t) => t.name === "send_message")?.description;
+    expect(send).toContain("off-page");
+    expect(send).toContain("use @Name in the thread");
+    expect(send).toContain("a different, unmentioned agent");
+    expect(send).toContain(
+      "add_comment reports mentions[].delivery as gone for that agent",
+    );
+  });
+
   it("never takes the sender from tool arguments", async () => {
     const request = vi.fn(async (f: { id?: string }) => ({
       v: 1 as const,

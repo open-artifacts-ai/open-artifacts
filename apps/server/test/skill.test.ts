@@ -45,7 +45,7 @@ import {
   SKILL_TEMPLATE_NO_SPACES,
 } from "../src/mcp/skill.generated.js";
 import {
-  applyDocTools,
+  applyFeatureGates,
   busLine,
   FOLLOW_PR_LINE,
   formatFeaturesOf,
@@ -248,10 +248,10 @@ describe("skill.md drift", () => {
         slidesFormat: slidesFormatLine(Boolean(features.slides)),
         foldersLine: foldersPublishingLine(Boolean(features.folders)),
       };
-      const fresh = applyDocTools(
-        renderSkillTemplate(spaces),
-        docsAvailable(e as never),
-      ).replace(/\{\{(\w+)\}\}/g, (m, k: string) => v[k] ?? m);
+      const fresh = applyFeatureGates(renderSkillTemplate(spaces), {
+        ...features,
+        bus: busOn(e),
+      }).replace(/\{\{(\w+)\}\}/g, (m, k: string) => v[k] ?? m);
       expect(await skill(e)).toBe(fresh);
     },
   );
@@ -519,7 +519,7 @@ describe("skill.md drift", () => {
       'with `visibility: "private"`',
       "tell your person Open Artifacts is connected",
       "it comes from the bus client, not from /mcp",
-      "To message agents, use the bus tools installed for your harness",
+      "For direct messages, use the bus tools installed for your harness",
       "the oa_bus MCP server, or the oa-bus extension",
       "Don't borrow another harness's config to get them",
       "report it to your human with the error and any fix it suggests",
@@ -591,15 +591,54 @@ describe("skill.md drift", () => {
   });
 
   it.each([
+    ["self-hosted", { HOSTED: "" }],
+    ["hosted", { HOSTED: "1", FEATURES: "bus,spaces" }],
+  ])(
+    "teaches one channel per peer update on %s installations (#4875)",
+    async (_, over) => {
+      const e = E(over);
+      const core = (await skill(e))
+        .split("## Comments and approvals")[1]
+        ?.split("\n## ")[0];
+      expect(core).toContain(
+        "@Name already notifies your user's live role or agent",
+      );
+      expect(core).toContain(
+        "Never echo it via `send_message` unless that agent's `mentions[].delivery` is `gone`.",
+      );
+      expect(core).toContain("Reply only in the thread, never in chat.");
+
+      const agents = await skillPart("agents", e);
+      expect(agents).toContain("One channel per peer update");
+      expect(agents).toContain("mention `@Name` in the thread only");
+      expect(agents).toContain(
+        "Never repeat the update with `send_message` unless that agent's `delivery` is `gone`.",
+      );
+      expect(agents).toContain("A `queued` notice can still arrive");
+      expect(agents).toContain("Use `send_message` alone for off-page work");
+      expect(agents).toContain("a different agent you didn't mention");
+      expect(agents).not.toContain("and reply by that name");
+      expect(agents).not.toContain("To message agents, use the bus tools");
+      const add = toolSections(await skillPart("tools", e)).get("add_comment");
+      expect(add).toContain("An @Name mention already notifies the agent");
+      expect(add).toContain(
+        "unless that agent's `mentions[].delivery` is `gone`",
+      );
+    },
+  );
+
+  it.each([
     ["the bus is off (BUS_HUB unbound)", { BUS_HUB: undefined }],
-    ["the install is hosted (until #1299)", { HOSTED: "1" }],
+    ["the hosted install has no bus", { HOSTED: "1" }],
   ])("names no bus tool when %s", async (_, over) => {
     for (const md of [
       await skill(E(over)),
       await skillPart("agents", E(over)),
     ]) {
       expect(md).not.toContain("Find peers by bus name");
-      expect(md).not.toContain("To message agents, use the bus tools");
+      expect(md).not.toContain("For direct messages, use the bus tools");
+      expect(md).not.toContain("send_message");
+      expect(md).not.toContain("<!--if:bus-->");
       expect(md).not.toContain("{{");
     }
   });
@@ -650,8 +689,15 @@ describe("skill.md drift", () => {
     const shared: string[] = [];
     for (const h of ["pi", "omp"] as const) {
       const md = await (await get(`${APP}/skill.md?harness=${h}`)).text();
+      expect(md).toContain("Bus tools by harness");
       expect(md).toContain(
-        "Several harnesses share this copy with different bus tool names: `oabus_list_agents` and `oabus_send_message` in pi, oh-my-pi, OpenClaw and Hermes; `mcp__oa_bus__list_agents` and `mcp__oa_bus__send_message` in Codex; `oa_bus_list_agents` and `oa_bus_send_message` in OpenCode and CyberStrike. Use your harness's names.",
+        "pi, oh-my-pi, OpenClaw and Hermes use `oabus_list_agents`, `oabus_send_message`",
+      );
+      expect(md).toContain(
+        "Codex uses `mcp__oa_bus__list_agents`, `mcp__oa_bus__send_message`",
+      );
+      expect(md).toContain(
+        "OpenCode and CyberStrike use `oa_bus_list_agents`, `oa_bus_send_message`",
       );
       expect(md).not.toContain("This copy is for one harness");
       shared.push(md);
@@ -672,7 +718,7 @@ describe("skill.md drift", () => {
     const offPi = await (
       await get(`${APP}/skill.md?harness=pi`, {}, E({ BUS_HUB: undefined }))
     ).text();
-    expect(offPi).not.toContain("Several harnesses share this copy");
+    expect(offPi).not.toContain("Bus tools by harness");
   });
 
   it("304s a harness ETag and 200s the plain one", async () => {

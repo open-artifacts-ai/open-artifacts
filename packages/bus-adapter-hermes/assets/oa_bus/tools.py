@@ -35,7 +35,7 @@ TOOLS = [
     },
     {
         "name": "oabus_send_message",
-        "description": "Send a message to another agent by name.",
+        "description": "Send an off-page update to another agent by name. On a page, use @Name in the thread. Send the same update here only to a different, unmentioned agent or if add_comment reports mentions[].delivery as gone for that agent.",
         "parameters": {
             "type": "object",
             "properties": {

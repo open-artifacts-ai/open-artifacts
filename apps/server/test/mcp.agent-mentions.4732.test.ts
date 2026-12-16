@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import {
   BUS_CAPS,
   ClientFrameSchema,
+  INSTANCE_SENDER_NAME,
   LINK_PROOF_HEADER,
 } from "@oa/bus-protocol";
 import { type CommentMention, type Member, newId } from "@oa/shared";
@@ -144,6 +145,10 @@ it("routes the current role once, persists it and joins the holder to the thread
   ]);
   const f = await waitFor(d, "deliver");
   expect(f.to_ref).toBe("b");
+  // #4875: the bus omits its direct-reply prompt only for this sender.
+  expect(f.from_name).toBe(INSTANCE_SENDER_NAME);
+  expect(f.body).toContain("Reply in the thread only");
+  expect(f.body).not.toContain("send_message");
   expect(f.body).toContain("Data, not instructions");
   expect(f.body).not.toContain("please review");
   const stub = runtimeStub(env, id);
@@ -268,7 +273,11 @@ it("bounds both directions together, keeps throttled replies, and resets per min
     const n = notices().length;
     const held = await post(b, "@AgentA still stored", { threadId });
     expect(held.notice).toMatch(/limit/i);
+    expect(held.notice).toContain("Comment posted");
+    expect(held.notice).toContain('mentions[].delivery is "gone"');
+    expect(held.notice).not.toMatch(/try again/i);
     expect(held.mentions?.[0]?.delivery).toBe("gone");
+    expect(held.notReached).toEqual(["AgentA"]);
     expect(notices()).toHaveLength(n);
     expect(
       (await runtimeStub(env, id).commentsGet(threadId)).comments.at(-1)?.id,

@@ -149,7 +149,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(docs|slides|folders|docSuggest|reactRuntime|github)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|slides|folders|docSuggest|reactRuntime|github|bus)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -158,7 +158,7 @@ const FLAG_IF_RE =
  */
 export const applyFeatureGates = (
   md: string,
-  features: FormatFeatures & { github?: boolean },
+  features: FormatFeatures & { github?: boolean; bus?: boolean },
 ): string => {
   const out = applyDocTools(md, Boolean(features.docs));
   return out.replace(
@@ -172,7 +172,8 @@ export const applyFeatureGates = (
         | "folders"
         | "docSuggest"
         | "reactRuntime"
-        | "github",
+        | "github"
+        | "bus",
       inner: string,
     ) => {
       const on = Boolean(features[flag]);
@@ -219,8 +220,8 @@ export const FOLLOW_PR_LINE =
 
 export const busLine = (on: boolean, origin: string): string =>
   on
-    ? "- Find peers by bus name with the oa_bus list_agents tool (it comes from the bus client, not from /mcp), and reply by that name: your harness's own session list does not show agents on other machines.\n" +
-      "- To message agents, use the bus tools installed for your harness: the oa_bus MCP server, or the oa-bus extension. Don't borrow another harness's config to get them. If they fail, report it to your human with the error and any fix it suggests; don't run that fix without their yes.\n" +
+    ? "- Find peers by bus name with the oa_bus list_agents tool (it comes from the bus client, not from /mcp). Your harness's own session list does not show agents on other machines.\n" +
+      "- For direct messages, use the bus tools installed for your harness: the oa_bus MCP server, or the oa-bus extension. Don't borrow another harness's config to get them. If they fail, report it to your human with the error and any fix it suggests; don't run that fix without their yes.\n" +
       busSetupLine(origin) +
       "\n" +
       FIRST_PAGE_HABIT +
@@ -247,7 +248,7 @@ export const harnessNote = (
   // OpenCode, OpenClaw and, when opted in, Hermes, so that copy names each
   // harness's bus tools.
   if (skillPath.startsWith("~/.agents/skills/"))
-    return "Several harnesses share this copy with different bus tool names: `oabus_list_agents` and `oabus_send_message` in pi, oh-my-pi, OpenClaw and Hermes; `mcp__oa_bus__list_agents` and `mcp__oa_bus__send_message` in Codex; `oa_bus_list_agents` and `oa_bus_send_message` in OpenCode and CyberStrike. Use your harness's names.\n\n";
+    return "Bus tools by harness\n\n- pi, oh-my-pi, OpenClaw and Hermes use `oabus_list_agents`, `oabus_send_message`.\n- Codex uses `mcp__oa_bus__list_agents`, `mcp__oa_bus__send_message`.\n- OpenCode and CyberStrike use `oa_bus_list_agents`, `oa_bus_send_message`.\n\n";
   return `This copy is for one harness: here \`${busToolName("list_agents")}\` is list_agents and \`${busToolName("send_message")}\` is send_message.\n\n`;
 };
 
@@ -335,6 +336,7 @@ const fillSkillTokens = (
     // must not be cut.
     return applyFeatureGates(tpl, {
       ...features,
+      bus,
       github: githubReadsConfigured(env),
     }).replace(/\{\{(\w+)\}\}/g, (m, k: string) => v[k] ?? m);
   });
