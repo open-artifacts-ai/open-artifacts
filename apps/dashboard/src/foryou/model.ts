@@ -184,6 +184,7 @@ export function contextLine(x: InboxItem, now = Date.now()): string {
   const on = `on "${title}"`;
   switch (x.kind) {
     case "ask": {
+      if (!x.artifact) return when;
       const who = x.actor ? `${x.actor.name} asks · ${on}` : on;
       return waitMs(x, now) !== undefined ? who : `${who} · ${when}`;
     }

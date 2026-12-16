@@ -123,6 +123,14 @@ describe("asks", () => {
     expect(askComment(item({ id: "itm:x", kind: "mention" }))).toBeNull();
   });
 
+  it("shows only the age for a standalone Ask and keeps the title for a page Ask (#4730)", () => {
+    const ask = item({ id: "ask:c1", actor: null, urgency: "approval" });
+    expect(contextLine(ask, NOW)).toBe('on "Open Artifacts Asks" · 1 min ago');
+    expect(
+      contextLine({ ...ask, id: "system:stream_key", artifact: null }, NOW),
+    ).toBe("1 min ago");
+  });
+
   it("takes the wait from the server's waitingSince, only when waiting", () => {
     const w = item({ id: "ask:c1", urgency: "waiting", waitingSince: at(4) });
     expect(waitMs(w, NOW)).toBe(4 * 60_000);

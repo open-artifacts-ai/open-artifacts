@@ -444,6 +444,27 @@ describe("standalone system Ask compatibility (#4730)", () => {
       },
     },
   });
+  it("shows time alone in the bell and legacy Inbox for a standalone Ask", async () => {
+    setupMock({ searchV2: false });
+    server.use(
+      http.get(`*${R.meInbox}`, () =>
+        HttpResponse.json({
+          ...LEGACY_INBOX,
+          needsYou: [{ ...item, createdAt: new Date().toISOString() }],
+        }),
+      ),
+    );
+    mount("/inbox");
+    const link = await screen.findByRole("link", { name: question });
+    const legacy = link.closest("li");
+    if (!legacy) throw new Error("Missing legacy Ask row");
+    expect(within(legacy).getByText("just now")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /^For you/ }));
+    const bell = await screen.findByRole("dialog", { name: "For you" });
+    await within(bell).findByText(question);
+    expect(within(bell).getByText("just now")).toBeVisible();
+    expect(bell).not.toHaveTextContent('on ""');
+  });
   it.each([
     { hosted: false, searchV2: false },
     { hosted: true, searchV2: false },
