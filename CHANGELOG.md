@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.508.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.508.1...v0.508.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **landing:** update pricing and hosted signup copy for launch ([#4876](https://github.com/open-artifacts-ai/open-artifacts/issues/4876)) ([79e5840](https://github.com/open-artifacts-ai/open-artifacts/commit/79e5840d3dc68f0ab4bf24ff514f2c4b8fa057b7))
+
 ## [0.508.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.508.0...v0.508.1) (2026-12-15)
 
 
