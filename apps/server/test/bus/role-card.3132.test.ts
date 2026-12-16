@@ -31,6 +31,7 @@ import { sha256Hex } from "../../src/util/crypto.js";
 import { api, errOf } from "../helpers.js";
 import { oauthToken } from "../mcp-helpers.js";
 import {
+  closing,
   daemon,
   e,
   hello,
@@ -142,6 +143,42 @@ const rows = async (userId: string) =>
   ).results.map((r) => r.action);
 
 describe("the handover card (#3132)", () => {
+  it("uses the holder's socket and actual disconnect time in Inbox (#4904)", async () => {
+    const s = await setup();
+    const { proposal } = await s.propose();
+    const search = async () => {
+      const r = await api(
+        app,
+        `${R.inboxSearch}?scope=needs_you`,
+        s.who.cookie,
+      );
+      return InboxSearchResponseSchema.parse(await r.json()).items[0];
+    };
+    expect(await search()).toMatchObject({
+      id: `role:${proposal.id}`,
+      agentState: "live",
+      liveBucket: "live",
+    });
+    const at = base();
+    await setClock(s.who.userId, at);
+    await closing(s.hub, () => s.d.close());
+    expect(await search()).toMatchObject({
+      agentState: "away",
+      awaySince: new Date(at).toISOString(),
+      liveBucket: "live",
+    });
+    // No disconnect timestamp. A last-update time cannot substitute for one.
+    await runInDurableObject(s.hub, (_, st) => {
+      st.storage.sql.exec(
+        "update agents set live = 0, away_since = null where name = 'platform'",
+      );
+    });
+    expect(await search()).toMatchObject({
+      agentState: null,
+      liveBucket: "live",
+    });
+  });
+
   it("filters a pageless handover by its bus project and counts it once (#4600)", async () => {
     const s = await setup();
     try {

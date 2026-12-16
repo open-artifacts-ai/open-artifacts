@@ -107,11 +107,13 @@ import {
 } from "../services/agent-usage.js";
 import { noteMemberFirst } from "../services/analytics.js";
 import {
+  type AgentPresence,
   type BusCloseKind,
   busCloseKind,
   MAX_ACTIVE_MACHINES,
   NATIVE_ARRIVE_WAIT_MS,
   PROOF_LOOKUP_MS,
+  type PresenceTarget,
 } from "../services/bus.js";
 import type { DeliveryOutcome } from "../services/bus-delivery.js";
 import { agentKey, roleKey } from "../services/comment-agents.js";
@@ -887,6 +889,33 @@ function machineOnline(
   return ctx
     .getWebSockets(machineId)
     .some((w) => w !== except && w.readyState === OPEN && !isReplaced(w));
+}
+
+// A session can remain open while the machine is offline. Only the matching
+// close or disconnect timestamp establishes how long it has been away.
+const PRESENCE_COLS = `a.live, a.away_since as awaySince, m.id as machineId,
+  m.disconnected_at as disconnectedAt, m.revoked_at as revokedAt`;
+type PresenceRow = {
+  live: number;
+  awaySince: number | null;
+  machineId: string | null;
+  disconnectedAt: number | null;
+  revokedAt: number | null;
+};
+
+function sessionPresence(
+  ctx: DurableObjectState,
+  online: Map<string, boolean>,
+  a: PresenceRow,
+): AgentPresence | null {
+  if (!a.machineId || a.revokedAt !== null) return null;
+  if (a.live === 1) {
+    if (!online.has(a.machineId))
+      online.set(a.machineId, machineOnline(ctx, a.machineId));
+    if (online.get(a.machineId)) return { state: "live" };
+  }
+  const awaySince = a.live === 1 ? a.disconnectedAt : a.awaySince;
+  return awaySince === null ? null : { state: "away", awaySince };
 }
 
 /**
@@ -7003,6 +7032,67 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /**
+   * #4904: presence for Inbox, independent of status (working, idle, waiting).
+   * Use verified identities, never a display name that could have been reused.
+   * Like roleAskOwner, follow the role only for items written during its tenure.
+   */
+  async presenceOf(
+    targets: PresenceTarget[],
+  ): Promise<(AgentPresence | null)[]> {
+    if (!Array.isArray(targets) || !targets.length) return [];
+    const batch = targets.slice(0, NAMES_OF_MAX);
+    const sql = this.ctx.storage.sql;
+    const moved = new Map<number, string | null>();
+    for (const row of all<{ idx: number; holder: string | null }>(
+      sql,
+      `select q.key as idx, h.id as holder
+         from json_each(?) q
+         join role_moves mv on mv.rowid = (
+           select m.rowid from role_moves m indexed by role_moves_identity
+            where m.org_id = ? and m.from_identity = json_extract(q.value, '$.identityId')
+              and m.held_from <= json_extract(q.value, '$.originAt')
+              and json_extract(q.value, '$.originAt') < m.at
+            order by m.held_from desc, m.rowid desc limit 1)
+         left join roles r on r.org_id = mv.org_id and r.id = mv.role_id
+         left join agents h on h.org_id = r.org_id and h.id = r.agent_id
+           and (h.namespace = r.namespace or h.global = 1)`,
+      JSON.stringify(batch),
+      OWNER_ORG_ID,
+    ))
+      moved.set(row.idx, row.holder);
+
+    const byIdentity = new Map<string, AgentPresence>();
+    const byAgent = new Map<string, AgentPresence>();
+    const online = new Map<string, boolean>();
+    for (const a of all<
+      PresenceRow & {
+        id: string;
+        identityId: string | null;
+      }
+    >(
+      sql,
+      `select a.id, a.identity_id as identityId, ${PRESENCE_COLS}
+         from agents a join machines m on m.id = a.machine_id and m.org_id = a.org_id
+        where a.org_id = ?
+          and (a.identity_id in (select value from json_each(?))
+            or a.id in (select value from json_each(?)))`,
+      OWNER_ORG_ID,
+      JSON.stringify(batch.map((t) => t.identityId)),
+      JSON.stringify([...moved.values()]),
+    )) {
+      const presence = sessionPresence(this.ctx, online, a);
+      if (!presence) continue;
+      byAgent.set(a.id, presence);
+      if (a.identityId) byIdentity.set(a.identityId, presence);
+    }
+    return batch.map(({ identityId }, i) => {
+      const holder = moved.get(i);
+      if (holder === undefined) return byIdentity.get(identityId) ?? null;
+      return holder ? (byAgent.get(holder) ?? null) : null;
+    });
+  }
+
+  /**
    * #3425: which of the requested agents in this member's hub are currently
    * live on a connected, unrevoked machine (so an unacked notice is waiting
    * for the agent's current step, not an away/offline session), plus when they
@@ -7681,6 +7771,7 @@ export class BusHub extends DurableObject<Env> {
       ),
     ];
     const holders: Record<string, { live: boolean; since: number | null }> = {};
+    const online = new Map<string, boolean>();
     const labels = new Map<string, string>();
     const agentMeta = new Map<
       string,
@@ -7688,16 +7779,18 @@ export class BusHub extends DurableObject<Env> {
     >();
     for (const a of ids.length
       ? sql
-          .exec<{
-            id: string;
-            name: string;
-            namespace: string;
-            identity_id: string | null;
-            live: number;
-            since: number | null;
-            label: string | null;
-          }>(
-            "select a.id, a.name, a.namespace, a.identity_id, a.live, coalesce(a.away_since, a.updated_at) as since, m.label from agents a left join machines m on m.id = a.machine_id and m.org_id = a.org_id where a.org_id = ? and a.id in (select value from json_each(?))",
+          .exec<
+            PresenceRow & {
+              id: string;
+              name: string;
+              namespace: string;
+              identity_id: string | null;
+              label: string | null;
+            }
+          >(
+            `select a.id, a.name, a.namespace, a.identity_id, ${PRESENCE_COLS}, m.label
+               from agents a left join machines m on m.id = a.machine_id and m.org_id = a.org_id
+              where a.org_id = ? and a.id in (select value from json_each(?))`,
             OWNER_ORG_ID,
             JSON.stringify(ids),
           )
@@ -7709,10 +7802,12 @@ export class BusHub extends DurableObject<Env> {
         namespace: a.namespace,
         identityId: a.identity_id,
       });
-      holders[a.id] = {
-        live: a.live === 1,
-        since: a.live === 1 ? null : a.since,
-      };
+      const presence = sessionPresence(this.ctx, online, a);
+      if (presence)
+        holders[a.id] = {
+          live: presence.state === "live",
+          since: presence.state === "away" ? presence.awaySince : null,
+        };
     }
     const transferContext: Record<
       string,

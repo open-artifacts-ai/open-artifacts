@@ -28,6 +28,21 @@ final class ReaderConversation {
 
   func thread(_ id: String?) -> CommentThread? { reader.threads.first { $0.id == id } }
 
+  func openComments() {
+    guard let link = reader.linkedComment, let thread = link.thread(in: reader.threads) else {
+      sheet = .comments
+      return
+    }
+    let target = link.commentId ?? thread.comments.first?.id
+    if let ask = reader.openAsks.first(where: { $0.id == target && $0.threadId == thread.id }) {
+      sheet = .decision(ask.id)
+    } else {
+      sheet = .thread(thread.id)
+      scrollToReply = link.commentId
+    }
+    reader.linkedComment = nil
+  }
+
   func begin(_ quote: ReaderQuote? = nil, voice: Bool = false, thread: String? = nil) {
     returnTo = sheet
     reader.clearError()
@@ -122,7 +137,7 @@ struct NativeReader: View {
             OASheet(maxHeight: geo.size.height) {
               panel(sheet)
             }
-            .onChange(of: session.scrollToReply) { _, target in
+            .onChange(of: session.scrollToReply, initial: true) { _, target in
               if let target {
                 proxy.scrollTo(target, anchor: .bottom)
                 session.scrollToReply = nil
@@ -147,7 +162,7 @@ struct NativeReader: View {
       if LaunchOptions.demoMode { selection.demoVersion = model.version }
       await model.load()
       if openVoice { session.begin(voice: true, thread: replyThreadId) }
-      else if openSheet { session.sheet = .comments }
+      else if openSheet { session.openComments() }
       #if DEBUG
       if LaunchOptions.demoMode { prepareDemo() }
       #endif

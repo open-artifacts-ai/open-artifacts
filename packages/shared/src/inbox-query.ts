@@ -1076,8 +1076,12 @@ export const InboxSearchItemSchema = InboxItemSchema.safeExtend({
       commentId: z.string(),
     })
     .optional(),
+  /** Current bus presence for filters and badges. Null means unknown or not an agent. */
   agentState: z.enum(["live", "away"]).nullable(),
+  /** When the session closed or its machine disconnected, if known. */
+  awaySince: z.string().datetime({ offset: true }).optional(),
   agentHarness: z.string().nullable(),
+  /** Needs-you drawer membership, independent of current presence. */
   liveBucket: z.enum(["live", "away"]).optional(),
   decision: InboxSearchDecisionMetaSchema.optional(),
 });

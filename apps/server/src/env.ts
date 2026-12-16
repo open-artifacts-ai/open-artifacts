@@ -371,6 +371,8 @@ export interface Env {
   OAUTH_COPY_KEY?: string;
   SESSION_SECRET: string;
   CONTENT_SIGNING_KEY: string;
+  /** Public Universal Links application identifier (TEAMID.app.openartifacts.ios). Unset disables AASA. */
+  IOS_APP_ID?: string;
   /**
    * Apple Push (APNs, #4453 Slice 2). All four are secrets and all four must be
    * set for APNs delivery: APNS_KEY_P8 is the .p8 signing key (PKCS#8 PEM),

@@ -674,6 +674,7 @@ describe("RPC surface", () => {
       "pendingProposalSources",
       "pendingRoleMoveAudits",
       "ping",
+      "presenceOf",
       "proofMissReason",
       "proofSeen",
       "proposeLink",

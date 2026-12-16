@@ -122,6 +122,8 @@ const RPC_ALLOWLIST = [
   "pendingProposalSources",
   "pendingRoleMoveAudits",
   "ping",
+  // #4904: read-only session and role presence for the member's Inbox.
+  "presenceOf",
   "proofMissReason",
   "proofSeen",
   "proposeLink",
