@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.510.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.510.1...v0.510.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **bus:** forbid blocking harness user-ask tools in bus habits ([#4892](https://github.com/open-artifacts-ai/open-artifacts/issues/4892)) ([5cd9bfb](https://github.com/open-artifacts-ai/open-artifacts/commit/5cd9bfbf01c41044ab574ac786f516810858a5c5))
+
 ## [0.510.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.510.0...v0.510.1) (2026-12-16)
 
 
