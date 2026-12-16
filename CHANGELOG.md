@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.515.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.515.0...v0.515.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **viewer:** share the compact Comments and Ask reply composer ([#4909](https://github.com/open-artifacts-ai/open-artifacts/issues/4909)) ([9067e57](https://github.com/open-artifacts-ai/open-artifacts/commit/9067e57fdf071ddf1d8b98fe983947a4e87dc80a))
+
 ## [0.515.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.514.0...v0.515.0) (2026-12-16)
 
 
