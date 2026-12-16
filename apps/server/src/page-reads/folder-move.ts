@@ -378,6 +378,7 @@ export async function moveFolder(
   };
   const effectFrag = folderMoveEffectSql({
     env,
+    ranges: size,
     folderId: folder.id,
     spaceId: folder.spaceId,
     oldParentId: folder.parentId,
@@ -1054,6 +1055,7 @@ export async function verifyMovePreviewFresh(
   );
   const effectFrag = folderMoveEffectSql({
     env,
+    ranges: size,
     folderId: folder.id,
     spaceId: folder.spaceId,
     oldParentId: folder.parentId,

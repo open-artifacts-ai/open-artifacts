@@ -328,7 +328,7 @@ describe("codexAttestor fresh unmaterialized TUI discovery (#3027)", () => {
         pid: ADAPTER_PID,
         codex: { thread_id: THREAD_FRESH, call_id: "call_self", ppid: APP_PID },
       });
-      // A cold hello cannot take LCK for proof.
+      // A cold hello cannot take an uncorroborated LCK for proof.
       expect(attestor.attestNow(h)).toEqual({
         ok: false,
         reason: CODEX_REFUSALS.notLoaded,

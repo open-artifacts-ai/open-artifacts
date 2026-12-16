@@ -43,6 +43,7 @@ import {
   splitWindowsCommandLine,
   WIN_OWNER_SID_CACHE_MAX,
   WIN_OWNER_SID_CACHE_TTL_MS,
+  WIN_PROC_TIMEOUT_MS,
   type WinExecDeps,
   winAncestorChain,
   winBasename,
@@ -779,7 +780,11 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
         "-Command",
         expect.stringContaining('Win32_Process -Filter "ProcessId=555"'),
       ],
-      expect.objectContaining({ windowsHide: true, encoding: "utf8" }),
+      expect.objectContaining({
+        windowsHide: true,
+        encoding: "utf8",
+        timeout: WIN_PROC_TIMEOUT_MS,
+      }),
     );
     expect(winProcessArgs(555, { execSync })).toBe(
       '"C:\\nodejs\\node.exe" dist\\index.js daemon',
@@ -977,20 +982,43 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
     expect(boundedExec).toHaveBeenCalledTimes(WIN_OWNER_SID_CACHE_MAX + 2);
   });
 
+  const liveWindowsMs = 30_000;
   it.skipIf(process.platform !== "win32")(
-    "live Windows host: inspects current Node process via Get-CimInstance and rotates real named pipe",
+    "live Windows host: the PID lookup, start and owner agree with the running Node process",
     async () => {
-      const info = winProcessInfo(process.pid);
-      expect(info).not.toBeNull();
-      expect(info?.pid).toBe(process.pid);
-      expect(info?.creationDate).toBeTruthy();
+      // #4813: a runner's first Windows PowerShell/CIM start can consume
+      // the entire daemon probe budget. Establish readiness with a real
+      // async snapshot under the test's deadline. All subsequent probes
+      // keep the production timeout and must agree with the snapshot.
+      const processes = await winProcessListAsync({ timeoutMs: liveWindowsMs });
+      const current = processes?.find((p) => p.pid === process.pid);
+      expect(
+        current?.creationDate,
+        "Node in the initial CIM snapshot",
+      ).toBeTruthy();
+      const info = winProcessInfo(process.pid, { throwOnTimeout: true });
+      expect(info).toMatchObject({
+        pid: process.pid,
+        ppid: process.ppid,
+        name: current?.name,
+        creationDate: current?.creationDate,
+      });
       expect(procStartOf(process.pid)).toBe(info?.creationDate);
-      const mySid = winCurrentUserSid();
+      const mySid = winCurrentUserSid({ throwOnTimeout: true });
       expect(mySid).toMatch(/^S-1-/);
       expect(
-        winProcessOwnerSid(process.pid, { procStartMs: info?.creationDate }),
+        winProcessOwnerSid(process.pid, {
+          procStartMs: info?.creationDate,
+          throwOnTimeout: true,
+        }),
       ).toBe(mySid);
+    },
+    liveWindowsMs,
+  );
 
+  it.skipIf(process.platform !== "win32")(
+    "live Windows host: rotates the real named pipe on restart",
+    async () => {
       const busHome = mkTmpDir();
       const s1 = await serveDaemon({
         path: "\\\\.\\pipe\\oa-bus-placeholder",
@@ -1005,9 +1033,12 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
         onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
         onFrame: () => undefined,
       });
-      expect(s2.path).not.toBe(s1.path);
-      await s2.close();
+      try {
+        expect(s2.path).not.toBe(s1.path);
+      } finally {
+        await s2.close();
+      }
     },
-    30_000,
+    liveWindowsMs,
   );
 });

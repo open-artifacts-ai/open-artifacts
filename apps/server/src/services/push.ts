@@ -34,6 +34,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
 import type { StoredActor } from "../runtime/comments-store.js";
+import { agentFace } from "./agent-display.js";
 import { apnsDeviceUsers, apnsTargets, sendApnsRecorded } from "./apns.js";
 import { itemExcerpt } from "./inbox-items.js";
 import { mutedSet } from "./inbox-mutes.js";
@@ -1037,7 +1038,7 @@ async function drainMember(
   let due = claimedRows.filter(
     (r) =>
       !muted.pages.has(r.artifact_id) &&
-      !(r.agent_key && r.agent_key.split(" ").some((k) => muted.agents.has(k))),
+      !r.agent_key?.split(" ").some((k) => muted.agents.has(k)),
   );
   drops.muted = claimedRows.length - due.length;
   const muteKept = due.length;
@@ -1171,10 +1172,12 @@ async function returningItem(
     key: `later:${row.item_id}:${row.until}`,
     artifactId: source.artifact_id,
     threadId: source.thread_id ?? "",
-    askerName: actor?.agent?.name ?? actor?.name ?? "Someone",
+    askerName: mention
+      ? mentionSenderName(actor, row.user_id)
+      : (actor?.agent?.name ?? actor?.name ?? "Someone"),
     excerpt: source.excerpt ?? "",
     askerRef: !mention && actor?.agent ? actor.ref : null,
-    agentKey: mention ? null : agentMuteKeys(actor),
+    agentKey: agentMuteKeys(actor),
   };
 }
 
@@ -1213,22 +1216,30 @@ export async function queueLaterReturns(
   }
 }
 
-/**
- * A person @mentioned the member (#2770): an Update that interrupts like an ask. The
- * same send-time checks (the item still exists, the page is still readable),
- * mutes (the page only: the mentioner is a person), quiet hours, bundling and
- * lock-screen detail. Stored as an "ask" row with the item's own key.
- */
+// Use the comment's agent attribution for lock-screen details. Without an owner
+// profile, agentFace uses a generic label for a teammate's private connection.
+function mentionSenderName(actor: StoredActor | null, userId: string): string {
+  if (!actor?.agent) return actor?.name ?? "Someone";
+  return agentFace(
+    { ref: actor.ref, agent: actor.agent },
+    { userId, guest: false },
+    undefined,
+    new Map(),
+  ).name;
+}
+
+/** A personal mention is an Update that interrupts like an ask, including agent mutes. */
 export const queueMentionPush = (
   env: Env,
   userId: string,
-  item: Omit<PushItem, "kind" | "askerRef" | "agentKey">,
+  item: Pick<PushItem, "key" | "artifactId" | "threadId" | "excerpt">,
+  actor: StoredActor,
 ): Promise<void> =>
   deliverPushEvent(env, [userId], {
     ...item,
     kind: "ask",
-    askerRef: null,
-    agentKey: null,
+    askerName: mentionSenderName(actor, userId),
+    agentKey: agentMuteKeys(actor),
   });
 
 /**

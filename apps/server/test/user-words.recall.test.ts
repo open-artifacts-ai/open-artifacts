@@ -1452,33 +1452,33 @@ describe("recall and Memory pages (#1217)", () => {
       comments: "everyone",
     } as never);
     const control = await pub(user.member);
-    const words = "bandaids on top of bandaids";
-    await say(user, sealed.id, words);
+    // #4759: give the sealed hit the strongest semantic match. It must
+    // lose its slot before pagination even when it would rank first.
+    const sealedHit = await say(user, sealed.id, "bandaids");
     const visible = [
-      await say(user, control, words),
+      await say(user, control, "bandaids on top of bandaids"),
       await say(user, control, "more bandaids"),
     ];
     await drain();
-    return { sealed: sealed.id, control, visible };
+    return { sealed: sealed.id, sealedHit, control, visible: visible.sort() };
   }
   const pages = (r: Found) =>
     r.entries.map((e) => (e as Entry & { url: string }).url);
 
   it("hybrid: the token's meaning and keyword candidates leave the sealed hit out; the session keeps it", async () => {
     const user = await mk("rc-memory-hybrid");
-    const { sealed, control, visible } = await pair(user);
+    const { sealed, sealedHit, control, visible } = await pair(user);
     const c = await client(user);
     const via = await find(c, { q: "bandaids" });
     expect(via.recall).toBe("hybrid");
     expect(pages(via).some((u) => u.includes(sealed))).toBe(false);
     expect(pages(via).some((u) => u.includes(control))).toBe(true);
+    expect(via.entries.map((e) => e.commentId).sort()).toEqual(visible);
     const q = "patching things";
     const byMeaning = await find(c, { q });
     expect(byMeaning.recall).toBe("hybrid");
     expect(pages(byMeaning).some((u) => u.includes(sealed))).toBe(false);
-    expect(byMeaning.entries.map((e) => e.commentId).sort()).toEqual(
-      visible.sort(),
-    );
+    expect(byMeaning.entries.map((e) => e.commentId).sort()).toEqual(visible);
     // Two visible hits mean exactly two full pages and one cursor.
     const first = await find(c, { q, limit: 1 });
     expect(first.entries).toEqual(byMeaning.entries.slice(0, 1));
@@ -1486,13 +1486,23 @@ describe("recall and Memory pages (#1217)", () => {
     const last = await find(c, { q, limit: 1, cursor: first.nextCursor });
     expect(last.entries).toEqual(byMeaning.entries.slice(1));
     expect(last.nextCursor).toBeNull();
-    // Control: the session service (no flag) finds both.
+    // The session sees the sealed hit ahead of both visible comments.
     const open = await listUserDecisions(bound(), callerOf(user.member), null, {
       q,
     });
-    const urls = open.entries.map((e) => e.url);
-    expect(urls.some((u) => u.includes(sealed))).toBe(true);
-    expect(urls.some((u) => u.includes(control))).toBe(true);
+    expect(open.entries[0]).toMatchObject({
+      commentId: sealedHit,
+      url: expect.stringContaining(sealed),
+    });
+    expect(open.entries.slice(1).every((e) => e.url.includes(control))).toBe(
+      true,
+    );
+    expect(
+      open.entries
+        .slice(1)
+        .map((e) => e.commentId)
+        .sort(),
+    ).toEqual(visible);
   });
 
   it("keyword only: the same", async () => {

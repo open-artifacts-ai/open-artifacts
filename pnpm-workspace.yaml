@@ -13,3 +13,5 @@ allowBuilds:
   esbuild: false
   msw: false
   workerd: false
+patchedDependencies:
+  '@cloudflare/workers-oauth-provider@1.2.3': patches/@cloudflare__workers-oauth-provider@1.2.3.patch

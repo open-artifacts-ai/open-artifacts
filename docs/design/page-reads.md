@@ -64,13 +64,13 @@ recheck used the caller frozen in the proof, so a demotion was not seen.
 Round 2, lint lens (head `aab4bb665`): **27 of 29 deliberately bad readers
 passed the lint**, and the other 2 passed by the scanner's own rules. Six of
 them type-check against the real schema. Shapes, by finding:
-- F1: an equality anywhere in the text tied the guard to the row:
-  `select m.text, a.id = m.artifact_id as same from chat_messages m, artifacts a where <guard>`
-  returns every chat message once one page is readable (b1); `not a.id = m.artifact_id`
-  returns only OTHER pages' messages (c1); also b2, b3.
+- F1: an equality anywhere in the text tied the guard to the row. The fixture
+  `select m.question, a.id = m.artifact_id as same from artifact_asks m, artifacts a where <guard>`
+  returns every question once one page is readable (b1). `not a.id = m.artifact_id`
+  returns only OTHER pages' questions (c1). See also b2, b3.
 - F2: a guard in a nested builder's `.where` counted for the outer statement:
   `where(sql\`not exists ${guarded subquery}\`)` returns exactly the unreadable
-  pages' messages (b4); c2 and b5 put it in a select field.
+  pages' questions (b4). The c2 and b5 examples put it in a select field.
 - F3: `levelSql` is right only when `shares` is joined as the caller's share;
   a join on any share passed (b6).
 - F4: `selectDistinct`, `getTableColumns(artifacts)` and a columns const were
@@ -105,21 +105,24 @@ get it wrong. The shape is wrong, not the patches. The Manager agreed.
 
 `apps/server/src/page-reads/` owns every read of page-linked data and every
 access to page content in a store:
-- **D1 tables:** `artifacts` (title, description, content columns, and for now
-  every column; see "Open questions"), `versions`, `version_contributors`,
+- **D1 tables:** `artifacts` (all active columns, see "Open questions"),
+  `versions`, `version_contributors`,
   `shares`, `uploads`, `spaces`, `legacy_viewer_comments`, `artifact_asks`,
   `artifact_ask_slots`, `held_requests`, `held_request_items`,
   `listed_deliveries`, `agent_listens`, `inbox_items`, `inbox_later`,
-  `inbox_mutes`, `push_pending`, `follows`, `chat_messages`, `chat_pictures`,
-  `comment_pictures`, `user_words` and its search and vector tables,
-  `artifact_search`.
+  `inbox_mutes`, `push_pending`, `follows`, `comment_pictures`, `user_words`
+  and its search and vector tables, `artifact_search`. The lint and `getDb()`
+  continue to block access to the retired tables until the follow-up
+  migration (#4651).
 - **Stores:** the runtime DO (`ARTIFACT_RUNTIME`, `runtimeStub`: threads, asks,
   data store, storage), the doc room (`DOC_ROOM`: live doc text), R2 (`FILES`:
   version files, thumbnails, pictures).
 - **Split Drizzle client:** `db/client.ts` builds `getDb()` over `outsideSchema`
-  (omitting all 20 page-linked tables), so `db.query`, `db._.schema`, and
+  (omitting all page-linked tables), so `db.query`, `db._.schema`, and
   `db._.fullSchema` reach no page table outside the module at compile time or
-  run time. `src/page-reads/db.ts` (`pageDb`) owns the full-schema instance.
+  run time. Inside the module, `pageDb()` registers no schema. Readers
+  import tables explicitly and use `artifactColumns` for full artifact
+  reads to omit retired fields while they still exist in D1.
 
 Callers outside the module never write SQL against those tables and never
 touch those stores. They call module functions. Each function takes the

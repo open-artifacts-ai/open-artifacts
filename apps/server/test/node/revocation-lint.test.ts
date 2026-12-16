@@ -308,6 +308,8 @@ const STATEMENTS: Readonly<Record<string, string>> = {
   // their callers.
   "mcp/oauth-store.ts:PUT":
     "the provider's put (KV's put); never over a tombstone",
+  "mcp/oauth-store.ts:ADVANCE_ROTATION":
+    "atomically advances a live grant's refresh hashes and wrapped keys, without changing access",
   "mcp/oauth-store.ts:TOMBSTONE_KEYS":
     "the provider's delete (every mode): a tombstone",
   "mcp/oauth-store.ts:DELETE_KEYS":

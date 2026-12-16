@@ -377,6 +377,8 @@ jobs:
   pack-bus:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      run: ${{ steps.changed.outputs.run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -447,6 +449,28 @@ jobs:
             echo "::error::the packed bus could not load a module from its own tarball"
             exit 1
           fi
+  # #4733: the Darwin lock probes and socket ordering need a real arm64 Mac.
+  # Reuse the bus path filter before allocating a macOS runner.
+  macos-bus:
+    needs: pack-bus
+    if: needs.pack-bus.outputs.run == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run the bus daemon suite on macOS arm64
+        working-directory: packages/bus-daemon
+        run: |
+          test "$(uname -m)" = arm64
+          VITEST_MAX_WORKERS=2 pnpm test
   # P3 T16 (#605) / #3706: the server authz matrix runs default + hosted suites
   # in parallel across two runners (~8.5m each instead of ~17m sequential). The
   # `authz-matrix` job below is the required check (same pattern as `test`/`e2e`).

@@ -763,7 +763,7 @@ describe("page-reads module lint", () => {
       "table",
     ]);
     expect(kinds(`const s = "SELECT title FROM Artifacts";`)).toEqual(["sql"]);
-    expect(kinds("const s = `from/**/chat_messages`;")).toEqual(["sql"]);
+    expect(kinds("const s = `from/**/artifact_asks`;")).toEqual(["sql"]);
     expect(kinds(`const s = "/api/artifacts/x";`)).toEqual([]);
     expect(kinds(`const s = "Open Artifacts";`)).toEqual([]);
     expect(kinds(`const b = env.FILES;`)).toEqual(["store"]);

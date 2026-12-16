@@ -4,6 +4,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -419,6 +421,47 @@ describe("ArtifactsMcpProxy (#3995)", () => {
     );
     expect(result).toBe("recovered");
     expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it("respects a live owner from an older proxy, even after the stale interval", async () => {
+    const dir = makeTmpDir();
+    const lockPath = join(dir, "mcp-auth.lock");
+    writeFileSync(lockPath, `${process.pid}:${"f".repeat(32)}\n`, {
+      mode: 0o600,
+    });
+    await expect(
+      withCrossProcessLock(lockPath, async () => "unexpected", {
+        now: () => Date.now() + 60_000,
+        maxAttempts: 1,
+        wait: async () => {},
+      }),
+    ).rejects.toThrow(/timed out/i);
+    expect(readdirSync(dir)).toEqual(["mcp-auth.lock"]);
+  });
+
+  it("a second stale-lock reaper cannot remove the replacement owner", async () => {
+    const lockPath = join(makeTmpDir(), "mcp-auth.lock");
+    const dead = join(lockPath, `99999-${"a".repeat(32)}`);
+    const live = join(lockPath, `${process.pid}-${"b".repeat(32)}`);
+    mkdirSync(lockPath);
+    writeFileSync(dead, "");
+    const probe = vi.spyOn(process, "kill").mockImplementationOnce(() => {
+      // Another waiter took the lock while we were checking the old PID.
+      renameSync(dead, live);
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    try {
+      await expect(
+        withCrossProcessLock(lockPath, async () => "unexpected", {
+          now: () => Date.now() + 60_000,
+          maxAttempts: 2,
+          wait: async () => {},
+        }),
+      ).rejects.toThrow(/timed out/i);
+      expect(existsSync(live)).toBe(true);
+    } finally {
+      probe.mockRestore();
+    }
   });
 
   it("fails closed when cross-process lock acquisition times out (never runs unlocked)", async () => {

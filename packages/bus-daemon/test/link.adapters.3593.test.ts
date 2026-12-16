@@ -6,10 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ADAPTER_CAPS } from "@oa/bus-ipc";
 import { BUS_CAPS } from "@oa/bus-protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { daemonHarness, stopAll } from "./helpers.ts";
 
 afterEach(async () => {
+  vi.useRealTimers();
   await stopAll();
 });
 
@@ -22,7 +23,7 @@ const hermes = {
 };
 const HUB_CAPS = [BUS_CAPS.ids, BUS_CAPS.link, BUS_CAPS.linkArg];
 
-function world() {
+function world(timing: { linkBoundWaitMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ob-al3593-"));
   const adapterLinksFile = join(dir, "adapter-links.json");
   const state = { start: "t0" as string | null };
@@ -36,7 +37,7 @@ function world() {
           adapterLinksFile,
           procStart: () => state.start,
           isRunning: () => true,
-          linkBoundWaitMs: 50,
+          ...timing,
         },
       },
       hub,
@@ -49,9 +50,19 @@ function world() {
       server_version: "1",
       caps: HUB_CAPS,
     });
+    await h.quiet();
     return h;
   };
   return { boot, adapterLinksFile, state };
+}
+
+// The hub WebSocket and the adapter IPC socket have no shared ordering.
+// Finish the replay triggered by agent_ok before submitting a fresh proof.
+async function registerA(h: Awaited<ReturnType<typeof daemonHarness>>) {
+  const up = await h.next("agent_up");
+  expect(up.agent_ref).toBe("A");
+  h.toDaemon({ id: up.id, type: "agent_ok", agent_ref: "A", bus_name: "a" });
+  await h.quiet();
 }
 
 describe("link_proof waits for the hub's link_bound (#3593)", () => {
@@ -79,12 +90,17 @@ describe("link_proof waits for the hub's link_bound (#3593)", () => {
   });
 
   it("says not bound when the hub never answers, and keeps the hash for the next register", async () => {
-    const w = world();
+    const w = world({ linkBoundWaitMs: 50 });
     const h = await w.boot({ answerLinkBind: false });
     const a = await h.adapter("A", hermes);
-    const r = await a.request({ type: "link_proof", hash: HASH } as never);
-    expect(r).toMatchObject({ type: "link_proofed", bound: false });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const reply = a.request({ type: "link_proof", hash: HASH } as never);
+    await h.next("link_bind");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await reply).toMatchObject({ type: "link_proofed", bound: false });
     expect(h.of("link_bind").map((f) => f.hash)).toEqual([HASH]);
+    await registerA(h);
+    expect(h.of("link_bind").map((f) => f.hash)).toEqual([HASH, HASH]);
   });
 });
 
@@ -104,15 +120,8 @@ describe("socket-adapter proofs survive a daemon restart (#3593)", () => {
 
     const two = await w.boot();
     await two.adapter("A", hermes);
-    const up = await two.next("agent_up");
-    two.toDaemon({
-      id: up.id,
-      type: "agent_ok",
-      agent_ref: "A",
-      bus_name: "a",
-    });
-    const bind = await two.next("link_bind");
-    expect(bind).toMatchObject({ agent_ref: "A", hash: HASH });
+    await registerA(two);
+    expect(two.of("link_bind")).toMatchObject([{ agent_ref: "A", hash: HASH }]);
   });
 
   it("an unknown start keeps the saved row but replays nothing; a later other start drops it", async () => {
@@ -124,15 +133,9 @@ describe("socket-adapter proofs survive a daemon restart (#3593)", () => {
 
     w.state.start = null;
     const two = await w.boot();
-    const a2 = await two.adapter("A", hermes);
-    const up = await two.next("agent_up");
-    two.toDaemon({
-      id: up.id,
-      type: "agent_ok",
-      agent_ref: "A",
-      bus_name: "a",
-    });
-    // Fence: another agent's proof binds after A's register was handled.
+    await two.adapter("A", hermes);
+    await registerA(two);
+    expect(two.of("link_bind")).toEqual([]);
     const H2 = "c".repeat(64);
     const b = await two.adapter("B", { ...hermes, pid: 4343 });
     expect(
@@ -145,7 +148,6 @@ describe("socket-adapter proofs survive a daemon restart (#3593)", () => {
         ref: string;
       }[];
     expect(links().map((l) => l.ref)).toContain("A");
-    void a2;
 
     // The pid now shows another start: the next save drops A's row.
     w.state.start = "t9";
@@ -166,16 +168,12 @@ describe("socket-adapter proofs survive a daemon restart (#3593)", () => {
     w.state.start = "t9";
     const two = await w.boot();
     const b = await two.adapter("A", hermes);
-    const up = await two.next("agent_up");
-    two.toDaemon({
-      id: up.id,
-      type: "agent_ok",
-      agent_ref: "A",
-      bus_name: "a",
-    });
-    // Signal: a fresh proof binds alone.
+    await registerA(two);
+    expect(two.of("link_bind")).toEqual([]);
     const H2 = "b".repeat(64);
-    await b.request({ type: "link_proof", hash: H2 } as never);
+    expect(
+      await b.request({ type: "link_proof", hash: H2 } as never),
+    ).toMatchObject({ bound: true });
     expect(two.of("link_bind").map((f) => f.hash)).toEqual([H2]);
   });
 });

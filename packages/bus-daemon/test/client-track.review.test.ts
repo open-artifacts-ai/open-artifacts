@@ -1,17 +1,12 @@
 // Whole-track review findings (client). Each test pins a failure the code
 // still has; `it.fails` keeps the suite green until the fix lands, then flip
 // it to `it`.
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
+import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { attest } from "../src/attest.ts";
 import { home, socketPath } from "../src/config.ts";
@@ -252,10 +247,11 @@ describe("review: writes stay in OA_BUS_HOME", () => {
     const prev = process.env.OA_BUS_HOME;
     process.env.OA_BUS_HOME = "";
     try {
+      const expected = join(homedir(), ".oa-bus");
       expect(isAbsolute(home())).toBe(true);
-      expect(socketPath()).toBe(
-        join(realpathSync.native(homedir()), ".oa-bus", "daemon.sock"),
-      );
+      expect(home()).toBe(expected);
+      // The sentinel home can require the short socket path on macOS.
+      expect(socketPath()).toBe(daemonSocketPath(expected));
     } finally {
       if (prev === undefined) delete process.env.OA_BUS_HOME;
       else process.env.OA_BUS_HOME = prev;

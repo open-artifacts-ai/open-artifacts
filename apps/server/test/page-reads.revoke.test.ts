@@ -3,6 +3,7 @@ import { type CommentList, type Member, newId } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import {
+  accessQuery,
   authorize,
   type Caller,
   callerOf,
@@ -11,6 +12,7 @@ import {
 import { getDb } from "../src/db/client.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
+import { pageDb } from "../src/page-reads/db.js";
 import {
   authorizePage,
   listensFor,
@@ -462,6 +464,15 @@ describe("callers come from the request (attack round 3, S2)", () => {
   });
 });
 
+it("keeps retired fields out of relational and explicit page reads (#4651)", () => {
+  const db = pageDb(E);
+  expect(Object.keys(db.query)).toEqual([]);
+  expect(Object.keys(db._.fullSchema)).toEqual([]);
+  const { sql } = accessQuery(E, callerOf(owner.member), newId()).toSQL();
+  expect(sql).toContain("comment_access");
+  expect(sql).not.toMatch(/\bchat(?:_agent(?:_name)?)?\b/i);
+});
+
 describe("getDb() omits page-linked tables (attack round 3, B2)", () => {
   it("outside db exposes no page-linked table on .query, ._.schema, or ._.fullSchema", () => {
     const db = getDb(E);
@@ -478,6 +489,7 @@ describe("getDb() omits page-linked tables (attack round 3, B2)", () => {
       "spaces",
       "inboxItems",
       "chatMessages",
+      "chatPictures",
       "agentListens",
     ]) {
       expect(query[table]).toBeUndefined();

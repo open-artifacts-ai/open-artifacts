@@ -53,6 +53,7 @@ describe("deriveKey", () => {
       "oa:directory-state",
       "oa:github-manifest",
       "oa:analytics-member",
+      "oa:oauth-refresh",
       "oa:content-url",
       "oa:upload",
       "oa:pdf-export",
