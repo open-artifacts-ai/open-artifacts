@@ -349,6 +349,32 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           pnpm --filter @oa/shared build
           pnpm --filter "./packages/bus-*" build
+      - name: Time the first Windows PowerShell process and CIM provider separately
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          @'
+          import { execFile } from 'node:child_process';
+          import { promisify } from 'node:util';
+          import { winProcessInfoAsync, winProcessListAsync } from './packages/bus-ipc/src/win-process.ts';
+          const exec = async (ps, args, opts) => {
+            const script = args.pop();
+            const [query, ...project] = script.split(' | ');
+            const timed = '$s=[Diagnostics.Stopwatch]::StartNew(); $row = ' + query +
+              '; [Console]::Error.WriteLine($s.ElapsedMilliseconds); $r = $row | ' + project.join(' | ') +
+              '; [Console]::Error.WriteLine($s.ElapsedMilliseconds); $r';
+            const start = Date.now();
+            const {stdout, stderr} = await promisify(execFile)(ps, [...args, timed], opts);
+            const [cim, elapsed] = stderr.trim().split(/\s+/).map(Number);
+            console.log('Native query', query, 'budget', opts.timeout, 'process_ms', Date.now()-start, 'CIM_ms', cim, 'to_JSON_ms', elapsed-cim);
+            return stdout;
+          };
+          const all = await winProcessListAsync({timeoutMs: 30_000, exec});
+          const row = all?.find(p => p.pid === process.pid);
+          const targeted = await winProcessInfoAsync(process.pid, {exec});
+          if (!row?.creationDate || targeted?.creationDate !== row.creationDate) throw new Error('inconsistent live process');
+          '@ | node --experimental-strip-types --input-type=module -
       - name: Run bus package unit tests on Windows
         if: ${{ steps.changed.outputs.run == 'true' }}
         shell: pwsh
@@ -370,37 +396,11 @@ jobs:
         if: ${{ steps.changed.outputs.run == 'true' }}
         shell: pwsh
         run: node --experimental-strip-types --no-warnings scripts/ci/windows-bus-smoke.ts
-      - name: Measure cold CIM lookups and run ten independent Windows IPC suites
-        if: (success() || failure()) && github.event_name == 'workflow_dispatch'
+      - name: Run ten independent Windows IPC suites
+        if: github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          @'
-          import { spawnSync } from 'node:child_process';
-          import { mkdtempSync } from 'node:fs';
-          import { tmpdir } from 'node:os';
-          import { join } from 'node:path';
-          import { winProcessInfo } from './packages/bus-ipc/src/win-process.ts';
-          for (const variant of ['old','system','named','system','named','old','named','old','system']) {
-            const temp = mkdtempSync(join(tmpdir(), 'oa-cim-'));
-            const info = winProcessInfo(process.pid, {
-              env: { ...process.env, TEMP: temp },
-              execSync: (ps, args, opts) => {
-                const script = args.pop();
-                const i = script.indexOf('Get-CimInstance');
-                const setup = variant === 'old' ? '' : script.slice(0, i);
-                const cmd = (variant === 'named' ? 'CimCmdlets\\' : '') + script.slice(i);
-                if (variant === 'old' && process.env.PSModulePath) opts.env.PSModulePath = process.env.PSModulePath;
-                const start = Date.now();
-                const usage = '$sw=[Diagnostics.Stopwatch]::StartNew(); $r=' + cmd + '; [Console]::Error.WriteLine($sw.ElapsedMilliseconds); $r';
-                const r = spawnSync(ps, [...args, setup + usage], { ...opts, stdio: 'pipe' });
-                console.log('cold',variant, 'total_ms', Date.now()-start, 'query_ms', r.stderr.trim(), 'outcome', r.error?.code || r.status);
-                return r.stdout;
-              }
-            });
-            if (info?.pid !== process.pid) throw new Error('probe failed: '+variant);
-          }
-          '@ | node --experimental-strip-types --input-type=module -
           foreach ($n in 1..10) {
             Write-Output "Windows IPC run $n"
             pnpm --filter @oa/bus-ipc exec vitest run test/windows-ipc.2792.test.ts
@@ -506,22 +506,35 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           VITEST_MAX_WORKERS=2 pnpm test
-      - name: Inspect a Darwin flock and run ten independent daemon regression suites
+      - name: Inspect file watch registration and run twenty independent regression suites
         if: (success() || failure()) && github.event_name == 'workflow_dispatch'
         working-directory: packages/bus-daemon
         run: |
           set -euo pipefail
-          ln -s /usr/bin/perl "$RUNNER_TEMP/codex"
-          "$RUNNER_TEMP/codex" - <<'PERL'
-            use Fcntl ":flock";
-            open(my $f, ">", "$ENV{RUNNER_TEMP}/sample.lock") or die $!;
-            flock($f, LOCK_EX) or die $!;
-            system("/bin/ps","-o","pid=,comm=","-p",$$);
-            system("/usr/sbin/lsof", "-nP","-F","pclfnG","+fg","$ENV{RUNNER_TEMP}/sample.lock");
-            print "with the old command filter\n";
-            system("/usr/sbin/lsof", "-nP","-a","-c","codex","-F","pclfnG","+fg","$ENV{RUNNER_TEMP}/sample.lock");
-          PERL
-          for n in {1..10}; do
+          node --input-type=module - <<'JS'
+          import { watch, unlinkSync, writeFileSync } from 'node:fs';
+          import { readFile, readdir } from 'node:fs/promises';
+          import { join } from 'node:path';
+          console.log('libuv',process.versions.uv)
+          const immediate = new Set(), confirmed = new Set();
+          const watchers = [];
+          for (let i=1;i<=100;i++) {
+            for (const seen of [immediate,confirmed]) {
+              const file = join(process.env.RUNNER_TEMP, 'active-' + i + '-' + (seen === immediate ? 'a' : 'b'));
+              writeFileSync(file, 'active');
+              const w = watch(file,{persistent:false},() => seen.add(file));
+              watchers.push(w);
+              if (seen === confirmed) await readFile(file, 'utf8');
+              unlinkSync(file);
+            }
+          }
+          if ((await readdir(process.env.RUNNER_TEMP)).some(f => /^active-\d+-[ab]$/.test(f))) throw Error('flag remained');
+          process.once('beforeExit', () => {
+            console.log('Native delete notifications out of 100: immediate',immediate.size,'after async read',confirmed.size);
+            for (const w of watchers) w.close();
+          });
+          JS
+          for n in {1..20}; do
             echo "Darwin regression run $n"
             VITEST_MAX_WORKERS=2 pnpm exec vitest run test/codex.attest.test.ts test/codex.fresh-tui.3027.test.ts test/link.restart.2861.test.ts test/transport.test.ts test/socket-path.test.ts test/update-switch.2552.test.ts test/client-track.review.test.ts
           done
