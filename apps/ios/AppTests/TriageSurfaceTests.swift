@@ -158,6 +158,7 @@ final class TriageSurfaceTests: XCTestCase {
     let model = session.native.agents
     await model.refresh()
     XCTAssertEqual(model.groups.count, 2)
+    XCTAssertEqual(model.groups.map(\.title), ["Acme Platform · acme/platform", "Finance · acme/finance"])
     XCTAssertEqual(model.groups.first?.cards.last?.pending.count, 1)
     XCTAssertEqual(model.groups.first?.cards.first?.artifact?.title, "Q4 Board Memo")
     try await capture("agents", session, AgentsView())

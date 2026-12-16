@@ -107,6 +107,22 @@ struct InboxQueryTests {
     #expect(filters.query == "project:board")
   }
 
+  @Test func myDecisionsFromANamedAgent() throws {
+    var filters = InboxFilters()
+    filters.search("is:decided from:me agent:Design")
+    var row = TriageFixtures.item()
+    var decision = try #require(row["decision"] as? TriageFixtures.Object)
+    decision["status"] = "decided"
+    decision["answer"] = "Friday"
+    for mine in [true, false] {
+      decision["decidedByMe"] = mine
+      row["decision"] = decision
+      let item = try TriageFixtures.decode(InboxItem.self, row)
+      #expect(filters.accepts(item) == mine)
+      #expect(!item.isOwnOpenAsk)
+    }
+  }
+
   @Test func goldCountEligibility() throws {
     let rows = try ["ask", "request", "role", "mention", "comment", "reply", "share", "machine_update"].map {
       try TriageFixtures.decode(InboxItem.self, TriageFixtures.item(kind: $0))

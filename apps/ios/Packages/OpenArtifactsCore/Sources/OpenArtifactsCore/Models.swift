@@ -142,6 +142,7 @@ public struct InboxItem: Sendable, Codable, Equatable, Identifiable {
     public let status: String
     public let question: String
     public let answer: String?
+    public let decidedByMe: Bool?
     public let changed: Bool
     public let was: Previous?
   }

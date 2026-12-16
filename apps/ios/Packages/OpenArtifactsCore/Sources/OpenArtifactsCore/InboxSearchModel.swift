@@ -55,7 +55,7 @@ extension InboxFilters {
           switch sender {
           case "agent": true
           case "human": false
-          case "me": actor.me == true
+          case "me": actor.me == true || item.decision?.decidedByMe == true
           default: matches(sender)
           }
         }) { return false }

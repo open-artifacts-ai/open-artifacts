@@ -117,6 +117,13 @@ struct InboxAPITests {
     var raw = F.item(own: true)
     let own = try F.decode(InboxItem.self, raw)
     #expect(own.isOwnOpenAsk)
+    var delegated = raw
+    delegated["actor"] = ["name": "Design", "kind": "agent", "me": true] as F.Object
+    let authorized = try F.decode(InboxItem.self, delegated)
+    #expect(authorized.isOwnOpenAsk && authorized.canSnooze)
+    delegated["canWithdraw"] = nil
+    let missingPermission = try F.decode(InboxItem.self, delegated)
+    #expect(!missingPermission.isOwnOpenAsk)
     for (field, invalid): (String, Any) in [
       ("withdrawTarget", ["threadId": "other", "commentId": "q"]),
       ("canWithdraw", false), ("actor", ["name": "Ann", "kind": "user", "me": false] as F.Object),

@@ -134,7 +134,11 @@ public struct AgentGroup: Identifiable, Equatable, Sendable {
         return AgentCard(agent: agent, folder: folders[namespace],
                          artifact: latest[agent.id] ?? pending.first?.artifact, pending: pending)
       }
-      let label = labels[namespace] ?? namespace.split(separator: "/").last.map(String.init)
+      let leaf = namespace.split(separator: "/").last.map(String.init)
+      // When the project and its folder share a name, preserve the
+      // folder's display casing. An unrelated folder is never the project.
+      let folderName = folders[namespace]?.name
+      let label = labels[namespace] ?? (folderName?.lowercased() == leaf?.lowercased() ? folderName : leaf)
       let title = [label == namespace ? nil : label, namespace].compactMap { $0 }
         .filter { !$0.isEmpty }.joined(separator: " · ")
       return AgentGroup(id: namespace, title: title, cards: cards)
