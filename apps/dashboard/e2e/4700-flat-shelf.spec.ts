@@ -39,28 +39,38 @@ for (const width of [390, 1280]) {
   for (const id of [owner, viewer]) {
     test(`flat shelf, Share and More for ${id === owner ? "owner" : "viewer"} at ${width}px`, async ({
       page,
-      context,
     }) => {
       await page.setViewportSize({ width, height: 810 });
-      await context.route("**/api/v1/artifacts/*/attachments", (route) =>
-        route.fulfill({
-          json: {
-            items: [
-              {
-                accessible: true,
-                artifactId: "De6gHjKmNp7qRsTu",
-                title: "Meeting notes",
-                format: "markdown",
-                label: null,
-                position: 0,
-                attachedAt: "2026-12-01T10:00:00.000Z",
-                visibility: "private",
-                attachmentOnly: false,
-              },
-            ],
-          },
-        }),
-      );
+      // WebKit sends the request through the mock service worker before
+      // Playwright routing. Supply the same Files fixture in both engines.
+      await page.addInitScript((id) => {
+        const fetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const path = new URL(
+            input instanceof Request ? input.url : String(input),
+            location.href,
+          ).pathname;
+          if (path !== `/api/v1/artifacts/${id}/attachments`)
+            return fetch(input, init);
+          return Promise.resolve(
+            Response.json({
+              items: [
+                {
+                  accessible: true,
+                  artifactId: "De6gHjKmNp7qRsTu",
+                  title: "Meeting notes",
+                  format: "markdown",
+                  label: null,
+                  position: 0,
+                  attachedAt: "2026-12-01T10:00:00.000Z",
+                  visibility: "private",
+                  attachmentOnly: false,
+                },
+              ],
+            }),
+          );
+        };
+      }, id);
       await page.goto(
         `/a/${id}?mock=foryou&asks=1&flags=viewer.top_nav_v2,artifacts.attachments,share.panel_v2=${width === 390}${hosted}`,
       );
@@ -118,26 +128,19 @@ for (const width of [390, 1280]) {
         const note = shelf.getByRole("textbox", {
           name: "Comment on the whole page",
         });
-        const post = shelf.getByRole("button", { name: "Post", exact: true });
+        const post = shelf.getByRole("button", {
+          name: "Comment",
+          exact: true,
+        });
         await expect(note).toBeInViewport({ ratio: 1 });
+        await expect(post).toHaveCount(0);
+        await note.focus();
         await expect(post).toBeInViewport({ ratio: 1 });
-        const postY = await post.evaluate((el) => el.getBoundingClientRect().y);
-        expect(postY).toBeLessThan(
-          await shelf
-            .locator("[data-thread]")
-            .first()
-            .evaluate((el) => el.getBoundingClientRect().top),
-        );
         await expect(shelf.locator("[data-thread]").nth(3)).toBeAttached();
         await shelf.locator("[data-thread]").last().scrollIntoViewIfNeeded();
-        if (width === 390) {
-          await expect(post).not.toBeInViewport();
-          await note.scrollIntoViewIfNeeded();
-        } else {
-          expect(
-            await post.evaluate((el) => el.getBoundingClientRect().y),
-          ).toBe(postY);
-        }
+        await expect(post).not.toBeInViewport();
+        await expect(note).not.toBeInViewport();
+        await note.scrollIntoViewIfNeeded();
         await note.fill("Keep my draft");
         await expect(post).toBeEnabled();
         await shelf.getByRole("button", { name: /^Resolved/ }).click();
