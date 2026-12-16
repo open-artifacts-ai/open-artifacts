@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.510.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.509.0...v0.510.0) (2026-12-16)
+
+
+### Features
+
+* **landing:** add core feature guides and refresh MCP tools ([#4885](https://github.com/open-artifacts-ai/open-artifacts/issues/4885)) ([4c76405](https://github.com/open-artifacts-ai/open-artifacts/commit/4c7640562714bc4d871a91273855f628a91d3c56))
+
 ## [0.509.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.508.3...v0.509.0) (2026-12-16)
 
 
