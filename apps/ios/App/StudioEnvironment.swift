@@ -10,6 +10,7 @@ final class NativeTriage {
   let client: APIClient
   let inbox: InboxSearchModel?
   let agents: AgentsModel
+  var folderLocations: [String: LibraryModel.Location] = [:]
 
   init?(client: APIClient, origin: String, me: MeResponse) {
     let features = StudioFeatures(flags: me.flags)
@@ -120,8 +121,9 @@ enum StudioRoute: Hashable {
   func destination(env: StudioEnvironment) -> some View {
     switch self {
     case .folder(let folder, let backTitle):
-      if env.triage != nil {
-        LibraryBrowser(model: LibraryModel(source: env.source, folder: folder), backTitle: backTitle)
+      if let studio = env.triage {
+        LibraryBrowser(model: LibraryModel(source: studio.client, folder: folder,
+                                            restoring: studio.folderLocations[folder.id]), backTitle: backTitle)
       } else {
         FolderView(model: FolderModel(folder: folder, source: env.source), backTitle: backTitle)
       }

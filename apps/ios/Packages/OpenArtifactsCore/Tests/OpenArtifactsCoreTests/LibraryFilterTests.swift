@@ -174,6 +174,54 @@ struct LibraryFilterTests {
     #expect(transport.requests.suffix(2).allSatisfy { $0.parameters["cursor"] == "next" })
   }
 
+  @Test func reenteringFolderRestoresQuerySortAndRowsWithFreshCursors() async throws {
+    let client = try await StudioAPITests().client(transport)
+    let initial = LibraryModel(source: client, folder: folder)
+    initial.query = "report"
+    initial.filters.formats = [.pdf]
+    initial.filters.scope = .shared
+    initial.unfilteredRow = 4
+    transport.enqueue(.init(json: F.list([F.artifact("report-0", "pdf")], next: "old")))
+    await initial.sort(by: .title)
+    initial.row = 2
+    let returned = LibraryModel(source: client, folder: folder, restoring: initial.location)
+    #expect(returned.recent.isEmpty && returned.nextCursor == nil)
+    #expect(returned.query == "report" && returned.filters == initial.filters && returned.sort == .title)
+    #expect(returned.row == 2 && returned.unfilteredRow == 4)
+    transport.enqueue(.init(json: F.list([F.artifact("report-1", "pdf")], next: "fresh")))
+    transport.enqueue(.init(json: F.list([F.artifact("report-2", "pdf"), F.artifact("report-3", "pdf")], next: "more")))
+    await returned.load()
+    #expect(returned.recent.map(\.id) == ["report-1", "report-2", "report-3"])
+    #expect(returned.nextCursor == "more")
+    #expect(transport.requests.compactMap { $0.parameters["cursor"] } == ["fresh"])
+    #expect(transport.requests.allSatisfy { $0.parameters["sort"] == "title" && $0.parameters["audience"] == "shared" })
+    returned.clearFilters()
+    transport.enqueue(.init(json: F.list([F.artifact("a"), F.artifact("b")], next: "again")))
+    transport.enqueue(.init(json: F.list([F.artifact("c"), F.artifact("d"), F.artifact("e")])))
+    await returned.search(through: returned.unfilteredRow)
+    #expect(returned.recent.count == 5 && returned.recent.last?.id == "e")
+    #expect(returned.nextCursor == nil)
+  }
+
+  @Test func emptyIntermediatePagesDoNotPublishFalseEmptyOrExposeAnotherCursor() async throws {
+    let held = HeldResponse { $0.url?.query?.contains("cursor=next") == true }
+    let model = LibraryModel(source: try await held.client())
+    held.base.enqueue(.init(json: F.list([F.artifact("old")])))
+    await model.search()
+    model.filters.formats = [.markdown, .html]
+    held.base.enqueue(.init(json: F.list([F.artifact("filtered")], next: "next")))
+    held.base.enqueue(.init(json: F.list([F.artifact("new", "markdown")])))
+    let search = Task { await model.search() }
+    await held.waitForRequest()
+    #expect(model.recent.map(\.id) == ["old"])
+    #expect(model.nextCursor == nil)
+    await model.loadMore()
+    #expect(held.base.requests.count == 3)
+    held.resume()
+    await search.value
+    #expect(model.recent.map(\.id) == ["new"] && model.state == .loaded)
+  }
+
   @Test func staleGridCannotReplaceANewQuery() async throws {
     let held = HeldResponse { $0.url?.query?.contains("q=first") == true }
     let model = LibraryModel(source: try await held.client())

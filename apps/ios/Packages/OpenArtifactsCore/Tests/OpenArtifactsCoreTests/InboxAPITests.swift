@@ -157,6 +157,18 @@ struct InboxAPITests {
     #expect(transport.requests.count == 3)
   }
 
+  @Test func waitingForDeciderDoesNotListTheAsker() throws {
+    let me: F.Object = ["name": "Asker", "kind": "user", "me": true]
+    let maya: F.Object = ["name": "Maya Chen", "kind": "user", "me": false]
+    let tim: F.Object = ["name": "Tim", "kind": "user", "me": false]
+    var delegated: F.Object = ["question": "Approve?", "to": [maya, tim, me], "decider": maya]
+    #expect(try F.decode(CommentAsk.self, delegated).waitingFor == ["Maya Chen"])
+    delegated["decider"] = nil
+    #expect(try F.decode(CommentAsk.self, delegated).waitingFor == ["Maya Chen", "Tim"])
+    delegated["to"] = [me]
+    #expect(try F.decode(CommentAsk.self, delegated).waitingFor.isEmpty)
+  }
+
   @Test func closedOrReplacedQuestionsNeverOfferWithdraw() throws {
     for values: F.Object in [["closed": true], ["withdrawn": ["at": F.instant]],
                               ["replacedBy": "other"], ["signoffState": "ready"]] {

@@ -138,17 +138,17 @@ struct InboxResult: View {
       top("You asked · Open", amber: true)
       Text(own?.question ?? item.decision?.question ?? item.text)
         .oaText(17, 700, tracking: -0.3).foregroundStyle(OA.text)
-      if let recipients = own?.to, !recipients.isEmpty {
-        Text("Waiting for \(recipients.map(\.name).formatted())").oaText(13).foregroundStyle(OA.text2)
+      if let recipients = own?.waitingFor, !recipients.isEmpty {
+        Text("Waiting for \(recipients.formatted())").oaText(13).foregroundStyle(OA.text2)
       }
       HStack(spacing: 9) {
         Button(pageTitle.localizedCaseInsensitiveContains("memo") ? "Open memo" : "Open page", action: open)
           .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
           .accessibilityLabel("Open \(pageTitle)")
-        if own != nil {
-          Button(action: withdraw) { Text(checking ? "Checking…" : "Withdraw").foregroundStyle(OA.danger) }
-            .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true)).disabled(checking)
-        }
+        // The authorized row is enough to offer the action. Tapping always
+        // checks the full, fresh comment before opening the confirmation.
+        Button(action: withdraw) { Text(checking ? "Checking…" : "Withdraw").foregroundStyle(OA.danger) }
+          .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true)).disabled(checking)
       }
     }
     .task(id: item.id) { own = await model.ownQuestion(item) }

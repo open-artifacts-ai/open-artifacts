@@ -135,7 +135,7 @@ struct WithdrawSheet: View {
   var body: some View {
     TriageSheetTitle(title: "Withdraw this ask?", close: close)
     Text(ask.question).oaText(15, 700).foregroundStyle(OA.text).fixedSize(horizontal: false, vertical: true)
-    let recipients = (ask.to ?? []).map(\.name)
+    let recipients = ask.waitingFor
     let who = recipients.isEmpty ? "Recipients" : recipients.formatted()
     let page = item.artifact?.title ?? "the page"
     Text("\(who) will no longer be able to answer. The conversation stays in \(page).")

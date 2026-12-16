@@ -202,6 +202,22 @@ public final class InboxModel {
 @MainActor
 @Observable
 public final class LibraryModel {
+  /// Retain the browsing position during this workspace session, without
+  /// retaining page contents or reusing an old cursor on folder re-entry.
+  public struct Location: Sendable {
+    let query: String
+    let filters: LibraryFilters
+    let sort: ArtifactSort
+    let row: Int?
+    let unfilteredRow: Int?
+  }
+
+  public var row: Int?
+  public var unfilteredRow: Int?
+  public var location: Location {
+    Location(query: query, filters: filters, sort: sort, row: row, unfilteredRow: unfilteredRow)
+  }
+
   public private(set) var state: LoadState = .idle
   public private(set) var folders: [Folder] = []
   public private(set) var recent: [ArtifactSummary] = []
@@ -220,6 +236,7 @@ public final class LibraryModel {
   private var resultRevision = UUID()
   private var folderRevision = UUID()
   private var submitted: LibraryRequest?
+  private var paging = false
   private var visited = Set<String>()
   public private(set) var nextCursor: String?
   public private(set) var sort: ArtifactSort = .updated
@@ -230,9 +247,16 @@ public final class LibraryModel {
                    filters: filters, sort: sort)
   }
 
-  public init(source: any StudioDataSource, folder: Folder? = nil) {
+  public init(source: any StudioDataSource, folder: Folder? = nil, restoring location: Location? = nil) {
     self.source = source
     self.folder = folder
+    if let location {
+      query = location.query
+      filters = location.filters
+      sort = location.sort
+      row = location.row
+      unfilteredRow = location.unfilteredRow
+    }
   }
 
   public func sort(by order: ArtifactSort) async {
@@ -249,11 +273,11 @@ public final class LibraryModel {
 
   public func load(debounce: Bool = false) async {
     if state == .idle { state = .loading }
-    guard folder == nil else { await search(debounce: debounce); return }
+    guard folder == nil else { await search(debounce: debounce, through: row); return }
     let revision = UUID()
     folderRevision = revision
     async let fetch = source.topFolders()
-    await search(debounce: debounce)
+    await search(debounce: debounce, through: row)
     do {
       let page = try await fetch
       if revision == folderRevision, !Task.isCancelled { folders = page.items }
@@ -267,54 +291,54 @@ public final class LibraryModel {
 
   /// Invalidate a previous search immediately, but keep the last grid
   /// during the debounce. SwiftUI cancels this task on the next keystroke.
-  public func search(debounce: Bool = false) async {
+  public func search(debounce: Bool = false, through row: Int? = nil) async {
     let revision = UUID()
     resultRevision = revision
+    paging = false
+    nextCursor = nil
     let snapshot = request
     if debounce, !snapshot.query.isEmpty {
       do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
     }
     guard revision == resultRevision, !Task.isCancelled else { return }
-    nextCursor = nil
     visited.removeAll()
     submitted = snapshot
     loadError = nil
-    await fetch(snapshot, cursor: nil, revision: revision)
+    await fetch(snapshot, cursor: nil, revision: revision, through: row)
   }
 
   public func loadMore() async {
-    guard let submitted, let nextCursor else { return }
+    guard let submitted, let nextCursor, !paging else { return }
+    let revision = resultRevision
+    paging = true
+    defer { if revision == resultRevision { paging = false } }
     loadError = nil
-    await fetch(submitted, cursor: nextCursor, revision: resultRevision)
+    await fetch(submitted, cursor: nextCursor, revision: revision)
   }
 
-  private func fetch(_ snapshot: LibraryRequest, cursor: String?, revision: UUID) async {
+  private func fetch(_ snapshot: LibraryRequest, cursor: String?, revision: UUID, through row: Int? = nil) async {
+    // Collect a complete visible batch first. Empty intermediate pages
+    // must not flash "No matching files" or expose a second paging task.
+    var pages = cursor == nil ? [] : recent
+    var children = cursor == nil ? [] : folders
+    var seen = Set(pages.map(\.id))
+    var known = Set(children.map(\.id))
+    var cursors = visited
     var current = cursor
     repeat {
-      if let current, !visited.insert(current).inserted { return }
+      if let current, !cursors.insert(current).inserted { break }
       do {
         try Task.checkCancellation()
         let page = try await snapshot.page(from: source, cursor: current)
         guard revision == resultRevision else { return }
         try Task.checkCancellation()
-        if current == nil {
-          recent = []
-          if folder != nil { folders = [] }
-        }
-        var seen = Set(recent.map(\.id))
-        let new = page.items.filter { seen.insert($0.id).inserted }
-        recent += new
-        if folder != nil {
-          var known = Set(folders.map(\.id))
-          folders += page.folders.filter { known.insert($0.id).inserted }
-        }
-        current = page.nextCursor.flatMap { visited.contains($0) ? nil : $0 }
-        nextCursor = current
+        pages += page.items.filter { seen.insert($0.id).inserted }
+        children += page.folders.filter { known.insert($0.id).inserted }
+        current = page.nextCursor.flatMap { cursors.contains($0) ? nil : $0 }
         // A whole page can be filtered out or contain only subfolders.
-        if !page.items.isEmpty { break }
+        if !page.items.isEmpty && pages.count > (row ?? -1) { break }
       } catch {
         guard revision == resultRevision else { return }
-        if let current { visited.remove(current) }
         if Task.isCancelled {
           if state == .loading { state = .idle }
         } else if cursor == nil {
@@ -325,6 +349,10 @@ public final class LibraryModel {
         return
       }
     } while current != nil
+    recent = pages
+    if folder != nil { folders = children }
+    visited = cursors
+    nextCursor = current
     state = .loaded
   }
 

@@ -13,18 +13,22 @@ public struct InboxQuery: Equatable, Sendable {
       self.raw = raw
       negated = raw.hasPrefix("-")
       let word = raw.dropFirst(negated ? 1 : 0)
-      guard let colon = word.firstIndex(of: ":"), word.first != "\"", word.first != "'" else {
+      guard let colon = word.firstIndex(of: ":"), word.first != "\"", word.first != "'",
+            !word[colon...].hasPrefix("://") else {
         qualifier = nil
         value = String(word)
         return
       }
       let key = word[..<colon].lowercased()
-      qualifier = key == "reason" ? "type" : key
+      qualifier = key == "reason" ? "type" : key == "author" ? "from" : key
       var rest = word[word.index(after: colon)...]
       if let quote = rest.first, quote == "\"" || quote == "'", rest.count >= 2, rest.last == quote {
         rest = rest.dropFirst().dropLast()
+        value = String(rest).replacingOccurrences(of: "\\\(quote)", with: String(quote))
+          .replacingOccurrences(of: "\\\\", with: "\\").lowercased()
+      } else {
+        value = String(rest).lowercased()
       }
-      value = String(rest).lowercased()
     }
 
     var positive: String? {
@@ -61,7 +65,7 @@ public struct InboxQuery: Equatable, Sendable {
     for character in text {
       if escaped {
         escaped = false
-      } else if character == "\\" {
+      } else if character == "\\", quote != nil {
         escaped = true
       } else if let opened = quote {
         if character == opened { quote = nil }
@@ -94,7 +98,12 @@ public struct InboxQuery: Equatable, Sendable {
   }
 
   func removing(_ terms: Set<String>) -> String {
-    tokens.filter { !terms.contains($0.positive ?? "") }.map(\.raw).joined(separator: " ")
+    tokens.filter { token in
+      if token.negated && token.qualifier == "is" && token.value == "open" && terms.contains("is:open") {
+        return false // Drop the saved Updates scope marker when switching tabs.
+      }
+      return !terms.contains(token.positive ?? "")
+    }.map(\.raw).joined(separator: " ")
   }
 }
 

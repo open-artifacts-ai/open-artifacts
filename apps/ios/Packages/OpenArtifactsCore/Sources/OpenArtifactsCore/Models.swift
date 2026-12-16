@@ -374,6 +374,7 @@ public struct CommentAsk: Sendable, Codable, Equatable {
   public let answer: AskAnswer?
   public let withdrawn: AskWithdrawn?
   public private(set) var to: [Author]?
+  public private(set) var decider: Author?
   public private(set) var closed: Bool?
   public private(set) var replacedBy: String?
   public private(set) var signoffState: String?
@@ -394,7 +395,16 @@ public struct CommentAsk: Sendable, Codable, Equatable {
     answer == nil && withdrawn == nil && closed != true && replacedBy == nil && signoffState != "ready"
   }
 
-  enum CodingKeys: String, CodingKey { case question, options, recommended, role, answer, withdrawn, to, closed, replacedBy, signoffState }
+  /// When another member decides, the server also includes the asker in
+  /// "to" so they can take the decision back. Don't list them as waiting.
+  public var waitingFor: [String] {
+    if let decider, decider.me == false { return [decider.name] }
+    return (to ?? []).filter { $0.me != true }.map(\.name)
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case question, options, recommended, role, answer, withdrawn, to, decider, closed, replacedBy, signoffState
+  }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -405,6 +415,7 @@ public struct CommentAsk: Sendable, Codable, Equatable {
     answer = try c.decodeIfPresent(AskAnswer.self, forKey: .answer)
     withdrawn = try? c.decodeIfPresent(AskWithdrawn.self, forKey: .withdrawn)
     to = try c.decodeIfPresent([Author].self, forKey: .to)
+    decider = try c.decodeIfPresent(Author.self, forKey: .decider)
     closed = try c.decodeIfPresent(Bool.self, forKey: .closed)
     replacedBy = try c.decodeIfPresent(String.self, forKey: .replacedBy)
     signoffState = try c.decodeIfPresent(String.self, forKey: .signoffState)

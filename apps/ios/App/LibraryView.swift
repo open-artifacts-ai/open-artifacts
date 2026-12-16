@@ -384,6 +384,12 @@ struct ArtifactGrid: View {
   var trackPosition = false
 
   var body: some View {
+    if trackPosition { rows.scrollTargetLayout() } else { rows }
+  }
+
+  // Use the row offsets as our only scroll IDs. Attaching the leading
+  // artifact's ID as well leaves stale accessibility nodes after a sort.
+  private var rows: some View {
     LazyVStack(spacing: 10) {
       ForEach(Array(stride(from: 0, to: items.count, by: 2)), id: \.self) { start in
         // Size each row to its tallest title, leaving metadata directly under each title.
@@ -404,10 +410,8 @@ struct ArtifactGrid: View {
           if start + 1 == items.count { Color.clear.frame(maxWidth: .infinity) }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .id(items[start].id)
       }
     }
-    .scrollTargetLayout(isEnabled: trackPosition)
   }
 }
 

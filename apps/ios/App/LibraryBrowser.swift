@@ -10,12 +10,11 @@ struct LibraryBrowser: View {
   }
 
   @State var model: LibraryModel
+  @Environment(StudioEnvironment.self) private var env
   let backTitle: String
   @State private var showingFilters = false
   @State private var displayed: Selection?
   @State private var requested: Selection?
-  @State private var position: String?
-  @State private var browsePosition: String?
 
   private var title: String { model.folder?.name ?? "Library" }
   private var selection: Selection { Selection(query: model.query, filters: model.filters) }
@@ -66,13 +65,16 @@ struct LibraryBrowser: View {
         .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
       }
       .scrollDismissesKeyboard(.interactively)
-      .scrollPosition(id: $position)
+      .scrollPosition(id: $model.row)
       .refreshable { await model.load() }
       StudioTabBar()
     }
     .background(OA.bg.ignoresSafeArea())
     .toolbar(.hidden, for: .navigationBar)
     .task(id: selection) { await update(selection) }
+    .onDisappear {
+      if let folder = model.folder { env.triage?.folderLocations[folder.id] = model.location }
+    }
     .oaSheet(isPresented: $showingFilters) {
       LibraryFilterSheet(model: model) { showingFilters = false }
     }
@@ -81,15 +83,16 @@ struct LibraryBrowser: View {
   private func update(_ next: Selection) async {
     guard displayed != next || requested != next else { return }
     requested = next
-    if let displayed, displayed.query.isEmpty, displayed.filters.count == 0 { browsePosition = position }
+    if let displayed, displayed.query.isEmpty, displayed.filters.count == 0 { model.unfilteredRow = model.row }
+    let target = displayed == nil ? model.row : (model.isFiltering ? nil : model.unfilteredRow)
     if displayed == nil {
       await model.load(debounce: !next.query.isEmpty)
     } else {
-      await model.search(debounce: displayed?.query != next.query)
+      await model.search(debounce: displayed?.query != next.query, through: target)
     }
     guard !Task.isCancelled, next == selection else { return }
     displayed = next
-    position = model.isFiltering ? nil : browsePosition
+    model.row = target
   }
 
   private func retry() async {

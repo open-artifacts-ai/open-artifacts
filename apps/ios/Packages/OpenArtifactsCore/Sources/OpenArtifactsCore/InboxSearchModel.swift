@@ -37,15 +37,34 @@ extension InboxFilters {
     return result
   }
 
-  func accepts(_ item: InboxItem) -> Bool {
-    // Older workspaces can still label mentions as Needs you. Never give
-    // them a gold card. Search v2 only emits failed machine self-checks.
-    if InboxQuery(text).tokens.contains(where: { $0.namesAgent && !$0.negated }), item.actor?.kind != .agent {
-      return false
+  /// Compile once per result page. The API ORs multiple from: terms, so a
+  /// translated agent name must still intersect any explicit sender filter.
+  var accepts: (InboxItem) -> Bool {
+    let parsed = InboxQuery(text)
+    let names = parsed.tokens.filter { $0.namesAgent && !$0.negated }.map(\.value)
+    let senders = parsed.tokens.filter { $0.qualifier == "from" && $0.positive != nil }.map(\.value)
+    let later = chip == .snoozed || parsed.positive.contains("is:snoozed")
+    let decisions = parsed.history
+    return { item in
+      if !names.isEmpty {
+        guard let actor = item.actor, actor.kind == .agent else { return false }
+        let fields = [actor.name, actor.handle, actor.role?.name, actor.session].compactMap { $0?.lowercased() }
+        func matches(_ name: String) -> Bool { fields.contains { $0.contains(name) } }
+        guard names.contains(where: matches) else { return false }
+        if !senders.isEmpty && !senders.contains(where: { sender in
+          switch sender {
+          case "agent": true
+          case "human": false
+          case "me": actor.me == true
+          default: matches(sender)
+          }
+        }) { return false }
+      }
+      if decisions { return item.decision?.status == "decided" || item.kind == "decision" }
+      if segment == .updates { return !item.isPending }
+      // Older workspaces can still label mentions as Needs you.
+      return item.isPending && (item.snoozed == true) == later
     }
-    if history { return item.decision?.status == "decided" || item.kind == "decision" }
-    if segment == .updates { return !item.isPending }
-    return item.isPending && (item.snoozed == true) == InboxQuery(query).positive.contains("is:snoozed")
   }
 }
 
@@ -153,7 +172,8 @@ public final class InboxSearchModel {
 
   private func append(_ page: InboxSearchPage, selection: InboxFilters) {
     var ids = Set(rows.map(\.id))
-    rows += page.items.filter { selection.accepts($0) && ids.insert($0.id).inserted }
+    let include = selection.accepts
+    rows += page.items.filter { include($0) && ids.insert($0.id).inserted }
     if selection.showsOwnAsks {
       rows.sort { a, b in
         if a.createdAt == b.createdAt { return a.id < b.id }

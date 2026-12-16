@@ -91,6 +91,22 @@ struct InboxQueryTests {
     #expect(view.showsOwnAsks)
   }
 
+  @Test func agentNameAndSenderMustBothMatch() throws {
+    var filters = InboxFilters()
+    let design = try TriageFixtures.decode(InboxItem.self, TriageFixtures.item(name: "Design"))
+    let product = try TriageFixtures.decode(InboxItem.self, TriageFixtures.item(name: "Product"))
+    filters.search("from:Product agent:Design")
+    #expect(!filters.accepts(design) && !filters.accepts(product))
+    filters.search("author:agent agent:des")
+    #expect(filters.accepts(design) && !filters.accepts(product))
+    filters.search(#"agent:"Design \"Lead\"""#)
+    let lead = try TriageFixtures.decode(InboxItem.self, TriageFixtures.item(name: #"Design "Lead""#))
+    #expect(filters.accepts(lead))
+    filters.search("project:board -is:open")
+    filters.select(.needsYou)
+    #expect(filters.query == "project:board")
+  }
+
   @Test func goldCountEligibility() throws {
     let rows = try ["ask", "request", "role", "mention", "comment", "reply", "share", "machine_update"].map {
       try TriageFixtures.decode(InboxItem.self, TriageFixtures.item(kind: $0))
