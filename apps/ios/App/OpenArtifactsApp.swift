@@ -26,6 +26,12 @@ enum LaunchOptions {
     #endif
   }
   static var demoScreen: String { UserDefaults.standard.string(forKey: "OADemoScreen") ?? "inbox" }
+
+  #if DEBUG
+  static let allowDevHTTP = true
+  #else
+  static let allowDevHTTP = false
+  #endif
 }
 
 /// What the app root presents over any screen: the workspace switcher and
@@ -46,7 +52,9 @@ struct OpenArtifactsApp: App {
   @State private var studio: StudioEnvironment?
   @State private var checkedSession = false
   @State private var router: AppRouter
-  @State private var notificationPage: ReaderTarget?
+  @State private var initialRoute: StudioRoute?
+  @State private var pendingLink: URL?
+  @State private var linkMessage: String?
   private let credentialStore: any CredentialStore
 
   init() {
@@ -82,14 +90,14 @@ struct OpenArtifactsApp: App {
         } else if let signIn = demoSignIn {
           signIn
         } else if let studio {
-          TabShell(initialScreen: initialScreen, notificationPage: notificationPage)
+          TabShell(initialScreen: initialScreen, initialRoute: initialRoute)
             .environment(studio)
             .id(ObjectIdentifier(studio))
         } else if !checkedSession {
           ProgressView()
         } else {
           SignInView(workspaceStore: workspaceStore) {
-            Task { await restoreSession() }
+            Task { await workspaceChanged() }
           }
         }
       }
@@ -114,6 +122,25 @@ struct OpenArtifactsApp: App {
         }
       }
       .tint(OA.accent)
+      .safeAreaInset(edge: .top, spacing: 0) {
+        if let linkMessage {
+          ActionErrorBanner(message: linkMessage) { self.linkMessage = nil }
+            .padding(.horizontal, 16)
+        }
+      }
+      .onOpenURL { url in
+        // The system browser session owns the PKCE callback.
+        if url.scheme?.lowercased() == "open-artifacts", url.host?.lowercased() == "auth" { return }
+        pendingLink = url
+      }
+      .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+        if let url = activity.webpageURL, url.scheme?.lowercased() == "https" { pendingLink = url }
+      }
+      // Cold launches must restore the saved workspaces before matching a link.
+      .task(id: checkedSession ? pendingLink : nil) {
+        guard checkedSession, let url = pendingLink else { return }
+        await openLink(url)
+      }
       .task(id: checkedSession ? PushRouter.shared.destination?.id : nil) {
         guard checkedSession, let tap = PushRouter.shared.destination,
               let ws = await workspaceStore.all.first(where: { $0 == tap.workspace }) else { return }
@@ -178,30 +205,61 @@ struct OpenArtifactsApp: App {
   /// workspace, or go back to sign-in when none is left.
   @MainActor
   private func workspaceChanged() async {
+    pendingLink = nil
+    linkMessage = nil
     #if DEBUG
     if LaunchOptions.demoMode { demoDestination = "inbox"; return }
     #endif
     await restoreSession(reload: false)
   }
 
+  @MainActor
+  private func openLink(_ url: URL) async {
+    linkMessage = nil
+    defer { if pendingLink == url { pendingLink = nil } }
+    do {
+      let link = try await workspaceStore.openLink(url, allowDevHTTP: LaunchOptions.allowDevHTTP)
+      guard !Task.isCancelled, pendingLink == url else { return }
+      await restoreSession(reload: false, link: link)
+    } catch {
+      guard !Task.isCancelled, pendingLink == url, !(error is CancellationError) else { return }
+      // Never echo a supplied URL or offer to open an unrecognized host.
+      switch error {
+      case WorkspaceLinkError.unknownWorkspace, WorkspaceLinkError.signedOut, APIError.unauthorized:
+        linkMessage = "Sign in to this workspace, then open the link again."
+      case WorkspaceLinkError.invalid:
+        linkMessage = "This link can’t be opened in Open Artifacts."
+      default:
+        linkMessage = "Couldn’t open this link. Check your connection and workspace access."
+      }
+    }
+  }
+
   /// Open the active workspace if it has a stored credential.
   @MainActor
-  private func restoreSession(reload: Bool = true, tap: PushRouter.Destination? = nil) async {
+  private func restoreSession(
+    reload: Bool = true, tap: PushRouter.Destination? = nil, link: WorkspaceNavigation? = nil
+  ) async {
     if reload { await workspaceStore.load() }
-    defer { checkedSession = true }
     guard let ws = await workspaceStore.active,
           let credential = try? await credentialStore.load(for: ws.address.origin),
           credential.webSession?.isValid(for: ws.address) == true else {
       studio = nil
+      checkedSession = true
       return
     }
     let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
-    notificationPage = nil
+    var route: StudioRoute?
     if let tap {
       guard ws == tap.workspace, await client.registeredApnsDeviceId() == tap.deviceId,
             !Task.isCancelled else { return }
-      notificationPage = tap.target
+      route = .reader(tap.target)
     }
+    if let link {
+      guard ws == link.workspace, !Task.isCancelled else { return }
+      route = StudioRoute(link.destination)
+    }
+    guard await workspaceStore.active == ws, !Task.isCancelled else { return }
     let origin = ws.address.origin
     let env = StudioEnvironment(
       source: client,
@@ -211,12 +269,16 @@ struct OpenArtifactsApp: App {
       thumbnailLoader: ThumbnailLoader(client: client)
     )
     env.showWorkspacesAction = { [router] in router.switcherShown = true }
-    if notificationPage != nil {
+    if tap != nil || link != nil {
       router.switcherShown = false
       router.addingWorkspace = false
-      env.tab = .library
+      env.tab = route == nil ? .inbox : .library
     }
+    initialRoute = route
     studio = env
+    // URL delivery must not wait on APNs registration or replay while it runs.
+    if link != nil { pendingLink = nil }
+    checkedSession = true
     await PushRegistrar.shared.refreshEnrollment(client)
   }
 
@@ -262,7 +324,7 @@ struct TabShell: View {
   private let initialScreen: String
   private let libraryPath: [StudioRoute]
 
-  init(initialScreen: String, notificationPage: ReaderTarget?) {
+  init(initialScreen: String, initialRoute: StudioRoute?) {
     self.initialScreen = initialScreen
     switch initialScreen {
     case let screen where screen.hasPrefix("folder") && LaunchOptions.demoMode:
@@ -294,7 +356,7 @@ struct TabShell: View {
         voiceAnchor: anchored ? "real-time Docs and collaborative commenting" : nil
       ))]
     default:
-      libraryPath = notificationPage.map { [.reader($0)] } ?? []
+      libraryPath = initialRoute.map { [$0] } ?? []
     }
   }
 

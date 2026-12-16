@@ -405,6 +405,8 @@ public final class ReaderModel {
   public var draft = ""
   /// The page text a voice comment is anchored to ("Anchored to highlight"), if any.
   public var voiceAnchor: String?
+  /// Initial thread or reply to reveal once this page's comments load.
+  public var linkedComment: CommentLink?
   public private(set) var sending = false
 
   private let data: any StudioDataSource

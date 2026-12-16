@@ -87,6 +87,9 @@ const signedIn = { signedIn: true } as const;
 export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /healthz": { public: "health probe" },
   "GET /robots.txt": { public: "robots" },
+  "GET /.well-known/apple-app-site-association": {
+    public: "iOS Universal Links association",
+  },
   "GET /skill.md": { public: "agent skill" },
   "GET /skill/:part": { public: "agent skill part" },
   "GET /upgrade.md": { public: "upgrade guide" },
@@ -98,6 +101,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "ALL /healthz": { public: "405" },
   "ALL /robots.txt": { public: "405" },
+  "ALL /.well-known/apple-app-site-association": { public: "405" },
   "ALL /skill.md": { public: "405" },
   "ALL /skill/:part": { public: "405" },
   "ALL /upgrade.md": { public: "405" },

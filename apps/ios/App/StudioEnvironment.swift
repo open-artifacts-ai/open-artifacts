@@ -77,11 +77,25 @@ struct ReaderTarget: Hashable {
   /// The page text a voice comment opened here is anchored to.
   var voiceAnchor: String? = nil
   var replyThreadId: String?
+  var linkedComment: CommentLink?
 }
 
 enum StudioRoute: Hashable {
   case folder(Folder, backTitle: String = "Library")
   case reader(ReaderTarget)
+
+  /// Inbox is the tab root. Folder and Reader are pushed on Library.
+  init?(_ destination: WorkspaceNavigation.Destination) {
+    switch destination {
+    case .inbox: return nil
+    case .folder(let folder): self = .folder(folder)
+    case .reader(let page, let comment):
+      self = .reader(ReaderTarget(
+        artifactId: page.id, title: page.title, version: page.currentVersion, backTitle: "Library",
+        openSheet: comment != nil, linkedComment: comment
+      ))
+    }
+  }
 
   @MainActor @ViewBuilder
   func destination(env: StudioEnvironment) -> some View {
@@ -102,6 +116,7 @@ enum StudioRoute: Hashable {
   private static func readerModel(_ t: ReaderTarget, source: any StudioDataSource) -> ReaderModel {
     let model = ReaderModel(artifactId: t.artifactId, title: t.title, version: t.version, source: source)
     model.voiceAnchor = t.voiceAnchor
+    model.linkedComment = t.linkedComment
     return model
   }
 }
