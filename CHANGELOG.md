@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.514.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.513.0...v0.514.0) (2026-12-16)
+
+
+### Features
+
+* **comments:** deep-link to specific comments with Copy link and timestamp permalinks ([#4898](https://github.com/open-artifacts-ai/open-artifacts/issues/4898)) ([2a647ab](https://github.com/open-artifacts-ai/open-artifacts/commit/2a647ab82a23c19ca4d891bf16e8900618f2170e))
+
 ## [0.513.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.512.0...v0.513.0) (2026-12-16)
 
 
