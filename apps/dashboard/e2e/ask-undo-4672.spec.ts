@@ -1,5 +1,7 @@
 import { expect, type Locator, test } from "@playwright/test";
 
+const hosted = process.env.HOSTED === "1" ? "&hosted=1" : "";
+
 for (const width of [1280, 390]) {
   for (const theme of ["light", "dark"] as const) {
     test(`Undo send and Unsend at ${width}px in ${theme}`, async ({ page }) => {
@@ -12,7 +14,9 @@ for (const width of [1280, 390]) {
       await page.clock.install({ time: new Date("2026-12-13T10:00:00Z") });
       await page.setViewportSize({ width, height: 1200 });
       await page.emulateMedia({ colorScheme: theme });
-      await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=deciders&flags=asks.undo_send");
+      await page.goto(
+        `/a/Cd5fGhJkLm6nPqRs?mock=deciders&flags=asks.undo_send${hosted}`,
+      );
       await page.getByRole("button", { name: /asks? for you$/ }).click();
       const card = page
         .locator("[data-ask]")
@@ -25,6 +29,20 @@ for (const width of [1280, 390]) {
       await choice.click();
       await expect(card).toContainText("Sending in 5s");
       await expect(choice).toHaveAttribute("aria-pressed", "true");
+      const pending = card.locator(".snack");
+      const timer = pending.getByRole("status");
+      const clear = "rgba(0, 0, 0, 0)";
+      await expect(pending).toHaveCSS("background-color", clear);
+      await expect(pending).toHaveCSS("box-shadow", "none");
+      await expect(timer).not.toHaveCSS("background-color", clear);
+      await expect(button("Send now")).toHaveCSS("background-color", clear);
+      await expect(button("Undo send")).not.toHaveCSS(
+        "background-color",
+        clear,
+      );
+      await expect(button("Undo send")).toBeFocused();
+      const dial = timer.locator(".dial");
+      await expect(dial).toHaveCSS("background-image", /conic-gradient.*100%/);
       const shot = async (state: string, target = card) => {
         const bar = target.locator(".snack");
         if (await bar.isVisible()) {
@@ -106,6 +124,7 @@ for (const width of [1280, 390]) {
       await shot("pending");
       await page.clock.fastForward(4000);
       await expect(card).toContainText("Sending in 1s");
+      await expect(dial).toHaveCSS("background-image", /conic-gradient.*20%/);
       await button("Undo send").click();
       await page.clock.fastForward(1100);
       expect(writes).toEqual([]);
@@ -179,4 +198,31 @@ for (const width of [1280, 390]) {
       await shot("vote-late", vote);
     });
   }
+}
+
+for (const shelf of [320, 360]) {
+  test(`Compact countdown fits the ${shelf}px comments shelf`, async ({
+    page,
+  }) => {
+    await page.addInitScript((width) => {
+      if (window === window.top)
+        localStorage.setItem("oa.comments.width", String(width));
+    }, shelf);
+    await page.clock.install({ time: new Date("2026-12-16T10:00:00Z") });
+    await page.goto(
+      `/a/Cd5fGhJkLm6nPqRs?mock=asks&panel=open&tab=comments&flags=viewer.top_nav_v2,asks.undo_send${hosted}`,
+    );
+    const panel = page.locator("[data-flat-shelf]");
+    await expect(panel).toHaveCSS("width", `${shelf}px`);
+    const choice = panel.locator('[data-option="wide"]');
+    await expect(choice).toBeVisible();
+    await page.clock.pauseAt(new Date("2026-12-16T10:02:00Z"));
+    await choice.click();
+    const bar = panel.locator(".snack");
+    await expect(bar.locator(".dial")).toBeVisible();
+    await expect(bar).toHaveCSS("height", "40px");
+    expect(await bar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+  });
 }
