@@ -179,6 +179,7 @@ private struct TriageFolderStrip: View {
 struct LibraryFilterSheet: View {
   let model: LibraryModel
   let close: () -> Void
+  @Environment(StudioEnvironment.self) private var env
   @State private var draft: LibraryFilters
 
   init(model: LibraryModel, close: @escaping () -> Void) {
@@ -192,7 +193,7 @@ struct LibraryFilterSheet: View {
     Text("Format").oaText(15, 700).foregroundStyle(OA.text)
     OAFlowLayout(spacing: 8) {
       FilterChip(title: "All", selected: draft.formats.isEmpty, wrapped: true) { draft.formats.removeAll() }
-      ForEach(LibraryFormat.allCases, id: \.self) { format in
+      ForEach(env.triage?.libraryFormats ?? [], id: \.self) { format in
         FilterChip(title: format.label, selected: draft.formats.contains(format), wrapped: true) { draft.toggle(format) }
       }
     }

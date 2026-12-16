@@ -119,6 +119,7 @@ final class TriageSurfaceTests: XCTestCase {
 
   func testLibraryAndFolder() async throws {
     let session = try await session(.library)
+    XCTAssertEqual(session.native.libraryFormats, LibraryFormat.allCases)
     let model = LibraryModel(source: session.client)
     let view = LibraryView(model: model)
     await model.load()

@@ -6,11 +6,21 @@ public struct StudioFeatures: Equatable, Sendable {
   public let nativeTriage: Bool
   public let inboxSearch: Bool
   public let folderLinks: Bool
+  public let libraryFormats: [LibraryFormat]
 
   public init(flags: [String: Bool]? = nil) {
     nativeTriage = flags?["mobile.native_triage"] == true
     inboxSearch = nativeTriage && flags?["inbox.search_v2"] == true
     folderLinks = nativeTriage && flags?["folders.enabled"] == true && flags?["folders.project_links"] == true
+    // Both list endpoints 404 for these two filters while their format
+    // is disabled. Offer the same choices as the dashboard.
+    libraryFormats = nativeTriage ? LibraryFormat.allCases.filter { format in
+      switch format {
+      case .slides: flags?["slides.enabled"] == true
+      case .design: flags?["design.enabled"] == true
+      default: true
+      }
+    } : []
   }
 }
 

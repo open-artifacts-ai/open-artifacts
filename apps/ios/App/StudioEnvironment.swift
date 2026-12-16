@@ -10,12 +10,14 @@ final class NativeTriage {
   let client: APIClient
   let inbox: InboxSearchModel?
   let agents: AgentsModel
+  let libraryFormats: [LibraryFormat]
   var folderLocations: [String: LibraryModel.Location] = [:]
 
   init?(client: APIClient, origin: String, me: MeResponse) {
     let features = StudioFeatures(flags: me.flags)
     guard features.nativeTriage else { return nil }
     self.client = client
+    libraryFormats = features.libraryFormats
     inbox = features.inboxSearch ? InboxSearchModel(
       client: client, account: origin + "|" + me.user.id, badge: me.inbox?.needsYou ?? 0
     ) : nil

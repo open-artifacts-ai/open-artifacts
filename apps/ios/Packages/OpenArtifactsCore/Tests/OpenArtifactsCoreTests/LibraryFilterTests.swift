@@ -33,6 +33,21 @@ struct LibraryFilterTests {
     #expect(LibraryFormat.codeFormat(entry: "tools/data.csv.swift") == .code)
   }
 
+  @Test func formatOptionsRespectWorkspaceCapabilities() {
+    #expect(StudioFeatures().libraryFormats.isEmpty)
+    var flags = ["mobile.native_triage": true]
+    let standard = LibraryFormat.allCases.filter { $0 != .slides && $0 != .design }
+    #expect(StudioFeatures(flags: flags).libraryFormats == standard)
+    for (slides, design) in [(true, false), (false, true), (true, true), (false, false)] {
+      flags["slides.enabled"] = slides
+      flags["design.enabled"] = design
+      let options = StudioFeatures(flags: flags).libraryFormats
+      #expect(options.contains(.slides) == slides && options.contains(.design) == design)
+      #expect(options.filter { $0 != .slides && $0 != .design } == standard)
+      if slides && design { #expect(options == LibraryFormat.allCases) }
+    }
+  }
+
   @Test func folderDisclosureAndCountsUseOnlyKnownChildren() throws {
     let files = try F.decode([ArtifactSummary].self, [F.artifact("a"), F.artifact("b")])
     let small = FolderChildren(folders: [folder], items: files, nextCursor: nil)

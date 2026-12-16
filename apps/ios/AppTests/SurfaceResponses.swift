@@ -37,7 +37,8 @@ actor SurfaceResponses: HTTPTransport {
                                "mcpUrl": "https://studio.example.com/mcp", "emailEnabled": true, "plan": "team"]
       body = ["user": ["id": "u", "email": "maya@example.com", "role": "member"], "instance": instance,
               "flags": ["mobile.native_triage": true, "inbox.search_v2": true, "folders.enabled": true,
-                        "folders.project_links": true], "inbox": ["needsYou": 2, "unreadUpdates": 2]]
+                        "folders.project_links": true, "slides.enabled": true, "design.enabled": true],
+              "inbox": ["needsYou": 2, "unreadUpdates": 2]]
     case "/api/v1/inbox/search":
       let rows = inbox(param("scope"), query: param("q") ?? "")
       body = ["items": rows, "page": 1, "hasMore": false, "total": rows.count]
