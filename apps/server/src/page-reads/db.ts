@@ -1,19 +1,17 @@
 import { type DrizzleD1Database, drizzle } from "drizzle-orm/d1";
-import * as schema from "../db/schema.js";
 import type { Env } from "../env.js";
 
-// The module's own database, over the whole schema (the page-linked tables
-// included). Private to src/page-reads/: the getDb() of db/client.ts, which
-// every other file uses, is built over the schema without those tables.
-
-export type PageDb = DrizzleD1Database<typeof schema>;
+// Page readers use explicit table imports and projections. Registering the
+// migration schema here would also expose retired tables and full artifact
+// rows through db.query during the two-release removal (#4651).
+export type PageDb = DrizzleD1Database;
 
 const dbs = new WeakMap<D1Database, PageDb>();
 
 export function pageDb(env: Pick<Env, "DB">): PageDb {
   let db = dbs.get(env.DB);
   if (!db) {
-    db = drizzle(env.DB, { schema });
+    db = drizzle(env.DB);
     dbs.set(env.DB, db);
   }
   return db;
