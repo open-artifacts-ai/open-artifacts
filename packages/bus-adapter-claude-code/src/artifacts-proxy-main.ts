@@ -26,6 +26,7 @@ import {
 import { memoryMcpUrl } from "./forward.ts";
 import {
   createMemoryTokenStore,
+  desktopMemoryHome,
   type MemoryTokenStoreOpts,
   storedMemoryCredentialOrigins,
 } from "./memory-auth.ts";
@@ -35,12 +36,15 @@ import { daemonSocketPath, socketDirProblem } from "./socket-path.ts";
 async function serveProxyOnStdio(opts: {
   serverName: string;
   origin?: string;
+  requireHello?: boolean;
   proxy: ArtifactsMcpProxy;
 }): Promise<void> {
-  const instructions = await opts.proxy
-    .hello(AbortSignal.timeout(3000))
-    .then((h) => h.instructions)
-    .catch(() => undefined);
+  const hello = opts.proxy.hello(AbortSignal.timeout(3000));
+  // A Desktop Memory check must prove upstream initialize, even if a
+  // subsequent tools/list would work without the always-on instructions.
+  const instructions = (
+    await (opts.requireHello ? hello : hello.catch(() => undefined))
+  )?.instructions;
   const server = new Server(
     {
       name: opts.serverName,
@@ -212,16 +216,7 @@ export function resolveMemoryProxyOrigin(
   );
 }
 
-/**
- * Builds the configured `ArtifactsMcpProxy` for `/memory/mcp` backed by a
- * memory-scoped OAuth/PAT credential store (NEVER reading or sending the main
- * `/mcp` machine token, #3847 / #1218).
- *
- * When `interactiveAuth` is enabled (default `true` for `oa-bus mcp-memory`),
- * missing credentials start the interactive `/memory/mcp` OAuth 2.1 flow
- * cleanly on first use instead of exiting without auth.
- */
-export function createMemoryMcpProxy(opts: {
+interface MemoryProxyOptions {
   instance?: string;
   home?: string;
   tokenFile?: string;
@@ -229,23 +224,51 @@ export function createMemoryMcpProxy(opts: {
   fetch?: typeof fetch;
   interactiveAuth?: MemoryTokenStoreOpts["interactiveAuth"];
   openCodeHello?: ResolveSessionDeps["openCodeHello"];
-}): ArtifactsMcpProxy {
+}
+
+function memoryProxyConfig(opts: MemoryProxyOptions) {
   const home = opts.home ?? busHome();
   const envMap = opts.env ?? process.env;
-  const { origin, instanceName } = resolveMemoryProxyOrigin(
+  const profile = envMap.OA_DESKTOP_MEMORY;
+  const desktop = profile !== undefined;
+  if (desktop && !opts.instance)
+    throw new Error("Desktop Memory requires an explicit workspace.");
+  const { origin, instanceName: configured } = resolveMemoryProxyOrigin(
     home,
     opts.instance,
     envMap,
   );
-  const interactiveAuth = opts.interactiveAuth ?? true;
+  // The daemon validates both this non-secret lane and the pinned origin.
+  const instanceName = desktop ? envMap.OA_DESKTOP_MEMORY_INSTANCE : configured;
+  if (instanceName !== undefined && !/^[a-z0-9-]{1,32}$/.test(instanceName))
+    throw new Error("Invalid Memory instance name.");
+  // Desktop owns consent. App startup (including a background self-test)
+  // must never open a browser, adopt a CLI token or read a machine file.
+  const interactiveAuth = !desktop && (opts.interactiveAuth ?? true);
   const tokens = createMemoryTokenStore({
-    home,
+    home: desktop ? desktopMemoryHome(home, profile) : home,
     origin,
-    tokenFile: opts.tokenFile,
-    env: envMap,
+    desktop,
+    tokenFile: desktop ? undefined : opts.tokenFile,
+    env: desktop ? {} : envMap,
     fetch: opts.fetch,
     interactiveAuth,
   });
+  return { home, origin, instanceName, interactiveAuth, tokens, desktop };
+}
+
+/** Builds the isolated Memory proxy without reading machine credentials. */
+export function createMemoryMcpProxy(
+  opts: MemoryProxyOptions,
+): ArtifactsMcpProxy {
+  return memoryProxy(opts, memoryProxyConfig(opts));
+}
+
+function memoryProxy(
+  opts: MemoryProxyOptions,
+  config: ReturnType<typeof memoryProxyConfig>,
+) {
+  const { home, origin, instanceName, interactiveAuth, tokens } = config;
   if (!interactiveAuth && !tokens.get()) {
     throw new Error(
       `No memory-scoped credential found for ${origin}/memory/mcp. Authenticate a memory OAuth grant or PAT (main /mcp machine tokens are not accepted on /memory/mcp).`,
@@ -278,20 +301,16 @@ export function createMemoryMcpProxy(opts: {
  * serving begins (so `hello()`'s 3s startup timeout never aborts browser login).
  */
 export async function ensureMemoryMcpProxy(
-  opts: Parameters<typeof createMemoryMcpProxy>[0] = {},
+  opts: MemoryProxyOptions = {},
 ): Promise<ArtifactsMcpProxy> {
-  const home = opts.home ?? busHome();
-  const envMap = opts.env ?? process.env;
-  const { origin } = resolveMemoryProxyOrigin(home, opts.instance, envMap);
-  const interactiveAuth = opts.interactiveAuth ?? true;
-  const tokens = createMemoryTokenStore({
-    home,
-    origin,
-    tokenFile: opts.tokenFile,
-    env: envMap,
-    fetch: opts.fetch,
-    interactiveAuth,
-  });
+  return prepareMemoryProxy(opts, memoryProxyConfig(opts));
+}
+
+async function prepareMemoryProxy(
+  opts: MemoryProxyOptions,
+  config: ReturnType<typeof memoryProxyConfig>,
+) {
+  const { origin, interactiveAuth, tokens } = config;
   if (!tokens.get() && interactiveAuth) {
     const token = await tokens.refresh(undefined);
     if (!token) {
@@ -300,7 +319,7 @@ export async function ensureMemoryMcpProxy(
       );
     }
   }
-  return createMemoryMcpProxy({ ...opts, env: envMap, interactiveAuth });
+  return memoryProxy(opts, config);
 }
 
 /**
@@ -310,16 +329,14 @@ export async function ensureMemoryMcpProxy(
  * NEVER sends the main `/mcp` machine token.
  */
 export async function startMemoryProxy(
-  opts: {
-    instance?: string;
-    home?: string;
-    tokenFile?: string;
-    env?: Record<string, string | undefined>;
-    fetch?: typeof fetch;
-    interactiveAuth?: MemoryTokenStoreOpts["interactiveAuth"];
-    openCodeHello?: ResolveSessionDeps["openCodeHello"];
-  } = {},
+  opts: MemoryProxyOptions = {},
 ): Promise<void> {
-  const proxy = await ensureMemoryMcpProxy(opts);
-  await serveProxyOnStdio({ serverName: "open-artifacts-memory", proxy });
+  const config = memoryProxyConfig(opts);
+  const proxy = await prepareMemoryProxy(opts, config);
+  await serveProxyOnStdio({
+    serverName: "open-artifacts-memory",
+    origin: config.origin,
+    requireHello: config.desktop,
+    proxy,
+  });
 }

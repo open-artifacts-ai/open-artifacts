@@ -3,6 +3,7 @@ import { constants, realpathSync } from "node:fs";
 import { chmod, copyFile, open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { verifyContainedPath } from "@oa/desktop-core";
+import { memoryProxyCommand } from "@open-artifacts/bus/src/steps/machine-proxy.ts";
 import { checkedFile, privateDirectory } from "./bus-profile.ts";
 
 export function launcherPaths(home: string, platform = process.platform) {
@@ -24,6 +25,25 @@ export function desktopProxyEntry(
     command,
     args: [script, "mcp", "open-artifacts", "--instance", origin],
     env: { OA_BUS_HOME: home },
+  };
+}
+
+export function desktopMemoryEntry(
+  home: string,
+  origin: string,
+  profile: string,
+  platform = process.platform,
+  instanceName?: string,
+) {
+  const { command, script } = launcherPaths(home, platform);
+  return {
+    ...memoryProxyCommand([command, script], origin),
+    env: {
+      OA_BUS_HOME: home,
+      OA_DESKTOP_MEMORY: profile,
+      // Route link proofs without making the Memory proxy read machine files.
+      ...(instanceName ? { OA_DESKTOP_MEMORY_INSTANCE: instanceName } : {}),
+    },
   };
 }
 

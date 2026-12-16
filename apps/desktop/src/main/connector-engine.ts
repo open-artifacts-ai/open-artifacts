@@ -10,10 +10,15 @@ import {
   installDesktopAdapter,
   removeDesktopAdapter,
 } from "@open-artifacts/bus/src/steps/desktop.ts";
-import { desktopProxyEntry, installBusLauncher } from "./bus-launcher.ts";
+import {
+  desktopMemoryEntry,
+  desktopProxyEntry,
+  installBusLauncher,
+} from "./bus-launcher.ts";
 import { safeDiagnostic } from "./bus-supervisor.ts";
 import {
   adapterFiles,
+  bundledProxy,
   type ConnectConnectorResult,
   connectConnector,
   type DetectedConnector,
@@ -28,7 +33,8 @@ import {
   registeredAttempt,
 } from "./connector-receipts.ts";
 import { claudeDesktopRunning } from "./connector-restart.ts";
-import { type Launch, testConnector } from "./connector-self-test.ts";
+import { createConnectorVerifier, type Launch } from "./connector-self-test.ts";
+import { type createDesktopMemory, memoryAccess } from "./desktop-memory.ts";
 import type { DesktopRuntime } from "./desktop-runtime.ts";
 import type { WorkspaceBus } from "./workspace-bus.ts";
 
@@ -38,6 +44,7 @@ interface EngineOptions {
   resources: string;
   applicationsDir?: string;
   bus?: WorkspaceBus;
+  ensureMemory: ReturnType<typeof createDesktopMemory>["ensure"];
   origin: () => string | null | undefined;
   runtime: () => Pick<
     DesktopRuntime,
@@ -79,6 +86,7 @@ function setupDiagnostic(error: unknown): string {
 
 interface Verification {
   stamp?: string;
+  memoryFailed?: boolean;
   status: "checking" | "restart_needed" | "connected" | "settings_added";
   error?: string;
 }
@@ -91,6 +99,7 @@ export function createConnectorEngine(deps: EngineOptions) {
   const home = env.homeDir;
   const busHome = join(home, ".oa-bus");
   const receipts = new ConnectorReceipts(deps.change);
+  const verify = createConnectorVerifier();
   const checks = new Map<ConnectorId, Verification>();
   const reviews = new Map<ConnectorId, string>();
   const backups = new Map<ConnectorId, string>();
@@ -210,6 +219,7 @@ export function createConnectorEngine(deps: EngineOptions) {
         return failure(id, "changed");
     } else if (item.status === "config_error")
       return failure(id, "Check this app’s configuration file.");
+    const retryMemory = checks.get(id)?.memoryFailed === true;
     busy.add(id);
     checks.set(id, { stamp: item.stamp, status: "checking" });
     deps.change();
@@ -225,23 +235,28 @@ export function createConnectorEngine(deps: EngineOptions) {
     try {
       if (!bus?.ensureEnrollment)
         return fail("Machine enrollment is unavailable in this build.");
-      await Promise.all([bus.ensureEnrollment(origin), refreshLauncher()]);
+      const [enrollment] = await Promise.all([
+        bus.ensureEnrollment(origin),
+        refreshLauncher(),
+      ]);
       if (!active()) return failure(id, "changed");
 
       // Keep live receipt IDs intact. In particular a local probe must never
       // impersonate an external client or clear an existing verification.
       let attempt = item.exact ? item.attempt : undefined;
+      let registration: unknown;
       if (attempt) {
-        const prior = await runtime.connectionQuery(origin);
-        if (!prior)
+        registration = await runtime.connectionQuery(origin);
+        if (!registration)
           return fail(
             "Could not check the app with this workspace. Retry when online.",
           );
-        if (receipts.missing(origin, id, attempt, prior)) attempt = undefined;
+        if (receipts.missing(origin, id, attempt, registration))
+          attempt = undefined;
       }
       if (!attempt) {
         attempt = randomUUID();
-        const registration = await runtime.connectionQuery(origin, {
+        registration = await runtime.connectionQuery(origin, {
           client: id,
           attempt,
         });
@@ -249,6 +264,38 @@ export function createConnectorEngine(deps: EngineOptions) {
           return fail(
             "Could not register this app with the workspace. Check the connection and retry.",
           );
+      }
+      if (!active()) return failure(id, "changed");
+      const access = memoryAccess(registration, origin);
+      let memoryFailed = false;
+      let memoryLaunch: Launch | undefined;
+      let memoryEntry: Record<string, unknown> | null = null;
+      if (access) {
+        try {
+          await deps.ensureMemory(
+            origin,
+            access,
+            action !== "check",
+            active,
+            retryMemory,
+          );
+          const base = desktopMemoryEntry(
+            busHome,
+            origin,
+            access.profile,
+            platform,
+            enrollment.name,
+          );
+          memoryEntry = bundledProxy(id, base);
+          memoryLaunch = {
+            command: base.command,
+            args: base.args,
+            env: (memoryEntry.environment ?? memoryEntry.env) as Launch["env"],
+          };
+        } catch {
+          // Don't leak OAuth diagnostics or install a credential-less helper.
+          memoryFailed = true;
+        }
       }
       const reopen =
         id === "claude-desktop" && (await claudeDesktopRunning({ platform }));
@@ -264,6 +311,7 @@ export function createConnectorEngine(deps: EngineOptions) {
         workspace: options,
         expectedStamp: item.stamp,
         entry,
+        memoryEntry,
         repair:
           action === "repair" && review
             ? { digest: review, onBackup: (path) => backups.set(id, path) }
@@ -288,9 +336,14 @@ export function createConnectorEngine(deps: EngineOptions) {
                   : "Could not install this app’s hooks. Check its settings and retry.",
             };
           }
-          if (!active() || read()?.stamp !== saved.stamp)
-            return { ok: false, error: "changed" };
-          return testConnector(launch, origin);
+          const result = await verify(
+            launch,
+            memoryLaunch,
+            origin,
+            () => active() && read()?.stamp === saved.stamp,
+          );
+          if (result.ok && result.memoryFailed) memoryFailed = true;
+          return result;
         },
       });
       if (!active()) return failure(id, "changed");
@@ -302,9 +355,9 @@ export function createConnectorEngine(deps: EngineOptions) {
       if (!saved?.exact || saved.attempt !== attempt)
         return fail("The app settings changed. Retry setup.");
       const status = reopen ? "restart_needed" : "connected";
-      checks.set(id, { stamp: saved.stamp, status });
+      checks.set(id, { stamp: saved.stamp, status, memoryFailed });
       receipts.reset();
-      return { ...result, status };
+      return { ...result, status, memoryFailed };
     } catch (error) {
       return fail(setupDiagnostic(error));
     } finally {

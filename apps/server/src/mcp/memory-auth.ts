@@ -8,7 +8,11 @@ import { canConnect } from "../auth/agents.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { getUserWithEpoch } from "../services/users.js";
-import { lookupUserGrant } from "./oauth-api.js";
+import {
+  DESKTOP_ACTIVE,
+  desktopGrantActive,
+  lookupUserGrant,
+} from "./oauth-api.js";
 import { freshOAuthEnv, oauthStoreMode } from "./oauth-store.js";
 import { type McpEndpoint, mcpResource } from "./server.js";
 
@@ -31,6 +35,8 @@ export type MemoryCredential =
       /** Individual access token expiry in Unix seconds (`ctx.auth?.expiresAt`). */
       expiresAt?: number | null;
       issuedAt?: number;
+      /** Present only for a grant issued with a Desktop sign-in. */
+      desktopTokenId?: string;
     }
   | { kind: "pat"; tokenId: string; scope: TokenScope }
   | { kind: "machine"; machineId: string }
@@ -125,11 +131,13 @@ async function verifyLiveOAuthGrantAndToken(
   }
   const expectedRes = mcpResource(env, endpoint);
   const freshEnv = freshOAuthEnv(env);
-  const [grant, accessToken] = await Promise.all([
+  const [grant, accessToken, active] = await Promise.all([
     lookupUserGrant(freshEnv, userId, cred.grantId),
     lookupUserAccessToken(freshEnv, userId, cred.grantId, cred.tokenId),
+    cred.desktopTokenId === undefined ||
+      desktopGrantActive(env, userId, cred.desktopTokenId),
   ]);
-  if (!grant) {
+  if (!grant || !active) {
     throw new ApiError(
       "unauthorized",
       "Your memory connection grant was revoked. Reconnect to access memory.",
@@ -221,8 +229,14 @@ function buildCredentialGuardSql(
   const hasExp = typeof cred.expiresAt === "number";
   // Compare against live SQLite unixepoch() at statement execution time (never a
   // precomputed JS timestamp) so mid-flight expiry or revocation aborts cleanly.
-  const expCheck = hasExp ? ` and ? > unixepoch()` : "";
-  const expParams = hasExp ? [cred.expiresAt] : [];
+  const desktop = cred.desktopTokenId !== undefined;
+  const expCheck =
+    (hasExp ? ` and ? > unixepoch()` : "") +
+    (desktop ? ` and ${DESKTOP_ACTIVE}` : "");
+  const expParams = [
+    ...(hasExp ? [cred.expiresAt] : []),
+    ...(desktop ? [cred.desktopTokenId, userId] : []),
+  ];
   const mode = oauthStoreMode(env);
   if (mode === "d1") {
     return {

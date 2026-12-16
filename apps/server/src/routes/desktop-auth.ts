@@ -38,6 +38,10 @@ import {
   sessionUser,
 } from "../http/pages.js";
 import { CONSENT_TEMPLATE } from "../mcp/consent-template.js";
+import {
+  desktopMemoryCode,
+  desktopMemoryEnabled,
+} from "../mcp/desktop-memory.js";
 import { fillTemplate } from "../mcp/template.js";
 import { ipKey } from "../runtime/routes.js";
 import { audit, auditText, userActor } from "../services/audit.js";
@@ -133,6 +137,10 @@ function restart(copy: ClientCopy): string {
   return `Start signing in again from ${copy.app}.`;
 }
 const CONSENT_SCOPE = "desktop-oauth";
+// Server-side only. The handle binds the precise scope the person saw.
+const MEMORY_CONSENT = JSON.stringify({ memory: true });
+const MEMORY_ROW = `
+      <li><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Read and change your private Memory</b><small>AI apps you connect can read, save and delete global and project notes.</small></div></li>`;
 const CONSENT_TTL_MS = 5 * 60 * 1000;
 const CODE_TTL_MS = 2 * 60 * 1000;
 const MAX_FORM_BYTES = 8 * 1024;
@@ -422,6 +430,7 @@ interface DesktopAuthRow {
 }
 
 interface DesktopSessionMeta {
+  memoryConsentAt?: number;
   p: SessionProvider;
   t?: string;
   h?: string;
@@ -477,6 +486,11 @@ function parseDesktopSessionMeta(
 
   return {
     p: obj.p,
+    ...(typeof obj.memoryConsentAt === "number" &&
+    Number.isSafeInteger(obj.memoryConsentAt) &&
+    obj.memoryConsentAt > 0
+      ? { memoryConsentAt: obj.memoryConsentAt }
+      : {}),
     ...(obj.t !== undefined ? { t: obj.t } : {}),
     ...(obj.p === "google" && obj.h !== undefined ? { h: obj.h } : {}),
     ...(isLinkOnlyProvider(obj.p) && obj.g !== undefined ? { g: obj.g } : {}),
@@ -556,6 +570,13 @@ export function mountDesktopAuth(app: AppType): void {
     const now = Date.now();
     const handle = randomToken();
     const handleHash = await sha256Hex(handle);
+    // Hosted signup already supplies the custom-scheme Desktop callback.
+    // Older loopback clients and iOS continue to see the original scopes.
+    const memory =
+      client === "desktop" &&
+      (c.req.query("memory") === "1" ||
+        redirect.href === "open-artifacts://auth/callback") &&
+      (await desktopMemoryEnabled(c.env, user, execCtx(c)));
 
     await c.env.DB.batch([
       c.env.DB.prepare(
@@ -563,8 +584,8 @@ export function mountDesktopAuth(app: AppType): void {
       ).bind(now),
       c.env.DB.prepare(
         `insert into desktop_auth_codes
-          (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at, client)
-         values (?1, 'consent', ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+          (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at, client, session_meta)
+         values (?1, 'consent', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
       ).bind(
         handleHash,
         user.id,
@@ -574,6 +595,7 @@ export function mountDesktopAuth(app: AppType): void {
         now,
         now + CONSENT_TTL_MS,
         client,
+        memory ? MEMORY_CONSENT : null,
       ),
     ]);
 
@@ -583,17 +605,21 @@ export function mountDesktopAuth(app: AppType): void {
     ]);
 
     // Verbatim reuse of CONSENT_TEMPLATE (DoR: design/screens/oauth-consent.html, Task D4).
-    const page = fillTemplate(CONSENT_TEMPLATE, {
-      client_name: copy.name,
-      redirect_host: redirect.redirectHost,
-      user_email: user.email,
-      instance_name: settings.name,
-      instance_host: c.env.APP_HOST,
-      form_action: DESKTOP_AUTHORIZE_PATH,
-      csrf_token: csrfToken,
-      request_id: handle,
-      switch_url: loginUrl,
-    });
+    const page = fillTemplate(
+      CONSENT_TEMPLATE,
+      {
+        client_name: copy.name,
+        redirect_host: redirect.redirectHost,
+        user_email: user.email,
+        instance_name: settings.name,
+        instance_host: c.env.APP_HOST,
+        form_action: DESKTOP_AUTHORIZE_PATH,
+        csrf_token: csrfToken,
+        request_id: handle,
+        switch_url: loginUrl,
+      },
+      { desktop_memory: memory ? MEMORY_ROW : "" },
+    );
     return pageResponse(page, 200);
   });
 
@@ -647,7 +673,7 @@ export function mountDesktopAuth(app: AppType): void {
     const pending = await c.env.DB.prepare(
       `delete from desktop_auth_codes
        where token_hash = ?1 and kind = 'consent' and user_id = ?2 and expires_at > ?3
-       returning user_id, redirect_uri, code_challenge, state, client`,
+       returning user_id, redirect_uri, code_challenge, state, client, session_meta`,
     )
       .bind(handleHash, user.id, now)
       .first<DesktopAuthRow>();
@@ -698,6 +724,11 @@ export function mountDesktopAuth(app: AppType): void {
       ) {
         const meta: DesktopSessionMeta = {
           p: browserSession.p,
+          ...(pending.client === "desktop" &&
+          pending.session_meta === MEMORY_CONSENT &&
+          (await desktopMemoryEnabled(c.env, freshUser, execCtx(c)))
+            ? { memoryConsentAt: now }
+            : {}),
           ...(browserSession.t !== undefined ? { t: browserSession.t } : {}),
           ...(browserSession.p === "google" && browserSession.h !== undefined
             ? { h: browserSession.h }
@@ -915,6 +946,23 @@ export function mountDesktopAuth(app: AppType): void {
       }
     }
 
+    // Never upgrade a plain Desktop approval from token request parameters.
+    // An unsuccessful optional grant must not cost the app its sign-in.
+    const memory =
+      client === "desktop" &&
+      webSessionSetCookie &&
+      sessionMeta?.memoryConsentAt &&
+      params.get("memory") === "1" &&
+      (await desktopMemoryEnabled(c.env, user, execCtx(c)))
+        ? await desktopMemoryCode(
+            c.env,
+            user.id,
+            tokenId,
+            row.code_challenge,
+            sessionMeta.memoryConsentAt,
+          ).catch(() => null)
+        : undefined;
+
     return tokenJson(
       200,
       {
@@ -922,6 +970,7 @@ export function mountDesktopAuth(app: AppType): void {
         session_token: pat,
         access_token: pat,
         token_id: tokenId,
+        ...(memory !== undefined ? { memory_oauth: memory } : {}),
         ...(busMachine ? { bus_machine: busMachine } : {}),
         ...(busMachineError ? { bus_machine_error: busMachineError } : {}),
       },

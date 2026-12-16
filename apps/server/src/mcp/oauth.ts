@@ -89,6 +89,7 @@ import { createMemoryServer, loadPerUserAlwaysOn } from "./memory-server.js";
 import {
   asIssuerRequest,
   authServer,
+  desktopGrantActive,
   isMemoryEnabled,
   listAllUserGrants,
   lookupUserGrant,
@@ -128,6 +129,8 @@ export type GrantProps = {
   clientName: string;
   /** When consent was approved (ms); compared with users.status_changed_at. */
   issuedAt?: number;
+  /** A combined Desktop consent ends when that sign-in is revoked. */
+  desktopTokenId?: string;
 };
 
 const MAX_CLIENT_NAME = 64;
@@ -198,6 +201,12 @@ async function apiFetch(
     // A member demoted to guest loses agent access (grants are also revoked).
     if (!canConnect(user))
       return mcpUnauthorized(env, "Only members can connect agents", endpoint);
+    if (
+      props?.desktopTokenId !== undefined &&
+      (endpoint !== MEMORY_MCP_PATH ||
+        !(await desktopGrantActive(env, user.id, props.desktopTokenId)))
+    )
+      return mcpUnauthorized(env, undefined, endpoint);
     // #1217/#3947: re-check memory.enabled for the authenticated user (allowStale: false)
     // before initializing or exposing L0 instructions on /memory/mcp.
     let flags: RuntimeFlags | undefined;
@@ -244,6 +253,7 @@ async function apiFetch(
       tokenId,
       expiresAt: authInfo?.expiresAt ?? null,
       issuedAt: props?.issuedAt,
+      desktopTokenId: props?.desktopTokenId,
     };
     let alwaysOn: Awaited<ReturnType<typeof loadPerUserAlwaysOn>> = [];
     if (endpoint === MEMORY_MCP_PATH) {
@@ -793,6 +803,7 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
       csrf_token: csrfToken,
       request_id: consent.handle,
       switch_url: login,
+      desktop_memory: "",
     });
     return html(page, 200, consent.headers);
   } catch (e) {

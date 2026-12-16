@@ -11,6 +11,43 @@ export interface Launch {
 
 type TestResult = { ok: true } | { ok: false; error: string };
 
+/** Run one helper at a time. Even two cold Node launches can compete for
+ * the same two-second handshake budget on Windows. Recheck the workspace
+ * and saved config before launching either helper and after each reply. */
+export function createConnectorVerifier(probe = testConnector) {
+  let tail = Promise.resolve();
+  return (
+    launch: Launch,
+    memory: Launch | undefined,
+    origin: string,
+    current: () => boolean,
+  ) => {
+    const changed = { ok: false, error: "changed" } as const;
+    const result = tail.then(async () => {
+      if (!current()) return changed;
+      const app = await probe(launch, origin);
+      if (!current()) return changed;
+      if (!app.ok) return app;
+      let memoryFailed = false;
+      if (memory) {
+        try {
+          memoryFailed = !(await probe(memory, origin)).ok;
+        } catch {
+          memoryFailed = true;
+        }
+        if (!current()) return changed;
+      }
+      return { ok: true as const, memoryFailed };
+    });
+    // A failed launch belongs to this row only.
+    tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
+}
+
 /** Input is built by Desktop and compared with the parsed file before
  * spawning. Never run a command, script or environment supplied by an app.
  * The probe's client name deliberately matches no app receipt. */
@@ -20,6 +57,12 @@ export function testConnector(
   timeoutMs = 2000,
 ): Promise<TestResult> {
   const { command, args, env } = launch;
+  const memory = args.at(-3) === "mcp-memory";
+  if (memory && !/^[a-f0-9]{64}$/.test(env.OA_DESKTOP_MEMORY ?? ""))
+    return Promise.resolve({
+      ok: false,
+      error: "Missing Desktop Memory profile.",
+    });
   if (
     args.at(-2) !== "--instance" ||
     args.at(-1) !== origin ||
@@ -110,7 +153,8 @@ export function testConnector(
           if (expected === 1) {
             const info = message.result?.serverInfo;
             if (
-              info?.name !== "open-artifacts" ||
+              info?.name !==
+                (memory ? "open-artifacts-memory" : "open-artifacts") ||
               info.websiteUrl !== origin ||
               !message.result?.protocolVersion
             )
@@ -125,6 +169,13 @@ export function testConnector(
               !tools.some((t) => typeof t?.name === "string" && t.name.length)
             )
               return fail("No tools were returned by this workspace.");
+            if (
+              memory &&
+              !["load_memory", "save_memory", "forget_memory"].every((name) =>
+                tools.some((t) => t?.name === name),
+              )
+            )
+              return fail("The workspace did not return the Memory tools.");
             finish({ ok: true });
           }
         } catch {

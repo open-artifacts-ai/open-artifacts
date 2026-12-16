@@ -34,6 +34,7 @@ import {
   SymlinkRefusedError,
   writeConnectorConfigAtomic,
 } from "@oa/desktop-core";
+import { desktopMemoryEntry } from "./bus-launcher.ts";
 import {
   editServer,
   mergeTomlMcpConfig,
@@ -148,7 +149,7 @@ export function proxyTarget(
     return target.origin;
 }
 
-// Every local client uses the same pinned, machine-authenticated proxy.
+// Both local proxies use the same pinned launcher.
 // OpenCode stores the executable and its arguments in one array.
 export function bundledProxy(
   id: ConnectorId,
@@ -290,8 +291,52 @@ function isDesktopProxy(
 }
 
 const SERVER = "open-artifacts";
+const MEMORY = "open-artifacts-memory";
 const BUS = "oa_bus";
 type Entry = Record<string, unknown>;
+
+function freeName(
+  servers: Entry,
+  key: string,
+  origin: string,
+  reserved?: string,
+) {
+  const taken = (name: string) =>
+    name === reserved || Object.hasOwn(servers, name);
+  if (!taken(key)) return key;
+  const base = `${key}-${instanceSlug(origin)}`;
+  let name = base;
+  for (let i = 2; taken(name); i++) name = `${base}-${i}`;
+  return name;
+}
+
+// Only Desktop's exact origin-pinned launch is ours. A CLI install, a
+// hand-edited command, a remote Memory URL or a sibling keeps its own key.
+function ownedMemory(
+  id: ConnectorId,
+  entry: Entry,
+  origin: string,
+  opts: DetectConnectorsOptions,
+) {
+  const env = normalized(entry).env as Entry | undefined;
+  const profile = env?.OA_DESKTOP_MEMORY;
+  const instance = env?.OA_DESKTOP_MEMORY_INSTANCE;
+  if (typeof profile !== "string" || !/^[a-f0-9]{64}$/.test(profile))
+    return false;
+  if (
+    instance !== undefined &&
+    (typeof instance !== "string" || !/^[a-z0-9-]{1,32}$/.test(instance))
+  )
+    return false;
+  const launch = desktopMemoryEntry(
+    join(opts.env.homeDir, ".oa-bus"),
+    origin,
+    profile,
+    opts.platform,
+    instance,
+  );
+  return deepEqualJson(entry, bundledProxy(id, launch));
+}
 // A CLI-installed oa_bus is shared by all workspaces. Leave it and its
 // hook ownership alone. Never execute it to test the workspace proxy.
 function cliAdapter(
@@ -340,8 +385,8 @@ function workspaceEntries(
     marker?: string;
     managed: boolean;
     exact: boolean;
-    stamp: string;
   }[] = [];
+  const memory: string[] = [];
   let sibling: string | undefined;
   for (const [name, value] of Object.entries(servers)) {
     if (
@@ -352,6 +397,10 @@ function workspaceEntries(
     )
       continue;
     const entry = value as Entry;
+    if (ownedMemory(id, entry, origin, opts)) {
+      memory.push(name);
+      continue;
+    }
     const marker = setupMarker(entry);
     const managed = isDesktopProxy(id, entry, opts);
     const proxy = managed
@@ -394,27 +443,29 @@ function workspaceEntries(
         entry,
         withAttempt(bundledProxy(id, opts.desktopEntry), marker),
       );
-    matches.push({
-      name,
-      marker,
-      managed,
-      exact,
-      stamp: createHash("sha256")
-        .update(JSON.stringify([name, entry]))
-        .digest("hex"),
-    });
+    matches.push({ name, marker, managed, exact });
   }
   const current =
     matches.find((m) => m.exact) ??
     matches.find((m) => m.managed) ??
     matches[0];
-  const base = `${SERVER}-${instanceSlug(origin)}`;
-  let name = SERVER;
-  if (Object.hasOwn(servers, name)) {
-    name = base;
-    for (let i = 2; Object.hasOwn(servers, name); i++) name = `${base}-${i}`;
-  }
-  return { current, matches, sibling, name: current?.name ?? name };
+  // Verify the pair across asynchronous enrollment, consent and both probes.
+  const keys = current ? [current.name, ...memory] : memory;
+  const stamp = keys.length
+    ? createHash("sha256")
+        .update(JSON.stringify(keys.map((key) => [key, servers[key]])))
+        .digest("hex")
+    : undefined;
+  const name = current?.name ?? freeName(servers, SERVER, origin);
+  return {
+    current,
+    matches,
+    sibling,
+    name,
+    stamp,
+    memory,
+    memoryName: memory[0] ?? freeName(servers, MEMORY, origin, name),
+  };
 }
 
 export interface DetectedConnector {
@@ -432,6 +483,7 @@ export interface DetectedConnector {
   readonly error?: string;
   readonly configured?: boolean;
   readonly localVerified?: boolean;
+  readonly memoryFailed?: boolean;
   readonly proof?: { artifactId?: string; delivered: boolean };
   readonly backup?: boolean;
   readonly status:
@@ -471,6 +523,8 @@ export interface ConnectConnectorOptions {
   serverName?: string;
   /** Generated stdio launch. Local setup cannot silently downgrade to a URL. */
   entry: Record<string, unknown>;
+  /** null removes Desktop's Memory companion when the capability is off. */
+  memoryEntry?: Entry | null;
   /** Initial setup must never replace a config added during registration. */
   onlyIfAbsent?: boolean;
   workspace?: DetectConnectorsOptions;
@@ -493,6 +547,7 @@ export type ConnectConnectorResult =
         | "disconnected";
       configPath: string | null;
       changed: boolean;
+      memoryFailed?: boolean;
     }
   | {
       ok: false;
@@ -766,12 +821,13 @@ export function detectConnectors(
           damaged = false;
           status = "installed";
           sharedAdapter = cliAdapter(def.id, servers[BUS], opts);
-          const { current, sibling } = workspaceEntries(def.id, servers, opts);
+          const scan = workspaceEntries(def.id, servers, opts);
+          const { current, sibling } = scan;
           workspaceHost = sibling;
+          stamp = scan.stamp;
           if (current) {
             attempt = current.marker;
             desktopManaged = current.managed;
-            stamp = current.stamp;
             const harness = opts.harnessEntry?.(def.id);
             exact =
               current.exact &&
@@ -816,11 +872,22 @@ export async function disconnectConnector(
     if (raw !== null) {
       const servers = parseServers(def, raw);
       if (workspace) {
-        const { matches, sibling } = workspaceEntries(id, servers, workspace);
-        if (!matches.length) throw new Error("Config changed");
+        const { matches, sibling, memory } = workspaceEntries(
+          id,
+          servers,
+          workspace,
+        );
+        if (!matches.length && !memory.length)
+          throw new Error("Config changed");
         for (const match of matches) next = editServer(def, next, match.name);
+        for (const key of memory) next = editServer(def, next, key);
         const harness = workspace.harnessEntry?.(id);
-        if (harness && !sibling && deepEqualJson(servers[BUS], harness))
+        if (
+          matches.length &&
+          harness &&
+          !sibling &&
+          deepEqualJson(servers[BUS], harness)
+        )
           next = editServer(def, next, BUS);
       } else if (Object.hasOwn(servers, SERVER))
         next = editServer(def, raw, SERVER);
@@ -887,6 +954,8 @@ export async function connectConnector(
   }
 
   let busEntry: Entry | undefined = opts.workspace?.harnessEntry?.(id);
+  let memoryName: string | undefined;
+  let removeMemory: string[] = [];
   let changed = false;
   let written: string | null = null;
   let existingRaw: string | null = null;
@@ -912,9 +981,23 @@ export async function connectConnector(
     const servers = source === null ? {} : parseServers(def, source);
     if (opts.workspace) {
       const scan = workspaceEntries(id, servers, opts.workspace);
-      if (scan.current?.stamp !== opts.expectedStamp)
-        throw new Error("Config changed");
+      if (scan.stamp !== opts.expectedStamp) throw new Error("Config changed");
       serverName = scan.name;
+      if (opts.memoryEntry !== undefined) {
+        if (opts.memoryEntry) {
+          if (
+            !ownedMemory(
+              id,
+              opts.memoryEntry,
+              new URL(opts.workspace.mcpUrl).origin,
+              opts.workspace,
+            )
+          )
+            throw new Error("Invalid Memory proxy");
+          memoryName = scan.memoryName;
+        }
+        removeMemory = scan.memory.filter((key) => key !== memoryName);
+      }
     } else {
       const current = servers[serverName] as Entry | undefined;
       if (opts.onlyIfAbsent && current !== undefined)
@@ -927,6 +1010,9 @@ export async function connectConnector(
         throw new Error("Existing command");
     }
     let nextRaw = editServer(def, source, serverName, entry);
+    for (const key of removeMemory) nextRaw = editServer(def, nextRaw, key);
+    if (memoryName && opts.memoryEntry)
+      nextRaw = editServer(def, nextRaw, memoryName, opts.memoryEntry);
     if (
       busEntry &&
       opts.workspace &&
@@ -977,10 +1063,12 @@ export async function connectConnector(
   try {
     checkParents(configPath, opts.env);
     const raw = readRegularConfigNoFollow(configPath);
+    const saved = raw === null ? {} : parseServers(def, raw);
     if (
-      raw === null ||
-      !deepEqualJson(parseServers(def, raw)[serverName], entry) ||
-      (busEntry && !deepEqualJson(parseServers(def, raw)[BUS], busEntry))
+      !deepEqualJson(saved[serverName], entry) ||
+      (busEntry && !deepEqualJson(saved[BUS], busEntry)) ||
+      (memoryName && !deepEqualJson(saved[memoryName], opts.memoryEntry)) ||
+      removeMemory.some((key) => Object.hasOwn(saved, key))
     )
       throw new Error("Config verification failed");
   } catch {

@@ -18,7 +18,10 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
   daemonSocketPath,
+  memoryCredentialPath,
   PIPE_SECRET_FILE,
+  readSafeMemoryCredential,
+  writeSafeMemoryCredential,
 } from "@oa/bus-adapter-claude-code";
 import {
   CONNECTOR_REGISTRY,
@@ -35,7 +38,7 @@ import { probeWorkspaceDaemon } from "../../../../apps/desktop/src/main/workspac
 import type { ChromeDesktopApi } from "../../../../apps/desktop/src/preload/chrome-bridge.ts";
 import { type Desktop, launchDesktop, signIn, workspaceView } from "./app.ts";
 import { startRealServer } from "./server.ts";
-import { openBrowserLeg, SAME_SITE, uniq } from "./session.ts";
+import { approveMemory, openBrowserLeg, SAME_SITE, uniq } from "./session.ts";
 import { openComments } from "./surfaces.ts";
 import { resolveTarget } from "./target.ts";
 
@@ -45,6 +48,7 @@ interface Row {
   error?: string;
   workspaceHost?: string;
   localVerified: boolean;
+  memoryFailed?: boolean;
   proof?: { artifactId?: string; delivered: boolean };
 }
 type Bridge = Window & { oaDesktop: ChromeDesktopApi };
@@ -67,6 +71,18 @@ const config = (home: string, id: ConnectorId) =>
     appData: join(home, "AppData", "Roaming"),
   }) as string;
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+function signedInMemory(home: string, origin: string) {
+  const root = join(home, ".oa-bus");
+  const profiles = readdirSync(root).filter((name) =>
+    /^desktop-memory-[a-f0-9]{64}$/.test(name),
+  );
+  expect(profiles).toHaveLength(1);
+  const store = join(root, profiles[0]);
+  const grant = readSafeMemoryCredential(store, origin);
+  if (!grant?.refresh_token)
+    throw new Error("Missing Memory grant after Desktop sign-in");
+  return { store, grant, profile: profiles[0].slice("desktop-memory-".length) };
+}
 function controls(desktop: Desktop) {
   const page = desktop.chrome;
   const rows = async () =>
@@ -74,6 +90,7 @@ function controls(desktop: Desktop) {
       (window as unknown as Bridge).oaDesktop.connectors.detect(),
     )) as Row[];
   return {
+    rows,
     row: async (id: ConnectorId) => (await rows()).find((r) => r.id === id),
     connect: (id: ConnectorId) =>
       page.evaluate(
@@ -147,19 +164,30 @@ async function stdio(
       capabilities: {},
       clientInfo: { name, version: "1" },
     });
+    const memory = entry.args.at(-3) === "mcp-memory";
     expect(init.serverInfo).toMatchObject(
-      origin
-        ? { name: "open-artifacts", websiteUrl: origin }
-        : { name: "oa_bus" },
+      memory
+        ? { name: "open-artifacts-memory", websiteUrl: origin }
+        : origin
+          ? { name: "open-artifacts", websiteUrl: origin }
+          : { name: "oa_bus" },
     );
     child.stdin.write(
       JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) +
         "\n",
     );
     const { tools } = await rpc("tools/list", {});
-    for (const tool of origin
-      ? ["publish_artifact", "list_comments"]
-      : ["self", "list_agents", "send_message"])
+    for (const tool of memory
+      ? [
+          "load_memory",
+          "save_memory",
+          "forget_memory",
+          "memory_search",
+          "memory_read",
+        ]
+      : origin
+        ? ["publish_artifact", "list_comments"]
+        : ["self", "list_agents", "send_message"])
       expect(tools).toContainEqual(expect.objectContaining({ name: tool }));
     return {
       close,
@@ -201,6 +229,7 @@ test("fresh HOME enrolls and publishes, then the publisher receives a typed comm
     expect(existsSync(join(root, "machine.json"))).toBe(false);
     mkdirSync(join(home, ".claude"));
     await signIn(desktop, target, leg);
+    const { profile } = signedInMemory(home, target.origin);
     await openSetup(desktop);
     const toggle = desktop.chrome.getByRole("switch", {
       name: "Toggle Claude Code",
@@ -215,6 +244,10 @@ test("fresh HOME enrolls and publishes, then the publisher receives a typed comm
     });
     expect(json(join(root, "machine.json")).hub).toBe(target.origin);
     const servers = json(join(home, ".claude.json")).mcpServers;
+    expect(servers["open-artifacts-memory"].env.OA_DESKTOP_MEMORY).toBe(
+      profile,
+    );
+    expect((await row("claude-code"))?.memoryFailed).not.toBe(true);
     expect(servers.oa_bus.args.slice(-2)).toEqual(["mcp", "claude"]);
     expect(JSON.stringify(servers)).not.toMatch(/oa_(machine|pat)_/);
     expect(
@@ -427,7 +460,7 @@ for (const existing of [false, true]) {
       !process.env.CI &&
       (await portBusy(port))
         ? undefined
-        : await startRealServer(port);
+        : await startRealServer(port, { memory: existing });
     try {
       const legA = await openBrowserLeg(other);
       const a = await launchDesktop(other, { connectors: true });
@@ -442,6 +475,29 @@ for (const existing of [false, true]) {
         await expect.poll(() => existsSync(path)).toBe(true);
         primary = readFileSync(path, "utf8");
         expect(JSON.parse(primary).hub).toBe(other.origin);
+        if (stop && !existing) {
+          // A workspace with Memory disabled needs no OAuth or extra helper.
+          const home = await a.app.evaluate(({ app }) => app.getPath("home"));
+          const file = config(home, "cursor");
+          put(file, "{}");
+          const opened = (await a.externalUrls()).length;
+          const { connect, disconnect } = controls(a);
+          expect(await connect("cursor")).toMatchObject({
+            ok: true,
+            status: "connected",
+            memoryFailed: false,
+          });
+          expect(Object.keys(json(file).mcpServers)).toEqual([
+            "open-artifacts",
+          ]);
+          expect(
+            readdirSync(dirname(path)).some((f) =>
+              f.startsWith("desktop-memory-"),
+            ),
+          ).toBe(false);
+          expect(await a.externalUrls()).toHaveLength(opened);
+          expect(await disconnect("cursor")).toMatchObject({ ok: true });
+        }
       } finally {
         await a.close();
         await legA.dispose();
@@ -467,6 +523,10 @@ for (const existing of [false, true]) {
             {
               [section(id)]: {
                 "open-artifacts": { type: "http", url: `${other.origin}/mcp` },
+                "open-artifacts-memory": {
+                  command: "oa-bus",
+                  args: ["mcp-memory", "--instance", other.origin],
+                },
                 docs: { command: "local", args: ["--keep"] },
               },
             },
@@ -479,6 +539,7 @@ for (const existing of [false, true]) {
         const slug = new URL(target.origin).hostname.split(".")[0];
         const saved = join(root, "instances", `${slug}.json`);
         const name = `open-artifacts-${slug}`;
+        const memoryName = `open-artifacts-memory-${slug}`;
         const attempts = await Promise.all(clients.map(connect));
         for (const [index, result] of attempts.entries()) {
           // Retain the failed app and its diagnostic in CI without printing
@@ -488,6 +549,7 @@ for (const existing of [false, true]) {
           expect(result, clients[index]).toMatchObject({
             ok: true,
             status: "connected",
+            memoryFailed: false,
           });
         }
         expect(readFileSync(main, "utf8") === primary).toBe(true);
@@ -521,12 +583,15 @@ for (const existing of [false, true]) {
             target.origin,
           ]);
           (await stdio(home, servers[name], target.origin, id)).close();
+          expect(servers[memoryName].env.OA_DESKTOP_MEMORY_INSTANCE).toBe(slug);
+          (await stdio(home, servers[memoryName], target.origin, id)).close();
           expect(await disconnect(id)).toMatchObject({
             ok: true,
             status: "disconnected",
           });
           const remaining = json(path)[section(id)];
           expect(remaining).not.toHaveProperty(name);
+          expect(remaining).not.toHaveProperty(memoryName);
           expect(remaining).toMatchObject(
             JSON.parse(original(id))[section(id)],
           );
@@ -591,16 +656,33 @@ test("Claude Desktop and Cursor both verify while the helper socket is unavailab
     await chrome.getByRole("switch", { name: "Toggle Claude Desktop" }).click();
     await chrome.getByRole("switch", { name: "Toggle Cursor" }).click();
     for (const id of ["claude-desktop", "cursor"] as const) {
-      await expect.poll(async () => (await row(id))?.localVerified).toBe(true);
-      const saved = json(config(home, id)).mcpServers["open-artifacts"];
-      (
-        await stdio(
-          home,
-          saved,
-          target.origin,
-          id === "cursor" ? "Cursor" : "Claude Desktop",
-        )
-      ).close();
+      await expect
+        .poll(async () => {
+          const state = await row(id);
+          return {
+            id,
+            error: state?.error,
+            localVerified: state?.localVerified,
+            memoryFailed: state?.memoryFailed,
+          };
+        })
+        .toEqual({
+          id,
+          error: undefined,
+          localVerified: true,
+          memoryFailed: false,
+        });
+      const saved = json(config(home, id)).mcpServers;
+      for (const name of ["open-artifacts", "open-artifacts-memory"]) {
+        (
+          await stdio(
+            home,
+            saved[name],
+            target.origin,
+            id === "cursor" ? "Cursor" : "Claude Desktop",
+          )
+        ).close();
+      }
     }
     await expect(chrome.getByText("2 of 2 connected")).toBeVisible();
     await expect(
@@ -627,6 +709,63 @@ test("Claude Desktop and Cursor both verify while the helper socket is unavailab
       .poll(() => busStatus(desktop))
       .toMatchObject({ state: "running", hubConnected: true });
     await expect(chrome.getByText("2 of 2 connected")).toBeVisible();
+  } finally {
+    await desktop.close();
+    await leg.dispose();
+  }
+});
+
+test("a revoked Memory grant recovers on Retry with a single new consent for all apps", async () => {
+  const target = resolveTarget();
+  test.skip(target.kind !== "local");
+  const leg = await openBrowserLeg(target);
+  const desktop = await launchDesktop(target, { connectors: true });
+  try {
+    const home = await desktop.app.evaluate(({ app }) => app.getPath("home"));
+    for (const id of ["cursor", "vscode"] as const) put(config(home, id), "{}");
+    await signIn(desktop, target, leg);
+    const { grant, store } = signedInMemory(home, target.origin);
+    const revoked = await leg.request.post("/oauth/token", {
+      form: {
+        client_id: grant.client_id ?? "",
+        token: grant.refresh_token ?? "",
+        token_type_hint: "refresh_token",
+      },
+    });
+    expect(revoked.ok()).toBe(true);
+    await openSetup(desktop);
+    const page = desktop.chrome;
+    await page.getByRole("switch", { name: "Toggle Cursor" }).click();
+    await expect(
+      page.getByText("App connected. Memory didn’t connect.", { exact: true }),
+    ).toBeVisible();
+    expect(existsSync(memoryCredentialPath(store, target.origin))).toBe(false);
+    const prompts = async () =>
+      (await desktop.externalUrls()).filter((u) =>
+        u.startsWith(`${target.origin}/oauth/authorize?`),
+      );
+    expect(await prompts()).toHaveLength(0);
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await expect.poll(async () => (await prompts()).length).toBe(1);
+    await approveMemory(leg, target, (await prompts())[0]);
+    await expect(
+      page
+        .locator('[data-setup-row="cursor"]')
+        .getByText("Connected", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Retry", exact: true }),
+    ).toHaveCount(0);
+    expect(
+      signedInMemory(home, target.origin).grant.access_token !==
+        grant.access_token,
+    ).toBe(true);
+    await page.getByRole("switch", { name: "Toggle VS Code" }).click();
+    await expect(page.getByText("2 of 2 connected")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Retry", exact: true }),
+    ).toHaveCount(0);
+    expect(await prompts()).toHaveLength(1);
   } finally {
     await desktop.close();
     await leg.dispose();
@@ -817,7 +956,9 @@ async function snapshots(
       )
       .toBe(true);
     if (settings) {
-      if (label === "settings-connected" && width === 390)
+      if (label.endsWith("-memory"))
+        await page.locator(".oa-row-bar.bad").scrollIntoViewIfNeeded();
+      else if (label === "settings-connected" && width === 390)
         await page.locator(".oa-try-card").scrollIntoViewIfNeeded();
       else await page.locator(".sections").scrollIntoViewIfNeeded();
       // Wait for finite animations in each view, including transitions
@@ -838,10 +979,67 @@ async function snapshots(
         ),
       );
     }
+    if (!settings && label.endsWith("-memory"))
+      await page.locator(".oa-row-bar.bad").scrollIntoViewIfNeeded();
     const path = join(dir, `${label}-${width}-${theme}.png`);
     if (settings) await captureSettings(desktop, path, theme);
     else await page.screenshot({ path, animations: "disabled", scale: "css" });
   }
+}
+
+// The disposable profile keeps its real machine and a working /mcp. Only
+// the Memory grant is invalidated, so the real upstream must reject it.
+async function exerciseMemoryRetry(
+  desktop: Desktop,
+  home: string,
+  origin: string,
+  settings?: { view: Page; panel: Page },
+) {
+  const page = settings?.panel ?? desktop.chrome;
+  const { store, grant } = signedInMemory(home, origin);
+  const owner = grant.access_token.split(":")[0];
+  writeSafeMemoryCredential(store, {
+    ...grant,
+    access_token: `${owner}:unknown:invalid`,
+    refresh_token: `${owner}:unknown:invalid-refresh`,
+  });
+  const opened = (await desktop.externalUrls()).length;
+  const row = page.locator('[data-setup-row="cursor"]');
+  const toggle = row.getByRole("switch");
+  await expect(toggle).toHaveCount(1);
+  await toggle.click();
+  const error = row.getByText("App connected. Memory didn’t connect.", {
+    exact: true,
+  });
+  const retry = row.getByRole("button", { name: "Retry", exact: true });
+  await expect(error).toBeVisible();
+  await expect(retry).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("switch")).toHaveCount(6);
+  expect(await controls(desktop).row("cursor")).toMatchObject({
+    status: "connected",
+    localVerified: true,
+    memoryFailed: true,
+  });
+  const file = config(home, "cursor");
+  const before = json(file).mcpServers;
+  expect(before["open-artifacts-memory"]).toBeDefined();
+  await snapshots(
+    desktop,
+    settings ? "settings-memory" : "onboarding-memory",
+    settings,
+  );
+  writeSafeMemoryCredential(store, grant);
+  await retry.click();
+  await expect(retry).toHaveCount(0);
+  await expect(row.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(error).toHaveCount(0);
+  expect((await controls(desktop).row("cursor"))?.memoryFailed).not.toBe(true);
+  expect(json(file).mcpServers).toEqual(before);
+  expect(await desktop.externalUrls()).toHaveLength(opened);
+  await toggle.click();
+  await expect(page.getByText("6 AI apps detected")).toBeVisible();
+  expect(json(file).mcpServers ?? {}).toEqual({});
 }
 
 test("Variation A in onboarding and unified Settings at 1280 and 390, light and dark", async () => {
@@ -901,6 +1099,7 @@ test("Variation A in onboarding and unified Settings at 1280 and 390, light and 
       chrome.getByRole("button", { name: "Choose folder…" }),
     ).toBeVisible();
     await snapshots(desktop, "onboarding");
+    await exerciseMemoryRetry(desktop, home, target.origin);
     await chrome.getByRole("button", { name: "Open Workspace →" }).click();
     const view = await workspaceView(desktop, target);
     await desktop.app.evaluate(({ BrowserWindow }) =>
@@ -931,6 +1130,7 @@ test("Variation A in onboarding and unified Settings at 1280 and 390, light and 
       panel.getByRole("heading", { name: "Connect your AI apps" }),
     ).toBeVisible();
     await snapshots(desktop, "settings", { view, panel });
+    await exerciseMemoryRetry(desktop, home, target.origin, { view, panel });
     await panel.getByRole("switch", { name: "Toggle Claude Code" }).click();
     await expect(panel.getByText("1 of 6 connected")).toBeVisible();
     expect(await order(panel)).toEqual(appOrder);
@@ -1037,6 +1237,8 @@ test("a real CLI-enrolled daemon stays running through all eight setups and sign
       documents.set(file, raw);
     }
     await signIn(desktop, target, leg);
+    const { store, profile, grant } = signedInMemory(home, target.origin);
+    const opened = (await desktop.externalUrls()).length;
     await expect
       .poll(() => busStatus(desktop))
       .toMatchObject({ state: "running", pid: shared.pid, hubConnected: true });
@@ -1072,6 +1274,25 @@ test("a real CLI-enrolled daemon stays running through all eight setups and sign
         ),
       );
       expect(launch.env.OA_DESKTOP_SETUP).toMatch(/^[a-f0-9-]{36}$/);
+      expect((await controls(desktop).row(id))?.memoryFailed).not.toBe(true);
+      const memory = savedLaunch(servers["open-artifacts-memory"]);
+      expect(memory.env.OA_DESKTOP_MEMORY).toBe(profile);
+      expect(memory.command).toBe(launch.command);
+      expect(memory.args.slice(-3)).toEqual([
+        "mcp-memory",
+        "--instance",
+        target.origin,
+      ]);
+      expect(
+        raw.includes(grant.access_token) ||
+          raw.includes(grant.refresh_token ?? ""),
+      ).toBe(false);
+      const client = await stdio(home, memory, target.origin, displayName);
+      try {
+        if (id === "cursor") await client.tool("load_memory", {});
+      } finally {
+        client.close();
+      }
       (await stdio(home, launch, target.origin, displayName)).close();
       await expect(row.getByText("Connected", { exact: true })).toBeVisible();
       expect(readFileSync(`${file}.oa-backup.orig`, "utf8")).toBe(
@@ -1088,6 +1309,30 @@ test("a real CLI-enrolled daemon stays running through all eight setups and sign
       if (id === "codex") expect(raw).toContain("# Inline");
     }
     await expect(desktop.chrome.getByText("8 of 8 connected")).toBeVisible();
+    // Re-check all saved launches in one pass, as on restart. None of the
+    // background probes may open a browser or silently drop Memory.
+    await desktop.chrome.getByRole("button", { name: "Re-check" }).click();
+    const { rows } = controls(desktop);
+    await expect
+      .poll(async () =>
+        (await rows())
+          .filter((row) => apps.some((app) => app.id === row.id))
+          .map(({ id, error, localVerified, memoryFailed }) => ({
+            id,
+            error,
+            localVerified,
+            memoryFailed,
+          })),
+      )
+      .toEqual(
+        apps.map(({ id }) => ({
+          id,
+          error: undefined,
+          localVerified: true,
+          memoryFailed: false,
+        })),
+      );
+    expect(await desktop.externalUrls()).toHaveLength(opened);
     if (process.env.OA_DESKTOP_PROOF) await snapshots(desktop, "all");
     for (const [path, original] of preferences) {
       expect(readFileSync(path, "utf8")).not.toBe(original);
@@ -1136,6 +1381,9 @@ test("a real CLI-enrolled daemon stays running through all eight setups and sign
     await expect(
       desktop.chrome.getByText("Welcome to Open Artifacts"),
     ).toBeVisible();
+    await expect
+      .poll(() => existsSync(memoryCredentialPath(store, target.origin)))
+      .toBe(false);
     expect(readFileSync(path, "utf8") === original).toBe(true);
     await connectedCli(root, shared.pid);
     expect(existsSync(join(root, "revoked"))).toBe(false);

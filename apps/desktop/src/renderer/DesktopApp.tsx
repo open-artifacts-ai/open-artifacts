@@ -262,6 +262,7 @@ function parseConnectors(raw: unknown): ConnectorItemState[] {
       backup: obj.backup === true,
       configured: obj.configured === true,
       localVerified: obj.localVerified === true,
+      memoryFailed: obj.memoryFailed === true,
       error: typeof obj.error === "string" ? obj.error : undefined,
       proof:
         item.proof && typeof item.proof.delivered === "boolean"
