@@ -11,6 +11,42 @@ export interface Launch {
 
 type TestResult = { ok: true } | { ok: false; error: string };
 
+/** A re-check can cover eight apps. Starting sixteen Node processes at once
+ * starves their two-second handshakes. Run one app at a time, keeping its
+ * two independent probes parallel. Never start a stale queued launch. */
+export function createConnectorVerifier(probe = testConnector) {
+  let tail = Promise.resolve();
+  return (
+    launch: Launch,
+    memory: Launch | undefined,
+    origin: string,
+    current: () => boolean,
+  ) => {
+    const changed = { ok: false, error: "changed" } as const;
+    const result = tail.then(async () => {
+      if (!current()) return changed;
+      const [app, companion] = await Promise.allSettled([
+        probe(launch, origin),
+        memory && probe(memory, origin),
+      ]);
+      if (!current()) return changed;
+      if (app.status === "rejected") throw app.reason;
+      if (!app.value.ok) return app.value;
+      return {
+        ok: true as const,
+        memoryFailed:
+          companion.status === "rejected" || companion.value?.ok === false,
+      };
+    });
+    // A failed launch belongs to this row only.
+    tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
+}
+
 /** Input is built by Desktop and compared with the parsed file before
  * spawning. Never run a command, script or environment supplied by an app.
  * The probe's client name deliberately matches no app receipt. */

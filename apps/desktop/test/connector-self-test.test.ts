@@ -19,7 +19,65 @@ import {
   installBusLauncher,
   launcherPaths,
 } from "../src/main/bus-launcher.ts";
-import { testConnector } from "../src/main/connector-self-test.ts";
+import {
+  createConnectorVerifier,
+  type Launch,
+  testConnector,
+} from "../src/main/connector-self-test.ts";
+
+describe("Desktop probe scheduling (#4889)", () => {
+  const origin = "https://hq.open-artifacts.app";
+  const launch = (command: string): Launch => ({ command, args: [], env: {} });
+  const active = () => true;
+
+  it("runs a pair together, waits for both, and skips stale queued setups", async () => {
+    let started!: () => void;
+    let release!: () => void;
+    const both = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls: string[] = [];
+    const verify = createConnectorVerifier(async ({ command }) => {
+      calls.push(command);
+      if (command === "memory") {
+        started();
+        await gate;
+        throw new Error("offline");
+      }
+      return { ok: true };
+    });
+    const first = verify(launch("app"), launch("memory"), origin, active);
+    let current = true;
+    const stale = verify(launch("stale"), launch("old"), origin, () => current);
+    const last = verify(launch("next"), undefined, origin, active);
+    await both;
+    expect(calls).toEqual(["app", "memory"]);
+    current = false;
+    release();
+    expect(await first).toEqual({ ok: true, memoryFailed: true });
+    expect(await stale).toEqual({ ok: false, error: "changed" });
+    expect(await last).toEqual({ ok: true, memoryFailed: false });
+    expect(calls).toEqual(["app", "memory", "next"]);
+  });
+
+  it("recovers from a rejected launcher and discards results after a workspace change", async () => {
+    let current = true;
+    const verify = createConnectorVerifier(async ({ command }) => {
+      if (command === "broken") throw new Error("spawn failure");
+      if (command === "switch") current = false;
+      return { ok: true };
+    });
+    const failed = verify(launch("broken"), undefined, origin, active);
+    const changed = verify(launch("switch"), undefined, origin, () => current);
+    const next = verify(launch("app"), launch("memory"), origin, active);
+    await expect(failed).rejects.toThrow("spawn failure");
+    expect(await changed).toEqual({ ok: false, error: "changed" });
+    expect(await next).toEqual({ ok: true, memoryFailed: false });
+  });
+});
 
 describe("private launcher and stdio failure boundaries (#4847)", () => {
   let dir: string;

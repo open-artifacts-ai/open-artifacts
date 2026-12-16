@@ -33,7 +33,7 @@ import {
   registeredAttempt,
 } from "./connector-receipts.ts";
 import { claudeDesktopRunning } from "./connector-restart.ts";
-import { type Launch, testConnector } from "./connector-self-test.ts";
+import { createConnectorVerifier, type Launch } from "./connector-self-test.ts";
 import { type createDesktopMemory, memoryAccess } from "./desktop-memory.ts";
 import type { DesktopRuntime } from "./desktop-runtime.ts";
 import type { WorkspaceBus } from "./workspace-bus.ts";
@@ -99,6 +99,7 @@ export function createConnectorEngine(deps: EngineOptions) {
   const home = env.homeDir;
   const busHome = join(home, ".oa-bus");
   const receipts = new ConnectorReceipts(deps.change);
+  const verify = createConnectorVerifier();
   const checks = new Map<ConnectorId, Verification>();
   const reviews = new Map<ConnectorId, string>();
   const backups = new Map<ConnectorId, string>();
@@ -335,17 +336,14 @@ export function createConnectorEngine(deps: EngineOptions) {
                   : "Could not install this app’s hooks. Check its settings and retry.",
             };
           }
-          if (!active() || read()?.stamp !== saved.stamp)
-            return { ok: false, error: "changed" };
-          const [app, memory] = await Promise.all([
-            testConnector(launch, origin),
-            memoryLaunch &&
-              testConnector(memoryLaunch, origin).catch(() => ({ ok: false })),
-          ]);
-          if (!active() || read()?.stamp !== saved.stamp)
-            return { ok: false, error: "changed" };
-          if (memory && !memory.ok) memoryFailed = true;
-          return app;
+          const result = await verify(
+            launch,
+            memoryLaunch,
+            origin,
+            () => active() && read()?.stamp === saved.stamp,
+          );
+          if (result.ok && result.memoryFailed) memoryFailed = true;
+          return result;
         },
       });
       if (!active()) return failure(id, "changed");
