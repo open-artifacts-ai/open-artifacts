@@ -154,7 +154,7 @@ describe("ci.yml", () => {
     const steps = w.jobs.e2e.steps as { name?: string }[];
     expect(steps.map((s) => s.name)).toEqual(["Every shard passed"]);
     const report = w.jobs["e2e-report"];
-    expect(report.needs).toEqual(["e2e-shard"]);
+    expect(report.needs).toEqual(["e2e-shard", "e2e-hosted"]);
     expect(report.if).toBe("${{ !cancelled() }}");
     const reportSteps = report.steps as {
       id?: string;
@@ -540,10 +540,34 @@ describe("ci.yml", () => {
       // Decided inside the job: no job-level if (a skipped job passes a
       // required check), and the aggregate and its name are unchanged.
       expect(job().if).toBeUndefined();
-      expect(w.jobs.e2e.needs).toEqual(["e2e-shard"]);
+      expect(w.jobs.e2e.needs).toEqual(["e2e-shard", "e2e-hosted"]);
       // The workflow never names the filter: only e2e.sh applies it.
       expect(JSON.stringify(job())).not.toContain("@smoke");
       expect(JSON.stringify(job())).not.toContain("--grep");
+    });
+    it("runs one independent hosted shard on every PR, even when the main browser suites skip", () => {
+      const hosted = w.jobs["e2e-hosted"];
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      expect(hosted.if).toBe("${{ github.event_name == 'pull_request' }}");
+      expect(hosted.needs).toBeUndefined();
+      expect(hosted.strategy).toBeUndefined();
+      expect(hosted.container).toEqual(job().container);
+      expect(hosted.env).toMatchObject({
+        E2E_SHARD: "1/1",
+        PLAYWRIGHT_IMAGE_VERSION: job().env.PLAYWRIGHT_IMAGE_VERSION,
+      });
+      const steps: { run?: string; if?: string; with?: { name?: string } }[] =
+        hosted.steps;
+      expect(steps.filter((s) => s.run && !s.if).map((s) => s.run)).toEqual([
+        "pnpm install --frozen-lockfile",
+        "bash scripts/ci/e2e.sh install",
+        "bash scripts/ci/e2e.sh hosts",
+        "bash scripts/ci/e2e.sh hosted",
+      ]);
+      expect(steps.some((s) => s.with?.name === "blob-report-hosted")).toBe(
+        true,
+      );
+      expect(JSON.stringify(hosted)).not.toContain("secrets.");
     });
     // Runs e2e.sh with a stand-in pnpm that records its arguments. For
     // `--list` it prints `list` (default: two tests) and exits `listExit`.
@@ -598,8 +622,21 @@ describe("ci.yml", () => {
       );
       expect(ran(real)).toContain("--grep @smoke --project chromium");
     });
+    it("builds shared before listing and running only hosted Chromium smoke, including locally", () => {
+      for (const event of ["pull_request", undefined]) {
+        const hosted = run("hosted", event);
+        const cmd =
+          "--filter @oa/dashboard exec playwright test -c playwright.hosted.config.ts --grep @smoke --project chromium";
+        expect(hosted.status).toBe(0);
+        expect(hosted.calls).toEqual([
+          "--filter @oa/shared build",
+          `${cmd} --list --reporter=json`,
+          cmd,
+        ]);
+      }
+    });
     it("a smoke selection of 0 tests, an unreadable list, or a failed list fails before the run", () => {
-      for (const suite of ["mock", "real"]) {
+      for (const suite of ["mock", "real", "hosted"]) {
         for (const o of [
           { list: JSON.stringify({ suites: [] }) },
           { list: JSON.stringify({ suites: [{ specs: [] }] }) },
@@ -656,11 +693,15 @@ describe("ci.yml", () => {
     it("the workflow and the script never rely on Playwright's empty-selection exit", () => {
       expect(ci("e2e.sh")).not.toContain("--pass-with-no-tests");
       expect(ci("e2e.sh")).not.toContain("passWithNoTests");
-      const cfgs = readdirSync(join(root, "apps/dashboard")).filter((f) =>
-        f.startsWith("playwright"),
-      );
+      // A local smoke run also leaves a playwright-report directory here.
+      const cfgs = readdirSync(join(root, "apps/dashboard"), {
+        withFileTypes: true,
+      });
       for (const c of cfgs)
-        expect(read(`apps/dashboard/${c}`)).not.toContain("passWithNoTests");
+        if (c.isFile() && c.name.startsWith("playwright"))
+          expect(read(`apps/dashboard/${c.name}`)).not.toContain(
+            "passWithNoTests",
+          );
     });
     it("the smoke set is not empty and not large", () => {
       const dir = join(root, "apps/dashboard/e2e");
@@ -681,7 +722,7 @@ describe("ci.yml", () => {
       // Source count: a few looped tests carry a tag on one iteration only.
       expect(tagged).toBeGreaterThan(0);
       expect(tagged).toBeLessThanOrEqual(60);
-      // Nothing in the browser suites outside mock and real carries the tag.
+      // The separate spaces suite still runs whole in the merge queue.
       expect(
         files.filter(
           (f) =>
@@ -737,7 +778,7 @@ describe("ci.yml", () => {
     // shard succeeded, so a skipped, cancelled or failed shard fails it.
     it("e2e is the aggregate of the shards: always runs, passes only when all passed", () => {
       const job = w.jobs.e2e;
-      expect(job.needs).toEqual(["e2e-shard"]);
+      expect(job.needs).toEqual(["e2e-shard", "e2e-hosted"]);
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(job.if).toBe("${{ always() }}");
       const [gate] = steps("e2e");
@@ -745,7 +786,20 @@ describe("ci.yml", () => {
       expect(gate["continue-on-error"]).toBeUndefined();
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(gate.env.SHARDS).toBe("${{ needs.e2e-shard.result }}");
-      expect(gate.run).toMatch(/^\[ "\$SHARDS" = success \]$/m);
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      expect(gate.env.HOSTED).toBe("${{ needs.e2e-hosted.result }}");
+      const passes = (event: string, shards: string, hosted: string) =>
+        spawnSync("bash", ["-e", "-c", gate.run], {
+          env: { GITHUB_EVENT_NAME: event, SHARDS: shards, HOSTED: hosted },
+        }).status === 0;
+      expect(passes("pull_request", "success", "success")).toBe(true);
+      for (const result of ["failure", "cancelled", "skipped"]) {
+        expect(passes("pull_request", "success", result)).toBe(false);
+        expect(passes("pull_request", result, "success")).toBe(false);
+        expect(passes("merge_group", result, "skipped")).toBe(false);
+      }
+      expect(passes("merge_group", "success", "skipped")).toBe(true);
+      expect(passes("workflow_dispatch", "success", "skipped")).toBe(true);
       expect(JSON.stringify(job)).not.toContain("secrets.");
     });
     // Same for `test` (#965): it always runs, and its first, ungated step

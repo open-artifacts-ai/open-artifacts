@@ -703,15 +703,14 @@ jobs:
         env:
           OA_REQUIRE_REAL_BUILD: "1"
         run: pnpm --filter @oa/server exec vitest run -c vitest.node.config.ts test/node/test-hooks-strip.test.ts
-  # No secrets: the real suite runs a local `wrangler dev` (ENVIRONMENT=dev in a
-  # generated temp config), never staging. Four shards (one runner each, by spec
-  # file); the `e2e` job below is the required check and merges their reports.
+  # No secrets: the real suites run a local `wrangler dev` (ENVIRONMENT=dev in
+  # a generated temp config). The required `e2e` check gates on both jobs.
   e2e-shard:
     runs-on: ubuntu-latest
     # Browsers and their OS deps are baked into the image (no apt step: a slow
     # Ubuntu mirror cost three queue runs, #462). The tag must match
     # @oa/dashboard's @playwright/test; the digest pins the exact image.
-    container:
+    container: &playwright
       image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea
       options: --ipc=host
     strategy:
@@ -726,7 +725,7 @@ jobs:
         # whole suite on eight. The required `e2e` check reports either way.
         shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8]') }}
     env:
-      PLAYWRIGHT_IMAGE_VERSION: 1.64.1
+      PLAYWRIGHT_IMAGE_VERSION: &playwright-version 1.64.1
       E2E_SHARD: ${{ matrix.shard }}/${{ github.event_name == 'pull_request' && 1 || 8 }}
     # In the merge queue, shards run Playwright (~6-8 min) plus one unsharded
     # browser suite on shards 1-3 (~2-3.5 min). Allow room for setup and retries.
@@ -847,10 +846,40 @@ jobs:
           path: apps/dashboard/test-results
           if-no-files-found: ignore
           retention-days: 14
-  # The required check (its name is branch protection's). Always runs, and passes
-  # only when every shard passed: a skipped, cancelled or failed shard fails it.
+  # #4826: run in parallel on every PR, including changes that skip the other
+  # browser suites. One Chromium shard against an isolated hosted Team install.
+  e2e-hosted:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    container: *playwright
+    timeout-minutes: 10
+    env:
+      PLAYWRIGHT_IMAGE_VERSION: *playwright-version
+      E2E_SHARD: 1/1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: bash scripts/ci/e2e.sh install
+      - run: bash scripts/ci/e2e.sh hosts
+      - name: Hosted-paid smoke (local wrangler dev)
+        run: bash scripts/ci/e2e.sh hosted
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: blob-report-hosted
+          path: apps/dashboard/blob-report
+          if-no-files-found: ignore
+          retention-days: 3
+  # The required check always runs. A skipped hosted job is only valid outside PRs.
   e2e:
-    needs: [e2e-shard]
+    needs: [e2e-shard, e2e-hosted]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -858,9 +887,14 @@ jobs:
       - name: Every shard passed
         env:
           SHARDS: ${{ needs.e2e-shard.result }}
+          HOSTED: ${{ needs.e2e-hosted.result }}
         run: |
           echo "e2e-shard: $SHARDS"
           [ "$SHARDS" = success ]
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "e2e-hosted: $HOSTED"
+            [ "$HOSTED" = success ]
+          fi
 
   # The merged html report, in its own job so nothing in it can fail the
   # required e2e check: in merge queue run 45756613297 attempt 1 every shard
@@ -868,7 +902,7 @@ jobs:
   # Not a required check; it reports even when a shard failed (that's when
   # the report is read).
   e2e-report:
-    needs: [e2e-shard]
+    needs: [e2e-shard, e2e-hosted]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
