@@ -182,9 +182,11 @@ describe("test-affected.sh", () => {
     "pnpm --filter @oa/server run gen",
     "pnpm --filter @oa/provisioning-contract build",
     `pnpm --filter @oa/server exec vitest run --exclude test/smoke/** --passWithNoTests --shard=${n}/6`,
+    ...(n === 5
+      ? ["pnpm --filter @oa/server exec vitest run -c vitest.node.config.ts"]
+      : []),
     ...(n === 1
       ? [
-          "pnpm --filter @oa/server exec vitest run -c vitest.node.config.ts",
           "pnpm --filter @oa/server exec vitest run -c vitest.xt.config.ts",
           "pnpm --filter @oa/server exec vitest run -c vitest.multitenant.config.ts",
         ]
@@ -197,8 +199,15 @@ describe("test-affected.sh", () => {
     "server-4": serverShardCmds(4),
     "server-5": serverShardCmds(5),
     "server-6": serverShardCmds(6),
-    "rest-1": ["pnpm run test:prep", "pnpm --filter @oa/dashboard test"],
-    "rest-2": [
+    "dashboard-1": [
+      "pnpm run test:prep",
+      "pnpm --filter @oa/dashboard test --shard=1/2",
+    ],
+    "dashboard-2": [
+      "pnpm run test:prep",
+      "pnpm --filter @oa/dashboard test --shard=2/2",
+    ],
+    rest: [
       "pnpm run test:prep",
       "pnpm exec vitest run",
       "pnpm -r --if-present --filter !@oa/server --filter !@oa/dashboard test",
@@ -213,7 +222,10 @@ describe("test-affected.sh", () => {
       "server",
       "server-0",
       "server-7",
-      "rest",
+      "dashboard",
+      "dashboard-0",
+      "dashboard-3",
+      "rest-1",
     ]) {
       const r = run({ GITHUB_EVENT_NAME: "merge_group", TEST_SHARD });
       expect(r.code, TEST_SHARD).toBe(2);
@@ -258,8 +270,8 @@ describe("test-affected.sh", () => {
       expect(bad.out).toContain("the scope check failed");
     }
   });
-  it("runs every shard in full when pnpm fails or returns invalid JSON", () => {
-    for (const action of ["exit 1", "echo invalid"]) {
+  it("runs every shard in full when pnpm fails or returns an unreadable package list", () => {
+    for (const action of ["exit 1", "echo invalid", "echo '[{}]'"]) {
       for (const [TEST_SHARD, cmds] of Object.entries(WHOLE)) {
         const r = run(
           { GITHUB_EVENT_NAME: "pull_request", BASE_SHA: "HEAD", TEST_SHARD },
@@ -273,24 +285,41 @@ describe("test-affected.sh", () => {
       }
     }
   });
-  it("a pull request with nothing affected: rest-2 runs the root suite only; server-*, rest-1 and cpu run nothing", () => {
+  it("propagates either dashboard shard's failure on a dashboard-only PR or a full run", () => {
+    const stub = `case " $* " in
+      *" ls "*) echo '[{"name":"@oa/dashboard"}]' ;;
+      *" @oa/dashboard test "*) exit 7 ;;
+    esac`;
+    for (const GITHUB_EVENT_NAME of ["pull_request", "merge_group"]) {
+      for (const TEST_SHARD of ["dashboard-1", "dashboard-2"]) {
+        const r = run(
+          { GITHUB_EVENT_NAME, BASE_SHA: "HEAD", TEST_SHARD },
+          stub,
+        );
+        expect(r.code, TEST_SHARD).toBe(7);
+      }
+    }
+  });
+  it("a pull request with nothing affected runs only the root suite", () => {
     // HEAD...HEAD: nothing changed.
     const ls = "pnpm --filter ...[HEAD] ls --depth -1 --json";
     const r = run({
       GITHUB_EVENT_NAME: "pull_request",
       BASE_SHA: "HEAD",
-      TEST_SHARD: "rest-2",
+      TEST_SHARD: "rest",
     });
     expect(r.code).toBe(0);
     expect(r.log).toEqual([ls, "pnpm run test:prep", "pnpm exec vitest run"]);
-    const d = run({
-      GITHUB_EVENT_NAME: "pull_request",
-      BASE_SHA: "HEAD",
-      TEST_SHARD: "rest-1",
-    });
-    expect(d.code).toBe(0);
-    expect(d.log).toEqual([ls]);
-    expect(d.out).toContain("@oa/dashboard is not affected");
+    for (const TEST_SHARD of ["dashboard-1", "dashboard-2"]) {
+      const d = run({
+        GITHUB_EVENT_NAME: "pull_request",
+        BASE_SHA: "HEAD",
+        TEST_SHARD,
+      });
+      expect(d.code).toBe(0);
+      expect(d.log).toEqual([ls]);
+      expect(d.out).toContain("@oa/dashboard is not affected");
+    }
     for (const TEST_SHARD of [
       "server-1",
       "server-2",
@@ -313,66 +342,47 @@ describe("test-affected.sh", () => {
   it("a pull request that affects the server, dashboard, and another package: each shard runs its share", () => {
     const listed = (names: string[]) =>
       `case " $* " in *" ls "*) echo '${JSON.stringify(names.map((name) => ({ name })))}' ;; esac`;
-    const runWith = (names: string[], TEST_SHARD: string) => {
-      const sb = sandbox({ pnpm: listed(names) });
-      const r = sb.run(["bash", script("test-affected.sh")], {
-        env: {
-          GITHUB_EVENT_NAME: "pull_request",
-          BASE_SHA: "HEAD",
-          GITHUB_STEP_SUMMARY: "",
-          GITHUB_OUTPUT: join(sb.dir, "out"),
-          TEST_SHARD,
-        },
-      });
-      return { ...r, log: sb.log() };
-    };
+    const runWith = (names: string[], TEST_SHARD: string) =>
+      run(
+        { GITHUB_EVENT_NAME: "pull_request", BASE_SHA: "HEAD", TEST_SHARD },
+        listed(names),
+      );
     const ls = "pnpm --filter ...[HEAD] ls --depth -1 --json";
     const allThree = ["@oa/server", "@oa/dashboard", "@oa/shared"];
-    expect(runWith(allThree, "server-1").log).toEqual([
-      ls,
-      ...serverShardCmds(1),
-    ]);
-    expect(runWith(allThree, "server-4").log).toEqual([
-      ls,
-      ...serverShardCmds(4),
-    ]);
-    expect(runWith(allThree, "cpu").log).toEqual([
-      ls,
-      "pnpm run test:prep",
-      "pnpm --filter @oa/server test:cpu",
-    ]);
-    expect(runWith(allThree, "rest-1").log).toEqual([
-      ls,
-      "pnpm run test:prep",
-      "pnpm --filter @oa/dashboard test",
-    ]);
-    expect(runWith(allThree, "rest-2").log).toEqual([
+    for (const [shard, cmds] of Object.entries(WHOLE)) {
+      if (shard === "rest") continue;
+      const result = runWith(allThree, shard);
+      expect(result.code, shard).toBe(0);
+      expect(result.log, shard).toEqual([ls, ...cmds]);
+    }
+    expect(runWith(allThree, "rest").log).toEqual([
       ls,
       "pnpm run test:prep",
       "pnpm exec vitest run",
       "pnpm -r --if-present --filter ...[HEAD] --filter !@oa/server --filter !@oa/dashboard --filter !open-artifacts test",
     ]);
-    // Only server + dashboard: rest-2 runs the root suite and no package.
-    expect(runWith(["@oa/server", "@oa/dashboard"], "rest-2").log).toEqual([
+    // Only server + dashboard: rest runs the root suite and no package.
+    expect(runWith(["@oa/server", "@oa/dashboard"], "rest").log).toEqual([
       ls,
       "pnpm run test:prep",
       "pnpm exec vitest run",
     ]);
     // Non-workspace files (e.g. apps/ios/**) match the root package "open-artifacts";
-    // rest-2 must not invoke `pnpm -r test` on it (root `test` recurses unsharded).
-    expect(runWith(["open-artifacts"], "rest-2").log).toEqual([
+    // rest must not invoke `pnpm -r test` on it (root `test` recurses unsharded).
+    expect(runWith(["open-artifacts"], "rest").log).toEqual([
       ls,
       "pnpm run test:prep",
       "pnpm exec vitest run",
     ]);
-    expect(runWith(["open-artifacts", "@oa/shared"], "rest-2").log).toEqual([
+    expect(runWith(["open-artifacts", "@oa/shared"], "rest").log).toEqual([
       ls,
       "pnpm run test:prep",
       "pnpm exec vitest run",
       "pnpm -r --if-present --filter ...[HEAD] --filter !@oa/server --filter !@oa/dashboard --filter !open-artifacts test",
     ]);
-    // Only server + shared: rest-1 skips @oa/dashboard.
-    expect(runWith(["@oa/server", "@oa/shared"], "rest-1").log).toEqual([ls]);
+    for (const shard of ["dashboard-1", "dashboard-2"]) {
+      expect(runWith(["@oa/server", "@oa/shared"], shard).log).toEqual([ls]);
+    }
   });
 });
 
