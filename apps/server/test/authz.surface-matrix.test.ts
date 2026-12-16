@@ -2,7 +2,7 @@
 // and search, data and storage, content, sockets, all MCP tools), and every
 // caller on every instance route, against the hand-written tables in
 // test/authz/expect.ts. Then the customer_mismatch world: synced callers
-// fail closed, and only the org owner's break-glass reaches the directory.
+// fail closed, and only a protected owner's break-glass reaches the directory.
 // #839: every cookie write sends X-OA-Request (as the app does), so it runs
 // through readOnlyCap and the route's rules; writes run for real on per-cell
 // throwaways and count as allowed only on the route's documented success.
@@ -748,12 +748,22 @@ describe("GET /api/v1/settings/login: editable as the install's setup says", () 
 });
 
 describe("ownership changes require a browser session", () => {
+  const temporaryOwners: string[] = [];
+  afterAll(async () => {
+    // The later recovery matrix starts with the world's single active owner.
+    await env.DB.prepare(
+      "update users set role = 'member' where id in (select value from json_each(?))",
+    )
+      .bind(JSON.stringify(temporaryOwners))
+      .run();
+  });
   it.each(["PAT", "agent machine", "MCP OAuth"] as const)(
     "%s cannot promote, demote or leave",
     async (kind) => {
       const email = `owner-${kind.split(" ")[0].toLowerCase()}@owner.test`;
       const actor = await login(email, "owner");
       const second = await login(`second-${email}`, "owner");
+      temporaryOwners.push(actor.userId, second.userId);
       const target = await login(`member-${email}`, "member");
       const token =
         kind === "PAT"
@@ -1228,6 +1238,70 @@ describe("customer_mismatch: synced callers resolve to no one", () => {
     "POST /api/v1/directory/cancel",
     "POST /api/v1/directory/sync",
   ]);
+  it(
+    "rechecks the last owner and hosted contact on all six recovery routes",
+    async () => {
+      const owner = w.users.orgOwner as string;
+      const other = w.users.staleSynced as string;
+      const primary = await googleCookie(owner);
+      const secondary = await googleCookie(other);
+      const check = async (cookie: string, allowed: boolean) => {
+        const routes = ORG_SURFACES.filter((s) => BREAK_GLASS.has(s.route));
+        expect(routes).toHaveLength(BREAK_GLASS.size);
+        for (const s of routes) {
+          if (allowed && s.route === "POST /api/v1/directory/confirm")
+            await w.seedConsent(true);
+          if (allowed && s.route === "POST /api/v1/directory/cancel")
+            await w.seedConsent(false);
+          const result = await s.probe(
+            BASE,
+            { cookie },
+            { ...target, real: {} },
+            io,
+          );
+          expect(result, s.route).toBe(allowed ? "allow" : "deny");
+        }
+        const me = await io.fetch?.(
+          new Request(`${BASE}${R.me}`, { headers: { cookie } }),
+        );
+        expect(me?.status).toBe(401);
+        expect(
+          (await me?.json<{ error: { code: string } }>())?.error.code,
+        ).toBe(allowed ? "break_glass_required" : "unauthorized");
+      };
+      const role = (value: string) =>
+        env.DB.prepare("update users set role = ? where id = ?")
+          .bind(value, other)
+          .run();
+      await check(secondary, false); // Synced member with fresh, forced Google auth.
+      await role("owner");
+      try {
+        // No resolved contact. The same fresh sessions confer no exemption.
+        await check(primary, false);
+        await env.DB.prepare(
+          "insert into settings(key, value) values ('billing.contact_id', ?)",
+        )
+          .bind(owner)
+          .run();
+        await check(secondary, false); // Ordinary co-owner.
+        await check(primary, HOSTED_RUN); // Billing has no authority on self-host.
+        expect(
+          await env.DB.prepare(
+            "select count(*) as n from audit_events where action = 'directory.break_glass' and actor_id = ?",
+          )
+            .bind(other)
+            .first("n"),
+        ).toBe(0);
+      } finally {
+        await env.DB.prepare(
+          "delete from settings where key = 'billing.contact_id'",
+        ).run();
+        await role("member");
+      }
+      await check(primary, true); // Last active owner, same cookie.
+    },
+    SLOW,
+  );
   it(
     "break-glass: the owner's fresh forced Google session reaches the directory routes only",
     async () => {

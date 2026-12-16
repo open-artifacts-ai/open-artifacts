@@ -1662,8 +1662,10 @@ export class SyncEngine {
           if (e instanceof GoogleApiError && e.status === 404) return null;
           throw e;
         }
-        // Another customer's user (or none): customer_mismatch, fail closed.
-        if (u) this.checkCustomer([u], b);
+        // Only a 404 proves the old subject is gone. An unusable response
+        // must never turn a transient lookup failure into an offboarding.
+        if (!u || u.id !== id) throw new GoogleApiError(200, "invalidUser");
+        this.checkCustomer([u], b);
         return u;
       },
     };
