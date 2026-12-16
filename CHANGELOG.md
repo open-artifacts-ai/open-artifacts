@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.516.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.515.1...v0.516.0) (2026-12-16)
+
+
+### Features
+
+* **inbox:** review artifacts in a wide slide-over tray ([#4907](https://github.com/open-artifacts-ai/open-artifacts/issues/4907)) ([45e68ce](https://github.com/open-artifacts-ai/open-artifacts/commit/45e68cec7a82bd2dd074997e9e8f6e6b41bb81d1))
+
 ## [0.515.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.515.0...v0.515.1) (2026-12-16)
 
 
