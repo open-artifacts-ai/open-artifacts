@@ -27,11 +27,18 @@ import {
 } from "@oa/shared";
 import {
   type QueryClient,
+  queryOptions,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useMemo, useRef, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { z } from "zod";
 import { decisionsKey } from "../decisions/api";
 import { inboxKey } from "../foryou/api";
@@ -211,11 +218,8 @@ export const commentsUnavailable = (e: unknown): boolean =>
   e instanceof ApiClientError &&
   (e.status === 404 || e.code === "comments_off");
 
-/** Every thread, open and resolved: the shell filters and counts. Posts still in flight are laid over the list. */
-export const useThreads = (id: string, enabled: boolean, guest = false) => {
-  const qc = useQueryClient();
-  const q = useQuery({
-    enabled,
+export const threadsQuery = (qc: QueryClient, id: string, guest = false) =>
+  queryOptions({
     queryKey: commentsKey(id),
     // A server without comments, or comments off: no retry, the shell hides them.
     retry: (n, e) => !commentsUnavailable(e) && n < 2,
@@ -226,6 +230,11 @@ export const useThreads = (id: string, enabled: boolean, guest = false) => {
       return overlayPendingAsksOnComments(qc, id, data);
     },
   });
+
+/** Every thread, open and resolved: the shell filters and counts. Posts still in flight are laid over the list. */
+export const useThreads = (id: string, enabled: boolean, guest = false) => {
+  const qc = useQueryClient();
+  const q = useQuery({ ...threadsQuery(qc, id, guest), enabled });
   const pending = usePending(id);
   const data = useMemo(
     () => (q.data ? overlayPending(q.data, pending) : q.data),
@@ -909,6 +918,14 @@ function applyStateToCaches(
   }
 }
 
+/** A mounted Inbox may hide a waiting row through the grace period and POST.
+ * The card itself still waits for the real, server-confirmed answer. */
+export type FailedAnswer = { id: string; vars: AnswerAskVars };
+export type FinishAnswer = (result: "undo" | "sent" | FailedAnswer) => void;
+export const PendingAnswer = createContext<
+  ((comment: string) => FinishAnswer) | null
+>(null);
+
 /**
  * Tap an option on an ask (#4190): immediately render the chosen/decided/picked
  * state across comments, inline ask slots, and cached decisions; reconcile
@@ -925,12 +942,17 @@ export const useAnswerAsk = (
   const qc = useQueryClient();
   const onErrorRef = useRef(options?.onError);
   onErrorRef.current = options?.onError;
+  const pending = useContext(PendingAnswer);
 
   return useMutation<
     Comment,
     ApiClientError,
     AnswerAskVars,
-    { askKey: string; seq: number }
+    {
+      askKey: string;
+      seq: number;
+      finish?: FinishAnswer;
+    }
   >({
     mutationFn: (v) =>
       v.retractAt !== undefined
@@ -1026,7 +1048,14 @@ export const useAnswerAsk = (
       if (!v.waitForServer && v.retractAt === undefined)
         applyStateToCaches(qc, id, askKey, v, flight, click);
 
-      return { askKey, seq };
+      return {
+        askKey,
+        seq,
+        finish:
+          v.retractAt === undefined && !v.addToAnswer
+            ? pending?.(v.comment)
+            : undefined,
+      };
     },
     onSuccess: (serverComment, v, ctx) => {
       if (!ctx) return;
@@ -1108,19 +1137,27 @@ export const useAnswerAsk = (
       );
       onErrorRef.current?.(e, v);
     },
-    onSettled: (_data, _error, _v, ctx) => {
+    onSettled: (_data, error, vars, ctx) => {
       const flights = askFlightMap(qc);
       const flight = ctx ? flights.get(ctx.askKey) : undefined;
       if (flight && ctx) {
         flight.pending.delete(ctx.seq);
-        if (flight.pending.size > 0) return;
+        if (flight.pending.size > 0) {
+          ctx.finish?.(error ? { id, vars } : "sent");
+          return;
+        }
         flights.delete(ctx.askKey);
         deletePendingAskOverlay(qc, ctx.askKey);
       }
       void invalidateAskSlots(qc);
       void qc.invalidateQueries({ queryKey: inboxKey });
       void qc.invalidateQueries({ queryKey: decisionsKey });
-      void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
+      const refreshed = qc.invalidateQueries({
+        queryKey: inboxSearchKeys.lists(),
+      });
+      // Mutation-level callbacks survive stepping to another row or closing the tray.
+      if (error) ctx?.finish?.({ id, vars });
+      else if (ctx?.finish) void refreshed.then(() => ctx.finish?.("sent"));
       void qc.invalidateQueries({ queryKey: qk.me, exact: true });
       void qc.invalidateQueries({ queryKey: commentsKey(id) });
     },
