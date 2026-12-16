@@ -22,7 +22,7 @@ import { AuthorFace, PartyFace } from "../comments/AuthorFace";
 import { isDocArtifact, mockDocReadOnly } from "../doc/docMock";
 import { takeRestored, useRestoreDoc } from "../doc/useRestoreDoc";
 import { docSaveKind, docVersionLabel, VERSIONS_NOTE } from "../doc/versions";
-import { SelectTrayVersion } from "../EmbeddedViewer";
+import { NavigateInTray } from "../EmbeddedViewer";
 import { RestoreDialog } from "../RestoreDialog";
 import { LINK_BTN, SM, TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
@@ -103,7 +103,7 @@ export function Versions({
   const { id, currentVersion } = artifact;
   const q = useVersionPages(id);
   const navigate = useNavigate();
-  const selectTrayVersion = useContext(SelectTrayVersion);
+  const navigateInTray = useContext(NavigateInTray);
   const search = useSearch({ strict: false }) as Record<string, unknown>;
   const [target, setTarget] = useState<number | null>(null);
   const [query, setQuery] = useState("");
@@ -197,7 +197,7 @@ export function Versions({
     const close = flat && window.matchMedia?.("(max-width: 600px)").matches;
     refocus = close ? null : { id, version: v };
     const selected = v === currentVersion ? undefined : v;
-    if (selectTrayVersion) return selectTrayVersion(selected);
+    if (navigateInTray) return navigateInTray({ v: selected });
     void navigate({
       to: viewerPath(id, selected) as string,
       search: (close ? { ...search, panel: "closed" } : search) as never,

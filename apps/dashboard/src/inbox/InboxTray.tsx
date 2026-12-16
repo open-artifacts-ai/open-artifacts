@@ -26,13 +26,14 @@ import { artifactQuery } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { editSearchPage } from "../foryou/pendingRoleProposals";
 import { useWide } from "../viewer/comments/useWide";
-import { SelectTrayVersion } from "../viewer/EmbeddedViewer";
+import { NavigateInTray } from "../viewer/EmbeddedViewer";
 import { Shell } from "../viewer/Shell";
 import {
   fullPageHref,
   inboxHref,
   rowTarget,
   type TrayTarget,
+  trayIndex,
   trayQueue,
   trayTarget,
 } from "./trayNavigation";
@@ -199,6 +200,9 @@ export function InboxTray({
   const navigate = useNavigate();
   const loc = useLocation();
   const row = loc.state.inboxTrayRow;
+  // A copied link has no row ID. Keep its opening position even when a
+  // timestamp inside that discussion changes the current comment target.
+  const [opening] = useState(target);
   // Freeze the opening order. Reading an update or answering an Ask can
   // immediately move it, remove it, or even empty the current search.
   const [snapshot, setSnapshot] = useState(() =>
@@ -209,13 +213,7 @@ export function InboxTray({
     if (ready && !snapshot) setSnapshot(trayQueue(rows));
   }, [ready, rows, snapshot]);
   const full = fullPageHref(target);
-  const index = queue.findIndex((entry) =>
-    row
-      ? entry.row === row
-      : entry.id === target.id &&
-        entry.thread === target.thread &&
-        entry.comment === target.comment,
-  );
+  const index = trayIndex(queue, opening, row);
   const item = queue[index];
   const previous = queue[index - 1];
   const next = index >= 0 ? queue[index + 1] : undefined;
@@ -373,8 +371,8 @@ export function InboxTray({
       >
         <SheetTitle className="sr-only">Review Inbox item</SheetTitle>
         <PendingAnswer.Provider value={onAnswer}>
-          <SelectTrayVersion.Provider
-            value={(v) => replace({ ...target, v }, row ?? "")}
+          <NavigateInTray.Provider
+            value={(patch) => replace({ ...target, ...patch }, row ?? "")}
           >
             <Shell
               key={row || target.id}
@@ -382,7 +380,7 @@ export function InboxTray({
               v={target.v}
               embedded={{ controls, openFull, title: item?.title }}
             />
-          </SelectTrayVersion.Provider>
+          </NavigateInTray.Provider>
         </PendingAnswer.Provider>
         {notice}
       </SheetContent>

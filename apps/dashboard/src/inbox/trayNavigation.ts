@@ -73,3 +73,24 @@ export function trayQueue(rows: readonly InboxSearchItem[]) {
     return to ? [{ ...to, row: item.id, title: item.artifact?.title }] : [];
   });
 }
+
+export function trayIndex(
+  queue: ReturnType<typeof trayQueue>,
+  opening: TrayTarget,
+  row?: string,
+) {
+  if (row) return queue.findIndex((entry) => entry.row === row);
+  const matches = queue.filter(
+    (entry) => entry.id === opening.id && entry.thread === opening.thread,
+  );
+  const exact = matches.find((entry) => entry.comment === opening.comment);
+  if (exact) return queue.indexOf(exact);
+  // A thread-only link can outlive a change to comments.permalinks. Keep
+  // the position if unambiguous. Never swap one specific reply for another.
+  const [only] = matches;
+  return opening.thread &&
+    matches.length === 1 &&
+    (!only.comment || !opening.comment)
+    ? queue.indexOf(only)
+    : -1;
+}

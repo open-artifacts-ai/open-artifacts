@@ -11,6 +11,7 @@ import {
   inboxHref,
   resolveItemHref,
   rowTarget,
+  trayIndex,
   trayQueue,
   trayTarget,
 } from "../src/inbox/trayNavigation";
@@ -72,6 +73,22 @@ describe("#4788 Inbox review links", () => {
     expect(resolveItemHref(unsafe)).toBe("/a/board");
     expect(rowTarget({ ...unsafe, artifact: null })).toBeNull();
     expect(rowTarget(ask("x", "/a/board/full"))).toBeNull();
+  });
+  it("restores old thread links when the server starts or stops emitting comment IDs", () => {
+    const queue = trayQueue([one, two]);
+    const link = { id: "board", thread: "first" };
+    expect(trayIndex(queue, link)).toBe(0);
+    expect(
+      trayIndex(queue, { ...link, thread: "second", comment: "two" }),
+    ).toBe(1);
+    expect(trayIndex(queue, { ...link, comment: "missing" })).toBe(-1);
+    const replies = trayQueue([
+      one,
+      ask("reply", "/a/board?thread=first&comment=reply"),
+    ]);
+    expect(trayIndex(replies, link)).toBe(-1);
+    expect(trayIndex(replies, { ...link, comment: "reply" })).toBe(1);
+    expect(trayIndex(replies, link, "ask:reply")).toBe(1);
   });
   it.each([
     "",

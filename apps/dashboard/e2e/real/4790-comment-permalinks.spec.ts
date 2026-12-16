@@ -10,6 +10,7 @@ import {
   test,
   uniq,
 } from "./fixtures";
+import { review, trayFlag } from "./inbox-tray";
 
 const headers = { "X-OA-Request": "1" };
 
@@ -66,6 +67,60 @@ const comment = (page: Page, id: string) =>
 const timestamp = (row: Locator) => row.locator("a[data-comment-permalink]");
 const actions = (row: Locator) =>
   row.getByRole("button", { name: "Comment actions" });
+
+test("#4788 tray and full page reveal the same folded reply and timestamps keep one Back entry", async ({
+  browser,
+  page,
+  member,
+}) => {
+  const { id, thread, reply, query } = await discussion(
+    browser,
+    page,
+    member.pat,
+  );
+  const { tray, close, full } = review(page);
+  const href = `/a/${id}${query}`;
+  const target = comment(page, reply.id);
+  const opened = async () => {
+    await expect(full).toHaveAttribute("href", href);
+    await expect(target).toBeFocused();
+    await expect(target).toBeInViewport({ ratio: 1 });
+    const url = new URL(page.url());
+    expect(url.searchParams.get("scope")).toBe("updates");
+    expect(url.searchParams.get("thread")).toBe(thread.id);
+    expect(url.searchParams.get("comment")).toBe(reply.id);
+  };
+  await trayFlag(page, true);
+  try {
+    await page.goto("/inbox?scope=updates");
+    await page
+      .locator(`[data-inbox-search-row] .oa-ib-row-link[href="${href}"]`)
+      .click();
+    await opened();
+    await page.reload();
+    await opened();
+    await full.click();
+    await expect(page).toHaveURL(APP + href);
+    await expect(tray).toHaveCount(0);
+    await expect(target).toBeFocused();
+    await page.goBack();
+    await opened();
+    const [first] = thread.comments;
+    if (!first) throw Error("The new thread has no root comment");
+    const root = comment(page, first.id);
+    await timestamp(root).click();
+    await expect(root).toBeFocused();
+    await expect(full).toHaveAttribute(
+      "href",
+      `/a/${id}?thread=${thread.id}&comment=${first.id}`,
+    );
+    await close.click();
+    await expect(tray).toHaveCount(0);
+    await expect(page).toHaveURL(`${APP}/inbox?scope=updates`);
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
+});
 
 test("Inbox carries the exact folded reply through to its timestamp and Copy link", async ({
   browser,

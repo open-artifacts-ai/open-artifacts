@@ -64,7 +64,7 @@ import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { useAttachments } from "./attachments/useAttachments";
 import { CopyDialog } from "./CopyDialog";
 import { usePhone } from "./comments/surfaces";
-import { type EmbeddedViewer, SelectTrayVersion } from "./EmbeddedViewer";
+import { type EmbeddedViewer, NavigateInTray } from "./EmbeddedViewer";
 import { InboxReturn } from "./InboxReturn";
 import { PenIcon } from "./InlineEditBanner";
 import { ACCESS, Share } from "./panels/Share";
@@ -173,7 +173,7 @@ export function TopNavV2({
   const [movingFolder, setMovingFolder] = useState(false);
   const [editingTitle, setEditingTitle] = useState(freshTitle);
   const hosted = useHosted();
-  const selectTrayVersion = useContext(SelectTrayVersion);
+  const navigateInTray = useContext(NavigateInTray);
   const foldersEnabled = useFlag("folders.enabled");
   const canMoveFolder =
     foldersEnabled &&
@@ -480,8 +480,8 @@ export function TopNavV2({
             title="Open the latest version"
             onClick={() =>
               explicitVersion
-                ? selectTrayVersion
-                  ? selectTrayVersion()
+                ? navigateInTray
+                  ? navigateInTray({ v: undefined })
                   : go(viewerPath(artifact.id))
                 : onLatest?.()
             }

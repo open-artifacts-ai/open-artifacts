@@ -269,6 +269,13 @@ test("#4788 direct Inbox deep links, nested menus, keyboard focus and per-thread
     ),
   );
   await opened(board, 2);
+  // This direct link has no history row ID. Picking a more specific
+  // timestamp must leave the opening queue and current position intact.
+  await tray.locator("[data-comment-permalink]").first().click();
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.get("comment") === board.commentId,
+  );
+  await opened(board, 2);
   const menu = button("More actions");
   await menu.click();
   await expect(

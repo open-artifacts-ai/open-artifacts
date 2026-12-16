@@ -2,10 +2,13 @@ import { File } from "lucide-react";
 import { createContext, type ReactNode } from "react";
 import { useFlag } from "../api/useFlag";
 
-// A version chosen in the inspector belongs to the current review entry.
-export const SelectTrayVersion = createContext<((v?: number) => void) | null>(
-  null,
-);
+// Version and timestamp picks belong to the same history entry as their row.
+type TraySelection =
+  | { v: number | undefined }
+  | { thread: string; comment: string };
+export const NavigateInTray = createContext<
+  ((target: TraySelection) => void) | null
+>(null);
 
 /** The host supplies navigation around the Viewer's own title and actions. */
 export type EmbeddedViewer = {
