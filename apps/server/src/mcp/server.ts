@@ -636,8 +636,8 @@ function notLinkedRefusal(
       ...refusal,
       content: [{ type: "text", text: `not_linked: ${message}` }],
       structuredContent: {
-        ...refusal.structuredContent,
         notLinked: `not linked: ${message}`,
+        retryable: true,
       },
     };
   }
