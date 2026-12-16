@@ -94,6 +94,8 @@ public enum Presentation {
     case "pdf": return "PDF"
     case "image": return "Image"
     case "code": return "Code"
+    case "csv": return "CSV"
+    case "json": return "JSON"
     case "design": return "Design"
     default: return format.prefix(1).uppercased() + format.dropFirst()
     }

@@ -364,18 +364,18 @@ struct TabShell: View {
     @Bindable var env = env
     TabView(selection: $env.tab) {
       Group {
-        if let inbox { InboxView(model: inbox) } else { Color.clear }
+        if let inbox { InboxView(model: inbox) } else { ProgressView() }
       }
       .toolbar(.hidden, for: .tabBar)
       .tag(OATab.inbox)
 
       Group {
-        if let library { LibraryView(model: library, initialPath: libraryPath) } else { Color.clear }
+        if let library { LibraryView(model: library, initialPath: libraryPath) } else { ProgressView() }
       }
       .toolbar(.hidden, for: .tabBar)
       .tag(OATab.library)
 
-      PlaceholderTab(title: "Agents", message: "Your agents and their status land in a later slice.")
+      AgentsView()
         .toolbar(.hidden, for: .tabBar)
         .tag(OATab.agents)
 
@@ -386,16 +386,20 @@ struct TabShell: View {
       .tag(OATab.settings)
     }
     .tint(OA.accent)
-    .onAppear {
-      if inbox == nil { inbox = InboxModel(source: env.source) }
-      if library == nil { library = LibraryModel(source: env.source) }
-      if settings == nil { settings = SettingsModel(source: env.settingsSource) }
-    }
-    .onChange(of: inbox?.badgeCount ?? 0, initial: true) { _, count in
+    .onChange(of: env.triage?.inbox?.badge ?? inbox?.badgeCount ?? 0, initial: true) { _, count in
       env.inboxBadge = count
     }
     .task {
-      guard let inbox else { return }
+      guard inbox == nil else { return }
+      if let client = env.source as? APIClient, let me = try? await client.me() {
+        env.triage = NativeTriage(client: client, origin: env.workspaceOrigin, me: me)
+      }
+      guard !Task.isCancelled else { return }
+      let inbox = InboxModel(source: env.source)
+      self.inbox = inbox
+      library = LibraryModel(source: env.source)
+      settings = SettingsModel(source: env.settingsSource)
+      guard env.triage?.inbox == nil else { return }
       // The Inbox badge shows on every tab, so load it even when another tab opens first.
       if env.tab != .inbox, inbox.state == .idle { await inbox.load() }
       #if DEBUG
@@ -409,27 +413,6 @@ struct TabShell: View {
       }
       #endif
     }
-  }
-}
-
-struct PlaceholderTab: View {
-  let title: String
-  let message: String
-  @Environment(StudioEnvironment.self) private var env
-
-  var body: some View {
-    VStack(spacing: 0) {
-      StudioHeader(title: title, workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
-        EmptyView()
-      } bottom: {
-        EmptyView()
-      }
-      ScrollView {
-        StateMessage(systemImage: "hammer", title: "Coming soon", message: message, tint: OA.muted, tintSoft: OA.fill)
-      }
-      StudioTabBar()
-    }
-    .background(OA.bg.ignoresSafeArea())
   }
 }
 

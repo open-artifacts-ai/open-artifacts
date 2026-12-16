@@ -42,6 +42,7 @@ public struct MeResponse: Sendable, Codable, Equatable {
   public let user: MeUser
   public let instance: MeInstance
   public let flags: [String: Bool]?
+  public private(set) var inbox: InboxCounts?
 
   public init(user: MeUser, instance: MeInstance) {
     self.user = user
@@ -62,6 +63,13 @@ public struct Author: Sendable, Codable, Equatable, Hashable {
   public let animal: MentionTarget.Animal?
   public let product: String?
   public let me: Bool?
+  public private(set) var session: String?
+  public private(set) var role: Role?
+
+  public struct Role: Codable, Hashable, Sendable {
+    public let name: String
+    public let holder: String?
+  }
 
   public init(kind: Kind, id: String? = nil, name: String, handle: String? = nil,
               animal: MentionTarget.Animal? = nil, product: String? = nil, me: Bool? = nil) {
@@ -101,6 +109,43 @@ public struct InboxItem: Sendable, Codable, Equatable, Identifiable {
   public let href: String
   public let createdAt: String
   public let readAt: String?
+  public private(set) var doneAt: String?
+  public private(set) var urgency: String?
+  public private(set) var machineLabel: String?
+  public private(set) var agentKey: String?
+  // GET /inbox/search extends the regular Inbox item on the wire.
+  public private(set) var project: Project?
+  public private(set) var folder: FolderRef?
+  public private(set) var agentState: String?
+  public private(set) var decision: Decision?
+  public private(set) var canWithdraw: Bool?
+  public private(set) var withdrawTarget: Target?
+  public private(set) var snoozed: Bool?
+  public private(set) var snoozedUntil: String?
+
+  public struct Project: Codable, Equatable, Sendable {
+    public let namespace: String
+    public let label: String
+  }
+
+  public struct Target: Codable, Equatable, Sendable {
+    public let threadId: String
+    public let commentId: String
+  }
+
+  public struct Decision: Codable, Equatable, Sendable {
+    public struct Previous: Codable, Equatable, Sendable {
+      public let label: String
+    }
+    public let threadId: String
+    public let commentId: String
+    public let status: String
+    public let question: String
+    public let answer: String?
+    public let decidedByMe: Bool?
+    public let changed: Bool
+    public let was: Previous?
+  }
 
   public init(
     id: String, level: Level, kind: String, artifact: ArtifactRef?, actor: Author?,
@@ -147,6 +192,11 @@ public struct InboxResponse: Sendable, Codable, Equatable {
 
 // MARK: - /api/v1/artifacts (ArtifactSummarySchema, Page)
 
+public struct FolderRef: Codable, Hashable, Sendable {
+  public let id: String
+  public let name: String
+}
+
 public struct ArtifactOwner: Sendable, Codable, Equatable {
   public let id: String
   public let name: String?
@@ -161,7 +211,7 @@ public struct ArtifactSummary: Sendable, Codable, Equatable, Identifiable, Hasha
   public let id: String
   public let title: String
   public let description: String?
-  public let format: String
+  public internal(set) var format: String
   public let visibility: String
   public let owner: ArtifactOwner
   public let currentVersion: Int
@@ -173,6 +223,17 @@ public struct ArtifactSummary: Sendable, Codable, Equatable, Identifiable, Hasha
   public let pinned: Bool?
   /** #1535: open asks addressed to the caller. Absent reads as 0. */
   public let asksForYou: Int?
+  public private(set) var archived: Bool?
+  public private(set) var folder: FolderRef?
+  public private(set) var lastAgent: Publisher?
+
+  public struct Publisher: Codable, Hashable, Sendable {
+    public let name: String
+    public let masked: Bool?
+    public let linked: Bool?
+    public let product: String?
+    public let animal: MentionTarget.Animal?
+  }
 
   public init(
     id: String, title: String, description: String? = nil, format: String, visibility: String = "private",
@@ -313,6 +374,11 @@ public struct CommentAsk: Sendable, Codable, Equatable {
   public let role: String?
   public let answer: AskAnswer?
   public let withdrawn: AskWithdrawn?
+  public private(set) var to: [Author]?
+  public private(set) var decider: Author?
+  public private(set) var closed: Bool?
+  public private(set) var replacedBy: String?
+  public private(set) var signoffState: String?
 
   public init(
     question: String, options: [AskOption], recommended: AskRecommendation? = nil, role: String? = nil,
@@ -326,9 +392,20 @@ public struct CommentAsk: Sendable, Codable, Equatable {
     self.withdrawn = withdrawn
   }
 
-  public var isOpen: Bool { answer == nil && withdrawn == nil }
+  public var isOpen: Bool {
+    answer == nil && withdrawn == nil && closed != true && replacedBy == nil && signoffState != "ready"
+  }
 
-  enum CodingKeys: String, CodingKey { case question, options, recommended, role, answer, withdrawn }
+  /// When another member decides, the server also includes the asker in
+  /// "to" so they can take the decision back. Don't list them as waiting.
+  public var waitingFor: [String] {
+    if let decider, decider.me == false { return [decider.name] }
+    return (to ?? []).filter { $0.me != true }.map(\.name)
+  }
+
+  enum CodingKeys: String, CodingKey {
+    case question, options, recommended, role, answer, withdrawn, to, decider, closed, replacedBy, signoffState
+  }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -338,6 +415,11 @@ public struct CommentAsk: Sendable, Codable, Equatable {
     role = try c.decodeIfPresent(String.self, forKey: .role)
     answer = try c.decodeIfPresent(AskAnswer.self, forKey: .answer)
     withdrawn = try? c.decodeIfPresent(AskWithdrawn.self, forKey: .withdrawn)
+    to = try c.decodeIfPresent([Author].self, forKey: .to)
+    decider = try c.decodeIfPresent(Author.self, forKey: .decider)
+    closed = try c.decodeIfPresent(Bool.self, forKey: .closed)
+    replacedBy = try c.decodeIfPresent(String.self, forKey: .replacedBy)
+    signoffState = try c.decodeIfPresent(String.self, forKey: .signoffState)
   }
 }
 

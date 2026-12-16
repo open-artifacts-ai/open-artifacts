@@ -35,6 +35,7 @@ import {
   BusRunVersionPutSchema,
   BusUpdatesPausedPutSchema,
   type Member,
+  MOBILE_NATIVE_TRIAGE_FLAG,
   R,
 } from "@oa/shared";
 import type { Context } from "hono";
@@ -48,9 +49,10 @@ import {
 import { orgCan } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError, appOrigin, errorJson } from "../http/errors.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, execCtx } from "../http/middleware.js";
 import {
   checkFormCsrf,
   formCsrf,
@@ -1016,9 +1018,17 @@ export function mountBus(app: AppType): void {
   app.get(R.busAgents, async (c) => {
     const user = requireUser(c);
     if (!canConnect(user)) throw notFound();
+    // #4650: request the same retained away sessions as the @ menu.
+    // Existing dashboard clients expect only open sessions on this route.
+    const away = c.req.query("away") === "true";
+    if (away) {
+      if (!interactiveSession(c)) throw notFound();
+      const flags = await runtimeFlags(c.env, user, execCtx(c));
+      if (!flags[MOBILE_NATIVE_TRIAGE_FLAG]) throw notFound();
+    }
     // The caller's own dropped-notice count for today rides along (#1317): one D1 read, no hub call.
     const [view, droppedNotices] = await Promise.all([
-      listBusAgents(c.env, user.id),
+      listBusAgents(c.env, user.id, { away }),
       // Best effort: a D1 failure here never fails the Agents list.
       droppedToday(c.env, user.id).catch((e) => {
         logError("bus_dropped_count_failed", e);
