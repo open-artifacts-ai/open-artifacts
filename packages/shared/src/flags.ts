@@ -36,6 +36,7 @@ import { z } from "zod";
  * `artifacts.esigning`: legal e-signing on artifacts (#4005).
  * `docs.suggesting_and_ask_bar`: Docs Suggesting mode, Comments sidebar
  * suggestion cards, floating bottom bar, Ask Agent, and in-doc @-mentions (#4142).
+ * `inbox.slide_over_tray`: review artifacts over the mounted Inbox on wide screens (#4788).
  * `inbox.search_v2`: GitHub-style inbox query parser and ACL-scoped inbox search/facets API (#4145).
  * `artifacts.inline_edit`: surgical inline text editing on HTML & Markdown
  * artifacts with session-coalesced versioning (#4143).
@@ -99,6 +100,7 @@ export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
 export const DOCS_SUGGESTING_FLAG = "docs.suggesting_and_ask_bar" as const;
 /** Runtime flag key for Inbox search & facets v2 (#4145). */
 export const INBOX_SEARCH_V2_FLAG = "inbox.search_v2" as const;
+export const INBOX_SLIDE_OVER_TRAY_FLAG = "inbox.slide_over_tray" as const;
 /** Runtime flag key for surgical inline editing (#4143). */
 export const INLINE_EDIT_FLAG = "artifacts.inline_edit" as const;
 /** Runtime flag key for Library header & filters simplification v2 (#4163). */
@@ -177,6 +179,7 @@ export const RUNTIME_FLAGS = [
   ESIGNING_FLAG,
   DOCS_SUGGESTING_FLAG,
   INBOX_SEARCH_V2_FLAG,
+  INBOX_SLIDE_OVER_TRAY_FLAG,
   INLINE_EDIT_FLAG,
   LIBRARY_HEADER_V2_FLAG,
   LIBRARY_DND_CONTEXT_MENU_FLAG,
@@ -248,6 +251,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [ESIGNING_FLAG]: false,
   [DOCS_SUGGESTING_FLAG]: true,
   [INBOX_SEARCH_V2_FLAG]: true,
+  [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
   [INLINE_EDIT_FLAG]: false,
   [LIBRARY_HEADER_V2_FLAG]: true,
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: true,
@@ -298,6 +302,7 @@ export const RuntimeFlagsSchema = z.object({
   [ESIGNING_FLAG]: z.boolean(),
   [DOCS_SUGGESTING_FLAG]: z.boolean().default(false),
   [INBOX_SEARCH_V2_FLAG]: z.boolean().default(false),
+  [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
   [INLINE_EDIT_FLAG]: z.boolean().default(false),
   [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
@@ -465,6 +470,7 @@ export const RUNTIME_FLAG_CATALOG: {
       "Propose edits in Docs as suggestions, mention people inline, and ask an agent from a bar at the bottom.",
     stage: "beta",
   },
+  [INBOX_SLIDE_OVER_TRAY_FLAG]: { tier: "internal" },
   [INBOX_SEARCH_V2_FLAG]: {
     tier: "beta",
     title: "Inbox search",

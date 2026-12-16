@@ -1,7 +1,13 @@
 import { ASK_RETRACT_MS, type CommentAsk, isImmediateAsk } from "@oa/shared";
 import { useRouter } from "@tanstack/react-router";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { useAnswerAsk } from "../../api/comments";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { PendingAnswer, type useAnswerAsk } from "../../api/comments";
 import { useFlag } from "../../api/useFlag";
 import { isSendingAsk, myPickOf } from "./askState";
 import "./askUndo.css";
@@ -20,6 +26,7 @@ export function useAskUndo(
   editing = false,
 ) {
   const enabled = useFlag("asks.undo_send");
+  const stage = useContext(PendingAnswer);
   const router = useRouter({ warn: false });
   const [draft, setDraft] = useState<{ id: string; seconds: number }>();
   const finish = useRef<((send: boolean) => void) | undefined>(undefined);
@@ -85,6 +92,7 @@ export function useAskUndo(
     flushPending?.();
     if (!enabled || immediate) return commit();
     answer.reset();
+    const cancel = stage?.(comment);
     const deadline = Date.now() + GRACE_MS;
     let timer: number;
     const complete = (send: boolean) => {
@@ -94,7 +102,10 @@ export function useAskUndo(
       flushPending = undefined;
       setDraft(undefined);
       if (send || Date.now() >= deadline) commit();
-      else restore();
+      else {
+        cancel?.("undo");
+        restore();
+      }
     };
     finish.current = complete;
     flushPending = () => complete(true);

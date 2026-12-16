@@ -74,6 +74,7 @@ import {
 import {
   keepPreviousData,
   type QueryClient,
+  queryOptions,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -211,12 +212,13 @@ export const useArtifacts = (q: ListQueryInput) =>
     queryFn: ({ signal }) =>
       api.get(withQuery(R.artifacts, q), ArtifactPage, signal),
   });
-export const useArtifact = (id: string) =>
-  useQuery({
+export const artifactQuery = (id: string) =>
+  queryOptions({
     queryKey: qk.artifact(id),
     queryFn: ({ signal }) =>
       api.get(R.artifact(id), ArtifactSummarySchema, signal),
   });
+export const useArtifact = (id: string) => useQuery(artifactQuery(id));
 export const useVersions = (id: string, opts?: { enabled?: boolean }) =>
   useQuery({
     enabled: opts?.enabled ?? true,

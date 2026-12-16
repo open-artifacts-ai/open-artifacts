@@ -124,6 +124,11 @@ import {
   versionNote as docVersionNote,
   type VersionEvent,
 } from "./doc/useDocRoom";
+import {
+  type EmbeddedViewer,
+  TrayCanvas,
+  TrayPlaceholder,
+} from "./EmbeddedViewer";
 import { EsigningChrome } from "./esigning/EsigningChrome";
 import { FrameLoader, LOAD_TIMEOUT_MS, LOADER_DELAY_MS } from "./FrameLoader";
 import { FsTip, FullScreenEscape } from "./FullScreenEscape";
@@ -311,6 +316,7 @@ export function ErrorPanel({ onRetry }: { onRetry?: () => void }) {
 }
 
 function Viewer({
+  embedded,
   artifact,
   version,
   explicitVersion,
@@ -364,6 +370,10 @@ function Viewer({
   /** This layer is the one on screen (not a preloaded version behind it). */
   shown?: boolean;
   chromeless: boolean;
+  embedded?: EmbeddedViewer & {
+    panel: PanelTab | null;
+    setPanel: (tab: PanelTab | null) => void;
+  };
   designCameras: ReturnType<typeof useDesignCameras>;
   designCommitState: ReturnType<typeof useDesignCommitState>;
   designState: [DesignEditorState, Dispatch<SetStateAction<DesignEditorState>>];
@@ -416,20 +426,31 @@ function Viewer({
   const [el, setEl] = useState<HTMLIFrameElement | null>(null);
   const navigate = useNavigate();
   artifactNav.go = (p) => void navigate({ to: p as string });
-  const search = useSearch({ strict: false }) as {
+  const routeSearch = useSearch({ strict: false }) as {
     panel?: string;
     tab?: string;
     thread?: unknown;
     copied?: unknown;
     embed?: unknown;
   };
+  // In the tray, tab belongs to Inbox. Panel changes must neither mutate the
+  // underlying filter nor consume the thread/comment permalink on reload.
+  const search = embedded
+    ? {
+        ...routeSearch,
+        panel: embedded.panel ? "open" : "closed",
+        tab: embedded.panel ?? undefined,
+        copied: undefined,
+      }
+    : routeSearch;
   // Presentation only. Never change framed embed detection, identity or access.
   const nativeComments = useFlag("mobile.native_comments");
   const iosReader = chromeless && nativeComments && search.embed === "ios";
   const requestedTab: PanelTab = isPanelTab(search.tab)
     ? search.tab
     : "versions";
-  const setPanel = (open: boolean, t: PanelTab = tab) =>
+  const setPanel = (open: boolean, t: PanelTab = tab) => {
+    if (embedded) return embedded.setPanel(open ? t : null);
     void navigate({
       to: ".",
       replace: true,
@@ -439,6 +460,7 @@ function Viewer({
         tab: t,
       })) as never,
     });
+  };
   const bridge = useRef<Bridge | null>(null);
   const shortcuts = usePaletteEnabled();
   const shortcutsRef = useRef(shortcuts);
@@ -476,9 +498,9 @@ function Viewer({
       ? artifact.format
       : undefined);
   const attachmentsEnabled = useFlag("artifacts.attachments");
-  const topNavV2 = useFlag("viewer.top_nav_v2");
+  const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
   // #4514: a rotation must not leave the document scrolled, with the top bar above the screen.
-  useEffect(() => pinOuterScroll(), []);
+  useEffect(() => (embedded ? undefined : pinOuterScroll()), [embedded]);
   const designEnabled = useFlag("design.enabled");
   const htmlArtboardsOn = useFlag(DESIGN_HTML_ARTBOARDS_FLAG);
   const [pickedDesignMode, setPickedDesignMode] =
@@ -2464,6 +2486,7 @@ function Viewer({
       pendingThreadLink.current = t.id;
       cmt.reveal(t.id);
     }
+    if (embedded) return;
     if (
       typeof window !== "undefined" &&
       window.location.hash.startsWith("#thread-")
@@ -2481,7 +2504,16 @@ function Viewer({
       search: (({ thread: _, ...p }: Record<string, unknown>) =>
         viaPanel ? { ...p, panel: "open", tab: "comments" } : p) as never,
     });
-  }, [wantThread, shown, cmt, navigate, surface, panelOpen, routerHash]);
+  }, [
+    wantThread,
+    shown,
+    cmt,
+    navigate,
+    surface,
+    panelOpen,
+    routerHash,
+    embedded,
+  ]);
   const listActive = listShown && serverDisplayedThreads.length > 0;
   const listActiveRef = useRef(listActive);
   listActiveRef.current = listActive;
@@ -2590,20 +2622,31 @@ function Viewer({
   ]);
   if ((content.notFound || signedOut) && isEmbed())
     return <NotPublic id={artifact.id} />;
-  if (content.notFound && !isDoc) return <NotFound />;
+  if (content.notFound && !isDoc)
+    return embedded ? (
+      <TrayPlaceholder
+        embedded={embedded}
+        retry={() => void content.refresh()}
+      />
+    ) : (
+      <NotFound />
+    );
   if (signedOut) return null;
-  const loader = (
-    <FrameLoader
-      show={!ready && waitedKey === frame.key && !slow && !renav}
-      timedOut={timedOut}
-      embed={isEmbed()}
-      onRetry={() => {
-        // A frame that never loaded never cleared the reload guard.
-        reloading.current = false;
-        reload();
-      }}
-    />
-  );
+  const loader =
+    embedded && !ready && !timedOut && !slow && !renav ? (
+      <TrayCanvas />
+    ) : (
+      <FrameLoader
+        show={!ready && waitedKey === frame.key && !slow && !renav}
+        timedOut={timedOut}
+        embed={isEmbed()}
+        onRetry={() => {
+          // A frame that never loaded never cleared the reload guard.
+          reloading.current = false;
+          reload();
+        }}
+      />
+    );
   const textFormat = fmt !== "pdf" && fmt !== "image" && !slides;
   const totalCommentsOpen =
     isDoc && showDocSuggestions
@@ -2785,6 +2828,7 @@ function Viewer({
                     />
                   )}
                   <TopNavV2
+                    embedded={embedded}
                     docSync={docSync}
                     onPrint={print}
                     meId={meId ?? null}
@@ -3239,9 +3283,20 @@ function Viewer({
                 />
               </div>
             ) : !isDoc && design && snapshot.isPending ? (
-              <div className="oa-vmain" aria-busy="true" />
+              <div className="oa-vmain" aria-busy="true">
+                {embedded && <TrayCanvas />}
+              </div>
             ) : !isDoc && !url && (content.current || content.error) ? (
-              <ErrorPanel onRetry={() => void content.refresh()} />
+              embedded ? (
+                <div className="oa-vmain">
+                  <TrayCanvas
+                    title={artifact.title}
+                    retry={() => void content.refresh()}
+                  />
+                </div>
+              ) : (
+                <ErrorPanel onRetry={() => void content.refresh()} />
+              )
             ) : null}
             {!isDoc &&
               !native &&
@@ -3702,13 +3757,14 @@ function Viewer({
                 )}
               </div>
             )}
-            {((effectiveCommentsOn &&
-              surface === "column" &&
-              columnShown &&
-              !panelOpen) ||
-              (panelOpen && (authed || commentsTab) && !chromeless)) && (
-              <CommentsResizer flat={topNavV2} />
-            )}
+            {!embedded &&
+              ((effectiveCommentsOn &&
+                surface === "column" &&
+                columnShown &&
+                !panelOpen) ||
+                (panelOpen && (authed || commentsTab) && !chromeless)) && (
+                <CommentsResizer flat={topNavV2} />
+              )}
             {effectiveCommentsOn &&
               surface === "column" &&
               columnShown &&
@@ -3803,7 +3859,13 @@ function Viewer({
 
 /** The artifact viewer; `chromeless` is the full-screen view (#290): the frame
     and bridge only, with the same access and loading states. */
-export function Shell(props: { id: string; v?: number; chromeless?: boolean }) {
+type ShellProps = {
+  id: string;
+  v?: number;
+  chromeless?: boolean;
+  embedded?: EmbeddedViewer;
+};
+export function Shell(props: ShellProps) {
   // A new id starts over: its own events socket and live state.
   return <ArtifactShell key={props.id} {...props} />;
 }
@@ -3811,18 +3873,10 @@ export function Shell(props: { id: string; v?: number; chromeless?: boolean }) {
 /** A menu or dialog is open, or a comment/inline edit is in progress (the side panel doesn't count: it sits beside the frame). */
 const chromeOpen = () =>
   document.querySelector(
-    '[role="menu"],[role="dialog"],[role="alertdialog"],[data-oa-composing],[data-oa-inline-editing]',
+    '[role="menu"],[role="dialog"]:not([data-inbox-tray]),[role="alertdialog"],[data-oa-composing],[data-oa-inline-editing]',
   ) !== null;
 
-function ArtifactShell({
-  id,
-  v,
-  chromeless = false,
-}: {
-  id: string;
-  v?: number;
-  chromeless?: boolean;
-}) {
+function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   const q = useArtifact(id);
   // The comments column's open/closed choice outlives a version swap (each
   // version's Viewer is its own keyed layer).
@@ -3833,6 +3887,7 @@ function ArtifactShell({
   const designSelection = useState<DesignSelection>({});
   // Keep the selected tab and active thread across version swaps.
   const viewState = useState<PanelView>("comments");
+  const [panel, setPanel] = useState<PanelTab | null>("comments");
   const activeState = useState<string | null>(null);
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
@@ -3867,7 +3922,7 @@ function ArtifactShell({
     },
     [],
   );
-  const topNavV2 = useFlag("viewer.top_nav_v2");
+  const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
   const live = useLiveVersions({
     id,
     data,
@@ -3948,6 +4003,14 @@ function ArtifactShell({
   if (isEmbed() && !lost && (toLogin || status === 404 || status === 403))
     return <NotPublic id={id} />;
   if (toLogin) return null;
+  if (embedded && (!data || me.status === "loading")) {
+    return (
+      <TrayPlaceholder
+        embedded={embedded}
+        retry={q.isError ? () => void q.refetch() : undefined}
+      />
+    );
+  }
   if (status === 404 && authed && !lost) return <NotFound />;
   if (q.error && !data) return <ErrorPanel onRetry={() => void q.refetch()} />;
   if (!chromeless && me.status === "loading") return <CheckingSession />;
@@ -4010,6 +4073,7 @@ function ArtifactShell({
             aria-hidden={shown ? undefined : true}
           >
             <Viewer
+              embedded={embedded && { ...embedded, panel, setPanel }}
               artifact={data}
               version={n}
               explicitVersion={v !== undefined}
