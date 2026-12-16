@@ -479,7 +479,7 @@ export const artifacts = sqliteTable(
     ),
     // #3827 traverses live and trashed pages together in id order.
     index("artifacts_folder_range")
-      .on(t.folderId, t.spaceId, t.id)
+      .on(t.spaceId, t.folderId, t.id)
       .where(sql`${t.folderId} is not null`),
     // #1499: a folder's live pages, and the rows a folder trash took.
     index("artifacts_folder_live")
