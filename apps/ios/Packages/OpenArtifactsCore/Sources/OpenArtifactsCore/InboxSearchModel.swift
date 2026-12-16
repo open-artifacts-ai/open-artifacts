@@ -88,6 +88,7 @@ public final class InboxSearchModel {
   private var rows = [InboxItem]()
   private var total: Int
   private var revision = 0
+  private var refreshing = false
   private var loadingPage = false
   private var pending = [String: Int]()
 
@@ -125,6 +126,9 @@ public final class InboxSearchModel {
     let selection = filters
     revision += 1
     let token = revision
+    refreshing = true
+    defer { if token == revision { refreshing = false } }
+    error = nil
     loadingPage = false
     revealedID = nil
     nextPage = nil
@@ -205,8 +209,8 @@ public final class InboxSearchModel {
     do {
       return try await client.ownAsk(item)
     } catch APIError.serverError(409) {
-      self.error = "This ask has changed. Its current status is in the conversation."
       await load()
+      self.error = "This ask has changed. Its current status is in the conversation."
       return nil
     } catch {
       self.error = "Couldn’t check this ask. " + InboxModel.message(for: error)
@@ -242,14 +246,14 @@ public final class InboxSearchModel {
       case .done:
         notice = "Marked done"
       }
-      // A filter change triggers a new task in the view. Refresh the
-      // current page too when a write changes its pagination offsets.
-      if filters == selection, nextPage != nil { await load() }
+      // Rebase pagination and discard any pre-write response still in
+      // flight. A filter change already triggers a new task in the view.
+      if filters == selection, refreshing || nextPage != nil { await load() }
     } catch {
       pending[item.id] = nil
+      if case APIError.serverError(409) = error { await load() }
       self.error = "Couldn’t \(action.name == "unsnooze" ? "wake" : action.name == "done" ? "mark done" : action.name). "
         + InboxModel.message(for: error)
-      if case APIError.serverError(409) = error { await load() }
     }
   }
 

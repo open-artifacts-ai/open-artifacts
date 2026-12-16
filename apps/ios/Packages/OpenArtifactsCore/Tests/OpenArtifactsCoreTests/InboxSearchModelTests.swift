@@ -81,6 +81,26 @@ struct InboxSearchModelTests {
     #expect(model.error != nil && model.badge == 2)
   }
 
+  @Test func refreshStartedBeforeDoneCannotResurrectTheUpdate() async throws {
+    let held = HeldResponse(requestNumber: 2) { $0.httpMethod == "GET" }
+    let model = InboxSearchModel(client: try await held.client(), account: "test")
+    model.filters.search("type:reply")
+    let stale = F.page([F.item("r", kind: "reply")])
+    held.base.enqueue(.init(json: stale))
+    held.base.enqueue(.init(json: stale))
+    held.base.enqueue(.init(json: ["ok": true, "updated": 1, "skipped": 0, "action": "done"]))
+    held.base.enqueue(.init(json: F.page([])))
+    await model.load()
+    let reply = try #require(model.sections.first?.items.first)
+    let refresh = Task { await model.load() }
+    await held.waitForRequest()
+    await model.perform(.done, on: reply)
+    held.resume()
+    await refresh.value
+    #expect(model.sections.isEmpty && model.notice == "Marked done")
+    #expect(held.base.requests.map(\.method) == ["GET", "GET", "POST", "GET"])
+  }
+
   @Test func snoozeThenWake() async throws {
     let model = InboxSearchModel(client: try await StudioAPITests().client(transport), account: "test")
     transport.enqueue(.init(json: F.page([F.item()])))

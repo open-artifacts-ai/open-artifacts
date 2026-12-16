@@ -67,10 +67,14 @@ extension MockHTTPTransport.RecordedRequest {
 final class HeldResponse: HTTPTransport, Sendable {
   let base = MockHTTPTransport()
   private let shouldHold: @Sendable (URLRequest) -> Bool
+  private let requestNumber: Int?
   private let arrived = AsyncStream<Void>.makeStream()
   private let release = AsyncStream<Void>.makeStream()
 
-  init(when shouldHold: @escaping @Sendable (URLRequest) -> Bool) { self.shouldHold = shouldHold }
+  init(requestNumber: Int? = nil, when shouldHold: @escaping @Sendable (URLRequest) -> Bool) {
+    self.requestNumber = requestNumber
+    self.shouldHold = shouldHold
+  }
 
   func client() async throws -> APIClient {
     let store = InMemoryCredentialStore()
@@ -85,7 +89,7 @@ final class HeldResponse: HTTPTransport, Sendable {
 
   func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     let response = try await base.send(request)
-    if shouldHold(request) {
+    if shouldHold(request), requestNumber == nil || requestNumber == base.requests.count {
       arrived.continuation.yield()
       for await _ in release.stream { break }
     }
