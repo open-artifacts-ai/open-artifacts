@@ -1,0 +1,21 @@
+diff --git a/dist/oauth-provider.d.ts b/dist/oauth-provider.d.ts
+index 26fea07ff2cba75cf4c1d93e57f0cec518a4a680..0a7deaa421a797bdb4d1df7dcc7b478b20d8b656 100644
+--- a/dist/oauth-provider.d.ts
++++ b/dist/oauth-provider.d.ts
+@@ -1001,6 +1001,8 @@ interface OAuthProviderOptions<Env = Cloudflare.Env> {
+    * For example: 3600 = 1 hour, 2592000 = 30 days
+    */
+   refreshTokenTTL?: number;
++  /** Issuer-defined successor secret, after all refresh checks. Must be stable per token. */
++  refreshTokenSuccessor?: (env: Env, refreshToken: string) => Promise<string>;
+   /**
+    * Idle lifetime for refresh tokens in seconds. When set, every successful refresh
+    * moves the grant's expiry to this many seconds after the refresh, so a grant lives
+diff --git a/dist/oauth-provider.js b/dist/oauth-provider.js
+index c12a1c7aee8320c923c86f7fd9c69d7046b1c92d..452cf9fced605eb2abf24bb11ae4f464a0cd676d 100644
+--- a/dist/oauth-provider.js
++++ b/dist/oauth-provider.js
+@@ -3789 +3789,2 @@ var OAuthProviderImpl = class {
+-		const newRefreshToken = `${userId}:${grantId}:${generateRandomString(TOKEN_LENGTH)}`;
++		const successor = this.options.refreshTokenSuccessor;
++		const newRefreshToken = `${userId}:${grantId}:${successor ? await successor(env, refreshToken) : generateRandomString(TOKEN_LENGTH)}`;

@@ -4,6 +4,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -11,11 +12,12 @@ import {
   readFileSync,
   renameSync,
   unlinkSync,
-  writeSync,
+  writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { isMachineToken } from "@oa/bus-ipc";
 import {
   MemoryAuthRequiredError,
@@ -373,16 +375,19 @@ export function writeSafeMemoryCredential(
     0o600,
   );
   try {
-    writeSync(fd, `${JSON.stringify(payload, null, 2)}\n`);
+    try {
+      writeFileSync(fd, `${JSON.stringify(payload, null, 2)}\n`);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, target);
   } catch (e) {
     try {
       unlinkSync(tmp);
     } catch {}
     throw e;
-  } finally {
-    closeSync(fd);
   }
-  renameSync(tmp, target);
   return target;
 }
 
@@ -586,33 +591,61 @@ export async function exchangeMemoryOAuthCode(args: {
   return record;
 }
 
-/**
- * Refreshes a `/memory/mcp` OAuth 2.1 access token using the stored
- * `refresh_token` and RFC 8707 `resource=<origin>/memory/mcp`. Runs inside
- * `SingleFlightTokenStore`'s cross-process lock so concurrent proxy sessions
- * share one refresh and never invalidate each other's rotated refresh tokens.
- */
-export async function refreshMemoryOAuthToken(args: {
+type RefreshArgs = {
   home: string;
   origin: string;
   failedToken: string | undefined;
   desktop?: boolean;
   fetch?: typeof fetch;
   now?: () => number;
-}): Promise<string | undefined> {
+};
+
+/** Direct callers share the proxy's lock and never use ambient credentials. */
+export function refreshMemoryOAuthToken(
+  args: RefreshArgs,
+): Promise<string | undefined> {
+  const { home, origin, desktop, fetch, now } = args;
+  return createMemoryTokenStore({
+    home,
+    origin,
+    desktop,
+    fetch,
+    now,
+    env: {},
+  }).refresh(args.failedToken);
+}
+
+// Do not send a transient failure down the interactive sign-in path.
+const needsConsent = Symbol("needsConsent");
+// Undefined tells the MCP proxy to report revocation. A failed refresh
+// must instead leave the credential in place for the next request.
+const refreshUnavailable = () =>
+  new Error(
+    "Memory OAuth refresh is temporarily unavailable. Retry the request.",
+  );
+
+/** Called under the per-origin lock. Only missing or rejected grants need consent. */
+async function refreshLocked(
+  args: RefreshArgs,
+): Promise<string | typeof needsConsent | undefined> {
   const fetchFn = args.fetch ?? fetch;
   const now = args.now ?? Date.now;
   const canonicalOrigin = memoryMcpUrl(args.origin).origin;
   const expectedResource = memoryMcpUrl(canonicalOrigin).href;
   if (args.desktop && !isPrivateDir(args.home)) return undefined;
-  const current = readSafeMemoryCredential(args.home, canonicalOrigin);
-  if (!current || (args.desktop && !isDesktopMemoryGrant(current)))
-    return undefined;
+  const read = () => {
+    const record = readSafeMemoryCredential(args.home, canonicalOrigin);
+    return record && (!args.desktop || isDesktopMemoryGrant(record))
+      ? record
+      : undefined;
+  };
+  const current = read();
+  if (!current) return needsConsent;
   if (current.access_token !== args.failedToken) {
     return current.access_token;
   }
   if (!current.refresh_token || !current.client_id) {
-    return undefined;
+    return needsConsent;
   }
   let tokenEndpoint = current.token_endpoint;
   if (!tokenEndpoint) {
@@ -621,7 +654,7 @@ export async function refreshMemoryOAuthToken(args: {
     );
     tokenEndpoint = meta?.tokenEndpoint;
   }
-  if (!tokenEndpoint) return undefined;
+  if (!tokenEndpoint) throw refreshUnavailable();
   const tokenUrl = assertSafeEndpointUrl(tokenEndpoint, "token_endpoint");
   const body = new URLSearchParams({
     grant_type: "refresh_token",
@@ -630,44 +663,55 @@ export async function refreshMemoryOAuthToken(args: {
     resource: expectedResource,
   });
   if (current.client_secret) body.set("client_secret", current.client_secret);
-  const res = await fetchFn(tokenUrl, {
-    method: "POST",
-    headers: {
-      "content-type": "application/x-www-form-urlencoded",
-      accept: "application/json",
-    },
-    body: body.toString(),
-    redirect: "manual",
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) {
-    // Only a definitive rejection can send the next explicit Retry through
-    // consent. A transient failure leaves the grant and refresh token intact.
-    // The store holds the cross-process lock through this operation.
-    if (args.desktop && (res.status === 400 || res.status === 401)) {
-      const error = (
-        (await res.json().catch(() => null)) as { error?: unknown } | null
-      )?.error;
-      if (
-        (error === "invalid_grant" || error === "invalid_client") &&
-        readSafeMemoryCredential(args.home, canonicalOrigin)?.refresh_token ===
-          current.refresh_token
-      )
-        unlinkSync(memoryCredentialPath(args.home, canonicalOrigin));
-    }
-    return undefined;
+  let res: Response;
+  try {
+    res = await fetchFn(tokenUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        accept: "application/json",
+      },
+      body: body.toString(),
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (e) {
+    const latest = read();
+    if (!isDeepStrictEqual(latest, current)) return latest?.access_token;
+    throw e;
   }
-  const data = (await res.json()) as {
+  const data = (await res.json().catch(() => null)) as {
+    error?: unknown;
     access_token?: unknown;
     refresh_token?: unknown;
     expires_in?: unknown;
-  };
+  } | null;
+  // A sign-out, new sign-in, or another version of the proxy may have
+  // replaced the file during the network request. Never write over it.
+  const latest = read();
+  if (!isDeepStrictEqual(latest, current)) return latest?.access_token;
+  if (!res.ok) {
+    if (
+      (res.status === 400 || res.status === 401) &&
+      (data?.error === "invalid_grant" || data?.error === "invalid_client")
+    ) {
+      if (args.desktop)
+        unlinkSync(memoryCredentialPath(args.home, canonicalOrigin));
+      return needsConsent;
+    }
+    throw refreshUnavailable();
+  }
   if (
+    !data ||
     typeof data.access_token !== "string" ||
-    !data.access_token.trim() ||
-    isAnyMachineToken(data.access_token)
+    !SAFE_BEARER_TOKEN.test(data.access_token) ||
+    isAnyMachineToken(data.access_token) ||
+    (data.refresh_token !== undefined &&
+      (typeof data.refresh_token !== "string" ||
+        !SAFE_BEARER_TOKEN.test(data.refresh_token) ||
+        isAnyMachineToken(data.refresh_token)))
   ) {
-    return undefined;
+    throw refreshUnavailable();
   }
   const updated: MemoryCredentialRecord = {
     ...current,
@@ -687,7 +731,7 @@ export async function refreshMemoryOAuthToken(args: {
     (!isDesktopMemoryGrant(updated, current.access_token.split(":")[0]) ||
       updated.access_token.split(":")[1] !== current.access_token.split(":")[1])
   )
-    return undefined;
+    throw refreshUnavailable();
   writeSafeMemoryCredential(args.home, updated);
   return updated.access_token;
 }
@@ -1049,7 +1093,7 @@ export function createMemoryTokenStore(
   return new SingleFlightTokenStore({
     getToken: readToken,
     refreshToken: async (failedToken) => {
-      const refreshed = await refreshMemoryOAuthToken({
+      const refreshed = await refreshLocked({
         home: opts.home,
         origin: canonicalOrigin,
         failedToken,
@@ -1057,7 +1101,7 @@ export function createMemoryTokenStore(
         fetch: opts.fetch,
         now: opts.now,
       });
-      if (refreshed) return refreshed;
+      if (refreshed !== needsConsent) return refreshed;
       if (opts.desktop || !opts.interactiveAuth) return undefined;
       // Another process may have completed interactive auth while we waited
       // on the cross-process lock: re-read before opening a browser.
