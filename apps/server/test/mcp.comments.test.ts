@@ -898,14 +898,16 @@ describe("add_comment with an ask (#1535)", () => {
     expect((await find()).entries).toEqual(all);
     await runtimeStub(E, id).backfillWords(0);
     expect((await find()).entries).toEqual(all);
-    const removed = await api(
+    // A member deleting their own agent's card must not erase the decision
+    // or its searchable own-words answer (#3744, #3766).
+    const refused = await api(
       app,
       R.comment(id, first.threadId, first.commentId),
       owner.cookie,
       { method: "DELETE" },
     );
-    expect(removed.ok).toBe(true);
-    expect((await find({ q: "saffron" })).entries).toEqual([]);
+    expect(refused.status).toBe(409);
+    expect((await find()).entries).toEqual(all);
   });
 
   it("lists an own-words answer once in listing and search while keeping plain typed comments (#3882)", async () => {

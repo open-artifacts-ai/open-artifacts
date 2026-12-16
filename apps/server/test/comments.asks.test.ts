@@ -640,6 +640,135 @@ describe("asks", () => {
     expect(left).toEqual({ asks: 0, targets: 0 });
   });
 
+  it("removes an unpicked root card and its index without dropping replies (#3744)", async () => {
+    const { id } = await setup();
+    const t = await ask(id, [viewer.userId]);
+    const cid = t.comments[0].id;
+    expect((await reply(id, t.id, editor, {})).status).toBe(201);
+    const remove = await api(app, R.comment(id, t.id, cid), owner.cookie, {
+      method: "DELETE",
+    });
+    expect(remove.status).toBe(204);
+    expect(
+      await E.DB.prepare(
+        "select 1 from artifact_asks where artifact_id=? and comment_id=?",
+      )
+        .bind(id, cid)
+        .first(),
+    ).toBeNull();
+    const saved = await runtimeStub(E, id).commentsGet(t.id);
+    expect(saved.comments[0]?.ask).toBeUndefined();
+    expect(saved.comments[0]?.body).toBe("Comment deleted");
+    expect(saved.comments[1]?.body).toBe("again");
+  });
+
+  it("strips the root's mentions but keeps an answered reply, its index and its delivery history (#3744)", async () => {
+    const { id, claude, codex } = await setup();
+    const t = (await (
+      await post(id, owner, {
+        body: "private original",
+        mentions: [{ key: claude }],
+        people: [viewer.userId],
+      })
+    ).json()) as Thread;
+    const root = t.comments[0];
+    expect(root.mentions?.[0]?.key).toBe(claude);
+    expect(root.people?.[0]?.id).toBe(viewer.userId);
+    const card = await addReply(
+      E,
+      id,
+      t.id,
+      who(editor),
+      view(editor),
+      "choose",
+      {
+        mentions: [{ key: codex }],
+        ask: {
+          question: "Which layout?",
+          options: OPTS,
+          to: [{ key: owner.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    expect((await answer(id, t.id, card.id, editor, "compact")).status).toBe(
+      200,
+    );
+    const read = async () =>
+      (
+        (await (
+          await api(app, R.comments(id), owner.cookie)
+        ).json()) as CommentList
+      ).threads[0];
+    const before = await read();
+    expect(before.comments[1]?.ask?.answer?.optionId).toBe("compact");
+    expect(before.comments[1]?.mentions?.[0]?.key).toBe(codex);
+    const direct = await api(app, R.comment(id, t.id, card.id), editor.cookie, {
+      method: "DELETE",
+    });
+    expect(direct.status).toBe(409);
+    expect((await errOf(direct)).code).toBe("already_answered");
+    bus.clear();
+    expect(
+      (
+        await api(app, R.comment(id, t.id, root.id), owner.cookie, {
+          method: "DELETE",
+        })
+      ).status,
+    ).toBe(204);
+    expect(bus.sent).toEqual([]);
+    // Check D1 before GET can heal an incorrectly removed index row.
+    const indexed = await E.DB.prepare(
+      "select answered from artifact_asks where artifact_id=? and comment_id=?",
+    )
+      .bind(id, card.id)
+      .first();
+    expect(indexed).toEqual({ answered: 1 });
+    const after = await read();
+    expect(after.comments[0]).toMatchObject({
+      id: root.id,
+      body: "Comment deleted",
+    });
+    expect(after.comments[0]?.mentions).toBeUndefined();
+    expect(after.comments[0]?.people).toBeUndefined();
+    expect(after.comments[1]).toEqual(before.comments[1]);
+    expect(after.agents).toEqual(before.agents);
+    expect(JSON.stringify(after)).not.toContain("private original");
+  });
+
+  it("refuses self-deletion after a vote or decision, with and without replies (#3766)", async () => {
+    const { id } = await setup();
+    const t = await ask(id, [viewer.userId]);
+    const cid = t.comments[0].id;
+    const refuse = async () => {
+      const res = await api(app, R.comment(id, t.id, cid), owner.cookie, {
+        method: "DELETE",
+      });
+      expect(res.status).toBe(409);
+      expect((await errOf(res)).code).toBe("already_answered");
+    };
+    expect((await answer(id, t.id, cid, viewer, "compact")).status).toBe(200);
+    await refuse();
+    expect((await answer(id, t.id, cid, owner, "wide")).status).toBe(200);
+    await refuse();
+    expect((await reply(id, t.id, editor, {})).status).toBe(201);
+    const stored = () => runtimeStub(E, id).commentsGet(t.id);
+    const before = await stored();
+    expect(before.comments[0]?.ask?.history).toHaveLength(2);
+    const list = (await (
+      await api(app, R.comments(id), owner.cookie)
+    ).json()) as CommentList;
+    expect(list.threads[0]?.comments[0]?.can.delete).toBe(false);
+    await refuse();
+    expect(await stored()).toEqual(before);
+    const decision = await E.DB.prepare(
+      "select option_id from user_words where artifact_id=? and comment_id=? and kind='decision'",
+    )
+      .bind(id, cid)
+      .first();
+    expect(decision).toEqual({ option_id: "wide" });
+  });
+
   it("a reply may carry an ask and a mention through the service", async () => {
     const s = await setup();
     const t = (await (await post(s.id, owner, {})).json()) as Thread;
@@ -1334,6 +1463,11 @@ describe("deciders (#2381)", () => {
     expect(before?.picks).toMatchObject([
       { optionId: "wide", by: { id: viewer.userId } },
     ]);
+    const remove = await api(app, R.comment(s.id, t.id, cid), owner.cookie, {
+      method: "DELETE",
+    });
+    expect(remove.status).toBe(409);
+    expect((await errOf(remove)).code).toBe("already_answered");
     await answer(s.id, t.id, cid, owner, "compact");
     const after = await listAsk(s.id, owner, cid);
     expect(after?.answer).toMatchObject({ optionId: "compact" });
@@ -1590,6 +1724,24 @@ describe("Decisions data (#2381 S2, #2323)", () => {
     await expect(
       ask(s.id, [viewer.userId], { replaces: cidOf(old) }),
     ).rejects.toMatchObject({ code: "already_replaced" });
+  });
+
+  it("self-deletion cannot break a replacement link or reopen the old card (#3744)", async () => {
+    const { id } = await setup();
+    const old = await ask(id, [viewer.userId]);
+    const fresh = await ask(id, [viewer.userId], { replaces: cidOf(old) });
+    expect((await reply(id, fresh.id, editor, {})).status).toBe(201);
+    for (const t of [fresh, old]) {
+      const res = await api(app, R.comment(id, t.id, cidOf(t)), owner.cookie, {
+        method: "DELETE",
+      });
+      expect(res.status).toBe(409);
+      expect((await errOf(res)).code).toBe("already_replaced");
+    }
+    expect((await listAsk(id, owner, cidOf(old)))?.replacedBy).toBe(
+      cidOf(fresh),
+    );
+    expect((await listAsk(id, owner, cidOf(fresh)))?.replaces).toBe(cidOf(old));
   });
 
   it("a replaced ask takes no more picks (409 replaced) and never reads as a yes", async () => {
@@ -2492,6 +2644,32 @@ describe("ask_answered notice (#1535)", () => {
       .bind(asker.userId, s.id)
       .first<{ n: number }>();
     expect(n?.n).toBe(1);
+  });
+
+  it("keeps an answered card when its author is now a shared guest (#3766)", async () => {
+    const { id } = await setup();
+    const asker = await mk("a-former-editor");
+    const share = (role: string) =>
+      api(app, R.shares(id), owner.cookie, {
+        method: "PUT",
+        body: { email: asker.email, role },
+      });
+    expect((await share("editor")).status).toBe(200);
+    const { t, cid } = await askFrom(asker, id);
+    expect((await answer(id, t.id, cid, asker, "wide")).status).toBe(200);
+    expect((await reply(id, t.id, owner, {})).status).toBe(201);
+    expect((await share("commenter")).status).toBe(200);
+    await E.DB.prepare("update users set role = 'guest' where id = ?")
+      .bind(asker.userId)
+      .run();
+    const res = await api(app, R.comment(id, t.id, cid), asker.cookie, {
+      method: "DELETE",
+    });
+    expect(res.status).toBe(409);
+    expect((await errOf(res)).code).toBe("already_answered");
+    const saved = await runtimeStub(E, id).commentsGet(t.id);
+    expect(saved.comments[0]?.ask?.answer?.optionId).toBe("wide");
+    expect(saved.comments[1]?.body).toBe("again");
   });
 
   it("an ask on a reply and an ask by an agent-attributed member both reach the member's followers", async () => {
@@ -3496,6 +3674,24 @@ describe("answerDelivery: the decision notice reached the asking agent (#3797)",
       expect(notice?.notBefore).toBeUndefined();
       expect(notice?.to.name).toBe("Claude");
       expect((await answer(s.id, t.id, cid, owner, "wide")).status).toBe(200);
+    });
+
+    it("keeps the pick history when the only decision was retracted (#3766)", async () => {
+      const { id } = await setup();
+      const t = await ask(id, [owner.userId]);
+      const cid = t.comments[0].id;
+      expect((await answer(id, t.id, cid, owner, "wide")).status).toBe(200);
+      expect((await unsend(id, t)).status).toBe(200);
+      const res = await api(app, R.comment(id, t.id, cid), owner.cookie, {
+        method: "DELETE",
+      });
+      expect(res.status).toBe(409);
+      expect((await errOf(res)).code).toBe("already_answered");
+      const saved = await runtimeStub(E, id).commentsGet(t.id);
+      expect(saved.comments[0]?.ask?.history).toMatchObject([
+        { optionId: "wide" },
+        { retracted: true },
+      ]);
     });
 
     it("removes just my weigh-in across reconciliation and lets me vote again", async () => {

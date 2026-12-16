@@ -35,6 +35,7 @@ import {
   commentsKey,
   overlayPending,
   useAnswerAsk,
+  useDeleteComment,
   useThreadAgent,
   useThreads,
 } from "../src/api/comments";
@@ -2508,6 +2509,60 @@ describe("a failed post never loses its text", () => {
 });
 
 describe("two quick optimistic actions do not undo each other", () => {
+  it("replaces only my root and restores it on refusal without losing a concurrent reply", async () => {
+    const qc = new QueryClient();
+    qc.invalidateQueries = vi.fn(() => Promise.resolve());
+    const key = commentsKey(OWNED);
+    const root: Comment = {
+      ...mine("c1", "original"),
+      editedAt: "2026-11-12T10:01:00Z",
+      people: [{ kind: "user", name: "Sam", me: false }],
+      mentions: [{ key: "a1", name: "Agent" }],
+      pictures: [{ id: "p1", type: "image/png", w: 1, h: 1, bytes: 42 }],
+    };
+    const reply = mine("c2", "retained");
+    const incoming = mine("c3", "new reply");
+    qc.setQueryData(key, list([note("t1", [root, reply])]));
+    let finish!: (response: Response) => void;
+    server.use(
+      http.delete(
+        `*${R.comment(OWNED, "t1", "c1")}`,
+        () =>
+          new Promise<Response>((resolve) => {
+            finish = resolve;
+          }),
+      ),
+    );
+    const { result } = renderHook(() => useDeleteComment(OWNED), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      ),
+    });
+    act(() => result.current.mutate({ thread: "t1", comment: "c1" }));
+    await waitFor(() => expect(finish).toBeDefined());
+    const cached = qc.getQueryData<CommentList>(key);
+    if (!cached) throw new Error("Missing comments after deletion");
+    expect(cached.open).toBe(1);
+    const placeholder = cached.threads[0].comments[0];
+    expect(placeholder).toMatchObject({
+      id: root.id,
+      body: "Comment deleted",
+      typed: false,
+      editedAt: null,
+      can: { edit: false, delete: false },
+    });
+    expect(placeholder.pictures).toBeUndefined();
+    expect(placeholder.people).toBeUndefined();
+    expect(placeholder.mentions).toBeUndefined();
+    expect(cached.threads[0].comments[1]).toEqual(reply);
+    qc.setQueryData(key, list([note("t1", [placeholder, reply, incoming])]));
+    await act(async () => finish(new HttpResponse(null, { status: 500 })));
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(qc.getQueryData(key)).toEqual(
+      list([note("t1", [root, reply, incoming])]),
+    );
+  });
+
   it("the first × failing puts back only its agent; the second stays removed", async () => {
     const agent = (key: string) => ({
       key,

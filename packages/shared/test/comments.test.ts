@@ -289,9 +289,9 @@ describe("comments mock", () => {
     expect(r.status).toBe(201);
     const t = CommentThreadSchema.parse(await r.json());
     expect(t.comments[0]?.body).toBe("hi");
-    expect(
-      (await send("POST", `${base}/${t.id}/replies`, { body: "r" })).status,
-    ).toBe(201);
+    const reply = await send("POST", `${base}/${t.id}/replies`, { body: "r" });
+    expect(reply.status).toBe(201);
+    const kept = CommentSchema.parse(await reply.json());
     const p = await send("PATCH", `${base}/${t.id}`, { status: "resolved" });
     expect(CommentThreadSchema.parse(await p.json()).status).toBe("resolved");
     const cid = t.comments[0]?.id;
@@ -302,7 +302,20 @@ describe("comments mock", () => {
     expect(
       (await send("DELETE", `${base}/${t.id}/comments/${cid}`)).status,
     ).toBe(204);
-    expect((await list()).threads.some((x) => x.id === t.id)).toBe(false);
+    const after = (await list()).threads.find((x) => x.id === t.id);
+    expect(after?.status).toBe("resolved");
+    expect(after?.comments).toEqual([
+      {
+        id: cid,
+        author: t.comments[0]?.author,
+        createdAt: t.comments[0]?.createdAt,
+        body: "Comment deleted",
+        editedAt: null,
+        typed: false,
+        can: { edit: false, delete: false },
+      },
+      kept,
+    ]);
   });
 
   it("400 invalid_body for an empty or over-long body", async () => {

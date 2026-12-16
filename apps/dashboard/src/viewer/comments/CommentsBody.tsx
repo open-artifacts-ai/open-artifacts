@@ -1901,8 +1901,7 @@ function CommentRow({
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
   const toggleReaction = useToggleReaction(api.artifactId, api.guest);
-  const guestShare = api.outsider && !api.guest;
-  const del = useDeleteComment(api.artifactId, api.guest, guestShare);
+  const del = useDeleteComment(api.artifactId, api.guest);
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [delError, setDelError] = useState<unknown>(null);
   const link = commentLink(api, thread.id, c.id);
@@ -2031,7 +2030,7 @@ function CommentRow({
           >
             <p className={TXT}>
               {root
-                ? guestShare
+                ? c.author.me
                   ? "Delete this comment?"
                   : "Delete this thread? Its replies go too."
                 : "Delete this reply?"}
