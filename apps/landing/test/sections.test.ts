@@ -88,8 +88,9 @@ describe("landing sections", () => {
   it("launch strings: Sign up everywhere, the trial line under the hero buttons", () => {
     expect(index.match(/>Sign up<\/a>/g)).toHaveLength(4);
     expect(text).toContain(
-      "Hosted is invite-only during the beta: sign up to join the waitlist. Solo is free for 30 days, no card needed. Open source, MIT licensed.",
+      "Solo is free for 30 days, no card needed. Open source, MIT licensed.",
     );
+    expect(text).not.toMatch(/invite-only|waitlist/i);
     for (const gone of [
       "Start free",
       "Then $1 a month",
@@ -241,7 +242,7 @@ describe("landing sections", () => {
     for (const q of [
       "Which channel goes first on launch day?",
       "Monthly or yearly shown first?",
-      "Ship the beta Friday?",
+      "Publish the FAQ Friday?",
     ])
       expect(text).toContain(q);
   });

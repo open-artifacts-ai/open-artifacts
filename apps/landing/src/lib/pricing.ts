@@ -41,7 +41,7 @@ export const PLAN_LIST: Omit<Plan, "cta">[] = [
   {
     name: "Business",
     blurb: "Controls for your company",
-    detail: "Google group sync and 400 days of audit history.",
+    detail: "View and export 400 days of audit history.",
     monthly: 25,
     yearly: 250,
     perCreator: true,
@@ -80,8 +80,9 @@ export const WORDS = {
       ? `${money(yearly)} per creator, billed yearly`
       : `${money(yearly)} billed yearly`,
   selfHost: "Open source, MIT",
-  waitlist:
-    "Hosted plans are invite-only during the beta. Sign up to join the waitlist and we'll email you when it's your turn.",
+  soloTrial: "Solo is free for 30 days, no card needed.",
+  hostedSignup:
+    "Sign up with Google to get your own hosted instance right away.",
   note: "Solo is per account; Team and Business are per creator. A creator is someone who publishes or edits; viewers and commenters are free. Solo is free for 30 days, no card. Team starts with a 30-day trial when you invite someone.",
 };
 
@@ -152,7 +153,7 @@ export const PLAN_GROUPS: {
     name: "Admin and security",
     rows: [
       ["External sharing controls", [Y, Y, Y, Y], "Outside-sharing controls"],
-      ["Google group sync", [N, N, Y, Y]],
+      ["Google group sync", [N, N, S, S]],
       ["Audit log", [N, "30 days", "400 days", "400 days"]],
       ["Custom domain", [N, N, S, Y]],
     ],

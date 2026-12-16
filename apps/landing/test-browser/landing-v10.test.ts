@@ -115,6 +115,18 @@ for (const width of [1440, 390]) {
         colorScheme,
       );
       expect(await page.locator("h1").innerText()).toBe("Simple pricing.");
+      expect(await page.locator("body").textContent()).not.toMatch(
+        /invite-only|waitlist/i,
+      );
+      expect(await page.locator(".pp-note p").innerText()).toBe(
+        "Solo is free for 30 days, no card needed. Viewers and commenters are always free.",
+      );
+      expect(await page.locator(".pp-note a").getAttribute("href")).toBe(
+        "#compare",
+      );
+      expect(await page.locator(".pp-2 .pp-trial").innerText()).toBe(
+        "View and export 400 days of audit history.",
+      );
       const prices = page.locator(".pp-rate b");
       const monthly = ["$1/mo", "$10/mo", "$25/mo", "Free"];
       expect(await prices.allTextContents()).toEqual(monthly);
@@ -155,6 +167,14 @@ for (const width of [1440, 390]) {
       const table = page.locator("#compare table:visible");
       expect(await table.innerText()).toContain("Shared folders");
       expect(await table.innerText()).toContain("400 days");
+      const sync = table
+        .locator(width === 390 ? "tbody" : "tbody tr")
+        .filter({ hasText: "Google group sync" });
+      expect(
+        await sync
+          .locator('td[data-plan="2"], td[data-plan="3"]')
+          .allTextContents(),
+      ).toEqual(["Soon", "Soon"]);
       if (width === 390) {
         expect(await table.locator("tbody").count()).toBe(7);
         expect(await page.locator(".pp-all li").count()).toBe(8);
