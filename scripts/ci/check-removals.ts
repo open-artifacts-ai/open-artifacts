@@ -7,10 +7,9 @@
 // twice: the newest stable release tag's set and HEAD's. A table or column the
 // tag's schema has and HEAD's lacks is a removal (a rename removes the old
 // name). Each removal passes only when the server code names it neither at
-// HEAD nor at the tag. "Names it" means a SQL string in apps/server/src that
-// mentions the column (in a file whose SQL also mentions its table), or the
-// table, or a Drizzle declaration of it. Quoted SQL values ('needs_you') and
-// plain identifiers in TypeScript (`const updates`) do not count.
+// HEAD nor at the tag. Each composed SQL statement in apps/server/src is
+// checked independently, along with Drizzle table and column declarations.
+// Quoted SQL values and plain identifiers in TypeScript do not count.
 // A table rebuild that keeps every column removes nothing and passes.
 // Fails closed: no release tag, a git error or a migration that does not
 // apply fails the check.
@@ -22,6 +21,20 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
+import {
+  type DrizzleIndex,
+  literalText,
+  sqlScanner,
+} from "./migration-composition.ts";
+import { CATALOG, type Query, withoutParameters } from "./migration-sql.ts";
+
+export type { DrizzleIndex } from "./migration-composition.ts";
+export {
+  positionalInserts,
+  readsAll,
+  sqlIdents,
+  statements,
+} from "./migration-sql.ts";
 
 export const MIGRATIONS = "apps/server/migrations";
 export const CODE = "apps/server/src";
@@ -36,7 +49,6 @@ export type Hit = { rev: string; path: string; line: number; why: string };
 const internal = (t: string) =>
   t.startsWith("sqlite_") || t.startsWith("_cf_") || t === "d1_migrations";
 
-/** Tables and their columns after applying `migrations` in name order. */
 /** An in-memory database with `migrations` applied in name order. */
 export function migrated(migrations: File[]): DatabaseSync {
   const db = new DatabaseSync(":memory:");
@@ -94,53 +106,12 @@ export function removals(before: Schema, after: Schema): Removal[] {
   return out;
 }
 
-const SQLISH =
-  /\b(select|insert|update|delete|from|where|join|values|returning|create|alter|drop|pragma)\b/i;
-
-/** Identifier tokens of a SQL text, lower-cased; quoted values are skipped. */
-export function sqlIdents(sql: string): Set<string> {
-  const out = new Set<string>();
-  const token =
-    /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"((?:""|[^"])*)"|`((?:``|[^`])*)`|\[([^\]]*)\]|([A-Za-z_][\w$]*)/g;
-  for (const m of sql.matchAll(token)) {
-    const id = m[1] ?? m[2] ?? m[3] ?? m[4];
-    if (id !== undefined) out.add(id.toLowerCase());
-  }
-  return out;
-}
-
-type Query = {
-  line: number;
-  /** Identifier tokens of the composed SQL text. */
-  ids: Set<string>;
-  /** A part the scanner could not resolve sits where it could name a column. */
-  opaque: boolean;
-  /** A part the scanner could not resolve sits where a table name goes. */
-  opaqueTable: boolean;
-  /** Source of the unresolved parts that set `opaque` or `opaqueTable`. */
-  holes: string[];
-  /** `select *` or `a.*`: every column of the tables it names is read. */
-  wildcard: boolean;
-  /** Tables written by `insert into t values|select` with no column list. */
-  positional: Set<string>;
-  /** Starts like a statement; fragments and prose are judged where used. */
-  statement: boolean;
-  /** The composed text, when nothing in it is unresolved. */
-  resolved: string | null;
-};
-
 type Scan = {
-  /** One entry per SQL-looking string, template or `+` chain. */
+  /** One entry per statement, even inside a composed batch. */
   sql: Query[];
   /** Drizzle: sqliteTable("t", ...) and the column names declared in it. */
   drizzle: { table: string; line: number; columns: Map<string, number> }[];
 };
-
-/** Drizzle table objects by variable name: the SQL table and its columns by property. */
-export type DrizzleIndex = Map<
-  string,
-  { table: string; cols: Map<string, string> }
->;
 
 const parse = (file: File) =>
   ts.createSourceFile(
@@ -212,117 +183,8 @@ export function drizzleIndex(code: File[]): DrizzleIndex {
 }
 
 /**
- * A whole statement: it starts with a statement keyword, so prose that says
- * "select ... from" and fragments ("and x = ?") are not one.
- */
-const STATEMENT =
-  /^\s*\(?\s*(select|insert|update|delete|replace|with|create|alter|drop|pragma|values)\b/i;
-
-/** SQL with quoted values and comments blanked, for shape tests. */
-const bare = (sql: string) =>
-  sql
-    .replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, " ")
-    .replace(/'(?:''|[^'])*'/g, "''");
-
-/** `select *`, `select a.*, ...`; `count(*)` and `a * b` are not. */
-export function readsAll(sql: string): boolean {
-  const t = bare(sql).replace(/\bcount\s*\(\s*\*\s*\)/gi, " ");
-  return /(^|[\s,(])(?:[A-Za-z_][\w$]*\.|["`][^"`]+["`]\.)?\*(?=\s*(,|\bfrom\b|$))/i.test(
-    t,
-  );
-}
-
-const NAME = String.raw`(?:"(?:""|[^"])*"|\`(?:\`\`|[^\`])*\`|\[[^\]]*\]|[A-Za-z_][\w$]*)`;
-const unquote = (n: string) => (/^["`[]/.test(n) ? n.slice(1, -1) : n);
-
-/**
- * Tables an `insert into [schema.]t values|select` with no column list writes
- * in full. "" stands for a table name the scanner could not resolve.
- */
-export function positionalInserts(sql: string): Set<string> {
-  const out = new Set<string>();
-  const re = new RegExp(
-    String.raw`\b(?:insert|replace)\s+(?:or\s+[a-z]+\s+)?into\s+(?:(?:${NAME})\s*\.\s*)?(${NAME})?\s+(?:as\s+[A-Za-z_][\w$]*\s+)?(?:values|select|with|default)\b`,
-    "gi",
-  );
-  for (const m of bare(sql).matchAll(re)) {
-    const name = m[1] ? unquote(m[1]).toLowerCase() : "";
-    // `into values`: the table was a hole (blanked before this runs).
-    if (["values", "select", "with", "default"].includes(name)) out.add("");
-    else out.add(name);
-  }
-  return out;
-}
-
-/** Stands for a part of a composed string the scanner could not resolve. */
-const OPAQUE = "\u0000";
-
-const literalText = (n: ts.Node): string | null =>
-  ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)
-    ? n.text
-    : null;
-
-/** Unclosed-quote and unclosed-paren context of SQL text ending at a hole. */
-function holeKind(before: string): "value" | "table" | "names" {
-  const t = before.replaceAll(OPAQUE, "?");
-  // Inside a SQL string: a value.
-  if ((t.match(/'/g)?.length ?? 0) % 2 === 1) return "value";
-  const end = t.trimEnd().toLowerCase();
-  if (/\b(from|join|into|update|table)$/.test(end)) return "table";
-  // A raw substitution is SQL text, even after `=` (`id = ${column}` reads a
-  // column). Only `values (...)`, which cannot name a column, holds values.
-  let depth = 0;
-  for (let i = end.length - 1; i >= 0; i--) {
-    const ch = end[i];
-    if (ch === ")") depth++;
-    else if (ch === "(") {
-      if (depth === 0)
-        return /\bvalues\s*$/.test(end.slice(0, i)) ? "value" : "names";
-      depth--;
-    }
-  }
-  return "names";
-}
-
-type Decl = { file: number; node: ts.Expression | ts.FunctionDeclaration };
-type Ctx = { file: number; params: Map<string, string> };
-
-const strip = (e: ts.Expression): ts.Expression => {
-  let x = e;
-  while (
-    ts.isParenthesizedExpression(x) ||
-    ts.isAsExpression(x) ||
-    ts.isSatisfiesExpression(x) ||
-    ts.isNonNullExpression(x)
-  )
-    x = x.expression;
-  return x;
-};
-
-/** The expressions a function returns, or null when it is not one. */
-function returns(n: ts.Node): ts.Expression[] | null {
-  const fn =
-    ts.isArrowFunction(n) ||
-    ts.isFunctionExpression(n) ||
-    ts.isFunctionDeclaration(n)
-      ? n
-      : null;
-  if (!fn?.body) return null;
-  if (!ts.isBlock(fn.body)) return [fn.body];
-  const out: ts.Expression[] = [];
-  const walk = (c: ts.Node): void => {
-    if (ts.isReturnStatement(c) && c.expression) out.push(c.expression);
-    // Nested functions return for themselves.
-    if (ts.isFunctionLike(c)) return;
-    ts.forEachChild(c, walk);
-  };
-  ts.forEachChild(fn.body, walk);
-  return out;
-}
-
-/**
  * Scans every file for SQL. Strings, templates and `+` chains are composed:
- * constants (same file, or exported from one file only), `[...].join()`,
+ * local and imported constants, `[...].join()`,
  * both branches of a ternary, Drizzle table and column objects, and calls to
  * functions that return SQL (with their arguments bound). What is left is a
  * hole; a hole where a column or table name could go makes the query opaque.
@@ -340,279 +202,14 @@ export function scanAll(code: File[]): Scanned {
         `${code[i]?.path} does not parse (${ts.flattenDiagnosticMessageText(d.messageText, " ")}), so its queries cannot be checked for removed columns. ${GUIDANCE}`,
       );
   });
-  const local: Map<string, Decl | null>[] = sfs.map(() => new Map());
-  const exported = new Map<string, Decl | null>();
-  const put = (m: Map<string, Decl | null>, name: string, d: Decl) =>
-    m.set(name, m.has(name) ? null : d);
-  sfs.forEach((sf, file) => {
-    const collect = (n: ts.Node): void => {
-      const isExported = (x: ts.Node) =>
-        ts.canHaveModifiers(x) &&
-        (ts.getModifiers(x) ?? []).some(
-          (mod) => mod.kind === ts.SyntaxKind.ExportKeyword,
-        );
-      if (
-        ts.isVariableDeclaration(n) &&
-        ts.isIdentifier(n.name) &&
-        n.initializer &&
-        ts.isVariableDeclarationList(n.parent) &&
-        (n.parent.flags & ts.NodeFlags.Const) !== 0
-      ) {
-        const d = { file, node: n.initializer };
-        put(local[file] as Map<string, Decl | null>, n.name.text, d);
-        const stmt = n.parent.parent;
-        if (ts.isVariableStatement(stmt) && isExported(stmt))
-          put(exported, n.name.text, d);
-      }
-      if (ts.isFunctionDeclaration(n) && n.name) {
-        const d = { file, node: n };
-        put(local[file] as Map<string, Decl | null>, n.name.text, d);
-        if (isExported(n)) put(exported, n.name.text, d);
-      }
-      ts.forEachChild(n, collect);
-    };
-    collect(sf);
-  });
-  const lookup = (ctx: Ctx, name: string): Decl | null =>
-    local[ctx.file]?.get(name) ?? exported.get(name) ?? null;
-
-  let unknown: string[] = [];
-  const hole = (e: ts.Node, ctx: Ctx) => {
-    const sf = sfs[ctx.file] as ts.SourceFile;
-    unknown.push(e.getText(sf).replace(/\s+/g, " ").slice(0, 60));
-    return OPAQUE;
-  };
-  /** The text `e` evaluates to, with OPAQUE for what can't be known. */
-  const compose = (e0: ts.Expression, ctx: Ctx, depth = 0): string => {
-    const e = strip(e0);
-    if (depth > 12) return hole(e, ctx);
-    const lit = literalText(e);
-    if (lit !== null) return lit;
-    if (ts.isNumericLiteral(e)) return e.text;
-    if (ts.isTemplateExpression(e))
-      return (
-        e.head.text +
-        e.templateSpans
-          .map((sp) => compose(sp.expression, ctx, depth + 1) + sp.literal.text)
-          .join("")
-      );
-    // Drizzle's sql`...`: a substitution is a bound parameter unless it is a
-    // Drizzle object or an SQL fragment (a name with "sql" in it, sql.raw,
-    // sql.join). Unresolved fragments stay holes.
-    if (ts.isTaggedTemplateExpression(e)) {
-      const t = e.template;
-      if (!ts.isTemplateExpression(t)) return t.text;
-      if (e.tag.getText(sfs[ctx.file]) !== "sql")
-        return compose(t, ctx, depth + 1);
-      const sf = sfs[ctx.file] as ts.SourceFile;
-      return (
-        t.head.text +
-        t.templateSpans
-          .map((sp) => {
-            const mark = unknown.length;
-            const v = compose(sp.expression, ctx, depth + 1);
-            if (
-              v.includes(OPAQUE) &&
-              !/sql|\.raw\(|\.join\(/i.test(sp.expression.getText(sf))
-            ) {
-              unknown.length = mark;
-              return `?${sp.literal.text}`;
-            }
-            return v + sp.literal.text;
-          })
-          .join("")
-      );
-    }
-    if (ts.isBinaryExpression(e)) {
-      const op = e.operatorToken.kind;
-      if (op === ts.SyntaxKind.PlusToken)
-        return (
-          compose(e.left, ctx, depth + 1) + compose(e.right, ctx, depth + 1)
-        );
-      // `cond && "and x = ?"`: the text is the right side.
-      if (op === ts.SyntaxKind.AmpersandAmpersandToken)
-        return `${compose(e.right, ctx, depth + 1)} `;
-      // `a ?? "b"`, `a || "b"`: either side may be the text.
-      if (
-        op === ts.SyntaxKind.BarBarToken ||
-        op === ts.SyntaxKind.QuestionQuestionToken
-      )
-        return `${compose(e.left, ctx, depth + 1)} ${compose(e.right, ctx, depth + 1)}`;
-    }
-    // Both branches: their names are all the query can read.
-    if (ts.isConditionalExpression(e))
-      return `${compose(e.whenTrue, ctx, depth + 1)} ${compose(e.whenFalse, ctx, depth + 1)}`;
-    if (ts.isIdentifier(e)) {
-      const bound = ctx.params.get(e.text);
-      if (bound !== undefined) return bound;
-      // A Drizzle table object renders as its table name.
-      const table = drizzle.get(e.text)?.table;
-      if (table) return table;
-      const d = lookup(ctx, e.text);
-      if (d && !ts.isFunctionDeclaration(d.node) && !returns(d.node))
-        return compose(
-          d.node as ts.Expression,
-          { file: d.file, params: new Map() },
-          depth + 1,
-        );
-      return hole(e, ctx);
-    }
-    if (e.kind === ts.SyntaxKind.NullKeyword) return "null";
-    if (e.kind === ts.SyntaxKind.TrueKeyword) return "1";
-    if (e.kind === ts.SyntaxKind.FalseKeyword) return "0";
-    // A Drizzle column object (`artifacts.spaceId`) renders as table.column.
-    if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression)) {
-      const t = drizzle.get(e.expression.text);
-      const col = t?.cols.get(e.name.text);
-      if (t && col) return `${t.table}.${col}`;
-    }
-    if (ts.isCallExpression(e)) {
-      // [..].join(sep) over a known array of strings.
-      if (
-        ts.isPropertyAccessExpression(e.expression) &&
-        e.expression.name.text === "join"
-      ) {
-        let arr = strip(e.expression.expression);
-        let arrCtx = ctx;
-        // xs.map(() => "?").join(sep): one copy of what fn returns.
-        if (
-          ts.isCallExpression(arr) &&
-          ts.isPropertyAccessExpression(arr.expression) &&
-          arr.expression.name.text === "map" &&
-          arr.arguments[0] &&
-          returns(arr.arguments[0])
-        ) {
-          const fn = arr.arguments[0] as ts.ArrowFunction;
-          const params = new Map(ctx.params);
-          for (const p of fn.parameters)
-            if (ts.isIdentifier(p.name)) params.set(p.name.text, OPAQUE);
-          return (returns(fn) ?? [])
-            .map((r) => compose(r, { file: ctx.file, params }, depth + 1))
-            .join(" ");
-        }
-        // Array.from(...).join(sep): one copy is enough to read its names.
-        if (ts.isCallExpression(arr)) return compose(arr, ctx, depth + 1);
-        if (ts.isIdentifier(arr)) {
-          const d = lookup(ctx, arr.text);
-          if (d && !ts.isFunctionDeclaration(d.node)) {
-            arr = strip(d.node);
-            arrCtx = { file: d.file, params: new Map() };
-          }
-        }
-        const sepArg = e.arguments[0];
-        const sep = sepArg ? compose(sepArg, ctx, depth + 1) : ",";
-        if (ts.isArrayLiteralExpression(arr))
-          return arr.elements
-            .map((x) =>
-              ts.isSpreadElement(x)
-                ? hole(x, arrCtx)
-                : compose(x, arrCtx, depth + 1),
-            )
-            .join(sep);
-      }
-      // Array.from({ length: n }, (_, i) => `...`): one copy, with i as 0.
-      if (
-        ts.isPropertyAccessExpression(e.expression) &&
-        ts.isIdentifier(e.expression.expression) &&
-        e.expression.expression.text === "Array" &&
-        e.expression.name.text === "from" &&
-        e.arguments[1] &&
-        returns(e.arguments[1])
-      ) {
-        const fn = e.arguments[1] as ts.ArrowFunction;
-        const params = new Map(ctx.params);
-        fn.parameters.forEach((p, i) => {
-          if (ts.isIdentifier(p.name))
-            params.set(p.name.text, i === 1 ? "0" : OPAQUE);
-        });
-        return (returns(fn) ?? [])
-          .map((r) => compose(r, { file: ctx.file, params }, depth + 1))
-          .join(" ");
-      }
-      // A function that returns SQL text, inlined with its arguments bound.
-      if (ts.isIdentifier(e.expression)) {
-        const d = lookup(ctx, e.expression.text);
-        const fn = d?.node;
-        const rets = fn ? returns(fn) : null;
-        if (d && fn && rets && rets.length > 0) {
-          const params = new Map<string, string>();
-          const ps =
-            ts.isArrowFunction(fn) ||
-            ts.isFunctionExpression(fn) ||
-            ts.isFunctionDeclaration(fn)
-              ? fn.parameters
-              : [];
-          ps.forEach((p, i) => {
-            if (!ts.isIdentifier(p.name)) return;
-            const arg = e.arguments[i] ?? p.initializer;
-            params.set(
-              p.name.text,
-              arg ? compose(arg, ctx, depth + 1) : OPAQUE,
-            );
-          });
-          const inner = { file: d.file, params };
-          return rets.map((r) => compose(r, inner, depth + 1)).join(" ");
-        }
-      }
-    }
-    return hole(e, ctx);
-  };
-
-  const isPlus = (n: ts.Node) =>
-    ts.isBinaryExpression(n) &&
-    n.operatorToken.kind === ts.SyntaxKind.PlusToken;
+  const scanSql = sqlScanner(sfs, drizzle);
   return code.map((f, file) => {
     const sf = sfs[file] as ts.SourceFile;
     const line = (n: ts.Node) =>
       sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
     const out: Scan = { sql: [], drizzle: [] };
     const visit = (n: ts.Node): void => {
-      // The top of a template or `+` chain, or a plain string literal.
-      const top =
-        (ts.isTemplateExpression(n) || isPlus(n) || literalText(n) !== null) &&
-        !isPlus(n.parent) &&
-        !ts.isTemplateSpan(n.parent);
-      if (top) {
-        unknown = [];
-        // A tagged template is composed whole, so sql`` keeps its parameters.
-        const whole = ts.isTaggedTemplateExpression(n.parent) ? n.parent : n;
-        const text = compose(whole as ts.Expression, {
-          file,
-          params: new Map(),
-        });
-        const plain = text.replaceAll(OPAQUE, " ");
-        if (SQLISH.test(plain)) {
-          // Comments before the keyword (`/* lookup */ select ...`) don't hide it.
-          const statement = STATEMENT.test(bare(plain));
-          let opaque = false;
-          let opaqueTable = false;
-          const holes: string[] = [];
-          let k = 0;
-          for (
-            let i = text.indexOf(OPAQUE);
-            i >= 0;
-            i = text.indexOf(OPAQUE, i + 1)
-          ) {
-            // A fragment or prose: its holes are judged where it is used.
-            const kind = statement ? holeKind(text.slice(0, i)) : "value";
-            if (kind === "names") opaque = true;
-            if (kind === "table") opaqueTable = true;
-            if (kind !== "value") holes.push(unknown[k] ?? "?");
-            k++;
-          }
-          out.sql.push({
-            line: line(n),
-            ids: sqlIdents(plain),
-            opaque,
-            opaqueTable,
-            holes,
-            wildcard: readsAll(plain),
-            positional: positionalInserts(plain),
-            statement,
-            resolved: text.includes(OPAQUE) ? null : text,
-          });
-        }
-      }
+      out.sql.push(...scanSql(n));
       if (
         ts.isCallExpression(n) &&
         ts.isIdentifier(n.expression) &&
@@ -653,28 +250,64 @@ export type Scanned = { path: string; scan: Scan }[];
  * How SQLite itself sees a fully resolved statement: "clean" when it prepares
  * on both the schema its code ran on and HEAD's, the error when it prepares on
  * the first and not on HEAD's (it uses something removed), and "unknown" when
- * it does not prepare on its own schema (a Durable Object's own tables, more
- * than one statement, a dialect SQLite rejects) or is not fully resolved.
+ * it does not prepare on its own schema (a Durable Object's own tables,
+ * a dialect SQLite rejects) or is not fully resolved. A "clean" statement
+ * still needs its pre-drop column bindings checked.
  */
 type Verdict = "clean" | "unknown" | { error: string };
 
-export type Schemas = { own: DatabaseSync; head: DatabaseSync };
+type Bindings = Map<string, [string, string][]>;
+export type Schemas = {
+  own: DatabaseSync;
+  head: DatabaseSync;
+  before?: Bindings;
+};
 
-/** The statements of a SQL batch, split on `;` outside quotes and comments. */
-export function statements(sql: string): string[] {
-  const out: string[] = [];
-  const token =
-    /--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|;|[^;'"`[\-/]+|[\s\S]/g;
-  let cur = "";
-  for (const m of sql.matchAll(token)) {
-    if (m[0] === ";") {
-      if (cur.trim()) out.push(cur);
-      cur = "";
-    } else cur += m[0];
+/** Successful preparation on both schemas does not prove that the name
+ * still binds to the same table. Ask SQLite what each candidate actually
+ * read before the drop, even for a query found only at HEAD. One subprocess
+ * covers both revisions and all removals. Unknowns retain the name check. */
+function bindingsBeforeDrop(
+  db: DatabaseSync,
+  code: Scanned,
+  gone: Removal[],
+): Bindings {
+  const candidates = new Set<string>();
+  for (const { scan } of code) {
+    for (const q of scan.sql) {
+      if (
+        q.resolved &&
+        gone.some((r) => r.column && (q.wildcard || q.ids.has(r.column)))
+      )
+        candidates.add(q.resolved);
+    }
   }
-  // A trailing comment or blank is not a statement.
-  if (cur.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, "").trim()) out.push(cur);
-  return out;
+  const sql = [...candidates];
+  if (!sql.length) return new Map();
+  // Recreate just the released schema. Virtual tables create their own shadow
+  // tables, and indexes with no SQL are created by their table's constraints.
+  const schema = db
+    .prepare(`select sql from sqlite_schema
+    where sql is not null and name not glob 'sqlite_*'
+      and tbl_name not in (select name from pragma_table_list where type = 'shadow')
+    order by type <> 'table', rowid`)
+    .all()
+    .map((row) => row.sql);
+  const output = execFileSync(
+    "python3",
+    [fileURLToPath(new URL("./migration-bindings.py", import.meta.url))],
+    {
+      input: JSON.stringify({ schema, statements: sql.map(withoutParameters) }),
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  const rows = JSON.parse(output) as ([string, string][] | null)[];
+  const bindings: Bindings = new Map();
+  rows.forEach((cols, i) => {
+    if (cols) bindings.set(sql[i], cols);
+  });
+  return bindings;
 }
 
 function verdictOf(
@@ -693,24 +326,76 @@ function verdictOf(
       return e instanceof Error ? e.message : String(e);
     }
   };
-  // Every statement of a batch (`exec("a; b")`), not only the first.
-  let v: Verdict = "clean";
-  for (const part of statements(q.resolved)) {
-    if (prepares(db.own, part) !== null) {
-      v = "unknown";
-      break;
-    }
-    const error = prepares(db.head, part);
-    if (error !== null && v === "clean") v = { error };
+  let v: Verdict = "unknown";
+  if (prepares(db.own, q.resolved) === null) {
+    const error = db.own === db.head ? null : prepares(db.head, q.resolved);
+    v = error === null ? "clean" : { error };
   }
   cache.set(q.resolved, v);
   return v;
 }
 
 const word = (text: string, name: string) =>
-  new RegExp(`(^|[^\\w$])${name.replace(/[$]/g, "\\$")}([^\\w$]|$)`, "i").test(
-    text,
-  );
+  new RegExp(
+    `(^|[^\\w$])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w$]|$)`,
+    "i",
+  ).test(text);
+
+/** On an incomplete statement keep the table-local, conservative rule.
+ * Do not pool possible names from another statement, even in one exec. */
+function possibleReference(q: Query, r: Removal): string | undefined {
+  const here = q.ids.has(r.table);
+  const parts = q.holes.join(", ");
+  if (!r.column) {
+    if (here) return "SQL";
+    if (q.opaqueTable) return `SQL with an unresolved table name: ${parts}`;
+    return;
+  }
+  // Snapshot copies discover the live schema. An explicit column, a
+  // wildcard or a positional write still depends on that column.
+  const maybe = here || q.opaqueTable || q.catalogTable;
+  const unresolved =
+    q.opaqueTable && !here ? ` (unresolved table name: ${parts})` : "";
+  if (q.ids.has(r.column) && maybe)
+    return here || q.catalogTable
+      ? "SQL"
+      : `SQL naming ${r.column} with an unresolved table name: ${parts}`;
+  if (
+    q.positional.has(r.table) ||
+    q.positional.has("") ||
+    q.positional.has(CATALOG)
+  )
+    return `insert with no column list writes every column${unresolved}`;
+  if (q.wildcard && maybe) return `select * reads every column${unresolved}`;
+  if (q.opaque && maybe)
+    return `SQL with an unresolved part where a column could be: ${parts}`;
+}
+
+function reference(
+  q: Query,
+  r: Removal,
+  db: Schemas,
+  gone: Removal[],
+  cache: Map<string, Verdict>,
+) {
+  const v = verdictOf(q, db, cache);
+  if (v === "unknown") return possibleReference(q, r);
+  if (v !== "clean") {
+    // SQLite rejected the old statement. Attribute the error to the named
+    // removal, or fail closed if SQLite's message names none of them.
+    const named = (g: Removal) =>
+      word(v.error, g.table) || (g.column && word(v.error, g.column));
+    if (named(r) || !gone.some(named))
+      return `SQLite on HEAD's schema: ${v.error}`;
+    return;
+  }
+  if (!r.column || (!q.wildcard && !q.ids.has(r.column))) return;
+  const reads = q.resolved && db.before?.get(q.resolved);
+  if (!reads) return possibleReference(q, r);
+  if (!reads.some(([t, c]) => t === r.table && c === r.column)) return;
+  if (q.wildcard) return "select * reads every column";
+  return `names ${r.column}, which SQLite now binds elsewhere on HEAD's schema`;
+}
 
 /** Where the code at `rev` still uses `r`; `gone` is every removal. */
 export function references(
@@ -733,70 +418,12 @@ export function references(
         at(d.columns.get(r.column) ?? d.line, "Drizzle column");
     }
     for (const q of s.sql) {
-      // Fragments and prose are judged inside the statements that use them.
-      if (!q.statement) continue;
-      const here = q.ids.has(r.table);
-      const v = verdictOf(q, db, cache);
-      if (v === "clean") {
-        if (r.column && q.wildcard && here)
-          at(q.line, "select * reads every column");
-        // It prepares on HEAD's schema, but it names the removed column
-        // and its table: SQLite may now bind that name to another table
-        // in scope (a correlated subquery) and silently read other data.
-        else if (r.column && here && q.ids.has(r.column))
-          at(
-            q.line,
-            `names ${r.column}, which SQLite now binds elsewhere on HEAD's schema`,
-          );
-        continue;
-      }
-      if (v !== "unknown") {
-        // It prepares on its own schema and not on HEAD's.
-        const mine = r.column
-          ? word(v.error, r.column) || word(v.error, r.table)
-          : word(v.error, r.table);
-        const anyone = gone.some(
-          (g) =>
-            word(v.error, g.table) || (g.column && word(v.error, g.column)),
-        );
-        if (mine || !anyone) at(q.line, `SQLite on HEAD's schema: ${v.error}`);
-        continue;
-      }
-      // Not fully resolved, or not a statement SQLite takes on its own
-      // schema: judge it by the names in it, conservatively.
-      const unresolved =
-        q.opaqueTable && !here
-          ? ` (unresolved table name: ${q.holes.join(", ")})`
-          : "";
-      if (!r.column) {
-        if (here) at(q.line, "SQL");
-        else if (q.opaqueTable)
-          at(
-            q.line,
-            `SQL with an unresolved table name: ${q.holes.join(", ")}`,
-          );
-        continue;
-      }
-      const maybe = here || q.opaqueTable;
-      if (q.ids.has(r.column) && maybe)
-        at(
-          q.line,
-          here
-            ? "SQL"
-            : `SQL naming ${r.column} with an unresolved table name: ${q.holes.join(", ")}`,
-        );
-      else if (q.positional.has(r.table) || q.positional.has(""))
-        at(
-          q.line,
-          `insert with no column list writes every column${unresolved}`,
-        );
-      else if (q.wildcard && maybe)
-        at(q.line, `select * reads every column${unresolved}`);
-      else if (q.opaque && maybe)
-        at(
-          q.line,
-          `SQL with an unresolved part where a column could be: ${q.holes.join(", ")}`,
-        );
+      const why = reference(q, r, db, gone, cache);
+      if (!why) continue;
+      // Preserve the parameter at the helper definition in diagnostics,
+      // but require a reference in the actual composed statement.
+      const source = q.template && possibleReference(q.template, r);
+      at(q.line, source && source !== why ? `${source}, ${why}` : why);
     }
   }
   return hits;
@@ -822,6 +449,7 @@ export function check(input: {
     if (gone.length === 0) return errors;
     const targetCode = scanAll(input.targetCode);
     const tagCode = scanAll(input.tagCode);
+    const before = bindingsBeforeDrop(tagDb, [...tagCode, ...targetCode], gone);
     const targetCache = new Map<string, Verdict>();
     const tagCache = new Map<string, Verdict>();
     for (const r of gone) {
@@ -831,7 +459,7 @@ export function check(input: {
           input.target,
           targetCode,
           r,
-          { own: headDb, head: headDb },
+          { own: headDb, head: headDb, before },
           gone,
           targetCache,
         ),
@@ -839,13 +467,15 @@ export function check(input: {
           input.tag,
           tagCode,
           r,
-          { own: tagDb, head: headDb },
+          { own: tagDb, head: headDb, before },
           gone,
           tagCache,
         ),
       ].filter((h) => {
         const k = `${h.rev}:${h.path}:${h.line}`;
-        return seen.has(k) ? false : (seen.add(k), true);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
       });
       if (hits.length === 0) continue;
       const where = hits
