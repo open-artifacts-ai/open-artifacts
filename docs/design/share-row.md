@@ -731,7 +731,7 @@ capture is under Revocation.
    The row is removed or replaced in one batch that first writes the grantee
    to the revoke outbox (Revocation), then writes against the current role
    as above. An optional preview reports exact counts up to the size bound
-   and "more than 2,000 pages" past it.
+   and sets `overBound` past it.
 
 The Move dialog that shows these numbers is not drawn yet (#3806). The API
 answer is defined here.
@@ -774,10 +774,27 @@ grow past any bound through ordinary filing, so a bound may never stop
 someone removing access.
 
 - **Widening operations are bounded.** A folder share, a widening role
-  change or a move needs its exact effect, so in slice 1 each covers at
-  most 2,000 pages and 500 folders, live and trashed counted together.
-  Past that it is refused with `folder_too_large` (after rule 11), which
-  says to share or move a smaller folder. Raising the bound is #3827 (Calls made).
+  change or a same-space folder move covers at most **20,000 pages and
+  5,000 folders** including the root. Both counts include Trash. Past
+  either limit the server returns `folder_too_large` after rule 11 and
+  asks the caller to share or move a smaller folder. Folder merge has a
+  separate preview and undo path and keeps its 2,000 page and 500 folder
+  limits.
+- **Exact confirmation at the larger bound (#3827).** After authorization
+  the server reads up to one id past each limit through the closure,
+  returning counts and a boundary every 2,000 page ids and 500 folder ids.
+  The first and last ranges extend to the ends of the key space. A concurrent
+  change cannot put an id between ranges. The preview and commit each
+  recheck both limits in their own batch. The commit compares the current
+  and stored effects over the same ranges with `EXCEPT` both ways, including
+  delivery by page id. The token also binds the subtree ids when a stronger
+  grant hides a page's access change.
+- A same-space move evaluates identical members of the old and new parent
+  audiences once per full input tuple (Previews and confirmation). A person
+  with any grant inside the subtree gets their own calculation. The batch
+  checks class membership both ways, even when counts are unchanged.
+  Delivery stays per receiver, sender and page. Only the distinct people
+  and resource ids per vector need to leave D1 to compute the counts.
 - **Narrowing and lifecycle operations have no bound.** Unshare and a
   narrowing role change (Previews and confirmation) narrow access. Trash
   and restore are lifecycle operations, in neither class: trash removes
@@ -788,13 +805,12 @@ someone removing access.
   depend on exact counts. Their outbox entry is the grantee (unshare, role
   change) or the pages (trash), so it is bounded by the rows they touch.
 - Each operation is one D1 batch, so it fails whole or not at all.
-- Tests pin rows read, rows written and statement counts for a wide
-  (500 folders) and 20-deep fixture at the bound, and for trash, restore
-  and unshare at 20,000 pages. They also pin `effectSql` and its `EXCEPT`
-  check at the bound with 5,000 synced space members and 200 row holders.
-  If that pin does not fit D1's limits, the bound is lowered before the
-  code merges, never raised past what the pin proves.
-- Raising the widening bound later needs only a new constant and new pins.
+- `folders.large.test.ts` pins statements, rows read and rows written for
+  all six preview and commit batches on a wide tree reaching depth 20 at
+  both limits, with 5,000 synced space members and 200 destination row
+  holders. It checks the D1 bind and SQL length limits and injects a failure
+  after the last write. Any further increase needs new measurements and
+  a security review.
 
 ## Trash and restore
 
@@ -1023,9 +1039,9 @@ shared, and no folder stops inheritance from its parent.
   needs share authority at both ends, never lands in a personal space, and
   every move and folder share is confirmed with a token bound to the
   operation, the grantee and the affected pages and audience.
-- **Size bound**: in slice 1, widening operations cover 2,000 pages and 500
-  folders. Narrowing operations have no bound. This is a safety bound, not
-  a product limit Leo set. It can rise with new pins.
+- **Slice 1 originally covered 2,000 pages and 500 folders.**
+  This safety bound can rise with new measurements. Narrowing operations
+  have no bound.
 - **Agents and folder sharing** (the Manager's call, 2026-12-04, inside the
   spec's "asks before sharing a folder"): slice 1 ships no agent tool that
   shares a folder, makes a widening role change or moves between folders;
@@ -1033,11 +1049,10 @@ shared, and no folder stops inheritance from its parent.
   in the app. When the agent tool comes, the agent's request becomes an ask
   the member answers on Open Artifacts, then the server commits. No new
   confirm screen.
-- **Folders past the bound** (the Manager's call, 2026-12-04): slice 1
-  keeps the 2,000 page and 500 folder bound on widening writes. The
-  `folder_too_large` message says plainly to share or move a smaller
-  folder. Raising it, or a summarized preview, is #3827, with its own
-  security read.
+- **Folders past the bound** (the Manager's call, 2026-12-04). Keep
+  `folder_too_large` and the advice to share or move a smaller folder.
+  The increase in #3827 keeps exact previews and requires its own security
+  read (Size bounds).
 
 ## What later slices add (reserved here, not built in slice 1)
 
