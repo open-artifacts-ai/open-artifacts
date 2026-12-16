@@ -156,8 +156,8 @@ describe("scope", () => {
 describe("test-affected.sh", () => {
   // pnpm stub: `ls --json` lists nothing; anything else just logs.
   const pnpm = 'case " $* " in *" ls "*) echo "[]" ;; esac';
-  const run = (env: Record<string, string>) => {
-    const sb = sandbox({ pnpm });
+  const run = (env: Record<string, string>, stub = pnpm) => {
+    const sb = sandbox({ pnpm: stub });
     const out = join(sb.dir, "out");
     // Every input explicit: the job running this test sets BASE_SHA (and the
     // event), which must never leak in.
@@ -233,6 +233,10 @@ describe("test-affected.sh", () => {
     expect(pkg.scripts.test).toBe(
       "pnpm run test:prep && vitest run && pnpm -r --if-present test",
     );
+    const dashboard = JSON.parse(
+      readFileSync(join(root, "apps/dashboard/package.json"), "utf8"),
+    );
+    expect(dashboard.scripts.test).toBe("vitest run");
     const serverPkg = JSON.parse(
       readFileSync(join(root, "apps/server/package.json"), "utf8"),
     );
@@ -252,6 +256,21 @@ describe("test-affected.sh", () => {
       });
       expect(bad.log).toEqual(cmds);
       expect(bad.out).toContain("the scope check failed");
+    }
+  });
+  it("runs every shard in full when pnpm fails or returns invalid JSON", () => {
+    for (const action of ["exit 1", "echo invalid"]) {
+      for (const [TEST_SHARD, cmds] of Object.entries(WHOLE)) {
+        const r = run(
+          { GITHUB_EVENT_NAME: "pull_request", BASE_SHA: "HEAD", TEST_SHARD },
+          `case " $* " in *" ls "*) ${action} ;; esac`,
+        );
+        expect(r.code, TEST_SHARD).toBe(0);
+        expect(r.log, TEST_SHARD).toEqual([
+          "pnpm --filter ...[HEAD] ls --depth -1 --json",
+          ...cmds,
+        ]);
+      }
     }
   });
   it("a pull request with nothing affected: rest-2 runs the root suite only; server-*, rest-1 and cpu run nothing", () => {

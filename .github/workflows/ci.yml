@@ -200,8 +200,8 @@ jobs:
       # This shard's share. Pull requests: only the packages the diff can
       # affect (pnpm --filter ...[base]; complete because every cross-package
       # import is declared, which the root suite checks). The script is the PR
-      # head's copy: it can narrow only this PR's check. The merge queue (and a
-      # dispatch) always runs every shard whole.
+      # head's copy: it can narrow only this PR's check. An unreadable package
+      # list, a merge group or a dispatch always runs every shard in full.
       - id: suite
         name: Tests (this shard; pull requests, affected packages only)
         if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
