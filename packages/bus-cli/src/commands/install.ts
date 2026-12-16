@@ -37,6 +37,7 @@ import {
 import { installClaudeWaitingHooks } from "../steps/claude-hooks.ts";
 import { installClaudePlugins } from "../steps/claude-plugins.ts";
 import { readCodexVersion } from "../steps/codex.ts";
+import { codexMcpProblems } from "../steps/codex-check.ts";
 import { habitsOptedOut, removeHabitsBlocks } from "../steps/habits.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
 import { noteMade, pruneMade } from "../steps/leftovers.ts";
@@ -247,6 +248,9 @@ async function harnessesStep(
   if (out.openclawRestart) say(ctx, c.openclawRestart());
   if (out.openclawNix) say(ctx, c.openclawNix());
   for (const n of unshownNotes(out.notes)) say(ctx, [n]);
+  if (out.installed.includes("codex"))
+    for (const { head, fixes } of await codexMcpProblems(ctx))
+      say(ctx, c.check("warn", head, fixes));
   for (const s of out.skipped)
     say(ctx, await skippedLines(ctx, s.harness, s.reason));
   if (out.installed.includes("opencode")) {
@@ -754,6 +758,7 @@ async function installRun(
   const steps = installSteps(opts, ctx.busCmd, second);
   if (opts.check) {
     const results = await checkSteps(steps, ctx);
+    let ok = results.every((r) => r.state === "done");
     for (const { step, state } of results) {
       // The harnesses line names each harness found here and how it is wired.
       const states = step.name === "harnesses" ? await harnessStates(ctx) : {};
@@ -762,8 +767,14 @@ async function installRun(
       );
       if (state === "done") say(ctx, c.checkOk(step.label, details));
       else sayErr(ctx, c.checkFailed(step.failed, step.action, details));
+      if (states.codex === "configured") {
+        for (const { head, fixes } of await codexMcpProblems(ctx)) {
+          sayErr(ctx, c.check("fail", head, fixes));
+          ok = false;
+        }
+      }
     }
-    return results.every((r) => r.state === "done") ? 0 : 1;
+    return ok ? 0 : 1;
   }
   // #3043: habits now come with the bus; remove any old managed blocks left by
   // earlier installs before runSteps restarts the daemon (which also removes
