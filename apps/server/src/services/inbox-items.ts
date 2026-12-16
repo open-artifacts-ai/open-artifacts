@@ -85,6 +85,11 @@ export type NewItem = {
 const isPersonalMention = (item: NewItem) =>
   item.kind === "mention" && item.key.startsWith("person:");
 
+// Agents share their owner's user id. Only the person's own comment is a
+// self-mention, and it must not spend a slot from their shared daily limit.
+const canDeliverPersonalMention = (author: StoredActor, userId: string) =>
+  author.kind === "user" && (author.ref !== userId || !!author.agent);
+
 /**
  * #3024 step 3: the items that can interrupt at some level. A personal mention
  * (asks and @-mentions) and, at "Everything for me", a reply in your thread or
@@ -106,11 +111,12 @@ export async function writeInboxItems(
   try {
     // Who can still read what: one batch of member reads and one batch of
     // access reads per artifact, not a D1 call per recipient.
-    const candidates = items.filter(
-      (it) =>
-        it.actor.kind !== "user" ||
-        it.actor.ref !== it.userId ||
-        (it.actor.agent && (isPersonalMention(it) || it.kind === "reply")),
+    const candidates = items.filter((it) =>
+      isPersonalMention(it)
+        ? canDeliverPersonalMention(it.actor, it.userId)
+        : it.actor.kind !== "user" ||
+          it.actor.ref !== it.userId ||
+          (it.actor.agent && it.kind === "reply"),
     );
     const users = await getUsers(env, [
       ...new Set(candidates.map((it) => it.userId)),
@@ -197,16 +203,17 @@ export async function writeInboxItems(
         key: r.key,
         artifactId: r.artifactId,
         threadId: r.threadId ?? "",
-        askerName: r.actor.agent?.name ?? r.actor.name ?? "Someone",
         excerpt: r.excerpt,
       };
       // The member's Durable Object sends now or arms the next alarm.
       // Inserting into push_pending alone won't wake it.
-      if (isPersonalMention(r)) await queueMentionPush(env, r.userId, item);
+      if (isPersonalMention(r))
+        await queueMentionPush(env, r.userId, item, r.actor);
       else
         await deliverPushEvent(env, [r.userId], {
           ...item,
           kind: "ask",
+          askerName: r.actor.agent?.name ?? r.actor.name ?? "Someone",
           agentKey: r.kind === "reply" ? agentMuteKeys(r.actor) : null,
         });
     }
@@ -260,8 +267,7 @@ export async function deliverSharedMentions(
       if (
         !user ||
         isOutsideUser(env, user) ||
-        c.author.kind === "guest" ||
-        (c.author.ref === user.id && !c.author.agent)
+        !canDeliverPersonalMention(c.author, user.id)
       )
         continue;
       const key = `person:${c.id}`;
@@ -411,7 +417,12 @@ export async function recordCommentItems(
       const mentionedUsers = await getUsers(env, c.people ?? []);
       const ordered = (c.people ?? [])
         .map((id) => mentionedUsers.get(id))
-        .filter((u): u is Member => !!u && !isOutsideUser(env, u));
+        .filter(
+          (u): u is Member =>
+            !!u &&
+            !isOutsideUser(env, u) &&
+            canDeliverPersonalMention(c.author, u.id),
+        );
       const callers = ordered.map((u) => callerOf(u));
       const levels = ordered.length
         ? await accessLevels(env, callers, j.artifactId)

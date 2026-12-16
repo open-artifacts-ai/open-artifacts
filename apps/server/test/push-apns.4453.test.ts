@@ -3,6 +3,7 @@
 // answers (410/400 prune, 403 drops the token, 429/5xx keep the row) and the
 // delivery step (the same bundle, quiet hours, pause, level, mutes and lock
 // screen text as Web Push). Apple is a mocked fetch; no clock is slept on.
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { type NotificationPrefs, newId, R } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,7 @@ import { DEFAULT_PREFS, putPrefs } from "../src/services/notification-prefs.js";
 import {
   BUNDLE_MS,
   DEFAULT_BODY,
+  DEFAULT_MENTION_BODY,
   deliverMemberPush,
   queuePush as rawQueuePush,
 } from "../src/services/push.js";
@@ -594,6 +596,37 @@ describe("the sender", () => {
 // ---------------------------------------------------------------- delivery
 
 describe("delivery to an iPhone", () => {
+  it("an agent mentioning its owner reaches their iPhone without a browser subscription (#3717)", async () => {
+    const { u, b } = await phoneOnly();
+    const e = ON();
+    // The delivery object has its own bindings. Use the same test key and flag as the caller.
+    await runInDurableObject(
+      e.ARTIFACT_RUNTIME.getByName(`push:${u.userId}`),
+      (instance) => {
+        (instance as unknown as { env: Env }).env = e;
+      },
+    );
+    const sent = fakeApple();
+    const thread = await addThread(
+      e,
+      { id: PUB, format: "markdown", currentVersion: 1 },
+      { kind: "user", id: u.userId, agent: { name: "Scout", version: null } },
+      { userId: u.userId, short: null },
+      { anchor: { kind: "note" }, body: "Please look", people: [u.userId] },
+      { after: { version: 1 } },
+    );
+    expect(toApns(sent)).toMatchObject([
+      {
+        url: `https://api.push.apple.com/3/device/${b.deviceToken}`,
+        body: {
+          aps: { alert: { body: DEFAULT_MENTION_BODY } },
+          url: `/a/${PUB}?thread=${thread.id}`,
+        },
+      },
+    ]);
+    expect(await pending(u.userId)).toBe(0);
+  });
+
   it("a member with only an iPhone is queued and sent the same text; the row records it", async () => {
     const { u, b } = await phoneOnly();
     const sent = fakeApple();
