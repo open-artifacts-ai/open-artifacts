@@ -4,7 +4,8 @@ import type { Page } from "@playwright/test";
 import { APP, artifactFrame, expect, publishViaApi } from "./fixtures";
 import { mcpWithToken } from "./mcp-client";
 
-export const filtered = "/inbox?scope=needs_you&q=type%3Aask+agent%3Aaway";
+// Test agents have no verified presence. Filter on the Asks themselves.
+export const filtered = "/inbox?scope=needs_you&q=type%3Aask+is%3Aopen";
 
 type Ask = { id: string; title: string; threadId: string; commentId: string };
 function memoPage(pat: string, title: string) {
@@ -109,7 +110,7 @@ export function review(page: Page) {
     expect(url.pathname).toBe("/inbox");
     expect(url.searchParams.get("open")).toBe(a.id);
     expect(url.searchParams.get("thread")).toBe(a.threadId);
-    expect(url.searchParams.get("q")).toBe("type:ask agent:away");
+    expect(url.searchParams.get("q")).toBe("type:ask is:open");
     expect(url.searchParams.get("scope")).toBe("needs_you");
   }
   async function fullPage(a: Ask) {
