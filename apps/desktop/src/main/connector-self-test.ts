@@ -11,9 +11,9 @@ export interface Launch {
 
 type TestResult = { ok: true } | { ok: false; error: string };
 
-/** A re-check can cover eight apps. Starting sixteen Node processes at once
- * starves their two-second handshakes. Run one app at a time, keeping its
- * two independent probes parallel. Never start a stale queued launch. */
+/** Run one helper at a time. Even two cold Node launches can compete for
+ * the same two-second handshake budget on Windows. Recheck the workspace
+ * and saved config before launching either helper and after each reply. */
 export function createConnectorVerifier(probe = testConnector) {
   let tail = Promise.resolve();
   return (
@@ -25,18 +25,19 @@ export function createConnectorVerifier(probe = testConnector) {
     const changed = { ok: false, error: "changed" } as const;
     const result = tail.then(async () => {
       if (!current()) return changed;
-      const [app, companion] = await Promise.allSettled([
-        probe(launch, origin),
-        memory && probe(memory, origin),
-      ]);
+      const app = await probe(launch, origin);
       if (!current()) return changed;
-      if (app.status === "rejected") throw app.reason;
-      if (!app.value.ok) return app.value;
-      return {
-        ok: true as const,
-        memoryFailed:
-          companion.status === "rejected" || companion.value?.ok === false,
-      };
+      if (!app.ok) return app;
+      let memoryFailed = false;
+      if (memory) {
+        try {
+          memoryFailed = !(await probe(memory, origin)).ok;
+        } catch {
+          memoryFailed = true;
+        }
+        if (!current()) return changed;
+      }
+      return { ok: true as const, memoryFailed };
     });
     // A failed launch belongs to this row only.
     tail = result.then(

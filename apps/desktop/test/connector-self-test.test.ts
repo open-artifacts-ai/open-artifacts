@@ -29,22 +29,29 @@ describe("Desktop probe scheduling (#4889)", () => {
   const origin = "https://hq.open-artifacts.app";
   const launch = (command: string): Launch => ({ command, args: [], env: {} });
   const active = () => true;
+  function signal() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
 
-  it("runs a pair together, waits for both, and skips stale queued setups", async () => {
-    let started!: () => void;
-    let release!: () => void;
-    const both = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+  it("runs one launcher at a time and skips stale queued setups", async () => {
+    const app = signal();
+    const memory = signal();
+    const appStarted = signal();
+    const memoryStarted = signal();
     const calls: string[] = [];
     const verify = createConnectorVerifier(async ({ command }) => {
       calls.push(command);
+      if (command === "app") {
+        appStarted.resolve();
+        await app.promise;
+      }
       if (command === "memory") {
-        started();
-        await gate;
+        memoryStarted.resolve();
+        await memory.promise;
         throw new Error("offline");
       }
       return { ok: true };
@@ -53,14 +60,46 @@ describe("Desktop probe scheduling (#4889)", () => {
     let current = true;
     const stale = verify(launch("stale"), launch("old"), origin, () => current);
     const last = verify(launch("next"), undefined, origin, active);
-    await both;
+    await appStarted.promise;
+    expect(calls).toEqual(["app"]);
+    app.resolve();
+    await memoryStarted.promise;
     expect(calls).toEqual(["app", "memory"]);
     current = false;
-    release();
+    memory.resolve();
     expect(await first).toEqual({ ok: true, memoryFailed: true });
     expect(await stale).toEqual({ ok: false, error: "changed" });
     expect(await last).toEqual({ ok: true, memoryFailed: false });
     expect(calls).toEqual(["app", "memory", "next"]);
+  });
+
+  it("never starts Memory after a failed app probe or a change to the saved setup", async () => {
+    let current = true;
+    const calls: string[] = [];
+    const verify = createConnectorVerifier(async ({ command }) => {
+      calls.push(command);
+      if (command === "failed") return { ok: false, error: "unavailable" };
+      if (command === "edited") current = false;
+      return { ok: true };
+    });
+    const check = (name: string) =>
+      verify(launch(name), launch("memory"), origin, () => current);
+    expect(await check("failed")).toEqual({ ok: false, error: "unavailable" });
+    expect(await check("edited")).toEqual({ ok: false, error: "changed" });
+    expect(calls).toEqual(["failed", "edited"]);
+  });
+
+  it("reports a Memory failure only for the current workspace", async () => {
+    let current = true;
+    const verify = createConnectorVerifier(async ({ command }) => {
+      if (command === "app") return { ok: true };
+      if (command === "switch") current = false;
+      return { ok: false, error: "unavailable" };
+    });
+    const check = (name: string) =>
+      verify(launch("app"), launch(name), origin, () => current);
+    expect(await check("memory")).toEqual({ ok: true, memoryFailed: true });
+    expect(await check("switch")).toEqual({ ok: false, error: "changed" });
   });
 
   it("recovers from a rejected launcher and discards results after a workspace change", async () => {
