@@ -35,6 +35,8 @@ Choose this path if you don't use Desktop for this app. Replace `artifacts.examp
 
 For self-hosted installs, setup's `agent-config` step prints the following snippets with your URL filled in. It saves the owner's token to `~/.open-artifacts/<host-slug>-pat-token` (mode 0600). The slug is the app host in lowercase with each run of other characters replaced by `-`. Replace `<token file>` with the absolute path.
 
+Give an unattended script a separate token. Reusing an agent's token can cause MCP writes to fail with `not_linked` even while reads work. See [Update a status page from a script](/docs/mcp-tools/#update-a-status-page-from-a-script).
+
 Scripts that call `/mcp` or `/api/v1` should send their own User-Agent, for example `User-Agent: my-script/1`. Some hosts refuse a library's default one, such as Python urllib's `Python-urllib/3.x`, with `403` and the body `error code: 1010` before checking the token.
 
 ## Claude Code

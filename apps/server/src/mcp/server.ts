@@ -567,6 +567,7 @@ const isVisibilityOnlyCall = (args: unknown): boolean => {
  */
 export function notLinkedWriteRefusal(
   a: AgentAttr | null,
+  toolName?: string,
 ): CallToolResult | null {
   if (!a) return null;
   // #3593 review: a linked write whose must-link registration did not land
@@ -587,6 +588,27 @@ export function notLinkedWriteRefusal(
     };
   }
   if (!(a.mustLink || a.linkUnknown)) return null;
+  // #3925: a script sharing a linked PAT looks just like a chat that lost
+  // its proof. Keep the refusal and give both callers a way to recover.
+  if (
+    a.mustLink &&
+    a.via?.kind === "token" &&
+    a.unlinked === "no_proof" &&
+    toolName?.startsWith("artifact_data_")
+  ) {
+    const message =
+      "This personal token linked to a bus session. MCP writes now require link proof and this call sent none. Nothing was written. " +
+      "For a script, create a separate full-access token at /settings/connections and use it only in the script. " +
+      "In a chat, retry in a few seconds. If it keeps failing, run `oa-bus doctor` and ask your person to use /mcp then Reconnect.";
+    return {
+      isError: true,
+      content: [{ type: "text", text: `not_linked: ${message}` }],
+      structuredContent: {
+        notLinked: `not linked: ${message}`,
+        retryable: true,
+      },
+    };
+  }
   const line = a.mustLink
     ? (unlinkedLine(a.unlinked) ??
       "not linked: this call carried no link proof")
@@ -617,7 +639,7 @@ function notLinkedRefusal(
   t: ToolEnv,
 ): CallToolResult | null {
   if (!name || !WRITE_TOOLS.has(name)) return null;
-  return notLinkedWriteRefusal(t.agentNow());
+  return notLinkedWriteRefusal(t.agentNow(), name);
 }
 /** #3593: publishing a new version of an existing artifact (edit_doc's policy). */
 const PUBLISH_EXISTING = { artifact: "publish" } as const;
