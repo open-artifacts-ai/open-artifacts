@@ -1,0 +1,136 @@
+/* Memory setup, #4845. Scoped to the dialog and the two-server card. */
+.oa-mcp-setup {
+  scroll-margin-top: 128px;
+}
+
+.oa-mcp-setup [data-slot="toggle-group"] {
+  max-width: 100%;
+}
+
+.oa-mcp-setup [data-slot="toggle-group-item"] {
+  white-space: nowrap;
+}
+
+.oa-mcp-setup button {
+  cursor: pointer;
+}
+
+.oa-mcp-setup button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.oa-mcp-setup [data-slot="input"] {
+  min-width: 0;
+}
+
+.oa-mcp-setup [role="tablist"] {
+  scrollbar-width: thin;
+}
+
+/* The mock uses a thin scrollbar instead of the TabStrip edge fades. */
+.oa-mcp-setup [role="tablist"] ~ [aria-hidden="true"] {
+  display: none;
+}
+
+.oa-mcp-code:not([hidden]) {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.oa-mcp-code > div {
+  position: relative;
+  min-width: 0;
+}
+
+.oa-mcp-code pre {
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 11px 40px 11px 12px;
+  font: 12px / 1.55 var(--oa-font-mono);
+  background: var(--oa-surface-2);
+  border-radius: 8px;
+  border: 1px solid var(--oa-divider);
+  max-height: 220px;
+}
+
+.oa-mcp-copy {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 7px;
+  border-radius: 5px;
+  color: var(--oa-text-2);
+}
+
+.oa-mcp-copy:hover {
+  background: var(--oa-surface);
+}
+
+.oa-mcp-note {
+  color: var(--oa-text-muted);
+  font-size: 13px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+
+.oa-mcp-note code {
+  font: 12px var(--oa-font-mono);
+  color: var(--oa-text);
+}
+
+.oa-mcp-message {
+  font-size: 13px;
+  color: var(--oa-text-2);
+  line-height: 18px;
+}
+
+.oa-mcp-message:empty,
+.oa-mcp-endpoint {
+  display: none;
+}
+
+.oa-mcp-message[data-error="true"] {
+  color: light-dark(#a11d26, #ffa4a4);
+}
+
+@media (max-width: 767px) {
+  .oa-mcp-setup {
+    scroll-margin-top: 170px;
+  }
+}
+
+@media (max-width: 600px) {
+  .oa-mcp-setup [data-slot="toggle-group-item"] {
+    padding-inline: 9px;
+    min-height: 36px;
+  }
+
+  .oa-mcp-setup [data-slot="button"] {
+    min-height: 36px;
+  }
+
+  .oa-mcp-setup [data-slot="tabs-trigger"] {
+    min-height: 40px;
+  }
+
+  .oa-mcp-setup [data-slot="input"] {
+    display: none;
+  }
+
+  .oa-mcp-endpoint {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font: 12.5px / 18px var(--oa-font-mono);
+    padding: 6px 9px;
+    border: 1px solid var(--oa-border-strong);
+    border-radius: 6px;
+    user-select: all;
+  }
+}

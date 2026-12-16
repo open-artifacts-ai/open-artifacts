@@ -1,7 +1,9 @@
+import { Link } from "@tanstack/react-router";
 import { Lock, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { PAGE } from "../library/ui";
+import { MEMORY_MCP_ANCHOR } from "../settings/McpSetup";
 import "./folderTree.css";
 
 /**
@@ -101,9 +103,13 @@ export function MemoryOnboarding() {
           </div>
           <p className="oa-mem-ob-connect-hint">
             Need setup steps? Open{" "}
-            <a href="/settings/connections" className="oa-mem-ob-link">
+            <Link
+              to="/settings/connections"
+              hash={MEMORY_MCP_ANCHOR}
+              className="oa-mem-ob-link"
+            >
               Settings &gt; Connections
-            </a>
+            </Link>
             .
           </p>
         </div>

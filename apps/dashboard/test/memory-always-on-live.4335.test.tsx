@@ -659,7 +659,9 @@ describe("Memory folder header has no Share button; regular folders keep Share",
         "[data-memory-folder] [data-folder-header]",
       ) as HTMLElement;
       expect(within(header).getByText(pill)).toBeInTheDocument();
-      expect(within(header).queryByRole("button")).toBeNull();
+      expect(within(header).getAllByRole("button")).toEqual([
+        within(header).getByRole("button", { name: "Connect agent" }),
+      ]);
       expect(screen.queryByRole("button", { name: /^Share/ })).toBeNull();
       expect(screen.queryByRole("button", { name: "Folder menu" })).toBeNull();
       expect(document.querySelector("[data-memory-share-btn]")).toBeNull();

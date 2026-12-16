@@ -371,6 +371,73 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     can: memoryPage.can,
   };
 
+  it.each([makeSealedRoot(), makeSealedProject()])(
+    "connects an agent from populated $name, then opens Memory setup without filtering grants (#4845)",
+    async (folder) => {
+      // jsdom does not implement the native dialog methods.
+      HTMLDialogElement.prototype.showModal ??= function () {
+        this.open = true;
+      };
+      HTMLDialogElement.prototype.close ??= function () {
+        this.open = false;
+      };
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      setFlags({ "memory.enabled": true, "folders.enabled": true });
+      server.use(
+        http.get(`*${R.folders}`, () =>
+          HttpResponse.json({ items: [makeSealedRoot()], nextCursor: null }),
+        ),
+        http.get(`*${R.folder(folder.id)}`, () => HttpResponse.json(folder)),
+        http.get(`*${R.folderChildren(folder.id)}`, () =>
+          HttpResponse.json({
+            folders: [],
+            items: [memoryPage],
+            nextCursor: null,
+          }),
+        ),
+        http.get(`*${R.oauthClients}`, () =>
+          HttpResponse.json([MAIN_CLIENT, MEMORY_CLIENT]),
+        ),
+      );
+      mount(folder.parentId ? `/f/${folder.id}` : "/memory");
+      await screen.findByText(memoryPage.title);
+      fireEvent.click(screen.getByRole("button", { name: "Connect agent" }));
+      const dialog = within(
+        screen.getByRole("dialog", { name: "Connect an agent to Memory" }),
+      );
+      expect(
+        dialog.queryByRole("radiogroup", { name: "MCP server" }),
+      ).toBeNull();
+      expect(dialog.getByRole("radio", { name: "OAuth" })).toBeChecked();
+      const url = fixtures.me.instance.appUrl + MEMORY_MCP_PATH;
+      expect(dialog.getByLabelText("Memory MCP URL")).toHaveValue(url);
+      fireEvent.click(dialog.getByRole("button", { name: "Copy URL" }));
+      expect(await dialog.findByText("Copied")).toBeVisible();
+      expect(writeText).toHaveBeenLastCalledWith(url);
+      fireEvent.mouseDown(dialog.getByRole("tab", { name: "Codex CLI" }));
+      expect(dialog.queryByText("Copied")).toBeNull();
+      expect(dialog.getByText("load_memory")).toBeVisible();
+      fireEvent.click(dialog.getByRole("button", { name: "Copy setup" }));
+      expect(await dialog.findByText("Copied")).toBeVisible();
+      expect(writeText).toHaveBeenLastCalledWith(
+        `codex mcp add open-artifacts-memory --url ${url}`,
+      );
+      fireEvent.click(dialog.getByRole("link", { name: /Manage connections/ }));
+      expect(
+        await screen.findByRole("radio", { name: "Memory (/memory/mcp)" }),
+      ).toBeChecked();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        await screen.findByRole("button", { name: "All (2)" }),
+      ).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByLabelText("Memory MCP URL")).toHaveValue(url);
+    },
+  );
+
   it("when memory.enabled=false, FolderView hides a loaded/cached sealed memory folder behind Folder not found instead of rendering cached sealed contents", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": false });
     const root = makeSealedRoot({ memory: undefined });
@@ -392,6 +459,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
       screen.queryByRole("heading", { level: 1, name: "Memory" }),
     ).toBeNull();
     expect(screen.queryByText(memoryPage.title)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect agent" })).toBeNull();
     expect(document.querySelector("[data-folder-view]")).toBeNull();
     expect(document.querySelector("[data-memory-folder]")).toBeNull();
     expect(document.querySelector("[data-memory-always-on-meter]")).toBeNull();
