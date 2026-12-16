@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ensureElectronBinary,
@@ -37,10 +38,12 @@ import {
   signMacAppBundle,
   stageMacIcon,
 } from "../scripts/package-mac.mjs";
+import { stampWindowsExecutable } from "../scripts/package-win.mjs";
 import {
   assertBundledBusVersion,
   stageBusRuntime,
 } from "../scripts/stage-bus.mjs";
+import { assertWindowsResources } from "../scripts/verify-win-resources.mjs";
 
 const DESKTOP_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -407,6 +410,83 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
       expectSquarePng(frame, size);
       if (size === 32) expect(frame).toEqual(tray);
     }
+  });
+
+  it("stamps the PE version and replaces Electron's icon before packaging", () => {
+    const file = join(makeTempDir("oa-pe-"), "Open Artifacts.exe");
+    const icon = join(DESKTOP_ROOT, "packaging/icons/icon.ico");
+    const language = { lang: 1033, codepage: 1200 };
+    const exe = NtExecutable.createEmpty(false, false);
+    const res = NtExecutableResource.from(exe);
+    const version = Resource.VersionInfo.createEmpty();
+    version.lang = language.lang;
+    version.setStringValues(language, { ProductName: "Electron" });
+    version.outputToResourceEntries(res.entries);
+    Resource.IconGroupEntry.replaceIconsForResource(
+      res.entries,
+      1,
+      language.lang,
+      [Data.IconFile.from(readFileSync(icon)).icons[0].data],
+    );
+    function writeFixture(level: string) {
+      res.replaceResourceEntryFromString(
+        24,
+        1,
+        language.lang,
+        `<requestedExecutionLevel level="${level}" uiAccess="false"/>`,
+      );
+      res.outputResource(exe);
+      writeFileSync(file, Buffer.from(exe.generate()));
+    }
+    writeFixture("requireAdministrator");
+    expect(() => assertWindowsResources(file)).toThrow(/asInvoker/);
+    writeFixture("asInvoker");
+    expect(() => assertWindowsResources(file)).toThrow(/icon count/);
+
+    stampWindowsExecutable(file, "1.512.3", icon);
+    assertWindowsResources(file);
+    const { entries } = NtExecutableResource.from(
+      NtExecutable.from(readFileSync(file)),
+    );
+    const [info] = Resource.VersionInfo.fromEntries(entries);
+    expect(info.getStringValues(language)).toMatchObject({
+      ProductName: "Open Artifacts",
+      FileDescription: "Open Artifacts",
+      OriginalFilename: "Open Artifacts.exe",
+      FileVersion: "1.512.3",
+      ProductVersion: "1.512.3",
+    });
+    expect(info.fixedInfo).toMatchObject({
+      productVersionMS: (1 << 16) | 512,
+      productVersionLS: 3 << 16,
+      fileVersionMS: (1 << 16) | 512,
+      fileVersionLS: 3 << 16,
+    });
+  });
+
+  it("builds one-click NSIS for the current user and pairs protocol registration with guarded removal", () => {
+    const packaging = join(DESKTOP_ROOT, "packaging");
+    const config = readFileSync(
+      join(packaging, "electron-builder.win.yml"),
+      "utf8",
+    );
+    expect(config).toContain("oneClick: true");
+    expect(config).toContain("perMachine: false");
+    expect(config).toContain("packElevateHelper: false");
+    expect(config).toContain("createStartMenuShortcut: true");
+    expect(config).toContain("include: packaging/installer.nsh");
+    expect(config).not.toContain("fileAssociations:");
+    const nsis = readFileSync(join(packaging, "installer.nsh"), "utf8");
+    const [install, uninstall] = nsis.split("!macro customUnInstall");
+    expect(install).toContain(`Software\\Classes\\${MAC_PROTOCOL_SCHEME}`);
+    expect(install).toContain("!macro customInstall");
+    expect(install).toContain('"URL Protocol" ""');
+    expect(install).toContain('"$appExe" "%1"');
+    expect(uninstall).toMatch(/ReadRegStr.*shell\\open\\command/);
+    expect(uninstall).toMatch(
+      /\$\{If\}.*\$INSTDIR.*"%1"[^\n]*\n\s*DeleteRegKey HKCU/,
+    );
+    expect(nsis).not.toContain("HKLM");
   });
 
   it("lets only the outer macOS app ask to control other apps, and tells macOS why", () => {
