@@ -4,6 +4,24 @@ import OpenArtifactsCore
 #if canImport(UIKit)
 import UIKit
 
+/// One account in one workspace. Never reuse results after a workspace switch.
+@MainActor
+final class NativeTriage {
+  let client: APIClient
+  let inbox: InboxSearchModel?
+  let agents: AgentsModel
+
+  init?(client: APIClient, origin: String, me: MeResponse) {
+    let features = StudioFeatures(flags: me.flags)
+    guard features.nativeTriage else { return nil }
+    self.client = client
+    inbox = features.inboxSearch ? InboxSearchModel(
+      client: client, account: origin + "|" + me.user.id, badge: me.inbox?.needsYou ?? 0
+    ) : nil
+    agents = AgentsModel(client: client, features: features)
+  }
+}
+
 /// What every Slice 3 screen shares: the data source, the active workspace,
 /// the tab bar's state, and the thumbnail loader.
 @MainActor
@@ -17,6 +35,7 @@ final class StudioEnvironment {
   /// This iPhone's name on the Settings screen ("On for ...").
   let deviceLabel: String
   let thumbnailLoader: ThumbnailLoader
+  var triage: NativeTriage?
   /// The selected tab, shared by the tab roots' `StudioTabBar`.
   var tab: OATab = .inbox
   /// The amber count on the Inbox tab (kept current by `TabShell`).
@@ -101,7 +120,11 @@ enum StudioRoute: Hashable {
   func destination(env: StudioEnvironment) -> some View {
     switch self {
     case .folder(let folder, let backTitle):
-      FolderView(model: FolderModel(folder: folder, source: env.source), backTitle: backTitle)
+      if env.triage != nil {
+        LibraryBrowser(model: LibraryModel(source: env.source, folder: folder), backTitle: backTitle)
+      } else {
+        FolderView(model: FolderModel(folder: folder, source: env.source), backTitle: backTitle)
+      }
     case .reader(let t):
       ReaderView(
         model: Self.readerModel(t, source: env.source),

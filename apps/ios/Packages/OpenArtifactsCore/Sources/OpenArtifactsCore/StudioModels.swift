@@ -11,7 +11,7 @@ public enum LoadState: Sendable, Equatable {
 @MainActor
 @Observable
 public final class InboxModel {
-  public enum Segment: String, CaseIterable, Sendable { case needsYou, updates }
+  public enum Segment: String, CaseIterable, Codable, Sendable { case needsYou, updates }
 
   public private(set) var state: LoadState = .idle
   public private(set) var needsYou: [InboxItem] = []
@@ -206,19 +206,34 @@ public final class LibraryModel {
   public private(set) var folders: [Folder] = []
   public private(set) var recent: [ArtifactSummary] = []
   public var query = ""
-  /// nil is every format.
-  public var format: String?
-
+  public var filters = LibraryFilters()
+  public let folder: Folder?
+  public var loadError: String?
+  // Single-select menu retained for pre-M2 workspaces.
+  public var format: String? {
+    get { filters.formats.first?.rawValue }
+    set { filters.formats = newValue.flatMap(LibraryFormat.init(rawValue:)).map { [$0] } ?? [] }
+  }
   public static let formatFilters: [String?] = [nil, "html", "doc", "slides", "pdf"]
 
   private let source: any StudioDataSource
   private var resultRevision = UUID()
   private var folderRevision = UUID()
-  private var searchQuery: String?
-  private var searchFormat: String?
+  private var submitted: LibraryRequest?
   private var visited = Set<String>()
   public private(set) var nextCursor: String?
   public private(set) var sort: ArtifactSort = .updated
+
+  public var isFiltering: Bool { !request.query.isEmpty || filters.count != 0 }
+  private var request: LibraryRequest {
+    LibraryRequest(folderID: folder?.id, query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                   filters: filters, sort: sort)
+  }
+
+  public init(source: any StudioDataSource, folder: Folder? = nil) {
+    self.source = source
+    self.folder = folder
+  }
 
   public func sort(by order: ArtifactSort) async {
     guard sort != order else { return }
@@ -227,66 +242,95 @@ public final class LibraryModel {
     await search()
   }
 
-  public init(source: any StudioDataSource) {
-    self.source = source
+  public func clearFilters() {
+    query = ""
+    filters = LibraryFilters()
   }
 
-  public func load() async {
+  public func load(debounce: Bool = false) async {
     if state == .idle { state = .loading }
+    guard folder == nil else { await search(debounce: debounce); return }
     let revision = UUID()
     folderRevision = revision
     async let fetch = source.topFolders()
-    await search()
+    await search(debounce: debounce)
     do {
       let page = try await fetch
-      if revision == folderRevision { folders = page.items }
+      if revision == folderRevision, !Task.isCancelled { folders = page.items }
     } catch {
-      if revision == folderRevision, recent.isEmpty, !Task.isCancelled {
-        state = .failed(InboxModel.message(for: error))
+      if revision == folderRevision, !Task.isCancelled {
+        if recent.isEmpty { state = .failed(InboxModel.message(for: error)) }
+        else { loadError = InboxModel.message(for: error) }
       }
     }
   }
 
-  public func search() async {
+  /// Invalidate a previous search immediately, but keep the last grid
+  /// during the debounce. SwiftUI cancels this task on the next keystroke.
+  public func search(debounce: Bool = false) async {
     let revision = UUID()
     resultRevision = revision
+    let snapshot = request
+    if debounce, !snapshot.query.isEmpty {
+      do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+    }
+    guard revision == resultRevision, !Task.isCancelled else { return }
     nextCursor = nil
     visited.removeAll()
-    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    searchQuery = q.isEmpty ? nil : q
-    searchFormat = format
-    do {
-      let page = try await source.recentArtifacts(query: searchQuery, format: searchFormat, cursor: nil, sort: sort)
-      guard revision == resultRevision else { return }
-      recent = page.items
-      nextCursor = page.nextCursor
-      state = .loaded
-    } catch {
-      guard revision == resultRevision else { return }
-      state = .failed(InboxModel.message(for: error))
-    }
+    submitted = snapshot
+    loadError = nil
+    await fetch(snapshot, cursor: nil, revision: revision)
   }
 
   public func loadMore() async {
-    let revision = resultRevision
-    guard let cursor = nextCursor, visited.insert(cursor).inserted else { return }
-    do {
-      let page = try await source.recentArtifacts(query: searchQuery, format: searchFormat, cursor: cursor, sort: sort)
-      guard revision == resultRevision else { return }
-      var seen = Set(recent.map(\.id))
-      recent += page.items.filter { seen.insert($0.id).inserted }
-      nextCursor = page.nextCursor.flatMap { visited.contains($0) ? nil : $0 }
-    } catch {
-      guard revision == resultRevision else { return }
-      visited.remove(cursor)
-    }
+    guard let submitted, let nextCursor else { return }
+    loadError = nil
+    await fetch(submitted, cursor: nextCursor, revision: resultRevision)
   }
 
-  /// Folders whose name matches the search (client side; the strip is short).
+  private func fetch(_ snapshot: LibraryRequest, cursor: String?, revision: UUID) async {
+    var current = cursor
+    repeat {
+      if let current, !visited.insert(current).inserted { return }
+      do {
+        try Task.checkCancellation()
+        let page = try await snapshot.page(from: source, cursor: current)
+        guard revision == resultRevision else { return }
+        try Task.checkCancellation()
+        if current == nil {
+          recent = []
+          if folder != nil { folders = [] }
+        }
+        var seen = Set(recent.map(\.id))
+        let new = page.items.filter { seen.insert($0.id).inserted }
+        recent += new
+        if folder != nil {
+          var known = Set(folders.map(\.id))
+          folders += page.folders.filter { known.insert($0.id).inserted }
+        }
+        current = page.nextCursor.flatMap { visited.contains($0) ? nil : $0 }
+        nextCursor = current
+        // A whole page can be filtered out or contain only subfolders.
+        if !page.items.isEmpty { break }
+      } catch {
+        guard revision == resultRevision else { return }
+        if let current { visited.remove(current) }
+        if Task.isCancelled {
+          if state == .loading { state = .idle }
+        } else if cursor == nil {
+          state = .failed(InboxModel.message(for: error))
+        } else {
+          loadError = InboxModel.message(for: error)
+        }
+        return
+      }
+    } while current != nil
+    state = .loaded
+  }
+
   public var visibleFolders: [Folder] {
-    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !q.isEmpty else { return folders }
-    return folders.filter { $0.name.localizedCaseInsensitiveContains(q) }
+    guard !request.query.isEmpty else { return folders }
+    return folders.filter { $0.name.localizedCaseInsensitiveContains(request.query) }
   }
 }
 

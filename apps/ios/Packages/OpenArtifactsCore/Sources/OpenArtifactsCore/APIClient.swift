@@ -364,7 +364,7 @@ public actor APIClient {
 
   // MARK: - Internal
 
-  private func get<T: Decodable & Sendable>(
+  func get<T: Decodable & Sendable>(
     _ path: String,
     queryItems: [URLQueryItem] = []
   ) async throws -> T {
@@ -438,6 +438,8 @@ public actor APIClient {
     }
     if !queryItems.isEmpty {
       components.queryItems = queryItems
+      // URLSearchParams treats "+" as a space (e.g. C++ and opaque cursors).
+      components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     }
     guard let url = components.url else {
       throw APIError.networkError("Invalid URL components: \(workspace.origin)\(path)")

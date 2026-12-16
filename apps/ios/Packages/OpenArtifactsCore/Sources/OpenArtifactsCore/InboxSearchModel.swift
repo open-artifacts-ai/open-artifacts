@@ -1,0 +1,273 @@
+import Foundation
+import Observation
+
+public struct InboxSection: Identifiable, Equatable, Sendable {
+  public let id: String
+  public let title: String?
+  public var items: [InboxItem]
+}
+
+extension InboxFilters {
+  /// Preserve the order returned by the search API within and between groups.
+  func sections(_ items: [InboxItem]) -> [InboxSection] {
+    var indices = [String: Int]()
+    var result = [InboxSection]()
+    for item in items {
+      let key: String
+      let title: String?
+      switch group {
+      case .none:
+        key = "all"
+        title = history ? "All Inbox" : nil
+      case .project:
+        key = item.project?.namespace ?? ""
+        title = item.project?.label ?? "No project"
+      case .agent:
+        let name = item.actor?.role?.name ?? item.actor?.name
+        key = [item.project?.namespace, item.actor?.id, name].compactMap { $0 }.joined(separator: "\u{0}")
+        title = name ?? item.machineLabel ?? "Updates"
+      }
+      if let index = indices[key] {
+        result[index].items.append(item)
+      } else {
+        indices[key] = result.count
+        result.append(InboxSection(id: key, title: title, items: [item]))
+      }
+    }
+    return result
+  }
+
+  func accepts(_ item: InboxItem) -> Bool {
+    // Older workspaces can still label mentions as Needs you. Never give
+    // them a gold card. Search v2 only emits failed machine self-checks.
+    if InboxQuery(text).tokens.contains(where: { $0.namesAgent && !$0.negated }), item.actor?.kind != .agent {
+      return false
+    }
+    if history { return item.decision?.status == "decided" || item.kind == "decision" }
+    if segment == .updates { return !item.isPending }
+    return item.isPending && (item.snoozed == true) == InboxQuery(query).positive.contains("is:snoozed")
+  }
+}
+
+@MainActor
+@Observable
+public final class InboxSearchModel {
+  public var filters = InboxFilters()
+  public private(set) var state = LoadState.idle
+  public private(set) var nextPage: Int?
+  public private(set) var saved: [SavedSearch] = []
+  public private(set) var saving = false
+  public var error: String?
+  public var saveError: String?
+  public var notice: String?
+  public var revealedID: String?
+
+  private let client: APIClient
+  private let preferences: UserDefaults
+  private let account: String
+  private var result: InboxFilters?
+  private var rows = [InboxItem]()
+  private var total: Int
+  private var revision = 0
+  private var loadingPage = false
+  private var pending = [String: Int]()
+
+  public init(client: APIClient, account: String, badge: Int = 0, preferences: UserDefaults = .standard) {
+    self.client = client
+    self.account = account
+    self.preferences = preferences
+    total = badge
+  }
+
+  public var badge: Int { max(0, total + pending.values.reduce(0, +)) }
+  public var sections: [InboxSection] {
+    guard result == filters else { return [] }
+    return filters.sections(rows.filter { pending[$0.id] == nil })
+  }
+  public var suggestions: [String] {
+    let sample = rows.first(where: { $0.actor?.kind == .agent })
+    func term(_ key: String, _ value: String?) -> String {
+      guard let value, !value.isEmpty else { return key + ":" }
+      let word = value.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? value
+      let escaped = word.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+      return key + ":" + (word == escaped ? word : "\"\(escaped)\"")
+    }
+    return [term("project", sample?.project?.label), term("from", sample?.actor?.name),
+            term("folder", sample?.folder?.name), "type:ask", "is:blocking",
+            term("agent", sample?.actor?.name), term("page", sample?.artifact?.title),
+            "is:decided", "is:changed", "type:mention"]
+  }
+
+  public func load(debounce: Bool = false) async {
+    let selection = filters
+    revision += 1
+    let token = revision
+    loadingPage = false
+    revealedID = nil
+    nextPage = nil
+    if result != selection { state = .loading }
+    do {
+      if debounce, let result, selection.text != result.text, !selection.text.isEmpty {
+        try await Task.sleep(for: .milliseconds(250))
+      }
+      try Task.checkCancellation()
+      async let search = client.searchInbox(query: selection.query, scope: selection.scope, order: selection.order)
+      let own = selection.showsOwnAsks ? try await client.openAsks(own: true) : []
+      let page = try await search
+      guard token == revision, filters == selection, !Task.isCancelled else { return }
+      rows = own
+      append(page, selection: selection)
+      if selection.countsAll { total = page.total }
+      result = selection
+      state = .loaded
+    } catch {
+      guard token == revision, filters == selection, !Task.isCancelled else { return }
+      let message = InboxModel.message(for: error)
+      if result == selection, !rows.isEmpty {
+        self.error = "Couldn’t refresh. \(message)"
+      } else {
+        state = .failed(message)
+      }
+    }
+  }
+
+  public func loadMore() async {
+    guard let page = nextPage, !loadingPage, let result, result == filters else { return }
+    let token = revision
+    loadingPage = true
+    defer { if token == revision { loadingPage = false } }
+    do {
+      let more = try await client.searchInbox(query: result.query, scope: result.scope, order: result.order, page: page)
+      guard token == revision, result == filters, !Task.isCancelled else { return }
+      append(more, selection: result)
+    } catch {
+      guard token == revision, !Task.isCancelled else { return }
+      self.error = InboxModel.message(for: error)
+    }
+  }
+
+  private func append(_ page: InboxSearchPage, selection: InboxFilters) {
+    var ids = Set(rows.map(\.id))
+    rows += page.items.filter { selection.accepts($0) && ids.insert($0.id).inserted }
+    if selection.showsOwnAsks {
+      rows.sort { a, b in
+        if a.createdAt == b.createdAt { return a.id < b.id }
+        return selection.order == .newest ? a.createdAt > b.createdAt : a.createdAt < b.createdAt
+      }
+    }
+    nextPage = page.hasMore && page.page < 100 && !page.items.isEmpty ? page.page + 1 : nil
+  }
+
+  public func opened(_ item: InboxItem) async {
+    guard item.canMarkDone, item.readAt == nil else { return }
+    do { try await client.markInboxRead(ids: [item.id]) }
+    catch { self.error = "Couldn’t mark this update as read. " + InboxModel.message(for: error) }
+  }
+
+  public func refreshBadge() async {
+    guard !filters.countsAll, pending.isEmpty else { return }
+    let token = revision
+    if let counts = try? await client.me().inbox, !Task.isCancelled,
+       revision == token, pending.isEmpty { total = counts.needsYou }
+  }
+
+  public func ownQuestion(_ item: InboxItem) async -> CommentAsk? {
+    try? await client.ownAsk(item)
+  }
+
+  public func withdrawalDetails(_ item: InboxItem) async -> CommentAsk? {
+    guard item.isOwnOpenAsk else { return nil }
+    do {
+      return try await client.ownAsk(item)
+    } catch APIError.serverError(409) {
+      self.error = "This ask has changed. Its current status is in the conversation."
+      await load()
+      return nil
+    } catch {
+      self.error = "Couldn’t check this ask. " + InboxModel.message(for: error)
+      return nil
+    }
+  }
+
+  /// In-flight rows are hidden independently. A failed operation cannot
+  /// restore another row that was successfully moved in the meantime.
+  public func perform(_ action: InboxAction, on item: InboxItem) async {
+    guard result == filters, rows.contains(item), pending[item.id] == nil else { return }
+    let selection = filters
+    let delta = action == .wake ? 1 : (item.isPending && item.snoozed != true ? -1 : 0)
+    pending[item.id] = delta
+    error = nil
+    notice = nil
+    revealedID = nil
+    do {
+      try await client.triage(item, action: action)
+      pending[item.id] = nil
+      total = max(0, total + delta)
+      rows.removeAll { $0.id == item.id }
+      guard selection == filters else { await load(); return }
+      switch action {
+      case .snooze:
+        filters.select(.snoozed)
+      case .wake:
+        filters = InboxFilters()
+        notice = "Returned to Needs you"
+      case .withdraw:
+        filters = InboxFilters()
+        notice = "Ask withdrawn"
+      case .done:
+        notice = "Marked done"
+      }
+      // A filter change triggers a new task in the view. Refresh the
+      // current page too when a write changes its pagination offsets.
+      if filters == selection, nextPage != nil { await load() }
+    } catch {
+      pending[item.id] = nil
+      self.error = "Couldn’t \(action.name == "unsnooze" ? "wake" : action.name == "done" ? "mark done" : action.name). "
+        + InboxModel.message(for: error)
+      if case APIError.serverError(409) = error { await load() }
+    }
+  }
+
+  public func loadSaved() async {
+    saveError = nil
+    do { saved = try await client.savedSearches() }
+    catch { if !Task.isCancelled { saveError = InboxModel.message(for: error) } }
+  }
+
+  // The synced schema stores name and query only. Scope presentation state
+  // to the signed-in workspace, user and revision of this exact server row.
+  private func key(_ search: SavedSearch) -> String {
+    "oa.inbox.view.\(account).\(search.id).\(search.updatedAt)"
+  }
+
+  public func save(name: String) async -> Bool {
+    let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let view = filters
+    guard !saving, !name.isEmpty, name.utf16.count <= 64, view.savedQuery.utf16.count <= 500 else { return false }
+    saving = true
+    defer { saving = false }
+    saveError = nil
+    do {
+      let filter = try await client.saveSearch(name: name, query: view.savedQuery)
+      preferences.set(try JSONEncoder().encode(view), forKey: key(filter))
+      saved.append(filter)
+      notice = "Search saved"
+      return true
+    } catch {
+      saveError = "Couldn’t save search. Check its name and qualifiers and try again."
+      return false
+    }
+  }
+
+  public func restore(_ search: SavedSearch) {
+    if let data = preferences.data(forKey: key(search)),
+       let view = try? JSONDecoder().decode(InboxFilters.self, from: data), view.savedQuery == search.query {
+      filters = view
+    } else {
+      var view = InboxFilters()
+      if search.query == "-is:open" { view.select(.updates) }
+      else { view.search(search.query) }
+      filters = view
+    }
+  }
+}

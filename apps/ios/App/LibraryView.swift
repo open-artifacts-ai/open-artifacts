@@ -17,23 +17,32 @@ struct LibraryView: View {
 
   var body: some View {
     NavigationStack(path: $path) {
-      VStack(spacing: 0) {
-        StudioHeader(title: "Library", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
-          FilterMenu(format: $model.format) { Task { await model.search() } }
-        } bottom: {
-          SearchField(text: $model.query, prompt: "Search artifacts and folders") {
-            Task { await model.search() }
-          }
+      Group {
+        if env.triage != nil {
+          LibraryBrowser(model: model, backTitle: "Library")
+        } else {
+          legacyLibrary
         }
-        content
-        StudioTabBar()
       }
-      .background(OA.bg.ignoresSafeArea())
       .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(for: StudioRoute.self) { route in
         route.destination(env: env)
       }
     }
+  }
+
+  private var legacyLibrary: some View {
+    VStack(spacing: 0) {
+      StudioHeader(title: "Library", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
+        FilterMenu(format: $model.format) { Task { await model.search() } }
+      } bottom: {
+        SearchField(text: $model.query, prompt: "Search artifacts and folders",
+                    onSubmit: { Task { await model.search() } })
+      }
+      content
+      StudioTabBar()
+    }
+    .background(OA.bg.ignoresSafeArea())
     .task { if model.state == .idle { await model.load() } }
   }
 
@@ -208,9 +217,10 @@ struct FolderView: View {
 
 // MARK: - Pieces
 
-private struct SortMenu: View {
+struct SortMenu: View {
   let order: ArtifactSort
   let select: @MainActor (ArtifactSort) async -> Void
+  var highlighted = false
 
   var body: some View {
     Menu {
@@ -222,7 +232,14 @@ private struct SortMenu: View {
         }
       }
     } label: {
-      Text("\(order.rawValue.capitalized) \u{25BE}").oaText(12).foregroundStyle(OA.muted)
+      if highlighted {
+        HStack(spacing: 4) {
+          Text(order.rawValue.capitalized)
+          Image(systemName: "chevron.down")
+        }.font(.oa(12)).foregroundStyle(OA.accentFg)
+      } else {
+        Text("\(order.rawValue.capitalized) \u{25BE}").oaText(12).foregroundStyle(OA.muted)
+      }
     }
     .buttonStyle(.plain)
     .accessibilityLabel("Sort by")
@@ -234,6 +251,8 @@ private struct SortMenu: View {
 struct SearchField: View {
   @Binding var text: String
   let prompt: String
+  var live = false
+  var onFocus: ((Bool) -> Void)? = nil
   var onSubmit: (() -> Void)? = nil
   @FocusState private var editing: Bool
 
@@ -242,13 +261,14 @@ struct SearchField: View {
       Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium))
       TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(OA.muted))
         .focused($editing)
-        .font(.oa(14))
+        .onChange(of: editing) { _, focused in onFocus?(focused) }
+        .font(.oa(live ? 15 : 14))
         .foregroundStyle(OA.text)
         .submitLabel(.search)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .onSubmit { onSubmit?() }
-      if !text.isEmpty && (editing || onSubmit != nil) {
+      if !text.isEmpty && (live || editing || onSubmit != nil) {
         Button {
           text = ""
           onSubmit?()
@@ -263,6 +283,9 @@ struct SearchField: View {
     .padding(.horizontal, 10)
     .frame(height: 36)
     .background(OA.fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .overlay {
+      if live && editing { RoundedRectangle(cornerRadius: 10).strokeBorder(OA.accentFg, lineWidth: 1) }
+    }
   }
 }
 
@@ -297,6 +320,7 @@ struct FilterMenu: View {
 struct FolderStrip: View {
   let folders: [Folder]
   var parent = "Library"
+  var compact = false
 
   var body: some View {
     ScrollView(.horizontal, showsIndicators: false) {
@@ -304,17 +328,20 @@ struct FolderStrip: View {
         ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
           NavigationLink(value: StudioRoute.folder(folder, backTitle: parent)) {
             HStack(spacing: 7) {
-              OAIcon(.folder, size: 13)
-                .foregroundStyle(index == 0 ? OA.accent : OA.muted)
+              OAIcon(.folder, size: compact ? 16 : 13)
+                .foregroundStyle(compact ? OA.text : (index == 0 ? OA.accent : OA.muted))
               Text(folder.name).oaText(13, 600).lineLimit(1).frame(maxWidth: 216)
               if let count = folder.itemCount {
                 Text("\(count)").font(.oa(13, .medium)).foregroundStyle(OA.muted)
+              }
+              if compact && index == 0 && parent == "Library" {
+                Image(systemName: "chevron.right").font(.oa(10)).foregroundStyle(OA.muted)
               }
             }
             .font(.oa(13, .semibold))
             .foregroundStyle(OA.text)
             .padding(.horizontal, 11 + OA.hairline)
-            .padding(.vertical, 8 + OA.hairline)
+            .padding(.vertical, compact ? 8 : 8 + OA.hairline)
             .background(OA.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             .overlay(
               RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline)
@@ -354,6 +381,7 @@ struct ArtifactGrid: View {
   let cursor: String?
   let more: @MainActor () async -> Void
   var inFolder = false
+  var trackPosition = false
 
   var body: some View {
     LazyVStack(spacing: 10) {
@@ -376,8 +404,10 @@ struct ArtifactGrid: View {
           if start + 1 == items.count { Color.clear.frame(maxWidth: .infinity) }
         }
         .fixedSize(horizontal: false, vertical: true)
+        .id(items[start].id)
       }
     }
+    .scrollTargetLayout(isEnabled: trackPosition)
   }
 }
 
@@ -405,8 +435,15 @@ struct ArtifactCard: View {
       }
       Rectangle().fill(OA.sep).frame(height: OA.hairline)
       VStack(alignment: .leading, spacing: 2) {
-        Text(item.title).oaText(12.5, 650).foregroundStyle(OA.text).lineLimit(inFolder ? 2 : 1)
-        Text(Presentation.artifactMeta(item)).oaText(11).foregroundStyle(OA.muted).lineLimit(1)
+        if env.triage != nil {
+          Text(item.title).oaText(13.5, 700).foregroundStyle(OA.text).lineLimit(2)
+          let time = Presentation.relativeTime(item.updatedAt).replacingOccurrences(of: " ago", with: "")
+          Text([Presentation.formatLabel(item.format), time].filter { !$0.isEmpty }.joined(separator: " · "))
+            .oaText(11.5).foregroundStyle(OA.muted).lineLimit(1)
+        } else {
+          Text(item.title).oaText(12.5, 650).foregroundStyle(OA.text).lineLimit(inFolder ? 2 : 1)
+          Text(Presentation.artifactMeta(item)).oaText(11).foregroundStyle(OA.muted).lineLimit(1)
+        }
       }
       .padding(.horizontal, 9)
       .padding(.vertical, 8)
