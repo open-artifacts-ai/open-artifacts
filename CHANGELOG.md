@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.509.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.508.3...v0.509.0) (2026-12-16)
+
+
+### Features
+
+* **landing:** start docs with Desktop and add all connector guides ([#4883](https://github.com/open-artifacts-ai/open-artifacts/issues/4883)) ([443c8bb](https://github.com/open-artifacts-ai/open-artifacts/commit/443c8bbfbb632725696bbd58d3870108418c44c0))
+
 ## [0.508.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.508.2...v0.508.3) (2026-12-16)
 
 
