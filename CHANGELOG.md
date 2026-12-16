@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.516.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.516.3...v0.516.4) (2026-12-16)
+
+
+### Bug Fixes
+
+* **bus:** show unmapped folders and verify Codex page access ([#4919](https://github.com/open-artifacts-ai/open-artifacts/issues/4919)) ([71b80a8](https://github.com/open-artifacts-ai/open-artifacts/commit/71b80a8c5a1e22a96dd30fbb06eef552b84f3bf9))
+
 ## [0.516.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.516.2...v0.516.3) (2026-12-16)
 
 
