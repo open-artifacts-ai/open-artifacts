@@ -121,6 +121,7 @@ struct AgentsTests {
     #expect(app.lastSeen != nil && !app.unavailable && !app.incomplete)
     let requests = transport.requests
     #expect(requests.count == 4 && requests.allSatisfy { $0.method == "GET" })
+    #expect(requests.first?.parameters["away"] == "true")
     let search = try #require(requests.first { $0.url.path == "/api/v1/inbox/search" })
     #expect(search.parameters["scope"] == "needs_you" && search.parameters["q"] == "type:ask from:agent")
     let list = try #require(requests.first { $0.url.path == "/api/v1/artifacts" })
@@ -128,6 +129,7 @@ struct AgentsTests {
     transport.respond(to: bus, with: .init(json: ["agents": [agent("aa", state: "away")], "live": true]))
     await app.refresh(details: false)
     #expect(transport.requests.count == 5 && app.groups.first?.cards.first?.agent.online == false)
+    #expect(transport.requests.last?.parameters["away"] == "true")
     let known = app.groups
     let seen = app.lastSeen
     transport.respond(to: bus, with: .init(json: ["agents": [], "live": false]))

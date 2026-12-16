@@ -147,7 +147,9 @@ public struct AgentGroup: Identifiable, Equatable, Sendable {
 }
 
 extension APIClient {
-  func busRoster() async throws -> BusRoster { try await get("/api/v1/bus/agents") }
+  func busRoster() async throws -> BusRoster {
+    try await get("/api/v1/bus/agents", queryItems: [URLQueryItem(name: "away", value: "true")])
+  }
 
   func projectLinks() async throws -> [FolderProjectLink] {
     struct Response: Decodable { let items: [FolderProjectLink] }
