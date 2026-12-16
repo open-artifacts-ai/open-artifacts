@@ -252,8 +252,9 @@ jobs:
             }
             Remove-Item -LiteralPath $list -Force
           }
-      - name: Check installer name and SHA-256
-        run: node apps/desktop/scripts/desktop-release.mjs win-x64
+      - name: Check installer name, SHA-256 and per-user install lifecycle
+        timeout-minutes: 5
+        run: ./apps/desktop/scripts/verify-packaged-win.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: win-x64
