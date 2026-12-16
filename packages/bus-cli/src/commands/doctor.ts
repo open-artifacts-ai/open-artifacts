@@ -83,6 +83,7 @@ import {
   readToml,
   sandboxRisk,
 } from "../steps/codex.ts";
+import { codexMcpProblems } from "../steps/codex-check.ts";
 import { inspectFreehand } from "../steps/freehand.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
 import { isMacPlatform, readMenubarSetting } from "../steps/menubar.ts";
@@ -266,8 +267,7 @@ function codexChecks(
 }
 
 /**
- * Transcript state 8. Read-only: it changes nothing, execs only
- * `opencode --version`, and shows a token only as `oa_machine_…7f3a`.
+ * Transcript state 8. Read-only. Shows a token only as `oa_machine_…7f3a`.
  */
 export async function doctor(ctx: Ctx): Promise<number> {
   const c = ctx.copy;
@@ -435,7 +435,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
           ctx,
           "omp session linking requires a session-local MCP host (mcp.shared=false).",
         );
-      if (proxy === "missing")
+      if (proxy === "missing" && h !== "codex")
         warn([
           `${label}: local machine MCP proxy is missing or edited. Run ${ctx.busCmd} install to check the entry.`,
         ]);
@@ -819,13 +819,17 @@ export async function doctor(ctx: Ctx): Promise<number> {
     }
     if (h === "codex") {
       codexChecks(ctx, { pass, warn });
+      if (wired)
+        for (const { head, fixes } of await codexMcpProblems(ctx, targets))
+          fail(c.check("fail", head, fixes));
       const gone = codexProxyProblem({
         home: ctx.userHome,
         busHome: ctx.home,
         env: ctx.env,
         which: ctx.which,
       });
-      if (gone) fail(c.codexProxyMissing(gone.name, gone.missing));
+      if (gone)
+        fail(c.codexProxyMissing(safeText(gone.name), safeText(gone.missing)));
       if (hub !== undefined) {
         for (const k of skippedProxyEntries({ ...skipDeps(ctx), hub }))
           if (k.harness === "Codex") warn([`Codex: ${safeText(k.note, 400)}`]);

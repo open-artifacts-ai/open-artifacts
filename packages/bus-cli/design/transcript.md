@@ -108,7 +108,12 @@ Variants inside state 1:
   The install still succeeds; messages wait until the thread next runs a turn.
   Install owns the `[mcp_servers.oa_bus]` table in `config.toml` whole: it
   rewrites that table on every install and uninstall removes it, so keys added
-  to it by hand are not kept. Every other byte of the file is.
+  to it by hand are not kept.
+  Codex also needs the Open Artifacts server to read pages and picks (#3707).
+  Install wires the machine proxy for each enrolled instance on supported
+  Codex versions. It preserves Desktop's Pages and Memory entries. If access
+  is missing, install prints the corresponding doctor message as a warning
+  with the same fix. Tool approval is an explicit choice.
   A `config.toml` that is not valid TOML is left untouched and reported like
   any other skipped harness:
   `[[warning]]![[/warning]]  Skipped Codex: ~/.codex/config.toml is not valid TOML`
@@ -305,7 +310,8 @@ oa-bus 0.1.0
 
 The passing lines are `Machine approved`, `Harnesses configured` and
 `Daemon answering`. A failing `Machine not approved` is followed by
-`Run oa-bus to approve it.`
+`Run oa-bus to approve it.` When Codex is wired, the Open Artifacts checks
+from doctor also run here and count toward the exit code.
 
 ## install --no-service
 
@@ -465,6 +471,12 @@ carries the state. The CLI colours them when it prints them itself.
 `Hub` and `Machine` (padded to 9), then the daemon step, then one roster
 summary line per namespace (namespaces are per session), each followed by its
 table. Exit code 0 only in the connected and healthy state, 1 in every other.
+
+On a computer with multiple instances, an unmapped working folder adds one
+line after the instances in both the default view and `--instances` (#3714).
+For example, `  ~/scratch has no instance. Run oa-bus use.` A parent mapping
+or an inherited worktree mapping covers the folder. The hint leaves the
+machine verdict, exit code and `--json` output unchanged.
 
 Connected and healthy (the daemon reports an open hub link):
 
@@ -742,6 +754,23 @@ Check lines and their failures:
     Nothing prints otherwise. Doctor reads `config.toml` only: a session
     started with `--yolo` or `-s danger-full-access` on the command line is
     not seen.
+  - Doctor checks page access separately for each instance (#3707). With
+    no enabled server it prints a failed check and both setup commands.
+    For a direct server it checks sign-in with `codex mcp list --json`.
+    When sign-in is missing it names the entry to log into. If tools need
+    approval, `Codex -a never blocks Open Artifacts tools that need approval
+    on bus.example.com` is a failed check with the same config instructions.
+    The example uses the default server name and Codex home.
+
+    ```
+    [[danger]]×[[/danger]]  Codex has no enabled Open Artifacts server for bus.example.com
+       Run oa-bus install or run both commands below.
+       codex mcp add open-artifacts --url https://bus.example.com/mcp
+       codex mcp login open-artifacts
+       If you trust this server to run without prompts, edit ~/.codex/config.toml.
+       Set default_tools_approval_mode = "approve" under [mcp_servers.open-artifacts].
+       Restart Codex.
+    ```
 - Update available: after the daemon line, the same warning as in status,
   under the same rules (connected hub only), counted as a warning:
   `[[warning]]![[/warning]]  Update available: 0.47.0 (this machine runs 0.46.3)`

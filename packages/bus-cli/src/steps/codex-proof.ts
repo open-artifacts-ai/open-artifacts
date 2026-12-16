@@ -247,7 +247,51 @@ type Cred =
       tokenFile: string;
     };
 
-/** Our own entry: a stdio server running `mcp-proxy --for codex` for this instance. */
+/** The CLI and Desktop spell the Pages command differently. Without
+ * --instance both use main, even when other instances are enrolled. */
+function pagesCommand(args: unknown[]) {
+  const end = args.at(-2) === "--instance" ? args.length - 2 : args.length;
+  const start =
+    args[end - 1] === "mcp-artifacts"
+      ? end - 1
+      : args[end - 2] === "mcp" && args[end - 1] === "open-artifacts"
+        ? end - 2
+        : -1;
+  if (start < 0) return undefined;
+  return { start, instance: end === args.length ? undefined : args[end + 1] };
+}
+
+export function desktopCodexBin(busHome: string) {
+  const dir = join(busHome, "runtime", "desktop");
+  return [
+    join(dir, process.platform === "win32" ? "node.exe" : "node"),
+    join(dir, "oa-bus.mjs"),
+  ];
+}
+
+// A matching argument to an unrelated program isn't a signed-in proxy. Match
+// the oa-bus executable, the wired adapter's exact launcher or Desktop's copy.
+function pagesLauncher(doc: Doc, entry: Doc, busHome: string) {
+  if (typeof entry.command !== "string" || !Array.isArray(entry.args))
+    return false;
+  const cmd = pagesCommand(entry.args);
+  if (!cmd || entry.url !== undefined) return false;
+  if (
+    cmd.start === 0 &&
+    /^oa-bus(?:\.exe|\.cmd)?$/i.test(basename(entry.command))
+  )
+    return true;
+  const argv = [entry.command, ...entry.args.slice(0, cmd.start)];
+  const bus = servers(doc)[CODEX_ENTRY];
+  return (
+    same(argv, desktopCodexBin(busHome)) ||
+    (isRecord(bus) &&
+      Array.isArray(bus.args) &&
+      same(argv, [bus.command, ...bus.args.slice(0, -2)]))
+  );
+}
+
+/** Machine proxy or legacy `mcp-proxy --for codex` for this instance. */
 function ourEntry(e: Doc, origin: string): Cred | undefined {
   if (typeof e.command !== "string" || !Array.isArray(e.args)) return undefined;
   if (isProxy(e, origin)) return { machine: true };
@@ -261,6 +305,57 @@ function ourEntry(e: Doc, origin: string): Cred | undefined {
   if (a[i + 5] === "--token-file" && typeof a[i + 6] === "string")
     return { tokenFile: a[i + 6] as string };
   return undefined;
+}
+
+/** Match by transport and origin, never by the user's choice of table name. */
+function codexArtifactsEntries(doc: Doc, origin: string, primary = false) {
+  return Object.entries(servers(doc)).flatMap(([name, entry]) => {
+    if (name === CODEX_ENTRY || !isRecord(entry)) return [];
+    let cred = ourEntry(entry, origin);
+    // Recognize a user or Desktop launcher without taking ownership of it
+    // in the install/uninstall receipt.
+    if (
+      !cred &&
+      typeof entry.command === "string" &&
+      Array.isArray(entry.args)
+    ) {
+      const cmd = pagesCommand(entry.args);
+      if (
+        cmd &&
+        (cmd.instance === undefined
+          ? primary
+          : cmd.instance === origin || cmd.instance === `${origin}/`)
+      )
+        cred = { machine: true };
+    }
+    return cred || isInstance(entry, origin) ? [{ name, entry, cred }] : [];
+  });
+}
+
+/** Desktop pins even the default home. A proxy in a different home does not
+ * use this installation's credential, even if the instance URL matches. */
+export function codexConnections(
+  doc: Doc,
+  origin: string,
+  primary: boolean,
+  home: string,
+  busHome = join(home, ".oa-bus"),
+) {
+  return codexArtifactsEntries(doc, origin, primary).filter(
+    ({ entry, cred }) => {
+      if (entry.enabled === false || entry.disabled === true) return false;
+      if (!cred) return true;
+      if (cred.machine && !pagesLauncher(doc, entry, busHome)) return false;
+      const pinned = isRecord(entry.env) ? entry.env.OA_BUS_HOME : undefined;
+      return (pinned ?? join(home, ".oa-bus")) === busHome;
+    },
+  );
+}
+
+export function freeCodexName(doc: Doc, base: string) {
+  let name = base;
+  for (let i = 2; Object.hasOwn(servers(doc), name); i++) name = `${base}-${i}`;
+  return name;
 }
 
 function plan(
@@ -342,11 +437,10 @@ function plan(
     return { kind: "link" };
   }
   if (machine === origin && defaultName !== false) {
-    const baseName = defaultName ?? "open-artifacts";
-    let name = baseName;
-    for (let i = 2; Object.hasOwn(servers(doc), name); i++)
-      name = `${baseName}-${i}`;
-    return { kind: "create", name };
+    return {
+      kind: "create",
+      name: freeCodexName(doc, defaultName ?? "open-artifacts"),
+    };
   }
   return { kind: "none" };
 }
@@ -360,21 +454,22 @@ function entryPlans(
 ): { io: CxEntryIo; plan: Plan }[] {
   if (io.machine !== origin)
     return [{ io, plan: plan(doc, origin, io.patFile, io.machine) }];
-  const candidates = Object.entries(servers(doc)).filter(
-    ([name, e]) =>
-      name !== CODEX_ENTRY &&
-      isRecord(e) &&
-      (ourEntry(e, origin) || isInstance(e, origin)),
+  const candidates = codexArtifactsEntries(
+    doc,
+    origin,
+    io.defaultName === undefined,
   );
-  const plans = candidates.length
-    ? candidates.map(([name, entry]) =>
-        plan(
-          { mcp_servers: { [name]: entry } },
-          origin,
-          io.patFile,
-          io.machine,
-          io.defaultName,
-        ),
+  const plans: Plan[] = candidates.length
+    ? candidates.map(({ name, entry, cred }) =>
+        cred?.machine
+          ? { kind: "none" }
+          : plan(
+              { mcp_servers: { [name]: entry } },
+              origin,
+              io.patFile,
+              io.machine,
+              io.defaultName,
+            ),
       )
     : [plan(doc, origin, io.patFile, io.machine, io.defaultName)];
   const pat = plans.find((p) => p.kind === "swap" && p.cred.tokenEnv);
@@ -408,7 +503,7 @@ function entryPlans(
 export function pendingEntry(
   io: CxEntryIo,
   origin: string,
-): { name: string } | { note: string } | undefined {
+): { name: string; create: boolean } | { note: string } | undefined {
   const { doc } = readToml(io.file);
   const all = entryPlans(io, doc, origin);
   const candidate =
@@ -422,7 +517,7 @@ export function pendingEntry(
       return {
         note: `left the ${p.name} entry in ${io.file} as it is: the ${other} entry is already the oa-bus proxy, and only one can be. Its tools still work, but Codex won't show as its own session on pages.`,
       };
-    return { name: p.name };
+    return { name: p.name, create: p.kind === "create" };
   }
   if (p.kind === "note") return { note: p.note };
   return undefined;
@@ -489,16 +584,9 @@ export function installEntry(io: CxEntryIo, origin: string): Outcome {
 /** Entry keys in the config whose url is the instance's /mcp, as they stand. */
 function remoteEntries(io: CxEntryIo, origin: string): string[] {
   const { doc } = readToml(io.file);
-  return Object.entries(servers(doc))
-    .filter(
-      ([name, e]) =>
-        name !== CODEX_ENTRY &&
-        isRecord(e) &&
-        e.enabled !== false &&
-        isInstance(e, origin) &&
-        ourEntry(e, origin) === undefined,
-    )
-    .map(([name]) => name);
+  return codexArtifactsEntries(doc, origin)
+    .filter(({ entry, cred }) => entry.enabled !== false && !cred)
+    .map(({ name }) => name);
 }
 
 /**
@@ -754,9 +842,10 @@ export function proxyProgramMissing(
   which: (cmd: string) => boolean,
 ): { name: string; missing: string } | undefined {
   for (const [name, e] of Object.entries(servers(doc))) {
-    if (!isRecord(e) || typeof e.command !== "string") continue;
+    if (!isRecord(e) || e.enabled === false || typeof e.command !== "string")
+      continue;
     const a = Array.isArray(e.args) ? (e.args as unknown[]) : [];
-    const machine = a.lastIndexOf("mcp-artifacts");
+    const machine = pagesCommand(a)?.start ?? -1;
     const i = machine >= 0 ? machine : a.lastIndexOf(PROXY_CMD);
     if (
       i < 0 ||
