@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.510.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.510.0...v0.510.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **landing:** note owner email shared with Stripe for trials and billing ([#4874](https://github.com/open-artifacts-ai/open-artifacts/issues/4874)) ([851ccad](https://github.com/open-artifacts-ai/open-artifacts/commit/851ccad26e3c7ab61d94f17d5e04241401c02ad6))
+
 ## [0.510.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.509.0...v0.510.0) (2026-12-16)
 
 
