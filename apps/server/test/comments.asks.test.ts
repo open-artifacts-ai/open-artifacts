@@ -10,6 +10,7 @@ import {
   type CompactCommentList,
   type Member,
   newId,
+  type PassCandidates,
   R,
   SIGNOFF_RETIRED_MESSAGE,
   type CommentThread as Thread,
@@ -53,6 +54,7 @@ import {
   type CommentViewer,
   type CommentWho,
   listComments,
+  passFaces,
   takeBackAsk,
   teammateWorkChoice,
 } from "../src/services/comments.js";
@@ -897,6 +899,187 @@ describe("deciders (#2381)", () => {
     return l.threads.flatMap((t) => t.comments).find((c) => c.id === cid)?.ask;
   };
   const cidOf = (t: Thread) => (t.comments[0] as Comment).id;
+
+  it("#3742 keeps real names, reserves their numbers and never uses an invitation address", () => {
+    const email = "private-local-part@example.com";
+    const people = [
+      { id: "a", name: email, email, invited: true, unnamedInvite: true },
+      { id: "b", name: "private＠example.com", email },
+      { id: "c", name: "Member 1", email },
+      { id: "d", name: "Jules", handle: "jd", email },
+      { id: "e", name: null, handle: "jules", email },
+    ];
+    const users = new Map(people.map((p) => [p.id, p]));
+    for (const viewer of [
+      view(owner),
+      { userId: null, short: null, moderator: false },
+    ]) {
+      const face = passFaces([...users.keys(), "d"], viewer, users, new Map());
+      const faces = people.map((p) => face(p.id));
+      expect(faces.map((p) => p.name)).toEqual([
+        "Member 2",
+        "Member 3",
+        "Member 1",
+        "Jules",
+        "@jules",
+      ]);
+      expect(JSON.stringify(faces)).not.toContain("private");
+      if (viewer.userId === null)
+        expect(face("a")).not.toHaveProperty("invited");
+    }
+  });
+
+  it("#3742 distinguishes missing and equal names through passing, reading and taking back", async () => {
+    const { id } = await setup({ visibility: "public" });
+    const samWu = await mk("sam-wu");
+    const sam = await mk("other-sam");
+    const unnamed = await mk("private-local-part");
+    const guest = await mk("pass-guest", "guest");
+    const lee = `lee-${tag}`;
+    const wu = `wu-${tag}`;
+    const jules = `jules-${tag}`;
+    for (const [user, display, handle] of [
+      [sam, "Sam", lee],
+      [samWu, " SAM ", wu],
+      [unnamed, null, jules],
+      [guest, "Dana", null],
+    ] as const) {
+      await E.DB.prepare(
+        "update users set display_name = ?, handle = ? where id = ?",
+      )
+        .bind(display, handle, user.userId)
+        .run();
+      await api(app, R.shares(id), owner.cookie, {
+        method: "PUT",
+        body: {
+          email: user.email,
+          role: user === guest ? "commenter" : "editor",
+        },
+      });
+    }
+    // Two Sams in the picker. Only Lee joins the Ask on the first pass.
+    const t = await ask(id, [guest.userId, unnamed.userId]);
+    const roster = await api(
+      app,
+      R.artifactMentionCandidates(id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          q: "",
+          passFor: { threadId: t.id, commentId: cidOf(t), rows: true },
+        },
+      },
+    );
+    const { items } = (await roster.json()) as PassCandidates;
+    expect(items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: sam.userId, name: `@${lee}` }),
+        expect.objectContaining({ id: samWu.userId, name: `@${wu}` }),
+        expect.objectContaining({
+          id: guest.userId,
+          name: "Dana",
+          guest: true,
+        }),
+        expect.objectContaining({ id: unnamed.userId, name: `@${jules}` }),
+      ]),
+    );
+    const route = R.commentAskDecider(id, t.id, cidOf(t));
+    for (const [expectedMoves, from, to, name] of [
+      [0, owner, sam, `@${lee}`],
+      [1, sam, samWu, `@${wu}`],
+      [2, samWu, unnamed, `@${jules}`],
+    ] as const) {
+      const r = await api(app, route, from.cookie, {
+        method: "POST",
+        body: { passTo: to.userId, expectedMoves },
+      });
+      expect(r.status).toBe(200);
+      const a = ((await r.json()) as Comment).ask;
+      expect(a?.decider).toMatchObject({ id: to.userId, name });
+      expect(a?.handoffs?.at(-1)?.to).toEqual(a?.decider);
+    }
+    expect((await takeBack(id, t.id, cidOf(t), owner)).status).toBe(200);
+    const after = await listAsk(id, owner, cidOf(t));
+    expect(
+      after?.handoffs?.map(({ from, to }) => [from.name, to.name]),
+    ).toEqual([
+      ["Member", `@${lee}`],
+      [`@${lee}`, `@${wu}`],
+      [`@${wu}`, `@${jules}`],
+      [`@${jules}`, "Member"],
+    ]);
+    for (const reader of [guest, null]) {
+      const visible = await listAsk(id, reader, cidOf(t));
+      expect(visible?.handoffs).toHaveLength(4);
+      expect(JSON.stringify(visible)).not.toContain("private-local-part");
+      expect(JSON.stringify(visible)).not.toContain("@x.com");
+    }
+  });
+
+  it("#3742 keeps a numbered label when only the second unnamed editor joins", async ({
+    onTestFinished,
+  }) => {
+    const { id } = await setup();
+    const other = await mk("other-unnamed");
+    await api(app, R.shares(id), owner.cookie, {
+      method: "PUT",
+      body: { email: other.email, role: "editor" },
+    });
+    await E.DB.prepare("update users set display_name = 'Maya' where id = ?")
+      .bind(owner.userId)
+      .run();
+    onTestFinished(async () => {
+      await E.DB.prepare("update users set display_name = null where id = ?")
+        .bind(owner.userId)
+        .run();
+    });
+    const t = await ask(id, [owner.userId]);
+    const rows = async (user: U) => {
+      const r = await api(app, R.artifactMentionCandidates(id), user.cookie, {
+        method: "POST",
+        body: {
+          q: "",
+          passFor: { threadId: t.id, commentId: cidOf(t), rows: true },
+        },
+      });
+      return ((await r.json()) as PassCandidates).items;
+    };
+    const people = await rows(owner);
+    expect(people.map((p) => p.name)).toEqual(["Member 1", "Member 2"]);
+    const second = people[1]?.id === other.userId ? other : editor;
+    const r = await api(
+      app,
+      R.commentAskDecider(id, t.id, cidOf(t)),
+      owner.cookie,
+      {
+        method: "POST",
+        body: { passTo: second.userId, expectedMoves: 0 },
+      },
+    );
+    expect(r.status).toBe(200);
+    expect(((await r.json()) as Comment).ask?.decider).toMatchObject({
+      name: "Member 2",
+      id: second.userId,
+    });
+    expect((await rows(second)).map((p) => p.name)).toEqual([
+      "Maya",
+      "Member 1",
+    ]);
+    expect((await takeBack(id, t.id, cidOf(t), owner)).status).toBe(200);
+    expect(
+      (await listAsk(id, owner, cidOf(t)))?.handoffs?.map(({ from, to }) => [
+        from.name,
+        to.name,
+      ]),
+    ).toEqual([
+      ["Maya", "Member 2"],
+      ["Member 2", "Maya"],
+    ]);
+    expect((await rows(owner)).find((p) => p.id === second.userId)?.name).toBe(
+      "Member 2",
+    );
+  });
 
   it("counts a named agent and its person once toward the hand-off limit", () => {
     const ask: StoredAsk = {
