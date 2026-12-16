@@ -150,6 +150,12 @@ const ACCESS_REASONS: ReadonlySet<string> = new Set([
 export const busCloseKind = (reason: string): BusCloseKind =>
   ACCESS_REASONS.has(reason) ? "access" : "revoked";
 
+/** A dated action follows the role its author held at the time (#3132). */
+export type PresenceTarget = { identityId: string; originAt: number };
+export type AgentPresence =
+  | { state: "live" }
+  | { state: "away"; awaySince: number };
+
 /** What the Worker calls on a member's BusHub (bus/hub.ts), typed here so callers need not load the DO. */
 export type BusHubRpc = {
   /** #2552: sockets of one machine that took an `install_now` frame. */
@@ -234,6 +240,8 @@ export type BusHubRpc = {
   waitingOf(
     identityIds: string[],
   ): Promise<{ identityId: string; since: number }[]>;
+  /** #4904: current presence in request order. Null means no evidence either way. */
+  presenceOf(targets: PresenceTarget[]): Promise<(AgentPresence | null)[]>;
   /** #3425: which of this member's agents are live on a connected machine (and since when working, if known). */
   busyOf(query: {
     identities?: string[];
@@ -1075,6 +1083,34 @@ export async function agentsWaitingOn(
     logError("bus_waiting_lookup_failed", e);
   }
   return out;
+}
+
+/** #4904: batch all of the caller's sessions under one deadline, including D1.
+ * A missing hub, timeout or failure must never be treated as a disconnect. */
+export async function agentPresenceOf(
+  env: Env,
+  userId: string,
+  targets: PresenceTarget[],
+): Promise<(AgentPresence | null)[]> {
+  if (!busOn(env) || !targets.length) return [];
+  try {
+    const rows = await within(
+      (async () => {
+        if (!(await hasConnectedMachine(env, userId))) return [];
+        const hub = busHub(env, userId);
+        if (!hub) return [];
+        const chunks = [];
+        for (let i = 0; i < targets.length; i += NAMES_OF_MAX)
+          chunks.push(hub.presenceOf(targets.slice(i, i + NAMES_OF_MAX)));
+        return (await Promise.all(chunks)).flat();
+      })(),
+      lookupBounds.link,
+    );
+    return rows ?? [];
+  } catch (e) {
+    logError("bus_presence_lookup_failed", e);
+    return [];
+  }
 }
 
 export type BusyLookupResult = {

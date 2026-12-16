@@ -13,7 +13,7 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
@@ -24,6 +24,7 @@ import {
   makeFolder,
 } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
+import { LINK_LOOKUP_MS, lookupBounds } from "../src/services/bus.js";
 import { agentRoster } from "../src/services/comment-agents.js";
 import type { CommentWho } from "../src/services/comments.js";
 import { markRead, writeInboxItems } from "../src/services/inbox-items.js";
@@ -33,7 +34,7 @@ import {
 } from "../src/services/inbox-search.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { hubOf } from "./bus/helpers.js";
+import { hubOf, machine, ready } from "./bus/helpers.js";
 import { api, login } from "./helpers.js";
 import { addThread } from "./legacy-signoff.js";
 
@@ -94,25 +95,24 @@ async function seedBusAgent(
   kind: string,
   opts: { live: boolean; waiting?: boolean; at: number },
 ) {
-  await E.DB.prepare(
-    "insert or ignore into bus_machines (id, user_id, label, token_hash, created_at, last_used_at) values (?, ?, 'devbox', ?, 0, 1)",
-  )
-    .bind(`m-${owner.userId}`, owner.userId, `h-${owner.userId}`)
-    .run();
+  // A live row alone does not mean the machine is connected (#4904).
+  const box = await machine(name, owner.userId);
+  await ready(box.token);
   await runInDurableObject(await hubOf(owner.userId), (_i, st) => {
     st.storage.sql.exec(
-      `insert or replace into agents (id, org_id, namespace, name, kind, machine_id, native_ref, live, updated_at, status, status_at, identity_id)
-       values (?, 'owner', 'ns', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert or replace into agents (id, org_id, namespace, name, kind, machine_id, native_ref, live, updated_at, status, status_at, identity_id, away_since)
+       values (?, 'owner', 'ns', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       `ag-${identityId}`,
       name,
       kind,
-      `m-${owner.userId}`,
+      box.id,
       `ref-${identityId}`,
       opts.live ? 1 : 0,
       opts.at,
       opts.waiting ? "waiting_on_owner" : null,
       opts.waiting ? opts.at : null,
       identityId,
+      opts.live ? null : opts.at,
     );
   });
 }
@@ -161,7 +161,13 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
   const liveIdentity = `id-live-${tag}`;
   const awayIdentity = `id-away-${tag}`;
 
+  afterAll(() => {
+    lookupBounds.link = LINK_LOOKUP_MS;
+  });
+
   beforeAll(async () => {
+    // These are real hub lookups. The deadline is tested separately in #4904.
+    lookupBounds.link = null;
     alice = await mk("alice");
     bob = await mk("bob");
     guest = await mk("guest", "guest");
@@ -740,8 +746,16 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(body.splitLiveAway).toBeDefined();
     expect(body.splitLiveAway?.enabled).toBe(true);
     expect(body.splitLiveAway?.staleDays).toBe(7);
-    expect(body.splitLiveAway?.liveCount).toBeGreaterThanOrEqual(2); // live agent + recent approval (snoozed excluded #4433)
-    expect(body.splitLiveAway?.awayCount).toBe(2); // away agent + stale 10d human ask
+    // The away agent's fresh Ask stays above the drawer. Only the stale human Ask folds.
+    expect(body.splitLiveAway?.liveCount).toBe(3);
+    expect(body.splitLiveAway?.awayCount).toBe(1);
+    expect(
+      body.items.find((i) => i.id === `ask:${awayAgentAskCommentId}`),
+    ).toMatchObject({
+      agentState: "away",
+      liveBucket: "live",
+    });
+    expect(body.items.at(-1)?.id).toBe(`ask:${staleHumanAskCommentId}`);
 
     const firstAwayIdx = body.items.findIndex((i) => i.liveBucket === "away");
     expect(firstAwayIdx).toBeGreaterThan(0);
@@ -2082,7 +2096,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     await seedBusAgent(erin, erinAwayId, "Erin Away Agent", "codex", {
       live: false,
       waiting: false,
-      at: now - 3600_000,
+      at: now - 8 * 86_400_000,
     });
 
     const erinLiveWho: CommentWho = {
@@ -2169,6 +2183,11 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     const aLiveId = `ask:${aLive.comments[0]?.id ?? ""}`;
     const aAwayId = `ask:${aAway.comments[0]?.id ?? ""}`;
     const bLiveId = `ask:${bLive.comments[0]?.id ?? ""}`;
+    await E.DB.prepare(
+      "update artifact_asks set asked_at = ? where comment_id = ?",
+    )
+      .bind(new Date(now - 9 * 86_400_000).toISOString(), aAway.comments[0]?.id)
+      .run();
 
     // Page 1 with limit=2 MUST contain BOTH live asks (Page A live + Page B live),
     // never letting Page A's away ask push Page B's live ask onto page 2!
@@ -3658,6 +3677,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     );
 
     let waitingOfCalls = 0;
+    let presenceOfCalls = 0;
     let busyOfCalls = 0;
     let commentsGetCalls = 0;
     const rawRuntime = E_ON.ARTIFACT_RUNTIME;
@@ -3702,6 +3722,14 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
                   );
                 };
               }
+              if (prop === "presenceOf") {
+                return (...args: unknown[]) => {
+                  presenceOfCalls += 1;
+                  return (target.presenceOf as (...a: unknown[]) => unknown)(
+                    ...args,
+                  );
+                };
+              }
               if (prop === "busyOf") {
                 return (...args: unknown[]) => {
                   busyOfCalls += 1;
@@ -3737,6 +3765,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     // #4549: a member's decisions are complete from D1: no DO read.
     expect(commentsGetCalls).toBe(0);
     expect(waitingOfCalls).toBe(0);
+    expect(presenceOfCalls).toBe(0);
     expect(busyOfCalls).toBe(0);
 
     // 2. /facets scope=needs_you with page facet also makes 0 waitingOf AND 0 busyOf calls.
@@ -3751,6 +3780,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     );
     expect(needsFacetsBody.facets.some((f) => f.id === pageId)).toBe(true);
     expect(waitingOfCalls).toBe(0);
+    expect(presenceOfCalls).toBe(0);
     expect(busyOfCalls).toBe(0);
 
     // 3. Sanity check: /search scope=needs_you DOES still call waitingOf so
@@ -3762,6 +3792,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     );
     expect(searchRes.status).toBe(200);
     expect(waitingOfCalls).toBeGreaterThan(0);
+    expect(presenceOfCalls).toBe(1);
   });
 
   it("RequestThreadLoader prunes rawThreadCache to future-needed commentIds only and never caches single-phase threads (#4145 v8 finding 2)", async () => {

@@ -538,7 +538,7 @@ const QUICK_FILTER_SPECS: readonly {
   description: string;
   negated?: boolean;
 }[] = [
-  { code: "agent:live", description: "Actively waiting agents" },
+  { code: "agent:live", description: "Live connected agents" },
   { code: "is:approval", description: "Approval & gate asks" },
   { code: "type:ask", description: "Open decision asks" },
   { code: "updated:24h", description: "Updated in last 24h" },
