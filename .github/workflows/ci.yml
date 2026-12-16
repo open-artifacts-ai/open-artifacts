@@ -349,32 +349,6 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           pnpm --filter @oa/shared build
           pnpm --filter "./packages/bus-*" build
-      - name: Time the first Windows PowerShell process and CIM provider separately
-        if: github.event_name == 'workflow_dispatch'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          @'
-          import { execFile } from 'node:child_process';
-          import { promisify } from 'node:util';
-          import { winProcessInfoAsync, winProcessListAsync } from './packages/bus-ipc/src/win-process.ts';
-          const exec = async (ps, args, opts) => {
-            const script = args.pop();
-            const [query, ...project] = script.split(' | ');
-            const timed = '$s=[Diagnostics.Stopwatch]::StartNew(); $row = ' + query +
-              '; [Console]::Error.WriteLine($s.ElapsedMilliseconds); $r = $row | ' + project.join(' | ') +
-              '; [Console]::Error.WriteLine($s.ElapsedMilliseconds); $r';
-            const start = Date.now();
-            const {stdout, stderr} = await promisify(execFile)(ps, [...args, timed], opts);
-            const [cim, elapsed] = stderr.trim().split(/\s+/).map(Number);
-            console.log('Native query', query, 'budget', opts.timeout, 'process_ms', Date.now()-start, 'CIM_ms', cim, 'to_JSON_ms', elapsed-cim);
-            return stdout;
-          };
-          const all = await winProcessListAsync({timeoutMs: 30_000, exec});
-          const row = all?.find(p => p.pid === process.pid);
-          const targeted = await winProcessInfoAsync(process.pid, {exec});
-          if (!row?.creationDate || targeted?.creationDate !== row.creationDate) throw new Error('inconsistent live process');
-          '@ | node --experimental-strip-types --input-type=module -
       - name: Run bus package unit tests on Windows
         if: ${{ steps.changed.outputs.run == 'true' }}
         shell: pwsh
@@ -396,15 +370,6 @@ jobs:
         if: ${{ steps.changed.outputs.run == 'true' }}
         shell: pwsh
         run: node --experimental-strip-types --no-warnings scripts/ci/windows-bus-smoke.ts
-      - name: Run ten independent Windows IPC suites
-        if: github.event_name == 'workflow_dispatch'
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          foreach ($n in 1..10) {
-            Write-Output "Windows IPC run $n"
-            pnpm --filter @oa/bus-ipc exec vitest run test/windows-ipc.2792.test.ts
-          }
   # #2994: a bundle alias that is missing only shows when the packed tarball
   # runs outside the workspace (v0.239.1 shipped one). This packs the bus on
   # PRs that touch the bus and runs the tarball from an empty folder, where no
@@ -506,38 +471,6 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           VITEST_MAX_WORKERS=2 pnpm test
-      - name: Inspect file watch registration and run twenty independent regression suites
-        if: (success() || failure()) && github.event_name == 'workflow_dispatch'
-        working-directory: packages/bus-daemon
-        run: |
-          set -euo pipefail
-          node --input-type=module - <<'JS'
-          import { watch, unlinkSync, writeFileSync } from 'node:fs';
-          import { readFile, readdir } from 'node:fs/promises';
-          import { join } from 'node:path';
-          console.log('libuv',process.versions.uv)
-          const immediate = new Set(), confirmed = new Set();
-          const watchers = [];
-          for (let i=1;i<=100;i++) {
-            for (const seen of [immediate,confirmed]) {
-              const file = join(process.env.RUNNER_TEMP, 'active-' + i + '-' + (seen === immediate ? 'a' : 'b'));
-              writeFileSync(file, 'active');
-              const w = watch(file,{persistent:false},() => seen.add(file));
-              watchers.push(w);
-              if (seen === confirmed) await readFile(file, 'utf8');
-              unlinkSync(file);
-            }
-          }
-          if ((await readdir(process.env.RUNNER_TEMP)).some(f => /^active-\d+-[ab]$/.test(f))) throw Error('flag remained');
-          process.once('beforeExit', () => {
-            console.log('Native delete notifications out of 100: immediate',immediate.size,'after async read',confirmed.size);
-            for (const w of watchers) w.close();
-          });
-          JS
-          for n in {1..20}; do
-            echo "Darwin regression run $n"
-            VITEST_MAX_WORKERS=2 pnpm exec vitest run test/codex.attest.test.ts test/codex.fresh-tui.3027.test.ts test/link.restart.2861.test.ts test/transport.test.ts test/socket-path.test.ts test/update-switch.2552.test.ts test/client-track.review.test.ts
-          done
   # P3 T16 (#605) / #3706: the server authz matrix runs default + hosted suites
   # in parallel across two runners (~8.5m each instead of ~17m sequential). The
   # `authz-matrix` job below is the required check (same pattern as `test`/`e2e`).
