@@ -881,3 +881,15 @@ export const SIGN_IN_PAGE = "/sign-in";
 
 export const viewerPath = (id: string, v?: number) =>
   v !== undefined ? `/a/${seg(id)}/v/${v}` : `/a/${seg(id)}`;
+
+/** The same viewer path and stable IDs for the Inbox, timestamps and clipboard. */
+export function commentHref(
+  path: string,
+  threadId: string | null,
+  commentId?: string | null,
+): string {
+  const query = new URLSearchParams();
+  if (threadId) query.set("thread", threadId);
+  if (commentId) query.set("comment", commentId);
+  return query.size ? `${path}?${query}` : path;
+}

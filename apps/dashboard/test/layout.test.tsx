@@ -101,6 +101,18 @@ describe("AppLayout", () => {
     expect(redirect).toHaveBeenCalledTimes(1);
   });
 
+  it("returns from sign-in to the requested comment without forwarding unrelated parameters", async () => {
+    const redirect = await mount(
+      "anonymous",
+      "/a/x?thread=t1&comment=c2&ignored=1",
+    );
+    await waitFor(() =>
+      expect(redirect).toHaveBeenCalledWith(
+        `/auth/login?next=${encodeURIComponent("/a/x?thread=t1&comment=c2")}`,
+      ),
+    );
+  });
+
   it("starts each page at the top of the scrolling content", async () => {
     await mount("member");
     await screen.findAllByRole("link", { name: "Settings" });

@@ -159,7 +159,7 @@ const MENTION_ITEM: InboxSearchItem = {
   artifact: { id: "a_edit", title: "Edit Any Artifact" },
   actor: { kind: "user", id: "u_sam", name: "Sam Rivera", me: false },
   text: "Sam Rivera mentioned you: Ready for Stage 1?",
-  href: "/a/a_edit?thread=t_edit",
+  href: "/a/a_edit?thread=t_edit&comment=c_mention",
   createdAt: new Date(Date.now() - 25 * 60_000).toISOString(),
   readAt: null,
   scope: "updates",
@@ -1359,6 +1359,9 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     ).toEqual(["Unread", "Mentions", "Replies"]);
     fireEvent.click(mention);
     expect(await screen.findByText(MENTION_ITEM.text)).toBeVisible();
+    expect(
+      document.querySelector('[data-inbox-search-row="m_1"] .oa-ib-row-link'),
+    ).toHaveAttribute("href", MENTION_ITEM.href);
     expect(
       searchCalls.some(
         (u) =>

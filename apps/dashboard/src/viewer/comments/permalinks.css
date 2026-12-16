@@ -1,0 +1,44 @@
+/* The author button lives inside a PersonCard. Shrink its wrapper as well
+   as the name so the timestamp never enters the actions column. */
+[data-comment-byline] > :first-child {
+  min-width: 0;
+}
+[data-comment-byline] [data-author-name] {
+  max-width: 100%;
+}
+
+[data-comment-permalink] {
+  color: var(--oa-text-muted);
+  text-decoration: none;
+}
+[data-comment-permalink]:is(:hover, :focus-visible) {
+  text-decoration: underline;
+}
+
+/* A separate ring leaves the row's background, mention mark, focus outline
+   and layout alone. The extra space comes out of the existing reply gap. */
+[data-comment-target] {
+  position: relative;
+}
+[data-comment-target]::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: -4px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 2px
+    color-mix(in srgb, var(--oa-accent) 55%, transparent);
+  animation: oa-comment-fade 500ms ease-out 2s forwards;
+}
+@keyframes oa-comment-fade {
+  to {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-comment-target]::after {
+    animation: none;
+    box-shadow: inset 0 0 0 1px
+      color-mix(in srgb, var(--oa-accent) 55%, transparent);
+  }
+}

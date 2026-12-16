@@ -473,6 +473,20 @@ describe("who can", () => {
     expect(art.can).toBeUndefined();
   });
 
+  it("only exposes enabled permalinks to signed-out readers who can read the thread", async () => {
+    const id = await pub({ visibility: "public", comments: "signed-in" });
+    const on = { ...env, FLAG_OVERRIDES: "comments.permalinks" };
+    const read = (page: string, e = env) =>
+      api(app, R.comments(page), null, {}, e);
+    expect(await (await read(id)).json()).not.toHaveProperty("permalinks");
+    expect(await (await read(id, on)).json()).toMatchObject({
+      permalinks: true,
+    });
+    expect((await read(await pub({ visibility: "team" }), on)).status).toBe(
+      404,
+    );
+  });
+
   it("comments off: 403 comments_off on every route; owner and manager toggle it, editors cannot", async () => {
     const id = await pub({ visibility: "team" });
     await share(id, editor, "editor");
