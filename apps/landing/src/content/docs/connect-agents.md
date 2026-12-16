@@ -27,7 +27,7 @@ For [ChatGPT](/docs/connectors/chatgpt/), [Gemini](/docs/connectors/gemini/) or 
 Choose this path if you don't use Desktop for this app. Replace `artifacts.example.com` with the host you use to open your workspace. Add a remote MCP server over Streamable HTTP.
 
 - **Artifacts and comments** use `https://artifacts.example.com/mcp`. Name the connection `open-artifacts` or use the name you chose with setup's `--name` flag.
-- **Private Memory** uses a separate connection to `https://artifacts.example.com/memory/mcp` when Memory is enabled. Name it `open-artifacts-memory`, sign in separately and ask the agent to call `load_memory`. This connection alone can't publish pages or read their comments.
+- **[Private Memory](/docs/memory/)** uses a separate connection to `https://artifacts.example.com/memory/mcp` when Memory is enabled. Name it `open-artifacts-memory`, sign in separately and ask the agent to call `load_memory`. This connection alone can't publish pages or read their comments.
 
 **OAuth** clients need only the URL. Sign in to the workspace in the browser when prompted. A direct URL doesn't install the [agent bus](/docs/agent-bus/) for live replies.
 

@@ -111,6 +111,7 @@ describe("docs pages in git", () => {
     expect(plan.config.nav.map((g) => g.section)).toEqual([
       "Getting started",
       "Connectors",
+      "Guides",
       "Reference",
       "Security",
       "Self-hosting",
@@ -126,6 +127,13 @@ describe("docs pages in git", () => {
     for (const { slug } of connectors) {
       expect(guide?.markdown).toContain(`](/${slug}/)`);
     }
+    const guides = plan.config.nav.find((group) => group.section === "Guides");
+    expect(guides?.items.map((item) => item.slug)).toEqual([
+      "asks-and-comments",
+      "formats",
+      "memory",
+      "sharing",
+    ]);
   });
 
   it("plans the same thing twice", async () => {

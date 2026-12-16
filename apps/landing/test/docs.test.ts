@@ -8,6 +8,32 @@ const read = (file: string) => readFileSync(new URL(file, dist), "utf8");
 const index = read("llms.txt");
 const full = read("llms-full.txt");
 
+describe("Feature guides", () => {
+  const guides = ["asks-and-comments", "formats", "memory", "sharing"];
+
+  it.each(guides)("builds %s and its Markdown mirror", (slug) => {
+    const html = read(`docs/${slug}/index.html`);
+    const md = read(`docs/${slug}.md`);
+    expect(html).toContain(`href="/docs/${slug}/" aria-current="page"`);
+    expect(html).toContain(`href="/docs/${slug}.md"`);
+    expect(md).toMatch(/^# /);
+    expect(md).not.toContain("<!--");
+    expect(index).toContain(`](${site}/docs/${slug}.md)`);
+    expect(full).toContain(md);
+  });
+
+  it("puts the guides between connection and reference docs in both indexes", () => {
+    const slugs = ["agent-bus", ...guides, "mcp-tools"];
+    const links = index.split("## Docs\n")[1] ?? "";
+    const offsets = slugs.map((slug) => links.indexOf(`/docs/${slug}.md)`));
+    expect(offsets).not.toContain(-1);
+    expect(offsets).toEqual([...offsets].sort((a, b) => a - b));
+    expect(full).toContain(
+      slugs.map((slug) => read(`docs/${slug}.md`)).join("\n---\n\n"),
+    );
+  });
+});
+
 describe("Desktop docs links", () => {
   const guide = read("docs/connect-agents.md");
   it.each(Object.entries(CONNECTOR_DOCS_URLS))(

@@ -43,4 +43,4 @@ If you chose **Publish only** or a web app, send this in the same chat.
 
 When napkins appear alongside the original two items, you've made your first edit together.
 
-[Explore Desktop](/docs/desktop/) to sync a folder or [connect another app](/docs/connect-agents/).
+[Try an Ask card](/docs/asks-and-comments/) on your checklist, [explore Desktop](/docs/desktop/) to sync a folder or [connect another app](/docs/connect-agents/).

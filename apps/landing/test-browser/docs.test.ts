@@ -29,6 +29,14 @@ it("serves Desktop’s exact links and Markdown mirrors through Workers", async 
   }
 });
 
+const featurePaths = [
+  "/docs/asks-and-comments/",
+  "/docs/formats/",
+  "/docs/memory/",
+  "/docs/sharing/",
+  "/docs/mcp-tools/",
+];
+
 for (const width of [1280, 390]) {
   for (const colorScheme of ["light", "dark"] as const) {
     it(`keeps docs navigation and code in view at ${width}px in ${colorScheme}`, async () => {
@@ -43,8 +51,8 @@ for (const width of [1280, 390]) {
         ["/docs/claude-and-chatgpt/", "/docs/claude-and-chatgpt/"],
         ["/docs/connectors/codex", "/docs/connectors/codex/"],
         ["/docs/connectors/chatgpt", "/docs/connectors/chatgpt/"],
+        ...featurePaths.map((path) => [path, path]),
         ["/docs/setup/", "/docs/setup/"],
-        ["/docs/mcp-tools/", "/docs/mcp-tools/"],
       ]) {
         await page.goto(new URL(path, base).href);
         await page.evaluate(() => document.fonts.ready);
@@ -65,12 +73,31 @@ for (const width of [1280, 390]) {
             .evaluateAll((cells) =>
               cells.map((c) => c.getBoundingClientRect().width),
             );
+          expect(firstColWidths.length).toBeGreaterThan(0);
           expect(
             Math.min(...firstColWidths),
             `${path} key column width`,
           ).toBeGreaterThanOrEqual(path === "/docs/mcp-tools/" ? 120 : 90);
         }
-        if (width === 390) {
+        if (path === "/docs/mcp-tools/") {
+          expect(
+            await page
+              .locator(".prose table")
+              .evaluateAll((tables) =>
+                tables.every((table) => table.scrollWidth <= table.clientWidth),
+              ),
+            "MCP table fits without horizontal scrolling",
+          ).toBe(true);
+          const links = await nav
+            .getByRole("link")
+            .evaluateAll((items) =>
+              items.map((item) => item.getAttribute("href")),
+            );
+          const sequence = ["/docs/agent-bus/", ...featurePaths];
+          const start = links.indexOf(sequence[0]);
+          expect(links.slice(start, start + sequence.length)).toEqual(sequence);
+        }
+        if (width === 390 || featurePaths.includes(path)) {
           expect(
             await page
               .locator("pre")

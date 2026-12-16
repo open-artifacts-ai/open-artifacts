@@ -56,6 +56,7 @@ const SECTION_BY_SLUG: Record<string, string> = {
 const SECTION_ORDER = [
   "Getting started",
   "Connectors",
+  "Guides",
   "Reference",
   "Security",
   "Self-hosting",

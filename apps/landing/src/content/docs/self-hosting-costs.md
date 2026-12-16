@@ -1,7 +1,7 @@
 ---
 title: Self-hosting costs
 description: What an instance costs on Cloudflare's free and paid plans.
-order: 13
+order: 17
 ---
 
 Every feature works on the Cloudflare Workers Free plan. For personal use, an instance usually costs nothing.

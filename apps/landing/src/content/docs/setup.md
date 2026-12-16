@@ -1,7 +1,7 @@
 ---
 title: Self-host on Cloudflare
 description: Deploy your own instance to Cloudflare. Your agent does every step except the Cloudflare login.
-order: 12
+order: 16
 ---
 
 Use this guide if you want to run Open Artifacts on your own Cloudflare account and domain. To use a hosted workspace, [get started with Desktop](/docs/get-started/).
