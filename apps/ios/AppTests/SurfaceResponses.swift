@@ -10,6 +10,8 @@ actor SurfaceResponses: HTTPTransport {
   func setRoster(_ value: Roster) { roster = value }
   private var ownOnly = false
   func showOnlyOwn(_ value: Bool) { ownOnly = value }
+  private var emptyBoard = false
+  func showEmptyBoard() { emptyBoard = true }
 
   func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     guard let url = request.url, url.host == "studio.example.com", request.httpMethod == "GET",
@@ -35,26 +37,34 @@ actor SurfaceResponses: HTTPTransport {
         ["id": "design", "name": "Design mentions", "query": "type:mention from:Design", "updatedAt": time(7)],
       ]]
     case "/api/v1/artifacts/memo/comments":
-      let ask: Object = ["question": "Send the memo to Finance?", "to": [["name": "Maya Chen", "kind": "user"]]]
+      let maya: Object = ["name": "Maya Chen", "kind": "user", "me": false]
+      let ask: Object = ["question": "Send the memo to Finance?", "decider": maya,
+                         "to": [maya, ["name": "You", "kind": "user", "me": true] as Object]]
       let comment: Object = ["id": "own", "author": ["name": "You", "kind": "user", "me": true] as Object,
                              "ask": ask, "body": "Send the memo to Finance?", "createdAt": time(8)]
       let thread: Object = ["id": "t-own", "status": "open", "createdAt": time(8), "comments": [comment]]
       body = ["open": 1, "truncated": false, "threads": [thread]]
     case "/api/v1/folders":
       body = ["items": [folder("board", "Q4 Board"), folder("design", "Design"), folder("finance", "Finance")]]
-    case "/api/v1/folders/board/children":
-      body = ["folders": [folder("r", "Research"), folder("a", "Archive")], "items": pages]
-    case "/api/v1/folders/r/children":
+    case "/api/v1/folders/board/children" where !emptyBoard:
+      body = ["folders": [folder("r", "Research"), folder("a", "Archive")], "items": Array(pages.prefix(5))]
+    case "/api/v1/folders/design/children":
+      body = ["folders": [], "items": Array(pages.prefix(9))]
+    case "/api/v1/folders/finance/children":
+      body = ["folders": [], "items": Array(pages.prefix(3))]
+    case "/api/v1/folders/board/children", "/api/v1/folders/r/children", "/api/v1/folders/a/children":
       body = ["folders": [], "items": []]
-    case "/api/v1/artifacts/forecast/versions":
-      let versions: [Object] = [["version": 2, "entry": "forecast.csv"]]
+    case "/api/v1/artifacts/forecast/versions", "/api/v1/artifacts/setup/versions", "/api/v1/artifacts/config/versions":
+      let entries = ["forecast": "forecast.csv", "setup": "setup.ts", "config": "app.json"]
+      guard let entry = entries[url.deletingLastPathComponent().lastPathComponent] else { throw APIError.notFound }
+      let versions: [Object] = [["version": 2, "entry": entry]]
       return (try JSONSerialization.data(withJSONObject: versions), response)
     case "/api/v1/folder-project-links":
       let links: [Object] = [["namespace": "acme/platform", "folderId": "board", "folderName": "Q4 Board", "folderTrashed": false],
                              ["namespace": "acme/finance", "folderId": "finance", "folderName": "Finance", "folderTrashed": false]]
       body = ["items": links, "unfiledCounts": [:]]
     case "/api/v1/artifacts":
-      body = ["items": param("q") == "No match" ? [] : pages]
+      body = ["items": param("q") == "Volcano" ? [] : pages]
     case "/api/v1/bus/agents":
       body = ["live": roster != .offline, "agents": roster == .normal || roster == .long ? agents : []]
     default: throw APIError.notFound
@@ -117,12 +127,18 @@ actor SurfaceResponses: HTTPTransport {
     func page(_ id: String, _ title: String, _ format: String, _ minutes: Int, by name: String? = nil) -> Object {
       var row: Object = ["id": id, "title": title, "format": format, "createdAt": time(320), "updatedAt": time(minutes),
                          "owner": ["id": "u"], "visibility": "private", "currentVersion": 2, "pinned": id == "memo"]
+      if id == "launch" { row["description"] = "☑ Final copy\n☑ Review pricing\n☐ Invite speakers" }
+      if id == "forecast" { row["description"] = "Retention · 124%" }
+      if ["memo", "deck", "design"].contains(id) { row["description"] = "Quarterly results · Acme" }
       if let name { row["lastAgent"] = ["name": name, "linked": true] as Object }
       return row
     }
     return [page("memo", "Q4 Board Memo", "doc", 12, by: roster == .long ? "InternationalResearchCoordinator" : "Design"),
             page("launch", "Launch Checklist", "html", 60), page("deck", "Q4 Review Deck", "slides", 180),
-            page("forecast", "Renewal forecast", "code", 240, by: "Analyst"), page("packet", "Board packet", "pdf", 300)]
+            page("forecast", "Renewal forecast", "code", 240, by: "Analyst"), page("packet", "Board packet", "pdf", 300),
+            page("design", "Library redesign", "design", 360), page("palette", "Brand palette", "image", 420),
+            page("changes", "Changelog", "markdown", 480), page("setup", "Setup example", "code", 540),
+            page("config", "App config", "code", 1440)]
   }
 
   private var agents: [Object] {

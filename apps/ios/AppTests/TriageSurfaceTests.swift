@@ -102,7 +102,7 @@ final class TriageSurfaceTests: XCTestCase {
     let model = LibraryModel(source: session.client)
     let view = LibraryView(model: model)
     await model.load()
-    XCTAssertEqual(model.recent.count, 5)
+    XCTAssertEqual(model.recent.count, 10)
     let folder = try XCTUnwrap(model.folders.first)
     try await capture("library", session, view)
     try await capture("formats", session, view.oaSheet(isPresented: .constant(true)) {
@@ -112,7 +112,8 @@ final class TriageSurfaceTests: XCTestCase {
     await model.search()
     XCTAssertEqual(model.recent.map(\.format), ["doc", "pdf"])
     try await capture("filtered", session, view)
-    model.query = "No match"
+    model.clearFilters()
+    model.query = "Volcano"
     await model.search()
     XCTAssertTrue(model.recent.isEmpty)
     try await capture("libzero", session, view)
@@ -122,11 +123,12 @@ final class TriageSurfaceTests: XCTestCase {
     try await capture("folder", session, NavigationStack {
       LibraryBrowser(model: child, backTitle: "Library")
     })
-    let empty = LibraryModel(source: session.client, folder: try XCTUnwrap(child.folders.first))
+    await session.routes.showEmptyBoard()
+    let empty = LibraryModel(source: session.client, folder: folder)
     await empty.load()
     XCTAssertTrue(empty.visibleFolders.isEmpty && empty.recent.isEmpty)
     try await capture("folderempty", session, NavigationStack {
-      LibraryBrowser(model: empty, backTitle: "Q4 Board")
+      LibraryBrowser(model: empty, backTitle: "Library")
     })
   }
 

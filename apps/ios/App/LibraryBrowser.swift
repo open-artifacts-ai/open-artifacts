@@ -39,9 +39,10 @@ struct LibraryBrowser: View {
             ActionErrorBanner(message: message) { model.loadError = nil }
             Button("Try again") { Task { await retry() } }.buttonStyle(OAButtonStyle())
           }
-          if !model.visibleFolders.isEmpty {
+          let folders = model.recent.isEmpty && model.visibleFolders.isEmpty ? model.folders : model.visibleFolders
+          if !folders.isEmpty {
             TriageCaption(text: "Folders")
-            FolderStrip(folders: model.visibleFolders, parent: title, compact: true)
+            FolderStrip(folders: folders, parent: title, compact: true)
           }
           if model.filters.count > 0 {
             OAFlowLayout(spacing: 4) {

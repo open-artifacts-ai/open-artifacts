@@ -33,6 +33,18 @@ struct LibraryFilterTests {
     #expect(LibraryFormat.codeFormat(entry: "tools/data.csv.swift") == .code)
   }
 
+  @Test func folderDisclosureAndCountsUseOnlyKnownChildren() throws {
+    let files = try F.decode([ArtifactSummary].self, [F.artifact("a"), F.artifact("b")])
+    let small = FolderChildren(folders: [folder], items: files, nextCursor: nil)
+    let parent = FolderContentsSummary(firstPage: small)
+    #expect(parent.hasSubfolders && parent.fileCount == 2)
+    let partial = FolderChildren(folders: [], items: files, nextCursor: "more")
+    let leaf = FolderContentsSummary(firstPage: partial)
+    #expect(!leaf.hasSubfolders && leaf.fileCount == nil)
+    let empty = FolderChildren(folders: [], items: [], nextCursor: nil)
+    #expect(FolderContentsSummary(firstPage: empty).fileCount == 0)
+  }
+
   @Test func multiFormatUsesOneOrderedStreamAndSkipsEmptyPages() async throws {
     let model = LibraryModel(source: try await StudioAPITests().client(transport))
     model.filters.formats = [.pdf, .markdown]

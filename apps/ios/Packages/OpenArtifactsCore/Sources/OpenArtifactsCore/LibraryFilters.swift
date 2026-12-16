@@ -1,5 +1,18 @@
 import Foundation
 
+/// Folder children are ordered folders first, then files. The first page
+/// proves whether a folder has subfolders, but only a complete page proves
+/// the file count. Never substitute the page size for the total.
+public struct FolderContentsSummary: Sendable, Equatable {
+  public let hasSubfolders: Bool
+  public let fileCount: Int?
+
+  public init(firstPage: FolderChildren) {
+    hasSubfolders = !firstPage.folders.isEmpty
+    fileCount = firstPage.nextCursor == nil ? firstPage.items.count : nil
+  }
+}
+
 public enum LibraryFormat: String, CaseIterable, Sendable {
   case html, doc, slides, pdf, design, image, markdown, code, csv, json
 
