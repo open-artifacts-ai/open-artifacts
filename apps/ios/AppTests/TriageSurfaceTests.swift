@@ -63,7 +63,9 @@ final class TriageSurfaceTests: XCTestCase {
     let first = try XCTUnwrap(model.sections.first?.items.first)
     XCTAssertEqual(first.commentLink?.commentId, "arr")
     try await capture("inbox", session, view)
-    try await capture("swipe", session, view) { _ in model.revealedID = first.id }
+    model.revealedID = first.id
+    try await capture("swipe", session, view)
+    XCTAssertEqual(model.revealedID, first.id)
     model.revealedID = nil
     try await capture("filters", session, view.oaSheet(isPresented: .constant(true), triage: true) {
       InboxFilterSheet(model: model, close: {})

@@ -130,9 +130,11 @@ public final class InboxSearchModel {
     defer { if token == revision { refreshing = false } }
     error = nil
     loadingPage = false
-    revealedID = nil
     nextPage = nil
-    if result != selection { state = .loading }
+    if result != selection {
+      revealedID = nil
+      state = .loading
+    }
     do {
       if debounce, let result, selection.text != result.text, !selection.text.isEmpty {
         try await Task.sleep(for: .milliseconds(250))
@@ -145,6 +147,9 @@ public final class InboxSearchModel {
       rows = own ?? []
       if own == nil { error = "Couldn’t load your open asks. Pull to retry." }
       append(page, selection: selection)
+      if let revealedID, !rows.contains(where: { $0.id == revealedID && ($0.canSnooze || $0.canMarkDone) }) {
+        self.revealedID = nil
+      }
       if selection.countsAll { total = page.total }
       result = selection
       state = .loaded

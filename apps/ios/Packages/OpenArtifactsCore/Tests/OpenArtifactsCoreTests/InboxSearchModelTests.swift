@@ -29,6 +29,23 @@ struct InboxSearchModelTests {
     #expect(model.sections.first?.items.first?.kind == "mention")
   }
 
+  @Test func sameResultsKeepRevealedActionUntilRowDisappearsOrFiltersChange() async throws {
+    let model = InboxSearchModel(client: try await StudioAPITests().client(transport), account: "test")
+    let first = F.page([F.item("a")])
+    let other = F.page([F.item("b")])
+    for page in [first, first, other, other] { transport.enqueue(.init(json: page)) }
+    await model.load()
+    model.revealedID = "ask:a"
+    await model.load()
+    #expect(model.revealedID == "ask:a")
+    await model.load()
+    #expect(model.revealedID == nil)
+    model.revealedID = "ask:b"
+    model.filters.search("type:ask")
+    await model.load()
+    #expect(model.revealedID == nil)
+  }
+
   @Test func ownerAndUpdatesStayDistinct() async throws {
     let model = InboxSearchModel(client: try await StudioAPITests().client(transport), account: "me", badge: 1)
     let rows = [F.item("your", own: true), F.item("reply", kind: "reply"), F.item("their")]

@@ -169,6 +169,6 @@ actor SurfaceResponses: HTTPTransport {
     return [agent(long ? "InternationalResearchCoordinator" : "Design", "Codex",
                   long ? "acme-research-macbook-pro-14" : "studio-mac", "Checking the Q4 renewal chart", "rabbit", 0),
             agent("Product", "Claude Code", long ? "" : "acme-air", "Waiting for a decision on ARR", "panda", 1),
-            agent("Analyst", "Cursor", "acme-14", "Last active yesterday at 4:32 PM", "bird", 2)]
+            agent("Analyst", "Cursor", long ? "" : "acme-14", "Last active yesterday at 4:32 PM", "bird", 2)]
   }
 }

@@ -211,13 +211,15 @@ struct PlaceholderThumbnail: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(item.title).oaText(triage ? 11.5 : 10.5, 700).foregroundStyle(OA.text).lineLimit(1)
+      Text(item.title).oaText(triage ? 11.5 : 10.5, 700, lineHeight: triage ? 1.25 : OA.lineHeight)
+        .foregroundStyle(OA.text).lineLimit(1)
         .padding(.trailing, item.pinned == true ? 14 : 0)
       if triage, item.format == "pdf" {
         Image(systemName: "doc.text").font(.oa(26)).foregroundStyle(OA.danger)
           .frame(maxWidth: .infinity).accessibilityHidden(true)
       } else if let d = item.description, !d.isEmpty {
-        Text(d).oaText(triage ? 10 : 9).foregroundStyle(OA.text2).lineLimit(3)
+        Text(d).oaText(triage ? 10 : 9, lineHeight: triage ? 1.25 : OA.lineHeight)
+          .foregroundStyle(OA.text2).lineLimit(3)
       }
       Spacer(minLength: 0)
     }

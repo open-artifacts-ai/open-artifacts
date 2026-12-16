@@ -89,7 +89,7 @@ struct FilterChip: View {
     Button(action: action) {
       Text(title).font(.footnote.weight(.semibold)).lineLimit(wrapped ? nil : 1)
         .foregroundStyle(selected ? OA.accentFg : OA.text)
-        .padding(.horizontal, 12).frame(minWidth: 44, minHeight: wrapped ? 36 : 32)
+        .padding(.horizontal, wrapped ? 11 : 12).frame(minHeight: wrapped ? 36 : 32)
         .background(selected ? OA.accentSoft : OA.fill, in: Capsule())
         .overlay { if selected { Capsule().strokeBorder(OA.accentFg, lineWidth: 1) } }
         .contentShape(OAHitArea())

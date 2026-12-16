@@ -322,57 +322,36 @@ struct FilterMenu: View {
 struct FolderStrip: View {
   let folders: [Folder]
   var parent = "Library"
-  var compact = false
-  @Environment(StudioEnvironment.self) private var env
-  @State private var summaries = [Folder: FolderContentsSummary]()
 
   var body: some View {
     ScrollView(.horizontal, showsIndicators: false) {
-      Group {
-        if compact {
-          // Fetch child information only for the chips entering the viewport.
-          LazyHStack(spacing: 8) { chips }.frame(height: 44)
-        } else {
-          HStack(spacing: 8) { chips }
+      HStack(spacing: 8) {
+        ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
+          NavigationLink(value: StudioRoute.folder(folder, backTitle: parent)) {
+            HStack(spacing: 7) {
+              OAIcon(.folder, size: 13)
+                .foregroundStyle(index == 0 ? OA.accent : OA.muted)
+              Text(folder.name).oaText(13, 600).lineLimit(1).frame(maxWidth: 216)
+              if let count = folder.itemCount {
+                Text("\(count)").font(.oa(13, .medium)).foregroundStyle(OA.muted)
+              }
+            }
+            .font(.oa(13, .semibold))
+            .foregroundStyle(OA.text)
+            .padding(.horizontal, 11 + OA.hairline)
+            .padding(.vertical, 8 + OA.hairline)
+            .background(OA.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+              RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline)
+            )
+          }
+          .buttonStyle(.plain)
+          .contextMenu { Text(folder.name) }
         }
-      }.padding(.vertical, compact ? -4 : 0).padding(.bottom, 2)
+      }
+      .padding(.bottom, 2)
     }
     .scrollClipDisabled()
-  }
-
-  private var chips: some View {
-    ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
-      let summary = summaries[folder]
-      NavigationLink(value: StudioRoute.folder(folder, backTitle: parent)) {
-        HStack(spacing: 7) {
-          OAIcon(.folder, size: compact ? 16 : 13)
-            .foregroundStyle(compact ? OA.text : (index == 0 ? OA.accent : OA.muted))
-          Text(folder.name).oaText(13, 600).lineLimit(1).frame(maxWidth: 216)
-          if let count = summary?.fileCount ?? folder.itemCount {
-            Text("\(count)").font(.oa(13, .medium)).foregroundStyle(OA.muted)
-          }
-          if summary?.hasSubfolders == true {
-            Image(systemName: "chevron.right").font(.oa(10)).foregroundStyle(OA.muted)
-          }
-        }
-        .font(.oa(13, .semibold))
-        .foregroundStyle(OA.text)
-        .padding(.horizontal, 11 + OA.hairline)
-        .padding(.vertical, compact ? 8 : 8 + OA.hairline)
-        .background(OA.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(
-          RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline)
-        )
-        .contentShape(OAHitArea(minimum: compact ? 44 : 0))
-      }
-      .buttonStyle(.plain)
-      .contextMenu { Text(folder.name) }
-      .task(id: folder) {
-        guard compact, summary == nil, let client = env.triage?.client,
-              let first = try? await client.folderChildren(id: folder.id), !Task.isCancelled else { return }
-        summaries[folder] = FolderContentsSummary(firstPage: first)
-      }
-    }
   }
 }
 
@@ -461,10 +440,11 @@ struct ArtifactCard: View {
       Rectangle().fill(OA.sep).frame(height: OA.hairline)
       VStack(alignment: .leading, spacing: 2) {
         if env.triage != nil {
-          Text(item.title).triageText(13.5, 700).foregroundStyle(OA.text).lineLimit(typeSize > .large ? nil : 2)
+          Text(item.title).triageText(13.5, 700, lineHeight: 1.3).foregroundStyle(OA.text)
+            .lineLimit(typeSize > .large ? nil : 2)
           let time = Presentation.relativeTime(item.updatedAt).replacingOccurrences(of: " ago", with: "")
           Text([entry?.label ?? Presentation.formatLabel(item.format), time].filter { !$0.isEmpty }.joined(separator: " · "))
-            .triageText(11.5).foregroundStyle(OA.muted).lineLimit(typeSize > .large ? nil : 1)
+            .triageText(11.5, lineHeight: 1.3).foregroundStyle(OA.muted).lineLimit(typeSize > .large ? nil : 1)
             .task(id: item.currentVersion) {
               entry = nil
               if item.format == "code", let client = env.triage?.client {

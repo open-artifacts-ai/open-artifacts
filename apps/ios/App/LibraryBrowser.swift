@@ -43,14 +43,14 @@ struct LibraryBrowser: View {
           let folders = model.recent.isEmpty && model.visibleFolders.isEmpty ? model.folders : model.visibleFolders
           if !folders.isEmpty {
             TriageCaption(text: "Folders")
-            FolderStrip(folders: folders, parent: title, compact: true)
+            TriageFolderStrip(folders: folders, parent: title)
           }
           if model.filters.count > 0 {
             OAFlowLayout(spacing: 4) {
               ForEach(model.filters.summary, id: \.self) { label in
                 if label != model.filters.summary.first { Text("·").accessibilityHidden(true) }
                 Button { model.filters.remove(label) } label: {
-                  Text(label).frame(minWidth: 44).contentShape(OAHitArea())
+                  Text(label).frame(minWidth: 32).contentShape(OAHitArea())
                 }.accessibilityLabel("Remove \(label) filter")
               }
               Button { model.clearFilters() } label: {
@@ -124,6 +124,55 @@ struct LibraryBrowser: View {
                     message: "")
       }
     }
+  }
+}
+
+/// Load summaries only for chips entering the viewport. The root list
+/// doesn't include either the children or their count.
+private struct TriageFolderStrip: View {
+  let folders: [Folder]
+  let parent: String
+  @Environment(StudioEnvironment.self) private var env
+  @State private var summaries = [Folder: FolderContentsSummary]()
+
+  var body: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      LazyHStack(spacing: 8) {
+        ForEach(folders) { folder in
+          let summary = summaries[folder]
+          NavigationLink(value: StudioRoute.folder(folder, backTitle: parent)) {
+            HStack(spacing: 7) {
+              OAIcon(.folder, size: 16)
+              Text(folder.name).oaText(13, 600).lineLimit(1).frame(maxWidth: 216)
+              if let count = summary?.fileCount ?? folder.itemCount {
+                Text("\(count)").font(.oa(13, .medium)).foregroundStyle(OA.muted)
+              }
+              if summary?.hasSubfolders == true {
+                Image(systemName: "chevron.right").font(.oa(10)).foregroundStyle(OA.muted)
+              }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(OA.text)
+            .padding(.horizontal, 11 + OA.hairline)
+            .padding(.vertical, 8)
+            .background(OA.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay {
+              RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline)
+            }
+            .contentShape(OAHitArea())
+          }
+          .buttonStyle(.plain)
+          .contextMenu { Text(folder.name) }
+          .task(id: folder) {
+            guard summaries[folder] == nil, let client = env.triage?.client,
+                  let first = try? await client.folderChildren(id: folder.id), !Task.isCancelled else { return }
+            summaries[folder] = FolderContentsSummary(firstPage: first)
+          }
+        }
+      }
+      .frame(height: 44).padding(.vertical, -4).padding(.bottom, 2)
+    }
+    .scrollClipDisabled()
   }
 }
 
