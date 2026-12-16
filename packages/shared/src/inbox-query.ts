@@ -1083,6 +1083,26 @@ export const InboxSearchItemSchema = InboxItemSchema.safeExtend({
 });
 export type InboxSearchItem = z.infer<typeof InboxSearchItemSchema>;
 
+// Keep the Worker and optimistic Read edits in the same order, including ties.
+export function compareInboxNewest(
+  a: InboxSearchItem,
+  b: InboxSearchItem,
+): number {
+  if (a.createdAt !== b.createdAt)
+    return b.createdAt.localeCompare(a.createdAt);
+  return a.id.localeCompare(b.id);
+}
+
+export function compareInboxUnreadFirst(
+  a: InboxSearchItem,
+  b: InboxSearchItem,
+): number {
+  return (
+    Number(a.readAt !== null) - Number(b.readAt !== null) ||
+    compareInboxNewest(a, b)
+  );
+}
+
 export const InboxSearchPageGroupSchema = z.object({
   key: z.string(),
   artifact: z.object({ id: z.string(), title: z.string() }).nullable(),

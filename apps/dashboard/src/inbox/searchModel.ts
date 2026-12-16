@@ -85,7 +85,7 @@ export const INBOX_PRESETS: readonly InboxPresetDef[] = [
   { id: "replies", label: "Replies", query: "type:reply", scope: "updates" },
 ] as const;
 
-// Mentions and replies only live in Updates. Use positive qualifiers so
+// Mentions, replies and archived updates live in Updates. Use positive qualifiers so
 // negated filters and quoted text leave the selected tab alone.
 export function scopeForQuery(
   scope: InboxSearchScope,
@@ -94,7 +94,12 @@ export function scopeForQuery(
   if (scope !== "needs_you") return scope;
   const { type, is } = parseInboxQuery(q).filters;
   if (isHistoryFilter(is)) return scope;
-  return type.includes("mention") || type.includes("reply") ? "updates" : scope;
+  return type.includes("mention") ||
+    type.includes("reply") ||
+    is.includes("done") ||
+    is.includes("read")
+    ? "updates"
+    : scope;
 }
 
 // Keep the user's text and independent filters when changing tabs.
@@ -109,6 +114,8 @@ export function queryForTab(raw: string) {
         "is:approval",
         "is:snoozed",
         "is:unread",
+        "is:read",
+        "is:done",
         "type:mention",
         "type:reply",
         "type:ask",
@@ -544,6 +551,8 @@ const STATIC_VALUES: Readonly<Record<string, readonly StaticSpec[]>> = {
     { value: "changed", description: "Changed decisions" },
     { value: "open", description: "Open items waiting on you" },
     { value: "unread", description: "Unread items" },
+    { value: "read", description: "Read updates" },
+    { value: "done", description: "Archived updates" },
     { value: "approval", description: "Approval & gate asks" },
     { value: "waiting", description: "Blocked agents waiting" },
     { value: "snoozed", description: "Snoozed for later" },

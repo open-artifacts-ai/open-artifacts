@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.511.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.510.3...v0.511.0) (2026-12-16)
+
+
+### Features
+
+* **memory:** expose Connect agent on Memory and Settings Connections ([#4895](https://github.com/open-artifacts-ai/open-artifacts/issues/4895)) ([c52d032](https://github.com/open-artifacts-ai/open-artifacts/commit/c52d032721f187b938f6c022cb30017acb69dc99))
+
+
+### Bug Fixes
+
+* **asks:** style Ask undo countdown bar with Compact design ([#4893](https://github.com/open-artifacts-ai/open-artifacts/issues/4893)) ([6ab5d45](https://github.com/open-artifacts-ai/open-artifacts/commit/6ab5d4561b020c82631830fe97f9ffda1280fe2b))
+
+## [0.510.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.510.2...v0.510.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* **bus-cli:** prevent oa-bus login --instance from overwriting main machine.json ([#4890](https://github.com/open-artifacts-ai/open-artifacts/issues/4890)) ([95c4521](https://github.com/open-artifacts-ai/open-artifacts/commit/95c45212dbef54706446bbb177009a98c3338d29))
+* **ci:** add hosted-paid Playwright smoke gate on PRs ([#4888](https://github.com/open-artifacts-ai/open-artifacts/issues/4888)) ([0169330](https://github.com/open-artifacts-ai/open-artifacts/commit/01693306abc1e80a709aef8d41a834fd2db5950f))
+
 ## [0.510.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.510.1...v0.510.2) (2026-12-16)
 
 

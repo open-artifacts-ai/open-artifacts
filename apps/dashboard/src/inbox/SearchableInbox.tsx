@@ -445,7 +445,7 @@ function InboxRow({
   snoozeMenuId,
   snoozeFirstItemRef,
   onToggleSelect,
-  onDone,
+  onTriage,
   onUnsnooze,
   onToggleSnooze,
   onSelectSnooze,
@@ -463,7 +463,7 @@ function InboxRow({
   snoozeMenuId: string;
   snoozeFirstItemRef?: (el: HTMLButtonElement | null) => void;
   onToggleSelect: (id: string, shift: boolean) => void;
-  onDone: (id: string) => void;
+  onTriage: (action: "done" | "unread", id: string) => void;
   onUnsnooze: (id: string) => void;
   onToggleSnooze: (id: string) => void;
   onSelectSnooze: (preset: BulkSnoozePreset, id: string) => void;
@@ -474,7 +474,15 @@ function InboxRow({
   const href = resolveItemHref(item);
   const decided = item.decision?.status === "decided" ? item.decision : null;
   const isUnread =
-    item.scope === "updates" && item.readAt === null && item.kind !== "away";
+    item.scope === "updates" &&
+    !item.doneAt &&
+    item.readAt === null &&
+    item.kind !== "away";
+  const storedUpdate =
+    item.scope === "updates" &&
+    item.kind !== "machine_update" &&
+    item.kind !== "away";
+  const rowAction = item.doneAt ? "Mark unread" : "Done";
   const isAway = item.liveBucket === "away";
   const isNeeds = item.scope === "needs_you" && !isAway && !groupedChild;
   const ms = waitMs(item);
@@ -500,6 +508,7 @@ function InboxRow({
   const rowClass = [
     "oa-ib-row",
     item.scope === "updates" ? "update" : "",
+    storedUpdate && !isUnread ? "read" : "",
     decided ? "decided" : "",
     isNeeds ? "needs" : "",
     isAway ? "muted" : "",
@@ -674,7 +683,7 @@ function InboxRow({
         </div>
       )}
       <div className="oa-ib-row-actions">
-        {decided || item.scope === "updates" ? (
+        {(decided || item.scope === "updates") && (
           <a
             href={href}
             className="oa-ib-btn oa-ib-btn-xs"
@@ -686,23 +695,25 @@ function InboxRow({
                 ? "Agents"
                 : "Open"}
           </a>
-        ) : (
-          item.kind !== "ask" && (
+        )}
+        {!decided &&
+          (storedUpdate ||
+            (item.scope !== "updates" && item.kind !== "ask")) && (
             <button
               type="button"
-              data-inbox-row-done={item.id}
+              data-inbox-row-done={item.doneAt ? undefined : item.id}
+              data-inbox-row-unread={item.doneAt ? item.id : undefined}
               className="oa-ib-btn oa-ib-btn-xs"
               disabled={selectDisabled}
-              aria-label={`Done: ${titleText}`}
+              aria-label={`${rowAction}: ${titleText}`}
               onClick={(e) => {
                 e.stopPropagation();
-                onDone(item.id);
+                onTriage(item.doneAt ? "unread" : "done", item.id);
               }}
             >
-              Done
+              {rowAction}
             </button>
-          )
-        )}
+          )}
         {item.canWithdraw &&
           item.kind === "ask" &&
           item.artifact &&
@@ -1040,6 +1051,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   // The tabs remember where Clear should return, even after a reload.
   const historySearch = isDecisionSearch(state.q);
+  const doneSearch = parseInboxQuery(state.q).filters.is.includes("done");
   const searchScope = historySearch ? "all" : state.scope;
   const searchQuery = useInboxSearch(
     {
@@ -1774,9 +1786,9 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     [triageDisabled, bulkTriage, data],
   );
 
-  const handleRowDone = useCallback(
-    (id: string) => {
-      runBulkAction("done", undefined, [id]);
+  const handleRowTriage = useCallback(
+    (action: "done" | "unread", id: string) => {
+      runBulkAction(action, undefined, [id]);
     },
     [runBulkAction],
   );
@@ -2316,7 +2328,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       }
 
       // Historical decision IDs are search results, not triage targets.
-      if (historySearch && (e.key === "e" || e.key === "h")) return;
+      if ((historySearch || doneSearch) && (e.key === "e" || e.key === "h"))
+        return;
       if (e.key === "e") {
         if (e.repeat || triageDisabled) return;
         const focusedRow = focusedRowIdRef.current
@@ -2379,6 +2392,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   }, [
     visibleRows,
     historySearch,
+    doneSearch,
     navigate,
     confirmingWithdraw,
     cancelWithdraw,
@@ -2500,9 +2514,10 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const canNext = !isOutOfRangePage && total > 0 && data?.hasMore === true;
   const warnings = data?.parsed.warnings ?? parsedLocal.warnings;
 
-  // The gold badge follows the settled default search. Updates counts
-  // unread notices only, excluding machine failures even on other pages.
+  // The Updates total includes read rows. Only /me counts unread notices
+  // across every page, excluding machine failures.
   const viewCountFor = (id: "needs_you" | "updates") => {
+    if (id === "updates") return me?.inbox?.unreadUpdates;
     if (
       state.scope === id &&
       !state.q.trim() &&
@@ -2510,13 +2525,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       data.scope === id &&
       !searchQuery.isPlaceholderData
     )
-      return id === "updates"
-        ? (me?.inbox?.unreadUpdates ??
-            data.total -
-              data.items.filter((x) => x.kind === "machine_update").length)
-        : data.total;
-    if (!me?.inbox) return undefined;
-    return id === "needs_you" ? me.inbox.needsYou : me.inbox.unreadUpdates;
+      return data.total;
+    return me?.inbox?.needsYou;
   };
 
   const allPillCount = viewCountFor("needs_you");
@@ -2621,7 +2631,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           if (rowSnoozeOpen) snoozeFirstItemRef.current = el;
         }}
         onToggleSelect={toggleRowSelect}
-        onDone={handleRowDone}
+        onTriage={handleRowTriage}
         onUnsnooze={handleRowUnsnooze}
         onToggleSnooze={handleToggleRowSnooze}
         onSelectSnooze={handleSelectRowSnooze}
@@ -2857,7 +2867,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   )}
                 </div>
               )}
-              {!historySearch && !allAsks && (
+              {!historySearch && !doneSearch && !allAsks && (
                 <button
                   type="button"
                   data-inbox-group-done={grp.key}
@@ -3906,7 +3916,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 <strong className="oa-ib-bulk-cnt" data-inbox-bulk-count="">
                   {selectedIds.size} selected
                 </strong>
-                {!historySearch && !selectedAllAsks && (
+                {!historySearch && !doneSearch && !selectedAllAsks && (
                   <button
                     type="button"
                     data-inbox-bulk-done=""
@@ -3918,7 +3928,18 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     <span>Done</span>
                   </button>
                 )}
-                {!historySearch && (
+                {!historySearch && doneSearch && (
+                  <button
+                    type="button"
+                    data-inbox-bulk-unread=""
+                    className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-primary"
+                    disabled={triageDisabled}
+                    onClick={() => runBulkAction("unread")}
+                  >
+                    Mark unread
+                  </button>
+                )}
+                {!historySearch && !doneSearch && (
                   <button
                     type="button"
                     data-inbox-bulk-read=""

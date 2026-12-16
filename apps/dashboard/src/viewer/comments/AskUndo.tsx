@@ -128,9 +128,9 @@ export function useAskUndo(
         <div className="count" role="status">
           <span
             className="dial"
-            style={{
-              background: `conic-gradient(#a6cdff ${20 * draft.seconds}%,#59606c 0)`,
-            }}
+            style={
+              { "--progress": `${20 * draft.seconds}%` } as React.CSSProperties
+            }
             aria-hidden="true"
           />
           <span>

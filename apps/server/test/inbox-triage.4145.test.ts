@@ -154,6 +154,11 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
         path: R.inboxBulk,
         body: { action: "read", itemIds: ["item_1"] },
       },
+      {
+        method: "POST",
+        path: R.inboxBulk,
+        body: { action: "unread", itemIds: ["item_1"] },
+      },
     ];
 
     for (const p of probes) {
@@ -727,6 +732,8 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       ok: true,
       action: "read",
       updated: 1,
+      updatedAt: expect.any(String),
+      updatedIds: [replyA1Id],
       skipped: 2,
     });
 
@@ -829,6 +836,8 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       ok: true,
       action: "done",
       updated: 2,
+      updatedAt: expect.any(String),
+      updatedIds: expect.arrayContaining([commentA2Id, mentionAId]),
       skipped: 1,
     });
 
@@ -915,6 +924,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       ok: true,
       action: "done",
       updated: 2,
+      updatedAt: expect.any(String),
       skipped: 0,
     });
     const b1Row = await E.DB.prepare(
@@ -1060,6 +1070,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     for (const body of [
       { action: "read", itemIds: [aliceItem.id] },
       { action: "done", itemIds: [aliceItem.id] },
+      { action: "unread", itemIds: [aliceItem.id] },
       { action: "snooze", until: "1h", itemIds: [`ask:${aliceAsk.commentId}`] },
       { action: "mute_source", itemIds: [aliceItem.id] },
     ]) {
@@ -1350,6 +1361,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       ok: true,
       action: "read",
       updated: INBOX_BULK_MAX_ITEMS,
+      updatedAt: expect.any(String),
       skipped: 0,
     });
 
@@ -1366,6 +1378,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       ok: true,
       action: "read",
       updated: 5,
+      updatedAt: expect.any(String),
       skipped: 0,
     });
 
@@ -1704,6 +1717,8 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       ok: true,
       action: "read",
       updated: 1,
+      updatedAt: expect.any(String),
+      updatedIds: [realAwayId],
       skipped: 1,
     });
 

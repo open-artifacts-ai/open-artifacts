@@ -187,6 +187,8 @@ export const InboxItemSchema = z
     href: SameOriginPath,
     createdAt: Iso,
     readAt: Iso.nullable(),
+    /** Stored Updates are active until Done, independently of opening them. */
+    doneAt: Iso.nullable().optional(),
     later: z.object({ until: Iso, used: z.literal(true) }).optional(),
     backFromLater: z.literal(true).optional(),
   })

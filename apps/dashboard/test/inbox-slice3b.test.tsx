@@ -2873,15 +2873,178 @@ describe("Safe multi-select and background triage", () => {
     }
     await waitFor(() => expect(lastClient.isMutating()).toBe(0));
   });
+  const updates: InboxSearchItem[] = [MENTION_1, MENTION_2].map((item) => ({
+    ...item,
+    kind: "reply",
+    scope: "updates",
+    level: "update",
+  }));
+
+  it("reorders Unread first and page groups while Mark read is pending", async () => {
+    const hold = gate();
+    const older = {
+      ...(updates[0] as InboxSearchItem),
+      id: "older",
+      createdAt: "2020-01-01T00:00:00.000Z",
+    };
+    const items = [...updates, older];
+    setupMock({ items, delayBulk: () => hold.pending });
+    server.use(
+      http.get(`*${R.inboxSearch}`, ({ request }) =>
+        HttpResponse.json(
+          makeSearchResponse(new URL(request.url), items, { sort: "unread" }),
+        ),
+      ),
+    );
+    mount("/inbox?scope=updates&sort=unread");
+    await ready();
+    const key = inboxSearchKeys.search({
+      scope: "updates",
+      q: "",
+      group: "page",
+      sort: "unread",
+      page: 1,
+    });
+    lastClient.setQueryData(
+      key,
+      makeSearchResponse(
+        new URL("https://example.test/?scope=updates&group=page"),
+        items,
+        { sort: "unread" },
+      ),
+    );
+    const expected = [MENTION_2.id, older.id, MENTION_1.id];
+    const visible = () => rows().map((row) => row.dataset.inboxRowCheckbox);
+    try {
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      fireEvent.click(button("read"));
+      await waitFor(() => expect(visible()).toEqual(expected));
+      const sorted = lastClient.getQueryData<InboxSearchResponse>(key);
+      expect(sorted?.items.map((i) => i.id)).toEqual(expected);
+      expect(sorted?.groups?.map((g) => g.items.map((i) => i.id))).toEqual([
+        [MENTION_2.id],
+        [older.id, MENTION_1.id],
+      ]);
+    } finally {
+      hold.release();
+    }
+    await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+    expect(visible()).toEqual(expected);
+  });
+
+  it("keeps the newer Done when an earlier Mark read fails and counts the row only once", async () => {
+    const read = gate();
+    const { searchCalls } = setupMock({ items: updates });
+    server.use(
+      http.post(`*${R.inboxBulk}`, async ({ request }) => {
+        const { action } = (await request.json()) as InboxBulkBody;
+        if (action === "read") {
+          await read.pending;
+          return HttpResponse.json(
+            { error: { code: "internal", message: "Read failed" } },
+            { status: 500 },
+          );
+        }
+        return HttpResponse.json({ ok: true, action, updated: 1, skipped: 0 });
+      }),
+    );
+    mount("/inbox?scope=updates");
+    await ready();
+    const n = searchCalls.length;
+    try {
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      fireEvent.click(button("read"));
+      await waitFor(() =>
+        expect(document.querySelectorAll("[data-unread-dot]")).toHaveLength(1),
+      );
+      expect(rows()).toHaveLength(2);
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      fireEvent.click(button("done"));
+      await waitFor(() => expect(rows()).toHaveLength(1));
+      await waitFor(() => expect(lastClient.isMutating()).toBe(1));
+    } finally {
+      read.release();
+    }
+    expect(await screen.findByText("Read failed")).toBeVisible();
+    await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+    expect(rows().map((i) => i.dataset.inboxRowCheckbox)).toEqual([
+      MENTION_2.id,
+    ]);
+    expect(lastClient.getQueryData(qk.me)).toMatchObject({
+      inbox: { unreadUpdates: 1 },
+    });
+    expect(searchCalls).toHaveLength(n);
+  });
+
+  it("reconciles partial Mark read with the returned IDs and time, and rolls back a refused Done", async () => {
+    const done = gate();
+    const updatedAt = "2026-12-15T12:34:56.000Z";
+    setupMock({ items: updates });
+    server.use(
+      http.post(`*${R.inboxBulk}`, async ({ request }) => {
+        const { action } = (await request.json()) as InboxBulkBody;
+        if (action === "read")
+          return HttpResponse.json({
+            ok: true,
+            action,
+            updated: 1,
+            skipped: 1,
+            updatedAt,
+            updatedIds: [MENTION_1.id],
+          });
+        await done.pending;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "Done refused" } },
+          { status: 500 },
+        );
+      }),
+    );
+    mount("/inbox?scope=updates");
+    await ready();
+    selectAll();
+    fireEvent.click(button("read"));
+    expect(await screen.findByText(/Updated 1 item; 1 skipped/)).toBeVisible();
+    const current = () =>
+      lastClient
+        .getQueriesData<InboxSearchResponse>({
+          queryKey: inboxSearchKeys.lists(),
+        })
+        .find(([, data]) => data?.scope === "updates" && !data.parsed.raw)?.[1];
+    expect(current()?.items.map((item) => item.readAt)).toEqual([
+      updatedAt,
+      null,
+    ]);
+    expect(current()?.total).toBe(2);
+    try {
+      selectAll();
+      fireEvent.click(button("done"));
+      await waitFor(() => expect(rows()).toHaveLength(0));
+      expect(lastClient.getQueryData(qk.me)).toMatchObject({
+        inbox: { unreadUpdates: 0 },
+      });
+    } finally {
+      done.release();
+    }
+    expect(await screen.findByText("Done refused")).toBeVisible();
+    expect(rows().map((i) => i.checked)).toEqual([true, true]);
+    expect(current()?.items.map((item) => item.readAt)).toEqual([
+      updatedAt,
+      null,
+    ]);
+    expect(lastClient.getQueryData(qk.me)).toMatchObject({
+      inbox: { unreadUpdates: 1 },
+    });
+  });
+
   it("decrements unread badges and marks cached updates read before the server replies", async () => {
     const hold = gate();
-    const items: InboxSearchItem[] = [MENTION_1, MENTION_2].map((item) => ({
-      ...item,
-      kind: "reply",
-      scope: "updates",
-      level: "update",
-    }));
-    setupMock({ items, delayBulk: () => hold.pending });
+    const stale = gate();
+    let refetching = false;
+    const { searchCalls } = setupMock({
+      items: updates,
+      delayBulk: () => hold.pending,
+      delaySearch: () => (refetching ? stale.pending : undefined),
+    });
     mount("/inbox?scope=updates");
     await ready();
     lastClient.setQueryData(inboxKey, {
@@ -2890,7 +3053,7 @@ describe("Safe multi-select and background triage", () => {
         {
           ...LEGACY_INBOX,
           needsYou: [],
-          updates: items,
+          updates,
           counts: { needsYou: 0, unreadUpdates: 2 },
         },
       ],
@@ -2900,7 +3063,10 @@ describe("Safe multi-select and background triage", () => {
         document.querySelector("[data-inbox-select-all]") as HTMLElement,
       );
       fireEvent.click(button("read"));
-      await waitFor(() => expect(rows()).toHaveLength(0));
+      await waitFor(() =>
+        expect(document.querySelector("[data-unread-dot]")).toBeNull(),
+      );
+      expect(rows()).toHaveLength(2);
       expect(lastClient.getQueryData(qk.me)).toMatchObject({
         inbox: { unreadUpdates: 0 },
       });
@@ -2908,15 +3074,34 @@ describe("Safe multi-select and background triage", () => {
         pages: [
           {
             counts: { unreadUpdates: 0 },
-            updates: items.map((i) => ({
+            updates: updates.map((i) => ({
               id: i.id,
               readAt: expect.any(String),
             })),
           },
         ],
       });
+      // Simulate a focus refresh started during the POST. Its pre-write
+      // response must never replace a confirmed receipt.
+      const n = searchCalls.length;
+      refetching = true;
+      const inFlight = lastClient.refetchQueries({
+        queryKey: inboxSearchKeys.lists(),
+        type: "active",
+      });
+      await waitFor(() => expect(searchCalls.length).toBeGreaterThan(n));
+      hold.release();
+      await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+      expect(lastClient.isFetching({ queryKey: inboxSearchKeys.lists() })).toBe(
+        0,
+      );
+      stale.release();
+      await inFlight;
+      expect(document.querySelector("[data-unread-dot]")).toBeNull();
+      expect(rows()).toHaveLength(2);
     } finally {
       hold.release();
+      stale.release();
     }
     await waitFor(() => expect(lastClient.isMutating()).toBe(0));
   });
