@@ -47,6 +47,9 @@ for (const width of [1440, 390]) {
         await page.locator('.try, .notes-d, a[href*="/releases"]').count(),
       ).toBe(0);
       expect(await page.locator('a[href="/pricing"]').count()).toBe(3);
+      expect(await page.locator('a[href="/docs/get-started/"]').count()).toBe(
+        3,
+      );
       await page.locator(".hero-top [data-theme-toggle]").click();
       const other = colorScheme === "light" ? "dark" : "light";
       expect(await page.evaluate(() => localStorage.getItem("oa-theme"))).toBe(
@@ -132,6 +135,9 @@ for (const width of [1440, 390]) {
       expect(await prices.allTextContents()).toEqual(monthly);
       expect(await page.locator("#self-host a").getAttribute("href")).toBe(
         "/docs/setup/",
+      );
+      expect(await page.locator('a[href="/docs/get-started/"]').count()).toBe(
+        2,
       );
       expect(await page.locator(".pp-2 a").getAttribute("href")).toMatch(
         /\/contact$/,

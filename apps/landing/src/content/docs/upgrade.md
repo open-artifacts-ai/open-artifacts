@@ -1,7 +1,7 @@
 ---
 title: Upgrade
 description: Move an existing instance to the latest release without losing data.
-order: 6
+order: 14
 ---
 
 A release may contain a reviewed migration that removes data. Before upgrading, check the release changes and record a restore point before every upgrade.

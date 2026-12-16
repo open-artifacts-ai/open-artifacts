@@ -17,6 +17,11 @@ interface Props {
 const { doc, all } = Astro.props;
 const { Content } = await render(doc);
 const fallbacks = gatesFor(doc.id);
+// Connect agents lists every app. Keep the compact navigation on phones
+// and show the current app beside its parent when following a Desktop link.
+const navigation = all.filter(
+  (d) => !d.id.startsWith("connectors/") || d.id === doc.id,
+);
 ---
 
 <Base fallbacks={fallbacks} title={`${doc.data.title} | Open Artifacts docs`} description={doc.data.description}>
@@ -24,7 +29,7 @@ const fallbacks = gatesFor(doc.id);
     <nav class="docs-nav" aria-label="Docs">
       <ul>
         {
-          all.map((d) => (
+          navigation.map((d) => (
             <li>
               <a href={`/docs/${d.id}/`} aria-current={d.id === doc.id ? "page" : undefined}>
                 {d.data.title}

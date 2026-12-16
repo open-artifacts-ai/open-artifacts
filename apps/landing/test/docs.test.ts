@@ -1,0 +1,85 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { CONNECTOR_DOCS_URLS, CONNECTOR_REGISTRY } from "@oa/desktop-core";
+import { describe, expect, it } from "vitest";
+
+const site = "https://open-artifacts.com";
+const dist = new URL("../dist/", import.meta.url);
+const read = (file: string) => readFileSync(new URL(file, dist), "utf8");
+const index = read("llms.txt");
+const full = read("llms-full.txt");
+
+describe("Desktop docs links", () => {
+  const guide = read("docs/connect-agents.md");
+  it.each(Object.entries(CONNECTOR_DOCS_URLS))(
+    "builds the URL Desktop opens for %s and its Markdown mirror",
+    (id, url) => {
+      const { pathname, origin } = new URL(url);
+      expect(origin).toBe(site);
+      expect(pathname).toBe(`/docs/connectors/${id}`);
+      const html = read(`.${pathname}/index.html`);
+      const md = read(`.${pathname}.md`);
+      const app = CONNECTOR_REGISTRY.find((item) => item.id === id);
+      expect(html).toContain(`<h1>${app?.displayName}</h1>`);
+      expect(html).toContain(`href="${pathname}/" aria-current="page"`);
+      expect(html).toContain(`href="${pathname}.md"`);
+      expect(md).toContain("## Manual setup");
+      expect(md).toContain("## Verify publishing and comments");
+      const lead = md.split("\n## ")[0];
+      expect(lead).toContain(
+        app?.supportsOneClick ? "Open Artifacts Desktop" : "/mcp",
+      );
+      expect(guide).toContain(`](${url}.md)`);
+      expect(index).toContain(`](${url}.md)`);
+      expect(full).toContain(md);
+    },
+  );
+
+  it("starts with Desktop and Hosted before self-hosting in both indexes", () => {
+    const html = read("docs/get-started/index.html");
+    const nav = html.match(/<nav class="docs-nav".*?<\/nav>/s)?.[0] ?? "";
+    const links = [...nav.matchAll(/href="\/docs\/([^"]+)\/"/g)].map(
+      (m) => m[1],
+    );
+    expect(links.slice(0, 3)).toEqual(["get-started", "desktop", "hosted"]);
+    expect(links.indexOf("setup")).toBeGreaterThan(links.indexOf("hosted"));
+    expect(index.split("## Docs\n")[1]?.trimStart()).toMatch(
+      /^- \[Get started\]\(https:\/\/open-artifacts\.com\/docs\/get-started\.md\)/,
+    );
+    expect(full).toContain(read("docs/get-started.md"));
+    expect(full).toContain(read("docs/desktop.md"));
+    expect(full).not.toMatch(/invite-only|waitlist|private beta/i);
+  });
+
+  it.each(["connect-agents", "claude-and-chatgpt"])(
+    "puts Desktop before manual page and Memory connections in %s",
+    (id) => {
+      const md = read(`docs/${id}.md`);
+      expect(md.split("\n## ")[0]).toContain("`oa-bus` machine proxy");
+      expect(md).toContain("https://artifacts.example.com/mcp");
+      expect(md).toContain("https://artifacts.example.com/memory/mcp");
+    },
+  );
+
+  it("keeps local docs links, fragments and Markdown links usable", () => {
+    const files = readdirSync(new URL("docs/", dist), {
+      recursive: true,
+      encoding: "utf8",
+    });
+    for (const file of files.filter((name) => name.endsWith(".html"))) {
+      const html = read(`docs/${file}`);
+      for (const [, href] of html.matchAll(/<a [^>]*href="([^"]+)"/g)) {
+        const url = new URL(href, `${site}/docs/${file}`);
+        if (url.origin !== site) continue;
+        const path = url.pathname.endsWith("/")
+          ? `${url.pathname}index.html`
+          : url.pathname;
+        const target = read(`.${path}`);
+        if (url.hash)
+          expect(target, `${file}: ${href}`).toContain(
+            `id="${url.hash.slice(1)}"`,
+          );
+      }
+    }
+    expect(full).not.toContain("](/docs/");
+  });
+});

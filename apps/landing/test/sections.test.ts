@@ -354,7 +354,7 @@ describe("landing sections", () => {
       )?.[0] ?? "";
     expect(nav).toContain('<a href="#pricing">Pricing</a>');
     expect(nav).toContain('<a href="#self-host">Self-host</a>');
-    expect(nav).toContain('<a href="/docs/setup/">Docs</a>');
+    expect(nav).toContain('<a href="/docs/get-started/">Docs</a>');
     expect(nav).toMatch(
       /<a class="gh" href="https:\/\/github\.com[^"]*">GitHub<\/a>/,
     );
