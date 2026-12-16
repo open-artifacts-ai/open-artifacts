@@ -1,6 +1,8 @@
 # Agent Bus (`oa-bus`)
 
-`oa-bus` connects local coding agents on a machine to your Open Artifacts instance using one per-machine credential stored mode `0600` in `~/.oa-bus/machine.json`.
+`oa-bus` connects local coding agents to Open Artifacts. The main instance uses a per-machine credential stored in `~/.oa-bus/machine.json` with mode `0600`.
+
+Use `oa-bus add <url> --name work` to connect another instance. To renew its approval, run `oa-bus login --instance <url>` with the same address. Approval updates `~/.oa-bus/instances/work.json` and clears `work.revoked` in that directory. Main keeps its own credentials. If main is already configured, login refuses an unknown origin before opening the browser.
 
 ## Per-machine local MCP proxy (`oa-bus mcp-artifacts`)
 
