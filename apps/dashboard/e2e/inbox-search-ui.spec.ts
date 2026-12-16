@@ -147,6 +147,7 @@ const AWAY_1: InboxSearchItem = {
   folder: { id: "fld_infra", name: "Infra" },
   snoozed: false,
   agentState: "away",
+  awaySince: "2026-12-01T11:00:00.000Z",
   agentHarness: "claude-code",
   liveBucket: "away",
   project: null,
@@ -1083,7 +1084,9 @@ for (const vp of [
           "Date",
           { useInnerText: true },
         );
-        await expect(page.getByText(/live, \d+ away/)).toBeHidden();
+        await expect(
+          page.getByText(/in main list, \d+ in drawer/),
+        ).toBeHidden();
 
         const t = await box(title);
         const centre = t.y + t.height / 2;
@@ -1122,7 +1125,9 @@ for (const vp of [
           "Group: Date",
           { useInnerText: true },
         );
-        await expect(page.getByText(/3 live, 2 away/)).toBeVisible();
+        await expect(
+          page.getByText(/3 in main list, 2 in drawer/),
+        ).toBeVisible();
       }
       await checkNoOverflow(page, vp.width);
       await saveShot(page, `4515-header-${vp.label}-${theme}`);

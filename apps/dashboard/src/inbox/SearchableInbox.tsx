@@ -195,14 +195,18 @@ function useOpenHref() {
   );
 }
 
+// A drawer bucket describes the item. Only a verified session has presence.
+function rowPresence(item: InboxSearchItem) {
+  return item.actor?.linked === false ? null : item.agentState;
+}
+
 function RowAvatar({ item }: { item: InboxSearchItem }) {
   if (item.actor) {
+    const presence = rowPresence(item);
     return (
       <span className="oa-ib-avatar-wrap">
         <AuthorFace a={item.actor} />
-        {item.agentState !== null && (
-          <PresenceDot on={item.agentState === "live"} />
-        )}
+        {presence !== null && <PresenceDot on={presence === "live"} />}
       </span>
     );
   }
@@ -485,7 +489,9 @@ function InboxRow({
   const rowAction = item.doneAt ? "Mark unread" : "Done";
   const isAway = item.liveBucket === "away";
   const isNeeds = item.scope === "needs_you" && !isAway && !groupedChild;
-  const ms = waitMs(item);
+  const presence = rowPresence(item);
+  // The last waiting status can outlive the machine's socket.
+  const ms = presence === "away" ? undefined : waitMs(item);
   const titleText =
     item.kind === "machine_update" && item.machineLabel
       ? "Update failed its self-check"
@@ -656,7 +662,7 @@ function InboxRow({
                   : "Snoozed"}
               </span>
             )}
-            {item.agentState === "away" && (
+            {presence === "away" && (
               <span className="oa-ib-pill oa-ib-pill-muted">Away</span>
             )}
             {foldersEnabled && item.folder && (
@@ -2697,7 +2703,9 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       const expanded = expandedGroups.has(grp.key);
       const collapsed = !expanded;
       const pageTitle = grp.artifact?.title ?? "General";
-      const allAway = grp.items.every((it) => it.liveBucket === "away");
+      const allAway = grp.items.every(
+        (it) => it.liveBucket === "away" && rowPresence(it) === "away",
+      );
       const hasAsks = grp.items.some((it) => it.kind === "ask");
       const allAsks = grp.items.every((it) => it.kind === "ask");
       const loadedCount = grp.items.length;
@@ -3859,7 +3867,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     ` · sorted by ${sortLabel(state.sort)}`}
                   {splitMeta?.enabled && (
                     <span className="oa-ib-mob-hide">
-                      {` · ${splitMeta.liveCount} live, ${splitMeta.awayCount} away`}
+                      {` · ${splitMeta.liveCount} in main list, ${splitMeta.awayCount} in drawer`}
                     </span>
                   )}
                 </span>

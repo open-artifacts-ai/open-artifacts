@@ -46,7 +46,11 @@ import {
 import type { StoredActor, StoredThread } from "../runtime/comments-store.js";
 import { shownName } from "./agent-display.js";
 import { currentAgentFaces, ownerScopedKey } from "./agent-faces.js";
-import { agentsBusyOn, type BusyLookupResult } from "./bus.js";
+import {
+  type AgentPresence,
+  agentPresenceOf,
+  type PresenceTarget,
+} from "./bus.js";
 import { askerFaces, type CommentViewer, listThread } from "./comments.js";
 import {
   DECISION_HISTORY_LIMIT,
@@ -525,64 +529,21 @@ function buildSearchableText(
     .toLowerCase();
 }
 
-type AgentBusyKeySet = {
-  identities: Set<string>;
-  roles: Set<string>;
-  names: Set<string>;
-};
-
-const EMPTY_BUSY: BusyLookupResult = {
-  identities: new Map(),
-  roles: new Map(),
-  names: new Map(),
-};
-
-function collectAgentBusyKeys(
-  actor: CommentAuthor | null,
-  agentKey: string | undefined,
-  callerUserId: string,
-  out: AgentBusyKeySet,
-): void {
-  if (agentKey) out.identities.add(agentKey);
-  if (actor?.kind === "agent" && actor.id === callerUserId) {
-    if (actor.role?.name) out.roles.add(actor.role.name);
-    if (actor.role?.holder) out.names.add(actor.role.holder);
-    if (actor.session) out.names.add(actor.session);
-    if (actor.name) out.names.add(actor.name);
-  }
-}
-
-function hasBusyName(
-  busyNames: ReadonlyMap<string, number | undefined>,
-  name: string | undefined,
-): boolean {
-  if (!name) return false;
-  return busyNames.has(name.toLowerCase()) || busyNames.has(name);
-}
-
 function computeAgentState(
-  item: Pick<
-    InboxItem,
-    "kind" | "role" | "actor" | "urgency" | "waitingSince" | "agentKey"
-  >,
-  callerUserId: string,
-  busy: BusyLookupResult,
-): "live" | "away" | null {
+  item: InboxItem,
+  presence: AgentPresence | null | undefined,
+): Pick<InboxSearchItem, "agentState" | "awaySince"> {
   if (item.kind === "role" && item.role?.holder) {
-    return item.role.holder.state;
+    const { state, since } = item.role.holder;
+    return {
+      agentState: state,
+      ...(state === "away" && since ? { awaySince: since } : {}),
+    };
   }
-  if (item.actor?.kind !== "agent") return null;
-  const isLive =
-    item.urgency === "waiting" ||
-    item.waitingSince !== undefined ||
-    (item.agentKey !== undefined && busy.identities.has(item.agentKey)) ||
-    (item.actor.id === callerUserId &&
-      ((item.actor.role?.name !== undefined &&
-        busy.roles.has(item.actor.role.name)) ||
-        hasBusyName(busy.names, item.actor.role?.holder) ||
-        hasBusyName(busy.names, item.actor.session) ||
-        hasBusyName(busy.names, item.actor.name)));
-  return isLive ? "live" : "away";
+  if (!presence) return { agentState: null };
+  return presence.state === "live"
+    ? { agentState: "live" }
+    : { agentState: "away", awaySince: iso(presence.awaySince) };
 }
 
 /**
@@ -1419,36 +1380,26 @@ async function enrichInboxCandidates(
   // Batch ACL-checked visible folder resolution (only when folders.enabled is on)
   // and caller-own live-agent lookup.
   const artifactIds: string[] = [];
-  const busyKeys: AgentBusyKeySet = {
-    identities: new Set(),
-    roles: new Set(),
-    names: new Set(),
-  };
-
-  for (const r of raw) {
-    if (r.base.artifact) artifactIds.push(r.base.artifact.id);
-    collectAgentBusyKeys(
-      r.base.actor,
-      r.base.agentKey,
-      caller.user.id,
-      busyKeys,
-    );
+  const targets: PresenceTarget[] = [];
+  const targetIndex = new Map<InboxItem, number>();
+  for (const { base } of raw) {
+    if (base.artifact) artifactIds.push(base.artifact.id);
+    // Only the caller's verified sessions carry an agentKey. In particular,
+    // a PAT label can be identical to a live or disconnected agent's name.
+    if (resolveAgentState && base.agentKey && base.actor?.kind === "agent") {
+      targetIndex.set(base, targets.length);
+      targets.push({
+        identityId: base.agentKey,
+        originAt: Date.parse(base.createdAt),
+      });
+    }
   }
 
-  const [folderMap, busy, projectMap] = await Promise.all([
+  const [folderMap, presence, projectMap] = await Promise.all([
     foldersEnabled && artifactIds.length > 0
       ? readVisibleFoldersForPages(env, caller, artifactIds, opts)
       : Promise.resolve(new Map<string, FolderRefs>()),
-    resolveAgentState &&
-    (busyKeys.identities.size > 0 ||
-      busyKeys.roles.size > 0 ||
-      busyKeys.names.size > 0)
-      ? agentsBusyOn(env, caller.user.id, {
-          identities: [...busyKeys.identities],
-          roles: [...busyKeys.roles],
-          names: [...busyKeys.names],
-        })
-      : Promise.resolve(EMPTY_BUSY),
+    agentPresenceOf(env, caller.user.id, targets),
     artifactIds.length > 0 && !outsider
       ? readProjectsForPages(env, caller, artifactIds)
       : Promise.resolve(new Map<string, InboxProjectRef>()),
@@ -1463,7 +1414,7 @@ async function enrichInboxCandidates(
     const folder = fRefs ? { id: fRefs.ref.id, name: fRefs.ref.name } : null;
     const folderTrail = fRefs ? fRefs.trail.map((t) => t.name) : [];
 
-    const agentState = computeAgentState(r.base, caller.user.id, busy);
+    const idx = targetIndex.get(r.base);
 
     const agentHarness = harnessOf(r.base.actor);
 
@@ -1491,7 +1442,7 @@ async function enrichInboxCandidates(
       ...(r.snoozed && r.base.later?.until
         ? { snoozedUntil: r.base.later.until }
         : {}),
-      agentState,
+      ...computeAgentState(r.base, idx === undefined ? null : presence[idx]),
       agentHarness,
       ...(canWithdraw
         ? {
@@ -1780,10 +1731,18 @@ function classifyLiveBucket(
   item: InboxSearchItem,
   nowMs: number,
 ): "live" | "away" {
-  if (item.agentState === "live") return "live";
-  if (item.agentState === "away") return "away";
-  const ageMs = nowMs - Date.parse(item.createdAt);
-  return ageMs > STALE_MS ? "away" : "live";
+  // The bucket controls folding, not the agent:live / agent:away filters.
+  // Both clocks must have passed the cutoff. Unknown presence (including a
+  // timed-out hub) is never evidence that an agent has been away that long.
+  const cutoff = nowMs - STALE_MS;
+  const stale = Date.parse(item.createdAt) < cutoff;
+  if (!stale || item.agentState === "live") return "live";
+  if (item.actor?.kind !== "agent" && item.kind !== "role") return "away";
+  return item.agentState === "away" &&
+    item.awaySince &&
+    Date.parse(item.awaySince) < cutoff
+    ? "away"
+    : "live";
 }
 
 function compareAsc(a: InboxSearchItem, b: InboxSearchItem): number {

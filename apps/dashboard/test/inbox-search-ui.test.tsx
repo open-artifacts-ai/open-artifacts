@@ -122,6 +122,7 @@ const AWAY_ASK_1: InboxSearchItem = {
   folder: { id: "fld_infra", name: "Infra" },
   snoozed: false,
   agentState: "away",
+  awaySince: new Date(Date.now() - 8 * 86_400_000).toISOString(),
   agentHarness: "claude-code",
   liveBucket: "away",
   project: null,
@@ -169,6 +170,14 @@ const MENTION_ITEM: InboxSearchItem = {
   agentHarness: null,
   liveBucket: "live",
   project: null,
+};
+
+const STALE_HUMAN: InboxSearchItem = {
+  ...AWAY_ASK_2,
+  actor: MENTION_ITEM.actor,
+  agentState: null,
+  awaySince: undefined,
+  agentHarness: null,
 };
 
 const LEGACY_INBOX: Inbox = {
@@ -258,6 +267,7 @@ function makeSearchResponse(
 function setupMock(opts?: {
   searchV2?: boolean;
   foldersEnabled?: boolean;
+  hosted?: boolean;
   onSearch?: (url: URL) => Response | Promise<Response>;
   onFacets?: (url: URL) => Response;
 }) {
@@ -270,6 +280,7 @@ function setupMock(opts?: {
   server.use(
     http.get(`*${R.me}`, () => {
       const me = structuredClone(fixtures.me);
+      if (opts?.hosted) me.instance.hosted = true;
       me.flags[INBOX_SEARCH_V2_FLAG] = searchV2;
       me.flags["folders.enabled"] = foldersEnabled;
       me.inbox = { needsYou: 4, unreadUpdates: 2 };
@@ -380,6 +391,168 @@ function setupMock(opts?: {
 
   return { searchCalls, facetCalls, filterCalls };
 }
+
+describe("Inbox presence and the >7d drawer (#4904)", () => {
+  const idle: InboxSearchItem = {
+    ...LIVE_ASK_1,
+    urgency: "plain",
+    waitingSince: undefined,
+    createdAt: AWAY_ASK_1.createdAt,
+  };
+  const recentAway: InboxSearchItem = {
+    ...AWAY_ASK_2,
+    awaySince: new Date(Date.now() - 15 * 60_000).toISOString(),
+    liveBucket: "live",
+  };
+  const row = (id: string) =>
+    document.querySelector<HTMLElement>(`[data-inbox-search-row="${id}"]`);
+
+  it.each([false, true])(
+    "shows the 45-minute Ask and live or unknown agents without an Away pill (hosted=%s)",
+    async (hosted) => {
+      const machine: InboxSearchItem = {
+        ...idle,
+        id: "ask:workstation",
+        actor: {
+          kind: "agent",
+          name: "Leo-Workstation",
+          me: true,
+          linked: false,
+        },
+        text: "Leo-Workstation asks: Which cleanup work should start first?",
+        decision: undefined,
+        createdAt: new Date(Date.now() - 45 * 60_000).toISOString(),
+        agentState: null,
+        agentHarness: null,
+      };
+      const timeout: InboxSearchItem = {
+        ...idle,
+        id: "ask:timeout",
+        agentState: null,
+        decision: undefined,
+        text: "Manager asks: Keep the old build?",
+      };
+      const items = [
+        machine,
+        LIVE_ASK_2,
+        idle,
+        timeout,
+        recentAway,
+        AWAY_ASK_1,
+      ];
+      setupMock({
+        hosted,
+        onSearch: (url) => {
+          const q = url.searchParams.get("q") ?? "";
+          return HttpResponse.json(
+            makeSearchResponse(
+              url,
+              q.includes("agent:live") ? [idle, LIVE_ASK_2] : items,
+            ),
+          );
+        },
+      });
+      mount("/inbox");
+      const toggle = await screen.findByRole("button", {
+        name: /Away or stale agents \(>7d\) · 1 item$/,
+      });
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(document.querySelector("[data-inbox-summary]")).toHaveTextContent(
+        "5 in main list, 1 in drawer",
+      );
+      expect(row(machine.id)).toHaveTextContent("45 min ago");
+      for (const item of [idle, LIVE_ASK_2, machine, timeout]) {
+        const el = row(item.id);
+        expect(el).toBeVisible();
+        expect(el).not.toHaveTextContent("Away");
+        expect(
+          el?.querySelector("[data-presence]")?.getAttribute("data-presence"),
+        ).toBe(item.agentState === "live" ? "on" : undefined);
+      }
+      // A verified, recent disconnect gets an honest badge, but stays above the drawer.
+      expect(row(recentAway.id)).toHaveTextContent("Away");
+      expect(row(AWAY_ASK_1.id)).toBeNull();
+      fireEvent.click(toggle);
+      expect(row(AWAY_ASK_1.id)).toHaveTextContent("Away");
+      expect(
+        row(AWAY_ASK_1.id)?.closest("[data-inbox-away-body]"),
+      ).not.toBeNull();
+      expect(row(recentAway.id)?.closest("[data-inbox-away-body]")).toBeNull();
+    },
+  );
+
+  it("auto-opens agent:away for actual disconnects and switches to connected agents only", async () => {
+    setupMock({
+      onSearch: (url) => {
+        const q = url.searchParams.get("q");
+        const items =
+          q === "agent:away"
+            ? [recentAway, AWAY_ASK_1]
+            : q === "agent:live"
+              ? [idle, LIVE_ASK_2]
+              : [];
+        return HttpResponse.json(makeSearchResponse(url, items));
+      },
+    });
+    mount("/inbox?q=agent%3Aaway");
+    const toggle = await screen.findByRole("button", {
+      name: /Away or stale agents \(>7d\) · 1 item$/,
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      document.querySelector('[data-inbox-token="agent:away"]'),
+    ).toBeVisible();
+    expect(screen.getAllByText("Away")).toHaveLength(2);
+    expect(row(idle.id)).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Only live (agent:live)" }),
+    );
+    await waitFor(() => expect(row(idle.id)).toBeVisible());
+    expect(
+      document.querySelector('[data-inbox-token="agent:live"]'),
+    ).toBeVisible();
+    expect(row(LIVE_ASK_2.id)).toBeVisible();
+    expect(screen.queryByText("Away")).toBeNull();
+    expect(document.querySelector("[data-inbox-away-drawer]")).toBeNull();
+  });
+
+  it("does not show a stale waiting status alongside a confirmed disconnect", async () => {
+    const disconnected: InboxSearchItem = {
+      ...LIVE_ASK_2,
+      agentState: "away",
+      awaySince: new Date().toISOString(),
+    };
+    setupMock({
+      onSearch: (url) =>
+        HttpResponse.json(makeSearchResponse(url, [disconnected])),
+    });
+    mount("/inbox");
+    expect(await screen.findByText("Away")).toBeVisible();
+    expect(row(disconnected.id)).not.toHaveTextContent(/waiting \d+/);
+  });
+
+  it("does not badge a whole stale page group Away when a human Ask is in it", async () => {
+    setupMock({
+      onSearch: (url) =>
+        HttpResponse.json(makeSearchResponse(url, [AWAY_ASK_1, STALE_HUMAN])),
+    });
+    mount("/inbox?group=page");
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /Away or stale agents \(>7d\) · 2 items/,
+      }),
+    );
+    const group = await screen.findByRole("region", {
+      name: "OAuth store move (#1008)",
+    });
+    expect(within(group).queryByText("Away (>7d)")).toBeNull();
+    fireEvent.click(
+      within(group).getByRole("button", { name: "OAuth store move (#1008)" }),
+    );
+    expect(row(STALE_HUMAN.id)).not.toHaveTextContent("Away");
+    expect(row(AWAY_ASK_1.id)).toHaveTextContent("Away");
+  });
+});
 
 describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   it("fails closed when inbox.search_v2 is OFF: renders legacy Inbox and makes zero search/facets calls", async () => {
@@ -1182,7 +1355,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
         const items =
           q.includes("agent:live") && !q.includes("-agent:live")
             ? [LIVE_ASK_1, LIVE_ASK_2]
-            : [LIVE_ASK_1, AWAY_ASK_1];
+            : [LIVE_ASK_1, STALE_HUMAN];
         return HttpResponse.json(makeSearchResponse(url, items));
       },
     });
@@ -1411,7 +1584,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     });
     await waitFor(() =>
       expect(document.querySelector("[data-inbox-summary]")).toHaveTextContent(
-        "3 live, 1 away",
+        "3 in main list, 1 in drawer",
       ),
     );
     await waitFor(() =>
