@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.516.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.516.1...v0.516.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **mcp:** keep shared OAuth sessions working through concurrent refresh ([#4914](https://github.com/open-artifacts-ai/open-artifacts/issues/4914)) ([10baece](https://github.com/open-artifacts-ai/open-artifacts/commit/10baecebfc4c4cf3977650b10ac8d4d86d0dc0ba))
+
 ## [0.516.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.516.0...v0.516.1) (2026-12-16)
 
 
