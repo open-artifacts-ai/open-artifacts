@@ -156,17 +156,15 @@ export function passNames(
   const labels = new Map<string, PassLabel>();
   for (const id of ids) {
     const user = users.get(id);
-    names.set(id, (user && publicName(user)) ?? "Member");
+    const name = user && publicName(user);
+    names.set(id, name ?? "Member");
+    if (user?.handle && (!name || previous.get(id) === "handle"))
+      labels.set(id, "handle");
   }
   const counts = countNames(names);
   for (const [id, name] of names) {
     const handle = users.get(id)?.handle;
-    if (
-      handle &&
-      (previous.get(id) === "handle" ||
-        name === "Member" ||
-        counts.get(nameKey(name)) !== 1)
-    ) {
+    if (handle && (labels.has(id) || counts.get(nameKey(name)) !== 1)) {
       names.set(id, `@${handle}`);
       labels.set(id, "handle");
     }

@@ -252,7 +252,7 @@ const WIDENS: Readonly<Record<string, string>> = {
   // #3788: the pass-it-on picker's all_members_role scan reads restricted_* in
   // its WHERE clause so restricted members don't crowd out eligible editors;
   // it writes nothing (getUsers/accessLevels still authorize every candidate).
-  "services/mention-candidates.ts:mentionCandidates":
+  "services/pass-roster.ts:passRoster":
     "a read: filters restricted members from the all-members candidate scan",
   // #4005, #4143: e-signing request/party workflow status columns, never user/artifact access.
   "page-reads/inline-edit.ts:buildSignatureRequestCreateStmts":

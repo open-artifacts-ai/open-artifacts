@@ -900,6 +900,22 @@ describe("deciders (#2381)", () => {
   };
   const cidOf = (t: Thread) => (t.comments[0] as Comment).id;
 
+  it("#3742 distinguishes a chosen name of Member from the fallback", () => {
+    const person = {
+      id: "p",
+      handle: "sam",
+      email: "private@example.com",
+    };
+    for (const [name, expected] of [
+      ["Member", "Member"],
+      [null, "@sam"],
+    ] as const) {
+      const users = new Map([[person.id, { ...person, name }]]);
+      const face = passFaces(users.keys(), view(owner), users, new Map());
+      expect(face(person.id).name).toBe(expected);
+    }
+  });
+
   it("#3742 keeps real names, reserves their numbers and never uses an invitation address", () => {
     const email = "private-local-part@example.com";
     const people = [
