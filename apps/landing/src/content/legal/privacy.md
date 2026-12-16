@@ -56,7 +56,7 @@ We don't keep your IP address or full browser details for this. For personal acc
 
 ### Billing
 
-Payments are processed by Stripe. You type your card, billing email and address into Stripe's own checkout, so Stripe holds them and we never see your card. On our side we keep your plan and its dates, the ids Stripe gives us for your account and subscription, which accounts counted as creators each month (as internal ids, not names or emails), and whether each invoice was paid.
+Payments and trials are processed by Stripe. We share the instance owner's email address with Stripe when your trial or billing account starts (and if the billing contact is handed to another owner). When you pay, you type your card and billing address into Stripe's own checkout, so Stripe holds them and we never see your card. On our side we keep your plan and its dates, the ids Stripe gives us for your account and subscription, which accounts counted as creators each month (as internal ids, not names or emails), and whether each invoice was paid.
 
 ### Setup events
 
@@ -133,7 +133,7 @@ The providers that process data for us:
 | Provider | What for |
 |---|---|
 | Cloudflare | Hosting and storage; service logs; sending email; Turnstile, a bot check on login code requests, which receives your IP address; and Browser Run, which renders artifacts in a remote browser to make thumbnails |
-| Stripe | Payments: it receives your card details, billing email and address, and creates your invoices |
+| Stripe | Trials and payments: it receives the billing contact's email address, plus your card details and billing address when you pay, and creates your invoices |
 | PostHog | Product analytics: it receives the setup events described above |
 | Google | Login, and the Google Workspace directory if your organization connects it |
 | GitHub | Checking for new Open Artifacts releases; no personal data is sent |
