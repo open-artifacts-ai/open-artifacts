@@ -2879,6 +2879,59 @@ describe("Safe multi-select and background triage", () => {
     scope: "updates",
     level: "update",
   }));
+
+  it("reorders Unread first and page groups while Mark read is pending", async () => {
+    const hold = gate();
+    const older = {
+      ...(updates[0] as InboxSearchItem),
+      id: "older",
+      createdAt: "2020-01-01T00:00:00.000Z",
+    };
+    const items = [...updates, older];
+    setupMock({ items, delayBulk: () => hold.pending });
+    server.use(
+      http.get(`*${R.inboxSearch}`, ({ request }) =>
+        HttpResponse.json(
+          makeSearchResponse(new URL(request.url), items, { sort: "unread" }),
+        ),
+      ),
+    );
+    mount("/inbox?scope=updates&sort=unread");
+    await ready();
+    const key = inboxSearchKeys.search({
+      scope: "updates",
+      q: "",
+      group: "page",
+      sort: "unread",
+      page: 1,
+    });
+    lastClient.setQueryData(
+      key,
+      makeSearchResponse(
+        new URL("https://example.test/?scope=updates&group=page"),
+        items,
+        { sort: "unread" },
+      ),
+    );
+    const expected = [MENTION_2.id, older.id, MENTION_1.id];
+    const visible = () => rows().map((row) => row.dataset.inboxRowCheckbox);
+    try {
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      fireEvent.click(button("read"));
+      await waitFor(() => expect(visible()).toEqual(expected));
+      const sorted = lastClient.getQueryData<InboxSearchResponse>(key);
+      expect(sorted?.items.map((i) => i.id)).toEqual(expected);
+      expect(sorted?.groups?.map((g) => g.items.map((i) => i.id))).toEqual([
+        [MENTION_2.id],
+        [older.id, MENTION_1.id],
+      ]);
+    } finally {
+      hold.release();
+    }
+    await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+    expect(visible()).toEqual(expected);
+  });
+
   it("keeps the newer Done when an earlier Mark read fails and counts the row only once", async () => {
     const read = gate();
     const { searchCalls } = setupMock({ items: updates });

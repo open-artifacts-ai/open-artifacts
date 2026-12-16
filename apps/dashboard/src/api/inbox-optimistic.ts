@@ -1,9 +1,10 @@
-import type {
-  InboxBulkBody,
-  InboxBulkResponse,
-  InboxSearchItem,
-  InboxSearchResponse,
-  Me,
+import {
+  compareInboxUnreadFirst,
+  type InboxBulkBody,
+  type InboxBulkResponse,
+  type InboxSearchItem,
+  type InboxSearchResponse,
+  type Me,
 } from "@oa/shared";
 import type {
   InfiniteData,
@@ -182,7 +183,7 @@ function searchResults(data: Results, b: Batch): Results {
           return updateState(i, b);
         });
     const split = page.splitLiveAway;
-    return {
+    const updated: Search = {
       ...page,
       total: adjust(page.total, live + away),
       items: editRows([...added, ...page.items]).slice(0, page.pageSize),
@@ -216,6 +217,23 @@ function searchResults(data: Results, b: Batch): Results {
           }
         : {}),
     };
+    // Unread first can change the leading row of a group as well as its
+    // position among other groups. Use the same order before and after reload.
+    if (page.scope === "updates" && page.sort === "unread") {
+      if (updated.groups) {
+        for (const group of updated.groups)
+          group.items.sort(compareInboxUnreadFirst);
+        updated.groups.sort((a, b) => {
+          const first = a.items[0],
+            second = b.items[0];
+          return first && second ? compareInboxUnreadFirst(first, second) : 0;
+        });
+        updated.items = updated.groups.flatMap((group) => group.items);
+      } else {
+        updated.items.sort(compareInboxUnreadFirst);
+      }
+    }
+    return updated;
   }
   return "pages" in data
     ? { ...data, pages: data.pages.map(edit) }

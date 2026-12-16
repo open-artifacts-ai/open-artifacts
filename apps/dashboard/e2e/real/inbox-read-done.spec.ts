@@ -15,7 +15,7 @@ const notes = [
   "I moved the screenshots next to the instructions so readers can compare the two layouts without scrolling back.",
   "Can you check the revised introduction?",
   "I've added the final illustrations.",
-];
+] as const;
 
 for (const width of [1280, 390]) {
   test(`#4789 Read, Unread, Done and restore at ${width}px`, async ({
@@ -170,6 +170,18 @@ for (const width of [1280, 390]) {
     await page.locator("[data-inbox-search-clear]").click();
     await expect(rows).toHaveCount(3);
     await expect(row(0).locator("[data-unread-dot]")).toBeVisible();
+    // The restored note is oldest. Read moves it below the other notes
+    // immediately under Unread first and keeps that order across a reload.
+    await page.goto(`${updates}&sort=unread`);
+    await expect(rows.first()).toContainText(notes[0]);
+    await expect(rows).toHaveCount(3);
+    await capture("restored");
+    await row(0).getByRole("checkbox").check();
+    await bulk(() => read.click());
+    await expect(rows.last()).toContainText(notes[0]);
+    await page.reload();
+    await expect(rows).toHaveCount(3);
+    await expect(rows.last()).toContainText(notes[0]);
     if (width === 1280) {
       await bulk(() => row(0).locator("[data-inbox-row-done]").click());
     } else {

@@ -1,6 +1,8 @@
 import {
   type Comment,
   type CommentAuthor,
+  compareInboxNewest,
+  compareInboxUnreadFirst,
   type DecisionEntry,
   INBOX_FACETS_LIMIT,
   INBOX_STALE_DAYS,
@@ -1778,13 +1780,6 @@ function classifyLiveBucket(
   return ageMs > STALE_MS ? "away" : "live";
 }
 
-function compareDesc(a: InboxSearchItem, b: InboxSearchItem): number {
-  if (a.createdAt !== b.createdAt) {
-    return b.createdAt.localeCompare(a.createdAt);
-  }
-  return a.id.localeCompare(b.id);
-}
-
 function compareAsc(a: InboxSearchItem, b: InboxSearchItem): number {
   if (a.createdAt !== b.createdAt) {
     return a.createdAt.localeCompare(b.createdAt);
@@ -1792,17 +1787,10 @@ function compareAsc(a: InboxSearchItem, b: InboxSearchItem): number {
   return a.id.localeCompare(b.id);
 }
 
-function compareUnreadFirst(a: InboxSearchItem, b: InboxSearchItem): number {
-  const aUnread = a.readAt === null ? 0 : 1;
-  const bUnread = b.readAt === null ? 0 : 1;
-  if (aUnread !== bUnread) return aUnread - bUnread;
-  return compareDesc(a, b);
-}
-
 function comparePriority(a: InboxSearchItem, b: InboxSearchItem): number {
   const ur = urgencyRank(a.urgency) - urgencyRank(b.urgency);
   if (ur !== 0) return ur;
-  return compareDesc(a, b);
+  return compareInboxNewest(a, b);
 }
 
 /**
@@ -2070,7 +2058,7 @@ export async function searchInbox(
         phase2Candidates = preFiltered;
       } else {
         const sorted = [...preFiltered].sort((a, b) =>
-          compareDesc(a.item, b.item),
+          compareInboxNewest(a.item, b.item),
         );
         const offset = (query.page - 1) * query.limit;
         if (query.group === "page") {
@@ -2145,9 +2133,9 @@ export async function searchInbox(
         case "priority":
           return comparePriority;
         case "unread":
-          return compareUnreadFirst;
+          return compareInboxUnreadFirst;
         default:
-          return compareDesc;
+          return compareInboxNewest;
       }
     };
     const cmp = itemComparator(sortMode);
