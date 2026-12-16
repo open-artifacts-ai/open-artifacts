@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.516.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.516.0...v0.516.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **server:** exclude retired Page Chat data from page reads and authz fixtures ([#4913](https://github.com/open-artifacts-ai/open-artifacts/issues/4913)) ([7f80e90](https://github.com/open-artifacts-ai/open-artifacts/commit/7f80e90e26fc49159278c84db8b3c3250d74fcb5))
+
 ## [0.516.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.515.1...v0.516.0) (2026-12-16)
 
 
