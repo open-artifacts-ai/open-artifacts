@@ -46,13 +46,21 @@ describe("the brief rules (#3043)", () => {
     );
   });
 
+  it("forbids blocking harness prompts and keeps bus messages flowing (#4887)", () => {
+    const ask = rules.find((r) => r.includes("ask_question"));
+    expect(ask).toContain(
+      "Never ask via ask_question, AskUserQuestion or any local harness prompt.",
+    );
+    expect(ask).toContain("block your session and stall bus messages");
+    expect(ask).toContain("Use non-blocking Open Artifacts Ask cards.");
+    expect(ask).toContain("Continue unblocked work.");
+  });
+
   it("sends each habit to the skill rather than repeating it", () => {
     expect(BRIEF_RULES).toContain("the bus skill");
     expect(BRIEF_RULES).toContain("on the text it decides");
     expect(BRIEF_RULES).toContain("use place_ask on each data-oa-ask row");
-    expect(BRIEF_RULES).toContain(
-      "Never use your app's own question prompt (such as AskUserQuestion): it blocks your session.",
-    );
+    expect(BRIEF_RULES).toContain("Ask for steps only your user can take.");
     // No letters in option labels: the card adds them (#3040).
     expect(BRIEF_RULES).toContain("no letters or numbers");
     // Check earlier answers and read-only state first; record steps the user does with "Done?" (#3079).
