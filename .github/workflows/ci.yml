@@ -370,6 +370,41 @@ jobs:
         if: ${{ steps.changed.outputs.run == 'true' }}
         shell: pwsh
         run: node --experimental-strip-types --no-warnings scripts/ci/windows-bus-smoke.ts
+      - name: Measure cold CIM lookups and run ten independent Windows IPC suites
+        if: (success() || failure()) && github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          @'
+          import { spawnSync } from 'node:child_process';
+          import { mkdtempSync } from 'node:fs';
+          import { tmpdir } from 'node:os';
+          import { join } from 'node:path';
+          import { winProcessInfo } from './packages/bus-ipc/src/win-process.ts';
+          for (const variant of ['old','system','named','system','named','old','named','old','system']) {
+            const temp = mkdtempSync(join(tmpdir(), 'oa-cim-'));
+            const info = winProcessInfo(process.pid, {
+              env: { ...process.env, TEMP: temp },
+              execSync: (ps, args, opts) => {
+                const script = args.pop();
+                const i = script.indexOf('Get-CimInstance');
+                const setup = variant === 'old' ? '' : script.slice(0, i);
+                const cmd = (variant === 'named' ? 'CimCmdlets\\' : '') + script.slice(i);
+                if (variant === 'old' && process.env.PSModulePath) opts.env.PSModulePath = process.env.PSModulePath;
+                const start = Date.now();
+                const usage = '$sw=[Diagnostics.Stopwatch]::StartNew(); $r=' + cmd + '; [Console]::Error.WriteLine($sw.ElapsedMilliseconds); $r';
+                const r = spawnSync(ps, [...args, setup + usage], { ...opts, stdio: 'pipe' });
+                console.log('cold',variant, 'total_ms', Date.now()-start, 'query_ms', r.stderr.trim(), 'outcome', r.error?.code || r.status);
+                return r.stdout;
+              }
+            });
+            if (info?.pid !== process.pid) throw new Error('probe failed: '+variant);
+          }
+          '@ | node --experimental-strip-types --input-type=module -
+          foreach ($n in 1..10) {
+            Write-Output "Windows IPC run $n"
+            pnpm --filter @oa/bus-ipc exec vitest run test/windows-ipc.2792.test.ts
+          }
   # #2994: a bundle alias that is missing only shows when the packed tarball
   # runs outside the workspace (v0.239.1 shipped one). This packs the bus on
   # PRs that touch the bus and runs the tarball from an empty folder, where no
@@ -471,6 +506,25 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           VITEST_MAX_WORKERS=2 pnpm test
+      - name: Inspect a Darwin flock and run ten independent daemon regression suites
+        if: (success() || failure()) && github.event_name == 'workflow_dispatch'
+        working-directory: packages/bus-daemon
+        run: |
+          set -euo pipefail
+          ln -s /usr/bin/perl "$RUNNER_TEMP/codex"
+          "$RUNNER_TEMP/codex" - <<'PERL'
+            use Fcntl ":flock";
+            open(my $f, ">", "$ENV{RUNNER_TEMP}/sample.lock") or die $!;
+            flock($f, LOCK_EX) or die $!;
+            system("/bin/ps","-o","pid=,comm=","-p",$$);
+            system("/usr/sbin/lsof", "-nP","-F","pclfnG","+fg","$ENV{RUNNER_TEMP}/sample.lock");
+            print "with the old command filter\n";
+            system("/usr/sbin/lsof", "-nP","-a","-c","codex","-F","pclfnG","+fg","$ENV{RUNNER_TEMP}/sample.lock");
+          PERL
+          for n in {1..10}; do
+            echo "Darwin regression run $n"
+            VITEST_MAX_WORKERS=2 pnpm exec vitest run test/codex.attest.test.ts test/codex.fresh-tui.3027.test.ts test/link.restart.2861.test.ts test/transport.test.ts test/socket-path.test.ts test/update-switch.2552.test.ts test/client-track.review.test.ts
+          done
   # P3 T16 (#605) / #3706: the server authz matrix runs default + hosted suites
   # in parallel across two runners (~8.5m each instead of ~17m sequential). The
   # `authz-matrix` job below is the required check (same pattern as `test`/`e2e`).
