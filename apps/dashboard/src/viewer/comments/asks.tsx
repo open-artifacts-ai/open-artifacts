@@ -70,6 +70,7 @@ import {
 import { PassAsk, PassFace } from "./PassAsk";
 import { PersonCard } from "./PersonCard";
 import { isPersonKey, isRoleKey } from "./people";
+import { type CommentLink, CommentTime } from "./permalinks";
 import { OptionPicture } from "./pictures/view";
 import { onViewport } from "./viewport";
 
@@ -827,7 +828,7 @@ export const askedWho = (to: { name: string }[], mine: boolean) => {
 };
 
 /** The comment and For you share the asker's identity, addressee and timestamp. */
-export function AskHeader({ c }: { c: CommentT }) {
+export function AskHeader({ c, link }: { c: CommentT; link?: CommentLink }) {
   const askCardsV2 = useFlag("comments.ask_cards_v2");
   const ask = c.ask;
   if (!ask) return null;
@@ -848,11 +849,12 @@ export function AskHeader({ c }: { c: CommentT }) {
           <b className="text-foreground">{c.author.name}</b>{" "}
           {askCardsV2 && ask.answer ? "asked" : "asks"}
           {who}
-          <span title={exactDate(c.createdAt)}>
-            {" "}
-            · {versionDate(c.createdAt)}
-            {c.editedAt !== null && " · edited"}
-          </span>
+          {" · "}
+          <CommentTime
+            at={c.createdAt}
+            edited={c.editedAt !== null}
+            link={link}
+          />
           {askWaitingSince(c) && (
             <>
               {" "}

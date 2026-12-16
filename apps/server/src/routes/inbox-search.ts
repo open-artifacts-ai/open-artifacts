@@ -48,6 +48,7 @@ export function mountInboxSearch(app: AppType): void {
     return c.json(
       await searchInbox(c.env, who, parsed.data, {
         excludeMemory: !interactiveSession(c),
+        permalinks: flags["comments.permalinks"],
         foldersEnabled: flags["folders.enabled"],
       }),
     );

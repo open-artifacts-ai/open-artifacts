@@ -180,6 +180,8 @@ export function devConfig(): Record<string, unknown> {
       // #4296: readable links (/@<handle>/<slug>) for slug-urls.spec.ts. Off
       // is proved by the server tests and the mocked e2e/slug-urls-4296 spec.
       "artifacts.slug_urls=true",
+      // #4790: exercise Inbox and viewer permalinks against real comment IDs.
+      "comments.permalinks=true",
       // #4263: the first-party React runtime at /_oa/react-v1/ for
       // react-runtime-4263.spec.ts. Off is the server tests' (404 on every path).
       "artifacts.react_runtime=true",

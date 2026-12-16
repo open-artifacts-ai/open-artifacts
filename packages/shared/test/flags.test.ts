@@ -24,6 +24,7 @@ describe("runtime flag registry (#3947)", () => {
       "slides.manual_edit",
       "folders.enabled",
       "comments.ask_cards_v2",
+      "comments.permalinks",
       "agents.consolidated_view",
       "auth.readonly_tokens",
       "artifacts.pdf_export",
