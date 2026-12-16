@@ -3314,7 +3314,7 @@ async function resolveExtras(
         // Keep the stored target. deliver() records unsent mentions as gone.
         agents.delete(target.key);
         notice =
-          "Agent mention limit reached in this thread. Try again next minute.";
+          'Comment posted. Agent mention limit reached in this thread. Follow up only for agents whose mentions[].delivery is "gone".';
       }
     }
   }

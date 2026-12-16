@@ -24,6 +24,21 @@ const BUS_TOOLS = [
 ];
 
 describe("AGENTS.md", () => {
+  it("limits the bus to off-page updates and explicit exceptions (#4875)", () => {
+    const peers = md
+      .split("## Talking to other agents")[1]
+      ?.split("\n## ")[0]
+      ?.replace(/\s+/g, " ");
+    expect(peers).toContain("One channel per peer update");
+    expect(peers).toContain("`add_comment` already notifies that agent");
+    expect(peers).toContain(
+      "unless that agent's `mentions[].delivery` is `gone`",
+    );
+    expect(peers).toContain("Use `send_message` alone for off-page work");
+    expect(peers).toContain("a different agent you didn't mention");
+    expect(peers).not.toContain("Send with the oa_bus");
+  });
+
   it("names only tools that exist", () => {
     const known = new Set([...BUS_TOOLS, ...TOOL_DEFS.map((t) => t.name)]);
     const named = [...md.matchAll(/`([^`\n]+)`/g)]

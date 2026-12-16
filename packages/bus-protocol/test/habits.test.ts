@@ -12,21 +12,38 @@ describe("the brief rules (#3043)", () => {
   const lines = BRIEF_RULES.trimEnd().split("\n");
   const rules = lines.slice(1);
 
-  it("is a lead line and nine rules, one line each", () => {
+  it("is a lead line and ten rules, one line each", () => {
     expect(lines[0]).toBe(
       "When you're connected to the Open Artifacts bus (details: the bus skill):",
     );
-    expect(rules).toHaveLength(9);
+    expect(rules).toHaveLength(10);
     for (const r of rules) expect(r.startsWith("- ")).toBe(true);
   });
 
   it("fits the budget a harness will show, so no rule is cut", () => {
+    expect(BRIEF_RULES_MAX_BYTES).toBe(1_800);
     expect(briefRulesBytes()).toBeLessThanOrEqual(BRIEF_RULES_MAX_BYTES);
     // Every rule survives a byte-for-byte slice at the budget.
     const cut = new TextEncoder()
       .encode(BRIEF_RULES)
       .slice(0, BRIEF_RULES_MAX_BYTES);
     expect(new TextDecoder().decode(cut)).toBe(BRIEF_RULES);
+  });
+
+  it("uses one channel per peer and permits a retry only on failed delivery (#4875)", () => {
+    const channel = rules.filter((r) =>
+      r.includes("One channel per peer update"),
+    );
+    expect(channel).toHaveLength(1);
+    expect(channel[0]).toContain(
+      "@Name in add_comment already notifies that agent",
+    );
+    expect(channel[0]).toContain(
+      'Don\'t echo it via send_message unless their mentions[].delivery is "gone"',
+    );
+    expect(channel[0]).toContain(
+      "Use send_message off-page or for an unmentioned peer",
+    );
   });
 
   it("sends each habit to the skill rather than repeating it", () => {
@@ -48,10 +65,10 @@ describe("the brief rules (#3043)", () => {
 
   it("enforces terse chat, Open Artifacts page-for-detail, and 140-char non-user output", () => {
     expect(BRIEF_RULES).toContain(
-      "Keep chat terse even in direct conversation; publish and link an Open Artifacts page when an answer needs length or detail.",
+      "Keep all chat terse. Publish and link an Open Artifacts page for detail.",
     );
     expect(BRIEF_RULES).toContain(
-      "Outside direct replies to your user (peer messages, subagent reports, timers, notifications, background work): one line of at most 140 characters.",
+      "Outside direct replies to your user, use one line of at most 140 characters.",
     );
     expect(BRIEF_RULES).not.toContain("under 140");
     expect(BRIEF_RULES).not.toContain("\u2014");

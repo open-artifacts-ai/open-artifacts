@@ -49,6 +49,8 @@ describe("comment notice fixed text (#3164, #3225)", () => {
           kind !== "answered" && yours ? "please check this" : undefined,
         );
         expect(fixed(text).length).toBeLessThan(250);
+        expect(text).toContain(THREAD_ONLY);
+        expect(text).not.toContain("send_message");
         expect(text.split("\n").at(-1)).toMatch(
           yours
             ? /^Your user.*\(checked by the server\)/
@@ -97,11 +99,14 @@ describe("#3649: thread-only line on every comment and pick notice", () => {
     ["pick, no ids", ["answered", 3, URL, undefined, true, "go"]],
     ["pick, no ids, no words", ["answered", 3, URL, undefined, true]],
     ["others' answer, no ids", ["answered", 3, URL, undefined, false]],
+    ["weigh-in, ids", ["weighed_in", 3, URL, IDS, false]],
   ];
   for (const [name, args] of cases)
     it(`${name}: once, right before the tier tail`, () => {
-      const lines = commentNoticeText(...args).split("\n");
+      const text = commentNoticeText(...args);
+      const lines = text.split("\n");
       expect(lines.filter((l) => l === THREAD_ONLY)).toHaveLength(1);
+      expect(text).not.toContain("send_message");
       // A pick with the person's words ends with their words, then the tail.
       const withWords =
         args[0] === "answered" && args[4] && args[5] !== undefined;
