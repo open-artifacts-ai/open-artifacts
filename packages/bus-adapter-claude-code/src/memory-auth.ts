@@ -138,6 +138,37 @@ export function memoryAuthLock(home: string, origin: string): string {
   return join(home, `memory-auth-${originHash(origin)}.lock`);
 }
 
+// Each Desktop sign-in has its own non-secret profile id. Never overwrite a
+// CLI grant for this origin or let a running app pick up another user's grant.
+export function desktopMemoryHome(home: string, profile: string): string {
+  if (!/^[a-f0-9]{64}$/.test(profile))
+    throw new Error("Invalid Desktop Memory profile.");
+  return join(home, `desktop-memory-${profile}`);
+}
+
+// Desktop uses only this workspace's public OAuth client. In particular a
+// PAT, an ambient token or a cross-origin refresh URL is never a substitute.
+const GRANT_TOKEN =
+  /^([1-9A-HJ-NP-Za-km-z]{16}):([A-Za-z0-9_-]+):[A-Za-z0-9_-]+$/;
+export function isDesktopMemoryGrant(
+  record: MemoryCredentialRecord,
+  userId?: string,
+) {
+  const owner = GRANT_TOKEN.exec(record.access_token);
+  const refresh = GRANT_TOKEN.exec(record.refresh_token ?? "");
+  return (
+    !!owner &&
+    !!refresh &&
+    (!userId || owner[1] === userId) &&
+    record.resource === `${record.origin}/memory/mcp` &&
+    record.token_endpoint === `${record.origin}/oauth/token` &&
+    !!record.client_id &&
+    !record.client_secret &&
+    refresh[1] === owner[1] &&
+    refresh[2] === owner[2]
+  );
+}
+
 function isPrivateDir(dir: string): boolean {
   try {
     const st = lstatSync(dir);
@@ -317,6 +348,8 @@ export function writeSafeMemoryCredential(
   }
   const dir = memoryCredentialsDir(home);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!isPrivateDir(dir))
+    throw new Error("Memory credentials require a private directory.");
   const target = memoryCredentialPath(home, canonicalOrigin);
   const tmp = `${target}.tmp.${process.pid}.${randomBytes(8).toString("hex")}`;
   const payload: MemoryCredentialRecord = {
@@ -484,6 +517,7 @@ export async function exchangeMemoryOAuthCode(args: {
   code: string;
   redirectUri: string;
   codeVerifier: string;
+  beforeSave?: (record: MemoryCredentialRecord) => void;
   fetch?: typeof fetch;
   now?: () => number;
 }): Promise<MemoryCredentialRecord> {
@@ -547,6 +581,7 @@ export async function exchangeMemoryOAuthCode(args: {
       ? { expires_at: now() + Math.floor(data.expires_in * 1000) }
       : {}),
   };
+  args.beforeSave?.(record);
   writeSafeMemoryCredential(args.home, record);
   return record;
 }
@@ -561,6 +596,7 @@ export async function refreshMemoryOAuthToken(args: {
   home: string;
   origin: string;
   failedToken: string | undefined;
+  desktop?: boolean;
   fetch?: typeof fetch;
   now?: () => number;
 }): Promise<string | undefined> {
@@ -568,8 +604,10 @@ export async function refreshMemoryOAuthToken(args: {
   const now = args.now ?? Date.now;
   const canonicalOrigin = memoryMcpUrl(args.origin).origin;
   const expectedResource = memoryMcpUrl(canonicalOrigin).href;
+  if (args.desktop && !isPrivateDir(args.home)) return undefined;
   const current = readSafeMemoryCredential(args.home, canonicalOrigin);
-  if (!current) return undefined;
+  if (!current || (args.desktop && !isDesktopMemoryGrant(current)))
+    return undefined;
   if (current.access_token !== args.failedToken) {
     return current.access_token;
   }
@@ -602,7 +640,23 @@ export async function refreshMemoryOAuthToken(args: {
     redirect: "manual",
     signal: AbortSignal.timeout(10_000),
   });
-  if (!res.ok) return undefined;
+  if (!res.ok) {
+    // Only a definitive rejection can send the next explicit Retry through
+    // consent. A transient failure leaves the grant and refresh token intact.
+    // The store holds the cross-process lock through this operation.
+    if (args.desktop && (res.status === 400 || res.status === 401)) {
+      const error = (
+        (await res.json().catch(() => null)) as { error?: unknown } | null
+      )?.error;
+      if (
+        (error === "invalid_grant" || error === "invalid_client") &&
+        readSafeMemoryCredential(args.home, canonicalOrigin)?.refresh_token ===
+          current.refresh_token
+      )
+        unlinkSync(memoryCredentialPath(args.home, canonicalOrigin));
+    }
+    return undefined;
+  }
   const data = (await res.json()) as {
     access_token?: unknown;
     refresh_token?: unknown;
@@ -628,6 +682,12 @@ export async function refreshMemoryOAuthToken(args: {
       ? { expires_at: now() + Math.floor(data.expires_in * 1000) }
       : {}),
   };
+  if (
+    args.desktop &&
+    (!isDesktopMemoryGrant(updated, current.access_token.split(":")[0]) ||
+      updated.access_token.split(":")[1] !== current.access_token.split(":")[1])
+  )
+    return undefined;
   writeSafeMemoryCredential(args.home, updated);
   return updated.access_token;
 }
@@ -668,6 +728,9 @@ function readPrivateTokenFile(
 export type InteractiveMemoryAuthOpts = {
   home: string;
   origin: string;
+  beforeSave?: (record: MemoryCredentialRecord) => void;
+  /** Desktop has no terminal fallback and cancels pending consent on sign-out. */
+  browserSignal?: AbortSignal;
   fetch?: typeof fetch;
   /** Opens the authorization URL in a browser; defaults to platform open/xdg-open/start. */
   openBrowser?: (url: string) => Promise<boolean> | boolean;
@@ -788,6 +851,8 @@ export async function authenticateMemoryOAuth(
   });
 
   const timeoutMs = opts.timeoutMs ?? 120_000;
+  const abort = () => resolveCb?.({ error: "cancelled" });
+  opts.browserSignal?.addEventListener("abort", abort, { once: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await new Promise<void>((resolve, reject) => {
@@ -849,7 +914,12 @@ export async function authenticateMemoryOAuth(
       });
     onAuthUrl(authUrl.href);
     const opener = opts.openBrowser ?? defaultOpenBrowser;
-    await Promise.resolve(opener(authUrl.href)).catch(() => false);
+    opts.browserSignal?.throwIfAborted();
+    const opened = await Promise.resolve(opener(authUrl.href)).catch(
+      () => false,
+    );
+    if (opts.browserSignal && !opened)
+      throw new MemoryAuthRequiredError("Could not open Memory consent.");
 
     const outcome = await new Promise<{ code: string } | { error: string }>(
       (resolve) => {
@@ -877,10 +947,12 @@ export async function authenticateMemoryOAuth(
       code: outcome.code,
       redirectUri,
       codeVerifier: pkce.verifier,
+      beforeSave: opts.beforeSave,
       fetch: fetchFn,
       now,
     });
   } finally {
+    opts.browserSignal?.removeEventListener("abort", abort);
     if (timer) clearTimeout(timer);
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -889,6 +961,7 @@ export async function authenticateMemoryOAuth(
 export type MemoryTokenStoreOpts = {
   home: string;
   origin: string;
+  desktop?: boolean;
   /** Optional explicit private 0600 file holding a memory PAT or OAuth access token. */
   tokenFile?: string;
   /**
@@ -926,11 +999,14 @@ export function createMemoryTokenStore(
   const canonicalOrigin = memoryMcpUrl(opts.origin).origin;
   const envMap = opts.env ?? process.env;
   const readToken = (): string | undefined => {
+    if (opts.desktop && !isPrivateDir(opts.home)) return undefined;
     const cred = readSafeMemoryCredential(
       opts.home,
       canonicalOrigin,
       opts.onWarn,
     );
+    if (opts.desktop)
+      return cred && isDesktopMemoryGrant(cred) ? cred.access_token : undefined;
     if (cred) return cred.access_token;
     if (opts.tokenFile) {
       const fromFile = readPrivateTokenFile(opts.tokenFile, opts.onWarn);
@@ -977,11 +1053,12 @@ export function createMemoryTokenStore(
         home: opts.home,
         origin: canonicalOrigin,
         failedToken,
+        desktop: opts.desktop,
         fetch: opts.fetch,
         now: opts.now,
       });
       if (refreshed) return refreshed;
-      if (!opts.interactiveAuth) return undefined;
+      if (opts.desktop || !opts.interactiveAuth) return undefined;
       // Another process may have completed interactive auth while we waited
       // on the cross-process lock: re-read before opening a browser.
       const latest = readSafeMemoryCredential(opts.home, canonicalOrigin);

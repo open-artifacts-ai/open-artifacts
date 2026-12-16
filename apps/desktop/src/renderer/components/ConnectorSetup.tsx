@@ -245,6 +245,18 @@ function ConnectorRow({
           )}
         </div>
       )}
+      {on && item.memoryFailed && (
+        <div className="oa-row-bar bad">
+          <span role="alert">App connected. Memory didn’t connect.</span>
+          <button
+            type="button"
+            className="oa-btn sm"
+            onClick={() => onConnect(id)}
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {status === "confirm" ? (
         <RepairConfirmation item={item} onConnect={onConnect} />
       ) : (

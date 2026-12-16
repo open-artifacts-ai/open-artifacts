@@ -28,6 +28,7 @@ import { createBusSupervisor } from "./bus-supervisor.ts";
 import { createConnectorEngine } from "./connector-engine.ts";
 import { connectorClipboardText } from "./connector-executor.ts";
 import { restartConnectorApp } from "./connector-restart.ts";
+import { createDesktopMemory } from "./desktop-memory.ts";
 import {
   computeContentViewBounds,
   createDesktopRuntime,
@@ -1198,7 +1199,13 @@ export async function bootElectronDesktop(
       ? roster.agents.filter((agent) => agent.state === "live").length
       : 0;
   }
+  const memory = createDesktopMemory(
+    busHome,
+    (url) => shell.openExternal(url),
+    fetchImpl,
+  );
   const connectors = createConnectorEngine({
+    ensureMemory: memory.ensure,
     env: { homeDir, appData: process.env.APPDATA },
     platform,
     resources: resourcesDir,
@@ -1698,7 +1705,12 @@ export async function bootElectronDesktop(
       }
     },
     busSupervisor,
-    revokeSession: revocations.revoke,
+    revokeSession: async (origin, tokenId, token) => {
+      await Promise.all([
+        revocations.revoke(origin, tokenId, token),
+        memory.forget(origin, tokenId).catch(() => {}),
+      ]);
+    },
     signInRunner: async (origin) => {
       const runSeq = ++signInRunSeq;
       if (activeSignInSession) {
@@ -1716,7 +1728,11 @@ export async function bootElectronDesktop(
             signup.result,
             shell.openExternal(signup.url),
           ]);
-          return await exchangeAuthCode(callback);
+          return await exchangeAuthCode({
+            ...callback,
+            seedMemory: memory.seed,
+            fetchFn: fetchImpl,
+          });
         } finally {
           if (activeSignInSession === signup) {
             activeSignInSession = null;
@@ -1750,7 +1766,9 @@ export async function bootElectronDesktop(
         }
       };
       try {
-        void shell.openExternal(session.authorizeUrl);
+        const authorize = new URL(session.authorizeUrl);
+        authorize.searchParams.set("memory", "1");
+        void shell.openExternal(authorize.href);
         const outcome = await Promise.race([
           session.waitForCallback(),
           deepLinkPromise,
@@ -1766,6 +1784,8 @@ export async function bootElectronDesktop(
           code: outcome.code,
           codeVerifier: outcome.codeVerifier,
           redirectUri: session.redirectUri,
+          seedMemory: memory.seed,
+          fetchFn: fetchImpl,
         });
       } finally {
         if (activeSignInSession === session) {

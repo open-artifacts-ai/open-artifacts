@@ -18,6 +18,7 @@ import {
   buildMemoryAuthorizeUrl,
   createMemoryTokenStore,
   createPkcePair,
+  desktopMemoryHome,
   discoverMemoryOAuth,
   exchangeMemoryOAuthCode,
   MemoryAuthRequiredError,
@@ -42,6 +43,98 @@ afterEach(() => {
     const d = tempDirs.pop();
     if (d) rmSync(d, { recursive: true, force: true });
   }
+});
+
+describe("Desktop Memory proxy (#4889)", () => {
+  const origin = "https://team.example";
+  const profile = "f".repeat(64);
+  const prefix = "AAAAAAAAAAAAAAAA:grant:";
+  const record = {
+    origin,
+    resource: `${origin}/memory/mcp`,
+    access_token: `${prefix}access`,
+    refresh_token: `${prefix}refresh`,
+    client_id: "desktop",
+    token_endpoint: `${origin}/oauth/token`,
+  };
+  it("requires an origin and private profile, ignoring CLI, PAT, environment and machine credentials", async () => {
+    const home = makeHome();
+    const env = {
+      OA_DESKTOP_MEMORY: profile,
+      OA_MEMORY_TOKEN: "oa_pat_env",
+      OA_MEMORY_ORIGIN: origin,
+    };
+    const opts = { home, instance: origin, env, interactiveAuth: true };
+    writeSafeMemoryCredential(home, record);
+    const file = memoryCredentialPath(home, origin);
+    writeFileSync(
+      join(home, "machine.json"),
+      JSON.stringify({ hub: origin, machine_token: "oa_machine_ignored" }),
+    );
+    await expect(
+      ensureMemoryMcpProxy({ ...opts, instance: undefined }),
+    ).rejects.toThrow(/explicit workspace/);
+    expect(() => desktopMemoryHome(home, "../other")).toThrow();
+    await expect(
+      ensureMemoryMcpProxy({ ...opts, tokenFile: file }),
+    ).rejects.toThrow(/No memory-scoped/);
+    const store = desktopMemoryHome(home, profile);
+    for (const extra of [
+      { access_token: "oa_pat_not_oauth" },
+      { token_endpoint: "https://other.example/oauth/token" },
+      { refresh_token: "oa_machine_invalid" },
+      { refresh_token: "BBBBBBBBBBBBBBBB:grant:other" },
+      { client_secret: "private" },
+    ]) {
+      writeSafeMemoryCredential(store, { ...record, ...extra });
+      expect(() => createMemoryMcpProxy(opts)).toThrow(/No memory-scoped/);
+    }
+    writeSafeMemoryCredential(store, record);
+    expect(createMemoryMcpProxy(opts)).toBeInstanceOf(ArtifactsMcpProxy);
+    expect(() =>
+      createMemoryMcpProxy({ ...opts, instance: "https://other.example" }),
+    ).toThrow(/No memory-scoped/);
+  });
+  it("shares refresh, retains the grant through a transient error and allows consent after invalid_grant", async () => {
+    const home = makeHome();
+    writeSafeMemoryCredential(home, record);
+    let requests = 0;
+    const store = createMemoryTokenStore({
+      home,
+      origin,
+      desktop: true,
+      interactiveAuth: true,
+      fetch: async (url, init) => {
+        expect(String(url)).toBe(record.token_endpoint);
+        expect(new URLSearchParams(String(init?.body)).get("resource")).toBe(
+          record.resource,
+        );
+        requests++;
+        if (requests === 1)
+          return Response.json({
+            access_token: `${prefix}rotated`,
+            refresh_token: `${prefix}new`,
+          });
+        if (requests === 2)
+          return Response.json(
+            { error: "temporarily_unavailable" },
+            { status: 503 },
+          );
+        return Response.json({ error: "invalid_grant" }, { status: 400 });
+      },
+    });
+    const initial = store.get();
+    const rotated = `${prefix}rotated`;
+    expect(
+      await Promise.all([store.refresh(initial), store.refresh(initial)]),
+    ).toEqual([rotated, rotated]);
+    expect(requests).toBe(1);
+    expect(await store.refresh(rotated)).toBeUndefined();
+    expect(store.get()).toBe(rotated);
+    expect(await store.refresh(rotated)).toBeUndefined();
+    expect(store.get()).toBeUndefined();
+    expect(requests).toBe(3);
+  });
 });
 
 describe("oa-bus /memory/mcp proxy support (#1218)", () => {

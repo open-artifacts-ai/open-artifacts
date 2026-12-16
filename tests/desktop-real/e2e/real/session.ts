@@ -170,6 +170,38 @@ const hidden = (html: string, name: string): string => {
   return m[1];
 };
 
+/** Reconnect after the user revoked their Memory grant. The browser
+ * follows the proxy's S256 loopback callback, separate from Desktop's. */
+export async function approveMemory(
+  leg: BrowserLeg,
+  target: Target,
+  raw: string,
+) {
+  const url = new URL(raw);
+  expect(url.origin).toBe(target.origin);
+  expect(url.pathname).toBe("/oauth/authorize");
+  expect(url.searchParams.get("resource")).toBe(`${target.origin}/memory/mcp`);
+  const consent = await leg.request.get(raw);
+  expect(consent.status()).toBe(200);
+  const html = await consent.text();
+  expect(html).toContain(leg.email);
+  const decision = await leg.request.post("/oauth/authorize", {
+    form: {
+      csrf: hidden(html, "csrf"),
+      request: hidden(html, "request"),
+      decision: "approve",
+    },
+    maxRedirects: 0,
+  });
+  expect(decision.status()).toBe(302);
+  const back = new URL(decision.headers().location ?? "");
+  expect(back.hostname).toBe("127.0.0.1");
+  expect(back.pathname).toBe("/callback");
+  expect((await fetch(back, { signal: AbortSignal.timeout(30_000) })).ok).toBe(
+    true,
+  );
+}
+
 /**
  * Plays the system browser for one desktop sign-in: opens the authorize URL
  * the app handed to the OS, reads the real consent page, approves it, and

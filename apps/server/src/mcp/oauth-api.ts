@@ -34,6 +34,19 @@ const TOKEN_KEY = "tok:";
 /** OAuth access-token lifetime (24 h; the provider default is 1 h). */
 export const ACCESS_TOKEN_TTL_S = 86_400;
 
+// An additional revocation condition, never a way to authenticate to Memory.
+export const DESKTOP_ACTIVE = `exists (select 1 from tokens dt where dt.id = ? and dt.user_id = ? and dt.desktop_client = 'desktop' and dt.scope = 'full' and dt.revoked_at is null)`;
+
+export async function desktopGrantActive(
+  env: Env,
+  userId: string,
+  tokenId: string,
+) {
+  return !!(await env.DB.prepare(`select 1 where ${DESKTOP_ACTIVE}`)
+    .bind(tokenId, userId)
+    .first());
+}
+
 type AuthServerOptions = OAuthAuthorizationServerOptions<Env>;
 
 const ANON_FLAG_USER: FlagUser = { id: "anon", role: "guest", email: "" };
@@ -85,7 +98,22 @@ export function authServerOptions(
     // The provider calls this only once the client and its code or refresh
     // token are verified, and before it writes KV, so `tok:<client_id>` is
     // charged to the authenticated client: a forged client_id cannot drain it.
-    tokenExchangeCallback: async ({ clientId, env }) => {
+    tokenExchangeCallback: async ({
+      clientId,
+      env,
+      props,
+      userId,
+      resource,
+    }) => {
+      // The OAuth provider also tears down the grant on invalid_grant.
+      if (
+        props?.desktopTokenId !== undefined &&
+        (resource !== mcpResource(env, MEMORY_MCP_PATH) ||
+          !(await desktopGrantActive(env, userId, props.desktopTokenId)))
+      )
+        throw new OAuthError("invalid_grant", {
+          description: "Desktop sign-in ended.",
+        });
       const rl = env.RL_ANON as RateLimit | undefined;
       if (!rl || (await rl.limit({ key: TOKEN_KEY + clientId })).success)
         return;

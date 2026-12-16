@@ -139,6 +139,51 @@ describe("private launcher and stdio failure boundaries (#4847)", () => {
       error: "Not enrolled. [redacted] [redacted]",
     });
   });
+  it.each([
+    ["open-artifacts", origin, ["load_memory"], /did not verify/],
+    [
+      "open-artifacts-memory",
+      "https://other.example",
+      ["load_memory"],
+      /did not verify/,
+    ],
+    [
+      "open-artifacts-memory",
+      origin,
+      ["publish_artifact", "memory_search"],
+      /Memory tools/,
+    ],
+    ["open-artifacts-memory", origin, ["load_memory"], /Memory tools/],
+  ] as const)(
+    "refuses a mismatched or incomplete Memory helper (%s %s %j)",
+    async (name, websiteUrl, names, error) => {
+      const invalid = [
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            serverInfo: { name, websiteUrl },
+            protocolVersion: "2025-06-18",
+          },
+        },
+        {
+          jsonrpc: "2.0",
+          id: 2,
+          result: { tools: names.map((name) => ({ name })) },
+        },
+      ];
+      const source = `process.stdin.once("data", () => {for (const reply of ${JSON.stringify(invalid)}) console.log(JSON.stringify(reply))})`;
+      const launch = {
+        command: process.execPath,
+        args: ["-e", source, "--", "mcp-memory", "--instance", origin],
+        env: { OA_BUS_HOME: home, OA_DESKTOP_MEMORY: "a".repeat(64) },
+      };
+      expect(await testConnector(launch, origin)).toEqual({
+        ok: false,
+        error: expect.stringMatching(error),
+      });
+    },
+  );
   it("terminates a nonresponsive process at the two second deadline", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const promise = testConnector(

@@ -51,6 +51,50 @@ describe("ConnectorsPanel (Variation A v4)", () => {
   ] as const satisfies readonly ConnectorItemState[];
   const [claudeDesktop, cursor, vscode] = connectors;
 
+  it.each(["light", "dark"] as const)(
+    "keeps one switch on for a Memory-only failure and retries setup in place (%s)",
+    (theme) => {
+      const onConnect = vi.fn();
+      const onDisconnect = vi.fn();
+      const panel = (memoryFailed: boolean, localVerified = true) => (
+        <ConnectorsPanel
+          connectors={[
+            {
+              ...cursor,
+              note: undefined,
+              status: localVerified ? "connected" : "failed",
+              memoryFailed,
+              localVerified,
+            },
+          ]}
+          theme={theme}
+          onConnect={onConnect}
+          onDisconnect={onDisconnect}
+          onRedetect={vi.fn()}
+        />
+      );
+      const { rerender } = render(panel(true));
+      const toggle = screen.getByRole("switch", { name: "Toggle Cursor" });
+      expect(screen.getAllByRole("switch")).toHaveLength(1);
+      expect(toggle).toHaveAttribute("aria-checked", "true");
+      expect(screen.getByRole("alert").textContent).toBe(
+        "App connected. Memory didn’t connect.",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(onConnect).toHaveBeenCalledWith("cursor");
+      expect(onDisconnect).not.toHaveBeenCalled();
+      fireEvent.click(toggle);
+      expect(onDisconnect).toHaveBeenCalledWith("cursor");
+      rerender(panel(false));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      rerender(panel(true, false));
+      expect(
+        screen.queryByText("App connected. Memory didn’t connect."),
+      ).toBeNull();
+    },
+  );
+
   it("keeps local actions alongside web-only link setup without another sign-in", async () => {
     const onCopy = vi.fn().mockResolvedValue(undefined),
       onDisconnect = vi.fn(),

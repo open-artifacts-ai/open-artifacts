@@ -214,7 +214,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "OAuth consent page copy",
     statements: {
-      "CONSENT_TEMPLATE [ea5906df97dd] export const CONSENT_TEMPLATE = `<!doctype html> <htm...": 2,
+      "CONSENT_TEMPLATE [6dac63664482] export const CONSENT_TEMPLATE = `<!doctype html> <htm...": 2,
     },
   },
   "mcp/instructions.ts": {

@@ -21,7 +21,10 @@ import {
 } from "@oa/desktop-core";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { desktopProxyEntry } from "../src/main/bus-launcher.ts";
+import {
+  desktopMemoryEntry,
+  desktopProxyEntry,
+} from "../src/main/bus-launcher.ts";
 import {
   adapterFiles,
   bundledProxy,
@@ -746,6 +749,184 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
       ).not.toBe("connected");
     },
   );
+
+  it.each([
+    ["claude-code", ".claude.json"],
+    ["claude-desktop", "Claude/claude_desktop_config.json"],
+    ["vscode", "Code/User/mcp.json"],
+    ["codex", ".codex/config.toml"],
+    ["antigravity", ".gemini/config/mcp_config.json"],
+    ["opencode", ".config/opencode/opencode.json"],
+    ["windsurf", ".codeium/windsurf/mcp_config.json"],
+    ["cursor", ".cursor/mcp.json"],
+  ] as const)(
+    "%s adds, repairs and removes only the signed-in workspace’s pair (#4889)",
+    async (id, suffix) => {
+      const appData = id === "claude-desktop" || id === "vscode";
+      for (const platform of ["darwin", "win32"] as const) {
+        const windows = platform === "win32";
+        const home = windows ? "C:\\Users\\Ada" : "/Users/Ada";
+        const roaming = `${home}\\AppData\\Roaming`;
+        const base = !appData
+          ? home
+          : windows
+            ? roaming
+            : `${home}/Library/Application Support`;
+        const path = resolveConnectorConfigPath(id, platform, {
+          homeDir: home,
+          appData: roaming,
+        });
+        expect(path).toBe(
+          windows
+            ? `${base}\\${suffix.replaceAll("/", "\\")}`
+            : `${base}/${suffix}`,
+        );
+        expect(
+          desktopMemoryEntry(
+            home,
+            "https://hq.example",
+            "a".repeat(64),
+            platform,
+          ).command.endsWith(windows ? "node.exe" : "node"),
+        ).toBe(true);
+      }
+
+      const env = makeHome();
+      const busHome = join(env.homeDir, ".oa-bus");
+      const file = seedConfig(
+        id,
+        env,
+        id === "codex" ? 'model = "test"\n' : "{}",
+      );
+      const servers = () => {
+        const raw = readFileSync(file, "utf8");
+        if (id === "codex") return parseToml(raw).mcp_servers ?? {};
+        if (id === "opencode") return JSON.parse(raw).mcp?.servers ?? {};
+        return (
+          JSON.parse(raw)[id === "vscode" ? "servers" : "mcpServers"] ?? {}
+        );
+      };
+      const app = (origin: string, profile: string) => {
+        const workspace = {
+          env,
+          platform: testPlatform,
+          mcpUrl: `${origin}/mcp`,
+          desktopEntry: desktopProxyEntry(busHome, origin, testPlatform),
+        };
+        const entry = setupEntry(id, workspace, crypto.randomUUID());
+        const memory = bundledProxy(
+          id,
+          desktopMemoryEntry(busHome, origin, profile, testPlatform),
+        );
+        const install = async (enabled: boolean) => {
+          const row = detectConnectors(workspace).find((r) => r.id === id);
+          const result = await connectConnector(id, {
+            ...workspace,
+            workspace,
+            entry,
+            memoryEntry: enabled ? memory : null,
+            expectedStamp: row?.stamp,
+          });
+          expect(result).toMatchObject({ ok: true });
+        };
+        return {
+          entry,
+          memory,
+          install,
+          remove: async () => {
+            expect(
+              await disconnectConnector(id, workspace, workspace),
+            ).toMatchObject({ ok: true, status: "disconnected" });
+          },
+        };
+      };
+      const a = app("https://personal.example", "a".repeat(64));
+      const b = app("https://hq.open-artifacts.app", "b".repeat(64));
+      const main = { "open-artifacts": a.entry };
+      const first = { ...main, "open-artifacts-memory": a.memory };
+      const second = {
+        "open-artifacts-hq": b.entry,
+        "open-artifacts-memory-hq": b.memory,
+      };
+      await a.install(false);
+      expect(servers()).toEqual(main);
+      await a.install(true);
+      expect(servers()).toEqual(first);
+      await b.install(true);
+      await b.install(true);
+      expect(servers()).toEqual({ ...first, ...second });
+      await a.install(false);
+      expect(servers()).toEqual({ ...main, ...second });
+      await a.install(true);
+      await b.remove();
+      expect(servers()).toEqual(first);
+      await a.remove();
+      expect(servers()).toEqual({});
+      if (id === "codex")
+        expect(parseToml(readFileSync(file, "utf8")).model).toBe("test");
+    },
+  );
+
+  it("protects the user's Memory entries and refuses changes between consent and commit", async () => {
+    const env = makeHome();
+    const origin = "https://hq.example";
+    const busHome = join(env.homeDir, ".oa-bus");
+    const workspace = {
+      env,
+      platform: testPlatform,
+      mcpUrl: `${origin}/mcp`,
+      desktopEntry: desktopProxyEntry(busHome, origin, testPlatform),
+    };
+    const launch = desktopMemoryEntry(
+      busHome,
+      origin,
+      "f".repeat(64),
+      testPlatform,
+    );
+    const memoryEntry = bundledProxy("cursor", launch);
+    const keep = {
+      "open-artifacts-memory": {
+        command: "oa-bus",
+        args: ["mcp-memory", "--instance", origin],
+      },
+      "open-artifacts-memory-hq": { ...memoryEntry, command: "custom" },
+    };
+    const file = seedConfig(
+      "cursor",
+      env,
+      JSON.stringify({ mcpServers: keep }),
+    );
+    const servers = () => JSON.parse(readFileSync(file, "utf8")).mcpServers;
+    const entry = setupEntry("cursor", workspace, crypto.randomUUID());
+    const install = (expectedStamp?: string) =>
+      connectConnector("cursor", {
+        ...workspace,
+        workspace,
+        entry,
+        memoryEntry,
+        expectedStamp,
+      });
+    expect((await install()).ok).toBe(true);
+    const key = "open-artifacts-memory-hq-2";
+    expect(servers()).toEqual({
+      ...keep,
+      "open-artifacts": entry,
+      [key]: memoryEntry,
+    });
+    const stamp = detectConnectors(workspace).find(
+      (r) => r.id === "cursor",
+    )?.stamp;
+    const edited = { ...memoryEntry, custom: true };
+    writeFileSync(
+      file,
+      JSON.stringify({ mcpServers: { ...servers(), [key]: edited } }),
+    );
+    expect((await install(stamp)).ok).toBe(false);
+    expect((await disconnectConnector("cursor", workspace, workspace)).ok).toBe(
+      true,
+    );
+    expect(servers()).toEqual({ ...keep, [key]: edited });
+  });
 
   it.each(["claude-code", "vscode", "cursor"] as const)(
     "%s keeps the personal workspace and repairs the signed-in workspace under a stable key",
