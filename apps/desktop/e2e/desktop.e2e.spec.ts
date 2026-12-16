@@ -3362,10 +3362,10 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
   });
 });
 
-// CI passes the executable extracted from the ZIP, outside the checkout.
+// CI runs this against both the NSIS installation and the extracted ZIP.
 const packagedExe = process.env.OA_DESKTOP_WIN_EXE;
 if (packagedExe) {
-  test("Windows portable .exe launches, serves bundled oa-bus on a named pipe without Node and quits cleanly", async () => {
+  test("Windows packaged .exe launches, serves bundled oa-bus on a named pipe without Node and quits cleanly", async () => {
     const profile = realpathSync(mkdtempSync(join(tmpdir(), "oa-win-")));
     const busHome = join(profile, "oa-bus");
     let app: ElectronApplication | undefined;

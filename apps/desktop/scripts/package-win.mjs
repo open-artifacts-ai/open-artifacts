@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
 import {
   ensureElectronBinary,
   loadElectronManifest,
@@ -28,6 +29,39 @@ const REPO_ROOT = dirname(dirname(DESKTOP_ROOT));
 
 export const WIN_APP_NAME = "Open Artifacts";
 export const WIN_EXE_NAME = "Open Artifacts.exe";
+
+// electron-builder skips its resource editor for a prepackaged tree. Stamp
+// the verified Electron copy once, before signing it for both ZIP and NSIS.
+export function stampWindowsExecutable(file, version, iconPath) {
+  const exe = NtExecutable.from(readFileSync(file));
+  const resources = NtExecutableResource.from(exe);
+  const [info] = Resource.VersionInfo.fromEntries(resources.entries);
+  const [group] = Resource.IconGroupEntry.fromEntries(resources.entries);
+  if (!info || !group) throw new Error("Missing Electron version or icon");
+  info.setFileVersion(version);
+  info.setProductVersion(version);
+  for (const language of info.getAllLanguagesForStringValues()) {
+    info.setStringValues(language, {
+      CompanyName: WIN_APP_NAME,
+      FileDescription: WIN_APP_NAME,
+      FileVersion: version,
+      InternalName: WIN_EXE_NAME,
+      LegalCopyright: "Copyright © Open Artifacts",
+      OriginalFilename: WIN_EXE_NAME,
+      ProductName: WIN_APP_NAME,
+      ProductVersion: version,
+    });
+  }
+  info.outputToResourceEntries(resources.entries);
+  Resource.IconGroupEntry.replaceIconsForResource(
+    resources.entries,
+    group.id,
+    group.lang,
+    Data.IconFile.from(readFileSync(iconPath)).icons.map((icon) => icon.data),
+  );
+  resources.outputResource(exe);
+  writeFileSync(file, Buffer.from(exe.generate()));
+}
 
 function sha256File(filePath) {
   const hash = createHash("sha256");
@@ -121,7 +155,12 @@ export async function buildWindowsInstaller(
     config: {
       extends: "./packaging/electron-builder.win.yml",
       electronVersion: loadElectronManifest().version,
-      extraMetadata: { version },
+      extraMetadata: {
+        name: buildPackagedAppPackageJson(version).name,
+        version,
+        description: WIN_APP_NAME,
+        author: { name: WIN_APP_NAME },
+      },
       directories: { output: releaseDir },
       forceCodeSigning: Boolean(sign),
       win: sign
@@ -220,10 +259,9 @@ export async function packageWinApp(opts = {}) {
     );
   }
   const icoSrc = join(desktopRoot, "packaging", "icons", "icon.ico");
-  if (existsSync(icoSrc)) {
-    copyFileSync(icoSrc, join(bundleResourcesDir, "icon.ico"));
-  }
+  copyFileSync(icoSrc, join(bundleResourcesDir, "icon.ico"));
 
+  stampWindowsExecutable(exePath, version, icoSrc);
   sign?.(exePath);
   const installer = opts.installer
     ? await buildWindowsInstaller(desktopRoot, appOutDir, version, sign)

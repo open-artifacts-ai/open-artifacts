@@ -2201,6 +2201,7 @@ describe("release cadence", () => {
       "release-please",
       "CI",
       "pr-title",
+      "Desktop Build, E2E & Packaging",
     ]);
     expect(w.on.workflow_run.types).toEqual(["completed"]);
     expect(w.concurrency.group).toBe("release-cadence");
@@ -2235,14 +2236,6 @@ describe("release cadence", () => {
         "apps/dashboard/e2e/real/pdf.ts",
         "apps/dashboard/e2e/real/fixtures/slides-demo/**",
         ".github/workflows/desktop-real.yml",
-      ],
-      "desktop.yml": [
-        "apps/desktop/**",
-        "tests/desktop-real/**",
-        "packages/desktop-core/**",
-        "packages/local-sync/**",
-        "packages/bus-cli/**",
-        ".github/workflows/desktop.yml",
       ],
       "ios.yml": ["apps/ios/**", ".github/workflows/ios.yml"],
       "landing-preview.yml": ["apps/landing/**"],
@@ -3055,6 +3048,59 @@ describe("workflow supply chain (#472)", () => {
       .map((s) => s.where)
       .filter((w) => !(w in mayPersist));
     expect(bad).toEqual([]);
+  });
+});
+
+describe("Windows per-user installer (#4655)", () => {
+  type Step = {
+    if?: string;
+    run?: string;
+    uses?: string;
+    with?: { name?: string; path?: string; "if-no-files-found"?: string };
+  };
+  const desktop = wf("desktop.yml");
+  const windows = desktop.jobs["desktop-windows"];
+  const release = wf("desktop-release.yml").jobs.windows;
+  const pack = "pnpm --filter @oa/desktop run package:win --installer";
+  const smoke = "./apps/desktop/scripts/verify-packaged-win.ps1";
+
+  it("runs the installer even on PRs outside the full desktop suite", () => {
+    expect(desktop.on.pull_request).toBeNull();
+    expect(windows.if).toBeUndefined();
+    expect(windows["runs-on"]).toBe("windows-latest");
+    const steps: Step[] = windows.steps;
+    expect(steps.findIndex((s) => s.run === smoke)).toBeLessThan(
+      steps.findIndex((s) => s.run?.endsWith("run test:e2e")),
+    );
+    const scope = desktop.jobs.scope.steps.find(
+      (s: { id?: string }) => s.id === "paths",
+    );
+    for (const path of desktop.on.push.paths) {
+      expect(scope.run).toContain(path.replace(/\/\*\*$/, ""));
+    }
+  });
+
+  it.each([
+    ["PR", windows],
+    ["release", release],
+  ] as const)("checks the same setup before %s uploads", (_, job) => {
+    const steps: Step[] = job.steps;
+    const build = steps.findIndex((s) => s.run === pack && !s.if);
+    const check = steps.findIndex((s) => s.run === smoke && !s.if);
+    const upload = steps.findIndex(
+      (s) => s.uses?.startsWith("actions/upload-artifact@") && !s.if,
+    );
+    expect(build).toBeGreaterThan(-1);
+    expect(check).toBeGreaterThan(build);
+    expect(upload).toBeGreaterThan(check);
+    const options = steps[upload].with;
+    expect(options?.["if-no-files-found"]).toBe("error");
+    const paths = options?.path?.trim().split(/\s+/);
+    const suffixes = ["*-setup.exe", "*-setup.exe.sha256"];
+    if (job === windows) suffixes.push("*.zip", "*.zip.sha256");
+    for (const suffix of suffixes) {
+      expect(paths).toContain(`apps/desktop/release/win-x64/${suffix}`);
+    }
   });
 });
 
