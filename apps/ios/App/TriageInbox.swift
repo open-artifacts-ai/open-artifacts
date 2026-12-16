@@ -58,7 +58,7 @@ struct TriageInbox: View {
         checking = nil
         if let ask { present(.withdraw(item, ask)) }
       }
-      .oaSheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } })) {
+      .oaSheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } }), triage: true) {
         switch sheet {
         case .filters:
           InboxFilterSheet(model: model) { sheet = nil }

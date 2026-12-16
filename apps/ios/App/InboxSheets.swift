@@ -40,7 +40,7 @@ struct InboxFilterSheet: View {
 struct SavedSearchSheet: View {
   let model: InboxSearchModel
   let close: () -> Void
-  @State private var name = ""
+  @State var name = ""
   @FocusState private var focused: Bool
 
   var body: some View {

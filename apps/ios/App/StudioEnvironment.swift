@@ -181,6 +181,7 @@ struct ArtifactThumbnail: View {
   let item: ArtifactSummary
   let loader: ThumbnailLoader
   var inFolder = false
+  var triage = false
   @State private var image: UIImage?
 
   var body: some View {
@@ -189,10 +190,10 @@ struct ArtifactThumbnail: View {
         Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
       } else if LaunchOptions.demoMode, let raw = item.thumbnailUrl, raw.hasPrefix("demo-thumb://") {
         DemoThumbnail(kind: String(raw.dropFirst("demo-thumb://".count)), item: item)
-      } else if inFolder {
+      } else if inFolder && !triage {
         Text(Presentation.formatLabel(item.format)).oaText(12).foregroundStyle(OA.muted)
       } else {
-        PlaceholderThumbnail(item: item)
+        PlaceholderThumbnail(item: item, triage: triage)
       }
     }
     .task(id: item.thumbnailUrl) {
@@ -206,13 +207,17 @@ struct ArtifactThumbnail: View {
 /// No thumbnail yet: the title and description on the card's surface.
 struct PlaceholderThumbnail: View {
   let item: ArtifactSummary
+  var triage = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(item.title).oaText(10.5, 700).foregroundStyle(OA.text).lineLimit(1)
+      Text(item.title).oaText(triage ? 11.5 : 10.5, 700).foregroundStyle(OA.text).lineLimit(1)
         .padding(.trailing, item.pinned == true ? 14 : 0)
-      if let d = item.description, !d.isEmpty {
-        Text(d).oaText(9).foregroundStyle(OA.text2).lineLimit(3)
+      if triage, item.format == "pdf" {
+        Image(systemName: "doc.text").font(.oa(26)).foregroundStyle(OA.danger)
+          .frame(maxWidth: .infinity).accessibilityHidden(true)
+      } else if let d = item.description, !d.isEmpty {
+        Text(d).oaText(triage ? 10 : 9).foregroundStyle(OA.text2).lineLimit(3)
       }
       Spacer(minLength: 0)
     }

@@ -33,7 +33,7 @@ struct InboxResult: View {
   /// supports snoozing asks/requests and completing stored Updates.
   private var actions: [OASwipeAction] {
     if item.canSnooze {
-      return [.init(id: "snooze", title: "Snooze", subtitle: "", color: Color(red: 0.69, green: 0.39, blue: 0),
+      return [.init(id: "snooze", title: "Snooze", subtitle: "", color: Color(UIColor(hex: 0xAE6205)),
                     label: "Snooze", symbol: "clock", action: snooze)]
     }
     if item.canMarkDone {
@@ -121,17 +121,24 @@ struct InboxResult: View {
 
   private var snoozed: some View {
     OACard(spacing: 10) {
-      OAPill(text: ["Snoozed", item.actor?.name].compactMap { $0 }.joined(separator: " · "), tone: .accent)
+      OAPill(text: ["Snoozed", item.actor?.name].compactMap { $0 }.joined(separator: " · "), tone: .accent, fillRow: true)
       title
       Text(item.decision?.question ?? item.text).triageText(15).foregroundStyle(OA.text)
       if let until = item.snoozedUntil.flatMap(Presentation.parseISO) {
         HStack(spacing: 8) {
           Image(systemName: "clock")
-          Text(until.formatted(date: .abbreviated, time: .shortened))
+          Text(whenDue(until))
         }.font(.oa(13)).foregroundStyle(OA.text2)
       }
       Button("Wake now", action: wake).buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
     }
+  }
+
+  private func whenDue(_ due: Date) -> String {
+    let time = due.formatted(date: .omitted, time: .shortened)
+    if Calendar.current.isDateInToday(due) { return "Today at \(time)" }
+    if Calendar.current.isDateInTomorrow(due) { return "Tomorrow at \(time)" }
+    return due.formatted(date: .abbreviated, time: .shortened)
   }
 
   private var ownAsk: some View {

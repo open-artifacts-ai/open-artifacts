@@ -104,7 +104,8 @@ struct OASwipeRow<Front: View>: View {
   /// Horizontal travel of the drag in progress.
   @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.22))) private var drag: CGFloat = 0
 
-  private var width: CGFloat { CGFloat(actions.count) * 73 }
+  private var separated: Bool { actions.first?.symbol != nil }
+  private var width: CGFloat { CGFloat(actions.count) * (separated ? 78 : 73) }
 
   private var offset: CGFloat {
     min(0, max(-width, (isOpen ? -width : 0) + drag))
@@ -121,19 +122,25 @@ struct OASwipeRow<Front: View>: View {
           Color.clear.contentShape(Rectangle()).onTapGesture { isOpen = false }
         }
       }
-      .background { Rectangle().fill(OA.surface) }
+      .background {
+        if separated {
+          inner.fill(OA.surface).overlay(inner.strokeBorder(OA.sep, lineWidth: OA.hairline))
+        } else {
+          Rectangle().fill(OA.surface)
+        }
+      }
       .offset(x: offset)
       .background(alignment: .trailing) {
         // A closed row offers the VoiceOver actions below, without duplicate
         // controls behind the card. Draw the buttons as the drag reveals them.
         if isOpen || drag < 0 {
-          HStack(spacing: 0) {
+          HStack(spacing: separated ? 8 : 0) {
             ForEach(actions) { action in
               Button {
                 isOpen = false
                 action.action()
               } label: {
-                VStack(spacing: 4) {
+                VStack(spacing: separated ? 7 : 4) {
                   if let symbol = action.symbol {
                     Image(systemName: symbol).font(.oa(16))
                     Text(action.title).oaText(13)
@@ -150,11 +157,14 @@ struct OASwipeRow<Front: View>: View {
               .buttonStyle(OAPressStyle())
               // An explicit rectangle: inside a list row a bare colour
               // background is drawn with the row's rounded container shape.
-              .background { Rectangle().fill(action.color) }
+              .background {
+                RoundedRectangle(cornerRadius: separated ? 13 : 0, style: .circular).fill(action.color)
+              }
               .accessibilityLabel(action.label)
               .accessibilityIdentifier("swipe-" + action.id)
             }
           }
+          .padding(.leading, separated ? 8 : 0)
           .frame(width: width)
           .allowsHitTesting(isOpen)
           .accessibilityHidden(!isOpen)
@@ -162,10 +172,10 @@ struct OASwipeRow<Front: View>: View {
         }
       }
       // `overflow: hidden` clips at the padding box, inside the border.
-      .clipShape(inner)
+      .clipShape(RoundedRectangle(cornerRadius: separated ? 0 : 14 - OA.hairline, style: .circular))
       .padding(OA.hairline)
-      .background(OA.surface, in: outer)
-      .overlay(outer.strokeBorder(OA.sep, lineWidth: OA.hairline))
+      .background(separated ? Color.clear : OA.surface, in: outer)
+      .overlay { if !separated { outer.strokeBorder(OA.sep, lineWidth: OA.hairline) } }
       .contentShape(outer)
       .simultaneousGesture(
         DragGesture(minimumDistance: 14)
@@ -197,6 +207,7 @@ struct OAPill: View {
   let text: String
   var tone: Presentation.PillTone = .neutral
   var compact = false
+  var fillRow = false
 
   var body: some View {
     Text(text)
@@ -204,6 +215,7 @@ struct OAPill: View {
       .lineLimit(1)
       .truncationMode(.tail)
       .padding(.horizontal, compact ? 5 : 8)
+      .frame(maxWidth: fillRow ? .infinity : nil, alignment: .leading)
       .frame(height: compact ? 12 : 18.2)
       .foregroundStyle(fg)
       .background(bg, in: Capsule())
@@ -1021,20 +1033,21 @@ struct ReaderStyleNav<Trailing: View>: View {
 /// shadow on the panel only. Past `maxHeight` (78% of the body) it scrolls.
 struct OASheet<Content: View>: View {
   var maxHeight: CGFloat? = nil
+  var triage = false
   @ViewBuilder var content: Content
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 11) {
+      VStack(alignment: .leading, spacing: triage ? 12 : 11) {
         Capsule()
           .fill(OA.muted.opacity(0.45))
           .frame(width: 36, height: 4.5)
           .frame(maxWidth: .infinity)
-          .padding(.bottom, 2)
+          .padding(.bottom, triage ? 0 : 2)
           .accessibilityHidden(true)
         content
       }
-      .padding(EdgeInsets(top: 8 + OA.hairline, leading: 16, bottom: 16, trailing: 16))
+      .padding(EdgeInsets(top: 8 + OA.hairline, leading: 16, bottom: triage ? 30 : 16, trailing: 16))
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .scrollBounceBehavior(.basedOnSize)
@@ -1064,6 +1077,7 @@ private struct OASheetBackground: View {
 private struct OASheetPresenter<Sheet: View>: ViewModifier {
   @Binding var isPresented: Bool
   let dismissOnScrimTap: Bool
+  let triage: Bool
   @ViewBuilder var sheet: () -> Sheet
 
   func body(content: Content) -> some View {
@@ -1072,18 +1086,21 @@ private struct OASheetPresenter<Sheet: View>: ViewModifier {
         ZStack(alignment: .bottom) {
           if isPresented {
             OA.scrim
-              .ignoresSafeArea(edges: .bottom)
+              .ignoresSafeArea(edges: triage ? .vertical : .bottom)
               .contentShape(Rectangle())
               .onTapGesture { if dismissOnScrimTap { isPresented = false } }
               .accessibilityHidden(true)
               .transition(.opacity)
-            OASheet(maxHeight: geo.size.height * 0.78, content: sheet)
+            OASheet(maxHeight: geo.size.height * (triage ? 0.91 : 0.78), triage: triage, content: sheet)
               .accessibilityAddTraits(.isModal)
               .transition(.move(edge: .bottom))
           }
         }
         .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
       }
+      // The v4 triage panel's 30 pt bottom padding already includes the
+      // home indicator. Keep respecting the keyboard when editing a filter.
+      .ignoresSafeArea(.container, edges: triage ? .bottom : [])
       .animation(.snappy(duration: 0.25), value: isPresented)
     }
   }
@@ -1094,9 +1111,10 @@ extension View {
   /// over this view only (a top bar outside it stays undimmed), the panel
   /// pinned to the bottom at its content height.
   func oaSheet<Sheet: View>(
-    isPresented: Binding<Bool>, dismissOnScrimTap: Bool = true, @ViewBuilder content: @escaping () -> Sheet
+    isPresented: Binding<Bool>, dismissOnScrimTap: Bool = true, triage: Bool = false,
+    @ViewBuilder content: @escaping () -> Sheet
   ) -> some View {
-    modifier(OASheetPresenter(isPresented: isPresented, dismissOnScrimTap: dismissOnScrimTap, sheet: content))
+    modifier(OASheetPresenter(isPresented: isPresented, dismissOnScrimTap: dismissOnScrimTap, triage: triage, sheet: content))
   }
 }
 

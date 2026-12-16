@@ -28,7 +28,8 @@ struct LibraryBrowser: View {
             Text(model.filters.count == 0 ? "Filter" : "Filter (\(model.filters.count))")
           }
         }
-        .buttonStyle(OAButtonStyle(minimumHitSize: 44)).fixedSize().accessibilityIdentifier("library-filters")
+        .buttonStyle(OAButtonStyle(minimumHitSize: 44)).fixedSize().frame(minHeight: 44)
+        .accessibilityIdentifier("library-filters")
       } bottom: {
         SearchField(text: $model.query, prompt: model.folder == nil ? "Search artifacts and folders" : "Search \(title)",
                     live: true)
@@ -79,7 +80,7 @@ struct LibraryBrowser: View {
     .onDisappear {
       if let folder = model.folder { env.triage?.folderLocations[folder.id] = model.location }
     }
-    .oaSheet(isPresented: $showingFilters) {
+    .oaSheet(isPresented: $showingFilters, triage: true) {
       LibraryFilterSheet(model: model) { showingFilters = false }
     }
   }

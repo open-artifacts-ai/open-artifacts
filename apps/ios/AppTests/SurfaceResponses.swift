@@ -1,5 +1,6 @@
 import Foundation
 import OpenArtifactsCore
+import XCTest
 
 /// Read-only, test-bundle-only examples from Studio v4. Reject any unexpected
 /// request so the simulator cannot silently fall back to another data source.
@@ -12,6 +13,15 @@ actor SurfaceResponses: HTTPTransport {
   func showOnlyOwn(_ value: Bool) { ownOnly = value }
   private var emptyBoard = false
   func showEmptyBoard() { emptyBoard = true }
+
+  private var waiting = Set<String>()
+  private var ready: XCTestExpectation?
+
+  func expectRequests(_ paths: [String]) -> XCTestExpectation? {
+    waiting = Set(paths)
+    ready = paths.isEmpty ? nil : XCTestExpectation(description: paths.joined(separator: ", "))
+    return ready
+  }
 
   func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     guard let url = request.url, url.host == "studio.example.com", request.httpMethod == "GET",
@@ -69,7 +79,12 @@ actor SurfaceResponses: HTTPTransport {
       body = ["live": roster != .offline, "agents": roster == .normal || roster == .long ? agents : []]
     default: throw APIError.notFound
     }
-    return (try JSONSerialization.data(withJSONObject: body), response)
+    let data = try JSONSerialization.data(withJSONObject: body)
+    if waiting.remove(url.path) != nil && waiting.isEmpty {
+      ready?.fulfill()
+      ready = nil
+    }
+    return (data, response)
   }
 
   private func time(_ minutes: Int) -> String {
@@ -85,6 +100,7 @@ actor SurfaceResponses: HTTPTransport {
                             "actor": ["kind": own ? "user" : "agent", "name": name, "me": own] as Object,
                             "artifact": ["id": page, "title": title], "text": text, "createdAt": time(minutes),
                             "href": "/a/\(page)?thread=t-\(id)&comment=\(id)", "snoozed": false,
+                            "folder": ["id": "board", "name": "Board"],
                             "project": ["namespace": "acme/platform", "label": "Acme Platform"]]
       if !own { result["agentKey"] = "identity-\(id)" }
       if ask {
@@ -152,7 +168,7 @@ actor SurfaceResponses: HTTPTransport {
     let long = roster == .long
     return [agent(long ? "InternationalResearchCoordinator" : "Design", "Codex",
                   long ? "acme-research-macbook-pro-14" : "studio-mac", "Checking the Q4 renewal chart", "rabbit", 0),
-            agent("Product", "Claude Code", long ? "" : "acme-air", "Waiting for a decision on ARR", "bear", 1),
+            agent("Product", "Claude Code", long ? "" : "acme-air", "Waiting for a decision on ARR", "panda", 1),
             agent("Analyst", "Cursor", "acme-14", "Last active yesterday at 4:32 PM", "bird", 2)]
   }
 }

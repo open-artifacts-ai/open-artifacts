@@ -116,8 +116,8 @@ public final class InboxSearchModel {
       let quoted = word != escaped || word.contains(where: \.isWhitespace) || word.contains("'")
       return key + ":" + (quoted ? "\"\(escaped)\"" : word)
     }
-    return [term("project", sample?.project?.label), term("from", sample?.actor?.name),
-            term("folder", sample?.folder?.name), "type:ask", "is:blocking",
+    return [term("project", sample?.project?.label.lowercased()), term("from", sample?.actor?.name),
+            term("folder", sample?.folder?.name.lowercased()), "type:ask", "is:blocking",
             term("agent", agents.last?.actor?.name), term("page", sample?.artifact?.title),
             "is:decided", "is:changed", "type:mention"]
   }

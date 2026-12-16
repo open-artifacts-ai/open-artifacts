@@ -445,7 +445,7 @@ struct ArtifactCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ZStack(alignment: .topTrailing) {
-        ArtifactThumbnail(item: item, loader: env.thumbnailLoader, inFolder: inFolder)
+        ArtifactThumbnail(item: item, loader: env.thumbnailLoader, inFolder: inFolder, triage: env.triage != nil)
           .frame(maxWidth: .infinity)
           .frame(height: 82 - OA.hairline)
           .clipped()
