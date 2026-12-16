@@ -50,8 +50,9 @@ import { installShim } from "../steps/path-shim.ts";
 import { isDefaultHome } from "../steps/service.ts";
 import { fetchSkillText, installSkill } from "../steps/skill.ts";
 import { checkSteps, runSteps, type Step } from "../steps/step.ts";
+import { parseAddress } from "./add.ts";
 import { type HabitsMode, habitsCommand, removeOldHabits } from "./habits.ts";
-import { LoginFailed, login } from "./login.ts";
+import { DifferentMain, LoginFailed, login } from "./login.ts";
 import { provisionSshHosts, type SshExec } from "./ssh-install.ts";
 
 /** Transcript state 6: four attempts, waiting 2, 4 and 8 s between them. */
@@ -128,6 +129,7 @@ export async function loginStep(
     const result = await login({
       hub,
       home: ctx.home,
+      mainOnly: !opts.force,
       label: opts.label,
       exec: ctx.exec,
       noOpen: opts.noOpen,
@@ -166,7 +168,7 @@ export async function loginStep(
       ctx,
       c.approved(result.label),
       c.tokenSaved(
-        tilde(ctx, join(ctx.home, "machine.json")),
+        tilde(ctx, result.instanceFile ?? join(ctx.home, "machine.json")),
         result.machineToken,
       ),
       c.connected(originOf(result.hub)),
@@ -175,7 +177,10 @@ export async function loginStep(
     return true;
   } catch (e) {
     live.clear();
-    if (e instanceof LoginFailed) {
+    if (e instanceof DifferentMain) {
+      const parsed = parseAddress(hub);
+      sayErr(ctx, c.loginMismatch("hub" in parsed ? parsed.hub : undefined));
+    } else if (e instanceof LoginFailed) {
       // On Windows (where path-shim.ts skips creating an `oa-bus` PATH shim),
       // never tell a first-run user to run bare `oa-bus`: point to the
       // verified install command from `/llms.txt` instead (#4260).

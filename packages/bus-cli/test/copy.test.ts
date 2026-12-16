@@ -194,6 +194,7 @@ describe("cutting long values", () => {
       ...plain.purgeLeftDir(path),
       ...plain.purgeDaemonRunning(path),
       ...plain.purgeRefused(path),
+      ...plain.loginMismatch(`https://${host}`),
       ...plain.hubMismatch(host, host, `https://${host}`),
       ...plain.hubMismatch("bus.example.com", host, `https://${host}`),
       ...plain.noLog(path),
