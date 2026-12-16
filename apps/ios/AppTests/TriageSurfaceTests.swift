@@ -169,6 +169,7 @@ final class TriageSurfaceTests: XCTestCase {
 
   private func capture<V: View>(_ state: String, _ session: Session, _ view: V,
                                 prepare: ((UIWindow) -> Void)? = nil) async throws {
+    print("Rendering M2 \(state)")
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
     let prior = scene.keyWindow
     let window = UIWindow(windowScene: scene)
@@ -179,13 +180,12 @@ final class TriageSurfaceTests: XCTestCase {
       window.rootViewController = nil
       prior?.makeKey()
     }
-    // A real Core Animation commit, independent of runner speed.
-    await commit {
+    try await render(state) {
       window.makeKeyAndVisible()
       window.layoutIfNeeded()
     }
     if let prepare {
-      await commit {
+      try await render(state) {
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) { prepare(window) }
@@ -202,12 +202,30 @@ final class TriageSurfaceTests: XCTestCase {
     add(shot)
   }
 
-  private func commit(_ updates: () -> Void) async {
-    await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
-      CATransaction.begin()
-      CATransaction.setCompletionBlock { ready.resume() }
-      updates()
-      CATransaction.commit()
+  /// Wait for a display refresh. A transaction completion can wait forever
+  /// when a system view or a text cursor has a repeating animation.
+  @MainActor private final class Frame: NSObject {
+    let rendered = XCTestExpectation(description: "Display refresh")
+
+    @objc func draw(_ link: CADisplayLink) {
+      link.invalidate()
+      rendered.fulfill()
     }
+  }
+
+  private func render(_ state: String, _ updates: () -> Void) async throws {
+    UIView.performWithoutAnimation(updates)
+    let frame = Frame()
+    let link = CADisplayLink(target: frame, selector: #selector(Frame.draw(_:)))
+    link.add(to: .main, forMode: .common)
+    defer { link.invalidate() }
+    try await Self.waitForFrame(frame.rendered, state: state)
+  }
+
+  private enum CaptureError: Error { case noFrame(String) }
+
+  private nonisolated static func waitForFrame(_ ready: XCTestExpectation, state: String) async throws {
+    let result = await XCTWaiter.fulfillment(of: [ready], timeout: 10)
+    guard result == .completed else { throw CaptureError.noFrame(state) }
   }
 }
