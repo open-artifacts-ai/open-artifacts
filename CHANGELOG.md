@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.512.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.511.0...v0.512.0) (2026-12-16)
+
+
+### Features
+
+* **inbox:** separate Read and Done states on Updates tab ([#4896](https://github.com/open-artifacts-ai/open-artifacts/issues/4896)) ([432b6d8](https://github.com/open-artifacts-ai/open-artifacts/commit/432b6d875d515f1a0a02f8bd06c9d6e6bfff0fe1))
+
 ## [0.511.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.510.3...v0.511.0) (2026-12-16)
 
 
