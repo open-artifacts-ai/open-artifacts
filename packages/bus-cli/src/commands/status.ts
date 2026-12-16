@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import {
   canonicalAddress,
+  folderHomeLookup,
   listInstances,
   readFolders,
   resolveNamespace,
@@ -39,6 +40,7 @@ import {
   type StatusNamespaceBlock,
   shortNamespace,
   terminalWidth,
+  unmappedFolderHint,
   type Verdict,
 } from "./status-view.ts";
 
@@ -649,6 +651,13 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     return 1;
   }
   const agentsPageUrl = `${originOf(m.hub)}/settings/agents`;
+  // #3714: the hubs can be healthy while this folder has nowhere to join.
+  // Use the daemon's lookup (including worktree inheritance), without changing
+  // the machine-wide verdict or the status --json contract.
+  const folderHint =
+    !opts.json && "unmapped" in folderHomeLookup(ctx.home)(ctx.cwd)
+      ? unmappedFolderHint(ctx.style, tilde(ctx, ctx.cwd), ctx.busCmd, width)
+      : undefined;
   if (m.revoked) {
     const instances = buildInstances(ctx, m.hub, true);
     const instanceDetails = buildInstanceDetails(ctx, m.hub, true);
@@ -688,6 +697,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
         verdict: "down",
         machine: m.label,
         instances,
+        folderHint,
         attention,
         busCmd: ctx.busCmd,
         now: ctx.now(),
@@ -742,7 +752,12 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     if (opts.instances) {
       say(
         ctx,
-        renderInstancesDetail(ctx.style, instanceDetails, sortedFolders),
+        renderInstancesDetail(
+          ctx.style,
+          instanceDetails,
+          sortedFolders,
+          folderHint,
+        ),
       );
       return 1;
     }
@@ -753,6 +768,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
         verdict: "down",
         machine: m.label,
         instances: buildInstances(ctx, m.hub, false),
+        folderHint,
         attention,
         busCmd: ctx.busCmd,
         now: ctx.now(),
@@ -832,7 +848,12 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     }
     if (opts.instances) {
       sections.push(
-        renderInstancesDetail(ctx.style, instanceDetails, sortedFolders),
+        renderInstancesDetail(
+          ctx.style,
+          instanceDetails,
+          sortedFolders,
+          folderHint,
+        ),
       );
     }
     if (opts.links) {
@@ -852,6 +873,7 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
       verdict,
       machine: m.label || st.label,
       instances,
+      folderHint,
       attention,
       ...(anyUp
         ? { project: { agents: nsData.agents, others: nsData.others } }

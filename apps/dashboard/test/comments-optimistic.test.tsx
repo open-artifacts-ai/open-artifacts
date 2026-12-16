@@ -35,6 +35,7 @@ import {
   commentsKey,
   overlayPending,
   useAnswerAsk,
+  useDeleteComment,
   useThreadAgent,
   useThreads,
 } from "../src/api/comments";
@@ -43,7 +44,7 @@ import { decisionsKey, useDecisions } from "../src/decisions/api";
 import { isSendingAnswer } from "../src/viewer/comments/askState";
 import { lostKey, putLost } from "../src/viewer/comments/lostPosts";
 import { installClock, settle } from "./clock";
-import { events, installHarness, mount, server } from "./harness";
+import { events, installHarness, lastClient, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
 const opts: { onCommentSelect: (a: unknown) => void }[] = [];
@@ -2507,7 +2508,127 @@ describe("a failed post never loses its text", () => {
   });
 });
 
+describe("deleting the first comment (#3744)", () => {
+  const first = mine("c1", "Original");
+  const data = (root: Comment) =>
+    list([note("t1", [root, mine("c2", "Reply stays")])]);
+  const confirm = async () => {
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () => HttpResponse.json(data(first))),
+    );
+    mount(viewerPath(OWNED));
+    const panel = await col();
+    const root = (await within(panel).findByText("Original")).closest("li");
+    if (!root) throw new Error("Missing first comment");
+    const row = within(root);
+    fireEvent.click(row.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(row.getByRole("button", { name: "Delete" }));
+    return { row, dialog: row.getByRole("alertdialog") };
+  };
+
+  it("dismisses an open confirmation when a live update removes Delete", async () => {
+    const { row } = await confirm();
+    act(() => {
+      lastClient.setQueryData(
+        commentsKey(OWNED),
+        data({ ...first, can: { ...first.can, delete: false } }),
+      );
+    });
+    await waitFor(() => expect(row.queryByRole("alertdialog")).toBeNull());
+    expect(row.getByText("Original")).toBeInTheDocument();
+    fireEvent.click(row.getByRole("button", { name: "Comment actions" }));
+    expect(row.getByRole("button", { name: "Edit" })).toBeEnabled();
+    expect(row.queryByRole("button", { name: "Delete" })).toBeNull();
+  });
+
+  it("hides Delete and Keep with the placeholder and restores the original and retry controls on refusal", async () => {
+    let refuse!: () => void;
+    server.use(
+      http.delete(`*${R.comment(OWNED, "t1", "c1")}`, async () => {
+        await new Promise<void>((resolve) => {
+          refuse = resolve;
+        });
+        return HttpResponse.json(
+          { error: { code: "forbidden", message: "Denied" } },
+          { status: 403 },
+        );
+      }),
+    );
+    const { row, dialog } = await confirm();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(refuse).toBeDefined());
+    try {
+      await row.findByText("Comment deleted");
+      expect(row.queryByRole("alertdialog")).toBeNull();
+      expect(row.queryByRole("button", { name: "Delete" })).toBeNull();
+      expect(row.queryByRole("button", { name: "Keep" })).toBeNull();
+    } finally {
+      await act(async () => refuse());
+    }
+    expect(await row.findByRole("alert")).toHaveTextContent(
+      "You can't do that on this comment.",
+    );
+    expect(row.getByText("Original")).toBeInTheDocument();
+    expect(row.getByRole("button", { name: "Delete" })).toBeEnabled();
+    expect(row.getByRole("button", { name: "Keep" })).toBeEnabled();
+  });
+});
+
 describe("two quick optimistic actions do not undo each other", () => {
+  it("replaces only my root and restores it on refusal without losing a concurrent reply", async () => {
+    const qc = new QueryClient();
+    qc.invalidateQueries = vi.fn(() => Promise.resolve());
+    const key = commentsKey(OWNED);
+    const root: Comment = {
+      ...mine("c1", "original"),
+      editedAt: "2026-11-12T10:01:00Z",
+      people: [{ kind: "user", name: "Sam", me: false }],
+      mentions: [{ key: "a1", name: "Agent" }],
+      pictures: [{ id: "p1", type: "image/png", w: 1, h: 1, bytes: 42 }],
+    };
+    const reply = mine("c2", "retained");
+    const incoming = mine("c3", "new reply");
+    qc.setQueryData(key, list([note("t1", [root, reply])]));
+    let finish!: (response: Response) => void;
+    server.use(
+      http.delete(
+        `*${R.comment(OWNED, "t1", "c1")}`,
+        () =>
+          new Promise<Response>((resolve) => {
+            finish = resolve;
+          }),
+      ),
+    );
+    const { result } = renderHook(() => useDeleteComment(OWNED), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      ),
+    });
+    act(() => result.current.mutate({ thread: "t1", comment: "c1" }));
+    await waitFor(() => expect(finish).toBeDefined());
+    const cached = qc.getQueryData<CommentList>(key);
+    if (!cached) throw new Error("Missing comments after deletion");
+    expect(cached.open).toBe(1);
+    const placeholder = cached.threads[0].comments[0];
+    expect(placeholder).toMatchObject({
+      id: root.id,
+      body: "Comment deleted",
+      typed: false,
+      editedAt: null,
+      can: { edit: false, delete: false },
+    });
+    expect(placeholder.pictures).toBeUndefined();
+    expect(placeholder.people).toBeUndefined();
+    expect(placeholder.mentions).toBeUndefined();
+    expect(cached.threads[0].comments[1]).toEqual(reply);
+    qc.setQueryData(key, list([note("t1", [placeholder, reply, incoming])]));
+    await act(async () => finish(new HttpResponse(null, { status: 500 })));
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(qc.getQueryData(key)).toEqual(
+      list([note("t1", [root, reply, incoming])]),
+    );
+  });
+
   it("the first × failing puts back only its agent; the second stays removed", async () => {
     const agent = (key: string) => ({
       key,

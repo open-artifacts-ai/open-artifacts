@@ -15,6 +15,7 @@ import {
   type CommentThread,
   CommentThreadSchema,
   type DecisionsList,
+  deletedComment,
   MENTIONS_MAX,
   type Me,
   type NewThreadBody,
@@ -1411,11 +1412,7 @@ export const useToggleReaction = (id: string, guest = false) => {
   };
   return { ...mut, mutate };
 };
-export const useDeleteComment = (
-  id: string,
-  guest = false,
-  guestShare = false,
-) =>
+export const useDeleteComment = (id: string, guest = false) =>
   useRefetching(
     id,
     guest,
@@ -1429,18 +1426,25 @@ export const useDeleteComment = (
         undefined,
         x,
       ),
-    // Deleting the root takes the thread with it, as the server does.
     {
       apply: (list, v) => {
         const t = list.threads.find((x) => x.id === v.thread);
         if (!t) return list;
-        if (guestShare && t.comments[0]?.id === v.comment) return list;
-        if (t.comments[0]?.id === v.comment)
+        const root = t.comments[0];
+        if (root?.id === v.comment) {
+          if (root.author.me && t.comments.length > 1) {
+            const pending = { ...deletedComment(root), pendingDelete: true };
+            return mapThread(list, v.thread, (x) => ({
+              ...x,
+              comments: [pending, ...x.comments.slice(1)],
+            }));
+          }
           return {
             ...list,
             threads: list.threads.filter((x) => x.id !== v.thread),
             open: list.open - (t.status === "open" ? 1 : 0),
           };
+        }
         return mapThread(list, v.thread, (x) => ({
           ...x,
           comments: x.comments.filter((c) => c.id !== v.comment),
@@ -1454,6 +1458,15 @@ export const useDeleteComment = (
         const gone = was.comments[at];
         if (!gone) return list;
         if (at === 0) {
+          // A refetch may already have replaced our placeholder. Restore only
+          // our pending row, keeping any new replies or changes to the thread.
+          if (gone.author.me && was.comments.length > 1)
+            return mapThread(list, v.thread, (x) => {
+              const root = x.comments[0];
+              return root?.id === v.comment && "pendingDelete" in root
+                ? { ...x, comments: [gone, ...x.comments.slice(1)] }
+                : x;
+            });
           if (list.threads.some((x) => x.id === v.thread)) return list;
           const i = prev.threads.indexOf(was);
           const threads = [...list.threads];
@@ -1543,6 +1556,9 @@ export function commentError(
       return "Comments are off for this page.";
     case "forbidden":
       return "You can't do that on this comment.";
+    case "already_answered":
+    case "already_replaced":
+      return e instanceof ApiClientError ? e.message : fallback;
     case "not_found":
       return "That comment is gone.";
     case "conflict":

@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.516.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.516.3...v0.516.4) (2026-12-16)
+
+
+### Bug Fixes
+
+* **bus:** show unmapped folders and verify Codex page access ([#4919](https://github.com/open-artifacts-ai/open-artifacts/issues/4919)) ([71b80a8](https://github.com/open-artifacts-ai/open-artifacts/commit/71b80a8c5a1e22a96dd30fbb06eef552b84f3bf9))
+
+## [0.516.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.516.2...v0.516.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* **bus:** verify fresh macOS writer locks and stabilize IPC and recall tests ([#4917](https://github.com/open-artifacts-ai/open-artifacts/issues/4917)) ([449cfba](https://github.com/open-artifacts-ai/open-artifacts/commit/449cfbaa61fc2a59bed8c21b061ce5ec56b5dbe3))
+* **comments:** preserve replies when members delete their first comment ([#4915](https://github.com/open-artifacts-ai/open-artifacts/issues/4915)) ([530442f](https://github.com/open-artifacts-ai/open-artifacts/commit/530442f2c90e26f21a99683736bf42f657d05c1b))
+* **folders:** raise share and move limits to 20,000 pages and 5,000 folders ([#4916](https://github.com/open-artifacts-ai/open-artifacts/issues/4916)) ([2fd9562](https://github.com/open-artifacts-ai/open-artifacts/commit/2fd95625800f054982cc00e5bff368b957fb97ba))
+* **notify:** respect agent attribution and mutes for personal mentions ([#4921](https://github.com/open-artifacts-ai/open-artifacts/issues/4921)) ([9c0c9a1](https://github.com/open-artifacts-ai/open-artifacts/commit/9c0c9a131265efe348aed055b272d964550eaee1))
+
 ## [0.516.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.516.1...v0.516.2) (2026-12-16)
 
 

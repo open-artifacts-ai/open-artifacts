@@ -840,6 +840,7 @@ describe("doctor: transcript state 8", () => {
       fetch: healthz(true),
       // Installed from a shell on the default Codex home.
       service: { ...launchd(), env: () => ({ PATH: "/usr/bin" }) },
+      which: (cmd) => cmd === "oa-bus",
       exec: execWith(),
     });
     const codexHome = join(ctx.userHome, "work/codex");
@@ -850,7 +851,14 @@ describe("doctor: transcript state 8", () => {
     chmodSync(join(binDir, "codex"), 0o755);
     writeFileSync(
       join(codexHome, "config.toml"),
-      'sandbox_mode = "danger-full-access"\n',
+      [
+        'sandbox_mode = "danger-full-access"',
+        "[mcp_servers.open-artifacts]",
+        'command = "oa-bus"',
+        `args = ["mcp-artifacts", "--instance", "${HUB}"]`,
+        'default_tools_approval_mode = "approve"',
+        "",
+      ].join("\n"),
     );
     ctx.env = { CODEX_HOME: codexHome, PATH: binDir };
     approve(ctx);

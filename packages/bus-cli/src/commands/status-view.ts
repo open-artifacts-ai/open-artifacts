@@ -1,3 +1,4 @@
+import { basename } from "node:path";
 import { displayKind, stripTerminalControls } from "@oa/bus-ipc";
 import type { Ctx } from "../context.ts";
 import { ago, cols, cutCols, cutMiddle } from "../copy.ts";
@@ -51,6 +52,7 @@ export type StatusScreen = {
   verdict: Verdict;
   machine?: string | undefined;
   instances: InstanceView[];
+  folderHint?: string | undefined;
   /** Printed between instances and Agents only when non-empty (#3328 S2). */
   attention?: AttentionItem[];
   /** Omitted when the daemon or all instances are down. */
@@ -79,6 +81,22 @@ export function terminalWidth(ctx: Pick<Ctx, "stdout" | "env">): number {
   const envCol = Number.parseInt(ctx.env.COLUMNS ?? "", 10);
   if (Number.isFinite(envCol) && envCol > 0) return Math.max(40, envCol);
   return 80;
+}
+
+/** Leave the command intact. Prefer the folder name when the full path won't fit. */
+export function unmappedFolderHint(
+  style: Style,
+  folder: string,
+  busCmd: string,
+  width: number,
+): string {
+  const fix = ` has no instance. Run ${cleanText(busCmd)} use.`;
+  const room = Math.max(4, width - cols(fix) - 2);
+  const dir = cleanText(folder);
+  const more = glyph(style, "more");
+  const short = cutMiddle(dir, room, more);
+  const name = cols(short) <= room ? short : cutCols(basename(dir), room, more);
+  return `  ${name}${fix}`;
 }
 
 /** Compact machine label for the verdict line and agent rows. */
@@ -311,6 +329,8 @@ export function renderStatusScreen(
       }
     }
   }
+
+  if (screen.folderHint) lines.push(screen.folderHint);
 
   // 2b. Needs attention (#3328 S2) — only when something is wrong
   const attention = screen.attention ?? [];
@@ -648,6 +668,7 @@ export function renderInstancesDetail(
   style: Style,
   instances: InstanceDetailRow[],
   folders: [string, string][],
+  folderHint?: string,
 ): string[] {
   const p = (tone: Parameters<typeof paint>[1], s: string) =>
     paint(style, tone, s);
@@ -668,6 +689,7 @@ export function renderInstancesDetail(
       lines.push(`    ${p("muted", `guest session: ${cleanText(guest)}`)}`);
     }
   }
+  if (folderHint) lines.push(folderHint);
   if (folders.length > 0) {
     lines.push("", bold(style, "Folders"));
     for (const [dir, inst] of folders) {

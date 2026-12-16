@@ -54,6 +54,7 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.react_runtime",
       "mobile.apns_push",
       "mobile.native_comments",
+      "mobile.native_triage",
       "viewer.top_nav_v2",
       "app.command_palette",
       "billing.referral_invites",

@@ -12,6 +12,14 @@ struct InboxView: View {
   @State private var path: [StudioRoute] = []
 
   var body: some View {
+    if let search = env.triage?.inbox {
+      TriageInbox(model: search)
+    } else {
+      legacyInbox
+    }
+  }
+
+  private var legacyInbox: some View {
     NavigationStack(path: $path) {
       VStack(spacing: 0) {
         StudioHeader(title: "Inbox", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {

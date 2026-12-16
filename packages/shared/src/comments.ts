@@ -16,6 +16,7 @@ import {
 // the MSW mocks build against these; the Backend implements the same shapes.
 
 export const COMMENT_BODY_MAX = 2000;
+export const COMMENT_DELETED_BODY = "Comment deleted";
 export const COMMENT_GUEST_NAME_MAX = 50;
 
 export const ASK_RETRACT_MS = 5 * 60_000;
@@ -496,6 +497,19 @@ export const CommentSchema = z.object({
   reactions: z.array(CommentReactionSchema).optional(),
 });
 export type Comment = z.infer<typeof CommentSchema>;
+
+/** Match the author's view of a deleted root without carrying over any content. */
+export function deletedComment({ id, author, createdAt }: Comment): Comment {
+  return {
+    id,
+    author,
+    createdAt,
+    body: COMMENT_DELETED_BODY,
+    editedAt: null,
+    typed: false,
+    can: { edit: false, delete: false },
+  };
+}
 
 /** #2035: an agent the thread's replies reach. `canRemove`: the caller's person owns it, or owns the artifact. */
 export const ThreadAgentSchema = z.object({

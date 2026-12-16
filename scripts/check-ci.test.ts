@@ -78,9 +78,13 @@ const RETRY_FLAGS = /--retry \d+ --retry-delay \d+ --retry-max-time \d+/;
 
 describe("ci.yml", () => {
   const w = wf("ci.yml");
-  it("triggers on pull_request and dispatch, never on push (#965)", () => {
+  it("triggers on pull_request, merge_group and dispatch, never on push (#965)", () => {
     expect(triggers(w)).toEqual(
-      expect.arrayContaining(["pull_request", "workflow_dispatch"]),
+      expect.arrayContaining([
+        "pull_request",
+        "merge_group",
+        "workflow_dispatch",
+      ]),
     );
     // Main moves only through the merge queue, which already ran CI on the
     // same commit; a push run would only retest it and take runners.
@@ -109,8 +113,10 @@ describe("ci.yml", () => {
     expect(cadence).toContain("statusCheckRollup");
     expect(cadence).toContain("mergeQueue(branch: $branch)");
   });
-  it("test: nine shards (server-1..6, rest-1, rest-2, cpu); pull requests run the affected packages, everything else the whole shard (#965)", () => {
+  it("test: six server shards, both dashboard shards, the remaining packages and isolated CPU budgets", () => {
     const job = w.jobs["test-shard"];
+    expect(Object.keys(job.strategy.matrix)).toEqual(["shard"]);
+    expect(JSON.stringify(job)).not.toContain("continue-on-error");
     expect(job.strategy.matrix.shard).toEqual([
       "server-1",
       "server-2",
@@ -118,8 +124,9 @@ describe("ci.yml", () => {
       "server-4",
       "server-5",
       "server-6",
-      "rest-1",
-      "rest-2",
+      "dashboard-1",
+      "dashboard-2",
+      "rest",
       "cpu",
     ]);
     expect(job.strategy["fail-fast"]).toBe(false);
@@ -135,7 +142,7 @@ describe("ci.yml", () => {
     expect(suite.env.TEST_SHARD).toBe("${{ matrix.shard }}");
     expect(suite.if).toContain("steps.ro.outputs.release_only != 'true'");
     const hermes = steps.find((s) => s.id === "hermes");
-    expect(hermes.if).toContain("matrix.shard == 'rest-2'");
+    expect(hermes.if).toContain("matrix.shard == 'rest'");
     expect(hermes.if).toContain("steps.ro.outputs.release_only != 'true'");
     expect(steps.some((s) => s.run === "pnpm test")).toBe(false);
     // test:cpu runs only in its own shard, never after another suite.
@@ -431,6 +438,8 @@ describe("ci.yml", () => {
   });
   it("e2e shards run both Playwright suites locally, in the pinned Playwright image", () => {
     const job = w.jobs["e2e-shard"];
+    expect(Object.keys(job.strategy.matrix).sort()).toEqual(["shard", "suite"]);
+    expect(JSON.stringify(job)).not.toContain("continue-on-error");
     // Eight shards on every event but a pull request, which runs the one-shard
     // smoke (see "pull request smoke" below for the exact expressions).
     const SHARDS = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -456,10 +465,14 @@ describe("ci.yml", () => {
     ].map(at);
     expect(order.every((i) => i > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // Both run on a PR. On separate runners, each partition runs exactly once.
     // A mock failure must not skip the real suite; a failed browser install must.
     expect(steps[order[2] as number].id).toBe("install");
+    expect(steps[order[4] as number].if).toMatch(
+      /^\$\{\{ matrix\.suite != 'real' && steps\.ro\.outputs\.release_only != 'true' && steps\.docs\.outputs\.docs_only != 'true' && steps\.e2e\.outputs\.run != 'false' \}\}$/,
+    );
     expect(steps[order[5] as number].if).toMatch(
-      /^\$\{\{ !cancelled\(\) && steps\.ro\.outputs\.release_only != 'true' && steps\.docs\.outputs\.docs_only != 'true' && steps\.e2e\.outputs\.run != 'false' && steps\.install\.outcome == 'success' \}\}$/,
+      /^\$\{\{ !cancelled\(\) && matrix\.suite != 'mock' && steps\.ro\.outputs\.release_only != 'true' && steps\.docs\.outputs\.docs_only != 'true' && steps\.e2e\.outputs\.run != 'false' && steps\.install\.outcome == 'success' \}\}$/,
     );
     // Pull requests may skip the browser suites, decided inside the job by
     // e2e-affected.sh: every step after it runs unless it said exactly
@@ -498,6 +511,13 @@ describe("ci.yml", () => {
       "apps/dashboard/blob-report",
       "apps/dashboard/test-results",
     ]);
+    // The two suites now upload from different runners with the same index.
+    expect(uploads.map((u) => u.with.name)).toEqual([
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      "blob-report-${{ matrix.suite }}-${{ matrix.shard }}",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      "test-results-${{ matrix.suite }}-${{ matrix.shard }}",
+    ]);
     expect(uploads[1].if).toBe("failure()");
     // Unsharded browser suites spread across shards 1-3 (#3706): ui on 1,
     // landing on 2, spaces on 3.
@@ -506,6 +526,7 @@ describe("ci.yml", () => {
         (s) => s.run === `bash scripts/ci/e2e.sh ${name}`,
       );
       const cond = step.if as string;
+      expect(cond).toContain("matrix.suite == 'real' && matrix.shard == ");
       const picks = [...cond.matchAll(/matrix\.shard == (\S+)/g)].map((m) =>
         Number(m[1]),
       );
@@ -528,7 +549,11 @@ describe("ci.yml", () => {
   // shard; the merge queue and every other event run the whole suite on eight.
   describe("pull request smoke", () => {
     const job = () => w.jobs["e2e-shard"];
-    it("only the pull_request event gets one shard; anything else gets eight", () => {
+    it("only a pull request combines both suites on one runner, otherwise each gets eight shards", () => {
+      expect(job().strategy.matrix.suite).toBe(
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+        "${{ fromJSON(github.event_name == 'pull_request' && '[\"both\"]' || '[\"mock\", \"real\"]') }}",
+      );
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(job().strategy.matrix.shard).toBe(
         "${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8]') }}",

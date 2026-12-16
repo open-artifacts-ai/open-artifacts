@@ -6,6 +6,7 @@ import {
   ASK_TO_MAX,
   accessChangedCloseReason,
   COMMENT_BODY_MAX,
+  COMMENT_DELETED_BODY,
   COMMENT_REACTION_EMOJIS,
   type CommentReactionEmoji,
   DATA_LIMIT_DEFAULTS,
@@ -84,6 +85,7 @@ import {
   addPick,
   askAuthors,
   askCommentMeta,
+  askDeleteError,
   askedByOf,
   askerNoticeDue,
   askMembers,
@@ -99,6 +101,7 @@ import {
   getThread,
   type HeldAgent,
   type HeldScanCursor,
+  hasAskPicks,
   heldContent,
   heldOf,
   heldScan,
@@ -4213,7 +4216,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       const ask = askRow(this.sql, a.threadId, a.commentId);
       // #4333: the server's memory confirmation card is never edited.
       if (ask?.ask.memoryProposal) fail("forbidden", MEMORY_CARD_LOCKED);
-      if (ask && ((ask.ask.history?.length ?? 0) > 0 || ask.ask.answer))
+      if (hasAskPicks(ask?.ask))
         fail(
           "already_answered",
           "This card already has an answer, so it can't be edited. Post a new card, and withdraw this one first if it has no decision yet.",
@@ -4263,8 +4266,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /**
-   * Deletes a comment: its author, or a moderator (the route decides, from
-   * the caller's level). A guest's root with replies keeps a placeholder.
+   * An author removes their own comment, even when they can also moderate.
+   * Return root: true only when cleanup should cover the entire thread.
    */
   async commentsDelete(a: {
     threadId: string;
@@ -4273,13 +4276,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
     moderator: boolean;
     /** The caller's rate key ("u:{id}" or "ip:{key}"): counts against the minute limit only. */
     rate?: string;
+    /** Compatibility with the guest-only placeholder path in older runtimes. */
     guestShare?: boolean;
   }): Promise<{ root: boolean }> {
     const out = await this.wordMutation(() => {
       if (a.rate) this.countComment(a.rate, false);
       const row = this.sql
-        .exec<{ author: string }>(
-          "select author from comments where id = ? and thread_id = ?",
+        .exec<{ author: string; deleted_at: string | null }>(
+          "select author, deleted_at from comments where id = ? and thread_id = ?",
           a.commentId,
           a.threadId,
         )
@@ -4290,6 +4294,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
         a.by !== null && who.kind === a.by.kind && who.ref === a.by.ref;
       if (!mine && !a.moderator)
         fail("forbidden", "Only the author or an editor can delete a comment");
+      if (mine && row.deleted_at)
+        fail("forbidden", "This comment has been deleted");
       const root = rootId(this.sql, a.threadId) === a.commentId;
       if (
         root
@@ -4297,10 +4303,19 @@ export class ArtifactRuntime extends DurableObject<Env> {
           : isAnswerLocked(this.sql, a.commentId, this.now())
       )
         fail("conflict", "This card is currently being confirmed.");
-      if (a.guestShare && root && replyCount(this.sql, a.threadId) > 0) {
+      // #3766: deleteExtras would erase the card and every pick. Check inside
+      // the write transaction, including when the author's role has changed.
+      if (mine) {
+        const error = askDeleteError(
+          askRow(this.sql, a.threadId, a.commentId)?.ask,
+        );
+        if (error) fail(error.code, error.message);
+      }
+      if (mine && root && replyCount(this.sql, a.threadId) > 0) {
         const now = this.iso();
         this.sql.exec(
-          "update comments set body = 'Comment deleted', edited_at = null, deleted_at = ? where id = ?",
+          "update comments set body = ?, edited_at = null, deleted_at = ? where id = ?",
+          COMMENT_DELETED_BODY,
           now,
           a.commentId,
         );

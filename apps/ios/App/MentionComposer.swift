@@ -2,7 +2,7 @@ import OpenArtifactsCore
 import SwiftUI
 import UIKit
 
-private struct ReaderGlyph: View {
+struct ReaderGlyph: View {
   let name: String
   let size: CGFloat
 
@@ -18,7 +18,7 @@ private struct ReaderGlyph: View {
   }
 }
 
-private struct ReaderFace: View {
+struct ReaderFace: View {
   let name: String
   let animal: MentionTarget.Animal?
   var size: CGFloat = 36

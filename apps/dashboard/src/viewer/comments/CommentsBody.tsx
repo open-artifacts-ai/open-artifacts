@@ -1901,9 +1901,14 @@ function CommentRow({
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
   const toggleReaction = useToggleReaction(api.artifactId, api.guest);
-  const guestShare = api.outsider && !api.guest;
-  const del = useDeleteComment(api.artifactId, api.guest, guestShare);
-  const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
+  const del = useDeleteComment(api.artifactId, api.guest);
+  const [requestedMode, setMode] = useState<"view" | "edit" | "delete">("view");
+  // Keep can't undo a submitted deletion. Hide the prompt through the list
+  // refresh, and restore it with the original row if the request fails.
+  const mode =
+    requestedMode === "delete" && (del.isPending || !c.can.delete)
+      ? "view"
+      : requestedMode;
   const [delError, setDelError] = useState<unknown>(null);
   const link = commentLink(api, thread.id, c.id);
   const menu = useCommentMenu(link);
@@ -2031,7 +2036,7 @@ function CommentRow({
           >
             <p className={TXT}>
               {root
-                ? guestShare
+                ? c.author.me
                   ? "Delete this comment?"
                   : "Delete this thread? Its replies go too."
                 : "Delete this reply?"}
@@ -2045,7 +2050,6 @@ function CommentRow({
               <Button
                 size="xs"
                 variant="destructive"
-                disabled={del.isPending}
                 onClick={() => {
                   setDelError(null);
                   del.mutate(

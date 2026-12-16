@@ -693,12 +693,14 @@ export async function listBusMachines(
   return (await busView(env, userId, { versions })).machines;
 }
 
-/** The member's open agents, or [] (with live false) when the hub can't be read. */
+/** The member's open agents and, on request, retained away sessions.
+ * Returns [] with live false when the hub can't be read. */
 export async function listBusAgents(
   env: Env,
   userId: string,
+  opts: { away?: boolean } = {},
 ): Promise<{ agents: BusAgent[]; live: boolean }> {
-  const v = await busView(env, userId);
+  const v = await busView(env, userId, opts);
   return { agents: v.agents, live: v.live };
 }
 

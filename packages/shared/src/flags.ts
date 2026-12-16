@@ -143,6 +143,8 @@ export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 export const MOBILE_APNS_PUSH_FLAG = "mobile.apns_push" as const;
 /** #4650: native iPhone reader comments and isolated text selection. */
 export const MOBILE_NATIVE_COMMENTS_FLAG = "mobile.native_comments" as const;
+/** #4650 M2: iPhone Inbox triage, Library filters and Agents. */
+export const MOBILE_NATIVE_TRIAGE_FLAG = "mobile.native_triage" as const;
 /** Runtime flag key for 2-bar viewer top nav redesign (#4439). */
 export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
 /** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
@@ -204,6 +206,7 @@ export const RUNTIME_FLAGS = [
   REACT_RUNTIME_FLAG,
   MOBILE_APNS_PUSH_FLAG,
   MOBILE_NATIVE_COMMENTS_FLAG,
+  MOBILE_NATIVE_TRIAGE_FLAG,
   VIEWER_TOP_NAV_V2_FLAG,
   APP_COMMAND_PALETTE_FLAG,
   REFERRAL_INVITES_FLAG,
@@ -278,6 +281,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [REACT_RUNTIME_FLAG]: false,
   [MOBILE_APNS_PUSH_FLAG]: false,
   [MOBILE_NATIVE_COMMENTS_FLAG]: false,
+  [MOBILE_NATIVE_TRIAGE_FLAG]: false,
   [VIEWER_TOP_NAV_V2_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
@@ -331,6 +335,7 @@ export const RuntimeFlagsSchema = z.object({
   [REACT_RUNTIME_FLAG]: z.boolean().default(false),
   [MOBILE_APNS_PUSH_FLAG]: z.boolean().default(false),
   [MOBILE_NATIVE_COMMENTS_FLAG]: z.boolean().default(false),
+  [MOBILE_NATIVE_TRIAGE_FLAG]: z.boolean().default(false),
   [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
@@ -520,6 +525,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [REACT_RUNTIME_FLAG]: { tier: "internal" },
   [MOBILE_APNS_PUSH_FLAG]: { tier: "internal" },
   [MOBILE_NATIVE_COMMENTS_FLAG]: { tier: "internal" },
+  [MOBILE_NATIVE_TRIAGE_FLAG]: { tier: "internal" },
   [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },

@@ -110,12 +110,9 @@ jobs:
         if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
       - run: pnpm typecheck
         if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
-  # Nine shards (one runner each, #965): six server worker shards (server-1
-  # also runs the fast node/xt configs), two rest shards (rest-1 runs
-  # @oa/dashboard alone; rest-2 runs the root suite plus every other non-server
-  # workspace package, so newly added packages are automatically covered), and
-  # the server's CPU budgets alone so they never run under another suite's load.
-  # The `test` job below is the required check.
+  # Six server shards, two dashboard shards and one for the root suite and
+  # every other workspace package (including new ones). CPU budgets keep a
+  # runner to themselves. The required `test` job gates on the whole matrix.
   test-shard:
     runs-on: ubuntu-latest
     strategy:
@@ -130,8 +127,9 @@ jobs:
             server-4,
             server-5,
             server-6,
-            rest-1,
-            rest-2,
+            dashboard-1,
+            dashboard-2,
+            rest,
             cpu,
           ]
     steps:
@@ -200,8 +198,8 @@ jobs:
       # This shard's share. Pull requests: only the packages the diff can
       # affect (pnpm --filter ...[base]; complete because every cross-package
       # import is declared, which the root suite checks). The script is the PR
-      # head's copy: it can narrow only this PR's check. The merge queue (and a
-      # dispatch) always runs every shard whole.
+      # head's copy: it can narrow only this PR's check. An unreadable package
+      # list, a merge group or a dispatch always runs every shard in full.
       - id: suite
         name: Tests (this shard; pull requests, affected packages only)
         if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
@@ -210,12 +208,12 @@ jobs:
           TEST_SHARD: ${{ matrix.shard }}
         run: bash scripts/ci/test-affected.sh
       # #1602: the Hermes plugin is Python, standard library only. Run in the
-      # rest-2 shard (which owns packages/bus-*) when bus-ipc or the plugin
+      # rest shard (which owns packages/bus-*) when bus-ipc or the plugin
       # changed; the path filter is decided here, never by a workflow `paths:`
       # filter or a job `if:`, and any error in the diff means run.
       - id: hermes
         name: Did bus-ipc or the Hermes plugin change?
-        if: ${{ matrix.shard == 'rest-2' && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
+        if: ${{ matrix.shard == 'rest' && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' }}
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
@@ -741,18 +739,15 @@ jobs:
       # Every shard reports, so one failure never hides another.
       fail-fast: false
       matrix:
-        # The merge queue, a dispatch and every other event: the whole suite on
-        # eight shards (~8-10 min each; #965, #2708, #3706). Pull requests only
-        # (`github.event_name` exactly "pull_request"): the happy-path smoke,
-        # tests tagged @smoke, on one shard (scripts/ci/e2e.sh decides the same
-        # way from GITHUB_EVENT_NAME). Anything else, or a missing value, is the
-        # whole suite on eight. The required `e2e` check reports either way.
+        # PRs keep both smoke suites on one runner. Otherwise run the same
+        # eight Playwright partitions per suite on independent runners so
+        # the real server never waits for the mock browser tests (#3706).
+        suite: ${{ fromJSON(github.event_name == 'pull_request' && '["both"]' || '["mock", "real"]') }}
         shard: ${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8]') }}
     env:
       PLAYWRIGHT_IMAGE_VERSION: &playwright-version 1.64.1
       E2E_SHARD: ${{ matrix.shard }}/${{ github.event_name == 'pull_request' && 1 || 8 }}
-    # In the merge queue, shards run Playwright (~6-8 min) plus one unsharded
-    # browser suite on shards 1-3 (~2-3.5 min). Allow room for setup and retries.
+    # Allow room for setup, retries and the extra suites on real shards 1-3.
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -839,34 +834,33 @@ jobs:
       - run: bash scripts/ci/e2e.sh hosts
         if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' }}
       - name: Mock suite
-        if: ${{ steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' }}
+        if: ${{ matrix.suite != 'real' && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' }}
         run: bash scripts/ci/e2e.sh mock
       # Runs even when the mock suite failed (not when the browsers didn't install).
       - name: Real-server suite (local wrangler dev)
-        if: ${{ !cancelled() && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite != 'mock' && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
         run: bash scripts/ci/e2e.sh real
-      # Unsharded browser suites spread across shards 1-3 so no single shard
-      # carries more than one extra suite (#3706).
+      # Each unsharded suite runs once, on a shorter real-server job.
       - name: Real-server suite with spaces on (local wrangler dev)
-        if: ${{ !cancelled() && matrix.shard == 3 && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'real' && matrix.shard == 3 && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
         run: bash scripts/ci/e2e.sh spaces
       - name: UI real-browser checks (axe contrast, focus)
-        if: ${{ !cancelled() && matrix.shard == 1 && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'real' && matrix.shard == 1 && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
         run: bash scripts/ci/e2e.sh ui
       - name: Landing real-browser checks (no horizontal overflow)
-        if: ${{ !cancelled() && matrix.shard == 2 && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'real' && matrix.shard == 2 && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
         run: bash scripts/ci/e2e.sh landing
       - if: ${{ !cancelled() && steps.ro.outputs.release_only != 'true' && steps.docs.outputs.docs_only != 'true' && steps.e2e.outputs.run != 'false' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: blob-report-${{ matrix.shard }}
+          name: blob-report-${{ matrix.suite }}-${{ matrix.shard }}
           path: apps/dashboard/blob-report
           if-no-files-found: ignore
           retention-days: 3
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: test-results-${{ matrix.shard }}
+          name: test-results-${{ matrix.suite }}-${{ matrix.shard }}
           path: apps/dashboard/test-results
           if-no-files-found: ignore
           retention-days: 14

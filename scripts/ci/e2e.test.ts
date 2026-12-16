@@ -82,6 +82,8 @@ describe("e2e.sh", () => {
     const real = run("real");
     expect(real.code).toBe(0);
     expect(real.sb.log()).toEqual([
+      "pnpm --filter @oa/shared build",
+      "PW_DIR=",
       "pnpm --filter @oa/dashboard exec playwright test -c playwright.real.config.ts",
       "PW_DIR=playwright-report/real",
     ]);
@@ -100,15 +102,11 @@ describe("e2e.sh", () => {
       });
       expect(r.code).toBe(0);
       const config = suite === "real" ? " -c playwright.real.config.ts" : "";
-      const build =
-        suite === "mock"
-          ? [
-              "pnpm --filter @oa/shared --filter @oa/runtime build",
-              `BLOB= PW_DIR=`,
-            ]
-          : [];
       expect(sb.log()).toEqual([
-        ...build,
+        suite === "mock"
+          ? "pnpm --filter @oa/shared --filter @oa/runtime build"
+          : "pnpm --filter @oa/shared build",
+        "BLOB= PW_DIR=",
         `pnpm --filter @oa/dashboard exec playwright test${config} --shard=3/4 --reporter=list,blob`,
         `BLOB=${join(sb.dir, "blobs", suite, "shard-3.zip")} PW_DIR=`,
       ]);
