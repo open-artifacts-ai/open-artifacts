@@ -632,7 +632,9 @@ export async function serveAppHost(
     }
     if (path !== "/healthz" && !isOAuthCopyRequest(env, path))
       await syncStoreMarkers(env);
-    const store: OAuthEnv = oauthEnv(env);
+    const store: OAuthEnv = oauthEnv(env, {
+      tokenEndpoint: isTokenRequest(req),
+    });
     if (
       path === OAUTH.token ||
       path === OAUTH.register ||

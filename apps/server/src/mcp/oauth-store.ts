@@ -1,3 +1,4 @@
+import { type Grant, OAuthError } from "@cloudflare/workers-oauth-provider";
 import { retryingKv } from "../db/retry.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
@@ -16,6 +17,8 @@ import { logError, logWarn } from "../log.js";
 //   miss; list merges both by key (D1 wins), so a grant held only in KV is
 //   still listed and revoked.
 // - d1: the install's own D1 table oauth_kv only; OAUTH_KV may be unbound.
+// In all three modes the token endpoint uses D1 to arbitrate concurrent
+// rotations. See TokenEndpointStore. Ordinary MCP calls pay no extra reads.
 //
 // D1 has no read replicas here (no Sessions API), so a write is visible to
 // the next read from anywhere: #769 (a refresh right after the exchange read
@@ -38,9 +41,9 @@ import { logError, logWarn } from "../log.js";
 // (a fresh install provisioned straight into d1) there is nothing to copy,
 // so d1 serves.
 //
-// Rollback: dual -> kv loses nothing (KV took every write). KV stays
-// authoritative in kv mode, and D1 never contradicts it: every kv put drops
-// D1's row and every kv delete tombstones the row D1 holds, so a later dual
+// Rollback: dual -> kv keeps the same D1 rotation records and KV received
+// the provider writes. Each kv put drops D1's live copy and each kv delete
+// tombstones the row D1 holds, so a later dual
 // run (or a dual isolate overlapping a kv one, in either direction) can't
 // serve a stale row or revive a revoked grant; a put never overwrites a
 // tombstone (PUT). Leaving d1 is refused
@@ -134,7 +137,10 @@ export function checkedStoreMode(
  * (checkMarkers). Throws OAuthStoreConfigError when the mode is invalid, or
  * is kv or dual with no OAUTH_KV binding.
  */
-export function oauthEnv(env: Env): OAuthEnv {
+export function oauthEnv(
+  env: Env,
+  opts: { tokenEndpoint?: boolean } = {},
+): OAuthEnv {
   if (env.OAUTH_KV instanceof StoreBase) return env as OAuthEnv;
   // KV gets retry on a storage failure (db/retry.ts); put, delete and list
   // get one try. One wrapper per binding, so this is a no-op when the entry
@@ -150,7 +156,10 @@ export function oauthEnv(env: Env): OAuthEnv {
   // d1 never reads KV, but the marker check past the provider asks whether
   // it is bound (rawKv): record the binding when there is one.
   if (mode === "d1" && kv) bindings.set(store, kv as KVNamespace);
-  return { ...env, OAUTH_KV: store as unknown as KVNamespace };
+  const providerStore = opts.tokenEndpoint
+    ? new TokenEndpointStore(env.DB, store)
+    : store;
+  return { ...env, OAUTH_KV: providerStore as unknown as KVNamespace };
 }
 
 /**
@@ -371,6 +380,143 @@ const bindings = new WeakMap<StoreBase, KVNamespace>();
 const rawKv = (kv: unknown): KVNamespace | undefined =>
   kv instanceof StoreBase ? bindings.get(kv) : (kv as KVNamespace | undefined);
 
+// ------------------------------------------------------------ refresh (#3904)
+
+// KV cannot compare and swap. Keep just the provider's rotation fields in
+// one expiring D1 row per grant, including across kv -> dual -> d1 transitions.
+// A row can neither create a grant nor bring back a revoked or expired one.
+const READ_ROTATION = `select
+  (select value from oauth_kv where key = ?1) as value
+  where not exists (select 1 from oauth_kv where key in (?1, ?2) and expires_at <= ?3)`;
+const ADVANCE_ROTATION = `insert into oauth_kv (key, value, expires_at)
+  select ?1, ?2, ?3 where (?3 is null or ?3 > ?4) and not exists (
+    select 1 from oauth_kv where key = ?5 and expires_at <= ?4
+  )
+  on conflict(key) do update set value = excluded.value
+  where json_extract(oauth_kv.value, '$.refreshTokenId') = ?6
+    and (oauth_kv.expires_at is null or oauth_kv.expires_at > ?4)`;
+
+function rotationFields(grant: Grant) {
+  return {
+    refreshTokenId: grant.refreshTokenId,
+    refreshTokenWrappedKey: grant.refreshTokenWrappedKey,
+    previousRefreshTokenId: grant.previousRefreshTokenId,
+    previousRefreshTokenWrappedKey: grant.previousRefreshTokenWrappedKey,
+  };
+}
+
+/** Issuance and RFC 7009 revocation must see the same current/previous pair. */
+class TokenEndpointStore extends StoreBase {
+  // A token request reads one grant, then writes it before its access token.
+  private currentId?: string;
+  private issuing?: { key: string; id: string };
+
+  constructor(
+    private readonly db: D1Database,
+    private readonly store: D1KvStore | DualKvStore | KvModeStore,
+  ) {
+    super();
+    const kv = rawKv(store);
+    if (kv) bindings.set(this, kv);
+  }
+
+  /** null for a tombstone or expiry, {} until the first rotation. Never cached. */
+  private async rotation(key: string): Promise<Partial<Grant> | null> {
+    const row = await stmt(this.db, READ_ROTATION)
+      .bind(`rotation:${key}`, key, nowS())
+      .first<{ value: string | null }>()
+      .catch((e: unknown) => {
+        throw mapStoreError(e);
+      });
+    if (!row) return null;
+    return row.value ? rotationFields(JSON.parse(row.value)) : {};
+  }
+
+  async get(key: string, opt?: GetOpt) {
+    const value = await this.store.get(key, opt);
+    if (
+      !key.startsWith("grant:") ||
+      typeOf(opt) !== "json" ||
+      !(value as Grant | null)?.refreshTokenId
+    )
+      return value;
+    const rotation = await this.rotation(key);
+    if (!rotation) return null;
+    const grant = { ...(value as Grant), ...rotation };
+    this.currentId = grant.refreshTokenId;
+    return grant;
+  }
+
+  async put(key: string, value: string, opt?: PutOpt) {
+    if (!key.startsWith("grant:")) {
+      await this.store.put(key, value, opt);
+      if (this.issuing && key.startsWith("token:"))
+        await this.checkIssued(this.issuing, key);
+      return;
+    }
+    const grant = JSON.parse(value) as Grant;
+    const { refreshTokenId, previousRefreshTokenId, expiresAt } = grant;
+    // Code exchange still goes straight to the provider's configured store.
+    if (!refreshTokenId || !previousRefreshTokenId)
+      return this.store.put(key, value, opt);
+    this.issuing = { key, id: refreshTokenId };
+    // The provider also accepts the previous token. It can only reproduce a
+    // committed successor, never nominate a new one (including after a key
+    // change or when the old provider had rotated to a random successor).
+    if (previousRefreshTokenId !== this.currentId)
+      return this.checkIssued(this.issuing);
+    const commit = await stmt(this.db, ADVANCE_ROTATION)
+      .bind(
+        `rotation:${key}`,
+        JSON.stringify(rotationFields(grant)),
+        expiresAt ?? null,
+        nowS(),
+        key,
+        previousRefreshTokenId,
+      )
+      .run()
+      .catch((e: unknown) => {
+        throw mapStoreError(e);
+      });
+    // Mirror only once. The D1 record still wins if the mirror is late
+    // or lost. A retry of the same parent returns its existing successor.
+    if (commit.meta.changes) await this.store.put(key, value, opt);
+    await this.checkIssued(this.issuing, commit.meta.changes ? key : undefined);
+  }
+
+  /** Revocation or another rotation can land during either storage write. */
+  private async checkIssued(
+    grant: { key: string; id: string },
+    written?: string,
+  ) {
+    const winner = await this.rotation(grant.key);
+    if (winner?.refreshTokenId === grant.id) return;
+    // Undo a write that landed after revokeGrant's list/delete, or drop
+    // this request's unissued access token. Never delete a newer grant.
+    if (written && (!winner || written !== grant.key))
+      await this.store.delete(written);
+    if (!winner)
+      throw new OAuthError("invalid_grant", {
+        description: "Invalid refresh token",
+      });
+    // This authenticated request cannot reproduce the current successor.
+    // Do not tell a client to clear the shared credential.
+    throw new OAuthError("temporarily_unavailable", {
+      description: "Concurrent refresh. Retry with the latest credential.",
+      statusCode: 503,
+      headers: { "retry-after": "1" },
+    });
+  }
+
+  delete(key: string) {
+    return this.store.delete(key);
+  }
+
+  list(opt?: KVNamespaceListOptions) {
+    return this.store.list(opt);
+  }
+}
+
 // ---------------------------------------------------------------- d1
 
 /**
@@ -414,9 +560,9 @@ const RANGE_ALL =
 /** Rows for a JSON array of keys. */
 const BY_KEYS =
   "select key, value, expires_at, metadata from oauth_kv where key in (select value from json_each(?))";
-/** kv mode's put: D1 holds no row for a key KV just wrote (nor a tombstone). */
+/** A late kv mirror must leave a revoked grant's tombstone in place. */
 const DELETE_KEYS =
-  "delete from oauth_kv where key in (select value from json_each(?))";
+  "delete from oauth_kv where key in (select value from json_each(?)) and (expires_at is null or expires_at >= 0 or key not glob 'grant:*')";
 /** Every mode: a tombstone for every deleted key. */
 const TOMBSTONE_KEYS =
   "insert into oauth_kv (key, value, expires_at, metadata) select value, '', ?, null from json_each(?) where true on conflict(key) do update set value = '', expires_at = excluded.expires_at, metadata = null";

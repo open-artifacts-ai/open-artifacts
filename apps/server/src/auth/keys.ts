@@ -36,6 +36,8 @@ const KEY_OWNERS = {
   "oa:github-manifest": "session",
   // #2879: the anonymous per-member id sent to PostHog (analytics.ts).
   "oa:analytics-member": "session",
+  // #3904: one unpredictable successor per presented OAuth refresh token.
+  "oa:oauth-refresh": "session",
   // From CONTENT_SIGNING_KEY instead (contentKey below), so a content token
   // and an upload signature can never verify as each other.
   "oa:content-url": "content",

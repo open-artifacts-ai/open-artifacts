@@ -11,11 +11,13 @@ import {
   MEMORY_MCP_PATH,
   normalizeHost,
 } from "@oa/shared";
+import { deriveKey } from "../auth/keys.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { installCache } from "../install-cache.js";
 import { logWarn } from "../log.js";
+import { hmacSign } from "../util/crypto.js";
 import { oauthEnv } from "./oauth-store.js";
 import { issuerOrigin, mcpResource } from "./server.js";
 
@@ -95,6 +97,17 @@ export function authServerOptions(
     // Each refresh costs 2 KV writes (Free plan: 1000/day): long-lived access
     // tokens keep agents from refreshing hourly.
     accessTokenTTL: ACCESS_TOKEN_TTL_S,
+    // #3904: pinned provider patch. R0 must always produce the same R1,
+    // including across isolates and retries after a lost response. Keep
+    // the provider's 32 base64url characters (192 bits). The input includes
+    // the actual secret, so a stored token id cannot derive a successor.
+    refreshTokenSuccessor: async (env, token) => {
+      const key = await deriveKey(env, "oa:oauth-refresh");
+      return (await hmacSign(key, `${issuerOrigin(env)}\n${token}`)).slice(
+        0,
+        32,
+      );
+    },
     // The provider calls this only once the client and its code or refresh
     // token are verified, and before it writes KV, so `tok:<client_id>` is
     // charged to the authenticated client: a forged client_id cannot drain it.
