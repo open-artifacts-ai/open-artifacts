@@ -57,13 +57,12 @@ export type InboxSearchUpdateRow = {
   agentName: string | null;
   createdAt: number;
   readAt: number | null;
+  doneAt: number | null;
 };
 
 type UserCaller = Extract<RequestCaller, { kind: "user" }>;
 type ReadOpts = {
   excludeMemory?: boolean;
-  /** Unread rows only (the Updates tab's default view, #4550). */
-  unreadOnly?: boolean;
 };
 
 /**
@@ -74,7 +73,7 @@ type ReadOpts = {
 export async function readInboxUpdateRows(
   env: Env,
   who: UserCaller,
-  opts?: ReadOpts,
+  opts?: ReadOpts & { done?: boolean; read?: boolean },
 ): Promise<InboxSearchUpdateRow[]> {
   requestCallerOf(who);
   const rows = await pageDb(env)
@@ -90,6 +89,7 @@ export async function readInboxUpdateRows(
       agentName: inboxItems.agentName,
       createdAt: inboxItems.createdAt,
       readAt: inboxItems.readAt,
+      doneAt: inboxItems.doneAt,
     })
     .from(inboxItems)
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
@@ -106,7 +106,14 @@ export async function readInboxUpdateRows(
         opts?.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
         or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
-        opts?.unreadOnly ? isNull(inboxItems.readAt) : undefined,
+        // Partition before the cap so newer read or archived rows can't
+        // crowd an older unread update out of the Unread filter (#4550).
+        opts?.done ? isNotNull(inboxItems.doneAt) : isNull(inboxItems.doneAt),
+        opts?.read === undefined
+          ? undefined
+          : opts.read
+            ? isNotNull(inboxItems.readAt)
+            : isNull(inboxItems.readAt),
         isNull(artifacts.deletedAt),
         inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
       ),
@@ -735,7 +742,11 @@ export async function readInboxBulkTargetsByArtifact(
   const canReadComments =
     visiblePage.canReadComments === 1 && visiblePage.comments === 1;
 
-  if (opts.action === "read" || opts.action === "done") {
+  if (
+    opts.action === "read" ||
+    opts.action === "done" ||
+    opts.action === "unread"
+  ) {
     const rows = await db
       .select({
         id: inboxItems.id,
@@ -750,7 +761,7 @@ export async function readInboxBulkTargetsByArtifact(
         and(
           eq(inboxItems.userId, who.user.id),
           eq(inboxItems.artifactId, artifactId),
-          isNull(inboxItems.readAt),
+          eligibleUpdate(opts.action),
           canReadComments
             ? inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])
             : eq(inboxItems.kind, "share"),
@@ -913,6 +924,70 @@ export async function readInboxBulkTargetsByArtifact(
   return { readable: true, items };
 }
 
+type UpdateAction = "read" | "done" | "unread";
+
+// Use the same state guard before the artifact limit and at write time.
+function eligibleUpdate(action: UpdateAction) {
+  return and(
+    or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
+    action === "unread"
+      ? isNotNull(inboxItems.doneAt)
+      : isNull(inboxItems.doneAt),
+    action === "read" ? isNull(inboxItems.readAt) : undefined,
+  );
+}
+
+/** Only caller-owned, ACL-resolved updates. Test state at write time too:
+ * a concurrent open must not overwrite the original read time or reopen Done.
+ * RETURNING identifies the exact subset to keep after an optimistic edit. */
+export async function setInboxUpdateState(
+  env: Env,
+  who: UserCaller,
+  targets: readonly InboxBulkTarget[],
+  action: UpdateAction,
+  now: number,
+): Promise<string[]> {
+  requestCallerOf(who);
+  const ids = targets.filter((t) => t.kind === "inbox_item").map((t) => t.id);
+  if (!ids.length) return [];
+  const db = pageDb(env);
+  const userId = who.user.id;
+  const change = db
+    .update(inboxItems)
+    .set(
+      action === "done"
+        ? { doneAt: now, readAt: sql`coalesce(${inboxItems.readAt}, ${now})` }
+        : action === "unread"
+          ? { doneAt: null, readAt: null }
+          : { readAt: now },
+    )
+    .where(
+      and(
+        eq(inboxItems.userId, userId),
+        inArray(inboxItems.id, ids),
+        eligibleUpdate(action),
+      ),
+    )
+    .returning({ id: inboxItems.id });
+  if (action !== "done") return (await change).map((row) => row.id);
+
+  // Clear legacy mention snoozes even on an already-read row. Commit both
+  // writes together so a failed cleanup cannot leave a half-archived batch.
+  const keys = ids.flatMap((id) => [id, `mention:${id}`]);
+  const [changed] = await db.batch([
+    change,
+    db
+      .delete(inboxLater)
+      .where(
+        and(
+          eq(inboxLater.userId, userId),
+          sql`${inboxLater.itemId} in (select value from json_each(${JSON.stringify(keys)}))`,
+        ),
+      ),
+  ]);
+  return changed.map((row) => row.id);
+}
+
 /** One atomic D1 batch (at most INBOX_BULK_MAX_ITEMS), one wake-up alarm. */
 export async function recordInboxLaterKeys(
   env: Env,
@@ -1024,6 +1099,7 @@ export async function readInboxUnreadUpdatesPage(
       agentName: inboxItems.agentName,
       createdAt: inboxItems.createdAt,
       readAt: inboxItems.readAt,
+      doneAt: inboxItems.doneAt,
     })
     .from(inboxItems)
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
@@ -1040,6 +1116,7 @@ export async function readInboxUnreadUpdatesPage(
         opts?.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
         or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
+        isNull(inboxItems.doneAt),
         isNull(inboxItems.readAt),
         isNull(artifacts.deletedAt),
         inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
@@ -1088,6 +1165,7 @@ export async function readAgentInboxItems(
       agentName: inboxItems.agentName,
       createdAt: inboxItems.createdAt,
       readAt: inboxItems.readAt,
+      doneAt: inboxItems.doneAt,
     })
     .from(inboxItems)
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
@@ -1101,6 +1179,7 @@ export async function readAgentInboxItems(
         listFilterSql(who, "all"),
         opts.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
+        isNull(inboxItems.doneAt),
         isNull(inboxItems.readAt),
         isNull(artifacts.deletedAt),
         or(
@@ -1178,6 +1257,7 @@ export async function markArtifactInboxUpdatesRead(
     eq(inboxItems.userId, who.user.id),
     eq(inboxItems.artifactId, target.artifactId),
     or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
+    isNull(inboxItems.doneAt),
     isNull(inboxItems.readAt),
     threads === null
       ? eq(inboxItems.kind, "share")

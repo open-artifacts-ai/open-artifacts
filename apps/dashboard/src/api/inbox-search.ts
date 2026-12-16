@@ -98,13 +98,21 @@ export function useInboxSearch(params: InboxSearchParams, enabled: boolean) {
       api.get(buildInboxSearchUrl(params), InboxSearchResponseSchema, signal),
     select,
     enabled,
-    // Preserve page transitions, but never show Snoozed results under All or vice versa.
-    placeholderData: (previous) =>
-      previous?.scope === params.scope &&
-      previous.parsed.filters.is.includes("snoozed") ===
-        parseInboxQuery(params.q).filters.is.includes("snoozed")
-        ? previous
-        : undefined,
+    // Keep pagination smooth without flashing active rows under Done or
+    // showing already-read rows while switching to the Unread filter.
+    placeholderData: (previous) => {
+      if (previous?.scope !== params.scope) return undefined;
+      const next = parseInboxQuery(params.q).filters.is;
+      const prior = previous.parsed.filters.is;
+      if (
+        prior.includes("snoozed") !== next.includes("snoozed") ||
+        prior.includes("done") !== next.includes("done") ||
+        (params.scope === "updates" &&
+          prior.includes("unread") !== next.includes("unread"))
+      )
+        return undefined;
+      return previous;
+    },
     staleTime: 10_000,
     retry: (count, err) =>
       !(err instanceof ApiClientError && err.status < 500) && count < 1,
@@ -263,8 +271,7 @@ export function useDeleteInboxFilter() {
 
 /**
  * Bulk triage inbox items (`POST /api/v1/me/inbox/bulk`):
- * `done`, `read`, `snooze`, or `mute_source` on up to 50 items.
- * Invalidates search lists, preset counts, facets, legacy inbox, and `/me` badge counts.
+ * Reconciles up to 50 items across search, groups, the bell and badge counts.
  */
 export function useInboxBulkTriage() {
   const qc = useQueryClient();

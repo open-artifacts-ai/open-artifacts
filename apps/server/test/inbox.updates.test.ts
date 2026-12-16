@@ -1,5 +1,14 @@
 import { env } from "cloudflare:workers";
-import { type Inbox, type Me, type Member, newId, R } from "@oa/shared";
+import {
+  type Inbox,
+  type InboxBulkBody,
+  InboxBulkResponseSchema,
+  InboxSearchResponseSchema,
+  type Me,
+  type Member,
+  newId,
+  R,
+} from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
@@ -1197,6 +1206,119 @@ describe("inbox items follow their comment, and the read routes are for a person
       .bind(a.id)
       .first<{ n: number }>();
     expect(n?.n).toBe(60);
+  });
+});
+
+describe.each([undefined, "1"])("#4789 Updates (HOSTED=%s)", (HOSTED) => {
+  it("keeps receipts in Updates, archives read and unread rows, and restores from is:done", async () => {
+    const u = await mk(HOSTED ? "hosted-read" : "self-read");
+    const artifactId = await mkArtifact([u]);
+    const mode = { ...E, HOSTED };
+    const call = async (path: string, body?: unknown, cookie = u.cookie) => {
+      const r = await api(
+        app,
+        path,
+        cookie,
+        body ? { method: "POST", body } : {},
+        mode,
+      );
+      expect(r.status).toBe(200);
+      return r.json();
+    };
+    const search = async (q = "") =>
+      InboxSearchResponseSchema.parse(
+        await call(`${R.inboxSearch}?scope=updates&q=${encodeURIComponent(q)}`),
+      ).items;
+    const bulk = async (body: InboxBulkBody, cookie?: string) =>
+      InboxBulkResponseSchema.parse(await call(R.inboxBulk, body, cookie));
+    const counts = async () => ((await call(R.me)) as Me).inbox;
+    const now = Date.now();
+    await writeInboxItems(
+      E,
+      (["reply", "share", "mention", "comment"] as const).map((kind, i) => ({
+        userId: u.userId,
+        kind,
+        key: `${kind}:${artifactId}`,
+        artifactId,
+        actor: { kind: "user", ref: owner.userId },
+        threadId: kind === "share" ? undefined : kind,
+        excerpt: kind,
+        at: now - i,
+      })),
+    );
+    const rows = await search();
+    const ids = rows.map((r) => r.id);
+    expect(rows.map((r) => r.kind)).toEqual([
+      "reply",
+      "share",
+      "mention",
+      "comment",
+    ]);
+    expect(await counts()).toMatchObject({ needsYou: 0, unreadUpdates: 4 });
+    expect(
+      await call(R.meInboxRead, { artifactId, threadId: "reply" }),
+    ).toEqual({ read: 1 });
+    expect(await call(R.meInboxRead, { artifactId })).toEqual({ read: 1 });
+    const mention = rows.find((r) => r.kind === "mention")?.id;
+    if (!mention) throw new Error("Missing mention");
+    const read = await bulk({ action: "read", itemIds: [mention] });
+    const active = await search();
+    expect(active.map((r) => r.id)).toEqual(ids);
+    expect(active.every((r) => r.doneAt === null)).toBe(true);
+    expect(active.find((r) => r.id === mention)?.readAt).toBe(read.updatedAt);
+    expect((await search("is:read")).map((r) => r.id)).toEqual(ids.slice(0, 3));
+    expect((await search("is:unread")).map((r) => r.id)).toEqual(ids.slice(3));
+    expect(await search("is:done")).toEqual([]);
+    expect(await counts()).toMatchObject({ needsYou: 0, unreadUpdates: 1 });
+
+    await E.DB.prepare(
+      "INSERT INTO inbox_later (user_id,item_id,until,created_at) VALUES (?,?,?,?)",
+    )
+      .bind(u.userId, `mention:${mention}`, now + 60000, now)
+      .run();
+    const done = await bulk({ action: "done", artifactId });
+    expect(done).toMatchObject({ updated: 4, skipped: 0 });
+    expect(
+      await E.DB.prepare("SELECT 1 FROM inbox_later WHERE user_id = ?")
+        .bind(u.userId)
+        .first(),
+    ).toBeNull();
+    expect(await search()).toEqual([]);
+    expect(await search("is:done is:unread")).toEqual([]);
+    expect(((await call(R.meInbox)) as Inbox).updates).toEqual([]);
+    expect(await counts()).toMatchObject({ needsYou: 0, unreadUpdates: 0 });
+    expect(await bulk({ action: "done", itemIds: ids })).toMatchObject({
+      updated: 0,
+      skipped: 4,
+    });
+    expect(
+      await call(R.meInboxRead, { artifactId, threadId: "reply" }),
+    ).toEqual({ read: 0 });
+    const archived = await search("is:done is:read");
+    expect(archived.map((r) => [r.id, r.readAt, r.doneAt])).toEqual(
+      active.map((r) => [r.id, r.readAt ?? done.updatedAt, done.updatedAt]),
+    );
+
+    expect(
+      await bulk({ action: "unread", itemIds: ids }, other.cookie),
+    ).toMatchObject({ updated: 0, skipped: 4 });
+    expect(
+      await bulk({ action: "unread", itemIds: [mention, mention, "unknown"] }),
+    ).toMatchObject({
+      updated: 1,
+      skipped: 2,
+      updatedIds: [mention],
+    });
+    expect(await search("-is:done")).toMatchObject([
+      { id: mention, doneAt: null, readAt: null },
+    ]);
+    expect((await search("is:done")).map((r) => r.id)).toEqual(
+      ids.filter((id) => id !== mention),
+    );
+    expect(await counts()).toMatchObject({ needsYou: 0, unreadUpdates: 1 });
+    expect(
+      ((await call(`${R.meInbox}?unread=1`)) as Inbox).updates.map((r) => r.id),
+    ).toEqual([mention]);
   });
 });
 

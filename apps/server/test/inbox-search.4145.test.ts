@@ -576,7 +576,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
 
     // is:read / is:done vs is:unread in scope=updates
     const rRead = await searchApi(alice.cookie, {
-      q: "is:read is:done",
+      q: "is:read -is:done",
       scope: "updates",
     });
     const readBody = InboxSearchResponseSchema.parse(await rRead.json());
