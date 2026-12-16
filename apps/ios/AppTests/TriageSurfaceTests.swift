@@ -38,6 +38,22 @@ final class TriageSurfaceTests: XCTestCase {
     return Session(routes: routes, client: client, env: env, native: native, inbox: try XCTUnwrap(native.inbox))
   }
 
+  func testCompactControlsAndReadingSize() {
+    let chip = CGRect(x: 4, y: 10, width: 90, height: 32)
+    let xmark = CGRect(x: 0, y: 0, width: 12, height: 12)
+    let large = CGRect(x: 0, y: 0, width: 180, height: 60)
+    XCTAssertEqual(OAHitArea().path(in: chip).boundingRect, CGRect(x: 4, y: 4, width: 90, height: 44))
+    XCTAssertEqual(OAHitArea().path(in: xmark).boundingRect, CGRect(x: -16, y: -16, width: 44, height: 44))
+    XCTAssertEqual(OAHitArea().path(in: large).boundingRect, large)
+    XCTAssertEqual(OAHitArea(minimum: 0).path(in: chip).boundingRect, chip)
+
+    func height(at size: DynamicTypeSize) -> CGFloat {
+      let text = Text("Checking the Q4 renewal chart").triageText(14, lineHeight: 1.35).dynamicTypeSize(size)
+      return UIHostingController(rootView: text).sizeThatFits(in: CGSize(width: 220, height: 2000)).height
+    }
+    XCTAssertGreaterThan(height(at: .accessibility3), height(at: .large))
+  }
+
   func testInboxAndSheets() async throws {
     let session = try await session(.inbox)
     let model = session.inbox

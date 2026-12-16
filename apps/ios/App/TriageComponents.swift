@@ -1,6 +1,40 @@
 import OpenArtifactsCore
 import SwiftUI
 
+/// Keep the design’s line boxes at standard text size and let rows grow
+/// with the user's preferred reading size.
+private struct TriageText: ViewModifier {
+  let size: CGFloat
+  let weight: Int
+  let lineHeight: CGFloat
+  let tracking: CGFloat
+  @ScaledMetric(relativeTo: .body) var bodySize: CGFloat = 17
+
+  func body(content: Content) -> some View {
+    content.oaText(size * bodySize / 17, weight, lineHeight: lineHeight, tracking: tracking)
+  }
+}
+
+extension View {
+  func triageText(_ size: CGFloat, _ weight: Int = 400, lineHeight: CGFloat = OA.lineHeight,
+                  tracking: CGFloat = 0) -> some View {
+    modifier(TriageText(size: size, weight: weight, lineHeight: lineHeight, tracking: tracking))
+  }
+
+  func announceChanges(_ message: String?) -> some View {
+    onChange(of: message) { _, value in
+      if let value { UIAccessibility.post(notification: .announcement, argument: value) }
+    }
+  }
+}
+
+extension LoadState {
+  var triageFailure: String? {
+    if case .failed(let reason) = self { return reason }
+    return nil
+  }
+}
+
 /// The compact v4 Studio header. Folder pushes substitute a back link for
 /// the workspace capsule, keeping the title on its own line.
 struct TriageHeader<Trailing: View, Bottom: View>: View {
@@ -19,11 +53,11 @@ struct TriageHeader<Trailing: View, Bottom: View>: View {
             HStack(spacing: 8) {
               Image(systemName: "chevron.left").font(.oa(12))
               Text(backTitle).font(.oa(15, .semibold)).lineLimit(1)
-            }.foregroundStyle(OA.accentFg).frame(height: 44)
+            }.foregroundStyle(OA.accentFg).frame(height: 44).contentShape(OAHitArea())
           }
           .buttonStyle(.plain)
         } else {
-          WorkspaceCapsule(label: env.workspaceLabel, action: env.showWorkspaces)
+          WorkspaceCapsule(label: env.workspaceLabel, action: env.showWorkspaces, minimumHitSize: 44)
         }
         Spacer(minLength: 0)
         trailing
@@ -40,7 +74,7 @@ struct TriageHeader<Trailing: View, Bottom: View>: View {
 struct TriageCaption: View {
   let text: String
   var body: some View {
-    Text(text).oaText(12, 560, tracking: 0.18)
+    Text(text).triageText(12, 560, tracking: 0.18)
       .foregroundStyle(OA.muted).accessibilityAddTraits(.isHeader)
   }
 }
@@ -53,11 +87,12 @@ struct FilterChip: View {
 
   var body: some View {
     Button(action: action) {
-      Text(title).font(.oa(13, .semibold)).lineLimit(1)
+      Text(title).font(.footnote.weight(.semibold)).lineLimit(wrapped ? nil : 1)
         .foregroundStyle(selected ? OA.accentFg : OA.text)
-        .padding(.horizontal, 12).frame(height: wrapped ? 36 : 32)
+        .padding(.horizontal, 12).frame(minWidth: 44, minHeight: wrapped ? 36 : 32)
         .background(selected ? OA.accentSoft : OA.fill, in: Capsule())
         .overlay { if selected { Capsule().strokeBorder(OA.accentFg, lineWidth: 1) } }
+        .contentShape(OAHitArea())
     }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
   }
 }
@@ -74,8 +109,9 @@ struct FilterStrip<Choice: Hashable & RawRepresentable>: View where Choice.RawVa
           ForEach(choices, id: \.self) { choice in
             FilterChip(title: choice.rawValue, selected: selected == choice) { choose(choice) }.id(choice)
           }
-        }.padding(.vertical, 2)
+        }.padding(.vertical, 6)
       }
+      .padding(.vertical, -4)
       .onChange(of: selected, initial: true) { _, value in reader.scrollTo(value) }
     }
   }
@@ -90,9 +126,10 @@ struct TriageSheetTitle: View {
     HStack {
       Text(title).oaText(17, 700, tracking: -0.3).foregroundStyle(OA.text).accessibilityAddTraits(.isHeader)
       Spacer()
-      Button(button, action: close)
-        .font(.oa(15, .semibold)).foregroundStyle(OA.accentFg).buttonStyle(.plain)
-        .frame(minHeight: 36)
+      Button(action: close) {
+        Text(button).font(.subheadline.weight(.semibold)).foregroundStyle(OA.accentFg)
+          .frame(minHeight: 36).contentShape(OAHitArea())
+      }.buttonStyle(.plain)
     }
   }
 }
@@ -109,9 +146,9 @@ struct TriageSheetLine: View {
     Button(action: action) {
       HStack(spacing: 12) {
         Image(systemName: icon).foregroundStyle(OA.accentFg).frame(width: 19)
-        Text(title).oaText(15).foregroundStyle(OA.text).multilineTextAlignment(.leading)
+        Text(title).triageText(15).foregroundStyle(OA.text).multilineTextAlignment(.leading)
         Spacer(minLength: 0)
-        if let detail { Text(detail).oaText(13).foregroundStyle(OA.muted) }
+        if let detail { Text(detail).triageText(13).foregroundStyle(OA.muted) }
         if chevron { Image(systemName: "chevron.right").font(.oa(12)).foregroundStyle(OA.text) }
       }
       .frame(minHeight: 48).contentShape(Rectangle())
@@ -144,8 +181,8 @@ struct TriageEmpty: View {
   var body: some View {
     VStack(spacing: 11) {
       Image(systemName: icon).font(.system(size: 28)).foregroundStyle(OA.muted)
-      Text(title).oaText(17, 700, tracking: -0.3).foregroundStyle(OA.text)
-      Text(message).oaText(14).foregroundStyle(OA.text2).fixedSize(horizontal: false, vertical: true)
+      Text(title).triageText(17, 700, tracking: -0.3).foregroundStyle(OA.text)
+      Text(message).triageText(14).foregroundStyle(OA.text2).fixedSize(horizontal: false, vertical: true)
       if let button, let action {
         Button(button, action: action).buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
           .frame(maxWidth: 215)

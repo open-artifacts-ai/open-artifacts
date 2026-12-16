@@ -77,8 +77,9 @@ struct InboxResult: View {
 
   private var title: some View {
     Button(action: open) {
-      Text(pageTitle).oaText(15, 700).foregroundStyle(OA.text)
+      Text(pageTitle).triageText(15, 700).foregroundStyle(OA.text)
         .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+        .contentShape(OAHitArea())
     }.buttonStyle(.plain)
   }
 
@@ -87,15 +88,15 @@ struct InboxResult: View {
       top([tag, item.actor?.name].compactMap { $0 }.joined(separator: " · "), amber: item.isPending)
       title
       Text(item.decision?.question ?? item.excerpt ?? item.text)
-        .oaText(14, lineHeight: 1.35).foregroundStyle(OA.text2).fixedSize(horizontal: false, vertical: true)
+        .triageText(14, lineHeight: 1.35).foregroundStyle(OA.text2).fixedSize(horizontal: false, vertical: true)
       HStack {
         if item.canSnooze {
           Button(action: snooze) {
             HStack(spacing: 8) { Image(systemName: "clock"); Text("Snooze") }
-          }.buttonStyle(OAButtonStyle())
+          }.buttonStyle(OAButtonStyle(minimumHitSize: 44))
         }
         Spacer()
-        Button(buttonTitle, action: open).buttonStyle(OAButtonStyle(kind: .accent))
+        Button(buttonTitle, action: open).buttonStyle(OAButtonStyle(kind: .accent, minimumHitSize: 44))
       }
     }
   }
@@ -104,14 +105,14 @@ struct InboxResult: View {
     OACard(spacing: 10) {
       title
       if let decision = item.decision {
-        Text(decision.question).oaText(15).foregroundStyle(OA.text2)
+        Text(decision.question).triageText(15).foregroundStyle(OA.text2)
         if let answer = decision.answer {
-          Text("✓ Decided: \(answer)").oaText(15, 700).foregroundStyle(OA.success)
+          Text("✓ Decided: \(answer)").triageText(15, 700).foregroundStyle(OA.success)
         }
         if decision.changed {
           HStack {
             OAPill(text: "Changed", tone: .amber)
-            if let was = decision.was { Text("Was: \(was.label)").oaText(13).foregroundStyle(OA.text2) }
+            if let was = decision.was { Text("Was: \(was.label)").triageText(13).foregroundStyle(OA.text2) }
           }
         }
       }
@@ -122,7 +123,7 @@ struct InboxResult: View {
     OACard(spacing: 10) {
       OAPill(text: ["Snoozed", item.actor?.name].compactMap { $0 }.joined(separator: " · "), tone: .accent)
       title
-      Text(item.decision?.question ?? item.text).oaText(15).foregroundStyle(OA.text)
+      Text(item.decision?.question ?? item.text).triageText(15).foregroundStyle(OA.text)
       if let until = item.snoozedUntil.flatMap(Presentation.parseISO) {
         HStack(spacing: 8) {
           Image(systemName: "clock")
@@ -137,9 +138,9 @@ struct InboxResult: View {
     OACard(spacing: 10) {
       top("You asked · Open", amber: true)
       Text(own?.question ?? item.decision?.question ?? item.text)
-        .oaText(17, 700, tracking: -0.3).foregroundStyle(OA.text)
+        .triageText(17, 700, tracking: -0.3).foregroundStyle(OA.text)
       if let recipients = own?.waitingFor, !recipients.isEmpty {
-        Text("Waiting for \(recipients.formatted())").oaText(13).foregroundStyle(OA.text2)
+        Text("Waiting for \(recipients.formatted())").triageText(13).foregroundStyle(OA.text2)
       }
       HStack(spacing: 9) {
         Button(pageTitle.localizedCaseInsensitiveContains("memo") ? "Open memo" : "Open page", action: open)

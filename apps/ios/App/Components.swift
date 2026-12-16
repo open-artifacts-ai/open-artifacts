@@ -12,6 +12,17 @@ import UIKit
 //     content-sized box insets its content by padding + border width;
 //   - text outside a fixed-height control has a 1.45 line box (`oaText`).
 
+/// Expand the interactive region of compact Studio controls without making
+/// the visible capsule, border or label taller. Larger rows keep their size.
+struct OAHitArea: Shape {
+  var minimum: CGFloat = 44
+
+  func path(in rect: CGRect) -> Path {
+    Path(rect.insetBy(dx: min(0, (rect.width - minimum) / 2),
+                      dy: min(0, (rect.height - minimum) / 2)))
+  }
+}
+
 // MARK: - Hairline
 
 /// A 0.5pt rule in `--ios-sep` (use this, not `Divider`, which tints twice).
@@ -274,6 +285,7 @@ struct OAButtonStyle: ButtonStyle {
   var fullWidth = false
   /// CSS horizontal padding when the markup overrides it (reader nav: 4 and 6).
   var hPadding: CGFloat? = nil
+  var minimumHitSize: CGFloat = 0
 
   func makeBody(configuration: Configuration) -> some View {
     Chrome(style: self, configuration: configuration)
@@ -301,7 +313,7 @@ struct OAButtonStyle: ButtonStyle {
         .overlay(shape.strokeBorder(style.border, lineWidth: borderWidth))
         // `.ios-btn:disabled`. The pressed look is not drawn by the DoR.
         .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
-        .contentShape(Rectangle())
+        .contentShape(OAHitArea(minimum: style.minimumHitSize))
     }
   }
 
@@ -443,6 +455,7 @@ struct OASegmented<Tag: Hashable>: View {
 
   let items: [Item]
   @Binding var selection: Tag
+  var minimumHitSize: CGFloat = 0
 
   var body: some View {
     HStack(spacing: 2) {
@@ -469,7 +482,7 @@ struct OASegmented<Tag: Hashable>: View {
                 .shadow(OA.segShadow)
             }
           }
-          .contentShape(Rectangle())
+          .contentShape(OAHitArea(minimum: minimumHitSize))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
@@ -485,6 +498,7 @@ struct OASegmented<Tag: Hashable>: View {
 struct WorkspaceCapsule: View {
   let label: String
   let action: () -> Void
+  var minimumHitSize: CGFloat = 0
 
   var body: some View {
     Button(action: action) {
@@ -501,6 +515,7 @@ struct WorkspaceCapsule: View {
       .frame(maxWidth: 240, alignment: .leading)
       .fixedSize(horizontal: true, vertical: false)
       .background(OA.fill, in: Capsule())
+      .contentShape(OAHitArea(minimum: minimumHitSize))
     }
     .buttonStyle(.plain)
     .accessibilityLabel("Workspace \(label). Switch workspace")

@@ -63,7 +63,7 @@ struct AgentsView: View {
         if let error { ActionErrorBanner(message: error) { self.error = nil } }
         if model.unavailable || model.incomplete {
           Button { Task { await model.refresh() } } label: {
-            Text(retryLabel(model)).oaText(13).multilineTextAlignment(.leading)
+            Text(retryLabel(model)).triageText(13).multilineTextAlignment(.leading)
               .frame(maxWidth: .infinity, alignment: .leading).padding(12)
               .foregroundStyle(OA.danger).background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 12))
           }.buttonStyle(.plain)
@@ -86,6 +86,8 @@ struct AgentsView: View {
       .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 18)
     }
     .refreshable { await model.refresh() }
+    .announceChanges(model.unavailable || model.incomplete ? retryLabel(model) : error)
+    .announceChanges(opening.map { "Opening folder \($0.name)" })
   }
 
   private func retryLabel(_ model: AgentsModel) -> String {
@@ -107,12 +109,12 @@ private struct AgentStatusCard: View {
       HStack(spacing: 10) {
         ReaderFace(name: agent.displayName, animal: agent.animal)
         VStack(alignment: .leading, spacing: 2) {
-          Text(agent.displayName).font(.oa(15, .bold)).foregroundStyle(OA.text)
+          Text(agent.displayName).font(.subheadline.bold()).foregroundStyle(OA.text)
           HStack(spacing: 4) {
             ReaderGlyph(name: agent.harness.replacingOccurrences(of: " ", with: "-"), size: 14)
               .foregroundStyle(agent.harness == "Claude Code" ? Color(red: 0.85, green: 0.47, blue: 0.34) : OA.text2)
             Text([agent.harness, agent.machine].compactMap { $0 }.joined(separator: " · "))
-              .font(.oa(12)).foregroundStyle(OA.text2)
+              .font(.caption).foregroundStyle(OA.text2)
           }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -127,15 +129,15 @@ private struct AgentStatusCard: View {
         }
       }.accessibilityElement(children: .combine)
       if let activity {
-        Text(activity).oaText(14, lineHeight: 1.35).foregroundStyle(OA.text2)
+        Text(activity).triageText(14, lineHeight: 1.35).foregroundStyle(OA.text2)
           .fixedSize(horizontal: false, vertical: true)
       }
       if let folder = card.folder {
         Button(action: openFolder) {
           HStack(spacing: 8) {
             if opening { ProgressView().controlSize(.small) } else { OAIcon(.folder, size: 15) }
-            Text(folder.name).oaText(12).multilineTextAlignment(.leading)
-          }.foregroundStyle(OA.accentFg)
+            Text(folder.name).triageText(12).multilineTextAlignment(.leading)
+          }.foregroundStyle(OA.accentFg).contentShape(OAHitArea())
         }.buttonStyle(.plain).disabled(opening).accessibilityLabel("Folder, \(folder.name)")
       }
       if let page = card.artifact {
@@ -144,15 +146,15 @@ private struct AgentStatusCard: View {
           NavigationLink(value: target(page)) {
             HStack(spacing: 8) {
               Image(systemName: "doc.text").font(.oa(14))
-              Text(page.title).oaText(12, 700).multilineTextAlignment(.leading)
-            }.foregroundStyle(OA.text)
+              Text(page.title).triageText(12, 700).multilineTextAlignment(.leading)
+            }.foregroundStyle(OA.text).contentShape(OAHitArea())
           }.buttonStyle(.plain)
           Spacer(minLength: 0)
           if let ask = card.pending.first, let page = ask.artifact {
             NavigationLink(value: target(page, ask: ask)) {
               Text(card.pending.count == 1 ? "1 pending ask" : "\(card.pending.count) pending asks")
             }
-            .buttonStyle(OAButtonStyle(kind: .amber)).fixedSize()
+            .buttonStyle(OAButtonStyle(kind: .amber, minimumHitSize: 44)).fixedSize()
             .accessibilityHint("Opens the latest pending ask on \(page.title)")
           }
         }

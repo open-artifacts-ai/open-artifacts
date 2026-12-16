@@ -28,7 +28,7 @@ struct LibraryBrowser: View {
             Text(model.filters.count == 0 ? "Filter" : "Filter (\(model.filters.count))")
           }
         }
-        .buttonStyle(OAButtonStyle()).fixedSize().accessibilityIdentifier("library-filters")
+        .buttonStyle(OAButtonStyle(minimumHitSize: 44)).fixedSize().accessibilityIdentifier("library-filters")
       } bottom: {
         SearchField(text: $model.query, prompt: model.folder == nil ? "Search artifacts and folders" : "Search \(title)",
                     live: true)
@@ -37,7 +37,7 @@ struct LibraryBrowser: View {
         VStack(alignment: .leading, spacing: 11) {
           if let message = model.loadError {
             ActionErrorBanner(message: message) { model.loadError = nil }
-            Button("Try again") { Task { await retry() } }.buttonStyle(OAButtonStyle())
+            Button("Try again") { Task { await retry() } }.buttonStyle(OAButtonStyle(minimumHitSize: 44))
           }
           let folders = model.recent.isEmpty && model.visibleFolders.isEmpty ? model.folders : model.visibleFolders
           if !folders.isEmpty {
@@ -48,11 +48,13 @@ struct LibraryBrowser: View {
             OAFlowLayout(spacing: 4) {
               ForEach(model.filters.summary, id: \.self) { label in
                 if label != model.filters.summary.first { Text("·").accessibilityHidden(true) }
-                Button(label) { model.filters.remove(label) }
-                  .accessibilityLabel("Remove \(label) filter")
+                Button { model.filters.remove(label) } label: {
+                  Text(label).frame(minWidth: 44).contentShape(OAHitArea())
+                }.accessibilityLabel("Remove \(label) filter")
               }
-              Button { model.clearFilters() } label: { Image(systemName: "xmark").font(.oa(11)) }
-                .accessibilityLabel("Clear search and filters")
+              Button { model.clearFilters() } label: {
+                Image(systemName: "xmark").font(.oa(11)).frame(width: 44).contentShape(OAHitArea())
+              }.accessibilityLabel("Clear search and filters")
             }
             .font(.oa(12)).foregroundStyle(OA.accentFg).buttonStyle(.plain)
           }
@@ -72,6 +74,7 @@ struct LibraryBrowser: View {
     }
     .background(OA.bg.ignoresSafeArea())
     .toolbar(.hidden, for: .navigationBar)
+    .announceChanges(model.loadError ?? model.state.triageFailure)
     .task(id: selection) { await update(selection) }
     .onDisappear {
       if let folder = model.folder { env.triage?.folderLocations[folder.id] = model.location }

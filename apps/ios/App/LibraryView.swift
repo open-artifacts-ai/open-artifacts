@@ -236,7 +236,7 @@ struct SortMenu: View {
         HStack(spacing: 4) {
           Text(order.rawValue.capitalized)
           Image(systemName: "chevron.down")
-        }.font(.oa(12)).foregroundStyle(OA.accentFg)
+        }.font(.caption).foregroundStyle(OA.accentFg).contentShape(OAHitArea())
       } else {
         Text("\(order.rawValue.capitalized) \u{25BE}").oaText(12).foregroundStyle(OA.muted)
       }
@@ -261,6 +261,7 @@ struct SearchField: View {
       Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium))
       TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(OA.muted))
         .focused($editing)
+        .contentShape(OAHitArea(minimum: live ? 44 : 0))
         .onChange(of: editing) { _, focused in onFocus?(focused) }
         .font(.oa(live ? 15 : 14))
         .foregroundStyle(OA.text)
@@ -274,6 +275,7 @@ struct SearchField: View {
           onSubmit?()
         } label: {
           Image(systemName: "xmark.circle.fill")
+            .contentShape(OAHitArea(minimum: live ? 44 : 0))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Clear search")
@@ -329,11 +331,11 @@ struct FolderStrip: View {
       Group {
         if compact {
           // Fetch child information only for the chips entering the viewport.
-          LazyHStack(spacing: 8) { chips }.frame(height: 36)
+          LazyHStack(spacing: 8) { chips }.frame(height: 44)
         } else {
           HStack(spacing: 8) { chips }
         }
-      }.padding(.bottom, 2)
+      }.padding(.vertical, compact ? -4 : 0).padding(.bottom, 2)
     }
     .scrollClipDisabled()
   }
@@ -361,6 +363,7 @@ struct FolderStrip: View {
         .overlay(
           RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline)
         )
+        .contentShape(OAHitArea(minimum: compact ? 44 : 0))
       }
       .buttonStyle(.plain)
       .contextMenu { Text(folder.name) }
@@ -436,6 +439,7 @@ struct ArtifactCard: View {
   let item: ArtifactSummary
   let inFolder: Bool
   @Environment(StudioEnvironment.self) private var env
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var entry: LibraryFormat?
 
   var body: some View {
@@ -457,10 +461,10 @@ struct ArtifactCard: View {
       Rectangle().fill(OA.sep).frame(height: OA.hairline)
       VStack(alignment: .leading, spacing: 2) {
         if env.triage != nil {
-          Text(item.title).oaText(13.5, 700).foregroundStyle(OA.text).lineLimit(2)
+          Text(item.title).triageText(13.5, 700).foregroundStyle(OA.text).lineLimit(typeSize > .large ? nil : 2)
           let time = Presentation.relativeTime(item.updatedAt).replacingOccurrences(of: " ago", with: "")
           Text([entry?.label ?? Presentation.formatLabel(item.format), time].filter { !$0.isEmpty }.joined(separator: " · "))
-            .oaText(11.5).foregroundStyle(OA.muted).lineLimit(1)
+            .triageText(11.5).foregroundStyle(OA.muted).lineLimit(typeSize > .large ? nil : 1)
             .task(id: item.currentVersion) {
               entry = nil
               if item.format == "code", let client = env.triage?.client {

@@ -45,6 +45,9 @@ struct TriageInbox: View {
         StudioTabBar()
       }
       .background(OA.bg.ignoresSafeArea())
+      .announceChanges(model.error ?? model.state.triageFailure)
+      .announceChanges(model.notice)
+      .announceChanges(checking == nil ? nil : "Checking the current ask")
       .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(for: StudioRoute.self) { $0.destination(env: env) }
       .task(id: model.filters) { await reload(debounce: true) }
@@ -90,7 +93,8 @@ struct TriageInbox: View {
         ],
         selection: Binding(get: { model.filters.history ? nil : model.filters.segment }, set: { value in
           if let value { model.filters.select(value) }
-        })
+        }),
+        minimumHitSize: 44
       )
       SearchField(text: Binding(get: { model.filters.text }, set: { model.filters.search($0) }),
                   prompt: "Search Inbox", live: true, onFocus: { editing = $0 })
@@ -104,7 +108,9 @@ struct TriageInbox: View {
       HStack {
         Text("Search by").oaText(15, 700).foregroundStyle(OA.text)
         Spacer()
-        Button("Save filter") { present(.saved) }.font(.oa(15)).foregroundStyle(OA.accentFg)
+        Button { present(.saved) } label: {
+          Text("Save filter").font(.subheadline).foregroundStyle(OA.accentFg).contentShape(OAHitArea())
+        }
       }
       OAFlowLayout(spacing: 8) {
         ForEach(model.suggestions, id: \.self) { value in
@@ -145,7 +151,7 @@ struct TriageInbox: View {
       }
       if let page = model.nextPage {
         if model.error != nil {
-          Button("Try again") { model.error = nil }.buttonStyle(OAButtonStyle())
+          Button("Try again") { model.error = nil }.buttonStyle(OAButtonStyle(minimumHitSize: 44))
         } else {
           ProgressView().frame(maxWidth: .infinity).task(id: page) { await model.loadMore() }
         }
@@ -163,6 +169,13 @@ struct TriageInbox: View {
 
   private func perform(_ action: InboxAction, _ item: InboxItem) {
     sheet = nil
+    let message = switch action {
+    case .snooze: "Snoozing item"
+    case .wake: "Waking item"
+    case .withdraw: "Withdrawing ask"
+    case .done: "Marking update done"
+    }
+    UIAccessibility.post(notification: .announcement, argument: message)
     Task { await model.perform(action, on: item) }
   }
 
