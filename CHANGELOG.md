@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.513.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.512.0...v0.513.0) (2026-12-16)
+
+
+### Features
+
+* **desktop:** build per-user Windows NSIS installer and verify install smoke in CI ([#4901](https://github.com/open-artifacts-ai/open-artifacts/issues/4901)) ([a93a5aa](https://github.com/open-artifacts-ai/open-artifacts/commit/a93a5aab209201251b02198be5487f71c0d3c693))
+
 ## [0.512.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.511.0...v0.512.0) (2026-12-16)
 
 
