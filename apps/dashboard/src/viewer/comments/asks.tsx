@@ -55,7 +55,7 @@ import {
   PresenceDot,
 } from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
-import { scrollWithin } from "./keepScroll";
+import { scrollerOf } from "./keepScroll";
 import { Markdown, MarkdownInline } from "./Markdown";
 import { type Block, type Inline, parseMarkdown } from "./mdparse";
 import {
@@ -3498,9 +3498,7 @@ export function MentionMenu({
   onMentionOwner,
   unnamedCount = 0,
   anchorRef,
-  shelfNote = false,
 }: {
-  shelfNote?: boolean;
   id: string;
   matches: readonly ArtifactAgent[];
   /** Kept for caller compatibility; every own row with a machine now shows it (#3143). */
@@ -3520,98 +3518,67 @@ export function MentionMenu({
   /** #3143: composer field ref so the menu can float at ~360px wide without clipping in the narrow comments column. */
   anchorRef?: { current: HTMLElement | null };
 }) {
-  const [pos, setPos] = useState<MentionMenuPos | { maxHeight: number } | null>(
-    null,
-  );
+  const [pos, setPos] = useState<MentionMenuPos | null>(null);
   useLayoutEffect(() => {
     const el = anchorRef?.current;
     if (!el) return;
-    const shelf = shelfNote ? el.closest(".shelf-write") : null;
-    const place = (reveal = false) => {
+    const box = scrollerOf(el);
+    const place = () => {
       const r = el.getBoundingClientRect();
-      if (r.width === 0 && r.height === 0) return;
-      const vv = window.visualViewport;
-      if (shelf) {
-        const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
-        // The phone note scrolls with the threads. Attach its menu to the
-        // card so it clips at the same edge, never over the tabs or handle.
-        const box = shelf.closest<HTMLElement>(
-          "[data-sheet-height] .shelf-comments",
-        );
-        if (box) {
-          // 6px gap, 8px bottom inset, one 48px option plus padding and borders.
-          const viewport = box.getBoundingClientRect();
-          const room = viewport.bottom - r.bottom - 14;
-          if (
-            reveal &&
-            r.bottom > viewport.top &&
-            el.contains(document.activeElement)
-          )
-            box.scrollTop = Math.max(0, box.scrollTop + 56 - room);
-          setPos({ maxHeight: Math.max(56, Math.min(230, room)) });
-          return;
-        }
-        // Anchor to the whole card, including the toolbar, even when a
-        // short visual viewport would make the usual picker flip upward.
-        const top = Math.min(
-          r.bottom + 6,
-          shelf.getBoundingClientRect().bottom,
-        );
-        setPos({
-          top,
-          left: r.left,
-          width: r.width,
-          maxHeight: Math.min(230, Math.max(0, bottom - top - 8)),
-        });
+      const bounds = box?.getBoundingClientRect();
+      if (
+        !r.width ||
+        (bounds && (r.bottom <= bounds.top || r.top >= bounds.bottom))
+      ) {
+        setPos(null);
         return;
       }
+      const vv = window.visualViewport;
+      // The fixed picker can extend past a narrow rail horizontally, but
+      // must stay clear of the sheet handle, tabs and phone keyboard.
+      const top = Math.max(vv?.offsetTop ?? 0, bounds?.top ?? 0);
+      const bottom = Math.min(
+        vv ? vv.offsetTop + vv.height : window.innerHeight,
+        bounds?.bottom ?? window.innerHeight,
+      );
       setPos(
         mentionMenuPos(r, {
           innerWidth: window.innerWidth,
           innerHeight: window.innerHeight,
-          vvTop: vv?.offsetTop,
+          vvTop: top,
           vvLeft: vv?.offsetLeft,
           vvWidth: vv?.width,
-          vvHeight: vv?.height,
+          vvHeight: bottom - top,
         }),
       );
     };
-    // Fit a row only after layout settles. Scrolling must never pull the
-    // reader back to the note.
-    const resize = () => place(true);
-    const scroll = () => place();
-    scroll();
-    const offViewport = onViewport(scroll);
-    const sheet = el.closest("[data-sheet-height]");
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver === "function") {
-      ro = new ResizeObserver(resize);
-      ro.observe(el);
-      if (shelf) {
-        ro.observe(shelf);
-        if (shelf.parentElement) ro.observe(shelf.parentElement);
-        // The filters can disappear without changing the note's size.
-        const filters = sheet?.querySelector(".filter-pills");
-        if (filters) ro.observe(filters);
-      }
-      if (sheet) ro.observe(sheet);
-    }
-    sheet?.addEventListener("transitionend", resize);
-    window.addEventListener("resize", resize);
-    window.addEventListener("scroll", scroll, true);
+    place();
+    const offViewport = onViewport(place);
+    const observer =
+      typeof ResizeObserver === "function" ? new ResizeObserver(place) : null;
+    observer?.observe(el);
+    if (box) observer?.observe(box);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
     return () => {
       offViewport();
-      ro?.disconnect();
-      sheet?.removeEventListener("transitionend", resize);
-      window.removeEventListener("resize", resize);
-      window.removeEventListener("scroll", scroll, true);
+      observer?.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
     };
-  }, [anchorRef, shelfNote]);
+  }, [anchorRef]);
   useLayoutEffect(() => {
-    if (!shelfNote) return;
+    // Only the listbox should move on ArrowUp/Down. Account for its border
+    // and fractional positions in a partially raised phone sheet.
+    const menu = document.getElementById(id);
     const option = document.getElementById(`${id}-${active}`);
-    if (option) scrollWithin(option, "nearest");
-  }, [shelfNote, id, active]);
+    if (!menu || !option) return;
+    const top = menu.getBoundingClientRect().top + menu.clientTop;
+    const row = option.getBoundingClientRect();
+    if (row.top < top) menu.scrollTop -= Math.ceil(top - row.top);
+    else if (row.bottom > top + menu.clientHeight)
+      menu.scrollTop += Math.ceil(row.bottom - top - menu.clientHeight);
+  }, [id, active]);
   // #3939: one line a row — face (presence on the agent), `@handle`, then the
   // name (people) or the app and machine (agents). People first, then agents.
   const pickerMeta = (
@@ -3796,10 +3763,7 @@ export function MentionMenu({
             {!isUnknown(a) && <PresenceDot on={isOnline(a)} />}
           </span>
         )}
-        <b className="shrink-0 font-semibold whitespace-nowrap">
-          {(!shelfNote || isPerson) && "@"}
-          {a.name}
-        </b>
+        <b className="shrink-0 font-semibold whitespace-nowrap">@{a.name}</b>
         <span
           className={`min-w-0 flex-1 truncate text-[length:var(--oa-text-xs)] ${MUTED}`}
         >
@@ -3856,11 +3820,9 @@ export function MentionMenu({
   const sessionFrom =
     recentEnd + (sessionOffset < 0 ? rest.length : sessionOffset);
   const isLoading = matches.length === 0 && loading;
-  const menuClassName = pos
-    ? `${"left" in pos ? "fixed" : "absolute inset-x-0 top-[calc(100%+6px)]"} z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md`
-    : anchorRef
-      ? "fixed invisible z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
-      : "rounded-md border border-border bg-background";
+  const menuClassName = anchorRef
+    ? `fixed z-50 overflow-y-auto overscroll-contain rounded-md border border-border bg-background shadow-md${pos ? "" : " invisible"}`
+    : "rounded-md border border-border bg-background";
   const menuStyle = pos ?? undefined;
   if (isLoading) {
     return (
@@ -3896,9 +3858,6 @@ export function MentionMenu({
         </p>
       ) : (
         <>
-          {shelfNote && (
-            <div className="shelf-picker-label">People and agents</div>
-          )}
           {recentEnd > 0 && group("Recent", 0, recentEnd)}
           {peopleEnd > recentEnd && group("People", recentEnd, peopleEnd)}
           {roleFrom < sessionFrom && group("Roles", roleFrom, sessionFrom)}
@@ -3923,7 +3882,7 @@ export function MentionMenu({
           </a>
         </div>
       )}
-      {!shelfNote && matches.length > 0 && (
+      {matches.length > 0 && (
         <div
           data-oa-picker-keys=""
           className={`mt-1 flex items-center gap-1.5 border-t border-border bg-[var(--oa-surface-2)] px-2.5 py-1.5 text-[11px] ${MUTED}`}

@@ -248,11 +248,6 @@ export function SidePanel({
       onFocusCapture={(e) => {
         if (!sheet.active || !e.target.matches("textarea, input")) return;
         sheet.setHeight("full");
-        if (e.target.closest(".shelf-write")) {
-          // A partially scrolled note needs its toolbar and picker in view too.
-          const box = e.target.closest<HTMLElement>('[role="tabpanel"]');
-          if (box) box.scrollTop = 0;
-        }
       }}
       aria-label="Side panel"
       onKeyDown={(e) => {

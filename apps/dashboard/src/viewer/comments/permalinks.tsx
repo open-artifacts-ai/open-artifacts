@@ -2,9 +2,10 @@ import { commentHref } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useRouter } from "@tanstack/react-router";
 import { Link } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useContext, useRef, useState } from "react";
 import { isSending } from "../../api/comments";
 import { toast } from "../../layout/toast";
+import { NavigateInTray } from "../EmbeddedViewer";
 import { exactDate, versionDate } from "../versionDate";
 import type { CommentsApi } from "./useComments";
 import "./permalinks.css";
@@ -60,6 +61,7 @@ function TimestampLink({
   title: string;
 }) {
   const router = useRouter();
+  const navigateInTray = useContext(NavigateInTray);
   return (
     <a
       href={href}
@@ -84,6 +86,7 @@ function TimestampLink({
           reveal(thread, comment);
           return;
         }
+        if (navigateInTray) return navigateInTray({ thread, comment });
         void router.navigate({
           to: ".",
           search: { ...search, thread, comment } as never,

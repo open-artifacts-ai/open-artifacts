@@ -77,6 +77,7 @@ import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
 import { askerLabel } from "./askerLabel";
 import { InboxEmpty, InboxSkeleton } from "./InboxListState";
 import { InboxTabBar } from "./InboxTabBar";
+import { InboxTray, useInboxTray, useTrayAnswers } from "./InboxTray";
 import { useRestoreInboxScroll } from "./inboxHistory";
 import {
   type AutocompleteOption,
@@ -106,6 +107,7 @@ import {
   toInboxUrlSearch,
   writePinnedSavedFilterIds,
 } from "./searchModel";
+import { resolveItemHref } from "./trayNavigation";
 import "./searchable-inbox.css";
 
 const SORT_OPTIONS: readonly {
@@ -176,10 +178,10 @@ function useDebouncedValue<T>(value: T, delayMs: number): T {
   return debounced;
 }
 
-function useOpenHref() {
+function useOpenHref(openTray: (row: InboxSearchItem) => boolean) {
   const navigate = useNavigate();
   return useCallback(
-    (e: MouseEvent, href: string) => {
+    (e: MouseEvent, href: string, row?: InboxSearchItem) => {
       const to = safePath(href);
       if (!to) {
         e.preventDefault();
@@ -189,9 +191,9 @@ function useOpenHref() {
         return;
       }
       e.preventDefault();
-      void navigate({ href: to });
+      if (!row || !openTray(row)) void navigate({ href: to });
     },
-    [navigate],
+    [navigate, openTray],
   );
 }
 
@@ -219,13 +221,6 @@ function RowAvatar({ item }: { item: InboxSearchItem }) {
       {ch}
     </span>
   );
-}
-
-function resolveItemHref(item: InboxSearchItem): string {
-  const fallback = item.artifact
-    ? `/a/${encodeURIComponent(item.artifact.id)}`
-    : "/";
-  return safePath(item.href) ?? fallback;
 }
 
 function formatFilterError(err: unknown, fallback: string): string {
@@ -454,6 +449,7 @@ function InboxRow({
   onToggleSnooze,
   onSelectSnooze,
   onOpenHref,
+  onPrefetch,
   onClickProject,
   rowRef,
 }: {
@@ -471,7 +467,8 @@ function InboxRow({
   onUnsnooze: (id: string) => void;
   onToggleSnooze: (id: string) => void;
   onSelectSnooze: (preset: BulkSnoozePreset, id: string) => void;
-  onOpenHref: (e: MouseEvent, href: string) => void;
+  onOpenHref: (e: MouseEvent, href: string, row: InboxSearchItem) => void;
+  onPrefetch?: (row: InboxSearchItem) => void;
   onClickProject?: (label: string) => void;
   rowRef?: (el: HTMLLIElement | null) => void;
 }) {
@@ -531,6 +528,8 @@ function InboxRow({
       ref={rowRef}
       tabIndex={-1}
       data-inbox-search-row={item.id}
+      onMouseEnter={onPrefetch && (() => onPrefetch(item))}
+      onFocus={onPrefetch && (() => onPrefetch(item))}
       data-focused={focused ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
       className={rowClass}
@@ -579,7 +578,7 @@ function InboxRow({
               href={href}
               className="oa-ib-row-link"
               title={item.kind === "machine_update" ? item.text : undefined}
-              onClick={(e) => onOpenHref(e, href)}
+              onClick={(e) => onOpenHref(e, href, item)}
             >
               <span>{titleText}</span>
               {isUnread && <span className="oa-sr">, unread</span>}
@@ -693,7 +692,7 @@ function InboxRow({
           <a
             href={href}
             className="oa-ib-btn oa-ib-btn-xs"
-            onClick={(e) => onOpenHref(e, href)}
+            onClick={(e) => onOpenHref(e, href, item)}
           >
             {decided
               ? "Open thread"
@@ -855,9 +854,11 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 }
 
 function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
-  useDocumentTitle("Inbox");
+  const tray = useInboxTray();
+  const trayOpen = !!tray.target;
+  useDocumentTitle(trayOpen ? null : "Inbox");
   const navigate = useNavigate();
-  const openHref = useOpenHref();
+  const openHref = useOpenHref(tray.open);
   const foldersEnabled = useFlag("folders.enabled");
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
@@ -1048,12 +1049,12 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const isTyping = fullQuery.trim() !== state.q.trim();
   // Debounce free-form typing into URL + search API so rapid typing stays crisp.
   useEffect(() => {
-    if (!isTyping) return;
+    if (!isTyping || trayOpen) return;
     const id = window.setTimeout(() => {
       commitState({ q: fullQuery, page: 1 }, { replace: true });
     }, 180);
     return () => window.clearTimeout(id);
-  }, [isTyping, fullQuery, commitState]);
+  }, [isTyping, fullQuery, commitState, trayOpen]);
 
   // The tabs remember where Clear should return, even after a reload.
   const historySearch = isDecisionSearch(state.q);
@@ -1364,7 +1365,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const explicitlyAway = parsedLocal.filters.agent.includes("away");
   const effectiveAwayOpen = awayOpen || explicitlyAway;
 
-  const data = searchQuery.data;
+  const { data, stage, notice } = useTrayAnswers(searchQuery.data);
   useRestoreInboxScroll(!!data && !searchQuery.isPlaceholderData);
   const items = data?.items ?? [];
   const splitMeta = data?.splitLiveAway;
@@ -1464,7 +1465,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   // Prune vanished item IDs after refetches on the same view/page.
   useEffect(() => {
     if (!data || isPlaceholder) return;
-    const valid = new Set(data.items.map((it) => it.id));
+    const valid = new Set(searchQuery.data?.items.map((it) => it.id));
     setSelectedIds((prev) => {
       if (prev.size === 0) return prev;
       let changed = false;
@@ -1475,7 +1476,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       }
       return changed ? next : prev;
     });
-  }, [data, isPlaceholder]);
+  }, [data, searchQuery.data, isPlaceholder]);
 
   // Close Snooze popover on outside pointer down or when bulk selection empties.
   useEffect(() => {
@@ -2217,6 +2218,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   // Global keyboard shortcuts: / focuses search, ? toggles shortcuts popover, j/k moves row focus, x selects, e marks done, h snoozes, Enter opens, Escape clears.
   useEffect(() => {
+    if (trayOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -2389,14 +2391,15 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         const row = visibleRows.find((r) => r.id === focusedRowIdRef.current);
         if (!row) return;
         e.preventDefault();
-        const to = resolveItemHref(row);
-        void navigate({ href: to });
+        if (!tray.open(row)) void navigate({ href: resolveItemHref(row) });
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     visibleRows,
+    trayOpen,
+    tray.open,
     historySearch,
     doneSearch,
     navigate,
@@ -2494,9 +2497,9 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     (total === 0 || (state.page - 1) * pageSize >= total);
 
   useEffect(() => {
-    if (!isOutOfRangePage) return;
+    if (!isOutOfRangePage || trayOpen) return;
     commitState({ page: maxValidPage }, { replace: true });
-  }, [isOutOfRangePage, maxValidPage, commitState]);
+  }, [isOutOfRangePage, maxValidPage, commitState, trayOpen]);
 
   const displayPage = data?.page ?? state.page;
   const rawStartIdx =
@@ -2642,6 +2645,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         onToggleSnooze={handleToggleRowSnooze}
         onSelectSnooze={handleSelectRowSnooze}
         onOpenHref={openHref}
+        onPrefetch={tray.prefetch}
         onClickProject={(label) => {
           const tok = formatQualifierToken("project", label);
           const nextChips = [...queryChips];
@@ -3200,6 +3204,17 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       data-inbox-page=""
       data-inbox-search-v2=""
     >
+      {tray.target ? (
+        <InboxTray
+          target={tray.target}
+          rows={visibleRows}
+          ready={!!data && !isPlaceholder}
+          onAnswer={stage}
+          notice={notice}
+        />
+      ) : (
+        notice
+      )}
       {/* Row 1: Title + Group Toggle + Quiet ? Shortcuts Popover */}
       <div className="oa-ib-head">
         <h1 className="oa-ib-title">Inbox</h1>

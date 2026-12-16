@@ -34,6 +34,7 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.esigning",
       "docs.suggesting_and_ask_bar",
       "inbox.search_v2",
+      "inbox.slide_over_tray",
       "artifacts.inline_edit",
       "library.header_v2",
       "library.dnd_context_menu",
@@ -80,6 +81,14 @@ describe("runtime flag registry (#3947)", () => {
     const ga = new Set<string>(GA_RUNTIME_FLAGS);
     for (const key of RUNTIME_FLAGS)
       expect(DEFAULT_RUNTIME_FLAGS[key], key).toBe(ga.has(key));
+  });
+
+  it("keeps the Inbox tray off on older servers and out of Early Access", () => {
+    const key = "inbox.slide_over_tray";
+    const { [key]: _, ...older } = DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(older)[key]).toBe(false);
+    expect(runtimeFlagTier(key)).toBe("internal");
+    expect(parseFlagOverrides(key)[key]).toBe(true);
   });
 
   it("keeps every GA flag a kill-switch: FLAG_OVERRIDES=<key>=false parses to off", () => {

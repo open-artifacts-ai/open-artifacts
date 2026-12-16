@@ -82,7 +82,11 @@ test.describe("phone Comments", () => {
     await note(page).tap();
     await atHeight(sheet, 760);
     await note(page).fill("Keep this draft");
-    await sheet.locator(".shelf-notify").tap();
+    const trigger = sheet.locator("[data-notify-trigger]");
+    await trigger.tap();
+    await page.getByRole("menuitemcheckbox", { name: /OA Design/ }).tap();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toHaveAccessibleName("No one is notified");
     await handle.tap();
     await atHeight(sheet, 422);
     const top = await tabs.boundingBox();
@@ -95,7 +99,7 @@ test.describe("phone Comments", () => {
     });
     await expect(ask).toBeInViewport();
     await expect(note(page)).not.toBeInViewport();
-    await expect(sheet.locator("[data-shelf-post]")).not.toBeInViewport();
+    await expect(sheet.locator("[data-oa-actions]")).not.toBeInViewport();
     await expect(filters).not.toBeInViewport();
     await expect(handle).toBeInViewport({ ratio: 1 });
     expect(await tabs.boundingBox()).toEqual(top);
@@ -107,10 +111,7 @@ test.describe("phone Comments", () => {
     await tabs.getByRole("tab", { name: /Comments/ }).tap();
     await expect.poll(() => tab.evaluate((el) => el.scrollTop)).toBe(at);
     await expect(note(page)).toHaveValue("Keep this draft");
-    await expect(sheet.locator(".shelf-notify")).toHaveAttribute(
-      "aria-pressed",
-      "false",
-    );
+    await expect(trigger).toHaveAccessibleName("No one is notified");
     await tab.evaluate((el) => {
       el.scrollTop = 0;
     });
@@ -136,9 +137,9 @@ test.describe("phone Comments", () => {
       );
       await expect(note(page)).toHaveValue("A draft across breakpoints");
       if (width > 600) {
-        const before = await note(page).boundingBox();
         await shelf.locator("[data-thread]").last().scrollIntoViewIfNeeded();
-        expect(await note(page).boundingBox()).toEqual(before);
+        await expect(note(page)).not.toBeInViewport();
+        await note(page).scrollIntoViewIfNeeded();
       }
     }
     await atHeight(shelf, 422);
@@ -155,7 +156,7 @@ test.describe("phone Comments", () => {
     await expect(note(page)).toHaveValue("A draft across breakpoints");
   });
 
-  test("an open mention picker scrolls under the tabs with the note", async ({
+  test("a mention picker clears the tabs when its field scrolls away", async ({
     page,
   }) => {
     await page.goto(url);
@@ -186,7 +187,7 @@ test.describe("phone Comments", () => {
         }),
       )
       .toBe(true);
-    await expect(menu).toBeInViewport();
+    await expect(menu).toBeHidden();
     await expect(note(page)).not.toBeInViewport();
   });
 });

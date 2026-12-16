@@ -38,11 +38,13 @@ const SHOWN = 3;
  */
 export function WhoIsNotified({
   recipients,
+  disabled,
   excluded,
   onToggle,
   onShare,
 }: {
   recipients: readonly NotifyRecipient[];
+  disabled?: boolean;
   excluded: ReadonlySet<string>;
   onToggle: (key: string) => void;
   /** Only owners can share: without it the "Share this page with …" item is hidden. */
@@ -80,6 +82,7 @@ export function WhoIsNotified({
           aria-label={
             ticked.length === 0 ? "No one is notified" : "Who is notified"
           }
+          disabled={disabled}
           data-notify-trigger=""
           className="h-6 gap-1 rounded-md px-1.5 text-xs font-medium"
         >
