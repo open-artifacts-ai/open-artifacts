@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.508.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.508.2...v0.508.3) (2026-12-16)
+
+
+### Bug Fixes
+
+* **bus:** keep peer updates to one channel ([#4877](https://github.com/open-artifacts-ai/open-artifacts/issues/4877)) ([424feb6](https://github.com/open-artifacts-ai/open-artifacts/commit/424feb65ceaef21e89ca3e49d78c73cf75ec6f44))
+
 ## [0.508.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.508.1...v0.508.2) (2026-12-16)
 
 
