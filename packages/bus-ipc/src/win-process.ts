@@ -229,7 +229,6 @@ const PS_STRIPPED_ENV_KEYS = new Set([
   "userprofile",
   "appdata",
   "localappdata",
-  "psmodulepath",
 ]);
 
 /**
@@ -258,27 +257,19 @@ function powerShellEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return base;
 }
 
-// -NoProfile still allows module discovery. On a cold host the first CIM
-// query can exhaust its entire deadline searching unrelated modules (#4813).
-// Drop inherited paths (including pwsh's), then scope discovery after 5.1
-// adds its defaults. CIM, NetTCPIP and the JSON cmdlets all ship with Windows.
-function powerShellArgs(script: string): string[] {
-  return [
-    "-NoProfile",
-    "-NonInteractive",
-    "-InputFormat",
-    "None",
-    "-Command",
-    `$env:PSModulePath = $PSHOME + '\\Modules'; ${script}`,
-  ];
-}
-
 function runPowerShellSync(
   script: string,
   deps: WinExecDeps = {},
 ): string | null {
   const ps = windowsPowerShellPath(deps.env);
-  const args = powerShellArgs(script);
+  const args = [
+    "-NoProfile",
+    "-NonInteractive",
+    "-InputFormat",
+    "None",
+    "-Command",
+    script,
+  ];
   const opts = {
     encoding: "utf8" as const,
     timeout: deps.timeoutMs ?? WIN_PROC_TIMEOUT_MS,
@@ -307,7 +298,14 @@ function runPowerShellAsync(
   deps: WinExecAsyncDeps = {},
 ): Promise<string | null> {
   const ps = windowsPowerShellPath(deps.env);
-  const args = powerShellArgs(script);
+  const args = [
+    "-NoProfile",
+    "-NonInteractive",
+    "-InputFormat",
+    "None",
+    "-Command",
+    script,
+  ];
   const opts = {
     encoding: "utf8" as const,
     timeout: deps.timeoutMs ?? WIN_PROC_TIMEOUT_MS,
