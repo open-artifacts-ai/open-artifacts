@@ -650,6 +650,7 @@ type Me = Extract<Caller, { kind: "user" }>;
 /** A token never sees a Memory page's rows (#1217): the route picks this, never the caller. */
 export type InboxOpts = {
   excludeMemory?: boolean;
+  permalinks?: boolean;
   /** Skip BusHub live waiting lookups (`waitingAgents` / `waitingOf`) when callers do not need `urgency: "waiting"` or `waitingSince`. */
   skipBus?: boolean;
   /** Return only unread updates (`read_at IS NULL`) for the bell popover. */

@@ -7,6 +7,7 @@ import { env } from "cloudflare:workers";
 import {
   type InboxFacetsResponse,
   InboxFacetsResponseSchema,
+  InboxSchema,
   type InboxSearchResponse,
   InboxSearchResponseSchema,
   type Member,
@@ -1142,6 +1143,28 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     const mentionCommentId = mentionThread.comments[0]?.id ?? "";
     expect(mentionCommentId).toBeTruthy();
 
+    // Both dashboard entry points must keep the actual stored comment_id,
+    // not the Inbox row id or the reply's parent.
+    const linksOn = { ...E_ON, FLAG_OVERRIDES: "comments.permalinks" };
+    const linked = InboxSearchResponseSchema.parse(
+      await (
+        await searchApi(carol.cookie, { scope: "updates" }, linksOn)
+      ).json(),
+    );
+    const bell = InboxSchema.parse(
+      await (
+        await api(app, `${R.meInbox}?unread=1`, carol.cookie, {}, linksOn)
+      ).json(),
+    );
+    for (const items of [linked.items, bell.updates]) {
+      expect(items.map((item) => item.href)).toEqual(
+        expect.arrayContaining([
+          `/a/${sharedPageId}?thread=${thread.id}&comment=${reply.id}`,
+          `/a/${sharedPageId}?thread=${mentionThread.id}&comment=${mentionCommentId}`,
+        ]),
+      );
+    }
+
     // Also seed a synthetic reply row (no DO comment) with a multi-word @Scout Live
     // to verify fail-closed omission (zero raw body words leaked, including "Live").
     await writeInboxItems(E_ON, [
@@ -1211,7 +1234,12 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(nyRes.status).toBe(200);
     const nyBody = InboxSearchResponseSchema.parse(await nyRes.json());
     expect(nyBody.items).toMatchObject([
-      { kind: "mention", level: "update", scope: "updates" },
+      {
+        kind: "mention",
+        level: "update",
+        scope: "updates",
+        href: `/a/${sharedPageId}?thread=${mentionThread.id}`,
+      },
     ]);
     const nyItemsSerialized = JSON.stringify(nyBody.items);
     expect(nyItemsSerialized).not.toContain("Scout");

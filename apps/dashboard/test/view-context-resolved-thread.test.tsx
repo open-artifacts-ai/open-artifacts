@@ -27,7 +27,7 @@ import {
   type DocSuggestionsContextValue,
   DocSuggestionsProvider,
 } from "../src/viewer/doc/DocSuggestionsContext";
-import { installHarness, mount, server } from "./harness";
+import { installHarness, lastClient, mount, server } from "./harness";
 
 type Rect = { x: number; y: number; width: number; height: number };
 type Opts = {
@@ -154,15 +154,17 @@ const enablePhase2 = () => {
   );
 };
 
-const viewport = (width: number) => {
+const viewport = (width: number, reducedMotion = false) => {
   const eval_ = (q: string) =>
-    q === "(min-width: 960px)"
-      ? width >= 960
-      : q === "(max-width: 600px)"
-        ? width <= 600
-        : q === "(max-width: 599.98px)"
-          ? width < 600
-          : false;
+    q === "(prefers-reduced-motion: reduce)"
+      ? reducedMotion
+      : q === "(min-width: 960px)"
+        ? width >= 960
+        : q === "(max-width: 600px)"
+          ? width <= 600
+          : q === "(max-width: 599.98px)"
+            ? width < 600
+            : false;
   vi.spyOn(window, "matchMedia").mockImplementation(
     (q: string) =>
       ({
@@ -244,6 +246,217 @@ const serveThreadsAndSlots = (slots: unknown[], threads: unknown[]) => {
     ),
   );
 };
+
+describe("individual comment permalinks (#4790)", () => {
+  const path = viewerPath(OWNED);
+  const enable = (reducedMotion = false) => {
+    viewport(1280, reducedMotion);
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: {
+            ...fixtures.me.flags,
+            "comments.permalinks": true,
+            "viewer.top_nav_v2": true,
+          },
+        }),
+      ),
+    );
+  };
+  const discussion = () => {
+    const t = mkThread("topic", "open", "Review the launch schedule");
+    const [root] = t.comments;
+    if (!root) throw Error("Missing test comment");
+    return {
+      ...t,
+      comments: [
+        root,
+        ...["first", "middle", "last"].map((id) => ({
+          ...root,
+          id,
+          body: `The ${id} reply`,
+        })),
+      ],
+    };
+  };
+  const target = () =>
+    document.querySelector<HTMLElement>("[data-comment-target]");
+  const firstReply = async () => {
+    const row = (
+      await screen.findByText("The first reply")
+    ).closest<HTMLElement>("[data-comment-id]");
+    if (!row) throw Error("Missing reply row");
+    return row;
+  };
+
+  it("expands folded replies, follows timestamp clicks and replays the same link", async () => {
+    enable();
+    serveThreadsAndSlots([], [discussion()]);
+    const router = mount(`${path}?thread=topic&comment=middle`);
+    const middle = (await screen.findByText("The middle reply")).closest(
+      "[data-comment-id]",
+    );
+    await waitFor(() => expect(middle).toHaveFocus());
+    expect(target()).toBe(middle);
+    expect(screen.queryByText(/Show .* earlier replies/)).toBeNull();
+    const first = await firstReply();
+    const timestamp = within(first).getByRole("link");
+    expect(timestamp).toHaveAttribute(
+      "href",
+      `${path}?thread=topic&comment=first`,
+    );
+    fireEvent.click(timestamp);
+    await waitFor(() => expect(first).toHaveFocus());
+    expect(target()).toBe(first);
+    expect(middle).not.toHaveAttribute("data-comment-target");
+    expect(router.state.location.search).toMatchObject({
+      thread: "topic",
+      comment: "first",
+    });
+    timestamp.focus();
+    fireEvent.click(timestamp);
+    await waitFor(() => expect(first).toHaveFocus());
+  });
+
+  it("finds a resolved Ask by comment alone and clears a restrictive filter on navigation", async () => {
+    enable();
+    serveThreadsAndSlots(
+      [],
+      [discussion(), mkThread("done", "resolved", "Is it ready?", ask())],
+    );
+    const router = mount(`${path}?comment=c-done`);
+    const resolved = await screen.findByRole("button", {
+      name: /^Resolved \(1\)/,
+    });
+    expect(resolved).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() =>
+      expect(target()).toHaveAttribute("data-comment-id", "c-done"),
+    );
+    expect(target()?.querySelector("a")).toHaveAttribute(
+      "href",
+      `${path}?thread=done&comment=c-done`,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Asks \(/ }));
+    await act(() =>
+      router.navigate({ href: `${path}?thread=topic&comment=middle` }),
+    );
+    await waitFor(() =>
+      expect(target()).toHaveAttribute("data-comment-id", "middle"),
+    );
+    expect(screen.getByRole("button", { name: /^All \(/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("scrolls instantly with reduced motion and does not replay a link when clearing a filter", async () => {
+    enable(true);
+    serveThreadsAndSlots([], [discussion()]);
+    mount(`${path}?comment=first`);
+    const first = await firstReply();
+    await waitFor(() => expect(first).toHaveFocus());
+    expect(scrollToSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ behavior: "instant" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Resolved \(/ }));
+    await waitFor(() => expect(first).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /^All \(/ }));
+    expect(await firstReply()).not.toHaveFocus();
+    expect(target()).toBeNull();
+  });
+
+  it("opens only the specified thread for a missing or mismatched comment", async () => {
+    enable();
+    serveThreadsAndSlots(
+      [],
+      [discussion(), mkThread("done", "resolved", "Archived plan")],
+    );
+    mount(`${path}?thread=done&comment=first`);
+    const card = (await screen.findByText("Archived plan")).closest(
+      "[data-thread]",
+    );
+    await waitFor(() => expect(card).toHaveFocus());
+    expect(target()).toBeNull();
+    expect(screen.queryByText("The first reply")).toBeNull();
+  });
+
+  it("waits for a cached thread to refresh before selecting a newly arrived reply", async () => {
+    enable();
+    const fresh = discussion();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, async () => {
+        await pending;
+        return HttpResponse.json({
+          threads: [fresh],
+          open: 1,
+          truncated: false,
+        });
+      }),
+    );
+    mount(`${path}?thread=topic&comment=middle`);
+    const key = commentsKey(OWNED);
+    lastClient.setQueryData(
+      key,
+      {
+        threads: [{ ...fresh, comments: fresh.comments.slice(0, 1) }],
+        open: 1,
+        truncated: false,
+      },
+      { updatedAt: 0 },
+    );
+    await waitFor(() =>
+      expect(lastClient.isFetching({ queryKey: key })).toBe(1),
+    );
+    expect(target()).toBeNull();
+    await act(async () => finish());
+    await waitFor(() =>
+      expect(target()).toHaveAttribute("data-comment-id", "middle"),
+    );
+  });
+
+  it("offers a non-author only Copy link and announces success after the clipboard accepts it", async () => {
+    enable();
+    serveThreadsAndSlots([], [discussion()]);
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("blocked"))
+      .mockResolvedValueOnce(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    mount(`${path}?thread=topic&comment=first&panel=open&tab=comments`);
+    const first = await firstReply();
+    const ui = within(first);
+    const actions = ui.getByRole("button", { name: "Comment actions" });
+    for (const result of ["Couldn't copy link", "Link copied"]) {
+      fireEvent.click(actions);
+      expect(ui.queryByRole("button", { name: /^(Edit|Delete)$/ })).toBeNull();
+      fireEvent.click(ui.getByRole("button", { name: "Copy link" }));
+      expect(writeText).toHaveBeenLastCalledWith(
+        `${location.origin}${path}?thread=topic&comment=first`,
+      );
+      expect(await screen.findByText(result)).toBeVisible();
+      if (result !== "Link copied")
+        expect(screen.queryByText("Link copied")).toBeNull();
+    }
+  });
+
+  it("keeps the existing thread-only behavior and menu permissions when off", async () => {
+    viewport(1280);
+    serveThreadsAndSlots([], [discussion()]);
+    mount(`${path}?thread=topic&comment=first`);
+    const first = await firstReply();
+    expect(first.closest("[data-thread]")).toHaveFocus();
+    expect(target()).toBeNull();
+    expect(within(first).queryByRole("link")).toBeNull();
+    expect(
+      within(first).queryByRole("button", { name: "Comment actions" }),
+    ).toBeNull();
+  });
+});
 
 describe("View context in thread & ?thread= jumps for resolved threads", () => {
   it("opens Comments column, expands Resolved, highlights, focuses, and scrolls on same-page View context click and repeated clicks", async () => {
@@ -901,6 +1114,14 @@ describe("View context in thread & ?thread= jumps for resolved threads", () => {
       top: 400,
       behavior: "smooth",
     });
+
+    // A permalink inside the paired discussion belongs to the individual
+    // reply, even when the discussion is drawn by a suggestion card.
+    act(() => apiRef?.reveal("t-paired-resolved", "c-t-paired-resolved"));
+    await waitFor(() =>
+      expect(column.querySelector("[data-comment-target]")).toHaveFocus(),
+    );
+    expect(document.activeElement).toHaveTextContent("Paired suggestion reply");
   });
 
   it("does not scroll back to a previously revealed paired resolved suggestion card when clicking Show in page on another thread", async () => {

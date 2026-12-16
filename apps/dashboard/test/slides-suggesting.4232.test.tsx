@@ -331,6 +331,7 @@ function desktop() {
 
 function setupDeck(opts: {
   manualEdit?: boolean;
+  permalinks?: boolean;
   access?: "owner" | "commenter";
   threads?: CommentThread[];
   onComment?: (body: { body: string; anchor: Record<string, unknown> }) => void;
@@ -352,6 +353,7 @@ function setupDeck(opts: {
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
           "slides.enabled": true,
+          "comments.permalinks": opts.permalinks ?? false,
           [SLIDES_MANUAL_EDIT_FLAG]: opts.manualEdit ?? true,
         },
       }),
@@ -539,6 +541,53 @@ const TEXT_EDIT: SlideEdit = {
 };
 
 describe("Viewer Slice 3: Suggesting mode + Comments rail parity (#4232)", () => {
+  it("links a slide suggestion and its replies to their individual comment IDs", async () => {
+    const t = suggestionThread("t1", TEXT_EDIT, { elementId: TITLE_ID });
+    const [root] = t.comments;
+    if (!root) throw Error("Missing slide suggestion");
+    t.comments.push({ ...root, id: "r2", body: "Keep the second line." });
+    setupDeck({ threads: [t], permalinks: true });
+    const base = `/a/${DECK_ID}?thread=t1&comment=`;
+    const router = mount(`${base}r2`);
+    await waitFor(
+      () =>
+        expect(
+          document.querySelector("[data-slides-visual-canvas]"),
+        ).toBeInTheDocument(),
+      { timeout: FIRST_LOAD_MS },
+    );
+    const card = () =>
+      document.querySelector<HTMLElement>("[data-slide-suggestion]");
+    await waitFor(() =>
+      expect(
+        card()?.querySelector('[data-comment-target][data-comment-id="r2"]'),
+      ).toHaveFocus(),
+    );
+    const links = Array.from(
+      card()?.querySelectorAll<HTMLAnchorElement>(
+        "a[data-comment-permalink]",
+      ) ?? [],
+    );
+    expect(links).toHaveLength(2);
+    expect(links[0]).toHaveAttribute("href", base + root.id);
+    expect(links[1]).toHaveAttribute("href", `${base}r2`);
+    const [stamp] = links;
+    if (!stamp) throw Error("Missing suggestion timestamp");
+    fireEvent.click(stamp);
+    await waitFor(() =>
+      expect(router.state.location.search).toMatchObject({ comment: root.id }),
+    );
+    await waitFor(() =>
+      expect(card()?.querySelector("[data-comment-target]")).toHaveAttribute(
+        "data-comment-id",
+        root.id,
+      ),
+    );
+    expect(
+      card()?.querySelector("[data-comment-target]"),
+    ).not.toHaveTextContent("Keep the second line.");
+  });
+
   it("flag OFF: a thread carrying slideEdit renders no suggestion card and no canvas", async () => {
     setupDeck({
       manualEdit: false,

@@ -1,6 +1,7 @@
 import {
   type Comment,
   type CommentAuthor,
+  commentHref,
   type DecisionEntry,
   INBOX_FACETS_LIMIT,
   INBOX_STALE_DAYS,
@@ -57,6 +58,7 @@ import { shownEffectiveName } from "./users.js";
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
 type SearchOpts = {
   excludeMemory?: boolean;
+  permalinks?: boolean;
   /**
    * Load unread update rows only (the Updates tab's default view): the
    * MAX_SEARCH_UPDATES window then holds the unread ones, not the newest
@@ -962,6 +964,7 @@ async function updateItemsFromRows(
   caller: MeCaller,
   rows: InboxSearchUpdateRow[],
   outsider: boolean,
+  permalinks = false,
 ): Promise<
   {
     item: InboxItem;
@@ -1005,9 +1008,11 @@ async function updateItemsFromRows(
       ...(r.kind === "mention" || r.kind === "reply" || r.kind === "comment"
         ? { excerpt }
         : {}),
-      href: r.threadId
-        ? `${viewerPath(r.artifactId)}?thread=${encodeURIComponent(r.threadId)}`
-        : viewerPath(r.artifactId),
+      href: commentHref(
+        viewerPath(r.artifactId),
+        r.threadId,
+        permalinks ? r.commentId : null,
+      ),
       createdAt: iso(r.createdAt),
       readAt: r.readAt === null ? null : iso(r.readAt),
     };
@@ -1338,6 +1343,7 @@ async function gatherInboxCandidates(
       caller,
       updateRows,
       outsider,
+      opts.permalinks,
     );
     for (const { item, agentNamespace, outsiderTarget } of updateItems) {
       raw.push({

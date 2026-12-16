@@ -1,5 +1,10 @@
 import type { CommentAuthor, Inbox, InboxItem } from "@oa/shared";
-import { roleCardPath, roleCardText, viewerPath } from "@oa/shared";
+import {
+  commentHref,
+  roleCardPath,
+  roleCardText,
+  viewerPath,
+} from "@oa/shared";
 import { and, eq, sql } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
 import { type Caller, capOfCaller, listFilterSql } from "../auth/authz.js";
@@ -261,7 +266,11 @@ export async function needsYou(
         ? { agentKey: idn }
         : {}),
       text: `${face.name} asks: ${[...r.question].slice(0, QUESTION_MAX).join("")}`,
-      href: `${viewerPath(r.artifactId)}?thread=${encodeURIComponent(r.threadId)}`,
+      href: commentHref(
+        viewerPath(r.artifactId),
+        r.threadId,
+        opts?.permalinks ? r.commentId : null,
+      ),
       createdAt: iso(r.askedAt),
       readAt: null,
       ...(r.until === null
@@ -320,6 +329,7 @@ async function itemsOf(
   env: Env,
   caller: Me,
   rows: ItemRow[],
+  permalinks = false,
 ): Promise<InboxItem[]> {
   if (rows.length === 0) return [];
   const viewer: CommentViewer = {
@@ -346,9 +356,11 @@ async function itemsOf(
       ...(r.kind === "mention" || r.kind === "reply" || r.kind === "comment"
         ? { excerpt: r.excerpt }
         : {}),
-      href: r.threadId
-        ? `${viewerPath(r.artifactId)}?thread=${encodeURIComponent(r.threadId)}`
-        : viewerPath(r.artifactId),
+      href: commentHref(
+        viewerPath(r.artifactId),
+        r.threadId,
+        permalinks ? r.commentId : null,
+      ),
       createdAt: new Date(r.createdAt).toISOString(),
       readAt: r.readAt === null ? null : new Date(r.readAt).toISOString(),
     };
@@ -540,7 +552,7 @@ export async function inboxOf(
   const list = [...back, ...rest].slice(0, NEEDS_YOU_MAX);
   const updates = [
     ...failures,
-    ...(await itemsOf(env, caller, page.rows)),
+    ...(await itemsOf(env, caller, page.rows, opts?.permalinks)),
   ].sort((x, y) => y.createdAt.localeCompare(x.createdAt));
   // The summary leads the Updates; the rows it sums up stay listed below it,
   // so it adds nothing to the unread count.
