@@ -44,7 +44,7 @@ import { decisionsKey, useDecisions } from "../src/decisions/api";
 import { isSendingAnswer } from "../src/viewer/comments/askState";
 import { lostKey, putLost } from "../src/viewer/comments/lostPosts";
 import { installClock, settle } from "./clock";
-import { events, installHarness, mount, server } from "./harness";
+import { events, installHarness, lastClient, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
 const opts: { onCommentSelect: (a: unknown) => void }[] = [];
@@ -2505,6 +2505,72 @@ describe("a failed post never loses its text", () => {
     expect(
       await screen.findByText("Too many comments. Try again in a minute."),
     ).toBeInTheDocument();
+  });
+});
+
+describe("deleting the first comment (#3744)", () => {
+  const first = mine("c1", "Original");
+  const data = (root: Comment) =>
+    list([note("t1", [root, mine("c2", "Reply stays")])]);
+  const confirm = async () => {
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () => HttpResponse.json(data(first))),
+    );
+    mount(viewerPath(OWNED));
+    const panel = await col();
+    const root = (await within(panel).findByText("Original")).closest("li");
+    if (!root) throw new Error("Missing first comment");
+    const row = within(root);
+    fireEvent.click(row.getByRole("button", { name: "Comment actions" }));
+    fireEvent.click(row.getByRole("button", { name: "Delete" }));
+    return { row, dialog: row.getByRole("alertdialog") };
+  };
+
+  it("dismisses an open confirmation when a live update removes Delete", async () => {
+    const { row } = await confirm();
+    act(() => {
+      lastClient.setQueryData(
+        commentsKey(OWNED),
+        data({ ...first, can: { ...first.can, delete: false } }),
+      );
+    });
+    await waitFor(() => expect(row.queryByRole("alertdialog")).toBeNull());
+    expect(row.getByText("Original")).toBeInTheDocument();
+    fireEvent.click(row.getByRole("button", { name: "Comment actions" }));
+    expect(row.getByRole("button", { name: "Edit" })).toBeEnabled();
+    expect(row.queryByRole("button", { name: "Delete" })).toBeNull();
+  });
+
+  it("hides Delete and Keep with the placeholder and restores the original and retry controls on refusal", async () => {
+    let refuse!: () => void;
+    server.use(
+      http.delete(`*${R.comment(OWNED, "t1", "c1")}`, async () => {
+        await new Promise<void>((resolve) => {
+          refuse = resolve;
+        });
+        return HttpResponse.json(
+          { error: { code: "forbidden", message: "Denied" } },
+          { status: 403 },
+        );
+      }),
+    );
+    const { row, dialog } = await confirm();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(refuse).toBeDefined());
+    try {
+      await row.findByText("Comment deleted");
+      expect(row.queryByRole("alertdialog")).toBeNull();
+      expect(row.queryByRole("button", { name: "Delete" })).toBeNull();
+      expect(row.queryByRole("button", { name: "Keep" })).toBeNull();
+    } finally {
+      await act(async () => refuse());
+    }
+    expect(await row.findByRole("alert")).toHaveTextContent(
+      "You can't do that on this comment.",
+    );
+    expect(row.getByText("Original")).toBeInTheDocument();
+    expect(row.getByRole("button", { name: "Delete" })).toBeEnabled();
+    expect(row.getByRole("button", { name: "Keep" })).toBeEnabled();
   });
 });
 

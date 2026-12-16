@@ -1902,7 +1902,13 @@ function CommentRow({
   const edit = useEditComment(api.artifactId, api.guest);
   const toggleReaction = useToggleReaction(api.artifactId, api.guest);
   const del = useDeleteComment(api.artifactId, api.guest);
-  const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
+  const [requestedMode, setMode] = useState<"view" | "edit" | "delete">("view");
+  // Keep can't undo a submitted deletion. Hide the prompt through the list
+  // refresh, and restore it with the original row if the request fails.
+  const mode =
+    requestedMode === "delete" && (del.isPending || !c.can.delete)
+      ? "view"
+      : requestedMode;
   const [delError, setDelError] = useState<unknown>(null);
   const link = commentLink(api, thread.id, c.id);
   const menu = useCommentMenu(link);
@@ -2044,7 +2050,6 @@ function CommentRow({
               <Button
                 size="xs"
                 variant="destructive"
-                disabled={del.isPending}
                 onClick={() => {
                   setDelError(null);
                   del.mutate(

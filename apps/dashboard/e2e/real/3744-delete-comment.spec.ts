@@ -57,10 +57,30 @@ for (const role of ["member", "guest"] as const) {
           res.request().method() === "DELETE" &&
           new URL(res.url()).pathname === R.comment(id, t.id, cid),
       );
-      await dialog.getByRole("button", { name: "Delete" }).click();
-      expect((await response).status()).toBe(204);
-      await expect(root).toContainText("Comment deleted");
-      await expect(kept).toContainText(reply.body);
+      // Hold the list refresh so it can't hide a stale confirmation after 204.
+      let release!: () => void;
+      const refresh = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await author.route(
+        (url) => url.pathname === R.comments(id),
+        async (route) => {
+          await refresh;
+          await route.continue();
+        },
+      );
+      try {
+        await dialog.getByRole("button", { name: "Delete" }).click();
+        expect((await response).status()).toBe(204);
+        await expect(root).toContainText("Comment deleted");
+        expect(
+          await root.getByRole("button", { name: /^(Delete|Keep)$/ }).count(),
+        ).toBe(0);
+        expect(await dialog.count()).toBe(0);
+        await expect(kept).toContainText(reply.body);
+      } finally {
+        release();
+      }
       // Reopen the original thread link as the person who wrote the reply.
       // This checks the persisted thread independently of the optimistic UI.
       await page.goto(link);
