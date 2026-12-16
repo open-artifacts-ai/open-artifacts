@@ -343,12 +343,14 @@ export function mountMe(app: AppType): void {
   // #2512: the "For you" inbox. Signed-in callers only, like /me; the list is
   // the caller's own, so no one reads another person's.
   app.get(R.meInbox, async (c) => {
-    requireUser(c);
+    const user = requireUser(c);
     const who = requestCaller(c);
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
+    const flags = await runtimeFlags(c.env, user, execCtx(c));
     return c.json(
       await inboxOf(c.env, who, c.req.query("cursor"), {
+        permalinks: flags["comments.permalinks"],
         excludeMemory: !interactiveSession(c),
         unreadOnly: c.req.query("unread") === "1",
       }),

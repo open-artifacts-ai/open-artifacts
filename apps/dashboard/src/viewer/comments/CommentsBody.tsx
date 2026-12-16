@@ -80,6 +80,7 @@ import {
   focusRow,
   holdAnchor,
   NewReplyPill,
+  revealComment,
   scrollerOf,
   scrollWithin,
   useKeepScroll,
@@ -111,6 +112,12 @@ import {
   personAsAgent,
   useMentionCandidates,
 } from "./people";
+import {
+  type CommentLink,
+  CommentTime,
+  commentLink,
+  useCommentMenu,
+} from "./permalinks";
 import {
   AttachButton,
   AttachedThumbs,
@@ -1893,12 +1900,14 @@ function Who({
   a,
   at,
   edited,
+  link,
   hideTime = false,
   askedBy,
 }: {
   a: CommentAuthor;
   at: string;
   edited: boolean;
+  link: CommentLink;
   hideTime?: boolean;
   askedBy?: string;
 }) {
@@ -1914,7 +1923,10 @@ function Who({
         )}
       />
       <div className="flex min-w-0 flex-col self-center">
-        <p className={`m-0 flex min-w-0 items-baseline gap-x-1 ${CTXT}`}>
+        <p
+          data-comment-byline={link ? "" : undefined}
+          className={`m-0 flex min-w-0 items-baseline gap-x-1 ${CTXT} ${hideTime && link ? "flex-wrap" : ""}`}
+        >
           <PersonCard
             a={a}
             trigger={(open, props) => (
@@ -1938,13 +1950,12 @@ function Who({
               agent
             </span>
           )}
-          <span
-            className={`${MUTED} shrink-0 whitespace-nowrap ${TXT} ${hideTime ? "sr-only" : ""}`}
-            title={exactDate(at)}
-          >
-            {versionDate(at)}
-            {edited && " · edited"}
-          </span>
+          <CommentTime
+            at={at}
+            edited={edited}
+            link={link}
+            className={`${MUTED} shrink-0 whitespace-nowrap ${TXT} ${hideTime && !link ? "sr-only" : ""}`}
+          />
         </p>
         {/* #1789/#1822: product (or "not linked") and "for <person>" on a muted line. */}
         <AuthorSub a={a} askedBy={askedBy} />
@@ -1992,10 +2003,11 @@ function CommentRow({
   const toggleReaction = useToggleReaction(api.artifactId, api.guest);
   const guestShare = api.outsider && !api.guest;
   const del = useDeleteComment(api.artifactId, api.guest, guestShare);
-  const [menu, setMenu] = useState(false);
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [delError, setDelError] = useState<unknown>(null);
-  const any = c.can.edit || c.can.delete;
+  const link = commentLink(api, thread.id, c.id);
+  const menu = useCommentMenu(link);
+  const any = link || c.can.edit || c.can.delete;
   const canReact =
     !api.guest &&
     !api.outsider &&
@@ -2028,6 +2040,7 @@ function CommentRow({
           : ""
       }`}
       data-comment={c.id}
+      data-comment-id={c.id}
       data-mentions-me={mentionsMe ? "" : undefined}
       data-sending={isSending(c.id) ? "" : undefined}
       aria-busy={isSending(c.id) || undefined}
@@ -2051,12 +2064,13 @@ function CommentRow({
         className="flex items-start justify-between gap-2"
       >
         {askHead ? (
-          <AskHeader c={c} />
+          <AskHeader c={c} link={link} />
         ) : (
           <Who
             a={c.author}
             at={c.createdAt}
             edited={c.editedAt !== null}
+            link={link}
             hideTime={tight.stage >= 1}
             askedBy={c.askedBy?.name}
           />
@@ -2071,17 +2085,7 @@ function CommentRow({
               compact={tight.stage >= 2}
             />
           ) : null}
-          {any && mode === "view" && (
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label="Comment actions"
-              aria-expanded={menu}
-              onClick={() => setMenu((m) => !m)}
-            >
-              •••
-            </Button>
-          )}
+          {any && mode === "view" && menu.trigger}
         </div>
       </div>
       {/* #2118: the face hangs in its own column; the text lines up with the name. */}
@@ -2089,15 +2093,16 @@ function CommentRow({
         className={`flex flex-col gap-1 ${askHead ? "" : "pl-8"}`}
         data-comment-body=""
       >
-        {menu && mode === "view" && (
-          <div className="flex gap-2">
+        {menu.open && mode === "view" && (
+          <div className="flex flex-wrap gap-2">
+            {menu.copy}
             {c.can.edit && (
               <Button
                 size="xs"
                 variant="outline"
                 onClick={() => {
                   setMode("edit");
-                  setMenu(false);
+                  menu.close();
                 }}
               >
                 Edit
@@ -2110,7 +2115,7 @@ function CommentRow({
                 onClick={() => {
                   setDelError(null);
                   setMode("delete");
-                  setMenu(false);
+                  menu.close();
                 }}
               >
                 Delete
@@ -2420,6 +2425,9 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
   // when a panel or sheet is just opening on mount, position immediately so
   // it lands on the target card with no mid-scroll shift.
   const initialRevealTick = useRef(revealTick);
+  // A tab switch can remount a selected card. Only a new link should reclaim
+  // focus, including when the same timestamp is clicked a second time.
+  const consumedBeforeSelection = useRef(api.revealDone.current);
   // Runs on mount too, so a column that is just opening still scrolls and focuses.
   // biome-ignore lint/correctness/useExhaustiveDependencies: revealTick re-fires it for an already-active card; replyWanted is its own trigger.
   useEffect(() => {
@@ -2427,16 +2435,27 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
     // second Reply on the same open thread counts again (#3042 review).
     const fromReply = replyWanted > replyDone.current;
     replyDone.current = replyWanted;
+    if (!isActive || fromReply)
+      consumedBeforeSelection.current = api.revealDone.current;
     if (!isActive) return;
     const inPinSheet = Boolean(
       el.current?.closest('[data-sheet-height="pin"]'),
     );
-    if (!fromReply && el.current)
-      scrollWithin(
-        el.current,
-        "nearest",
-        !inPinSheet && revealedHere && revealTick > initialRevealTick.current,
-      );
+    const smooth =
+      !inPinSheet && revealedHere && revealTick > initialRevealTick.current;
+    if (
+      revealedHere &&
+      el.current &&
+      api.revealed.commentId &&
+      revealTick > consumedBeforeSelection.current
+    ) {
+      const clear = revealComment(el.current, api.revealed.commentId, smooth);
+      if (clear) {
+        api.revealDone.current = revealTick;
+        return clear;
+      }
+    }
+    if (!fromReply && el.current) scrollWithin(el.current, "nearest", smooth);
     // #1783: in the short pin sheet a thread with 2+ replies shows its last
     // reply just above the floating action row, not the card's top.
     const card = el.current;

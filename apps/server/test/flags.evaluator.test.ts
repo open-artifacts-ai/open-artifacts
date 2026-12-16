@@ -65,6 +65,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "slides.manual_edit": false,
       "folders.enabled": true,
       "comments.ask_cards_v2": true,
+      "comments.permalinks": false,
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,
       "artifacts.pdf_export": true,

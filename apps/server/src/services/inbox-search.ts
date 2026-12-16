@@ -1,6 +1,7 @@
 import {
   type Comment,
   type CommentAuthor,
+  commentHref,
   compareInboxNewest,
   compareInboxUnreadFirst,
   type DecisionEntry,
@@ -59,6 +60,7 @@ import { shownEffectiveName } from "./users.js";
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
 type SearchOpts = {
   excludeMemory?: boolean;
+  permalinks?: boolean;
   foldersEnabled?: boolean;
   /** @internal Test hook observing the request loader after Phase 1 and after Phase 2. */
   onThreadLoader?: (
@@ -958,6 +960,7 @@ async function updateItemsFromRows(
   caller: MeCaller,
   rows: InboxSearchUpdateRow[],
   outsider: boolean,
+  permalinks = false,
 ): Promise<
   {
     item: InboxItem;
@@ -1001,9 +1004,11 @@ async function updateItemsFromRows(
       ...(r.kind === "mention" || r.kind === "reply" || r.kind === "comment"
         ? { excerpt }
         : {}),
-      href: r.threadId
-        ? `${viewerPath(r.artifactId)}?thread=${encodeURIComponent(r.threadId)}`
-        : viewerPath(r.artifactId),
+      href: commentHref(
+        viewerPath(r.artifactId),
+        r.threadId,
+        permalinks ? r.commentId : null,
+      ),
       createdAt: iso(r.createdAt),
       readAt: r.readAt === null ? null : iso(r.readAt),
       doneAt: r.doneAt === null ? null : iso(r.doneAt),
@@ -1342,6 +1347,7 @@ async function gatherInboxCandidates(
       caller,
       updateRows,
       outsider,
+      opts.permalinks,
     );
     for (const { item, agentNamespace, outsiderTarget } of updateItems) {
       raw.push({

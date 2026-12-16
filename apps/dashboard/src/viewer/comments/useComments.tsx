@@ -15,6 +15,7 @@ import {
 } from "react";
 import { ApiClientError } from "../../api/client";
 import { isSending, useThreads } from "../../api/comments";
+import { useFlag } from "../../api/useFlag";
 import { isEmbed } from "../../embed";
 import type { createBridge } from "../bridge";
 import { asksForMe } from "./asks";
@@ -92,6 +93,8 @@ export type CommentsApi = {
    */
   outsider: boolean;
   artifactId: string;
+  /** Clean viewer URL for stable links. Absent outside the rollout. */
+  permalinkPath?: string;
   /** The version the viewer shows. */
   version: number;
   /** The shown version's format when it takes pins, else null. */
@@ -127,14 +130,14 @@ export type CommentsApi = {
   /** Select a card; `frame` also scrolls to and flashes its highlight. */
   select: (id: string | null, frame?: boolean) => void;
   /** Select, frame and bring the card into view and focus, even when it is already active. */
-  reveal: (id: string) => void;
+  reveal: (id: string, commentId?: string) => void;
   /** Open the comments surface and reveal a thread (expanding resolved threads if needed). */
   openThread?: (
     id: string,
     opts?: { returnFocusTo?: HTMLElement | null },
   ) => void;
   /** The last reveal: its card scrolls and takes focus when `tick` changes. */
-  revealed: { id: string | null; tick: number };
+  revealed: { id: string | null; tick: number; commentId?: string };
   /** The last `revealed.tick` a card focused for: a remounted card must not focus again. */
   revealDone: { current: number };
   draft: Draft;
@@ -269,6 +272,7 @@ const isAskForMe = (t: CommentThread) =>
  */
 export function useCommentsController({
   artifact,
+  viewerPath,
   version,
   pinned,
   authed,
@@ -309,6 +313,7 @@ export function useCommentsController({
   /** The address names this version (not following Current). */
   pinned: boolean;
   artifact: ArtifactSummary;
+  viewerPath?: string;
   version: number;
   authed: boolean;
   /** The caller is capped (Me.auth.readOnly): no comment writes. */
@@ -329,6 +334,10 @@ export function useCommentsController({
   const wanted =
     !disabled && artifact.comments === true && mayRead && !isEmbed();
   const q = useThreads(id, wanted, !authed);
+  const memberLinks = useFlag("comments.permalinks");
+  const permalinkPath = (authed ? memberLinks : q.data?.permalinks)
+    ? viewerPath
+    : undefined;
   // A 404 or comments_off from the list means comments are unavailable here:
   // no panel, no column, no badge and no error. The query stays enabled, so a
   // comments event, a refetch of the summary (comments: true again) or a focus
@@ -554,14 +563,15 @@ export function useCommentsController({
     },
     [getBridge, locateArtboard, locateElement, setActive, threads],
   );
-  const [revealed, setRevealed] = useState<{ id: string | null; tick: number }>(
-    { id: null, tick: 0 },
-  );
+  const [revealed, setRevealed] = useState<CommentsApi["revealed"]>({
+    id: null,
+    tick: 0,
+  });
   const revealSeq = useRef(0);
   const revealDone = useRef(0);
   const resolvedRevealDone = useRef(0);
   const reveal = useCallback(
-    (tid: string) => {
+    (tid: string, commentId?: string) => {
       const target = allRef.current.find((t) => t.id === tid);
       if (target?.status === "resolved") setShowResolved(true);
       setOpenDecision(null);
@@ -569,7 +579,7 @@ export function useCommentsController({
       select(tid, true);
       const tick = ++revealSeq.current;
       if (target) resolvedRevealDone.current = tick;
-      setRevealed({ id: tid, tick });
+      setRevealed({ id: tid, tick, commentId });
     },
     [select, setView],
   );
@@ -784,6 +794,7 @@ export function useCommentsController({
       guest: !authed,
       outsider,
       artifactId: id,
+      permalinkPath,
       version,
       pinFormat,
       contentHash,
@@ -881,6 +892,7 @@ export function useCommentsController({
       artifact.can?.share,
       artifact.access,
       id,
+      permalinkPath,
       version,
       older,
       openCount,

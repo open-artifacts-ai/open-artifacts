@@ -40,7 +40,7 @@ import {
   isGuestRole,
   type PolicyAction,
 } from "../auth/policy.js";
-import { runtimeFlags } from "../flags/index.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { JSON_BODY_MAX, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
@@ -508,8 +508,18 @@ export function mountComments(app: AppType): void {
     if (viewer.guest && viewer.userId)
       viewer.readOnly = !proof.commenterPath || capOfCaller(cw) !== "guest";
     const v = { ...viewer, owner: level === "owner" };
-    if (answeredSince === undefined && mentionedSince === undefined)
-      return c.json(await listComments(c.env, proof, q.data.status, v));
+    if (answeredSince === undefined && mentionedSince === undefined) {
+      const list = await listComments(c.env, proof, q.data.status, v);
+      // Signed-out readers never get /me. Keep the same rollout and read ACL.
+      if (
+        !c.var.user &&
+        (await runtimeFlags(c.env, flagUserOf(cw), execCtx(c)))[
+          "comments.permalinks"
+        ]
+      )
+        return c.json({ ...list, permalinks: true });
+      return c.json(list);
+    }
     return c.json(
       await listComments(c.env, proof, q.data.status, v, {
         ...(answeredSince !== undefined ? { answeredSince } : {}),

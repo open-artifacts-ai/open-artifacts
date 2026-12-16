@@ -21,6 +21,7 @@ import { z } from "zod";
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
  * `folders.enabled`: the Folders surface (#1499) is on.
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
+ * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
  * `artifacts.pdf_export`: server-side PDF export (`download_pdf` MCP tool + Viewer menu, #3996).
@@ -170,6 +171,7 @@ export const RUNTIME_FLAGS = [
   SLIDES_MANUAL_EDIT_FLAG,
   "folders.enabled",
   "comments.ask_cards_v2",
+  "comments.permalinks",
   "agents.consolidated_view",
   "auth.readonly_tokens",
   PDF_EXPORT_FLAG,
@@ -242,6 +244,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SLIDES_MANUAL_EDIT_FLAG]: false,
   "folders.enabled": true,
   "comments.ask_cards_v2": true,
+  "comments.permalinks": false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
   "artifacts.pdf_export": true,
@@ -293,6 +296,7 @@ export const RuntimeFlagsSchema = z.object({
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   "folders.enabled": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
+  "comments.permalinks": z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
   "artifacts.pdf_export": z.boolean(),
@@ -433,6 +437,7 @@ export const RUNTIME_FLAG_CATALOG: {
     stage: "beta",
   },
   "comments.ask_cards_v2": { tier: "internal" },
+  "comments.permalinks": { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
   [PDF_EXPORT_FLAG]: {
