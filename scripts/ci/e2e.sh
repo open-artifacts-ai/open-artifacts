@@ -91,13 +91,15 @@ case "${1:-}" in
   mock | real | hosted)
     suite=$1
     args=()
-    # The mock suite's pin-bubbles spec serves the built runtime in a stand-in
-    # frame (#2019): build it first, as the dist integration tests do.
-    [ "$suite" = mock ] && pnpm --filter @oa/shared --filter @oa/runtime build
-    # Hosted runs on a separate runner, without the mock step's shared build.
-    # The real fixtures import @oa/shared even for --list, before globalSetup.
-    [ "$suite" = hosted ] && pnpm --filter @oa/shared build
-    [ "$suite" != mock ] && args+=(-c "playwright.$suite.config.ts")
+    if [ "$suite" = mock ]; then
+      # The mock suite's pin-bubbles spec serves the built runtime (#2019).
+      pnpm --filter @oa/shared --filter @oa/runtime build
+    else
+      # Real and hosted can run without the mock job. Both import @oa/shared
+      # during test discovery, before globalSetup builds the server.
+      pnpm --filter @oa/shared build
+      args+=(-c "playwright.$suite.config.ts")
+    fi
     if [ "$smoke" = true ] || [ "$suite" = hosted ]; then
       args+=(--grep @smoke)
       # The real config also has a webkit project; the smoke runs Chromium only

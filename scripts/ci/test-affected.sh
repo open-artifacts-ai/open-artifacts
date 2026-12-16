@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # One shard of the CI test suite (#965), chosen by TEST_SHARD:
-#   server-1..6  the @oa/server worker suite split 6-ways (server-1 also runs
-#                the fast vitest.node.config.ts and vitest.xt.config.ts suites)
-#   rest-1       the @oa/dashboard suite alone
-#   rest-2       the root scripts suite plus every workspace package other than
-#                @oa/server and @oa/dashboard (new packages land here automatically)
-#   cpu          the server's wall-clock CPU budgets, alone on their runner
+#   server-1..6     the @oa/server workers, plus xt and multitenant on server-1
+#                   and the Node suite on server-5
+#   dashboard-1..2  both Vitest projects divided by file
+#   rest            the root suite and all packages except server and dashboard
+#                   (new packages land here automatically)
+#   cpu             the server's wall-clock CPU budgets, alone on their runner
 # Together they are `pnpm test` plus `test:cpu`. Pull requests run only the
 # packages their diff can affect: pnpm's own `--filter ...[base]` (each changed
 # package and its dependents). That graph is complete because every
@@ -19,9 +19,9 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 shard="${TEST_SHARD:-}"
 case "$shard" in
-  server-1 | server-2 | server-3 | server-4 | server-5 | server-6 | rest-1 | rest-2 | cpu) ;;
+  server-[1-6] | dashboard-[12] | rest | cpu) ;;
   *)
-    echo "TEST_SHARD must be server-1..6, rest-1, rest-2 or cpu (got '$shard')" >&2
+    echo "TEST_SHARD must be server-1..6, dashboard-1..2, rest or cpu (got '$shard')" >&2
     exit 2
     ;;
 esac
@@ -36,11 +36,18 @@ run_server_shard() {
   pnpm --filter @oa/server run gen
   pnpm --filter @oa/provisioning-contract build
   pnpm --filter @oa/server exec vitest run --exclude "test/smoke/**" --passWithNoTests --shard="${n}/6"
-  if [ "$n" = 1 ]; then
+  # The Node suite takes 25-40s. Give it to the lightest worker shard (#3706).
+  if [ "$n" = 5 ]; then
     pnpm --filter @oa/server exec vitest run -c vitest.node.config.ts
+  elif [ "$n" = 1 ]; then
     pnpm --filter @oa/server exec vitest run -c vitest.xt.config.ts
     pnpm --filter @oa/server exec vitest run -c vitest.multitenant.config.ts
   fi
+}
+
+run_dashboard_shard() {
+  pnpm run test:prep
+  exec pnpm --filter @oa/dashboard test --shard="${shard#dashboard-}/2"
 }
 
 # The whole shard.
@@ -52,11 +59,10 @@ everything() {
       run_server_shard
       exit 0
       ;;
-    rest-1)
-      pnpm run test:prep
-      exec pnpm --filter @oa/dashboard test
+    dashboard-[12])
+      run_dashboard_shard
       ;;
-    rest-2)
+    rest)
       pnpm run test:prep
       pnpm exec vitest run
       exec pnpm -r --if-present --filter '!@oa/server' --filter '!@oa/dashboard' test
@@ -78,7 +84,14 @@ if [ "$scope" != affected ]; then everything "a root config, lockfile, workflow 
 if ! listed="$(pnpm --filter "...[$BASE_SHA]" ls --depth -1 --json)"; then
   everything "pnpm could not list the affected packages"
 fi
-if ! names="$(node -e 'const a=JSON.parse(require("fs").readFileSync(0,"utf8")||"[]");for(const p of a)console.log(p.name)' <<< "$listed")"; then
+if ! names="$(node -e '
+  const packages = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  if (!Array.isArray(packages)) process.exit(1);
+  for (const pkg of packages) {
+    if (typeof pkg?.name !== "string" || !pkg.name.trim()) process.exit(1);
+    console.log(pkg.name);
+  }
+' <<< "$listed")"; then
   everything "the affected list did not parse"
 fi
 
@@ -92,7 +105,7 @@ while IFS= read -r p; do
   elif [ "$p" = @oa/dashboard ]; then
     dashboard=true
   elif [ "$p" = open-artifacts ]; then
-    # Root tests already run via `pnpm exec vitest run` in rest-2; running the
+    # Root tests already run via `pnpm exec vitest run` in rest; running the
     # root package via `pnpm -r test` executes its `test` script, which runs
     # every workspace package unsharded.
     :
@@ -118,18 +131,17 @@ case "$shard" in
       run_server_shard
     fi
     ;;
-  rest-1)
+  dashboard-[12])
     if [ "$dashboard" != true ]; then
       echo "@oa/dashboard is not affected: nothing to run in this shard"
       summary "### test ($shard): @oa/dashboard not affected, nothing to run"
       exit 0
     fi
-    summary "### test (rest-1): @oa/dashboard affected"
-    pnpm run test:prep
-    pnpm --filter @oa/dashboard test
+    summary "### test ($shard): @oa/dashboard affected"
+    run_dashboard_shard
     ;;
-  rest-2)
-    summary "### test (rest-2): the root suite and $others other affected package(s)"
+  rest)
+    summary "### test (rest): the root suite and $others other affected package(s)"
     pnpm run test:prep
     pnpm exec vitest run
     if [ "$others" -gt 0 ]; then
