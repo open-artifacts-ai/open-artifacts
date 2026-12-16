@@ -14,6 +14,7 @@ import { K, UPSERT } from "../../src/directory/store.js";
 import type { Env } from "../../src/env.js";
 import worker from "../../src/index.js";
 import { oauthApi } from "../../src/mcp/oauth-api.js";
+import { artifactColumns } from "../../src/page-reads/index.js";
 import { runtimeStub } from "../../src/runtime/do.js";
 import { publish } from "../../src/services/artifacts.js";
 import { busHub, busOn } from "../../src/services/bus.js";
@@ -583,9 +584,10 @@ export async function buildWorld(): Promise<World> {
         name: string;
       }>()
     ).results.map((r) => r.name);
-  const artCols = (await cols("artifacts")).filter(
-    (c) => c !== "id" && c !== "slug",
-  );
+  // Clone only active fields. PRAGMA also lists retired columns until the next migration.
+  const artCols = Object.values(artifactColumns)
+    .map((column) => column.name)
+    .filter((name) => name !== "id" && name !== "slug");
   const verCols = (await cols("versions")).filter((c) => c !== "artifact_id");
   const shareCols = (await cols("shares")).filter((c) => c !== "artifact_id");
   const clone = async (art: ArtifactName, o: CloneOpts = {}) => {
