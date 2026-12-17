@@ -260,9 +260,10 @@ describe("routes: flag, secrets and callers", () => {
     expect(await rows(u.userId)).toEqual([]);
   });
 
-  it("a missing secret is 404 on every route, flag on", async () => {
-    const u = await mk("nosecret");
+  it("self-hosted: a missing secret is 404 on every route, flag on", async () => {
+    const { u, id } = await phoneOnly();
     const e = E("mobile.apns_push=true", false);
+    expect(e.HOSTED).not.toBe("1");
     expect(apnsConfig(e)).toBeNull();
     expect((await call(u.cookie, R.meApnsDevices, {}, e)).status).toBe(404);
     expect((await register(u.cookie, body(), e)).status).toBe(404);
@@ -274,8 +275,19 @@ describe("routes: flag, secrets and callers", () => {
     ]) {
       const partial = { ...ON(), [missing]: undefined } as Env;
       expect(apnsConfig(partial)).toBeNull();
+      expect((await call(u.cookie, R.meApnsDevices, {}, partial)).status).toBe(
+        404,
+      );
       expect((await register(u.cookie, body(), partial)).status).toBe(404);
+      const unregister = await call(
+        u.cookie,
+        R.meApnsDevice(id),
+        { method: "DELETE" },
+        partial,
+      );
+      expect(unregister.status).toBe(404);
     }
+    expect((await rows(u.userId)).map((row) => row.id)).toEqual([id]);
   });
 
   it("flag on: register 201, list own (never the token), delete 204", async () => {
@@ -635,7 +647,11 @@ describe("delivery to an iPhone", () => {
     const sent = fakeApple();
     await queue(ON(), u.userId, item("ask:p1"), T0);
     expect(await pending(u.userId)).toBe(1);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
     expect((await drain(ON(), u.userId, T0)).sent).toBe(1);
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      { evt: "push_sent", userId: u.userId, ok: 1, removed: 0 },
+    ]);
     const apns = toApns(sent);
     expect(apns).toHaveLength(1);
     expect(apns[0]?.url).toContain(b.deviceToken);
