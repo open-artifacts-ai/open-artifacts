@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.521.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.521.0...v0.521.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **publish:** share file errors and inline digests with Design ([#4968](https://github.com/open-artifacts-ai/open-artifacts/issues/4968)) ([7e8cc73](https://github.com/open-artifacts-ai/open-artifacts/commit/7e8cc739cbe9bef1095fe6fc49748a66ab9f81dd))
+
 ## [0.521.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.520.0...v0.521.0) (2026-12-17)
 
 
