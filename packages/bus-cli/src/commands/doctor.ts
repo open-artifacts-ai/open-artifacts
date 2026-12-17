@@ -34,6 +34,7 @@ import {
   socketFolderLines,
   tilde,
 } from "../context.ts";
+import { INSTALL_ORDER } from "../harness-table.ts";
 import { readMachine } from "../machine.ts";
 import {
   agyEntryIo,
@@ -41,7 +42,6 @@ import {
   agyTargets,
   checkAdapters,
   codexProxyProblem,
-  type Harness,
   hasStandaloneAgy,
   inspectT3AgyConfigs,
   machineProxyStatus,
@@ -369,19 +369,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
     codexApp: ctx.codexApp,
     busBin: ctx.service.argv?.(),
   });
-  for (const h of [
-    "claude",
-    "opencode",
-    "cyberstrike",
-    "pi",
-    "omp",
-    "codex",
-    "hermes",
-    "openclaw",
-    "antigravity",
-    "freehand",
-    "t3code",
-  ] as Harness[]) {
+  for (const h of INSTALL_ORDER) {
     if (wiring[h] === "absent") continue;
     let version: string | undefined;
     let opencodeIsV1 = false;

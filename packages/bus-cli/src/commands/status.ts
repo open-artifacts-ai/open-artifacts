@@ -8,6 +8,7 @@ import {
 } from "@oa/bus-daemon";
 import { type StatusReply, stripTerminalControls } from "@oa/bus-ipc";
 import { semverGte } from "@oa/bus-protocol";
+import { HARNESSES } from "@oa/shared/harness-skills";
 import { hostSlug } from "@oa/shared/secrets";
 import {
   type Ctx,
@@ -19,7 +20,6 @@ import {
 } from "../context.ts";
 import { HARNESS_LABEL } from "../copy.ts";
 import { originOf, readMachine } from "../machine.ts";
-import type { Harness } from "../steps/adapters.ts";
 import { savedSkill, skillVersion } from "../steps/skill.ts";
 import {
   type AttentionItem,
@@ -332,20 +332,6 @@ function currentNamespace(ctx: Ctx, st: StatusReply): string | undefined {
   return st.namespaces[0]?.namespace;
 }
 
-const SKILL_HARNESSES: readonly Harness[] = [
-  "claude",
-  "codex",
-  "opencode",
-  "cyberstrike",
-  "pi",
-  "omp",
-  "hermes",
-  "openclaw",
-  "antigravity",
-  "freehand",
-  "t3code",
-];
-
 function outdatedSkills(
   ctx: Ctx,
   hubHost: string,
@@ -356,7 +342,7 @@ function outdatedSkills(
   const folder = `open-artifacts-${hostSlug(hubHost)}`;
   const seenFiles = new Set<string>();
   const items: AttentionItem[] = [];
-  for (const h of SKILL_HARNESSES) {
+  for (const h of HARNESSES) {
     const file = savedSkill({ home: ctx.userHome, env: ctx.env }, h, folder);
     if (!file || seenFiles.has(file)) continue;
     seenFiles.add(file);
