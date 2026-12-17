@@ -1591,7 +1591,11 @@ export class D1KvStore extends StoreBase {
             results.flatMap((r) => r.results).map((r) => r.key),
           );
           for (const pending of batch) {
-            if (pending.kind === "tomb" && !applied.has(pending.key))
+            if (
+              pending.kind === "tomb" &&
+              last.get(pending.key)?.kind === "tomb" &&
+              !applied.has(pending.key)
+            )
               pending.fail(new RefreshDeleteNotStarted(pending.key));
             else pending.done();
           }

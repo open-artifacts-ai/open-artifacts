@@ -105,6 +105,17 @@ describe("refresh physical fences (ordinary D1 store contracts)", () => {
         .first("value"),
     ).toBe("existing");
   });
+  it("coalescing an ordinary delete then drop preserves the original last-write contract, not a false pin refusal", async () => {
+    const f = fixture(),
+      store = new D1KvStore(env.DB);
+    await store.put(f.grant, "existing");
+    await Promise.all([store.delete(f.grant), store.drop(f.grant)]);
+    expect(
+      await env.DB.prepare("select key from oauth_kv where key=?")
+        .bind(f.grant)
+        .first("key"),
+    ).toBeNull();
+  });
   it("a pin installed after a cached absence still prevents the original delete from starting", async () => {
     const f = fixture(),
       store = new D1KvStore(env.DB);
