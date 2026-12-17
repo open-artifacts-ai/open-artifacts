@@ -290,8 +290,9 @@ export async function standaloneReview(
   page: Page,
   pat: string,
   shot: ReturnType<typeof screenshots>,
+  asks?: Awaited<ReturnType<typeof trayAsks>>,
 ) {
-  const { tray, button, title, close } = review(page);
+  const { tray, rows, button, title, close, opened } = review(page);
   const long =
     "Quarterly regional revenue and customer renewals for the international launch planning group";
   for (const name of ["Board memo", long]) {
@@ -301,9 +302,13 @@ export async function standaloneReview(
     await expect(
       tray.getByText("No comments yet", { exact: true }),
     ).toBeVisible();
-    await expect(tray.locator(".oa-tray-count")).toHaveText("1 of 1");
+    // The browser starts empty. Desktop already has the three review Asks.
+    await expect(rows).toHaveCount(asks ? 3 : 0);
+    await expect(tray.locator(".oa-tray-count")).toHaveText(
+      asks ? "1 of 4" : "1 of 1",
+    );
     await expect(button("Previous (K)")).toBeDisabled();
-    await expect(button("Next (J)")).toBeDisabled();
+    await expect(button("Next (J)")).toBeEnabled({ enabled: !!asks });
     await expect
       .poll(() =>
         tray
@@ -312,6 +317,10 @@ export async function standaloneReview(
       )
       .toBe(true);
     await shot(name === long ? "longtitle" : "empty");
+    if (asks) {
+      await button("Next (J)").click();
+      await opened(asks.first, 1);
+    }
     await close.click();
     await expect(tray).toHaveCount(0);
   }
