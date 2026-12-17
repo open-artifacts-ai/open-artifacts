@@ -42,8 +42,12 @@ export async function reconcileTenantRecall(
     throw new Error("Invalid recall inventory");
   const ids = JSON.stringify(physicalIds.map((id) => id.slice(prefix.length)));
   await DB.batch([
-    DB.prepare(`insert or ignore into recall_vectors(vector_id,physical_id)
-      select value,?1 || value from json_each(?2)`).bind(prefix, ids),
+    // An inventory match turns a speculative legacy note into a confirmed
+    // physical ID, even if the binding is later removed.
+    DB.prepare(`insert into recall_vectors(vector_id,physical_id)
+      select value,?1 || value from json_each(?2) where true
+      on conflict(vector_id) do update set physical_id=excluded.physical_id
+      where recall_vectors.physical_id is null`).bind(prefix, ids),
     DB.prepare(`insert or ignore into user_word_vector_deletes(vector_id)
       select vector_id from recall_vectors where artifact_id is null
       and vector_id in (select value from json_each(?))`).bind(ids),
@@ -67,6 +71,5 @@ export async function purgeTenantRecall(base: Platform, installId: string) {
         select 1 from user_word_vector_deletes d where d.vector_id=r.vector_id
       ) limit 20`),
   ]);
-  if (!(await drainRecallDeletes(env))) return false;
-  return !(await DB.prepare("select 1 from recall_vectors limit 1").first());
+  return drainRecallDeletes(env, Date.now(), "workspace");
 }

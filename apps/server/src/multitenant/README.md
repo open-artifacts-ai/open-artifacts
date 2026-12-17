@@ -32,6 +32,8 @@ The shared platform adapter owns workspace destruction, including retained share
 2. Before destroying workspace SQL, call `purgeTenantRecall(base, installId)`. The first call fences writes and starts cleanup. Retry on `false` or error with the same database and index. Keep routing disabled throughout destruction.
 3. Only a `true` result permits the adapter to erase SQL and mark the install deleted. The fence stays in place until SQL is destroyed. Verify the adapter and the guarded app version on staging before enabling hosted recall.
 
+An unbound workspace can finish if its only records are speculative note IDs from migration 0118 and it has no history of indexing those notes. The old writer stored a cursor before its first upsert. A cursor, an inventory match, a word mapping, or an unidentified pending ID requires the original binding for cleanup. An empty cursor still counts.
+
 ## Database portability
 
 The generator embeds the ordered D1 migration files. Each database checks its migration history and atomically applies pending files on startup. A divergent history stops startup.

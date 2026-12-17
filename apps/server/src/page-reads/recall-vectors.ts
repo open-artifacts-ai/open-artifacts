@@ -150,6 +150,16 @@ type Pending = {
 };
 type Removal = { artifact: string } | { member: string };
 
+// 0118 registered every pre-existing note, including on installations that
+// never bound an index. The old writer persisted a cursor (even the empty
+// string) before any dispatch. Only a speculative note with no such history
+// may be ignored without a binding. Unknown pending IDs must still block.
+const SPECULATIVE_NOTE = `r.physical_id is null and r.comment_id is null
+  and r.artifact_id is not null and r.user_id is not null
+  and r.vector_id='m:' || r.artifact_id and r.lease is null
+  and r.write_mutation is null and r.delete_at is null
+  and not exists (select 1 from settings where key in ('memory_embed_cursor','memory_prune_cursor'))`;
+
 // A projection rewrite deletes and reinserts even unchanged entries. Only
 // cancel a pending removal when its exact mapping is still live and no
 // deletion has been attempted. Never cancel a purge or an abandoned write.
@@ -241,9 +251,10 @@ async function removeBatch(
 export async function drainRecallDeletes(
   { DB, RECALL_INDEX: index }: Store,
   now = Date.now(),
-  scope?: Removal,
+  target?: Removal | "workspace",
 ): Promise<boolean> {
   const token = `d:${crypto.randomUUID()}`;
+  const scope = target === "workspace" ? undefined : target;
   const predicate = scope
     ? "member" in scope
       ? "r.user_id=?"
@@ -265,7 +276,7 @@ export async function drainRecallDeletes(
       // Keep an idle cron (including a hosted install with recall disabled)
       // to one indexed SQL check and no remote index calls.
       if (
-        !scope &&
+        !target &&
         !(await DB.prepare(`select 1 where
           exists(select 1 from user_word_vector_deletes)
           or exists(select 1 from recall_vectors where lease_until<=?1)
@@ -316,10 +327,10 @@ export async function drainRecallDeletes(
             .run();
       }
     }
-    if (!scope) return true;
+    if (!target) return true;
     const pending =
       await DB.prepare(`select 1 from recall_vectors r where ${predicate}
-      ${index ? "" : "and (r.physical_id is not null or r.comment_id is not null)"} limit 1`)
+      ${index ? "" : `and not (${SPECULATIVE_NOTE})`} limit 1`)
         .bind(...args)
         .first();
     return !pending;

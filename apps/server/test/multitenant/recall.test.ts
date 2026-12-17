@@ -514,6 +514,54 @@ it("reconciles an audited legacy inventory, rejects foreign IDs and resumes purg
   expect([...index.store.keys()]).toEqual([foreign]);
 });
 
+it.each(["never", "cursor", "inventory", "word", "pending"] as const)(
+  "unbound workspace purge distinguishes speculative legacy notes from actual writes (%s)",
+  async (evidence) => {
+    const { base, index, lookups, ai } = bindings();
+    const unbound = { ...base, RECALL_INDEX: undefined };
+    const install = `inoindex000${evidence[0]}`;
+    const { e, config } = await workspace(unbound, install, "saffron");
+    const { DB } = e;
+    // Exactly the speculative note backfill produced by migration 0118.
+    await DB.prepare(`insert into recall_vectors(vector_id,artifact_id,user_id)
+      select 'm:' || artifact_id,artifact_id,user_id from memory_meta`).run();
+    if (evidence === "cursor")
+      await DB.prepare(
+        "insert into settings(key,value) values('memory_embed_cursor','')",
+      ).run();
+    if (evidence === "inventory")
+      await reconcileTenantRecall(unbound, install, [`${install}:m:note`]);
+    if (evidence === "word")
+      await DB.prepare(`insert into user_word_vectors(vector_id,artifact_id,comment_id,user_id,kind,at,model)
+        values('w:prior','page','comment','u','decision','2026-01-01T00:00:00.000Z','old')`).run();
+    if (evidence === "pending")
+      await DB.prepare(
+        "insert into user_word_vector_deletes(vector_id) values('w:prior')",
+      ).run();
+    if (evidence !== "never") {
+      const suffix =
+        evidence === "word" || evidence === "pending" ? "w:prior" : "m:note";
+      await index.upsert([{ id: `${install}:${suffix}`, values: [0] }]);
+    }
+    expect(await purgeTenantRecall(unbound, install)).toBe(
+      evidence === "never",
+    );
+    await evictDurableObject(base.WORKSPACE_DB.getByName(install));
+    expect(await purgeTenantRecall(unbound, install)).toBe(
+      evidence === "never",
+    );
+    expect(await recallMode(withTenantEnv(base, config))).toBe("keyword");
+    expect(lookups).not.toHaveBeenCalled();
+    expect(index.deletes).toEqual([]);
+    if (evidence !== "never") {
+      expect(index.store.size).toBe(1);
+      expect(await purgeTenantRecall(base, install)).toBe(true);
+      expect(index.store.size).toBe(0);
+    }
+    expect(ai.calls).toHaveLength(0);
+  },
+);
+
 it("keeps an absent ID pending across concurrent purges until the deletion receipt settles", async () => {
   const { base, index, lookups } = bindings();
   const a = await workspace(base, "iabsent0000a", "saffron");
