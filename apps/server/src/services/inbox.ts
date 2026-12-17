@@ -16,10 +16,10 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
-  countOpenDecisionsForUser,
   type RequestCaller,
   readHeldInboxRows,
   readInboxAskRows,
+  readInboxBadge,
   readInboxUnreadUpdatesPage,
   recordInboxLaterKeys,
 } from "../page-reads/index.js";
@@ -55,18 +55,6 @@ export const REPAIR_MAX = 10;
 
 type Me = Extract<Caller, { kind: "user" }>;
 
-/** The rows that make an ask "for me": the same conditions as the library's asksForYou, behind comments-read access. */
-const forMe = (caller: Me, opts?: InboxOpts) =>
-  and(
-    listFilterSql(caller, "all", false, undefined, undefined, true),
-    unsealed(opts),
-    eq(artifactAsks.addressee, caller.user.id),
-    eq(artifactAsks.open, 1),
-    // A row not yet filled (before #2512) can't be shown, so it is not counted.
-    sql`${artifactAsks.question} is not null`,
-    sql`${artifacts.deletedAt} is null and ${artifacts.comments} = 1`,
-  );
-
 /** #4676: current failures are status rows, not unread messages. */
 export async function machineFailures(
   env: Env,
@@ -95,38 +83,46 @@ export async function machineFailures(
     });
 }
 
-/**
- * How many items wait for the caller (the /me Needs you badge) and, from the
- * same query, the open asks addressed to them: countOpenDecisionsForUser's
- * rows exactly (forMe, filled, not put off), so /me's Decisions badge reuses
- * it instead of building that statement again (#4553: statement building is
- * most of /me's code CPU).
- */
+/** /me reuses the Needs you count's open page decisions (#4553). */
+export async function meInboxCounts(
+  env: Env,
+  caller: Extract<RequestCaller, { kind: "user" }>,
+  opts?: InboxOpts,
+) {
+  const now = Date.now();
+  const badge = await readInboxBadge(env, caller, opts, now);
+  const [{ needsYou, asks: openDecisions }, unreadUpdates] = await Promise.all([
+    withWorkspaceCounts(env, caller, opts, now, badge),
+    badge.hasUnread ? unreadUpdateCount(env, caller, opts) : 0,
+  ]);
+  return { needsYou, unreadUpdates, openDecisions };
+}
+
+/** The desktop feed doesn't need the unread count. */
 export async function needsYouCount(
   env: Env,
   caller: Extract<RequestCaller, { kind: "user" }>,
   opts?: InboxOpts,
 ): Promise<{ needsYou: number; asks: number }> {
   const now = Date.now();
-  // #2762: an item put off and not yet back is not counted (the bell leaves it out).
-  const r = await getDb(env)
-    .select({ n: sql<number>`count(distinct ${artifactAsks.commentId})` })
-    .from(artifactAsks)
-    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
-    .where(
-      and(
-        forMe(caller, opts),
-        // #3024 step 5: only what the list can show. A row written before
-        // #2512 has no question, asker or time: the list leaves it out (it is
-        // repaired on read), so the red dot must not count it.
-        sql`${artifactAsks.question} is not null and ${artifactAsks.asker} is not null and ${artifactAsks.askedAt} is not null`,
-        sql`not exists (select 1 from inbox_later l where l.user_id = ${caller.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${now})`,
-      ),
-    );
-  const asks = r[0]?.n ?? 0;
+  const badge = await readInboxBadge(env, caller, opts, now);
+  return withWorkspaceCounts(env, caller, opts, now, badge);
+}
+
+async function withWorkspaceCounts(
+  env: Env,
+  caller: Extract<RequestCaller, { kind: "user" }>,
+  opts: InboxOpts | undefined,
+  now: number,
+  { asks, hasHeld }: Awaited<ReturnType<typeof readInboxBadge>>,
+) {
   // Use the list's own workspace ids, including snoozes that outlive a
   // flag change. The Decisions badge still counts only page decisions.
-  const items = await workspaceItems(env, caller, opts, now);
+  const items = await workspaceItems(env, caller, opts, now, hasHeld);
+  const decisions = Math.min(asks, NEEDS_YOU_MAX);
+  // The badge query already excluded snoozed asks. Only workspace items
+  // need another Later read here. Inbox search handles read failures itself.
+  if (items.length === 0) return { needsYou: decisions, asks: decisions };
   const away = await laterRows(
     env,
     caller.user.id,
@@ -135,7 +131,7 @@ export async function needsYouCount(
   const visible = items.filter((i) => (away.get(i.id) ?? 0) <= now);
   return {
     needsYou: Math.min(asks + visible.length, NEEDS_YOU_MAX),
-    asks: Math.min(asks, NEEDS_YOU_MAX),
+    asks: decisions,
   };
 }
 
@@ -148,12 +144,12 @@ export async function openDecisionsCount(
   caller: Me,
   opts?: InboxOpts,
 ): Promise<number> {
-  const n = await countOpenDecisionsForUser(
+  const { asks } = await readInboxBadge(
     env,
     caller as Extract<RequestCaller, { kind: "user" }>,
     opts,
   );
-  return Math.min(n, NEEDS_YOU_MAX);
+  return Math.min(asks, NEEDS_YOU_MAX);
 }
 
 export { unreadUpdateCount };
@@ -439,12 +435,15 @@ export async function workspaceItems(
   caller: Extract<RequestCaller, { kind: "user" }>,
   opts?: InboxOpts,
   now = Date.now(),
+  hasHeld = true,
 ) {
   const [requests, roles] = await Promise.all([
-    heldRequestItems(env, caller, opts).catch((e) => {
-      logWarn("inbox_held_requests_failed", e);
-      return [] as InboxItem[];
-    }),
+    hasHeld
+      ? heldRequestItems(env, caller, opts).catch((e) => {
+          logWarn("inbox_held_requests_failed", e);
+          return [] as InboxItem[];
+        })
+      : [],
     roleItems(env, caller).catch((e) => {
       logWarn("inbox_roles_failed", e);
       return [] as InboxItem[];
