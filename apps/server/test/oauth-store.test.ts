@@ -3,6 +3,10 @@ import { newId, R } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { oauthApi, revokeAllGrants } from "../src/mcp/oauth-api.js";
 import {
+  collectTerminalOAuthWriter,
+  recoverSettledOAuthWriter,
+} from "../src/mcp/oauth-receipts.js";
+import {
   BACKFILLED_KEY,
   COPY_GEN_KEY,
   COPY_PAGE,
@@ -25,6 +29,11 @@ import {
   TOMBSTONE_KV_DAYS,
 } from "../src/mcp/oauth-store.js";
 import { runMaintenance } from "../src/page-reads/index.js";
+import {
+  type MaintenanceCensus,
+  maintenanceBudget,
+  withMaintenanceBudget,
+} from "../src/services/maintenance-budget.js";
 import { insertFolder } from "./folder-fixtures.js";
 import { deferred, login } from "./helpers.js";
 import {
@@ -685,9 +694,9 @@ describe("shared MCP sign-in (#3904)", () => {
     expect((await refresh(e, a.clientId, t2.refresh_token)).status).toBe(200);
   });
 
-  it.each(["grant:", "token:"])(
+  it.for(["grant:", "token:"])(
     "revocation during the %s write wins over the in-flight refresh",
-    async (prefix) => {
+    async (prefix, context) => {
       const e = inMode("kv");
       const a = await connectAgent(e);
       const slow = beforePut(async (key) => {
@@ -702,6 +711,92 @@ describe("shared MCP sign-in (#3904)", () => {
         (await env.OAUTH_KV.list({ prefix: `token:${a.member.userId}:` })).keys,
       ).toEqual([]);
       expect((await refresh(e, a.clientId, a.refresh_token)).status).toBe(400);
+      // The existing beforePut revocation has returned only after its actual
+      // negative operations and physical undo settled. Recover THAT original,
+      // never a synthesized no-start or a retry of its store mutations.
+      const selected = await env.DB.prepare(
+        "select key,value from settings where key>='oauth:writer:' and key<'oauth:writer;' and json_extract(value,'$.clientId')=? and json_type(value,'$.refresh')='object' order by key limit 1",
+      )
+        .bind(a.clientId)
+        .first<{ key: string; value: string }>();
+      expect(selected).not.toBeNull();
+      const original = JSON.parse(selected!.value);
+      expect(original).toMatchObject({
+        phase: "unknown",
+        lifetimeSettled: true,
+      });
+      const groupKey = `oauth:refresh-group:${original.refresh.group}`;
+      const memberKey = `oauth:refresh-member:${original.refresh.group}:${String(original.refresh.ordinal).padStart(16, "0")}`;
+      const read = (key: string) =>
+        env.DB.prepare("select value from settings where key=?")
+          .bind(key)
+          .first<string>("value");
+      const ledgers: Array<{ stage: string; census: MaintenanceCensus }> = [];
+      const step = async (key: string, gc = false) => {
+        const cursor = `oauth:receipt-maintenance:writer-${gc ? "gc" : "recovery"}-cursor`;
+        await env.DB.prepare(
+          "insert into settings(key,value) values (?,?) on conflict(key) do update set value=excluded.value",
+        )
+          .bind(cursor, key.slice(0, -1))
+          .run();
+        resetOAuthStoreMarkers();
+        const budget = maintenanceBudget(e.DB, gc ? 35 : 47);
+        const result = await withMaintenanceBudget(budget, () =>
+          gc ? collectTerminalOAuthWriter(e) : recoverSettledOAuthWriter(e),
+        );
+        expect(result.admitted).toBe(true);
+        if (!result.admitted) throw new Error("original ledger not admitted");
+        expect(result.value.error).toBeUndefined();
+        expect(result.value.checkpointed).toBe(true);
+        expect(budget.census.rejected).toBe(0);
+        expect(budget.census.statements).toBeLessThanOrEqual(gc ? 35 : 47);
+        expect(budget.held).toBe(0);
+        ledgers.push({
+          stage: `${gc ? "writer35" : "kernel47"}:${result.value.outcome}`,
+          census: { ...budget.census },
+        });
+        return result.value.outcome;
+      };
+      for (let n = 0; n < original.count; n++)
+        expect(await step(selected!.key)).toBe("original-effect-proven");
+      expect(await step(selected!.key)).toBe("original-recovered");
+      const recovered = JSON.parse((await read(selected!.key))!);
+      expect(recovered).toMatchObject({
+        phase: "interrupted",
+        lifetimeSettled: true,
+        recovery: { complete: true, checked: original.count },
+      });
+      const member = JSON.parse((await read(memberKey))!);
+      const link = JSON.parse((await read(member.finish.key))!);
+      expect(link).toMatchObject({
+        member: memberKey,
+        ordinal: original.refresh.ordinal,
+        owner: original.owner,
+        terminal: { key: selected!.key, value: await read(selected!.key) },
+      });
+      expect(recovered.refresh.finish).toEqual(member.finish);
+      expect(await step(selected!.key, true)).toBe(
+        "request-reference-collected",
+      );
+      expect(
+        await read(`oauth:writer-ref:${original.owner}:request`),
+      ).toBeNull();
+      for (let n = 0; n < 40 && (await read(groupKey)); n++) {
+        await step(groupKey);
+        const current = await read(memberKey);
+        if (
+          current &&
+          JSON.parse(current).phase === "collecting" &&
+          (await read(selected!.key))
+        )
+          await step(selected!.key, true);
+      }
+      expect(await read(groupKey)).toBeNull();
+      expect(await read(selected!.key)).toBeNull();
+      expect(await read(memberKey)).toBeNull();
+      Object.assign(context.task.meta, {
+        recoveredOriginalPhysicalLedgers: ledgers,
+      });
     },
   );
 

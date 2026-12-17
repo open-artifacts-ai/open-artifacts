@@ -57,6 +57,7 @@ import {
   refreshCollectionEvidence,
   refreshPinKey,
   releaseQuiescentRefreshControls,
+  releaseRecoveredRefreshRequest,
 } from "./oauth-refresh-runtime.js";
 import {
   refreshCloseParentGuard,
@@ -5301,7 +5302,7 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
         ?.value;
       let negativeInvalidation: Awaited<
         ReturnType<typeof invalidatePinnedGrant>
-      > = undefined;
+      >;
       if (
         !value &&
         (target.kind === "grant-revoke" ||
@@ -6820,7 +6821,7 @@ export async function collectTerminalOAuthWriter(env: Env) {
         if (
           !["committed", "aborted", "interrupted"].includes(candidate.phase)
         ) {
-          report.outcome = "retained";
+          // Bounded inventory advances, but no terminal work was selected.
           if (canonicalId(candidate.owner)) report.owner = candidate.owner;
         } else {
           const root = parseTerminalSDKRecord(row, authority);
@@ -6840,6 +6841,12 @@ export async function collectTerminalOAuthWriter(env: Env) {
           if (ref) {
             const value = JSON.parse(ref.value);
             if (
+              root.refresh &&
+              root.phase === "interrupted" &&
+              (await releaseRecoveredRefreshRequest(e, row, ref, authority))
+            ) {
+              report.outcome = "request-reference-collected";
+            } else if (
               value.v === 1 &&
               value.kind === "retirement" &&
               value.owner === root.owner &&

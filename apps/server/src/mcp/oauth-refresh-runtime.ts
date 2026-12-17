@@ -1346,6 +1346,54 @@ async function recoverRefreshOriginal(env: Env, rowValue: Row, a: Authority) {
   return "original-recovered";
 }
 
+/** R6 deliberately preserves the request reference until its positive exact
+ * association can be consumed by the original35 collector. This also converges
+ * after an applied R6 whose reply was lost; no latest-head or absence inference.
+ */
+export async function releaseRecoveredRefreshRequest(
+  env: { DB: D1Database },
+  rootRow: Row,
+  reference: Row,
+  a: Authority,
+) {
+  const r = parseRefreshWriter(rootRow.value);
+  const key = `oauth:writer-ref:${r.owner}:request`;
+  if (
+    r.phase !== "interrupted" ||
+    !r.lifetimeSettled ||
+    !r.recovery?.complete ||
+    r.recovery.checked !== r.count ||
+    r.count < 1 ||
+    reference.key !== key ||
+    reference.value !== text({ v: 1, owner: r.owner, kind: "request" })
+  )
+    return false;
+  const memberRow = await row(
+    env.DB,
+    refreshMemberKey(r.refresh.group, r.refresh.ordinal),
+  );
+  if (!memberRow) return false;
+  const m = parseRefreshMember(memberRow.value);
+  if (m.requestRef !== key) return false;
+  const frame = finishFrame(
+    m.scope,
+    r,
+    rootRow.value,
+    m,
+    memberRow.value,
+    a,
+    r,
+    rootRow.value,
+  );
+  const result = await env.DB.prepare(
+    "delete from settings where key=json_extract(?1,'$.ownRequestRef') and value=json_extract(?1,'$.requestRefValue') and exists(select 1 from settings where key=json_extract(?1,'$.ownRoot') and value=json_extract(?1,'$.oldRoot')) and " +
+      refreshFinishConfirmation,
+  )
+    .bind(text(frame))
+    .run();
+  return result.meta.changes === 1;
+}
+
 /** Existing writer-GC frame: positive member receipt and physical root deletion
  * commit together. Missing roots are never retrospectively "collected".
  */
