@@ -97,6 +97,8 @@ export const users = sqliteTable(
      * Google identity.
      */
     googleRelink: integer("google_relink").notNull().default(0),
+    /** A different Workspace account holds this address. Mailbox proof is unsafe. */
+    emailRecycled: integer("email_recycled").notNull().default(0),
     /**
      * 1 while the row is removed because directory sync removed it (a
      * directory_* reason in setUserStatus). Any other status change and a
@@ -127,6 +129,9 @@ export const users = sqliteTable(
     uniqueIndex("users_handle_unique")
       .on(t.handle)
       .where(sql`${t.handle} is not null`),
+    index("users_active_owners_idx")
+      .on(t.id)
+      .where(sql`${t.role} = 'owner' and ${t.status} = 'active'`),
   ],
 );
 
@@ -477,6 +482,10 @@ export const artifacts = sqliteTable(
       "artifacts_allow_anon_check",
       sql`${t.allowAnonymousWrites} in (0, 1)`,
     ),
+    // #3827 traverses live and trashed pages together in id order.
+    index("artifacts_folder_range")
+      .on(t.spaceId, t.folderId, t.id)
+      .where(sql`${t.folderId} is not null`),
     // #1499: a folder's live pages, and the rows a folder trash took.
     index("artifacts_folder_live")
       .on(t.folderId, t.spaceId)
@@ -836,10 +845,12 @@ export const inboxItems = sqliteTable(
     agentName: text("agent_name"),
     createdAt: integer("created_at").notNull(),
     readAt: integer("read_at"),
+    doneAt: integer("done_at"),
   },
   (t) => [
     uniqueIndex("inbox_items_key_idx").on(t.userId, t.key),
     index("inbox_items_read_idx").on(t.userId, t.readAt),
+    index("inbox_items_done_idx").on(t.userId, t.doneAt),
     index("inbox_items_created_idx").on(t.userId, t.createdAt),
     check(
       "inbox_items_kind",
@@ -1146,6 +1157,8 @@ export const tokens = sqliteTable("tokens", {
   createdAt: integer("created_at").notNull(),
   lastUsedAt: integer("last_used_at"),
   revokedAt: integer("revoked_at"),
+  // Issued by Desktop PKCE, never inferred from the editable token label.
+  desktopClient: text("desktop_client"),
   // Versions published with this token (+1 in the publish batch).
   versionsPublished: integer("versions_published").notNull().default(0),
   // #2619 Step 2: per-token opt-in for shared GitHub repo reads (default off).
@@ -1171,6 +1184,30 @@ export const streamKeys = sqliteTable("stream_keys", {
   lastUsedAt: integer("last_used_at"),
   revokedAt: integer("revoked_at"),
 });
+
+// #3808: independent of PATs and machines. Only the dedicated send route
+// can use this digest. A member can rotate a name without changing its scope.
+export const busSendKeys = sqliteTable(
+  "bus_send_keys",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    epoch: integer("epoch").notNull(),
+    machineId: text("machine_id")
+      .notNull()
+      .references(() => busMachines.id, { onDelete: "cascade" }),
+    agentId: text("agent_id").notNull(),
+    namespace: text("namespace").notNull(),
+    agentName: text("agent_name").notNull(),
+    createdAt: integer("created_at").notNull(),
+    windowStart: integer("window_start").notNull().default(0),
+    windowCount: integer("window_count").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.name] })],
+);
 
 // #3998 Slice 3b: a pending request for a stream key, made by a bus machine
 // and approved by the person in a browser (migration 0103). sealed_key is the
@@ -2186,6 +2223,7 @@ export const confirmEffects = sqliteTable(
       columns: [t.tokenId, t.principal, t.resourceKind, t.resourceId],
     }),
     index("confirm_effects_created").on(t.createdAt),
+    index("confirm_effects_range").on(t.tokenId, t.resourceKind, t.resourceId),
     check(
       "confirm_effects_kind_check",
       inList("resource_kind", ["artifact", "folder", "account", "delivery"]),
@@ -2494,12 +2532,15 @@ export const artifactAttachments = sqliteTable(
   ],
 );
 
-// #4730. Page references today, standalone system references in Phase 2.
+// #4730. artifact:<page>:<thread>:<comment> or system:<id> with a null host.
 export const askEffects = sqliteTable(
   "ask_effects",
   {
     id: text("id").primaryKey(),
     askRef: text("ask_ref").notNull().unique(),
+    // A standalone card has no ArtifactRuntime to reserve its answer.
+    claimToken: text("claim_token"),
+    claimUntil: integer("claim_until"),
     kind: text("kind").notNull(),
     actorId: text("actor_id")
       .notNull()

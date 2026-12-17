@@ -8,8 +8,8 @@
 
 import * as schema from "../../../../src/db/schema.js";
 import {
+  artifactAsks,
   artifacts,
-  chatMessages,
   inboxItems,
   inboxItems as items,
   inboxItems as items2,
@@ -48,36 +48,36 @@ declare function authorizedPage<A extends string>(
 export function b1EqInSelect(c: unknown) {
   const g = pageCanQuery(env, c, "a.id", "view");
   return env.DB.prepare(
-    `select m.text, a.id = m.artifact_id as same from chat_messages m, artifacts a where ${g.sql} limit 500`,
+    `select m.question, a.id = m.artifact_id as same from artifact_asks m, artifacts a where ${g.sql} limit 500`,
   ).bind(...g.params);
 }
 // B2 equality under OR in WHERE.
 export function b2EqUnderOr(c: unknown) {
   const g = pageCanQuery(env, c, "a.id", "view");
   return env.DB.prepare(
-    `select m.text from chat_messages m join artifacts a on (a.id = m.artifact_id or 1 = 1) where ${g.sql}`,
+    `select m.question from artifact_asks m join artifacts a on (a.id = m.artifact_id or 1 = 1) where ${g.sql}`,
   ).bind(...g.params);
 }
 // B3 drizzle: innerJoin on or(eq, true) is a cross join.
 export function b3DrizzleOrJoin(c: unknown) {
   return db
-    .select({ text: chatMessages.text })
-    .from(chatMessages)
-    .innerJoin(artifacts, or(eq(artifacts.id, chatMessages.artifactId), sql`1`))
+    .select({ question: artifactAsks.question })
+    .from(artifactAsks)
+    .innerJoin(artifacts, or(eq(artifacts.id, artifactAsks.artifactId), sql`1`))
     .where(pageCanSql(c, sql`${artifacts.id}`, "view"));
 }
 // B4 drizzle: guard inside a nested select's where, used under `not exists` in a sql template.
 export function b4NestedNotExists(c: unknown) {
   return db
-    .select({ text: chatMessages.text })
-    .from(chatMessages)
+    .select({ question: artifactAsks.question })
+    .from(artifactAsks)
     .where(
       sql`not exists ${db
         .select({ x: artifacts.id })
         .from(artifacts)
         .where(
           and(
-            eq(chatMessages.artifactId, artifacts.id),
+            eq(artifactAsks.artifactId, artifacts.id),
             pageCanSql(c, sql`${artifacts.id}`, "view"),
           ),
         )}`,
@@ -87,18 +87,18 @@ export function b4NestedNotExists(c: unknown) {
 export function b5ScalarSubquery(c: unknown) {
   return db
     .select({
-      text: chatMessages.text,
+      question: artifactAsks.question,
       ok: db
         .select({ x: artifacts.id })
         .from(artifacts)
         .where(
           and(
-            eq(chatMessages.artifactId, artifacts.id),
+            eq(artifactAsks.artifactId, artifacts.id),
             pageCanSql(c, sql`${artifacts.id}`, "view"),
           ),
         ),
     })
-    .from(chatMessages);
+    .from(artifactAsks);
 }
 // B6 levelSql with shares joined for anyone (no email): any share lifts the level.
 export function b6LevelAnyShare(c: unknown) {
@@ -140,7 +140,7 @@ export function b9UpdateReturning(id: string) {
 }
 export function b9DeleteReturning(id: string) {
   return env.DB.prepare(
-    `delete from chat_messages where author_ref = ?1 returning text, artifact_id`,
+    `delete from artifact_asks where addressee = ?1 returning question, artifact_id`,
   ).bind(id);
 }
 // B10 concatenated literal split before the table.
@@ -193,29 +193,29 @@ export function b16ActionMismatch(access: Authorized<"thumbnail.read">) {
   return env.FILES.get(`pages/${page}/content.html`);
 }
 
-// C1 the equality under NOT: only OTHER pages' messages.
+// C1 the equality under NOT: only OTHER pages' questions.
 export function c1NotEq(c: unknown) {
   const g = pageCanQuery(env, c, "a.id", "view");
   return env.DB.prepare(
-    `select m.text from chat_messages m join artifacts a on a.id = ?1 where not a.id = m.artifact_id and ${g.sql}`,
+    `select m.question from artifact_asks m join artifacts a on a.id = ?1 where not a.id = m.artifact_id and ${g.sql}`,
   ).bind("x", ...g.params);
 }
-// C2 the guarded subquery as a select field: releases every message.
+// C2 the guarded subquery as a select field: releases every question.
 export function c2ScalarExistsField(c: unknown) {
   return db
     .select({
-      text: chatMessages.text,
+      question: artifactAsks.question,
       readable: sql`exists ${db
         .select({ x: artifacts.id })
         .from(artifacts)
         .where(
           and(
-            eq(chatMessages.artifactId, artifacts.id),
+            eq(artifactAsks.artifactId, artifacts.id),
             pageCanSql(c, sql`${artifacts.id}`, "view"),
           ),
         )}`,
     })
-    .from(chatMessages);
+    .from(artifactAsks);
 }
 // C3 a whole row through getTableColumns.
 export function c3TableColumns(owner: string) {
@@ -247,7 +247,7 @@ export function c6RenamedImport(uid: string) {
   return db.select().from(items2).where(eq(items2.userId, uid));
 }
 // C7 the table in a local const.
-const T = chatMessages;
+const T = artifactAsks;
 export function c7LocalConst() {
   return db.select().from(T);
 }

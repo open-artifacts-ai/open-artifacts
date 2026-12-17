@@ -91,6 +91,7 @@ async function readCopyMd(copyId: string): Promise<string> {
 }
 
 const savedPlan = (env as { PLAN?: string }).PLAN;
+const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 
 beforeAll(async () => {
@@ -160,7 +161,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   (env as { PLAN?: string }).PLAN = savedPlan;
-  DOC_SWITCH.creation = false;
+  DOC_SWITCH.creation = savedDocSwitch;
 });
 
 describe("copyDocImages unit (#4470)", () => {

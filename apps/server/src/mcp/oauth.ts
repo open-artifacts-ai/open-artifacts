@@ -45,6 +45,7 @@ import {
   messagePage,
   sessionUser,
 } from "../http/pages.js";
+import { installCache } from "../install-cache.js";
 import { logError, logWarn } from "../log.js";
 import type { AppType } from "../routes/index.js";
 import { ipKey } from "../runtime/routes.js";
@@ -88,6 +89,7 @@ import { createMemoryServer, loadPerUserAlwaysOn } from "./memory-server.js";
 import {
   asIssuerRequest,
   authServer,
+  desktopGrantActive,
   isMemoryEnabled,
   listAllUserGrants,
   lookupUserGrant,
@@ -127,6 +129,8 @@ export type GrantProps = {
   clientName: string;
   /** When consent was approved (ms); compared with users.status_changed_at. */
   issuedAt?: number;
+  /** A combined Desktop consent ends when that sign-in is revoked. */
+  desktopTokenId?: string;
 };
 
 const MAX_CLIENT_NAME = 64;
@@ -197,6 +201,12 @@ async function apiFetch(
     // A member demoted to guest loses agent access (grants are also revoked).
     if (!canConnect(user))
       return mcpUnauthorized(env, "Only members can connect agents", endpoint);
+    if (
+      props?.desktopTokenId !== undefined &&
+      (endpoint !== MEMORY_MCP_PATH ||
+        !(await desktopGrantActive(env, user.id, props.desktopTokenId)))
+    )
+      return mcpUnauthorized(env, undefined, endpoint);
     // #1217/#3947: re-check memory.enabled for the authenticated user (allowStale: false)
     // before initializing or exposing L0 instructions on /memory/mcp.
     let flags: RuntimeFlags | undefined;
@@ -243,6 +253,7 @@ async function apiFetch(
       tokenId,
       expiresAt: authInfo?.expiresAt ?? null,
       issuedAt: props?.issuedAt,
+      desktopTokenId: props?.desktopTokenId,
     };
     let alwaysOn: Awaited<ReturnType<typeof loadPerUserAlwaysOn>> = [];
     if (endpoint === MEMORY_MCP_PATH) {
@@ -344,7 +355,9 @@ async function apiFetch(
  */
 const validatorFailures = new WeakMap<object, unknown>();
 
-const resourceServers = new Map<string, OAuthResourceServer<Env, GrantProps>>();
+const resourceServersFor = installCache(
+  () => new Map<string, OAuthResourceServer<Env, GrantProps>>(),
+);
 
 /**
  * One OAuth resource server per endpoint (built once per isolate and
@@ -357,6 +370,7 @@ export function resourceServer(
   endpoint: McpEndpoint,
 ): OAuthResourceServer<Env, GrantProps> {
   const resource = mcpResource(env, endpoint);
+  const resourceServers = resourceServersFor(env);
   let rs = resourceServers.get(resource);
   if (!rs) {
     rs = new OAuthResourceServer<Env, GrantProps>({
@@ -398,7 +412,7 @@ export function resourceServer(
   authServer(warm, true);
   resourceServer(warm, MCP_PATH);
   resourceServer(warm, MEMORY_MCP_PATH);
-  resourceServers.clear();
+  resourceServersFor().clear();
 }
 
 /**
@@ -618,7 +632,9 @@ export async function serveAppHost(
     }
     if (path !== "/healthz" && !isOAuthCopyRequest(env, path))
       await syncStoreMarkers(env);
-    const store: OAuthEnv = oauthEnv(env);
+    const store: OAuthEnv = oauthEnv(env, {
+      tokenEndpoint: isTokenRequest(req),
+    });
     if (
       path === OAUTH.token ||
       path === OAUTH.register ||
@@ -789,6 +805,7 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
       csrf_token: csrfToken,
       request_id: consent.handle,
       switch_url: login,
+      desktop_memory: "",
     });
     return html(page, 200, consent.headers);
   } catch (e) {

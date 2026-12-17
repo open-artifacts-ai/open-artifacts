@@ -1,7 +1,7 @@
 ---
 title: Move your artifacts from Claude
 description: Ask any AI agent connected to your instance to copy the pages, apps and diagrams from your past Claude chats into Open Artifacts.
-order: 10
+order: 7
 ---
 
 If you made artifacts in Claude chats, you can move them into Open Artifacts. They keep working, get a link of their own, and stay private until you share them. You don't need an export file.

@@ -31,6 +31,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - if: steps.gate.outputs.present == 'true'
         env:
+          LANDING_V10: "true"
           HOSTED_SIGNUP_URL: https://signup.open-artifacts.app/
         run: pnpm --filter @oa/landing build
       - id: preview

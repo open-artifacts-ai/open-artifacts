@@ -10,9 +10,10 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   statSync,
   unlinkSync,
-  writeSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -41,6 +42,7 @@ import {
   isAgy,
   isAgyConversationId,
   type Proc,
+  pidAlive,
   readAgyConversation,
   readLinuxProc,
 } from "./antigravity.ts";
@@ -56,6 +58,7 @@ import {
   within,
 } from "./forward.ts";
 import { discoverFreeHandSession, freehandHello } from "./freehand.ts";
+import { parseAnswer, type Rpc } from "./parse-answer.ts";
 import {
   bindPiArtifacts,
   type PiArtifactsPeer,
@@ -98,28 +101,9 @@ const EXEC_CALL = /^exec-[0-9a-f-]{36}$/;
 
 const MAX_BODY = 16 * 1024 * 1024;
 const LOCK_STALE_MS = 30_000;
-const LOCK_MAX_ATTEMPTS = 40;
 const LOCK_RETRY_MS = 50;
-
-type Rpc = { id?: unknown; result?: unknown; error?: unknown };
-
-function parseAnswer(text: string, sse: boolean): Rpc | undefined {
-  if (!sse) return JSON.parse(text) as Rpc;
-  for (const block of text.split(/\r?\n\r?\n/)) {
-    const data = block
-      .split(/\r?\n/)
-      .filter((l) => l.startsWith("data:"))
-      .map((l) => l.slice(5).replace(/^ /, ""))
-      .join("\n");
-    if (!data) continue;
-    try {
-      const m = JSON.parse(data) as Rpc;
-      if (m.id === 1 && (m.result !== undefined || m.error !== undefined))
-        return m;
-    } catch {}
-  }
-  return undefined;
-}
+// Discovery can make two 5s requests before the 10s token request.
+const LOCK_MAX_ATTEMPTS = LOCK_STALE_MS / LOCK_RETRY_MS + 2;
 
 export type MachineCredential = {
   hub: string;
@@ -287,6 +271,17 @@ function privateInstanceDir(dir: string): boolean {
   }
 }
 
+/** First host label, reserving room for a collision suffix (oa-bus add). */
+export function instanceSlug(origin: string): string {
+  const host = URL.parse(origin)?.hostname.split(".")[0] ?? "";
+  const fit = host
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28);
+  return fit && fit !== "main" ? fit : "instance";
+}
+
 /** Main wins duplicate origins. Return only routing information, never tokens. */
 export function enrolledProxyTargets(
   home: string,
@@ -352,11 +347,49 @@ export function readSafeMachineToken(
   return cred.token;
 }
 
+// A stale lock may have multiple waiters. Only the exact owner entry we
+// observed can be removed. rmdir cannot remove a new, nonempty lock.
+function releaseLock(dir: string, owner: string) {
+  try {
+    unlinkSync(join(dir, owner));
+    rmdirSync(dir);
+  } catch {
+    // Already released or replaced.
+  }
+}
+
+/** Reap only dead owners. A slow consent can outlive the stale interval. */
+function recoverLock(path: string, staleBefore: number): boolean {
+  try {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink())
+      throw new Error(`Refusing to use symlink lockfile: ${path}`);
+    if (stat.mtimeMs > staleBefore) return false;
+    if (stat.isDirectory()) {
+      const [owner, other] = readdirSync(path);
+      if (!owner || other) return false;
+      const pid = /^([1-9]\d*)-([a-f0-9]{32})$/.exec(owner)?.[1];
+      if (!pid || pidAlive(Number(pid))) return false;
+      releaseLock(path, owner);
+    } else if (stat.isFile()) {
+      // Older proxies used a 0600 file at this same path. unlink cannot
+      // remove a directory installed by a concurrent waiter.
+      const owner = readFileSync(path, "utf8");
+      const pid = /^([1-9]\d*):[a-f0-9]{32}\n$/.exec(owner)?.[1];
+      if (pid && pidAlive(Number(pid))) return false;
+      unlinkSync(path);
+    } else return false;
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return true;
+    throw e;
+  }
+}
+
 /**
- * Acquires an exclusive lockfile (mode 0600) across processes so concurrent
- * proxy instances on the same machine serialize token refreshes.
- * Fails closed on timeout or symlink lockfiles; verifies ownership nonce
- * before unlinking and recovers stale locks via atomic rename.
+ * Publish a private directory with a unique owner entry in one rename.
+ * A rename cannot replace a nonempty directory. No waiter can observe a
+ * half-written PID or steal a live lock because a request took too long.
  */
 export async function withCrossProcessLock<T>(
   lockPath: string | undefined,
@@ -372,77 +405,39 @@ export async function withCrossProcessLock<T>(
   const now = opts.now ?? Date.now;
   const staleMs = opts.staleMs ?? LOCK_STALE_MS;
   const maxAttempts = opts.maxAttempts ?? LOCK_MAX_ATTEMPTS;
+  // The timer may be the only handle while the CLI waits for a peer.
   const wait =
-    opts.wait ??
-    ((ms: number) =>
-      new Promise<void>((r) => {
-        const t = setTimeout(r, ms);
-        t.unref?.();
-      }));
+    opts.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
   mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
-  const nonce = `${process.pid}:${randomBytes(16).toString("hex")}\n`;
-  const flags =
-    constants.O_CREAT |
-    constants.O_EXCL |
-    constants.O_WRONLY |
-    (constants.O_NOFOLLOW ?? 0);
-
+  const owner = `${process.pid}-${randomBytes(16).toString("hex")}`;
+  const claim = `${lockPath}.${owner}`;
+  mkdirSync(claim, { mode: 0o700 });
   let acquired = false;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    try {
-      const fd = openSync(lockPath, flags, 0o600);
-      try {
-        writeSync(fd, nonce);
-      } finally {
-        closeSync(fd);
-      }
-      acquired = true;
-      break;
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
-      if (code === "ELOOP") {
-        throw new Error(`Refusing to use symlink lockfile: ${lockPath}`);
-      }
-      if (code !== "EEXIST") throw e;
-      let st: ReturnType<typeof lstatSync>;
-      try {
-        st = lstatSync(lockPath);
-      } catch {
-        continue;
-      }
-      if (st.isSymbolicLink()) {
-        throw new Error(`Refusing to use symlink lockfile: ${lockPath}`);
-      }
-      if (now() - st.mtimeMs >= staleMs) {
-        const stalePath = `${lockPath}.stale.${randomBytes(8).toString("hex")}`;
-        try {
-          renameSync(lockPath, stalePath);
-          try {
-            unlinkSync(stalePath);
-          } catch {}
-        } catch {
-          // Another waiter already recovered or unlocked it.
-        }
-        continue;
-      }
-      await wait(LOCK_RETRY_MS);
-    }
-  }
-  if (!acquired) {
-    throw new Error(
-      `Timed out waiting for cross-process MCP auth lock: ${lockPath}`,
-    );
-  }
   try {
+    writeFileSync(join(claim, owner), "", { flag: "wx", mode: 0o600 });
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        renameSync(claim, lockPath);
+        acquired = true;
+        break;
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code ?? "";
+        // Existing directory, legacy lockfile, or Windows directory rename.
+        if (
+          !["EEXIST", "ENOTEMPTY", "ENOTDIR", "EPERM", "EACCES"].includes(code)
+        )
+          throw e;
+        if (!recoverLock(lockPath, now() - staleMs)) await wait(LOCK_RETRY_MS);
+      }
+    }
+    if (!acquired)
+      throw new Error(
+        `Timed out waiting for cross-process MCP auth lock: ${lockPath}`,
+      );
     return await fn();
   } finally {
-    try {
-      const st = lstatSync(lockPath);
-      if (!st.isSymbolicLink() && readFileSync(lockPath, "utf8") === nonce) {
-        unlinkSync(lockPath);
-      }
-    } catch {}
+    releaseLock(acquired ? lockPath : claim, owner);
   }
 }
 
@@ -457,7 +452,7 @@ export type TokenStoreDeps = {
   refreshToken?: (
     failedToken: string | undefined,
   ) => Promise<string | undefined>;
-  /** Optional cross-process lockfile for this credential origin. */
+  /** Optional cross-process lock path for this credential origin. */
   lockPath?: string;
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
@@ -465,7 +460,7 @@ export type TokenStoreDeps = {
 
 /**
  * Serializes token refreshes across concurrent calls (in-process single-flight)
- * and across concurrent proxy processes (exclusive 0600 lockfile).
+ * and across concurrent proxy processes (exclusive per-origin lock).
  */
 export class SingleFlightTokenStore {
   private current: string | undefined;
@@ -1049,6 +1044,7 @@ export type ArtifactsProxyDeps = {
   fetch?: typeof fetch;
   upstreamMs?: number;
   desktopAttempt?: string;
+  desktopClient?: string;
   clientName?: string;
   /** Called when the server rejects the credential with 401 and refresh cannot recover. */
   onRevoked?: (token: string | undefined) => void;
@@ -1120,6 +1116,8 @@ export class ArtifactsMcpProxy {
   private readonly url: URL;
   private readonly fetchFn: typeof fetch;
   private readonly clientName: string;
+  // Per-stdio-process correlation only, never a credential or a link proof.
+  private desktopSession?: string;
   /** session key -> its proof; in memory only, never written or logged. */
   private readonly proofs = new Map<string, string>();
   /**
@@ -1140,20 +1138,32 @@ export class ArtifactsMcpProxy {
         : "oa-bus-artifacts-proxy");
   }
 
-  // The startup hello only fetches instructions. Don't tag any traffic
-  // until the stdio peer itself completes MCP initialization.
+  // A startup hello fetches instructions. Tag only after a real stdio
+  // client has initialized and identified itself as the configured app.
   async desktopInitialized(client: string | undefined) {
     const attempt = this.deps.desktopAttempt;
     if (
       !attempt ||
       this.url.pathname !== "/mcp" ||
       !/^[a-f0-9-]{36}$/.test(attempt) ||
-      !client ||
-      !/^claude(?:[ _-]+(?:for[ _-]+)?desktop|[ _-]+ai)$/i.test(client)
+      !client
     )
       return;
+    const target = this.deps.desktopClient ?? "claude-desktop";
+    const names = new Map([
+      ["claude-desktop", /^claude(?:[ _-]+(?:for[ _-]+)?desktop|[ _-]+ai)$/i],
+      ["claude-code", /^claude[ _-]+code\b/i],
+      ["vscode", /^(?:vs\s?code|visual studio code)\b/i],
+      ["opencode", /^open[ _-]?code(?:$|[\s_-])/i],
+      ["windsurf", /^windsurf(?:$|[\s_-])/i],
+      ["cursor", /^cursor(?:$|[\s_-])/i],
+      ["codex", /^codex(?:$|[\s_-])/i],
+      ["antigravity", /^(?:(?:google )?antigravity|agy)(?:$|[\s_-])/i],
+    ]);
+    if (!names.get(target)?.test(client)) return;
+    this.desktopSession = randomBytes(16).toString("hex");
     this.url.searchParams.set("oa_setup", attempt);
-    await this.hello(AbortSignal.timeout(3000), "claude-desktop");
+    await this.hello(AbortSignal.timeout(3000), target);
   }
 
   async hello(
@@ -1449,6 +1459,8 @@ export class ArtifactsMcpProxy {
       }
     }
     const timeout = AbortSignal.timeout(this.deps.upstreamMs ?? UPSTREAM_MS);
+    if (this.desktopSession && method === "tools/call")
+      headers["X-OA-Desktop-Session"] = this.desktopSession;
     const res = await this.fetchFn(this.url, {
       method: "POST",
       headers,

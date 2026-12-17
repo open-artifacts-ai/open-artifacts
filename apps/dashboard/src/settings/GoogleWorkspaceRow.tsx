@@ -3,9 +3,11 @@
 // keeps the binding (mode "frozen"), so a Team that synced on Business has no
 // other way to disconnect. Removals pass the plan gate (#2146).
 
+import { SETTINGS_DIRECTORY_FLAG } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useState } from "react";
 import { useDisconnectDirectory } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { groupSyncHidden } from "../layout/SyncBanner";
 import { businessContactHref } from "./businessContact";
@@ -19,10 +21,11 @@ export const GOOGLE_DISCONNECT_COPY = {
 } as const;
 
 export function GoogleWorkspaceRow() {
+  const directoryEnabled = useFlag(SETTINGS_DIRECTORY_FLAG);
   const state = useMe();
   const [asking, setAsking] = useState(false);
   const disconnect = useDisconnectDirectory(GOOGLE_DISCONNECT_COPY.done);
-  if (state.status !== "authed") return null;
+  if (!directoryEnabled || state.status !== "authed") return null;
   const me = state.me;
   // Business shows the Directory tab instead. Below Business the mode is
   // frozen whatever the binding; `bound` says a live one exists.

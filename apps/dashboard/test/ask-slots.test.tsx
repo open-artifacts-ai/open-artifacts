@@ -1809,6 +1809,23 @@ describe("withdraw ask on placed cards (#4401)", () => {
     ).toBeInTheDocument();
   });
 
+  it("allows withdrawal on a closed local card without offering an answer (#4936)", async () => {
+    enablePhase2();
+    serve([slot("mine", { author: meAuthor, ask: ask({ closed: true }) })]);
+    mount(viewerPath(OWNED));
+    await report(["mine"]);
+    const el = await screen.findByRole("region", { name: "Ask" });
+    expect(within(el).getByText("Closed.")).toBeInTheDocument();
+    expect(
+      within(el).queryByRole("group", { name: "Answer options" }),
+    ).toBeNull();
+    fireEvent.click(within(el).getByRole("button", { name: "Withdraw" }));
+    expect(within(el).getByText("Withdraw ask?")).toBeInTheDocument();
+    expect(
+      within(el).getByRole("button", { name: "View context in thread" }),
+    ).toBeInTheDocument();
+  });
+
   it("hides Withdraw when the ask is not authored by me", async () => {
     enablePhase2();
     serve([slot("other")]);

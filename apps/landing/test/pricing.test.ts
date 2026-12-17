@@ -30,10 +30,13 @@ describe("pricing", () => {
     );
     expect(head).not.toContain("Start free");
     expect(head).toMatch(/href="#self-host">Self-host it<\/a>/);
-    // Beta: hosted plans are invite-only (Product's waitlist strings).
-    expect(pricing).toMatch(
-      /Hosted plans are invite-only during the beta\. Sign up to join the waitlist and we(&#39;|')ll email you when it(&#39;|')s your turn\./,
+  });
+
+  it("offers immediate hosted signup", () => {
+    expect(pricing).toContain(
+      "Sign up with Google to get your own hosted instance right away.",
     );
+    expect(pricing).not.toMatch(/invite-only|waitlist/i);
   });
 
   it("opens on Yearly: the per-month figure, with the monthly price one click away", () => {
@@ -159,6 +162,7 @@ describe("pricing", () => {
       "400 days",
       "400 days",
     ]);
+    expect(cells("Google group sync")).toEqual(["–", "–", "Soon", "Soon"]);
     expect(cells("Custom domain")).toEqual(["–", "–", "Soon", "✓"]);
     expect(pricing).toContain(
       '<span class="x-n" aria-hidden="true">Soon</span><span class="sr-only">Coming soon</span>',

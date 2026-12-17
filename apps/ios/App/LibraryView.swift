@@ -17,23 +17,32 @@ struct LibraryView: View {
 
   var body: some View {
     NavigationStack(path: $path) {
-      VStack(spacing: 0) {
-        StudioHeader(title: "Library", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
-          FilterMenu(format: $model.format) { Task { await model.search() } }
-        } bottom: {
-          SearchField(text: $model.query, prompt: "Search artifacts and folders") {
-            Task { await model.search() }
-          }
+      Group {
+        if env.triage != nil {
+          LibraryBrowser(model: model, backTitle: "Library")
+        } else {
+          legacyLibrary
         }
-        content
-        StudioTabBar()
       }
-      .background(OA.bg.ignoresSafeArea())
       .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(for: StudioRoute.self) { route in
         route.destination(env: env)
       }
     }
+  }
+
+  private var legacyLibrary: some View {
+    VStack(spacing: 0) {
+      StudioHeader(title: "Library", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
+        FilterMenu(format: $model.format) { Task { await model.search() } }
+      } bottom: {
+        SearchField(text: $model.query, prompt: "Search artifacts and folders",
+                    onSubmit: { Task { await model.search() } })
+      }
+      content
+      StudioTabBar()
+    }
+    .background(OA.bg.ignoresSafeArea())
     .task { if model.state == .idle { await model.load() } }
   }
 
@@ -208,9 +217,10 @@ struct FolderView: View {
 
 // MARK: - Pieces
 
-private struct SortMenu: View {
+struct SortMenu: View {
   let order: ArtifactSort
   let select: @MainActor (ArtifactSort) async -> Void
+  var highlighted = false
 
   var body: some View {
     Menu {
@@ -222,7 +232,14 @@ private struct SortMenu: View {
         }
       }
     } label: {
-      Text("\(order.rawValue.capitalized) \u{25BE}").oaText(12).foregroundStyle(OA.muted)
+      if highlighted {
+        HStack(spacing: 4) {
+          Text(order.rawValue.capitalized)
+          Image(systemName: "chevron.down")
+        }.font(.caption).foregroundStyle(OA.accentFg).contentShape(OAHitArea())
+      } else {
+        Text("\(order.rawValue.capitalized) \u{25BE}").oaText(12).foregroundStyle(OA.muted)
+      }
     }
     .buttonStyle(.plain)
     .accessibilityLabel("Sort by")
@@ -234,6 +251,8 @@ private struct SortMenu: View {
 struct SearchField: View {
   @Binding var text: String
   let prompt: String
+  var live = false
+  var onFocus: ((Bool) -> Void)? = nil
   var onSubmit: (() -> Void)? = nil
   @FocusState private var editing: Bool
 
@@ -242,18 +261,21 @@ struct SearchField: View {
       Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium))
       TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(OA.muted))
         .focused($editing)
-        .font(.oa(14))
+        .contentShape(OAHitArea(minimum: live ? 44 : 0))
+        .onChange(of: editing) { _, focused in onFocus?(focused) }
+        .font(.oa(live ? 15 : 14))
         .foregroundStyle(OA.text)
         .submitLabel(.search)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .onSubmit { onSubmit?() }
-      if !text.isEmpty && (editing || onSubmit != nil) {
+      if !text.isEmpty && (live || editing || onSubmit != nil) {
         Button {
           text = ""
           onSubmit?()
         } label: {
           Image(systemName: "xmark.circle.fill")
+            .contentShape(OAHitArea(minimum: live ? 44 : 0))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Clear search")
@@ -263,6 +285,9 @@ struct SearchField: View {
     .padding(.horizontal, 10)
     .frame(height: 36)
     .background(OA.fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .overlay {
+      if live && editing { RoundedRectangle(cornerRadius: 10).strokeBorder(OA.accentFg, lineWidth: 1) }
+    }
   }
 }
 
@@ -354,8 +379,15 @@ struct ArtifactGrid: View {
   let cursor: String?
   let more: @MainActor () async -> Void
   var inFolder = false
+  var trackPosition = false
 
   var body: some View {
+    if trackPosition { rows.scrollTargetLayout() } else { rows }
+  }
+
+  // Use the row offsets as our only scroll IDs. Attaching the leading
+  // artifact's ID as well leaves stale accessibility nodes after a sort.
+  private var rows: some View {
     LazyVStack(spacing: 10) {
       ForEach(Array(stride(from: 0, to: items.count, by: 2)), id: \.self) { start in
         // Size each row to its tallest title, leaving metadata directly under each title.
@@ -386,11 +418,13 @@ struct ArtifactCard: View {
   let item: ArtifactSummary
   let inFolder: Bool
   @Environment(StudioEnvironment.self) private var env
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @State private var entry: LibraryFormat?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ZStack(alignment: .topTrailing) {
-        ArtifactThumbnail(item: item, loader: env.thumbnailLoader, inFolder: inFolder)
+        ArtifactThumbnail(item: item, loader: env.thumbnailLoader, inFolder: inFolder, triage: env.triage != nil)
           .frame(maxWidth: .infinity)
           .frame(height: 82 - OA.hairline)
           .clipped()
@@ -405,8 +439,22 @@ struct ArtifactCard: View {
       }
       Rectangle().fill(OA.sep).frame(height: OA.hairline)
       VStack(alignment: .leading, spacing: 2) {
-        Text(item.title).oaText(12.5, 650).foregroundStyle(OA.text).lineLimit(inFolder ? 2 : 1)
-        Text(Presentation.artifactMeta(item)).oaText(11).foregroundStyle(OA.muted).lineLimit(1)
+        if env.triage != nil {
+          Text(item.title).triageText(13.5, 700, lineHeight: 1.3).foregroundStyle(OA.text)
+            .lineLimit(typeSize > .large ? nil : 2)
+          let time = Presentation.relativeTime(item.updatedAt).replacingOccurrences(of: " ago", with: "")
+          Text([entry?.label ?? Presentation.formatLabel(item.format), time].filter { !$0.isEmpty }.joined(separator: " · "))
+            .triageText(11.5, lineHeight: 1.3).foregroundStyle(OA.muted).lineLimit(typeSize > .large ? nil : 1)
+            .task(id: item.currentVersion) {
+              entry = nil
+              if item.format == "code", env.workspace?.offline != true, let client = env.triage?.client {
+                entry = try? await client.codeEntryFormat(item)
+              }
+            }
+        } else {
+          Text(item.title).oaText(12.5, 650).foregroundStyle(OA.text).lineLimit(inFolder ? 2 : 1)
+          Text(Presentation.artifactMeta(item)).oaText(11).foregroundStyle(OA.muted).lineLimit(1)
+        }
       }
       .padding(.horizontal, 9)
       .padding(.vertical, 8)

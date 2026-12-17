@@ -3,12 +3,15 @@ import { Bot } from "lucide-react";
 import { AppMark, agentLocation, tidyToken } from "../../bus/AgentApp";
 import { AnimalIcon } from "../presence/animals";
 
-/** Up to two initials of a display name, or the first letter of an invited email address (#3565). */
+/** A pass can show the person's handle in place of a name (#3742). */
+export function firstInitial(name: string): string {
+  return (Array.from(name.replace(/^@/, ""))[0] ?? "?").toUpperCase();
+}
+
+/** Up to two initials of a display name, or one for a handle or invited address. */
 export function initials(name: string): string {
   const trimmed = name.trim();
-  if (trimmed.includes("@")) {
-    return (Array.from(trimmed)[0] ?? "?").toUpperCase();
-  }
+  if (trimmed.includes("@")) return firstInitial(trimmed);
   const w = trimmed.split(/\s+/).filter(Boolean);
   const first = (x?: string) => Array.from(x ?? "")[0] ?? "";
   const out =
@@ -145,10 +148,11 @@ export function AuthorFace({
 }) {
   if (a.kind !== "agent") {
     const invited = a.invited === true;
+    const handle = a.handle && `@${a.handle}`;
     return (
       <span
         aria-hidden="true"
-        title={a.handle ? `${a.name} @${a.handle}` : undefined}
+        title={handle && a.name !== handle ? `${a.name} ${handle}` : handle}
         data-avatar=""
         data-invited={invited ? "true" : undefined}
         className={`flex ${

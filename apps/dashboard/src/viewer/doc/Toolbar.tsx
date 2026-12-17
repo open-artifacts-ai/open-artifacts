@@ -29,7 +29,7 @@ import {
   Strikethrough,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useFlag } from "../../api/useFlag";
+import { usePaletteEnabled } from "../../layout/shortcuts";
 import { editorKeepsLinkKey } from "../../palette/shortcut";
 import {
   phoneToolbarHidden,
@@ -244,7 +244,7 @@ function LinkButton({ editor, on }: { editor: Editor; on: boolean }) {
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
   // #4513: with the palette on, Mod-K is Insert Link only on a selection or a link.
-  const paletteOn = useFlag("app.command_palette");
+  const paletteOn = usePaletteEnabled();
 
   const show = (next: boolean) => {
     if (next) {

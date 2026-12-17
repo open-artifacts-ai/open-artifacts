@@ -330,7 +330,7 @@ it("updates keyword matches across held, releasing, allowed, re-held and unheld 
   expect(await find(id, "cinnamon")).toEqual(["cinnamon"]);
 });
 
-it("removes root and reply keyword matches when their thread is deleted", async () => {
+it("removes only the author's root from search until a moderator deletes the thread", async () => {
   const id = await page();
   const t = await add(id, "thread root");
   for (const body of ["thread pepper", "thread ginger"])
@@ -347,6 +347,18 @@ it("removes root and reply keyword matches when their thread is deleted", async 
     commentId: t.comments[0]!.id,
     by: actor(),
     moderator: false,
+  });
+  expect((await find(id, "thread")).sort()).toEqual([
+    "thread ginger",
+    "thread pepper",
+    "thread survivor",
+  ]);
+  expect(await find(id, "deleted")).toEqual([]);
+  await stub(id).commentsDelete({
+    threadId: t.id,
+    commentId: t.comments[0].id,
+    by: { kind: "user", ref: newId() },
+    moderator: true,
   });
   expect(await find(id, "thread")).toEqual(["thread survivor"]);
   expect(await find(id, "pepper ginger")).toEqual([]);

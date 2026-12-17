@@ -1,7 +1,7 @@
 ---
 title: Uninstall
 description: Remove a self-hosted instance, piece by piece, without leaving anything dangling.
-order: 7
+order: 19
 ---
 
 Setup has no delete command yet. To see exactly what your instance has, run the dry run from the directory setup cloned into. It reads only the saved state and changes nothing:

@@ -1,10 +1,4 @@
-import {
-  type AccessChangePreview,
-  AccessChangePreviewSchema,
-  ArtifactSummarySchema,
-  type Folder,
-  R,
-} from "@oa/shared";
+import type { AccessChangePreview, Folder } from "@oa/shared";
 import { Button, Input, Skeleton } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -15,11 +9,11 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useState } from "react";
-import { z } from "zod";
-import { ApiClientError, api } from "../api/client";
+import { ApiClientError } from "../api/client";
 import {
   fk,
   isAccessChangePreview,
+  moveArtifactFolderRequest,
   useCreateFolder,
   useFolderChildren,
   useMoveArtifactFolder,
@@ -36,11 +30,6 @@ import {
   MultiAccessPreviewBox,
   type PageAccessPreviewEntry,
 } from "./accessSummary";
-
-const MoveArtifactFolderResponseSchema = z.union([
-  AccessChangePreviewSchema,
-  ArtifactSummarySchema,
-]);
 
 type Target =
   | {
@@ -226,12 +215,9 @@ export function FolderMoveDialog({
         const batchEntries: PageAccessPreviewEntry[] = [];
         const alreadyMovedIds: string[] = [];
         for (const it of target.items) {
-          const res = await api.send(
-            "POST",
-            R.moveArtifactFolder(it.id),
-            { folderId: destId },
-            MoveArtifactFolderResponseSchema,
-          );
+          const res = await moveArtifactFolderRequest(it.id, {
+            folderId: destId,
+          });
           if (isAccessChangePreview(res)) {
             batchEntries.push({ id: it.id, title: it.name, preview: res });
           } else {
@@ -322,12 +308,10 @@ export function FolderMoveDialog({
         setBatchBusy(true);
         const settled = await Promise.allSettled(
           committable.map(async ({ entry, confirmToken }) => {
-            const res = await api.send(
-              "POST",
-              R.moveArtifactFolder(entry.id),
-              { folderId: preview.destId, confirmToken },
-              MoveArtifactFolderResponseSchema,
-            );
+            const res = await moveArtifactFolderRequest(entry.id, {
+              folderId: preview.destId,
+              confirmToken,
+            });
             if (isAccessChangePreview(res)) {
               throw new ApiClientError(
                 "preview_stale",

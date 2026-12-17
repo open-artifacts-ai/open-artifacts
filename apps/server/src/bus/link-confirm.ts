@@ -12,12 +12,7 @@ import {
 } from "../http/pages.js";
 import { logError } from "../log.js";
 import type { AppType } from "../routes/index.js";
-import {
-  decideBusLinkProposal,
-  LINK_CONFIRM_PATH,
-  ROLE_TOKEN,
-  viewBusLinkProposal,
-} from "../services/bus.js";
+import { LINK_CONFIRM_PATH, viewBusLinkProposal } from "../services/bus.js";
 import { sha256Hex } from "../util/crypto.js";
 import {
   renderConfirmPage,
@@ -32,6 +27,7 @@ import {
   oldFormatPage,
   readConfirmBody,
 } from "./role-confirm.js";
+import { decideForm, proposalKey } from "./system-confirm.js";
 
 // #1567: the confirm link of `oa-bus link` / `oa-bus unlink`
 // (`<origin>/bus/links/confirm#<secret>`; the secret is in the URL fragment,
@@ -175,9 +171,10 @@ export function mountLinkConfirm(app: AppType): void {
         "Nothing changed. Open the link again, then confirm.",
         403,
       );
-    if (!ROLE_TOKEN.test(secret)) return refused(c, "unknown");
+    const key = await proposalKey(c, who.user, "link", secret);
+    if (!key) return refused(c, "unknown");
     try {
-      const v = await viewBusLinkProposal(c.env, who.user.id, secret);
+      const v = await viewBusLinkProposal(c.env, who.user.id, key);
       if (v === null) return refused(c, "unknown");
       if (!v.ok) return refused(c, v.reason);
       const p = v.proposal;
@@ -226,7 +223,8 @@ export function mountLinkConfirm(app: AppType): void {
     const body = await readConfirmBody(c);
     if (body === null) return messagePage("Not saved", "Invalid form.", 400);
     const secret = body.secret ?? "";
-    if (!ROLE_TOKEN.test(secret)) return refused(c, "unknown");
+    const key = await proposalKey(c, who.user, "link", secret);
+    if (!key) return refused(c, "unknown");
     if (
       !(await checkFormCsrf(
         c.env,
@@ -247,12 +245,7 @@ export function mountLinkConfirm(app: AppType): void {
     if (decision !== "confirm" && decision !== "reject")
       return messagePage("Not saved", "Invalid form.", 400);
     try {
-      const r = await decideBusLinkProposal(
-        c.env,
-        who.user.id,
-        secret,
-        decision,
-      );
+      const r = await decideForm(c, who.user, "link", key, decision);
       if (r === null) return refused(c, "unknown");
       if (!r.ok) return refused(c, r.reason);
       const p = r.proposal;

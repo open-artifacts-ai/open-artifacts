@@ -1,0 +1,85 @@
+/* OA Design KszdrPfBU6bq47yN v1 (#4942). */
+.oa-artifact-loader {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  background: light-dark(#f3f5f8, #0f1116);
+  pointer-events: none;
+
+  & svg {
+    display: block;
+    width: 48px;
+    height: 48px;
+    color: var(--oa-accent);
+    animation: oa-artifact-spin 950ms linear infinite;
+    @media (prefers-reduced-motion: reduce) {
+      animation: none;
+    }
+  }
+}
+
+/* The unpainted iframe still needs its full layout size. */
+.oa-vmain > .oa-artifact-loader {
+  position: absolute;
+  inset: 0;
+}
+
+@keyframes oa-artifact-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+.oa-comments-skeleton {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+
+  & .thread {
+    border: 1px solid light-dark(#e1e5ec, #303744);
+    background: light-dark(#fff, #1b1f27);
+    border-radius: 8px;
+    padding: 12px;
+  }
+  & i {
+    display: block;
+    background: light-dark(#e7ebf1, #2c323d);
+    border-radius: 8px;
+    height: 9px;
+  }
+  & .context {
+    height: 8px;
+    margin: 2px 0 14px;
+  }
+  & .author {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+
+    & i:first-child {
+      border-radius: 50%;
+      width: 24px;
+      height: 24px;
+    }
+    & i:nth-child(2) {
+      height: 10px;
+      background: light-dark(#d5dce7, #3d4656);
+    }
+    & i:last-child {
+      width: 37px;
+      height: 7px;
+    }
+  }
+  & .body {
+    display: grid;
+    gap: 10px;
+    margin: 10px 0 5px 32px;
+  }
+  & .reply {
+    margin-top: 16px;
+  }
+}
+
+.shelf-comments .oa-comments-skeleton {
+  background: light-dark(#edf0f4, #14171b);
+}

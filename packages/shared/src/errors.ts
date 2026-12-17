@@ -182,7 +182,7 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   folder_too_deep: 400,
   /** #1499: a folder move into itself or one of its descendants. */
   folder_cycle: 400,
-  /** #1499: a widening folder share, role change or move over the slice 1 size bound (2,000 pages / 500 folders). */
+  /** A widening folder change exceeds its exact preview limit, including Trash. */
   folder_too_large: 409,
   /** #1499: state changed between preview and commit, or a concurrent write changed/removed a share row. */
   preview_stale: 409,

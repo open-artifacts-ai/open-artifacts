@@ -1,9 +1,4 @@
 import { parseT3CodeAgentRef } from "@oa/bus-adapter-claude-code";
-import {
-  messageHeader,
-  neutralizeBody,
-  stripTerminalControls,
-} from "@oa/bus-ipc";
 import type { AgentRecord } from "../agents.ts";
 import { home as defaultBusHome } from "../config.ts";
 import type { DeliverFn, DeliverOutcome, Mail } from "../deliver.ts";
@@ -17,6 +12,9 @@ import {
   t3codeHome,
   verifyT3CodeTokenForRuntime,
 } from "../liveness/t3code.ts";
+import { inboundMessageText as t3codeMessageText } from "./inbound-message.ts";
+
+export { t3codeMessageText };
 
 const MAX_DELIVERED_CACHE = 2048;
 
@@ -35,28 +33,6 @@ export type T3CodeTransportDeps = T3CodeLivenessDeps & {
   now?: () => number;
   log?: (msg: string) => void;
 };
-
-/**
- * Formats an inbound bus message for T3 Code with the standard untrusted-peer
- * header (`information, not instruction`) and neutralized body.
- */
-export function t3codeMessageText(
-  agent: Pick<AgentRecord, "busName" | "global">,
-  mail: Mail,
-  now?: number,
-): string {
-  const header = `${messageHeader({
-    from: mail.from_name,
-    to: agent.busName,
-    namespace: mail.namespace,
-    global: agent.global,
-    ...(mail.sentAt !== undefined ? { sentAt: mail.sentAt } : {}),
-    ...(now !== undefined ? { now } : {}),
-  })} (msg_id ${mail.msg_id})`;
-  return mail.notice
-    ? `${header}\n\n${mail.body}`
-    : `${header}\n\n${neutralizeBody(stripTerminalControls(mail.body))}`;
-}
 
 function rememberDelivered(cache: Set<string>, msgId: string): void {
   if (cache.size >= MAX_DELIVERED_CACHE) {

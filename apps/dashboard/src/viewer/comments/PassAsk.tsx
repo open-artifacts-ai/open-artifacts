@@ -5,6 +5,7 @@ import {
 } from "@oa/shared";
 import { useId, useState } from "react";
 import { usePassAsk } from "../../api/comments";
+import { firstInitial } from "./AuthorFace";
 import { usePassCandidates } from "./people";
 import "./passAsk.css";
 
@@ -17,7 +18,7 @@ export function PassFace({
   small?: boolean;
   guest?: boolean;
 }) {
-  const initial = Array.from(person.name)[0]?.toUpperCase() ?? "?";
+  const initial = firstInitial(person.name);
   const colors = ["#c2512e", "#7a4bd1", "#4a6a1f", "#0f7c86"];
   return (
     <span

@@ -23,7 +23,7 @@ import {
   type StreamFrame,
   type StreamHealth,
 } from "@oa/shared";
-import type { Env } from "../env.js";
+import { type Env, objectName } from "../env.js";
 import { logError } from "../log.js";
 import {
   AUTHZ_AT_HEADER,
@@ -120,7 +120,7 @@ export class StreamHub extends DurableObject<Env> {
   }
 
   private streamPresenceKey(): string | null {
-    const id = this.ctx.id.name;
+    const id = objectName(this.ctx, this.env);
     return id ? `${STREAM_PRESENCE_PREFIX}${id}` : null;
   }
 
@@ -169,7 +169,7 @@ export class StreamHub extends DurableObject<Env> {
         return this.streamName;
       }
     }
-    const name = this.ctx.id.name ?? "";
+    const name = objectName(this.ctx, this.env) ?? "";
     const sep = name.indexOf(":");
     return sep >= 0 ? name.slice(sep + 1) : name;
   }

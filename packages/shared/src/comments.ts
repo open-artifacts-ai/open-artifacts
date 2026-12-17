@@ -16,6 +16,7 @@ import {
 // the MSW mocks build against these; the Backend implements the same shapes.
 
 export const COMMENT_BODY_MAX = 2000;
+export const COMMENT_DELETED_BODY = "Comment deleted";
 export const COMMENT_GUEST_NAME_MAX = 50;
 
 export const ASK_RETRACT_MS = 5 * 60_000;
@@ -365,10 +366,12 @@ export const CommentMentionSchema = z.object({
   for: z.string().optional(),
   /** Members only (#2004): an outsider gets no delivery state of an agent. */
   delivery: MentionDeliverySchema.optional(),
-  /** #3425: when `delivery` is "queued" and the agent is live on a connected machine (busy in its current step, not away/offline). */
+  /** Queued only. True for fresh work, false for pending delivery without evidence of work, absent when offline. */
   busy: z.boolean().optional(),
   /** #3425: ISO timestamp of when the agent started working (`status_at`), when known. */
   busySince: z.string().optional(),
+  /** #4138: ISO deadline based on the last refresh, separate from the start of a long turn. */
+  busyUntil: z.string().optional(),
 });
 export type CommentMention = z.infer<typeof CommentMentionSchema>;
 /** A thread agent a reply also told: members only, so the delivery is always there. */
@@ -497,6 +500,19 @@ export const CommentSchema = z.object({
 });
 export type Comment = z.infer<typeof CommentSchema>;
 
+/** Match the author's view of a deleted root without carrying over any content. */
+export function deletedComment({ id, author, createdAt }: Comment): Comment {
+  return {
+    id,
+    author,
+    createdAt,
+    body: COMMENT_DELETED_BODY,
+    editedAt: null,
+    typed: false,
+    can: { edit: false, delete: false },
+  };
+}
+
 /** #2035: an agent the thread's replies reach. `canRemove`: the caller's person owns it, or owns the artifact. */
 export const ThreadAgentSchema = z.object({
   key,
@@ -539,6 +555,8 @@ export type CommentThread = z.infer<typeof CommentThreadSchema>;
 
 export const CommentListSchema = z.object({
   threads: z.array(CommentThreadSchema),
+  /** Signed-out readers have no /me. The comments route supplies their rollout bit. */
+  permalinks: z.literal(true).optional(),
   open: z.number().int().min(0),
   truncated: z.boolean(),
   /** #3168: opaque cursor for the next list_comments `since` read. */

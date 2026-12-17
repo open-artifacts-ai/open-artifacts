@@ -1,12 +1,16 @@
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createMemoryMcpProxy,
@@ -18,14 +22,17 @@ import {
   buildMemoryAuthorizeUrl,
   createMemoryTokenStore,
   createPkcePair,
+  desktopMemoryHome,
   discoverMemoryOAuth,
   exchangeMemoryOAuthCode,
   MemoryAuthRequiredError,
   mcpEndpointUrl,
+  memoryAuthLock,
   memoryCredentialPath,
   memoryMcpUrl,
   probeMemoryEndpoint,
   readSafeMemoryCredential,
+  refreshMemoryOAuthToken,
   SingleFlightTokenStore,
   writeSafeMemoryCredential,
 } from "../src/index.ts";
@@ -42,6 +49,311 @@ afterEach(() => {
     const d = tempDirs.pop();
     if (d) rmSync(d, { recursive: true, force: true });
   }
+});
+
+describe("shared Memory OAuth credential (#3904)", () => {
+  const origin = "https://team.example";
+  const initial = {
+    origin,
+    resource: `${origin}/memory/mcp`,
+    access_token: "AAAAAAAAAAAAAAAA:grant:old",
+    refresh_token: "AAAAAAAAAAAAAAAA:grant:original",
+    client_id: "client",
+    token_endpoint: `${origin}/oauth/token`,
+  };
+  const rotated = {
+    ...initial,
+    access_token: "AAAAAAAAAAAAAAAA:grant:new",
+    refresh_token: "AAAAAAAAAAAAAAAA:grant:rotated",
+  };
+
+  it.each([200, 503])(
+    "15 stores share one file rotation past the stale age, first response %i",
+    async (status) => {
+      const home = makeHome();
+      const file = writeSafeMemoryCredential(home, initial);
+      let finish!: () => void;
+      const held = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      let requests = 0;
+      const waiters: (() => void)[] = [];
+      const stores = Array.from({ length: 15 }, () =>
+        createMemoryTokenStore({
+          home,
+          origin,
+          now: () => Date.now() + 60_000,
+          wait: () => new Promise<void>((resolve) => waiters.push(resolve)),
+          fetch: async (_url, init) => {
+            expect(
+              new URLSearchParams(String(init?.body)).get("refresh_token"),
+            ).toBe(initial.refresh_token);
+            requests++;
+            await held;
+            if (requests === 1 && status === 503)
+              return Response.json(
+                { error: "temporarily_unavailable" },
+                { status },
+              );
+            return Response.json(rotated);
+          },
+        }),
+      );
+      const results = stores.map((store) =>
+        store.refresh(initial.access_token),
+      );
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(initial);
+      finish();
+      if (status === 503) {
+        await expect(results[0]).rejects.toThrow(/retry the request/i);
+        expect(readSafeMemoryCredential(home, origin)).toEqual(initial);
+      } else expect(await results[0]).toBe(rotated.access_token);
+      expect(waiters).toHaveLength(14);
+      for (const [i, wake] of waiters.entries()) {
+        wake();
+        expect(await results[i + 1]).toBe(rotated.access_token);
+      }
+      expect(requests).toBe(status === 200 ? 1 : 2);
+      expect(readSafeMemoryCredential(home, origin)).toEqual(rotated);
+      expect(existsSync(memoryAuthLock(home, origin))).toBe(false);
+    },
+  );
+
+  it.each([400, 429, 503, 200])(
+    "HTTP %i without tokens leaves the file intact and never starts consent",
+    async (status) => {
+      const home = makeHome();
+      const file = writeSafeMemoryCredential(home, initial);
+      const before = readFileSync(file, "utf8");
+      let requests = 0;
+      const store = createMemoryTokenStore({
+        home,
+        origin,
+        interactiveAuth: true,
+        fetch: async (url) => {
+          expect(String(url)).toBe(initial.token_endpoint);
+          if (++requests === 1)
+            return Response.json(
+              { error: "temporarily_unavailable" },
+              { status },
+            );
+          return Response.json(rotated);
+        },
+      });
+      await expect(store.refresh(initial.access_token)).rejects.toThrow(
+        /retry the request/i,
+      );
+      expect(readFileSync(file, "utf8")).toBe(before);
+      expect(await store.refresh(initial.access_token)).toBe(
+        rotated.access_token,
+      );
+      expect(requests).toBe(2);
+    },
+  );
+
+  it("reports a retryable refresh failure to MCP without reporting revocation", async () => {
+    const home = makeHome();
+    writeSafeMemoryCredential(home, initial);
+    let revoked = false;
+    const proxy = new ArtifactsMcpProxy({
+      instance: origin,
+      endpoint: "/memory/mcp",
+      tokens: createMemoryTokenStore({
+        home,
+        origin,
+        interactiveAuth: true,
+        fetch: async () =>
+          Response.json({ error: "temporarily_unavailable" }, { status: 503 }),
+      }),
+      fetch: async () => new Response(null, { status: 401 }),
+      onRevoked: () => {
+        revoked = true;
+      },
+    });
+    await expect(proxy.list({})).rejects.toThrow(/retry the request/i);
+    expect(revoked).toBe(false);
+    expect(readSafeMemoryCredential(home, origin)).toEqual(initial);
+  });
+
+  it("a network failure releases the lock and the next caller reuses the saved grant", async () => {
+    const home = makeHome();
+    const file = writeSafeMemoryCredential(home, initial);
+    const before = readFileSync(file, "utf8");
+    const args = { home, origin, failedToken: initial.access_token };
+    await expect(
+      refreshMemoryOAuthToken({
+        ...args,
+        fetch: async () => {
+          expect(existsSync(memoryAuthLock(home, origin))).toBe(true);
+          throw new TypeError("connection reset");
+        },
+      }),
+    ).rejects.toThrow("connection reset");
+    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(existsSync(memoryAuthLock(home, origin))).toBe(false);
+    expect(
+      await refreshMemoryOAuthToken({
+        ...args,
+        fetch: async () => Response.json(rotated),
+      }),
+    ).toBe(rotated.access_token);
+    expect(readSafeMemoryCredential(home, origin)).toEqual(rotated);
+  });
+
+  it("leaves a usable pair intact on a malformed rotation or failed rename", async () => {
+    const home = makeHome();
+    writeSafeMemoryCredential(home, initial);
+    const store = createMemoryTokenStore({
+      home,
+      origin,
+      interactiveAuth: true,
+      fetch: async () => Response.json({ ...rotated, refresh_token: "" }),
+    });
+    await expect(store.refresh(initial.access_token)).rejects.toThrow(
+      /retry the request/i,
+    );
+    expect(readSafeMemoryCredential(home, origin)).toEqual(initial);
+    // An unexpected directory at the destination forces rename to fail.
+    const other = makeHome();
+    const target = memoryCredentialPath(other, origin);
+    mkdirSync(dirname(target), { mode: 0o700 });
+    mkdirSync(target);
+    const before = readdirSync(dirname(target));
+    expect(() => writeSafeMemoryCredential(other, rotated)).toThrow();
+    expect(readdirSync(dirname(target))).toEqual(before);
+  });
+
+  it.each([200, 400, 503, "reset"] as const)(
+    "a late %s adopts a replacement without overwriting or deleting it",
+    async (status) => {
+      const home = makeHome();
+      writeSafeMemoryCredential(home, initial);
+      const store = createMemoryTokenStore({
+        home,
+        origin,
+        desktop: true,
+        fetch: async () => {
+          writeSafeMemoryCredential(home, rotated);
+          if (status === "reset") throw new TypeError("connection reset");
+          return status === 200
+            ? Response.json({ access_token: "AAAAAAAAAAAAAAAA:grant:late" })
+            : Response.json({ error: "invalid_grant" }, { status });
+        },
+      });
+      expect(await store.refresh(initial.access_token)).toBe(
+        rotated.access_token,
+      );
+      expect(readSafeMemoryCredential(home, origin)).toEqual(rotated);
+    },
+  );
+
+  it("a late success cannot restore a signed-out grant", async () => {
+    const home = makeHome();
+    const file = writeSafeMemoryCredential(home, initial);
+    const store = createMemoryTokenStore({
+      home,
+      origin,
+      desktop: true,
+      fetch: async () => {
+        unlinkSync(file);
+        return Response.json(rotated);
+      },
+    });
+    expect(await store.refresh(initial.access_token)).toBeUndefined();
+    expect(existsSync(file)).toBe(false);
+  });
+});
+
+describe("Desktop Memory proxy (#4889)", () => {
+  const origin = "https://team.example";
+  const profile = "f".repeat(64);
+  const prefix = "AAAAAAAAAAAAAAAA:grant:";
+  const record = {
+    origin,
+    resource: `${origin}/memory/mcp`,
+    access_token: `${prefix}access`,
+    refresh_token: `${prefix}refresh`,
+    client_id: "desktop",
+    token_endpoint: `${origin}/oauth/token`,
+  };
+  it("requires an origin and private profile, ignoring CLI, PAT, environment and machine credentials", async () => {
+    const home = makeHome();
+    const env = {
+      OA_DESKTOP_MEMORY: profile,
+      OA_MEMORY_TOKEN: "oa_pat_env",
+      OA_MEMORY_ORIGIN: origin,
+    };
+    const opts = { home, instance: origin, env, interactiveAuth: true };
+    writeSafeMemoryCredential(home, record);
+    const file = memoryCredentialPath(home, origin);
+    writeFileSync(
+      join(home, "machine.json"),
+      JSON.stringify({ hub: origin, machine_token: "oa_machine_ignored" }),
+    );
+    await expect(
+      ensureMemoryMcpProxy({ ...opts, instance: undefined }),
+    ).rejects.toThrow(/explicit workspace/);
+    expect(() => desktopMemoryHome(home, "../other")).toThrow();
+    await expect(
+      ensureMemoryMcpProxy({ ...opts, tokenFile: file }),
+    ).rejects.toThrow(/No memory-scoped/);
+    const store = desktopMemoryHome(home, profile);
+    for (const extra of [
+      { access_token: "oa_pat_not_oauth" },
+      { token_endpoint: "https://other.example/oauth/token" },
+      { refresh_token: "oa_machine_invalid" },
+      { refresh_token: "BBBBBBBBBBBBBBBB:grant:other" },
+      { client_secret: "private" },
+    ]) {
+      writeSafeMemoryCredential(store, { ...record, ...extra });
+      expect(() => createMemoryMcpProxy(opts)).toThrow(/No memory-scoped/);
+    }
+    writeSafeMemoryCredential(store, record);
+    expect(createMemoryMcpProxy(opts)).toBeInstanceOf(ArtifactsMcpProxy);
+    expect(() =>
+      createMemoryMcpProxy({ ...opts, instance: "https://other.example" }),
+    ).toThrow(/No memory-scoped/);
+  });
+  it("shares refresh, retains the grant through a transient error and allows consent after invalid_grant", async () => {
+    const home = makeHome();
+    writeSafeMemoryCredential(home, record);
+    let requests = 0;
+    const store = createMemoryTokenStore({
+      home,
+      origin,
+      desktop: true,
+      interactiveAuth: true,
+      fetch: async (url, init) => {
+        expect(String(url)).toBe(record.token_endpoint);
+        expect(new URLSearchParams(String(init?.body)).get("resource")).toBe(
+          record.resource,
+        );
+        requests++;
+        if (requests === 1)
+          return Response.json({
+            access_token: `${prefix}rotated`,
+            refresh_token: `${prefix}new`,
+          });
+        if (requests === 2)
+          return Response.json(
+            { error: "temporarily_unavailable" },
+            { status: 503 },
+          );
+        return Response.json({ error: "invalid_grant" }, { status: 400 });
+      },
+    });
+    const initial = store.get();
+    const rotated = `${prefix}rotated`;
+    expect(
+      await Promise.all([store.refresh(initial), store.refresh(initial)]),
+    ).toEqual([rotated, rotated]);
+    expect(requests).toBe(1);
+    await expect(store.refresh(rotated)).rejects.toThrow(/retry the request/i);
+    expect(store.get()).toBe(rotated);
+    expect(await store.refresh(rotated)).toBeUndefined();
+    expect(store.get()).toBeUndefined();
+    expect(requests).toBe(3);
+  });
 });
 
 describe("oa-bus /memory/mcp proxy support (#1218)", () => {

@@ -37,6 +37,8 @@ const ALLOWLIST_GIT_PATH = "apps/server/test/node/page-reads-allowlist.ts";
 
 /** The module's public surface: only these leave src/page-reads/index.ts. */
 const API = [
+  "tenantStores",
+  "transferDoSnapshot",
   "enqueueXShare",
   "serveXShare",
   "xShareSummary",
@@ -88,6 +90,7 @@ const API = [
   "SPACE_COVER_COUNT_SQL",
   "SQL_ACTIONS",
   "TRANSFER_PERSONAL_REASON",
+  "VISIBLE_INBOX_THREAD_SQL",
   "WIDEN_MAX_FOLDERS",
   "WIDEN_MAX_PAGES",
   "accessQuery",
@@ -111,6 +114,7 @@ const API = [
   "authorizeInlineEdit",
   "authorizePage",
   "authorizeSlidesEdit",
+  "backfillInboxThreads",
   "backfillProjectLink",
   "buildSignatureRequestCreateStmts",
   "callerOfProof",
@@ -179,6 +183,7 @@ const API = [
   "inheritedGrantExistsSql",
   "inheritedShares",
   "inboxProjectRef",
+  "inboxThreadStatements",
   "isAskUnanswered",
   "isDiscardedV1ProposalOption",
   "isInlineEditEnabled",
@@ -217,6 +222,9 @@ const API = [
   "mergedRankSql",
   "mergedShareRoleSql",
   "moveArtifactFolder",
+  "bulkMoveSchema",
+  "previewBulkFolderMove",
+  "commitBulkFolderMove",
   "moveArtifactGate",
   "moveFolder",
   "notInTrashedFolderSql",
@@ -250,6 +258,8 @@ const API = [
   "readAgentInboxItems",
   "readCommentThreads",
   "readDocState",
+  "readHeldAskStates",
+  "readHeldInboxRows",
   "readInboxAskAgents",
   "readInboxAskForSnoozeNotice",
   "readInboxAskRows",
@@ -260,6 +270,7 @@ const API = [
   "readInboxUpdateRows",
   "readLinkedAgentOverrideRow",
   "readMemoryAlwaysOnDiscardState",
+  "readMobileReceipt",
   "readNativeHtmlBody",
   "readPresenterNotes",
   "readProjectsForPages",
@@ -271,6 +282,7 @@ const API = [
   "recheck",
   "recordFolderMoveConfirm",
   "recordInboxLaterKeys",
+  "setInboxUpdateState",
   "recordMemoryAlwaysOnProposal",
   "refuseMemoryWrite",
   "rejectMemoryAlwaysOnProposal",
@@ -757,7 +769,7 @@ describe("page-reads module lint", () => {
       "table",
     ]);
     expect(kinds(`const s = "SELECT title FROM Artifacts";`)).toEqual(["sql"]);
-    expect(kinds("const s = `from/**/chat_messages`;")).toEqual(["sql"]);
+    expect(kinds("const s = `from/**/artifact_asks`;")).toEqual(["sql"]);
     expect(kinds(`const s = "/api/artifacts/x";`)).toEqual([]);
     expect(kinds(`const s = "Open Artifacts";`)).toEqual([]);
     expect(kinds(`const b = env.FILES;`)).toEqual(["store"]);

@@ -3,7 +3,7 @@
 // file. The per-client blocks come from agentClients (@oa/shared), the same
 // source as the dashboard's Settings → Connections tab, so the two can't drift.
 // Public: the instance's address and nothing else (no user data, no tokens).
-// Rendered once per isolate (APP_HOST is fixed per deploy): no session, and
+// Memoized by app host and feature switches: no session, and
 // this route reads no D1. With OAUTH_STORE dual or d1, serveAppHost's store
 // marker check still runs first, as on every app-host path but /healthz: an
 // OAuthStoreConfigError from it is a 503, and any other failure there (D1
@@ -19,6 +19,7 @@ import type { Context } from "hono";
 import type { Env } from "../env.js";
 import type { AppEnv } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
+import { BoundedMemo } from "../util/bounded-memo.js";
 import {
   BUS_PKG,
   BUS_PKG_WHY,
@@ -179,7 +180,7 @@ const setupSteps = (
   "**Habit lines.** The installer asks nothing about habits: the bus sends its rules to each session. It prints one line if it removed an old habit block.",
   "**Check.** The bus tools load when your session restarts or reloads. If the installer says to restart, tell the person the next session finishes setup by itself, then restart. Check after the restart: the bus `self` tool answers with your name and the server's tool list shows `publish_artifact`. If it still doesn't, setup is not done: tell the person what failed and the exact fix.",
   `**Ask what to call you.** Ask your person what to call you. Suggest a short name from the project, such as "Acme Web". Tell them it's the name they'll type after @ in comments. Set it, then check that the bus \`self\` tool shows it. ${NAMING_HARNESS}`,
-  `**Publish a first page.** Publish a short page about the project you're in (what it is and what you're working on) with \`visibility: "private"\`. On this first page only, right after publishing and before you give them the link: (a) follow the page with the bus \`follow\` tool so other people's new comments there reach you too (skip this if the bus step failed); (b) post a comment on it with \`add_comment\`: "I'm {name}, your agent. Type @{name} in any comment and I'll answer in the thread. Try it here." ({name} is the name the person gave you in setup, or else your session name); (c) post an ask with \`add_comment\`, with \`to\` set to \`me\` (your person): "What should I publish next?", with options such as "A status page for this project", "A summary of the README" and "Nothing for now" (fit the options to the project). Then tell the person Open Artifacts is connected, with the address ${origin} and the link to this page. When they pick, do it and reply in the thread. "Nothing for now" gets a one-line reply.`,
+  `**Publish a first page.** Publish a short page about the project you're in (what it is and what you're working on) with \`visibility: "private"\`. On this first page only, right after publishing and before you give them the link: (a) follow the page with the bus \`follow\` tool so other people's new comments there reach you too (skip this if the bus step failed); (b) post a comment on it with \`add_comment\`: "I'm {name}, your agent. Type @{name} in any comment and I'll answer in the thread. Try it here." ({name} is the name the person gave you in setup, or else your session name); (c) post an ask with \`add_comment\`, with \`to\` set to \`me\` (your person): "What should I publish next?", with options such as "A status page for this project", "A summary of the README" and "Nothing for now" (fit the options to the project). Then tell the person Open Artifacts is connected, with the address ${origin} and the link to this page. Deliver the result once in that thread. For "Nothing for now", use \`react_to_comment\` or stay silent.`,
 ];
 const SETUP_FAILURE =
   "If the bus step fails, tell the person: \"Open Artifacts is connected, but the bus isn't, so I won't see your comments unless you tell me. To fix it: <the installer's printed fix>.\"";
@@ -312,7 +313,7 @@ ${
 `;
 }
 
-const memo = new Map<string, { body: string; etag: string }>();
+const memo = new BoundedMemo<{ body: string; etag: string }>();
 
 const sha8 = async (s: string): Promise<string> => {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));

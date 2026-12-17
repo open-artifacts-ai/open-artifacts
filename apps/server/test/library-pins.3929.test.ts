@@ -261,6 +261,31 @@ describe("library.pins on", () => {
     expect(ids(await pinnedList(alice))).toContain(id);
   });
 
+  it("names readable folders on global pins without revealing a page-only share's folder", async () => {
+    const f = await folder(alice, `pin-location-${tag}`);
+    const id = await page(alice, "shared page in private folder", {
+      folderId: f.id,
+    });
+    const share = await call(alice.cookie, R.shares(id), {
+      method: "PUT",
+      body: { email: bob.email, role: "viewer" },
+    });
+    expect(share.status).toBe(200);
+    await pinOk(alice, id);
+    await pinOk(bob, id);
+    const own = (await pinnedList(alice)).items.find((row) => row.id === id);
+    expect(own?.folder).toMatchObject({ id: f.id, name: f.name });
+    const hidden = (await pinnedList(bob)).items.find((row) => row.id === id);
+    expect(hidden).toBeDefined();
+    expect(hidden).not.toHaveProperty("folder");
+    const off = await pinnedList(
+      alice,
+      "",
+      E("library.pins=true,folders.enabled=false"),
+    );
+    expect(off.items.find((row) => row.id === id)).not.toHaveProperty("folder");
+  });
+
   it("pins only pages the caller can read, and drops a pin whose share went", async () => {
     const priv = await page(alice, "alice-private");
     const r = await pinReq(bob.cookie, priv, "POST");

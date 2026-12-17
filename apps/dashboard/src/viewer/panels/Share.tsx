@@ -701,8 +701,8 @@ function ShareV1({
             id="oa-share-public-off"
             className={`mt-[var(--oa-space-1)] ${MUTED}`}
           >
-            Sharing by link is off for {space.name}. A space manager can turn it
-            on.
+            Sharing by link is off for {space.name}. A folder manager can turn
+            it on.
           </p>
         )}
         {vis && changed && (
@@ -978,41 +978,27 @@ function ShareV1({
                 key={s.email}
                 className="flex flex-col gap-[var(--oa-space-2)]"
               >
-                <div className={PERSON}>
+                <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-[var(--oa-space-2)]">
                   <UserAvatar name={null} email={s.email} />
-                  {caption ? (
-                    <span
-                      className="min-w-0 flex-1 [overflow-wrap:anywhere]"
-                      title={s.email}
-                    >
-                      {s.email}
+                  <span className="truncate" title={s.email}>
+                    {s.email}
+                  </span>
+                  {controls}
+                  {caption && (
+                    <span className="col-start-2 text-muted-foreground [overflow-wrap:anywhere]">
+                      {caption}
                     </span>
-                  ) : (
-                    <>
-                      <span className={NAME} title={s.email}>
-                        {s.email}
-                      </span>
-                      {controls}
-                    </>
+                  )}
+                  {note && (
+                    <p
+                      role="status"
+                      className="col-start-2 col-end-4 mt-[var(--oa-space-2)] mb-0 text-muted-foreground"
+                    >
+                      {note}
+                    </p>
                   )}
                 </div>
                 {crossInstance && !outsideOff && <Delivery row={s} />}
-                {caption && (
-                  // Wraps only where the line can't hold them, under about 340px.
-                  <div className="flex flex-wrap items-center justify-between gap-x-[var(--oa-space-2)] gap-y-[var(--oa-space-1)]">
-                    <span className={`whitespace-nowrap ${MUTED}`}>
-                      {caption}
-                    </span>
-                    <div className="ml-auto flex items-center gap-[var(--oa-space-2)]">
-                      {controls}
-                    </div>
-                  </div>
-                )}
-                {note && (
-                  <p role="status" className="m-0 text-muted-foreground">
-                    {note}
-                  </p>
-                )}
               </li>
             );
           })}

@@ -5,7 +5,7 @@
 // of it (apps you let in, projects, who can reach your agents) is Settings ›
 // Agents (#3590, slice 1).
 import { useDocumentTitle } from "../layout/useDocumentTitle";
-import { muted } from "../settings/ui";
+import { AgentsHeading } from "./AgentsHeading";
 import { Roster } from "./Roster";
 
 export function AgentsPage({
@@ -17,14 +17,7 @@ export function AgentsPage({
   useDocumentTitle("Agents");
   return (
     <div className="mx-auto grid min-w-0 max-w-[1120px] gap-[var(--oa-space-4)]">
-      <div className="grid min-w-0 gap-[2px]">
-        <h1 className="m-0 text-[length:var(--oa-text-xl)] font-semibold">
-          Agents
-        </h1>
-        <p className={`m-0 ${muted}`}>
-          Your agents on every machine. Only you see this page.
-        </p>
-      </div>
+      <AgentsHeading />
       <Roster scope={scope} />
     </div>
   );

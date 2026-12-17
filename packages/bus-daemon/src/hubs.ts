@@ -105,7 +105,7 @@ export class Lane {
   }
 }
 
-/** Every link of this daemon. Fixed once the daemon has started. */
+/** Every link of this daemon, including newly enrolled Desktop instances. */
 export class Lanes {
   readonly #by = new Map<string, Lane>();
   add(lane: Lane): void {
@@ -153,8 +153,14 @@ type ResendOpts = ConstructorParameters<typeof Resends>[0];
  */
 export class ResendSet {
   readonly #by = new Map<string, Resends>();
+  readonly #options: (lane: Lane) => ResendOpts;
   constructor(mk: (lane: Lane) => ResendOpts, lanes: Lane[]) {
-    for (const l of lanes) this.#by.set(l.name, new Resends(mk(l)));
+    this.#options = mk;
+    for (const l of lanes) this.add(l);
+  }
+  add(lane: Lane): void {
+    this.#by.get(lane.name)?.stop();
+    this.#by.set(lane.name, new Resends(this.#options(lane)));
   }
   #of(lane: Lane): Resends {
     return this.#by.get(lane.name) as Resends;

@@ -31,6 +31,7 @@ const tag = newId().slice(0, 6).toLowerCase();
 let owner: { cookie: string; userId: string };
 let ownerPat: string;
 
+const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 const savedPlan = (env as { PLAN?: string }).PLAN;
 
@@ -42,7 +43,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   (env as { PLAN?: string }).PLAN = savedPlan;
-  DOC_SWITCH.creation = false;
+  DOC_SWITCH.creation = savedDocSwitch;
 });
 
 const CHIPS_DOC: DocJSON = {

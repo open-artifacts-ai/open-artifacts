@@ -1,16 +1,12 @@
 import { Button } from "@oa/ui/shadcn";
+import { ArtifactLoader } from "./Loaders";
 import { RetryIcon } from "./SlowNotice";
 
-/** The loader fades in only if the artifact isn't ready after this long. */
+/** Avoid flashing the ring for fast full-page frames. */
 export const LOADER_DELAY_MS = 300;
 /** Not loaded after this long: the loader becomes the timeout message. */
 export const LOAD_TIMEOUT_MS = 10_000;
 
-/**
- * The frame area's loading state (#693, Design option A): a 2px accent
- * hairline across the top edge, then "Taking longer than usual" with Retry.
- * `show` fades the hairline in and out; it stays mounted so it can fade.
- */
 export function FrameLoader({
   show,
   timedOut,
@@ -42,13 +38,5 @@ export function FrameLoader({
         </div>
       </div>
     );
-  return (
-    <div
-      className="oa-vloader"
-      data-on={show ? "" : undefined}
-      role="progressbar"
-      aria-label="Loading artifact"
-      aria-hidden={show ? undefined : true}
-    />
-  );
+  return show ? <ArtifactLoader /> : null;
 }

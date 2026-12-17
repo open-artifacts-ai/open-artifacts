@@ -3,6 +3,7 @@ import {
   type ArtifactSummary,
   type Capabilities,
   type CommentThread,
+  commentHref,
   DESIGN_HTML_ARTBOARDS_FLAG,
   DOCS_SUGGESTING_FLAG,
   INBOX_READ_MAX_THREADS,
@@ -48,6 +49,7 @@ import { isEmbed } from "../embed";
 import { CheckingSession } from "../handoff/Handoff";
 import { useCpuSignals } from "../layout/cpu";
 import { SyncedPill } from "../layout/DesktopWorkspace";
+import { frameChord, usePaletteEnabled } from "../layout/shortcuts";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { isMember } from "../library/MemberGetStarted";
 import { NotFound } from "../pages/NotFound";
@@ -123,6 +125,11 @@ import {
   versionNote as docVersionNote,
   type VersionEvent,
 } from "./doc/useDocRoom";
+import {
+  type EmbeddedViewer,
+  TrayCanvas,
+  TrayPlaceholder,
+} from "./EmbeddedViewer";
 import { EsigningChrome } from "./esigning/EsigningChrome";
 import { FrameLoader, LOAD_TIMEOUT_MS, LOADER_DELAY_MS } from "./FrameLoader";
 import { FsTip, FullScreenEscape } from "./FullScreenEscape";
@@ -130,6 +137,7 @@ import { frameLoad, newNonce, SANDBOX, safeContentUrl } from "./frame";
 import { GuestBar, GuestOffer, useFirstCommentOffer } from "./guest";
 import { InlineEditBanner } from "./InlineEditBanner";
 import { FullLive, GoneBanner, LiveAnnouncer, TitleLive } from "./LiveChip";
+import { ArtifactLoader } from "./Loaders";
 import {
   createLimiter,
   createNavigator,
@@ -179,6 +187,25 @@ import { fullPath, presenterPath } from "./paths";
 
 /** Strictly lazy-loaded CodeMirror 6 Edit Source chunk (#4143 Slice 4). */
 const LazyEditSourcePane = lazy(() => import("./source/EditSourcePane"));
+
+// The router also parses all-digit IDs as numbers.
+function linkId(value: unknown): string | undefined {
+  if (typeof value === "number") return String(value);
+  return typeof value === "string" && value ? value : undefined;
+}
+
+// Sign-in can happen before either the comments or the rollout flag arrive.
+// Return to the requested IDs without forwarding unrelated query parameters.
+function loginReturnPath(
+  path: string,
+  search: { thread?: unknown; comment?: unknown },
+) {
+  return commentHref(
+    path,
+    linkId(search.thread) ?? null,
+    linkId(search.comment),
+  );
+}
 
 function threadSeenThroughMs(t: CommentThread): number {
   if (isSending(t.id)) return 0;
@@ -310,6 +337,7 @@ export function ErrorPanel({ onRetry }: { onRetry?: () => void }) {
 }
 
 function Viewer({
+  embedded,
   artifact,
   version,
   explicitVersion,
@@ -363,6 +391,10 @@ function Viewer({
   /** This layer is the one on screen (not a preloaded version behind it). */
   shown?: boolean;
   chromeless: boolean;
+  embedded?: EmbeddedViewer & {
+    panel: PanelTab | null;
+    setPanel: (tab: PanelTab | null) => void;
+  };
   designCameras: ReturnType<typeof useDesignCameras>;
   designCommitState: ReturnType<typeof useDesignCommitState>;
   designState: [DesignEditorState, Dispatch<SetStateAction<DesignEditorState>>];
@@ -415,16 +447,32 @@ function Viewer({
   const [el, setEl] = useState<HTMLIFrameElement | null>(null);
   const navigate = useNavigate();
   artifactNav.go = (p) => void navigate({ to: p as string });
-  const search = useSearch({ strict: false }) as {
+  const routeSearch = useSearch({ strict: false }) as {
     panel?: string;
     tab?: string;
     thread?: unknown;
+    comment?: unknown;
     copied?: unknown;
+    embed?: unknown;
   };
+  // In the tray, tab belongs to Inbox. Panel changes must neither mutate the
+  // underlying filter nor consume the thread/comment permalink on reload.
+  const search = embedded
+    ? {
+        ...routeSearch,
+        panel: embedded.panel ? "open" : "closed",
+        tab: embedded.panel ?? undefined,
+        copied: undefined,
+      }
+    : routeSearch;
+  // Presentation only. Never change framed embed detection, identity or access.
+  const nativeComments = useFlag("mobile.native_comments");
+  const iosReader = chromeless && nativeComments && search.embed === "ios";
   const requestedTab: PanelTab = isPanelTab(search.tab)
     ? search.tab
     : "versions";
-  const setPanel = (open: boolean, t: PanelTab = tab) =>
+  const setPanel = (open: boolean, t: PanelTab = tab) => {
+    if (embedded) return embedded.setPanel(open ? t : null);
     void navigate({
       to: ".",
       replace: true,
@@ -434,7 +482,15 @@ function Viewer({
         tab: t,
       })) as never,
     });
+  };
   const bridge = useRef<Bridge | null>(null);
+  const shortcuts = usePaletteEnabled();
+  const shortcutsRef = useRef(shortcuts);
+  useEffect(() => {
+    if (shortcutsRef.current === shortcuts) return;
+    shortcutsRef.current = shortcuts;
+    bridge.current?.setShortcuts(shortcuts);
+  }, [shortcuts]);
   // #2426 B: where the page's `[data-oa-ask]` slots are, as the frame last said.
   const liveAsks = useFlag("asks.phase2");
   const [askSlots] = useState(createAskSlotStore);
@@ -464,9 +520,9 @@ function Viewer({
       ? artifact.format
       : undefined);
   const attachmentsEnabled = useFlag("artifacts.attachments");
-  const topNavV2 = useFlag("viewer.top_nav_v2");
+  const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
   // #4514: a rotation must not leave the document scrolled, with the top bar above the screen.
-  useEffect(() => pinOuterScroll(), []);
+  useEffect(() => (embedded ? undefined : pinOuterScroll()), [embedded]);
   const designEnabled = useFlag("design.enabled");
   const htmlArtboardsOn = useFlag(DESIGN_HTML_ARTBOARDS_FLAG);
   const [pickedDesignMode, setPickedDesignMode] =
@@ -526,9 +582,12 @@ function Viewer({
     content.error instanceof ApiClientError && content.error.status === 401;
   useLoginRedirect(
     signedOut,
-    chromeless
-      ? fullPath(artifact.id)
-      : viewerPath(artifact.id, explicitVersion ? version : undefined),
+    loginReturnPath(
+      chromeless
+        ? fullPath(artifact.id)
+        : viewerPath(artifact.id, explicitVersion ? version : undefined),
+      search,
+    ),
   );
   const [asksOnly, setAsksOnly] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -990,8 +1049,12 @@ function Viewer({
     isDocEarly &&
     showDocSuggestions &&
     (docSuggestions.length > 0 || resolvedSuggestions.length > 0);
+  const pathname = useLocation({ select: (l) => l.pathname });
   const cmt = useCommentsController({
+    disabled: iosReader,
     artifact,
+    // Keep readable URLs. Version paths and Inbox previews link to the page.
+    viewerPath: pathname.startsWith("/@") ? pathname : viewerPath(artifact.id),
     version,
     pinned: explicitVersion,
     notesOnly: slides,
@@ -1439,7 +1502,7 @@ function Viewer({
   );
   const commentsOn =
     cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0);
-  const effectiveCommentsOn = commentsOn || hasDocSuggestions;
+  const effectiveCommentsOn = commentsOn || (!iosReader && hasDocSuggestions);
   // The panel's Comments tab: offered only where comments (or doc suggestions)
   // are on and the list isn't a dialog; a link to it elsewhere falls back to Versions.
   const commentsTab = effectiveCommentsOn && surface !== "dialog";
@@ -1478,6 +1541,7 @@ function Viewer({
         ? commentsTab && tab === "comments"
         : surface === "column" && columnShown;
   openSurface.current = (returnFocusTo) => {
+    if (iosReader) return;
     if (surface === "dialog") {
       setDialogOpener(returnFocusTo ?? null);
       setDialogOpen(true);
@@ -1594,7 +1658,7 @@ function Viewer({
   const painted = paintedKey === frame.key;
   // The loader (#693): ready once this frame painted (its load event or hello;
   // hello follows load within milliseconds, and a page that never says hello
-  // gets the slow notice, not an endless loader). It fades in after
+  // gets the slow notice, not an endless loader). It appears after
   // LOADER_DELAY_MS; a frame still not loaded after LOAD_TIMEOUT_MS gets the
   // timeout message instead.
   const ready = painted;
@@ -2207,6 +2271,10 @@ function Viewer({
   }, []);
   useEffect(() => {
     if (!el || !src || gone) return;
+    // A frame can still send events after receiving mode "off". Check the
+    // current controller on delivery, including across live flag changes.
+    const frameComments = () =>
+      cmtRef.current.enabled ? cmtRef.current : undefined;
     const b = createBridge({
       iframe: el,
       liveAsks,
@@ -2250,13 +2318,13 @@ function Viewer({
       onEngaged: (on) => {
         fs.current.engaged = on;
       },
-      onCommentSelect: (a) => cmtRef.current.onSelect(a),
-      onCommentPositions: (p, ghost) => cmtRef.current.onPositions(p, ghost),
-      onCommentOpen: (id) => cmtRef.current.onOpen(id),
-      onCommentPin: (p, at) => cmtRef.current.onPin(p, at),
-      onCommentEscape: () => cmtRef.current.onEscape(),
-      onCommentSelection: (has) => cmtRef.current.onSelection(has),
-      onCommentAway: () => cmtRef.current.onAway(),
+      onCommentSelect: (a) => frameComments()?.onSelect(a),
+      onCommentPositions: (p, ghost) => frameComments()?.onPositions(p, ghost),
+      onCommentOpen: (id) => frameComments()?.onOpen(id),
+      onCommentPin: (p, at) => frameComments()?.onPin(p, at),
+      onCommentEscape: () => frameComments()?.onEscape(),
+      onCommentSelection: (has) => frameComments()?.onSelection(has),
+      onCommentAway: () => frameComments()?.onAway(),
       onAskSlots: askSlots.report,
       onPdfText: (t) => fxRef.current.onPdfText(t),
       onThumb: (b) => fxRef.current.onThumb(b),
@@ -2269,7 +2337,14 @@ function Viewer({
       onSlideState: (state) => setSlideReport({ frame: el, state }),
       onSlideEscape: () => slideEscape.current(),
       // #4513: Cmd/Ctrl+K pressed inside the page's frame (no-op unless the palette is mounted).
+      shortcutsEnabled: shortcutsRef.current,
       onPaletteOpen: () => openPalette(el),
+      onNavigationChord: (key) => {
+        // A sandbox can construct its own messages. Require recent input and
+        // share the viewer's navigation limit with links and open requests.
+        if (navigator.userActivation?.isActive && navLimit())
+          frameChord(el, key);
+      },
     });
     bridge.current = b;
     return () => {
@@ -2333,10 +2408,8 @@ function Viewer({
       search: (({ copied: _, ...p }: Record<string, unknown>) => p) as never,
     });
   }, [search.copied, shown, navigate]);
-  // #1467 / #2458: a comment email (?thread=<id>) or audit link (#thread-<id>)
-  // opens the comments at that thread (showing resolved ones if it is), then
-  // drops the parameter/hash so a reload or Back doesn't jump again. Only the
-  // shown layer acts; a failed list waits for its Retry.
+  // Thread-only email and audit links are consumed once. A comment URL is a
+  // permalink: retain both IDs for reload, Back, and opening the full page.
   const routerHash = useLocation({ select: (l) => l.hash });
   const hashThread = (() => {
     const raw =
@@ -2349,13 +2422,9 @@ function Viewer({
       return m[1];
     }
   })();
-  const wantThread =
-    typeof search.thread === "string" && search.thread
-      ? search.thread
-      : typeof search.thread === "number"
-        ? String(search.thread)
-        : hashThread;
-  const threadDone = useRef<string | null>(null);
+  const wantThread = linkId(search.thread) ?? hashThread;
+  const wantComment = cmt.permalinkPath ? linkId(search.comment) : undefined;
+  const threadDone = useRef<{ thread?: string; comment?: string } | null>(null);
   const pendingThreadLink = useRef<string | null>(null);
   const markedThreadsSig = useRef<string | null>(null);
   const inFlightThreadsSig = useRef<string | null>(null);
@@ -2419,27 +2488,50 @@ function Viewer({
     markSharedPageRead,
   ]);
   useEffect(() => {
-    if (!wantThread) {
+    if (!wantThread && !wantComment) {
       threadDone.current = null;
       return;
     }
-    if (!shown || threadDone.current === wantThread) return;
-    if (cmt.loading || cmt.error) return;
-    const t = cmt.threads.find((x) => x.id === wantThread);
-    // Do not give up on a target thread omitted by stale cache while a refresh
-    // is still in flight; wait until it appears or the fetch settles.
-    if (!t && cmt.fetching) return;
-    threadDone.current = wantThread;
-    if (t?.status === "resolved") cmt.setShowResolved(true);
+    // The tray opens on Comments. If the reader switched panels before a
+    // reply loaded, defer its reveal until they return to Comments.
+    if (embedded && embedded.panel !== "comments") return;
+    if (!shown || cmt.loading || cmt.error) return;
+    if (
+      threadDone.current?.thread === wantThread &&
+      threadDone.current?.comment === wantComment
+    )
+      return;
+    // An explicit thread owns the link. A missing reply must never select
+    // another comment, even if a different thread contains the supplied ID.
+    const t = cmt.threads.find((x) =>
+      wantThread
+        ? x.id === wantThread
+        : x.comments.some((c) => c.id === wantComment),
+    );
+    // A cached thread can be missing its newest reply, or still include a
+    // deleted reply. Let an in-flight refresh settle before choosing a row.
+    if (cmt.fetching && (!t || wantComment)) return;
+    const target = wantComment
+      ? t?.comments.find((c) => c.id === wantComment)
+      : undefined;
+    threadDone.current = { thread: wantThread, comment: wantComment };
+    if (t) {
+      pendingThreadLink.current = t.id;
+      if (topNavV2) {
+        if (!asksForMe([t]).length) setAsksOnly(false);
+        cmt.setShowResolved(t.status === "resolved");
+      }
+      cmt.reveal(t.id, target?.id);
+    }
+    if (wantComment || embedded) {
+      if (t) openSurface.current();
+      return;
+    }
     // The panel keeps its open tab in the URL: set it in the same navigation
     // that drops the parameter, so neither write undoes the other.
     const viaPanel =
       !!t && surface !== "dialog" && (surface === "panel" || panelOpen);
     if (t && !viaPanel) openSurface.current();
-    if (t) {
-      pendingThreadLink.current = t.id;
-      cmt.reveal(t.id);
-    }
     if (
       typeof window !== "undefined" &&
       window.location.hash.startsWith("#thread-")
@@ -2457,7 +2549,18 @@ function Viewer({
       search: (({ thread: _, ...p }: Record<string, unknown>) =>
         viaPanel ? { ...p, panel: "open", tab: "comments" } : p) as never,
     });
-  }, [wantThread, shown, cmt, navigate, surface, panelOpen, routerHash]);
+  }, [
+    wantThread,
+    wantComment,
+    shown,
+    cmt,
+    navigate,
+    surface,
+    panelOpen,
+    routerHash,
+    topNavV2,
+    embedded,
+  ]);
   const listActive = listShown && serverDisplayedThreads.length > 0;
   const listActiveRef = useRef(listActive);
   listActiveRef.current = listActive;
@@ -2566,11 +2669,21 @@ function Viewer({
   ]);
   if ((content.notFound || signedOut) && isEmbed())
     return <NotPublic id={artifact.id} />;
-  if (content.notFound && !isDoc) return <NotFound />;
+  if (content.notFound && !isDoc)
+    return embedded ? (
+      <TrayPlaceholder
+        embedded={embedded}
+        retry={() => void content.refresh()}
+      />
+    ) : (
+      <NotFound />
+    );
   if (signedOut) return null;
   const loader = (
     <FrameLoader
-      show={!ready && waitedKey === frame.key && !slow && !renav}
+      show={
+        !ready && (!!embedded || waitedKey === frame.key) && !slow && !renav
+      }
       timedOut={timedOut}
       embed={isEmbed()}
       onRetry={() => {
@@ -2761,6 +2874,7 @@ function Viewer({
                     />
                   )}
                   <TopNavV2
+                    embedded={embedded}
                     docSync={docSync}
                     onPrint={print}
                     meId={meId ?? null}
@@ -3060,7 +3174,7 @@ function Viewer({
             </>
           )}
           {/* Before the frame in the DOM (it floats, fixed), so Tab and screen readers reach Comments and Exit before the artifact. */}
-          {chromeless && (
+          {chromeless && !iosReader && (
             <FullScreenEscape
               artifact={artifact}
               live={
@@ -3106,7 +3220,10 @@ function Viewer({
               gone={gone !== null}
             />
           )}
-          <div className="oa-vbody">
+          <div
+            className="oa-vbody"
+            data-oa-ios-version={iosReader ? version : undefined}
+          >
             {isDoc && shown && (
               <div className="oa-vmain">
                 <DocEditor
@@ -3229,9 +3346,20 @@ function Viewer({
                 />
               </div>
             ) : !isDoc && design && snapshot.isPending ? (
-              <div className="oa-vmain" aria-busy="true" />
+              <div className="oa-vmain" aria-busy="true">
+                <ArtifactLoader />
+              </div>
             ) : !isDoc && !url && (content.current || content.error) ? (
-              <ErrorPanel onRetry={() => void content.refresh()} />
+              embedded ? (
+                <div className="oa-vmain">
+                  <TrayCanvas
+                    title={artifact.title}
+                    retry={() => void content.refresh()}
+                  />
+                </div>
+              ) : (
+                <ErrorPanel onRetry={() => void content.refresh()} />
+              )
             ) : null}
             {!isDoc &&
               !native &&
@@ -3697,7 +3825,7 @@ function Viewer({
               columnShown &&
               !panelOpen) ||
               (panelOpen && (authed || commentsTab) && !chromeless)) && (
-              <CommentsResizer flat={topNavV2} />
+              <CommentsResizer flat={topNavV2} tray={!!embedded} />
             )}
             {effectiveCommentsOn &&
               surface === "column" &&
@@ -3793,7 +3921,13 @@ function Viewer({
 
 /** The artifact viewer; `chromeless` is the full-screen view (#290): the frame
     and bridge only, with the same access and loading states. */
-export function Shell(props: { id: string; v?: number; chromeless?: boolean }) {
+type ShellProps = {
+  id: string;
+  v?: number;
+  chromeless?: boolean;
+  embedded?: EmbeddedViewer;
+};
+export function Shell(props: ShellProps) {
   // A new id starts over: its own events socket and live state.
   return <ArtifactShell key={props.id} {...props} />;
 }
@@ -3801,18 +3935,10 @@ export function Shell(props: { id: string; v?: number; chromeless?: boolean }) {
 /** A menu or dialog is open, or a comment/inline edit is in progress (the side panel doesn't count: it sits beside the frame). */
 const chromeOpen = () =>
   document.querySelector(
-    '[role="menu"],[role="dialog"],[role="alertdialog"],[data-oa-composing],[data-oa-inline-editing]',
+    '[role="menu"],[role="dialog"]:not([data-inbox-tray]),[role="alertdialog"],[data-oa-composing],[data-oa-inline-editing]',
   ) !== null;
 
-function ArtifactShell({
-  id,
-  v,
-  chromeless = false,
-}: {
-  id: string;
-  v?: number;
-  chromeless?: boolean;
-}) {
+function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   const q = useArtifact(id);
   // The comments column's open/closed choice outlives a version swap (each
   // version's Viewer is its own keyed layer).
@@ -3823,6 +3949,7 @@ function ArtifactShell({
   const designSelection = useState<DesignSelection>({});
   // Keep the selected tab and active thread across version swaps.
   const viewState = useState<PanelView>("comments");
+  const [panel, setPanel] = useState<PanelTab | null>("comments");
   const activeState = useState<string | null>(null);
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
@@ -3857,9 +3984,8 @@ function ArtifactShell({
     },
     [],
   );
-  const topNavV2 = useFlag("viewer.top_nav_v2");
+  const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
   const live = useLiveVersions({
-    manual: topNavV2 && !chromeless,
     id,
     data,
     explicit: v,
@@ -3867,6 +3993,7 @@ function ArtifactShell({
     embed,
     doc: data ? isDocArtifact(data) : false,
     inlineSaveInFlight,
+    actionLabel: topNavV2 && !chromeless ? "New version" : undefined,
     frame: () =>
       frames.current.get(shownRef.current ?? -1) ?? {
         hello: false,
@@ -3928,7 +4055,11 @@ function ArtifactShell({
     (status === 404 &&
       !lost &&
       (me.status === "anonymous" || me.status === "error"));
-  useLoginRedirect(toLogin, chromeless ? fullPath(id) : viewerPath(id, v));
+  const loginSearch = useSearch({ strict: false });
+  useLoginRedirect(
+    toLogin,
+    loginReturnPath(chromeless ? fullPath(id) : viewerPath(id, v), loginSearch),
+  );
   // A private artifact's title is shown only to a signed-in viewer.
   useDocumentTitle(
     data && (authed || data.visibility !== "private") ? data.title : null,
@@ -3938,11 +4069,24 @@ function ArtifactShell({
   if (isEmbed() && !lost && (toLogin || status === 404 || status === 403))
     return <NotPublic id={id} />;
   if (toLogin) return null;
+  if (embedded && (!data || me.status === "loading")) {
+    return (
+      <TrayPlaceholder
+        embedded={embedded}
+        retry={q.isError ? () => void q.refetch() : undefined}
+      />
+    );
+  }
   if (status === 404 && authed && !lost) return <NotFound />;
   if (q.error && !data) return <ErrorPanel onRetry={() => void q.refetch()} />;
-  if (!chromeless && me.status === "loading") return <CheckingSession />;
   if (!data || me.status === "loading")
-    return <div className="oa-viewer" aria-busy="true" />;
+    return chromeless ? (
+      <div className="oa-viewer" aria-busy="true">
+        <ArtifactLoader />
+      </div>
+    ) : (
+      <CheckingSession />
+    );
   // A doc has no frame to hold on an old version: it follows the latest, so
   // the pill ticks when the room saves one (#1100).
   const version =
@@ -4000,6 +4144,7 @@ function ArtifactShell({
             aria-hidden={shown ? undefined : true}
           >
             <Viewer
+              embedded={embedded && { ...embedded, panel, setPanel }}
               artifact={data}
               version={n}
               explicitVersion={v !== undefined}

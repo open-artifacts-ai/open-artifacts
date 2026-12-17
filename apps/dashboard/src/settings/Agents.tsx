@@ -12,14 +12,11 @@ import {
   Button,
   Input,
   Kbd,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
   ToggleGroup,
   ToggleGroupItem,
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
+import { useRouterState } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import {
@@ -35,7 +32,6 @@ import { useFlag } from "../api/useFlag";
 import { useFrozen } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { Modal } from "../layout/Modal";
-import { TabStrip } from "../layout/TabStrip";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
@@ -49,15 +45,14 @@ import {
 } from "./AgentSetupCard";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { GoogleWorkspaceRow } from "./GoogleWorkspaceRow";
+import { McpSetup, MEMORY_MCP_ANCHOR, SnippetTabs } from "./McpSetup";
 import { StreamsCard } from "./Streams";
-import { saveTokenCommand, snippets, tokenFile } from "./snippets";
+import { saveTokenCommand } from "./snippets";
 import { Switch } from "./spaces/Switch";
 import {
   Code,
   CodeBlock,
-  copyText,
   errorText,
-  GAP,
   muted,
   ReadOnlyNote,
   SettingsCard,
@@ -66,128 +61,6 @@ import {
 } from "./ui";
 
 const when = (iso: string) => relativeTime(iso) || "Unknown";
-
-/** Agent picker over one variant's snippets. Both variants show the same
-    agents, so the pick survives a variant switch; an agent without a token
-    form (Cursor) gets a note instead. */
-function SnippetTabs({
-  mcpUrl,
-  variant,
-}: {
-  mcpUrl: string;
-  variant: "oauth" | "token";
-}) {
-  const frozen = useFrozen();
-  const all = snippets(mcpUrl, { tokenFile: tokenFile() });
-  const list = all
-    .filter((s) => s.variant === "oauth")
-    .map(({ agent }) => ({
-      agent,
-      s: all.find((s) => s.variant === variant && s.agent === agent),
-    }));
-  const [picked, setPicked] = useState(list[0]?.agent);
-  // Values are indexes: Radix builds element ids from them, and agent names
-  // have spaces.
-  const current = Math.max(
-    list.findIndex((s) => s.agent === picked),
-    0,
-  );
-  return (
-    <Tabs
-      value={String(current)}
-      onValueChange={(v) => setPicked(list[Number(v)]?.agent)}
-      className={`min-w-0 ${GAP}`}
-    >
-      {/* Nine clients rarely fit: the strip scrolls sideways, with a fade on
-          each cut edge and the picked tab kept in view (the viewer panel's
-          TabStrip). The hairline is an inset shadow, the underline sits at the
-          bottom edge, and the focus ring is inset. */}
-      {/* The hairline spans the content. The strip is 8px wider each side
-          (px-2 tabs, so the inset focus ring clears the label), and the first
-          label still lines up with the content edge. */}
-      <div
-        data-slot="tab-rule"
-        className="shadow-[inset_0_-1px_0_var(--color-border)]"
-      >
-        <TabStrip tab={String(current)} count={list.length} className="-mx-2">
-          <TabsList
-            variant="line"
-            className="flex w-auto justify-start gap-0 overflow-x-auto overflow-y-hidden rounded-none p-0 [scrollbar-width:none] group-data-[orientation=horizontal]/tabs:h-auto"
-          >
-            {list.map(({ agent }, i) => (
-              <TabsTrigger
-                key={agent}
-                value={String(i)}
-                className="h-[34px] flex-none px-2 text-[length:var(--oa-text-sm)] group-data-[orientation=horizontal]/tabs:after:bottom-0 group-data-[orientation=horizontal]/tabs:after:h-[2px] focus-visible:outline-offset-[-2px]"
-              >
-                {agent}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </TabStrip>
-      </div>
-      {list.map(({ agent, s }, i) => (
-        <TabsContent
-          key={agent}
-          value={String(i)}
-          className="grid min-w-0 gap-[var(--oa-space-2)] data-[state=inactive]:hidden"
-        >
-          {!s ? (
-            <p className={muted}>
-              {agent} logs in with OAuth, so it doesn't need a token.
-            </p>
-          ) : (
-            <>
-              {s.hint && <p className={muted}>{s.hint}</p>}
-              {s.file && <p className={muted}>{s.file}</p>}
-              {s.language === "text" ? (
-                <p className="text-[length:var(--oa-text-sm)]">{s.code}</p>
-              ) : (
-                <Code
-                  code={s.code}
-                  label={s.language === "bash" ? "Copy command" : "Copy config"}
-                  disabled={frozen}
-                  wrap
-                />
-              )}
-            </>
-          )}
-        </TabsContent>
-      ))}
-    </Tabs>
-  );
-}
-
-function Connect({ mcpUrl }: { mcpUrl: string }) {
-  const [variant, setVariant] = useState<"oauth" | "token">("oauth");
-  return (
-    <>
-      <ToggleGroup
-        type="single"
-        variant="outline"
-        size="sm"
-        aria-label="Auth method"
-        value={variant}
-        // Single toggle groups can deselect; keep one method chosen.
-        onValueChange={(v) => v && setVariant(v as "oauth" | "token")}
-      >
-        <ToggleGroupItem
-          value="oauth"
-          className="h-[30px] px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
-        >
-          OAuth
-        </ToggleGroupItem>
-        <ToggleGroupItem
-          value="token"
-          className="h-[30px] px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
-        >
-          Token
-        </ToggleGroupItem>
-      </ToggleGroup>
-      <SnippetTabs mcpUrl={mcpUrl} variant={variant} />
-    </>
-  );
-}
 
 /** Name, meta and actions on one line; at <= 600px the name takes its own
     ellipsized line and the meta and actions share the next. */
@@ -248,10 +121,9 @@ const CardLine = ({ children }: { children: string }) => (
   <p className={`m-0 ${muted}`}>{children}</p>
 );
 
-function OAuthClients() {
+function OAuthClients({ memoryEnabled }: { memoryEnabled: boolean }) {
   const state = useMe();
   const hosted = state.status === "authed" && Boolean(state.me.instance.hosted);
-  const memoryEnabled = useFlag("memory.enabled");
   const q = useOAuthClients();
   const revoke = useRevokeOAuthClient();
   const confirmLast = useConfirmLastRevoke();
@@ -276,11 +148,11 @@ function OAuthClients() {
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [memoryEnabled, target]);
-  if (revokeOnly && !q.isError && !q.data?.length) return null;
   const rawGrants = q.data ?? [];
   const allGrants = memoryEnabled
     ? rawGrants
     : rawGrants.filter((g) => !isMemoryResource(g.resource));
+  if (revokeOnly && !q.isError && !allGrants.length) return null;
   const mainCount = allGrants.filter(
     (g) => !isMemoryResource(g.resource),
   ).length;
@@ -343,7 +215,7 @@ function OAuthClients() {
         <p role="alert" className={errorText}>
           Couldn't load connected apps.
         </p>
-      ) : q.data?.length === 0 ? (
+      ) : q.data && allGrants.length === 0 ? (
         <div className="grid gap-[var(--oa-space-1)]">
           <p className="m-0">No apps connected yet.</p>
           <p className={`m-0 ${muted}`}>
@@ -892,9 +764,10 @@ export function Connections() {
   const state = useMe();
   const mcpUrl = state.status === "authed" ? state.me.instance.mcpUrl : null;
   const canConnect = useCanSetUpAgent();
-  // The plan lock (Design, #863): connecting an agent is refused, so its
-  // copy buttons are off. The URL and snippets stay readable.
-  const frozen = useFrozen();
+  const memoryEnabled = useFlag("memory.enabled");
+  const fromMemory = useRouterState({
+    select: (state) => state.location.hash === MEMORY_MCP_ANCHOR,
+  });
   return (
     <div className={STACK}>
       <ReadOnlyNote />
@@ -905,26 +778,16 @@ export function Connections() {
       <AgentRequests />
       {canConnect && mcpUrl && (
         <SettingsCard id="oa-mcp-h" title="MCP server">
-          <div className="flex min-w-0 items-center gap-[var(--oa-space-2)]">
-            <Input
-              readOnly
-              aria-label="MCP server URL"
-              value={mcpUrl}
-              className="h-[30px] flex-1 text-[length:var(--oa-text-sm)] md:text-[length:var(--oa-text-sm)]"
-            />
-            <Button
-              variant="outline"
-              className="h-[30px] flex-none text-[length:var(--oa-text-sm)]"
-              disabled={frozen}
-              onClick={() => copyText(mcpUrl, "MCP URL copied")}
-            >
-              Copy URL
-            </Button>
-          </div>
-          <Connect mcpUrl={mcpUrl} />
+          <McpSetup
+            key={memoryEnabled ? "choose" : "main"}
+            mcpUrl={mcpUrl}
+            mode={memoryEnabled ? "choose" : "main"}
+            startOnMemory={fromMemory}
+          />
         </SettingsCard>
       )}
-      <OAuthClients />
+      {/* Drop any pending Memory revoke and filter when the flag turns off. */}
+      <OAuthClients key={String(memoryEnabled)} memoryEnabled={memoryEnabled} />
       <TokensAndStreams />
       {/* A rare leftover: last, after what people come here for (Design). */}
       <GoogleWorkspaceRow />

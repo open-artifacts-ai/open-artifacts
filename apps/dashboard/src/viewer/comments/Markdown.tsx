@@ -139,6 +139,11 @@ export function Markdown({
   text?: TextFn;
 }) {
   const parsed = useMemo(() => parseMarkdown(body), [body]);
+  return renderMarkdown(parsed, text);
+}
+
+/** Render an already parsed comment, walking its plain text in reading order. */
+export function renderMarkdown(parsed: Block[], text: TextFn) {
   return (
     <div className="flex flex-col gap-1.5">{blocks(parsed, text, "m")}</div>
   );

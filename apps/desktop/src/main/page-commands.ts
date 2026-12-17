@@ -72,7 +72,27 @@ async function printPage(wc: Contents, valid: () => boolean) {
   // be stale during print, so match the sheet and iframe to the unscaled
   // canvas and disable its transform only in print media.
   const canvas = "#os-frame.os-frame[data-osd-canvas]";
-  const size = await frame.executeJavaScript(`(()=>{
+  // The viewer marks the iframe painted on hello, before the renderer
+  // fetches the Markdown. Measure only after the same ready signal used by
+  // server PDF export, or the first save can end at the viewport bottom.
+  const size = await frame.executeJavaScript(`(async ()=>{
+    const format = document.querySelector('meta[name="oa-format"]')?.content;
+    const root = document.documentElement;
+    if (["markdown","code","image","pdf"].includes(format) && !root.hasAttribute("data-oa-rendered")) {
+      await new Promise((resolve, reject) => {
+        const observer = new MutationObserver(() => {
+          if (!root.hasAttribute("data-oa-rendered")) return;
+          observer.disconnect();
+          clearTimeout(deadline);
+          resolve();
+        });
+        const deadline = setTimeout(() => {
+          observer.disconnect();
+          reject(new Error("Artifact did not finish rendering"));
+        }, 12000);
+        observer.observe(root, { attributes: true, attributeFilter: ["data-oa-rendered"] });
+      });
+    }
     const deck = document.querySelector("${canvas}");
     if (deck?.querySelector(":scope > .os-page:not([hidden])"))
       return [deck.offsetWidth, deck.offsetHeight, true];
@@ -107,11 +127,13 @@ async function printPage(wc: Contents, valid: () => boolean) {
   try {
     if (!active() || !main.frames?.includes(frame)) throw new Error();
     if (styleId) {
+      // Chromium can carry the screen's scrollbar gutters into the print
+      // viewport. The centered slide then loses half a gutter on each side.
       await frame.executeJavaScript(`(()=>{
         const style = document.createElement("style");
         style.id = "${styleId}";
         style.media = "print";
-        style.textContent = "${canvas} { transform: none !important; transition: none !important; }";
+        style.textContent = "html, body { overflow: hidden !important; scrollbar-gutter: auto !important; scrollbar-width: none !important; } ${canvas} { transform: none !important; transition: none !important; }";
         document.head.append(style);
       })()`);
       if (!active() || !main.frames?.includes(frame)) throw new Error();
@@ -195,6 +217,14 @@ export async function pageCommand(
       );
       return;
     }
+    case "settings-scope":
+      if (
+        !(await wc.executeJavaScript?.(
+          `!window.dispatchEvent(new CustomEvent("oa-settings",{cancelable:true,detail:${JSON.stringify(query)}}))`,
+        ))
+      )
+        throw new Error();
+      return;
     case "sidebar":
       await wc.executeJavaScript?.(
         "document.querySelector('[data-sidebar=\"trigger\"]')?.click()",

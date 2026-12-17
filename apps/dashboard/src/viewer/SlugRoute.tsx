@@ -16,6 +16,7 @@ import { ApiClientError, api } from "../api/client";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { isEmbed } from "../embed";
+import { CheckingSession } from "../handoff/Handoff";
 import { NotFound } from "../pages/NotFound";
 import { ErrorPanel, Shell } from "./Shell";
 
@@ -149,5 +150,5 @@ export function SlugRoute() {
   }
   if (q.isError && !q.isFetching)
     return <ErrorPanel onRetry={() => void q.refetch()} />;
-  return <div className="oa-viewer" aria-busy="true" />;
+  return <CheckingSession />;
 }

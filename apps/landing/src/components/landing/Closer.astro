@@ -1,0 +1,21 @@
+---
+import { signup } from "../../lib/landing";
+import Download from "./Download.astro";
+
+interface Props {
+  pricing?: boolean;
+}
+const { pricing } = Astro.props;
+---
+  <section class="tile closer ds-closer" id="get">
+    {!pricing && <div class="grain"></div>}
+    {!pricing && <i class="fold fold-bl" aria-hidden="true"></i>}
+    <div>
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><path fill="var(--mk-ink)" d="M22 2H5a3 3 0 0 0-3 3v17l4 4V6h20zM10 30h17a3 3 0 0 0 3-3V10l-4-4v20H6z"/><path fill="var(--mk-acc)" d="M22 2h5a3 3 0 0 1 3 3v5zM2 22v5a3 3 0 0 0 3 3h5zM12 10h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"/></svg>
+<h2>Bring your agents to the same page.</h2>
+    </div>
+    <div class="cta">
+      <Download />
+      <a class="btn btn-glass" target="_blank" rel="noopener" href={signup}>Open in your browser</a>
+    </div>
+  </section>

@@ -400,7 +400,83 @@ describe("edit and delete", () => {
     expect((await del(t, owner)).status).toBe(404);
   });
 
-  it("deleting a reply keeps the thread; deleting the root removes it and its replies", async () => {
+  it.each(["member", "owner"])(
+    "keeps every reply when the %s deletes their own first comment (#3744)",
+    async (role) => {
+      const id = await pub({ visibility: "team" });
+      const author = role === "owner" ? owner : viewer;
+      const t = await thread(await post(id, author, "first draft"));
+      const root = t.comments[0];
+      const path = `/${t.id}/comments/${root.id}`;
+      const edit = () =>
+        call(id, author, path, {
+          method: "PATCH",
+          body: { body: "edited draft" },
+        });
+      expect((await edit()).status).toBe(200);
+      for (const u of [other, author, editor]) {
+        const r = await call(id, u, `/${t.id}/replies`, {
+          method: "POST",
+          body: { body: `reply from ${u.userId}` },
+        });
+        expect(r.status).toBe(201);
+      }
+      const react = () =>
+        call(id, other, `/${t.id}/${root.id}/reactions`, {
+          method: "POST",
+          body: { emoji: "👍" },
+        });
+      expect((await react()).status).toBe(200);
+      const before = (await list(id, author)).threads[0];
+      expect(before.comments[0]?.reactions).toHaveLength(1);
+      const del = (u: U) => call(id, u, path, { method: "DELETE" });
+      expect((await del(other)).status).toBe(403);
+      expect((await del(author)).status).toBe(204);
+      const after = await list(id, author);
+      expect(after.open).toBe(1);
+      expect(after.threads).toEqual([
+        {
+          ...before,
+          comments: [
+            {
+              ...root,
+              body: "Comment deleted",
+              typed: false,
+              can: { edit: false, delete: false },
+            },
+            ...before.comments.slice(1),
+          ],
+        },
+      ]);
+      expect((await edit()).status).toBe(403);
+      expect((await del(author)).status).toBe(403);
+      expect((await react()).status).toBe(403);
+      expect(
+        (
+          await call(id, other, `/${t.id}/replies`, {
+            method: "POST",
+            body: { body: "still open" },
+          })
+        ).status,
+      ).toBe(201);
+      expect((await list(id, other)).threads[0]?.comments).toHaveLength(5);
+    },
+  );
+
+  it("removes a first comment without replies outright, even if the body is the placeholder text", async () => {
+    const id = await pub({ visibility: "team" });
+    const t = await thread(await post(id, viewer, "Comment deleted"));
+    const path = `/${t.id}/comments/${t.comments[0].id}`;
+    expect((await call(id, viewer, path, { method: "DELETE" })).status).toBe(
+      204,
+    );
+    expect(await list(id, owner)).toMatchObject({ open: 0, threads: [] });
+    expect((await call(id, viewer, path, { method: "DELETE" })).status).toBe(
+      404,
+    );
+  });
+
+  it("deleting a reply keeps the thread; moderating another author's root removes the thread", async () => {
     const id = await pub({ visibility: "team" });
     const t = await thread(await post(id, viewer, "root"));
     const rep = (await (
@@ -424,7 +500,7 @@ describe("edit and delete", () => {
     const root = (t.comments[0] as Comment).id;
     expect(
       (
-        await call(id, viewer, `/${t.id}/comments/${root}`, {
+        await call(id, owner, `/${t.id}/comments/${root}`, {
           method: "DELETE",
         })
       ).status,
@@ -471,6 +547,20 @@ describe("who can", () => {
     };
     expect(art).toMatchObject({ comments: true });
     expect(art.can).toBeUndefined();
+  });
+
+  it("only exposes enabled permalinks to signed-out readers who can read the thread", async () => {
+    const id = await pub({ visibility: "public", comments: "signed-in" });
+    const on = { ...env, FLAG_OVERRIDES: "comments.permalinks" };
+    const read = (page: string, e = env) =>
+      api(app, R.comments(page), null, {}, e);
+    expect(await (await read(id)).json()).not.toHaveProperty("permalinks");
+    expect(await (await read(id, on)).json()).toMatchObject({
+      permalinks: true,
+    });
+    expect((await read(await pub({ visibility: "team" }), on)).status).toBe(
+      404,
+    );
   });
 
   it("comments off: 403 comments_off on every route; owner and manager toggle it, editors cannot", async () => {
@@ -642,10 +732,19 @@ describe("guests", () => {
         })
       ).status,
     ).toBe(200);
+    const replied = await call(id, owner, `/${t.id}/replies`, {
+      method: "POST",
+      body: { body: "Welcome!" },
+    });
+    expect(replied.status).toBe(201);
     expect((await call(id, null, path, { method: "DELETE" })).status).toBe(403);
     expect(
       (await call(id, null, path, { method: "DELETE", headers: h })).status,
     ).toBe(204);
+    expect((await list(id, owner)).threads[0]?.comments).toMatchObject([
+      { id: c.id, body: "Comment deleted" },
+      await replied.json(),
+    ]);
   });
 
   it("a blank guest name is Guest; 50 characters pass, 51 are a 400", async () => {

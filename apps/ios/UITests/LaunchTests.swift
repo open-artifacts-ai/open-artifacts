@@ -2,6 +2,25 @@ import XCTest
 
 final class LaunchTests: XCTestCase {
   @MainActor
+  func testColdBrowserHandoffToUnknownWorkspaceStaysAtSignIn() throws {
+    let app = XCUIApplication()
+    app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+    let link = try XCTUnwrap(URL(string: "open-artifacts://open?url=https%3A%2F%2Funknown.example%2Fa%2Fart-1"))
+    app.open(link)
+    let banner = app.descendants(matching: .any).matching(
+      NSPredicate(format: "label CONTAINS %@", "Sign in to this workspace, then open the link again.")
+    ).firstMatch
+    XCTAssertTrue(banner.waitForExistence(timeout: 20))
+    XCTAssertTrue(app.textFields.firstMatch.exists)
+    XCTAssertFalse(app.buttons["Continue"].isEnabled)
+    XCTAssertFalse(app.webViews.firstMatch.exists)
+    let shot = XCTAttachment(screenshot: app.screenshot())
+    shot.name = "Unknown workspace link"
+    shot.lifetime = .keepAlways
+    add(shot)
+  }
+
+  @MainActor
   func testFreshLaunchRequiresAWorkspaceAndRejectsHTTP() throws {
     continueAfterFailure = false
     let app = XCUIApplication()

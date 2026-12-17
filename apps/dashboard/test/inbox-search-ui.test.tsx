@@ -3,6 +3,7 @@ import {
   type Inbox,
   type InboxFacetsResponse,
   type InboxSearchItem,
+  InboxSearchItemSchema,
   type InboxSearchResponse,
   parseInboxQuery,
   R,
@@ -122,6 +123,7 @@ const AWAY_ASK_1: InboxSearchItem = {
   folder: { id: "fld_infra", name: "Infra" },
   snoozed: false,
   agentState: "away",
+  awaySince: new Date(Date.now() - 8 * 86_400_000).toISOString(),
   agentHarness: "claude-code",
   liveBucket: "away",
   project: null,
@@ -159,7 +161,7 @@ const MENTION_ITEM: InboxSearchItem = {
   artifact: { id: "a_edit", title: "Edit Any Artifact" },
   actor: { kind: "user", id: "u_sam", name: "Sam Rivera", me: false },
   text: "Sam Rivera mentioned you: Ready for Stage 1?",
-  href: "/a/a_edit?thread=t_edit",
+  href: "/a/a_edit?thread=t_edit&comment=c_mention",
   createdAt: new Date(Date.now() - 25 * 60_000).toISOString(),
   readAt: null,
   scope: "updates",
@@ -169,6 +171,14 @@ const MENTION_ITEM: InboxSearchItem = {
   agentHarness: null,
   liveBucket: "live",
   project: null,
+};
+
+const STALE_HUMAN: InboxSearchItem = {
+  ...AWAY_ASK_2,
+  actor: MENTION_ITEM.actor,
+  agentState: null,
+  awaySince: undefined,
+  agentHarness: null,
 };
 
 const LEGACY_INBOX: Inbox = {
@@ -258,6 +268,7 @@ function makeSearchResponse(
 function setupMock(opts?: {
   searchV2?: boolean;
   foldersEnabled?: boolean;
+  hosted?: boolean;
   onSearch?: (url: URL) => Response | Promise<Response>;
   onFacets?: (url: URL) => Response;
 }) {
@@ -270,6 +281,7 @@ function setupMock(opts?: {
   server.use(
     http.get(`*${R.me}`, () => {
       const me = structuredClone(fixtures.me);
+      if (opts?.hosted) me.instance.hosted = true;
       me.flags[INBOX_SEARCH_V2_FLAG] = searchV2;
       me.flags["folders.enabled"] = foldersEnabled;
       me.inbox = { needsYou: 4, unreadUpdates: 2 };
@@ -380,6 +392,347 @@ function setupMock(opts?: {
 
   return { searchCalls, facetCalls, filterCalls };
 }
+
+describe("standalone system Ask compatibility (#4730)", () => {
+  // Exercise the real router up to the browser's document navigation.
+  // An href alone can look correct while the SPA opens its 404 page.
+  function watchNavigation(router: ReturnType<typeof mount>) {
+    const navigate = router.navigate;
+    return vi
+      .spyOn(router, "navigate")
+      .mockImplementation((opts) =>
+        opts.reloadDocument ? Promise.resolve() : navigate(opts),
+      );
+  }
+  const question = "Link product and design?";
+  const href = "/bus/links/confirm#system:link_proposal";
+  const decider = { kind: "user", name: "Sam", id: "sam", me: true };
+  const item = InboxSearchItemSchema.parse({
+    id: "system:link_proposal",
+    kind: "ask",
+    level: "needs_you",
+    scope: "needs_you",
+    urgency: "approval",
+    artifact: null,
+    actor: null,
+    text: question,
+    href,
+    createdAt: LIVE_ASK_1.createdAt,
+    readAt: null,
+    snoozed: false,
+    agentState: null,
+    agentHarness: null,
+    folder: null,
+    project: null,
+    systemAsk: {
+      id: "link_proposal",
+      artifactId: null,
+      kind: "bus_reach_link",
+      createdAt: LIVE_ASK_1.createdAt,
+      ask: {
+        question,
+        decider,
+        to: [decider],
+        role: "decide",
+        irreversible: true,
+        closed: false,
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        options: [
+          { id: "confirm", label: "Confirm", action: "share" },
+          { id: "reject", label: "Reject" },
+        ],
+      },
+    },
+  });
+  it("shows time alone in For you and legacy Inbox for link and stream Asks", async () => {
+    const streamQuestion = "Create a write-only key for stream “metrics”?";
+    const stream = InboxSearchItemSchema.parse({
+      ...item,
+      id: "system:stream_key",
+      href: "/bus/stream-keys/approve/key",
+      text: streamQuestion,
+      // A blank title must render the same way as the link's missing page.
+      artifact: { id: "page", title: "" },
+      systemAsk: {
+        ...item.systemAsk,
+        id: "stream_key",
+        kind: "stream_key_mint",
+        ask: {
+          ...item.systemAsk?.ask,
+          question: streamQuestion,
+          options: [
+            { id: "approve", label: "Create key" },
+            { id: "deny", label: "Deny" },
+          ],
+        },
+      },
+    });
+    const needsYou = [item, stream].map((row) => ({
+      ...row,
+      createdAt: new Date().toISOString(),
+    }));
+    setupMock({ searchV2: false });
+    server.use(
+      http.get(`*${R.meInbox}`, () =>
+        HttpResponse.json({ ...LEGACY_INBOX, needsYou }),
+      ),
+    );
+    mount("/inbox");
+    function expectTimeAlone(link: HTMLElement) {
+      const row = link.closest("li");
+      if (!row) throw new Error("Missing Ask row");
+      expect(within(row).getByText("just now")).toBeVisible();
+      expect(row).not.toHaveTextContent('on ""');
+    }
+    for (const { text } of needsYou) {
+      expectTimeAlone(await screen.findByRole("link", { name: text }));
+    }
+    fireEvent.click(screen.getByRole("button", { name: /^For you/ }));
+    const bell = await screen.findByRole("dialog", { name: "For you" });
+    for (const { text } of needsYou) {
+      expectTimeAlone(await within(bell).findByText(text));
+    }
+  });
+  it.each([
+    { hosted: false, searchV2: false },
+    { hosted: true, searchV2: false },
+    { hosted: false, searchV2: true },
+    { hosted: true, searchV2: true },
+  ])(
+    "keeps the existing review link without a page or inline approval (hosted=$hosted, search=$searchV2)",
+    async ({ hosted, searchV2 }) => {
+      setupMock({
+        hosted,
+        searchV2,
+        onSearch: (url) => HttpResponse.json(makeSearchResponse(url, [item])),
+      });
+      server.use(
+        http.get(`*${R.meInbox}`, () =>
+          HttpResponse.json({
+            ...LEGACY_INBOX,
+            needsYou: [item],
+          }),
+        ),
+      );
+      const router = mount("/inbox");
+      const link = await screen.findByRole("link", { name: question });
+      expect(link).toHaveAttribute("href", href);
+      expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+      if (searchV2)
+        expect(
+          screen.getByRole("button", { name: `Snooze: ${question}` }),
+        ).toBeEnabled();
+      const navigation = watchNavigation(router);
+      fireEvent.click(link);
+      await waitFor(() =>
+        expect(navigation).toHaveBeenCalledWith(
+          expect.objectContaining({ href, reloadDocument: true }),
+        ),
+      );
+    },
+  );
+  it.each([
+    href,
+    "/bus/reach/confirm#system:reach_proposal",
+    "/bus/stream-keys/approve/request",
+  ])(
+    "hands an existing window's notification navigation back to the server for %s",
+    async (path) => {
+      setupMock();
+      const worker = Object.assign(new EventTarget(), {
+        getRegistration: vi.fn().mockResolvedValue(undefined),
+      });
+      vi.stubGlobal("Notification", { permission: "denied" });
+      vi.stubGlobal("PushManager", function PushManager() {});
+      Object.defineProperty(navigator, "serviceWorker", {
+        configurable: true,
+        value: worker,
+      });
+      try {
+        const router = mount("/inbox");
+        await screen.findByRole("combobox", { name: "Search inbox query" });
+        const navigation = watchNavigation(router);
+        act(() => {
+          worker.dispatchEvent(
+            new MessageEvent("message", {
+              data: { oa: "notification-open", href: path },
+            }),
+          );
+        });
+        await waitFor(() =>
+          expect(navigation).toHaveBeenCalledWith(
+            expect.objectContaining({ href: path, reloadDocument: true }),
+          ),
+        );
+      } finally {
+        Reflect.deleteProperty(navigator, "serviceWorker");
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+});
+
+describe("Inbox presence and the >7d drawer (#4904)", () => {
+  const idle: InboxSearchItem = {
+    ...LIVE_ASK_1,
+    urgency: "plain",
+    waitingSince: undefined,
+    createdAt: AWAY_ASK_1.createdAt,
+  };
+  const recentAway: InboxSearchItem = {
+    ...AWAY_ASK_2,
+    awaySince: new Date(Date.now() - 15 * 60_000).toISOString(),
+    liveBucket: "live",
+  };
+  const row = (id: string) =>
+    document.querySelector<HTMLElement>(`[data-inbox-search-row="${id}"]`);
+
+  it.each([false, true])(
+    "shows the 45-minute Ask and live or unknown agents without an Away pill (hosted=%s)",
+    async (hosted) => {
+      const machine: InboxSearchItem = {
+        ...idle,
+        id: "ask:workstation",
+        actor: {
+          kind: "agent",
+          name: "Leo-Workstation",
+          me: true,
+          linked: false,
+        },
+        text: "Leo-Workstation asks: Which cleanup work should start first?",
+        decision: undefined,
+        createdAt: new Date(Date.now() - 45 * 60_000).toISOString(),
+        agentState: null,
+        agentHarness: null,
+      };
+      const timeout: InboxSearchItem = {
+        ...idle,
+        id: "ask:timeout",
+        agentState: null,
+        decision: undefined,
+        text: "Manager asks: Keep the old build?",
+      };
+      const items = [
+        machine,
+        LIVE_ASK_2,
+        idle,
+        timeout,
+        recentAway,
+        AWAY_ASK_1,
+      ];
+      setupMock({
+        hosted,
+        onSearch: (url) => {
+          const q = url.searchParams.get("q") ?? "";
+          return HttpResponse.json(
+            makeSearchResponse(
+              url,
+              q.includes("agent:live") ? [idle, LIVE_ASK_2] : items,
+            ),
+          );
+        },
+      });
+      mount("/inbox");
+      const toggle = await screen.findByRole("button", {
+        name: /Away or stale agents \(>7d\) · 1 item$/,
+      });
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(document.querySelector("[data-inbox-summary]")).toHaveTextContent(
+        "5 in main list, 1 in drawer",
+      );
+      expect(row(machine.id)).toHaveTextContent("45 min ago");
+      for (const item of [idle, LIVE_ASK_2, machine, timeout]) {
+        const el = row(item.id);
+        expect(el).toBeVisible();
+        expect(el).not.toHaveTextContent("Away");
+        expect(
+          el?.querySelector("[data-presence]")?.getAttribute("data-presence"),
+        ).toBe(item.agentState === "live" ? "on" : undefined);
+      }
+      // A verified, recent disconnect gets an honest badge, but stays above the drawer.
+      expect(row(recentAway.id)).toHaveTextContent("Away");
+      expect(row(AWAY_ASK_1.id)).toBeNull();
+      fireEvent.click(toggle);
+      expect(row(AWAY_ASK_1.id)).toHaveTextContent("Away");
+      expect(
+        row(AWAY_ASK_1.id)?.closest("[data-inbox-away-body]"),
+      ).not.toBeNull();
+      expect(row(recentAway.id)?.closest("[data-inbox-away-body]")).toBeNull();
+    },
+  );
+
+  it("auto-opens agent:away for actual disconnects and switches to connected agents only", async () => {
+    setupMock({
+      onSearch: (url) => {
+        const q = url.searchParams.get("q");
+        const items =
+          q === "agent:away"
+            ? [recentAway, AWAY_ASK_1]
+            : q === "agent:live"
+              ? [idle, LIVE_ASK_2]
+              : [];
+        return HttpResponse.json(makeSearchResponse(url, items));
+      },
+    });
+    mount("/inbox?q=agent%3Aaway");
+    const toggle = await screen.findByRole("button", {
+      name: /Away or stale agents \(>7d\) · 1 item$/,
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      document.querySelector('[data-inbox-token="agent:away"]'),
+    ).toBeVisible();
+    expect(screen.getAllByText("Away")).toHaveLength(2);
+    expect(row(idle.id)).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Only live (agent:live)" }),
+    );
+    await waitFor(() => expect(row(idle.id)).toBeVisible());
+    expect(
+      document.querySelector('[data-inbox-token="agent:live"]'),
+    ).toBeVisible();
+    expect(row(LIVE_ASK_2.id)).toBeVisible();
+    expect(screen.queryByText("Away")).toBeNull();
+    expect(document.querySelector("[data-inbox-away-drawer]")).toBeNull();
+  });
+
+  it("does not show a stale waiting status alongside a confirmed disconnect", async () => {
+    const disconnected: InboxSearchItem = {
+      ...LIVE_ASK_2,
+      agentState: "away",
+      awaySince: new Date().toISOString(),
+    };
+    setupMock({
+      onSearch: (url) =>
+        HttpResponse.json(makeSearchResponse(url, [disconnected])),
+    });
+    mount("/inbox");
+    expect(await screen.findByText("Away")).toBeVisible();
+    expect(row(disconnected.id)).not.toHaveTextContent(/waiting \d+/);
+  });
+
+  it("does not badge a whole stale page group Away when a human Ask is in it", async () => {
+    setupMock({
+      onSearch: (url) =>
+        HttpResponse.json(makeSearchResponse(url, [AWAY_ASK_1, STALE_HUMAN])),
+    });
+    mount("/inbox?group=page");
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: /Away or stale agents \(>7d\) · 2 items/,
+      }),
+    );
+    const group = await screen.findByRole("region", {
+      name: "OAuth store move (#1008)",
+    });
+    expect(within(group).queryByText("Away (>7d)")).toBeNull();
+    fireEvent.click(
+      within(group).getByRole("button", { name: "OAuth store move (#1008)" }),
+    );
+    expect(row(STALE_HUMAN.id)).not.toHaveTextContent("Away");
+    expect(row(AWAY_ASK_1.id)).toHaveTextContent("Away");
+  });
+});
 
 describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
   it("fails closed when inbox.search_v2 is OFF: renders legacy Inbox and makes zero search/facets calls", async () => {
@@ -1182,7 +1535,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
         const items =
           q.includes("agent:live") && !q.includes("-agent:live")
             ? [LIVE_ASK_1, LIVE_ASK_2]
-            : [LIVE_ASK_1, AWAY_ASK_1];
+            : [LIVE_ASK_1, STALE_HUMAN];
         return HttpResponse.json(makeSearchResponse(url, items));
       },
     });
@@ -1328,6 +1681,13 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     },
   );
 
+  it("routes Read and Done to Updates only for positive qualifiers", () => {
+    expect(scopeForQuery("needs_you", "is:done from:Sam")).toBe("updates");
+    expect(scopeForQuery("needs_you", "is:read")).toBe("updates");
+    expect(scopeForQuery("needs_you", '-is:done "is:read"')).toBe("needs_you");
+    expect(scopeForQuery("all", "is:done")).toBe("all");
+  });
+
   it("keeps the active scope for excluded or quoted qualifiers and cross-inbox searches", () => {
     expect(scopeForQuery("needs_you", "-type:mention -type:reply")).toBe(
       "needs_you",
@@ -1352,6 +1712,9 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     ).toEqual(["Unread", "Mentions", "Replies"]);
     fireEvent.click(mention);
     expect(await screen.findByText(MENTION_ITEM.text)).toBeVisible();
+    expect(
+      document.querySelector('[data-inbox-search-row="m_1"] .oa-ib-row-link'),
+    ).toHaveAttribute("href", MENTION_ITEM.href);
     expect(
       searchCalls.some(
         (u) =>
@@ -1401,7 +1764,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     });
     await waitFor(() =>
       expect(document.querySelector("[data-inbox-summary]")).toHaveTextContent(
-        "3 live, 1 away",
+        "3 in main list, 1 in drawer",
       ),
     );
     await waitFor(() =>
@@ -1987,7 +2350,7 @@ it("keeps snoozed rows out of All while its search is pending", async () => {
   }
 });
 
-it("removes a viewed thread once across Updates, filters and the bell and rolls back only the failed view", async () => {
+it("keeps a viewed thread in Updates, clears Unread and the bell, and rolls back only the failed view", async () => {
   const items: InboxSearchItem[] = [
     MENTION_ITEM,
     { ...MENTION_ITEM, id: "reply", kind: "reply" },
@@ -2047,10 +2410,17 @@ it("removes a viewed thread once across Updates, filters and the bell and rolls 
   );
   await waitFor(() => expect(unread()).toEqual(["other", "share"]));
   expect(me()).toEqual({ ...counts, unreadUpdates: 2 });
-  expect(resultFor()?.items.map((i) => i.id)).toEqual(["other", "share"]);
+  expect(resultFor()?.items.map((i) => i.id)).toEqual(items.map((i) => i.id));
+  expect(resultFor()?.items.map((i) => !!i.readAt)).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ]);
+  expect(resultFor()?.groups?.[0]?.count).toBe(4);
   expect(resultFor("is:unread")?.groups?.[0]?.count).toBe(2);
-  expect(resultFor("type:mention")?.total).toBe(0);
-  expect(resultFor("type:reply")?.total).toBe(0);
+  expect(resultFor("type:mention")?.total).toBe(1);
+  expect(resultFor("type:reply")?.total).toBe(1);
   await act(async () => {
     await result.current.mutateAsync({ artifactId: "a_edit" });
   });
@@ -2059,6 +2429,12 @@ it("removes a viewed thread once across Updates, filters and the bell and rolls 
   await waitFor(() => expect(unread()).toEqual(["m_1", "reply", "other"]));
   expect(me()).toEqual({ ...counts, unreadUpdates: 3 });
   expect(resultFor("is:unread")?.total).toBe(3);
+  expect(resultFor()?.items.map((i) => !!i.readAt)).toEqual([
+    false,
+    false,
+    false,
+    true,
+  ]);
   expect(resultFor("type:mention")?.items).toEqual([MENTION_ITEM]);
   expect(resultFor("type:reply")?.total).toBe(1);
 });

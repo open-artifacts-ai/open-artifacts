@@ -1,0 +1,36 @@
+---
+import { signup } from "../../lib/landing";
+import { money, PLAN_LIST, WORDS } from "../../lib/pricing";
+import PlanIcon from "./PlanIcon.astro";
+---
+
+<section class="pp-plans" id="plans" aria-label="Plans">
+  {PLAN_LIST.map((plan, index) => {
+    const { name, monthly, yearly, perCreator, primary, pop } = plan;
+    const free = monthly === null || yearly === null;
+    const action = free ? "Self-host it" : primary ? "Sign up" : "Contact us";
+    const href = free ? "/docs/setup/" : primary ? signup : new URL("/contact", signup).href;
+    return (
+      <article class={`tile pp-card pp-${index}`} id={free ? "self-host" : undefined} aria-labelledby={`plan${index}`}>
+        <div>
+          <h2 id={`plan${index}`}><PlanIcon index={index} />{name}</h2>
+          <p>{plan.blurb}</p>
+        </div>
+        <div class="pp-rate" data-charge={free ? undefined : name}>
+          {free ? <><b>Free</b><span>{WORDS.selfHost}</span></> : <>
+            <b><span data-y={money(yearly)} data-m={money(monthly)}>{money(monthly)}</span><span class="pp-unit" data-y="/yr" data-m="/mo">/mo</span></b>
+            <span class="pp-basis">{perCreator ? "per creator" : "per account"}</span>
+            <span class="pp-bill" data-y={`Save ${money(12 * monthly - yearly)} a year`} data-m={WORDS.billedMonthly}>{WORDS.billedMonthly}</span>
+          </>}
+        </div>
+        <p class="pp-trial">{plan.detail}</p>
+        <a class:list={["btn", pop ? "btn-white" : primary ? "btn-ink" : "btn-line"]}
+          href={href} aria-label={`${action} · ${name}`} target="_blank" rel="noopener">{action}</a>
+      </article>
+    );
+  })}
+</section>
+<div class="pp-note"><p>{WORDS.soloTrial} Viewers and commenters are always free.</p><a href="#compare">Compare plans <span aria-hidden="true">↓</span></a></div>
+<div class="row pp-pair">
+<section class="tile pp-in"><h2>Who counts as a creator?</h2><p>Anyone who publishes or edits an artifact. On Team and Business, you pay for each creator. Viewing, commenting and sharing are free.</p></section>
+<section class="tile pp-in"><h2>What can my agents do?</h2><p>Connect an AI app in one click on Desktop. Let agents ask for decisions, find past answers in Memory and collect signatures on the work itself.</p></section></div>

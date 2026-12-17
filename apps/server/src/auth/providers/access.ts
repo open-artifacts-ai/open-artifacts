@@ -1,7 +1,8 @@
 import { AUTH } from "@oa/shared";
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { jwtVerify } from "jose";
 import type { Env } from "../../env.js";
 import { ApiError, appOrigin } from "../../http/errors.js";
+import { providerKeys } from "../jwks.js";
 import { cookieKeys } from "../keys.js";
 import { fail, safeEqual, tag } from "../oidc.js";
 import type { OidcProvider, VerifiedIdentity } from "./types.js";
@@ -73,16 +74,6 @@ async function tokenErrorInfo(
   return {};
 }
 
-const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
-function jwks(issuer: string) {
-  let s = jwksCache.get(issuer);
-  if (!s) {
-    s = createRemoteJWKSet(new URL(`${issuer}/jwks`));
-    jwksCache.set(issuer, s);
-  }
-  return s;
-}
-
 export const accessProvider: OidcProvider = {
   id: "access",
   callbackPath: AUTH.callback,
@@ -144,13 +135,17 @@ export const accessProvider: OidcProvider = {
 
     let claims: Record<string, unknown>;
     try {
-      ({ payload: claims } = await jwtVerify(idToken as string, jwks(issuer), {
-        issuer,
-        audience: clientId,
-        algorithms: ["RS256"],
-        clockTolerance: CLOCK_TOLERANCE_S,
-        requiredClaims: ["exp", "nonce"],
-      }));
+      ({ payload: claims } = await jwtVerify(
+        idToken as string,
+        providerKeys(env, `${issuer}/jwks`),
+        {
+          issuer,
+          audience: clientId,
+          algorithms: ["RS256"],
+          clockTolerance: CLOCK_TOLERANCE_S,
+          requiredClaims: ["exp", "nonce"],
+        },
+      ));
     } catch (e) {
       const err = e as { code?: unknown; claim?: unknown };
       return fail("jwt_verify", {

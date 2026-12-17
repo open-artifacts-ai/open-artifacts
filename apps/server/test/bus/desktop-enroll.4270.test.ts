@@ -10,6 +10,7 @@ import { newMachineToken, ProvisionedMachineSchema } from "@oa/bus-protocol";
 import { DESKTOP_APP_FLAG, newId, R } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
+import { createPat } from "../../src/auth/pat.js";
 import { appOrigin } from "../../src/http/errors.js";
 import { MAX_ACTIVE_MACHINES } from "../../src/services/bus.js";
 import { b64urlEncode, sha256Hex } from "../../src/util/crypto.js";
@@ -227,6 +228,9 @@ describe("desktop sign-in enrolls the machine on the bus (#4270 P09)", () => {
   it("sign-out (the desktop token revoked with itself) revokes the machine and closes its socket", async () => {
     const u = await member();
     const cli = await machine("cli-box", u.userId);
+    const independent = await daemon(cli.token);
+    independent.send(hello());
+    await waitFor(independent, "hello_ok");
     const r = await desktopSignIn(u, {
       tokenParams: { bus_machine_label: "desk" },
     });
@@ -242,6 +246,8 @@ describe("desktop sign-in enrolls the machine on the bus (#4270 P09)", () => {
     });
     expect(del.status).toBe(204);
     expect((await d.closed).code).toBe(4403);
+    // The independent CLI reauthorizes after an access change (#4833).
+    expect((await independent.closed).code).toBe(1012);
     expect((await upgrade(bm.machine_token)).status).toBe(401);
 
     const rows = await machinesOf(u.userId);
@@ -373,6 +379,20 @@ describe("desktop sign-in enrolls the machine on the bus (#4270 P09)", () => {
     expect(r.body.session_token).toBeTruthy();
     expect(r.body.bus_machine).toBeUndefined();
     expect(r.body.bus_machine_error).toBe("machine_limit");
+    const capped = await req(
+      R.desktopEnrollMachine,
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${r.body.session_token}`,
+          "content-type": "application/json",
+        },
+        body: "{}",
+      },
+      FLAG_ON,
+    );
+    expect(capped.status).toBe(409);
+    expect(await capped.json()).toEqual({ error: "machine_limit" });
     expect(await machinesOf(u.userId)).toHaveLength(MAX_ACTIVE_MACHINES);
   });
 
@@ -393,5 +413,165 @@ describe("desktop sign-in enrolls the machine on the bus (#4270 P09)", () => {
       tokenParams: { bus_machine_label: " \n " },
     });
     expect(blank.body.bus_machine?.label).toBe("machine");
+  });
+});
+
+describe("on-demand Desktop enrollment (#4847)", () => {
+  const enroll = (
+    token?: string,
+    body: unknown = {},
+    over: Record<string, unknown> = FLAG_ON,
+    cookie?: string,
+  ) =>
+    req(
+      R.desktopEnrollMachine,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(cookie ? { cookie } : {}),
+        },
+        body: JSON.stringify(body),
+      },
+      over,
+    );
+  it("enrolls, checks, rotates in the same slot and revokes with the interactive PAT", async () => {
+    const u = await member();
+    const { body } = await desktopSignIn(u);
+    const pat = body.session_token;
+    const created = await enroll(pat, { bus_machine_label: "  Desk\ntop  " });
+    expect(created.status).toBe(200);
+    expect(created.headers.get("cache-control")).toBe("no-store");
+    const { bus_machine: m } = (await created.json()) as {
+      bus_machine: BusMachine;
+    };
+    expect(m.hub).toBe(appOrigin(e));
+    expect(m.label).toBe("Desktop");
+    const hash = await sha256Hex(m.machine_token);
+    expect(
+      await (await enroll(pat, { credential_sha256: hash })).json(),
+    ).toEqual({
+      hub: m.hub,
+      current: true,
+      machine_id: m.machine_id,
+      owned: true,
+    });
+    const approved = await audits("machine.approve", m.machine_id);
+    expect(approved).toHaveLength(1);
+    expect(JSON.stringify(approved)).not.toContain(m.machine_token);
+    expect(await machinesOf(u.userId)).toMatchObject([
+      { id: m.machine_id, desktopTokenId: body.token_id, tokenHash: hash },
+    ]);
+    const d = await daemon(m.machine_token);
+    d.send(hello());
+    await waitFor(d, "hello_ok");
+    const replacement = await enroll(pat);
+    expect(replacement.status).toBe(200);
+    const second = ((await replacement.json()) as { bus_machine: BusMachine })
+      .bus_machine;
+    expect(second.machine_id).not.toBe(m.machine_id);
+    expect((await d.closed).code).toBe(4403);
+    expect((await upgrade(m.machine_token)).status).toBe(401);
+    expect(await audits("machine.revoke", m.machine_id)).toHaveLength(1);
+    expect(
+      (await machinesOf(u.userId)).filter((m) => !m.revokedAt),
+    ).toMatchObject([{ id: second.machine_id }]);
+    const revoked = await api(
+      app,
+      `/api/v1/tokens/${body.token_id}`,
+      pat ?? "",
+      { method: "DELETE" },
+    );
+    expect(revoked.status).toBe(204);
+    expect((await enroll(pat)).status).toBe(401);
+    expect((await upgrade(second.machine_token)).status).toBe(401);
+  });
+  it("reuses a CLI enrollment without adopting it, recovers a revoked token and refuses another account", async () => {
+    const u = await member();
+    const cli = await machine("cli", u.userId);
+    const { body } = await desktopSignIn(u);
+    const pat = body.session_token;
+    const check = { credential_sha256: await sha256Hex(cli.token) };
+    expect(await (await enroll(pat, check)).json()).toMatchObject({
+      current: true,
+      owned: false,
+      machine_id: cli.id,
+    });
+    expect(await machinesOf(u.userId)).toHaveLength(1);
+    const other = await desktopSignIn(await member());
+    expect((await enroll(other.body.session_token, check)).status).toBe(409);
+    await e.DB.prepare("update bus_machines set revoked_at=? where id=?")
+      .bind(Date.now(), cli.id)
+      .run();
+    const replacement = await enroll(pat, check);
+    expect(replacement.status).toBe(200);
+    expect(await replacement.json()).toMatchObject({
+      bus_machine: { hub: appOrigin(e) },
+    });
+  });
+  it("requires a real Desktop PKCE token, not a cookie, a renamed PAT, a read token or iOS", async () => {
+    const u = await member();
+    const ios = await desktopSignIn(u, { client: "ios" });
+    const spoof = await createPat(e, u.userId, "Open Artifacts Desktop");
+    const read = await createPat(e, u.userId, "Open Artifacts Desktop", "read");
+    expect((await enroll()).status).toBe(401);
+    expect((await enroll(undefined, {}, FLAG_ON, u.cookie)).status).toBe(403);
+    for (const token of [spoof.token, read.token, ios.body.session_token])
+      expect((await enroll(token)).status).toBe(403);
+    expect(await machinesOf(u.userId)).toHaveLength(0);
+  });
+  it("recognizes pre-upgrade PKCE consent after a rename, but refuses a matching personal token", async () => {
+    const u = await member();
+    const { body } = await desktopSignIn(u);
+    // Simulate the unmarked token left by a sign-in before migration 0111,
+    // with no prior machine to identify it by.
+    await e.DB.prepare(
+      "update tokens set desktop_client=null, label='My laptop' where id=?",
+    )
+      .bind(body.token_id)
+      .run();
+    const personal = await api(app, R.tokens, u.cookie, {
+      method: "POST",
+      body: { label: "Open Artifacts Desktop" },
+    });
+    expect(personal.status).toBe(201);
+    const { token } = (await personal.json()) as { token: string };
+    expect((await enroll(token)).status).toBe(403);
+    expect((await enroll(body.session_token)).status).toBe(200);
+    expect(await machinesOf(u.userId)).toHaveLength(1);
+  });
+  it("can replace a revoked pre-upgrade machine even after its sign-in audit expired", async () => {
+    const u = await member();
+    const { body } = await desktopSignIn(u, {
+      tokenParams: { bus_machine_label: "Old laptop" },
+    });
+    await e.DB.batch([
+      e.DB.prepare("update tokens set desktop_client=null where id=?").bind(
+        body.token_id,
+      ),
+      e.DB.prepare(
+        "delete from audit_events where target_type='token' and target_id=?",
+      ).bind(body.token_id),
+      e.DB.prepare(
+        "update bus_machines set revoked_at=? where desktop_token_id=?",
+      ).bind(Date.now(), body.token_id),
+    ]);
+    expect((await enroll(body.session_token)).status).toBe(200);
+    expect(await machinesOf(u.userId)).toHaveLength(2);
+  });
+  it("fails closed when Desktop or bus is off and refuses arbitrary origins", async () => {
+    const u = await member();
+    const {
+      body: { session_token: pat },
+    } = await desktopSignIn(u);
+    expect((await enroll(pat, {}, FLAG_OFF)).status).toBe(404);
+    expect(
+      (await enroll(pat, {}, { ...FLAG_ON, BUS_HUB: undefined })).status,
+    ).toBe(409);
+    expect((await enroll(pat, { hub: "https://another.example" })).status).toBe(
+      400,
+    );
+    expect(await machinesOf(u.userId)).toHaveLength(0);
   });
 });

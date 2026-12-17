@@ -2,32 +2,34 @@ import { z } from "zod";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { normalizeMcpClientProduct } from "../services/analytics.js";
+import type { ToolEnv } from "./server.js";
 
-export const desktopQuery = z
+const appAttempt = z
   .object({
-    start: z
-      .object({
-        client: z.enum([
-          "vscode",
-          "cursor",
-          "claude-code",
-          "codex",
-          "antigravity",
-          "claude-desktop",
-        ]),
-        attempt: z.string().uuid(),
-      })
-      .strict()
-      .optional(),
+    client: z.enum([
+      "vscode",
+      "cursor",
+      "opencode",
+      "windsurf",
+      "claude-code",
+      "codex",
+      "antigravity",
+      "claude-desktop",
+    ]),
+    attempt: z.string().uuid(),
   })
   .strict();
+export const desktopQuery = z
+  .object({ start: appAttempt.optional(), prove: appAttempt.optional() })
+  .strict()
+  .refine(({ start, prove }) => !(start && prove));
 
 export async function desktopConnections(
   env: Env,
   token: string,
   user: string,
   origin: string,
-  { start }: z.infer<typeof desktopQuery>,
+  { start, prove }: z.infer<typeof desktopQuery>,
 ) {
   const now = Date.now();
   if (start) {
@@ -36,14 +38,25 @@ export async function desktopConnections(
       `INSERT INTO desktop_connections
  (token_id,user_id,origin,client,attempt,state,updated_at) VALUES (?,?,?,?,?,'added',?)
  ON CONFLICT(token_id,client) DO UPDATE SET origin=excluded.origin,attempt=excluded.attempt,
- state='added',request_id=NULL,updated_at=excluded.updated_at`,
+ state='added',request_id=NULL,updated_at=excluded.updated_at,
+ proof_started=NULL,proof_artifact=NULL,proof_session=NULL,proof_delivered=NULL`,
     )
       .bind(token, user, origin, start.client, start.attempt, now)
       .run();
   }
+  if (prove) {
+    await stmt(
+      env.DB,
+      `UPDATE desktop_connections SET proof_started=?,proof_artifact=NULL,
+     proof_session=NULL,proof_delivered=NULL
+     WHERE token_id=? AND user_id=? AND origin=? AND client=? AND attempt=?`,
+    )
+      .bind(now, token, user, origin, prove.client, prove.attempt)
+      .run();
+  }
   const rows = await stmt(
     env.DB,
-    `SELECT client,attempt,state,updated_at FROM desktop_connections
+    `SELECT client,attempt,state,updated_at,proof_started,proof_artifact,proof_delivered FROM desktop_connections
  WHERE token_id=? AND user_id=? AND origin=?`,
   )
     .bind(token, user, origin)
@@ -52,14 +65,35 @@ export async function desktopConnections(
       attempt: string;
       state: string;
       updated_at: number;
+      proof_started: number | null;
+      proof_artifact: string | null;
+      proof_delivered: number | null;
     }>();
   return {
     origin,
-    connections: rows.results.map(({ updated_at, state, ...row }) => ({
-      ...row,
-      state:
-        state === "checking" && now - updated_at > 10000 ? "timeout" : state,
-    })),
+    connections: rows.results.map(
+      ({
+        updated_at,
+        state,
+        proof_started,
+        proof_artifact,
+        proof_delivered,
+        ...row
+      }) => ({
+        ...(proof_started &&
+        (proof_delivered || now - proof_started < 30 * 60_000)
+          ? {
+              proof: {
+                ...(proof_artifact ? { artifactId: proof_artifact } : {}),
+                delivered: !!proof_delivered,
+              },
+            }
+          : {}),
+        ...row,
+        state:
+          state === "checking" && now - updated_at > 10000 ? "timeout" : state,
+      }),
+    ),
   };
 }
 
@@ -105,7 +139,9 @@ async function begin(env: Env, req: Request, user: string) {
   const name = parsed.data.params.clientInfo.name;
   const client = /^(vs\s?code|visual studio code)\b/i.test(name)
     ? "vscode"
-    : normalizeMcpClientProduct(name).replace("_", "-");
+    : name === "windsurf"
+      ? "windsurf"
+      : normalizeMcpClientProduct(name).replace("_", "-");
   const requestId = crypto.randomUUID();
   const result = await stmt(
     env.DB,
@@ -164,4 +200,75 @@ export async function observeDesktopSetup(
     }),
   );
   return res;
+}
+
+// The key exists only for machine-authenticated calls from an initialized
+// external client. Prefer a server-resolved bus identity. A stdio-only client
+// must read back the comment through the very same proxy process.
+export function desktopProofKey(
+  req: Request,
+  machine: string,
+  identity?: string,
+) {
+  const local = req.headers.get("X-OA-Desktop-Session");
+  if (!local || !/^[a-f0-9]{32}$/.test(local)) return;
+  const key = setup(req);
+  if (!key) return;
+  return {
+    ...key,
+    session: JSON.stringify([
+      machine,
+      identity ? "agent" : "process",
+      identity ?? local,
+    ]),
+    at: Date.now(),
+  };
+}
+export type DesktopProofKey = NonNullable<ReturnType<typeof desktopProofKey>>;
+
+export function observeDesktopProof(
+  t: Pick<ToolEnv, "desktopProof" | "env" | "exec" | "user">,
+  event: "published" | "delivered",
+  id: string,
+) {
+  if (!t.desktopProof || !t.exec) return;
+  t.exec.waitUntil(
+    recordDesktopProof(t.env, t.user.id, t.desktopProof, event, id).catch(
+      () => {
+        /* Receipt storage cannot fail a successful tool call. */
+      },
+    ),
+  );
+}
+
+/** Called only with the id from a successful publish or authorized comment
+ * read. No content or page queries are needed for a receipt. */
+export async function recordDesktopProof(
+  env: Env,
+  user: string,
+  key: DesktopProofKey,
+  event: "published" | "delivered",
+  id: string,
+) {
+  const { origin, attempt, session, at } = key;
+  const where = `origin=? AND attempt=? AND user_id=? AND state='verified'
+    AND proof_started BETWEEN ? AND ? AND proof_delivered IS NULL`;
+  const scope = [origin, attempt, user, at - 30 * 60_000, at];
+  if (event === "published") {
+    await stmt(
+      env.DB,
+      `UPDATE desktop_connections SET proof_artifact=?,proof_session=?
+      WHERE ${where} AND proof_artifact IS NULL`,
+    )
+      .bind(id, session, ...scope)
+      .run();
+    return;
+  }
+  await stmt(
+    env.DB,
+    `UPDATE desktop_connections SET proof_delivered=? WHERE ${where}
+     AND proof_artifact=? AND proof_session=?`,
+  )
+    .bind(at, ...scope, id, session)
+    .run();
 }

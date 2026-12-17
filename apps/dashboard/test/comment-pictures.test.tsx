@@ -14,11 +14,12 @@ import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PICTURE_ROUTES, picturesOf } from "../src/api/commentPictures";
 import {
-  PICTURE_WORDS,
+  AttachedThumbs,
   PictureNotes,
   usePictureDrawer,
 } from "../src/viewer/comments/pictures/drawer";
 import { fitSide, isHeic } from "../src/viewer/comments/pictures/shrink";
+import { PICTURE_WORDS } from "../src/viewer/comments/pictures/words";
 import { installClock, settle } from "./clock";
 import { calls, installHarness, mount, mountHosted, server } from "./harness";
 
@@ -301,6 +302,33 @@ describe("the drawer", () => {
     expect(result.current.notes).toEqual([
       "Only pictures can go in a comment: PNG, JPEG, GIF, WebP or HEIC.",
     ]);
+  });
+
+  it("previews the local file through an upload failure and removes it separately", async () => {
+    server.use(...uploads());
+    putFails = 1;
+    vi.mocked(URL.createObjectURL).mockReturnValueOnce("blob:cover");
+    const { result } = renderHook(() => usePictureDrawer(OWNED));
+    await act(() => result.current.add([png("cover.png")]));
+    await waitFor(() => expect(result.current.failed).toBe(1));
+    const tiles = render(<AttachedThumbs d={result.current} />);
+    fireEvent.click(screen.getByRole("button", { name: "Picture 1 of 1" }));
+    const dialog = screen.getByRole("dialog", { name: /Draft/ });
+    expect(
+      within(dialog).getByRole("img", { name: "cover.png" }),
+    ).toHaveAttribute("src", "blob:cover");
+    expect(
+      within(dialog).getByRole("link", { name: "Open original" }),
+    ).toHaveAttribute("href", "blob:cover");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(result.current.items).toHaveLength(1);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove picture cover.png" }),
+    );
+    tiles.rerender(<AttachedThumbs d={result.current} />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(tiles.container).toBeEmptyDOMElement();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:cover");
   });
 
   it("failed uploads: one, then two, in Product's words", async () => {

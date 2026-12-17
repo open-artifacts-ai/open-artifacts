@@ -6,7 +6,16 @@
       "disabled": true
     },
     "open-artifacts": {
-      "serverUrl": "https://artifacts.example.com/mcp"
+      "command": "oa-bus",
+      "args": [
+        "mcp",
+        "open-artifacts",
+        "--instance",
+        "https://artifacts.example.com"
+      ],
+      "env": {
+        "OA_DESKTOP_CLIENT": "antigravity"
+      }
     }
   }
 }

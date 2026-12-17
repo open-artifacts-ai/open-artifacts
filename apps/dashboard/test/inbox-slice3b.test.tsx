@@ -479,9 +479,15 @@ function setupMock(opts?: {
           action: payload.action,
           updated: res.updated,
           skipped: res.skipped,
+          ...(payload.action === "withdraw" && res.skipped
+            ? { updatedIds: res.removeIds }
+            : {}),
         });
       }
-      if (payload.action === "done" && payload.itemIds) {
+      if (
+        (payload.action === "done" || payload.action === "withdraw") &&
+        payload.itemIds
+      ) {
         const drop = new Set(payload.itemIds);
         items = items.filter((i) => !drop.has(i.id));
       }
@@ -977,6 +983,7 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
   });
 
   it("disabling shortcuts in another tab stops triage on a focused Inbox row", async () => {
+    localStorage.setItem("oa:shortcuts", "on");
     const { bulkRequests } = setupMock({
       palette: true,
       items: [MENTION_1, LIVE_2],
@@ -2479,6 +2486,164 @@ describe("Safe multi-select and background triage", () => {
     fireEvent.click(button("snooze"));
     fireEvent.click(screen.getByRole("menuitem", { name: /In 4 hours/ }));
   }
+  const mine = [LIVE_1, LIVE_2].map((ask) => ({
+    ...ask,
+    artifact: LIVE_1.artifact,
+    canWithdraw: true,
+    withdrawTarget: {
+      threadId: ask.decision?.threadId ?? "",
+      commentId: ask.id.slice(4),
+    },
+  }));
+  const other = { ...LIVE_1, id: "ask:foreign" };
+  const selectAll = () =>
+    fireEvent.click(screen.getByLabelText("Select all visible items"));
+
+  it("offers Withdraw only for eligible asks and disarms on Escape, Cancel or selection change", async () => {
+    const { bulkRequests } = setupMock({ items: [other, ...mine] });
+    mount("/inbox");
+    await ready();
+    fireEvent.click(rows()[0] as HTMLInputElement);
+    expect(button("withdraw")).toBeNull();
+    fireEvent.click(rows()[1] as HTMLInputElement);
+    fireEvent.click(button("withdraw"));
+    expect(screen.getByText("Withdraw 1 ask?")).toBeVisible();
+    expect(
+      screen.getByText("1 item stays selected. This can’t be undone."),
+    ).toBeVisible();
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    fireEvent.keyDown(cancel, { key: "Escape" });
+    expect(button("withdraw")).toHaveFocus();
+    fireEvent.click(button("withdraw"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(button("withdraw")).toHaveFocus();
+    fireEvent.click(button("withdraw"));
+    fireEvent.click(rows()[2] as HTMLInputElement);
+    expect(button("confirm")).toBeNull();
+    expect(button("count")).toHaveTextContent("3 selected");
+    expect(bulkRequests).toHaveLength(0);
+  });
+
+  it("withdraws only eligible asks in a mixed selection and restores exactly the skipped row", async () => {
+    const hold = gate();
+    const { bulkRequests } = setupMock({
+      items: [...mine, other],
+      delayBulk: () => hold.pending,
+      bulkResult: () => ({ updated: 1, skipped: 1, removeIds: [LIVE_2.id] }),
+    });
+    mount("/inbox");
+    await ready();
+    try {
+      selectAll();
+      fireEvent.click(button("withdraw"));
+      expect(button("confirm")).toHaveAccessibleDescription(
+        "Withdraw 2 asks? 1 item stays selected. This can’t be undone.",
+      );
+      fireEvent.click(button("confirm"));
+      await screen.findByText("Withdrawing 2 asks");
+      await waitFor(() => expect(rows()).toHaveLength(1));
+      expect(rows()[0]).toBeChecked();
+      expect(button("count")).toHaveTextContent("1 selected");
+      expect(lastClient.getQueryData(qk.me)).toMatchObject({
+        inbox: { needsYou: 1 },
+      });
+      await waitFor(() =>
+        expect(bulkRequests.map((r) => r.body)).toEqual([
+          { action: "withdraw", itemIds: [LIVE_1.id, LIVE_2.id] },
+        ]),
+      );
+    } finally {
+      hold.release();
+    }
+    await screen.findByText(
+      "1 ask withdrawn. One ask couldn’t be withdrawn. It’s still selected.",
+    );
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(rows().every((r) => r.checked)).toBe(true);
+    expect(lastClient.getQueryData(qk.me)).toMatchObject({
+      inbox: { needsYou: 2 },
+    });
+    expect(screen.queryByText("Undo")).toBeNull();
+  });
+
+  it("withdraws the loaded asks from a collapsed page group, without targeting the whole page", async () => {
+    const { bulkRequests } = setupMock({ items: mine });
+    mount("/inbox?group=page");
+    const box = await waitFor(() => {
+      const group = document.querySelector(
+        '[data-inbox-group-checkbox="live:a_rel"]',
+      ) as HTMLInputElement;
+      expect(group).toBeEnabled();
+      return group;
+    });
+    expect(rows()).toHaveLength(0);
+    fireEvent.click(box);
+    fireEvent.click(button("withdraw"));
+    expect(screen.getByText("This can’t be undone.")).toBeVisible();
+    fireEvent.click(button("confirm"));
+    await screen.findByText("2 asks withdrawn.");
+    expect(button("bar")).toBeNull();
+    expect(bulkRequests.map((r) => r.body)).toEqual([
+      { action: "withdraw", itemIds: [LIVE_1.id, LIVE_2.id] },
+    ]);
+    expect(document.querySelector("[data-inbox-group-checkbox]")).toBeNull();
+  });
+
+  it("rolls back a refused withdrawal and checks live eligibility again on Retry", async () => {
+    const hold = gate();
+    const { bulkRequests } = setupMock({
+      items: mine,
+      failBulk: true,
+      delayBulk: () => hold.pending,
+    });
+    mount("/inbox");
+    await ready();
+    try {
+      selectAll();
+      fireEvent.click(button("withdraw"));
+      fireEvent.click(button("confirm"));
+      await waitFor(() => expect(rows()).toHaveLength(0));
+      expect(button("bar")).toBeNull();
+      expect(lastClient.getQueryData(qk.me)).toMatchObject({
+        inbox: { needsYou: 0 },
+      });
+    } finally {
+      hold.release();
+    }
+    await screen.findByText(
+      "Couldn’t withdraw 2 asks. All 2 are back in your Inbox.",
+    );
+    await waitFor(() => expect(lastClient.isFetching()).toBe(0));
+    expect(rows().map((r) => r.checked)).toEqual([true, true]);
+    expect(lastClient.getQueryData(qk.me)).toMatchObject({
+      inbox: { needsYou: 2 },
+    });
+    const revoke = (id: string) =>
+      lastClient.setQueriesData<InboxSearchResponse>(
+        { queryKey: inboxSearchKeys.lists() },
+        (page) =>
+          page && {
+            ...page,
+            items: page.items.map((i) =>
+              i.id === id ? { ...i, canWithdraw: false } : i,
+            ),
+          },
+      );
+    revoke(LIVE_1.id);
+    await waitFor(() =>
+      expect(
+        document.querySelectorAll("[data-inbox-row-withdraw]"),
+      ).toHaveLength(1),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByText("Withdraw 1 ask?")).toBeVisible();
+    revoke(LIVE_2.id);
+    await waitFor(() => expect(button("confirm")).toBeNull());
+    expect(button("withdraw")).toBeNull();
+    expect(bulkRequests).toHaveLength(1);
+  });
+
   it("only the title navigates, and Shift on padding or checkbox toggles the visible range", async () => {
     setupMock({ items: [LIVE_1, LIVE_2, MENTION_1, MENTION_2] });
     const router = mount("/inbox");
@@ -2708,15 +2873,178 @@ describe("Safe multi-select and background triage", () => {
     }
     await waitFor(() => expect(lastClient.isMutating()).toBe(0));
   });
+  const updates: InboxSearchItem[] = [MENTION_1, MENTION_2].map((item) => ({
+    ...item,
+    kind: "reply",
+    scope: "updates",
+    level: "update",
+  }));
+
+  it("reorders Unread first and page groups while Mark read is pending", async () => {
+    const hold = gate();
+    const older = {
+      ...(updates[0] as InboxSearchItem),
+      id: "older",
+      createdAt: "2020-01-01T00:00:00.000Z",
+    };
+    const items = [...updates, older];
+    setupMock({ items, delayBulk: () => hold.pending });
+    server.use(
+      http.get(`*${R.inboxSearch}`, ({ request }) =>
+        HttpResponse.json(
+          makeSearchResponse(new URL(request.url), items, { sort: "unread" }),
+        ),
+      ),
+    );
+    mount("/inbox?scope=updates&sort=unread");
+    await ready();
+    const key = inboxSearchKeys.search({
+      scope: "updates",
+      q: "",
+      group: "page",
+      sort: "unread",
+      page: 1,
+    });
+    lastClient.setQueryData(
+      key,
+      makeSearchResponse(
+        new URL("https://example.test/?scope=updates&group=page"),
+        items,
+        { sort: "unread" },
+      ),
+    );
+    const expected = [MENTION_2.id, older.id, MENTION_1.id];
+    const visible = () => rows().map((row) => row.dataset.inboxRowCheckbox);
+    try {
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      fireEvent.click(button("read"));
+      await waitFor(() => expect(visible()).toEqual(expected));
+      const sorted = lastClient.getQueryData<InboxSearchResponse>(key);
+      expect(sorted?.items.map((i) => i.id)).toEqual(expected);
+      expect(sorted?.groups?.map((g) => g.items.map((i) => i.id))).toEqual([
+        [MENTION_2.id],
+        [older.id, MENTION_1.id],
+      ]);
+    } finally {
+      hold.release();
+    }
+    await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+    expect(visible()).toEqual(expected);
+  });
+
+  it("keeps the newer Done when an earlier Mark read fails and counts the row only once", async () => {
+    const read = gate();
+    const { searchCalls } = setupMock({ items: updates });
+    server.use(
+      http.post(`*${R.inboxBulk}`, async ({ request }) => {
+        const { action } = (await request.json()) as InboxBulkBody;
+        if (action === "read") {
+          await read.pending;
+          return HttpResponse.json(
+            { error: { code: "internal", message: "Read failed" } },
+            { status: 500 },
+          );
+        }
+        return HttpResponse.json({ ok: true, action, updated: 1, skipped: 0 });
+      }),
+    );
+    mount("/inbox?scope=updates");
+    await ready();
+    const n = searchCalls.length;
+    try {
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      fireEvent.click(button("read"));
+      await waitFor(() =>
+        expect(document.querySelectorAll("[data-unread-dot]")).toHaveLength(1),
+      );
+      expect(rows()).toHaveLength(2);
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      fireEvent.click(button("done"));
+      await waitFor(() => expect(rows()).toHaveLength(1));
+      await waitFor(() => expect(lastClient.isMutating()).toBe(1));
+    } finally {
+      read.release();
+    }
+    expect(await screen.findByText("Read failed")).toBeVisible();
+    await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+    expect(rows().map((i) => i.dataset.inboxRowCheckbox)).toEqual([
+      MENTION_2.id,
+    ]);
+    expect(lastClient.getQueryData(qk.me)).toMatchObject({
+      inbox: { unreadUpdates: 1 },
+    });
+    expect(searchCalls).toHaveLength(n);
+  });
+
+  it("reconciles partial Mark read with the returned IDs and time, and rolls back a refused Done", async () => {
+    const done = gate();
+    const updatedAt = "2026-12-15T12:34:56.000Z";
+    setupMock({ items: updates });
+    server.use(
+      http.post(`*${R.inboxBulk}`, async ({ request }) => {
+        const { action } = (await request.json()) as InboxBulkBody;
+        if (action === "read")
+          return HttpResponse.json({
+            ok: true,
+            action,
+            updated: 1,
+            skipped: 1,
+            updatedAt,
+            updatedIds: [MENTION_1.id],
+          });
+        await done.pending;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "Done refused" } },
+          { status: 500 },
+        );
+      }),
+    );
+    mount("/inbox?scope=updates");
+    await ready();
+    selectAll();
+    fireEvent.click(button("read"));
+    expect(await screen.findByText(/Updated 1 item; 1 skipped/)).toBeVisible();
+    const current = () =>
+      lastClient
+        .getQueriesData<InboxSearchResponse>({
+          queryKey: inboxSearchKeys.lists(),
+        })
+        .find(([, data]) => data?.scope === "updates" && !data.parsed.raw)?.[1];
+    expect(current()?.items.map((item) => item.readAt)).toEqual([
+      updatedAt,
+      null,
+    ]);
+    expect(current()?.total).toBe(2);
+    try {
+      selectAll();
+      fireEvent.click(button("done"));
+      await waitFor(() => expect(rows()).toHaveLength(0));
+      expect(lastClient.getQueryData(qk.me)).toMatchObject({
+        inbox: { unreadUpdates: 0 },
+      });
+    } finally {
+      done.release();
+    }
+    expect(await screen.findByText("Done refused")).toBeVisible();
+    expect(rows().map((i) => i.checked)).toEqual([true, true]);
+    expect(current()?.items.map((item) => item.readAt)).toEqual([
+      updatedAt,
+      null,
+    ]);
+    expect(lastClient.getQueryData(qk.me)).toMatchObject({
+      inbox: { unreadUpdates: 1 },
+    });
+  });
+
   it("decrements unread badges and marks cached updates read before the server replies", async () => {
     const hold = gate();
-    const items: InboxSearchItem[] = [MENTION_1, MENTION_2].map((item) => ({
-      ...item,
-      kind: "reply",
-      scope: "updates",
-      level: "update",
-    }));
-    setupMock({ items, delayBulk: () => hold.pending });
+    const stale = gate();
+    let refetching = false;
+    const { searchCalls } = setupMock({
+      items: updates,
+      delayBulk: () => hold.pending,
+      delaySearch: () => (refetching ? stale.pending : undefined),
+    });
     mount("/inbox?scope=updates");
     await ready();
     lastClient.setQueryData(inboxKey, {
@@ -2725,7 +3053,7 @@ describe("Safe multi-select and background triage", () => {
         {
           ...LEGACY_INBOX,
           needsYou: [],
-          updates: items,
+          updates,
           counts: { needsYou: 0, unreadUpdates: 2 },
         },
       ],
@@ -2735,7 +3063,10 @@ describe("Safe multi-select and background triage", () => {
         document.querySelector("[data-inbox-select-all]") as HTMLElement,
       );
       fireEvent.click(button("read"));
-      await waitFor(() => expect(rows()).toHaveLength(0));
+      await waitFor(() =>
+        expect(document.querySelector("[data-unread-dot]")).toBeNull(),
+      );
+      expect(rows()).toHaveLength(2);
       expect(lastClient.getQueryData(qk.me)).toMatchObject({
         inbox: { unreadUpdates: 0 },
       });
@@ -2743,15 +3074,34 @@ describe("Safe multi-select and background triage", () => {
         pages: [
           {
             counts: { unreadUpdates: 0 },
-            updates: items.map((i) => ({
+            updates: updates.map((i) => ({
               id: i.id,
               readAt: expect.any(String),
             })),
           },
         ],
       });
+      // Simulate a focus refresh started during the POST. Its pre-write
+      // response must never replace a confirmed receipt.
+      const n = searchCalls.length;
+      refetching = true;
+      const inFlight = lastClient.refetchQueries({
+        queryKey: inboxSearchKeys.lists(),
+        type: "active",
+      });
+      await waitFor(() => expect(searchCalls.length).toBeGreaterThan(n));
+      hold.release();
+      await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+      expect(lastClient.isFetching({ queryKey: inboxSearchKeys.lists() })).toBe(
+        0,
+      );
+      stale.release();
+      await inFlight;
+      expect(document.querySelector("[data-unread-dot]")).toBeNull();
+      expect(rows()).toHaveLength(2);
     } finally {
       hold.release();
+      stale.release();
     }
     await waitFor(() => expect(lastClient.isMutating()).toBe(0));
   });

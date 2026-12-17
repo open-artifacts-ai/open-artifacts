@@ -8,6 +8,7 @@ export {
 } from "./auth-handoff.ts";
 export {
   assertNoPlaintextSecrets,
+  backupConnectorConfig,
   CONNECTOR_DOCS_URLS,
   CONNECTOR_IDS,
   CONNECTOR_REGISTRY,
@@ -68,5 +69,9 @@ export {
   sanitizeBusEnv,
   verifyContainedPath,
 } from "./runtime-spawn.ts";
-export type { DesktopSidebarState, WorkspaceBridge } from "./workspace.ts";
+export type {
+  DesktopSidebarState,
+  SettingsSlot,
+  WorkspaceBridge,
+} from "./workspace.ts";
 export { resolveWorkspaceLink, type WorkspaceLink } from "./workspace-link.ts";

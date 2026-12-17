@@ -143,12 +143,30 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
     await expect(
       current.locator("iframe.oa-vframe[data-painted]"),
     ).toBeVisible();
+    const markdown = current.frameLocator("iframe.oa-vframe");
+    await expect(markdown.locator("html[data-oa-rendered]")).toContainText(
+      "End of financial report.",
+    );
+    await expect
+      .poll(() =>
+        markdown
+          .locator(".oa-doc")
+          .evaluate(
+            (doc) =>
+              getComputedStyle(doc).paddingTop !== "0px" &&
+              document.documentElement.scrollHeight > window.innerHeight,
+          ),
+      )
+      .toBe(true);
     await checkPdf(
       "Markdown",
       "Quarterly operating results",
       "End of financial report.",
     );
     await current.goto(`${target.origin}/a/${seed.html.id}`);
+    await expect(
+      current.locator("iframe.oa-vframe[data-painted]"),
+    ).toBeVisible();
     await expect(
       current.frameLocator("iframe.oa-vframe").locator("#out"),
     ).toHaveText(seed.html.marker);
@@ -170,7 +188,9 @@ test("Desktop imports, searches and prints a private page, then drives a sandbox
     await expect.poll(() => !!findPage(seed.slides.id)).toBe(true);
     const audience = findPage(seed.slides.id);
     if (!audience) throw Error("Missing audience");
-    await expect(audience.locator("iframe.oa-vframe").first()).toBeVisible();
+    await expect(
+      audience.locator("iframe.oa-vframe[data-painted]").first(),
+    ).toBeVisible();
     await menu("presenter");
     await expect.poll(() => !!findPage("/presenter")).toBe(true);
     const presenter = findPage("/presenter");
@@ -346,7 +366,7 @@ for (const [theme, staleScale] of [
   ["dark", false],
   ["light", true],
 ] as const) {
-  test(`Quick Open exports the full first Slides PDF at 1280×900 in ${theme}${staleScale ? " with a stale 2× scale" : ""}`, async () => {
+  test(`Quick Open exports the full first Slides PDF at 1280×900 in ${theme}${staleScale ? " with a stale 2× scale and scrollbar gutters" : ""}`, async () => {
     const target = resolveTarget();
     test.skip(target.kind !== "local", "Uses a disposable local workspace");
     const leg = await openBrowserLeg(target);
@@ -374,11 +394,18 @@ for (const [theme, staleScale] of [
         });
       }, pdf);
       await view.goto(`${target.origin}/a/${seed.slides.id}`);
+      await expect(
+        view.locator("iframe.oa-vframe[data-painted]"),
+      ).toBeVisible();
       const deck = view.frameLocator("iframe.oa-vframe");
       await expect(deck.locator('[data-slide-id="cover"] h1')).toBeVisible();
       if (staleScale) {
-        // Reproduce the Mac crop deterministically even on a 1x CI display.
+        // Keep the fixture's 10px scrollbars and stale screen transform
+        // through beforeprint, even on a 1x CI display.
         await deck.locator("#os-frame").evaluate((node) => {
+          document.documentElement.style.scrollbarGutter = "stable";
+          document.documentElement.style.overflow = "scroll";
+          document.body.style.overflow = "scroll";
           const scale =
             (2 * node.getBoundingClientRect().width) / node.clientWidth;
           window.addEventListener(
@@ -458,3 +485,51 @@ for (const [theme, staleScale] of [
     }
   });
 }
+
+test("workspace Cmd/Ctrl+K opens the palette after Profile opt-in", async () => {
+  const target = resolveTarget();
+  test.skip(target.kind !== "local", "Uses a disposable local workspace");
+  const leg = await openBrowserLeg(target);
+  const desktop = await launchDesktop(target);
+  try {
+    await signIn(desktop, target, leg);
+    const view = await workspaceView(desktop, target);
+    await assertRealDashboard(view, target);
+    await view.goto(`${target.origin}/settings/profile`);
+    const toggle = view.getByRole("switch", { name: "Keyboard shortcuts" });
+    await expect(toggle).not.toBeChecked();
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    const press = () =>
+      desktop.app.evaluate(({ webContents }) => {
+        const profile = webContents
+          .getAllWebContents()
+          .find((w: { getURL(): string }) =>
+            w.getURL().includes("/settings/profile"),
+          );
+        if (!profile) throw Error("Missing Profile");
+        profile.focus();
+        for (const type of ["keyDown", "keyUp"] as const) {
+          profile.sendInputEvent({
+            type,
+            keyCode: "K",
+            modifiers: [process.platform === "darwin" ? "meta" : "control"],
+          });
+        }
+      });
+    const quick = desktop.chrome.getByRole("dialog", { name: "Quick Open" });
+    const palette = view.getByRole("dialog", { name: "Command palette" });
+    await press();
+    await expect(palette).toBeVisible();
+    await expect(quick).toHaveCount(0);
+    await view.keyboard.press("Escape");
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    await press();
+    await expect(quick).toBeVisible();
+    await expect(palette).toHaveCount(0);
+  } finally {
+    await desktop.close();
+    await leg.dispose();
+  }
+});

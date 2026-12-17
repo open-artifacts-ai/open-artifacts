@@ -1,11 +1,16 @@
-import type {
-  AccessChangePreview,
-  ArtifactSummary,
-  Member,
-  MoveArtifactFolderInput,
-  MoveFolderInput,
-} from "@oa/shared";
 import {
+  type AccessChangePreview,
+  type ArtifactSummary,
+  IdSchema,
+  type Member,
+  type MoveArtifactFolderInput,
+  MoveArtifactsFolderToolInputSchema,
+  type MoveFolderInput,
+  newId,
+} from "@oa/shared";
+import { z } from "zod";
+import {
+  type ArtifactRow,
   accessOf,
   type Caller,
   callerOf,
@@ -23,8 +28,8 @@ import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { ApiError } from "../http/errors.js";
 import { withRevokeDrain } from "../runtime/revoke-outbox.js";
 import { getSummary } from "../services/artifacts.js";
-import { audit, userActor } from "../services/audit.js";
-import { accessQuery } from "./authz-sql.js";
+import { audit, credOf, userActor } from "../services/audit.js";
+import { accessQuery, pageAccessRows } from "./authz-sql.js";
 import {
   artifactMoveEffectSql,
   type ConfirmOp,
@@ -373,6 +378,7 @@ export async function moveFolder(
   };
   const effectFrag = folderMoveEffectSql({
     env,
+    ranges: size,
     folderId: folder.id,
     spaceId: folder.spaceId,
     oldParentId: folder.parentId,
@@ -1049,6 +1055,7 @@ export async function verifyMovePreviewFresh(
   );
   const effectFrag = folderMoveEffectSql({
     env,
+    ranges: size,
     folderId: folder.id,
     spaceId: folder.spaceId,
     oldParentId: folder.parentId,
@@ -1064,4 +1071,299 @@ export async function verifyMovePreviewFresh(
     now,
   );
   if (!fresh) throw previewStale();
+}
+
+// #4771. The signed snapshot stays in ask_effects. A page may drop out of
+// the approved set, but a different page or source can never take its place.
+export const bulkMoveSchema = MoveArtifactsFolderToolInputSchema.pick({
+  ids: true,
+  folderId: true,
+}).extend({
+  spaceId: IdSchema,
+  destPath: z.string(),
+  rootSpaceName: z.string(),
+  pages: z
+    .array(
+      z.object({
+        id: IdSchema,
+        folderId: IdSchema.nullable(),
+        title: z.string(),
+        version: z.number().int().nonnegative(),
+      }),
+    )
+    .max(500),
+});
+type BulkMove = z.infer<typeof bulkMoveSchema>;
+const bulkOp = (actorId: string, snapshot: BulkMove): ConfirmOp => ({
+  action: "artifact.bulk_move_folder",
+  actorId,
+  snapshot: JSON.stringify(snapshot),
+});
+
+// Leave room for the caller, share and space-policy parameters (80 total).
+function moveChunks<T>(items: T[]) {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += 50)
+    chunks.push(items.slice(i, i + 50));
+  return chunks;
+}
+
+async function bulkPages(
+  env: Env,
+  user: Member,
+  ids: string[],
+  expectedSpace?: string,
+) {
+  const who = callerOf(user);
+  const pages = new Map<string, ArtifactRow>();
+  let spaceId = expectedSpace;
+  let personal: boolean | undefined;
+  for (const chunk of moveChunks(ids)) {
+    const rows = await pageAccessRows(env, who, chunk);
+    for (const row of rows) {
+      if (row.a.deletedAt !== null) continue;
+      let access = accessOf(who, [row], {});
+      if (
+        !access &&
+        who.kind === "user" &&
+        who.cap === "plan" &&
+        row.a.spaceId === user.id &&
+        row.kind === "personal"
+      )
+        access = accessOf({ ...who, cap: null }, [row], {});
+      if (!access || !row.a.spaceId) throw notFound();
+      if (access.sealed) throw sealedRefusal("page cannot be moved");
+      spaceId ??= row.a.spaceId;
+      personal ??= access.personal;
+      if (row.a.spaceId !== spaceId)
+        throw new ApiError(
+          "bad_request",
+          "All pages must be in the same space.",
+        );
+      pages.set(row.a.id, row.a);
+    }
+  }
+  if (!spaceId) throw notFound();
+  await requireMoveAuthority(
+    env,
+    who,
+    user,
+    spaceId,
+    personal ?? spaceId === user.id,
+  );
+  return { spaceId, pages };
+}
+
+async function bulkDestination(
+  env: Env,
+  user: Member,
+  spaceId: string,
+  folderId: string | null,
+) {
+  if (folderId !== null) {
+    const access = await readFolderWithPlanLift(
+      env,
+      callerOf(user),
+      user,
+      folderId,
+      true,
+    );
+    if (!access) throw notFound();
+    if (access.folder.spaceId !== spaceId)
+      throw new ApiError("bad_request", "That folder is in another space", {
+        path: "folderId",
+        reason: "folder_space_mismatch",
+      });
+    if (isSealedKind(access.folder.kind))
+      throw sealedRefusal("takes nothing in");
+    if (access.folder.deletedAt !== null) throw parentInTrash();
+  }
+  const destPath = await folderPathFingerprint(env, spaceId, folderId);
+  const { rootSpaceName, rootLabel } = await spaceRootSnapshot(
+    env,
+    spaceId,
+    spaceId === user.id,
+    folderId === null,
+  );
+  return { destPath, rootSpaceName, rootLabel };
+}
+
+export async function previewBulkFolderMove(
+  env: Env,
+  user: Member,
+  input: { ids: string[]; folderId: string | null },
+) {
+  const ids = [...new Set(input.ids)];
+  const { folderId } = input;
+  const { spaceId, pages: byId } = await bulkPages(env, user, ids);
+  const ordered = ids.map((id) => {
+    const page = byId.get(id);
+    if (!page) throw notFound();
+    return page;
+  });
+  const { destPath, rootSpaceName, rootLabel } = await bulkDestination(
+    env,
+    user,
+    spaceId,
+    folderId,
+  );
+  const pages = ordered
+    .filter((p) => p.folderId !== folderId)
+    .map((p) => ({
+      id: p.id,
+      folderId: p.folderId,
+      title: p.title,
+      version: p.currentVersion,
+    }));
+  const snapshot = bulkMoveSchema.parse({
+    ids,
+    folderId,
+    spaceId,
+    destPath,
+    rootSpaceName,
+    pages,
+  });
+  const now = Date.now();
+  const preview = await storePreviewAndSign(
+    env,
+    bulkOp(user.id, snapshot),
+    artifactMoveEffectSql({
+      env,
+      pages,
+      spaceId,
+      newFolderId: folderId,
+      now,
+      plan: planOfMember(user) ?? scopedPlan(),
+    }),
+    now,
+  );
+  return {
+    snapshot,
+    preview,
+    rootLabel,
+    host: ordered.find((p) => p.comments === 1)?.id,
+    titles: ordered.slice(0, 4).map((p) => p.title),
+  };
+}
+
+export async function commitBulkFolderMove(
+  env: Env,
+  user: Member,
+  snapshot: BulkMove,
+  confirmToken: string,
+  effectId: string,
+  ctx?: Ctx,
+) {
+  requireInteractiveCommit({ interactive: true });
+  const { ids, folderId, spaceId, destPath, rootSpaceName } = snapshot;
+  const { pages: live } = await bulkPages(env, user, ids, spaceId);
+  const dest = await bulkDestination(env, user, spaceId, folderId);
+  if (dest.destPath !== destPath || dest.rootSpaceName !== rootSpaceName)
+    throw previewStale();
+  const now = Date.now();
+  const { tokenId, opHash } = await verifyConfirmToken(
+    env,
+    confirmToken,
+    bulkOp(user.id, snapshot),
+    now,
+  );
+  const pages = snapshot.pages.filter((p) => {
+    const row = live.get(p.id);
+    if (!row || row.folderId === folderId) return false;
+    if (
+      row.folderId !== p.folderId ||
+      row.title !== p.title ||
+      row.currentVersion !== p.version
+    )
+      throw previewStale();
+    return true;
+  });
+  const result = {
+    movedCount: pages.length,
+    skippedCount: ids.length - pages.length,
+  };
+  const parts = artifactMoveEffectSql({
+    env,
+    pages,
+    spaceId,
+    newFolderId: folderId,
+    now,
+    plan: planOfMember(user) ?? scopedPlan(),
+  });
+  const right = moveRightFrag(env, callerOf(user), user.id, spaceId);
+  const target =
+    folderId === null
+      ? spaceId === user.id
+        ? rawFrag("1")
+        : q`exists(select 1 from spaces where id=${spaceId} and name=${rootSpaceName} and deleted_at is null)`
+      : q`exists(select 1 from folders where id=${folderId} and space_id=${spaceId} and kind='normal' and deleted_at is null)
+      and ${folderPathFingerprintFrag(folderId, spaceId)}=${destPath}`;
+  // Fail the whole D1 transaction on stale access, a lost decision race or
+  // a changed page, including a change in the very last chunk.
+  const requireChanges = (count: number) =>
+    env.DB.prepare(
+      `insert into confirm_effects (token_id,principal,resource_kind,resource_id,before,after,created_at)
+     select ?, '__bulk_cas','__STALE__','__bulk_cas','','',? where changes() <> ?`,
+    ).bind(tokenId, now, count);
+  const eligible = JSON.stringify(pages.map((p) => p.id));
+  const cred = credOf(userActor(user.id));
+  const statements = [
+    // Filter the saved preview to the surviving pages before the two-way
+    // EXCEPT check. Delivery keys are memberId/artifactId.
+    env.DB.prepare(`delete from confirm_effects where token_id=? and resource_kind in ('artifact','delivery')
+      and (case when resource_kind='artifact' then resource_id else substr(resource_id,instr(resource_id,'/')+1) end)
+      not in (select value from json_each(?))`).bind(tokenId, eligible),
+    ...verifyEffectStmts(env, tokenId, opHash, parts, now),
+    prepFrag(
+      env,
+      q`update ask_effects set status='committed',decided_at=${now},
+        result_json=json_object('optionId',confirm_option_id,'result',json_object('move',json(${JSON.stringify(result)})))
+      where id=${effectId} and kind='bulk_folder_move' and actor_id=${user.id}
+        and status='pending' and expires_at>${now} and ${right} and ${target}`,
+    ),
+    requireChanges(1),
+    env.DB.prepare(`insert into revoke_outbox (id,kind,target_id,reason,created_at)
+      select lower(hex(randomblob(16))),'user',g.id,'artifact moved',? from (
+        select distinct u.id from artifacts a join folder_paths fp on fp.folder_id=a.folder_id
+        join share_rows sr on sr.resource_kind='folder' and sr.resource_id=fp.ancestor_id and sr.grantee_kind='email'
+        join users u on u.email=sr.grantee_id where a.id in (select value from json_each(?))
+      ) g`).bind(now, eligible),
+    ...moveChunks(pages).flatMap((chunk) => {
+      const rows = JSON.stringify(
+        chunk.map((p) => ({ ...p, auditId: newId() })),
+      );
+      return [
+        env.DB.prepare(`update artifacts set folder_id=?, deleted_via=null from json_each(?) j
+        where artifacts.id=json_extract(j.value,'$.id') and artifacts.space_id=? and artifacts.deleted_at is null
+        and artifacts.current_version=json_extract(j.value,'$.version') and artifacts.title=json_extract(j.value,'$.title')
+        and artifacts.folder_id is json_extract(j.value,'$.folderId')
+        and (artifacts.folder_id is null or exists(select 1 from folders f where f.id=artifacts.folder_id
+          and f.space_id=artifacts.space_id and f.kind='normal' and f.deleted_at is null))`).bind(
+          folderId,
+          rows,
+          spaceId,
+        ),
+        requireChanges(chunk.length),
+        env.DB.prepare(`insert into audit_events
+        (id,at,actor_kind,actor_id,actor_cred_kind,actor_cred_id,action,target_type,target_id,space_id,detail)
+        select json_extract(value,'$.auditId'),?,'user',?,?,?,'artifact.move','artifact',json_extract(value,'$.id'),?,
+          json_object('fromFolderId',json_extract(value,'$.folderId'),'toFolderId',?) from json_each(?)`).bind(
+          now,
+          user.id,
+          cred?.kind ?? null,
+          cred?.id ?? null,
+          spaceId,
+          folderId,
+          rows,
+        ),
+      ];
+    }),
+  ];
+  try {
+    await withRevokeDrain(env, ctx, () => env.DB.batch(statements));
+  } catch (e) {
+    if (isPreviewStaleError(e)) throw previewStale();
+    throw e;
+  }
+  return result;
 }

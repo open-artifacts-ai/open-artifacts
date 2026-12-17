@@ -33,6 +33,18 @@ describe("claude mcp tools", () => {
     for (const t of TOOLS) expect(t.description).not.toMatch(/claude/i);
   });
 
+  it("defaults to bus coordination and limits follow-ups after a mention (#4875)", () => {
+    const send = TOOLS.find((t) => t.name === "send_message")?.description;
+    expect(send).toContain("bus by default for peer coordination");
+    expect(send).toContain("never for acknowledgments");
+    expect(send).toContain("a different, unmentioned agent with work to do");
+    expect(send).toContain("whose mentions[].delivery is gone in add_comment");
+    expect(send).not.toContain("use @Name in the thread");
+    expect(TOOLS.find((t) => t.name === "set_status")?.description).toContain(
+      "without waking peers",
+    );
+  });
+
   it("never takes the sender from tool arguments", async () => {
     const request = vi.fn(async (f: { id?: string }) => ({
       v: 1 as const,

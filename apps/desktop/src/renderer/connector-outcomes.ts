@@ -174,6 +174,8 @@ export function applyConnectorOutcomes(
       ["config_error", "unreadable"].includes(item.status)
     )
       return item;
+    if (item.status === "needs_reconnect" || item.status === "wrong")
+      return item;
     if (outcome.status === "disconnect_failed")
       return { ...item, note: outcome.note, disconnectFailed: true };
     if (outcome.status === "restart_needed" && item.status !== "restart_needed")
@@ -184,6 +186,7 @@ export function applyConnectorOutcomes(
     }
     return {
       ...item,
+      detectedStatus: item.status,
       status: outcome.status,
       note: outcome.note,
       manualSnippet: outcome.manualSnippet ?? item.manualSnippet,

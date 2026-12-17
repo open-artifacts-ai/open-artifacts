@@ -88,6 +88,17 @@ const request = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("agents") }),
   z.strictObject({ action: z.literal("settings") }),
   z.strictObject({
+    action: z.literal("settings-slot"),
+    rect: z
+      .strictObject({
+        x: z.int().min(0).max(32768),
+        y: z.int().min(0).max(32768),
+        width: z.int().min(0).max(32768),
+        height: z.int().min(0).max(32768),
+      })
+      .nullable(),
+  }),
+  z.strictObject({
     action: z.literal("folders"),
     folderId: z.string().min(1).max(64).optional(),
   }),
@@ -106,6 +117,10 @@ const request = z.discriminatedUnion("action", [
 export function registerWorkspaceIpc(opts: {
   ipcMain: IpcMainAdapter;
   dialog: OpenDialogAdapter;
+  settingsSlot?(
+    sender: unknown,
+    rect: import("@oa/desktop-core").SettingsSlot | null,
+  ): void;
   openPresenter?(sender: unknown, url: string): Promise<void>;
   navigateHistory?(sender: unknown, direction: "back" | "forward"): void;
   origin(): string | null;
@@ -150,6 +165,8 @@ export function registerWorkspaceIpc(opts: {
         return origin;
       case "state":
         return opts.state();
+      case "settings-slot":
+        return opts.settingsSlot?.(event.sender, data.rect);
       case "settings":
         return opts.showPanel("settings");
       case "agents":

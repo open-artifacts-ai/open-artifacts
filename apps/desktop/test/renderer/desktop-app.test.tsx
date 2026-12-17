@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -17,8 +18,9 @@ import { DesktopShell } from "../../src/renderer/DesktopShell.tsx";
 describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => {
   it("starts cleanly on Sign-In with an empty Workspace address input when no bridge is present", () => {
     render(<DesktopApp />);
-    expect(screen.getByText("Sign in to Open Artifacts")).toBeInTheDocument();
-    const input = screen.getByLabelText(/Workspace address/i);
+    expect(screen.getByText("Welcome to Open Artifacts")).toBeVisible();
+    fireEvent.click(screen.getByText("Sign in"));
+    const input = screen.getByLabelText(/Workspace name or website/i);
     expect(input).toHaveValue("");
     expect(
       screen.getByRole("button", { name: "Continue in browser" }),
@@ -92,6 +94,188 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     fireEvent.click(screen.getByRole("button", { name: "Close Launch Spec" }));
     expect(close).toHaveBeenCalledWith("t1");
+  });
+
+  it("holds disconnect pending until detection finishes and keeps the helper accessible", async () => {
+    let push!: (payload: unknown) => void;
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const disconnect = vi.fn();
+    const rescan = vi.fn();
+    const settings = vi.fn();
+    const bridge = createChromeBridge(
+      async (channel, payload) => {
+        if (channel === "auth:status")
+          return { signedIn: true, instanceOrigin: "https://team.example" };
+        if (channel === "connectors:disconnect") {
+          disconnect();
+          return { ok: true };
+        }
+        if (channel === "connectors:detect") {
+          const removed = disconnect.mock.calls.length > 0;
+          if (removed) {
+            rescan();
+            await pending;
+          }
+          return [
+            {
+              id: "cursor",
+              displayName: "Cursor",
+              detected: true,
+              status: removed ? "installed" : "connected",
+              localVerified: !removed,
+            },
+          ];
+        }
+        if (channel === "app:settings") settings(payload);
+        return null;
+      },
+      (channel, listener) => {
+        if (channel === "app:state-changed") push = listener;
+        return () => {};
+      },
+    );
+    render(<DesktopApp bridge={bridge} />);
+    await act(async () => push({ screen: "connectors" }));
+    const toggle = await screen.findByRole("switch", { name: "Toggle Cursor" });
+    fireEvent.click(toggle);
+    expect(settings).not.toHaveBeenCalledWith({ action: "return" });
+    expect(disconnect).toHaveBeenCalledOnce();
+    await waitFor(() => expect(rescan).toHaveBeenCalled());
+    expect(toggle).toBeDisabled();
+    expect(screen.getByText("Removing this workspace…")).toBeVisible();
+    await act(async () => finish());
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(toggle).toBeEnabled();
+
+    for (let n = 0; n < 2; n++) {
+      fireEvent.click(screen.getByTitle("Desktop helper"));
+      const dialog = screen.getByRole("dialog", { name: "Desktop helper" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Advanced" }));
+      expect(screen.getByRole("heading", { name: "Advanced" })).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "AI apps" }));
+    }
+  });
+
+  it("keeps live switches during an explicit scan, including failure", async () => {
+    let push!: (payload: unknown) => void;
+    let reject!: () => void;
+    const pending = new Promise<void>((_, fail) => {
+      reject = () => fail(new Error("offline"));
+    });
+    const bridge = createChromeBridge(
+      async (channel, payload) => {
+        if (channel === "auth:status")
+          return { signedIn: true, instanceOrigin: "https://team.example" };
+        if (channel === "connectors:detect") {
+          if ((payload as { refresh?: boolean }).refresh) await pending;
+          return [
+            {
+              id: "cursor",
+              displayName: "Cursor",
+              detected: true,
+              status: "installed",
+            },
+          ];
+        }
+        return null;
+      },
+      (channel, handler) => {
+        if (channel === "app:state-changed") push = handler;
+        return () => {};
+      },
+    );
+    render(<DesktopApp bridge={bridge} />);
+    await act(async () => push({ screen: "connectors" }));
+    fireEvent.click(await screen.findByText("Re-check"));
+    expect(screen.getByRole("switch")).toBeEnabled();
+    expect(screen.getByText("Re-check")).toBeDisabled();
+    await act(async () => reject());
+    expect(
+      await screen.findByRole("switch", { name: "Toggle Cursor" }),
+    ).toBeEnabled();
+  });
+
+  it.each([
+    ["paused", "Resume sync", "folders:resume"],
+    ["error", "Locate folder", "folders:locate"],
+    ["synced", "Pause sync", "folders:pause"],
+  ])(
+    "expands %s folder details in place and runs its native action",
+    async (status, label, channelName) => {
+      let push!: (payload: unknown) => void;
+      const invoke = vi.fn();
+      const bridge = createChromeBridge(
+        async (channel, payload) => {
+          if (channel === "auth:status")
+            return { signedIn: true, instanceOrigin: "https://team.example" };
+          if (channel === "app:status") return { localSyncEnabled: true };
+          if (channel === "folders:list")
+            return [
+              {
+                id: "folder1",
+                name: "Team",
+                localPath: "/Documents/Team",
+                status,
+                errorMessage:
+                  status === "error"
+                    ? "Folder unavailable on this computer"
+                    : undefined,
+              },
+            ];
+          invoke(channel, payload);
+          return null;
+        },
+        (channel, handler) => {
+          if (channel === "app:state-changed") push = handler;
+          return () => {};
+        },
+      );
+      render(<DesktopApp bridge={bridge} />);
+      await act(async () => push({ screen: "folder" }));
+      const details = await screen.findByText("Details");
+      fireEvent.click(details);
+      expect(details).toHaveAttribute("aria-expanded", "true");
+      expect(
+        screen.getByText(
+          status === "synced"
+            ? "All changes saved."
+            : "You can still read saved copies.",
+        ),
+      ).toBeVisible();
+      await act(async () => fireEvent.click(screen.getByText(label)));
+      expect(invoke).toHaveBeenCalledWith(channelName, { folderId: "folder1" });
+      fireEvent.click(details);
+      expect(screen.queryByText(label)).toBeNull();
+    },
+  );
+
+  it("rechecks an unreachable workspace without restarting the helper", async () => {
+    const settings = vi.fn();
+    const bridge = createChromeBridge(
+      async (channel, payload) => {
+        if (channel === "auth:status")
+          return {
+            signedIn: true,
+            instanceOrigin: "https://team.example",
+            issue: "unreachable",
+          };
+        if (channel === "app:status")
+          return { offline: false, busStatus: { state: "error" } };
+        if (channel === "app:settings") settings(payload);
+        return null;
+      },
+      () => () => {},
+    );
+    render(<DesktopApp bridge={bridge} />);
+    fireEvent.click(await screen.findByTitle("Desktop helper"));
+    fireEvent.click(screen.getByRole("button", { name: "Recheck" }));
+    await waitFor(() =>
+      expect(settings).toHaveBeenCalledWith({ action: "recheck" }),
+    );
+    expect(settings).not.toHaveBeenCalledWith({ action: "restart" });
   });
 
   it("toggles QuickOpenModal on Cmd+K / Ctrl+K and closes on Escape", () => {
@@ -182,9 +366,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
           screen.getByRole("button", { name: "Continue in browser" }),
         );
       });
-      expect(
-        screen.getByText("Waiting for sign-in in your browser..."),
-      ).toBeVisible();
+      expect(screen.getByText("Finish signing in")).toBeVisible();
       await act(async () => finishSignIn());
       // The flag resolves after app:status but before the first connector scan.
       localSyncEnabled = true;
@@ -192,7 +374,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       await act(async () => finishScan());
       expect(
         screen.getByRole("heading", {
-          name: "Connect your AI apps & local folders",
+          name: "Connect your AI apps",
         }),
       ).toBeInTheDocument();
       if (shortcutScreen === "onboarding") {
@@ -238,8 +420,8 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
-
-    const input = screen.getByLabelText(/Workspace address/i);
+    fireEvent.click(screen.getByText("Sign in"));
+    const input = screen.getByLabelText(/Workspace name or website/i);
     fireEvent.change(input, {
       target: { value: "https://artifacts.internal.local" },
     });
@@ -252,48 +434,41 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     await waitFor(() => {
       expect(
-        screen.getByText(/Could not reach an Open Artifacts workspace at/),
+        screen.getByText(/We couldn’t reach this workspace/),
       ).toBeInTheDocument();
     });
-    expect(
-      screen.getByRole("button", { name: "Try again in browser" }),
-    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
 
     // Typing a hosted slug clears the error banner immediately and resolves to https://acme.open-artifacts.app.
-    fireEvent.change(screen.getByLabelText(/Workspace address/i), {
+    fireEvent.change(screen.getByLabelText(/Workspace name or website/i), {
       target: { value: "acme" },
     });
     expect(
-      screen.queryByText(/Could not reach an Open Artifacts workspace at/),
+      screen.queryByText(/We couldn’t reach this workspace/),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByText("https://acme.open-artifacts.app"),
+      screen.getByText("You’ll sign in at acme.open-artifacts.app."),
     ).toBeInTheDocument();
 
     // Click Continue -> enters waiting -> click Cancel -> enters cancelled and ignores stale rejection.
     fireEvent.click(
       screen.getByRole("button", { name: "Continue in browser" }),
     );
-    expect(
-      screen.getByText(/Waiting for sign-in in your browser/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Finish signing in/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(cancelSignIn).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("status")).toHaveTextContent(
-      /Browser sign-in was cancelled or timed out/,
-    );
+    expect(screen.getByText("Sign-in cancelled")).toBeVisible();
 
     // Rejecting the cancelled first IPC promise must NOT overwrite the cancelled state with an error banner.
     rejectPending(new Error("ECONNREFUSED"));
     await Promise.resolve();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      /Browser sign-in was cancelled or timed out/,
-    );
+    expect(screen.getByText("Sign-in cancelled")).toBeVisible();
     expect(
-      screen.queryByText(/Could not reach an Open Artifacts workspace at/),
+      screen.queryByText(/We couldn’t reach this workspace/),
     ).not.toBeInTheDocument();
 
-    // Timeout error from main process transitions cleanly to the cancelled status banner.
+    // Retry returns to the saved name before the next browser attempt.
+    fireEvent.click(screen.getByText("Try again"));
     fireEvent.click(
       screen.getByRole("button", { name: "Continue in browser" }),
     );
@@ -301,9 +476,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       "https://acme.open-artifacts.app",
     );
     await waitFor(() => {
-      expect(screen.getByRole("status")).toHaveTextContent(
-        /Browser sign-in was cancelled or timed out/,
-      );
+      expect(screen.getByText("Sign-in cancelled")).toBeVisible();
     });
   });
 
@@ -575,7 +748,8 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
-    fireEvent.change(screen.getByLabelText(/Workspace address/i), {
+    fireEvent.click(screen.getByText("Sign in"));
+    fireEvent.change(screen.getByLabelText(/Workspace name or website/i), {
       target: { value: "acme" },
     });
     fireEvent.click(
@@ -608,14 +782,14 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
         detected: true,
         status: configured.has("claude-desktop")
           ? "restart_needed"
-          : "not_installed",
+          : "installed",
       },
       {
         id: "cursor",
         displayName: "Cursor",
         configPath: "/Users/leo/.cursor/mcp.json",
         detected: true,
-        status: configured.has("cursor") ? "connected" : "not_installed",
+        status: configured.has("cursor") ? "connected" : "installed",
       },
     ]);
     const connect = vi.fn().mockImplementation(async (id: string) => {
@@ -683,7 +857,8 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     const { container, unmount } = render(<DesktopApp bridge={bridge} />);
     await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
-    fireEvent.change(screen.getByLabelText(/Workspace address/i), {
+    fireEvent.click(screen.getByText("Sign in"));
+    fireEvent.change(screen.getByLabelText(/Workspace name or website/i), {
       target: { value: "acme" },
     });
     fireEvent.click(
@@ -698,42 +873,35 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     // Claude Desktop connects but needs a restart to load the tools.
     fireEvent.click(
-      screen.getAllByRole("button", { name: "Connect" })[0] as HTMLElement,
+      screen.getAllByRole("switch", { checked: false })[0] as HTMLElement,
     );
     await waitFor(() =>
-      expect(screen.getByText("Settings added")).toBeInTheDocument(),
+      expect(screen.getByText("Reopen Claude")).toBeInTheDocument(),
     );
     expect(connect).toHaveBeenCalledWith("claude-desktop");
-    expect(container.querySelector(".oa-ob-note.tip")).toHaveTextContent(
-      "Quit and reopen Claude Desktop to finish setup.",
-    );
+    expect(screen.getByText(/Claude Desktop is open/)).toBeVisible();
+    expect(screen.getByText("2 AI apps detected")).toBeVisible();
 
-    // Cursor's config cannot be written.
-    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
-    await waitFor(() => expect(screen.getByText("Failed")).toBeInTheDocument());
-    expect(container.querySelector(".oa-ob-note.err")).toHaveTextContent(
+    fireEvent.click(screen.getByRole("switch", { name: "Toggle Cursor" }));
+    await screen.findByRole("alert");
+    expect(container.querySelector("[role=alert]")).toHaveTextContent(
       "Could not write ~/.cursor/mcp.json (read-only).",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Copy config" }));
-    expect(copyConnector).toHaveBeenCalledWith("cursor");
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(copyConnector).not.toHaveBeenCalled();
 
     // First Restart click: the app would not quit, so the row asks the person.
-    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reopen Claude" }));
     await waitFor(() =>
-      expect(container.querySelector(".oa-ob-note.tip")).toHaveTextContent(
-        "Couldn't restart automatically. Quit and reopen Claude Desktop to finish connecting.",
+      expect(container.querySelector(".oa-row-bar.ok")).toHaveTextContent(
+        "Quit and reopen Claude Desktop to finish connecting.",
       ),
     );
     expect(restartApp).toHaveBeenCalledWith("claude-desktop");
 
-    // A restart is not a verified MCP call.
-    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
-    await waitFor(() =>
-      expect(screen.queryByText(/Couldn't restart/)).toBeNull(),
-    );
-    expect(restartApp).toHaveBeenCalledTimes(2);
-    expect(screen.getByText("Settings added")).toBeVisible();
-    expect(screen.queryByText("✓ Connected")).toBeNull();
+    // A manual restart still needs a verified receipt.
+    fireEvent.click(screen.getByRole("button", { name: "Re-check" }));
+    expect(screen.queryByText("Connected")).toBeNull();
     unmount();
   });
 
@@ -896,12 +1064,12 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByLabelText(/Workspace address/i)).toHaveValue(
+      expect(screen.getByLabelText(/Workspace name or website/i)).toHaveValue(
         "artifacts.example.com",
       );
     });
     expect(
-      screen.getByText("https://artifacts.example.com"),
+      screen.getByText("You’ll sign in at artifacts.example.com."),
     ).toBeInTheDocument();
 
     fireEvent.click(
@@ -933,11 +1101,12 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByLabelText(/Workspace address/i)).toHaveValue("acme");
+      expect(screen.getByLabelText(/Workspace name or website/i)).toHaveValue(
+        "acme",
+      );
     });
     expect(
-      screen.getByText("https://acme.open-artifacts.app"),
+      screen.getByText("You’ll sign in at acme.open-artifacts.app."),
     ).toBeInTheDocument();
-    expect(screen.getByText("Hosted workspace")).toBeInTheDocument();
   });
 });

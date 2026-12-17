@@ -12,6 +12,7 @@ import {
   type ErrorCode,
   type InlineEditLocator,
   type InlineEditRemoteFocusEntry,
+  isNavigationKey,
   LIMITS,
   METHOD_CAPABILITY,
   type OnboardingProgress,
@@ -151,8 +152,10 @@ export interface BridgeOptions {
   onSlideState?: (state: SlideState) => void;
   /** Escape from the active slide iframe; the shell decides whether it is presenting. */
   onSlideEscape?: () => void;
+  shortcutsEnabled?: boolean;
   /** #4513: Cmd/Ctrl+K pressed inside the frame and not handled by the page. */
   onPaletteOpen?: () => void;
+  onNavigationChord?: (key: string) => void;
   /** The document scrolled (runtime `scroll`, throttled). */
   onScroll?: (pos: ScrollPos) => void;
   /** Text selected or a field focused in the frame, or no longer. */
@@ -292,6 +295,14 @@ export function createBridge(opts: BridgeOptions) {
   let slidesActive = false;
   /** The frame's `hello` protocol, 0 until it says hello (#1698). */
   let frameProtocol = 0;
+  let shortcutsEnabled = opts.shortcutsEnabled ?? false;
+  const syncShortcuts = () => {
+    if (disposed || !frameProtocol) return;
+    iframe.contentWindow?.postMessage(
+      { oa: 1, type: "shortcuts.set", protocol: 1, enabled: shortcutsEnabled },
+      "*",
+    );
+  };
   let thumbPending = false;
   let lostFired = false;
   let inFlight = 0;
@@ -819,6 +830,7 @@ export function createBridge(opts: BridgeOptions) {
       return;
     }
     if (
+      shortcutsEnabled &&
       e.data?.oa === 1 &&
       e.data.type === "palette.open" &&
       e.data.protocol === 1 &&
@@ -826,6 +838,18 @@ export function createBridge(opts: BridgeOptions) {
       Object.keys(e.data).length === 4
     ) {
       opts.onPaletteOpen?.();
+      return;
+    }
+    if (
+      shortcutsEnabled &&
+      e.data?.oa === 1 &&
+      e.data.type === "shortcuts.navigate" &&
+      e.data.protocol === 1 &&
+      e.data.nonce === current.nonce &&
+      Object.keys(e.data).length === 5 &&
+      isNavigationKey(e.data.key)
+    ) {
+      opts.onNavigationChord?.(e.data.key);
       return;
     }
     const slideState = parseSlideState(e.data, current.nonce);
@@ -860,6 +884,7 @@ export function createBridge(opts: BridgeOptions) {
             type: "shell.protocol",
             protocol: opts.liveAsks ? PROTOCOL_VERSION : PROTOCOL_BLOCK_ANCHORS,
           });
+        if (shortcutsEnabled) syncShortcuts();
         onHello?.();
         break;
       case "call":
@@ -996,6 +1021,11 @@ export function createBridge(opts: BridgeOptions) {
 
   return {
     dispose,
+    setShortcuts(enabled: boolean) {
+      if (enabled === shortcutsEnabled) return;
+      shortcutsEnabled = enabled;
+      syncShortcuts();
+    },
     slide(command: SlideCommand, target?: SlideTarget) {
       if (disposed || !isSlides()) return;
       if (postSlideFrameCommand(iframe, command, target)) slidesActive = true;

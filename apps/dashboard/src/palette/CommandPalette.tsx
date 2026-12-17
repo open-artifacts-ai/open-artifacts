@@ -57,7 +57,7 @@ import {
 } from "./store";
 import "./commandPalette.css";
 import { canUseBus } from "../bus/access";
-import { useShortcutsEnabled } from "../layout/shortcuts";
+import { usePaletteEnabled } from "../layout/shortcuts";
 
 /** Typing waits this long before GET /api/v1/search (#4513). */
 export const PALETTE_DEBOUNCE_MS = 150;
@@ -66,7 +66,7 @@ const SearchPage = PageSchema(SearchHitSchema);
 
 /** The flag gate: off, nothing below mounts, so no listener exists. */
 export function PaletteHost() {
-  const on = useFlag("app.command_palette");
+  const on = usePaletteEnabled();
   return on ? <PaletteGate /> : null;
 }
 
@@ -249,7 +249,6 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const foldersEnabled = useFlag("folders.enabled");
   const slidesEnabled = useFlag("slides.enabled");
   const memoryEnabled = useFlag("memory.enabled");
-  const shortcutsEnabled = useShortcutsEnabled();
   const searchEnabled = useFlag("inbox.search_v2");
   const decisionsEnabled = useFlag("asks.phase2") && searchEnabled;
   const designEnabled = useOptionalFlag("design.enabled");
@@ -393,7 +392,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
       loading,
       folders: folders.map(folderItem),
       desktop: desktopRows,
-      nav: navItems(access, me.inbox?.needsYou, shortcutsEnabled),
+      nav: navItems(access, me.inbox?.needsYou),
       quick: quickActionItems(access, {
         newDoc: () => create.newDoc(),
         newSlides: create.newSlides,

@@ -9,6 +9,7 @@ import UIKit
 struct ReaderView: View {
   @State var model: ReaderModel
   let backTitle: String
+  @State private var nativeComments: Bool?
   @State private var sheetOpen: Bool
   @State private var voiceOpen: Bool
   /// Voice was opened from the sheet's mic: closing it goes back to the sheet.
@@ -27,6 +28,34 @@ struct ReaderView: View {
   }
 
   var body: some View {
+    Group {
+      if nativeComments == true {
+        NativeReader(model: model, backTitle: backTitle, openSheet: sheetOpen,
+                     openVoice: voiceOpen, replyThreadId: replyThreadId)
+      } else if nativeComments == false {
+        legacyReader
+      } else {
+        ProgressView()
+      }
+    }
+    .onChange(of: env.workspace?.features.readerActions) { _, enabled in
+      guard enabled == false, model.actions != nil, let workspace = env.workspace, !workspace.revoked else { return }
+      model.detach()
+      nativeComments = workspace.me.flags?["mobile.native_comments"] == true
+    }
+    .id(model.actions != nil)
+    .task {
+      guard nativeComments == nil else { return }
+      if let workspace = env.workspace, workspace.features.readerActions {
+        model.attach(workspace)
+        nativeComments = true
+      } else {
+        nativeComments = await model.discussion?.nativeCommentsEnabled() ?? false
+      }
+    }
+  }
+
+  private var legacyReader: some View {
     VStack(spacing: 0) {
       nav
       // The DoR's body: the page, the dock, and the sheets with their scrim.
@@ -136,6 +165,22 @@ struct ReaderView: View {
   }
 }
 
+struct ReaderBubble: View {
+  let size: CGFloat
+
+  // Studio v4 MessageCircle, in the mock’s 24-point viewBox.
+  private static let outline = Path(svg:
+    "M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092a10 10 0 1 0-4.777-4.719"
+  )
+
+  var body: some View {
+    Self.outline.applying(CGAffineTransform(scaleX: size / 24, y: size / 24))
+      .stroke(style: StrokeStyle(lineWidth: 1.85 * size / 24, lineCap: .round, lineJoin: .round))
+      .frame(width: size, height: size)
+      .accessibilityHidden(true)
+  }
+}
+
 /// `.reader-dock`: Comments (N), the amber ask pill (hidden at zero), the mic.
 struct ReaderDock: View {
   let commentsLabel: String
@@ -143,12 +188,14 @@ struct ReaderDock: View {
   let onComments: () -> Void
   let onAsks: () -> Void
   let onMic: () -> Void
+  var nativeComments = false
 
   var body: some View {
     HStack(spacing: 8) {
       Button(action: onComments) {
         HStack(spacing: 8) {
-          OAIcon(.chat, size: 14)
+          if nativeComments { ReaderBubble(size: 16) }
+          else { OAIcon(.chat, size: 14) }
           Text(commentsLabel)
         }
       }
@@ -208,7 +255,9 @@ struct CommentsSheet: View {
   }
 
   @ViewBuilder private var commentsTab: some View {
-    if case .failed(let message) = model.commentsState {
+    if let message = model.actionError {
+      Text(message).oaText(13).foregroundStyle(OA.danger).frame(maxWidth: .infinity, alignment: .leading)
+    } else if case .failed(let message) = model.commentsState {
       Text(message).oaText(13).foregroundStyle(OA.danger).frame(maxWidth: .infinity, alignment: .leading)
     }
     ForEach(model.openAsks) { card in

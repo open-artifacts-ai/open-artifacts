@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
 import type { DesktopOs, DesktopTheme } from "../types.ts";
 import { OaMark } from "./Icons.tsx";
+import { WindowControls, type WindowControlsProps } from "./WindowControls.tsx";
 
-export interface SoloShellProps {
+export interface SoloShellProps extends WindowControlsProps {
   os: DesktopOs;
   theme: DesktopTheme;
   /** Accessible name of the screen. */
@@ -11,7 +12,7 @@ export interface SoloShellProps {
   className?: string;
   /** 540px card instead of 440px. */
   wide?: boolean;
-  /** 740px card: the two-column onboarding. */
+  /** 740px card for onboarding. */
   full?: boolean;
   /** Extra class on the card, for a screen's own card width. */
   cardClassName?: string;
@@ -20,12 +21,10 @@ export interface SoloShellProps {
    * place of the seamless bar (the full-window recovery cards, DoR v11 #7).
    */
   barTitle?: string;
+  titlebarAccessory?: ReactNode;
   panel?: boolean;
   onBack?: () => void;
   children: ReactNode;
-  onWindowMinimize?: () => void;
-  onWindowMaximize?: () => void;
-  onWindowClose?: () => void;
 }
 
 /**
@@ -47,6 +46,7 @@ export function SoloShell({
   full = false,
   cardClassName,
   barTitle,
+  titlebarAccessory,
   panel,
   onBack,
   children,
@@ -94,32 +94,12 @@ export function SoloShell({
             )
           )}
         </div>
-        <div className="oa-win-ctl">
-          <button
-            type="button"
-            aria-label="Minimize window"
-            disabled={!onWindowMinimize}
-            onClick={onWindowMinimize}
-          >
-            &#8722;
-          </button>
-          <button
-            type="button"
-            aria-label="Maximize window"
-            disabled={!onWindowMaximize}
-            onClick={onWindowMaximize}
-          >
-            &#9633;
-          </button>
-          <button
-            type="button"
-            aria-label="Close window"
-            disabled={!onWindowClose}
-            onClick={onWindowClose}
-          >
-            &#10005;
-          </button>
-        </div>
+        {titlebarAccessory}
+        <WindowControls
+          onWindowMinimize={onWindowMinimize}
+          onWindowMaximize={onWindowMaximize}
+          onWindowClose={onWindowClose}
+        />
       </header>
       {panel ? (
         children

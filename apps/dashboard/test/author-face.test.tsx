@@ -34,6 +34,12 @@ const face = (a: CommentAuthor) =>
   ).container;
 
 describe("#1822 author face", () => {
+  it("#3742 uses the first handle letter and shows the handle only once", () => {
+    const c = face({ ...base, kind: "user", name: "@samwu", handle: "samwu" });
+    const avatar = c.querySelector("[data-avatar]");
+    expect(avatar).toHaveTextContent("S");
+    expect(avatar).toHaveAttribute("title", "@samwu");
+  });
   it("a linked agent is the animal in a square tile, colored from the palette, with product and for-line", () => {
     const c = face(linked);
     const f = c.querySelector<HTMLElement>('[data-avatar="agent"]');

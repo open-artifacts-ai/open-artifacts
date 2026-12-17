@@ -37,6 +37,7 @@ import {
 import { installClaudeWaitingHooks } from "../steps/claude-hooks.ts";
 import { installClaudePlugins } from "../steps/claude-plugins.ts";
 import { readCodexVersion } from "../steps/codex.ts";
+import { codexMcpProblems } from "../steps/codex-check.ts";
 import { habitsOptedOut, removeHabitsBlocks } from "../steps/habits.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
 import { noteMade, pruneMade } from "../steps/leftovers.ts";
@@ -50,8 +51,9 @@ import { installShim } from "../steps/path-shim.ts";
 import { isDefaultHome } from "../steps/service.ts";
 import { fetchSkillText, installSkill } from "../steps/skill.ts";
 import { checkSteps, runSteps, type Step } from "../steps/step.ts";
+import { parseAddress } from "./add.ts";
 import { type HabitsMode, habitsCommand, removeOldHabits } from "./habits.ts";
-import { LoginFailed, login } from "./login.ts";
+import { DifferentMain, LoginFailed, login } from "./login.ts";
 import { provisionSshHosts, type SshExec } from "./ssh-install.ts";
 
 /** Transcript state 6: four attempts, waiting 2, 4 and 8 s between them. */
@@ -128,6 +130,7 @@ export async function loginStep(
     const result = await login({
       hub,
       home: ctx.home,
+      mainOnly: !opts.force,
       label: opts.label,
       exec: ctx.exec,
       noOpen: opts.noOpen,
@@ -166,7 +169,7 @@ export async function loginStep(
       ctx,
       c.approved(result.label),
       c.tokenSaved(
-        tilde(ctx, join(ctx.home, "machine.json")),
+        tilde(ctx, result.instanceFile ?? join(ctx.home, "machine.json")),
         result.machineToken,
       ),
       c.connected(originOf(result.hub)),
@@ -175,7 +178,10 @@ export async function loginStep(
     return true;
   } catch (e) {
     live.clear();
-    if (e instanceof LoginFailed) {
+    if (e instanceof DifferentMain) {
+      const parsed = parseAddress(hub);
+      sayErr(ctx, c.loginMismatch("hub" in parsed ? parsed.hub : undefined));
+    } else if (e instanceof LoginFailed) {
       // On Windows (where path-shim.ts skips creating an `oa-bus` PATH shim),
       // never tell a first-run user to run bare `oa-bus`: point to the
       // verified install command from `/llms.txt` instead (#4260).
@@ -242,6 +248,9 @@ async function harnessesStep(
   if (out.openclawRestart) say(ctx, c.openclawRestart());
   if (out.openclawNix) say(ctx, c.openclawNix());
   for (const n of unshownNotes(out.notes)) say(ctx, [n]);
+  if (out.installed.includes("codex"))
+    for (const { head, fixes } of await codexMcpProblems(ctx))
+      say(ctx, c.check("warn", head, fixes));
   for (const s of out.skipped)
     say(ctx, await skippedLines(ctx, s.harness, s.reason));
   if (out.installed.includes("opencode")) {
@@ -749,6 +758,7 @@ async function installRun(
   const steps = installSteps(opts, ctx.busCmd, second);
   if (opts.check) {
     const results = await checkSteps(steps, ctx);
+    let ok = results.every((r) => r.state === "done");
     for (const { step, state } of results) {
       // The harnesses line names each harness found here and how it is wired.
       const states = step.name === "harnesses" ? await harnessStates(ctx) : {};
@@ -757,8 +767,14 @@ async function installRun(
       );
       if (state === "done") say(ctx, c.checkOk(step.label, details));
       else sayErr(ctx, c.checkFailed(step.failed, step.action, details));
+      if (states.codex === "configured") {
+        for (const { head, fixes } of await codexMcpProblems(ctx)) {
+          sayErr(ctx, c.check("fail", head, fixes));
+          ok = false;
+        }
+      }
     }
-    return results.every((r) => r.state === "done") ? 0 : 1;
+    return ok ? 0 : 1;
   }
   // #3043: habits now come with the bus; remove any old managed blocks left by
   // earlier installs before runSteps restarts the daemon (which also removes

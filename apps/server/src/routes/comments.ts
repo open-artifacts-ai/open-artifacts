@@ -10,6 +10,8 @@ import {
   isId,
   LIVE_ASK_SEEN_MAX,
   MentionCandidatesBodySchema,
+  MOBILE_NATIVE_ACTIONS_FLAG,
+  MOBILE_NATIVE_COMMENTS_FLAG,
   NewThreadBodySchema,
   OWN_WORDS_MAX,
   PassAskBodySchema,
@@ -40,7 +42,7 @@ import {
   isGuestRole,
   type PolicyAction,
 } from "../auth/policy.js";
-import { runtimeFlags } from "../flags/index.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { JSON_BODY_MAX, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
@@ -53,6 +55,7 @@ import {
   listAskCandidates,
   markArtifactInboxUpdatesRead,
   readableAskHomes,
+  readMobileReceipt,
 } from "../page-reads/index.js";
 import { readAnonId, resolveAnonId } from "../runtime/anon-id.js";
 import { ipKey } from "../runtime/routes.js";
@@ -90,8 +93,10 @@ import {
 } from "../services/comments.js";
 import { mentionCandidates } from "../services/mention-candidates.js";
 import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
+import type { PassGroup } from "../services/pass-roster.js";
 import { putShare } from "../services/shares.js";
 import { getUser } from "../services/users.js";
+import { sha256Hex } from "../util/crypto.js";
 import { utf8Decoder } from "../util/text.js";
 import type { AppType } from "./index.js";
 
@@ -118,6 +123,31 @@ const THREAD_AGENT = `${THREAD}/agents/:key`;
 
 /** A body is at most 2,000 characters; the anchor adds under 3 KB. */
 const MAX_BODY = JSON_BODY_MAX;
+
+// A mobile write can outlive its HTTP response. Scope the receipt to this
+// member on this page, and bind it to the operation, target and payload.
+// The marker never substitutes for normal comment or decision authorization.
+async function mobileKey(c: Context<AppEnv>) {
+  const id = c.req.header("X-OA-Mobile-Request");
+  if (id === undefined) return;
+  if (!c.var.user || !interactiveSession(c))
+    throw new ApiError("not_found", "Not found");
+  const flags = await runtimeFlags(c.env, c.var.user, execCtx(c));
+  if (!flags[MOBILE_NATIVE_ACTIONS_FLAG] || !flags[MOBILE_NATIVE_COMMENTS_FLAG])
+    throw new ApiError("not_found", "Not found");
+  if (!z.uuid().safeParse(id).success)
+    throw new ApiError("bad_request", "Invalid request ID");
+  return `mobile:${c.var.user.id}:${id.toLowerCase()}`;
+}
+
+async function mobileRequest(c: Context<AppEnv>, payload: unknown) {
+  const key = await mobileKey(c);
+  if (!key) return;
+  return {
+    key,
+    digest: await sha256Hex(JSON.stringify([c.req.path, payload])),
+  };
+}
 
 // Only a successful action by the person reading this thread clears their
 // notices. A failed receipt must never make the caller retry a posted reply.
@@ -483,6 +513,21 @@ export function mountComments(app: AppType): void {
       artifact: art,
       proof,
     } = await open(c, "comments.read");
+    const key = await mobileKey(c);
+    const target = c.req.query("mobileThread");
+    if (target !== undefined) {
+      if (!key) throw new ApiError("not_found", "Not found");
+      if (!isId(target)) throw new ApiError("bad_request", "Invalid thread ID");
+    }
+    // Reconcile an interrupted POST even if the thread has since closed,
+    // moved out of the list, or been deleted. Never return another user's ID.
+    if (key) {
+      const received = await readMobileReceipt(c.env, proof, key);
+      c.header("X-OA-Mobile-Received", received ? "1" : "0");
+      c.header("Cache-Control", "private, no-store");
+      if (received && target)
+        return c.json({ threads: [], open: 0, truncated: false });
+    }
     const q = StatusQuery.safeParse({
       status: c.req.query("status") ?? undefined,
       answeredSince: c.req.query("answeredSince") ?? undefined,
@@ -508,8 +553,21 @@ export function mountComments(app: AppType): void {
     if (viewer.guest && viewer.userId)
       viewer.readOnly = !proof.commenterPath || capOfCaller(cw) !== "guest";
     const v = { ...viewer, owner: level === "owner" };
-    if (answeredSince === undefined && mentionedSince === undefined)
-      return c.json(await listComments(c.env, proof, q.data.status, v));
+    // A reply or decision can outlive the 500-thread page window. Verify
+    // its actual thread, with the same access checks as a full read.
+    if (target) return c.json(await listThread(c.env, id, v, target));
+    if (answeredSince === undefined && mentionedSince === undefined) {
+      const list = await listComments(c.env, proof, q.data.status, v);
+      // Signed-out readers never get /me. Keep the same rollout and read ACL.
+      if (
+        !c.var.user &&
+        (await runtimeFlags(c.env, flagUserOf(cw), execCtx(c)))[
+          "comments.permalinks"
+        ]
+      )
+        return c.json({ ...list, permalinks: true });
+      return c.json(list);
+    }
     return c.json(
       await listComments(c.env, proof, q.data.status, v, {
         ...(answeredSince !== undefined ? { answeredSince } : {}),
@@ -558,7 +616,7 @@ export function mountComments(app: AppType): void {
     const cached =
       !cacheable || bypassCache
         ? null
-        : getCachedAskSlotsEntries(id, c.var.user.id);
+        : getCachedAskSlotsEntries(id, c.var.user.id, Date.now(), c.env);
     if (cached !== null) {
       // #4201: re-verify live comments.read access on the displayed page AND
       // every home traversed (initial, intermediate replacements, and final home).
@@ -577,7 +635,8 @@ export function mountComments(app: AppType): void {
     if (view === "list") return liveAskList(c, id, who, c.var.user.id);
     const slots = await slotsOfPage(c.env, id);
     if (!slots.length) {
-      if (cacheable) setCachedAskSlots(id, c.var.user.id, []);
+      if (cacheable)
+        setCachedAskSlots(id, c.var.user.id, [], Date.now(), undefined, c.env);
       return c.json([]);
     }
     const placerNames = await userDisplayNames(
@@ -726,7 +785,14 @@ export function mountComments(app: AppType): void {
       return c.json(filtered);
     }
     if (cacheable)
-      setCachedAskSlots(id, c.var.user.id, filtered, Date.now(), homesByKey);
+      setCachedAskSlots(
+        id,
+        c.var.user.id,
+        filtered,
+        Date.now(),
+        homesByKey,
+        c.env,
+      );
     return c.json(filtered);
   });
 
@@ -775,6 +841,9 @@ export function mountComments(app: AppType): void {
     peopleByPerson(c, raw.data);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
+    const mobile = await mobileRequest(c, raw.data);
+    if (mobile && (raw.data.pictures?.length || raw.data.sharePeople))
+      throw new ApiError("bad_request", "Only text comments can be retried.");
     const shared = await shareMentionedPeople(
       c,
       id,
@@ -796,6 +865,7 @@ export function mountComments(app: AppType): void {
       {
         moderator,
         canShare,
+        mobile,
         allowUnsharedPeople: interactiveSession(c),
         after: {
           version: artifact.currentVersion,
@@ -826,6 +896,9 @@ export function mountComments(app: AppType): void {
     peopleByPerson(c, raw.data);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
+    const mobile = await mobileRequest(c, raw.data);
+    if (mobile && (raw.data.pictures?.length || raw.data.sharePeople))
+      throw new ApiError("bad_request", "Only text comments can be retried.");
     const shared = await shareMentionedPeople(
       c,
       id,
@@ -839,6 +912,7 @@ export function mountComments(app: AppType): void {
         : who;
     const { mentions, people, requestCommentId } = raw.data;
     const seenThrough = new Date().toISOString();
+    let written = false;
     const out = await addReply(
       c.env,
       id,
@@ -855,6 +929,10 @@ export function mountComments(app: AppType): void {
       {
         moderator,
         canShare,
+        mobile,
+        written: () => {
+          written = true;
+        },
         allowUnsharedPeople: interactiveSession(c),
         after: {
           version: artifact.currentVersion,
@@ -863,7 +941,8 @@ export function mountComments(app: AppType): void {
         },
       },
     );
-    await readAfterAction(c, id, threadId, seenThrough);
+    // A replay must not mark later replies as seen.
+    if (written) await readAfterAction(c, id, threadId, seenThrough);
     return withAnon(issued, c.json(out, 201));
   });
 
@@ -1099,6 +1178,7 @@ export function mountComments(app: AppType): void {
       short: viewer.short ?? "",
       rate: guestRate(c),
     };
+    const mobile = await mobileRequest(c, raw.data);
     const effect = await prepareAskEffect(
       c.env,
       id,
@@ -1113,6 +1193,8 @@ export function mountComments(app: AppType): void {
       canDecide: meetsLevel(level, "editor"),
       guest: capsReads(capOfCaller(cw)),
     };
+    if (mobile && (effect || typeof pick !== "string" || raw.data.assertion))
+      throw new ApiError("conflict", "Open the page to answer this ask.");
     // The marker only tightens the existing interactive answer path.
     const notificationApproval = c.req.header("X-OA-Push-Action") === "approve";
     if (
@@ -1141,6 +1223,7 @@ export function mountComments(app: AppType): void {
         interactive: interactiveSession(c),
         assertion: raw.data.assertion,
         notificationApproval,
+        mobile,
       },
       // #2381: a decider must edit the page; a guest-role member's pick is marked.
       caps,
@@ -1303,7 +1386,7 @@ export function mountComments(app: AppType): void {
     if (!raw.success) return bad(raw.error.issues);
     const pass = raw.data.passFor;
     let passWithin: string[] | undefined;
-    let onAsk: string[] | undefined;
+    let onAsk: PassGroup | undefined;
     if (pass) {
       if (
         !viewer.interactive ||
@@ -1325,8 +1408,8 @@ export function mountComments(app: AppType): void {
       )?.ask;
       if (!ask?.canPass && !ask?.canReask) return c.json({ items: [] });
       if (pass.rows) {
-        if (!ask.canPass) return c.json({ items: [] });
-        onAsk = ask.passWithin ?? result.passMembers ?? [];
+        if (!ask.canPass || !result.passMembers) return c.json({ items: [] });
+        onAsk = result.passMembers;
       }
       passWithin = ask.passWithin;
     }
@@ -1342,17 +1425,7 @@ export function mountComments(app: AppType): void {
         pass
           ? {
               within: passWithin,
-              onAsk,
-              ownerId: artifact.ownerId,
-              sharedSpace:
-                !proof.personal && artifact.spaceId
-                  ? {
-                      spaceId: artifact.spaceId,
-                      allMembersEdit:
-                        proof.allMembersRole === "editor" ||
-                        proof.allMembersRole === "manager",
-                    }
-                  : undefined,
+              onAsk: onAsk && { ...onAsk, access: proof },
             }
           : undefined,
         raw.data.decidersOnly,

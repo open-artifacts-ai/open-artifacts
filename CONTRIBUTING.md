@@ -53,6 +53,11 @@ release still names it. A rename is a removal of the old name, so add the new
 column, move readers and writers to it, and drop the old one a release later.
 A table rebuild that keeps every column removes nothing and passes.
 
+When a column disappears, the check uses Python 3's standard-library
+`sqlite3` module to inspect the columns SQLite reads on the release schema.
+This catches correlated queries that still prepare after the drop but
+silently read a different column. Application queries are never executed.
+
 When rebuilding `artifacts`, dropping the old table cascades through
 `user_words` to `user_words_search`, and also removes
 `user_words_copy_origins`. In the same migration transaction, before the

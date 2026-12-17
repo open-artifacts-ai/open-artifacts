@@ -22,6 +22,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -33,7 +34,7 @@ import {
   useWithdrawAsk,
 } from "../../api/comments";
 import { fk } from "../../api/folders";
-import { useFlag } from "../../api/useFlag";
+import { useFlag, useMePassiveQuery } from "../../api/useFlag";
 import { AppMark, appName } from "../../bus/AgentApp";
 import {
   type AlwaysOnProposalChoice,
@@ -55,7 +56,8 @@ import {
   PresenceDot,
 } from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
-import { Markdown, MarkdownInline } from "./Markdown";
+import { scrollerOf } from "./keepScroll";
+import { Markdown, MarkdownInline, renderMarkdown } from "./Markdown";
 import { type Block, type Inline, parseMarkdown } from "./mdparse";
 import {
   OWN_ID,
@@ -68,7 +70,19 @@ import {
 } from "./ownWords";
 import { PassAsk, PassFace } from "./PassAsk";
 import { PersonCard } from "./PersonCard";
-import { isPersonKey, isRoleKey } from "./people";
+import {
+  escapeMention,
+  isPersonKey,
+  isRoleKey,
+  MENTION_END,
+  type MentionEntry,
+  type MentionPart,
+  mentionParts,
+  mentionsWithPeople,
+  type PostedMention,
+  plainMentionText,
+} from "./people";
+import { type CommentLink, CommentTime } from "./permalinks";
 import { OptionPicture } from "./pictures/view";
 import { onViewport } from "./viewport";
 
@@ -283,9 +297,11 @@ export function nextAskFor(
 
 type DState = MentionDelivery;
 type RequestFact = NonNullable<CommentT["requestFacts"]>[number];
-/** What a mark shows: a queued notice is "busy" when the live session is mid-turn, or "sending" until the comment is HELD_AFTER_MS old. */
-type Shown = DState | "sending" | "busy";
-const isWait = (d: Shown) => d === "queued" || d === "gone" || d === "busy";
+/** "queued" is the existing offline receipt. A live idle session is "pending". */
+type Shown = DState | "sending" | "busy" | "pending";
+const isWait = (d: Shown) =>
+  d === "queued" || d === "gone" || d === "busy" || d === "pending";
+const pendingText = (name: string) => `Delivery to ${name} pending.`;
 
 const factMap = (facts?: readonly RequestFact[]) =>
   new Map((facts ?? []).map((f) => [f.key, f]));
@@ -386,39 +402,51 @@ export const busyText = (
     : `Will reach ${name} when it finishes its current step`;
 };
 
-/** Maps each state to what to show now; re-renders once when the oldest pending one turns held. */
-function useShown(
+type DeliveryMark = Pick<CommentMention, "delivery" | "busy" | "busyUntil"> & {
+  fact?: RequestFact;
+};
+
+/** #4138: a queued receipt can outlive the work it was waiting on. Wake at
+ * the next transition even if no delivery event arrives in this open tab. */
+function useDeliveryState(
   createdAt: string | undefined,
-  items: readonly { delivery: DState; busy?: boolean; fact?: RequestFact }[],
+  items: readonly DeliveryMark[],
 ) {
   const [, tick] = useState(0);
+  const now = Date.now();
   const born = createdAt ? Date.parse(createdAt) : Number.NaN;
-  // The end of "sending", fixed on first sight and clamped: a client clock running
-  // behind cannot stretch it past HELD_AFTER_MS from now.
+  // A slow client clock cannot stretch "sending" past HELD_AFTER_MS.
   const until = useRef<number | null>(null);
   if (until.current === null)
     until.current = Number.isNaN(born)
       ? 0
-      : Date.now() + Math.min(HELD_AFTER_MS, born + HELD_AFTER_MS - Date.now());
+      : Math.min(now, born) + HELD_AFTER_MS;
   const end = until.current;
-  const sending = Date.now() < end;
-  const pending =
-    sending && items.some((x) => x.delivery === "queued" && !x.busy && !x.fact);
+  const shown = (m: DeliveryMark): Shown => {
+    if (m.fact) return "queued";
+    if (m.delivery !== "queued") return m.delivery ?? "delivered";
+    // A long turn can have a recent refresh. Never infer freshness from
+    // busySince or trust an old cached busy flag without an expiry.
+    if (m.busy && m.busyUntil && Date.parse(m.busyUntil) > now) return "busy";
+    if (now < end) return "sending";
+    return m.busy === undefined ? "queued" : "pending";
+  };
+  let next = Infinity;
+  for (const m of items) {
+    const state = shown(m);
+    if (state === "busy" && m.busyUntil)
+      next = Math.min(next, Date.parse(m.busyUntil));
+    if (state === "sending") next = Math.min(next, end);
+  }
   useEffect(() => {
-    if (!pending) return;
-    const t = setTimeout(() => tick((n) => n + 1), end - Date.now() + 5);
+    if (!Number.isFinite(next)) return;
+    const t = setTimeout(
+      () => tick((n) => n + 1),
+      Math.max(0, next - Date.now()),
+    );
     return () => clearTimeout(t);
-  }, [pending, end]);
-  return (d: DState, busy?: boolean, fact?: RequestFact): Shown =>
-    fact
-      ? "queued"
-      : d === "queued"
-        ? busy
-          ? "busy"
-          : sending
-            ? "sending"
-            : "queued"
-        : d;
+  }, [next]);
+  return shown;
 }
 
 /** #2229/#3425: the details a mark opens. A busy live session says when it will reach it; a mention's gone is its own word. */
@@ -427,24 +455,25 @@ export const markText = (
   d: Shown,
   mention = false,
   busySince?: string,
-) =>
-  d === "busy"
-    ? busyText(name, busySince)
-    : `${name}: ${
-        d === "sending"
-          ? "sending"
-          : d === "queued"
-            ? "held until it's back"
-            : d === "gone"
-              ? mention
-                ? "not on the bus"
-                : "expired, offline too long"
-              : d === "withdrawn"
-                ? "removed before delivery"
-                : d === "seen"
-                  ? "seen"
-                  : "delivered"
-      }`;
+) => {
+  if (d === "pending") return pendingText(name);
+  if (d === "busy") return busyText(name, busySince);
+  return `${name}: ${
+    d === "sending"
+      ? "sending"
+      : d === "queued"
+        ? "held until it's back"
+        : d === "gone"
+          ? mention
+            ? "not on the bus"
+            : "expired, offline too long"
+          : d === "withdrawn"
+            ? "removed before delivery"
+            : d === "seen"
+              ? "seen"
+              : "delivered"
+  }`;
+};
 
 /** Two ticks for delivered or seen, a clock for held or expired. */
 export function DeliveryIcon({ d }: { d: Shown }) {
@@ -496,6 +525,8 @@ function mentionCardLine(
       return "Sending";
     case "busy":
       return busyText(name, busySince);
+    case "pending":
+      return "Delivery pending.";
     case "queued":
       return "Away. Gets this when its machine reconnects, within an hour.";
     case "gone":
@@ -520,7 +551,7 @@ function MentionToken({
   fact,
 }: {
   text: string;
-  face: NonNullable<MentionedProps["mentions"]>[number];
+  face: PostedMention;
   guest: boolean;
   marks?: boolean;
   createdAt?: string;
@@ -529,12 +560,11 @@ function MentionToken({
   const person = face.person;
   const delivery = face.delivery;
   const hasDelivery = marks && !guest && delivery !== undefined;
-  const shown = useShown(
+  const mark = { ...face, fact };
+  const shown = useDeliveryState(
     hasDelivery ? createdAt : undefined,
-    hasDelivery
-      ? [{ delivery: delivery as DState, busy: face.busy, fact }]
-      : [],
-  )(delivery ?? "delivered", face.busy, fact);
+    hasDelivery ? [mark] : [],
+  )(mark);
   const dashed =
     person?.invited === true ||
     (hasDelivery && shown !== "delivered" && shown !== "seen");
@@ -579,7 +609,7 @@ function MentionToken({
           data-delivery={hasDelivery ? delivery : undefined}
           data-invited={person?.invited ? "true" : undefined}
           aria-expanded={open}
-          className={`inline-flex cursor-pointer items-center rounded-[4px] border-0 px-[3px] py-0 font-[inherit] font-semibold text-[length:inherit] ${
+          className={`inline-flex max-w-full cursor-pointer items-center rounded-[4px] border-0 px-[3px] py-0 font-[inherit] font-semibold text-[length:inherit] [overflow-wrap:anywhere] ${
             me
               ? "bg-[var(--oa-me-soft)] text-[var(--oa-me)]"
               : dashed
@@ -601,14 +631,14 @@ const problemLine = (
   d: Shown,
   notified: boolean,
   busySince?: string,
-) =>
-  d === "busy"
-    ? busyText(name, busySince)
-    : d === "queued"
-      ? `${name} is offline. Held until it's back.`
-      : notified
-        ? `${name} didn't get this: it was offline too long. @-mention it to try again.`
-        : `${name} isn't on the bus anymore. Mention another agent.`;
+) => {
+  if (d === "pending") return pendingText(name);
+  if (d === "busy") return busyText(name, busySince);
+  if (d === "queued") return `${name} is offline. Held until it's back.`;
+  return notified
+    ? `${name} didn't get this: it was offline too long. @-mention it to try again.`
+    : `${name} isn't on the bus anymore. Mention another agent.`;
+};
 
 type Problem = {
   id: string;
@@ -625,16 +655,15 @@ export function newProblems(comments: readonly CommentT[]) {
   for (const c of comments) {
     const facts = factMap(c.requestFacts);
     const list: Problem[] = [];
-    const addedKeys = new Set<string>();
     const add = (m: CommentMention, notified: boolean) => {
       const fact = facts.get(m.key);
       if (!fact && (!m.delivery || !isWait(m.delivery))) return;
-      const id = fact
-        ? `${m.key}:fact:${fact.status}`
-        : `${m.key}:${m.delivery}`;
+      // An offline mention and the reply notification describe the same queue.
+      const state =
+        fact?.status === "offline" ? "queued" : (fact?.status ?? m.delivery);
+      const id = `${m.key}:${state}`;
       if (seen.has(id)) return;
       seen.add(id);
-      addedKeys.add(m.key);
       list.push({
         id: `${notified ? "n" : "m"}-${m.key}`,
         m: { ...m, delivery: m.delivery ?? "queued" } as CommentNotified,
@@ -661,14 +690,11 @@ export function Delivery({
   problems?: readonly Problem[];
 }) {
   const all = problems ?? newProblems([c]).get(c.id) ?? [];
-  // A queued notice is only "held" once the comment is HELD_AFTER_MS old (unless live & busy or requestFact).
-  const shownOf = useShown(
+  const shownOf = useDeliveryState(
     c.createdAt,
-    all.map((p) => ({ delivery: p.m.delivery, busy: p.m.busy, fact: p.fact })),
+    all.map(({ m, fact }) => ({ ...m, fact })),
   );
-  const list = all.filter(
-    (p) => shownOf(p.m.delivery, p.m.busy, p.fact) !== "sending",
-  );
+  const list = all.filter(({ m, fact }) => fact || shownOf(m) !== "sending");
   if (!list.length) return null;
   return (
     <ul className={`m-0 list-none p-0 ${TXT} ${MUTED}`}>
@@ -684,12 +710,7 @@ export function Delivery({
           <PartyFace p={m} guest={guest} />
           {fact
             ? factProblemLine(m.name, fact, m.for)
-            : problemLine(
-                m.name,
-                shownOf(m.delivery, m.busy),
-                notified,
-                m.busySince,
-              )}
+            : problemLine(m.name, shownOf(m), notified, m.busySince)}
         </li>
       ))}
     </ul>
@@ -722,14 +743,11 @@ export function DeliveryFaces({
     ...mentions.map((m) => ({ ...m, mention: true, fact: facts.get(m.key) })),
     ...told.map((m) => ({ ...m, mention: false, fact: facts.get(m.key) })),
   ].filter((m) => !seen.has(m.key) && seen.add(m.key));
-  const shownOf = useShown(
-    createdAt,
-    merged.map((m) => ({ delivery: m.delivery, busy: m.busy, fact: m.fact })),
-  );
+  const shownOf = useDeliveryState(createdAt, merged);
   if (!merged.length) return null;
   const all = merged.map((m) => ({
     ...m,
-    shown: shownOf(m.delivery, m.busy, m.fact),
+    shown: shownOf(m),
   }));
   // A removed notice was never sent: it is listed in the details, not counted.
   const told2 = all.filter((m) => m.shown !== "withdrawn");
@@ -743,6 +761,11 @@ export function DeliveryFaces({
     m.fact
       ? factMarkText(m.name, m.fact, m.for, true)
       : markText(m.name, m.shown, m.mention, m.busySince);
+  const description = rows
+    .map(rowText)
+    .reduce((summary, line) =>
+      summary.endsWith(".") ? `${summary} ${line}` : `${summary}. ${line}`,
+    );
   const faces: Face[] = sorted.map((m) => ({
     key: m.key,
     round: false,
@@ -755,7 +778,7 @@ export function DeliveryFaces({
     <span className="relative inline-flex shrink-0" data-delivery-faces="">
       {/* #2247: the label is the name; each agent's state is the description. */}
       <span id={did} hidden>
-        {rows.map(rowText).join(". ")}
+        {description}
       </span>
       <button
         type="button"
@@ -826,7 +849,7 @@ export const askedWho = (to: { name: string }[], mine: boolean) => {
 };
 
 /** The comment and For you share the asker's identity, addressee and timestamp. */
-export function AskHeader({ c }: { c: CommentT }) {
+export function AskHeader({ c, link }: { c: CommentT; link?: CommentLink }) {
   const askCardsV2 = useFlag("comments.ask_cards_v2");
   const ask = c.ask;
   if (!ask) return null;
@@ -847,11 +870,12 @@ export function AskHeader({ c }: { c: CommentT }) {
           <b className="text-foreground">{c.author.name}</b>{" "}
           {askCardsV2 && ask.answer ? "asked" : "asks"}
           {who}
-          <span title={exactDate(c.createdAt)}>
-            {" "}
-            · {versionDate(c.createdAt)}
-            {c.editedAt !== null && " · edited"}
-          </span>
+          {" · "}
+          <CommentTime
+            at={c.createdAt}
+            edited={c.editedAt !== null}
+            link={link}
+          />
           {askWaitingSince(c) && (
             <>
               {" "}
@@ -872,23 +896,46 @@ const showLetters = (opts: { id: string; label: string }[]) =>
     (o) => o.id.trim().toLowerCase() === o.label.trim().toLowerCase(),
   );
 
-const inlineText = (nodes: Inline[]): string =>
-  nodes
-    .map((n) => ("s" in n ? n.s : "label" in n ? n.label : inlineText(n.c)))
-    .join("");
-
-const blockText = (blocks: Block[]): string =>
-  blocks
+// Preserve code and link labels as written. Only plain runs can be mentions.
+function blockText(
+  blocks: Block[],
+  text: (s: string) => string = (s) => s,
+): string {
+  const inlineText = (nodes: Inline[]): string =>
+    nodes
+      .map((n) =>
+        n.t === "text"
+          ? text(n.s)
+          : "s" in n
+            ? n.s
+            : "label" in n
+              ? n.label
+              : inlineText(n.c),
+      )
+      .join("");
+  return blocks
     .map((b) =>
       b.t === "pre"
         ? b.s
         : b.t === "list"
           ? b.items.map(inlineText).join(" ")
           : b.t === "q"
-            ? blockText(b.c)
+            ? blockText(b.c, text)
             : inlineText(b.c),
     )
     .join(" ");
+}
+
+function commentParts(parsed: Block[], mentions: MentionedProps["mentions"]) {
+  const runs: string[] = [];
+  if (mentions?.length) {
+    blockText(parsed, (s) => {
+      runs.push(s);
+      return s;
+    });
+  }
+  return mentionParts(runs, mentions ?? []);
+}
 
 const words = (s: string) =>
   s
@@ -901,8 +948,13 @@ function AskContext({ c, body }: { c: CommentT; body: ReactNode }) {
   const askCardsV2 = useFlag("comments.ask_cards_v2");
   const [expanded, setExpanded] = useState(false);
   const id = useId();
-  const preview = blockText(parseMarkdown(c.body));
-  const context = words(preview);
+  const parsed = parseMarkdown(c.body);
+  const context = words(blockText(parsed));
+  const parts = commentParts(parsed, mentionsWithPeople(c));
+  let run = 0;
+  const preview = blockText(parsed, (s) =>
+    plainMentionText(s, parts[run++] ?? []),
+  );
   const question = words(blockText(parseMarkdown(c.ask?.question ?? "")));
   // #3777 (behind comments.ask_cards_v2): hide only when the body repeats or is
   // contained within the question; a body that adds words beyond the question
@@ -1199,42 +1251,58 @@ function DecidedTag({ by }: { by: string }) {
   );
 }
 
-/** #4401: 2-step inline withdraw control for asks.tsx (Comments drawer). */
-function WithdrawAskControl({
+/** Resolution closes voting, but the asker can still retire the card (#4936). */
+export const canWithdrawAsk = (author: CommentAuthor, ask: AskT) =>
+  author.me &&
+  author.kind !== "guest" &&
+  !ask.answer &&
+  !ask.withdrawn &&
+  !ask.replacedBy &&
+  !ask.memoryProposal &&
+  !ask.shape;
+
+/** #4401: the thread and same-page slots share one inline confirmation. */
+export function WithdrawAskControl({
   artifactId,
   threadId,
   commentId,
+  label = "Withdraw ask",
 }: {
   artifactId: string;
   threadId: string;
   commentId: string;
+  label?: "Withdraw ask" | "Withdraw";
 }) {
   const [confirming, setConfirming] = useState(false);
   const withdraw = useWithdrawAsk(artifactId);
-  const errCtx = useCommentErrorCtx();
 
   if (withdraw.isPending) {
     return (
-      <span className="text-[12px] text-muted-foreground">Withdrawing…</span>
-    );
-  }
-  if (withdraw.isError) {
-    return (
-      <span role="alert" className="text-[12px] text-destructive">
-        {answerError(withdraw.error, errCtx)}
+      <span role="status" className="text-[12px] text-muted-foreground">
+        Withdrawing…
       </span>
     );
   }
   if (!confirming) {
     return (
-      <button
-        type="button"
-        data-withdraw-ask=""
-        onClick={() => setConfirming(true)}
-        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] text-muted-foreground underline underline-offset-2 hover:text-destructive"
-      >
-        Withdraw ask
-      </button>
+      <>
+        <button
+          type="button"
+          data-withdraw-ask=""
+          onClick={() => {
+            withdraw.reset();
+            setConfirming(true);
+          }}
+          className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] text-muted-foreground underline underline-offset-2 hover:text-destructive"
+        >
+          {label}
+        </button>
+        {withdraw.isError && (
+          <span role="alert" className="text-[12px] text-destructive">
+            Couldn’t withdraw ask. Try again.
+          </span>
+        )}
+      </>
     );
   }
   return (
@@ -1243,9 +1311,10 @@ function WithdrawAskControl({
       <button
         type="button"
         data-withdraw-confirm=""
-        onClick={() =>
-          withdraw.mutate({ thread: threadId, comment: commentId })
-        }
+        onClick={() => {
+          setConfirming(false);
+          withdraw.mutate({ thread: threadId, comment: commentId });
+        }}
         className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] font-medium text-destructive underline underline-offset-2"
       >
         Withdraw
@@ -1311,6 +1380,7 @@ export function AskBlock({
     },
   });
   const takeBack = useTakeBackAsk(artifactId);
+  const readOnly = useMePassiveQuery().data?.auth?.readOnly;
   const askCardsV2 = useFlag("comments.ask_cards_v2");
   const memoryEnabled = useFlag("memory.enabled");
   // #2864: no ask needs a passkey. A pick is one plain answer, even when an old
@@ -1355,7 +1425,6 @@ export function AskBlock({
     setRefocus(null);
   }, [refocus, answer.isPending, picked, undo.enabled]);
   // A later answer, even one made elsewhere, ends the old failure and the Change mode.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `picked` is the trigger.
   useEffect(() => {
     // The rollback after a failed pick (or a 409's refetch) returns to unanswered
     // or to the previously confirmed pick: keep that failure visible. A new answer ends it.
@@ -1774,20 +1843,14 @@ export function AskBlock({
         I'll decide this
       </button>
     ) : null;
-  const canWithdraw =
-    c.author.me &&
-    !ask.closed &&
-    !ask.withdrawn &&
-    !ask.replacedBy &&
-    !ask.answer &&
-    !ask.memoryProposal;
-  const withdrawControl = canWithdraw ? (
-    <WithdrawAskControl
-      artifactId={artifactId}
-      threadId={thread.id}
-      commentId={c.id}
-    />
-  ) : null;
+  const withdrawControl =
+    !guest && !outsider && !readOnly && canWithdrawAsk(c.author, ask) ? (
+      <WithdrawAskControl
+        artifactId={artifactId}
+        threadId={thread.id}
+        commentId={c.id}
+      />
+    ) : null;
   const v2TallyNote =
     v2Bars && !decidedCard ? (
       <span data-ask-tally="" className="text-[13px] text-[var(--oa-text-2)]">
@@ -2798,8 +2861,7 @@ export function AskBlock({
               {v2TallyNote}
             </div>
           )}
-          {askCardsV2 &&
-            !undo.busy &&
+          {!undo.busy &&
             !hasV2OpenFoot &&
             !showV2WeighedFoot &&
             (takeBackControl || withdrawControl || v2TallyNote) && (
@@ -3051,10 +3113,6 @@ export function matchAgents(
   return sortAgents(agents.filter((a) => a.name.toLowerCase().includes(q)));
 }
 
-const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-const MENTION_END = "(?=$|[\\s.,;:!?)\\]]|-(?=$|\\s)|['\u2019]s(?!\\w))";
-
 /**
  * Keys of the agents named as "@Name" in the text: after the start or
  * whitespace (so not in an email), before the end, whitespace or punctuation.
@@ -3062,7 +3120,7 @@ const MENTION_END = "(?=$|[\\s.,;:!?)\\]]|-(?=$|\\s)|['\u2019]s(?!\\w))";
  */
 export function mentionedKeys(
   text: string,
-  agents: readonly ArtifactAgent[],
+  agents: readonly MentionEntry[],
 ): string[] {
   return mentionSpans(text, agents).map((s) => s.key);
 }
@@ -3071,15 +3129,26 @@ export function mentionedKeys(
     after the name), in the order `mentionedKeys` lists them. */
 export function mentionSpans(
   text: string,
-  agents: readonly ArtifactAgent[],
+  agents: readonly MentionEntry[],
 ): { key: string; start: number; end: number }[] {
   let rest = text;
   const out: { key: string; start: number; end: number }[] = [];
-  for (const a of [...agents].sort((x, y) => y.name.length - x.name.length)) {
-    const re = new RegExp(`(^|\\s)@${esc(a.name)}${MENTION_END}`, "i");
+  // An explicit pick owns its position, even when two people have the
+  // same label or a session is named like a person's handle.
+  const ordered = [...agents].sort(
+    (x, y) =>
+      (x.pickedAt ?? text.length) - (y.pickedAt ?? text.length) ||
+      y.name.length - x.name.length,
+  );
+  for (const a of ordered) {
+    const re = new RegExp(
+      `(?<!\\S)@${escapeMention(a.name)}${MENTION_END}`,
+      a.pickedAt === undefined ? "i" : "iy",
+    );
+    re.lastIndex = a.pickedAt ?? 0;
     const m = re.exec(rest);
     if (!m) continue;
-    const at = m.index + (m[1]?.length ?? 0);
+    const at = m.index;
     out.push({ key: a.key, start: at, end: at + a.name.length + 1 });
     rest =
       rest.slice(0, at) +
@@ -3127,7 +3196,10 @@ function maskedRest(text: string, agents: readonly ArtifactAgent[]): string {
     " ".repeat(m.length),
   );
   for (const a of [...agents].sort((x, y) => y.name.length - x.name.length)) {
-    const re = new RegExp(`(^|\\s)@${esc(a.name)}${MENTION_END}`, "i");
+    const re = new RegExp(
+      `(^|\\s)@${escapeMention(a.name)}${MENTION_END}`,
+      "i",
+    );
     for (;;) {
       const m = re.exec(rest);
       if (!m) break;
@@ -3202,9 +3274,9 @@ export function removeMention(
         a.name.length > name.length &&
         a.name.toLowerCase().startsWith(name.toLowerCase()),
     )
-    .map((a) => new RegExp(`^@${esc(a.name)}${MENTION_END}`, "i"));
+    .map((a) => new RegExp(`^@${escapeMention(a.name)}${MENTION_END}`, "i"));
   const re = new RegExp(
-    `(^|\\s)@${esc(name)}${MENTION_END}(?:['\u2019]s)?`,
+    `(^|\\s)@${escapeMention(name)}${MENTION_END}(?:['\u2019]s)?`,
     "gi",
   );
   let atStart = false;
@@ -3222,25 +3294,15 @@ export function removeMention(
 /** A posted body as the safe markdown subset (#2338), with each `@name` from its
     mentions as a chip in its text. Text spans and elements only, never HTML. */
 export function MentionedText(props: MentionedProps) {
-  return (
-    <Markdown body={props.body} text={(s) => <>{mentioned(s, props)}</>} />
-  );
+  const parsed = useMemo(() => parseMarkdown(props.body), [props.body]);
+  const parts = commentParts(parsed, props.mentions);
+  let run = 0;
+  return renderMarkdown(parsed, (s) => mentioned(s, props, parts[run++] ?? []));
 }
 
 type MentionedProps = {
   body: string;
-  mentions?: readonly (Parameters<typeof PartyFace>[0]["p"] & {
-    key: string;
-    name: string;
-    for?: string;
-    product?: string;
-    appKind?: string;
-    delivery?: DState;
-    busy?: boolean;
-    busySince?: string;
-    /** A mentioned person, shown with their initials. */
-    person?: CommentAuthor;
-  })[];
+  mentions?: readonly PostedMention[];
   /** #2577: per-target request facts on the sender's own comment. */
   requestFacts?: readonly RequestFact[];
   guest?: boolean;
@@ -3253,31 +3315,20 @@ type MentionedProps = {
 /** One run of plain text with its mention chips. Links were cut out by the parser. */
 function mentioned(
   body: string,
-  { mentions, requestFacts, guest = false, marks, createdAt }: MentionedProps,
+  { requestFacts, guest = false, marks, createdAt }: MentionedProps,
+  parts: readonly MentionPart[],
 ): React.ReactNode[] {
-  if (!mentions?.length) return [body];
+  if (!parts.length) return [body];
   const facts = factMap(requestFacts);
-  const names = [...new Set(mentions.map((m) => m.name))]
-    .sort((x, y) => y.length - x.length)
-    .map(esc);
-  const re = new RegExp(`(^|\\s)@(${names.join("|")})${MENTION_END}`, "gi");
   const out: React.ReactNode[] = [];
   let last = 0;
-  for (const m of body.matchAll(re)) {
-    const at = m.index + (m[1]?.length ?? 0);
-    const end = at + 1 + (m[2]?.length ?? 0);
-    // The chip is text, so it has only a name: two agents sharing it are
-    // ambiguous and get no face rather than the wrong one.
-    const same = mentions.filter(
-      (x) => x.name.toLowerCase() === (m[2] ?? "").toLowerCase(),
-    );
-    const face = same.length === 1 ? same[0] : undefined;
+  for (const { at, end, face, text } of parts) {
     if (at > last) out.push(body.slice(last, at));
     if (face && !guest) {
       out.push(
         <MentionToken
           key={at}
-          text={body.slice(at, end)}
+          text={text}
           face={face}
           guest={guest}
           marks={marks}
@@ -3291,83 +3342,16 @@ function mentioned(
         <span
           key={at}
           data-mention-chip=""
-          className="inline-flex items-center rounded-[4px] bg-[var(--oa-accent-soft)] px-[3px] font-semibold text-[var(--oa-accent-fg)]"
+          className="inline-flex max-w-full items-center rounded-[4px] bg-[var(--oa-accent-soft)] px-[3px] font-semibold text-[var(--oa-accent-fg)] [overflow-wrap:anywhere]"
         >
-          {body.slice(at, end)}
+          {text}
         </span>,
       );
     }
     last = end;
   }
-  if (last === 0) return [body];
   if (last < body.length) out.push(body.slice(last));
   return out;
-}
-
-/** Who gets notified: the mentioned agents and readable signed-in people (invitees have their own note). */
-export function notifyNames(
-  text: string,
-  agents: readonly (ArtifactAgent & { canRead?: boolean; invited?: boolean })[],
-): string[] {
-  const keys = new Set(mentionedKeys(text, agents));
-  return agents
-    .filter((a) => keys.has(a.key) && a.canRead !== false && !a.invited)
-    .map((a) => a.name);
-}
-
-/** The picked mentions as removable chips, and the "Will notify" line. */
-export function MentionChips({
-  text,
-  agents,
-  onRemove,
-}: {
-  text: string;
-  agents: readonly (ArtifactAgent & { canRead?: boolean; invited?: boolean })[];
-  onRemove: (a: ArtifactAgent) => void;
-}) {
-  const keys = mentionedKeys(text, agents);
-  const chips = agents.filter((a) => keys.includes(a.key));
-  const names = notifyNames(text, agents);
-  return (
-    <div aria-live="polite" className={`flex flex-col gap-1 ${TXT}`}>
-      {chips.length > 0 && (
-        <ul className="m-0 flex list-none flex-wrap gap-1 p-0">
-          {chips.map((a) => (
-            <li
-              key={a.key}
-              data-chip={a.key}
-              data-invited={a.invited ? "true" : undefined}
-              className={`inline-flex items-center gap-1 rounded-full py-0.5 pr-1 pl-2 ${
-                a.invited
-                  ? "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"
-                  : "bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]"
-              }`}
-            >
-              {a.invited && (
-                <span
-                  aria-hidden="true"
-                  data-invited-dot=""
-                  className="size-1.5 shrink-0 rounded-full border-[1.5px] border-dashed border-current"
-                />
-              )}
-              @{a.name}
-              <button
-                type="button"
-                aria-label={`Remove mention of ${a.name}`}
-                className="inline-flex min-h-6 min-w-6 items-center justify-center rounded-full leading-none hover:bg-background/60"
-                onClick={() => onRemove(a)}
-              >
-                ×
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {names.length > 0 && (
-        <p className={`m-0 ${MUTED}`}>Will notify {names.join(", ")}</p>
-      )}
-    </div>
-  );
 }
 
 const isOnline = (a: ArtifactAgent) =>
@@ -3498,9 +3482,9 @@ export function MentionMenu({
   anchorRef,
 }: {
   id: string;
-  matches: readonly ArtifactAgent[];
+  matches: readonly MentionEntry[];
   /** Kept for caller compatibility; every own row with a machine now shows it (#3143). */
-  all?: readonly ArtifactAgent[];
+  all?: readonly MentionEntry[];
   /** #3999: leading promoted entries rendered under a dedicated `Recent` group so remaining People/Roles/Sessions runs stay contiguous. */
   recentCount?: number;
   active: number;
@@ -3520,59 +3504,75 @@ export function MentionMenu({
   useLayoutEffect(() => {
     const el = anchorRef?.current;
     if (!el) return;
+    const box = scrollerOf(el);
     const place = () => {
       const r = el.getBoundingClientRect();
-      if (r.width === 0 && r.height === 0) return;
+      const bounds = box?.getBoundingClientRect();
+      if (
+        !r.width ||
+        (bounds && (r.bottom <= bounds.top || r.top >= bounds.bottom))
+      ) {
+        setPos(null);
+        return;
+      }
       const vv = window.visualViewport;
+      // The fixed picker can extend past a narrow rail horizontally, but
+      // must stay clear of the sheet handle, tabs and phone keyboard.
+      const top = Math.max(vv?.offsetTop ?? 0, bounds?.top ?? 0);
+      const bottom = Math.min(
+        vv ? vv.offsetTop + vv.height : window.innerHeight,
+        bounds?.bottom ?? window.innerHeight,
+      );
       setPos(
         mentionMenuPos(r, {
           innerWidth: window.innerWidth,
           innerHeight: window.innerHeight,
-          vvTop: vv?.offsetTop,
+          vvTop: top,
           vvLeft: vv?.offsetLeft,
           vvWidth: vv?.width,
-          vvHeight: vv?.height,
+          vvHeight: bottom - top,
         }),
       );
     };
     place();
     const offViewport = onViewport(place);
-    const sheet = el.closest("[data-sheet-height]");
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver === "function") {
-      ro = new ResizeObserver(place);
-      ro.observe(el);
-      if (sheet) ro.observe(sheet);
-    }
-    sheet?.addEventListener("transitionend", place);
+    const observer =
+      typeof ResizeObserver === "function" ? new ResizeObserver(place) : null;
+    observer?.observe(el);
+    if (box) observer?.observe(box);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
       offViewport();
-      ro?.disconnect();
-      sheet?.removeEventListener("transitionend", place);
+      observer?.disconnect();
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
   }, [anchorRef]);
+  useLayoutEffect(() => {
+    // Only the listbox should move on ArrowUp/Down. Account for its border
+    // and fractional positions in a partially raised phone sheet.
+    const menu = document.getElementById(id);
+    const option = document.getElementById(`${id}-${active}`);
+    if (!menu || !option) return;
+    const top = menu.getBoundingClientRect().top + menu.clientTop;
+    const row = option.getBoundingClientRect();
+    if (row.top < top) menu.scrollTop -= Math.ceil(top - row.top);
+    else if (row.bottom > top + menu.clientHeight)
+      menu.scrollTop += Math.ceil(row.bottom - top - menu.clientHeight);
+  }, [id, active]);
   // #3939: one line a row — face (presence on the agent), `@handle`, then the
   // name (people) or the app and machine (agents). People first, then agents.
-  const pickerMeta = (
-    a: ArtifactAgent & {
-      personName?: string;
-      canRead?: boolean;
-      invited?: boolean;
-    },
-  ) => {
-    const isPerson = isPersonKey(a.key);
-    if (isPerson) {
-      if (a.invited) {
-        return a.canRead === false
+  const pickerMeta = (a: MentionEntry) => {
+    if (isPersonKey(a.key)) {
+      const status = a.invited
+        ? a.canRead === false
           ? "Hasn't signed in · can't see this page"
-          : "Hasn't signed in · gets an email";
-      }
-      if (a.canRead === false) return "Can't see this page";
-      return a.personName ?? a.name;
+          : "Hasn't signed in · gets an email"
+        : a.canRead === false
+          ? "Can't see this page"
+          : undefined;
+      return [a.personName, status].filter(Boolean).join(" · ");
     }
     // #3933: a role row shows its holder in grey (or "vacant" when nobody
     // holds it); when the holder has a private routing name, `session` is
@@ -3675,21 +3675,19 @@ export function MentionMenu({
       </>
     );
   };
-  const row = (
-    a: ArtifactAgent & {
-      personName?: string;
-      canRead?: boolean;
-      invited?: boolean;
-    },
-    i: number,
-  ) => {
+  const row = (a: MentionEntry, i: number) => {
     const isPerson = isPersonKey(a.key);
     const isInvited = isPerson && a.invited === true;
+    const label = a.inviteAddress ?? a.name;
+    const meta = pickerMeta(a);
     return (
       <div
         key={a.key}
         id={`${id}-${i}`}
         role="option"
+        aria-label={
+          isPerson ? [`@${label}`, meta].filter(Boolean).join(" ") : undefined
+        }
         tabIndex={-1}
         aria-selected={i === active}
         aria-disabled={a.askState === "off" ? true : undefined}
@@ -3705,7 +3703,7 @@ export function MentionMenu({
           <AuthorFace
             a={{
               kind: "user",
-              name: a.personName ?? a.name,
+              name: a.personName ?? label,
               me: false,
               ...(isInvited ? { invited: true } : {}),
             }}
@@ -3739,12 +3737,16 @@ export function MentionMenu({
             {!isUnknown(a) && <PresenceDot on={isOnline(a)} />}
           </span>
         )}
-        <b className="shrink-0 font-semibold whitespace-nowrap">@{a.name}</b>
-        <span
-          className={`min-w-0 flex-1 truncate text-[length:var(--oa-text-xs)] ${MUTED}`}
-        >
-          {pickerMeta(a)}
-        </span>
+        <b className="min-w-0 font-semibold [overflow-wrap:anywhere]">
+          @{label}
+        </b>
+        {meta && (
+          <span
+            className={`${isPerson ? "min-w-16" : "min-w-0"} flex-1 truncate text-[length:var(--oa-text-xs)] ${MUTED}`}
+          >
+            {meta}
+          </span>
+        )}
         {a.askState === "off" && a.owner && (
           <button
             type="button"
@@ -3758,7 +3760,8 @@ export function MentionMenu({
               const person = [...matches, ...all].find(
                 (p) =>
                   isPersonKey(p.key) &&
-                  (p.name === owner || firstName(p.name) === firstName(owner)),
+                  ((p.personName ?? p.name) === owner ||
+                    firstName(p.personName ?? p.name) === firstName(owner)),
               );
               if (person) onPick(person);
               else onMentionOwner?.(owner);
@@ -3796,20 +3799,10 @@ export function MentionMenu({
   const sessionFrom =
     recentEnd + (sessionOffset < 0 ? rest.length : sessionOffset);
   const isLoading = matches.length === 0 && loading;
-  const menuClassName = pos
-    ? "fixed z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
-    : anchorRef
-      ? "fixed invisible z-50 overflow-y-auto rounded-md border border-border bg-background shadow-md"
-      : "rounded-md border border-border bg-background";
-  const menuStyle = pos
-    ? {
-        ...(pos.top !== undefined ? { top: pos.top } : {}),
-        ...(pos.bottom !== undefined ? { bottom: pos.bottom } : {}),
-        left: pos.left,
-        width: pos.width,
-        maxHeight: pos.maxHeight,
-      }
-    : undefined;
+  const menuClassName = anchorRef
+    ? `fixed z-50 overflow-y-auto overscroll-contain rounded-md border border-border bg-background shadow-md${pos ? "" : " invisible"}`
+    : "rounded-md border border-border bg-background";
+  const menuStyle = pos ?? undefined;
   if (isLoading) {
     return (
       <div

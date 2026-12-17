@@ -1,5 +1,14 @@
 import { env } from "cloudflare:workers";
-import { type Inbox, type Me, type Member, newId, R } from "@oa/shared";
+import {
+  type Inbox,
+  type InboxBulkBody,
+  InboxBulkResponseSchema,
+  InboxSearchResponseSchema,
+  type Me,
+  type Member,
+  newId,
+  R,
+} from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
@@ -475,6 +484,70 @@ describe("inbox updates: rules", () => {
 });
 
 describe("inbox updates: reads", () => {
+  it("shares existing cursors across All and Unread when timestamps tie", async () => {
+    const reader = await mk("u-tied");
+    const artifactId = await mkArtifact([reader]);
+    // Fixed IDs exercise both URL-safe characters, omitted padding and embedded colons.
+    const ids = Array.from(
+      { length: 33 },
+      (_, i) => `~bc?:row:${String(32 - i).padStart(2, "0")}`,
+    );
+    const insert = E.DB.prepare(
+      `insert into inbox_items (id, user_id, kind, level, key, artifact_id, actor, excerpt, created_at)
+       values (?, ?, 'comment', 'update', ?, ?, ?, 'note', 1700000000000)`,
+    );
+    const actor = JSON.stringify({ kind: "user", ref: owner.userId });
+    await E.DB.batch(
+      ids.map((id) => insert.bind(id, reader.userId, id, artifactId, actor)),
+    );
+
+    const all = await inbox(reader);
+    expect(all.updates.map((u) => u.id)).toEqual(ids.slice(0, 30));
+    expect(all.counts.unreadUpdates).toBe(33);
+    expect(all.cursor).toBe("MTcwMDAwMDAwMDAwMDp-YmM_OnJvdzowMw");
+
+    const marked = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { ids: [ids[0]] },
+    });
+    expect(await marked.json()).toEqual({ read: 1 });
+    const unread = await inbox(reader, "?unread=1");
+    expect(unread.updates.map((u) => u.id)).toEqual(ids.slice(1, 31));
+    expect(unread.cursor).toBe("MTcwMDAwMDAwMDAwMDp-YmM_OnJvdzowMg");
+    expect(unread.counts.unreadUpdates).toBe(32);
+    const me = (await (await api(app, R.me, reader.cookie)).json()) as Me;
+    expect(me.inbox?.unreadUpdates).toBe(32);
+
+    // Both views resume after the last row, even across a filter change.
+    for (const filter of ["", "&unread=1"]) {
+      const afterAll = await inbox(reader, `?cursor=${all.cursor}${filter}`);
+      expect(afterAll.updates.map((u) => u.id)).toEqual(ids.slice(30));
+      expect(afterAll.cursor).toBeNull();
+      const afterUnread = await inbox(
+        reader,
+        `?cursor=${unread.cursor}${filter}`,
+      );
+      expect(afterUnread.updates.map((u) => u.id)).toEqual(ids.slice(31));
+      expect(afterUnread.cursor).toBeNull();
+    }
+  });
+
+  it("rejects malformed cursors identically for All and Unread", async () => {
+    for (const cursor of ["!!", btoa("1:"), btoa("1.5:id")]) {
+      for (const filter of ["", "&unread=1"]) {
+        const r = await api(
+          app,
+          `${R.meInbox}?cursor=${cursor}${filter}`,
+          me.cookie,
+        );
+        expect(r.status).toBe(400);
+        expect(await r.json()).toEqual({
+          error: { code: "bad_request", message: "Invalid cursor" },
+        });
+      }
+    }
+  });
+
   it("pages newest first by an opaque cursor, with read and read-all", async () => {
     const reader = await mk("u-page");
     const id = await mkArtifact([reader]);
@@ -1116,7 +1189,22 @@ describe("inbox items follow their comment, and the read routes are for a person
     expect((await rowsFor(id, owner)).map((x) => x.excerpt)).toEqual(["root"]);
   });
 
-  it("a deleted thread takes every item of the thread", async () => {
+  it("deleting one's own root removes its inbox items but keeps reply items", async () => {
+    const id = await mkArtifact();
+    const t = await thread(id, me, "root");
+    const r = await reply(id, t.id, other, "second");
+    const cid = t.comments[0].id;
+    expect((await rowsFor(id, owner)).map((item) => item.c)).toContain(cid);
+    await deleteComment(E, id, t.id, cid, who(me), false);
+    expect((await rowsFor(id, owner)).map((item) => item.c)).not.toContain(cid);
+    expect(await rowsFor(id, me)).toContainEqual({
+      kind: "reply",
+      excerpt: "second",
+      c: r.id,
+    });
+  });
+
+  it("moderating a thread takes every item of the thread", async () => {
     const id = await mkArtifact();
     const t = await thread(id, me, "root");
     await reply(id, t.id, other, "second");
@@ -1126,8 +1214,8 @@ describe("inbox items follow their comment, and the read routes are for a person
       id,
       t.id,
       t.comments[0]?.id as string,
-      who(me),
-      false,
+      who(owner),
+      true,
     );
     expect(await rowsOf(id)).toEqual([]);
   });
@@ -1197,6 +1285,119 @@ describe("inbox items follow their comment, and the read routes are for a person
       .bind(a.id)
       .first<{ n: number }>();
     expect(n?.n).toBe(60);
+  });
+});
+
+describe.each([undefined, "1"])("#4789 Updates (HOSTED=%s)", (HOSTED) => {
+  it("keeps receipts in Updates, archives read and unread rows, and restores from is:done", async () => {
+    const u = await mk(HOSTED ? "hosted-read" : "self-read");
+    const artifactId = await mkArtifact([u]);
+    const mode = { ...E, HOSTED };
+    const call = async (path: string, body?: unknown, cookie = u.cookie) => {
+      const r = await api(
+        app,
+        path,
+        cookie,
+        body ? { method: "POST", body } : {},
+        mode,
+      );
+      expect(r.status).toBe(200);
+      return r.json();
+    };
+    const search = async (q = "") =>
+      InboxSearchResponseSchema.parse(
+        await call(`${R.inboxSearch}?scope=updates&q=${encodeURIComponent(q)}`),
+      ).items;
+    const bulk = async (body: InboxBulkBody, cookie?: string) =>
+      InboxBulkResponseSchema.parse(await call(R.inboxBulk, body, cookie));
+    const counts = async () => ((await call(R.me)) as Me).inbox;
+    const now = Date.now();
+    await writeInboxItems(
+      E,
+      (["reply", "share", "mention", "comment"] as const).map((kind, i) => ({
+        userId: u.userId,
+        kind,
+        key: `${kind}:${artifactId}`,
+        artifactId,
+        actor: { kind: "user", ref: owner.userId },
+        threadId: kind === "share" ? undefined : kind,
+        excerpt: kind,
+        at: now - i,
+      })),
+    );
+    const rows = await search();
+    const ids = rows.map((r) => r.id);
+    expect(rows.map((r) => r.kind)).toEqual([
+      "reply",
+      "share",
+      "mention",
+      "comment",
+    ]);
+    expect(await counts()).toMatchObject({ needsYou: 0, unreadUpdates: 4 });
+    expect(
+      await call(R.meInboxRead, { artifactId, threadId: "reply" }),
+    ).toEqual({ read: 1 });
+    expect(await call(R.meInboxRead, { artifactId })).toEqual({ read: 1 });
+    const mention = rows.find((r) => r.kind === "mention")?.id;
+    if (!mention) throw new Error("Missing mention");
+    const read = await bulk({ action: "read", itemIds: [mention] });
+    const active = await search();
+    expect(active.map((r) => r.id)).toEqual(ids);
+    expect(active.every((r) => r.doneAt === null)).toBe(true);
+    expect(active.find((r) => r.id === mention)?.readAt).toBe(read.updatedAt);
+    expect((await search("is:read")).map((r) => r.id)).toEqual(ids.slice(0, 3));
+    expect((await search("is:unread")).map((r) => r.id)).toEqual(ids.slice(3));
+    expect(await search("is:done")).toEqual([]);
+    expect(await counts()).toMatchObject({ needsYou: 0, unreadUpdates: 1 });
+
+    await E.DB.prepare(
+      "INSERT INTO inbox_later (user_id,item_id,until,created_at) VALUES (?,?,?,?)",
+    )
+      .bind(u.userId, `mention:${mention}`, now + 60000, now)
+      .run();
+    const done = await bulk({ action: "done", artifactId });
+    expect(done).toMatchObject({ updated: 4, skipped: 0 });
+    expect(
+      await E.DB.prepare("SELECT 1 FROM inbox_later WHERE user_id = ?")
+        .bind(u.userId)
+        .first(),
+    ).toBeNull();
+    expect(await search()).toEqual([]);
+    expect(await search("is:done is:unread")).toEqual([]);
+    expect(((await call(R.meInbox)) as Inbox).updates).toEqual([]);
+    expect(await counts()).toMatchObject({ needsYou: 0, unreadUpdates: 0 });
+    expect(await bulk({ action: "done", itemIds: ids })).toMatchObject({
+      updated: 0,
+      skipped: 4,
+    });
+    expect(
+      await call(R.meInboxRead, { artifactId, threadId: "reply" }),
+    ).toEqual({ read: 0 });
+    const archived = await search("is:done is:read");
+    expect(archived.map((r) => [r.id, r.readAt, r.doneAt])).toEqual(
+      active.map((r) => [r.id, r.readAt ?? done.updatedAt, done.updatedAt]),
+    );
+
+    expect(
+      await bulk({ action: "unread", itemIds: ids }, other.cookie),
+    ).toMatchObject({ updated: 0, skipped: 4 });
+    expect(
+      await bulk({ action: "unread", itemIds: [mention, mention, "unknown"] }),
+    ).toMatchObject({
+      updated: 1,
+      skipped: 2,
+      updatedIds: [mention],
+    });
+    expect(await search("-is:done")).toMatchObject([
+      { id: mention, doneAt: null, readAt: null },
+    ]);
+    expect((await search("is:done")).map((r) => r.id)).toEqual(
+      ids.filter((id) => id !== mention),
+    );
+    expect(await counts()).toMatchObject({ needsYou: 0, unreadUpdates: 1 });
+    expect(
+      ((await call(`${R.meInbox}?unread=1`)) as Inbox).updates.map((r) => r.id),
+    ).toEqual([mention]);
   });
 });
 

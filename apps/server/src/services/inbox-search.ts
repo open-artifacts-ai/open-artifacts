@@ -1,6 +1,9 @@
 import {
   type Comment,
   type CommentAuthor,
+  commentHref,
+  compareInboxNewest,
+  compareInboxUnreadFirst,
   type DecisionEntry,
   INBOX_FACETS_LIMIT,
   INBOX_STALE_DAYS,
@@ -43,7 +46,11 @@ import {
 import type { StoredActor, StoredThread } from "../runtime/comments-store.js";
 import { shownName } from "./agent-display.js";
 import { currentAgentFaces, ownerScopedKey } from "./agent-faces.js";
-import { agentsBusyOn, type BusyLookupResult } from "./bus.js";
+import {
+  type AgentPresence,
+  agentPresenceOf,
+  type PresenceTarget,
+} from "./bus.js";
 import { askerFaces, type CommentViewer, listThread } from "./comments.js";
 import {
   DECISION_HISTORY_LIMIT,
@@ -51,18 +58,20 @@ import {
 } from "./decisions.js";
 import { isFoldersEnabled } from "./folders.js";
 import { inboxOf, machineFailures } from "./inbox.js";
+import {
+  runBounded,
+  stripAskPrefix,
+  threadParam,
+} from "./inbox-decision-helpers.js";
 import { itemExcerpt } from "./inbox-items.js";
+import type { SystemInboxAccess } from "./system-asks.js";
 import { shownEffectiveName } from "./users.js";
 
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
 type SearchOpts = {
+  systemAsks?: SystemInboxAccess;
   excludeMemory?: boolean;
-  /**
-   * Load unread update rows only (the Updates tab's default view): the
-   * MAX_SEARCH_UPDATES window then holds the unread ones, not the newest
-   * rows of any state, so the total matches `/me`'s unreadUpdates (#4550).
-   */
-  unreadUpdatesOnly?: boolean;
+  permalinks?: boolean;
   foldersEnabled?: boolean;
   /** @internal Test hook observing the request loader after Phase 1 and after Phase 2. */
   onThreadLoader?: (
@@ -76,25 +85,6 @@ const OUTSIDER_COMMENT_CONCURRENCY = 6;
 
 const isOutsiderViewer = (caller: MeCaller): boolean =>
   isGuestRole(caller.user.role) || capsReads(capOfCaller(caller));
-
-async function runBounded<T>(
-  items: readonly T[],
-  concurrency: number,
-  fn: (item: T) => Promise<void>,
-): Promise<void> {
-  let next = 0;
-  const workers = Array.from(
-    { length: Math.min(concurrency, items.length) },
-    async () => {
-      while (next < items.length) {
-        const idx = next++;
-        const item = items[idx];
-        if (item !== undefined) await fn(item);
-      }
-    },
-  );
-  await Promise.all(workers);
-}
 
 type CommentRef = {
   artifactId: string;
@@ -472,22 +462,6 @@ const updateTextOf = (
   }
 };
 
-function threadParam(href: string): string {
-  try {
-    return new URL(href, "https://oa.local").searchParams.get("thread") ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function stripAskPrefix(text: string, actor: CommentAuthor | null): string {
-  if (actor) {
-    const prefix = `${actor.name} asks: `;
-    if (text.startsWith(prefix)) return text.slice(prefix.length);
-  }
-  return text;
-}
-
 type CandidateItem = {
   item: InboxSearchItem;
   folderTrail: string[];
@@ -527,64 +501,21 @@ function buildSearchableText(
     .toLowerCase();
 }
 
-type AgentBusyKeySet = {
-  identities: Set<string>;
-  roles: Set<string>;
-  names: Set<string>;
-};
-
-const EMPTY_BUSY: BusyLookupResult = {
-  identities: new Map(),
-  roles: new Map(),
-  names: new Map(),
-};
-
-function collectAgentBusyKeys(
-  actor: CommentAuthor | null,
-  agentKey: string | undefined,
-  callerUserId: string,
-  out: AgentBusyKeySet,
-): void {
-  if (agentKey) out.identities.add(agentKey);
-  if (actor?.kind === "agent" && actor.id === callerUserId) {
-    if (actor.role?.name) out.roles.add(actor.role.name);
-    if (actor.role?.holder) out.names.add(actor.role.holder);
-    if (actor.session) out.names.add(actor.session);
-    if (actor.name) out.names.add(actor.name);
-  }
-}
-
-function hasBusyName(
-  busyNames: ReadonlyMap<string, number | undefined>,
-  name: string | undefined,
-): boolean {
-  if (!name) return false;
-  return busyNames.has(name.toLowerCase()) || busyNames.has(name);
-}
-
 function computeAgentState(
-  item: Pick<
-    InboxItem,
-    "kind" | "role" | "actor" | "urgency" | "waitingSince" | "agentKey"
-  >,
-  callerUserId: string,
-  busy: BusyLookupResult,
-): "live" | "away" | null {
+  item: InboxItem,
+  presence: AgentPresence | null | undefined,
+): Pick<InboxSearchItem, "agentState" | "awaySince"> {
   if (item.kind === "role" && item.role?.holder) {
-    return item.role.holder.state;
+    const { state, since } = item.role.holder;
+    return {
+      agentState: state,
+      ...(state === "away" && since ? { awaySince: since } : {}),
+    };
   }
-  if (item.actor?.kind !== "agent") return null;
-  const isLive =
-    item.urgency === "waiting" ||
-    item.waitingSince !== undefined ||
-    (item.agentKey !== undefined && busy.identities.has(item.agentKey)) ||
-    (item.actor.id === callerUserId &&
-      ((item.actor.role?.name !== undefined &&
-        busy.roles.has(item.actor.role.name)) ||
-        hasBusyName(busy.names, item.actor.role?.holder) ||
-        hasBusyName(busy.names, item.actor.session) ||
-        hasBusyName(busy.names, item.actor.name)));
-  return isLive ? "live" : "away";
+  if (!presence) return { agentState: null };
+  return presence.state === "live"
+    ? { agentState: "live" }
+    : { agentState: "away", awaySince: iso(presence.awaySince) };
 }
 
 /**
@@ -962,6 +893,7 @@ async function updateItemsFromRows(
   caller: MeCaller,
   rows: InboxSearchUpdateRow[],
   outsider: boolean,
+  permalinks = false,
 ): Promise<
   {
     item: InboxItem;
@@ -1005,11 +937,14 @@ async function updateItemsFromRows(
       ...(r.kind === "mention" || r.kind === "reply" || r.kind === "comment"
         ? { excerpt }
         : {}),
-      href: r.threadId
-        ? `${viewerPath(r.artifactId)}?thread=${encodeURIComponent(r.threadId)}`
-        : viewerPath(r.artifactId),
+      href: commentHref(
+        viewerPath(r.artifactId),
+        r.threadId,
+        permalinks ? r.commentId : null,
+      ),
       createdAt: iso(r.createdAt),
       readAt: r.readAt === null ? null : iso(r.readAt),
+      doneAt: r.doneAt === null ? null : iso(r.doneAt),
     };
     const outsiderTarget: OutsiderTarget | undefined =
       outsider && r.kind !== "share"
@@ -1262,7 +1197,14 @@ async function gatherInboxCandidates(
     needUpdates
       ? readInboxUpdateRows(env, caller, {
           ...opts,
-          unreadOnly: opts.unreadUpdatesOnly === true,
+          done: filters?.is.includes("done"),
+          read:
+            filters?.is.includes("unread") || filters?.notIs.includes("read")
+              ? false
+              : filters?.is.includes("read") ||
+                  filters?.notIs.includes("unread")
+                ? true
+                : undefined,
         })
       : Promise.resolve<InboxSearchUpdateRow[]>([]),
     needUpdates && !needInbox ? machineFailures(env, caller) : [],
@@ -1338,6 +1280,7 @@ async function gatherInboxCandidates(
       caller,
       updateRows,
       outsider,
+      opts.permalinks,
     );
     for (const { item, agentNamespace, outsiderTarget } of updateItems) {
       raw.push({
@@ -1409,36 +1352,26 @@ async function enrichInboxCandidates(
   // Batch ACL-checked visible folder resolution (only when folders.enabled is on)
   // and caller-own live-agent lookup.
   const artifactIds: string[] = [];
-  const busyKeys: AgentBusyKeySet = {
-    identities: new Set(),
-    roles: new Set(),
-    names: new Set(),
-  };
-
-  for (const r of raw) {
-    if (r.base.artifact) artifactIds.push(r.base.artifact.id);
-    collectAgentBusyKeys(
-      r.base.actor,
-      r.base.agentKey,
-      caller.user.id,
-      busyKeys,
-    );
+  const targets: PresenceTarget[] = [];
+  const targetIndex = new Map<InboxItem, number>();
+  for (const { base } of raw) {
+    if (base.artifact) artifactIds.push(base.artifact.id);
+    // Only the caller's verified sessions carry an agentKey. In particular,
+    // a PAT label can be identical to a live or disconnected agent's name.
+    if (resolveAgentState && base.agentKey && base.actor?.kind === "agent") {
+      targetIndex.set(base, targets.length);
+      targets.push({
+        identityId: base.agentKey,
+        originAt: Date.parse(base.createdAt),
+      });
+    }
   }
 
-  const [folderMap, busy, projectMap] = await Promise.all([
+  const [folderMap, presence, projectMap] = await Promise.all([
     foldersEnabled && artifactIds.length > 0
       ? readVisibleFoldersForPages(env, caller, artifactIds, opts)
       : Promise.resolve(new Map<string, FolderRefs>()),
-    resolveAgentState &&
-    (busyKeys.identities.size > 0 ||
-      busyKeys.roles.size > 0 ||
-      busyKeys.names.size > 0)
-      ? agentsBusyOn(env, caller.user.id, {
-          identities: [...busyKeys.identities],
-          roles: [...busyKeys.roles],
-          names: [...busyKeys.names],
-        })
-      : Promise.resolve(EMPTY_BUSY),
+    agentPresenceOf(env, caller.user.id, targets),
     artifactIds.length > 0 && !outsider
       ? readProjectsForPages(env, caller, artifactIds)
       : Promise.resolve(new Map<string, InboxProjectRef>()),
@@ -1453,7 +1386,7 @@ async function enrichInboxCandidates(
     const folder = fRefs ? { id: fRefs.ref.id, name: fRefs.ref.name } : null;
     const folderTrail = fRefs ? fRefs.trail.map((t) => t.name) : [];
 
-    const agentState = computeAgentState(r.base, caller.user.id, busy);
+    const idx = targetIndex.get(r.base);
 
     const agentHarness = harnessOf(r.base.actor);
 
@@ -1481,7 +1414,7 @@ async function enrichInboxCandidates(
       ...(r.snoozed && r.base.later?.until
         ? { snoozedUntil: r.base.later.until }
         : {}),
-      agentState,
+      ...computeAgentState(r.base, idx === undefined ? null : presence[idx]),
       agentHarness,
       ...(canWithdraw
         ? {
@@ -1519,7 +1452,11 @@ function matchesIsValue(
 ): boolean {
   switch (val) {
     case "unread":
-      return item.readAt === null && item.decision?.status !== "decided";
+      return (
+        !item.doneAt &&
+        item.readAt === null &&
+        item.decision?.status !== "decided"
+      );
     case "read":
       return item.readAt !== null || item.decision?.status === "decided";
     case "open":
@@ -1536,7 +1473,7 @@ function matchesIsValue(
     case "done":
       return (
         item.decision?.status === "decided" ||
-        (item.scope === "updates" && item.readAt !== null)
+        (item.scope === "updates" && !!item.doneAt)
       );
     case "waiting":
       return item.urgency === "waiting";
@@ -1766,17 +1703,18 @@ function classifyLiveBucket(
   item: InboxSearchItem,
   nowMs: number,
 ): "live" | "away" {
-  if (item.agentState === "live") return "live";
-  if (item.agentState === "away") return "away";
-  const ageMs = nowMs - Date.parse(item.createdAt);
-  return ageMs > STALE_MS ? "away" : "live";
-}
-
-function compareDesc(a: InboxSearchItem, b: InboxSearchItem): number {
-  if (a.createdAt !== b.createdAt) {
-    return b.createdAt.localeCompare(a.createdAt);
-  }
-  return a.id.localeCompare(b.id);
+  // The bucket controls folding, not the agent:live / agent:away filters.
+  // Both clocks must have passed the cutoff. Unknown presence (including a
+  // timed-out hub) is never evidence that an agent has been away that long.
+  const cutoff = nowMs - STALE_MS;
+  const stale = Date.parse(item.createdAt) < cutoff;
+  if (!stale || item.agentState === "live") return "live";
+  if (item.actor?.kind !== "agent" && item.kind !== "role") return "away";
+  return item.agentState === "away" &&
+    item.awaySince &&
+    Date.parse(item.awaySince) < cutoff
+    ? "away"
+    : "live";
 }
 
 function compareAsc(a: InboxSearchItem, b: InboxSearchItem): number {
@@ -1786,17 +1724,10 @@ function compareAsc(a: InboxSearchItem, b: InboxSearchItem): number {
   return a.id.localeCompare(b.id);
 }
 
-function compareUnreadFirst(a: InboxSearchItem, b: InboxSearchItem): number {
-  const aUnread = a.readAt === null ? 0 : 1;
-  const bUnread = b.readAt === null ? 0 : 1;
-  if (aUnread !== bUnread) return aUnread - bUnread;
-  return compareDesc(a, b);
-}
-
 function comparePriority(a: InboxSearchItem, b: InboxSearchItem): number {
   const ur = urgencyRank(a.urgency) - urgencyRank(b.urgency);
   if (ur !== 0) return ur;
-  return compareDesc(a, b);
+  return compareInboxNewest(a, b);
 }
 
 /**
@@ -1996,14 +1927,6 @@ function predictPageGroupedPhase2Candidates(
   return reachable;
 }
 
-/** The query asks for read updates too: is:read, is:done or -is:unread (#4389). */
-function asksForReadUpdates(parsed: ReturnType<typeof parseInboxQuery>) {
-  return (
-    parsed.filters.is.some((v) => v === "read" || v === "done") ||
-    parsed.filters.notIs.includes("unread")
-  );
-}
-
 /**
  * ACL-scoped GitHub-style inbox search (#4145 Slice 1).
  * Supports Q1 qualifiers, Q2 `group=date|page` & 25/page pagination, and Q4
@@ -2020,15 +1943,12 @@ export async function searchInbox(
   const foldersEnabled =
     opts.foldersEnabled ?? (await isFoldersEnabled(env, caller));
   const outsider = isOutsiderViewer(caller);
-  const unreadUpdatesOnly =
-    query.scope === "updates" && !asksForReadUpdates(parsed);
   const preFiltered = await gatherInboxCandidates(
     env,
     caller,
     query.scope,
     {
       ...opts,
-      unreadUpdatesOnly,
       includeSnoozed: parsed.filters.is.includes("snoozed"),
     },
     nowMs,
@@ -2075,7 +1995,7 @@ export async function searchInbox(
         phase2Candidates = preFiltered;
       } else {
         const sorted = [...preFiltered].sort((a, b) =>
-          compareDesc(a.item, b.item),
+          compareInboxNewest(a.item, b.item),
         );
         const offset = (query.page - 1) * query.limit;
         if (query.group === "page") {
@@ -2150,9 +2070,9 @@ export async function searchInbox(
         case "priority":
           return comparePriority;
         case "unread":
-          return compareUnreadFirst;
+          return compareInboxUnreadFirst;
         default:
-          return compareDesc;
+          return compareInboxNewest;
       }
     };
     const cmp = itemComparator(sortMode);
@@ -2199,19 +2119,9 @@ export async function searchInbox(
     opts.onThreadLoader?.("after_phase1", loader);
 
     // 3. Evaluate complete structural filters now that decision DO fields are set.
-    let structurallyMatched = withHydratedDecisions.filter((c) =>
+    const structurallyMatched = withHydratedDecisions.filter((c) =>
       matchesInboxStructuralFilters(c, parsed, nowMs),
     );
-
-    // #4389: Updates tab defaults to unread-only unless the user explicitly
-    // asks for read/done items via is:read, is:done, or -is:unread.
-    // The rows are already unread-only (loaded so); this keeps the rule for
-    // decision rows and any future source.
-    if (unreadUpdatesOnly) {
-      structurallyMatched = structurallyMatched.filter(
-        (c) => c.item.kind === "machine_update" || c.item.readAt === null,
-      );
-    }
 
     let matchedCandidates: CandidateItem[];
     if (outsider && hasTextFilters) {

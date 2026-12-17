@@ -487,3 +487,23 @@ export function setAgyEntryText(
     return verified(out, ["mcpServers", name], want);
   });
 }
+
+/** A scanner selecting a server by origin must see exactly the same members
+ * the editor will update. Fail closed on ambiguous sections or duplicate keys. */
+export function jsoncServers(text: string, path: string[]): Doc {
+  const root = parseJsonc(text, "MCP config");
+  let tree = parseTree(text, [], { allowTrailingComma: true });
+  let value: Doc = root;
+  for (const key of path) {
+    const matches =
+      tree?.children?.filter((prop) => prop.children?.[0]?.value === key) ?? [];
+    if (matches.length === 0) return {};
+    if (matches.length !== 1 || !isRecord(value[key]))
+      throw new Error("Invalid MCP section");
+    value = value[key];
+    tree = matches[0]?.children?.[1];
+  }
+  if ((tree?.children?.length ?? 0) !== Object.keys(value).length)
+    throw new Error("Ambiguous MCP server name");
+  return value;
+}

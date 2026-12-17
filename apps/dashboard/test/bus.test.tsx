@@ -394,7 +394,7 @@ describe("gate: nothing unless canConnect and busOn (capped: revoke-only Machine
       await screen.findByRole("heading", { name: "Page not found" }),
     ).toBeInTheDocument();
     const tabs = await settingsTabs();
-    await within(tabs).findByRole("link", { name: "Profile" });
+    expect(screen.getByRole("link", { name: "Account" })).toBeVisible();
     expect(within(tabs).queryByRole("link", { name: "Machines" })).toBeNull();
   });
 
@@ -430,9 +430,9 @@ describe("gate: nothing unless canConnect and busOn (capped: revoke-only Machine
     });
   }
 
-  it("allowed: an Agents sidebar link, and Settings' Agents then Machines after Connections", async () => {
+  it("allowed: an Agents sidebar link, and Settings' Agents then Machines in Workspace", async () => {
     withBus();
-    mount("/settings/profile");
+    mount("/settings/machines");
     const nav = await primary();
     const agentsLink = await within(nav).findByRole("link", { name: "Agents" });
     expect(agentsLink).toHaveAttribute("href", "/agents");
@@ -446,8 +446,8 @@ describe("gate: nothing unless canConnect and busOn (capped: revoke-only Machine
     const names = within(tabs)
       .getAllByRole("link")
       .map((l) => l.textContent);
-    // #3533: Settings › Agents sits between them; Machines still follows.
-    expect(names.indexOf("Agents")).toBe(names.indexOf("Connections") + 1);
+    // #3533: Machines follows Agents in Workspace.
+    expect(names).not.toContain("Connections");
     expect(names.indexOf("Machines")).toBe(names.indexOf("Agents") + 1);
     expect(within(tabs).getByRole("link", { name: "Agents" })).toHaveAttribute(
       "href",
@@ -2564,14 +2564,14 @@ describe("#1453 polish", () => {
   // #3533 slice 1: the Agents page has no tab strip left to wrap (one tab),
   // so the Settings strip carries this test on its own.
   it.each([["/settings/machines", "Settings sections"]])(
-    "%s: the phone tab strip wraps instead of scrolling",
+    "%s: the phone tab strip scrolls horizontally",
     async (path, name) => {
       withBus();
       mount(path);
       const nav = await screen.findByRole("navigation", { name });
       // #1453: every section stays in view; nothing is clipped off the edge.
-      expect(nav.className).toContain("flex-wrap");
-      expect(nav.className).not.toContain("overflow-x-auto");
+      expect(nav.className).toContain("md:flex-wrap");
+      expect(nav.className).toContain("overflow-x-auto");
     },
   );
 

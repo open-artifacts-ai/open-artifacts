@@ -12,6 +12,9 @@ const SRC = join(import.meta.dirname, "../../src");
 
 /** `file: enclosing function` → why this read only tightens or reports. */
 const READS: Record<string, string> = {
+  "multitenant/env.ts: (module)": "type only, the dispatcher cannot set HOSTED",
+  "multitenant/env.ts: withTenantEnv":
+    "forces hosted restrictions on the shared entrypoint",
   "auth/broker-transport.ts: brokerFetch":
     "fail closed: a hosted install never reaches a broker over HTTPS (no binding, no props: broker_unavailable)",
   "auth/broker-transport.ts: brokerTransportKind":
@@ -26,6 +29,8 @@ const READS: Record<string, string> = {
     "fail closed: hosted Microsoft/GitHub login requires the broker transport (#3087)",
   "auth/config.ts: appleConfig":
     "fail closed: hosted Apple login requires the broker transport (#3087)",
+  "index.ts: fetch":
+    "fail closed: the platform migration prop is honored only on hosted installs. Self-hosted workers reject it.",
   "mcp/gateway-entry.ts: isGatewayCall":
     "tightens (#849 Slice 3): the MCP gateway's verified identity (ctx.props.mcpGateway) is honoured only on a hosted install, at /mcp; self-host ignores the props",
   "content/xshare.ts: authorizeHost":

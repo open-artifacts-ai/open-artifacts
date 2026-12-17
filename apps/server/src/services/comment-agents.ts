@@ -38,10 +38,10 @@ import { getUser } from "./users.js";
 
 /**
  * #3649 (Leo, 2026-12-03): "If you respond in the artifact don't reply here as well", for any OA
- * agent. Every comment notice carries this line, just before its tier tail.
+ * agent. This limits a reply without asking for one, even on an Ask pick.
  */
 export const THREAD_ONLY =
-  "Reply in the thread only; say nothing about it in your chat.";
+  "Replies stay in-thread. No chat, peer sync or text acks.";
 
 /** Most members whose agents the roster reads (each is a few D1 reads and, listed, a hub read). */
 export const ROSTER_MEMBERS = 25;
@@ -517,7 +517,7 @@ const WHAT_TEXT: Record<CommentTextKind, string> = {
 
 /** What the "your user" tier says it is, per kind (#1797). */
 const WHAT_YOURS: Record<CommentTextKind, string> = {
-  weighed_in: "weighed in on your question. The ask still needs a decision",
+  weighed_in: "weighed in. The ask still needs a decision",
   ask: "asked you a question",
   mention: "mentioned you in a comment on an artifact",
   answered: "answered your question",
@@ -573,8 +573,8 @@ export function commentNoticeText(
     both && ids.artifactId && isId(ids.artifactId)
       ? hasTypedWords
         ? [
-            `Reply: add_comment ${JSON.stringify({ id: ids.artifactId, threadId: ids.threadId, body: "..." })}`,
-            `Answer from this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id: ids.artifactId, threadId: ids.threadId, commentId: ids.commentId })}.`,
+            `Only to clarify with your user or give one final answer: add_comment ${JSON.stringify({ id: ids.artifactId, threadId: ids.threadId, requestCommentId: ids.commentId, body: "..." })}`,
+            `Use this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id: ids.artifactId, threadId: ids.threadId, commentId: ids.commentId })}.`,
           ]
         : [
             `Read just this thread: list_comments ${JSON.stringify({ id: ids.artifactId, threadId: ids.threadId, commentId: ids.commentId })}.`,

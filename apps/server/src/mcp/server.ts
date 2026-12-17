@@ -1,5 +1,6 @@
 import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
+  type DataLimitEnv,
   dataLimits,
   MCP_PATH,
   MEMORY_MCP_PATH,
@@ -35,7 +36,10 @@ import { spacesOn } from "../services/spaces.js";
 import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
 import { instrumentMcpServer, type McpTrackingState } from "./analytics.js";
-import { observeDesktopSetup } from "./desktop-connection.js";
+import {
+  type DesktopProofKey,
+  observeDesktopSetup,
+} from "./desktop-connection.js";
 import { INSTRUCTIONS, RUNTIME_DOC, RUNTIME_DOC_URI } from "./instructions.js";
 import type { MemoryCredential } from "./memory-auth.js";
 import {
@@ -82,6 +86,7 @@ export type McpContext = {
   flags?: RuntimeFlags;
   /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
   analyticsState?: McpTrackingState;
+  desktopProof?: DesktopProofKey;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */
@@ -319,13 +324,11 @@ export function createServer(ctx: McpContext): McpServer {
   return server;
 }
 
-type LimitEnv = Pick<Env, "PLAN" | "DATA_DOC_BYTES" | "DATA_DAILY_WRITES">;
-
 /**
  * The /mcp body cap of the instance's plan (LIMITS.mcpBodyBytesFree/Paid),
  * generic for every tool and checked before any parse.
  */
-export const mcpBodyCap = (env: LimitEnv): number => {
+export const mcpBodyCap = (env: DataLimitEnv): number => {
   const { plan, docBytes } = dataLimits(env);
   return mcpBodyLimit(plan, docBytes);
 };
@@ -335,7 +338,7 @@ export const mcpBodyCap = (env: LimitEnv): number => {
  * an oversize body (code -32000, id null: the request was never read). The
  * message gives the create_upload steps and the data-doc limit.
  */
-const tooLarge = (env: LimitEnv) => {
+const tooLarge = (env: DataLimitEnv) => {
   const { plan, docBytes } = dataLimits(env);
   return Response.json(
     {
@@ -357,7 +360,7 @@ const tooLarge = (env: LimitEnv) => {
  */
 export async function capMcpBody(
   req: Request,
-  env: LimitEnv,
+  env: DataLimitEnv,
 ): Promise<Request | Response> {
   const cap = mcpBodyCap(env);
   if (Number(req.headers.get("content-length") ?? 0) > cap)
@@ -614,8 +617,32 @@ function notLinkedRefusal(
   name: string | undefined,
   t: ToolEnv,
 ): CallToolResult | null {
-  if (!name || !WRITE_TOOLS.has(name)) return null;
-  return notLinkedWriteRefusal(t.agentNow());
+  if (!WRITE_TOOLS.has(name ?? "")) return null;
+  const agent = t.agentNow();
+  const refusal = notLinkedWriteRefusal(agent);
+  // #3925: a script sharing a linked PAT looks just like a chat that lost
+  // its proof. Only change the recovery advice on an existing refusal.
+  if (
+    refusal &&
+    agent?.mustLink &&
+    agent.via?.kind === "token" &&
+    agent.unlinked === "no_proof" &&
+    name?.startsWith("artifact_data_")
+  ) {
+    const message =
+      "This personal token linked to a bus session. MCP writes now require link proof and this call sent none. Nothing was written. " +
+      "For a script, create a separate full-access token at /settings/connections and use it only in the script. " +
+      "In a chat, retry in a few seconds. If it keeps failing, run `oa-bus doctor` and ask your person to use /mcp then Reconnect.";
+    return {
+      ...refusal,
+      content: [{ type: "text", text: `not_linked: ${message}` }],
+      structuredContent: {
+        notLinked: `not linked: ${message}`,
+        retryable: true,
+      },
+    };
+  }
+  return refusal;
 }
 /** #3593: publishing a new version of an existing artifact (edit_doc's policy). */
 const PUBLISH_EXISTING = { artifact: "publish" } as const;

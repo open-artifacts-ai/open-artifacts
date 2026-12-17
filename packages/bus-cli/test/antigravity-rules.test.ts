@@ -94,6 +94,7 @@ describe("the bus rules at an agy conversation's start (agy S4, #3043)", () => {
     writeFileSync(
       join(ctx.home, "install.json"),
       JSON.stringify({ habits: { optedOut: true } }),
+      { mode: 0o600 }, // habitsOff ignores group-writable files, even with umask 002.
     );
     // No localRules given: the default reads the opt-out.
     await agyHello(ctx, {

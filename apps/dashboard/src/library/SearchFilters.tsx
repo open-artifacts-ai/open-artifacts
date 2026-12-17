@@ -10,7 +10,7 @@ import {
 } from "@oa/ui/shadcn";
 import { type ReactNode, useState } from "react";
 import { useFlag } from "../api/useFlag";
-import { useHosted } from "../auth/permissions";
+import { sharedRoots, useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import {
   type FilterType,
@@ -95,7 +95,9 @@ export function SearchFilters({
   change: (patch: SearchAddress) => void;
   clear: () => void;
 }) {
-  const { spaces, personalSpaceId, features, cap } = useHosted();
+  const hosted = useHosted();
+  const { personalSpaceId, cap } = hosted;
+  const spaces = sharedRoots(hosted);
   const designEnabled = useFlag("design.enabled");
   const me = useMe();
   const my = me.status === "authed" ? me.me.user : undefined;
@@ -259,11 +261,9 @@ export function SearchFilters({
         option("Personal", value.space === personalSpaceId, () =>
           change({ space: personalSpaceId }),
         )}
-      {spaces
-        .filter((s) => s.id !== personalSpaceId)
-        .map((s) =>
-          option(s.name, value.space === s.id, () => change({ space: s.id })),
-        )}
+      {spaces.map((s) =>
+        option(s.name, value.space === s.id, () => change({ space: s.id })),
+      )}
     </>
   );
   return (
@@ -313,7 +313,7 @@ export function SearchFilters({
             )}
             {range && dates}
           </FilterMenu>
-          {features.includes("spaces") && (
+          {spaces.length > 0 && (
             <FilterMenu
               title="Folder"
               label={folder}

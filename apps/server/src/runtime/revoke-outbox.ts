@@ -1,4 +1,4 @@
-import { newId, planOf } from "@oa/shared";
+import { newId, workerPlanOf } from "@oa/shared";
 import { logAuth } from "../auth/audit.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -78,12 +78,12 @@ export async function drainRevokeOutbox(
   env: Env,
   now: number = Date.now(),
   /** Lapsed guests whose OAuth grants this run revokes (default: GRANT_TARGETS by plan). */
-  grantTargets: number = GRANT_TARGETS[planOf(env.PLAN)],
+  grantTargets: number = GRANT_TARGETS[workerPlanOf(env)],
 ): Promise<DrainResult> {
   void now;
   const out: DrainResult = { closed: 0, failed: 0, remaining: false };
   try {
-    const budget = DRAIN_TARGETS[planOf(env.PLAN)];
+    const budget = DRAIN_TARGETS[workerPlanOf(env)];
     const users = await pick(
       env,
       "user",
@@ -300,7 +300,7 @@ export async function revokeOutboxBackstop(
   now: number,
   queries: number = Number.POSITIVE_INFINITY,
 ): Promise<number> {
-  const plan = planOf(env.PLAN);
+  const plan = workerPlanOf(env);
   const grants = BACKSTOP_GRANT_TARGETS[plan];
   const slot = Math.min(queries, BACKSTOP_QUERIES[plan]);
   // Not even the empty check and the closing count fit: nothing, the alarm drains.

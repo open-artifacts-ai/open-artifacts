@@ -19,6 +19,7 @@ import {
   BusMachinesSchema,
   type BusRolePut,
   BusRoleSchema,
+  type BusRoles,
   type BusRolesClearedAcknowledge,
   BusRolesClearedSchema,
   BusRolesSchema,
@@ -55,6 +56,7 @@ import {
   R,
   type RelinkAgentBody,
   resolveDataWriters,
+  SETTINGS_DIRECTORY_FLAG,
   SearchHitSchema,
   type Settings,
   type SettingsPatch,
@@ -70,14 +72,19 @@ import {
   VersionInfoSchema,
 } from "@oa/shared";
 import {
-  keepPreviousData,
   type QueryClient,
+  queryOptions,
   useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useCallback } from "react";
 import { z } from "zod";
+import {
+  filterBusRoles,
+  usePendingRoleProposals,
+} from "../foryou/pendingRoleProposals";
 import { toast } from "../layout/toast";
 import { ApiClientError, api } from "./client";
 import {
@@ -85,11 +92,6 @@ import {
   DirectoryGroupSchema,
   GroupMappingSchema,
   RestrictedGroupSchema,
-  SpaceCandidateSchema,
-  type SpaceCreateInput,
-  SpaceMemberSchema,
-  SpaceMembersPageSchema,
-  type SpacePatchInput,
   type SpaceRole,
   SpaceSchema,
   type SpacesQuerySchema,
@@ -149,18 +151,11 @@ export const qk = {
   onboarding: ["onboarding"] as const,
   usage: ["usage"] as const,
   spaces: (q?: SpacesQueryInput) => ["spaces", q ?? {}] as const,
-  space: (id: string) => ["spaces", id] as const,
   /** Every list of a space's people (any q/group) starts with this prefix. */
   spaceMembers: (id: string) => ["spaces", id, "members"] as const,
-  spaceMemberList: (id: string, q: string, group: string) =>
-    ["spaces", id, "members", { q, group }] as const,
-  /** Under spaceMembers, so a role change refreshes who's already here. */
-  spaceCandidates: (id: string, q: string) =>
-    ["spaces", id, "members", "candidates", q] as const,
   spaceMappings: (id: string) => ["spaces", id, "mappings"] as const,
   directory: ["directory"] as const,
   restrictedGroups: ["directory", "restricted"] as const,
-  orgMappings: ["directory", "org-mappings"] as const,
   directoryGroups: (q: string) => ["directory", "groups", q] as const,
   auditAll: ["audit"] as const,
   audit: (q: AuditQueryParams) => ["audit", q] as const,
@@ -204,12 +199,13 @@ export const useArtifacts = (q: ListQueryInput) =>
     queryFn: ({ signal }) =>
       api.get(withQuery(R.artifacts, q), ArtifactPage, signal),
   });
-export const useArtifact = (id: string) =>
-  useQuery({
+export const artifactQuery = (id: string) =>
+  queryOptions({
     queryKey: qk.artifact(id),
     queryFn: ({ signal }) =>
       api.get(R.artifact(id), ArtifactSummarySchema, signal),
   });
+export const useArtifact = (id: string) => useQuery(artifactQuery(id));
 export const useVersions = (id: string, opts?: { enabled?: boolean }) =>
   useQuery({
     enabled: opts?.enabled ?? true,
@@ -592,13 +588,20 @@ export const useBusAgents = (enabled = true) =>
     refetchInterval: BUS_POLL_MS,
   });
 /** The caller's role addresses and the newest proposals (GET R.busRoles); polled while visible. */
-export const useBusRoles = (enabled = true) =>
-  useQuery({
+export const useBusRoles = (enabled = true) => {
+  const pending = usePendingRoleProposals();
+  const select = useCallback(
+    (data: BusRoles) => filterBusRoles(data, pending),
+    [pending],
+  );
+  return useQuery({
     enabled,
     queryKey: qk.busRoles,
     queryFn: ({ signal }) => api.get(R.busRoles, BusRolesSchema, signal),
+    select,
     refetchInterval: BUS_POLL_MS,
   });
+};
 /** The roles the #3933 migration cleared from session names (GET R.busRolesCleared); polled while visible. */
 export const useBusRolesCleared = (enabled = true) =>
   useQuery({
@@ -726,6 +729,7 @@ const errorContext = (qc: QueryClient): ErrorContext => {
     cap: me?.auth?.cap ?? null,
     ...billingContext(me),
     onDirectoryPage: location.pathname.startsWith(DIRECTORY_SETTINGS),
+    directoryHidden: me?.flags[SETTINGS_DIRECTORY_FLAG] !== true,
   };
 };
 
@@ -1133,7 +1137,6 @@ export const useUpdateSettings = () =>
 
 const SpacePage = PageSchema(SpaceSchema);
 const DirectoryGroupPage = PageSchema(DirectoryGroupSchema);
-const GroupMappingPage = PageSchema(GroupMappingSchema);
 
 export const useSpaces = (q?: SpacesQueryInput, enabled = true) =>
   useInfiniteQuery({
@@ -1148,22 +1151,7 @@ export const useSpaces = (q?: SpacesQueryInput, enabled = true) =>
       ),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
-export const useSpace = (id: string, enabled = true) =>
-  useQuery({
-    enabled,
-    queryKey: qk.space(id),
-    queryFn: ({ signal }) => api.get(R.space(id), SpaceSchema, signal),
-  });
-/** Me.spaces lists the caller's spaces, so space changes refresh /me too. */
-export const useCreateSpace = () =>
-  useInvalidating(
-    (input: SpaceCreateInput) => api.send("POST", R.spaces, input, SpaceSchema),
-    () => [["spaces"], qk.me],
-    "Couldn't create the space.",
-    // A refused name shows under the field; a plan refusal in the dialog,
-    // with its links (#2472): a toast's can't be reached past the dialog.
-    (e) => e.status === 400 || e.code === "plan_required",
-  );
+
 type TrashPageParam = {
   cursor?: string;
   folderCursor?: string;
@@ -1223,107 +1211,8 @@ export const useRestoreDeleted = () => {
     },
   });
 };
-/** Turning public links off rewrites public artifacts to team, so the library refreshes. */
-export const usePatchSpace = (id: string) =>
-  useInvalidating(
-    (patch: SpacePatchInput) =>
-      api.send("PATCH", R.space(id), patch, SpaceSchema),
-    () => [["spaces"], qk.me, ["artifacts"]],
-    "Couldn't save the space.",
-    (e) => e.status === 400,
-  );
-/** The page shows space_not_empty itself (the server is the authority for delete). */
-export const useDeleteSpace = () =>
-  useInvalidating(
-    (id: string) => api.send("DELETE", R.space(id), undefined),
-    () => [["spaces"], qk.me],
-    "Couldn't delete the space.",
-    (e) => e.code === "space_not_empty",
-  );
-/** A space's people: `q` (name or email prefix) and `group` narrow it; pages carry `total`. */
-export const useSpaceMembers = (
-  id: string,
-  { q = "", group = "" }: { q?: string; group?: string } = {},
-  enabled = true,
-) =>
-  useInfiniteQuery({
-    enabled,
-    queryKey: qk.spaceMemberList(id, q.trim(), group),
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam, signal }) =>
-      api.get(
-        withQuery(R.spaceMembers(id), {
-          q: q.trim() || undefined,
-          group: group || undefined,
-          limit: 50,
-          cursor: pageParam,
-        }),
-        SpaceMembersPageSchema,
-        signal,
-      ),
-    getNextPageParam: (last) => last.nextCursor ?? undefined,
-  });
-/** Add people's search: org members a manager of the space may add (first page; typing narrows it). */
-export const useSpaceCandidates = (id: string, q: string, enabled = true) =>
-  useQuery({
-    enabled: enabled && q.trim().length > 0,
-    queryKey: qk.spaceCandidates(id, q.trim()),
-    queryFn: ({ signal }) =>
-      api.get(
-        withQuery(R.spaceCandidates(id), { q: q.trim(), limit: 20 }),
-        PageSchema(SpaceCandidateSchema),
-        signal,
-      ),
-    placeholderData: keepPreviousData,
-  });
-/** The People card shows member refusals by the row, and snaps the role back. */
-const memberInline = (e: ApiClientError) =>
-  e.code === "space_forbidden" ||
-  e.code === "plan_limit" ||
-  e.code === "plan_required" ||
-  e.code === "member_synced" ||
-  e.code === "managed_by_org_mapping" ||
-  e.code === "not_found";
-const spaceMemberKeys = (id: string) => () => [
-  qk.spaceMembers(id),
-  qk.space(id),
-];
-export const usePutSpaceMember = (id: string) =>
-  useInvalidating(
-    (v: { userId: string; role: SpaceRole }) =>
-      api.send(
-        "PUT",
-        R.spaceMember(id, v.userId),
-        { role: v.role },
-        SpaceMemberSchema,
-      ),
-    spaceMemberKeys(id),
-    "Couldn't change access.",
-    memberInline,
-  );
-export const useDeleteSpaceMember = (id: string) =>
-  useInvalidating(
-    (userId: string) =>
-      api.send("DELETE", R.spaceMember(id, userId), undefined),
-    spaceMemberKeys(id),
-    "Couldn't change access.",
-    memberInline,
-  );
-/** An org admin adds themselves to a shared space (audited; managers are notified). */
-export const useAddSelfToSpace = (id: string) =>
-  useInvalidating(
-    (v: { role: SpaceRole }) =>
-      api.send("POST", R.spaceMemberSelf(id), v, SpaceMemberSchema),
-    () => [...spaceMemberKeys(id)(), ["spaces"], qk.me],
-    "Couldn't change access.",
-  );
-export const useSpaceMappings = (id: string) =>
-  useQuery({
-    queryKey: qk.spaceMappings(id),
-    queryFn: ({ signal }) =>
-      api.get(R.spaceMappings(id), z.array(GroupMappingSchema), signal),
-  });
-/** The access table shows these itself, by the row, and snaps the role back. */
+
+/** Mapping refusals stay inline. Only unexpected failures trigger a toast. */
 const mappingInline = (e: ApiClientError) =>
   e.code === "directory_sync_off" ||
   e.code === "directory_mapping_off" ||
@@ -1345,46 +1234,7 @@ export const usePutMapping = (id: string) =>
     "Couldn't change access.",
     mappingInline,
   );
-export const useDeleteMapping = (id: string) =>
-  useInvalidating(
-    (groupId: string) =>
-      api.send("DELETE", R.spaceMapping(id, groupId), undefined),
-    mappingKeys(id),
-    "Couldn't change access.",
-    mappingInline,
-  );
-/** "Every space" mappings (org admin): one row per group, never per-space rows. */
-export const useOrgMappings = (enabled = true) =>
-  useQuery({
-    enabled,
-    queryKey: qk.orgMappings,
-    queryFn: ({ signal }) =>
-      api
-        .get(withQuery(R.orgMappings, { limit: 200 }), GroupMappingPage, signal)
-        .then((p) => p.items),
-  });
-/** Every-space rows reach every shared space's members, so those refresh too. */
-const orgMappingKeys = () => [qk.orgMappings, ["spaces"]];
-export const usePutOrgMapping = () =>
-  useInvalidating(
-    (v: { groupId: string; role: SpaceRole }) =>
-      api.send(
-        "PUT",
-        R.orgMapping(v.groupId),
-        { role: v.role },
-        GroupMappingSchema,
-      ),
-    orgMappingKeys,
-    "Couldn't change access.",
-    mappingInline,
-  );
-export const useDeleteOrgMapping = () =>
-  useInvalidating(
-    (groupId: string) => api.send("DELETE", R.orgMapping(groupId), undefined),
-    orgMappingKeys,
-    "Couldn't change access.",
-    mappingInline,
-  );
+
 /** The Directory page shows these itself: sync is off (409), or the directory wants a fresh Google sign-in. */
 const directoryInline = (e: ApiClientError) =>
   e.code === "directory_sync_off" || e.code === "reauth_required";

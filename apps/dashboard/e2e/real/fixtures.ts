@@ -24,6 +24,7 @@ import {
   type PublishResult,
   R,
   type Role,
+  TIER_FEATURES,
   type TokenCreated,
 } from "@oa/shared";
 import { test as base, expect, type Page } from "@playwright/test";
@@ -147,7 +148,8 @@ export function devConfig(): Record<string, unknown> {
   // Workers AI and Vectorize have no local simulation: the suite runs keyword-only.
   delete cfg.ai;
   delete cfg.vectorize;
-  cfg.main = join(SERVER, cfg.main);
+  const hosted = process.env.OA_E2E_HOSTED === "1";
+  cfg.main = join(SERVER, hosted ? "test/hosted-e2e.ts" : cfg.main);
   cfg.assets.directory = join(SERVER, cfg.assets.directory);
   for (const db of cfg.d1_databases)
     db.migrations_dir = join(SERVER, db.migrations_dir);
@@ -175,9 +177,16 @@ export function devConfig(): Record<string, unknown> {
       "design.enabled=true",
       "design.html_artboards=true",
       "slides.enabled=true",
+      // Exercise the hosted viewer's Info panel (#4826).
+      hosted && "viewer.top_nav_v2=true",
       // #4296: readable links (/@<handle>/<slug>) for slug-urls.spec.ts. Off
       // is proved by the server tests and the mocked e2e/slug-urls-4296 spec.
       "artifacts.slug_urls=true",
+      // #4790: exercise Inbox and viewer permalinks against real comment IDs.
+      "comments.permalinks=true",
+      // #4730: real stream and link Asks in the bell and both Inbox layouts.
+      "asks.system=true",
+      "artifacts.streams=true",
       // #4263: the first-party React runtime at /_oa/react-v1/ for
       // react-runtime-4263.spec.ts. Off is the server tests' (404 on every path).
       "artifacts.react_runtime=true",
@@ -195,6 +204,22 @@ export function devConfig(): Record<string, unknown> {
       .filter(Boolean)
       .join(","),
     ...(process.env.OA_E2E_FEATURES ? { AUTH_PROVIDERS: "email" } : {}),
+    // Keep the template's PLAN=free: HOSTED alone must select Workers Paid
+    // on both /healthz and /me, even with a stale provisioned plan (#4829).
+    ...(hosted && {
+      HOSTED: "1",
+      TIER: "team",
+      FEATURES: [
+        ...TIER_FEATURES.team,
+        "usage_off",
+        // Allow hosted runs to provision the same optional bus as self-host.
+        process.env.OA_E2E_FEATURES,
+      ]
+        .filter(Boolean)
+        .join(","),
+      AUTH_PROVIDERS: "email",
+      AUTH_DOMAIN_JOIN: "invite",
+    }),
     ACCESS_CLIENT_SECRET: secret(),
     // Random per run. globalSetup puts it in the env first, so a spec can mint
     // a signed link the way the server does (share-optout.spec.ts).

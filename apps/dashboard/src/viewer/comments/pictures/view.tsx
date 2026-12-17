@@ -4,13 +4,9 @@
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@oa/ui/shadcn";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import {
-  type CommentPicture,
-  PICTURE_ROUTES,
-  picturesOf,
-} from "../../../api/commentPictures";
+import { PICTURE_ROUTES, picturesOf } from "../../../api/commentPictures";
 import { TXT } from "../../ui";
-import { PICTURE_WORDS } from "./drawer";
+import { PICTURE_WORDS } from "./words";
 
 type Who = { name: string; when: string };
 
@@ -76,7 +72,10 @@ export function CommentPictures({
   c: object;
   who: Who;
 }) {
-  const pics = picturesOf(c);
+  const pics = picturesOf(c).map((p) => ({
+    ...p,
+    src: PICTURE_ROUTES.view(artifactId, p.id),
+  }));
   const [open, setOpen] = useState<number | null>(null);
   const [gone, setGone] = useState(false);
   if (pics.length === 0) return null;
@@ -87,7 +86,7 @@ export function CommentPictures({
         {pics.map((p, i) => (
           <Thumb
             key={p.id}
-            src={PICTURE_ROUTES.view(artifactId, p.id)}
+            src={p.src}
             label={p.alt || PICTURE_WORDS.open(i + 1, pics.length)}
             onOpen={() => setOpen(i)}
             onGone={() => setGone(true)}
@@ -104,7 +103,6 @@ export function CommentPictures({
       )}
       {open !== null && (
         <Lightbox
-          artifactId={artifactId}
           pics={pics}
           at={open}
           who={who}
@@ -127,6 +125,7 @@ export function OptionPicture({
   description: string;
   who: Who;
 }) {
+  const src = PICTURE_ROUTES.view(artifactId, pictureId);
   const [open, setOpen] = useState(false);
   const [gone, setGone] = useState(false);
   return (
@@ -140,7 +139,7 @@ export function OptionPicture({
         </span>
       ) : (
         <Thumb
-          src={PICTURE_ROUTES.view(artifactId, pictureId)}
+          src={src}
           label={`Enlarge picture: ${description}`}
           size="z-10 aspect-[4/3] w-[92px]"
           shape="rounded-md border-[var(--oa-divider)]"
@@ -159,8 +158,7 @@ export function OptionPicture({
       )}
       {open && (
         <Lightbox
-          artifactId={artifactId}
-          pics={[{ id: pictureId, alt: description }]}
+          pics={[{ src, alt: description }]}
           at={0}
           who={who}
           onAt={() => {}}
@@ -173,15 +171,13 @@ export function OptionPicture({
 
 /** Full size over the page. Arrow keys move through this comment's pictures. */
 export function Lightbox({
-  artifactId,
   pics,
   at,
   who,
   onAt,
   onClose,
 }: {
-  artifactId: string;
-  pics: Pick<CommentPicture, "id" | "alt">[];
+  pics: { src: string; alt?: string }[];
   at: number;
   who: Who;
   onAt: (i: number) => void;
@@ -191,7 +187,6 @@ export function Lightbox({
   if (!p) return null;
   const n = pics.length;
   const go = (d: number) => onAt((at + d + n) % n);
-  const original = PICTURE_ROUTES.view(artifactId, p.id);
   const head = `${who.name} · ${who.when}${n > 1 ? ` · ${at + 1} of ${n}` : ""}`;
   const btn =
     "inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-white/40 bg-transparent px-2.5 text-[length:var(--oa-text-sm)] text-white no-underline hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-white";
@@ -215,7 +210,7 @@ export function Lightbox({
             {head}
           </DialogTitle>
           <span className="ml-auto flex gap-2">
-            <a className={btn} href={original} target="_blank" rel="noopener">
+            <a className={btn} href={p.src} target="_blank" rel="noopener">
               {PICTURE_WORDS.openOriginal}
             </a>
             <DialogClose className={btn}>
@@ -227,7 +222,7 @@ export function Lightbox({
         {/* A click on the space around the picture closes, as a click outside. */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: a pointer shortcut; Esc and Close are the keyboard ways out. */}
         <div
-          className="flex min-h-0 flex-1 items-center justify-center gap-3 px-3.5 py-1.5 max-[600px]:px-0"
+          className="flex min-h-0 flex-1 items-center justify-center gap-3 px-3.5 py-1.5 max-[601px]:px-0"
           onClick={(e) => e.target === e.currentTarget && onClose()}
           role="presentation"
         >
@@ -235,15 +230,15 @@ export function Lightbox({
             <button
               type="button"
               aria-label={PICTURE_WORDS.previous}
-              className={`${nav} max-[600px]:hidden`}
+              className={`${nav} max-[601px]:hidden`}
               onClick={() => go(-1)}
             >
               <ChevronLeft className="size-4" aria-hidden="true" />
             </button>
           )}
           <img
-            key={p.id}
-            src={original}
+            key={p.src}
+            src={p.src}
             alt={p.alt || PICTURE_WORDS.open(at + 1, n)}
             className="h-full min-h-0 w-full min-w-0 flex-1 object-contain"
           />
@@ -251,7 +246,7 @@ export function Lightbox({
             <button
               type="button"
               aria-label={PICTURE_WORDS.next}
-              className={`${nav} max-[600px]:hidden`}
+              className={`${nav} max-[601px]:hidden`}
               onClick={() => go(1)}
             >
               <ChevronRight className="size-4" aria-hidden="true" />
@@ -272,7 +267,7 @@ export function Lightbox({
             </button>
           )}
           <p
-            className={`m-0 min-h-[1lh] min-w-0 flex-1 text-center text-white/85 ${TXT}`}
+            className={`m-0 min-h-[1lh] min-w-0 flex-1 text-center text-white/85 [overflow-wrap:anywhere] ${TXT}`}
           >
             {p.alt ?? ""}
           </p>

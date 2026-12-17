@@ -7,7 +7,7 @@ test("keyboard: Sync now, then add a restricted group without a mouse", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/settings/directory?hosted=1");
+  await page.goto("/settings/directory?hosted=1&flags=settings.directory");
   await page.waitForLoadState("networkidle");
   await page.getByRole("status", { name: "Sync status" }).waitFor();
   const syncNow = page.getByRole("button", { name: "Sync now" });

@@ -1,7 +1,7 @@
 ---
 title: Runtime API
 description: Let HTML artifacts save and read data with window.openArtifacts.
-order: 4
+order: 14
 ---
 
 An HTML artifact can keep data with `window.openArtifacts`. Polls, trackers, and checklists all work this way. The data belongs to the artifact, not a version, so a new version sees the same data.

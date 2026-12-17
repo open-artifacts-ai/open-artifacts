@@ -53,7 +53,7 @@ export function ConfirmDialog({
           opener.current?.focus();
         }}
       >
-        <AlertDialogHeader>
+        <AlertDialogHeader className="[overflow-wrap:anywhere]">
           <AlertDialogTitle className="text-[length:var(--oa-text-lg)]">
             {title}
           </AlertDialogTitle>

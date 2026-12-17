@@ -11,6 +11,7 @@ import {
   PageSchema,
   R,
 } from "@oa/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
@@ -22,6 +23,7 @@ import { bindPage } from "../src/directory/binding.js";
 import type { GoogleUser } from "../src/directory/google.js";
 import type { Env } from "../src/env.js";
 import * as oauthApiModule from "../src/mcp/oauth-api.js";
+import { artifactColumns } from "../src/page-reads/index.js";
 import { runtimeStub } from "../src/runtime/do.js";
 import { purgeNow } from "../src/services/artifacts.js";
 import {
@@ -176,7 +178,15 @@ async function fullyLoaded() {
   const theirs = await art(owner.userId, owner.userId);
   const other = await art(owner.userId, owner.userId);
   const now = Date.now();
+  const machineId = newId();
   await env.DB.batch([
+    env.DB.prepare(
+      "insert into bus_machines (id, user_id, label, token_hash, created_at) values (?, ?, 'Laptop', ?, ?)",
+    ).bind(machineId, id, newId(), now),
+    env.DB.prepare(
+      `insert into bus_send_keys (user_id, name, token_hash, epoch, machine_id, agent_id, namespace, agent_name, created_at)
+       values (?, 'release-watch', ?, 0, ?, ?, 'project', 'Manager', ?)`,
+    ).bind(id, newId(), machineId, newId(), now),
     env.DB.prepare(
       "update users set display_name = 'Erin Erased', handle = lower(id), last_seen_at = ?, google_relink = 1, restricted_manual = 1 where id = ?",
     ).bind(now, id),
@@ -249,6 +259,10 @@ const leftovers = async (id: string, email: string) => ({
     id,
   ),
   tokens: await count("select count(*) n from tokens where user_id = ?", id),
+  sendKeys: await count(
+    "select count(*) n from bus_send_keys where user_id = ?",
+    id,
+  ),
   agentGrants: await count(
     "select count(*) n from agent_grants where user_id = ?",
     id,
@@ -284,6 +298,7 @@ const NONE = {
   frozenEdits: 0,
   directoryMembers: 0,
   tokens: 0,
+  sendKeys: 0,
   agentGrants: 0,
   reserved: 0,
   heldRequests: 0,
@@ -298,6 +313,7 @@ const ALL = {
   frozenEdits: 1,
   directoryMembers: 1,
   tokens: 1,
+  sendKeys: 1,
   agentGrants: 1,
   reserved: 1,
   heldRequests: 2,
@@ -446,10 +462,14 @@ describe("POST R.memberErase(id): what goes and what stays", () => {
     "%s: every per-user row goes; the row id, Google link and authorship stay",
     async (_, E) => {
       const u = await fullyLoaded();
-      const mineBefore = await one(
-        "select * from artifacts where id = ?",
-        u.mine,
-      );
+      const readMine = () =>
+        getDb(E)
+          .select(artifactColumns)
+          .from(artifacts)
+          .where(eq(artifacts.id, u.mine))
+          .get();
+      const mineBefore = await readMine();
+      expect(mineBefore?.ownerId).toBe(u.userId);
       const created = await one(
         "select * from shares where artifact_id = ? and created_by = ?",
         u.other,
@@ -485,10 +505,8 @@ describe("POST R.memberErase(id): what goes and what stays", () => {
       expect(
         await count("select count(*) n from spaces where id = ?", u.userId),
       ).toBe(1);
-      // Authorship: column for column.
-      expect(await one("select * from artifacts where id = ?", u.mine)).toEqual(
-        mineBefore,
-      );
+      // Authorship and every other active page field stay intact.
+      expect(await readMine()).toEqual(mineBefore);
       expect(
         await one(
           "select * from shares where artifact_id = ? and created_by = ?",

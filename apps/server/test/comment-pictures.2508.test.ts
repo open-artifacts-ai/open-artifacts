@@ -802,7 +802,7 @@ describe("fetch", () => {
 });
 
 describe("delete and storage", () => {
-  it("deleting a comment deletes its pictures; deleting the root takes the whole thread's", async () => {
+  it("self-deletion removes only the author's requested pictures, even at the root", async () => {
     const id = await pub();
     const a = (await upload(owner, id)).pic;
     const b = (await upload(owner, id)).pic;
@@ -833,13 +833,49 @@ describe("delete and storage", () => {
     expect(await r2(b.id)).toBeNull();
     expect(await stored(a.id)).not.toBeNull();
     expect(await stored(c.id)).not.toBeNull();
-    // The root: the thread goes, and every picture in it.
     const root = th.comments[0] as Comment;
+    const key = (await stored(a.id))?.r2_key;
+    if (!key) throw new Error("Missing original picture");
     expect((await del(root.id)).status).toBe(204);
     expect(await stored(a.id)).toBeNull();
-    expect(await stored(c.id)).toBeNull();
-    expect(await r2(a.id)).toBeNull();
-    expect(await r2(c.id)).toBeNull();
+    expect(await env.FILES.get(key)).toBeNull();
+    expect(
+      (await api(app, R.commentPicture(id, a.id), owner.cookie)).status,
+    ).toBe(404);
+    expect(await r2(c.id)).not.toBeNull();
+    const { threads } = (await (
+      await api(app, R.comments(id), owner.cookie)
+    ).json()) as { threads: Thread[] };
+    expect(threads[0]?.comments[0]?.pictures).toBeUndefined();
+    expect(threads[0]?.comments[1]?.pictures?.[0]?.id).toBe(c.id);
+  });
+
+  it("moderating another author's thread deletes all its pictures", async () => {
+    const id = await pub({ visibility: "team" });
+    const a = (await upload(viewer, id)).pic;
+    const b = (await upload(owner, id)).pic;
+    const th = (await (
+      await thread(viewer, id, [{ pictureId: a.id }])
+    ).json()) as Thread;
+    expect(
+      (
+        await post(
+          owner,
+          id,
+          { body: "reply", pictures: [{ pictureId: b.id }] },
+          `/${th.id}/replies`,
+        )
+      ).status,
+    ).toBe(201);
+    const del = await api(
+      app,
+      R.comment(id, th.id, th.comments[0].id),
+      owner.cookie,
+      { method: "DELETE" },
+    );
+    expect(del.status).toBe(204);
+    expect(await stored(a.id)).toBeNull();
+    expect(await stored(b.id)).toBeNull();
   });
 
   it("pictures count toward the instance's stored bytes", async () => {

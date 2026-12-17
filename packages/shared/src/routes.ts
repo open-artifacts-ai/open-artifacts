@@ -21,6 +21,9 @@ export const R = {
   /** GET (?cursor) -> Inbox: needs-you, later and update items for the caller. */
   meHandle: "/api/v1/me/handle",
   meInbox: "/api/v1/me/inbox",
+  /** Interactive sessions only. Pending system cards are listed in meInbox. */
+  systemAsk: (id: string) => `/api/v1/me/system-asks/${seg(id)}`,
+  systemAskAnswer: (id: string) => `/api/v1/me/system-asks/${seg(id)}/answer`,
   /** GET (InboxSearchQuery) -> InboxSearchResponse (#4145): ACL-scoped GitHub-style inbox search (gated behind `inbox.search_v2`). */
   inboxSearch: "/api/v1/inbox/search",
   /** GET (InboxFacetsQuery) -> InboxFacetsResponse (#4145): top 10 ACL-filtered inbox facet matches with live counts (gated behind `inbox.search_v2`). */
@@ -34,6 +37,7 @@ export const R = {
   /** GET -> DecisionsList (#2456 Phase 2): the caller's decisions and open asks across pages (gated behind `asks.phase2`). */
   meDecisions: "/api/v1/me/decisions",
   /** GET (?since) -> DesktopFeed (#4270): the caller's open asks and unread agent replies and mentions, for the desktop app's notifications and tray; `since` (the last answer's `cursor`) returns only newer items. Gated behind `desktop.app` (404 when off). */
+  desktopEnrollMachine: "/api/v1/desktop/enroll-machine",
   desktopConnections: "/api/v1/desktop/connections",
   desktopFeed: "/api/v1/desktop/feed",
   /** POST InboxReadBody (`{ ids }`, at most 200) -> 204. Marks those items read. */
@@ -537,7 +541,7 @@ export const R = {
   /** POST ReplyBody -> 201 Comment (does not reopen). */
   commentReplies: (id: string, thread: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/replies`,
-  /** PATCH { body } -> Comment; DELETE -> 204 (the root's deletes the thread). */
+  /** PATCH { body } -> Comment; DELETE -> 204. Authors keep replies, moderators may remove another author's thread. */
   comment: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}`,
   /** POST AnswerBody { optionId } or { ownWords: { text } } (#2895: 1 to 1,000 characters after trimming; both -> 400 bad_request with details { path: "ownWords.text", reason: "empty" | "too_long" }; stored as answer.ownWords with no optionId, never a yes), assertion? -> Comment (#1535). A `confirm: "passkey"` ask needs the assertion (#2263): 400 passkey_failed, 410 challenge_expired, 403 passkey_required. Addressees only (403 forbidden); 409 conflict once the ask is closed (thread resolved); the answer may change before that; 400 bad_request for an unknown optionId. */
@@ -880,3 +884,15 @@ export const SIGN_IN_PAGE = "/sign-in";
 
 export const viewerPath = (id: string, v?: number) =>
   v !== undefined ? `/a/${seg(id)}/v/${v}` : `/a/${seg(id)}`;
+
+/** The same viewer path and stable IDs for the Inbox, timestamps and clipboard. */
+export function commentHref(
+  path: string,
+  threadId: string | null,
+  commentId?: string | null,
+): string {
+  const query = new URLSearchParams();
+  if (threadId) query.set("thread", threadId);
+  if (commentId) query.set("comment", commentId);
+  return query.size ? `${path}?${query}` : path;
+}

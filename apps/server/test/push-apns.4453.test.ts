@@ -3,6 +3,7 @@
 // answers (410/400 prune, 403 drops the token, 429/5xx keep the row) and the
 // delivery step (the same bundle, quiet hours, pause, level, mutes and lock
 // screen text as Web Push). Apple is a mocked fetch; no clock is slept on.
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { type NotificationPrefs, newId, R } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -25,12 +26,16 @@ import { DEFAULT_PREFS, putPrefs } from "../src/services/notification-prefs.js";
 import {
   BUNDLE_MS,
   DEFAULT_BODY,
+  DEFAULT_MENTION_BODY,
   deliverMemberPush,
   queuePush as rawQueuePush,
+  sendTestPush,
+  systemPushItem,
 } from "../src/services/push.js";
 import { getUser } from "../src/services/users.js";
 import { b64u, unb64u } from "../src/services/web-push.js";
 import { api, login } from "./helpers.js";
+import { pendingStreamAsk } from "./system-ask-fixture.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
@@ -594,6 +599,37 @@ describe("the sender", () => {
 // ---------------------------------------------------------------- delivery
 
 describe("delivery to an iPhone", () => {
+  it("an agent mentioning its owner reaches their iPhone without a browser subscription (#3717)", async () => {
+    const { u, b } = await phoneOnly();
+    const e = ON();
+    // The delivery object has its own bindings. Use the same test key and flag as the caller.
+    await runInDurableObject(
+      e.ARTIFACT_RUNTIME.getByName(`push:${u.userId}`),
+      (instance) => {
+        (instance as unknown as { env: Env }).env = e;
+      },
+    );
+    const sent = fakeApple();
+    const thread = await addThread(
+      e,
+      { id: PUB, format: "markdown", currentVersion: 1 },
+      { kind: "user", id: u.userId, agent: { name: "Scout", version: null } },
+      { userId: u.userId, short: null },
+      { anchor: { kind: "note" }, body: "Please look", people: [u.userId] },
+      { after: { version: 1 } },
+    );
+    expect(toApns(sent)).toMatchObject([
+      {
+        url: `https://api.push.apple.com/3/device/${b.deviceToken}`,
+        body: {
+          aps: { alert: { body: DEFAULT_MENTION_BODY } },
+          url: `/a/${PUB}?thread=${thread.id}`,
+        },
+      },
+    ]);
+    expect(await pending(u.userId)).toBe(0);
+  });
+
   it("a member with only an iPhone is queued and sent the same text; the row records it", async () => {
     const { u, b } = await phoneOnly();
     const sent = fakeApple();
@@ -897,6 +933,33 @@ describe("delivery to an iPhone", () => {
     expect(await off.json()).toEqual({ sent: 0, devices: 0 });
     expect(toApns(sent2)).toHaveLength(0);
   });
+
+  it("APNs tests record success without starting or extending the account bundle (#4941)", async () => {
+    const { u } = await phoneOnly();
+    const e = ON();
+    const sent = fakeApple();
+    await sendTestPush(e, u.userId, T0);
+    expect((await rows(u.userId))[0]).toMatchObject({
+      last_sent_at: null,
+      last_provider_status: 200,
+      last_provider_reason: null,
+    });
+    const first = T0 + 1;
+    await queue(e, u.userId, item("ask:first"), first);
+    expect(await drain(e, u.userId, first)).toEqual({ sent: 1, next: null });
+    await sendTestPush(e, u.userId, first + 1000);
+    expect((await rows(u.userId))[0]?.last_sent_at).toBe(first);
+    await queue(e, u.userId, item("ask:second"), first + 2000);
+    expect(await drain(e, u.userId, first + BUNDLE_MS - 1)).toEqual({
+      sent: 0,
+      next: first + BUNDLE_MS,
+    });
+    expect(await drain(e, u.userId, first + BUNDLE_MS)).toEqual({
+      sent: 1,
+      next: null,
+    });
+    expect(toApns(sent)).toHaveLength(4);
+  });
 });
 
 // ------------------------------------------- #4579 token lifecycle
@@ -1021,4 +1084,21 @@ describe("a device follows the token it registered with (#4579)", () => {
     expect(del.status).toBe(204);
     expect(await listIds(u.cookie)).toEqual([]);
   });
+});
+
+it("opens a system Ask for review on iPhone without a one-tap approval or machine details (#4730)", async () => {
+  const on = E("mobile.apns_push=true,asks.system=true,artifacts.streams=true");
+  const { u } = await phoneOnly({ lockScreenDetail: true });
+  const { row, href } = await pendingStreamAsk(on, u.userId, T0);
+  const sent = fakeApple();
+  await rawQueuePush(on, [u.userId], systemPushItem(row), T0);
+  expect((await drain(on, u.userId, T0)).sent).toBe(1);
+  const deliveries = toApns(sent);
+  expect(deliveries).toHaveLength(1);
+  expect(deliveries[0]?.body).toMatchObject({ url: href });
+  expect(deliveries[0]?.body).not.toHaveProperty("approval");
+  expect(deliveries[0]?.body.aps).not.toHaveProperty("category");
+  expect(JSON.stringify(deliveries[0]?.body)).not.toMatch(
+    /Private|private-stream/i,
+  );
 });

@@ -1,0 +1,442 @@
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import type {
+  ConnectorAction,
+  ConnectorId,
+  ConnectorPathEnv,
+} from "@oa/desktop-core";
+import {
+  desktopBusServer,
+  installDesktopAdapter,
+  removeDesktopAdapter,
+} from "@open-artifacts/bus/src/steps/desktop.ts";
+import {
+  desktopMemoryEntry,
+  desktopProxyEntry,
+  installBusLauncher,
+} from "./bus-launcher.ts";
+import { safeDiagnostic } from "./bus-supervisor.ts";
+import {
+  adapterFiles,
+  bundledProxy,
+  type ConnectConnectorResult,
+  connectConnector,
+  type DetectedConnector,
+  detectConnectors,
+  disconnectConnector,
+  reviewDamage,
+  setupEntry,
+} from "./connector-executor.ts";
+import {
+  ConnectorReceipts,
+  receiptProof,
+  registeredAttempt,
+} from "./connector-receipts.ts";
+import { claudeDesktopRunning } from "./connector-restart.ts";
+import { createConnectorVerifier, type Launch } from "./connector-self-test.ts";
+import { type createDesktopMemory, memoryAccess } from "./desktop-memory.ts";
+import type { DesktopRuntime } from "./desktop-runtime.ts";
+import type { WorkspaceBus } from "./workspace-bus.ts";
+
+interface EngineOptions {
+  env: ConnectorPathEnv;
+  platform: NodeJS.Platform;
+  resources: string;
+  applicationsDir?: string;
+  bus?: WorkspaceBus;
+  ensureMemory: ReturnType<typeof createDesktopMemory>["ensure"];
+  origin: () => string | null | undefined;
+  runtime: () => Pick<
+    DesktopRuntime,
+    "connectorSession" | "connectionQuery"
+  > | null;
+  change: () => void;
+  showBackup: (path: string) => void;
+  copyPrompt: (text: string) => void;
+}
+
+const failure = (id: ConnectorId, error: string): ConnectConnectorResult => ({
+  ok: false,
+  id,
+  status: "failed",
+  configPath: null,
+  error,
+  manualSnippet: "",
+});
+
+function setupDiagnostic(error: unknown): string {
+  if (error instanceof Error && !("code" in error))
+    return safeDiagnostic(error.message).slice(0, 320);
+  if (error && typeof error === "object" && "code" in error) {
+    switch (error.code) {
+      case "EBUSY":
+      case "ETXTBSY":
+        return "The launcher is in use. Close the AI app and retry.";
+      case "ENOSPC":
+        return "Free some disk space for the Desktop launcher and retry.";
+      case "ENOENT":
+        return "A setup file is missing. Reopen Desktop and retry.";
+      case "EACCES":
+      case "EPERM":
+        return `Desktop cannot update ~/.oa-bus (${error.code}). Check its permissions and retry.`;
+    }
+  }
+  return "Could not finish setup. Check the launcher in ~/.oa-bus and retry.";
+}
+
+interface Verification {
+  stamp?: string;
+  memoryFailed?: boolean;
+  status: "checking" | "restart_needed" | "connected" | "settings_added";
+  error?: string;
+}
+
+// One engine per interactive session. No app waits for another app's probe,
+// an agent roster or a daemon WebSocket. A disk entry or external receipt
+// alone is never sufficient evidence that the launcher works.
+export function createConnectorEngine(deps: EngineOptions) {
+  const { env, platform, resources, bus } = deps;
+  const home = env.homeDir;
+  const busHome = join(home, ".oa-bus");
+  const receipts = new ConnectorReceipts(deps.change);
+  const verify = createConnectorVerifier();
+  const checks = new Map<ConnectorId, Verification>();
+  const reviews = new Map<ConnectorId, string>();
+  const backups = new Map<ConnectorId, string>();
+  const busy = new Set<ConnectorId>();
+  let session: number | null = null;
+  let installing: Promise<string[]> | undefined;
+  function refreshLauncher() {
+    installing ??= installBusLauncher(busHome, resources, platform).finally(
+      () => {
+        installing = undefined;
+      },
+    );
+    return installing;
+  }
+
+  function scope() {
+    const runtime = deps.runtime();
+    const origin = deps.origin();
+    const current = runtime?.connectorSession() ?? null;
+    if (current !== session) {
+      session = current;
+      receipts.reset();
+      checks.clear();
+      reviews.clear();
+      backups.clear();
+    }
+    if (!origin || !runtime || current === null) return;
+    const active = () =>
+      current === runtime.connectorSession() && origin === deps.origin();
+    const desktopEntry = desktopProxyEntry(busHome, origin, platform);
+    const profile = {
+      home,
+      busHome,
+      busBin: [desktopEntry.command, desktopEntry.args[0] as string],
+    };
+    const options = {
+      env,
+      platform,
+      desktopEntry,
+      mcpUrl: `${origin}/mcp`,
+      primaryOrigin: bus?.primaryOrigin?.(),
+      applicationsDir: deps.applicationsDir,
+      harnessEntry: (id: ConnectorId) => desktopBusServer(id, profile),
+    };
+    const adapter = {
+      ...profile,
+      origin,
+      assets: join(resources, "assets"),
+      ...adapterFiles(env, active),
+    };
+    return { options, adapter, runtime, origin, active };
+  }
+
+  async function connect(
+    id: ConnectorId,
+    action?: ConnectorAction,
+  ): Promise<ConnectConnectorResult> {
+    const ctx = scope();
+    if (!ctx || busy.has(id)) return failure(id, "changed");
+    const { options, adapter, runtime, origin, active } = ctx;
+    const review = reviews.get(id);
+    reviews.delete(id);
+    if (action === "review") {
+      const digest = reviewDamage(id, options);
+      if (!digest) return failure(id, "changed");
+      reviews.set(id, digest);
+      return failure(id, "confirm");
+    }
+    if (action === "cancel") return failure(id, "cancel");
+    if (action === "show-backup") {
+      const path = backups.get(id);
+      if (path) deps.showBackup(path);
+      return failure(id, "shown");
+    }
+    const read = () => detectConnectors(options).find((row) => row.id === id);
+    const item = read();
+    if (!item?.configPath || item.status === "unreadable")
+      return failure(id, "Check access to this app’s configuration file.");
+    if (action === "prove") {
+      if (
+        !item.attempt ||
+        !item.exact ||
+        list().find((r) => r.id === id)?.status !== "connected"
+      )
+        return failure(id, "changed");
+      const reply = await runtime
+        .connectionQuery(origin, { client: id, attempt: item.attempt }, true)
+        .catch(() => undefined);
+      if (
+        !active() ||
+        read()?.stamp !== item.stamp ||
+        !receiptProof(reply, origin, id, item.attempt)
+      )
+        return failure(
+          id,
+          "Could not start the test. Check the workspace connection and retry.",
+        );
+      receipts.reset();
+      deps.copyPrompt(
+        "Publish a hello page to Open Artifacts and wait for my comment on it. Use " +
+          origin +
+          " in " +
+          item.displayName +
+          ". After I comment, read it with list_comments on the new page and confirm receipt.",
+      );
+      deps.change();
+      return {
+        id,
+        status: "connected",
+        ok: true,
+        configPath: item.configPath,
+        changed: false,
+      };
+    }
+    if (action === "repair") {
+      if (!review || review !== reviewDamage(id, options))
+        return failure(id, "changed");
+    } else if (item.status === "config_error")
+      return failure(id, "Check this app’s configuration file.");
+    const retryMemory = checks.get(id)?.memoryFailed === true;
+    busy.add(id);
+    checks.set(id, { stamp: item.stamp, status: "checking" });
+    deps.change();
+    function fail(message: string) {
+      if (active())
+        checks.set(id, {
+          stamp: read()?.stamp,
+          status: "settings_added",
+          error: message,
+        });
+      return failure(id, message);
+    }
+    try {
+      if (!bus?.ensureEnrollment)
+        return fail("Machine enrollment is unavailable in this build.");
+      const [enrollment] = await Promise.all([
+        bus.ensureEnrollment(origin),
+        refreshLauncher(),
+      ]);
+      if (!active()) return failure(id, "changed");
+
+      // Keep live receipt IDs intact. In particular a local probe must never
+      // impersonate an external client or clear an existing verification.
+      let attempt = item.exact ? item.attempt : undefined;
+      let registration: unknown;
+      if (attempt) {
+        registration = await runtime.connectionQuery(origin);
+        if (!registration)
+          return fail(
+            "Could not check the app with this workspace. Retry when online.",
+          );
+        if (receipts.missing(origin, id, attempt, registration))
+          attempt = undefined;
+      }
+      if (!attempt) {
+        attempt = randomUUID();
+        registration = await runtime.connectionQuery(origin, {
+          client: id,
+          attempt,
+        });
+        if (!registeredAttempt(registration, origin, id, attempt))
+          return fail(
+            "Could not register this app with the workspace. Check the connection and retry.",
+          );
+      }
+      if (!active()) return failure(id, "changed");
+      const access = memoryAccess(registration, origin);
+      let memoryFailed = false;
+      let memoryLaunch: Launch | undefined;
+      let memoryEntry: Record<string, unknown> | null = null;
+      if (access) {
+        try {
+          await deps.ensureMemory(
+            origin,
+            access,
+            action !== "check",
+            active,
+            retryMemory,
+          );
+          const base = desktopMemoryEntry(
+            busHome,
+            origin,
+            access.profile,
+            platform,
+            enrollment.name,
+          );
+          memoryEntry = bundledProxy(id, base);
+          memoryLaunch = {
+            command: base.command,
+            args: base.args,
+            env: (memoryEntry.environment ?? memoryEntry.env) as Launch["env"],
+          };
+        } catch {
+          // Don't leak OAuth diagnostics or install a credential-less helper.
+          memoryFailed = true;
+        }
+      }
+      const reopen =
+        id === "claude-desktop" && (await claudeDesktopRunning({ platform }));
+      if (!active()) return failure(id, "changed");
+      const entry = setupEntry(id, options, attempt);
+      const launch: Launch = {
+        command: options.desktopEntry.command,
+        args: options.desktopEntry.args,
+        env: (entry.environment ?? entry.env) as Launch["env"],
+      };
+      const result = await connectConnector(id, {
+        ...options,
+        workspace: options,
+        expectedStamp: item.stamp,
+        entry,
+        memoryEntry,
+        repair:
+          action === "repair" && review
+            ? { digest: review, onBackup: (path) => backups.set(id, path) }
+            : undefined,
+        verifyHandshake: async () => {
+          if (!active()) return { ok: false, error: "changed" };
+          const saved = read();
+          if (!saved?.exact || saved.attempt !== attempt)
+            return {
+              ok: false,
+              error: "The app settings changed. Retry setup.",
+            };
+          try {
+            await installDesktopAdapter(id, adapter, saved.sharedAdapter);
+          } catch (error) {
+            return {
+              ok: false,
+              error:
+                error instanceof Error &&
+                /^(?:Check |Could not (?:load|install))/.test(error.message)
+                  ? error.message
+                  : "Could not install this app’s hooks. Check its settings and retry.",
+            };
+          }
+          const result = await verify(
+            launch,
+            memoryLaunch,
+            origin,
+            () => active() && read()?.stamp === saved.stamp,
+          );
+          if (result.ok && result.memoryFailed) memoryFailed = true;
+          return result;
+        },
+      });
+      if (!active()) return failure(id, "changed");
+      if (!result.ok) {
+        fail(result.error);
+        return { ...result, manualSnippet: "" };
+      }
+      const saved = read();
+      if (!saved?.exact || saved.attempt !== attempt)
+        return fail("The app settings changed. Retry setup.");
+      const status = reopen ? "restart_needed" : "connected";
+      checks.set(id, { stamp: saved.stamp, status, memoryFailed });
+      receipts.reset();
+      return { ...result, status, memoryFailed };
+    } catch (error) {
+      return fail(setupDiagnostic(error));
+    } finally {
+      busy.delete(id);
+      if (active()) deps.change();
+    }
+  }
+
+  function list(refresh = false) {
+    const ctx = scope();
+    if (!ctx) return [];
+    const { origin, options, runtime } = ctx;
+    if (refresh) receipts.reset();
+    const rows = detectConnectors(options).map((row): DetectedConnector => {
+      const { id, stamp } = row;
+      if (row.status !== "config_error") reviews.delete(id);
+      let check = checks.get(id);
+      if (
+        !busy.has(id) &&
+        check &&
+        (check.stamp !== stamp ||
+          refresh ||
+          row.status === "config_error" ||
+          row.status === "unreadable")
+      ) {
+        checks.delete(id);
+        check = undefined;
+      }
+      // Restore only Desktop-owned proxies. Do not execute or reconfigure
+      // arbitrary command lines, URLs or foreign workspaces on app startup.
+      if (row.desktopManaged && !check && !busy.has(id)) {
+        void connect(id, "check");
+        check = checks.get(id);
+      }
+      return {
+        ...row,
+        backup: backups.has(id),
+        configured: !!row.stamp,
+        ...check,
+        localVerified:
+          !!row.exact &&
+          (check?.status === "connected" || check?.status === "restart_needed"),
+      };
+    });
+    return receipts.apply(runtime, origin, rows);
+  }
+
+  async function disconnect(id: ConnectorId): Promise<ConnectConnectorResult> {
+    const ctx = scope();
+    if (!ctx || busy.has(id)) return failure(id, "changed");
+    const { options, active, adapter } = ctx;
+    busy.add(id);
+    try {
+      const item = detectConnectors(options).find((row) => row.id === id);
+      const result = await disconnectConnector(id, options, options);
+      if (!active()) return failure(id, "changed");
+      if (result.ok) {
+        checks.delete(id);
+        reviews.delete(id);
+        backups.delete(id);
+        receipts.reset();
+        if (item?.desktopManaged)
+          removeDesktopAdapter(
+            id,
+            adapter,
+            !!item.exact && !item.sharedAdapter && !item.workspaceHost,
+          );
+      }
+      return result;
+    } catch {
+      return failure(
+        id,
+        "Check this app’s hook and skill files to finish disconnecting.",
+      );
+    } finally {
+      busy.delete(id);
+      if (active()) deps.change();
+    }
+  }
+
+  return { list, connect, disconnect, reset: () => receipts.reset() };
+}

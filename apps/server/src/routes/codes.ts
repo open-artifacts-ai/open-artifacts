@@ -493,7 +493,7 @@ async function verifyLink(
       c.env.DB,
       `insert into identities(provider, subject, tenant, created_at, user_id)
        values (?1, ?2, '', ?3, (select id from users
-         where id=?4 and email=?5 and status='active' and session_epoch=?6
+         where id=?4 and email=?5 and status='active' and email_recycled=0 and session_epoch=?6
            and (?1='google' or (?8='env' and not exists(select 1 from settings where key=?7))
                 or exists(select 1 from settings where key=?7 and value=?8))))`,
     ).bind(
@@ -814,7 +814,7 @@ export function mountCodes(app: AppType): void {
     const row = elig.userId ? await getUserWithEpoch(c.env, elig.userId) : null;
     // #3184 exact address: the row the session is signed for must still be
     // at the mailbox just verified (its address may change between reads).
-    if (!row || row.user.email.toLowerCase() !== email)
+    if (!row || row.emailRecycled || row.user.email.toLowerCase() !== email)
       return unauthorized({ reason: "expired" }, [clearPending(c)]);
     const user: Member = row.user;
     const guest = elig.kind === "guest";

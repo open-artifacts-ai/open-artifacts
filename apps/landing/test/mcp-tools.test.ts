@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { PublishInputSchema } from "@oa/shared";
+import {
+  AddCommentInputSchema,
+  EditDocInputSchema,
+  PublishInputSchema,
+  SlidesManifestSchema,
+} from "@oa/shared";
 import { describe, expect, it } from "vitest";
 
 // The publish_artifact table must list exactly the schema's fields.
@@ -10,6 +15,18 @@ const doc = readFileSync(
 );
 
 describe("mcp-tools docs", () => {
+  it("gives valid Doc, Ask and slide manifest examples", () => {
+    const example = (heading: string) => {
+      const section = doc.split(`## ${heading}\n`)[1]?.split("\n## ")[0] ?? "";
+      return JSON.parse(section.split("```json\n")[1]?.split("\n```")[0] ?? "");
+    };
+    expect(EditDocInputSchema.parse(example("Docs")).ops).toHaveLength(1);
+    expect(AddCommentInputSchema.parse(example("Asks")).ask).toBeDefined();
+    expect(
+      SlidesManifestSchema.parse(example("Publishing Slides")).slides,
+    ).toHaveLength(1);
+  });
+
   it("describes the upload flow and search lag", () => {
     const large = doc.split("## Large files")[1]?.split("\n## ")[0] ?? "";
     for (const word of [
@@ -46,5 +63,13 @@ describe("mcp-tools docs", () => {
     expect(new Set(rows)).toEqual(
       new Set(Object.keys(PublishInputSchema.shape)),
     );
+  });
+
+  it("documents edit_doc required ops and suggest: true format restriction", () => {
+    const docsSection = doc.split("## Docs")[1]?.split("\n## ")[0] ?? "";
+    expect(docsSection).toContain("`edit_doc`");
+    expect(docsSection).toContain("`ops`");
+    expect(docsSection).toContain("`suggest: true`");
+    expect(docsSection).toMatch(/`format`[^.\n]*rejected when `suggest: true`/);
   });
 });

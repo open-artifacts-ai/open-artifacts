@@ -1,5 +1,4 @@
-import { createServer } from "node:http";
-import { connect as tcpConnect } from "node:net";
+import { createServer, get } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HubConnection } from "../src/hub.ts";
 import {
@@ -35,25 +34,27 @@ describe("hub transport hardening", () => {
     });
     const onRevoked = vi.fn(revoked);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const hub = new HubConnection(opts(url, { onRevoked }));
     try {
-      const hub = new HubConnection(opts(url, { onRevoked }));
       hub.start();
       await gotRevoked;
       // Absence: a stray reconnect timer would fire in this minute, and its
       // connect would be accepted before a probe made after it.
       await vi.advanceTimersByTimeAsync(60_000);
-      await new Promise<void>((r) => {
-        const probe = tcpConnect(port, "127.0.0.1", () => {
-          probe.destroy();
-          r();
-        });
+      // A client-side TCP connect can precede the server's connection
+      // event on macOS. A response proves the server accepted this probe.
+      await new Promise<void>((resolve, reject) => {
+        get({ host: "127.0.0.1", port, agent: false }, (res) => {
+          res.resume();
+          resolve();
+        }).once("error", reject);
       });
       expect(hub.reconnecting).toBe(false);
-      hub.stop();
       expect(tcp).toBe(2); // the one upgrade, and the probe
       expect(hits).toBe(1);
-      expect(onRevoked).toHaveBeenCalled();
+      expect(onRevoked).toHaveBeenCalledTimes(1);
     } finally {
+      hub.stop();
       vi.useRealTimers();
     }
   });
@@ -233,11 +234,15 @@ describe("hub transport hardening", () => {
   });
 
   it("isolates throwing onOpen and onRevoked", async () => {
-    const { wss, url } = await wsServer();
-    wss.on("connection", (ws) => ws.close(4403));
+    const { wss, url, rejectUpgrades } = await wsServer();
+    wss.on("connection", (ws) => {
+      rejectUpgrades(401);
+      ws.close(4403);
+    });
     const log = vi.fn();
     const hub = new HubConnection(
       opts(url, {
+        backoffMs: () => 0,
         log,
         onOpen: () => {
           throw new Error("o");

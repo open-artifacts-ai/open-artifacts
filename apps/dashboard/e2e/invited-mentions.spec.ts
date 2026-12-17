@@ -12,7 +12,7 @@ const openComments = async (page: import("@playwright/test").Page) => {
   return col;
 };
 
-test("desktop light: @pablo shows full address + Invited badge, amber composer pill, and posted hover card", async ({
+test("desktop light: an invite address stays in the picker and profile, out of the draft and post", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -34,19 +34,17 @@ test("desktop light: @pablo shows full address + Invited badge, amber composer p
   );
 
   await pabloOpt.click();
-  await expect(box).toHaveValue(
-    "Can you check the numbers, @pablo.reyes@mit.edu ",
-  );
-  await expect(col.locator('[data-oa-pill="invited"]')).toHaveText(
-    "@pablo.reyes@mit.edu",
-  );
+  await expect(box).toHaveValue("Can you check the numbers, @Member ");
+  await expect(col.locator('[data-oa-pill="invited"]')).toHaveText("@Member");
   await expect(col.locator("[data-invited-note]")).toContainText(
-    "pablo.reyes@mit.edu hasn't signed in yet. They'll get this by email and can read it once they sign in.",
+    "Member hasn't signed in yet. They'll get this by email and can read it once they sign in.",
   );
-  await expect(col).not.toContainText("Will notify pablo.reyes@mit.edu");
+  await expect(col).not.toContainText(
+    /Will notify|Notifying|pablo.reyes@mit.edu/,
+  );
 
   await col.getByRole("button", { name: "Comment", exact: true }).click();
-  const postedChip = col.getByRole("button", { name: "@pablo.reyes@mit.edu" });
+  const postedChip = col.getByRole("button", { name: "@Member" });
   await expect(postedChip).toBeVisible();
   await expect(postedChip).toHaveAttribute("data-invited", "true");
 
@@ -114,11 +112,13 @@ test("phone dark (390px): invited mention dropdown, composer, and tap popover st
 
   await pabloOpt.click();
   await expect(sheet.locator("[data-invited-note]")).toBeVisible();
-  await expect(sheet).not.toContainText("Will notify pablo.reyes@mit.edu");
+  await expect(sheet).not.toContainText(
+    /Will notify|Notifying|pablo.reyes@mit.edu/,
+  );
   await sheet.getByRole("button", { name: "Comment", exact: true }).click();
 
   const postedChip = sheet.getByRole("button", {
-    name: "@pablo.reyes@mit.edu",
+    name: "@Member",
   });
   await expect(postedChip).toBeVisible();
   await postedChip.click();

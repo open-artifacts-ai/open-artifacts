@@ -16,16 +16,19 @@ export function askRef(
 
 export type EffectRow = Omit<
   typeof askEffects.$inferSelect,
-  "requireUnedited"
+  "requireUnedited" | "claimToken" | "claimUntil"
 > & { requireUnedited: number };
 
-export function readEffect(env: Env, ref: string) {
-  return env.DB.prepare(`select id,ask_ref as askRef,kind,actor_id as actorId,
+export const EFFECT_COLUMNS = `id,ask_ref as askRef,kind,actor_id as actorId,
       ask_artifact_id as askArtifactId,target_artifact_id as targetArtifactId,
       confirm_option_id as confirmOptionId,cancel_option_id as cancelOptionId,
       require_unedited as requireUnedited,payload_json as payloadJson,
-      status,result_json as resultJson,expires_at as expiresAt,created_at as createdAt,decided_at as decidedAt
-    from ask_effects where ask_ref=?`)
+      status,result_json as resultJson,expires_at as expiresAt,created_at as createdAt,decided_at as decidedAt`;
+
+export function readEffect(env: Env, ref: string) {
+  return env.DB.prepare(
+    `select ${EFFECT_COLUMNS} from ask_effects where ask_ref=?`,
+  )
     .bind(ref)
     .first<EffectRow>();
 }
@@ -77,10 +80,11 @@ export async function lookupEffect(
 export function expireEffects(env: Env, now: number, id?: string) {
   return id === undefined
     ? env.DB.prepare(
-        "update ask_effects set status='expired', decided_at=?1 where status='pending' and expires_at<=?1",
+        `update ask_effects set status='expired', decided_at=?1,claim_token=null,claim_until=null
+        where status='pending' and expires_at<=?1 and coalesce(claim_until,0)<=?1`,
       ).bind(now)
     : env.DB.prepare(
-        "update ask_effects set status='expired', decided_at=?1 where id=?2 and status='pending' and expires_at<=?1",
+        "update ask_effects set status='expired', decided_at=?1,claim_token=null,claim_until=null where id=?2 and status='pending' and expires_at<=?1 and coalesce(claim_until,0)<=?1",
       ).bind(now, id);
 }
 

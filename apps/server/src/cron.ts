@@ -1,4 +1,4 @@
-import { planOf } from "@oa/shared";
+import { workerPlanOf } from "@oa/shared";
 import { sharingGate, withBrokerProps } from "./auth/broker-transport.js";
 import { sweepLoginCodes } from "./auth/codes.js";
 import { sweepRevokedSessions } from "./auth/session.js";
@@ -8,6 +8,7 @@ import { billingActive } from "./billing/plan.js";
 import { reportSeats } from "./billing/seats.js";
 import { billingTick } from "./billing/store.js";
 import { stmt } from "./db/stmt.js";
+import { sweepSystemAsks } from "./db/system-asks.js";
 import { disconnectDirectory } from "./directory/connect.js";
 import { expirePending } from "./directory/store.js";
 import { sweepEmailCounters } from "./email/send.js";
@@ -270,9 +271,9 @@ async function run(
     const at = event.scheduledTime ?? Date.now();
     if (inDailySlot(at) && (await claimDaily(env, at))) {
       daily(env, ctx, Date.now(), false, "slot");
-      // Daily work can use 49 of Free's 50 D1 queries. Even idle recovery
+      // Daily work can use all 50 of Free's D1 queries. Even idle recovery
       // needs at least three, so leave it to the next tick on Free.
-      if (planOf(env.PLAN) === "free") return;
+      if (workerPlanOf(env) === "free") return;
     }
     // The bounded, windowed lost index and thumbnail sweep (two
     // indexed reads when there is nothing to recover).
@@ -377,9 +378,9 @@ async function claimDaily(env: Env, at: number): Promise<boolean> {
  * The nightly cron shares ONE invocation's D1 budget (50 on Workers Free, 1000
  * paid) among all its tasks, counted per statement (oauth-store.test.ts
  * "the nightly cron" pins the whole run). Slots:
- *  - NIGHTLY_OTHER_QUERIES: every task outside folders/confirm-effects, 36 worst
+ *  - NIGHTLY_OTHER_QUERIES: every task outside folders/confirm-effects, 37 worst
  *    case with the OAuth sweep at its OAUTH_SWEEP_QUERIES (including
- *    sweepRevokedSessions' 1 bounded delete and sweepSupersededInlineEditKeys'
+ *    one bounded delete each for revoked sessions and system Asks, and sweepSupersededInlineEditKeys'
  *    worst-case 2 statements: 1 SELECT + 1 DELETE when keys are eligible, 1 on
  *    an idle night).
  *  - CONFIRM_SWEEP_QUERIES (2): the confirm-effects sweep (two deletes, one batch).
@@ -389,14 +390,14 @@ async function claimDaily(env: Env, at: number): Promise<boolean> {
  *    the purge's writes armed. A night with nothing to purge leaves the
  *    backstop 10: one drain run of 8 plus its 2 fixed checks.
  * Whatever a task cannot start stays queued and resumes the next night.
- * Free: 36 + 2 + 11 = 49.
+ * Free: 37 + 2 + 11 = 50.
  */
-export const NIGHTLY_OTHER_QUERIES = 36;
+export const NIGHTLY_OTHER_QUERIES = 37;
 export const NIGHTLY_FOLDER_QUERIES = { free: 11, paid: 900 } as const;
 export const NIGHTLY_BUDGET = { free: 50, paid: 1000 } as const;
 
 async function folderWork(env: Env, now: number): Promise<number> {
-  const slot = NIGHTLY_FOLDER_QUERIES[planOf(env.PLAN)];
+  const slot = NIGHTLY_FOLDER_QUERIES[workerPlanOf(env)];
   const spent = { n: 0 };
   let purged = 0;
   try {
@@ -425,6 +426,7 @@ function daily(
       sweepUploads(env, now),
       sweepSupersededInlineEditKeys(env, now),
       sweepPictures(env, now),
+      sweepSystemAsks(env, now),
       sweepInboxLater(env, now),
       sweepEmailEvents(env, now),
       sweepUngrantedClients(env, now),

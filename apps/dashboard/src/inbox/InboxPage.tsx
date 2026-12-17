@@ -1,7 +1,7 @@
 import { INBOX_SEARCH_V2_FLAG } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { type MouseEvent, useMemo, useState } from "react";
+import { type MouseEvent, useState } from "react";
 import { useFlagState } from "../api/useFlag";
 import { RoleCard } from "../bus/RoleCard";
 import { useInbox, useReadAll } from "../foryou/api";
@@ -10,6 +10,7 @@ import {
   backText,
   contextLine,
   safePath,
+  serverReview,
   unread,
   waitMs,
 } from "../foryou/model";
@@ -42,7 +43,7 @@ function useOpenHref() {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
       return;
     e.preventDefault();
-    void navigate({ href: to });
+    void navigate(serverReview(to) ?? { href: to });
   };
 }
 
@@ -92,13 +93,7 @@ function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
 
   const inbox = list.inbox;
   useRestoreInboxScroll(!!inbox);
-  const updates = useMemo(
-    () =>
-      inbox
-        ? inbox.updates.filter((x) => !x.readAt || x.kind === "machine_update")
-        : [],
-    [inbox],
-  );
+  const updates = inbox?.updates ?? [];
   const anyUnread = updates.some(unread);
 
   const setTab = (next: InboxTab) => {
@@ -301,7 +296,9 @@ function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
                         onClick={(e) => openHref(e, x.href)}
                         className="block leading-[1.35] text-[var(--oa-text)] no-underline outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-[var(--oa-focus)] focus-visible:after:ring-inset"
                       >
-                        <span className={isUnread ? "font-medium" : undefined}>
+                        <span
+                          className={isUnread ? "font-semibold" : "font-normal"}
+                        >
                           {x.text}
                         </span>
                         {isUnread && !away && (

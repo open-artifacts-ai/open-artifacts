@@ -51,10 +51,18 @@ export type ConnectorUiStatus =
   | "remote_only";
 
 export interface ConnectorItemState {
+  /** Last scan, while a local action is in flight. */
+  readonly detectedStatus?: ConnectorUiStatus;
   readonly backup?: boolean;
+  readonly configured?: boolean;
+  readonly localVerified?: boolean;
+  readonly memoryFailed?: boolean;
+  readonly error?: string;
+  readonly proof?: { artifactId?: string; delivered: boolean };
   readonly id: ConnectorId | "gemini";
   readonly displayName: string;
   readonly subtitle?: string;
+  readonly workspaceHost?: string;
   readonly configPath: string | null;
   readonly detected: boolean;
   readonly status: ConnectorUiStatus;
@@ -111,4 +119,10 @@ export interface QuickOpenItem {
   readonly badge?: string;
 }
 
-export type SignInMode = "input" | "waiting" | "error" | "cancelled";
+export type SignInMode =
+  | "opening"
+  | "expired"
+  | "input"
+  | "waiting"
+  | "error"
+  | "cancelled";

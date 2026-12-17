@@ -9,7 +9,7 @@ import {
 import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PALETTE_DEBOUNCE_MS } from "../src/palette/CommandPalette";
 import { paletteHostMounted } from "../src/palette/store";
 import { installClock } from "./clock";
@@ -54,7 +54,11 @@ const groupIds = () =>
 const searchCalls = (list: ReturnType<typeof calls>) =>
   list.filter((c) => c.path === R.search);
 
+beforeEach(() => {
+  localStorage.setItem("oa:shortcuts", "on");
+});
 afterEach(() => {
+  localStorage.removeItem("oa:shortcuts");
   vi.restoreAllMocks();
   delete window.oaDesktop;
 });

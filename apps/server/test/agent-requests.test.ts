@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import {
   type BusNotice,
   type Comment,
+  InboxSchema,
   type Member,
   newId,
   R,
@@ -2042,5 +2043,222 @@ describe("catch-up read masks like the plain list (#2688)", () => {
     expect(small.mentions).toHaveLength(1);
     expect(small.mentions?.[0]?.by).toBe(plain?.author.name);
     expect(small.mentions?.[0]?.by).not.toBe("Codex");
+  });
+});
+
+describe("held system Asks (#4730)", () => {
+  const on = { ...E, FLAG_OVERRIDES: "asks.system=true" };
+  const cardFor = async (id: string, user = owner) => {
+    const page = InboxSchema.parse(
+      await (await api(app, R.meInbox, user.cookie, {}, on)).json(),
+    );
+    return page.needsYou.find(
+      (item) => item.kind === "request" && item.artifact?.id === id,
+    );
+  };
+  const send = (id: string, body: unknown, user = owner) =>
+    api(app, R.systemAskAnswer(id), user.cookie, { method: "POST", body }, on);
+  const choice = (items: { commentId: string; wordsHash: string }[]) => ({
+    optionId: "allow",
+    allow: {
+      level: "once",
+      items: items.map(({ commentId, wordsHash }) => ({
+        commentId,
+        wordsHash,
+      })),
+    },
+  });
+
+  it("keeps the existing held id and system decision together in Later", async () => {
+    const s = await setup();
+    await post(s.id, typed(editor), editor, "please review", mention(s.claude));
+    const item = await cardFor(s.id);
+    if (!item?.systemAsk) throw new Error("Missing held system Ask");
+    const inbox = async () =>
+      InboxSchema.parse(
+        await (await api(app, R.meInbox, owner.cookie, {}, on)).json(),
+      );
+    const before = await inbox();
+    const later = await api(
+      app,
+      R.meInboxLater(item.id),
+      owner.cookie,
+      { method: "POST", body: { until: "hour" } },
+      on,
+    );
+    expect(await later.json()).toMatchObject({
+      id: item.id,
+      systemAsk: item.systemAsk,
+      later: { used: true },
+    });
+    const after = await inbox();
+    expect(after.needsYou.some((i) => i.id === item.id)).toBe(false);
+    expect(after.counts.needsYou).toBe(before.counts.needsYou - 1);
+    expect(after.later.find((i) => i.id === item.id)?.systemAsk).toEqual(
+      item.systemAsk,
+    );
+    expect((await held(s.id))[0]?.items).toHaveLength(1);
+  });
+
+  it("checks the exact words again, keeps changed ones pending and never copies them into the receipt", async () => {
+    const s = await setup();
+    const t = await post(
+      s.id,
+      typed(editor),
+      editor,
+      "sensitive message before",
+      mention(s.claude),
+    );
+    const [r] = await held(s.id);
+    const item = await cardFor(s.id);
+    const card = item?.systemAsk;
+    if (!r || !card || !t.comments[0]) throw new Error("Missing held request");
+    expect(item).toMatchObject({
+      id: `request:${r.id}`,
+      systemAsk: {
+        artifactId: null,
+        kind: "held_agent_request",
+        ask: { decider: { id: owner.userId } },
+      },
+    });
+    const before = choice(r.items);
+    expect((await send(card.id, before, editor)).status).toBe(404);
+    expect((await send(card.id, { optionId: "allow" })).status).toBe(400);
+    expect(
+      (
+        await send(
+          card.id,
+          choice([{ commentId: newId(), wordsHash: "0".repeat(64) }]),
+        )
+      ).status,
+    ).toBe(400);
+    await editComment(
+      E,
+      s.id,
+      t.id,
+      t.comments[0].id,
+      typed(editor),
+      view(editor),
+      "sensitive message after",
+    );
+    const changed = await send(card.id, before);
+    expect(changed.status, await changed.clone().text()).toBe(200);
+    expect(await changed.json()).toMatchObject({
+      result: { sent: 0, changed: 1 },
+      systemAsk: { ask: { closed: false } },
+    });
+    const staleGrant = await send(card.id, {
+      optionId: "allow",
+      allow: { ...before.allow, level: "page" },
+    });
+    expect(await staleGrant.json()).toMatchObject({
+      result: { sent: 0, changed: 1 },
+      systemAsk: { ask: { closed: false } },
+    });
+    expect(
+      await E.DB.prepare("select id from agent_listens where artifact_id=?")
+        .bind(s.id)
+        .first(),
+    ).toBeNull();
+    expect(toOwnerAgent(s.id)).toHaveLength(0);
+    const [again] = await held(s.id);
+    if (!again) throw new Error("Edited words must remain held");
+    const after = choice(again.items);
+    const result = await send(card.id, after);
+    expect(result.status, await result.clone().text()).toBe(200);
+    expect(await (await send(card.id, after)).json()).toEqual(
+      await result.json(),
+    );
+    expect((await send(card.id, before)).status).toBe(409);
+    expect(toOwnerAgent(s.id)).toHaveLength(1);
+    const stored = await E.DB.prepare("select * from ask_effects where id=?")
+      .bind(card.id)
+      .first();
+    expect(stored).toMatchObject({
+      status: "committed",
+      target_artifact_id: s.id,
+      ask_artifact_id: null,
+    });
+    expect(JSON.stringify({ stored, card })).not.toContain("sensitive message");
+    expect(await cardFor(s.id)).toBeUndefined();
+    await editComment(
+      E,
+      s.id,
+      t.id,
+      t.comments[0].id,
+      typed(editor),
+      view(editor),
+      "sensitive message reheld",
+    );
+    const reheld = (await cardFor(s.id))?.systemAsk;
+    expect(reheld?.ask.closed).toBe(false);
+    expect(reheld?.id).not.toBe(card.id);
+  });
+
+  it("rebinds the remaining selection, preserves the old response, and quiets without releasing", async () => {
+    const s = await setup();
+    await post(s.id, typed(editor), editor, "first", mention(s.claude));
+    const first = await cardFor(s.id);
+    await post(s.id, typed(editor), editor, "second", mention(s.claude));
+    const both = await cardFor(s.id);
+    const [r] = await held(s.id);
+    if (!first?.systemAsk || !both?.systemAsk || !r)
+      throw new Error("Missing held request");
+    expect(first.id).toBe(both.id);
+    expect(first.systemAsk.id).not.toBe(both.systemAsk.id);
+    const one = choice(r.items.slice(0, 1));
+    expect((await send(first.systemAsk.id, one)).status).toBe(409);
+    const legacy = await api(
+      app,
+      R.agentAskHeldAllow(r.id),
+      owner.cookie,
+      { method: "POST", body: one.allow },
+      on,
+    );
+    expect(legacy.status, await legacy.clone().text()).toBe(200);
+    expect(await legacy.json()).toEqual({ sent: 1, changed: 0, waiting: 0 });
+    expect(await (await send(both.systemAsk.id, one)).json()).toMatchObject({
+      result: { sent: 1 },
+    });
+    expect(toOwnerAgent(s.id)).toHaveLength(1);
+    const remaining = (await cardFor(s.id))?.systemAsk;
+    if (!remaining) throw new Error("Missing partial selection");
+    expect(remaining.id).not.toBe(both.systemAsk.id);
+    const later = await api(
+      app,
+      R.agentAskHeldNotNow(r.id),
+      owner.cookie,
+      { method: "POST" },
+      on,
+    );
+    expect(later.status, await later.clone().text()).toBe(204);
+    expect(await cardFor(s.id)).toBeUndefined();
+    expect((await send(remaining.id, { optionId: "not_now" })).status).toBe(
+      200,
+    );
+    expect((await held(s.id))[0]?.items).toHaveLength(1);
+    await E.DB.prepare("update held_requests set quiet_until=1 where id=?")
+      .bind(r.id)
+      .run();
+    const back = await cardFor(s.id);
+    expect(back?.systemAsk?.ask.closed).toBe(false);
+    expect(back?.systemAsk?.id).not.toBe(remaining.id);
+  });
+
+  it("rechecks the receiver's current page access before reads and writes", async () => {
+    const s = await setup();
+    await post(s.id, typed(owner), owner, "for your agent", mention(s.codex));
+    const card = (await cardFor(s.id, editor))?.systemAsk;
+    const [r] = await held(s.id, editor);
+    if (!card || !r) throw new Error("Missing held request");
+    await deleteShare(E, owner.member, s.id, editor.email);
+    expect(
+      (await api(app, R.systemAsk(card.id), editor.cookie, {}, on)).status,
+    ).toBe(404);
+    expect((await send(card.id, choice(r.items), editor)).status).toBe(404);
+    expect((await send(card.id, { optionId: "not_now" }, editor)).status).toBe(
+      404,
+    );
+    expect(await cardFor(s.id, editor)).toBeUndefined();
   });
 });

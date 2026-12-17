@@ -857,6 +857,9 @@ describe("the asset's own copy matches the shared copy", () => {
       };
       expect(copy.deliveredText(aged)).toBe(deliveredText(aged));
       expect(copy.messageHeader(aged)).toBe(messageHeader(aged));
+      const notice = { ...aged, from: "open-artifacts" };
+      expect(copy.deliveredText(notice)).toBe(deliveredText(notice));
+      expect(copy.messageHeader(notice)).toBe(messageHeader(notice));
     }
     for (const delta of [
       0,

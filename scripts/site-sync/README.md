@@ -1,6 +1,6 @@
 # Docs sync (#3313)
 
-`apps/landing/src/content/docs/*.md` stay the source of truth in git. This
+`apps/landing/src/content/docs/**/*.md` stay the source of truth in git. This
 script turns them into what the docs site serves once the Docs Hub exists:
 
 - one **public Markdown artifact** per page, with every placeholder filled;
@@ -40,7 +40,8 @@ new artifacts.
 ## Rules the code holds to
 
 - A page's slug is its file name and must match
-  `/^[a-z0-9]+(?:-[a-z0-9]+)*$/`. Hub page document ids are slugs.
+  `/^[a-z0-9]+(?:-[a-z0-9]+)*$/`. Hub page document ids are slugs. Connector
+  guides and links use flat slugs, so `connectors/codex.md` becomes `connectors-codex`.
 - Every placeholder is filled from the same list the landing site uses
   (`apps/landing/src/lib/placeholders.ts`), and an unfilled one fails the run:
   no page is ever published with `{LIMIT_…}` in it.

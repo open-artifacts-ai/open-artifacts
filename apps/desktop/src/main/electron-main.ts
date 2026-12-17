@@ -1,9 +1,7 @@
-import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -12,7 +10,6 @@ import { fileURLToPath } from "node:url";
 import {
   APP_SCHEME,
   CHROME_ORIGIN_HOST,
-  type ConnectorId,
   contentOriginsFromCsp,
   DEEP_LINK_SCHEME,
   decideNavigation,
@@ -20,25 +17,20 @@ import {
   normalizeInstanceOrigin,
   PARTITION_LOCAL_PAGES,
   PARTITION_SERVERS,
-  verifyContainedPath,
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { desktopRelease, REPO_URL } from "@oa/shared";
+import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 import { applicationMenu } from "./app-menu.ts";
 import { createAppProtocolHandler } from "./app-protocol.ts";
+import { desktopProxyEntry } from "./bus-launcher.ts";
 import { createBusSupervisor } from "./bus-supervisor.ts";
-import {
-  type ConnectConnectorResult,
-  connectConnector,
-  connectorClipboardText,
-  detectConnectors,
-  disconnectConnector,
-  reviewDamage,
-  withAttempt,
-} from "./connector-executor.ts";
-import { ConnectorReceipts, receiptStatus } from "./connector-receipts.ts";
+import { createConnectorEngine } from "./connector-engine.ts";
+import { connectorClipboardText } from "./connector-executor.ts";
 import { restartConnectorApp } from "./connector-restart.ts";
+import { createDesktopMemory } from "./desktop-memory.ts";
 import {
+  computeContentViewBounds,
   createDesktopRuntime,
   type DesktopRuntime,
   type DesktopTrayHost,
@@ -59,6 +51,7 @@ import {
 } from "./oauth-loopback.ts";
 import { pageCommand, presenterUrl } from "./page-commands.ts";
 import { sessionRevocations } from "./session-revocation.ts";
+import { startSignupHandoff } from "./signup-handoff.ts";
 import type { FrameNavigation } from "./tab-manager.ts";
 import { tabSession } from "./tab-session.ts";
 import { createTrayWindow, type Rect } from "./tray-window.ts";
@@ -187,6 +180,10 @@ export interface ElectronModuleLike {
   clipboard?: { writeText(text: string): void };
   app: {
     isPackaged?: boolean;
+    dock?: {
+      hide?(): void;
+      setIcon?(image: ElectronNativeImageLike): void;
+    };
     isActive?(): boolean;
     requestSingleInstanceLock?(): boolean;
     setAsDefaultProtocolClient?(
@@ -252,9 +249,13 @@ export interface ElectronModuleLike {
       on?(event: string, listener: (...args: unknown[]) => void): void;
       insertCSS?(css: string): Promise<unknown>;
       setWindowOpenHandler?(
-        handler: (details: { url: string; disposition?: string }) => {
-          action: "deny";
-        },
+        handler: (details: {
+          url: string;
+          disposition?: string;
+          frameName?: string;
+        }) =>
+          | { action: "deny" }
+          | { action: "allow"; createWindow: CreateSettingsWindow },
       ): void;
       session?: ElectronSessionLike;
     };
@@ -273,12 +274,14 @@ export interface ElectronModuleLike {
       readonly mainFrame: {
         url: string;
         origin: string;
+        executeJavaScript?(source: string): Promise<unknown>;
         frames?: readonly {
           url: string;
           executeJavaScript(source: string): Promise<unknown>;
         }[];
         send(channel: string): void;
       };
+      isFocused?(): boolean;
       navigationHistory?: HostWebContentsViewAdapter["navigationHistory"];
       executeJavaScript?(
         source: string,
@@ -504,8 +507,6 @@ export function createFileInstanceConfigStore(
   };
 }
 
-const ALLOWED_CHROME_EXTERNAL_SIGNUP_URL = "https://signup.open-artifacts.app";
-
 function isAllowedChromeExternalUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -531,9 +532,16 @@ function isAllowedChromeExternalUrl(rawUrl: string): boolean {
  * Always denies in-app popups; only the exact `https://signup.open-artifacts.app`
  * link is handed off to the OS browser via `openExternal`.
  */
+type CreateSettingsWindow = (
+  options: ConstructorParameters<ElectronModuleLike["WebContentsView"]>[0],
+) => InstanceType<ElectronModuleLike["WebContentsView"]>["webContents"];
+
 export function setupChromeWindowGuards(
   webContents: InstanceType<ElectronModuleLike["BrowserWindow"]>["webContents"],
-  opts: { openExternal?: (url: string) => void } = {},
+  opts: {
+    openExternal?: (url: string) => void;
+    createSettingsWindow?: CreateSettingsWindow;
+  } = {},
 ): void {
   const guardNav = (e: unknown, rawUrl: unknown) => {
     const decision = decideNavigation({
@@ -550,8 +558,15 @@ export function setupChromeWindowGuards(
   webContents.on?.("will-navigate", guardNav);
   webContents.on?.("will-redirect", guardNav);
   webContents.setWindowOpenHandler?.((details) => {
+    if (
+      opts.createSettingsWindow &&
+      details.url === "about:blank" &&
+      details.frameName === "oa-native-settings" &&
+      webContents.mainFrame?.url === `${APP_SCHEME}//${CHROME_ORIGIN_HOST}/`
+    )
+      return { action: "allow", createWindow: opts.createSettingsWindow };
     if (isAllowedChromeExternalUrl(details.url)) {
-      opts.openExternal?.(ALLOWED_CHROME_EXTERNAL_SIGNUP_URL);
+      opts.openExternal?.(SIGNUP_ORIGIN);
     }
     return { action: "deny" };
   });
@@ -619,6 +634,7 @@ export async function bootElectronDesktop(
     !isPackaged && process.env.OA_DESKTOP_ALLOW_DEV_HTTP === "1";
   const disableSingleInstance =
     !isPackaged && process.env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE === "1";
+  const headless = !isPackaged && process.env.OA_DESKTOP_HEADLESS === "1";
   const skipBus = !isPackaged && process.env.OA_DESKTOP_SKIP_BUS === "1";
   const localPreviewOrigin =
     !isPackaged && process.env.OA_DESKTOP_LOCAL_PREVIEW_ORIGIN
@@ -700,6 +716,7 @@ export async function bootElectronDesktop(
   // content (including embedded canvases) has had a chance to consume the pan.
   if (platform === "darwin")
     app.commandLine?.appendSwitch("overscroll-history-navigation", "1");
+  if (headless && platform === "darwin") app.dock?.hide?.();
   await app.whenReady();
 
   if (isPackaged) {
@@ -707,6 +724,28 @@ export async function bootElectronDesktop(
   }
 
   const here = dirname(fileURLToPath(import.meta.url));
+  const devResourcesDir = join(here, "../../resources");
+  const processResourcesPath = (
+    process as NodeJS.Process & { resourcesPath?: string }
+  ).resourcesPath;
+  const resourcesDir =
+    opts.resourcesDir ??
+    (isPackaged
+      ? (processResourcesPath ?? "")
+      : existsSync(devResourcesDir)
+        ? devResourcesDir
+        : (processResourcesPath ?? devResourcesDir));
+
+  // The Dock can retain the previous installation's icon. Use the full-color
+  // image before showing the first window, independently of the template tray.
+  if (platform === "darwin" && app.dock && nativeImage) {
+    const path = isPackaged
+      ? join(resourcesDir, "icons", "icon.png")
+      : join(here, "../../packaging/icons/icon.png");
+    const image = nativeImage.createFromPath(path);
+    if (!image.isEmpty?.()) app.dock.setIcon?.(image);
+  }
+
   const rendererDistDir = opts.rendererDistDir ?? join(here, "../renderer");
   const preloadEntryPath =
     opts.preloadEntryPath ?? join(here, "../preload/entry.cjs");
@@ -730,7 +769,16 @@ export async function bootElectronDesktop(
         )
       : null;
 
+  // Hidden native windows don't reliably composite frames for Playwright
+  // screenshots or PDF output. Render each surface offscreen in tests.
+  const testRendering = headless
+    ? { offscreen: true, backgroundThrottling: false }
+    : {};
+  const hiddenWindow = headless
+    ? { show: false, paintWhenInitiallyHidden: true, focusable: false }
+    : {};
   const mainWindow = new BrowserWindow({
+    ...hiddenWindow,
     width: 1200,
     height: 820,
     minWidth: 390,
@@ -739,12 +787,14 @@ export async function bootElectronDesktop(
     autoHideMenuBar: true,
     titleBarStyle: platform === "darwin" ? "hiddenInset" : "hidden",
     ...(macLights ? { trafficLightPosition: macLights.position } : {}),
-    webPreferences: webPreferencesForZone("chrome", {
-      preloadPath: preloadEntryPath,
-    }),
+    webPreferences: {
+      ...webPreferencesForZone("chrome", { preloadPath: preloadEntryPath }),
+      ...testRendering,
+    },
   });
 
   focusWindow = () => {
+    if (headless) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
@@ -752,7 +802,76 @@ export async function bootElectronDesktop(
   app.on("activate", focusWindow);
   let showingNotice = false;
 
+  // The trusted chrome renderer owns the portal and all IPC. The authenticated
+  // workspace can reserve blank space but never gets the portal's WindowProxy.
+  type View = InstanceType<typeof WebContentsView>;
+  let panel: View | undefined;
+  let slot: { owner: unknown; rect: Rect } | undefined;
+  let visibleContents: View["webContents"] | undefined;
+  function placeSettings() {
+    if (!panel) return;
+    if (
+      !visibleContents ||
+      !slot ||
+      visibleContents !== slot.owner ||
+      !slot.rect.height ||
+      !runtimeRef?.isWorkspace(visibleContents)
+    ) {
+      panel.setVisible(false);
+      return;
+    }
+    const bounds = computeContentViewBounds(mainWindow.getContentBounds());
+    const zoom = 1.2 ** (visibleContents.getZoomLevel?.() ?? 0);
+    const { x, y, width, height } = slot.rect;
+    const left = Math.round(x * zoom),
+      top = Math.round(y * zoom);
+    const w = Math.min(bounds.width - left, Math.round(width * zoom)),
+      h = Math.min(bounds.height - top, Math.round(height * zoom));
+    if (w <= 0 || h <= 0 || y < 80) {
+      panel.setVisible(false);
+      return;
+    }
+    panel.setBounds({ x: left, y: bounds.y + top, width: w, height: h });
+    panel.setVisible(true);
+  }
+  function clearSlot(owner: unknown) {
+    if (!slot || slot.owner !== owner) return;
+    slot = undefined;
+    panel?.setVisible(false);
+    if (panel)
+      mainWindow.webContents.send("app:state-changed", {
+        settingsClosed: true,
+      });
+  }
+  function closePanel() {
+    const old = panel;
+    panel = undefined;
+    slot = undefined;
+    if (old && !old.webContents.isDestroyed()) old.webContents.close?.();
+  }
+  mainWindow.webContents.on?.("did-start-loading", closePanel);
+  mainWindow.on("closed", closePanel);
   setupChromeWindowGuards(mainWindow.webContents, {
+    createSettingsWindow(options) {
+      const child = new WebContentsView(options);
+      child.setVisible(false);
+      const wc = child.webContents;
+      wc.setWindowOpenHandler(() => ({ action: "deny" }));
+      for (const event of [
+        "will-navigate",
+        "will-redirect",
+        "will-frame-navigate",
+      ])
+        wc.on(event, (e) => (e as { preventDefault(): void }).preventDefault());
+      wc.on("before-input-event", (event, input) => shortcut(event, input));
+      wc.on("destroyed", () => {
+        if (panel === child) panel = undefined;
+      });
+      mainWindow.contentView.addChildView(child);
+      panel = child;
+      placeSettings();
+      return wc;
+    },
     openExternal: (url) => {
       void shell.openExternal(url);
     },
@@ -764,18 +883,6 @@ export async function bootElectronDesktop(
       void mainWindow.webContents.insertCSS?.(lightsCss)?.catch(() => {});
     });
   }
-
-  const devResourcesDir = join(here, "../../resources");
-  const processResourcesPath = (
-    process as NodeJS.Process & { resourcesPath?: string }
-  ).resourcesPath;
-  const resourcesDir =
-    opts.resourcesDir ??
-    (isPackaged
-      ? (processResourcesPath ?? "")
-      : existsSync(devResourcesDir)
-        ? devResourcesDir
-        : (processResourcesPath ?? devResourcesDir));
 
   const busEntryRelPath = "runtime/oa-bus.mjs";
 
@@ -845,10 +952,15 @@ export async function bootElectronDesktop(
   }
   mainWindow.webContents.on?.("before-input-event", onHistoryKey);
   let tray: ElectronTrayLike | null = null;
+  const trayPreference = join(userDataDir, "quit-on-close");
+  let keepRunning = !existsSync(trayPreference);
   let trayDestroyed = false;
   let trayHost: DesktopTrayHost | undefined;
   let popover: ReturnType<typeof createTrayWindow> | undefined;
-  function shortcut(event: unknown, input: unknown) {
+  type ViewContents = InstanceType<
+    ElectronModuleLike["WebContentsView"]
+  >["webContents"];
+  function shortcut(event: unknown, input: unknown, workspace?: ViewContents) {
     const key = input as {
       type: string;
       control: boolean;
@@ -886,8 +998,42 @@ export async function bootElectronDesktop(
         )[name];
     if (!action) return;
     (event as { preventDefault(): void }).preventDefault();
-    if (!key.isAutoRepeat) runCommand(action);
+    if (key.isAutoRepeat) return;
+    if (workspace && action === "quick-open") {
+      void workspaceQuickOpen(workspace);
+      return;
+    }
+    runCommand(action);
   }
+
+  async function workspaceQuickOpen(workspace: ViewContents) {
+    if (!runtimeRef?.isWorkspace(workspace)) {
+      runCommand("quick-open");
+      return;
+    }
+    // Consume the native key once. Neither AppKit nor offscreen WebContentsView
+    // reliably runs the menu accelerator for an unhandled Cmd/Ctrl+K. Let the
+    // focused dashboard control (Doc Insert Link) and then the palette claim it
+    // via preventDefault. Never inject into an artifact frame or grant a script
+    // user activation.
+    const frame = workspace.mainFrame;
+    const modifier = platform === "darwin" ? "metaKey" : "ctrlKey";
+    const unhandled = await frame
+      .executeJavaScript?.(
+        `(document.activeElement ?? document).dispatchEvent(new KeyboardEvent("keydown", {
+        key: "k", code: "KeyK", ${modifier}: true, bubbles: true, cancelable: true, composed: true
+      }))`,
+      )
+      .catch(() => false); // Navigation destroyed the document.
+    if (
+      unhandled === true &&
+      runtimeRef.isWorkspace(workspace) &&
+      workspace.mainFrame === frame &&
+      (headless || workspace.isFocused?.())
+    )
+      runCommand("quick-open");
+  }
+
   function runCommand(action: string) {
     const host = runtimeRef;
     if (!host) return;
@@ -941,7 +1087,9 @@ export async function bootElectronDesktop(
       : host.command(action);
     void result.catch(() => notice("Unable to complete this action."));
   }
-  mainWindow.webContents.on?.("before-input-event", shortcut);
+  mainWindow.webContents.on?.("before-input-event", (event, input) =>
+    shortcut(event, input),
+  );
 
   if (Tray && Menu && nativeImage) {
     const iconName =
@@ -966,6 +1114,7 @@ export async function bootElectronDesktop(
         await runtimeRef?.handleTrayAction(id);
       },
       () => runtimeRef?.pollFeed(),
+      headless,
     );
     trayHost = {
       updateMenu: (items, state) => {
@@ -1008,7 +1157,10 @@ export async function bootElectronDesktop(
   const exchangeAuthCode = opts.exchangeAuthCode ?? exchangeDesktopAuthCode;
   const startLoopbackSession =
     opts.startLoopbackOAuthSession ?? startLoopbackOAuthSession;
-  const fetchImpl = opts.fetchFn ?? fetch;
+  // Resolve the current workspace transport at request time, including on
+  // the first sign-in after the new workspace returns via a deep link.
+  const fetchImpl: typeof fetch =
+    opts.fetchFn ?? ((input, init) => fetch(input, init));
   const revocations = sessionRevocations(
     join(userDataDir, "pending-revocations"),
     safeStorage,
@@ -1031,68 +1183,51 @@ export async function bootElectronDesktop(
           : `~/${path.split(sep).join("/")}`,
     };
   }
-  function claudeDesktopProxy(origin: string) {
-    try {
-      const entry = verifyContainedPath(resourcesDir, busEntryRelPath, {
-        platform,
-        realpath: realpathSync.native,
-      });
-      return {
-        command: process.execPath,
-        args: [entry, "mcp", "open-artifacts", "--instance", origin],
-        env: { ELECTRON_RUN_AS_NODE: "1", OA_BUS_HOME: busHome },
-      };
-    } catch {
-      return;
-    }
+  async function readAgentCount(origin: string) {
+    const response = await electron.session
+      ?.fromPartition(PARTITION_SERVERS)
+      .fetch?.(new URL("/api/v1/bus/agents", origin).href, {
+        credentials: "include",
+        redirect: "error",
+        signal: AbortSignal.timeout(10000),
+      })
+      .catch(() => undefined);
+    const roster = response?.ok
+      ? ((await response.json().catch(() => null)) as {
+          live?: boolean;
+          agents?: { state: string }[];
+        } | null)
+      : null;
+    return roster?.live && Array.isArray(roster.agents)
+      ? roster.agents.filter((agent) => agent.state === "live").length
+      : 0;
   }
-  function connectorOptions() {
-    const origin = instanceConfigStore.getInstanceOrigin();
-    if (!origin) throw new Error("Sign in to configure your apps");
-    return {
-      platform,
-      env: { homeDir, appData: process.env.APPDATA },
-      mcpUrl: `${origin}/mcp`,
-      desktopEntry: claudeDesktopProxy(origin),
-      applicationsDir: isPackaged
-        ? undefined
-        : process.env.OA_DESKTOP_APPLICATIONS_DIR,
-    };
-  }
-  const receipts = new ConnectorReceipts(() =>
-    mainWindow.webContents.send("app:state-changed", {}),
+  const memory = createDesktopMemory(
+    busHome,
+    (url) => shell.openExternal(url),
+    fetchImpl,
   );
-  mainWindow.webContents.on?.("dom-ready", () => receipts.reset());
-  const reviews = new Map<ConnectorId, { session: number; digest: string }>();
-  const backups = new Map<ConnectorId, { session: number; path: string }>();
-  const configuring = new Set<ConnectorId>();
-  async function ensureHelper(
-    origin: string,
-    session: number,
-    progress: (phase: string) => void,
-  ) {
-    const ready = () =>
-      busSupervisor?.getStatus().state === "running" &&
-      busSupervisor.getStatus().hubConnected;
-    if (ready()) return true;
-    progress("starting");
-    const state = busSupervisor?.getStatus().state;
-    if (state === "error" || state === "stopped") busSupervisor?.start(origin);
-    const deadline = Date.now() + 6000;
-    while (
-      runtimeRef?.connectorSession() === session &&
-      Date.now() < deadline
-    ) {
-      if (ready()) {
-        progress("retrying");
-        return true;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
-    return false;
-  }
+  const connectors = createConnectorEngine({
+    ensureMemory: memory.ensure,
+    env: { homeDir, appData: process.env.APPDATA },
+    platform,
+    resources: resourcesDir,
+    bus: busSupervisor,
+    origin: () => instanceConfigStore.getInstanceOrigin(),
+    runtime: () => runtimeRef,
+    applicationsDir: isPackaged
+      ? undefined
+      : process.env.OA_DESKTOP_APPLICATIONS_DIR,
+    showBackup: (path) => shell.showItemInFolder(path),
+    copyPrompt: (text) => {
+      if (!electron.clipboard) throw new Error("Copy unavailable");
+      electron.clipboard.writeText(text);
+    },
+    change: () => mainWindow.webContents.send("app:state-changed", {}),
+  });
+  mainWindow.webContents.on?.("dom-ready", () => connectors.reset());
   let quitting = false;
-  let activeSignInSession: LoopbackOAuthSession | null = null;
+  let activeSignInSession: Pick<LoopbackOAuthSession, "cancel"> | null = null;
   // Bumped by every sign-in start, cancel and quit, so an attempt that was
   // cancelled before its loopback server finished binding never opens the
   // browser, and one cancelled during the token exchange never returns a token.
@@ -1171,23 +1306,7 @@ export async function bootElectronDesktop(
     tabSession: tabSession(join(userDataDir, "workspace-tabs.json")),
     homeDir,
     notice,
-    readAgentCount: async (origin) => {
-      const response = await electron.session
-        ?.fromPartition(PARTITION_SERVERS)
-        .fetch?.(new URL("/api/v1/bus/agents", origin).href, {
-          credentials: "include",
-          redirect: "error",
-          signal: AbortSignal.timeout(10000),
-        });
-      if (!response?.ok) return 0;
-      const roster = (await response.json()) as {
-        live?: boolean;
-        agents?: { state: string }[];
-      };
-      return roster.live && Array.isArray(roster.agents)
-        ? roster.agents.filter((agent) => agent.state === "live").length
-        : 0;
-    },
+    readAgentCount,
     allowedInstanceOrigins: initialAllowedOrigins,
     allowDevHttp,
     localPreviewOrigin,
@@ -1198,6 +1317,11 @@ export async function bootElectronDesktop(
     expectedSender: mainWindow.webContents,
     instanceConfigStore,
     windowHost: {
+      settingsSlot(sender, rect) {
+        if (!rect) return clearSlot(sender);
+        slot = { owner: sender, rect };
+        placeSettings();
+      },
       updateHistory: (back, forward) => {
         const menu = Menu?.getApplicationMenu?.();
         const previous = menu?.getMenuItemById("oa-back");
@@ -1236,8 +1360,12 @@ export async function bootElectronDesktop(
       },
     },
     createView: (prefs): HostWebContentsViewAdapter => {
-      const view = new WebContentsView({ webPreferences: prefs });
-      view.webContents.on("before-input-event", shortcut);
+      const view = new WebContentsView({
+        webPreferences: { ...prefs, ...testRendering },
+      });
+      view.webContents.on("before-input-event", (event, input) =>
+        shortcut(event, input, view.webContents),
+      );
       view.webContents.on("before-input-event", onHistoryKey);
       const wc = view.webContents;
       const valid = () => !!runtimeRef?.isWorkspace(wc);
@@ -1250,6 +1378,7 @@ export async function bootElectronDesktop(
       let presenter: InstanceType<typeof BrowserWindow> | undefined;
       let presenterTarget = "";
       const invalidate = () => {
+        clearSlot(wc);
         document.reset();
         presenter?.destroy?.();
         presenter = undefined;
@@ -1265,13 +1394,17 @@ export async function bootElectronDesktop(
         if (!valid() || !presenterUrl(wc.mainFrame.url, url)) throw new Error();
         const win = new BrowserWindow({
           show: false,
+          ...hiddenWindow,
           title: "Presenter",
           width: 1100,
           height: 760,
           minWidth: 390,
           minHeight: 540,
           autoHideMenuBar: true,
-          webPreferences: webPreferencesForZone("server"),
+          webPreferences: {
+            ...webPreferencesForZone("server"),
+            ...testRendering,
+          },
         });
         presenter?.destroy?.();
         presenter = win;
@@ -1368,8 +1501,10 @@ export async function bootElectronDesktop(
           void controls().catch(() => {
             if (presenter === win) win.destroy?.();
           });
-          win.show();
-          win.focus();
+          if (!headless) {
+            win.show();
+            win.focus();
+          }
         } catch (error) {
           if (presenter === win) win.destroy?.();
           throw error;
@@ -1482,7 +1617,12 @@ export async function bootElectronDesktop(
           });
         },
         setBounds: (bounds) => view.setBounds(bounds),
-        setVisible: (visible) => view.setVisible(visible),
+        setVisible: (visible) => {
+          view.setVisible(visible);
+          if (visible) visibleContents = wc;
+          else if (visibleContents === wc) visibleContents = undefined;
+          placeSettings();
+        },
         destroy: () => {
           invalidate();
           mainWindow.contentView.removeChildView(view);
@@ -1524,6 +1664,25 @@ export async function bootElectronDesktop(
       platform,
       homeDir,
       join(resourcesDir, busEntryRelPath),
+      (toggle) => {
+        if (!tray) return null;
+        if (toggle) {
+          try {
+            if (keepRunning)
+              writeFileSync(trayPreference, "", { flag: "wx", mode: 0o600 });
+            else unlinkSync(trayPreference);
+          } catch (error) {
+            // Another writer may already have applied this preference.
+            if (
+              (error as NodeJS.ErrnoException).code !==
+              (keepRunning ? "EEXIST" : "ENOENT")
+            )
+              throw error;
+          }
+          keepRunning = !keepRunning;
+        }
+        return keepRunning;
+      },
     ),
     notify: ({ title, body, open, snooze }) => {
       const Native = electron.Notification;
@@ -1549,13 +1708,41 @@ export async function bootElectronDesktop(
       }
     },
     busSupervisor,
-    revokeSession: revocations.revoke,
+    revokeSession: async (origin, tokenId, token) => {
+      await Promise.all([
+        revocations.revoke(origin, tokenId, token),
+        memory.forget(origin, tokenId).catch(() => {}),
+      ]);
+    },
     signInRunner: async (origin) => {
       const runSeq = ++signInRunSeq;
       if (activeSignInSession) {
         const previous = activeSignInSession;
         activeSignInSession = null;
         await previous.cancel().catch(() => {});
+      }
+      if (runSeq !== signInRunSeq) throw new Error("Sign-in failed: cancelled");
+      if (origin === SIGNUP_ORIGIN) {
+        const signup = startSignupHandoff();
+        activeSignInSession = signup;
+        activeDeepLinkHandler = signup.receive;
+        try {
+          const [callback] = await Promise.all([
+            signup.result,
+            shell.openExternal(signup.url),
+          ]);
+          return await exchangeAuthCode({
+            ...callback,
+            seedMemory: memory.seed,
+            fetchFn: fetchImpl,
+          });
+        } finally {
+          if (activeSignInSession === signup) {
+            activeSignInSession = null;
+            activeDeepLinkHandler = null;
+          }
+          await signup.cancel();
+        }
       }
       const session = await startLoopbackSession({
         instanceOrigin: origin,
@@ -1582,7 +1769,9 @@ export async function bootElectronDesktop(
         }
       };
       try {
-        void shell.openExternal(session.authorizeUrl);
+        const authorize = new URL(session.authorizeUrl);
+        authorize.searchParams.set("memory", "1");
+        void shell.openExternal(authorize.href);
         const outcome = await Promise.race([
           session.waitForCallback(),
           deepLinkPromise,
@@ -1595,10 +1784,11 @@ export async function bootElectronDesktop(
         return await exchangeAuthCode({
           instanceOrigin: origin,
           allowDevHttp,
-          enrollMachine: busSupervisor?.shouldEnroll?.(),
           code: outcome.code,
           codeVerifier: outcome.codeVerifier,
           redirectUri: session.redirectUri,
+          seedMemory: memory.seed,
+          fetchFn: fetchImpl,
         });
       } finally {
         if (activeSignInSession === session) {
@@ -1678,148 +1868,27 @@ export async function bootElectronDesktop(
         await cookies.remove(targetUrl, name).catch(() => {});
       }
     },
-    detectConnectorsFn: async (refresh) => {
-      if (refresh) receipts.reset();
-      const options = connectorOptions();
-      const session = runtimeRef?.connectorSession();
-      if (!runtimeRef || session == null) return [];
-      const detected = detectConnectors(options);
-      for (const item of detected) {
-        if (item.status !== "config_error") reviews.delete(item.id);
-      }
-      return receipts
-        .apply(runtimeRef, new URL(options.mcpUrl).origin, detected)
-        .map((item) =>
-          forChrome({
-            ...item,
-            backup: backups.get(item.id)?.session === session,
-          }),
-        );
-    },
+    detectConnectorsFn: async (refresh) =>
+      connectors.list(refresh).map(forChrome),
     copyConnectorFn: (origin, id) => {
       if (!electron.clipboard) throw new Error("Copy unavailable");
       electron.clipboard.writeText(
         connectorClipboardText(
           `${origin}/mcp`,
           id,
-          id === "claude-desktop" ? claudeDesktopProxy(origin) : undefined,
+          desktopProxyEntry(busHome, origin, platform),
         ),
       );
     },
-    disconnectConnectorFn: async (id) => {
-      const result = await disconnectConnector(id, connectorOptions());
-      if (result.ok) {
-        reviews.delete(id);
-        backups.delete(id);
-        receipts.reset();
-      }
-      return forChrome(result);
-    },
-    connectConnectorFn: async (id, action) => {
-      const options = connectorOptions();
-      const origin = new URL(options.mcpUrl).origin;
-      const session = runtimeRef?.connectorSession();
-      const fail = (error: string): ConnectConnectorResult => ({
-        ok: false,
-        id,
-        status: "failed",
-        configPath: null,
-        error,
-        manualSnippet: "",
-      });
-      const progress = (phase: string) =>
-        mainWindow.webContents.send("app:state-changed", {
-          connector: id,
-          phase,
-        });
-      if (!runtimeRef || session == null || configuring.has(id))
-        return fail("changed");
-      const review = reviews.get(id);
-      reviews.delete(id);
-      if (action === "review") {
-        const digest = reviewDamage(id, options);
-        if (!digest) return fail("changed");
-        reviews.set(id, { session, digest });
-        return fail("confirm");
-      }
-      if (action === "cancel") return fail("cancel");
-      if (action === "show-backup") {
-        const backup = backups.get(id);
-        if (backup?.session === session) shell.showItemInFolder(backup.path);
-        return fail("shown");
-      }
-      if (action === "check") {
-        const item = detectConnectors(options).find((r) => r.id === id);
-        if (
-          (item?.attempt && !receipts.missing(origin, id, item.attempt)) ||
-          !["settings_added", "restart_needed"].includes(item?.status ?? "")
-        ) {
-          receipts.reset();
-          return fail("checked");
-        }
-        // Upgrade legacy entries or retry an unregistered setup after an offline write.
-      }
-      if (
-        action === "repair" &&
-        (!review ||
-          review.session !== session ||
-          review.digest !== reviewDamage(id, options))
-      )
-        return fail("changed");
-      configuring.add(id);
-      try {
-        if (
-          id === "claude-desktop" &&
-          (!(await ensureHelper(origin, session, progress)) ||
-            !options.desktopEntry)
-        )
-          return fail("stopped");
-        if (runtimeRef.connectorSession() !== session) return fail("changed");
-        const attempt = randomUUID();
-        const entry = withAttempt(
-          id === "claude-desktop" && options.desktopEntry
-            ? options.desktopEntry
-            : { url: options.mcpUrl },
-          attempt,
-        );
-        await runtimeRef
-          .connectionQuery(origin, { client: id, attempt })
-          .catch(() => undefined);
-        if (runtimeRef.connectorSession() !== session) return fail("changed");
-        receipts.reset();
-        if (!review) backups.delete(id);
-        return forChrome(
-          await connectConnector(id, {
-            ...options,
-            entry,
-            repair:
-              action === "repair" && review
-                ? {
-                    digest: review.digest,
-                    onBackup: (path) => {
-                      backups.set(id, { session, path });
-                      progress("repairing");
-                    },
-                  }
-                : undefined,
-            verifyHandshake: async (client) => {
-              const reply = await runtimeRef?.connectionQuery(origin);
-              return receiptStatus(reply, origin, client, attempt) ===
-                "connected"
-                ? { ok: true }
-                : { ok: false, error: "Pending" };
-            },
-          }),
-        );
-      } finally {
-        configuring.delete(id);
-      }
-    },
+    disconnectConnectorFn: async (id) =>
+      forChrome(await connectors.disconnect(id)),
+    connectConnectorFn: async (id, action) =>
+      forChrome(await connectors.connect(id, action)),
     restartConnectorAppFn: async (id) => {
       const result = await (opts.restartConnectorApp ?? restartConnectorApp)(
         id,
       );
-      receipts.reset();
+      connectors.reset();
       return result;
     },
   });
@@ -1843,7 +1912,7 @@ export async function bootElectronDesktop(
   mainWindow.on("close", (e) => {
     if (quitting) return;
     (e as { preventDefault: () => void }).preventDefault();
-    if (tray) mainWindow.hide?.();
+    if (tray && keepRunning) mainWindow.hide?.();
     else void runtime.handleCloseAttempt();
   });
   app.on("before-quit", (e) => {
@@ -1855,7 +1924,7 @@ export async function bootElectronDesktop(
     void runtime.handleCloseAttempt();
   });
   app.on("will-quit", () => {
-    receipts.reset();
+    connectors.reset();
     signInRunSeq += 1;
     if (activeSignInSession) {
       const pending = activeSignInSession;

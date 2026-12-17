@@ -29,6 +29,7 @@ export * from "./inline-edit.js";
 export * from "./limits.js";
 export * from "./memory.js";
 export * from "./meta.js";
+export * from "./navigation-shortcuts.js";
 export * from "./nonce.js";
 export * from "./passkeys.js";
 export * from "./paths.js";

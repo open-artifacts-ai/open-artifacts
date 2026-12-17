@@ -12,7 +12,7 @@ const STATES = [
 ] as const;
 const PAGES = [
   ["library", "/"],
-  ["settings", "/settings/profile"],
+  ["settings", "/settings/members"],
 ] as const;
 
 // One desktop run (backoff, library) and one phone run (a danger state, settings).
@@ -26,7 +26,7 @@ for (const [[name, token, role], [where, path], width] of RUNS)
       page,
     }, info) => {
       await page.setViewportSize({ width, height: 900 });
-      await page.goto(`${path}?hosted=${token}`);
+      await page.goto(`${path}?hosted=${token}&flags=settings.directory`);
       await page.evaluate(
         (t) => document.documentElement.setAttribute("data-theme", t),
         theme,
@@ -89,7 +89,7 @@ test("dismissing the warning keeps the dot; the banner stays gone on reload", as
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/?hosted=unhealthy");
+  await page.goto("/?hosted=unhealthy&flags=settings.directory");
   const banner = page.getByRole("status", { name: "Directory sync" });
   await banner.getByRole("button", { name: "Dismiss" }).click();
   await expect(banner).toBeHidden();
@@ -104,7 +104,7 @@ test("dismissing the warning keeps the dot; the banner stays gone on reload", as
 });
 
 test("the owner can't dismiss a danger banner", async ({ page }) => {
-  await page.goto("/?hosted=auth-failed");
+  await page.goto("/?hosted=auth-failed&flags=settings.directory");
   const banner = page.getByRole("alert", { name: "Directory sync" });
   await expect(banner).toBeVisible();
   await expect(banner.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
@@ -119,5 +119,16 @@ test("self-hosted: no banner and no dot", async ({ page }) => {
   await expect(page.getByRole("link", { name: /needs attention/ })).toHaveCount(
     0,
   );
+  await expect(page.locator(".oa-sync-banner")).toHaveCount(0);
+});
+
+test("settings.directory off (default): no banner and no Directory tab", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/settings/members?hosted=auth-failed");
+  const nav = page.getByRole("navigation", { name: "Settings sections" });
+  await expect(nav).toBeVisible();
+  await expect(nav.getByRole("link", { name: /^Directory/ })).toHaveCount(0);
   await expect(page.locator(".oa-sync-banner")).toHaveCount(0);
 });

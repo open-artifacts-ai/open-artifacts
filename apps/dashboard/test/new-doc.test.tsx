@@ -87,6 +87,37 @@ describe("New doc (#1100)", () => {
     });
   });
 
+  it.each(["needs_paid", undefined] as const)(
+    "hosted never pitches Workers Paid when /me reports docs=%s",
+    async (docs) => {
+      server.use(
+        http.get("*/api/v1/me", () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            flags: { ...fixtures.me.flags, "library.header_v2": false },
+            instance: {
+              ...fixtures.me.instance,
+              hosted: true,
+              plan: "free",
+              docs,
+            },
+          }),
+        ),
+      );
+      mount("/");
+      await screen.findByRole("link", { name: "Landing page" });
+      const button = screen.queryByRole("button", { name: "New doc" });
+      if (docs) {
+        expect(button).toBeVisible();
+        expect(button).not.toHaveAttribute("aria-disabled");
+      } else expect(button).toBeNull();
+      expect(screen.queryByText(/Workers Paid/)).toBeNull();
+      expect(
+        screen.queryByRole("link", { name: "See hosted plans" }),
+      ).toBeNull();
+    },
+  );
+
   it("an older server capability shows the update note and the button points to it", async () => {
     useDocs("needs_paid");
     const router = mount("/");

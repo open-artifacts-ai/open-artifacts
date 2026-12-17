@@ -2,6 +2,27 @@ import type { ConnectorId } from "@oa/desktop-core";
 import type { DetectedConnector } from "./connector-executor.ts";
 import type { DesktopRuntime } from "./desktop-runtime.ts";
 
+// A failed registration used to leave a marker in the file that the
+// server could never verify. Only write it after the server echoes it.
+export function registeredAttempt(
+  raw: unknown,
+  origin: string,
+  id: ConnectorId,
+  attempt: string,
+) {
+  return (
+    !!raw &&
+    typeof raw === "object" &&
+    "origin" in raw &&
+    raw.origin === origin &&
+    "connections" in raw &&
+    Array.isArray(raw.connections) &&
+    raw.connections.some(
+      (r) => r?.client === id && r.attempt === attempt && r.state === "added",
+    )
+  );
+}
+
 // Only main sees attempt ids. Treat the response as untrusted and never
 // promote a row on the strength of the local config or a different receipt.
 export function receiptStatus(
@@ -35,7 +56,34 @@ export function receiptStatus(
   }
 }
 
-// One background read for all six apps. Never put the network in the
+export function receiptProof(
+  raw: unknown,
+  origin: string,
+  id: ConnectorId,
+  attempt: string,
+) {
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    !("origin" in raw) ||
+    raw.origin !== origin ||
+    !("connections" in raw) ||
+    !Array.isArray(raw.connections)
+  )
+    return;
+  const proof = raw.connections.find(
+    (r) => r?.client === id && r.attempt === attempt,
+  )?.proof;
+  if (!proof || typeof proof.delivered !== "boolean") return;
+  const artifactId =
+    typeof proof.artifactId === "string" &&
+    /^[1-9A-HJ-NP-Za-km-z]{16}$/.test(proof.artifactId)
+      ? (proof.artifactId as string)
+      : undefined;
+  return { artifactId, delivered: !!artifactId && proof.delivered };
+}
+
+// One background read for all apps. Never put the network in the
 // critical path of opening the workspace. Discard replies across sign-ins,
 // reconfiguration and explicit retries.
 export class ConnectorReceipts {
@@ -50,8 +98,12 @@ export class ConnectorReceipts {
     this.key = "";
     this.result = undefined;
   }
-  missing(origin: string, id: ConnectorId, attempt: string) {
-    const value = this.result;
+  missing(
+    origin: string,
+    id: ConnectorId,
+    attempt: string,
+    value = this.result,
+  ) {
     return (
       !!value &&
       typeof value === "object" &&
@@ -71,7 +123,11 @@ export class ConnectorReceipts {
   ) {
     const session = runtime.connectorSession();
     const active = rows.filter((row) => row.attempt);
-    const key = JSON.stringify([session, origin, active.map((r) => r.attempt)]);
+    const key = JSON.stringify([
+      session,
+      origin,
+      active.map((r) => [r.id, r.attempt]),
+    ]);
     if (this.key !== key) {
       this.reset();
       if (session !== null && active.length) {
@@ -94,17 +150,32 @@ export class ConnectorReceipts {
             return;
           const states = (value: unknown) =>
             active.map(
-              (r) => r.attempt && receiptStatus(value, origin, r.id, r.attempt),
+              (r) =>
+                r.attempt &&
+                (receiptStatus(value, origin, r.id, r.attempt) ??
+                  (value && this.missing(origin, r.id, r.attempt, value)
+                    ? "missing"
+                    : undefined)),
             );
           const next = states(result);
           const previous = states(this.result);
-          const changed = next.some((s, i) => s !== previous[i]);
+          const proofs = (value: unknown) =>
+            active.map((r) =>
+              r.attempt
+                ? receiptProof(value, origin, r.id, r.attempt)
+                : undefined,
+            );
+          const updated = proofs(result);
+          const proving = updated.some((proof) => proof && !proof.delivered);
+          const changed =
+            next.some((s, i) => s !== previous[i]) ||
+            JSON.stringify(updated) !== JSON.stringify(proofs(this.result));
           this.result = result;
           unchanged = changed ? 0 : unchanged + 1;
           if (changed) this.change();
           this.timer = setTimeout(
             () => void poll(),
-            next.includes("checking")
+            proving || next.includes("checking")
               ? 900
               : unchanged >= 12 || next.every((s) => s === "connected")
                 ? 60000
@@ -115,11 +186,27 @@ export class ConnectorReceipts {
         void poll();
       }
     }
-    return rows.map(({ attempt, ...row }) => ({
-      ...row,
-      status: attempt
-        ? (receiptStatus(this.result, origin, row.id, attempt) ?? row.status)
-        : row.status,
-    }));
+    return rows.map(
+      ({
+        attempt,
+        desktopManaged: _managed,
+        sharedAdapter: _shared,
+        stamp: _stamp,
+        exact: _exact,
+        ...row
+      }) => ({
+        ...row,
+        ...(row.localVerified && attempt
+          ? { proof: receiptProof(this.result, origin, row.id, attempt) }
+          : {}),
+        status:
+          row.localVerified &&
+          row.status === "restart_needed" &&
+          attempt &&
+          receiptStatus(this.result, origin, row.id, attempt) === "connected"
+            ? ("connected" as const)
+            : row.status,
+      }),
+    );
   }
 }

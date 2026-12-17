@@ -78,7 +78,11 @@ describe("Settings: Add a teammate", () => {
     );
     expect(d).toHaveTextContent("Until");
     expect(d).toHaveTextContent("30 days from now");
-    for (const name of [/One page/, /One space/, /All pages my agents work on/])
+    for (const name of [
+      /One page/,
+      /One shared folder/,
+      /All pages my agents work on/,
+    ])
       expect(within(d).getByRole("radio", { name })).toBeInTheDocument();
     // The choices open behind Change.
     expect(within(d).queryByLabelText(/^90 days/)).toBeNull();

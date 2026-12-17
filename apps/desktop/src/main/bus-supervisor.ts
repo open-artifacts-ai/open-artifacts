@@ -1,10 +1,23 @@
 import { spawn } from "node:child_process";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  ftruncateSync,
+  openSync,
+  readSync,
+  writeSync,
+} from "node:fs";
+import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { type BusSpawnSpec, buildBusSpawnSpec } from "@oa/desktop-core";
+import { checkedFile, privateDirectory } from "./bus-profile.ts";
 
 export type BusSupervisorState = "stopped" | "running" | "starting" | "error";
 
 export interface BusChildHandle {
   readonly pid?: number;
+  readonly stderr?: NodeJS.ReadableStream | null;
   on(
     event: "exit",
     listener: (code: number | null, signal: NodeJS.Signals | null) => void,
@@ -53,6 +66,103 @@ const DEFAULT_BASE_BACKOFF_MS = 1_000;
 const DEFAULT_MAX_BACKOFF_MS = 30_000;
 const DEFAULT_STABLE_MS = 30_000;
 const DEFAULT_STOP_KILL_TIMEOUT_MS = 5_000;
+
+const LOG_LIMIT = 64 * 1024;
+
+export function safeDiagnostic(text: string) {
+  return text
+    .replace(
+      /(?:oa_(?:machine|pat|key|token|oauth|session)_|bearer\s+)[^\s"']*/gi,
+      "[redacted]",
+    )
+    .replace(/(https?:\/\/)[^/\s]+@/g, "$1[redacted]@")
+    .replace(
+      /([?&](?:access_token|token|secret|code)=)[^&\s"']+/gi,
+      "$1[redacted]",
+    );
+}
+
+// stderr chunks can split a credential anywhere. Redact only complete
+// lines and discard the remainder of an oversized, possibly secret line.
+function captureStderr(home: string, stream: NodeJS.ReadableStream) {
+  const decoder = new StringDecoder("utf8");
+  let pending = "";
+  let truncated = false;
+  const consume = (data: string) => {
+    let output = "";
+    const lines = data.split("\n");
+    for (const [i, line] of lines.entries()) {
+      if (!truncated) {
+        if (pending.length + line.length > LOG_LIMIT) {
+          truncated = true;
+          pending = "[oversized diagnostic omitted]";
+        } else pending += line;
+      }
+      if (i !== lines.length - 1) {
+        output += `${pending}\n`;
+        pending = "";
+        truncated = false;
+      }
+    }
+    if (output) logStderr(home, output);
+  };
+  stream.on("data", (chunk) =>
+    consume(typeof chunk === "string" ? chunk : decoder.write(chunk)),
+  );
+  stream.on("end", () => {
+    consume(decoder.end());
+    if (pending) logStderr(home, `${pending}\n`);
+  });
+  stream.on("error", () =>
+    logStderr(home, "Daemon diagnostics unavailable.\n"),
+  );
+}
+
+// Keep the last 64 KiB in one private, non-linked file. Failures to log
+// must not bring down the supervisor or stop draining the child's pipe.
+function logStderr(home: string, data: Buffer | string) {
+  try {
+    privateDirectory(home);
+    const dir = join(home, "logs");
+    privateDirectory(dir);
+    const path = join(dir, "desktop-bus.log");
+    const old = checkedFile(path);
+    const fd = openSync(
+      path,
+      constants.O_RDWR |
+        (constants.O_NOFOLLOW ?? 0) |
+        (constants.O_NONBLOCK ?? 0) |
+        (old ? 0 : constants.O_CREAT | constants.O_EXCL),
+      0o600,
+    );
+    try {
+      const file = fstatSync(fd);
+      if (
+        !file.isFile() ||
+        file.nlink !== 1 ||
+        (old && (old.ino !== file.ino || old.dev !== file.dev))
+      )
+        return;
+      const bytes = Buffer.from(safeDiagnostic(String(data))).subarray(
+        -LOG_LIMIT,
+      );
+      if (file.size + bytes.length <= LOG_LIMIT) {
+        writeSync(fd, bytes, 0, bytes.length, file.size);
+      } else {
+        const keep = Math.min(LOG_LIMIT >> 1, LOG_LIMIT - bytes.length);
+        const tail = Buffer.alloc(keep);
+        readSync(fd, tail, 0, keep, file.size - keep);
+        ftruncateSync(fd);
+        writeSync(fd, tail);
+        writeSync(fd, bytes);
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    /* Do not expose local paths or server diagnostics in chrome. */
+  }
+}
 
 function defaultSpawn(spec: BusSpawnSpec): BusChildHandle {
   return spawn(spec.command, [...spec.args], {
@@ -133,6 +243,7 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
       });
 
       spawned = spawnFn(spec);
+      if (spawned.stderr) captureStderr(opts.busHome, spawned.stderr);
       spawned.unref();
     } catch {
       child = null;

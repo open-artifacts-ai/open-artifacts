@@ -54,6 +54,7 @@ let viewer: UserCtx;
 
 const savedPlan = (env as { PLAN?: string }).PLAN;
 const savedFlags = (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES;
+const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 const setFlags = (...flags: string[]) => {
   (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = [
@@ -85,7 +86,7 @@ afterAll(() => {
   (env as { PLAN?: string }).PLAN = savedPlan;
   (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = savedFlags;
   resetFlagsMemoryCache();
-  DOC_SWITCH.creation = false;
+  DOC_SWITCH.creation = savedDocSwitch;
 });
 
 async function mkDoc(): Promise<{

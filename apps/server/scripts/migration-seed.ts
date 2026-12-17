@@ -64,6 +64,7 @@ export const SHAPE = {
   agent_listens: 300,
   listed_deliveries: 1_000, // #2577: requests that went straight to a listed sender's receiver
   inbox_later: 2_000, // #2762: needs-you items put off once
+  inbox_agent_threads: 4_000, // #4935: threads with only agent authors
   inbox_items: 20_000, // #2512 S2: mentions and updates, a few per active member
   folders: 8_000, // #1499: chains of up to 4 levels, one chain per 4 folders
   folder_paths: 32_000, // 4 slots per folder; a folder at depth d fills d of them
@@ -98,6 +99,7 @@ export const SHAPE = {
   notification_prefs: 5_000, // #2512 S4: members who changed a notification choice
   agent_grants: 50_000,
   bus_machines: 20_000,
+  bus_send_keys: 500, // #3808: occasional CI alert credentials
   bus_machine_updates: 10_000,
   bus_device_codes: 500,
   desktop_auth_codes: 500,
@@ -153,7 +155,7 @@ export interface Ctx {
   artifacts: { id: string; owner: string; deleted: boolean }[];
   groups: { id: string; email: string }[];
   /** Bus machine ids already written (bus_machine_updates points at them). */
-  busMachines: string[];
+  busMachines: { id: string; userId: string }[];
   tokens: { id: string; userId: string }[];
   /** Ids of uploads written and not yet received (upload_chunks point at them). */
   openUploads: string[];
@@ -867,6 +869,15 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  inbox_agent_threads: {
+    rows: (c) => c.count("inbox_agent_threads"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      return a
+        ? { artifact_id: a.id, thread_id: c.id("th"), people: "[]" }
+        : null;
+    },
+  },
   inbox_items: {
     rows: (c) => c.count("inbox_items"),
     row(i, c) {
@@ -1387,7 +1398,7 @@ export const RULES: Record<string, Rule> = {
       const u = c.users[(i * 7) % c.users.length];
       if (!u) return null;
       const id = c.id("bm");
-      c.busMachines.push(id);
+      c.busMachines.push({ id, userId: u.id });
       return {
         id,
         user_id: u.id,
@@ -1399,11 +1410,29 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  bus_send_keys: {
+    rows: (c) => Math.min(c.count("bus_send_keys"), c.busMachines.length),
+    row(i, c) {
+      const m = c.busMachines[i];
+      if (!m) return null;
+      return {
+        user_id: m.userId,
+        name: `alert-${i}`,
+        token_hash: `${c.id("bs")}${i}`,
+        epoch: 0,
+        machine_id: m.id,
+        agent_id: c.id("ba"),
+        namespace: "releases",
+        agent_name: "Manager",
+        created_at: c.time(),
+      };
+    },
+  },
   // #2552: the latest update report of some machines (one row each).
   bus_machine_updates: {
     rows: (c) => Math.min(c.count("bus_machine_updates"), c.busMachines.length),
     row(i, c) {
-      const id = c.busMachines[i];
+      const id = c.busMachines[i]?.id;
       if (id === undefined) return null;
       const at = c.time();
       const switching = c.rand() < 0.1;

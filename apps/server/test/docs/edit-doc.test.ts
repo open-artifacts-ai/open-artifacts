@@ -33,6 +33,7 @@ let viewer: { cookie: string; userId: string; member: Member; email: string };
 let ownerPat: string;
 let viewerPat: string;
 let ownerPatId: string;
+const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 const savedPlan = (env as { PLAN?: string }).PLAN;
 beforeAll(async () => {
@@ -1127,4 +1128,56 @@ it("append at a block boundary emits a range and persists its caret removal dead
   } finally {
     await closeOrdinaryClients(room, [peer]);
   }
+});
+
+it("flushes buffered Yjs edits for migration and accepts further edits in the restored room", async () => {
+  const room = await fresh();
+  const client = await connect(room);
+  write(client, "# Collaborative edit");
+  await client.ping();
+  await room.stub.compact();
+  // Socket writes persist immediately. Stage one more Yjs delta at the
+  // pre-flush boundary to prove export also drains pending work.
+  await inRoom(room, (r) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(client.doc));
+    const before = Y.encodeStateVector(doc);
+    docFragment(doc).delete(0, docFragment(doc).length);
+    docToYXmlFragment(markdownToDoc("# Buffered edit").doc, docFragment(doc));
+    const delta = Y.encodeStateAsUpdate(doc, before);
+    const pending = r as unknown as {
+      buffer: Uint8Array[];
+      bufferBytes: number;
+      sv: Map<number, number>;
+    };
+    pending.buffer.push(delta);
+    pending.bufferBytes += delta.byteLength;
+    pending.sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+    doc.destroy();
+  });
+  const data = await room.stub.exportMigrationSnapshot();
+  const md = await room.stub.markdown();
+  expect(md).toContain("Buffered edit");
+  for (const name of ["updates", "snapshot", "clients"]) {
+    expect(
+      data.tables.find((t) => t.name === name)?.rows.length,
+    ).toBeGreaterThan(0);
+  }
+  const target = await fresh("Old state");
+  const old = await connect(target);
+  expect(
+    await target.stub.importMigrationSnapshot(JSON.parse(JSON.stringify(data))),
+  ).toEqual({ sha256: data.sha256 });
+  await old.closed;
+  expect(await target.stub.exportMigrationSnapshot()).toEqual(data);
+  expect(await target.stub.markdown()).toBe(md);
+  expect(await target.stub.state("u:reader")).toEqual(
+    await room.stub.state("u:reader"),
+  );
+  const next = await connect(target);
+  write(next, "# Next edit");
+  await next.ping();
+  expect(await target.stub.markdown()).toContain("Next edit");
+  next.ws.close();
+  client.ws.close();
 });

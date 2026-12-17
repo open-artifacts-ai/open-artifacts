@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 const owner = "Cd5fGhJkLm6nPqRs";
 const viewer = "HjAmNpQrSt2uVwXy";
+const hosted = process.env.HOSTED === "1" ? "&hosted=1" : "";
 
 for (const width of [390, 1280]) {
   test(`legacy Share keeps one gap before People with and without a notice at ${width}px`, async ({
@@ -9,7 +10,7 @@ for (const width of [390, 1280]) {
   }) => {
     await page.setViewportSize({ width, height: 810 });
     await page.goto(
-      `/a/${owner}?mock=foryou&panel=open&tab=share&flags=viewer.top_nav_v2=false,share.panel_v2=false`,
+      `/a/${owner}?mock=foryou&panel=open&tab=share&flags=viewer.top_nav_v2=false,share.panel_v2=false${hosted}`,
     );
     const people = page.getByRole("heading", { name: "People", exact: true });
     const gap = () =>
@@ -38,34 +39,45 @@ for (const width of [390, 1280]) {
   for (const id of [owner, viewer]) {
     test(`flat shelf, Share and More for ${id === owner ? "owner" : "viewer"} at ${width}px`, async ({
       page,
-      context,
     }) => {
       await page.setViewportSize({ width, height: 810 });
-      await context.route("**/api/v1/artifacts/*/attachments", (route) =>
-        route.fulfill({
-          json: {
-            items: [
-              {
-                accessible: true,
-                artifactId: "De6gHjKmNp7qRsTu",
-                title: "Meeting notes",
-                format: "markdown",
-                label: null,
-                position: 0,
-                attachedAt: "2026-12-01T10:00:00.000Z",
-                visibility: "private",
-                attachmentOnly: false,
-              },
-            ],
-          },
-        }),
-      );
+      // WebKit sends the request through the mock service worker before
+      // Playwright routing. Supply the same Files fixture in both engines.
+      await page.addInitScript((id) => {
+        const fetch = window.fetch.bind(window);
+        window.fetch = (input, init) => {
+          const path = new URL(
+            input instanceof Request ? input.url : String(input),
+            location.href,
+          ).pathname;
+          if (path !== `/api/v1/artifacts/${id}/attachments`)
+            return fetch(input, init);
+          return Promise.resolve(
+            Response.json({
+              items: [
+                {
+                  accessible: true,
+                  artifactId: "De6gHjKmNp7qRsTu",
+                  title: "Meeting notes",
+                  format: "markdown",
+                  label: null,
+                  position: 0,
+                  attachedAt: "2026-12-01T10:00:00.000Z",
+                  visibility: "private",
+                  attachmentOnly: false,
+                },
+              ],
+            }),
+          );
+        };
+      }, id);
       await page.goto(
-        `/a/${id}?mock=foryou&asks=1&flags=viewer.top_nav_v2,artifacts.attachments,share.panel_v2=${width === 390}`,
+        `/a/${id}?mock=foryou&asks=1&flags=viewer.top_nav_v2,artifacts.attachments,share.panel_v2=${width === 390}${hosted}`,
       );
       const files = page.getByRole("button", { name: "Files, 1 attached" });
       await files.click();
       const shelf = page.getByRole("complementary", { name: "Side panel" });
+      await expect(page.locator("[data-sheet-handle]")).toHaveCount(0);
       await expect(shelf.getByRole("tab")).toHaveText([
         /Comments/,
         /Files/,
@@ -92,10 +104,13 @@ for (const width of [390, 1280]) {
         await expect(invite).toHaveCSS("background-color", "rgb(35, 80, 208)");
         const copy = dialog.getByRole("button", { name: "Copy link" });
         const access = dialog.getByRole("button", { name: /Manage access/ });
-        expect((await copy.boundingBox())?.x).toBeCloseTo(
-          await access.evaluate((el) => el.getBoundingClientRect().x),
-          0,
-        );
+        // Measure in one frame, even while the dialog is sliding into view.
+        const [copyX, accessX] = await copy
+          .or(access)
+          .evaluateAll((buttons) =>
+            buttons.map((el) => el.getBoundingClientRect().x),
+          );
+        expect(copyX).toBeCloseTo(accessX, 0);
         await access.click();
         await expect(
           dialog.getByText("General access", { exact: true }),
@@ -113,31 +128,39 @@ for (const width of [390, 1280]) {
         const note = shelf.getByRole("textbox", {
           name: "Comment on the whole page",
         });
-        const post = shelf.getByRole("button", { name: "Post", exact: true });
+        const post = shelf.getByRole("button", {
+          name: "Comment",
+          exact: true,
+        });
         await expect(note).toBeInViewport({ ratio: 1 });
+        await expect(post).toHaveCount(0);
+        await note.focus();
         await expect(post).toBeInViewport({ ratio: 1 });
-        const bottom = await post.evaluate(
-          (el) => el.getBoundingClientRect().y,
-        );
-        expect(bottom).toBeGreaterThan(740);
         await expect(shelf.locator("[data-thread]").nth(3)).toBeAttached();
         await shelf.locator("[data-thread]").last().scrollIntoViewIfNeeded();
-        expect(await post.evaluate((el) => el.getBoundingClientRect().y)).toBe(
-          bottom,
-        );
+        await expect(post).not.toBeInViewport();
+        await expect(note).not.toBeInViewport();
+        await note.scrollIntoViewIfNeeded();
         await note.fill("Keep my draft");
         await expect(post).toBeEnabled();
         await shelf.getByRole("button", { name: /^Resolved/ }).click();
         await expect(shelf.locator("[data-resolved-line]")).toHaveCount(1);
+        // The dimmed phone backdrop covers the viewer's navigation.
+        if (width === 390)
+          await shelf.getByRole("button", { name: "Close panel" }).click();
         await page.locator("[data-asks-for-you]").click();
         await expect(
           shelf.getByRole("button", { name: /^Asks/ }),
         ).toHaveAttribute("aria-pressed", "true");
         await expect(note).toHaveValue("Keep my draft");
-        await expect(post).toBeInViewport({ ratio: 1 });
+        if (width === 390)
+          await expect(shelf.locator("[data-thread]").first()).toBeInViewport();
+        else await expect(post).toBeInViewport({ ratio: 1 });
         await expect(shelf.locator("[data-resolved-line]")).toHaveCount(0);
         await expect(shelf.locator("[data-thread]").first()).toBeVisible();
       }
+      if (width === 390)
+        await shelf.getByRole("button", { name: "Close panel" }).click();
       await page.getByRole("button", { name: "More actions" }).click();
       const menu = page.getByRole("menu");
       for (const name of ["Make a copy", "Delete"])

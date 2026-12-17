@@ -21,7 +21,7 @@ const ROOT = "__root__";
 const TRIGGER =
   "w-full min-w-0 *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:overflow-hidden text-[length:var(--oa-text-sm)] data-[state=open]:border-[var(--oa-accent)] data-[state=open]:shadow-[0_0_0_2px_color-mix(in_srgb,var(--oa-accent)_32%,transparent)]";
 
-/** The item's text span (`*:[span]:last`) shrinks so a long name ellipsizes inside the popover. */
+/** Let the item text shrink beside its icon. Only the selected value truncates. */
 const ITEM =
   "*:[span]:last:min-w-0 *:[span]:last:flex-1 *:[span]:last:overflow-hidden py-[7px] text-[length:var(--oa-text-sm)] data-[state=checked]:bg-[var(--oa-accent-soft)] data-[state=checked]:font-semibold data-[state=checked]:text-[var(--oa-accent-fg)] data-[state=checked]:[&_svg]:text-[var(--oa-accent-fg)]";
 
@@ -80,7 +80,9 @@ export function FolderPicker({
         >
           <SelectItem value={ROOT} textValue={rootLabel} className={ITEM}>
             <LayoutGrid aria-hidden="true" />
-            <span className="min-w-0 truncate">{rootLabel}</span>
+            <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere] in-data-[slot=select-value]:truncate">
+              {rootLabel}
+            </span>
           </SelectItem>
           {options.length > 0 && <SelectSeparator className="mx-1 my-[3px]" />}
           {options.map((o) => (
@@ -93,7 +95,9 @@ export function FolderPicker({
               style={{ paddingLeft: `${o.indent ? 10 + o.indent * 14 : 8}px` }}
             >
               <FolderIcon aria-hidden="true" />
-              <span className="min-w-0 truncate">{o.name}</span>
+              <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere] in-data-[slot=select-value]:truncate">
+                {o.name}
+              </span>
             </SelectItem>
           ))}
         </SelectContent>

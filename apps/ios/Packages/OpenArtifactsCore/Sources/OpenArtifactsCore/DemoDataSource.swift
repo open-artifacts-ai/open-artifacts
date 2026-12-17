@@ -32,10 +32,12 @@ public actor DemoDataSource: StudioDataSource {
     case caughtUp
     /// The Reader page as the voice states draw it behind the composer.
     case voice
+    case nativeReader(String)
 
     /// The scenario a `-OADemoScreen` name stands for.
     public init(demoScreen: String) {
       switch demoScreen {
+      case let s where s.hasPrefix("m1-"): self = .nativeReader(s)
       case "inbox-swipe": self = .swipe
       case "inbox-empty": self = .caughtUp
       case let s where s.hasPrefix("voice"): self = .voice
@@ -45,9 +47,9 @@ public actor DemoDataSource: StudioDataSource {
   }
 
   private let now: Date
-  private let scenario: Scenario
+  let scenario: Scenario
   private var inboxState: InboxResponse
-  private var threadsByArtifact: [String: [CommentThread]]
+  var threadsByArtifact: [String: [CommentThread]]
   private let artifacts: [ArtifactSummary]
   private let folders: [Folder]
   private let folderContents: [String: FolderChildren]
@@ -70,6 +72,9 @@ public actor DemoDataSource: StudioDataSource {
     let fixtures = DemoFixtures(now: now)
     inboxState = inbox ?? fixtures.inbox(scenario)
     threadsByArtifact = fixtures.threads
+    if case .nativeReader(let screen) = scenario {
+      threadsByArtifact["a-q4-memo"] = fixtures.readerThreads(screen)
+    }
     artifacts = fixtures.artifacts
     folders = fixtures.folders
     folderContents = fixtures.folderContents
@@ -132,6 +137,7 @@ public actor DemoDataSource: StudioDataSource {
   }
 
   public func readerSource(artifactId: String) async throws -> ReaderSource {
+    if case .nativeReader = scenario { return .html(DemoFixtures.memo) }
     let title = artifacts.first { $0.id == artifactId }?.title ?? "Untitled"
     return .html(DemoFixtures.readerHTML(title: title, voiceBackdrop: scenario == .voice))
   }
@@ -212,7 +218,7 @@ struct DemoFixtures {
     )
     let needsYou: [InboxItem]
     switch scenario {
-    case .standard, .voice: needsYou = [ask, mention]
+    case .standard, .voice, .nativeReader: needsYou = [ask, mention]
     case .swipe: needsYou = [ask, swipeRow]
     case .caughtUp: needsYou = []
     }

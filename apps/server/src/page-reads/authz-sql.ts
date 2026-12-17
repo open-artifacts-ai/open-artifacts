@@ -62,6 +62,11 @@ export { artifactColumns };
 
 /** The one statement that reads an artifact, its space, the caller's share and space rank. */
 export function accessQuery(env: Env, c: Caller, artifactId: string) {
+  return pageAccessRows(env, c, artifactId);
+}
+
+/** Same policy inputs for each page in a bounded batch. */
+export function pageAccessRows(env: Env, c: Caller, ids: string | string[]) {
   const db = pageDb(env);
   const user = c.kind === "user" ? c.user : null;
   const email = user ? callerEmail(user) : null;
@@ -87,8 +92,12 @@ export function accessQuery(env: Env, c: Caller, artifactId: string) {
         email ? eq(shares.email, email) : sql`0`,
       ),
     )
-    .where(eq(artifacts.id, artifactId))
-    .limit(1);
+    .where(
+      typeof ids === "string"
+        ? eq(artifacts.id, ids)
+        : inArray(artifacts.id, ids),
+    )
+    .limit(typeof ids === "string" ? 1 : ids.length);
 }
 
 /**

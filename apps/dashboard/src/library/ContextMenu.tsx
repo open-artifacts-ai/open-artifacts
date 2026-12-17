@@ -45,6 +45,7 @@ export type ContextMenuItemDef = {
   id: string;
   label: string;
   icon: ReactNode;
+  detail?: ReactNode;
   shortcut?: string;
   danger?: boolean;
   disabled?: boolean;
@@ -1003,6 +1004,7 @@ function ContextMenuPopover({
               >
                 {item.icon}
                 <span className="oa-ctx-item-txt">{item.label}</span>
+                {item.detail}
                 {item.shortcut &&
                   (shortcutsEnabled ||
                     item.shortcut === "Enter" ||
@@ -1098,6 +1100,7 @@ function BottomActionSheet({
                 >
                   {item.icon}
                   <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  {item.detail}
                 </button>
               );
             })}

@@ -279,47 +279,6 @@
   & .shelf-tabs-row .vbtn.icon {
     margin-bottom: 4px;
   }
-  [data-collapsed] textarea {
-    min-height: 32px;
-    height: 32px;
-    padding: 5px 10px;
-    font-size: 12.5px;
-    background: var(--oa-surface-2);
-    border-color: var(--oa-border);
-    border-radius: 7px;
-  }
-  .filter-pills {
-    padding: 0;
-    margin: 0;
-    border: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
-  }
-  .fpill {
-    height: 24px;
-    padding: 0 8px;
-    border-radius: 999px;
-    border: 1px solid var(--oa-divider);
-    background: transparent;
-    color: var(--oa-text-2);
-    font-size: 11.5px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-  .fpill[aria-pressed="true"] {
-    background: var(--oa-surface-2);
-    border-color: var(--oa-border-strong);
-    color: var(--oa-text);
-    font-weight: 600;
-  }
-  .fpill.warn[aria-pressed="true"] {
-    background: var(--oa-warning-soft);
-    border-color: var(--oa-warning-border);
-    color: var(--oa-warning);
-  }
-
   .att-item {
     padding: 9px 10px;
     border-radius: 9px;
@@ -405,18 +364,16 @@
     padding-top: 10px;
   }
   & [data-thread] {
-    background: var(--oa-surface-2);
+    background: var(--oa-surface);
     border: 1px solid var(--oa-divider);
     border-radius: 9px;
   }
   & [data-thread]:has([data-needs-you]) {
-    background: var(--oa-warning-soft);
-    border-color: var(--oa-warning-border);
+    border-color: var(--oa-warning);
   }
   & [data-compact] {
     min-height: 100%;
-
-    padding: 12px 14px 16px;
+    padding: 12px 14px max(16px, env(safe-area-inset-bottom));
   }
 }
 .oa-nav-share {
@@ -658,5 +615,172 @@
 @keyframes info-turn {
   to {
     transform: rotate(1turn);
+  }
+}
+
+[data-flat-shelf] {
+  /* Shared Comments and Ask composer, Ec1LmWvf8qm8hhad/v/6. */
+  .shelf-comments {
+    background: var(--oa-bg);
+  }
+  [data-oa-composer] textarea:focus {
+    border-color: var(--oa-focus);
+    box-shadow: 0 0 0 1px var(--oa-focus);
+    outline: none;
+  }
+  .filter-pills {
+    flex: none;
+    padding: 12px 14px 0;
+    margin: 0;
+    border: 0;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .fpill {
+    height: 25px;
+    padding: 0 9px;
+    border-radius: 99px;
+    background: var(--oa-surface);
+    border: 1px solid var(--oa-divider);
+    font-size: 11.5px;
+    font-weight: 520;
+    color: var(--oa-text-2);
+    cursor: pointer;
+  }
+  .fpill[aria-pressed="true"] {
+    background: var(--oa-surface-2);
+    border-color: var(--oa-border-strong);
+    color: var(--oa-text);
+    font-weight: 600;
+  }
+  &:has(.filter-pills) .shelf-tabs-row {
+    height: 40px;
+    flex: none;
+    padding: 0 7px;
+    .stab {
+      height: 40px;
+    }
+    > button.vbtn {
+      width: 32px;
+      height: 32px;
+      margin: 0;
+    }
+  }
+  .shelf-threads {
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  @media (max-width: 600px) {
+    /* #4862 · ECDqJB3ywZ1DS6NE/v/2. Keep the handle and tab row outside
+       the shared scroller. Direct Files, Info and version panels stay as-is. */
+    &[data-sheet-height] {
+      position: fixed;
+      inset: auto env(safe-area-inset-right) var(--oa-kb, 0px)
+        env(safe-area-inset-left);
+      z-index: 30;
+      height: 50dvh;
+      overflow: clip;
+      border: 1px solid var(--oa-border);
+      border-bottom: 0;
+      border-radius: 12px 12px 0 0;
+      background: var(--oa-surface-2);
+      box-shadow: 0 -6px 24px #1218311c;
+      transition: height 190ms ease-out;
+      &[data-sheet-height="full"] {
+        height: 90dvh;
+      }
+      &[data-dragging] {
+        height: clamp(50dvh, var(--oa-sheet-drag), 90dvh);
+        transition: none;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        transition: none;
+      }
+      [data-sheet-handle] {
+        height: 20px;
+        user-select: none;
+        -webkit-user-select: none;
+        &:active {
+          cursor: grabbing;
+        }
+        span {
+          background: var(--oa-border-strong);
+        }
+      }
+      .shelf-tabs-row {
+        flex: none;
+        height: 45px;
+        padding: 0 10px;
+        background: var(--oa-surface-2);
+        .shelf-tabs {
+          gap: 1px;
+          height: 44px;
+        }
+        .stab {
+          height: 44px;
+          min-width: 44px;
+          margin: 0;
+          padding: 0 8px;
+          font-size: 13px;
+          color: var(--oa-text-2);
+          .scnt {
+            font-size: 11px;
+          }
+          &[aria-selected="true"] {
+            color: var(--oa-text);
+          }
+        }
+        > button.vbtn {
+          flex: none;
+          width: 44px;
+          height: 44px;
+          margin: 0;
+        }
+      }
+      .shelf-comments {
+        position: relative;
+        overflow-y: auto;
+        overflow-anchor: none;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        padding: 12px 14px max(16px, env(safe-area-inset-bottom));
+      }
+      .shelf-threads {
+        flex: none;
+        overflow: visible;
+        /* There is no sticky filter row inside this scroller. */
+        [data-pill-dir="up"] {
+          top: 8px;
+        }
+        [data-compact] {
+          min-height: 0;
+          padding: 0;
+        }
+      }
+      .filter-pills {
+        min-width: 0;
+        padding: 0 0 12px;
+      }
+      .fpill {
+        height: 30px;
+        font-size: 12px;
+      }
+    }
+    &[data-sheet-height][data-shelf-keyboard] {
+      height: calc(var(--oa-vvh) * 100 - 16px);
+      border: 0;
+      transition: none;
+      &:not([data-shelf-keyboard="open"]) .filter-pills,
+      &[data-shelf-keyboard="tiny"] .shelf-tabs-row {
+        display: none;
+      }
+    }
+  }
+  @media (max-width: 355px) {
+    &[data-sheet-height] .shelf-comments {
+      padding-inline: 8px;
+    }
   }
 }

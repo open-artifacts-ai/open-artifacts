@@ -14,9 +14,8 @@ import { writeInboxItems } from "../src/services/inbox-items.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
-// #4550: `/me`'s inbox.unreadUpdates (the Updates tab badge) is the same
-// number as the Updates tab's default search total, so the badge never jumps
-// when the tab is opened.
+// #4550, #4789: the Updates badge counts the Unread filter, even though
+// the default list also includes read updates.
 
 const app = createApp();
 const E = env as unknown as Env;
@@ -81,7 +80,7 @@ async function both(reader: U) {
   const me = (await (await api(app, R.me, reader.cookie)).json()) as Me;
   const r = await api(
     app,
-    `${R.inboxSearch}?scope=updates&page=1&limit=25`,
+    `${R.inboxSearch}?scope=updates&q=is:unread&page=1&limit=25`,
     reader.cookie,
   );
   expect(r.status).toBe(200);
@@ -89,7 +88,7 @@ async function both(reader: U) {
   return { badge: me.inbox?.unreadUpdates, tab: search.total };
 }
 
-describe("/me unreadUpdates equals the Updates tab's search total (#4550)", () => {
+describe("/me unreadUpdates equals the Updates Unread filter total (#4550)", () => {
   it("counts the same rows: unread only, readable pages with comments on", async () => {
     const reader = await mk("c-reader");
     const open = await page(reader);

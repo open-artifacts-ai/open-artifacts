@@ -283,25 +283,45 @@ export function mountTokens(app: AppType): void {
       .first<{ label: string }>();
     // #4270: the bus machine a desktop sign-in enrolled goes with its token
     // (the app's sign-out), in the same batch.
-    const desktopMachines = await desktopMachinesOfToken(c.env, user.id, id);
-    const revokedAt = Date.now();
-    const [res] = await c.env.DB.batch([
-      c.env.DB.prepare(
-        "update tokens set revoked_at = ?1 where id = ?2 and user_id = ?3 and revoked_at is null",
-      ).bind(revokedAt, id, user.id),
-      audit(c.env, "token.revoke", { type: "token", id }, userActor(user.id), {
-        when: { sql: "changes() > 0", args: [] },
-        detail: { label: auditText(was?.label ?? "") },
-      }),
-      ...revokeDesktopMachinesWithToken(
-        c.env,
-        user.id,
-        id,
-        desktopMachines,
-        revokedAt,
-      ),
-    ]);
-    let revoked = !!res && res.meta.changes > 0;
+    // On-demand enrollment can race the snapshot. Never commit sign-out
+    // while a new machine is missing from this batch's revoke + audit list.
+    const revoke = async () => {
+      const machines = await desktopMachinesOfToken(c.env, user.id, id);
+      const at = Date.now();
+      const [res] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          `update tokens set revoked_at = ?1 where id = ?2 and user_id = ?3 and revoked_at is null
+           and not exists (select 1 from bus_machines where desktop_token_id = ?2 and user_id = ?3
+             and revoked_at is null and id not in (select value from json_each(?4)))`,
+        ).bind(at, id, user.id, JSON.stringify(machines.map((m) => m.id))),
+        audit(
+          c.env,
+          "token.revoke",
+          { type: "token", id },
+          userActor(user.id),
+          {
+            when: { sql: "changes() > 0", args: [] },
+            detail: { label: auditText(was?.label ?? "") },
+          },
+        ),
+        ...revokeDesktopMachinesWithToken(c.env, user.id, id, machines, at),
+      ]);
+      return res?.meta.changes ? machines : undefined;
+    };
+    let desktopMachines = was ? await revoke() : undefined;
+    if (was && !desktopMachines) {
+      desktopMachines = await revoke();
+      if (
+        !desktopMachines &&
+        (await c.env.DB.prepare(
+          "select 1 from tokens where id=? and user_id=? and revoked_at is null",
+        )
+          .bind(id, user.id)
+          .first())
+      )
+        throw new ApiError("conflict", "Enrollment changed. Retry sign-out.");
+    }
+    let revoked = !!desktopMachines;
     if (!revoked) {
       // #3998: not a PAT: maybe a stream key.
       const key = await c.env.DB.prepare(
@@ -327,7 +347,8 @@ export function mountTokens(app: AppType): void {
       revoked = !!kres && kres.meta.changes > 0;
     }
     if (!revoked) throw new ApiError("not_found", "Not found");
-    await closeDesktopMachines(c.env, user.id, desktopMachines);
+    if (desktopMachines)
+      await closeDesktopMachines(c.env, user.id, desktopMachines);
     // A PAT can open sockets as its user, so a revoke closes them (the
     // revocation lint's "user" guard); the person's session reconnects.
     await revokeUserLive(c.env, user.id, "token_revoked", c.executionCtx);

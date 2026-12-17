@@ -100,7 +100,8 @@ describe("llms.txt", () => {
     ];
     expect(urls.length).toBeGreaterThan(0);
     for (const [, path = "/"] of urls) {
-      const file = path.endsWith("/") ? `${path}index.html` : path;
+      const { pathname } = new URL(path, "https://open-artifacts.com");
+      const file = pathname.endsWith("/") ? `${pathname}index.html` : pathname;
       expect(existsSync(`${dist}${file.slice(1)}`), path).toBe(true);
     }
   });

@@ -1,4 +1,4 @@
-import { AUTH, planOf } from "@oa/shared";
+import { AUTH, workerPlanOf } from "@oa/shared";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 import { withBrokerProps } from "./auth/broker-transport.js";
@@ -35,6 +35,10 @@ import {
   serveSkillPart,
 } from "./mcp/skill.js";
 import { serveUpgrade, UPGRADE_PATH } from "./mcp/upgrade.js";
+import {
+  AASA_PATH,
+  serveAssociation,
+} from "./routes/apple-app-site-association.js";
 import { type AppType, mountRoutes } from "./routes/index.js";
 import { publicHome, withInstanceMeta } from "./routes/shell.js";
 import { memberIndexKick } from "./services/member-index.js";
@@ -231,7 +235,7 @@ export function createApp(
     const oauthStore = await oauthStoreHealth(c.env);
     return c.json({
       ok: true,
-      plan: planOf(c.env.PLAN),
+      plan: workerPlanOf(c.env),
       version: VERSION,
       oauthStore,
       // Whether list_user_decisions can match by meaning right now.
@@ -244,6 +248,7 @@ export function createApp(
   });
   app.get("/robots.txt", (c) => c.text(APP_ROBOTS));
   // Public, outside SESSION_PATHS: no session read, no D1.
+  app.get(AASA_PATH, serveAssociation);
   // /__test/* (P5 hooks): before any session read; 404 unless enabled.
   if (hooks) hooks.mountTestHooks(app);
   // POST /__oa/oauth-store/copy (#1008): before any session read; 404
@@ -263,6 +268,7 @@ export function createApp(
   // first; app.all only catches the remaining methods.
   app.all("/healthz", methodNotAllowed);
   app.all("/robots.txt", methodNotAllowed);
+  app.all(AASA_PATH, methodNotAllowed);
   app.all(SKILL_PATH, methodNotAllowed);
   app.all(SKILL_PART_PATH, methodNotAllowed);
   app.all(UPGRADE_PATH, methodNotAllowed);

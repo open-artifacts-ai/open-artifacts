@@ -384,50 +384,6 @@ a.oa-lpill-gone {
   }
 }
 
-/* Loading state (#693, Design option A): a 2px accent hairline at the frame
-   area's top edge, fading in at 300 ms and out when the artifact is ready. */
-.oa-vloader {
-  position: absolute;
-  inset: 0 0 auto;
-  height: 2px;
-  overflow: hidden;
-  pointer-events: none;
-  z-index: 2;
-  opacity: 0;
-  transition: opacity 150ms;
-}
-.oa-vloader[data-on] {
-  opacity: 1;
-  transition-duration: 200ms;
-}
-.oa-vloader::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -30%;
-  width: 30%;
-  border-radius: 2px;
-  background: var(--oa-accent);
-}
-/* Animated only while shown, so a hidden loader never keeps an animation running. */
-.oa-vloader[data-on]::after {
-  animation: oa-vloader-slide 1.3s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-@keyframes oa-vloader-slide {
-  to {
-    left: 100%;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .oa-vloader[data-on]::after,
-  .oa-vloader::after {
-    animation: none;
-    left: 0;
-    width: 100%;
-    opacity: 0.5;
-  }
-}
 /* Not loaded after 10 s: the message replaces the loader, centred in the frame area. */
 .oa-vtimeout {
   position: absolute;

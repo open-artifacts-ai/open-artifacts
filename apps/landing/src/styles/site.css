@@ -592,6 +592,22 @@ code,
   font-size: var(--oa-text-sm);
   overflow-x: auto;
 }
+/* Long URLs and paths in prose wrap cleanly on phones without collapsing
+   table key columns. Wide docs tables scroll horizontally on narrow phones,
+   and code blocks wrap visually without adding line breaks to copied snippets. */
+.docs .prose :is(p, li) > code {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 639px) {
+  .docs pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .docs .prose table {
+    display: block;
+    overflow-x: auto;
+  }
+}
 .prose blockquote {
   padding-left: 16px;
   border-left: 2px solid var(--oa-border-strong);
