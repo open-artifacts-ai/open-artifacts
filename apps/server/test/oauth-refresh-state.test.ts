@@ -256,6 +256,19 @@ const current = async (
     .bind(encode({ ...g, groupKey: `oauth:refresh-group:${g.id}` }))
     .first();
 
+describe("full refresh admission SQL compilation", () => {
+  it("compiles all twenty transactional members at the actual D1 expression limit", async () => {
+    const statements = refreshAdmissionStatements();
+    expect(statements).toHaveLength(20);
+    for (const sql of statements) {
+      const result = await env.DB.prepare("explain " + sql)
+        .bind("{}")
+        .all();
+      expect(result.success).toBe(true);
+    }
+  });
+});
+
 describe("disconnected refresh transaction core", () => {
   it("materializes root/member association for admission1,2,3 finishing2,1,3", async () => {
     const { g, frames } = await groupFixture();

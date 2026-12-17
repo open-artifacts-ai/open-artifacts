@@ -363,6 +363,95 @@ function balancedConjunction(sql: string): string {
   return join(0, terms.length);
 }
 
+/** Balance boolean trees in fixed internal SQL only. SQL clause/CASE/OR/comma
+ * boundaries and BETWEEN's first AND are retained verbatim; operand order and
+ * every token except grouping parentheses remain unchanged. No caller SQL is
+ * admitted here. This changes neither the statement count nor its predicates. */
+export function balanceFixedRefreshSQL(sql: string): string {
+  const tokens =
+    sql.match(/'(?:''|[^'])*'|[A-Za-z_][A-Za-z_0-9]*|[(),]|[^A-Za-z_'(),]+/g) ??
+    [];
+  let at = 0;
+  const boundaries = new Set([
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "JOIN",
+    "ON",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "CASE",
+    "OR",
+    "SET",
+    "VALUES",
+    "RETURNING",
+    "ORDER",
+    "GROUP",
+    "HAVING",
+    "LIMIT",
+    "UNION",
+    "AS",
+    "BY",
+    "UPDATE",
+    "INSERT",
+    "DELETE",
+    "CONFLICT",
+    "DO",
+    "WITH",
+    "MATERIALIZED",
+    "INTO",
+    ",",
+  ]);
+  const balanced = (terms: string[], low = 0, high = terms.length): string => {
+    if (high - low === 1) return terms[low] ?? "";
+    const mid = low + Math.floor((high - low) / 2);
+    return `(${balanced(terms, low, mid)} and ${balanced(terms, mid, high)})`;
+  };
+  const level = (): string => {
+    let result = "";
+    let region = "";
+    let terms: string[] = [];
+    let between = false;
+    const flush = () => {
+      terms.push(region);
+      result += terms.length === 1 ? region : balanced(terms);
+      region = "";
+      terms = [];
+      between = false;
+    };
+    while (at < tokens.length) {
+      const token = tokens[at++] ?? "";
+      if (token === ")") {
+        flush();
+        return result + ")";
+      }
+      if (token === "(") {
+        region += "(" + level();
+        continue;
+      }
+      const word = token.toUpperCase();
+      if (word === "BETWEEN") between = true;
+      if (word === "AND") {
+        if (between) between = false;
+        else {
+          terms.push(region);
+          region = "";
+          continue;
+        }
+      }
+      if (boundaries.has(word)) {
+        flush();
+        result += token;
+      } else region += token;
+    }
+    flush();
+    return result;
+  };
+  return level();
+}
+
 // Both C and AR must use this SAME current-state predicate. Its alias and frame
 // expressions are fixed internal source fragments, never caller SQL.
 export function quiescentCurrentSQL(): string {
