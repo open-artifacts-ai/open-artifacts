@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.525.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.524.1...v0.525.0) (2026-12-17)
+
+
+### Features
+
+* **memory:** add non-Desktop Memory setup hints to /llms.txt, /skill.md, and oa-bus CLI ([#5011](https://github.com/open-artifacts-ai/open-artifacts/issues/5011)) ([3857eef](https://github.com/open-artifacts-ai/open-artifacts/commit/3857eefee1f43485ee38a1dffce303ddfa9a4aaf))
+* **push:** forward APNS_* bindings in SharedEnv and log push_sent receipts ([#5020](https://github.com/open-artifacts-ai/open-artifacts/issues/5020)) ([dd3b63c](https://github.com/open-artifacts-ai/open-artifacts/commit/dd3b63c7605ba4aba1d0d4cb279f5e973289835c))
+
+
+### Bug Fixes
+
+* **inbox:** keep InboxTray navigation live when items resolve or refill ([#5010](https://github.com/open-artifacts-ai/open-artifacts/issues/5010)) ([a0d2cdb](https://github.com/open-artifacts-ai/open-artifacts/commit/a0d2cdb6ab292e5dfb58c60cc2a5487e3976f385))
+* **t3code:** clarify Sharing & access '+ Create link' steps and verify T3 Code flow end to end ([#5004](https://github.com/open-artifacts-ai/open-artifacts/issues/5004)) ([ff6778d](https://github.com/open-artifacts-ai/open-artifacts/commit/ff6778d5655598e167176975507e475666cd3941))
+
 ## [0.524.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.524.0...v0.524.1) (2026-12-17)
 
 
