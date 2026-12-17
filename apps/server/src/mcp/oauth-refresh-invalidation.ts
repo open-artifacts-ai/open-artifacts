@@ -1,6 +1,6 @@
 import { newId } from "@oa/shared";
-import { parseRefreshPin } from "./oauth-refresh-fences.js";
 import type { Env } from "../env.js";
+import { parseRefreshPin } from "./oauth-refresh-fences.js";
 import { parseRefreshGroup, refreshGroupKey } from "./oauth-refresh-state.js";
 import { oauthStoreAuthority } from "./oauth-store.js";
 
@@ -14,7 +14,7 @@ const hex = (s: string) =>
     .join("")
     .toUpperCase();
 
-/** Internal canonical store delete only. It never calls/waits for an original
+/** Internal canonical grant-negative method/original only. It never waits for an original
  * refresh or claims its physical drain; the caller may be that refresh's
  * beforePut callback. Monotonic fence commits before the delete returns.
  */

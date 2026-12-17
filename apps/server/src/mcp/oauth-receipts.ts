@@ -54,9 +54,9 @@ import {
   type OriginalRefresh,
   positiveRefreshEffect,
   refreshClosingFrame,
+  refreshCollectionEvidence,
   refreshPinKey,
   releaseQuiescentRefreshControls,
-  refreshCollectionEvidence,
 } from "./oauth-refresh-runtime.js";
 import {
   refreshCloseParentGuard,
@@ -4968,7 +4968,7 @@ function sdkWriterGuard(request: SDKRequest, writer: SDKWriter) {
   );
 }
 
-/** Fresh canonical request store; no live route calls this until integration. */
+/** Fresh original request store with private fixed canonical lifecycle hooks. */
 export function prepareOAuthWriterEnv(
   env: Env,
   options?: { tokenRequest: true },
@@ -6797,9 +6797,12 @@ export async function collectTerminalOAuthWriter(env: Env) {
       .first<string>("value");
     if (after === null || (after && !after.startsWith("oauth:writer:")))
       throw unavailable();
+    // One indexed PK row per forward/wrap seek; phase is interpreted after
+    // the bounded read, never by scanning past an unbounded active prefix.
     const select = (from: string) =>
-      e.DB.prepare(`select key,value from settings where key>? and key>='oauth:writer:' and key<'oauth:writer;'
-      and case when json_valid(value) then json_extract(value,'$.phase') in ('committed','aborted','interrupted') else 1 end order by key limit 1`)
+      e.DB.prepare(
+        `select key,value from settings where key>? and key>='oauth:writer:' and key<'oauth:writer;' order by key limit 1`,
+      )
         .bind(from)
         .first<ReceiptRow>();
     const row = (await select(after)) ?? (after ? await select("") : null);
@@ -6813,199 +6816,208 @@ export async function collectTerminalOAuthWriter(env: Env) {
     } = { complete: false, outcome: "empty", checkpointed: true };
     if (row)
       try {
-        const root = parseTerminalSDKRecord(row, authority);
-        const removed = root.gc?.removed ?? 0;
-        report.owner = root.owner;
-        report.outcome = "retained";
-        const targets = JSON.stringify(writerTargets(root));
-        const noControl = `not exists(select 1 from settings c where exists(select 1 from json_each(?) t where c.key=json_extract(t.value,'$.key')) and case when json_valid(c.value) then json_extract(c.value,'$.producer')=? or json_extract(c.value,'$.closer')=? else 1 end)`;
-        const controlArgs = [targets, root.owner, root.owner];
-        const refPrefix = `oauth:writer-ref:${root.owner}:`,
-          refEnd = `oauth:writer-ref:${root.owner};`;
-        const ref = await e.DB.prepare(
-          "select key,value from settings where key>=? and key<? order by key limit 1",
-        )
-          .bind(refPrefix, refEnd)
-          .first<ReceiptRow>();
-        if (ref) {
-          const value = JSON.parse(ref.value);
-          if (
-            value.v === 1 &&
-            value.kind === "retirement" &&
-            value.owner === root.owner &&
-            canonicalId(value.retirement) &&
-            ref.key ===
-              writerRetirementReference(root.owner, value.retirement).key &&
-            ref.value ===
-              writerRetirementReference(root.owner, value.retirement).value
-          ) {
-            const retirement = await e.DB.prepare(
-              "select value from settings where key=?",
-            )
-              .bind(retirementKey(value.retirement))
-              .first<string>("value");
-            if (
-              retirement &&
-              (await releaseRetirementConsumer(
-                e,
-                { key: retirementKey(value.retirement), value: retirement },
-                authority,
-                { family: "writer", row },
-              ))
-            )
-              report.outcome = "reference-collected";
-          }
+        const candidate = JSON.parse(row.value) as SDKWriterRecord;
+        if (
+          !["committed", "aborted", "interrupted"].includes(candidate.phase)
+        ) {
+          report.outcome = "retained";
+          if (canonicalId(candidate.owner)) report.owner = candidate.owner;
         } else {
-          const refreshEvidence = root.refresh
-            ? await refreshCollectionEvidence(e, row)
-            : undefined;
-          const effectPrefix = `oauth:writer-effect:${root.owner}:`,
-            effectEnd = `oauth:writer-effect:${root.owner};`;
-          const child = await e.DB.prepare(
+          const root = parseTerminalSDKRecord(row, authority);
+          const removed = root.gc?.removed ?? 0;
+          report.owner = root.owner;
+          report.outcome = "retained";
+          const targets = JSON.stringify(writerTargets(root));
+          const noControl = `not exists(select 1 from settings c where exists(select 1 from json_each(?) t where c.key=json_extract(t.value,'$.key')) and case when json_valid(c.value) then json_extract(c.value,'$.producer')=? or json_extract(c.value,'$.closer')=? else 1 end)`;
+          const controlArgs = [targets, root.owner, root.owner];
+          const refPrefix = `oauth:writer-ref:${root.owner}:`,
+            refEnd = `oauth:writer-ref:${root.owner};`;
+          const ref = await e.DB.prepare(
             "select key,value from settings where key>=? and key<? order by key limit 1",
           )
-            .bind(effectPrefix, effectEnd)
+            .bind(refPrefix, refEnd)
             .first<ReceiptRow>();
-          const proofPrefix = `oauth:writer-proof:${root.owner}:`,
-            proofEnd = `oauth:writer-proof:${root.owner};`;
-          let registeredKey = `${proofPrefix}registered`;
-          let proofValue: string | null = null;
-          if (root.httpRevoke && root.count > 0 && root.phase !== "aborted") {
-            const proof = httpRevocationProof(root);
-            registeredKey = proof.key;
-            proofValue = proof.value;
+          if (ref) {
+            const value = JSON.parse(ref.value);
             if (
-              (await e.DB.prepare("select value from settings where key=?")
-                .bind(proof.key)
-                .first<string>("value")) !== proof.value
+              value.v === 1 &&
+              value.kind === "retirement" &&
+              value.owner === root.owner &&
+              canonicalId(value.retirement) &&
+              ref.key ===
+                writerRetirementReference(root.owner, value.retirement).key &&
+              ref.value ===
+                writerRetirementReference(root.owner, value.retirement).value
+            ) {
+              const retirement = await e.DB.prepare(
+                "select value from settings where key=?",
+              )
+                .bind(retirementKey(value.retirement))
+                .first<string>("value");
+              if (
+                retirement &&
+                (await releaseRetirementConsumer(
+                  e,
+                  { key: retirementKey(value.retirement), value: retirement },
+                  authority,
+                  { family: "writer", row },
+                ))
+              )
+                report.outcome = "reference-collected";
+            }
+          } else {
+            const refreshEvidence = root.refresh
+              ? await refreshCollectionEvidence(e, row)
+              : undefined;
+            const effectPrefix = `oauth:writer-effect:${root.owner}:`,
+              effectEnd = `oauth:writer-effect:${root.owner};`;
+            const child = await e.DB.prepare(
+              "select key,value from settings where key>=? and key<? order by key limit 1",
             )
-              throw unavailable();
-          }
-          if (root.kind === "client-register" && root.phase !== "aborted") {
-            if (
-              typeof root.registrationDay !== "string" ||
-              !/^\d{4}-\d{2}-\d{2}$/.test(root.registrationDay)
-            )
-              throw unavailable();
-            proofValue = JSON.stringify({
-              v: 1,
-              owner: root.owner,
-              clientId: root.clientId,
-              day: root.registrationDay,
-              kind: "registered",
-            });
-            const actual = await e.DB.prepare(
-              "select value from settings where key=?",
-            )
-              .bind(registeredKey)
-              .first<string>("value");
-            if (actual !== proofValue) throw unavailable();
-          }
-          const guards =
-            (refreshEvidence
-              ? "exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and "
-              : "") +
-            `exists(select 1 from settings where key=? and value=?) and ${noControl}
+              .bind(effectPrefix, effectEnd)
+              .first<ReceiptRow>();
+            const proofPrefix = `oauth:writer-proof:${root.owner}:`,
+              proofEnd = `oauth:writer-proof:${root.owner};`;
+            let registeredKey = `${proofPrefix}registered`;
+            let proofValue: string | null = null;
+            if (root.httpRevoke && root.count > 0 && root.phase !== "aborted") {
+              const proof = httpRevocationProof(root);
+              registeredKey = proof.key;
+              proofValue = proof.value;
+              if (
+                (await e.DB.prepare("select value from settings where key=?")
+                  .bind(proof.key)
+                  .first<string>("value")) !== proof.value
+              )
+                throw unavailable();
+            }
+            if (root.kind === "client-register" && root.phase !== "aborted") {
+              if (
+                typeof root.registrationDay !== "string" ||
+                !/^\d{4}-\d{2}-\d{2}$/.test(root.registrationDay)
+              )
+                throw unavailable();
+              proofValue = JSON.stringify({
+                v: 1,
+                owner: root.owner,
+                clientId: root.clientId,
+                day: root.registrationDay,
+                kind: "registered",
+              });
+              const actual = await e.DB.prepare(
+                "select value from settings where key=?",
+              )
+                .bind(registeredKey)
+                .first<string>("value");
+              if (actual !== proofValue) throw unavailable();
+            }
+            const guards =
+              (refreshEvidence
+                ? "exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and "
+                : "") +
+              `exists(select 1 from settings where key=? and value=?) and ${noControl}
           and not exists(select 1 from settings where key>=? and key<?)
           and not exists(select 1 from settings where key>=? and key<? and not(key=? and value is ?))
           ${proofValue === null ? "" : "and exists(select 1 from settings where key=? and value=?)"}`;
-          const args = [
-            ...(refreshEvidence
-              ? [
-                  refreshEvidence.memberKey,
-                  refreshEvidence.memberValue,
-                  "oauth:refresh-group:" + refreshEvidence.group.id,
-                  refreshEvidence.groupValue,
-                  "oauth:refresh-seal:" + refreshEvidence.group.id,
-                  JSON.stringify(refreshEvidence.group.seal),
-                ]
-              : []),
-            row.key,
-            row.value,
-            ...controlArgs,
-            refPrefix,
-            refEnd,
-            proofPrefix,
-            proofEnd,
-            registeredKey,
-            proofValue,
-            ...(proofValue === null ? [] : [registeredKey, proofValue]),
-          ];
-          if (child) {
-            const effect = JSON.parse(child.value);
-            assertOAuthWriterMutation(effect.target);
-            if (
-              effect.v !== 1 ||
-              effect.owner !== root.owner ||
-              effect.authority !== root.authority ||
-              effect.clientGeneration !== root.clientGeneration ||
-              effect.userGeneration !== root.userGeneration ||
-              effect.index !== removed ||
-              child.key !== sdkEffectKey(root.owner, removed) ||
-              removed >= root.count ||
-              (effect.target.clientId !== undefined &&
-                effect.target.clientId !== root.clientId) ||
-              (effect.target.userId !== undefined &&
-                effect.target.userId !== root.userId) ||
-              (root.grantId != null &&
-                effect.target.grantId !== undefined &&
-                effect.target.grantId !== root.grantId)
-            )
-              throw unavailable();
-            if (
-              effect.phase === "definite" &&
-              effect.outcome?.v === 1 &&
-              effect.outcome.owner === root.owner &&
-              effect.outcome.effectId === child.key &&
-              ((effect.outcome.method === "settled" &&
-                effect.outcome.authoritative === "applied") ||
-                (root.refresh !== undefined &&
-                  positiveRefreshEffect(
-                    effect,
-                    parseRefreshWriter(row.value),
-                    child.key,
-                    removed,
-                  )))
-            ) {
-              const next = JSON.stringify({
-                ...(root.refresh ? JSON.parse(row.value) : root),
-                gc: { v: 1, removed: removed + 1 },
-              });
-              const out = await e.DB.batch([
-                e.DB.prepare(
-                  `delete from settings where key=? and value=? and ${guards}`,
-                ).bind(child.key, child.value, ...args),
-                e.DB.prepare(
-                  "update settings set value=? where key=? and value=? and changes()=1",
-                ).bind(next, row.key, row.value),
-              ]);
-              if (out[0]?.meta.changes === 1 && out[1]?.meta.changes === 1)
-                report.outcome = "effect-collected";
-              else if (out.some((v) => v.meta.changes !== 0))
+            const args = [
+              ...(refreshEvidence
+                ? [
+                    refreshEvidence.memberKey,
+                    refreshEvidence.memberValue,
+                    "oauth:refresh-group:" + refreshEvidence.group.id,
+                    refreshEvidence.groupValue,
+                    "oauth:refresh-seal:" + refreshEvidence.group.id,
+                    JSON.stringify(refreshEvidence.group.seal),
+                  ]
+                : []),
+              row.key,
+              row.value,
+              ...controlArgs,
+              refPrefix,
+              refEnd,
+              proofPrefix,
+              proofEnd,
+              registeredKey,
+              proofValue,
+              ...(proofValue === null ? [] : [registeredKey, proofValue]),
+            ];
+            if (child) {
+              const effect = JSON.parse(child.value);
+              assertOAuthWriterMutation(effect.target);
+              if (
+                effect.v !== 1 ||
+                effect.owner !== root.owner ||
+                effect.authority !== root.authority ||
+                effect.clientGeneration !== root.clientGeneration ||
+                effect.userGeneration !== root.userGeneration ||
+                effect.index !== removed ||
+                child.key !== sdkEffectKey(root.owner, removed) ||
+                removed >= root.count ||
+                (effect.target.clientId !== undefined &&
+                  effect.target.clientId !== root.clientId) ||
+                (effect.target.userId !== undefined &&
+                  effect.target.userId !== root.userId) ||
+                (root.grantId != null &&
+                  effect.target.grantId !== undefined &&
+                  effect.target.grantId !== root.grantId)
+              )
                 throw unavailable();
-            }
-          } else if (removed === root.count) {
-            if (root.refresh) {
-              report.outcome = await collectRefreshWriter(
-                e,
-                row,
-                root,
-                guards,
-                args,
-                effectPrefix,
-                effectEnd,
-                refreshEvidence ?? (await refreshCollectionEvidence(e, row)),
-              );
-            } else {
-              const out = await e.DB.batch([
-                e.DB.prepare(
-                  `delete from settings where key=? and value=? and ${guards} and not exists(select 1 from settings where key>=? and key<?)`,
-                ).bind(row.key, row.value, ...args, effectPrefix, effectEnd),
-                e.DB.prepare(
-                  "delete from settings where key=? and value=? and changes()=1 and not exists(select 1 from settings where key=?)",
-                ).bind(registeredKey, proofValue, row.key),
-              ]);
-              if (out[0]?.meta.changes === 1) report.outcome = "root-collected";
+              if (
+                effect.phase === "definite" &&
+                effect.outcome?.v === 1 &&
+                effect.outcome.owner === root.owner &&
+                effect.outcome.effectId === child.key &&
+                ((effect.outcome.method === "settled" &&
+                  effect.outcome.authoritative === "applied") ||
+                  (root.refresh !== undefined &&
+                    positiveRefreshEffect(
+                      effect,
+                      parseRefreshWriter(row.value),
+                      child.key,
+                      removed,
+                    )))
+              ) {
+                const next = JSON.stringify({
+                  ...(root.refresh ? JSON.parse(row.value) : root),
+                  gc: { v: 1, removed: removed + 1 },
+                });
+                const out = await e.DB.batch([
+                  e.DB.prepare(
+                    `delete from settings where key=? and value=? and ${guards}`,
+                  ).bind(child.key, child.value, ...args),
+                  e.DB.prepare(
+                    "update settings set value=? where key=? and value=? and changes()=1",
+                  ).bind(next, row.key, row.value),
+                ]);
+                if (out[0]?.meta.changes === 1 && out[1]?.meta.changes === 1)
+                  report.outcome = "effect-collected";
+                else if (out.some((v) => v.meta.changes !== 0))
+                  throw unavailable();
+              }
+            } else if (removed === root.count) {
+              if (root.refresh) {
+                report.outcome = await collectRefreshWriter(
+                  e,
+                  row,
+                  root,
+                  guards,
+                  args,
+                  effectPrefix,
+                  effectEnd,
+                  refreshEvidence ?? (await refreshCollectionEvidence(e, row)),
+                );
+              } else {
+                const out = await e.DB.batch([
+                  e.DB.prepare(
+                    `delete from settings where key=? and value=? and ${guards} and not exists(select 1 from settings where key>=? and key<?)`,
+                  ).bind(row.key, row.value, ...args, effectPrefix, effectEnd),
+                  e.DB.prepare(
+                    "delete from settings where key=? and value=? and changes()=1 and not exists(select 1 from settings where key=?)",
+                  ).bind(registeredKey, proofValue, row.key),
+                ]);
+                if (out[0]?.meta.changes === 1)
+                  report.outcome = "root-collected";
+              }
             }
           }
         }

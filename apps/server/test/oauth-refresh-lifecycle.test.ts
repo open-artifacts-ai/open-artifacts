@@ -1,8 +1,8 @@
-import { env } from "cloudflare:workers";
 import {
   createExecutionContext,
   waitOnExecutionContext,
 } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
 import { expect, it } from "vitest";
 import type { Env } from "../src/env.js";
@@ -16,10 +16,11 @@ import {
   prepareOAuthWriterEnv,
   recoverSettledOAuthWriter,
 } from "../src/mcp/oauth-receipts.js";
-import { refreshPinKey } from "../src/mcp/oauth-refresh-runtime.js";
 import { parseRefreshPin } from "../src/mcp/oauth-refresh-fences.js";
+import { refreshPinKey } from "../src/mcp/oauth-refresh-runtime.js";
 import { resetOAuthStoreMarkers } from "../src/mcp/oauth-store.js";
 import {
+  type MaintenanceCensus,
   maintenanceBudget,
   withMaintenanceBudget,
 } from "../src/services/maintenance-budget.js";
@@ -27,11 +28,11 @@ import { getUser } from "../src/services/users.js";
 import {
   APP,
   authorizeUrl,
-  pkce,
   callWorker,
   E,
   nextIp,
   oauthToken,
+  pkce,
 } from "./mcp-helpers.js";
 
 const read = (key: string) =>
@@ -63,6 +64,7 @@ it.for(["kv", "dual", "d1"])(
       ...(mode === "d1" ? { OAUTH_KV: undefined } : {}),
     }) as Env;
     const hist: Record<string, number[]> = {};
+    const ledgers: Array<{ stage: string; census: MaintenanceCensus }> = [];
     const step = async (key: string, gc = false) => {
       await position(
         `oauth:receipt-maintenance:writer-${gc ? "gc" : "recovery"}-cursor`,
@@ -82,7 +84,9 @@ it.for(["kv", "dual", "d1"])(
       expect(budget.census.statements).toBeLessThanOrEqual(gc ? 35 : 47);
       expect(budget.held).toBe(0);
       const name = `${gc ? "writer35" : "kernel47"}:${result.value.outcome}`;
-      (hist[name] ??= []).push(budget.census.statements);
+      hist[name] ??= [];
+      hist[name].push(budget.census.statements);
+      ledgers.push({ stage: name, census: { ...budget.census } });
       return result.value.outcome;
     };
     const initial = await oauthToken(

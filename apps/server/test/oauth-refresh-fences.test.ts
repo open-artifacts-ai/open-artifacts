@@ -1,17 +1,17 @@
 import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import { recoverSettledOAuthWriter } from "../src/mcp/oauth-receipts.js";
 import {
   parseRefreshPin,
   refreshGrantKeySQL,
   refreshPinKeySQL,
 } from "../src/mcp/oauth-refresh-fences.js";
-import { recoverSettledOAuthWriter } from "../src/mcp/oauth-receipts.js";
+import { D1KvStore, sweepOAuthStore } from "../src/mcp/oauth-store.js";
 import {
   maintenanceBudget,
   withMaintenanceBudget,
 } from "../src/services/maintenance-budget.js";
-import { D1KvStore, sweepOAuthStore } from "../src/mcp/oauth-store.js";
 
 const hex = (s: string) =>
   Array.from(new TextEncoder().encode(s))

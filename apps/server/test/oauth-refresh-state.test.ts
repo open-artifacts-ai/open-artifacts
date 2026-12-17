@@ -7,7 +7,6 @@ import {
   finishOriginalRefresh,
   releaseQuiescentRefreshControls,
 } from "../src/mcp/oauth-refresh-runtime.js";
-import { oauthStoreAuthority } from "../src/mcp/oauth-store.js";
 import {
   refreshAdmissionStatements,
   refreshExistingSealGuard,
@@ -26,8 +25,10 @@ import {
   refreshFinishKey,
   refreshMemberKey,
 } from "../src/mcp/oauth-refresh-state.js";
+import { oauthStoreAuthority } from "../src/mcp/oauth-store.js";
 
-// Actual D1 transaction/closed-state unit coverage for the DISCONNECTED core.
+// Actual D1 transaction/closed-state component coverage. Authenticated original
+// lifetimes and parent/GC integration are covered in oauth-refresh-lifecycle.
 // These fixtures do not certify SDK original-lifetime/actor/effect proof and
 // are not substitutes for the unchanged oauth-store integration assertions.
 const encode = JSON.stringify;

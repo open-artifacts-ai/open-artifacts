@@ -1,8 +1,8 @@
 import { newId } from "@oa/shared";
-import { parseRefreshPin } from "./oauth-refresh-fences.js";
 import { configuredOwnerEmail } from "../billing/contact.js";
 import type { Env } from "../env.js";
 import { maintenanceCensus } from "../services/maintenance-budget.js";
+import { parseRefreshPin } from "./oauth-refresh-fences.js";
 import { releaseRefreshInvalidation } from "./oauth-refresh-invalidation.js";
 import {
   refreshAdmissionStatements,
@@ -12,12 +12,12 @@ import {
   refreshRecoveredFinishStatements,
 } from "./oauth-refresh-sql.js";
 import {
-  quiescentCurrentSQL,
   parseRefreshFinish,
   parseRefreshGroup,
   parseRefreshMember,
   parseRefreshScope,
   parseRefreshWriter,
+  quiescentCurrentSQL,
   REFRESH_CHECKED_GENESIS,
   type RefreshGroup,
   type RefreshMember,
@@ -1276,7 +1276,9 @@ export async function advanceSelectedRefresh(
         : await collectGroup(env.DB, g, selected.value, releaseReceipt);
   } else if (selected.key.startsWith("oauth:writer:")) {
     const root = JSON.parse(selected.value);
-    if (root.refresh)
+    if (!["writing", "unknown"].includes(root.phase))
+      report.outcome = "writer-inventory";
+    else if (root.refresh)
       report.outcome = await recoverRefreshOriginal(env, selected, a);
     else report.outcome = "legacy-writer";
   } else report.outcome = "member-inventory";

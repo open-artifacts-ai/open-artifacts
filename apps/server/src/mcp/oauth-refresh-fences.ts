@@ -1,4 +1,5 @@
-// Pure fixed-key projections. A retained pin is physical ownership, not a TTL.
+// Fixed-key projections. Active pins retain physical ownership without a TTL;
+// only a post-drain negative fence has the existing KV tombstone window.
 // No reverse group lookup, whole-prefix enumeration, or new schema.
 export function refreshGrantKeySQL(key: string): string {
   return (

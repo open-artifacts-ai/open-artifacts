@@ -1,7 +1,7 @@
 import { z } from "zod";
 
-// Internal, initially disconnected refresh-group representation. No live caller
-// imports this module until every producer consumer has been ported together.
+// Internal closed refresh-group representation shared by the private canonical
+// SDK lifecycle and its owned maintenance consumers, never a public SQL surface.
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
