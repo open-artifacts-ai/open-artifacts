@@ -106,6 +106,19 @@ struct ReaderActionsTests {
     #expect(fx.requests.isEmpty)
   }
 
+  @Test func actionsDescribeTheCurrentPage() async throws {
+    let actions = try await fx.actions()
+    let access = ReaderAccess(actions: actions)
+    #expect(actions.pageNoun == "memo" && access.pageNoun == "memo")
+    for title in ["Board notes.pdf", "Memory report"] {
+      var page = fx.page
+      page["title"] = title
+      fx.response(page)
+      try await actions.refresh()
+      #expect(actions.pageNoun == "page" && access.pageNoun == "page")
+    }
+  }
+
   @Test func viewerAndUnknownPolicy() async throws {
     var page = fx.page
     page["access"] = "viewer"

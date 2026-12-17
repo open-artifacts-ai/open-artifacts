@@ -129,6 +129,12 @@ public final class ReaderActions {
   public private(set) var loadingHistory = false
   public var error: String?
   public var current: Int { page?.currentVersion ?? 0 }
+  // A memo is a title, not a file format. Keep the specific wording for
+  // titles naming a memo and use the general page wording everywhere else.
+  public var pageNoun: String {
+    let words = page?.title.lowercased().split { !$0.isLetter && !$0.isNumber }
+    return words?.contains("memo") == true ? "memo" : "page"
+  }
   public var role: String { page?.access?.capitalized ?? "Viewer" }
   public var canShare: Bool { page?.can?.share == true || page?.can?.setVisibility == true }
   public var canTrash: Bool { page?.can?.delete == true }

@@ -106,7 +106,7 @@ struct ReaderActionSheet: View {
   @ViewBuilder private var trash: some View {
     TriageSheetTitle(title: "Move to Trash?") { flow.step = .menu }.disabled(actions.busy)
     Text(model.title).triageText(15, 700).foregroundStyle(OA.text)
-    Text("People with the link will lose access. You can restore the memo from Trash.")
+    Text("People with the link will lose access. You can restore the \(actions.pageNoun) from Trash.")
       .triageText(15).foregroundStyle(OA.text2).fixedSize(horizontal: false, vertical: true)
     if let error = actions.error { ActionNotice(text: error, error: true) }
     Button("Move to Trash", role: .destructive) {

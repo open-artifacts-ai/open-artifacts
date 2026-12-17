@@ -105,7 +105,7 @@ struct ReaderAgentSheet: View {
   }
 
   @ViewBuilder private var linked: some View {
-    ActionNote("This agent receives new requests on the memo.")
+    ActionNote("This agent receives new requests on the \(actions.pageNoun).")
       .task { await actions.loadAgents(version: displayed) }
     if let linked = actions.linked { MentionRow(target: linked, identity: true) }
     else { ActionNote("No linked agent") }

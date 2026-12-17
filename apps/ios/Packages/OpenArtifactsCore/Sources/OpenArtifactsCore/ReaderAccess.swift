@@ -88,6 +88,7 @@ public final class ReaderAccess {
   public private(set) var warning: String?
   public var email = ""
   public var role: ReaderRole = .viewer
+  public var pageNoun: String { actions.pageNoun }
   public var canInvite: Bool { loaded && page?.can?.share == true }
   public var canSetVisibility: Bool { loaded && page?.can?.setVisibility == true && visibility != nil }
   public var canSetComments: Bool { canSetVisibility && page?.can?.edit == true && comments != nil }

@@ -335,7 +335,8 @@ final class ActionSurfaceTests: XCTestCase {
     s.routes.feed = .failed
     let empty = LibraryModel(source: s.client)
     await empty.load()
-    try await studioCapture("m3-libfail", env: s.env, view: LibraryView(model: empty), ready: { _ in
+    let summaries = await folderSummaries(s)
+    try await studioCapture("m3-libfail", env: s.env, view: LibraryView(model: empty), received: summaries, ready: { _ in
       if case .failed = empty.state { return !empty.folders.isEmpty }
       return false
     })
@@ -354,6 +355,12 @@ final class ActionSurfaceTests: XCTestCase {
                             ready: { _ in fresh.state == .loaded })
   }
 
+  // Match the M2 Library captures. Counts arrive from the on-screen
+  // folders' own requests, independently of the page list.
+  private func folderSummaries(_ s: Session) async -> XCTestExpectation? {
+    await s.routes.triage.expectRequests(["board", "design", "finance"].map { "/api/v1/folders/\($0)/children" })
+  }
+
   func testCaptureAndUpload() async throws {
     let s = try await session()
     let library = LibraryModel(source: s.client)
@@ -366,7 +373,8 @@ final class ActionSurfaceTests: XCTestCase {
       let screen = view.oaSheet(isPresented: .constant(true), triage: true) {
         CaptureSheet(flow: flow, close: {}, created: { _ in }, uploaded: { _ in })
       }
-      try await studioCapture("m3-" + name, env: s.env, view: screen, ready: { _ in
+      let summaries = await folderSummaries(s)
+      try await studioCapture("m3-" + name, env: s.env, view: screen, received: summaries, ready: { _ in
         if name == "upload" { return model.progress > 0 && model.busy }
         return library.state == .loaded
       }, next: finish.map { release in
@@ -414,7 +422,8 @@ final class ActionSurfaceTests: XCTestCase {
     s.routes.uploaded = true
     let item = try await s.client.artifact(id: "notes")
     XCTAssertTrue(library.recordUpload(item))
-    try await studioCapture("m3-uploaded", env: s.env, view: view, ready: { _ in
+    let summaries = await folderSummaries(s)
+    try await studioCapture("m3-uploaded", env: s.env, view: view, received: summaries, ready: { _ in
       library.state == .loaded && library.recent.first?.id == "notes"
     })
     XCTAssertEqual(library.recent.filter { $0.id == "notes" }.count, 1)

@@ -29,7 +29,7 @@ struct ReaderAccessSheet: View {
   }
 
   @ViewBuilder private var policy: some View {
-    Text("Who can open this memo?").triageText(15, 700)
+    Text("Who can open this \(access.pageNoun)?").triageText(15, 700)
     ActionPanel {
       ForEach(ReaderVisibility.allCases, id: \.self) { option in
         let icon = option == .restricted ? "Lock" : option == .workspace ? "Users" : "Globe"

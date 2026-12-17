@@ -6,7 +6,7 @@ import OpenArtifactsCore
 @MainActor
 final class ActionRoutes: HTTPTransport {
   private typealias Object = [String: Any]
-  private let triage = SurfaceResponses()
+  let triage = SurfaceResponses()
   private let user = UUID().uuidString
   private let now = Date.now
   private let origin = "https://studio.example.com"

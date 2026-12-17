@@ -110,6 +110,30 @@ struct LibraryCaptureTests {
     #expect(fx.body()["folderId"] is NSNull)
   }
 
+  @Test func unfilingKeepsTheSharedSpace() async throws {
+    var page = fx.page
+    page["space"] = ["id": "space-a", "kind": "shared", "name": "Acme"]
+    page["folder"] = fx.folder("board")
+    page["access"] = "manager"
+    let actions = try await fx.actions(page)
+    let move = ReaderMove(actions: actions)
+    var otherSpace = fx.folder("other")
+    otherSpace["spaceId"] = "space-b"
+    fx.response(["items": [otherSpace]])
+    await move.load()
+    #expect(move.options.map(\.path) == ["Acme"])
+    #expect(fx.requests.last?.url?.query?.contains("spaceId=space-a") == true)
+    let root = try #require(move.options.first)
+    fx.response(preview())
+    await move.select(root)
+    #expect(move.canMove(at: Date()))
+    page["folder"] = nil
+    fx.response(page)
+    #expect(await move.commit())
+    #expect(fx.body()["folderId"] is NSNull && fx.body()["spaceId"] == nil)
+    #expect(actions.page?.space?.id == "space-a" && move.currentPath == "Acme")
+  }
+
   @Test func moveChecksNestedPathsPreviewAndStaleness() async throws {
     var page = fx.page
     page["folder"] = fx.folder("board")
