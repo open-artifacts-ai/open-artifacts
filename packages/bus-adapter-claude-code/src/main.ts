@@ -2,10 +2,6 @@ import { existsSync } from "node:fs";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
-import {
   BRIEF_RULES,
   connectDaemon,
   type DaemonClient,
@@ -28,7 +24,7 @@ import {
   socketDirProblem,
 } from "./socket-path.ts";
 import { detectT3CodeThread, t3codeHello } from "./t3code.ts";
-import { callTool, TOOLS } from "./tools.ts";
+import { registerBusTools } from "./tools.ts";
 
 const SESSIONS = claudeSessionsDir();
 
@@ -122,26 +118,9 @@ const underClaude = (): boolean => {
   }
 };
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: [...TOOLS],
-}));
-server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
+registerBusTools(server, async () => {
   const out = await connect();
-  if (out.kind !== "ok") {
-    const text = noSessionMessage(out, underClaude());
-    return { content: [{ type: "text", text }], isError: true };
-  }
-  const client = out.client;
-  try {
-    return await callTool(
-      req.params.name,
-      (req.params.arguments ?? {}) as Record<string, unknown>,
-      client,
-      extra.signal,
-    );
-  } finally {
-    client.close();
-  }
+  return out.kind === "ok" ? out.client : noSessionMessage(out, underClaude());
 });
 
 await server.connect(new StdioServerTransport());

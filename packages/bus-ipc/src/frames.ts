@@ -701,6 +701,13 @@ export const ErrorFrame = z.object({
   type: z.literal("error"),
   code: z.string(),
   message: z.string(),
+  /** Only the calling session's folder and local aliases. Older adapters read message. */
+  unmapped: z
+    .object({
+      cwd: z.string(),
+      instances: z.array(z.string().regex(/^[a-z0-9-]{1,32}$/)),
+    })
+    .optional(),
   ...late,
 });
 

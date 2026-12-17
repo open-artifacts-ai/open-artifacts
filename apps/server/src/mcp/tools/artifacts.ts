@@ -124,7 +124,8 @@ const pdfExportOffResult = (): CallToolResult => ({
   ],
 });
 const viewUrl = (env: Env, id: string) => appOrigin(env) + viewerPath(id);
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const plural = (n: number, one: string, many = `${one}s`) =>
+  `${n} ${n === 1 ? one : many}`;
 const more = (cursor: string | null) => (cursor ? " (more: pass cursor)" : "");
 
 /**
@@ -583,7 +584,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           ? input.sinceVersion !== undefined
             ? `${path} diff v${input.sinceVersion}..v${v}`
             : input.find !== undefined
-              ? `${path} ${plural(out.matches ?? 0, "match")}`
+              ? `${path} ${plural(out.matches ?? 0, "match", "matches")}`
               : input.view === "text"
                 ? `${path} text inline`
                 : `${path} inline`
@@ -679,7 +680,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           (i) => "truncated" in i && i.truncated === true,
         );
         return ok(
-          `${plural(page.items.length, "match")}${
+          `${plural(page.items.length, "match", "matches")}${
             hasOversized
               ? " (oversized match summarized: call get_artifact for full details)"
               : ""
@@ -794,7 +795,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         const accessNote =
           gained === 0
             ? "No new people will gain access."
-            : `${plural(gained, "new person").replace("persons", "people")} will gain access (${r.accessChanges.gained
+            : `${plural(gained, "new person", "new people")} will gain access (${r.accessChanges.gained
                 .slice(0, 5)
                 .map((g) => `${g.email} as ${g.role}`)
                 .join(", ")}${gained > 5 ? `, +${gained - 5} more` : ""}).`;
@@ -859,7 +860,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       const accessNote =
         gained === 0
           ? "No new people will gain access."
-          : `${plural(gained, "new person").replace("persons", "people")} will gain access (${r.accessChanges.gained
+          : `${plural(gained, "new person", "new people")} will gain access (${r.accessChanges.gained
               .slice(0, 5)
               .map((g) => `${g.email} as ${g.role}`)
               .join(", ")}${gained > 5 ? `, +${gained - 5} more` : ""}).`;
