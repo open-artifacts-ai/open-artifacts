@@ -85,6 +85,7 @@ import {
 import {
   authorizePage,
   clearMemoryAlwaysOnOnRename,
+  folderRefsBatch,
   inTrashedFolder,
   isScopeCap,
   pageVersions,
@@ -1423,6 +1424,22 @@ export async function list(
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     copiedPairs.push({ row: r.a, out: decorated });
     items.push(decorated);
+  }
+  // #3929: show locations on global pins. Like Search, resolve the whole
+  // batch under folder ACLs. A page-only share must not disclose a folder.
+  if (opts?.pinned && !opts.pinned.root && q.folderId === undefined) {
+    const { isFoldersEnabled } = await import("./folders.js");
+    if (await isFoldersEnabled(env, caller)) {
+      const ids = copiedPairs.flatMap(({ row }) =>
+        row.folderId ? [row.folderId] : [],
+      );
+      const locations = await folderRefsBatch(env, caller, ids);
+      for (const { row, out } of copiedPairs) {
+        if (!row.folderId || !row.spaceId) continue;
+        const refs = locations.get(`${row.spaceId}:${row.folderId}`);
+        if (refs) out.folder = refs.ref;
+      }
+    }
   }
   await resolveCopiedDescriptions(env, caller, copiedPairs);
   // #2512: the "waiting" mark: one read of my open asks on this page and one

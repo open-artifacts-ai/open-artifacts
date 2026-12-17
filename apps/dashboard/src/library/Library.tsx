@@ -81,8 +81,10 @@ import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
 import { NeedsMyAnswerEmpty, needsCount, readAsksParam } from "./NeedsMyAnswer";
 import { NewDesign } from "./NewDesign";
 import { DocsGate, NewDocButton, useCanCreate, useGate } from "./NewDoc";
+import { MorePins, PinFilters, PinStatus } from "./Pins";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
+import { useLibraryPins } from "./useLibraryPins";
 import { type Scope, useLibraryQuery } from "./useLibraryQuery";
 import { useWelcomeRedirect } from "./useWelcomeRedirect";
 import {
@@ -235,7 +237,12 @@ export function Library({ scope }: { scope: Scope }) {
   const set = (patch: Record<string, unknown>) =>
     void navigate({
       to: PATH[scope],
-      search: (prev: Record<string, unknown>) => ({ ...prev, ...patch }),
+      replace: pins.toolbar?.active && !!patch.view,
+      search: (prev: Record<string, unknown>) => ({
+        ...prev,
+        ...(pins.toolbar?.active && !patch.view ? { pinned: undefined } : {}),
+        ...patch,
+      }),
     } as never);
 
   const foldersEnabled = useFlag("folders.enabled");
@@ -292,7 +299,17 @@ export function Library({ scope }: { scope: Scope }) {
     if (spaceId && revoked && spaceId !== revoked.id) setRevoked(null);
   }, [spaceId, revoked]);
   const showRevoked = gone || revoked !== null;
-  const items = uniqueItems(q.data?.pages);
+  const authedMe = me.status === "authed" ? me.me : null;
+  const meId = authedMe?.user.id;
+  const rows = uniqueItems(q.data?.pages);
+  const pins = useLibraryPins({
+    userId: meId,
+    lift: !space && scope === "all" && !filtered,
+    unfiled,
+    rows,
+    view,
+  });
+  const items = pins.items;
   // Remember agents seen so far so others stay selectable while one is filtered.
   // A masked agent (another member's token, shown as "<owner>'s agent") gets
   // no chip: no filter matches it.
@@ -321,8 +338,6 @@ export function Library({ scope }: { scope: Scope }) {
     seenCounts.current.set(name, count);
   }
   const agents = [...seenAgents.current].sort();
-  const authedMe = me.status === "authed" ? me.me : null;
-  const meId = authedMe?.user.id;
   const incoming = useIncoming(
     !space && !filtered && scope === "shared" ? authedMe : null,
     "library",
@@ -401,13 +416,17 @@ export function Library({ scope }: { scope: Scope }) {
   // agents fail canConnect), so the space prompt's Copy is off. The prompt
   // stays readable in the empty text.
   const frozen = useFrozen();
-  const sentinel = useSentinel(q);
+  const sentinel = useSentinel({
+    ...q,
+    hasNextPage: !pins.only && q.hasNextPage,
+  });
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const dnd = useFolderDnd();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const libraryFilePickerRef = useRef<HTMLInputElement>(null);
   const selectionResetKey = JSON.stringify([
     scope,
+    pins.only,
     spaceId,
     s.format,
     agent,
@@ -445,6 +464,7 @@ export function Library({ scope }: { scope: Scope }) {
       : canCreate && canPublishHere);
   const showTopFolders =
     foldersEnabled &&
+    !pins.only &&
     !guest &&
     !filtered &&
     !showRevoked &&
@@ -502,6 +522,7 @@ export function Library({ scope }: { scope: Scope }) {
   const gate = useGate();
   const showDocsGate =
     docs === "needs_paid" &&
+    !pins.only &&
     canCreate &&
     !filtered &&
     scope === "all" &&
@@ -519,7 +540,7 @@ export function Library({ scope }: { scope: Scope }) {
   const results = (
     <>
       {showDocsGate && <DocsGate gateRef={gate.ref} />}
-      {!filtered && !space && scope === "all" && !showRevoked && (
+      {!pins.only && !filtered && !space && scope === "all" && !showRevoked && (
         // Your own artifacts only: ones shared with you aren't your first.
         <>
           <GetStarted
@@ -561,7 +582,9 @@ export function Library({ scope }: { scope: Scope }) {
           }}
         />
       )}
-      {incoming.enabled && meId && (
+      {!headerV2 && pins.toolbar && <PinFilters pins={pins.toolbar} />}
+      <PinStatus pins={pins} />
+      {!pins.only && incoming.enabled && meId && (
         <Shared
           key={meId}
           uid={meId}
@@ -570,7 +593,8 @@ export function Library({ scope }: { scope: Scope }) {
           localEmpty={q.isSuccess && items.length === 0}
         />
       )}
-      {q.isError &&
+      {!pins.only &&
+        q.isError &&
         !showRevoked &&
         (headerV2 ? (
           <LibraryErrorV2 onRetry={() => void q.refetch()} />
@@ -590,7 +614,7 @@ export function Library({ scope }: { scope: Scope }) {
             </Button>
           </div>
         ))}
-      {q.isPending && !q.isError && (
+      {(pins.loading || (!pins.only && q.isPending && !q.isError)) && (
         <div
           className={view === "grid" ? GRID : LIST}
           role="status"
@@ -606,7 +630,9 @@ export function Library({ scope }: { scope: Scope }) {
           ))}
         </div>
       )}
-      {q.isSuccess &&
+      {!pins.only &&
+        !pins.loading &&
+        q.isSuccess &&
         !incoming.enabled &&
         items.length === 0 &&
         topFolders.length === 0 &&
@@ -757,11 +783,13 @@ export function Library({ scope }: { scope: Scope }) {
         </div>
       )}
       {q.isSuccess &&
+        !pins.loading &&
         unfiled &&
         topFolders.length > 0 &&
         items.length === 0 && <LibraryOrganizedEmpty onSearch={focusSearch} />}
       {/* #4372 (DoR NMA6WY4FvwqGdMzC, state 2): root pages under Folders. */}
-      {(sharedRoot || (unfiled && topFolders.length > 0)) &&
+      {!pins.list?.pinnedCount &&
+        (sharedRoot || (unfiled && topFolders.length > 0)) &&
         items.length > 0 && (
           <h2
             className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase"
@@ -774,6 +802,8 @@ export function Library({ scope }: { scope: Scope }) {
         <LibraryItems
           key={selectionResetKey}
           items={items}
+          pins={pins.list}
+          hasMore={q.hasNextPage}
           view={view}
           meId={meId}
           showSpace={!space}
@@ -782,6 +812,7 @@ export function Library({ scope }: { scope: Scope }) {
           selectionVariant={headerV2 ? "library" : undefined}
         />
       )}
+      <MorePins pins={pins} />
       <div ref={sentinel} className="h-px" />
     </>
   );
@@ -964,6 +995,7 @@ export function Library({ scope }: { scope: Scope }) {
       >
         {headerV2 ? (
           <LibraryToolbarV2
+            pins={pins.toolbar}
             leftElement={
               sharedRoot ? (
                 <span
@@ -987,9 +1019,7 @@ export function Library({ scope }: { scope: Scope }) {
             via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
             asks={asks}
             needsCount={
-              q.isSuccess
-                ? needsCount(items, Boolean(q.hasNextPage))
-                : undefined
+              q.isSuccess ? needsCount(rows, Boolean(q.hasNextPage)) : undefined
             }
             sort={sort}
             view={view}
