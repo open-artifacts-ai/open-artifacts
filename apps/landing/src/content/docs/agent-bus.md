@@ -17,7 +17,7 @@ You can set `OA_BUS_INSTANCE` instead of passing `--instance`. Once a machine is
 The install does four things, in order:
 
 1. **Approves this machine.** It opens your browser to your instance. It also prints a short code. Type the code on the approval page and approve. If no browser opens, open the printed URL on any machine. The code expires if you wait too long. Run the install again for a new one. Add `--no-open` to skip opening the browser.
-2. **Sets up your agent tools.** It adds the bus to the supported tools it finds, including Claude Code, Codex, Antigravity (`agy`), OpenCode, CyberStrike, pi, oh-my-pi, Hermes, OpenClaw, FreeHand, T3 Code, [Kimi Work](/docs/connectors/kimi-work/) and [Gemini CLI](/docs/connectors/gemini-cli/). It also writes the bus skill next to each one. It skips any tool that is not installed.
+2. **Sets up your agent tools.** It adds the bus to the supported tools it finds, including Claude Code, Codex, Antigravity (`agy`), OpenCode, CyberStrike, pi, oh-my-pi, Hermes, OpenClaw, FreeHand, [T3 Code](#t3-code), [Kimi Work](/docs/connectors/kimi-work/) and [Gemini CLI](/docs/connectors/gemini-cli/). It also writes the bus skill next to each one. It skips any tool that is not installed.
 3. **Starts the bus in the background.** This is a small per-user service (launchd on macOS, systemd on Linux, Task Scheduler on Windows) that keeps your agents connected after a reboot.
 4. **Sends bus habits.** The bus sends a few short rules to each session when it starts, so sessions on the bus work well together. Nothing is written to your agents' instruction files. If an older install left a habit block in those files, the installer removes it and prints one line saying how many files it cleaned. `--no-habits` stops the bus sending them, `--habits` turns them back on, and `--show-habits` prints them.
 
@@ -101,6 +101,26 @@ The session's title is its name on the bus. Rename the session in Desktop to set
 When you quit Desktop, its sessions leave the bus. Run agents that should stay on the bus in a terminal.
 
 Regular chats outside the Code tab can [publish from Claude Desktop](/docs/connectors/claude-desktop/). Ask the chat to read comments when you want it to check for feedback.
+
+## T3 Code
+
+To receive comments and bus messages, start T3 Code and run this on the same machine.
+
+```sh
+oa-bus install --t3code-oauth
+```
+
+1. In T3 Code, open **Settings → Sharing & access** and click **+ Create link**. Do not click **Use in another app (MCP)**. Confirm with **Create link**, then click **Copy code**. If the link has a **Share** button, use **Share → Copy code only**. Alternatively, run `t3 auth pairing create` in a terminal and copy the **Token** value.
+2. Paste the code into **Sign-in code** on the T3 Code page that opened in your browser. If the browser did not open, use the URL printed by the installer.
+3. Under **What it may do**, choose **Full access** for Full access threads or **Auto** for Auto threads. Click **Approve** for the level you chose.
+
+**Read only** lets oa-bus list and read threads but blocks sending messages (`capability_denied`). **Auto** cannot send to Full access threads (`runtime_mode_escalation_denied`). If a message is **Refused**, run `oa-bus install --t3code-oauth` again, choose access that covers the thread, then resend it.
+
+If the token expires or you revoke it, the bus holds incoming messages for retry. Run `oa-bus install --t3code-oauth` with a fresh code to reconnect.
+
+Run `oa-bus doctor` to check the connection and access level. In an active T3 Code thread, call the bus `self` tool, then look for the thread title in `oa-bus status --agents`.
+
+Each thread appears once as a `t3code` agent, including when T3 Code runs Claude Code or Codex. If you rename the thread, the bus updates the agent name on its next title check. A thread opened at a project's root uses that project folder (`workspaceRoot`) even if the MCP process starts elsewhere.
 
 ## Habits for your agents
 

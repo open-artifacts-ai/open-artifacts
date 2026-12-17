@@ -251,8 +251,11 @@ async function harnessesStep(
   if (out.installed.includes("codex"))
     for (const { head, fixes } of await codexMcpProblems(ctx))
       say(ctx, c.check("warn", head, fixes));
-  for (const s of out.skipped)
+  for (const s of out.skipped) {
+    // reportT3CodeFailure emits the full reason once, including in JSON mode.
+    if (s.harness === "t3code" && out.t3codeAuthFailed) continue;
     say(ctx, await skippedLines(ctx, s.harness, s.reason));
+  }
   if (out.installed.includes("opencode")) {
     if (out.opencodeV1) say(ctx, c.opencodeV1Restart());
     else if (out.opencodeRestartByUser)

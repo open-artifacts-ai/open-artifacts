@@ -1272,6 +1272,12 @@ function nameOf(title: string | undefined, kind: string): string {
 const piTitle = (name: string | undefined) =>
   name?.replace(/[\r\n]+/g, " ").trim();
 
+// Mirror bus-adapter-claude-code/src/t3code.ts in this standalone asset.
+const T3_UUID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
+const SAFE_THREAD_ID_RE = new RegExp(
+  `^(?:[A-Za-z0-9_.-]{1,121}|mcp:${T3_UUID}(?::fork)?|mcp:launch:[0-9a-f]{64}|thread:project:${T3_UUID}:${T3_UUID})$`,
+);
+
 type Identity = {
   ref: string;
   cwd: string;
@@ -2372,12 +2378,7 @@ export default function oaBus(pi: Pi): void {
 
   const t3ThreadId = (): string | undefined => {
     const raw = process.env.T3CODE_THREAD_ID?.trim();
-    if (
-      !raw ||
-      raw === "." ||
-      raw === ".." ||
-      !/^[A-Za-z0-9_.-]{1,121}$/.test(raw)
-    )
+    if (!raw || raw === "." || raw === ".." || !SAFE_THREAD_ID_RE.test(raw))
       return undefined;
     return raw;
   };

@@ -22,7 +22,12 @@ export const T3CODE_THREAD_ENV = "T3CODE_THREAD_ID";
 /** Prefix for T3 Code `agent_ref` values (`t3code:<threadId>`). */
 export const T3CODE_REF_PREFIX = "t3code:";
 
-const SAFE_THREAD_ID_RE = /^[A-Za-z0-9_.-]{1,121}$/;
+// T3 0.1.13 also returns colon-delimited IDs for project and MCP threads.
+// Keep in sync with the standalone Pi extension in bus-adapter-pi.
+const T3_UUID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
+const SAFE_THREAD_ID_RE = new RegExp(
+  `^(?:[A-Za-z0-9_.-]{1,121}|mcp:${T3_UUID}(?::fork)?|mcp:launch:[0-9a-f]{64}|thread:project:${T3_UUID}:${T3_UUID})$`,
+);
 
 export type T3CodeDetectedThread = {
   threadId: string;
@@ -50,8 +55,8 @@ export function resolveT3CodeHome(
 }
 
 /**
- * Validates a raw T3 Code thread ID: non-empty, no path separators, colons,
- * whitespace, or traversal segments, and valid when prefixed with `t3code:`.
+ * Accepts simple IDs and T3's generated forms only. The prefixed ID must
+ * also fit the bus agent reference.
  */
 export function parseT3CodeThreadId(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
