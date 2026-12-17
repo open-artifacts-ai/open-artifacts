@@ -1,5 +1,5 @@
 import type { ArtifactAgent, CommentThread } from "@oa/shared";
-import { personAsAgent } from "./people";
+import { personKey } from "./people";
 
 const STORAGE_PREFIX = "oa:recent-mentions:v1:";
 const MAX_STORED = 20;
@@ -68,7 +68,7 @@ export function threadRecentMentionKeys(
     for (const c of t.comments) {
       const keys: string[] = [];
       for (const m of c.mentions ?? []) keys.push(m.key);
-      for (const p of c.people ?? []) keys.push(personAsAgent(p).key);
+      for (const p of c.people ?? []) if (p.id) keys.push(personKey(p));
       if (keys.length > 0) stamped.push({ at: c.createdAt, keys });
     }
   }

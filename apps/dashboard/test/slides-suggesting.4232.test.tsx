@@ -22,7 +22,7 @@ import {
   slideSuggestionsFromThreads,
   toSlideRailSuggestion,
 } from "../src/viewer/slides/slideSuggestions";
-import { installHarness, mount, server } from "./harness";
+import { events, installHarness, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
 installHarness();
@@ -345,6 +345,11 @@ function setupDeck(opts: {
   const saves: SlidesEditInput[] = [];
   const threads = [...(opts.threads ?? [])];
   desktop();
+  // The shared fixture is at v2. This deck starts at v1, so a late v2
+  // WebSocket hello would disable editing and hide the suggestion replies.
+  const currentVersion = events.currentVersion;
+  events.currentVersion = (id) =>
+    id === DECK_ID ? version : currentVersion?.(id);
 
   server.use(
     http.get("*/api/v1/me", () =>
@@ -545,7 +550,20 @@ describe("Viewer Slice 3: Suggesting mode + Comments rail parity (#4232)", () =>
     const t = suggestionThread("t1", TEXT_EDIT, { elementId: TITLE_ID });
     const [root] = t.comments;
     if (!root) throw Error("Missing slide suggestion");
-    t.comments.push({ ...root, id: "r2", body: "Keep the second line." });
+    t.comments.push({
+      ...root,
+      id: "r2",
+      body: "Keep the second line. Thanks @Pia Ortiz.",
+      people: [
+        {
+          kind: "user",
+          id: "pia-id",
+          name: "Pia Ortiz",
+          handle: "pia",
+          me: false,
+        },
+      ],
+    });
     setupDeck({ threads: [t], permalinks: true });
     const base = `/a/${DECK_ID}?thread=t1&comment=`;
     const router = mount(`${base}r2`);
@@ -563,6 +581,9 @@ describe("Viewer Slice 3: Suggesting mode + Comments rail parity (#4232)", () =>
         card()?.querySelector('[data-comment-target][data-comment-id="r2"]'),
       ).toHaveFocus(),
     );
+    const reply = card()?.querySelector('[data-comment-id="r2"]');
+    expect(reply).toHaveTextContent("Keep the second line. Thanks @pia.");
+    expect(reply?.querySelector("[data-mention-chip]")).toBeNull();
     const links = Array.from(
       card()?.querySelectorAll<HTMLAnchorElement>(
         "a[data-comment-permalink]",

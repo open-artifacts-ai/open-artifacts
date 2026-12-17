@@ -1795,6 +1795,13 @@ const commentOfRaw = (
     ]),
     ...asked,
   ];
+  // #3718: old clients wrote @<email> into the body. Mask that token
+  // even after an invitee signs in and their profile is no longer pending.
+  for (const id of c.people ?? []) {
+    const user = users.users.get(id);
+    if (user) pairs.push([user.email, user.handle ?? "Member"]);
+    pairs.push([id, user?.handle ?? "Member"]);
+  }
   return {
     id: c.id,
     body: maskBody(c.body, pairs),
@@ -2542,6 +2549,8 @@ type Resolved = {
   mentions: string[];
   /** #2770: the people @mentioned, resolved (each can read the artifact). */
   people?: string[];
+  /** Private tokens used by older composers, never sent to the comment store. */
+  personMasks?: [string, string][];
   /** What the stored mention rows are: plain mentions, or the agents a reply to the asker reached (#1614). */
   mentionKind: "mention" | "asker";
   participants: StoredParticipant[];
@@ -3123,9 +3132,12 @@ async function resolveExtras(
   // anyone else (unknown, removed, no access) is the same refusal, so the
   // answer never says whether they exist.
   const people: string[] = [];
+  const personMasks: [string, string][] = [];
+  const anonymousLabels: Record<string, string> = {};
   const unsharedPeople: string[] = [];
   let personLabels = x.personLabels;
   if (wantsPeople) {
+    const addresses = new Map<string, string>();
     if (
       viewerId &&
       ((await isGuestMember(env, viewerId)) ||
@@ -3147,6 +3159,11 @@ async function resolveExtras(
         unsharedPeople.push(user.id);
       }
       people.push(user.id);
+      addresses.set(id, user.email);
+      if (user.lastSeenAt === null && user.name === user.email) {
+        // Keep @Member bound to this person after they sign in and set a handle.
+        anonymousLabels[id] = "Member";
+      }
     }
     if (!personLabels) {
       const { results } = await stmt(
@@ -3155,9 +3172,14 @@ async function resolveExtras(
       )
         .bind(JSON.stringify(people))
         .all<{ id: string; handle: string }>();
-      personLabels = Object.fromEntries(
-        results.map((row) => [row.id, row.handle]),
-      );
+      personLabels = {
+        ...anonymousLabels,
+        ...Object.fromEntries(results.map((row) => [row.id, row.handle])),
+      };
+    }
+    for (const [id, email] of addresses) {
+      const label = personLabels[id] ?? "Member";
+      personMasks.push([id, label], [email, label]);
     }
   }
   let ask: NewExtras["ask"];
@@ -3388,6 +3410,7 @@ async function resolveExtras(
     },
     held,
     people,
+    personMasks,
     agents: [...agents.values()],
     mentions: mentioned.map((m) => m.key),
     mentionKind: "mention",
@@ -3743,7 +3766,7 @@ async function addThreadInner(
         counted: true,
         anchor,
         version,
-        body,
+        body: maskBody(body, r.personMasks ?? []),
         ...(claim ? { allowEmpty: true } : {}),
         ...(r.extras ? { extras: r.extras } : {}),
         ...(participants.length ? { participants } : {}),
@@ -4221,7 +4244,7 @@ async function addReplyInner(
           ? { ...actor, ownWordsMirror: true as const }
           : actor,
         rate: rateKeyOf(who),
-        body: text,
+        body: maskBody(text, r.personMasks ?? []),
         ...(claim ? { allowEmpty: true } : {}),
         ...(r.extras ? { extras: r.extras } : {}),
         ...(participants.length ? { participants } : {}),
