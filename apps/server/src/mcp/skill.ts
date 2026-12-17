@@ -7,6 +7,7 @@ import {
   dataLimits,
   type Harness,
   harnessSkills,
+  MEMORY_FLAG,
   parseFeatures,
   parseHarness,
   REACT_RUNTIME_FLAG,
@@ -115,6 +116,7 @@ export function formatFeaturesOf(
     slides: flags["slides.enabled"] === true,
     folders: flags["folders.enabled"] === true,
     reactRuntime: flags[REACT_RUNTIME_FLAG] === true,
+    memory: flags[MEMORY_FLAG] === true,
   };
 }
 
@@ -149,7 +151,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(docs|slides|folders|docSuggest|reactRuntime|github|bus)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|slides|folders|docSuggest|reactRuntime|github|bus|memory)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -172,6 +174,7 @@ export const applyFeatureGates = (
         | "folders"
         | "docSuggest"
         | "reactRuntime"
+        | "memory"
         | "github"
         | "bus",
       inner: string,
@@ -279,7 +282,7 @@ export async function renderSkill(
   const docs = docsAvailable(env);
   const resolvedFlags = flags ?? (await skillRuntimeFlags(env));
   const features = formatFeaturesOf(env, resolvedFlags);
-  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}|${harness ?? ""}`;
+  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}${features.memory ? "m" : ""}|${harness ?? ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const md = await fillSkillTokens(
@@ -419,9 +422,12 @@ export const skillEtag = (
   const docs = docsAvailable(env) ? "-docs" : "";
   const bus = on ? "-bus" : "";
   const features = formatFeaturesOf(env, flags ?? offlineFlags(env as Env));
-  const hash = hasRuntimeFormatFlag(features)
-    ? fnv(`${baseHash}\0${coreFormatHabits(features)}`)
-    : baseHash;
+  const hash =
+    hasRuntimeFormatFlag(features) || features.memory
+      ? fnv(
+          `${baseHash}\0${coreFormatHabits(features)}${features.memory ? "\0memory" : ""}`,
+        )
+      : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;
   return `"${VERSION}-${plan}${doc}${hosted}${docs}${bus}-${tpl}${note ? `-${fnv(note)}` : ""}"`;
 };

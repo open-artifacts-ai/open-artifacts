@@ -86,6 +86,7 @@ import {
 import { codexMcpProblems } from "../steps/codex-check.ts";
 import { inspectFreehand } from "../steps/freehand.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
+import { memorySetupHint } from "../steps/machine-proxy.ts";
 import { isMacPlatform, readMenubarSetting } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
 import { outputStyleState } from "../steps/output-style.ts";
@@ -101,7 +102,13 @@ import { habitsLine } from "./habits.ts";
 import { errorTail } from "./login.ts";
 import { menubarLine } from "./menubar.ts";
 import { approvalsFileFor } from "./namespace.ts";
-import { type Healthz, healthzBody, hostOf, updateTarget } from "./status.ts";
+import {
+  type Healthz,
+  healthzBody,
+  hostOf,
+  MEMORY_HINT_HEADERS,
+  updateTarget,
+} from "./status.ts";
 
 const HEALTHZ_TIMEOUT_MS = 10_000;
 /** The first oa-bus that reads the `instance` key of .oa-bus.json (#2840); older ones refuse the file. */
@@ -124,6 +131,7 @@ type Health = Healthz & { error?: string };
 async function healthz(ctx: Ctx, hub: string): Promise<Health> {
   try {
     const res = await ctx.fetch(`${hub.replace(/\/+$/, "")}/healthz`, {
+      headers: MEMORY_HINT_HEADERS,
       signal: AbortSignal.timeout(HEALTHZ_TIMEOUT_MS),
     });
     if (!res.ok) return { error: `HTTP ${res.status}` };
@@ -350,13 +358,24 @@ export async function doctor(ctx: Ctx): Promise<number> {
   }
 
   if (hub !== undefined) {
-    const { error, problem, recall } = await health();
+    const { error, problem, recall, memory } = await health();
     if (error === undefined) pass(c.hubReachable(hostOf(hub)));
     else fail(c.hubNotReachable(hostOf(hub), error, "doctor"));
     if (problem !== undefined) fail(c.hubProblem(problem));
     // An instance without the field predates recall by meaning: keywords only.
-    if (error === undefined && problem === undefined)
+    if (error === undefined && problem === undefined) {
       say(ctx, c.hubRecall(recall === "hybrid"));
+      if (
+        memory &&
+        m.state === "ok" &&
+        !m.revoked &&
+        probe.state === "up" &&
+        probe.st.hub === "connected"
+      ) {
+        const hint = memorySetupHint(hub);
+        if (hint) say(ctx, hint);
+      }
+    }
   }
 
   for (const message of instanceCredentialWarnings(ctx.home)) warn([message]);
