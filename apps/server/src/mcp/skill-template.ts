@@ -372,7 +372,7 @@ export function renderSkillTemplate(spaces = true): string {
   return `---
 name: ${T("name")}
 description: "Open Artifacts (${T("host")}): use MCP for user or peer agent requests to publish, host, share, link, update, list, search, restore or change access to pages, docs, code, reports, diagrams, dashboards, images, PDFs, files or versions. Also use when agents work together: a peer message, a relayed approval, a tool or connection you lost, a choice put to the human, a status page refresh or a live-data write. Publish local files via create_upload without reading them."
-compatibility: "Requires an MCP client with HTTP transport, or curl"
+compatibility: "MCP over HTTP or curl"
 metadata:
   version: "${T("version")}"
   instance: "${T("host")}"
@@ -396,8 +396,8 @@ ${T("upgradeLine")}Open Artifacts hosts versioned pages, docs, code and live dat
   1. \`create_upload { path: "<name>", artifactId? }\` -> \`{ uploadId, artifactId, url }\`.
   2. \`curl -q -sS --fail --globoff -T '<file>' '<url>' -o /dev/null -w '%{http_code}\\n'\` (single-quoted; 204 only).
   3. \`publish_artifact { id: artifactId, entry: "<name>", files: { "<name>": { "uploadId": "<uploadId>" } } }\` (+ \`title\` if new).
-- Inline (<${INLINE}) uses \`publish_artifact { title, format, content }\`. Patch via \`edits\` with \`expectedVersion\`. Settings alone update in place.
-- Default visibility: private (or team); public only when asked.${
+- Inline (<${INLINE}) via \`publish_artifact { title, format, content }\`. Patch with \`edits\` + \`expectedVersion\`. Settings alone update in place.
+- Private (or team) by default. Public only on request.${
     spaces
       ? "\n- Default personal space; for a shared space, call `list_spaces` + `spaceId` (new only)."
       : ""
@@ -435,7 +435,7 @@ ${secretRules({ file: PAT_FILE, usage: `-H "Authorization: Bearer $(cat ${PAT_FI
 - Keep chat terse even in direct replies (no em dashes); publish and link an Open Artifacts page for detail. Else: one line of at most 140 characters.
 - Every PR, issue or choice carries its full link, or where it lives when it has none, plus one plain sentence. Never a bare number.
 ${T("followPr")}- Send the page link for an ask. Skip chat after a thread reply. Name the source of a relayed recommendation.
-- Give the page URL and access on delivery. Send the URL if sharing without email. Trash supports undelete_artifact for 30d. Relay quota_exceeded and CPU limits. Never show tokens.
+- Give the URL and access even when sharing without email. Use undelete_artifact within 30 days. Relay quota_exceeded and CPU limits. Never show tokens.
 
 ## More
 
