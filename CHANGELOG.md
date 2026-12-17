@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.520.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.519.0...v0.520.0) (2026-12-17)
+
+
+### Features
+
+* **bus:** restrict CI alerts to one named agent ([#4939](https://github.com/open-artifacts-ai/open-artifacts/issues/4939)) ([83447f1](https://github.com/open-artifacts-ai/open-artifacts/commit/83447f17f4c767671cb1cf643d9cadb525c37ed0))
+* **dashboard:** pin personal pages in Library and folders ([#3929](https://github.com/open-artifacts-ai/open-artifacts/issues/3929)) ([#4960](https://github.com/open-artifacts-ai/open-artifacts/issues/4960)) ([2c2e148](https://github.com/open-artifacts-ai/open-artifacts/commit/2c2e148ea4fb210b7c18fb6a95b0e4baa8e4bcc7))
+* **inbox:** resize Comments inside the slide-over artifact tray ([#4963](https://github.com/open-artifacts-ai/open-artifacts/issues/4963)) ([2320763](https://github.com/open-artifacts-ai/open-artifacts/commit/2320763e28941e74f5924f9e50a6dc1e0cf8c0b4))
+
+
+### Bug Fixes
+
+* **comments:** expire busy receipts when agent work goes stale ([#4957](https://github.com/open-artifacts-ai/open-artifacts/issues/4957)) ([a9ad630](https://github.com/open-artifacts-ai/open-artifacts/commit/a9ad63014448ee47996cde4dbf1acc78062b6516))
+* **comments:** keep Reply blue beside Resolve and Reopen ([#4962](https://github.com/open-artifacts-ai/open-artifacts/issues/4962)) ([fc211c9](https://github.com/open-artifacts-ai/open-artifacts/commit/fc211c9e1845ac15fb05ce14602a6e190918e84b))
+
 ## [0.519.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.518.0...v0.519.0) (2026-12-17)
 
 
