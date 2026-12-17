@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  type AgentTouch,
   type Anchor,
   ASK_PASSES_MAX,
   ASK_RETRACT_MS,
@@ -32,6 +33,7 @@ import {
   OWN_WORDS_MAX,
   type Page,
   type PassAskBody,
+  PRESENCE_KEY_RE,
   QUERY_TOO_LARGE_MESSAGE,
   type StorageEntry,
   type StorageKey,
@@ -170,6 +172,15 @@ import {
   installWordTriggers,
   markLegacyOwnWordsMirrors,
 } from "./user-words.js";
+import {
+  EVENTS_PING_HEADER,
+  parseViewer,
+  type SocketMeta,
+  VIEWER_PRESENCE_HEADER,
+  VIEWER_SCHEMA,
+  VIEWER_TAG,
+  ViewerPresence,
+} from "./viewer-presence.js";
 
 // Errors cross the RPC boundary as plain Error (subclass + fields are lost), so the
 // code rides in the message: "oa:<code>:<message>". B13 maps it back with toRuntimeApiError.
@@ -532,17 +543,13 @@ create table if not exists thumb_job (
 create table if not exists access_change (
   id integer primary key check (id = 1), at integer not null
 );
+${VIEWER_SCHEMA}
 ${COMMENTS_SCHEMA}`;
 
 /** presence_unbound is logged once per isolate on the accept path. */
 let unboundLogged = false;
 
 type SqlParam = string | number | null;
-/**
- * Per-socket attachment: connect time (ms); on R.events sockets also whether
- * the viewer may see publisher names (`named`, also carried as a tag).
- */
-type SocketMeta = { t: number; named?: boolean };
 
 /**
  * R.events socket tags. Not DataNames (NAME_RE has no "~"), so they never
@@ -605,6 +612,12 @@ export type VersionEvent = {
  */
 export class ArtifactRuntime extends DurableObject<Env> {
   private ready = false;
+  private readonly viewers = new ViewerPresence(
+    this.ctx,
+    () => this.sql,
+    () => this.now(),
+    (due) => this.armAt(due),
+  );
 
   constructor(ctx: DurableObjectState, env: Env) {
     // D1 reads (the indexer, the thumbnailer) retry on a storage failure
@@ -627,6 +640,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         "artifact_runtime",
         payload,
       );
+      this.viewers.clear();
       closeMigrationSockets(this.ctx);
       this.rate.clear();
       this.rateMinute = -1;
@@ -1165,11 +1179,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return { json, bytes };
   }
 
-  get(collection: string, id: string): DataDoc | null {
+  get(collection: string, id: string, touch?: AgentTouch): DataDoc | null {
     const row = this.readDoc(
       dataName(collection, "collection"),
       dataName(id, "id"),
     );
+    this.touchWith(touch);
     return row ? toDoc(row) : null;
   }
 
@@ -1178,9 +1193,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * (collection, id) (EXPLAIN QUERY PLAN: "SEARCH docs USING ... INDEX ...
    * (collection=?)"); no doc bodies are read.
    */
-  count(collection: string): DataCount {
+  count(collection: string, touch?: AgentTouch): DataCount {
     const c = dataName(collection, "collection");
-    return {
+    const result = {
       count: this.sql
         .exec<{ n: number }>(
           "select count(*) as n from docs where collection = ?",
@@ -1188,10 +1203,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
         )
         .one().n,
     };
+    this.touchWith(touch);
+    return result;
   }
 
   /** Docs in (updated_at, id) order, keyset-paginated. */
-  list(collection: string, cursor?: string, limit?: number): Page<DataDoc> {
+  list(
+    collection: string,
+    cursor?: string,
+    limit?: number,
+    touch?: AgentTouch,
+  ): Page<DataDoc> {
     const c = dataName(collection, "collection");
     const n = limitOf(limit);
     const cur = decodeCursor(cursor, ["u", "i"] as const);
@@ -1208,6 +1230,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       .toArray();
     const items = rows.slice(0, n);
     const last = items[items.length - 1];
+    this.touchWith(touch);
     return {
       items: items.map(toDoc),
       nextCursor:
@@ -1223,6 +1246,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     cursor: string | undefined,
     limit: number,
     maxBytes: number,
+    touch?: AgentTouch,
   ): Page<DataDoc | OversizedDataDocSummary> {
     const c = dataName(collection, "collection");
     const n = limitOf(limit);
@@ -1245,6 +1269,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       trimmed,
       oversized,
     } = fitItemsToBudget(docs, 160, maxBytes, summarizeOversizedDoc);
+    this.touchWith(touch);
     if (trimmed || oversized) {
       const lastKept = items[kept.length - 1];
       return {
@@ -1266,7 +1291,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /** Typed equality filter, ordered by (orderBy value | updated_at, id), keyset-paginated. */
-  query(collection: string, q: DataQueryInput): Page<DataDoc> {
+  query(
+    collection: string,
+    q: DataQueryInput,
+    touch?: AgentTouch,
+  ): Page<DataDoc> {
     const c = dataName(collection, "collection");
     const parsed = DataQuerySchema.safeParse(q ?? {});
     if (!parsed.success) fail("bad_request", "invalid query");
@@ -1395,6 +1424,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           ? inline
           : encodeCursor({ ...base, u: last.updated_at, h: sortHash(lv) });
     }
+    this.touchWith(touch);
     return { items: items.map(toDoc), nextCursor };
   }
 
@@ -1404,14 +1434,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
     data: unknown,
     actor: string,
     outsider = false,
+    touch?: AgentTouch,
   ): DataDoc {
-    return this.writeDoc(
+    const result = this.writeDoc(
       dataName(collection, "collection"),
       dataName(id, "id"),
       data,
       actorOf(actor),
       outsider,
     ).doc;
+    this.touchWith(touch);
+    return result;
   }
 
   /**
@@ -1425,12 +1458,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
     body: RawBody,
     actor: string,
     outsider = false,
+    touch?: AgentTouch,
   ): { updatedAt: string } {
     const c = dataName(collection, "collection");
     const i = dataName(id, "id");
     const a = actorOf(actor);
     const { json, bytes } = this.rawJson(body);
-    return { updatedAt: this.writeJson(c, i, json, bytes, a, outsider) };
+    const updatedAt = this.writeJson(c, i, json, bytes, a, outsider);
+    this.touchWith(touch);
+    return { updatedAt };
   }
 
   /** Shallow merge into the doc (non-object docs are replaced); a missing doc is created. */
@@ -1440,8 +1476,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
     patch: Record<string, unknown>,
     actor: string,
     outsider = false,
+    touch?: AgentTouch,
   ): DataDoc {
-    return this.merge(collection, id, patch, actor, outsider).doc;
+    const result = this.merge(collection, id, patch, actor, outsider).doc;
+    this.touchWith(touch);
+    return result;
   }
 
   /** update() from the raw request body; returns the DataDoc as JSON text. */
@@ -1451,6 +1490,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     body: RawBody,
     actor: string,
     outsider = false,
+    touch?: AgentTouch,
   ): string {
     const { json } = this.rawJson(body);
     const { doc, json: data } = this.merge(
@@ -1460,6 +1500,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       actor,
       outsider,
     );
+    this.touchWith(touch);
     return docJson({ ...doc, data: null }, data);
   }
 
@@ -1484,7 +1525,12 @@ export class ArtifactRuntime extends DurableObject<Env> {
     return this.writeDoc(c, i, { ...base, ...p.data }, a, outsider, false);
   }
 
-  delete(collection: string, id: string, actor: string): void {
+  delete(
+    collection: string,
+    id: string,
+    actor: string,
+    touch?: AgentTouch,
+  ): void {
     const c = dataName(collection, "collection");
     const i = dataName(id, "id");
     const a = actorOf(actor);
@@ -1514,6 +1560,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           }),
         ),
       );
+    this.touchWith(touch);
   }
 
   /**
@@ -1751,6 +1798,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     let tags: string[];
     let hello: string | null = null;
     let named: boolean | undefined;
+    let viewer: ReturnType<typeof parseViewer> = null;
     if (url.pathname === "/events") {
       const v = Number(req.headers.get(EVENTS_VERSION_HEADER));
       if (!Number.isSafeInteger(v) || v < 1)
@@ -1779,7 +1827,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
       )
         return new Response("Too many subscriptions", { status: 429 });
       tags.push(tag, `a:${actor}`);
-      hello = `{"type":"hello","version":${v}}`;
+      const identity = req.headers.get(VIEWER_PRESENCE_HEADER);
+      if (identity !== null) {
+        viewer = parseViewer(identity);
+        if (!viewer || (viewer.kind === "anon" ? !anon : !userId))
+          return new Response("Invalid viewer presence", { status: 400 });
+        tags.push(VIEWER_TAG);
+      }
+      hello = JSON.stringify({ type: "hello", version: v, you: viewer?.key });
     } else {
       const r = DataNameSchema.safeParse(url.searchParams.get("collection"));
       if (!r.success)
@@ -1855,7 +1910,18 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
+    // A closeActor/closeSockets during the gate can already have closed this
+    // tagged socket. It must neither receive hello nor create a seat or grace row.
+    if (pair[1].readyState !== WebSocket.OPEN)
+      return new Response(null, { status: 101, webSocket: pair[0] });
     if (hello) pair[1].send(hello);
+    if (viewer)
+      await this.viewers.join(
+        pair[1],
+        viewer,
+        actor,
+        req.headers.get(EVENTS_PING_HEADER) === "1",
+      );
     // After the accept, as with touch: a closeInstall that runs meanwhile
     // finds the socket here, and one that missed this report gets it on its
     // second pass.
@@ -1909,6 +1975,37 @@ export class ArtifactRuntime extends DurableObject<Env> {
       logError("presence_touch_failed", e);
       return false;
     }
+  }
+
+  /** A request can still be in flight when the artifact or owner is revoked.
+   * Check the original authorization time and enlist even agent-only artifacts
+   * in the same revocation index as sockets. Without that index, omit the face. */
+  async touchViewerAgent(touch: AgentTouch): Promise<void> {
+    const { authzAt, ownerActor } = touch;
+    if (
+      !this.env.USER_PRESENCE ||
+      !ownerActor.startsWith("u:") ||
+      !ACTOR_RE.test(ownerActor) ||
+      !PRESENCE_KEY_RE.test(touch.key) ||
+      !Number.isSafeInteger(authzAt) ||
+      authzAt < 1
+    )
+      return;
+    const changed = this.accessChangedAt();
+    if (changed !== null && authzAt <= changed + SKEW_MS) return;
+    await this.viewers.touch(touch, () =>
+      this.touchPresence(ownerActor.slice(2), authzAt),
+    );
+  }
+
+  /** A succeeded data operation must never fail because presence did. */
+  private touchWith(touch?: AgentTouch) {
+    if (!touch) return;
+    this.ctx.waitUntil(
+      this.touchViewerAgent(touch).catch((e) =>
+        logError("viewer_presence_touch_failed", e),
+      ),
+    );
   }
 
   /** When closeSockets last ran (ms; an access change), or null. */
@@ -1997,6 +2094,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     version: number,
     thumb = false,
     event?: VersionEvent,
+    touch?: AgentTouch,
   ): Promise<{ ms: number }> {
     if (typeof artifactId !== "string" || artifactId.length > 64)
       fail("bad_request", "invalid artifact id");
@@ -2033,6 +2131,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
         due,
       );
     await this.armAt(due);
+    // Persist and arm the index job before attempting optional presence.
+    if (touch)
+      await this.touchViewerAgent(touch).catch((e) =>
+        logError("viewer_presence_touch_failed", e),
+      );
     // Returned, not logged: a DO's console doesn't reach the dispatch tail.
     return { ms: Date.now() - t0 };
   }
@@ -2215,13 +2318,13 @@ export class ArtifactRuntime extends DurableObject<Env> {
   }
 
   /**
-   * One alarm, multiplexed by the next due time of both kinds of work:
+   * One alarm, multiplexed by the next due time of each kind of work:
    * - Socket lifetime: closes sockets older than LIMITS.signedUrlTtlSec (minus
    *   a 60 s batching slack) with 4408 "reconnect"; the client reconnects
    *   through the shell, which re-checks access.
-   * - Search indexing: runs the pending job (one version per alarm): a first
-   *   attempt whenever the alarm fires (INDEX_DELAY_MS is a best-effort
-   *   debounce), a retry only once its backoff is due.
+   * - Viewer presence: flush coalesced frames, expire grace rows and agents.
+   * - Search and thumbnail jobs honor their own due times even if a presence
+   *   alarm fires in the middle of a publish burst.
    *   A failure retries with indexBackoffMs, up to INDEX_MAX_ATTEMPTS, then
    *   logs {evt:"index_failed"} and drops the job. A job re-enqueued while
    *   it ran (seq changed) stays pending.
@@ -2249,17 +2352,13 @@ export class ArtifactRuntime extends DurableObject<Env> {
     )
       await this.syncWords(1, true);
     const sockets = this.ctx.getWebSockets();
-    const job = this.pendingIndex();
-    // Gate off: no thumbnail bookkeeping at all (a job queued while it was
-    // on stays dormant, unread and unattempted).
-    const thumbs = serverThumbnails(this.env);
-    const thumb = thumbs ? this.pendingThumbnail() : null;
-    const heldJob = this.pendingHeldRetry();
     const now = this.now();
     let next = Number.POSITIVE_INFINITY;
     for (const ws of sockets) {
-      const t = (ws.deserializeAttachment() as SocketMeta | null)?.t ?? 0;
+      const meta = ws.deserializeAttachment() as SocketMeta | null;
+      const t = meta?.t ?? 0;
       if (now - t >= SOCKET_TTL_MS - SOCKET_TTL_SLACK_MS) {
+        if (meta?.p) await this.viewers.leave(ws);
         try {
           ws.close(4408, "reconnect");
         } catch {
@@ -2267,7 +2366,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
         }
       } else next = Math.min(next, t + SOCKET_TTL_MS);
     }
-    const indexDue = !!job && (job.attempts === 0 || job.due <= now);
+    this.viewers.alarm(now);
+    const job = this.pendingIndex();
+    // Gate off: no thumbnail bookkeeping at all (a job queued while it was
+    // on stays dormant, unread and unattempted).
+    const thumbs = serverThumbnails(this.env);
+    const thumb = thumbs ? this.pendingThumbnail() : null;
+    const heldJob = this.pendingHeldRetry();
+    const indexDue = !!job && job.due <= now;
     if (job && indexDue) {
       const same = "where id = 1 and seq = ?";
       const key = [job.seq] as const;
@@ -2327,8 +2433,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     }
     // The job ended (indexed, or dropped after its attempts): held requests answer.
     if (indexDue && this.indexWaiters.size > 0) this.notifyIndexWaiters();
-    if (!indexDue && thumb && (thumb.attempts === 0 || thumb.due <= now))
-      await this.runThumbnail(thumb);
+    if (!indexDue && thumb && thumb.due <= now) await this.runThumbnail(thumb);
     // #2851: the hold retry shares this alarm; it never waits on or delays the other work.
     if (heldJob && heldJob.due <= now) await this.runHeldRetry(heldJob, now);
     // #4143 Slice 3: flush coalesced inline-edit room changes on pause.
@@ -2345,11 +2450,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
     const pending = this.pendingIndex();
     if (pending) next = Math.min(next, pending.due);
     const pendingThumb = thumbs ? this.pendingThumbnail() : null;
-    if (pendingThumb)
-      next = Math.min(
-        next,
-        indexDue && pendingThumb.attempts === 0 ? this.now() : pendingThumb.due,
-      );
+    if (pendingThumb) next = Math.min(next, pendingThumb.due);
+    // A close or touch can have armed an earlier deadline during any await.
+    next = Math.min(next, this.viewers.due);
     // A mutation may still be awaiting its alarm write before committing dirty rows.
     if (
       this.wordArtifactId() &&
@@ -2513,6 +2616,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       await this.inlineEditRoom().handleMessage(ws, message);
       return;
     }
+    if (this.ctx.getTags(ws).includes(VIEWER_TAG)) await this.viewers.leave(ws);
     try {
       ws.close(1008, "subscribe-only");
     } catch {
@@ -2526,6 +2630,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       await this.inlineEditRoom().handleClose(ws, code);
       return;
     }
+    if (this.ctx.getTags(ws).includes(VIEWER_TAG)) await this.viewers.leave(ws);
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, "closed");
     } catch {
@@ -2537,7 +2642,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     if (this.ctx.getTags(ws).includes(INLINE_EDIT_TAG)) {
       if (!ws.deserializeAttachment()) return;
       await this.inlineEditRoom().handleClose(ws, 1006);
-    }
+    } else if (this.ctx.getTags(ws).includes(VIEWER_TAG))
+      await this.viewers.leave(ws);
   }
 
   /**
@@ -2558,6 +2664,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
        on conflict (id) do update set at = max(at, excluded.at)`,
       this.now(),
     );
+    this.viewers.clear();
     const frame = gone === "deleted" ? GONE_DELETED : GONE_CHANGED;
     for (const ws of this.ctx.getWebSockets(EVENTS_TAG)) {
       try {
@@ -2589,7 +2696,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * get a `gone` frame first. Returns the number closed. Other actors'
    * sockets stay open.
    */
-  closeActor(actor: string, reason: string): number {
+  async closeActor(actor: string, reason: string): Promise<number> {
     const a = actorOf(actor);
     const why = String(reason).slice(0, 120);
     // "ea:" too: events sockets accepted before "a:" was added to them.
@@ -2597,6 +2704,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
       ...this.ctx.getWebSockets(`a:${a}`),
       ...this.ctx.getWebSockets(`ea:${a}`),
     ]);
+    // Invalidate pending registration before closing sockets. Await the
+    // cleanup below so UserPresence retries a failed agent-only removal too.
+    const cleanup = this.viewers.revoke(a, socks);
     for (const ws of socks) {
       try {
         if (this.ctx.getTags(ws).includes(EVENTS_TAG)) ws.send(GONE_CHANGED);
@@ -2611,6 +2721,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     ) {
       this.inlineEditRoom().onSocketsClosed(socks);
     }
+    await cleanup;
     return socks.size;
   }
 
@@ -2623,6 +2734,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * number closed.
    */
   closeAllSockets(reason: string): number {
+    this.viewers.clear();
     const why = String(reason).slice(0, 120);
     const all = this.ctx.getWebSockets();
     for (const ws of all) {
@@ -2794,6 +2906,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           !this.pendingIndex() &&
           !this.pendingHeldRetry() &&
           !(serverThumbnails(this.env) && this.pendingThumbnail()) &&
+          !Number.isFinite(this.viewers.due) &&
           this.ctx.getWebSockets().length === 0
         )
           await this.ctx.storage.deleteAlarm();
@@ -4584,6 +4697,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
 
   /** Wipes all data (called by purge). The schema is recreated lazily on next use. */
   async destroy(): Promise<void> {
+    this.viewers.clear();
     for (const ws of this.ctx.getWebSockets()) {
       try {
         ws.close(1001, "artifact deleted");
@@ -4618,6 +4732,7 @@ type RpcMethods =
   | "closeSockets"
   | "closeActor"
   | "closeAllSockets"
+  | "touchViewerAgent"
   | "scheduleIndex"
   | "pendingIndex"
   | "storageDelete"

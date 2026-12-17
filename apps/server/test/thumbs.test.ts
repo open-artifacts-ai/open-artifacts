@@ -1377,6 +1377,11 @@ describe("decodeBase64", () => {
 });
 
 describe("thumbnail job on the artifact DO", () => {
+  const advanceToJob = (i: ArtifactRuntime) => {
+    const due = i.pendingThumbnail()?.due ?? i.pendingIndex()?.due;
+    if (due === undefined) throw new Error("Missing scheduled job");
+    i.now = () => due;
+  };
   it("publish and restore queue one debounced job (latest version) only with BROWSER", async () => {
     const id = await pub();
     expect(await inDo(id, (i) => i.pendingThumbnail())).toBeNull();
@@ -1416,7 +1421,14 @@ describe("thumbnail job on the artifact DO", () => {
     expect(await inDo(id, (i) => i.pendingThumbnail(), gated)).toBeNull();
     expect(await inDo(id, (i) => i.thumbnailJob(), gated)).toBeNull();
     // The index job is still queued; running the alarm calls no browser.
-    await inDo(id, (i) => i.alarm(), gated);
+    await inDo(
+      id,
+      (i) => {
+        advanceToJob(i);
+        return i.alarm();
+      },
+      gated,
+    );
     expect(f.launched).toBe(0);
   });
 
@@ -1427,6 +1439,7 @@ describe("thumbnail job on the artifact DO", () => {
       id,
       async (i) => {
         await i.scheduleIndex(id, 1, true);
+        advanceToJob(i);
         i.indexer = async () => {};
         await i.alarm(); // indexes only
         // Drive the alarm by hand: a real one firing now would run the capture.
@@ -1483,6 +1496,7 @@ describe("thumbnail job on the artifact DO", () => {
       id,
       async (i) => {
         await i.scheduleIndex(id, 1, true);
+        advanceToJob(i);
         i.indexer = async () => {
           order.push("index");
         };
@@ -1490,15 +1504,14 @@ describe("thumbnail job on the artifact DO", () => {
           order.push("thumb");
           return "stored";
         };
-        const t = Date.now();
+        const t = i.now();
         await i.alarm();
         expect(order).toEqual(["index"]);
         const at = await (
           i as unknown as { ctx: DurableObjectState }
         ).ctx.storage.getAlarm();
         expect(at).not.toBeNull();
-        expect(at ?? 0).toBeLessThanOrEqual(Date.now());
-        expect(at ?? 0).toBeGreaterThanOrEqual(t - 1);
+        expect(at).toBe(t);
         await i.alarm();
         expect(order).toEqual(["index", "thumb"]);
         expect(i.thumbnailJob()).toMatchObject({ state: "done", attempts: 1 });
@@ -1514,6 +1527,7 @@ describe("thumbnail job on the artifact DO", () => {
       id,
       async (i) => {
         await i.scheduleIndex(id, 1, true);
+        advanceToJob(i);
         i.indexer = async () => {};
         await i.alarm(); // indexes only
         // Drive the alarm by hand from here on (no real alarm interleaving).
@@ -1533,10 +1547,10 @@ describe("thumbnail job on the artifact DO", () => {
         const armed = await storage.getAlarm();
         expect(armed ?? 0).toBeGreaterThan(Date.now() + THUMB_RETRY_MS - 5_000);
         // Its retry alarm comes THUMB_RETRY_MS later.
-        i.now = () => Date.now() + THUMB_RETRY_MS;
+        advanceToJob(i);
         void i.alarm();
         await vi.waitFor(() => expect(seen).toEqual([1, 2]), WAIT);
-        i.now = () => Date.now() + 2 * THUMB_RETRY_MS;
+        advanceToJob(i);
         await i.alarm();
         expect(seen).toEqual([1, 2]);
         expect(i.thumbnailJob()).toMatchObject({
@@ -1572,6 +1586,7 @@ describe("thumbnail job on the artifact DO", () => {
       id,
       async (i) => {
         await i.scheduleIndex(id, 1, true);
+        advanceToJob(i);
         i.indexer = async () => {};
         await i.alarm();
         let calls = 0;
@@ -1594,11 +1609,12 @@ describe("thumbnail job on the artifact DO", () => {
         expect(await failed(1)).toBe(1);
 
         await i.scheduleIndex(id, 2, true);
+        advanceToJob(i);
         await i.alarm(); // indexes v2
         results.push("deferred", "deferred");
         await i.alarm();
         expect(i.pendingThumbnail()).toMatchObject({ version: 2, attempts: 1 });
-        i.now = () => Date.now() + THUMB.launchGapMs;
+        advanceToJob(i);
         await i.alarm();
         expect(calls).toBe(3);
         expect(i.thumbnailJob()).toMatchObject({
@@ -1623,6 +1639,7 @@ describe("thumbnail job on the artifact DO", () => {
       id,
       async (i) => {
         await i.scheduleIndex(id, 1, true);
+        advanceToJob(i);
         i.indexer = async () => {};
         await i.alarm();
         let calls = 0;
@@ -1630,7 +1647,7 @@ describe("thumbnail job on the artifact DO", () => {
           calls++;
           return "launch_failed";
         };
-        const t = Date.now();
+        const t = i.now();
         await i.alarm();
         const job = i.pendingThumbnail();
         expect(job).toMatchObject({ attempts: 1 });
@@ -1639,7 +1656,7 @@ describe("thumbnail job on the artifact DO", () => {
         );
         await i.alarm(); // not due yet
         expect(calls).toBe(1);
-        i.now = () => Date.now() + THUMB_LAUNCH_BACKOFF_MS + 1_000;
+        advanceToJob(i);
         await i.alarm();
         expect(calls).toBe(2);
         expect(i.thumbnailJob()).toMatchObject({

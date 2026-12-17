@@ -38,6 +38,8 @@ const KEY_OWNERS = {
   "oa:analytics-member": "session",
   // #3904: one unpredictable successor per presented OAuth refresh token.
   "oa:oauth-refresh": "session",
+  "oa:viewer-presence": "session",
+  "oa:mcp-session": "session",
   // From CONTENT_SIGNING_KEY instead (contentKey below), so a content token
   // and an upload signature can never verify as each other.
   "oa:content-url": "content",

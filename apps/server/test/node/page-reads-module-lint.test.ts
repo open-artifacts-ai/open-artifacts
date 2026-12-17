@@ -318,6 +318,7 @@ const API = [
   "sweepSupersededInlineEditKeys",
   "toggleCommentReactionInStore",
   "touchMemoryUsage",
+  "touchViewerAgentLater",
   "transferPersonalGate",
   "trashFolder",
   "undoMergeFolder",

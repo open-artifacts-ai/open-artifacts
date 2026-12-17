@@ -79,6 +79,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "inbox.search_v2": true,
       "inbox.slide_over_tray": false,
       "artifacts.inline_edit": false,
+      "artifacts.viewer_presence": false,
       "library.header_v2": true,
       "library.dnd_context_menu": true,
       "memory.enabled": false,
