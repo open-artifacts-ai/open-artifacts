@@ -1,0 +1,337 @@
+import {
+  type ArtifactPin,
+  ArtifactPinSchema,
+  type ArtifactSummary,
+  ArtifactSummarySchema,
+  MAX_PINS_PER_FOLDER,
+  type Me,
+  type Page,
+  PageSchema,
+  PINNED_ROOT,
+  R,
+} from "@oa/shared";
+import {
+  type InfiniteData,
+  onlineManager,
+  useInfiniteQuery,
+  useMutationState,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useCallback, useEffect } from "react";
+import { toast } from "../layout/toast";
+import { uniqueItems } from "../library/useInfinite";
+import { ApiClientError, api } from "./client";
+import { fk } from "./folders";
+import { mapMatching, mapPages, useOptimisticMutation } from "./optimistic";
+import { qk } from "./queries";
+import { useFlag } from "./useFlag";
+
+type List = Page<ArtifactSummary>;
+const pageSchema = PageSchema(ArtifactSummarySchema);
+// Moves, archive, trash and access changes already invalidate ["artifacts"].
+// Keep the personal lists separate from ordinary list filters and from each other.
+const pinKey = (userId?: string, folderId?: string) =>
+  ["artifacts", "pins", userId, folderId ?? null] as const;
+
+export function usePinnedPages(userId?: string, folderId?: string) {
+  const enabled = useFlag("library.pins") && !!userId;
+  const query = useInfiniteQuery({
+    queryKey: pinKey(userId, folderId),
+    enabled,
+    retry: false,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => {
+      // The pinned endpoint is exclusive of scope, sort and all other filters.
+      const params = new URLSearchParams({ pinned: "true" });
+      if (folderId) params.set("folderId", folderId);
+      if (pageParam) params.set("cursor", pageParam);
+      return api.get(`${R.artifacts}?${params}`, pageSchema, signal);
+    },
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+  const items =
+    enabled && query.data ? uniqueItems(query.data.pages) : undefined;
+  const { isFetchNextPageError, fetchNextPage, refetch } = query;
+  const retry = useCallback(() => {
+    void (isFetchNextPageError ? fetchNextPage() : refetch());
+  }, [isFetchNextPageError, fetchNextPage, refetch]);
+  return {
+    items,
+    count: query.hasNextPage ? undefined : items?.length,
+    atLimit: (items?.length ?? 0) >= MAX_PINS_PER_FOLDER,
+    loading: enabled && query.isPending && !query.isPaused,
+    error: enabled && (query.isError || query.isPaused),
+    offline: enabled && query.isPaused,
+    retry,
+    more: enabled && query.hasNextPage,
+    loadingMore: query.isFetchingNextPage,
+    loadMore: () => void query.fetchNextPage(),
+  };
+}
+
+export type PinLocation = {
+  /** Absent when a cross-folder result doesn't disclose the containing folder. */
+  id?: string;
+  name: string;
+  count?: number;
+  /** A partial page can prove the cap has been reached without an exact total. */
+  atLimit: boolean;
+};
+
+type Change = {
+  artifact: ArtifactSummary;
+  location: PinLocation;
+  pin: ArtifactPin;
+  recheck?: boolean;
+};
+
+function changeList(
+  data: InfiniteData<List>,
+  artifact: ArtifactSummary,
+  pin: ArtifactPin,
+  confirmed: boolean,
+) {
+  // Retain every cursor, including when removing the final row of a page.
+  const pages = data.pages.map((page, index) => {
+    const items = page.items.filter((row) => row.id !== pin.id);
+    if (pin.pinned && index === 0) {
+      items.unshift({ ...artifact, ...pin });
+      // The local clock may lag the server. Optimistic pins always go first.
+      if (confirmed) {
+        // Match the server cursor's descending timestamp and binary ID order.
+        items.sort((a, b) => {
+          if (a.pinnedAt !== b.pinnedAt)
+            return (b.pinnedAt ?? "").localeCompare(a.pinnedAt ?? "");
+          return a.id === b.id ? 0 : a.id > b.id ? -1 : 1;
+        });
+      }
+    }
+    return items.length === page.items.length &&
+      items.every((row, i) => row === page.items[i])
+      ? page
+      : { ...page, items };
+  });
+  return { ...data, pages };
+}
+
+const offline = () => !onlineManager.isOnline() || !navigator.onLine;
+export const OFFLINE_PINS = "You’re offline. Reconnect to retry.";
+
+export function usePinActions(userId?: string) {
+  const client = useQueryClient();
+  const scope = `library.pins:${userId}`;
+  const pending = useMutationState({
+    filters: { mutationKey: [scope], status: "pending" },
+    select: (m) => (m.state.variables as Change).pin.id,
+  });
+
+  // An old Undo or Retry toast must not act on a different person's session.
+  function run(change: Change) {
+    const session = client.getQueryState<Me>(qk.me);
+    const me = session?.data;
+    if (
+      !userId ||
+      me?.user.id !== userId ||
+      !me.flags["library.pins"] ||
+      (session?.error instanceof ApiClientError && session.error.status === 401)
+    )
+      return;
+    if (
+      client.isMutating({
+        mutationKey: [scope],
+        predicate: (m) =>
+          (m.state.variables as Change).pin.id === change.pin.id,
+      })
+    )
+      return;
+    if (offline()) {
+      failure(change);
+      return;
+    }
+    mutate(change);
+  }
+
+  function failure(change: Change) {
+    toast({
+      title: change.pin.pinned ? "Couldn’t pin" : "Couldn’t unpin",
+      description: offline() ? OFFLINE_PINS : undefined,
+      tone: "danger",
+      action: {
+        label: "Retry",
+        onClick: () => run({ ...change, recheck: true }),
+      },
+    });
+  }
+
+  const { mutate } = useOptimisticMutation<Change, ArtifactPin>({
+    scope,
+    mutationFn: async ({ pin, recheck }) => {
+      // A lost response doesn't mean the write failed. Re-read before retry.
+      if (recheck) {
+        const current = await api.get(
+          R.artifact(pin.id),
+          ArtifactSummarySchema,
+        );
+        if (current.pinned === pin.pinned) {
+          return {
+            id: pin.id,
+            pinned: pin.pinned,
+            pinnedAt: current.pinnedAt ?? null,
+          };
+        }
+      }
+      return api.send(
+        pin.pinned ? "POST" : "DELETE",
+        R.artifactPin(pin.id),
+        undefined,
+        ArtifactPinSchema,
+      );
+    },
+    edit(edit, { artifact, location, pin }) {
+      const match = (row: ArtifactSummary) => row.id === artifact.id;
+      const apply = (row: ArtifactSummary, result = pin) => ({
+        ...row,
+        ...result,
+      });
+      edit<ArtifactSummary>(qk.artifact(artifact.id), apply);
+      // Ordinary lists have a parsed query object in slot two. Pinned lists
+      // need membership edits, not just a changed glyph.
+      for (const key of [["artifacts", {}], fk.childrenAll, ["search"]]) {
+        edit<List | { pages: List[] }>(
+          key,
+          (data, result) =>
+            mapPages<List>(data, (page) => {
+              const items = mapMatching(page.items, match, (row) =>
+                apply(row, result),
+              );
+              return items === page.items ? page : { ...page, items };
+            }),
+          true,
+        );
+      }
+      for (const folderId of location.id
+        ? [undefined, location.id]
+        : [undefined]) {
+        edit<InfiniteData<List>>(pinKey(userId, folderId), (data, result) =>
+          changeList(data, artifact, result ?? pin, !!result),
+        );
+      }
+    },
+    onSuccess(result, { artifact, location }) {
+      // Some cross-folder lists don't disclose locations. Don't guess root
+      // membership. Reads still starting when we wrote had no snapshot to edit.
+      const key = ["artifacts", "pins", userId];
+      void client.invalidateQueries({
+        queryKey: key,
+        predicate: (q) => {
+          const scope = q.queryKey[3];
+          if (!location.id) return true;
+          if (scope && scope !== location.id) return false;
+          if (
+            !scope &&
+            result.pinned &&
+            location.id !== PINNED_ROOT &&
+            !artifact.folder
+          )
+            return true;
+          const data = q.state.data as InfiniteData<List> | undefined;
+          return (
+            data?.pages.some((p) => p.items.some((a) => a.id === result.id)) !==
+            result.pinned
+          );
+        },
+      });
+      toast({
+        title: result.pinned
+          ? `Pinned to top of ${location.name}.`
+          : `Unpinned “${artifact.title}”.`,
+        action: {
+          label: "Undo",
+          onClick: () => toggle(artifact, location, !result.pinned),
+        },
+      });
+    },
+    onError(error, change) {
+      if (
+        error instanceof ApiClientError &&
+        error.code === "pin_limit_reached"
+      ) {
+        const name = change.location.name;
+        toast({
+          title: `Folder pin limit reached (${MAX_PINS_PER_FOLDER}/${MAX_PINS_PER_FOLDER}).`,
+          description: `Unpin an item in “${name}” to pin another.`,
+          tone: "neutral",
+        });
+        void client.invalidateQueries({
+          queryKey: ["artifacts", "pins", userId],
+        });
+      } else {
+        failure(change);
+      }
+    },
+  });
+
+  function toggle(
+    artifact: ArtifactSummary,
+    location: PinLocation,
+    pinned: boolean,
+  ) {
+    run({
+      artifact,
+      location,
+      pin: {
+        id: artifact.id,
+        pinned,
+        pinnedAt: pinned ? new Date().toISOString() : null,
+      },
+    });
+  }
+
+  return (artifact: ArtifactSummary, location: PinLocation) => ({
+    pinned: !!artifact.pinned,
+    pending: pending.includes(artifact.id),
+    limited: !artifact.pinned && location.atLimit,
+    location,
+    toggle: () => toggle(artifact, location, !artifact.pinned),
+  });
+}
+
+export type PinAction = ReturnType<ReturnType<typeof usePinActions>>;
+
+export function useViewerPin(artifact: ArtifactSummary, userId?: string) {
+  const enabled =
+    useFlag("library.pins") &&
+    !!userId &&
+    !artifact.archived &&
+    !artifact.deletedAt;
+  const folder = artifact.folder;
+  const pins = usePinnedPages(
+    enabled ? userId : undefined,
+    folder?.id ?? PINNED_ROOT,
+  );
+  const { error, offline, retry } = pins;
+  useEffect(() => {
+    if (error)
+      toast({
+        title: "Couldn’t load pins",
+        description: offline ? OFFLINE_PINS : undefined,
+        tone: "danger",
+        action: { label: "Retry", onClick: retry },
+      });
+  }, [error, offline, retry]);
+  const action = usePinActions(userId);
+  // A page-only grant does not reveal the folder. Never apply the root cap
+  // to a shared page unless we know it is an unfiled pin.
+  const root =
+    !folder &&
+    (artifact.access === "owner" ||
+      pins.items?.some((row) => row.id === artifact.id));
+  return enabled
+    ? action(artifact, {
+        id: folder?.id ?? (root ? PINNED_ROOT : undefined),
+        name: folder?.name ?? (root ? "Library" : "Folder"),
+        count: folder || root ? pins.count : undefined,
+        atLimit: !!(folder || root) && pins.atLimit,
+      })
+    : undefined;
+}

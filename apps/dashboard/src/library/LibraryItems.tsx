@@ -1,4 +1,8 @@
-import { type ArtifactSummary, viewerPath } from "@oa/shared";
+import {
+  type ArtifactSummary,
+  MAX_PINS_PER_FOLDER,
+  viewerPath,
+} from "@oa/shared";
 import {
   Button,
   DropdownMenu,
@@ -50,10 +54,11 @@ import {
 import { LibraryDeleteDialog } from "./LibraryDeleteDialog";
 import "./libraryHeaderV2.css";
 import { useCanCreate } from "./NewDoc";
+import { PinButton, PinHeading, PinMenuItem, pinMenuAction } from "./Pins";
 import { relativeTime } from "./time";
 import { GRID, GRID_MOBILE_SINGLE, LIST } from "./ui";
-
 import { useArchive } from "./useArchive";
+import type { LibraryPins } from "./useLibraryPins";
 
 /**
  * Exact POST /api/v1/artifacts/:id/folder authority (apps/server/src/page-reads/folder-move.ts):
@@ -92,6 +97,9 @@ function InteractiveArtifactItem({
   artifact,
   showSpace,
   controls,
+  pinFolder,
+  pinRank,
+  controlsSlot,
   meId,
   selecting,
   selected,
@@ -110,6 +118,9 @@ function InteractiveArtifactItem({
   artifact: ArtifactSummary;
   showSpace: boolean;
   controls: ReactNode;
+  pinFolder?: string;
+  pinRank?: number;
+  controlsSlot: "pins" | "icon";
   meId?: string;
   selecting?: boolean;
   selected?: boolean;
@@ -132,6 +143,7 @@ function InteractiveArtifactItem({
     artifact,
     showSpace,
     controls,
+    pinFolder,
     meId,
     selecting,
     selected,
@@ -146,14 +158,20 @@ function InteractiveArtifactItem({
     ...longPress,
   };
   return view === "grid" ? (
-    <ArtifactCard {...props} showSelectedCue={showSelectedCue} />
+    <ArtifactCard
+      {...props}
+      pinRank={pinRank}
+      showSelectedCue={showSelectedCue}
+    />
   ) : (
-    <ArtifactRow showSync {...props} />
+    <ArtifactRow showSync {...props} controlsSlot={controlsSlot} />
   );
 }
 
 export function LibraryItems({
   items,
+  pins,
+  hasMore,
   meId,
   view,
   showSpace,
@@ -167,6 +185,8 @@ export function LibraryItems({
   heading,
 }: {
   items: ArtifactSummary[];
+  pins?: LibraryPins["list"];
+  hasMore?: boolean;
   meId?: string;
   view: "grid" | "list";
   showSpace: boolean;
@@ -355,6 +375,7 @@ export function LibraryItems({
         }),
       onDelete: () => setTargets([a]),
     });
+    const pin = !selected && pins?.action(a);
     const visLabel =
       a.visibility === "public"
         ? "Public"
@@ -367,7 +388,7 @@ export function LibraryItems({
       metaLabel: built.readOnly ? "Read-only" : "Artifact",
       subtitle: `${visLabel} · Updated ${relativeTime(a.updatedAt)}`,
       headerIcon: artifactSheetIcon(a.format),
-      groups: built.groups,
+      groups: pin ? [[pinMenuAction(pin)], ...built.groups] : built.groups,
       anchor: anchorPt,
       mode,
       returnFocusTo: openerEl,
@@ -394,14 +415,21 @@ export function LibraryItems({
     anchor.current = id;
     setSelection(next);
   }
-  const itemsList = (
+  const controlsSlot = pins && !selected ? "pins" : "icon";
+  const renderItems = (
+    group: ArtifactSummary[],
+    header = true,
+    compact = false,
+  ) => (
     <div
       className={
-        (view === "grid"
-          ? mobileSingleColumn
-            ? GRID_MOBILE_SINGLE
-            : GRID
-          : LIST) +
+        (compact
+          ? "pin-cap-grid"
+          : view === "grid"
+            ? mobileSingleColumn
+              ? GRID_MOBILE_SINGLE
+              : GRID
+            : LIST) +
         (selected
           ? controlled
             ? " libv2-folder-sel-pad"
@@ -409,10 +437,10 @@ export function LibraryItems({
           : "")
       }
     >
-      {view === "list" && (
-        <LibraryListHeader showSpace={showSpace} controlsSlot="icon" />
+      {header && view === "list" && (
+        <LibraryListHeader showSpace={showSpace} controlsSlot={controlsSlot} />
       )}
-      {items.map((a) => {
+      {group.map((a, index) => {
         const can = artifactPermissions(a, hosted);
         const canMoveFolder =
           foldersEnabled &&
@@ -420,7 +448,10 @@ export function LibraryItems({
         const isSelected = Boolean(
           selected && can.delete && selected.has(a.id),
         );
-        const controls = selected ? (
+        const pin = !selected && pins?.action(a);
+        const pinFolder = pins?.globalView ? pins.location(a).name : undefined;
+        const pinRank = compact ? index + 1 : undefined;
+        const menu = selected ? (
           <input
             key={a.id}
             type="checkbox"
@@ -473,7 +504,11 @@ export function LibraryItems({
             •••
           </Button>
         ) : (
-          (can.share || can.setVisibility || can.delete || canMoveFolder) && (
+          (pin ||
+            can.share ||
+            can.setVisibility ||
+            can.delete ||
+            canMoveFolder) && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -486,6 +521,7 @@ export function LibraryItems({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                {pin && <PinMenuItem pin={pin} />}
                 {(can.share || can.setVisibility) && (
                   <DropdownMenuItem
                     onSelect={() =>
@@ -533,6 +569,14 @@ export function LibraryItems({
             </DropdownMenu>
           )
         );
+        const controls = pin ? (
+          <div key={a.id} className="pin-controls">
+            <PinButton pin={pin} />
+            {!compact && menu}
+          </div>
+        ) : (
+          menu
+        );
         if (dndMenuEnabled) {
           const canDrag = dnd.enabled && canMoveFolder && !isPhoneViewport();
           const isCtxOpen = ctx.openTargetId === `artifact:${a.id}`;
@@ -544,6 +588,9 @@ export function LibraryItems({
               artifact={a}
               showSpace={showSpace}
               controls={controls}
+              controlsSlot={controlsSlot}
+              pinFolder={pinFolder}
+              pinRank={pinRank}
               meId={meId}
               selecting={controlled ? Boolean(selected) : undefined}
               selected={controlled ? isSelected : undefined}
@@ -650,6 +697,7 @@ export function LibraryItems({
           artifact: a,
           showSpace,
           controls,
+          pinFolder,
           meId,
           ...(controlled
             ? {
@@ -665,16 +713,50 @@ export function LibraryItems({
           <ArtifactCard
             key={a.id}
             {...props}
+            pinRank={pinRank}
             showSelectedCue={
               controlled ? selectionVariant === "library" : undefined
             }
           />
         ) : (
-          <ArtifactRow showSync key={a.id} {...props} />
+          <ArtifactRow
+            showSync
+            key={a.id}
+            {...props}
+            controlsSlot={controlsSlot}
+          />
         );
       })}
     </div>
   );
+
+  // Both sections use the same selection range, drag state and bulk actions.
+  const n = pins?.pinnedCount ?? 0;
+  const full = !pins?.globalView && n >= MAX_PINS_PER_FOLDER;
+  const itemsList =
+    pins && n ? (
+      <div className="min-w-0">
+        <PinHeading count={pins.count} global={pins.globalView} full={full} />
+        {renderItems(
+          items.slice(0, n),
+          true,
+          full && view === "grid" && !selected,
+        )}
+        {items.length > n && (
+          <>
+            <div className="pin-divider" />
+            <PinHeading
+              regular
+              count={hasMore ? undefined : items.length - n}
+              full={full}
+            />
+            {renderItems(items.slice(n), false)}
+          </>
+        )}
+      </div>
+    ) : (
+      renderItems(items)
+    );
 
   return (
     <>
@@ -837,7 +919,7 @@ export function LibraryItems({
           </Button>
         ) : null)}
       {items.length > 0 &&
-        (heading ? (
+        (heading && !n ? (
           <div className="flex flex-col gap-[var(--oa-space-2)]">
             {heading}
             {itemsList}

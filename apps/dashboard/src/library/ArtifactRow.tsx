@@ -17,10 +17,13 @@ import { relativeTime } from "./time";
 import { META, STRETCH, TITLE_LINK } from "./ui";
 import { WhoCanSeeBadge } from "./whoCanSee";
 
-export type ControlsSlot = "icon" | "button" | "none";
+export type ControlsSlot = "icon" | "button" | "none" | "pins";
 
 function desktopGrid(showSpace: boolean, controlsSlot: ControlsSlot): string {
   if (showSpace) {
+    if (controlsSlot === "pins") {
+      return "min-[601px]:grid min-[601px]:grid-cols-[minmax(0,1fr)_minmax(112px,220px)_minmax(84px,124px)_minmax(72px,104px)_60px] min-[601px]:items-center";
+    }
     if (controlsSlot === "button") {
       return "min-[601px]:grid min-[601px]:grid-cols-[minmax(0,1fr)_minmax(160px,260px)_minmax(84px,124px)_minmax(72px,104px)_92px] min-[601px]:items-center";
     }
@@ -28,6 +31,9 @@ function desktopGrid(showSpace: boolean, controlsSlot: ControlsSlot): string {
       return "min-[601px]:grid min-[601px]:grid-cols-[minmax(0,1fr)_minmax(160px,260px)_minmax(84px,124px)_minmax(72px,104px)_32px] min-[601px]:items-center";
     }
     return "min-[601px]:grid min-[601px]:grid-cols-[minmax(0,1fr)_minmax(160px,260px)_minmax(84px,124px)_minmax(72px,104px)] min-[601px]:items-center";
+  }
+  if (controlsSlot === "pins") {
+    return "min-[601px]:grid min-[601px]:grid-cols-[minmax(0,1fr)_minmax(112px,220px)_minmax(72px,104px)_60px] min-[601px]:items-center";
   }
   if (controlsSlot === "button") {
     return "min-[601px]:grid min-[601px]:grid-cols-[minmax(0,1fr)_minmax(160px,260px)_minmax(72px,104px)_92px] min-[601px]:items-center";
@@ -68,6 +74,7 @@ export function ArtifactRow({
   controlsSlot = "icon",
   snippet,
   showSpace = false,
+  pinFolder,
   meId,
   selecting = false,
   showSync = false,
@@ -92,6 +99,7 @@ export function ArtifactRow({
   snippet?: string;
   /** The cross-space Library: show which space each artifact is in. */
   showSpace?: boolean;
+  pinFolder?: string;
   meId?: string;
   /** When true, clicking the row/title toggles selection instead of navigating. */
   selecting?: boolean;
@@ -223,6 +231,11 @@ export function ArtifactRow({
       <div className="min-[601px]:contents max-[600px]:order-4 max-[600px]:flex max-[600px]:basis-full max-[600px]:flex-wrap max-[600px]:items-center max-[600px]:gap-[var(--oa-space-2)] max-[600px]:pl-[calc(16px+var(--oa-space-3))]">
         {showSpace && (
           <div className="min-w-0">
+            {pinFolder && (
+              <span className="pin-folder" title={pinFolder}>
+                {pinFolder}
+              </span>
+            )}
             <SpaceMarker space={a.space} />
           </div>
         )}

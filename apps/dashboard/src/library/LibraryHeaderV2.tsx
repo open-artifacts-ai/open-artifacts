@@ -35,6 +35,8 @@ import {
   NEEDS_MY_ANSWER,
   NeedsMyAnswerSection,
 } from "./NeedsMyAnswer";
+import { PinFilters } from "./Pins";
+import type { LibraryPins } from "./useLibraryPins";
 import type { Scope } from "./useLibraryQuery";
 import { ViewToggle } from "./ViewToggle";
 import "./libraryHeaderV2.css";
@@ -274,6 +276,7 @@ export type LibraryToolbarV2Props = {
   asks: AsksParam | undefined;
   /** Shown pages waiting on the caller ("3", "3+"), on the popover toggle. */
   needsCount?: string;
+  pins?: LibraryPins["toolbar"];
   sort: LibrarySort;
   view: "grid" | "list";
   agentCatalog: readonly UnifiedAgentEntry[];
@@ -648,6 +651,18 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
             {p.selecting ? "Done" : "Select"}
           </button>
         )}
+        {p.pins && (
+          <PinFilters
+            pins={p.pins}
+            asks={!!p.asks}
+            needsCount={p.needsCount}
+            onAsks={
+              p.authedMember
+                ? () => p.onAsks(p.asks ? undefined : "for_me")
+                : undefined
+            }
+          />
+        )}
         {isPhone ? (
           <Sheet open={filterOpen} onOpenChange={setFilterOpen}>
             <SheetTrigger asChild>{filterTrigger}</SheetTrigger>
@@ -656,6 +671,7 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
               showCloseButton={false}
               className="libv2-sheet-host border-0 bg-transparent p-0 shadow-none"
               data-library-filter-popover=""
+              data-pin-filter-sheet={p.pins ? "" : undefined}
             >
               <div className="libv2-sheet">{filterPanelBody(true)}</div>
             </SheetContent>
