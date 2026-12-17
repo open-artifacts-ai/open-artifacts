@@ -1,13 +1,10 @@
-import {
-  type AccessChangePreview,
-  AccessChangePreviewSchema,
-  type ArtifactSummary,
-  ArtifactSummarySchema,
-  type Folder,
-  type FolderChildren,
-  type Format,
-  type Page,
-  R,
+import type {
+  AccessChangePreview,
+  ArtifactSummary,
+  Folder,
+  FolderChildren,
+  Format,
+  Page,
 } from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
 import { Button } from "@oa/ui/shadcn";
@@ -28,11 +25,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { z } from "zod";
-import { ApiClientError, api } from "../api/client";
+import { ApiClientError } from "../api/client";
 import {
   fk,
   isAccessChangePreview,
+  moveArtifactFolderRequest,
   useRestoreFolder,
   useTrashFolder,
 } from "../api/folders";
@@ -55,11 +52,6 @@ import { FolderMergeDialog } from "./FolderMergeDialog";
 import { FolderMoveDialog } from "./FolderMoveDialog";
 import { FolderNameDialog } from "./FolderNameDialog";
 import { FolderShareDialog } from "./FolderShareDialog";
-
-const MoveArtifactFolderResponseSchema = z.union([
-  AccessChangePreviewSchema,
-  ArtifactSummarySchema,
-]);
 
 export type DraggedArtifact = {
   id: string;
@@ -716,12 +708,10 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
 
       const settled = await Promise.allSettled(
         entries.map(async (entry) => {
-          const res = await api.send(
-            "POST",
-            R.moveArtifactFolder(entry.item.id),
-            { folderId: entry.toFolderId, confirmToken: entry.confirmToken },
-            MoveArtifactFolderResponseSchema,
-          );
+          const res = await moveArtifactFolderRequest(entry.item.id, {
+            folderId: entry.toFolderId,
+            confirmToken: entry.confirmToken,
+          });
           if (isAccessChangePreview(res)) {
             throw new ApiClientError(
               "preview_stale",
@@ -843,12 +833,9 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
 
       const settled = await Promise.allSettled(
         movedEntries.map(async (entry) => {
-          const res = await api.send(
-            "POST",
-            R.moveArtifactFolder(entry.item.id),
-            { folderId: entry.fromFolderId },
-            MoveArtifactFolderResponseSchema,
-          );
+          const res = await moveArtifactFolderRequest(entry.item.id, {
+            folderId: entry.fromFolderId,
+          });
           return { entry, res };
         }),
       );
@@ -1046,12 +1033,9 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
         const alreadyMovedIds: string[] = [];
 
         for (const item of movable) {
-          const res = await api.send(
-            "POST",
-            R.moveArtifactFolder(item.id),
-            { folderId: target.folderId },
-            MoveArtifactFolderResponseSchema,
-          );
+          const res = await moveArtifactFolderRequest(item.id, {
+            folderId: target.folderId,
+          });
           if (isAccessChangePreview(res)) {
             previewEntries.push({
               item,
@@ -1250,12 +1234,9 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
     try {
       const refreshed: PendingAccessEntry[] = [];
       for (const entry of pendingAccess.entries) {
-        const res = await api.send(
-          "POST",
-          R.moveArtifactFolder(entry.item.id),
-          { folderId: entry.toFolderId },
-          MoveArtifactFolderResponseSchema,
-        );
+        const res = await moveArtifactFolderRequest(entry.item.id, {
+          folderId: entry.toFolderId,
+        });
         if (isAccessChangePreview(res)) {
           refreshed.push({ ...entry, preview: res });
         }
