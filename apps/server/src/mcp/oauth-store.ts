@@ -226,37 +226,33 @@ export function oauthEnv(
                   effectId: record.effectId,
                 }
               : undefined;
-          let invalidation: Awaited<ReturnType<typeof invalidatePinnedGrant>> =
-            undefined;
           try {
-            try {
-              await drop(key, proof);
-            } catch (error) {
-              // A returned fixed-key exclusion proves no D1 tombstone OR KV
-              // delete started. Unknown writes never enter this branch.
-              if (
-                !(error instanceof RefreshDeleteNotStarted) ||
-                error.key !== key ||
-                evidence !== undefined
-              )
-                throw error;
-              invalidation = await invalidatePinnedGrant(env, key);
-              await drop(key);
-            }
+            await drop(key, proof);
           } catch (error) {
-            if (invalidation) {
+            // A returned fixed-key exclusion proves no D1 tombstone OR KV
+            // delete started. Unknown writes never enter this branch.
+            if (
+              !(error instanceof RefreshDeleteNotStarted) ||
+              error.key !== key ||
+              evidence !== undefined
+            )
+              throw error;
+            const invalidation = await invalidatePinnedGrant(env, key);
+            try {
+              await drop(key);
+            } catch (deleteError) {
               try {
-                await invalidation.failed();
+                await invalidation?.failed();
               } catch (ownershipError) {
                 throw new AggregateError(
-                  [error, ownershipError],
+                  [deleteError, ownershipError],
                   "oauth_delete_and_invalidation_failed",
                 );
               }
+              throw deleteError;
             }
-            throw error;
+            await invalidation?.completed();
           }
-          await invalidation?.completed();
         })().then(
           () => noteOutcome(evidence, key, "delete", true),
           (error) => {
@@ -1524,7 +1520,13 @@ export class D1KvStore extends StoreBase {
       key,
       (r.meta.changes ?? 1) === 0
         ? tombstoneOf(key, nowS())
-        : { key, value, expires_at, metadata },
+        : {
+            key,
+            value,
+            expires_at,
+            metadata,
+            refreshPinned: refreshReadableKey(key) ? 1 : 0,
+          },
     );
   }
 

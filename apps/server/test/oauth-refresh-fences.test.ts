@@ -2,9 +2,15 @@ import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import {
+  parseRefreshPin,
   refreshGrantKeySQL,
   refreshPinKeySQL,
 } from "../src/mcp/oauth-refresh-fences.js";
+import { recoverSettledOAuthWriter } from "../src/mcp/oauth-receipts.js";
+import {
+  maintenanceBudget,
+  withMaintenanceBudget,
+} from "../src/services/maintenance-budget.js";
 import { D1KvStore, sweepOAuthStore } from "../src/mcp/oauth-store.js";
 
 const hex = (s: string) =>
@@ -98,6 +104,97 @@ describe("refresh physical fences (ordinary D1 store contracts)", () => {
         .bind(f.grant)
         .first("value"),
     ).toBe("existing");
+  });
+  it("a pin installed after a cached absence still prevents the original delete from starting", async () => {
+    const f = fixture(),
+      store = new D1KvStore(env.DB);
+    await store.put(f.grant, "existing");
+    expect(await store.get(f.grant)).toBe("existing");
+    await pin(f);
+    await expect(store.delete(f.grant)).rejects.toThrow(
+      "oauth_refresh_delete_not_started",
+    );
+    expect(
+      await env.DB.prepare("select value from oauth_kv where key=?")
+        .bind(f.grant)
+        .first("value"),
+    ).toBe("existing");
+  });
+  it("an outcome-shaped descriptor cannot bypass a retained pin without the exact durable actor and executing effect", async () => {
+    const f = fixture(),
+      store = new D1KvStore(env.DB),
+      owner = newId();
+    await store.put(f.grant, "existing");
+    await pin(f);
+    await expect(
+      store.delete(f.grant, {
+        family: "sdk",
+        owner,
+        effectId: `oauth:writer-effect:${owner}:0000000000000000`,
+        root: { key: `oauth:writer:${owner}`, value: "{}" },
+        effect: "{}",
+      }),
+    ).rejects.toThrow("oauth_refresh_delete_not_started");
+    expect(
+      await env.DB.prepare("select value from oauth_kv where key=?")
+        .bind(f.grant)
+        .first("value"),
+    ).toBe("existing");
+  });
+  it("only a post-drain negative fence with a closed release witness is retired by the original cold47 inventory", async (context) => {
+    const f = fixture();
+    await pin(f, true);
+    const invoke = async () => {
+      await env.DB.prepare(
+        "insert into settings(key,value) values ('oauth:receipt-maintenance:writer-recovery-cursor',?) on conflict(key) do update set value=excluded.value",
+      )
+        .bind(f.pin.slice(0, -1))
+        .run();
+      const budget = maintenanceBudget(env.DB, 47);
+      const result = await withMaintenanceBudget(budget, () =>
+        recoverSettledOAuthWriter({ ...env, OAUTH_STORE: "kv" }),
+      );
+      expect(result.admitted).toBe(true);
+      if (!result.admitted) throw new Error("ordinary cold recovery refused");
+      expect(result.value.error).toBeUndefined();
+      expect(budget.census.rejected).toBe(0);
+      expect(budget.census.statements).toBeLessThanOrEqual(47);
+      expect(budget.held).toBe(0);
+      await context.annotate(
+        JSON.stringify({
+          outcome: result.value.outcome,
+          census: budget.census,
+        }),
+        "physical-sql-census",
+      );
+      return result.value;
+    };
+    expect((await invoke()).outcome).toBe("retained-physical-fence");
+    expect(
+      await env.DB.prepare("select key from settings where key=?")
+        .bind(f.pin)
+        .first("key"),
+    ).toBe(f.pin);
+    await pin(f, true, { releaseAfter: 0 });
+    const raw = await env.DB.prepare("select value from settings where key=?")
+      .bind(f.pin)
+      .first<string>("value");
+    expect(parseRefreshPin(raw as string, f.pin).releaseAfter).toBe(0);
+    expect((await invoke()).outcome).toBe("negative-fence-retired");
+    expect(
+      await env.DB.prepare("select key from settings where key=?")
+        .bind(f.pin)
+        .first("key"),
+    ).toBeNull();
+    // A malformed extra field or a timer on an unrevoked owner never becomes
+    // positive drain evidence, even if the timestamp is in the past.
+    await pin(f, false, { releaseAfter: 0 });
+    const invalid = await env.DB.prepare(
+      "select value from settings where key=?",
+    )
+      .bind(f.pin)
+      .first<string>("value");
+    expect(() => parseRefreshPin(invalid as string, f.pin)).toThrow();
   });
   it.each(["kv", "dual", "d1"])(
     "%s sweep retains pinned expired rows and old fences without changing its query bound",
