@@ -1875,6 +1875,53 @@ describe("#2381 deciders on the card", () => {
     },
   );
 
+  it("#3742 shows the chosen handle and its initial through the pass and history", async () => {
+    const from = { ...me, name: "@samwu", handle: "samwu" };
+    const to = { ...sam, name: "@samlee", handle: "samlee" };
+    let passed = false;
+    const thread = () =>
+      askThread(
+        {},
+        passed
+          ? {
+              to: [from, to],
+              decider: to,
+              role: "weigh",
+              handoffs: [{ from, to, at: "2026-11-05T10:30:00Z" }],
+            }
+          : { to: [me], decider: me, role: "decide", canPass: true },
+      );
+    serveThreads(() => [thread()]);
+    server.use(
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({
+          items: [to, { ...priya, name: "@priya", handle: "priya" }],
+        }),
+      ),
+      http.post(
+        `*${R.commentAskDecider(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          const body = (await request.json()) as { passTo: string };
+          passed = body.passTo === to.id;
+          return HttpResponse.json(thread().comments[0]);
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: "Not mine to decide" }),
+    );
+    const row = within(c).getByRole("button", { name: "@samlee" });
+    expect(row).toHaveAttribute("title", "@samlee");
+    expect(row.querySelector(".pass-face")).toHaveTextContent("S");
+    fireEvent.click(row);
+    fireEvent.click(within(c).getByRole("button", { name: "Pass to @samlee" }));
+    await within(c).findByText(/@samwu passed this to @samlee/);
+    expect(c.querySelector(".pass-who strong")).toHaveTextContent("@samlee");
+    expect(c.querySelector(".pass-history .pass-face")).toHaveTextContent("S");
+  });
+
   it("passes to an existing editor on a full ask with an optional reason", async () => {
     const t = askThread(
       {},
@@ -3928,6 +3975,33 @@ describe("#2344 the comment body on an ask", () => {
     t.comments[0].body = body;
     return t;
   };
+  it("keeps the handle in plain context and expands it into a mention chip", async () => {
+    const t = withBody("Review with **@Pia Ortiz**. See `@Pia Ortiz`.");
+    Object.assign(t.comments[0], {
+      people: [
+        {
+          kind: "user",
+          id: "pia-id",
+          name: "Pia Ortiz",
+          handle: "pia",
+          me: false,
+        },
+      ],
+    });
+    serveThreads(() => [t]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const preview = await within(c).findByText(
+      "Review with @pia. See @Pia Ortiz.",
+    );
+    expect(preview.querySelector("[data-mention-chip]")).toBeNull();
+    fireEvent.click(within(c).getByRole("button", { name: "More" }));
+    const chip = within(preview).getByRole("button", { name: "@pia" });
+    fireEvent.focus(chip);
+    expect(within(preview).getByRole("dialog")).toHaveAccessibleName(
+      "Pia Ortiz",
+    );
+  });
   it("shows context below the question and expands it on request", async () => {
     serveThreads(() => [withBody(STEPS)]);
     mount(viewerPath(OWNED));
@@ -7532,6 +7606,155 @@ describe("withdraw ask button (#4401)", () => {
         },
       ],
     });
+  const resolved = (ask: object = {}) => ({
+    ...meAskThread({ closed: true, picks: [], ...ask }),
+    status: "resolved",
+    resolvedAt: "2026-11-05T11:00:00Z",
+    resolvedBy: meAuthor,
+  });
+  const showResolved = async () => {
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /Show resolved/ }),
+    );
+    return within(c);
+  };
+
+  it.each([true, false])(
+    "allows withdrawal, but no pick, on an older resolved ask (v2=%s, #4936)",
+    async (v2) => {
+      if (!v2) askCardsV2Off();
+      serveThreads(() => [resolved()]);
+      const view = await showResolved();
+      const link = await view.findByRole("button", { name: "Withdraw ask" });
+      expect(view.getByRole("button", { name: /List only/ })).toBeDisabled();
+      expect(view.getByRole("button", { name: "Reopen" })).toBeInTheDocument();
+      fireEvent.click(link);
+      fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+      expect(
+        view.getByRole("button", { name: "Withdraw ask" }),
+      ).toBeInTheDocument();
+    },
+  );
+
+  it("hides withdrawal from a read-only session even for the resolved Ask's author (#4936)", async () => {
+    serveThreads(() => [resolved()]);
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          auth: {
+            method: "code",
+            cap: "restricted",
+            readOnly: true,
+            expiresAt: null,
+          },
+        }),
+      ),
+    );
+    const view = await showResolved();
+    await view.findByText("Which layout?");
+    expect(view.queryByRole("button", { name: "Withdraw ask" })).toBeNull();
+  });
+
+  it("uses the confirmed withdrawal while the resolved list is still refreshing (#4936)", async () => {
+    let respond!: () => void;
+    let refresh!: () => void;
+    const posting = new Promise<void>((done) => {
+      respond = done;
+    });
+    const refreshing = new Promise<void>((done) => {
+      refresh = done;
+    });
+    const after = resolved({ withdrawn: { at: "2026-11-05T12:00:00Z" } });
+    let posts = 0;
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, async () => {
+        if (posts) await refreshing;
+        return HttpResponse.json({
+          threads: [posts ? after : resolved()],
+          open: 0,
+          truncated: false,
+        });
+      }),
+      http.post(`*${R.commentWithdraw(OWNED, "t-ask", "c-ask")}`, async () => {
+        posts++;
+        await posting;
+        return HttpResponse.json(after.comments[0]);
+      }),
+    );
+    const view = await showResolved();
+    fireEvent.click(await view.findByRole("button", { name: "Withdraw ask" }));
+    fireEvent.click(view.getByRole("button", { name: "Withdraw" }));
+    try {
+      await view.findByText("Withdrawing…");
+      expect(view.queryByRole("button", { name: "Withdraw" })).toBeNull();
+      respond();
+      await view.findByText("Withdrawn");
+      expect(view.getByRole("button", { name: "Reopen" })).toBeInTheDocument();
+      expect(posts).toBe(1);
+    } finally {
+      respond();
+      refresh();
+    }
+  });
+
+  it("restores withdrawal on failure and shows a concurrent decision on retry (#4936)", async () => {
+    let answered = false;
+    serveThreads(() => [
+      resolved(
+        answered
+          ? {
+              answer: {
+                optionId: "b",
+                by: meAuthor,
+                at: "2026-11-05T10:30:00Z",
+                typed: true,
+                yes: true,
+              },
+            }
+          : {},
+      ),
+    ]);
+    server.use(
+      http.post(`*${R.commentWithdraw(OWNED, "t-ask", "c-ask")}`, () => {
+        answered = true;
+        return HttpResponse.json(
+          {
+            error: {
+              code: "already_answered",
+              message: "That ask is answered",
+            },
+          },
+          { status: 409 },
+        );
+      }),
+    );
+    server.use(
+      http.post(
+        `*${R.commentWithdraw(OWNED, "t-ask", "c-ask")}`,
+        () => HttpResponse.error(),
+        { once: true },
+      ),
+    );
+    const view = await showResolved();
+    const withdraw = async () => {
+      fireEvent.click(
+        await view.findByRole("button", { name: "Withdraw ask" }),
+      );
+      fireEvent.click(view.getByRole("button", { name: "Withdraw" }));
+    };
+    await withdraw();
+    expect(await view.findByRole("alert")).toHaveTextContent(
+      "Couldn’t withdraw ask. Try again.",
+    );
+    await withdraw();
+    await view.findByText(/Decided /);
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.queryByRole("button", { name: "Withdraw ask" })).toBeNull();
+    expect(view.queryByText("Withdrawn")).toBeNull();
+  });
 
   it("shows Withdraw ask for the asker on an open unanswered ask", async () => {
     serveThreads(() => [meAskThread()]);

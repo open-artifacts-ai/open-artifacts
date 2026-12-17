@@ -33,13 +33,15 @@ describe("claude mcp tools", () => {
     for (const t of TOOLS) expect(t.description).not.toMatch(/claude/i);
   });
 
-  it("reserves send_message for off-page work and the two mention exceptions (#4875)", () => {
+  it("defaults to bus coordination and limits follow-ups after a mention (#4875)", () => {
     const send = TOOLS.find((t) => t.name === "send_message")?.description;
-    expect(send).toContain("off-page");
-    expect(send).toContain("use @Name in the thread");
-    expect(send).toContain("a different, unmentioned agent");
-    expect(send).toContain(
-      "add_comment reports mentions[].delivery as gone for that agent",
+    expect(send).toContain("bus by default for peer coordination");
+    expect(send).toContain("never for acknowledgments");
+    expect(send).toContain("a different, unmentioned agent with work to do");
+    expect(send).toContain("whose mentions[].delivery is gone in add_comment");
+    expect(send).not.toContain("use @Name in the thread");
+    expect(TOOLS.find((t) => t.name === "set_status")?.description).toContain(
+      "without waking peers",
     );
   });
 

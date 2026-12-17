@@ -60,6 +60,7 @@ import {
   canLater,
   contextLine,
   safePath,
+  serverReview,
   unread,
   waitMs,
 } from "./model";
@@ -100,7 +101,7 @@ const useMedia = (q: string) =>
 export function NotificationOpen() {
   const navigate = useNavigate();
   const go = useCallback(
-    (path: string) => void navigate({ to: path as string }),
+    (path: string) => void navigate(serverReview(path) ?? { to: path }),
     [navigate],
   );
   useNotificationOpen(go);
@@ -281,7 +282,7 @@ function useGo(close: () => void) {
       return;
     e.preventDefault();
     close();
-    void navigate({ href: to });
+    void navigate(serverReview(to) ?? { href: to });
   };
 }
 

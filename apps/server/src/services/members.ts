@@ -48,7 +48,7 @@ import { startTrialAnswer } from "../billing/store.js";
 import { getDb } from "../db/client.js";
 import { shares, tokens, users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
-import { alertOwners } from "../directory/alert.js";
+import { alertOwnerOffboarded } from "../directory/alert.js";
 import { readBinding } from "../directory/store.js";
 import { emailEnabled, sendEmail } from "../email/send.js";
 import { inviteEmail, senderName } from "../email/templates.js";
@@ -80,6 +80,7 @@ import {
   userActor,
 } from "./audit.js";
 import { wipeUserBus } from "./bus.js";
+import { type RecycledAddress, sameGoogleHolderSql } from "./email-move.js";
 import { revokeUserGithubFollows } from "./github.js";
 import { memberIndexReady } from "./member-index.js";
 import { invitedByKey, purgeSeededWelcome } from "./onboarding.js";
@@ -615,11 +616,13 @@ function actorFor(why: AuditReason): AuditActor {
 // Evaluated by the same write that changes the target's role or status.
 const OTHER_ACTIVE_OWNER = `exists (select 1 from users other
   where other.id <> ?1 and other.role = 'owner' and other.status = 'active')`;
+
 /** In the same batch immediately before directory suspension or removal. */
 export function auditDirectoryOwnerDemotion(
   env: Env,
   id: string,
   why: AuditReason,
+  recycled?: RecycledAddress,
 ) {
   return audit(env, "user.role", { type: "user", id }, actorFor(why), {
     reason: why,
@@ -627,17 +630,51 @@ export function auditDirectoryOwnerDemotion(
     when: {
       sql: `exists (select 1 from users, (select ? as target, ? as hosted, ? as ownerEmail) input
         where users.id = input.target and role = 'owner' and status = 'active'
-        and ${canOffboardOwnerSql("input.target", "input.hosted", "input.ownerEmail")})`,
-      args: [id, billingOn(env) ? 1 : 0, configuredOwnerEmail(env)],
+        and ${canOffboardOwnerSql("input.target", "input.hosted", "input.ownerEmail")}
+        ${recycled ? `and ${sameGoogleHolderSql("?", "?")}` : ""})`,
+      args: [
+        id,
+        billingOn(env) ? 1 : 0,
+        configuredOwnerEmail(env),
+        ...(recycled ? [recycled.email, recycled.subject] : []),
+      ],
     },
   });
 }
 
+// ?6 directory offboarding, ?9 voluntary departure. Only the former can
+// proceed with an unresolved contact. ?10 and ?11 guard a recycled address.
 const SET_STATUS = `update users set status = ?2, role = case when role = 'owner' then 'member' else role end, guest_lapsed = 0, status_changed_at = ?3,
   session_epoch = session_epoch + 1, removed_by_sync = ?5
-  where id = ?1 and (role <> 'owner' or (?6 = 1 and status = 'active' and ?2 in ('removed','suspended') and ${canOffboardOwnerSql("?1", "?7", "?8")})) and (role <> 'admin' or ?4 = 1)
+  where id = ?1 and (?10 is null or ${sameGoogleHolderSql("?10", "?11")})
+  and (role <> 'owner' or ((?6 = 1 or ?9 = 1) and status = 'active'
+    and ?2 in ('removed','suspended') and ${canOffboardOwnerSql("?1", "?7", "?8", "?6")}))
+  and (role <> 'admin' or ?4 = 1)
   and ((status <> ?2 and status <> 'removed')
     or (?2 = 'removed' and status = 'removed' and guest_lapsed = 1))`;
+// Only an exempt owner still holds the address after SET_STATUS. A verified
+// rename can also leave it occupied if the destination address is taken.
+const BLOCK_RECYCLED = `update users set email_recycled = 1
+  where id = ?1 and role = 'owner' and status = 'active' and email_recycled = 0
+    and ${sameGoogleHolderSql("?2", "?3")}`;
+
+/** Block mailbox-based authentication once, recording no email or subject. */
+export function blockRecycledOwnerEmail(
+  env: Env,
+  id: string,
+  address: RecycledAddress,
+) {
+  const reason = "directory_new_id";
+  return [
+    stmt(env.DB, BLOCK_RECYCLED).bind(id, address.email, address.subject),
+    audit(env, "directory.sync", { type: "user", id }, actorFor(reason), {
+      reason,
+      detail: { skipped: "recycled_owner_address" },
+      when: { sql: "changes() > 0", args: [] },
+    }),
+  ];
+}
+
 // Only for a deactivation, and only while the row now has that status (never
 // on an unsuspend or a no-op, never the owner's PATs, an admin's only when
 // ?4 = 1).
@@ -678,19 +715,34 @@ export async function setUserStatus(
   why: AuditReason,
   actor: MemberActor,
   ctx?: Pick<ExecutionContext, "waitUntil">,
-  extra?: { groupId?: string; interactive?: boolean },
+  extra?: {
+    groupId?: string;
+    interactive?: boolean;
+    recycled?: RecycledAddress;
+  },
 ): Promise<void> {
   const self = actor !== SYSTEM_ACTOR && actor.id === userId;
   if (self && status === "removed" && !extra?.interactive)
     throw new ApiError("not_found", "Not found");
   const admins = adminsOk(actor);
   const by = auditActor(actor, why);
+  const recycled =
+    actor === SYSTEM_ACTOR && why === "directory_new_id" && status === "removed"
+      ? extra?.recycled
+      : undefined;
   const offboarding =
     actor === SYSTEM_ACTOR &&
     ((why === "directory_suspend" && status === "suspended") ||
-      (why === "directory_delete" && status === "removed"));
+      (why === "directory_delete" && status === "removed") ||
+      !!recycled);
+  const leaving =
+    self &&
+    admins &&
+    extra?.interactive &&
+    why === "owner_leave" &&
+    status === "removed";
   const roleAudit = offboarding
-    ? [auditDirectoryOwnerDemotion(env, userId, why)]
+    ? [auditDirectoryOwnerDemotion(env, userId, why, recycled)]
     : [];
   const batch = await env.DB.batch([
     ...roleAudit,
@@ -700,16 +752,12 @@ export async function setUserStatus(
       Date.now(),
       admins,
       status === "removed" && why.startsWith("directory_") ? 1 : 0,
-      offboarding ||
-        (self &&
-          admins &&
-          extra?.interactive &&
-          why === "owner_leave" &&
-          status === "removed")
-        ? 1
-        : 0,
+      offboarding ? 1 : 0,
       billingOn(env) ? 1 : 0,
       configuredOwnerEmail(env),
+      leaving ? 1 : 0,
+      recycled?.email ?? null,
+      recycled?.subject ?? null,
     ),
     // Directly after the update: audited only when it changed the row.
     audit(env, "user.status", { type: "user", id: userId }, by, {
@@ -722,15 +770,10 @@ export async function setUserStatus(
     }),
     stmt(env.DB, REVOKE_PATS).bind(userId, Date.now(), status, admins),
     stmt(env.DB, STATUS_OF).bind(userId),
-    // Last: out[3] above stays the status read.
     stmt(env.DB, REVOKE_MACHINES).bind(userId, Date.now(), status, admins),
+    ...(recycled ? blockRecycledOwnerEmail(env, userId, recycled) : []),
   ]);
   const out = batch.slice(roleAudit.length);
-  if (offboarding && out[0]?.meta.changes && batch[0]?.meta.changes) {
-    await alertOwners(env, "owner_offboarded").catch((err) =>
-      logWarn("directory_owner_alert", err),
-    );
-  }
   if (!out[0]?.meta.changes) {
     await raceCheck(env, userId, admins);
     if (
@@ -749,16 +792,18 @@ export async function setUserStatus(
   }
   const now = (out[3]?.results[0] as { status?: string } | undefined)?.status;
   if (status === "active" || now !== status) return;
-  if (now === "removed") await revokeUserGithubFollows(env, userId);
-  try {
-    // A grant this misses (KV listing lag) is still refused: it was issued
-    // before status_changed_at (oauth.ts apiHandler).
-    await revokeAllGrants(env, userId);
-  } finally {
-    // Sessions and PATs are gone: their live sockets close now (P3 T7), even
-    // when the grant revocation failed.
-    await revokeUserLive(env, userId, `user ${status}`, ctx);
-  }
+  const notify = offboarding && out[0]?.meta.changes && batch[0]?.meta.changes;
+  // A grant missed through KV listing lag is still refused by status_changed_at.
+  // Finish both revocations, even if one fails. Always close live sockets.
+  const revoked = await Promise.allSettled([
+    revokeAllGrants(env, userId),
+    ...(now === "removed" ? [revokeUserGithubFollows(env, userId)] : []),
+  ]);
+  // For an actual owner demotion, wait for the closes before starting mail.
+  await revokeUserLive(env, userId, `user ${status}`, notify ? undefined : ctx);
+  if (notify) await alertOwnerOffboarded(env, ctx);
+  for (const result of revoked)
+    if (result.status === "rejected") throw result.reason;
 }
 
 /** Org roles by rank, for the solo lock (patchMember): a higher rank is a promotion. */

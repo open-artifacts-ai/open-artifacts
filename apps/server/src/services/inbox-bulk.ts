@@ -28,10 +28,12 @@ import type { StoredActor } from "../runtime/comments-store.js";
 import { receiverCanOpen } from "./agent-requests.js";
 import { notifyAskLater } from "./comment-agents.js";
 import { askingAddress, withdrawAsk } from "./comments.js";
+import { workspaceItems } from "./inbox.js";
 import { awayItem } from "./inbox-away.js";
 import { markRead } from "./inbox-items.js";
 import { laterUntil, laterWhen } from "./inbox-later.js";
 import { addMute, mutedSet } from "./inbox-mutes.js";
+import type { SystemInboxAccess } from "./system-asks.js";
 import { instantAt, wall } from "./zone-time.js";
 
 /** Maximum bulk triage requests one user may issue per minute. */
@@ -112,8 +114,13 @@ function agentIdentityFromActor(actorJson: string | null): string | null {
   }
 }
 
-function laterKeyOf(target: InboxBulkTarget): string | null {
-  if (target.kind === "ask" || target.kind === "request") {
+type LaterTarget = InboxBulkTarget | { kind: "system"; id: string };
+function laterKeyOf(target: LaterTarget): string | null {
+  if (
+    target.kind === "ask" ||
+    target.kind === "request" ||
+    target.kind === "system"
+  ) {
     return target.id;
   }
   return null;
@@ -159,6 +166,7 @@ export async function bulkTriageInbox(
   who: MeCaller,
   body: InboxBulkBody,
   opts?: {
+    systemAsks?: SystemInboxAccess;
     excludeMemory?: boolean;
     nowMs?: number;
     ctx?: Pick<ExecutionContext, "waitUntil">;
@@ -290,15 +298,24 @@ export async function bulkTriageInbox(
     );
   }
 
-  if (body.action === "snooze") {
-    const seen = new Set<string>();
-    const targets: InboxBulkTarget[] = [];
-    for (const id of requestedIds) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const t = resolvedMap.get(id);
-      if (t) targets.push(t);
+  if (body.action === "snooze" || body.action === "unsnooze") {
+    const byId = new Map<string, LaterTarget>(resolvedMap);
+    if (
+      opts?.systemAsks &&
+      requestedIds.some(
+        (id) => id.startsWith("system:") || id.startsWith("role:"),
+      )
+    ) {
+      for (const item of await workspaceItems(env, who, opts, nowMs)) {
+        if (item.systemAsk && !item.artifact)
+          byId.set(item.id, { id: item.id, kind: "system" });
+      }
     }
+    const targets = [...new Set(requestedIds)].flatMap(
+      (id) => byId.get(id) ?? [],
+    );
+    if (body.action === "unsnooze")
+      return applyUnsnooze(env, who, targets, requestedIds.length);
     return applySnooze(env, who, targets, requestedIds.length, {
       untilMs: snoozeUntilMs,
       ctx: opts?.ctx,
@@ -306,18 +323,6 @@ export async function bulkTriageInbox(
       nowMs,
       excludeMemory: opts?.excludeMemory,
     });
-  }
-
-  if (body.action === "unsnooze") {
-    const seen = new Set<string>();
-    const targets: InboxBulkTarget[] = [];
-    for (const id of requestedIds) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const t = resolvedMap.get(id);
-      if (t) targets.push(t);
-    }
-    return applyUnsnooze(env, who, targets, requestedIds.length);
   }
 
   // body.action === "mute_source" (itemIds mode)
@@ -424,7 +429,7 @@ async function applyUpdateState(
 async function applySnooze(
   env: Env,
   who: MeCaller,
-  targets: readonly InboxBulkTarget[],
+  targets: readonly LaterTarget[],
   totalRequested: number,
   at: {
     untilMs: number;
@@ -496,7 +501,7 @@ async function applySnooze(
 async function applyUnsnooze(
   env: Env,
   who: MeCaller,
-  targets: readonly InboxBulkTarget[],
+  targets: readonly LaterTarget[],
   totalRequested: number,
 ): Promise<InboxBulkResponse> {
   const keysToRemove: string[] = [];

@@ -16,7 +16,14 @@ import type { Env } from "../env.js";
 // taking back a released address (services/members.ts reviveFromSync). Both
 // refuse OWNER_EMAIL, as this does.
 
-const MOVE = `update users set email = ?2
+/** Recheck both facts after the directory lookup, including in the role audit.
+ * A concurrent rename or relink invalidates the old subject's deletion. */
+export type RecycledAddress = { email: string; subject: string };
+export const sameGoogleHolderSql = (email: string, subject: string) =>
+  `(users.email = ${email} and exists (select 1 from identities i
+    where i.provider = 'google' and i.user_id = users.id and i.subject = ${subject}))`;
+
+const MOVE = `update users set email = ?2, email_recycled = 0
   where id = ?1 and email = ?3 and status <> 'removed'
     and not exists (select 1 from users where email = ?2)
   returning id, email, name, display_name as displayName, role, last_seen_at as lastSeenAt, status`;

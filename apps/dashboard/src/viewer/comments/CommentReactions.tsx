@@ -1,4 +1,5 @@
 import type { CommentReaction, CommentReactionEmoji } from "@oa/shared";
+import { useLayoutEffect, useRef } from "react";
 
 /** #3999: quick-reaction emojis shown in the subtle hover/focus bar on a comment. */
 export const QUICK_REACTION_EMOJIS: readonly CommentReactionEmoji[] = [
@@ -20,23 +21,61 @@ export function reactionTooltip(r: CommentReaction): string {
 }
 
 /**
- * Subtle hover/focus quick-reaction bar rendered completely out of flow as an
- * absolute floating pill anchored to the bottom-right edge of the comment card,
- * so it never overlaps the top-right actions/delivery controls and 0-reaction
- * comments have zero layout shift.
+ * The floating bar must not cover an interactive mention. Measure its actual
+ * footprint (including when hidden) so wrapping or resizing a comment can
+ * move the same four controls into or out of Comment actions without a shift.
  */
 export function ReactionQuickBar({
   reactions,
   onToggle,
+  placement = "floating",
+  onOverlap,
 }: {
   reactions?: readonly CommentReaction[];
   onToggle: (emoji: CommentReactionEmoji) => void;
+  placement?: "floating" | "hidden" | "actions";
+  onOverlap?: (overlap: boolean) => void;
 }) {
+  const bar = useRef<HTMLFieldSetElement>(null);
+  const inline = placement === "actions";
+  useLayoutEffect(() => {
+    const el = bar.current;
+    const row = el?.closest("[data-comment]");
+    if (!el || !row || !onOverlap || inline) return;
+    const chips = [...row.querySelectorAll("button[data-mention-chip]")];
+    const measure = () => {
+      const b = el.getBoundingClientRect();
+      onOverlap(
+        chips.some((chip) => {
+          const c = chip.getBoundingClientRect();
+          return (
+            c.left < b.right &&
+            c.right > b.left &&
+            c.top < b.bottom &&
+            c.bottom > b.top
+          );
+        }),
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    observer.observe(el);
+    for (const chip of chips) observer.observe(chip);
+    return () => observer.disconnect();
+  }, [inline, onOverlap]);
   return (
     <fieldset
+      ref={bar}
+      inert={placement === "hidden"}
       data-reaction-bar=""
       aria-label="Quick reactions"
-      className="pointer-events-none absolute right-1 -bottom-2.5 z-10 m-0 flex items-center gap-0.5 rounded-full border border-border bg-popover/95 px-1 py-0.5 opacity-0 shadow-sm backdrop-blur-sm transition-opacity group-hover/comment:pointer-events-auto group-hover/comment:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
+      className={`m-0 flex items-center gap-0.5 rounded-full border border-border bg-popover/95 px-1 py-0.5 shadow-sm backdrop-blur-sm ${
+        inline
+          ? "self-start"
+          : "pointer-events-none absolute right-1 -bottom-2.5 z-10 opacity-0 transition-opacity group-hover/comment:pointer-events-auto group-hover/comment:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 group-has-[[data-person-card]]/comment:invisible"
+      } ${placement === "hidden" ? "invisible" : ""}`}
     >
       {QUICK_REACTION_EMOJIS.map((emoji) => {
         const active =

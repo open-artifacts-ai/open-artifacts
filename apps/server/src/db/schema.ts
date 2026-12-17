@@ -97,6 +97,8 @@ export const users = sqliteTable(
      * Google identity.
      */
     googleRelink: integer("google_relink").notNull().default(0),
+    /** A different Workspace account holds this address. Mailbox proof is unsafe. */
+    emailRecycled: integer("email_recycled").notNull().default(0),
     /**
      * 1 while the row is removed because directory sync removed it (a
      * directory_* reason in setUserStatus). Any other status change and a
@@ -127,6 +129,9 @@ export const users = sqliteTable(
     uniqueIndex("users_handle_unique")
       .on(t.handle)
       .where(sql`${t.handle} is not null`),
+    index("users_active_owners_idx")
+      .on(t.id)
+      .where(sql`${t.role} = 'owner' and ${t.status} = 'active'`),
   ],
 );
 
@@ -2503,12 +2508,15 @@ export const artifactAttachments = sqliteTable(
   ],
 );
 
-// #4730. Page references today, standalone system references in Phase 2.
+// #4730. artifact:<page>:<thread>:<comment> or system:<id> with a null host.
 export const askEffects = sqliteTable(
   "ask_effects",
   {
     id: text("id").primaryKey(),
     askRef: text("ask_ref").notNull().unique(),
+    // A standalone card has no ArtifactRuntime to reserve its answer.
+    claimToken: text("claim_token"),
+    claimUntil: integer("claim_until"),
     kind: text("kind").notNull(),
     actorId: text("actor_id")
       .notNull()

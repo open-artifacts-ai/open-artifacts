@@ -15,7 +15,6 @@ import {
   answerError,
   useAnswerAsk,
   useCommentErrorCtx,
-  useWithdrawAsk,
 } from "../../api/comments";
 import { useFlag } from "../../api/useFlag";
 import type { AskSlotRect, ReportedAskSlot } from "../bridge";
@@ -25,7 +24,12 @@ import type { AskSlotStore } from "./askSlotStore";
 import { isSendingAnswer, isSendingAsk, myPickOf } from "./askState";
 import "./liveAsks.css";
 import { useAskUndo } from "./AskUndo";
-import { askedWho, isRiskyAsk } from "./asks";
+import {
+  askedWho,
+  canWithdrawAsk,
+  isRiskyAsk,
+  WithdrawAskControl,
+} from "./asks";
 import { optionIdOf, textOf } from "./ownWords";
 import { useCommentsApi } from "./useComments";
 
@@ -623,6 +627,9 @@ function AskSlotCard({
 
         <SlotFooter
           here={here}
+          canWithdraw={
+            here && !viewerReadOnly && canWithdrawAsk(slot.author, slot.ask)
+          }
           home={home}
           slot={slot}
           contextHref={contextHref}
@@ -641,25 +648,19 @@ function AskSlotCard({
 
 function SlotFooter({
   here,
+  canWithdraw,
   home,
   slot,
   contextHref,
   openInThread,
 }: {
   here: boolean;
+  canWithdraw: boolean;
   home: AskSlot["home"];
   slot: AskSlot;
   contextHref: string;
   openInThread: () => void;
 }) {
-  const canWithdraw =
-    here &&
-    slot.author.me &&
-    !slot.ask.closed &&
-    !slot.ask.withdrawn &&
-    !slot.ask.replacedBy &&
-    !slot.ask.answer &&
-    !slot.ask.memoryProposal;
   const contextLink = here ? (
     <button
       type="button"
@@ -686,71 +687,14 @@ function SlotFooter({
     >
       {contextLink}
       {canWithdraw && (
-        <WithdrawSlotControl
+        <WithdrawAskControl
+          label="Withdraw"
           artifactId={home.artifactId}
           threadId={slot.threadId}
           commentId={slot.commentId}
         />
       )}
     </div>
-  );
-}
-
-function WithdrawSlotControl({
-  artifactId,
-  threadId,
-  commentId,
-}: {
-  artifactId: string;
-  threadId: string;
-  commentId: string;
-}) {
-  const [confirming, setConfirming] = useState(false);
-  const withdraw = useWithdrawAsk(artifactId);
-  const errCtx = useCommentErrorCtx();
-  if (withdraw.isPending)
-    return (
-      <span className="text-[12px] text-muted-foreground">Withdrawing…</span>
-    );
-  if (withdraw.isError)
-    return (
-      <span role="alert" className="text-[12px] text-destructive">
-        {answerError(withdraw.error, errCtx)}
-      </span>
-    );
-  if (!confirming)
-    return (
-      <button
-        type="button"
-        data-withdraw-ask=""
-        onClick={() => setConfirming(true)}
-        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] text-muted-foreground underline underline-offset-2 hover:text-destructive"
-      >
-        Withdraw
-      </button>
-    );
-  return (
-    <span className="inline-flex items-center gap-1.5 text-[12px]">
-      <span className="text-muted-foreground">Withdraw ask?</span>
-      <button
-        type="button"
-        data-withdraw-confirm=""
-        onClick={() =>
-          withdraw.mutate({ thread: threadId, comment: commentId })
-        }
-        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] font-medium text-destructive underline underline-offset-2"
-      >
-        Withdraw
-      </button>
-      <button
-        type="button"
-        data-withdraw-cancel=""
-        onClick={() => setConfirming(false)}
-        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] text-muted-foreground underline underline-offset-2"
-      >
-        Cancel
-      </button>
-    </span>
   );
 }
 

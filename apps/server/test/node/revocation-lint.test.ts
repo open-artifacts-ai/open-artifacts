@@ -252,7 +252,7 @@ const WIDENS: Readonly<Record<string, string>> = {
   // #3788: the pass-it-on picker's all_members_role scan reads restricted_* in
   // its WHERE clause so restricted members don't crowd out eligible editors;
   // it writes nothing (getUsers/accessLevels still authorize every candidate).
-  "services/mention-candidates.ts:mentionCandidates":
+  "services/pass-roster.ts:passRoster":
     "a read: filters restricted members from the all-members candidate scan",
   // #4005, #4143: e-signing request/party workflow status columns, never user/artifact access.
   "page-reads/inline-edit.ts:buildSignatureRequestCreateStmts":
@@ -263,10 +263,12 @@ const WIDENS: Readonly<Record<string, string>> = {
     "updates signature party/request status on decline, not access",
   "esigning/service.ts:withdrawSignatureRequest":
     "updates signature request status on withdraw, not access",
-  // #4730: these two helpers only transition Ask workflow state. A move
+  // #4730: these helpers only transition Ask workflow state. A move
   // still runs the guarded folder mutation and revocation outbox.
   "db/ask-effects.ts:expireEffects": "expires pending confirmations",
   "db/ask-effects.ts:saveEffectResult": "records an immutable answer receipt",
+  "db/system-asks.ts:finishSystemAnswer":
+    "releases a reservation or records a system Ask receipt",
   // #1499: MCP folder move confirmation card workflow status, never user/artifact access.
   "page-reads/folder-move-confirm.ts:markFolderMoveConfirmStatus":
     "updates folder move confirmation card status, not access",

@@ -9,8 +9,10 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { canConnect } from "../auth/agents.js";
+import { interactiveSession } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
+import { insertSystemAsks } from "../db/system-asks.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
@@ -25,18 +27,31 @@ import {
   pageResponse,
   sessionUser,
 } from "../http/pages.js";
-import { logInfo } from "../log.js";
+import { logInfo, logWarn } from "../log.js";
 import type { AppType } from "../routes/index.js";
 import { busOn } from "../services/bus.js";
-import { mintStreamKey } from "../services/stream-keys.js";
-import { getUser } from "../services/users.js";
 import {
-  b64urlDecode,
-  b64urlEncode,
-  hmacSign,
-  sha256Hex,
-} from "../util/crypto.js";
+  decideStreamKeyRequest,
+  openToken,
+  REQUEST_TTL_MS,
+} from "../services/stream-key-approval.js";
+
+export {
+  openToken,
+  REQUEST_TTL_MS,
+  sealToken,
+} from "../services/stream-key-approval.js";
+
+import { deliverPushEvent, systemPushItem } from "../services/push.js";
+import {
+  streamBinding,
+  systemAsksOn,
+} from "../services/system-ask-bindings.js";
+import { answerSystemAsk } from "../services/system-asks.js";
+import { getUser } from "../services/users.js";
+import { b64urlEncode, sha256Hex } from "../util/crypto.js";
 import { verifyMachineToken } from "./machine-auth.js";
+import { overLimit, STREAM_APPROVE_KEY } from "./rate-limit.js";
 import { type KeyApprovalView, renderKeyApproval } from "./stream-key-page.js";
 
 // #3998 Slice 3b: `oa-bus keys create --scope stream --name <stream>`.
@@ -51,8 +66,7 @@ import { type KeyApprovalView, renderKeyApproval } from "./stream-key-page.js";
 
 export const STREAM_KEY_APPROVE_PATH = "/bus/stream-keys/approve";
 export const STREAM_KEY_CSRF_SCOPE = "bus-stream-key";
-/** How long a request waits for the person (and, once approved, for the CLI to claim). */
-export const REQUEST_TTL_MS = 10 * 60_000;
+
 export const POLL_INTERVAL_SEC = 3;
 const POLL_SLACK_MS = 1500;
 const MAX_PENDING_PER_USER = 5;
@@ -65,10 +79,8 @@ const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const RL_KEYS = {
   create: "bus-skreq:u:",
   createMachine: "bus-skreq:m:",
-  approve: "bus-skapprove:u:",
+  approve: STREAM_APPROVE_KEY,
 } as const;
-
-const enc = new TextEncoder();
 
 /** 8 characters of an alphabet without 0/1/O/I, formatted `K7M4-9Q2P`. */
 function newUserCode(): string {
@@ -87,68 +99,6 @@ function newPollSecret(): string {
   return b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-// ----------------------------------------------------------------- sealing
-
-async function sealKey(env: Env, requestId: string): Promise<CryptoKey> {
-  // hmacSign returns base64url of the 32-byte HMAC: decoded, an AES-256 key
-  // only the instance secret derives.
-  const mac = await hmacSign(
-    env.SESSION_SECRET,
-    `stream-key-seal:v1:${requestId}`,
-  );
-  const raw = b64urlDecode(mac);
-  if (!raw || raw.length !== 32) throw new Error("seal key derivation");
-  return crypto.subtle.importKey("raw", raw.slice(0, 32), "AES-GCM", false, [
-    "encrypt",
-    "decrypt",
-  ]);
-}
-
-export async function sealToken(
-  env: Env,
-  requestId: string,
-  keyId: string,
-  token: string,
-): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = await crypto.subtle.encrypt(
-    {
-      name: "AES-GCM",
-      iv,
-      additionalData: enc.encode(`${requestId}:${keyId}`),
-    },
-    await sealKey(env, requestId),
-    enc.encode(token),
-  );
-  return `${b64urlEncode(iv)}.${b64urlEncode(new Uint8Array(ct))}`;
-}
-
-export async function openToken(
-  env: Env,
-  requestId: string,
-  keyId: string,
-  sealed: string,
-): Promise<string | null> {
-  const [ivB, ctB] = sealed.split(".");
-  const iv = ivB ? b64urlDecode(ivB) : null;
-  const ct = ctB ? b64urlDecode(ctB) : null;
-  if (!iv || !ct) return null;
-  try {
-    const pt = await crypto.subtle.decrypt(
-      {
-        name: "AES-GCM",
-        iv,
-        additionalData: enc.encode(`${requestId}:${keyId}`),
-      },
-      await sealKey(env, requestId),
-      ct,
-    );
-    return new TextDecoder().decode(pt);
-  } catch {
-    return null;
-  }
-}
-
 // ------------------------------------------------------------------ helpers
 
 type Row = {
@@ -159,13 +109,14 @@ type Row = {
   label: string;
   userCode: string;
   outcome: "pending" | "approved" | "denied" | "failed";
+  createdAt: number;
   expiresAt: number;
   lastPollAt: number | null;
   keyId: string | null;
   claimedAt: number | null;
 };
 const COLS = `id, user_id as userId, machine_id as machineId, stream_name as streamName, label,
-  user_code as userCode, outcome, expires_at as expiresAt, last_poll_at as lastPollAt,
+  user_code as userCode, outcome, created_at as createdAt, expires_at as expiresAt, last_poll_at as lastPollAt,
   key_id as keyId, claimed_at as claimedAt`;
 
 export type EffectiveState =
@@ -195,13 +146,6 @@ async function streamsAllowed(
 ): Promise<boolean> {
   if (!env.STREAM_HUB) return false;
   return (await runtimeFlags(env, user, ctx))[STREAMS_FLAG] === true;
-}
-
-async function limited(env: Env, keys: string[]): Promise<boolean> {
-  const rl = env.RL_ANON as RateLimit | undefined;
-  if (!rl) return env.ENVIRONMENT !== "dev";
-  for (const key of keys) if (!(await rl.limit({ key })).success) return true;
-  return false;
 }
 
 /**
@@ -298,7 +242,7 @@ export function mountStreamKeyRequests(app: AppType): void {
     const { machine, user } = who;
     const env = c.env;
     if (
-      await limited(env, [
+      await overLimit(env, [
         RL_KEYS.create + user.id,
         RL_KEYS.createMachine + machine.id,
       ])
@@ -320,12 +264,21 @@ export function mountStreamKeyRequests(app: AppType): void {
     const id = crypto.randomUUID().replace(/-/g, "").slice(0, 22);
     const pollSecret = newPollSecret();
     const pollHash = await sha256Hex(pollSecret);
+    const source = (await systemAsksOn(env, user))
+      ? streamBinding(user.id, {
+          id,
+          machineId: machine.id,
+          streamName: body.stream,
+          createdAt: now,
+          expiresAt: now + REQUEST_TTL_MS,
+        })
+      : undefined;
     let code = "";
     let inserted = false;
     for (let i = 0; i < 4 && !inserted; i++) {
       code = newUserCode();
       try {
-        const r = await stmt(
+        const insert = stmt(
           env.DB,
           `insert into stream_key_requests
              (id, user_id, machine_id, stream_name, label, user_code, poll_hash, outcome, created_at, expires_at)
@@ -333,21 +286,27 @@ export function mountStreamKeyRequests(app: AppType): void {
            where (select count(*) from stream_key_requests
                   where user_id = ?2 and outcome = 'pending' and expires_at > ?8) < ?10
              and exists (select 1 from users where id = ?2 and status = 'active')`,
-        )
-          .bind(
-            id,
-            user.id,
-            machine.id,
-            body.stream,
-            label,
-            code,
-            pollHash,
-            now,
-            now + REQUEST_TTL_MS,
-            MAX_PENDING_PER_USER,
-          )
-          .run();
-        if (!r.meta.changes)
+        ).bind(
+          id,
+          user.id,
+          machine.id,
+          body.stream,
+          label,
+          code,
+          pollHash,
+          now,
+          now + REQUEST_TTL_MS,
+          MAX_PENDING_PER_USER,
+        );
+        const r = source
+          ? (
+              await env.DB.batch([
+                insert,
+                insertSystemAsks(env, [source], true),
+              ])
+            )[0]
+          : await insert.run();
+        if (!r?.meta.changes)
           return errorJson(
             429,
             "rate_limited",
@@ -361,6 +320,12 @@ export function mountStreamKeyRequests(app: AppType): void {
       }
     }
     if (!inserted) return errorJson(503, "internal", "Try again in a moment");
+    if (source)
+      await deliverPushEvent(
+        env,
+        [source.actorId],
+        systemPushItem(source),
+      ).catch((e) => logWarn("stream_key_request_push_failed", e));
     logInfo("stream_key_request");
     return c.json({
       pollSecret,
@@ -599,48 +564,47 @@ export function mountStreamKeyRequests(app: AppType): void {
     const decision = one("decision");
     if (decision !== "approve" && decision !== "deny")
       return messagePage("Not saved", "Invalid form.", 400);
-    if (await limited(env, [RL_KEYS.approve + user.id]))
+    if (await overLimit(env, [RL_KEYS.approve + user.id]))
       return messagePage(
         "Too many requests",
         "Wait a minute, then try again.",
         429,
       );
-    const now = Date.now();
     const nonce = newNonce();
-    if (decision === "deny") {
-      await stmt(
-        env.DB,
-        `update stream_key_requests set outcome = 'denied', decided_at = ?3
-         where id = ?1 and user_id = ?2 and outcome = 'pending' and expires_at > ?3`,
-      )
-        .bind(id, user.id, now)
-        .run();
-    } else {
-      const parsed = TokenLabelSchema.safeParse(one("label") ?? "");
-      const label = parsed.success ? parsed.data : row.label;
+    const label = TokenLabelSchema.safeParse(one("label") ?? "");
+    if (!interactiveSession(c)) return off();
+    if (stateOf(row, Date.now()) === "pending") {
       try {
-        await mintStreamKey(env, {
-          userId: user.id,
-          label,
-          streamName: row.streamName,
-          approval: {
-            requestId: row.id,
-            claimMs: REQUEST_TTL_MS,
-            seal: (token, keyId) => sealToken(env, row.id, keyId, token),
-          },
-        });
-        logInfo("stream_key_approved");
+        if (await systemAsksOn(env, user)) {
+          const source = streamBinding(user.id, row);
+          await answerSystemAsk(
+            c,
+            source.id,
+            {
+              optionId: decision,
+              ...(decision === "approve" && label.success
+                ? { label: label.data }
+                : {}),
+            },
+            { source },
+          );
+        } else {
+          await decideStreamKeyRequest(
+            env,
+            row,
+            decision === "approve",
+            label.success ? label.data : row.label,
+          );
+        }
       } catch (e) {
-        if (e instanceof ApiError && e.code === "bad_request") {
-          // The 50-token cap: the request ends without a key.
-          await stmt(
-            env.DB,
-            `update stream_key_requests set outcome = 'failed', decided_at = ?3
-             where id = ?1 and user_id = ?2 and outcome = 'pending'`,
+        // A spent request or token cap has a terminal state rendered below.
+        if (
+          !(
+            e instanceof ApiError &&
+            ["bad_request", "conflict", "preview_stale"].includes(e.code)
           )
-            .bind(id, user.id, now)
-            .run();
-        } else if (!(e instanceof ApiError && e.code === "conflict")) throw e;
+        )
+          throw e;
       }
     }
     const fresh = await stmt(

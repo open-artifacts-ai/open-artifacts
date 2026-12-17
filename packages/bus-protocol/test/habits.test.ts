@@ -30,20 +30,23 @@ describe("the brief rules (#3043)", () => {
     expect(new TextDecoder().decode(cut)).toBe(BRIEF_RULES);
   });
 
-  it("uses one channel per peer and permits a retry only on failed delivery (#4875)", () => {
+  it("defaults to the bus and forbids duplicate wakeups (#4875)", () => {
     const channel = rules.filter((r) =>
       r.includes("One channel per peer update"),
     );
     expect(channel).toHaveLength(1);
+    expect(channel[0]).toContain("Pages are for humans.");
     expect(channel[0]).toContain(
-      "@Name in add_comment already notifies that agent",
+      "Use send_message for peer sync, set_status for progress.",
     );
     expect(channel[0]).toContain(
-      'Don\'t echo it via send_message unless their mentions[].delivery is "gone"',
+      'add_comment already notifies @Name. Never echo unless their mentions[].delivery is "gone".',
     );
-    expect(channel[0]).toContain(
-      "Use send_message off-page or for an unmentioned peer",
+    expect(channel[0]).toContain("No text acks. React.");
+    expect(BRIEF_RULES).toContain(
+      "Human threads allow only clarification or one final answer. Never echo in chat.",
     );
+    expect(BRIEF_RULES).toContain("One round per blocker, one verdict line.");
   });
 
   it("forbids blocking harness prompts and keeps bus messages flowing (#4887)", () => {
@@ -67,7 +70,7 @@ describe("the brief rules (#3043)", () => {
     expect(BRIEF_RULES).toContain("look for an earlier answer");
     expect(BRIEF_RULES).toContain("check the real state read-only");
     expect(BRIEF_RULES).toContain(
-      'End each step they do outside Open Artifacts with a "Done?" ask.',
+      'End each step your user does elsewhere with a "Done?" ask.',
     );
   });
 
@@ -76,7 +79,7 @@ describe("the brief rules (#3043)", () => {
       "Keep all chat terse. Publish and link an Open Artifacts page for detail.",
     );
     expect(BRIEF_RULES).toContain(
-      "Outside direct replies to your user, use one line of at most 140 characters.",
+      "Outside direct user replies, one line of at most 140 characters.",
     );
     expect(BRIEF_RULES).not.toContain("under 140");
     expect(BRIEF_RULES).not.toContain("\u2014");

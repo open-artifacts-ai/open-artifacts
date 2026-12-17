@@ -93,6 +93,7 @@ import {
 } from "../services/comments.js";
 import { mentionCandidates } from "../services/mention-candidates.js";
 import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
+import type { PassGroup } from "../services/pass-roster.js";
 import { putShare } from "../services/shares.js";
 import { getUser } from "../services/users.js";
 import { sha256Hex } from "../util/crypto.js";
@@ -1385,7 +1386,7 @@ export function mountComments(app: AppType): void {
     if (!raw.success) return bad(raw.error.issues);
     const pass = raw.data.passFor;
     let passWithin: string[] | undefined;
-    let onAsk: string[] | undefined;
+    let onAsk: PassGroup | undefined;
     if (pass) {
       if (
         !viewer.interactive ||
@@ -1407,8 +1408,8 @@ export function mountComments(app: AppType): void {
       )?.ask;
       if (!ask?.canPass && !ask?.canReask) return c.json({ items: [] });
       if (pass.rows) {
-        if (!ask.canPass) return c.json({ items: [] });
-        onAsk = ask.passWithin ?? result.passMembers ?? [];
+        if (!ask.canPass || !result.passMembers) return c.json({ items: [] });
+        onAsk = result.passMembers;
       }
       passWithin = ask.passWithin;
     }
@@ -1424,17 +1425,7 @@ export function mountComments(app: AppType): void {
         pass
           ? {
               within: passWithin,
-              onAsk,
-              ownerId: artifact.ownerId,
-              sharedSpace:
-                !proof.personal && artifact.spaceId
-                  ? {
-                      spaceId: artifact.spaceId,
-                      allMembersEdit:
-                        proof.allMembersRole === "editor" ||
-                        proof.allMembersRole === "manager",
-                    }
-                  : undefined,
+              onAsk: onAsk && { ...onAsk, access: proof },
             }
           : undefined,
         raw.data.decidersOnly,

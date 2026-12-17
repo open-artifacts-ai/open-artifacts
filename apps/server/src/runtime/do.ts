@@ -123,6 +123,7 @@ import {
   notificationOption,
   openCount,
   type ParticipantRow,
+  type PassLabel,
   PICKS_PER_PERSON_MAX,
   participantsOf,
   pickCount,
@@ -3634,6 +3635,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
 
   async commentsPass(
     a: PassAskBody & {
+      toLabel?: PassLabel;
       threadId: string;
       commentId: string;
       by: StoredActor;
@@ -3685,7 +3687,13 @@ export class ArtifactRuntime extends DurableObject<Env> {
         JSON.stringify(to),
         JSON.stringify([
           ...moves,
-          { from, to: a.passTo, at, ...(a.reason ? { reason: a.reason } : {}) },
+          {
+            from,
+            to: a.passTo,
+            at,
+            ...(a.toLabel ? { toLabel: a.toLabel } : {}),
+            ...(a.reason ? { reason: a.reason } : {}),
+          },
         ]),
         a.commentId,
       );

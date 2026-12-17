@@ -389,9 +389,10 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * NIGHTLY_OTHER_QUERIES = 36 worst case (35 idle). The folder lifecycle (#1499)
  * adds 4 on an idle night: purgeFolders' one leaf select (1), the outbox
  * backstop's one empty check (1), and sweepConfirmEffects' two deletes (2),
- * making 39 idle.
+ * making 39 idle. System Ask retention (#4730) adds one bounded delete,
+ * making 40 idle and NIGHTLY_OTHER_QUERIES = 37 worst case.
  * Worst case on Free, with work for every one of them, is the slots of cron.ts:
- * 36 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (11) = 49.
+ * 37 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (11) = 50.
  */
 const NIGHTLY_QUERIES = NIGHTLY_OTHER_QUERIES - 1 + 4;
 

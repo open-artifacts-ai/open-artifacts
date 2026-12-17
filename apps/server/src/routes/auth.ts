@@ -196,7 +196,7 @@ export function mountAuth(app: AppType): void {
       // or any user whose epoch a role change bumped, is otherwise issued a
       // dead cookie (e:0) and loops 401 -> /auth/login.
       const row = await getUserWithEpoch(c.env, user.id);
-      if (!row) {
+      if (!row || row.emailRecycled || row.user.email !== user.email) {
         logOidcFail("no_access");
         logAuth({ provider: "access", outcome: "refused", stage: "no_access" });
         return refuse(next);
@@ -343,7 +343,7 @@ export function mountAuth(app: AppType): void {
         }
         logAuth({ evt: "directory_sync_failed" });
       }
-      // An org owner refused by customer_mismatch still gets a session: only
+      // A protected owner refused by customer_mismatch still gets a session: only
       // the break-glass routes resolve it (P3 T18).
       const row =
         (await getUserWithEpoch(c.env, r.user.id)) ??
