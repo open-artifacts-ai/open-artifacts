@@ -1,6 +1,11 @@
 // #2239: the keyboard and the action row, as helpers.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { focusField, growField } from "../src/viewer/comments/CommentsBody";
+import {
+  focusField,
+  growField,
+  keepCardClear,
+  watchComposer,
+} from "../src/viewer/comments/CommentsBody";
 import {
   fieldCap,
   keyboardInset,
@@ -113,6 +118,125 @@ describe("viewport helpers (#2239)", () => {
     expect(root.getPropertyValue("--oa-vvh")).toBe("4px");
     off();
     expect(root.getPropertyValue("--oa-vvh")).toBe("");
+  });
+});
+
+describe("keeping the focused composer clear of the keyboard (#5016)", () => {
+  const setup = () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("ResizeObserver", undefined);
+    const viewport = vv(window.innerHeight);
+    const sheet = document.createElement("aside");
+    sheet.dataset.sheetHeight = "half";
+    sheet.innerHTML = `<div style="overflow-y:auto">
+      <div data-thread><div data-oa-composer><textarea></textarea><button>Reply</button></div></div>
+    </div>`;
+    document.body.append(sheet);
+    const box = sheet.firstElementChild as HTMLElement;
+    const field = sheet.querySelector("textarea") as HTMLTextAreaElement;
+    const composer = sheet.querySelector("[data-oa-composer]") as HTMLElement;
+    const thread = sheet.querySelector("[data-thread]") as HTMLElement;
+    // The Ask extends above the sheet and has 14px of padding below its reply.
+    const y = () => 600 - box.scrollTop;
+    box.getBoundingClientRect = () => new DOMRect(0, 60, 390, 680);
+    thread.getBoundingClientRect = () => new DOMRect(0, y() - 760, 360, 878);
+    composer.getBoundingClientRect = () => new DOMRect(0, y(), 340, 104);
+    field.getBoundingClientRect = () => new DOMRect(0, y(), 340, 66);
+    field.focus();
+    return { viewport, sheet, box, field, composer };
+  };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.replaceChildren();
+  });
+
+  it("reveals the reply and its actions when the keyboard opens after focus, without typing or a box resize", () => {
+    const { viewport, box, field, composer } = setup();
+    const stop = watchComposer(field);
+    vi.advanceTimersByTime(300);
+    expect(box.scrollTop).toBe(0);
+    viewport.height = 360;
+    viewport.offsetTop = 100;
+    viewport.dispatchEvent(new Event("resize"));
+    vi.advanceTimersToNextFrame();
+    const rect = composer.getBoundingClientRect();
+    expect(rect.bottom).toBeLessThanOrEqual(460);
+    expect(rect.top).toBeGreaterThanOrEqual(100);
+    expect((rect.top + rect.bottom) / 2).toBe(280);
+    stop?.();
+  });
+
+  it("leaves a fully visible composer alone when the tall Ask extends below it", () => {
+    const { viewport, box, field } = setup();
+    viewport.height = 360;
+    box.scrollTop = 350;
+    keepCardClear(field);
+    expect(box.scrollTop).toBe(350);
+  });
+
+  it("follows a pan and the sheet height transition without another resize", () => {
+    const { viewport, sheet, box, field } = setup();
+    viewport.height = 360;
+    box.scrollTop = 490;
+    const stop = watchComposer(field);
+    vi.advanceTimersToNextFrame();
+    expect(box.scrollTop).toBe(490);
+    viewport.offsetTop = 180;
+    viewport.dispatchEvent(new Event("scroll"));
+    vi.advanceTimersToNextFrame();
+    expect(field.getBoundingClientRect().top).toBeGreaterThanOrEqual(180);
+    sheet.dataset.sheetHeight = "full";
+    box.getBoundingClientRect = () => new DOMRect(0, 255, 390, 285);
+    box.scrollTop = 400;
+    sheet.dispatchEvent(
+      Object.assign(new Event("transitionend"), { propertyName: "height" }),
+    );
+    vi.advanceTimersToNextFrame();
+    expect(field.getBoundingClientRect().top).toBeGreaterThanOrEqual(255);
+    stop?.();
+  });
+
+  it("ignores pending work after blur and cancels listeners and frames on cleanup", () => {
+    const { viewport, box, field } = setup();
+    const stop = watchComposer(field);
+    viewport.height = 360;
+    viewport.dispatchEvent(new Event("scroll"));
+    field.blur();
+    vi.advanceTimersToNextFrame();
+    expect(box.scrollTop).toBe(0);
+    field.focus();
+    viewport.dispatchEvent(new Event("resize"));
+    stop?.();
+    viewport.dispatchEvent(new Event("scroll"));
+    vi.advanceTimersToNextFrame();
+    expect(box.scrollTop).toBe(0);
+  });
+
+  it("keeps the field below a sticky header when attachments make the composer too tall", () => {
+    const { viewport, box, field, composer } = setup();
+    viewport.height = 360;
+    const header = document.createElement("div");
+    header.dataset.commentsHeader = "";
+    Object.defineProperty(header, "offsetHeight", { value: 44 });
+    box.prepend(header);
+    composer.getBoundingClientRect = () =>
+      new DOMRect(0, 600 - box.scrollTop, 340, 400);
+    keepCardClear(field);
+    expect(field.getBoundingClientRect().top).toBe(104);
+  });
+
+  it("refreshes the sheet lift when offsetTop settles just after the viewport event", () => {
+    const { viewport } = setup();
+    const stop = trackViewportVar();
+    viewport.height = 360;
+    viewport.offsetTop = 140;
+    viewport.dispatchEvent(new Event("scroll"));
+    viewport.offsetTop = 50;
+    vi.advanceTimersToNextFrame();
+    const lift = document.documentElement.style.getPropertyValue("--oa-kb");
+    stop();
+    expect(lift).toBe(`${window.innerHeight - 410}px`);
   });
 });
 
