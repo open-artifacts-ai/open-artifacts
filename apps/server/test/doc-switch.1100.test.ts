@@ -7,7 +7,7 @@ import { createPat } from "../src/auth/pat.js";
 import { DOC_SWITCH } from "../src/services/doc-switch.js";
 import { docsAvailable, docsState } from "../src/services/docs-available.js";
 import { api, errOf, login } from "./helpers.js";
-import { close, connect, E, textOf, tool } from "./mcp-helpers.js";
+import { close, connect, textOf, tool } from "./mcp-helpers.js";
 
 // #1100, #4839: the legacy switch is open on every plan. New creation also
 // requires docs.enabled; existing-doc operations keep their legacy capability.

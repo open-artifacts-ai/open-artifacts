@@ -145,7 +145,12 @@ const toolCount = (spaces: boolean) => {
 };
 export const TOOL_COUNT_RE = /@@tools:(\d+):(\d+)@@/g;
 
-type ToolFlagName = "docs" | "docCreation" | "slides" | "folders" | "docSuggest";
+type ToolFlagName =
+  | "docs"
+  | "docCreation"
+  | "slides"
+  | "folders"
+  | "docSuggest";
 
 /** Wraps an exact substring in build-time flag markers; throws if TOOL_DEFS drifts. */
 function gateText(

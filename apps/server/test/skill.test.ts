@@ -1478,7 +1478,12 @@ describe("edit_doc in the skill is per install (#2578)", () => {
 
     await withSwitch(true, async () => {
       for (const creation of [false, true]) {
-        await checkParity("hosted", { PLAN: "free", HOSTED: "1" }, true, creation);
+        await checkParity(
+          "hosted",
+          { PLAN: "free", HOSTED: "1" },
+          true,
+          creation,
+        );
         await checkParity("paid", { PLAN: "paid", HOSTED: "" }, true, creation);
         await checkParity("free", { PLAN: "free", HOSTED: "" }, true, creation);
       }

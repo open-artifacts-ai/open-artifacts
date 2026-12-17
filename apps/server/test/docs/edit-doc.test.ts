@@ -52,6 +52,7 @@ beforeAll(async () => {
 });
 afterAll(() => {
   (env as { PLAN?: string }).PLAN = savedPlan;
+  DOC_SWITCH.creation = savedDocSwitch;
 });
 
 const T0 = 1_800_000_000_000;
@@ -1193,9 +1194,13 @@ it("restores migrated agent cursor deadlines and clears them when importing a ro
     await target.stub.importMigrationSnapshot(JSON.parse(JSON.stringify(data)));
     const observe = () =>
       runInDurableObject(target.stub, async (room, state) => ({
-        cursors: [...(room as unknown as {
-          agentCursors: Map<number, { clock: number; clearAt: number }>;
-        }).agentCursors],
+        cursors: [
+          ...(
+            room as unknown as {
+              agentCursors: Map<number, { clock: number; clearAt: number }>;
+            }
+          ).agentCursors,
+        ],
         alarm: await state.storage.getAlarm(),
       }));
     const restored = await observe();
