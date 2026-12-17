@@ -10,6 +10,7 @@ import {
   test,
   uniq,
 } from "./fixtures";
+import { mcpWithToken } from "./mcp-client";
 
 test("the picker, notification menu and post keep the same person through a handle change", async ({
   browser,
@@ -47,7 +48,8 @@ test("the picker, notification menu and post keep the same person through a hand
     const suffix = uniq();
     const handle = `pia.${suffix}`;
     const person = await setHandle(handle);
-    const { id } = await publishViaApi(await createToken(page), {
+    const token = await createToken(page);
+    const { id } = await publishViaApi(token, {
       title: "Release notes",
       format: "markdown",
       content: "# Release notes\n\nReview the new comment flow.",
@@ -148,6 +150,40 @@ test("the picker, notification menu and post keep the same person through a hand
     await expect(
       theirs.getByRole("group", { name: "Quick reactions" }),
     ).toHaveCSS("position", "static");
+
+    // An Ask has a plain preview. More exposes the same interactive chip
+    // without covering the choices below it, even with a long handle.
+    const agent = await mcpWithToken(token, "Analyst");
+    try {
+      const ask = await agent.call("add_comment", {
+        id,
+        body: `Review with @${next} first.`,
+        ask: {
+          question: "Which price should we show?",
+          options: [
+            { id: "annual", label: "Annual price" },
+            { id: "monthly", label: "Monthly price" },
+          ],
+          to: [{ key: "me" }],
+        },
+      });
+      expect(ask.ok, ask.text).toBe(true);
+      await page.goto(`/a/${id}?thread=${ask.data?.threadId}`);
+      const askCard = page
+        .locator("[data-ask]")
+        .filter({ hasText: "Which price should we show?" });
+      const context = askCard.locator("[data-ask-body]");
+      await expect(context).toHaveText(`Review with @${next} first.`);
+      await expect(context.locator("[data-mention-chip]")).toHaveCount(0);
+      await askCard.getByRole("button", { name: "More", exact: true }).click();
+      await context.locator("[data-mention-chip]").focus();
+      const detail = context.getByRole("dialog", { name, exact: true });
+      await expect(detail).toBeInViewport({ ratio: 1 });
+      await askCard.locator('[data-option="annual"]').click({ trial: true });
+      await expect(detail).toBeVisible();
+    } finally {
+      await agent.close();
+    }
   } finally {
     await reader.close();
   }

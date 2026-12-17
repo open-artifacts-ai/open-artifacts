@@ -19,6 +19,7 @@ export function useDetail() {
   const float = useRef<HTMLSpanElement>(null);
   const [shift, setShift] = useState(0);
   const [above, setAbove] = useState(false);
+  const [maxHeight, setMaxHeight] = useState<number>();
   const open = hover || focus || tap;
   useEffect(() => {
     if (!tap) return;
@@ -52,6 +53,7 @@ export function useDetail() {
     if (!open || !t || !box || !anchor) {
       setShift(0);
       setAbove(false);
+      setMaxHeight(undefined);
       return;
     }
     const profile = t.hasAttribute("data-person-card");
@@ -63,25 +65,41 @@ export function useDetail() {
       // Measure the actual card, undoing the previous translation. The
       // trigger alone cannot tell us where the card's edges landed.
       const left = r.left - shift;
-      setShift(Math.max(b.left, Math.min(left, b.right - r.width)) - left);
+      const placed = Math.max(b.left, Math.min(left, b.right - r.width));
+      setShift(placed - left);
       if (!profile) return;
-      // v10 opens below the name. Never obscure Reply or run off the sheet
-      // when the same card fits above the trigger (#3718).
+      // v10 opens below the name. Protect Reply and the Ask's actions
+      // even when a short sheet needs a scrolling profile (#3718).
       const bounds = panel?.getBoundingClientRect();
-      const reply = box
+      let top = Math.max(
+        window.visualViewport?.offsetTop ?? 0,
+        bounds?.top ?? 0,
+      );
+      let bottom = Math.min(viewBottom(), bounds?.bottom ?? Infinity);
+      const avoid = (control: Element) => {
+        const c = control.getBoundingClientRect();
+        if (!c.height || c.right <= placed || c.left >= placed + r.width)
+          return;
+        if (c.top >= a.bottom) bottom = Math.min(bottom, c.top);
+        if (c.bottom <= a.top) top = Math.max(top, c.bottom);
+      };
+      box
         .closest("[data-thread]")
-        ?.querySelector("[data-reply-actions], [data-oa-composer]")
-        ?.getBoundingClientRect();
-      const available =
-        Math.min(
-          viewBottom(),
-          bounds?.bottom ?? Infinity,
-          reply && reply.top >= a.bottom ? reply.top : Infinity,
-        ) - a.bottom;
-      const roomAbove =
-        a.top -
-        Math.max(window.visualViewport?.offsetTop ?? 0, bounds?.top ?? 0);
-      setAbove(r.height + 6 > available && roomAbove > available);
+        ?.querySelectorAll("[data-reply-actions], [data-oa-composer]")
+        .forEach(avoid);
+      box
+        .querySelectorAll(
+          "[data-ask] :is(button, a[href], input, textarea, select, [role=button])",
+        )
+        .forEach(avoid);
+      const below = bottom - a.bottom - 6;
+      const over = a.top - top - 6;
+      // Include both borders when measuring an already constrained profile.
+      const height = Math.max(r.height, t.scrollHeight + 2);
+      const flip = height > below && over > below;
+      const room = Math.max(0, Math.floor(flip ? over : below));
+      setAbove(flip);
+      setMaxHeight(room < height ? room : undefined);
     };
     place();
     const off = onViewport(place);
@@ -99,6 +117,7 @@ export function useDetail() {
   return {
     open,
     above,
+    maxHeight,
     float: {
       ref: float,
       style: shift ? { transform: `translateX(${shift}px)` } : undefined,

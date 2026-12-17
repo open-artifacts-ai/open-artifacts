@@ -7,7 +7,7 @@ import { useDetail } from "./detail";
 
 /** The card's own surface: 276 px, matching the v10 design of record (#3939). */
 const CARD =
-  "absolute left-0 z-20 w-[276px] max-w-[calc(100vw-24px)] rounded-[10px] border border-border bg-popover px-3 py-3 text-popover-foreground shadow-md before:absolute before:inset-x-0 before:h-[7px]";
+  "absolute left-0 z-20 w-[276px] max-w-[calc(100vw-24px)] rounded-[10px] border border-border bg-popover text-popover-foreground shadow-md";
 
 const MUTED = "text-muted-foreground";
 const PL = `text-[12.5px] leading-[1.45] ${MUTED}`;
@@ -22,7 +22,7 @@ export type PersonCardDelivery = {
 /** The handlers and open state handed to the trigger. */
 export type PersonCardTriggerProps = Omit<
   ReturnType<typeof useDetail>["props"],
-  "onMouseLeave"
+  "onMouseLeave" | "onBlur"
 >;
 
 /** One card for a person or agent, opened from a name, face or mention (#3939). */
@@ -49,7 +49,8 @@ export function PersonCard({
   const {
     open,
     above,
-    props: { onMouseLeave, ...props },
+    maxHeight,
+    props: { onMouseLeave, onBlur, ...props },
     float,
   } = useDetail();
   const isAgent = a.kind === "agent";
@@ -60,8 +61,17 @@ export function PersonCard({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the wrapper tracks pointer exit, the trigger handles focus and Escape
     <span
-      className="relative inline-block max-w-full align-middle"
+      className={`relative inline-block max-w-full align-middle ${open ? "after:absolute after:inset-x-0 after:h-[6px]" : ""} ${above ? "after:bottom-full" : "after:top-full"}`}
       onMouseLeave={onMouseLeave}
+      onBlur={(e) => {
+        if (
+          !(
+            e.relatedTarget instanceof Node &&
+            e.currentTarget.contains(e.relatedTarget)
+          )
+        )
+          onBlur();
+      }}
     >
       {trigger(open, props)}
       {open && (
@@ -69,96 +79,100 @@ export function PersonCard({
           role="dialog"
           data-person-card=""
           aria-label={a.name}
-          className={`${CARD} ${above ? "bottom-[calc(100%+6px)] before:-bottom-[7px]" : "top-[calc(100%+6px)] before:-top-[7px]"}`}
-          {...float}
+          className={`${CARD} ${above ? "bottom-[calc(100%+6px)]" : "top-[calc(100%+6px)]"} ${maxHeight === undefined ? "" : "overflow-y-auto overscroll-contain"}`}
+          ref={float.ref}
+          style={{ ...float.style, maxHeight }}
+          tabIndex={maxHeight === undefined ? undefined : 0}
         >
-          <span className="flex items-center gap-3">
-            <AuthorFace a={a} large />
-            <span className="min-w-0 flex-1">
-              <span className="flex items-center gap-1.5">
-                <b
-                  data-person-card-name=""
-                  className="min-w-0 truncate text-[15px] font-bold text-foreground"
-                >
-                  {a.name}
-                </b>
-                {isAgent && (
-                  <span
-                    data-agent-tag=""
-                    className="shrink-0 rounded-full border border-primary/30 bg-primary/10 px-1.5 text-[length:var(--oa-text-xs)] text-foreground"
+          <span className="block p-3">
+            <span className="flex items-center gap-3">
+              <AuthorFace a={a} large />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5">
+                  <b
+                    data-person-card-name=""
+                    className="min-w-0 truncate text-[15px] font-bold text-foreground"
                   >
-                    agent
-                  </span>
-                )}
-              </span>
-              {!isAgent && a.handle && (
-                <span
-                  className={`block [overflow-wrap:anywhere] ${PL}`}
-                  data-person-card-handle=""
-                >
-                  @{a.handle}
-                </span>
-              )}
-              {!isAgent && role && (
-                <span className={`block ${PL}`}>{role}</span>
-              )}
-              {isAgent && (
-                <>
-                  <span className={`flex items-center gap-1 ${PL}`}>
-                    {live && (
-                      <span className="inline-flex items-center gap-1">
-                        <span
-                          aria-hidden="true"
-                          className="inline-block size-[7px] rounded-full bg-[var(--oa-success)]"
-                        />
-                        <span>Live</span>
-                        <span aria-hidden="true">{"\u00b7"}</span>
-                      </span>
-                    )}
-                    {app ? (
-                      <span className="inline-flex min-w-0 items-center gap-1">
-                        <AppMark
-                          product={a.product}
-                          kind={a.appKind}
-                          name={app}
-                          className="size-[12px] shrink-0 align-[-2px]"
-                        />
-                        <span className="truncate">{app}</span>
-                      </span>
-                    ) : (
-                      <span>not linked</span>
-                    )}
-                  </span>
-                  {(machineName || a.for) && (
-                    <span className={`block ${PL}`}>
-                      {[machineName, a.for ? `for ${a.for}` : ""]
-                        .filter(Boolean)
-                        .join(" \u00b7 ")}
+                    {a.name}
+                  </b>
+                  {isAgent && (
+                    <span
+                      data-agent-tag=""
+                      className="shrink-0 rounded-full border border-primary/30 bg-primary/10 px-1.5 text-[length:var(--oa-text-xs)] text-foreground"
+                    >
+                      agent
                     </span>
                   )}
-                </>
-              )}
+                </span>
+                {!isAgent && a.handle && (
+                  <span
+                    className={`block [overflow-wrap:anywhere] ${PL}`}
+                    data-person-card-handle=""
+                  >
+                    @{a.handle}
+                  </span>
+                )}
+                {!isAgent && role && (
+                  <span className={`block ${PL}`}>{role}</span>
+                )}
+                {isAgent && (
+                  <>
+                    <span className={`flex items-center gap-1 ${PL}`}>
+                      {live && (
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            aria-hidden="true"
+                            className="inline-block size-[7px] rounded-full bg-[var(--oa-success)]"
+                          />
+                          <span>Live</span>
+                          <span aria-hidden="true">{"\u00b7"}</span>
+                        </span>
+                      )}
+                      {app ? (
+                        <span className="inline-flex min-w-0 items-center gap-1">
+                          <AppMark
+                            product={a.product}
+                            kind={a.appKind}
+                            name={app}
+                            className="size-[12px] shrink-0 align-[-2px]"
+                          />
+                          <span className="truncate">{app}</span>
+                        </span>
+                      ) : (
+                        <span>not linked</span>
+                      )}
+                    </span>
+                    {(machineName || a.for) && (
+                      <span className={`block ${PL}`}>
+                        {[machineName, a.for ? `for ${a.for}` : ""]
+                          .filter(Boolean)
+                          .join(" \u00b7 ")}
+                      </span>
+                    )}
+                  </>
+                )}
+              </span>
             </span>
+            {delivery && (
+              <span
+                data-person-card-delivery=""
+                className={`mt-2.5 flex items-center gap-1.5 border-t border-border pt-2 text-[12.5px] ${MUTED}`}
+              >
+                {delivery.state === "ok" ? (
+                  <CheckCheck
+                    aria-hidden="true"
+                    className="size-[15px] shrink-0 text-[var(--oa-success)]"
+                  />
+                ) : (
+                  <Clock
+                    aria-hidden="true"
+                    className="size-[15px] shrink-0 text-[var(--oa-warning)]"
+                  />
+                )}
+                <span className={TXT}>{delivery.text}</span>
+              </span>
+            )}
           </span>
-          {delivery && (
-            <span
-              data-person-card-delivery=""
-              className={`mt-2.5 flex items-center gap-1.5 border-t border-border pt-2 text-[12.5px] ${MUTED}`}
-            >
-              {delivery.state === "ok" ? (
-                <CheckCheck
-                  aria-hidden="true"
-                  className="size-[15px] shrink-0 text-[var(--oa-success)]"
-                />
-              ) : (
-                <Clock
-                  aria-hidden="true"
-                  className="size-[15px] shrink-0 text-[var(--oa-warning)]"
-                />
-              )}
-              <span className={TXT}>{delivery.text}</span>
-            </span>
-          )}
         </span>
       )}
     </span>

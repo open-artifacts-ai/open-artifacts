@@ -127,6 +127,52 @@ describe("comment handles (#3718)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("fits a scrolling profile between an Ask action and the mention when neither side has room", () => {
+    const spy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.hasAttribute("data-person-card"))
+          return new DOMRect(0, 126, 276, 96);
+        if (this.hasAttribute("data-comment"))
+          return new DOMRect(0, 0, 320, 400);
+        if (this.matches("button[data-option]"))
+          return new DOMRect(0, 150, 300, 40);
+        if (this.hasAttribute("data-ask-decided"))
+          return new DOMRect(0, 10, 300, 30);
+        return new DOMRect(0, 100, 50, 20);
+      });
+    try {
+      render(
+        <div data-comment="">
+          <div data-ask="">
+            <button type="button" data-ask-decided="">
+              Show
+            </button>
+            <MentionedText
+              body="@leo"
+              mentions={mentionsWithPeople({ people: [leo] })}
+            />
+            <button type="button" data-option="first">
+              Annual price
+            </button>
+          </div>
+        </div>,
+      );
+      const handle = screen.getByRole("button", { name: "@leo" });
+      fireEvent.focus(handle);
+      const profile = screen.getByRole("dialog");
+      expect(profile.className).toContain("bottom-[calc(100%+6px)]");
+      expect(profile.style.maxHeight).toBe("54px");
+      expect(profile).toHaveClass("overflow-y-auto");
+      fireEvent.blur(handle, { relatedTarget: profile });
+      expect(profile).toBeInTheDocument();
+      fireEvent.blur(profile);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("uses a public name only once, and never an active member's email or internal id", () => {
     const unsafe = "hidden@domain.test";
     const matches = [
