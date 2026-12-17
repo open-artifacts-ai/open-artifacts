@@ -9,6 +9,7 @@ import type {
 } from "../types.ts";
 import { OaMark } from "./Icons.tsx";
 import { TabOverflowPopover } from "./TabOverflowPopover.tsx";
+import { WindowControls, type WindowControlsProps } from "./WindowControls.tsx";
 
 function folderStatus(statuses: readonly SyncedFolderState["status"][] = []) {
   const counts = { synced: 0, syncing: 0, paused: 0, error: 0 };
@@ -29,7 +30,7 @@ function folderStatus(statuses: readonly SyncedFolderState["status"][] = []) {
   };
 }
 
-export interface TitlebarProps {
+export interface TitlebarProps extends WindowControlsProps {
   os: DesktopOs;
   snapshot: TabBarSnapshot;
   suppressActiveTab?: boolean;
@@ -51,9 +52,6 @@ export interface TitlebarProps {
   onCloseTab: (tabId: string) => void;
   onToggleUpdatePopover?: () => void;
   onOverflowOpenChange?: (open: boolean) => void;
-  onWindowMinimize?: () => void;
-  onWindowMaximize?: () => void;
-  onWindowClose?: () => void;
 }
 
 /**
@@ -377,32 +375,11 @@ export function Titlebar({
           </button>
         )}
 
-        <div className="oa-win-ctl">
-          <button
-            type="button"
-            aria-label="Minimize window"
-            disabled={!onWindowMinimize}
-            onClick={onWindowMinimize}
-          >
-            &#8722;
-          </button>
-          <button
-            type="button"
-            aria-label="Maximize window"
-            disabled={!onWindowMaximize}
-            onClick={onWindowMaximize}
-          >
-            &#9633;
-          </button>
-          <button
-            type="button"
-            aria-label="Close window"
-            disabled={!onWindowClose}
-            onClick={onWindowClose}
-          >
-            &#10005;
-          </button>
-        </div>
+        <WindowControls
+          onWindowMinimize={onWindowMinimize}
+          onWindowMaximize={onWindowMaximize}
+          onWindowClose={onWindowClose}
+        />
       </div>
 
       {overflowOpen && totalArtifactTabs > 0 && (

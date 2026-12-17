@@ -699,22 +699,6 @@
   color: var(--oa-danger);
 }
 
-.oa-ib-btn-accent-soft {
-  background: var(--oa-accent-soft);
-  border-color: color-mix(in srgb, var(--oa-accent) 35%, var(--oa-border));
-  color: var(--oa-accent-fg);
-}
-
-.oa-ib-btn-accent-soft:hover:not(:disabled) {
-  background: color-mix(
-    in srgb,
-    var(--oa-accent-soft) 80%,
-    var(--oa-accent) 12%
-  );
-  border-color: var(--oa-accent);
-  color: var(--oa-accent-fg);
-}
-
 .oa-ib-btn-ghost {
   border-color: transparent;
   background: transparent;
