@@ -31,6 +31,7 @@ import {
   queueLaterReturns,
   queuePush as rawQueuePush,
   sendTestPush,
+  systemPushItem,
 } from "../src/services/push.js";
 import { getUser } from "../src/services/users.js";
 import {
@@ -45,6 +46,7 @@ import {
 import { hubOf } from "./bus/helpers.js";
 import { api, login } from "./helpers.js";
 import { close, connect, textOf, tool } from "./mcp-helpers.js";
+import { pendingStreamAsk } from "./system-ask-fixture.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
@@ -3078,4 +3080,66 @@ describe("a personal @-mention of the member (#2781)", () => {
     p = await bodyOf(sent, b, 2);
     expect([p.title, p.body]).toEqual(["2 things need you", "2 asks"]);
   });
+});
+
+describe("system Ask push (#4730)", () => {
+  const setup = async () => {
+    const { E } = await world();
+    const on = {
+      ...E,
+      FLAG_OVERRIDES: "asks.system=true,artifacts.streams=true",
+    };
+    const { u, b } = await enroll(on, { lockScreenDetail: true });
+    const now = Date.now();
+    const fixture = await pendingStreamAsk(on, u.userId, now);
+    const { sent } = fakePush();
+    await rawQueuePush(on, [u.userId], systemPushItem(fixture.row), now);
+    expect(await pendingCount(u.userId)).toBe(1);
+    return { ...fixture, u, b, sent, on, now };
+  };
+
+  it("snoozes the original push, drops a superseded reminder and sends one private deep link", async () => {
+    const { u, b, sent, on, now, row, href } = await setup();
+    const caller = mintRequestCaller(callerOf(await getUser(on, u.userId)));
+    if (caller.kind !== "user") throw new Error("Missing member");
+    await recordInboxLaterKeys(on, caller, [row.askRef], now + 30_000, now);
+    await queueLaterReturns(on, now + 30_000, u.userId);
+    await recordInboxLaterKeys(on, caller, [row.askRef], now + 60_000, now);
+    expect((await deliverMemberPush(on, u.userId, now + 30_000)).sent).toBe(0);
+    expect((await deliverMemberPush(on, u.userId, now + 60_000)).sent).toBe(1);
+    expect((await deliverMemberPush(on, u.userId, now + 60_001)).sent).toBe(0);
+    const deliveries = sentTo(sent, b);
+    expect(deliveries).toHaveLength(1);
+    const body = deliveries[0]?.body;
+    if (!body) throw new Error("Missing web push");
+    const clear = await decrypt(body, b);
+    expect(JSON.parse(clear)).toMatchObject({ href, tag: "needs-you" });
+    expect(clear).not.toMatch(/Private|private-stream/i);
+  });
+  it.each(["answered", "expired", "revoked", "off"])(
+    "rechecks %s proposals at send time",
+    async (reason) => {
+      const { u, b, sent, on, now, row, machineId } = await setup();
+      if (reason === "answered")
+        await on.DB.prepare(
+          "update ask_effects set status='cancelled' where id=?",
+        )
+          .bind(row.id)
+          .run();
+      if (reason === "revoked")
+        await on.DB.prepare("update bus_machines set revoked_at=? where id=?")
+          .bind(now, machineId)
+          .run();
+      if (reason === "off")
+        on.FLAG_OVERRIDES = "asks.system=false,artifacts.streams=true";
+      const result = await deliverMemberPush(
+        on,
+        u.userId,
+        reason === "expired" ? row.expiresAt : now,
+      );
+      expect(result.sent).toBe(0);
+      expect(sentTo(sent, b)).toHaveLength(0);
+      expect(await pendingCount(u.userId)).toBe(0);
+    },
+  );
 });

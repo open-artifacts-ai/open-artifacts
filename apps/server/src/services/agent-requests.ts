@@ -29,6 +29,7 @@ import {
 } from "../auth/authz.js";
 import { can, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
+import { insertSystemAsks } from "../db/system-asks.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
@@ -36,6 +37,7 @@ import {
   listensFor,
   pageGranteeIsGuestRaw,
   type RequestCaller,
+  readHeldAskStates,
   SPACE_COVER_COUNT_SQL,
   sealedOkSql,
 } from "../page-reads/index.js";
@@ -55,6 +57,7 @@ import {
 import { getPrefs } from "./notification-prefs.js";
 import { listenChallenge } from "./passkeys.js";
 import { deliverPushEvent, HELD_PUSH_PREFIX } from "./push.js";
+import { heldBinding, systemAsksOn } from "./system-ask-bindings.js";
 import { getUser, personName } from "./users.js";
 
 // #2577: asking someone else's agent. The comment posts; its delivery to the
@@ -443,7 +446,7 @@ export async function heldAfterEdit(
       await env.DB.batch([
         stmt(
           env.DB,
-          "update held_request_items set state = 'held', expires_at = ?1 where id = ?2 and state = 'allowed'",
+          "update held_request_items set state = 'held', expires_at = max(expires_at + 1, ?1) where id = ?2 and state = 'allowed'",
         ).bind(now + HELD_LAPSE_MS, it.id),
         stmt(
           env.DB,
@@ -749,6 +752,13 @@ async function recordHoldsOnce(
             now + HELD_LAPSE_MS,
           )
           .run();
+      if (await systemAsksOn(env, owner)) {
+        const [current] = await readHeldAskStates(env, owner, req.id);
+        if (current)
+          await insertSystemAsks(env, [
+            await heldBinding(owner, current),
+          ]).run();
+      }
       if (!known) {
         // A held request is Needs you: queued for a member whose account Needs
         // you is on and who has a device (deliverPushEvent checks), otherwise the inbox
@@ -1030,6 +1040,7 @@ export async function allow(
   now = Date.now(),
   /** `?details=1`: the result may carry `entryId` (absent otherwise, so the old strict shape holds). */
   details = false,
+  opts?: { requireRelease: boolean },
 ): Promise<AllowResult> {
   const req = await requestOf(env, receiverId, requestId);
   // How wide the allow is (a grant's reach, not an access level).
@@ -1077,10 +1088,10 @@ export async function allow(
   const { results: rows } = await stmt(
     env.DB,
     `select id, request_id, thread_id, comment_id, agent_key, way, created_at from held_request_items
-      where request_id = ?1 and state in ('held', 'allowed')
+      where request_id = ?1 and state in ('held', 'allowed') and expires_at > ?3
         and comment_id in (select value from json_each(?2))`,
   )
-    .bind(requestId, JSON.stringify([...wanted.keys()]))
+    .bind(requestId, JSON.stringify([...wanted.keys()]), now)
     .all<Omit<ItemRow, "artifact_id">>();
   const result: AllowResult = { sent: 0, changed: 0, waiting: 0 };
   const art = await stmt(
@@ -1197,7 +1208,9 @@ export async function allow(
       await openAskRow(env, req.artifact_id, row.comment_id, receiverId, c);
     result.sent += rel.keys.length;
   }
-  if (grant !== "once") {
+  // A standalone decision is bound to the reviewed items. When none of
+  // them could be released, a stale review cannot add a future grant.
+  if (grant !== "once" && (!opts?.requireRelease || result.sent > 0)) {
     // One live entry per owner, sender and scope. A live row is not removed and
     // not yet ended; an ended row is no entry and keeps its id. The scope's
     // bindings and "live" predicate are shared by both statements below.

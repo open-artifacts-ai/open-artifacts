@@ -3,6 +3,7 @@ import {
   type Inbox,
   type InboxFacetsResponse,
   type InboxSearchItem,
+  InboxSearchItemSchema,
   type InboxSearchResponse,
   parseInboxQuery,
   R,
@@ -391,6 +392,185 @@ function setupMock(opts?: {
 
   return { searchCalls, facetCalls, filterCalls };
 }
+
+describe("standalone system Ask compatibility (#4730)", () => {
+  // Exercise the real router up to the browser's document navigation.
+  // An href alone can look correct while the SPA opens its 404 page.
+  function watchNavigation(router: ReturnType<typeof mount>) {
+    const navigate = router.navigate;
+    return vi
+      .spyOn(router, "navigate")
+      .mockImplementation((opts) =>
+        opts.reloadDocument ? Promise.resolve() : navigate(opts),
+      );
+  }
+  const question = "Link product and design?";
+  const href = "/bus/links/confirm#system:link_proposal";
+  const decider = { kind: "user", name: "Sam", id: "sam", me: true };
+  const item = InboxSearchItemSchema.parse({
+    id: "system:link_proposal",
+    kind: "ask",
+    level: "needs_you",
+    scope: "needs_you",
+    urgency: "approval",
+    artifact: null,
+    actor: null,
+    text: question,
+    href,
+    createdAt: LIVE_ASK_1.createdAt,
+    readAt: null,
+    snoozed: false,
+    agentState: null,
+    agentHarness: null,
+    folder: null,
+    project: null,
+    systemAsk: {
+      id: "link_proposal",
+      artifactId: null,
+      kind: "bus_reach_link",
+      createdAt: LIVE_ASK_1.createdAt,
+      ask: {
+        question,
+        decider,
+        to: [decider],
+        role: "decide",
+        irreversible: true,
+        closed: false,
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        options: [
+          { id: "confirm", label: "Confirm", action: "share" },
+          { id: "reject", label: "Reject" },
+        ],
+      },
+    },
+  });
+  it("shows time alone in For you and legacy Inbox for link and stream Asks", async () => {
+    const streamQuestion = "Create a write-only key for stream “metrics”?";
+    const stream = InboxSearchItemSchema.parse({
+      ...item,
+      id: "system:stream_key",
+      href: "/bus/stream-keys/approve/key",
+      text: streamQuestion,
+      // A blank title must render the same way as the link's missing page.
+      artifact: { id: "page", title: "" },
+      systemAsk: {
+        ...item.systemAsk,
+        id: "stream_key",
+        kind: "stream_key_mint",
+        ask: {
+          ...item.systemAsk?.ask,
+          question: streamQuestion,
+          options: [
+            { id: "approve", label: "Create key" },
+            { id: "deny", label: "Deny" },
+          ],
+        },
+      },
+    });
+    const needsYou = [item, stream].map((row) => ({
+      ...row,
+      createdAt: new Date().toISOString(),
+    }));
+    setupMock({ searchV2: false });
+    server.use(
+      http.get(`*${R.meInbox}`, () =>
+        HttpResponse.json({ ...LEGACY_INBOX, needsYou }),
+      ),
+    );
+    mount("/inbox");
+    function expectTimeAlone(link: HTMLElement) {
+      const row = link.closest("li");
+      if (!row) throw new Error("Missing Ask row");
+      expect(within(row).getByText("just now")).toBeVisible();
+      expect(row).not.toHaveTextContent('on ""');
+    }
+    for (const { text } of needsYou) {
+      expectTimeAlone(await screen.findByRole("link", { name: text }));
+    }
+    fireEvent.click(screen.getByRole("button", { name: /^For you/ }));
+    const bell = await screen.findByRole("dialog", { name: "For you" });
+    for (const { text } of needsYou) {
+      expectTimeAlone(await within(bell).findByText(text));
+    }
+  });
+  it.each([
+    { hosted: false, searchV2: false },
+    { hosted: true, searchV2: false },
+    { hosted: false, searchV2: true },
+    { hosted: true, searchV2: true },
+  ])(
+    "keeps the existing review link without a page or inline approval (hosted=$hosted, search=$searchV2)",
+    async ({ hosted, searchV2 }) => {
+      setupMock({
+        hosted,
+        searchV2,
+        onSearch: (url) => HttpResponse.json(makeSearchResponse(url, [item])),
+      });
+      server.use(
+        http.get(`*${R.meInbox}`, () =>
+          HttpResponse.json({
+            ...LEGACY_INBOX,
+            needsYou: [item],
+          }),
+        ),
+      );
+      const router = mount("/inbox");
+      const link = await screen.findByRole("link", { name: question });
+      expect(link).toHaveAttribute("href", href);
+      expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+      if (searchV2)
+        expect(
+          screen.getByRole("button", { name: `Snooze: ${question}` }),
+        ).toBeEnabled();
+      const navigation = watchNavigation(router);
+      fireEvent.click(link);
+      await waitFor(() =>
+        expect(navigation).toHaveBeenCalledWith(
+          expect.objectContaining({ href, reloadDocument: true }),
+        ),
+      );
+    },
+  );
+  it.each([
+    href,
+    "/bus/reach/confirm#system:reach_proposal",
+    "/bus/stream-keys/approve/request",
+  ])(
+    "hands an existing window's notification navigation back to the server for %s",
+    async (path) => {
+      setupMock();
+      const worker = Object.assign(new EventTarget(), {
+        getRegistration: vi.fn().mockResolvedValue(undefined),
+      });
+      vi.stubGlobal("Notification", { permission: "denied" });
+      vi.stubGlobal("PushManager", function PushManager() {});
+      Object.defineProperty(navigator, "serviceWorker", {
+        configurable: true,
+        value: worker,
+      });
+      try {
+        const router = mount("/inbox");
+        await screen.findByRole("combobox", { name: "Search inbox query" });
+        const navigation = watchNavigation(router);
+        act(() => {
+          worker.dispatchEvent(
+            new MessageEvent("message", {
+              data: { oa: "notification-open", href: path },
+            }),
+          );
+        });
+        await waitFor(() =>
+          expect(navigation).toHaveBeenCalledWith(
+            expect.objectContaining({ href: path, reloadDocument: true }),
+          ),
+        );
+      } finally {
+        Reflect.deleteProperty(navigator, "serviceWorker");
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+});
 
 describe("Inbox presence and the >7d drawer (#4904)", () => {
   const idle: InboxSearchItem = {

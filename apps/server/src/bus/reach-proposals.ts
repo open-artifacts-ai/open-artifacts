@@ -25,6 +25,7 @@ import {
   BUS_REACH_PROPOSALS_PENDING_MAX,
   BUS_REACH_PROPOSALS_PER_MACHINE_HOUR,
 } from "@oa/shared";
+import type { ProposalKey } from "./link-proposals.js";
 import { addReach, reachOfRole } from "./reach.js";
 
 type Row = Record<string, SqlStorageValue>;
@@ -170,12 +171,28 @@ const auditOf = (p: {
   machineId: p.machineId,
 });
 
-const byHash = (sql: SqlStorage, orgId: string, hash: string) => {
+/** Bounded by BUS_REACH_PROPOSALS_PENDING_MAX. Never return the link's hash. */
+export function pendingReachProposals(
+  sql: SqlStorage,
+  orgId: string,
+  now: number,
+) {
+  return all<Stored>(
+    sql,
+    `${SELECT} where p.org_id = ? and p.status='pending' and p.expires_at > ?`,
+    orgId,
+    now,
+  )
+    .map(view)
+    .filter((p) => blocker(sql, orgId, p).why === null);
+}
+
+const byKey = (sql: SqlStorage, orgId: string, key: ProposalKey) => {
   const r = one<Stored>(
     sql,
-    `${SELECT} where p.org_id = ? and p.token_hash = ?`,
+    `${SELECT} where p.org_id = ? and ${typeof key === "string" ? "p.token_hash" : "p.id"} = ?`,
     orgId,
-    hash,
+    typeof key === "string" ? key : key.id,
   );
   return r === null ? null : view(r);
 };
@@ -332,7 +349,7 @@ export function proposeReach(
     now,
     now + BUS_REACH_PROPOSAL_TTL_MS,
   );
-  const row = byHash(sql, orgId, tokenHash);
+  const row = byKey(sql, orgId, tokenHash);
   if (row === null) throw new Error("reach proposal row missing after write");
   return { ok: true, proposal: row, expired };
 }
@@ -404,11 +421,11 @@ const neverUsed = (sql: SqlStorage, orgId: string, namespaces: string[]) => {
 export function viewReachProposal(
   sql: SqlStorage,
   orgId: string,
-  tokenHash: string,
+  tokenHash: ProposalKey,
   now: number,
 ): ReachViewResult {
   const expired = expireReachProposals(sql, orgId, now);
-  const p = byHash(sql, orgId, tokenHash);
+  const p = byKey(sql, orgId, tokenHash);
   if (p === null)
     return { ok: false, reason: "unknown", proposal: null, expired };
   if (p.status !== "pending")
@@ -439,7 +456,7 @@ export function viewReachProposal(
 export function decideReachProposal(
   sql: SqlStorage,
   orgId: string,
-  tokenHash: string,
+  tokenHash: ProposalKey,
   decision: "confirm" | "reject",
   now: number,
   newId: () => string,
@@ -451,7 +468,7 @@ export function decideReachProposal(
   tx: <T>(fn: () => T) => T,
 ): ReachDecideResult {
   const expired = expireReachProposals(sql, orgId, now);
-  const p = byHash(sql, orgId, tokenHash);
+  const p = byKey(sql, orgId, tokenHash);
   if (p === null)
     return {
       ok: false,
@@ -476,7 +493,7 @@ export function decideReachProposal(
       now,
       p.id,
     );
-    return byHash(sql, orgId, tokenHash) ?? p;
+    return byKey(sql, orgId, tokenHash) ?? p;
   };
   const audit = auditOf({ ...p, proposalId: p.id });
   const refuse = (reason: ReachRefusalReason): ReachDecideResult => ({

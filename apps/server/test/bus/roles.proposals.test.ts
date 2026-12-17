@@ -1781,3 +1781,37 @@ describe("role proposals: the secret rides in the URL fragment (#1426)", () => {
     d.close();
   });
 });
+
+it("binds the single-use role URL to the same owner and system receipt (#4730)", async () => {
+  const on = { ...env, FLAG_OVERRIDES: "asks.system=true" };
+  const { who, d, pat } = await withBus();
+  const namespace = ns("roleask");
+  const alice = await open(who.userId, d, namespace);
+  const p = proposed(
+    await propose(pat, {
+      action: "set",
+      namespace,
+      name: "backend-lead",
+      agent: alice.name,
+    }),
+  );
+  const r = await confirmInBrowser(who.cookie, p.secret, "confirm", on);
+  expect(r.status, await r.clone().text()).toBe(200);
+  expect(await roles(who.userId)).toMatchObject([
+    { name: "backend-lead", agentId: alice.id },
+  ]);
+  const id = `role_${p.proposal.id}`;
+  const replay = await api(
+    app,
+    R.systemAskAnswer(id),
+    who.cookie,
+    { method: "POST", body: { optionId: "confirm" } },
+    on,
+  );
+  expect(replay.status, await replay.clone().text()).toBe(200);
+  expect(await replay.json()).toMatchObject({
+    systemAsk: { id, ask: { answer: { optionId: "confirm" }, closed: true } },
+  });
+  expect((await get(p.secret, { cookie: who.cookie }, on)).status).toBe(410);
+  d.close();
+});

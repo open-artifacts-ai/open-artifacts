@@ -29,18 +29,23 @@ import {
 } from "../auth/authz.js";
 import { can, capsReads } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
+import type { SystemRow } from "../db/system-asks.js";
 import { orgName } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
+import { readHeldAskStates } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { agentFace } from "./agent-display.js";
 import { apnsDeviceUsers, apnsTargets, sendApnsRecorded } from "./apns.js";
 import { itemExcerpt } from "./inbox-items.js";
+import { laterRows } from "./inbox-later.js";
 import { mutedSet } from "./inbox-mutes.js";
 import { getSettings } from "./members.js";
 import { getPrefs, pauseState, quietState } from "./notification-prefs.js";
 import { deliverTo } from "./push-devices.js";
+import { pendingBindings, systemAsksOn } from "./system-ask-bindings.js";
+import { standaloneSources, systemHref } from "./system-ask-inbox.js";
 import { getUser } from "./users.js";
 import { pushEndpointOk, pushKeysOk, pushOn, sendPush } from "./web-push.js";
 
@@ -457,6 +462,19 @@ export async function queuePush(
   }
 }
 
+/** No user code, label, namespace, submitted words or secret on a lock
+ * screen. System pushes always open review and never offer one-tap approval. */
+export function systemPushItem(row: SystemRow): PushItem {
+  return {
+    key: row.askRef,
+    kind: "ask",
+    artifactId: "",
+    threadId: "",
+    askerName: "Open Artifacts",
+    excerpt: "Review a workspace request.",
+  };
+}
+
 /**
  * A new ask: queue it for each person it waits on, except the person who just
  * wrote it (a human's own ask). Held asks (#2577) are not queued.
@@ -526,7 +544,7 @@ export const DEFAULT_MENTION_BODY = "Someone mentioned you";
 export const HELD_PUSH_PREFIX = "held:";
 export const DEFAULT_HELD_BODY = "A request is waiting for you to allow it";
 const isHeldPush = (r: { key: string }): boolean =>
-  r.key.startsWith(HELD_PUSH_PREFIX);
+  r.key.startsWith(HELD_PUSH_PREFIX) || r.key.startsWith("later:request:");
 
 /** #3363: an agent waiting on a permission prompt for 5+ min: key is "permission:<agent id>:<since>". */
 export const PERMISSION_PUSH_PREFIX = "permission:";
@@ -538,7 +556,19 @@ export const isPermissionPush = (r: { key: string }): boolean =>
 export const ROLE_PUSH_PREFIX = "role:";
 export const DEFAULT_ROLE_BODY = "An agent wants to take over a role";
 export const isRolePush = (r: { key: string }): boolean =>
-  r.key.startsWith(ROLE_PUSH_PREFIX);
+  r.key.startsWith(ROLE_PUSH_PREFIX) || r.key.startsWith("later:role:");
+const isSystemPush = (r: { key: string }) =>
+  r.key.startsWith("system:") || r.key.startsWith("later:system:");
+
+// New and returned items have the same Inbox id. Held pushes predate the
+// request: prefix. Never use a later reminder after another snooze or undo.
+function workspaceId({ key }: { key: string }) {
+  if (key.startsWith("later:"))
+    return key.slice("later:".length, key.lastIndexOf(":"));
+  if (key.startsWith(HELD_PUSH_PREFIX))
+    return `request:${key.slice(HELD_PUSH_PREFIX.length)}`;
+  return key;
+}
 
 const ALLOWED_PERMISSION_LABELS = new Set<string>(BUS_PERMISSION_WAIT_LABELS);
 
@@ -643,13 +673,15 @@ export function pushPayload(
               ? DEFAULT_MENTION_BODY
               : DEFAULT_BODY;
   }
-  const href = isPermissionPush(lead)
-    ? "/agents"
-    : isRolePush(lead)
-      ? roleCardPath(lead.key.slice(ROLE_PUSH_PREFIX.length))
-      : lead.thread_id
-        ? `${viewerPath(lead.artifact_id)}?thread=${encodeURIComponent(lead.thread_id)}`
-        : viewerPath(lead.artifact_id);
+  const href = isSystemPush(lead)
+    ? systemHref(workspaceId(lead).slice("system:".length))
+    : isPermissionPush(lead)
+      ? "/agents"
+      : isRolePush(lead)
+        ? roleCardPath(workspaceId(lead).slice(ROLE_PUSH_PREFIX.length))
+        : lead.thread_id
+          ? `${viewerPath(lead.artifact_id)}?thread=${encodeURIComponent(lead.thread_id)}`
+          : viewerPath(lead.artifact_id);
   return {
     v: 1,
     title: heading,
@@ -752,6 +784,7 @@ async function stillWanted(
     (r) =>
       isPermissionPush(r) ||
       isRolePush(r) ||
+      isSystemPush(r) ||
       (r.key.startsWith("share:")
         ? readable.has(r.artifact_id)
         : commentsReadable.has(r.artifact_id)),
@@ -766,27 +799,27 @@ async function stillWanted(
       !isHeldPush(r) &&
       !isPermissionPush(r) &&
       !isRolePush(r) &&
+      !isSystemPush(r) &&
       !isInboxUpdate(r),
   );
-  // A held request waits on its own items: at least one still held and in time.
-  const stillHeld = new Set<string>();
+  const workspace = kept.filter(
+    (r) => isHeldPush(r) || isRolePush(r) || isSystemPush(r),
+  );
+  const later = workspace.length
+    ? await laterRows(env, userId, workspace.map(workspaceId))
+    : new Map<string, number>();
+  const active = new Set<string>();
   const heldRows = kept.filter(isHeldPush);
-  if (heldRows.length > 0) {
-    const { results } = await stmt(
-      env.DB,
-      `select distinct r.id as id from held_requests r join held_request_items i on i.request_id = r.id
-        where r.receiver_id = ?1 and i.state = 'held' and i.expires_at > ?3
-          and r.id in (select value from json_each(?2))`,
-    )
-      .bind(
-        userId,
-        JSON.stringify(
-          heldRows.map((r) => r.key.slice(HELD_PUSH_PREFIX.length)),
-        ),
-        now,
-      )
-      .all<{ id: string }>();
-    for (const r of results) stillHeld.add(r.id);
+  if (heldRows.length) {
+    for (const r of await readHeldAskStates(env, userId, undefined, now)) {
+      if (r.quiet_until === null || r.quiet_until <= now)
+        active.add(`request:${r.id}`);
+    }
+  }
+  if (kept.some(isSystemPush) && (await systemAsksOn(env, user))) {
+    const sources = await standaloneSources(env, user, now);
+    const bindings = await pendingBindings(env, userId, sources);
+    for (const row of bindings.values()) active.add(row.askRef);
   }
   const open = new Map<string, { question: string; approval: boolean }>();
   if (asks.length > 0) {
@@ -876,7 +909,6 @@ async function stillWanted(
   // #3314: revalidate role handover pushes against BusHub at send time so an
   // answered/expired proposal or a holder that came back live never sends.
   const roleRows = kept.filter(isRolePush);
-  const activeRoles = new Set<string>();
   if (roleRows.length > 0 && env.BUS_HUB) {
     try {
       const hub = env.BUS_HUB.get(env.BUS_HUB.idFromName(`bus:${userId}`));
@@ -889,7 +921,7 @@ async function stillWanted(
             !p.priorAgentId ||
             !holders[p.priorAgentId]?.live)
         ) {
-          activeRoles.add(`${ROLE_PUSH_PREFIX}${p.id}`);
+          active.add(`${ROLE_PUSH_PREFIX}${p.id}`);
         }
       }
     } catch (e) {
@@ -903,10 +935,16 @@ async function stillWanted(
     } else if (isInboxUpdate(r)) {
       if (liveUpdates.has(JSON.stringify([r.key, r.artifact_id, r.thread_id])))
         out.push(r);
-    } else if (isRolePush(r)) {
-      if (activeRoles.has(r.key)) out.push(r);
-    } else if (isHeldPush(r)) {
-      if (stillHeld.has(r.key.slice(HELD_PUSH_PREFIX.length))) out.push(r);
+    } else if (isRolePush(r) || isHeldPush(r) || isSystemPush(r)) {
+      const id = workspaceId(r);
+      const until = later.get(id);
+      if (
+        active.has(id) &&
+        (until === undefined
+          ? r.kind === "ask"
+          : r.key === `later:${id}:${until}`)
+      )
+        out.push(r);
     } else if (isPersonMention(r)) {
       const m = byKey.get(r.key);
       if (!m || m.deferred === 1 || m.artifact_id !== r.artifact_id) continue;
@@ -1127,6 +1165,31 @@ async function returningItem(
   env: Env,
   row: LaterRow,
 ): Promise<PushItem | null> {
+  if (/^(system|role|request):/.test(row.item_id)) {
+    if (!(await systemAsksOn(env, row.user_id))) return null;
+    // The underlying request, access and latest reminder are checked again
+    // in stillWanted, after any quiet hours or pause.
+    let artifactId = "";
+    if (row.item_id.startsWith("request:")) {
+      const [held] = await readHeldAskStates(
+        env,
+        row.user_id,
+        row.item_id.slice("request:".length),
+      );
+      if (!held) return null;
+      artifactId = held.artifact_id;
+    }
+    return {
+      kind: "later",
+      key: `later:${row.item_id}:${row.until}`,
+      artifactId,
+      threadId: "",
+      askerName: "Open Artifacts",
+      excerpt: row.item_id.startsWith("role:")
+        ? DEFAULT_ROLE_BODY
+        : "Review a workspace request.",
+    };
+  }
   const mention = row.item_id.startsWith("mention:");
   if (!mention && !row.item_id.startsWith("ask:")) return null;
   const source = await stmt(

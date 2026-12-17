@@ -30,10 +30,12 @@ import {
   deliverMemberPush,
   queuePush as rawQueuePush,
   sendTestPush,
+  systemPushItem,
 } from "../src/services/push.js";
 import { getUser } from "../src/services/users.js";
 import { b64u, unb64u } from "../src/services/web-push.js";
 import { api, login } from "./helpers.js";
+import { pendingStreamAsk } from "./system-ask-fixture.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
@@ -1082,4 +1084,21 @@ describe("a device follows the token it registered with (#4579)", () => {
     expect(del.status).toBe(204);
     expect(await listIds(u.cookie)).toEqual([]);
   });
+});
+
+it("opens a system Ask for review on iPhone without a one-tap approval or machine details (#4730)", async () => {
+  const on = E("mobile.apns_push=true,asks.system=true,artifacts.streams=true");
+  const { u } = await phoneOnly({ lockScreenDetail: true });
+  const { row, href } = await pendingStreamAsk(on, u.userId, T0);
+  const sent = fakeApple();
+  await rawQueuePush(on, [u.userId], systemPushItem(row), T0);
+  expect((await drain(on, u.userId, T0)).sent).toBe(1);
+  const deliveries = toApns(sent);
+  expect(deliveries).toHaveLength(1);
+  expect(deliveries[0]?.body).toMatchObject({ url: href });
+  expect(deliveries[0]?.body).not.toHaveProperty("approval");
+  expect(deliveries[0]?.body.aps).not.toHaveProperty("category");
+  expect(JSON.stringify(deliveries[0]?.body)).not.toMatch(
+    /Private|private-stream/i,
+  );
 });
