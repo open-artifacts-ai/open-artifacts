@@ -21,6 +21,7 @@ import { isStandalone } from "../foryou/push";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
 import { NotFound } from "../pages/NotFound";
+import { ArtifactLoader } from "../viewer/Loaders";
 import {
   AUTO_OPEN,
   appLink,
@@ -110,12 +111,7 @@ export function CheckingSession() {
         <HandoffIcon name="oa-mark" />
         Open Artifacts
       </div>
-      <section aria-label="Loading">
-        <span className="launch-ring" />
-        {[54, 98, 90, 68, 85].map((w) => (
-          <div key={w} style={{ width: `${w}%` }} />
-        ))}
-      </section>
+      <ArtifactLoader />
     </div>
   );
 }

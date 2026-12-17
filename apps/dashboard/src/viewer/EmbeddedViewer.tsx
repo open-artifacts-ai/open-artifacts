@@ -1,6 +1,7 @@
 import { File } from "lucide-react";
 import { createContext, type ReactNode } from "react";
 import { useFlag } from "../api/useFlag";
+import { ArtifactLoader, CommentsSkeleton } from "./Loaders";
 
 // Version and timestamp picks belong to the same history entry as their row.
 type TraySelection =
@@ -24,36 +25,16 @@ export function TrayCanvas({
   title?: string;
   retry?: () => void;
 }) {
+  if (!retry) return <ArtifactLoader />;
   return (
     <div className="oa-tray-canvas">
-      {retry ? (
-        <div className="oa-tray-failed" role="alert">
-          <strong>Couldn’t open {title || "this artifact"}</strong>
-          <p>Check your connection or move to the next item.</p>
-          <button type="button" className="vbtn" onClick={retry}>
-            Retry
-          </button>
-        </div>
-      ) : (
-        <div
-          className="oa-tray-paper"
-          role="status"
-          aria-label="Loading artifact"
-        >
-          <div className="oa-tray-loading">
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-            <i />
-          </div>
-        </div>
-      )}
+      <div className="oa-tray-failed" role="alert">
+        <strong>Couldn’t open {title || "this artifact"}</strong>
+        <p>Check your connection or move to the next item.</p>
+        <button type="button" className="vbtn" onClick={retry}>
+          Retry
+        </button>
+      </div>
     </div>
   );
 }
@@ -82,8 +63,8 @@ export function TrayPlaceholder({
         <div className="oa-vmain">
           <TrayCanvas title={embedded.title} retry={retry} />
         </div>
-        <div data-flat-shelf="" className="oa-tray-shelf" aria-hidden="true">
-          <div className="shelf-tabs-row">
+        <div data-flat-shelf="" className="oa-tray-shelf">
+          <div className="shelf-tabs-row" aria-hidden="true">
             <div className="shelf-tabs">
               <span className="stab">Comments</span>
               {files && <span className="stab">Files</span>}
@@ -93,15 +74,7 @@ export function TrayPlaceholder({
           {retry ? (
             <p>Comments will load with the artifact.</p>
           ) : (
-            <div className="oa-tray-cards">
-              {[1, 2, 3].map((n) => (
-                <div key={n}>
-                  <i />
-                  <i />
-                  <i />
-                </div>
-              ))}
-            </div>
+            <CommentsSkeleton />
           )}
         </div>
       </div>

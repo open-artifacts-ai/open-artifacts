@@ -7317,10 +7317,11 @@ describe("an @name that notifies no one (#2306)", () => {
 
   const box = async () => {
     mount(viewerPath(OWNED));
-    const c = await col();
-    const b = await within(c).findByRole("textbox", {
+    const b = await within(await col()).findByRole("textbox", {
       name: "Comment on the whole page",
     });
+    const c = b.closest<HTMLElement>("[data-oa-composer]");
+    if (!c) throw new Error("Missing whole-page comment composer");
     fireEvent.focus(b);
     return { c, b };
   };
@@ -7331,15 +7332,31 @@ describe("an @name that notifies no one (#2306)", () => {
   };
 
   it("shows the line for an unknown name, and sending still works", async () => {
+    // The composer is usable while the thread list has its own loading status.
+    let release!: () => void;
+    const threads = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     server.use(
+      http.get(`*${R.comments(OWNED)}`, async () => {
+        await threads;
+        return HttpResponse.json({ threads: [], open: 0, truncated: false });
+      }),
       http.get(`*${R.artifactAgents(OWNED)}`, () => HttpResponse.json([bob])),
     );
     const posts = commentCalls();
     const { c, b } = await box();
-    fireEvent.change(b, { target: { value: "@Zed look" } });
-    expect(await within(c).findByRole("status")).toHaveTextContent(
-      "@Zed won't be notified. To notify someone, pick them from the @ list.",
-    );
+    try {
+      fireEvent.change(b, { target: { value: "@Zed look" } });
+      expect(await within(c).findByRole("status")).toHaveTextContent(
+        "@Zed won't be notified. To notify someone, pick them from the @ list.",
+      );
+      expect(
+        screen.getByRole("status", { name: "Loading comments" }),
+      ).toBeVisible();
+    } finally {
+      release();
+    }
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
     await waitFor(() => expect(posts().length).toBeGreaterThan(0));
     expect(

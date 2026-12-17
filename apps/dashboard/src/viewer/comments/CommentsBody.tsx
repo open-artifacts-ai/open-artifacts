@@ -43,6 +43,7 @@ import { useBusAgents } from "../../api/queries";
 import { isEmbed } from "../../embed";
 import { firstName } from "../../foryou/held";
 import { useDocSuggestions } from "../doc/DocSuggestionsContext";
+import { CommentsSkeleton } from "../Loaders";
 import { CTXT, TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
 import { AuthorFace, AuthorSub, initials } from "./AuthorFace";
@@ -3250,10 +3251,8 @@ export function CommentsBody({
               Retry
             </Button>
           </div>
-        ) : api.loading ? (
-          <p className={`${TXT} ${MUTED}`} aria-busy="true">
-            Loading comments…
-          </p>
+        ) : api.loading && !api.threads.length ? (
+          <CommentsSkeleton />
         ) : decisions ? (
           <DecisionsView
             api={api}

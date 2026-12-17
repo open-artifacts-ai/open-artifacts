@@ -137,6 +137,7 @@ import { frameLoad, newNonce, SANDBOX, safeContentUrl } from "./frame";
 import { GuestBar, GuestOffer, useFirstCommentOffer } from "./guest";
 import { InlineEditBanner } from "./InlineEditBanner";
 import { FullLive, GoneBanner, LiveAnnouncer, TitleLive } from "./LiveChip";
+import { ArtifactLoader } from "./Loaders";
 import {
   createLimiter,
   createNavigator,
@@ -1656,7 +1657,7 @@ function Viewer({
   const painted = paintedKey === frame.key;
   // The loader (#693): ready once this frame painted (its load event or hello;
   // hello follows load within milliseconds, and a page that never says hello
-  // gets the slow notice, not an endless loader). It fades in after
+  // gets the slow notice, not an endless loader). It appears after
   // LOADER_DELAY_MS; a frame still not loaded after LOAD_TIMEOUT_MS gets the
   // timeout message instead.
   const ready = painted;
@@ -2677,21 +2678,20 @@ function Viewer({
       <NotFound />
     );
   if (signedOut) return null;
-  const loader =
-    embedded && !ready && !timedOut && !slow && !renav ? (
-      <TrayCanvas />
-    ) : (
-      <FrameLoader
-        show={!ready && waitedKey === frame.key && !slow && !renav}
-        timedOut={timedOut}
-        embed={isEmbed()}
-        onRetry={() => {
-          // A frame that never loaded never cleared the reload guard.
-          reloading.current = false;
-          reload();
-        }}
-      />
-    );
+  const loader = (
+    <FrameLoader
+      show={
+        !ready && (!!embedded || waitedKey === frame.key) && !slow && !renav
+      }
+      timedOut={timedOut}
+      embed={isEmbed()}
+      onRetry={() => {
+        // A frame that never loaded never cleared the reload guard.
+        reloading.current = false;
+        reload();
+      }}
+    />
+  );
   const textFormat = fmt !== "pdf" && fmt !== "image" && !slides;
   const totalCommentsOpen =
     isDoc && showDocSuggestions
@@ -3329,7 +3329,7 @@ function Viewer({
               </div>
             ) : !isDoc && design && snapshot.isPending ? (
               <div className="oa-vmain" aria-busy="true">
-                {embedded && <TrayCanvas />}
+                <ArtifactLoader />
               </div>
             ) : !isDoc && !url && (content.current || content.error) ? (
               embedded ? (
@@ -4061,9 +4061,14 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   }
   if (status === 404 && authed && !lost) return <NotFound />;
   if (q.error && !data) return <ErrorPanel onRetry={() => void q.refetch()} />;
-  if (!chromeless && me.status === "loading") return <CheckingSession />;
   if (!data || me.status === "loading")
-    return <div className="oa-viewer" aria-busy="true" />;
+    return chromeless ? (
+      <div className="oa-viewer" aria-busy="true">
+        <ArtifactLoader />
+      </div>
+    ) : (
+      <CheckingSession />
+    );
   // A doc has no frame to hold on an old version: it follows the latest, so
   // the pill ticks when the room saves one (#1100).
   const version =
