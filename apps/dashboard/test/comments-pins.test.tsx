@@ -769,8 +769,12 @@ describe("bubble pins and click-to-comment (#2019)", () => {
 
   it.each([
     [390, true],
+    [599, false],
+    [599, true],
+    [600, false],
     [600, true],
     [601, false],
+    [601, true],
     [639, true],
     [640, true],
     [1280, true],
@@ -793,11 +797,24 @@ describe("bubble pins and click-to-comment (#2019)", () => {
       const box = await screen.findByRole("textbox", { name: "Add a comment" });
       expect(box).toHaveFocus();
       if (width < 640) {
-        expect(box.closest("aside[aria-label='Side panel']")).toBeTruthy();
+        const dialog = width <= 600 && !topNavV2;
+        expect(
+          box.closest(
+            dialog ? '[role="dialog"]' : "aside[aria-label='Side panel']",
+          ),
+        ).toBeTruthy();
         if (width <= 600) {
-          expect(
-            box.closest("[data-flat-shelf][data-sheet-height]"),
-          ).toBeTruthy();
+          if (dialog) {
+            expect(
+              box.closest('[role="dialog"][data-sheet-height="pin"]'),
+            ).toHaveClass("data-[sheet-height=pin]:h-[34dvh]");
+          } else {
+            expect(
+              box.closest("[data-flat-shelf][data-sheet-height]"),
+            ).toBeTruthy();
+          }
+        } else {
+          expect(box.closest("[data-sheet-height]")).toBeNull();
         }
         expect(document.querySelector("[data-pin-beside]")).toBeNull();
       } else {

@@ -60,7 +60,13 @@ async function open(
     theme = process.env.PINS_THEME ?? "light",
     htmlBody,
     topNavV2 = false,
-  }: { theme?: string; htmlBody?: () => string; topNavV2?: boolean } = {},
+    hosted = process.env.HOSTED === "1",
+  }: {
+    theme?: string;
+    htmlBody?: () => string;
+    topNavV2?: boolean;
+    hosted?: boolean;
+  } = {},
 ) {
   const manifest = JSON.parse(
     readFileSync(join(DIST, "runtime.manifest.json"), "utf8"),
@@ -89,11 +95,10 @@ async function open(
     };
   });
   await page.emulateMedia({ colorScheme: theme as "light" | "dark" });
-  await page.setViewportSize({ width: w, height: w < 600 ? 844 : 800 });
+  await page.setViewportSize({ width: w, height: w === 390 ? 844 : 800 });
   const mock = kind === "html" ? "1" : kind === "image" ? "pins" : "pins-pdf";
-  const hosted = process.env.HOSTED === "1" ? "&hosted=1" : "";
   await page.goto(
-    `/a/${ID}?mock=${mock}&flags=viewer.top_nav_v2=${topNavV2}${hosted}`,
+    `/a/${ID}?mock=${mock}&flags=viewer.top_nav_v2=${topNavV2}${hosted ? "&hosted=1" : ""}`,
   );
   return page.frameLocator("iframe.oa-vframe");
 }
@@ -248,6 +253,85 @@ test.describe("phone image pins (#4987)", () => {
   test.use({ hasTouch: true, isMobile: true });
 
   for (const v2 of [false, true]) {
+    for (const hosted of [false, true]) {
+      for (const width of [599, 600, 601]) {
+        test(`sheet boundary at ${width}px, ${v2 ? "top nav v2" : "classic"}, ${hosted ? "hosted" : "self-hosted"}`, async ({
+          page,
+        }) => {
+          const frame = await open(page, "image", width, {
+            topNavV2: v2,
+            hosted,
+          });
+          await expect(
+            frame.getByRole("button", { name: "Comment by Sam Rivera" }),
+          ).toBeVisible({ timeout: 15_000 });
+          const prefix = `${width}-${v2 ? "v2" : "classic"}-${hosted ? "hosted" : "self"}`;
+          await shot(page, `${prefix}-image`);
+          const phone = width <= 600;
+          await expect(
+            page.getByRole("navigation", { name: "Breadcrumb" }),
+          ).toHaveCount(phone ? 0 : 1);
+          if (v2) {
+            await expect(page.locator("[data-topnav-mobile]")).toBeVisible({
+              visible: phone,
+            });
+            await expect(page.locator("[data-topnav-bar2]")).toBeVisible({
+              visible: !phone,
+            });
+          }
+          await frame
+            .locator(".oa-image img")
+            .tap({ position: { x: 42, y: 140 } });
+          const field = page.getByRole("textbox", { name: "Add a comment" });
+          await expect(field).toBeFocused();
+          await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
+          await field.fill("@cl");
+          const menu = page.getByRole("listbox");
+          await expect(
+            menu.getByRole("option", { name: /Claude Code/ }),
+          ).toBeVisible();
+          await shot(page, `${prefix}-mention`);
+          // A focused field can still be above the viewport if the dialog has
+          // no height rule. Check the rendered geometry on both sides of 600.
+          await expect(field).toBeInViewport({ ratio: 1 });
+          await expect(menu).toBeInViewport({ ratio: 1 });
+          await expect(page.locator("[data-sheet-handle]")).toHaveCount(
+            phone ? 1 : 0,
+          );
+          const surface = page.locator(
+            phone ? "[data-sheet-height]" : "aside[aria-label='Side panel']",
+          );
+          await expect(surface).toHaveCSS(
+            "position",
+            phone ? "fixed" : "absolute",
+          );
+          if (phone) {
+            await expect
+              .poll(() =>
+                surface.evaluate((el) => {
+                  const { height, bottom } = el.getBoundingClientRect();
+                  return [Math.round(height), Math.round(bottom)];
+                }),
+              )
+              .toEqual([v2 ? 720 : 272, 800]);
+          }
+          await expect
+            .poll(() =>
+              field.evaluate((el) => {
+                const f = el.getBoundingClientRect();
+                const m = document
+                  .getElementById(el.getAttribute("aria-controls") ?? "")
+                  ?.getBoundingClientRect();
+                return (
+                  m && Math.round(Math.max(m.top - f.bottom, f.top - m.bottom))
+                );
+              }),
+            )
+            .toBe(4);
+        });
+      }
+    }
+
     test(`${v2 ? "top nav v2" : "classic"} opens the sheet and keeps a complete mention next to the field`, async ({
       page,
     }) => {

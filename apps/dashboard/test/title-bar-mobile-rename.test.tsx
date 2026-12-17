@@ -145,7 +145,7 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
       "max-[768px]:flex-[1_1_100%]",
       "min-[768px]:flex-1",
     );
-    expect(left.className).not.toContain("min-[601px]:flex-1");
+    expect(left.className).not.toContain("[@media(width>600px)]:flex-1");
     expect(titleBar.querySelector("[data-back]")).toBeInTheDocument();
     expect(titleBar.querySelector("[data-viewer-folder-pill]")).toBeNull();
     expect(titleBar.querySelector("[data-chip-opens-sheet]")).toBeNull();
