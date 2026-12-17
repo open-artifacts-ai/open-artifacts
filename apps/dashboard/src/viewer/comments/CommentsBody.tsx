@@ -225,6 +225,8 @@ export function PinBar() {
 }
 
 const MUTED = "text-muted-foreground";
+const SUBMIT_COLORS =
+  "bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]";
 
 /**
  * #2486: the side panel between phones and wide windows. No band, a one-line
@@ -1306,7 +1308,7 @@ function CommentComposer({
   const submitBtn = (
     <Button
       size="xs"
-      className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
+      className={`${SUBMIT_COLORS}${card ? " h-8 px-4" : ""}`}
       disabled={!canSend || busy}
       onClick={() => void go()}
     >
@@ -2612,7 +2614,12 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
           canAct && (
             <div data-reply-actions="" className="flex justify-end gap-2">
               {resolve}
-              <Button size="xs" variant="outline" onClick={replyHere}>
+              {/* Preserve the outline trigger's hit area and the gap to Resolve. */}
+              <Button
+                size="xs"
+                className={`${SUBMIT_COLORS} border border-transparent`}
+                onClick={replyHere}
+              >
                 Reply
               </Button>
             </div>
