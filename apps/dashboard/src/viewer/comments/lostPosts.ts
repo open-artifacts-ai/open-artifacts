@@ -23,6 +23,10 @@ const subscribe = (l: () => void) => {
   return () => void listeners.delete(l);
 };
 
+// These failed posts have no persisted copy. A reload would discard them.
+export const hasLostPosts = () => posts.size > 0;
+export const subscribeLostPosts = subscribe;
+
 export const lostKey = {
   reply: (artifact: string, thread: string) => `${artifact}|reply|${thread}`,
   note: (artifact: string) => `${artifact}|note`,

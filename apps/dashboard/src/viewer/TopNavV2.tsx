@@ -49,6 +49,7 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useContext, useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
+import { apiFetch } from "../api/dashboardBuild";
 import { useViewerPin } from "../api/pins";
 import { useDeleteArtifact, useVersionInfo } from "../api/queries";
 import { useFlag } from "../api/useFlag";
@@ -298,7 +299,7 @@ export function TopNavV2({
         { version },
         PdfExportResultSchema,
       );
-      const res = await fetch(result.url);
+      const res = await apiFetch(result.url);
       if (!res.ok) {
         let msg = "Could not export PDF.";
         try {

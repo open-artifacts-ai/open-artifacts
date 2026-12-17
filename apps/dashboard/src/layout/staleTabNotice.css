@@ -1,0 +1,119 @@
+/* #4951, design oWHQFP1fv35Tkv6H v2. Fixed to the content corner, outside
+   the scroll containers. The notice never moves or resizes the page. */
+.oa-reload-notice {
+  --edge: 18px;
+  --secondary: light-dark(#525e70, #b4bdcc);
+  position: fixed;
+  z-index: 20;
+  right: calc(var(--rail, 0px) + var(--edge) + env(safe-area-inset-right, 0px));
+  bottom: calc(
+    max(var(--edge), var(--controls, 0px)) +
+    env(safe-area-inset-bottom, 0px)
+  );
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 390px;
+  padding: 6px 6px 6px 14px;
+  background: light-dark(#fff, #242933);
+  color: light-dark(#15181c, #edf0f6);
+  border: 1px solid light-dark(#e1e5ec, #404755);
+  border-radius: 10px;
+  box-shadow:
+    0 6px 22px light-dark(#11182714, #0005),
+    0 1px 5px light-dark(#1118270a, #0002);
+  font: 500 13px / 1.4 var(--oa-font-sans);
+
+  &[aria-hidden="true"] {
+    visibility: hidden;
+  }
+  & svg {
+    flex: none;
+  }
+  & > svg {
+    color: var(--secondary);
+    margin-right: 3px;
+  }
+  & .msg b {
+    font-weight: 600;
+  }
+  & .msg small {
+    display: block;
+    color: var(--secondary);
+    font-size: 12px;
+  }
+  & button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: none;
+    color: var(--secondary);
+    border: none;
+    cursor: pointer;
+    font: 550 13px var(--oa-font-sans);
+    padding: 0;
+    min-height: 32px;
+    border-radius: 6px;
+  }
+  & button:focus-visible {
+    outline: 2px solid var(--oa-accent);
+    outline-offset: 2px;
+  }
+  & .reload {
+    color: var(--oa-accent);
+    padding: 0 9px;
+    margin-left: 4px;
+    font-weight: 600;
+  }
+  & .reload:hover {
+    background: light-dark(#e7eefc, #23345e);
+  }
+  & .reload:disabled {
+    opacity: 0.6;
+    color: var(--secondary);
+    background: transparent;
+    cursor: default;
+  }
+  & .dismiss {
+    width: 30px;
+    flex: none;
+  }
+  & .dismiss:hover {
+    color: inherit;
+    background: light-dark(#f7f8fa, #14171d);
+  }
+}
+
+@media (max-width: 600px) {
+  .oa-reload-notice {
+    --edge: 12px;
+    max-width: min(
+      366px,
+      100vw -
+      24px -
+      env(safe-area-inset-left, 0px) -
+      env(safe-area-inset-right, 0px)
+    );
+    padding: 4px 4px 4px 14px;
+    gap: 2px;
+    & button {
+      min-height: 44px;
+      min-width: 44px;
+    }
+    & > svg {
+      margin-right: 6px;
+    }
+    & .msg {
+      min-width: 0;
+    }
+    & .msg small {
+      margin-top: 2px;
+    }
+  }
+}
+
+@media print {
+  .oa-reload-notice {
+    display: none;
+  }
+}

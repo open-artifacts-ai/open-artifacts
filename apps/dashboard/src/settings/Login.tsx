@@ -649,6 +649,9 @@ function SeatLimitField({
   };
   return (
     <form
+      data-reload-guard={
+        value !== String(saved ?? defaultLimit(s.members)) ? "draft" : undefined
+      }
       className="grid gap-[var(--oa-space-2)] pt-[var(--oa-space-2)]"
       onSubmit={(e) => {
         e.preventDefault();

@@ -12,6 +12,7 @@ import {
 } from "@oa/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError, api, requestInit } from "../api/client";
+import { apiFetch } from "../api/dashboardBuild";
 import { newNonce } from "./frame";
 import { INLINE_EDIT_DEBOUNCE_MS, type InlineEditError } from "./useInlineEdit";
 
@@ -341,7 +342,7 @@ export function useEditSource({
       });
 
       const fetchVersion = expectedVersionRef.current;
-      void fetch(
+      void apiFetch(
         R.versionFile(artifactId, fetchVersion, path),
         requestInit({ method: "GET", signal: ctrl.signal, cache: "no-store" }),
       )

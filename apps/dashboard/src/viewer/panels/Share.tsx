@@ -628,7 +628,10 @@ function ShareV1({
   }
 
   return (
-    <div className="oa-share flex flex-col gap-[var(--oa-space-4)]">
+    <div
+      className="oa-share flex flex-col gap-[var(--oa-space-4)]"
+      data-reload-guard={email || changed ? "draft" : undefined}
+    >
       {/* #189/#193: toggle, helper text 8px below, then the action row 16px
           after it. The accent marks the chosen visibility. */}
       <section hidden={compact}>

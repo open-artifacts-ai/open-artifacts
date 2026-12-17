@@ -55,6 +55,7 @@ import {
 import { Fragment, useCallback, useMemo, useState } from "react";
 import { ApiClientError, requestInit } from "../api/client";
 import { hasFeature } from "../api/contract";
+import { apiFetch } from "../api/dashboardBuild";
 import {
   type AuditQueryParams,
   qk,
@@ -1192,7 +1193,7 @@ export function AuditLog() {
       for (const [k, v] of Object.entries(queryParams)) {
         if (v !== undefined) p.set(k, v);
       }
-      const res = await fetch(
+      const res = await apiFetch(
         `${R.auditExport}?${p.toString()}`,
         requestInit({ method: "GET" }),
       );

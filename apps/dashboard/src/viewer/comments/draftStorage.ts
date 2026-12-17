@@ -17,6 +17,18 @@ export function commentDraftKey(
   return `${DRAFT_PREFIX}${viewerId || "anon"}:${artifactId}:${threadId ?? "__note__"}`;
 }
 
+/** Mobile Comments unmounts its composers while the sheet is closed. */
+export function hasCommentDraft(artifactId: string, viewerId: string): boolean {
+  const prefix = commentDraftKey(artifactId, "", viewerId);
+  try {
+    return Object.keys(window.sessionStorage).some((key) =>
+      key.startsWith(prefix),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function loadCommentDraft(
   artifactId: string,
   threadId: string | null,

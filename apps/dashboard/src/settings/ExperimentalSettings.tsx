@@ -566,7 +566,13 @@ export function MemoryLimitPanel({
   };
 
   return (
-    <div className="xp-cap" data-testid="memory-limit-panel">
+    <div
+      className="xp-cap"
+      data-testid="memory-limit-panel"
+      data-reload-guard={
+        saving ? "saving" : draft !== String(saved) ? "draft" : undefined
+      }
+    >
       <div className="xp-cap-head">
         <span id="xp-cap-title" className="xp-cap-title">
           Always-on memory limit

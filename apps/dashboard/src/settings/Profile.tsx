@@ -69,6 +69,12 @@ function ProfileForm({ me }: { me: Me }) {
     <section className="min-w-0" aria-label="Profile">
       <Card className={CARD}>
         <form
+          data-reload-guard={
+            (draft !== null && trimmed !== saved) ||
+            (handleDraft !== null && handleChanged)
+              ? "draft"
+              : undefined
+          }
           className="contents"
           onSubmit={(e) => {
             e.preventDefault();

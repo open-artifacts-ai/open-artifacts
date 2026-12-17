@@ -19,6 +19,7 @@ import {
   R,
 } from "@oa/shared";
 import { api } from "./client";
+import { observeUpload } from "./dashboardBuild";
 
 export type { CommentPicture, CommentPictureRef as PictureRef };
 
@@ -74,6 +75,7 @@ export function putBytes(
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open("PUT", url);
+    observeUpload(x);
     x.setRequestHeader("Content-Type", blob.type);
     x.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress(e.loaded / e.total);

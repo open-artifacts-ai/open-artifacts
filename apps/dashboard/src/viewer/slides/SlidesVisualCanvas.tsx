@@ -392,6 +392,7 @@ export function SlidesVisualCanvas({
         ref={canvasRef}
         className={`oa-slides-visual-canvas canvas-interactive${suggesting ? " canvas-suggesting" : ""}`}
         data-slides-visual-canvas=""
+        data-dragging={dragDraft ? "" : undefined}
         data-slides-suggesting={suggesting ? "" : undefined}
         data-slide-id={canvas.slideId}
         style={{ background: canvas.background, color: canvas.foreground }}

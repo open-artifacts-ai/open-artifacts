@@ -7,6 +7,7 @@ import {
   SlidesManifestSchema,
 } from "@oa/shared";
 import { requestInit } from "../api/client";
+import { apiFetch } from "../api/dashboardBuild";
 import { frameLoad } from "./frame";
 
 export type SlideState = {
@@ -254,7 +255,7 @@ export async function fetchSlides(
   version: number,
   signal: AbortSignal,
 ) {
-  const response = await fetch(
+  const response = await apiFetch(
     R.versionFile(id, version, SLIDES_MANIFEST_PATH),
     requestInit({ signal, redirect: "error" }),
   );

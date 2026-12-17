@@ -7,6 +7,7 @@ import {
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { WebsocketProvider } from "y-websocket";
 import * as Y from "yjs";
+import { apiFetch } from "../../api/dashboardBuild";
 import { useFlag, useMePassiveQuery } from "../../api/useFlag";
 import {
   attachOfflineDocPersistence,
@@ -332,7 +333,7 @@ export const roomShouldReconnect = (e: {
 /** Signed in unless GET /me answers 401 (a network failure is not a no). */
 export async function defaultCheckAuth(): Promise<boolean> {
   try {
-    const r = await fetch(R.me, { credentials: "same-origin" });
+    const r = await apiFetch(R.me, { credentials: "same-origin" });
     return r.status !== 401;
   } catch {
     return true;

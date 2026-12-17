@@ -127,6 +127,7 @@ function InstanceSettings({ owner }: { owner: boolean }) {
   return (
     <Card className={CARD}>
       <form
+        data-reload-guard={dirty ? "draft" : undefined}
         className="contents"
         onSubmit={(e) => {
           e.preventDefault();

@@ -60,6 +60,8 @@ import {
 /** Hono Variables set by `session()`; use as `Hono<{ Bindings: Env; Variables: AppVariables }>`. */
 export type AppVariables = {
   user: Member | null;
+  /** Reuse /me's rollout decision for its build header (#4951). */
+  staleTabReload?: boolean;
   /**
    * The same person as `user`, as the page-reads module's caller: minted only
    * here, by setUser (docs/design/page-reads.md). Read it with requestCaller.

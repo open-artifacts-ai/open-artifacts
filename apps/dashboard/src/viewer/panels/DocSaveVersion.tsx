@@ -46,6 +46,7 @@ export function DocSaveVersion({ id }: { id: string }) {
     });
   return (
     <form
+      data-reload-guard={name ? "draft" : undefined}
       className="grid gap-2 border-0 border-b border-solid border-border px-4 pt-3 pb-3"
       onSubmit={(e) => {
         e.preventDefault();

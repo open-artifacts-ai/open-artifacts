@@ -212,7 +212,12 @@ function EmailInvite() {
     });
   };
   return (
-    <form className="oa-ref-form" onSubmit={submit} noValidate>
+    <form
+      className="oa-ref-form"
+      data-reload-guard={email ? "draft" : undefined}
+      onSubmit={submit}
+      noValidate
+    >
       <input
         type="email"
         className="oa-ref-input"

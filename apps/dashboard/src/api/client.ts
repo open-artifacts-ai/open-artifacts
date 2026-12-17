@@ -1,6 +1,7 @@
 import { ApiErrorSchema, type ErrorCode } from "@oa/shared";
 import type { z } from "zod";
 import { EMBED_HEADER, isEmbed } from "../embed";
+import { apiFetch, observeUpload } from "./dashboardBuild";
 
 /** `cpu_limit` is client-only: Cloudflare's error 1102 page, never sent by the API. */
 export type ClientErrorCode = ErrorCode | "cpu_limit";
@@ -125,7 +126,7 @@ async function request(
 ): Promise<Response> {
   let res: Response;
   try {
-    res = await fetch(
+    res = await apiFetch(
       path,
       requestInit({
         ...init,
@@ -248,6 +249,7 @@ export const api = {
       signal?.addEventListener("abort", onAbort, { once: true });
       const done = () => signal?.removeEventListener("abort", onAbort);
       xhr.open("PUT", url);
+      observeUpload(xhr);
       xhr.setRequestHeader("Content-Type", contentType);
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable) onProgress?.(e.loaded / e.total);

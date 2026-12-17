@@ -390,6 +390,7 @@ function GithubAppCard({
       {!app.configured ? (
         <form
           className="grid gap-[var(--oa-space-3)]"
+          data-reload-guard={org || appName ? "draft" : undefined}
           onSubmit={(e) => void onStartManifest(e)}
         >
           <p className="m-0 text-[length:var(--oa-text-sm)]">
