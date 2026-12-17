@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.517.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.2...v0.517.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **dashboard:** remove 14 unused Spaces administration hooks ([#4949](https://github.com/open-artifacts-ai/open-artifacts/issues/4949)) ([ca2f882](https://github.com/open-artifacts-ai/open-artifacts/commit/ca2f8824c9ca601886ea95915b4b7fa87c12d56c))
+* **push:** keep Send a test out of the ten-minute notification bundle ([#4946](https://github.com/open-artifacts-ai/open-artifacts/issues/4946)) ([5ae1967](https://github.com/open-artifacts-ai/open-artifacts/commit/5ae1967e716f0a9ef33ebda7f062f2fbe4a03492))
+
 ## [0.517.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.1...v0.517.2) (2026-12-17)
 
 
