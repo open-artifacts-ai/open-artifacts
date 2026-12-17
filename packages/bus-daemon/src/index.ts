@@ -23,6 +23,7 @@ import {
   ADAPTER_CAPS,
   AGY_NO_SESSION,
   AGY_WATCHER_RUNNING,
+  BUS_RECOVERY,
   type ConfigFile,
   correctedDeliveredText,
   type DaemonFrame,
@@ -40,6 +41,7 @@ import {
   serveDaemon,
   stripTerminalControls,
   unconfirmedText,
+  unmappedFolderText,
 } from "@oa/bus-ipc";
 import {
   AGY_STARTING_LABEL,
@@ -196,6 +198,7 @@ import {
   changedSuggestionNote,
   folderHomeLookup,
   folderKey,
+  unmappedFolder,
   unmappedFolderNote,
 } from "./folders.ts";
 import {
@@ -272,7 +275,13 @@ import {
   type SavedSession,
   writeRestoreSessions,
 } from "./restore-sessions.ts";
-import { type AgentCap, capOf, Pending, routeLocal } from "./routes.ts";
+import {
+  type AgentCap,
+  capOf,
+  Pending,
+  type RouteCtx,
+  routeLocal,
+} from "./routes.ts";
 import {
   DELIVERED_WAIT_MS,
   type Notice,
@@ -390,6 +399,27 @@ const SWITCH_ACK_MS = 5000;
 /** How often queued update reports are sent. */
 const REPORT_FLUSH_MS = 5000;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const instanceUnavailable = {
+  type: "error",
+  code: "hub_unavailable",
+  message: BUS_RECOVERY.instance,
+} as const;
+const machineRevoked = {
+  type: "error",
+  code: "machine_revoked",
+  message: BUS_RECOVERY.revoked,
+} as const;
+const instanceRevoked = {
+  type: "error",
+  code: "instance_revoked",
+  message: BUS_RECOVERY.secondaryRevoked,
+} as const;
+
+function linkError(lane: Lane) {
+  if (!lane.revoked) return instanceUnavailable;
+  return lane.main ? machineRevoked : instanceRevoked;
+}
+
 /** #1956: a ref binding whose link has been closed this long lapses, even if its pid lives. */
 export const BINDING_IDLE_MS = 24 * 60 * 60_000;
 /** #1956: how often the bindings map is swept; the sync tick runs more often than needed. */
@@ -910,6 +940,31 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       );
     }
     return undefined;
+  };
+  // A registered session keeps its instance across edits to the folder map.
+  // Consult the map only to diagnose a session that never got a link.
+  const instanceError: NonNullable<RouteCtx["instanceError"]> = (agent) => {
+    const lane = lanes.get(agent.instance);
+    if (lane) return lane.revoked ? linkError(lane) : undefined;
+    const mapping = lookup(agent.cwd);
+    if ("unmapped" in mapping) {
+      const unmapped = unmappedFolder(agent.cwd, instHome);
+      return {
+        ...instanceUnavailable,
+        unmapped,
+        message: unmappedFolderText(unmapped),
+      };
+    }
+    // A secondary revoked before daemon startup never got a lane.
+    if (instHome && mapping.instance !== MAIN_INSTANCE) {
+      try {
+        credentialsFor(mapping.instance, instHome);
+      } catch (e) {
+        if (e instanceof StartError && e.code === "REVOKED")
+          return instanceRevoked;
+      }
+    }
+    return instanceUnavailable;
   };
   let busyChanged = () => {};
   // A timed-out request still queued is dropped: an adapter's retry must not send twice.
@@ -4144,6 +4199,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           deps.onRevoked?.(true);
           return;
         }
+        lane.revoked = true;
         log(`this machine was revoked; run \`${BUS_CMD} install\``);
         process.exitCode = 1;
         try {
@@ -4222,9 +4278,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     );
     // A send not yet answered waits for the next link; anything else fails now.
     resends.dropped(lane);
+    const failure = linkError(lane);
     pending.failAll(
-      "hub_unavailable",
-      "the hub connection dropped",
+      failure.code,
+      failure.message,
       (id) => resends.held(id) || (lanes.multi && idLane.get(id) !== lane),
     );
   };
@@ -4327,26 +4384,30 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // Invalid, revoked or disappearing records are never dialed.
     }
   };
-  /** The namespace roster as `ref` sees it, or undefined if the hub does not answer in time. */
-  const hubRoster = (ref: string) =>
-    new Promise<Extract<DaemonFrame, { type: "roster" }>["agents"] | undefined>(
-      (resolve) => {
-        const id = pending.open("status", (f) =>
-          resolve(f.type === "roster" ? f.agents : undefined),
-        );
-        const timer = setTimeout(() => {
-          pending.cancel(id);
-          cancelOn(id);
-          resolve(undefined);
-        }, deps.statusRosterMs ?? 1500);
-        timer.unref();
-        if (!hubSend({ v: 1, id, type: "list", from_ref: ref })) {
-          clearTimeout(timer);
-          pending.cancel(id);
-          resolve(undefined);
-        }
-      },
-    );
+  /** self distinguishes a refusal or a dropped link from a slow roster.
+   * Other status consumers only need the list when one is available. */
+  const rosterReply = (ref: string) =>
+    new Promise<DaemonFrame | undefined>((resolve) => {
+      const id = pending.open("status", (frame) => {
+        clearTimeout(timer);
+        resolve(frame);
+      });
+      const timer = setTimeout(() => {
+        pending.cancel(id);
+        cancelOn(id);
+        resolve(undefined);
+      }, deps.statusRosterMs ?? 1500);
+      timer.unref();
+      if (!hubSend({ v: 1, id, type: "list", from_ref: ref })) {
+        clearTimeout(timer);
+        pending.cancel(id);
+        resolve(undefined);
+      }
+    });
+  const hubRoster = async (ref: string) => {
+    const reply = await rosterReply(ref);
+    return reply?.type === "roster" ? reply.agents : undefined;
+  };
   /** #2079: pending mail for this machine's own away refs, one frame; undefined if the hub did not answer. */
   const hubWaitingCounts = (refs: string[]) =>
     new Promise<Record<string, number> | undefined>((resolve) => {
@@ -5583,7 +5644,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           limited.has(ref) ? (caps.get(ref) ?? "machine") : undefined,
         version,
         configFiles,
-        unmapped: (cwd) => "unmapped" in lookup(cwd),
+        instanceError,
         proposeReach: (ref, namespaces) => {
           // The agent's own instance: a key goes only to its own address.
           const lane = laneOfRef(ref);
@@ -5730,13 +5791,24 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ownRow: (ref) => {
           const me = agents.byRef(ref);
           const lane = laneOfRef(ref);
-          if (!me || !lane?.hub.open || lane.version === undefined)
-            return undefined;
-          return hubRoster(ref).then((rows) =>
-            rows?.find(
+          if (!me || !lane) return undefined;
+          if (!lane.hub.open) return Promise.resolve(linkError(lane));
+          if (lane.version === undefined) return undefined;
+          return rosterReply(ref).then((reply) => {
+            if (reply?.type === "error") {
+              if (reply.code === "not_registered")
+                return {
+                  type: "error",
+                  code: reply.code,
+                  message: BUS_RECOVERY.unregistered,
+                } as const;
+              if (!lane.hub.open || lane.revoked) return linkError(lane);
+            }
+            if (reply?.type !== "roster") return undefined;
+            return reply.agents.find(
               (a) => a.name === me.busName && a.namespace === me.namespace,
-            ),
-          );
+            );
+          });
         },
         setStatus: (f, ref, reply) => {
           // Open but no hello_ok yet: the link is not ready.
