@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.522.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.2...v0.522.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **mcp:** include backwards-compatible text payload for claude.ai and modern MCP clients ([#4996](https://github.com/open-artifacts-ai/open-artifacts/issues/4996)) ([0baf296](https://github.com/open-artifacts-ai/open-artifacts/commit/0baf2962e3d47aa75e11862321749c1384d948ac))
+
 ## [0.522.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.1...v0.522.2) (2026-12-17)
 
 
