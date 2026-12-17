@@ -213,8 +213,12 @@ describe("erasing a removed member takes their sealed folder with them", () => {
       .bind(id)
       .run();
   const gone = async (id: string) =>
-    (await db().select().from(artifacts).where(eq(artifacts.id, id))).length ===
-    0;
+    (
+      await db()
+        .select({ id: artifacts.id })
+        .from(artifacts)
+        .where(eq(artifacts.id, id))
+    ).length === 0;
   const erased = async (id: string) =>
     (
       await env.DB.prepare("select erased_at as e from users where id = ?")
