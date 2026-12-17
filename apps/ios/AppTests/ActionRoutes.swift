@@ -13,6 +13,7 @@ final class ActionRoutes: HTTPTransport {
   enum Feed { case loading, empty, failed, ready }
   var feed: Feed = .ready
   var viewer = false
+  var linkedToDesign = false
   var revoked = false
   var currentVersion = 4
   var failingVersion: Int?
@@ -31,7 +32,7 @@ final class ActionRoutes: HTTPTransport {
   private var me: Object {
     let instance: Object = ["name": "Acme", "defaultVisibility": "private", "appUrl": origin,
                             "mcpUrl": origin + "/mcp", "emailEnabled": true, "plan": "team"]
-    return ["user": ["id": user, "email": "maya@example.com", "role": "member"], "instance": instance,
+    return ["user": ["id": user, "email": "maya@example.com", "name": "Maya Chen", "role": "member"], "instance": instance,
             "flags": ["mobile.native_actions": true, "mobile.native_comments": true, "mobile.native_triage": true,
                       "inbox.search_v2": true, "folders.enabled": true, "library.pins": true, "slides.enabled": true,
                       "design.enabled": true, "artifacts.pdf_export": true, "artifacts.relink_agent": true],
@@ -50,9 +51,10 @@ final class ActionRoutes: HTTPTransport {
   private var page: Object {
     let can = ["share": !viewer, "setVisibility": !viewer, "delete": !viewer, "edit": !viewer, "comment": !viewer, "move": false]
     return ["id": "memo", "title": "Q4 Board Memo", "format": "html", "currentVersion": currentVersion,
-            "visibility": "private", "access": viewer ? "viewer" : "owner", "owner": ["id": user],
+            "visibility": "team", "access": viewer ? "viewer" : "owner", "owner": ["id": user],
             "folder": ["id": "board", "name": "Q4 Board"], "pinned": pinned, "comments": true, "commenters": "signed-in",
-            "createdAt": stamp(4000), "updatedAt": stamp(12), "can": can, "linkedAgent": roster[0], "pageAgent": roster[1]]
+            "createdAt": stamp(4000), "updatedAt": stamp(12), "can": can, "linkedAgent": roster[linkedToDesign ? 0 : 1],
+            "pageAgent": roster[1]]
   }
 
   private var file: Object {
@@ -102,7 +104,7 @@ final class ActionRoutes: HTTPTransport {
   func upload(_ request: URLRequest, bytes: Data, progress: @escaping @Sendable (Int64) -> Void) async throws -> HTTPURLResponse {
     guard request.url?.absoluteString == origin + "/api/v1/uploads/slot", request.httpMethod == "PUT",
           request.value(forHTTPHeaderField: "Cookie") == nil, !bytes.isEmpty else { throw APIError.unauthorized }
-    progress(Int64(bytes.count * 64 / 100))
+    progress(Int64((Double(bytes.count) * 0.64).rounded(.up)))
     if let held { for await _ in held { break } }
     throw URLError(.networkConnectionLost)
   }

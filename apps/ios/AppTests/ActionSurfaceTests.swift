@@ -134,7 +134,7 @@ final class ActionSurfaceTests: XCTestCase {
     let access = flow.access
     await access.load()
     XCTAssertEqual(access.grants.first?.name, "Maya Chen")
-    access.visibility = .workspace
+    access.visibility = .restricted
     try await capture("access", s, flow)
     access.email = "alex@example.com"
     try await studioCapture("m3-invite", env: s.env, view: reader(s).oaSheet(isPresented: .constant(true), triage: true) {
@@ -154,10 +154,14 @@ final class ActionSurfaceTests: XCTestCase {
     try await capture("move", s, flow)
     flow.step = .agent
     await actions.loadAgents(version: 4)
-    XCTAssertEqual(actions.linked?.name, "Design")
+    XCTAssertEqual(actions.linked?.name, "Product")
     XCTAssertEqual(actions.publisher(4)?.name, "Product")
     XCTAssertEqual(actions.agents.filter(\.reachable).count, 2)
     try await capture("linked", s, flow)
+    s.routes.linkedToDesign = true
+    try await actions.refresh()
+    XCTAssertEqual(actions.linked?.name, "Design")
+    XCTAssertEqual(actions.publisher(4)?.name, "Product")
     try await studioCapture("m3-relink", env: s.env, view: reader(s).oaSheet(isPresented: .constant(true), triage: true) {
       ReaderAgentSheet(actions: actions, displayed: 4, choosing: .constant(true), close: {}, key: "product")
     }, ready: ReaderExample.ready)
@@ -177,11 +181,8 @@ final class ActionSurfaceTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: file.url), bytes)
     let flow = ReaderActionSession(actions: actions, step: .pdf)
     try await capture("pdf", s, flow)
-    let share = reader(s).sheet(isPresented: .constant(true)) { ShareDocument(document: file).ignoresSafeArea() }
-    try await studioCapture("m3-sharepdf", env: s.env, view: share, ready: { window in
-      guard let controller = window.rootViewController?.presentedViewController else { return false }
-      return controller.viewIfLoaded?.window != nil && !controller.isBeingPresented && ReaderExample.ready(window)
-    })
+    // The remote activity service draws in its own window. PreviewTests
+    // captures it through XCUIScreen, including the actual share destinations.
   }
 
   func testQueueAndConflict() async throws {
@@ -302,8 +303,11 @@ final class ActionSurfaceTests: XCTestCase {
     await s.model.display(3)
     XCTAssertNil(s.model.saved)
     XCTAssertTrue(s.model.offline)
+    XCTAssertTrue(s.model.earlier)
     try await capture("uncached", s)
-    try await studioCapture("m3-saved-library", env: s.env, view: LibraryView(model: LibraryModel(source: s.client)))
+    let recent = LibraryModel(source: s.client)
+    try await studioCapture("m3-saved-library", env: s.env, view: LibraryView(model: recent),
+                            ready: { _ in recent.offline && recent.recent.count == 1 })
     await s.workspace.forget("memo")
     XCTAssertTrue(s.workspace.saved.isEmpty)
     let library = LibraryModel(source: s.client)
@@ -332,7 +336,7 @@ final class ActionSurfaceTests: XCTestCase {
     let empty = LibraryModel(source: s.client)
     await empty.load()
     try await studioCapture("m3-libfail", env: s.env, view: LibraryView(model: empty), ready: { _ in
-      if case .failed = empty.state { return true }
+      if case .failed = empty.state { return !empty.folders.isEmpty }
       return false
     })
     s.env.tab = .inbox
@@ -345,6 +349,7 @@ final class ActionSurfaceTests: XCTestCase {
     s.routes.feed = .empty
     await fresh.load()
     XCTAssertTrue(fresh.sections.isEmpty)
+    s.env.inboxBadge = fresh.badge
     try await studioCapture("m3-inempty", env: s.env, view: TriageInbox(model: fresh),
                             ready: { _ in fresh.state == .loaded })
   }
@@ -356,15 +361,16 @@ final class ActionSurfaceTests: XCTestCase {
     let view = LibraryView(model: library)
     let model = try XCTUnwrap(LibraryCapture(client: s.client, me: s.workspace.me, parent: nil))
     let flow = CaptureSession(model)
-    func sheet(_ name: String, _ step: CaptureSession.Step) async throws {
+    func sheet(_ name: String, _ step: CaptureSession.Step, finish: (() -> Void)? = nil) async throws {
       flow.step = step
       let screen = view.oaSheet(isPresented: .constant(true), triage: true) {
         CaptureSheet(flow: flow, close: {}, created: { _ in }, uploaded: { _ in })
       }
       try await studioCapture("m3-" + name, env: s.env, view: screen, ready: { _ in
         if name == "upload" { return model.progress > 0 && model.busy }
-        if name == "uploadfail" { return flow.step == .paused }
         return library.state == .loaded
+      }, next: finish.map { release in
+        (name: "m3-uploadfail", advance: release, ready: { flow.step == .paused && model.error != nil })
       })
     }
     try await sheet("create", .menu)
@@ -398,12 +404,11 @@ final class ActionSurfaceTests: XCTestCase {
 
     let gate = AsyncStream<Void>.makeStream()
     s.routes.held = gate.stream
-    try await sheet("upload", .upload)
-    gate.continuation.finish()
+    defer { gate.continuation.finish() }
+    try await sheet("upload", .upload) { gate.continuation.finish() }
     s.routes.held = nil
-    // Keep the source on the same form through the interrupted transfer.
-    XCTAssertEqual(flow.capture.name, "Board notes.pdf")
-    try await sheet("uploadfail", .upload)
+    XCTAssertEqual(flow.step, .paused)
+    XCTAssertEqual(model.error, "Connection lost. Your file is ready to retry.")
     XCTAssertEqual(model.name, "Board notes.pdf")
     XCTAssertFalse(library.recent.contains { $0.id == "notes" })
     s.routes.uploaded = true

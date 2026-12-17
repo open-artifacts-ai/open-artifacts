@@ -54,7 +54,7 @@ struct ReaderMoveSheet: View {
       ForEach(model.options) { folder in
         let current = folder.id == model.current
         ActionLine(icon: "Folder", title: folder.path, hint: current ? "Current" : nil,
-                   checked: model.selected == folder, divided: folder.id != nil) {
+                   checked: model.selected == folder, divided: folder != model.options.first) {
           Task { await model.select(folder) }
         }.disabled(current || model.saving)
       }

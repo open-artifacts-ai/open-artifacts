@@ -16,7 +16,7 @@ enum ReaderExample {
     <div class="between tiny"><span>Jul</span><span>Aug</span><span>Sep</span><span>Oct</span><span>Nov</span><span>Dec</span></div></div>
     """
   static let document = """
-    <div class="between"><span class="tiny">Acme Platform</span><span class="tiny">Dec 10</span></div>
+    <div class="between"><span class="cap">Acme Platform</span><span class="tiny">Dec 10</span></div>
     <h2>Q4 Board Memo</h2>
     <div class="wk-kpi-grid">
       <div class="wk-kpi"><b>$4.2M</b><div class="tiny">Ending ARR</div></div>
@@ -41,13 +41,13 @@ enum ReaderExample {
     body{color:var(--ink);background:var(--paper);font:15.5px/1.55 -apple-system,sans-serif}
     .wk-body,.v{padding:\(inset)px 19px 110px;display:flex;flex-direction:column;gap:16px}
     .between{display:flex;align-items:center;justify-content:space-between}
-    .v{padding:0;gap:8px}.tiny{color:var(--dim);font-size:12px}
+    .v{padding:0;gap:10px}.tiny,.cap{color:var(--dim);font-size:12px}.cap{font-weight:560;letter-spacing:.18px}
     .ok{padding:2px 8px;border-radius:20px;font-size:12px;color:var(--ok);background:var(--ok-bg)}
     .wk-kpi-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
     .wk-kpi{padding:10px;border-radius:10px;background:var(--well);border:.5px solid var(--line)}
     .wk-kpi b{font-size:20px;display:block}
     .wk-hl{background:var(--soft);color:var(--blue);padding:1px 4px;border-radius:4px;font-weight:500}
-    h2{letter-spacing:-.85px;font-size:26px;line-height:1.2}p{color:var(--sub)}
+    h2{letter-spacing:-.85px;font-size:26px}h3{font-size:17px}p{color:var(--sub)}
     .plot{height:106px;display:flex;gap:14px;align-items:end;border-bottom:1px solid var(--line);
           background:repeating-linear-gradient(0deg,transparent 0 33px,var(--line) 33px 34px)}
     .plot i{flex:1;background:var(--soft);border-radius:6px 6px 0 0}.plot i:last-child{background:var(--accent)}
@@ -63,8 +63,26 @@ enum ReaderExample {
   }
 
   static func ready(_ window: UIWindow) -> Bool {
-    guard let page = web(in: window) else { return false }
-    return !page.isLoading && page.estimatedProgress == 1
+    guard let page = web(in: window), !page.isLoading, page.estimatedProgress == 1,
+          page.bounds.width > 140, page.bounds.height > 82 else { return false }
+    // A completed navigation can precede WebKit's first composited frame.
+    // Wait until the actual document header contains ink on paper. This also
+    // exercises the saved, script-free reader without relying on JavaScript.
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    let size = CGSize(width: 140, height: 82)
+    let top = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+      _ = page.drawHierarchy(in: page.bounds, afterScreenUpdates: true)
+    }
+    guard let image = top.cgImage,
+          let gray = CGContext(data: nil, width: 70, height: 41, bitsPerComponent: 8, bytesPerRow: 70,
+                               space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+          let data = gray.data else { return false }
+    gray.draw(image, in: CGRect(x: 0, y: 0, width: 70, height: 41))
+    let tones = UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: 70 * 41)
+    return withExtendedLifetime(gray) {
+      Int(tones.max() ?? 0) - Int(tones.min() ?? 0) > 40
+    }
   }
 
   private final class Navigation: NSObject, WKNavigationDelegate {

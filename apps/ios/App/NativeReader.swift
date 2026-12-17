@@ -107,6 +107,9 @@ struct NativeReader: View {
   @Environment(StudioEnvironment.self) private var env
   @State private var session: ReaderConversation
   @State private var selection = ReaderSelection()
+  #if DEBUG
+  @State private var studioPDF: ExportedDocument?
+  #endif
 
   init(model: ReaderModel, backTitle: String, openSheet: Bool, openVoice: Bool, replyThreadId: String?) {
     self.model = model
@@ -122,6 +125,9 @@ struct NativeReader: View {
       ArtifactWebView(source: source, workspaceOrigin: env.workspaceOrigin, selection: selection)
         .ignoresSafeArea(edges: .bottom)
     }
+    #if DEBUG
+    .sheet(item: $studioPDF) { ShareDocument(document: $0).ignoresSafeArea() }
+    #endif
     .task {
       selection.onSelect = { [weak current = session] quote, voice in
         guard let session = current, session.sheet == nil else { return }
@@ -153,6 +159,8 @@ struct NativeReader: View {
     let screen = LaunchOptions.demoScreen
     let quote = session.thread("renewal")?.anchor?.quote
     switch screen {
+    case "m1-pdf-handoff" where UserDefaults.standard.bool(forKey: "OAStudioProof"):
+      studioPDF = try? ExportedDocument.studioExample()
     case "m1-blank", "m1-comments": session.sheet = .comments
     case "m1-thread": session.sheet = .thread("renewal")
     case "m1-voice", "m1-voicefail", "m1-review": session.begin(quote, voice: true)
@@ -515,7 +523,7 @@ struct ReaderSurface<Canvas: View>: View {
           .foregroundStyle(chosen == option.id ? OA.accentFg : OA.text)
           .clipShape(RoundedRectangle(cornerRadius: 12))
           .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(OA.sep, lineWidth: OA.hairline))
-        }.disabled(pending != nil)
+        }.disabled(pending != nil).opacity(pending == nil ? 1 : 0.55)
       }
       if let pending {
         PendingPick(item: pending, session: session)

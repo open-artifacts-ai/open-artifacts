@@ -30,19 +30,12 @@ struct ReaderNavigation: View {
             Text(backTitle).lineLimit(1)
           }.frame(width: 78, height: 44, alignment: .leading).contentShape(Rectangle())
         }
-        Button { present(.versions) } label: {
-          VStack(spacing: 0) {
-            Text(model.title).triageText(14, 700, lineHeight: 1.2).foregroundStyle(OA.text)
-              .fixedSize(horizontal: false, vertical: true)
-            if model.version > 0 {
-              HStack(spacing: 4) {
-                Text("v\(model.version) · \(model.saved != nil ? "Saved" : model.earlier ? "Earlier" : "Current")")
-                  .triageText(12, 500, lineHeight: 1.2)
-                if enabled { ActionIcon("ChevronDown", 12) }
-              }
-            }
-          }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-        }.disabled(!enabled).accessibilityIdentifier("reader-versions")
+        if enabled {
+          Button { present(.versions) } label: { versionLabel }
+            .accessibilityIdentifier("reader-versions")
+        } else {
+          versionLabel.accessibilityElement(children: .combine)
+        }
         HStack(spacing: 0) {
           if enabled, let actions = model.actions {
             if actions.canShare {
@@ -63,6 +56,20 @@ struct ReaderNavigation: View {
     .background(OA.chrome).overlay(alignment: .bottom) { OAHairline() }
   }
 
+  private var versionLabel: some View {
+    VStack(spacing: 4) {
+      Text(model.title).triageText(14, 700, lineHeight: 1.2).foregroundStyle(OA.text)
+        .fixedSize(horizontal: false, vertical: true)
+      if model.version > 0 {
+        HStack(spacing: 4) {
+          Text("v\(model.version) · \(model.saved != nil ? "Saved" : model.earlier ? "Earlier" : "Current")")
+            .triageText(12, 500, lineHeight: 1.2)
+          if enabled { ActionIcon("ChevronDown", 12) }
+        }
+      }
+    }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+  }
+
   private func icon(_ name: String) -> some View {
     ActionIcon(name, 21).frame(width: 37, height: 44).contentShape(OAHitArea())
   }
@@ -81,7 +88,7 @@ struct ReaderVersionNotice: View {
     } else if let copy = model.saved {
       ActionNotice(text: "Offline · Saved at \(copy.savedAt.formatted(date: .omitted, time: .shortened)) · Read only")
         .padding(.horizontal, 19).padding(.top, 20)
-    } else if model.earlier {
+    } else if !model.offline && model.earlier {
       Button {
         Task { await model.display(nil) }
       } label: {
@@ -101,5 +108,6 @@ struct UncachedReader: View {
       Button("Try again") { Task { await model.load() } }.buttonStyle(ActionButton()).frame(maxWidth: 215)
     }.multilineTextAlignment(.center).padding(20).padding(.top, 52)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      .background(OA.bg.ignoresSafeArea(edges: .bottom))
   }
 }

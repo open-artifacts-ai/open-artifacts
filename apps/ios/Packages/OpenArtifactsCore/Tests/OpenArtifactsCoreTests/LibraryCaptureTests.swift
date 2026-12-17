@@ -89,8 +89,31 @@ struct LibraryCaptureTests {
     }
   }
 
-  @Test func moveChecksNestedPathsPreviewAndStaleness() async throws {
+  @Test func rootIsOfferedOnlyToRemoveAnExistingFiling() async throws {
     let actions = try await fx.actions()
+    let move = ReaderMove(actions: actions)
+    fx.response(["items": []])
+    await move.load()
+    #expect(move.options.isEmpty)
+    #expect(!move.canMove(at: Date()))
+    var page = fx.page
+    page["folder"] = fx.folder("board")
+    fx.response(page)
+    try await actions.refresh()
+    fx.response(["items": []])
+    await move.load()
+    let root = try #require(move.options.first)
+    #expect(root.id == nil && root.path == "Library")
+    fx.response(preview())
+    await move.select(root)
+    #expect(move.canMove(at: Date()))
+    #expect(fx.body()["folderId"] is NSNull)
+  }
+
+  @Test func moveChecksNestedPathsPreviewAndStaleness() async throws {
+    var page = fx.page
+    page["folder"] = fx.folder("board")
+    let actions = try await fx.actions(page)
     #expect(actions.canMove)
     let move = ReaderMove(actions: actions)
     fx.response(["items": [fx.folder("finance"), fx.folder("memory", kind: "sealed")], "nextCursor": "next"])
@@ -100,7 +123,7 @@ struct LibraryCaptureTests {
     fx.response(["folders": [], "items": []])
     await move.load()
     #expect(move.options.map(\.path) == ["Library", "Finance", "Finance / Forecasts", "Board"])
-    let current = try #require(move.options.first)
+    let current = try #require(move.options.first { $0.id == "board" })
     await move.select(current)
     #expect(!move.canMove(at: Date()))
     let finance = try #require(move.options.first { $0.id == "finance" })

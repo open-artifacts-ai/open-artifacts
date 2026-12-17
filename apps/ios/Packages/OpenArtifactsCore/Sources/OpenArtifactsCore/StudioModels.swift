@@ -554,7 +554,7 @@ public final class ReaderModel {
   private var pageRevision = UUID()
 
   public var pending: [PendingAction] { workspace?.pending(artifactId) ?? [] }
-  public var earlier: Bool { !offline && version > 0 && version < (actions?.current ?? 0) }
+  public var earlier: Bool { version > 0 && version < (actions?.current ?? 0) }
 
   public func attach(_ workspace: ReaderWorkspace) {
     guard let client = data as? APIClient, client === workspace.client,

@@ -143,7 +143,7 @@ public final class ReaderMove {
       while let parent = pending.popLast() {
         let children = try await actions.client.destinationFolders(space: space, parent: parent.id)
         try Task.checkCancellation()
-        options.append(parent)
+        if parent.id != nil || current != nil { options.append(parent) }
         for folder in children.reversed() where seen.insert(folder.id).inserted {
           let path = (parent.id == nil ? "" : parent.path + " / ") + folder.name
           pending.append(Destination(id: folder.id, path: path))

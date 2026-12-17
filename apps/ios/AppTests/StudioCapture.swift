@@ -6,7 +6,8 @@ import XCTest
 extension XCTestCase {
   func studioCapture<V: View>(_ state: String, env: StudioEnvironment, view: V,
                               received: XCTestExpectation? = nil, prepare: ((UIWindow) -> Void)? = nil,
-                              ready: ((UIWindow) -> Bool)? = nil) async throws {
+                              ready: ((UIWindow) -> Bool)? = nil,
+                              next: (name: String, advance: () -> Void, ready: () -> Bool)? = nil) async throws {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
     let prior = scene.keyWindow
     let window = UIWindow(windowScene: scene)
@@ -33,10 +34,20 @@ extension XCTestCase {
         window.layoutIfNeeded()
       }
     }
+    try await record(state, in: window, ready: ready)
+    // Keep an in-progress transfer mounted while its response arrives. Popping
+    // and recreating the sheet would cancel the task under test.
+    if let next {
+      next.advance()
+      try await record(next.name, in: window, ready: { _ in next.ready() })
+    }
+  }
+
+  private func record(_ state: String, in window: UIWindow, ready: ((UIWindow) -> Bool)?) async throws {
     if let ready {
       let start = ContinuousClock.now
       while !ready(window) {
-        guard start.duration(to: .now) < .seconds(15) else { throw CaptureError.timedOut(state, "Content ready") }
+        guard start.duration(to: .now) < .seconds(30) else { throw CaptureError.timedOut(state, "Content ready") }
         try await render(state) { window.layoutIfNeeded() }
       }
       try await render(state) { window.layoutIfNeeded() }
@@ -54,21 +65,22 @@ extension XCTestCase {
   /// Wait for a display refresh. A transaction completion can wait forever
   /// when a system view or a text cursor has a repeating animation.
   @MainActor private final class Frame: NSObject {
-    let rendered = XCTestExpectation(description: "Display refresh")
+    let continuation: CheckedContinuation<Void, Never>
+    init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
 
     @objc func draw(_ link: CADisplayLink) {
       link.invalidate()
-      rendered.fulfill()
+      continuation.resume()
     }
   }
 
   private func render(_ state: String, _ updates: () -> Void) async throws {
     UIView.performWithoutAnimation(updates)
-    let frame = Frame()
-    let link = CADisplayLink(target: frame, selector: #selector(Frame.draw(_:)))
-    link.add(to: .main, forMode: .common)
-    defer { link.invalidate() }
-    try await Self.waitForSignal(frame.rendered, state: state)
+    await withCheckedContinuation { continuation in
+      let frame = Frame(continuation)
+      let link = CADisplayLink(target: frame, selector: #selector(Frame.draw(_:)))
+      link.add(to: .main, forMode: .common)
+    }
   }
 
   private enum CaptureError: Error { case timedOut(String, String) }

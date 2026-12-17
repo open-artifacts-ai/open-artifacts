@@ -53,7 +53,7 @@ struct ReaderPDF: View {
 
 /// Keep the protected file alive until iOS finishes consuming it. Neither
 /// the signed export capability nor an authenticated URL enters the share sheet.
-final class ExportedDocument {
+final class ExportedDocument: Identifiable {
   let pages: Int
   let size: String
   let url: URL
@@ -71,6 +71,23 @@ final class ExportedDocument {
       throw error
     }
   }
+
+  #if DEBUG
+  /// A local document for the optional Studio simulator gallery. The full
+  /// activity service runs out of process and needs an XCUIScreen capture.
+  @MainActor static func studioExample() throws -> ExportedDocument {
+    let title = "Q4 Board Memo"
+    let pdf = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+    let data = pdf.pdfData { context in
+      for line in ["$4.2M ending ARR", "124% net dollar retention", "Expansion revenue grew 38% QoQ"] {
+        context.beginPage()
+        (title as NSString).draw(at: CGPoint(x: 48, y: 52), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 28)])
+        (line as NSString).draw(at: CGPoint(x: 48, y: 104), withAttributes: [.font: UIFont.systemFont(ofSize: 18)])
+      }
+    }
+    return try ExportedDocument(data, name: title + ".pdf")
+  }
+  #endif
 
   deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
