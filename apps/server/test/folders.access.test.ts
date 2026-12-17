@@ -796,14 +796,17 @@ describe("folder level (rule 9) and folder references (rule 10)", () => {
     expect(await folderRefs(env, who.ed.caller, top)).toBeNull();
     // A direct page-share holder, a team reader and a public reader get no folder reference.
     await pageShare(p, "vw", "viewer");
-    const art = await db().select().from(artifacts).where(eq(artifacts.id, p));
-    expect(
-      await pageFolderRefs(env, who.vw.caller, art[0] as never),
-    ).toBeNull();
-    expect(await pageFolderRefs(env, anon, art[0] as never)).toBeNull();
-    expect(
-      (await pageFolderRefs(env, who.ed.caller, art[0] as never))?.ref.name,
-    ).toBe("Bottom");
+    const art = await db()
+      .select({ folderId: artifacts.folderId, spaceId: artifacts.spaceId })
+      .from(artifacts)
+      .where(eq(artifacts.id, p))
+      .get();
+    if (!art) throw new Error("Missing shared page");
+    expect(await pageFolderRefs(env, who.vw.caller, art)).toBeNull();
+    expect(await pageFolderRefs(env, anon, art)).toBeNull();
+    expect((await pageFolderRefs(env, who.ed.caller, art))?.ref.name).toBe(
+      "Bottom",
+    );
     // A stale folder_id (the page sits in another space) shows nothing.
     expect(
       await pageFolderRefs(env, who.own.caller, {
@@ -994,7 +997,11 @@ describe("response capability flags come from the request's own access context",
 describe("capsSql over real rows equals can() over authorize()'s access", () => {
   it("every caller on every page of this file", async () => {
     const all = await db()
-      .select()
+      .select({
+        id: artifacts.id,
+        dataWriters: artifacts.dataWriters,
+        allowAnonymousWrites: artifacts.allowAnonymousWrites,
+      })
       .from(artifacts)
       .where(eq(artifacts.ownerId, who.own.id));
     expect(all.length).toBeGreaterThan(30);

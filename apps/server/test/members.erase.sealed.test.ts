@@ -51,7 +51,12 @@ const sealedPage = async (m: Member, folderId: string) => {
   return id;
 };
 const exists = async (id: string) =>
-  (await db().select().from(artifacts).where(eq(artifacts.id, id))).length > 0;
+  (
+    await db()
+      .select({ id: artifacts.id })
+      .from(artifacts)
+      .where(eq(artifacts.id, id))
+  ).length > 0;
 const filesOf = async (id: string) =>
   (await env.FILES.list({ prefix: `files/${id}/` })).objects.length;
 const userRow = (id: string) =>

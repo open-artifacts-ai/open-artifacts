@@ -11,6 +11,7 @@ import {
   PageSchema,
   R,
 } from "@oa/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
@@ -22,6 +23,7 @@ import { bindPage } from "../src/directory/binding.js";
 import type { GoogleUser } from "../src/directory/google.js";
 import type { Env } from "../src/env.js";
 import * as oauthApiModule from "../src/mcp/oauth-api.js";
+import { artifactColumns } from "../src/page-reads/index.js";
 import { runtimeStub } from "../src/runtime/do.js";
 import { purgeNow } from "../src/services/artifacts.js";
 import {
@@ -460,10 +462,14 @@ describe("POST R.memberErase(id): what goes and what stays", () => {
     "%s: every per-user row goes; the row id, Google link and authorship stay",
     async (_, E) => {
       const u = await fullyLoaded();
-      const mineBefore = await one(
-        "select * from artifacts where id = ?",
-        u.mine,
-      );
+      const readMine = () =>
+        getDb(E)
+          .select(artifactColumns)
+          .from(artifacts)
+          .where(eq(artifacts.id, u.mine))
+          .get();
+      const mineBefore = await readMine();
+      expect(mineBefore?.ownerId).toBe(u.userId);
       const created = await one(
         "select * from shares where artifact_id = ? and created_by = ?",
         u.other,
@@ -499,10 +505,8 @@ describe("POST R.memberErase(id): what goes and what stays", () => {
       expect(
         await count("select count(*) n from spaces where id = ?", u.userId),
       ).toBe(1);
-      // Authorship: column for column.
-      expect(await one("select * from artifacts where id = ?", u.mine)).toEqual(
-        mineBefore,
-      );
+      // Authorship and every other active page field stay intact.
+      expect(await readMine()).toEqual(mineBefore);
       expect(
         await one(
           "select * from shares where artifact_id = ? and created_by = ?",
