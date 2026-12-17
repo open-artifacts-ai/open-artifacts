@@ -2,15 +2,7 @@
 // Also the interim visibility hints (Design, 2026-10-22): Team is everyone at
 // the org who isn't a guest; Private in a shared space is the space's people.
 import type { Visibility } from "@oa/shared";
-import { VisibilityBadge } from "@oa/ui";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@oa/ui/shadcn";
 import type { SpaceRef } from "../api/contract";
-import { useMe } from "../auth/useMe";
 import { META } from "../library/ui";
 import { sharedSpaceName } from "./label";
 
@@ -29,34 +21,6 @@ export const visibilityHint = (
     ? `People with access to ${space.name}, and anyone you add`
     : "Only you, and anyone you add";
 };
-
-/** The visibility badge, with its hint on hover where it has one. */
-export function VisibilityWithHint({
-  visibility,
-  space,
-}: {
-  visibility: Visibility;
-  space?: SpaceRef;
-}) {
-  const me = useMe();
-  // No org name in the contract yet: the install name stands in.
-  const org = me.status === "authed" ? me.me.instance.name : "";
-  const hint = visibilityHint(visibility, space, org);
-  if (!hint) return <VisibilityBadge visibility={visibility} org={org} />;
-  return (
-    <TooltipProvider>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          {/* #2509: a long org name shrinks with the row instead of overflowing it. */}
-          <span className="inline-flex min-w-0 max-w-full">
-            <VisibilityBadge visibility={visibility} org={org} />
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>{hint}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  );
-}
 
 export function SpaceMarker({ space }: { space?: SpaceRef }) {
   if (space?.kind !== "shared") return null;

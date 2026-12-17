@@ -14,6 +14,8 @@ import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fk,
+  isAccessChangePreview,
+  moveArtifactFolderRequest,
   useDeleteFolderShare,
   useFolderChildren,
   usePutFolderShare,
@@ -65,6 +67,30 @@ const pinFoldersOff = () =>
   server.use(
     http.get("*/api/v1/me", () => HttpResponse.json(foldersOff(fixtures.me))),
   );
+
+it("moveArtifactFolderRequest sends separate preview and commit POSTs, including moves back to root", async () => {
+  enableFolders();
+  const id = arts[2].id;
+  const path = R.moveArtifactFolder(id);
+  for (const folderId of ["FldQ4Launch00001", null]) {
+    const posts = calls("POST");
+    const preview = await moveArtifactFolderRequest(id, { folderId });
+    if (!isAccessChangePreview(preview) || !preview.confirmToken) {
+      throw new Error("Expected a preview with a confirmation token");
+    }
+    expect(posts).toHaveLength(1);
+    const { confirmToken } = preview;
+    const updated = await moveArtifactFolderRequest(id, {
+      folderId,
+      confirmToken,
+    });
+    expect(updated).toMatchObject({ id });
+    expect(posts.map(({ path, body }) => ({ path, body }))).toEqual([
+      { path, body: { folderId } },
+      { path, body: { folderId, confirmToken } },
+    ]);
+  }
+});
 
 describe("Folders UI (#1499 Slice 1 PR 5)", () => {
   it("folders.enabled on by default (GA): the first folder request waits for /me", async () => {

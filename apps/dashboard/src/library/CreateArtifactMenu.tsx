@@ -50,6 +50,7 @@ import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
 import { DOCS_GATE_TITLE, DocsGateBody } from "./NewDoc";
+import { useIsPhoneViewport } from "./useIsPhoneViewport";
 import "./createArtifactMenu.css";
 
 /** Native Design creation endpoint matching PR #4221 (`DESIGN_CREATE_PATH`). */
@@ -205,27 +206,6 @@ const FolderSvg = () => (
     <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5Z" />
   </svg>
 );
-
-function useIsPhoneViewport(maxWidth = 520): boolean {
-  const [phone, setPhone] = useState(() =>
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia(`(max-width: ${maxWidth}px)`).matches
-      : false,
-  );
-  useEffect(() => {
-    if (
-      typeof window === "undefined" ||
-      typeof window.matchMedia !== "function"
-    )
-      return;
-    const mq = window.matchMedia(`(max-width: ${maxWidth}px)`);
-    const update = () => setPhone(mq.matches);
-    update();
-    mq.addEventListener("change", update);
-    return () => mq.removeEventListener("change", update);
-  }, [maxWidth]);
-  return phone;
-}
 
 type MenuItemDef = {
   id: "doc" | "slides" | "design" | "upload" | "folder" | "browse-examples";
@@ -1152,7 +1132,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
     ...sharedProps
   } = props;
   const isMobileSidebar = useIsPhoneViewport(767);
-  const isPhone = useIsPhoneViewport(520);
+  const isPhone = useIsPhoneViewport();
   const useSheet = trigger === "header" ? isPhone : isMobileSidebar;
 
   const [open, setOpen] = useState(false);
