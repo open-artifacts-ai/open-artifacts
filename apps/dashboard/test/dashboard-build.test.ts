@@ -15,6 +15,12 @@ afterEach(() => {
 });
 
 describe("stale dashboard builds (#4951)", () => {
+  it("does not infer an upgrade without a bundle stamp", () => {
+    const monitor = createBuildMonitor("");
+    monitor.report("1.2.3+456");
+    expect(monitor.snapshot()).toBeNull();
+  });
+
   it("keeps a monotone build across matching, malformed and out-of-order responses", () => {
     const monitor = createBuildMonitor("1.9.4+100");
     const onChange = vi.fn();

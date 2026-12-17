@@ -63,7 +63,11 @@ export function createBuildMonitor(loaded: string) {
   };
 }
 
-export const dashboardBuild = createBuildMonitor(import.meta.env.OA_BUILD);
+// Playwright imports the API client in Node during test discovery, without
+// Vite's environment. An unstamped client cannot establish a newer release.
+export const dashboardBuild = createBuildMonitor(
+  import.meta.env?.OA_BUILD ?? "",
+);
 
 function observe(url: string, build: string | null) {
   if (!build || typeof location === "undefined") return;
