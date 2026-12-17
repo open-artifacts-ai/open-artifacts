@@ -21,6 +21,10 @@ const scope = {
   clientDigest: hash,
   grantPolicyDigest: hash,
 };
+const scopeSchema = z.strictObject(scope);
+export type RefreshScope = z.infer<typeof scopeSchema>;
+export const parseRefreshScope = (value: unknown): RefreshScope =>
+  scopeSchema.parse(value);
 const summarySchema = z.strictObject({
   allocated: integer,
   live: integer,
@@ -175,6 +179,19 @@ const memberSchema = z.discriminatedUnion("phase", [
   }),
   z.strictObject({
     ...memberBase,
+    phase: z.literal("collecting"),
+    finish: association,
+    proof: z.strictObject({
+      terminal: row,
+      effects: integer,
+      effectsHash: hash,
+      finish: row,
+      previousCheckedHash: hash,
+      checkedHash: hash,
+    }),
+  }),
+  z.strictObject({
+    ...memberBase,
     phase: z.literal("collected"),
     finish: association,
     proof: z.strictObject({
@@ -197,6 +214,57 @@ export function parseRefreshMember(value: string): RefreshMember {
   )
     throw new TypeError("invalid_refresh_member");
   return m;
+}
+
+const refreshFields = z.strictObject({
+  group: id,
+  ordinal: integer.min(1),
+  parentId: id,
+  successorId: id,
+  clientDigest: hash,
+  grantPolicyDigest: hash,
+  finish: association.nullable(),
+});
+const writerSchema = z.strictObject({
+  v: z.literal(1),
+  owner: id,
+  kind: z.literal("refresh"),
+  clientId: z.string().min(1),
+  userId: id,
+  grantId: id,
+  authority: z.string().min(1),
+  userGeneration: id,
+  clientGeneration: id,
+  digest: hash,
+  phase: z.enum(["writing", "committed", "aborted", "unknown", "interrupted"]),
+  count: integer,
+  lifetimeSettled: z.literal(true).optional(),
+  claim: id.optional(),
+  recovery: z
+    .strictObject({
+      v: z.literal(1),
+      count: integer,
+      checked: integer,
+      hash: hash.optional(),
+      complete: z.literal(true).optional(),
+    })
+    .optional(),
+  gc: z.strictObject({ v: z.literal(1), removed: integer }).optional(),
+  refresh: refreshFields,
+});
+export type RefreshWriter = z.infer<typeof writerSchema>;
+export function parseRefreshWriter(value: string): RefreshWriter {
+  const r = writerSchema.parse(JSON.parse(value));
+  if (
+    (r.gc?.removed ?? 0) > r.count ||
+    (r.recovery &&
+      (r.recovery.count !== r.count || r.recovery.checked > r.count)) ||
+    (r.refresh.finish &&
+      r.refresh.finish.key !==
+        refreshFinishKey(r.refresh.group, r.refresh.finish.sequence))
+  )
+    throw new TypeError("invalid_refresh_writer");
+  return r;
 }
 
 // D1 limits expression depth. These are fixed internal conjunctions: balance

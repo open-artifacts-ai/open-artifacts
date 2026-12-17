@@ -511,6 +511,14 @@ export async function oauthStoreAuthority(env: Env) {
   }
   return {
     mode,
+    // The same fresh snapshot, privately forwarded to exact lifecycle SQL.
+    // This adds no read and is not an authorization/DB capability.
+    markerRows: {
+      backfilled: snapshot.raw[0],
+      off: snapshot.raw[1],
+      copy: snapshot.raw[2],
+      state: snapshot.authority,
+    },
     authority: JSON.stringify(
       state.generation === null
         ? [mode, rollbackOn(env), markers]
