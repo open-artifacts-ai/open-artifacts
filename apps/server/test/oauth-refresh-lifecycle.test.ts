@@ -93,17 +93,10 @@ it.for(["kv", "dual", "d1"])(
     // This is the actual supported provider-response / original-finisher split,
     // not a fake crypto result, injected failure, sleep or capacity experiment.
     const revoke = await callWorker(
-      new Request(`${APP}/oauth/revoke`, {
-        method: "POST",
-        headers: {
-          "content-type": "application/x-www-form-urlencoded",
-          "cf-connecting-ip": nextIp(),
-        },
-        body: new URLSearchParams({
-          token: tokens.refresh_token,
-          token_type_hint: "refresh_token",
-          client_id: initial.clientId,
-        }).toString(),
+      form({
+        token: tokens.refresh_token,
+        token_type_hint: "refresh_token",
+        client_id: initial.clientId,
       }),
       e,
     );
