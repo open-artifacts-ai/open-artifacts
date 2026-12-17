@@ -17,7 +17,7 @@ import {
   SYSTEM_ACTOR,
   setUserStatus,
 } from "../services/members.js";
-import { alertOwners } from "./alert.js";
+import { alertOwnerOffboarded } from "./alert.js";
 import { type GoogleUser, listUsers } from "./google.js";
 import { K, putInitial, readInitial } from "./store.js";
 
@@ -59,13 +59,13 @@ const MARK_BOUND = `update identities
 /**
  * Email match (initial pass only): in-domain addresses only (?4 is
  * AUTH_DOMAINS, belt and braces over the plan's filter), never onto a user
- * with a Google identity.
+ * with a Google identity or a confirmed recycled address.
  */
 const LINK_BY_EMAIL = `insert or ignore into identities
   (provider, subject, tenant, user_id, created_at, directory_bound)
   select 'google', ${ID}, ?2, u.id, ?3, 1
   from json_each(?1) j join users u on u.email = ${EMAIL}
-  where substr(u.email, instr(u.email, '@') + 1)
+  where u.email_recycled = 0 and substr(u.email, instr(u.email, '@') + 1)
           in (select value from json_each(?4))
     and not exists (select 1 from identities i
                     where i.provider = 'google' and i.subject = ${ID})
@@ -337,6 +337,7 @@ export async function retireTenant(
 ): Promise<string[]> {
   const suspended: string[] = [];
   let unbound = 0;
+  let ownerOffboarded = false;
   // Each batch unbinds the rows it read, so the next read moves on; bounded
   // anyway, so a row that fails to change can't loop forever.
   for (let i = 0; i < 10_000; i++) {
@@ -376,11 +377,7 @@ export async function retireTenant(
     unbound += results.length;
     const changed = active.filter((_, i) => writes[i * 3 + 1]?.meta.changes);
     suspended.push(...changed.map((r) => r.id));
-    if (active.some((_, i) => writes[i * 3]?.meta.changes)) {
-      await alertOwners(env, "owner_offboarded").catch((err) =>
-        logWarn("directory_owner_alert", err),
-      );
-    }
+    ownerOffboarded ||= active.some((_, i) => !!writes[i * 3]?.meta.changes);
   }
   // Everyone this change suspended, an interrupted earlier attempt's too
   // (they are unbound now, so the loop above no longer finds them).
@@ -417,5 +414,7 @@ export async function retireTenant(
     ).bind(K.retire, previousCustomerId),
     stmt(env.DB, "delete from directory_state where key = ?").bind(K.retired),
   ]);
+  // Notify only those who remain after *all* retirement batches.
+  if (ownerOffboarded) await alertOwnerOffboarded(env, ctx);
   return all;
 }

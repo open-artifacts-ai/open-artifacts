@@ -1283,3 +1283,74 @@ export async function markArtifactInboxUpdatesRead(
   const r = await db.update(inboxItems).set({ readAt: now }).where(baseCond);
   return r.meta.changes ?? 0;
 }
+
+/**
+ * System Ask version of a receiver's held request. No words, sender names
+ * or titles leave this query. The caller still checks comments.read before
+ * showing a card or accepting a pick. The DO checks the exact words again.
+ */
+export async function readHeldAskStates(
+  env: Env,
+  receiverId: string,
+  requestId?: string,
+  now = Date.now(),
+) {
+  const { results } =
+    await env.DB.prepare(`select r.id,r.artifact_id,r.created_at,r.quiet_until,
+       min(i.expires_at) as expires_at,
+       json_array(r.quiet_until, json_group_array(json_array(i.id,i.expires_at) order by i.id)) as revision,
+       json_group_array(distinct i.comment_id) as selection
+     from held_requests r join held_request_items i on i.request_id=r.id
+     where r.receiver_id=?1 and (?2 is null or r.id=?2)
+       and i.state='held' and i.expires_at>?3 group by r.id`)
+      .bind(receiverId, requestId ?? null, now)
+      .all<{
+        id: string;
+        artifact_id: string;
+        created_at: number;
+        quiet_until: number | null;
+        expires_at: number;
+        revision: string;
+        selection: string;
+      }>();
+  return results;
+}
+
+/** The title, sender and timing of held requests the receiver may review.
+ * Check comments access before selecting titles or applying the Inbox cap.
+ * The notice never reads held words. Match the bulk triage query above. */
+export async function readHeldInboxRows(
+  env: Env,
+  who: UserCaller,
+  limit: number,
+  opts?: ReadOpts,
+  now = Date.now(),
+) {
+  requestCallerOf(who);
+  return pageDb(env)
+    .select({
+      id: heldRequests.id,
+      senderId: heldRequests.senderId,
+      artifactId: heldRequests.artifactId,
+      createdAt: heldRequests.createdAt,
+      title: artifacts.title,
+    })
+    .from(heldRequests)
+    .innerJoin(artifacts, eq(artifacts.id, heldRequests.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        eq(heldRequests.receiverId, who.user.id),
+        isNull(artifacts.deletedAt),
+        eq(artifacts.comments, 1),
+        commentsReadableSql(who),
+        listFilterSql(who, "all"),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+        sql`(${heldRequests.quietUntil} is null or ${heldRequests.quietUntil} <= ${now})`,
+        sql`exists (select 1 from held_request_items i where i.request_id = ${heldRequests.id} and i.state = 'held' and i.expires_at > ${now})`,
+      ),
+    )
+    .orderBy(heldRequests.lastAt)
+    .limit(limit);
+}

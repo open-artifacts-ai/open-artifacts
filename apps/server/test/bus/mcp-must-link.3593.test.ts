@@ -11,6 +11,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { createPat } from "../../src/auth/pat.js";
 import { sha256Hex } from "../../src/util/crypto.js";
+import { fakeBilling, H } from "../billing-helpers.js";
 import { close, connect, oauthToken, textOf, tool } from "../mcp-helpers.js";
 import {
   daemon,
@@ -170,6 +171,100 @@ describe("must-link sessions (#3593)", () => {
       await close(cb);
     }
   });
+
+  it.each(["self-hosted", "hosted"])(
+    "a script can update live data with its own PAT while the chat's PAT still requires proof (%s, #3925)",
+    async (mode) => {
+      const proof = proofOf();
+      const m = await bound(proof);
+      const options =
+        mode === "hosted"
+          ? {
+              env: { ...H, TIER: "business", FEATURES: `${H.FEATURES},bus` },
+              props: fakeBilling().props,
+            }
+          : { env: e };
+      // Same owner and label. Only the credential's own link history matters.
+      const chat = await createPat(e, m.userId, "publisher");
+      const script = await createPat(e, m.userId, "publisher");
+      const bare = await connect(chat.token, options);
+      const publisher = await connect(script.token, options);
+      const clients = [bare, publisher];
+      try {
+        const page = await tool(bare, "publish_artifact", {
+          title: "Status",
+          format: "html",
+          content: "<p>Status</p>",
+          capabilities: { db: true },
+          dataWriters: "editors",
+        });
+        expect(page.isError, textOf(page)).toBeFalsy();
+        const target = {
+          id: page.structuredContent?.id,
+          collection: "status",
+          docId: "current",
+        };
+        const write = (client: typeof bare, state: string) =>
+          tool(client, "artifact_data_set", { ...target, data: { state } });
+        const read = async () => {
+          const r = await tool(bare, "artifact_data_get", target);
+          expect(r.isError, textOf(r)).toBeFalsy();
+          return r.structuredContent?.doc;
+        };
+        const initial = await write(bare, "starting");
+        expect(initial.isError, textOf(initial)).toBeFalsy();
+        expect(initial.structuredContent?.notLinked).toMatch(/^not linked:/);
+
+        // The script worked until its PAT was used in a linked chat.
+        const linked = await connect(chat.token, {
+          ...options,
+          headers: { [LINK_PROOF_HEADER]: proof },
+        });
+        clients.push(linked);
+        const linkedRead = await tool(linked, "artifact_data_get", target);
+        expect(linkedRead.isError, textOf(linkedRead)).toBeFalsy();
+        expect(await read()).toMatchObject({ data: { state: "starting" } });
+
+        const refused = await write(bare, "missing proof");
+        expect(refused.isError).toBe(true);
+        expect(textOf(refused)).toMatch(/^not_linked: /);
+        expect(refused.structuredContent?.retryable).toBe(true);
+        for (const message of [
+          textOf(refused),
+          refused.structuredContent?.notLinked,
+        ]) {
+          expect(message).toContain("separate");
+          expect(message).toContain("full-access");
+          expect(message).toContain("script");
+          expect(message).toContain("/settings/connections");
+          expect(message).toContain("Reconnect");
+        }
+        const invalid = await connect(chat.token, {
+          ...options,
+          headers: { [LINK_PROOF_HEADER]: proofOf() },
+        });
+        clients.push(invalid);
+        const forged = await write(invalid, "invalid proof");
+        expect(forged.isError).toBe(true);
+        expect(textOf(forged)).toMatch(/^not_linked: /);
+        expect(textOf(forged)).not.toContain("/settings/connections");
+        expect(await read()).toMatchObject({ data: { state: "starting" } });
+
+        const updated = await write(publisher, "ready");
+        expect(updated.isError, textOf(updated)).toBeFalsy();
+        expect(await read()).toMatchObject({ data: { state: "ready" } });
+        const report = await (await hubOf(m.userId)).linkReport();
+        expect(report.creds.map((c) => c.cred)).toEqual([`token:${chat.id}`]);
+        expect(report.misses).toHaveLength(2);
+        const final = await write(linked, "done");
+        expect(final.isError, textOf(final)).toBeFalsy();
+        expect(final.structuredContent?.notLinked).toBeUndefined();
+        expect(await read()).toMatchObject({ data: { state: "done" } });
+      } finally {
+        await Promise.all(clients.map(close));
+      }
+    },
+  );
 
   it("an OAuth grant is must-link per grant too", async () => {
     const proof = proofOf();

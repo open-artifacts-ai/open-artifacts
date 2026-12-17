@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.517.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.3...v0.517.4) (2026-12-17)
+
+
+### Bug Fixes
+
+* **bus:** keep peer coordination out of human threads ([#4948](https://github.com/open-artifacts-ai/open-artifacts/issues/4948)) ([2dc164d](https://github.com/open-artifacts-ai/open-artifacts/commit/2dc164daae1fb0bba104123b8b1169966e129030))
+* **comments:** show handles and unify notification recipients ([#4953](https://github.com/open-artifacts-ai/open-artifacts/issues/4953)) ([be67238](https://github.com/open-artifacts-ai/open-artifacts/commit/be672382a6fa57fff86b5e9d5b6bbd7beb0a9f86))
+
+## [0.517.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.2...v0.517.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **dashboard:** remove 14 unused Spaces administration hooks ([#4949](https://github.com/open-artifacts-ai/open-artifacts/issues/4949)) ([ca2f882](https://github.com/open-artifacts-ai/open-artifacts/commit/ca2f8824c9ca601886ea95915b4b7fa87c12d56c))
+* **push:** keep Send a test out of the ten-minute notification bundle ([#4946](https://github.com/open-artifacts-ai/open-artifacts/issues/4946)) ([5ae1967](https://github.com/open-artifacts-ai/open-artifacts/commit/5ae1967e716f0a9ef33ebda7f062f2fbe4a03492))
+
+## [0.517.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.1...v0.517.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **auth:** guard co-owner offboarding and directory recovery ([#4938](https://github.com/open-artifacts-ai/open-artifacts/issues/4938)) ([9e2a254](https://github.com/open-artifacts-ai/open-artifacts/commit/9e2a254ec7979653483ccd792fb302c2708ae781))
+* **comments:** distinguish people in decision hand-offs ([#4930](https://github.com/open-artifacts-ai/open-artifacts/issues/4930)) ([c5bdef1](https://github.com/open-artifacts-ai/open-artifacts/commit/c5bdef1ec9a95e5c462dcbcab7268cd64fe876c7))
+
+## [0.517.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.0...v0.517.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **server:** use one serializer for Docs version saves ([#4937](https://github.com/open-artifacts-ai/open-artifacts/issues/4937)) ([e5ba2ab](https://github.com/open-artifacts-ai/open-artifacts/commit/e5ba2ab18bfbb37b7bbcdff6a65a6eb4d14332b0))
+
+## [0.517.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.516.4...v0.517.0) (2026-12-16)
+
+
+### Features
+
+* **ios:** Inbox search and triage, Library filters and live Agents ([#4650](https://github.com/open-artifacts-ai/open-artifacts/issues/4650) M2) ([#4924](https://github.com/open-artifacts-ai/open-artifacts/issues/4924)) ([01a364a](https://github.com/open-artifacts-ai/open-artifacts/commit/01a364a06a129e4203cd3ba697367ef771a7ff07))
+
+
+### Bug Fixes
+
+* **share:** keep the guest role menu beside the address ([#4928](https://github.com/open-artifacts-ai/open-artifacts/issues/4928)) ([56c07c3](https://github.com/open-artifacts-ai/open-artifacts/commit/56c07c3ade05cdd5c033ba68c087c9d270b6863b))
+
 ## [0.516.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.516.3...v0.516.4) (2026-12-16)
 
 

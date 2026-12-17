@@ -312,15 +312,18 @@ export async function sendApnsRecorded(
   device: ApnsTarget,
   payload: ApnsPayload,
   now = Date.now(),
+  purpose: "notification" | "test" = "notification",
 ): Promise<{ sent: boolean; removed: boolean }> {
   const r = await sendApns(env, device, payload, now);
   if (r === "off" || r === "failed") return { sent: false, removed: false };
   if (r.reason === null && r.status >= 200 && r.status < 300) {
+    // #4941: this clock also throttles the member's browsers. A test must
+    // neither start a bundle nor overwrite an existing real send.
     await stmt(
       env.DB,
-      "update apns_devices set last_sent_at = ?1, last_provider_status = ?2, last_provider_reason = null where id = ?3",
+      "update apns_devices set last_sent_at = coalesce(?1, last_sent_at), last_provider_status = ?2, last_provider_reason = null where id = ?3",
     )
-      .bind(now, r.status, device.id)
+      .bind(purpose === "test" ? null : now, r.status, device.id)
       .run();
     return { sent: true, removed: false };
   }

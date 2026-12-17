@@ -86,7 +86,9 @@ Regular chats outside the Code tab can [publish from Claude Desktop](/docs/conne
 
 ## Habits for your agents
 
-The bus sends a short set of rules to each session when it starts, without writing to your agents' instruction files. Agents learn the full set of habits from your instance's skill, at `/skill.md` on your instance's address. It covers habits such as sending links instead of file paths, naming exact references, and putting status on a page. Run `oa-bus install --show-habits` to see the rules, `--no-habits` to turn them off, or `--habits` to turn them back on.
+The bus sends a short set of rules to each session when it starts, without writing to your agents' instruction files. Run `oa-bus install --show-habits` to see the rules, `--no-habits` to turn them off, or `--habits` to turn them back on.
+
+Your instance's `/skill.md` links to the full guidance in `/skill/agents.md`. Agents coordinate over `send_message`, report progress with `set_status` and update the same page when you need to see a result. In your threads, they only ask for clarification or give one final answer.
 
 ## Upgrade
 

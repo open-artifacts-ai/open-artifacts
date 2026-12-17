@@ -296,20 +296,20 @@ const useRefetching = <V, T>(
         }
       : undefined,
     // Settled, not success: a 404 or 403 means the list is stale too.
-    onSettled: () => {
-      // #2426 B / #3504: an answer/edit/resolve may update slots on this or other pages.
-      void invalidateAskSlots(qc);
-      // #3017: an answered, withdrawn or resolved ask leaves the Inbox without reload.
-      void qc.invalidateQueries({ queryKey: inboxKey });
-      // #2456 Phase 2: answering or changing an ask refreshes the Decisions view immediately.
-      void qc.invalidateQueries({ queryKey: decisionsKey });
-      // #4358: and Inbox > Decisions, which reads inbox search.
-      void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
-      void qc.invalidateQueries({ queryKey: qk.me, exact: true });
-      return qc.invalidateQueries({ queryKey: commentsKey(id) });
-    },
+    onSettled: () => refreshComments(qc, id),
   });
 };
+
+function refreshComments(qc: QueryClient, id: string) {
+  // #2426 B / #3504: changes may update slots on this or other pages.
+  void invalidateAskSlots(qc);
+  // #3017 / #4358: refresh For you, Inbox and Decisions without a reload.
+  void qc.invalidateQueries({ queryKey: inboxKey });
+  void qc.invalidateQueries({ queryKey: decisionsKey });
+  void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
+  void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+  return qc.invalidateQueries({ queryKey: commentsKey(id) });
+}
 
 const mapThread = (
   list: CommentList,
@@ -1178,18 +1178,45 @@ export const useTakeBackAsk = (id: string) =>
     ),
   );
 
-/** #4401: the asker withdraws their open unanswered ask. */
-export const useWithdrawAsk = (id: string) =>
-  useRefetching(id, false, false, (v: { thread: string; comment: string }, x) =>
-    api.send(
-      "POST",
-      R.commentWithdraw(id, v.thread, v.comment),
-      {},
-      CommentSchema,
-      undefined,
-      x,
-    ),
-  );
+/** #4936: keep the thread's status and retire the card wherever it is mounted. */
+export const useWithdrawAsk = (id: string) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ thread, comment }: { thread: string; comment: string }) =>
+      api.send(
+        "POST",
+        R.commentWithdraw(id, thread, comment),
+        {},
+        CommentSchema,
+      ),
+    onSuccess: ({ ask }, { thread, comment }) => {
+      if (!ask?.withdrawn) return;
+      cancelCachedAskQueries(qc, id);
+      qc.setQueryData<CommentList>(
+        commentsKey(id),
+        (list) =>
+          list &&
+          mapThread(list, thread, (t) => ({
+            ...t,
+            comments: t.comments.map((c) =>
+              c.id === comment ? { ...c, ask } : c,
+            ),
+          })),
+      );
+      mapAskSlotCaches(
+        qc,
+        (s) =>
+          s.home.artifactId === id &&
+          s.threadId === thread &&
+          s.commentId === comment,
+        (s) => ({ ...s, ask }),
+      );
+      void qc.invalidateQueries({ queryKey: inboxSearchKeys.allFacets() });
+    },
+    // On a conflict, show the winning answer or withdrawal from the server.
+    onSettled: () => refreshComments(qc, id),
+  });
+};
 
 export const usePassAsk = (id: string) =>
   useRefetching(

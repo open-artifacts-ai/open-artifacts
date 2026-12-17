@@ -282,6 +282,58 @@ describe("@ lists people with the agents (#2770)", () => {
     });
   });
 
+  it("keeps identical @Member picks distinct through an edit and an opt-out", async () => {
+    serve();
+    const first = { ...DANA, invited: true, name: "dana@example.test" };
+    const second = {
+      ...DANIELLE,
+      invited: true,
+      name: "danielle@example.test",
+    };
+    server.use(
+      http.post(CAND, () => HttpResponse.json({ items: [first, second] })),
+    );
+    const posts = calls("POST");
+    mount(viewerPath(OWNED));
+    const { c, b } = await box();
+    type(b, "@da");
+    fireEvent.mouseDown(
+      await within(c).findByRole("option", { name: /dana@/ }),
+    );
+    type(b, "@Member and @da");
+    fireEvent.mouseDown(
+      await within(c).findByRole("option", { name: /danielle@/ }),
+    );
+    expect(b).toHaveValue("@Member and @Member ");
+    const body = "Please check @Member and @Member ";
+    fireEvent.change(b, {
+      target: { value: body, selectionStart: "Please check ".length },
+    });
+    expect(c.querySelectorAll('[data-oa-pill="invited"]')).toHaveLength(2);
+    const trigger = within(c).getByRole("button", { name: "Who is notified" });
+    expect(trigger.outerHTML).not.toContain("example.test");
+    expect(trigger.outerHTML).not.toContain(first.id);
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: "mouse" });
+    const menu = await screen.findByRole("menu");
+    expect(
+      within(menu).getByRole("menuitemcheckbox", { name: /danielle@/ }),
+    ).toBeChecked();
+    fireEvent.click(
+      within(menu).getByRole("menuitemcheckbox", { name: /dana@/ }),
+    );
+    expect(trigger.querySelectorAll("[data-notify-face]")).toHaveLength(1);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    await waitFor(() =>
+      expect(
+        posts.find((p) => p.path === R.comments(OWNED))?.body,
+      ).toMatchObject({
+        body: body.trim(),
+        people: [second.id],
+      }),
+    );
+  });
+
   it("ignores an answer for an older query", async () => {
     serve();
     let release: () => void = () => {};
@@ -863,7 +915,8 @@ describe("#3942 who-is-notified recipient logic", () => {
       name: /pablo\.reyes@mit\.edu/i,
     });
     fireEvent.mouseDown(opt);
-    await waitFor(() => expect(b).toHaveValue("@pablo.reyes@mit.edu "));
+    await waitFor(() => expect(b).toHaveValue("@Member "));
+    expect(c).not.toHaveTextContent(PABLO.name);
     fireEvent.pointerDown(trigger(), { button: 0, pointerType: "mouse" });
     const item = await waitFor(() => notifyItem(/pablo\.reyes@mit\.edu/i));
     expect(item.getAttribute("aria-checked")).toBe("true");

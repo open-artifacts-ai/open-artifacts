@@ -616,8 +616,32 @@ function notLinkedRefusal(
   name: string | undefined,
   t: ToolEnv,
 ): CallToolResult | null {
-  if (!name || !WRITE_TOOLS.has(name)) return null;
-  return notLinkedWriteRefusal(t.agentNow());
+  if (!WRITE_TOOLS.has(name ?? "")) return null;
+  const agent = t.agentNow();
+  const refusal = notLinkedWriteRefusal(agent);
+  // #3925: a script sharing a linked PAT looks just like a chat that lost
+  // its proof. Only change the recovery advice on an existing refusal.
+  if (
+    refusal &&
+    agent?.mustLink &&
+    agent.via?.kind === "token" &&
+    agent.unlinked === "no_proof" &&
+    name?.startsWith("artifact_data_")
+  ) {
+    const message =
+      "This personal token linked to a bus session. MCP writes now require link proof and this call sent none. Nothing was written. " +
+      "For a script, create a separate full-access token at /settings/connections and use it only in the script. " +
+      "In a chat, retry in a few seconds. If it keeps failing, run `oa-bus doctor` and ask your person to use /mcp then Reconnect.";
+    return {
+      ...refusal,
+      content: [{ type: "text", text: `not_linked: ${message}` }],
+      structuredContent: {
+        notLinked: `not linked: ${message}`,
+        retryable: true,
+      },
+    };
+  }
+  return refusal;
 }
 /** #3593: publishing a new version of an existing artifact (edit_doc's policy). */
 const PUBLISH_EXISTING = { artifact: "publish" } as const;

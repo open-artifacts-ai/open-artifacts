@@ -25,18 +25,23 @@ import {
 installHarness();
 installClock();
 
-it("useSpaces pages Clients, Engineering and Exec for an admin", async () => {
+it("useSpaces keeps the shared filter across pages for an admin", async () => {
   mountHosted("/");
-  const { result } = renderHook(() => useSpaces({ kind: "shared" }), {
+  const { result } = renderHook(() => useSpaces({ kind: "shared", limit: 2 }), {
     wrapper,
   });
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  expect(result.current.hasNextPage).toBe(true);
+  const { data, hasNextPage } = await result.current.fetchNextPage();
+  expect(hasNextPage).toBe(false);
   expect(
-    result.current.data?.pages[0].items.map((s) => [s.name, s.myRole]),
+    data?.pages.map((p) => p.items.map((s) => [s.name, s.myRole])),
   ).toEqual([
-    ["Clients", null],
-    ["Engineering", "manager"],
-    ["Exec", "viewer"],
+    [
+      ["Clients", null],
+      ["Engineering", "manager"],
+    ],
+    [["Exec", "viewer"]],
   ]);
 });
 
@@ -56,8 +61,7 @@ it("move invalidates the artifact, the library and spaces", async () => {
   );
 });
 
-// The access tables show a mapping refusal by the row, with the Directory link
-// (space-access.test.tsx), so the hooks don't also toast it.
+// The mapping hook still distinguishes inline refusals from unexpected failures.
 it("a mapping 409 is left to the page: no toast", async () => {
   mountHosted("/", { directory: "frozen" });
   const { result } = renderHook(() => usePutMapping("SpEngNpQrSt2uVwX"), {

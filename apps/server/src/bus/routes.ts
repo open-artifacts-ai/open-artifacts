@@ -93,6 +93,8 @@ import {
   putBusRole,
   restoreClearedBusRole,
   revokeBusMachine,
+  roleDecisionResult,
+  roleProposalForAsk,
   setBusRunVersion,
   setBusUpdatesPaused,
 } from "../services/bus.js";
@@ -100,6 +102,9 @@ import { droppedToday } from "../services/follows.js";
 import { getSettings } from "../services/members.js";
 import { noteReferralStep } from "../services/referral-qualify.js";
 import { isSuspended, pausedResponse } from "../services/suspend.js";
+import { roleBinding, systemAsksOn } from "../services/system-ask-bindings.js";
+import type { FormDecision } from "../services/system-ask-effects.js";
+import { answerSystemAsk } from "../services/system-asks.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import { hmacSign, sha256Hex } from "../util/crypto.js";
 import { renderApprove, renderApproved, renderEntry } from "./approve-page.js";
@@ -111,6 +116,7 @@ import {
   MACHINE_ID_HEADER,
   MACHINE_LABEL_HEADER,
 } from "./hub.js";
+import { BUS_WRITE_KEY, overLimit } from "./rate-limit.js";
 import {
   BUS_SEND_PATH,
   putSendKey,
@@ -140,7 +146,7 @@ export const RL_KEYS = {
   code: "bus-code:u:",
   codeIp: "bus-code:ip:",
   /** PUT and DELETE of roles and links (#1358), per signed-in member. */
-  write: "bus-write:u:",
+  write: BUS_WRITE_KEY,
   /** GET /bus/connect, per client IP (IPv6 per /64), before the token lookup (#2359). */
   connect: "bus-conn:ip:",
   /** #3808: before looking up any digest. D1 also caps each key across IPs. */
@@ -599,14 +605,6 @@ const pageExpired = () =>
     `Open ${APPROVE_PATH} again and type the code from your terminal.`,
     403,
   );
-
-/** RL_ANON under each key; true when any is over (or unbound outside dev). */
-async function overLimit(env: Env, keys: string[]): Promise<boolean> {
-  const rl = env.RL_ANON as RateLimit | undefined;
-  if (!rl) return env.ENVIRONMENT !== "dev";
-  for (const key of keys) if (!(await rl.limit({ key })).success) return true;
-  return false;
-}
 
 const loginRedirect = () =>
   new Response(null, {
@@ -1181,6 +1179,29 @@ export function mountBus(app: AppType): void {
     if (!ROLE_ID.test(id))
       throw new ApiError("bad_request", "Invalid id", { field: "id" });
     const body = await jsonBody(c, BusRoleProposalDecideSchema);
+    if (await systemAsksOn(c.env, user)) {
+      const p = await roleProposalForAsk(c.env, user.id, id);
+      if (!p) throw notFound();
+      // The old Inbox endpoint reports "used" on a repeat. Only the new
+      // answer API replays its receipt. A closed proposal cannot be mutated.
+      if (p.status !== "pending")
+        return c.json(
+          await decideBusRoleProposalById(c.env, user.id, id, body.decision),
+        );
+      const source = roleBinding(user.id, p, p.createdAt);
+      const form: FormDecision = {};
+      await answerSystemAsk(
+        c,
+        source.id,
+        { optionId: body.decision },
+        { source, form },
+      );
+      if (!form.role)
+        throw new ApiError("conflict", "This was already decided", {
+          reason: "used",
+        });
+      return c.json(roleDecisionResult(form.role));
+    }
     return c.json(
       await decideBusRoleProposalById(c.env, user.id, id, body.decision),
     );

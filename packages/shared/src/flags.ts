@@ -29,6 +29,7 @@ import { z } from "zod";
  * `artifacts.streams`: live telemetry streams (M4, #3998).
  * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
  * cards and the dedicated Decisions sidebar view (#2456).
+ * `asks.system`: standalone workspace confirmations and their interactive API (#4730).
  * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
  * `/@<handle>/<slug>` with permanent 308 redirects (#3997 Slice 2). Slug rule
  * (#4296), the same for PATCH and publish_artifact: a page gets its slug from
@@ -102,6 +103,8 @@ export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
 export const DOCS_SUGGESTING_FLAG = "docs.suggesting_and_ask_bar" as const;
 /** Runtime flag key for Inbox search & facets v2 (#4145). */
 export const INBOX_SEARCH_V2_FLAG = "inbox.search_v2" as const;
+/** Standalone confirmations in Needs you and the interactive system Ask API. */
+export const SYSTEM_ASKS_FLAG = "asks.system" as const;
 export const INBOX_SLIDE_OVER_TRAY_FLAG = "inbox.slide_over_tray" as const;
 /** Runtime flag key for surgical inline editing (#4143). */
 export const INLINE_EDIT_FLAG = "artifacts.inline_edit" as const;
@@ -185,6 +188,7 @@ export const RUNTIME_FLAGS = [
   ESIGNING_FLAG,
   DOCS_SUGGESTING_FLAG,
   INBOX_SEARCH_V2_FLAG,
+  SYSTEM_ASKS_FLAG,
   INBOX_SLIDE_OVER_TRAY_FLAG,
   INLINE_EDIT_FLAG,
   LIBRARY_HEADER_V2_FLAG,
@@ -260,6 +264,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [ESIGNING_FLAG]: false,
   [DOCS_SUGGESTING_FLAG]: true,
   [INBOX_SEARCH_V2_FLAG]: true,
+  [SYSTEM_ASKS_FLAG]: false,
   [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
   [INLINE_EDIT_FLAG]: false,
   [LIBRARY_HEADER_V2_FLAG]: true,
@@ -314,6 +319,7 @@ export const RuntimeFlagsSchema = z.object({
   [ESIGNING_FLAG]: z.boolean(),
   [DOCS_SUGGESTING_FLAG]: z.boolean().default(false),
   [INBOX_SEARCH_V2_FLAG]: z.boolean().default(false),
+  [SYSTEM_ASKS_FLAG]: z.boolean().default(false),
   [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
   [INLINE_EDIT_FLAG]: z.boolean().default(false),
   [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
@@ -485,6 +491,7 @@ export const RUNTIME_FLAG_CATALOG: {
       "Propose edits in Docs as suggestions, mention people inline, and ask an agent from a bar at the bottom.",
     stage: "beta",
   },
+  [SYSTEM_ASKS_FLAG]: { tier: "internal" },
   [INBOX_SLIDE_OVER_TRAY_FLAG]: { tier: "internal" },
   [INBOX_SEARCH_V2_FLAG]: {
     tier: "beta",

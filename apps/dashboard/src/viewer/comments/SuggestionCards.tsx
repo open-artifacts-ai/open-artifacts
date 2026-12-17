@@ -16,6 +16,7 @@ import type { SlideRailSuggestion } from "../slides/slideSuggestions";
 import { versionDate } from "../versionDate";
 import { initials } from "./AuthorFace";
 import { revealComment, scrollWithin } from "./keepScroll";
+import { plainCommentText } from "./people";
 import {
   type CommentLink,
   CommentTime,
@@ -752,7 +753,7 @@ export function SuggestionCard({
                   {c.author.name}
                 </strong>
               </SuggestionByline>
-              <span className="oa-sug-reply-body">{c.body}</span>
+              <span className="oa-sug-reply-body">{plainCommentText(c)}</span>
             </div>
           ))}
           {api.canComment && !resolvedOutcome && (

@@ -688,6 +688,16 @@ it("GET /me (P3 T18): one user statement; the break-glass owner read runs only a
     },
   });
   const e = { ...(env as object), DB: DBr } as typeof env;
+  // The last-owner check has to rule out every other owner, even on a
+  // large directory. Ordinary members must not add rows to that read.
+  await env.DB.batch([
+    env.DB.prepare("update users set role = 'member' where role = 'owner'"),
+    env.DB.prepare(
+      `with recursive seq(n) as (values(1) union all select n+1 from seq where n < 128)
+       insert into users(id, email, name, role, created_at)
+       select 'rows-bg-' || n, 'rows-bg-' || n || '@example.com', 'Member', 'member', 1 from seq`,
+    ),
+  ]);
   const owner = await seedUser(uniq("rows-me"), "owner", {
     googleSub: `rows-me-${crypto.randomUUID()}`,
   });
@@ -717,9 +727,15 @@ it("GET /me (P3 T18): one user statement; the break-glass owner read runs only a
   expect(userReads).toEqual([2]);
   await put("customer_mismatch");
   userReads.length = 0;
-  expect((await getMe()).status).toBe(401);
-  // getUser refused, then the mismatch-owner read.
+  const res = await getMe();
+  expect(res.status).toBe(401);
+  expect(await res.json()).toMatchObject({
+    error: { code: "break_glass_required" },
+  });
+  // getUser refused, then the mismatch-owner read (owner, state, link,
+  // and a bounded probe of the active-owner index).
   expect(userReads).toHaveLength(2);
+  expect(userReads[1]).toBeLessThanOrEqual(5);
   await resetDirectory();
 });
 

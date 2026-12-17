@@ -81,7 +81,7 @@ export async function laterRows(
  * The daily sweep: rows whose item is gone (the ask closed or deleted, the
  * held request gone) go. One statement.
  */
-export async function sweepInboxLater(env: Env, _now: number): Promise<number> {
+export async function sweepInboxLater(env: Env, now: number): Promise<number> {
   const r = await env.DB.prepare(
     `delete from inbox_later where
        (item_id like 'ask:%' and not exists (
@@ -96,7 +96,13 @@ export async function sweepInboxLater(env: Env, _now: number): Promise<number> {
           select 1 from inbox_items i
            where i.id = substr(inbox_later.item_id, 9)
              and i.user_id = inbox_later.user_id and i.read_at is null))
-       or (item_id not like 'ask:%' and item_id not like 'request:%' and item_id not like 'mention:%')`,
-  ).run();
+       or (item_id not like 'ask:%' and item_id not like 'request:%' and item_id not like 'mention:%'
+          and not exists (select 1 from ask_effects e where e.actor_id=inbox_later.user_id
+            and e.ask_artifact_id is null and e.status='pending' and e.expires_at>?1
+            and e.ask_ref=case when item_id like 'role:%' then 'system:role_'||substr(item_id,6)
+                           when item_id like 'system:%' then item_id end))`,
+  )
+    .bind(now)
+    .run();
   return r.meta.changes ?? 0;
 }

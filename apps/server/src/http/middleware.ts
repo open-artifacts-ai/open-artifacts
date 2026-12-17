@@ -320,22 +320,23 @@ export function rowCodeStillOk(
  * A signed session is still good for this user and install: its epoch is the
  * user's current one (a bump ends every session), its tenant, if any, is
  * still a verified domain, and a domain-code session ends once Google is on.
- * A row's code session (m) also needs rowCodeStillOk.
+ * A row's code session (m) also needs rowCodeStillOk. A reassigned
+ * mailbox no longer authenticates an Access or code session, even on /me.
  */
 export async function sessionStillValid(
   env: Env,
   s: Session,
-  sessionEpoch: number,
-  user?: Pick<Member, "role" | "email">,
+  row: UserWithEpoch,
 ): Promise<boolean> {
-  if ((s.e ?? 0) !== sessionEpoch) return false;
+  if ((s.e ?? 0) !== row.sessionEpoch) return false;
+  if (row.emailRecycled && (s.p === "access" || s.p === "code")) return false;
   if (await isSessionRevoked(env, s.sid)) return false;
   if (isLinkOnlyProvider(s.p)) {
     if (!authConfig(env)[s.p] || !(await sessionGenerationValid(env, s)))
       return false;
     if (!(await directoryTenantAllowsSession(env, s.uid))) return false;
   }
-  if (s.m === 1) return !!user && rowCodeStillOk(env, s, user);
+  if (s.m === 1) return rowCodeStillOk(env, s, row.user);
   if (s.t === undefined) return true;
   const cfg = authConfig(env);
   if (!inDomains(cfg.domains, s.t)) return false;
@@ -465,7 +466,7 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
     else if (
       s &&
       row &&
-      (await sessionStillValid(c.env, s, row.sessionEpoch, row.user)) &&
+      (await sessionStillValid(c.env, s, row)) &&
       !sessionCapped(row.capSince, s.iat, Date.now())
     ) {
       // The cap travels on the member itself (authz CAP, set once by getUser
@@ -522,7 +523,7 @@ export const sessionCapped = (
   iat < now - SESSION_CAP_MS;
 
 /**
- * The routes an org owner locked out by customer_mismatch may reach with a
+ * The routes a protected owner locked out by customer_mismatch may reach with a
  * fresh Google sign-in (T18): directory status, connect (with its confirm
  * and cancel steps) and sync. Exact method and path.
  */
@@ -578,15 +579,14 @@ const auditBreakGlass = (
 };
 
 /**
- * GET R.me for a cookie that getUserWithEpoch refused: when it is the org
+ * GET R.me for a cookie that getUserWithEpoch refused: for a protected
  * owner refused for customer_mismatch, 401 break_glass_required { fresh }
  * (fresh: the session meets break-glass), audited as a break-glass use
  * (throttled as above; no email). Anyone else falls through to a plain 401.
  */
 async function meBreakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
   const row = await getMismatchOwner(c.env, s.uid);
-  if (!row || !(await sessionStillValid(c.env, s, row.sessionEpoch, row.user)))
-    return;
+  if (!row || !(await sessionStillValid(c.env, s, row))) return;
   const now = Date.now();
   // The 401 still names the session that asked: its use is audited as such.
   setCred({ kind: "session", id: sessionCredId(s) });
@@ -600,19 +600,18 @@ async function meBreakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
 
 /**
  * Break-glass (T18), on BREAK_GLASS_ROUTES only, for a cookie that
- * getUserWithEpoch refused: an org owner refused for customer_mismatch is
+ * getUserWithEpoch refused: a protected owner refused for customer_mismatch is
  * resolved when the session is a verified-hd Google sign-in under 10 min old
  * whose Google authentication was forced and is under 10 min old too
  * (?reauth=1: max_age=0, auth_time checked at the callback); else 401
  * reauth_required. Uses are audited (directory.break_glass, with the
  * session's iat) at most once a minute per session and route, the first use
- * always; that owner gets one email per break-glass session, on its first
- * use. Anyone else stays anonymous, as on every other route.
+ * always. That owner gets one email per break-glass session on its first
+ * use if they still hold the address. Anyone else stays anonymous.
  */
 async function breakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
   const row = await getMismatchOwner(c.env, s.uid);
-  if (!row || !(await sessionStillValid(c.env, s, row.sessionEpoch, row.user)))
-    return;
+  if (!row || !(await sessionStillValid(c.env, s, row))) return;
   const now = Date.now();
   if (!breakGlassFresh(s, now))
     throw new ApiError(
@@ -621,6 +620,7 @@ async function breakGlass(c: Context<AppEnv>, s: Session): Promise<void> {
     );
   setCookieUser(c, s, row);
   await auditBreakGlass(c, row.user.id, s, now);
+  if (row.emailRecycled) return;
   const mail = (async () => {
     // One email per session (keyed on its iat): an atomic counter upsert, so
     // parallel first requests can't both send. Swept by the daily cron. A

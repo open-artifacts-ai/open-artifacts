@@ -120,6 +120,7 @@ const RPC_ALLOWLIST = [
   "namesOf",
   "observeRelease",
   "ownerAwayChanged",
+  "pendingNamespaceProposals",
   "pendingProposalSources",
   "pendingRoleMoveAudits",
   "ping",

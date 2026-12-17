@@ -14,6 +14,7 @@ import {
   RELINK_AGENT_FLAG,
   type RuntimeFlagKey,
   SLIDES_MANUAL_EDIT_FLAG,
+  SYSTEM_ASKS_FLAG,
 } from "@oa/shared";
 import type { OrgAction, PolicyAction } from "./policy.js";
 
@@ -797,6 +798,14 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "PATCH /api/v1/passkeys/settings": { user: "the caller's passkey settings" },
   "POST /api/v1/passkeys/settings/challenge": {
     user: "the caller's passkey settings",
+  },
+  "GET /api/v1/me/system-asks/:id": {
+    org: "mcp.connect",
+    runtimeFlag: SYSTEM_ASKS_FLAG,
+  },
+  "POST /api/v1/me/system-asks/:id/answer": {
+    org: "mcp.connect",
+    runtimeFlag: SYSTEM_ASKS_FLAG,
   },
   // #2577: the receiver's side of asking someone else's agent; the handlers refuse anything but a browser session.
   "GET /api/v1/me/agent-asks/held": { user: "the caller's held requests" },
