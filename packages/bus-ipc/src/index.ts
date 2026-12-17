@@ -79,6 +79,7 @@ export {
   verifyPipeStatusProof,
   windowsDaemonPipePath,
 } from "./pipe-secret.ts";
+export * from "./recovery.ts";
 export {
   type HelloResult,
   isNamedPipePath,

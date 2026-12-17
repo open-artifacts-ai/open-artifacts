@@ -249,7 +249,9 @@ describe("opencode mcp tools", () => {
       resolve: async () => ({ root: "ses_1", directory: "/w", title: null }),
     });
     expect(out.isError).toBe(true);
-    expect(out.content[0]?.text).toContain("daemon down");
+    expect(out.content[0]?.text).toBe(
+      "The bus daemon did not respond. Run `oa-bus doctor` to check the connection.",
+    );
     const thrown = await handleToolCall({
       name: "list_agents",
       args: {},

@@ -276,8 +276,12 @@ export function parse(argv: string[]): Command {
   const cmd = head ?? "install";
   if (!COMMANDS.has(cmd)) throw new Error(`unknown command: ${cmd}`);
   const tokenFile = values["token-file"];
+  // The recovery command `daemon start` runs the same foreground daemon.
   const takes =
-    cmd === "mcp" || cmd === "add" || cmd === "use"
+    cmd === "mcp" ||
+    cmd === "add" ||
+    cmd === "use" ||
+    (cmd === "daemon" && rest[0] === "start")
       ? 1
       : cmd === "global"
         ? rest[0] === "list"

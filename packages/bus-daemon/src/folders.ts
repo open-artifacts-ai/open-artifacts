@@ -9,7 +9,12 @@ import {
   resolve,
   sep,
 } from "node:path";
-import { BUS_CMD, BusConfigSchema, CONFIG_FILE } from "@oa/bus-protocol";
+import {
+  LEGACY_UNMAPPED,
+  stripTerminalControls,
+  type UnmappedFolder,
+} from "@oa/bus-ipc";
+import { BusConfigSchema, CONFIG_FILE } from "@oa/bus-protocol";
 import { home } from "./config.ts";
 import {
   canonicalAddress,
@@ -196,7 +201,26 @@ export function folderHomeLookup(
 /** Bound on the once-only sets, so a long-lived daemon does not grow them without end. */
 const SEEN_MAX = 1000;
 const noted = new Set<string>();
-export const UNMAPPED_FOLDER_MESSAGE = `This folder is not connected to a bus instance. Run ${BUS_CMD} use in this folder.`;
+export const UNMAPPED_FOLDER_MESSAGE = LEGACY_UNMAPPED;
+
+/** Show only this session's directory and local aliases. listInstances includes
+ * an empty main placeholder even before the first enrollment. */
+export function unmappedFolder(
+  cwd: string,
+  h: string | undefined,
+): UnmappedFolder {
+  return {
+    cwd: stripTerminalControls(cwd)
+      .replace(/[\p{Cf}\u2028\u2029]/gu, "")
+      .replace(/oa_(?:machine|pat)_[^/\\]+/gi, "[redacted]"),
+    instances:
+      h === undefined
+        ? []
+        : listInstances(h)
+            .filter((i) => i.hub)
+            .map((i) => i.name),
+  };
+}
 
 /**
  * The line the daemon says once per folder for a session that has no

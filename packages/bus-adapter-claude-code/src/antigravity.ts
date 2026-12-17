@@ -17,17 +17,12 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, posix } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
-import {
   ADAPTER_CAPS,
-  BUS_CMD,
   CLIENT_VERSION,
   type DaemonClient,
   fitName,
   Hello,
-  HelloRefused,
+  SESSION_CHECK,
   systemTool,
   winProcessInfo,
 } from "@oa/bus-ipc";
@@ -41,7 +36,7 @@ import {
   refuseT3AgySubagent,
   t3codeHello,
 } from "./t3code.ts";
-import { callTool, TOOLS, type ToolResult } from "./tools.ts";
+import { registerBusTools } from "./tools.ts";
 
 /** The wire's agent_ref rule. */
 const AgentRefSchema = Hello.shape.agent_ref;
@@ -777,7 +772,7 @@ export const NOT_UNDER_AGY =
   "This MCP server is for Antigravity (agy); use this harness's own bus tools.";
 
 /** agy started this server, but no conversation of it has joined yet. */
-export const AGY_NOT_JOINED = `oa-bus: this Antigravity session hasn't joined the bus yet. It joins at its first message, through the oa-bus plugin; run \`${BUS_CMD} doctor\` if it doesn't.`;
+export const AGY_NOT_JOINED = `This Antigravity session hasn't joined the bus yet. The oa-bus plugin registers it on the first message. ${SESSION_CHECK}`;
 
 export {
   AGY_META_CONVERSATION,
@@ -785,11 +780,6 @@ export {
   AGY_SUBAGENT_REFUSAL,
   AGY_UNATTRIBUTED,
 };
-
-const refused = (text: string): ToolResult => ({
-  content: [{ type: "text", text }],
-  isError: true,
-});
 
 export type AntigravityDeps = {
   connect: (hello: Hello) => Promise<DaemonClient>;
@@ -822,23 +812,16 @@ export function antigravityServer(deps: AntigravityDeps): Server {
     { name: "oa_bus", version: "0.1.0" },
     { capabilities: { tools: {} } },
   );
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...TOOLS],
-  }));
-  server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
-    try {
+  registerBusTools(
+    server,
+    async (meta) => {
       const env = (deps.env ?? (() => process.env))();
       const t3 = detectT3CodeThread(env);
-      const metaRec =
-        req.params._meta &&
-        typeof req.params._meta === "object" &&
-        !Array.isArray(req.params._meta)
-          ? (req.params._meta as Record<string, unknown>)
-          : undefined;
+
       let hello: Hello | undefined;
       if (t3) {
-        const subagentRefusal = refuseT3AgySubagent(metaRec);
-        if (subagentRefusal !== undefined) return refused(subagentRefusal);
+        const subagentRefusal = refuseT3AgySubagent(meta);
+        if (subagentRefusal !== undefined) return subagentRefusal;
         hello = t3codeHello({
           threadId: t3.threadId,
           pid: (deps.pid ?? (() => process.pid))(),
@@ -847,15 +830,15 @@ export function antigravityServer(deps: AntigravityDeps): Server {
         });
       } else {
         const agy = findAgy(ppid, proc);
-        if (agy === undefined) return refused(NOT_UNDER_AGY);
+        if (agy === undefined) return NOT_UNDER_AGY;
         const start = deps.procStart(agy);
         // #3593: agy names the calling conversation in the call's _meta; that
         // conversation's own record answers, so a parent and a subagent on one
         // process each speak as themselves. Without it: the one shown last.
-        const named = metaRec?.[AGY_META_CONVERSATION];
+        const named = meta?.[AGY_META_CONVERSATION];
         // A named conversation of the wrong type or shape is never guessed at.
         if (named !== undefined && !isAgyConversationId(named))
-          return refused(AGY_UNATTRIBUTED);
+          return AGY_UNATTRIBUTED;
         // Named: that conversation's own record. Not named: the one current
         // record there is; none is not joined, several can't be told apart
         // (the shown-last one may be a subagent's), so fail closed.
@@ -864,41 +847,17 @@ export function antigravityServer(deps: AntigravityDeps): Server {
           conv = readAgyConversation(deps.busHome(), agy, named);
         else if (start !== null) {
           const live = currentAgyConversations(deps.busHome(), agy, start);
-          if (live.length > 1) return refused(AGY_UNATTRIBUTED);
+          if (live.length > 1) return AGY_UNATTRIBUTED;
           conv = live[0];
         }
         if (!conv || start === null || conv.procStart !== start)
-          return refused(AGY_NOT_JOINED);
+          return AGY_NOT_JOINED;
         hello = agyHello(conv);
       }
-      if (!hello) return refused(AGY_NOT_JOINED);
-      let client: DaemonClient;
-      try {
-        client = await deps.connect(hello);
-      } catch (e) {
-        const reason =
-          e instanceof HelloRefused && e.reason
-            ? e.reason
-            : e instanceof Error
-              ? e.message
-              : String(e);
-        return refused(
-          `Open Artifacts bus did not accept this session: ${reason}`,
-        );
-      }
-      try {
-        return await callTool(
-          req.params.name,
-          (req.params.arguments ?? {}) as Record<string, unknown>,
-          client,
-          extra.signal,
-        );
-      } finally {
-        client.close();
-      }
-    } catch (e) {
-      return refused(`oa-bus: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  });
+      if (!hello) return AGY_NOT_JOINED;
+      return deps.connect(hello);
+    },
+    deps.busHome,
+  );
   return server;
 }

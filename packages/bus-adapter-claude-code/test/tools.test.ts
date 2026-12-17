@@ -5,6 +5,7 @@ import {
   CLIENT_VERSION,
   connectDaemon,
   type DaemonClient,
+  DaemonSilentError,
   excerptOf,
   Hello,
   receiptText,
@@ -314,12 +315,116 @@ describe("claude mcp tools", () => {
       "list_agents",
       {},
       client(async () => {
-        throw new Error("daemon connection closed");
+        throw new Error(
+          "daemon connection closed /private/path/oa_machine_SECRET",
+        );
       }),
     );
     expect(r).toEqual({
-      content: [{ type: "text", text: "oa-bus: daemon connection closed" }],
+      content: [
+        {
+          type: "text",
+          text: "The bus daemon did not respond. Run `oa-bus doctor` to check the connection.",
+        },
+      ],
       isError: true,
+    });
+  });
+
+  it("reports a stalled daemon without disclosing its socket path", async () => {
+    const r = await callTool(
+      "self",
+      {},
+      client(async () => {
+        throw new DaemonSilentError("/private/path/oa_machine_SECRET");
+      }),
+    );
+    expect(r).toEqual({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: "The bus daemon timed out. Run `oa-bus doctor` to check the connection.",
+        },
+      ],
+    });
+  });
+
+  it.each([
+    [
+      "hub_unavailable",
+      "The bus daemon cannot reach this Open Artifacts instance. Run `oa-bus doctor` to check the connection.",
+    ],
+    [
+      "timeout",
+      "The bus daemon cannot reach this Open Artifacts instance. Run `oa-bus doctor` to check the connection.",
+    ],
+    [
+      "machine_revoked",
+      "This machine's access to Open Artifacts was revoked. Ask the user to run `oa-bus install` to re-approve it.",
+    ],
+    [
+      "not_registered",
+      "The bus has not registered this session yet. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
+    ],
+    [
+      "unauthorized",
+      "The bus has not registered this session yet. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
+    ],
+    [
+      "private-error",
+      "The bus could not process this request. Check the tool arguments and run `oa-bus doctor` if it persists.",
+    ],
+  ] as const)("gives every tool safe recovery for %s", async (code, text) => {
+    const err = client(async () => ({
+      v: 1,
+      id: "1",
+      type: "error",
+      code,
+      message:
+        "https://private.example.test/other-project?token=oa_machine_SECRET",
+    }));
+    const args = {
+      to: "peer",
+      text: "message-body",
+      msg_id: "mmmmmmmmmmmmmmm1",
+      state: "idle",
+      target: "abc",
+      namespaces: ["team"],
+    };
+    for (const { name } of TOOLS) {
+      const r = await callTool(name, args, err);
+      expect(r, name).toEqual({
+        isError: true,
+        content: [{ type: "text", text }],
+      });
+      expect(JSON.stringify(r)).not.toMatch(
+        /SECRET|private|other-project|message-body/,
+      );
+    }
+  });
+
+  it("helps users of older daemons without guessing the cwd or instance list", async () => {
+    const r = await callTool(
+      "self",
+      {},
+      client(async () => ({
+        v: 1,
+        id: "1",
+        type: "error",
+        code: "hub_unavailable",
+        message:
+          "This folder is not connected to a bus instance. Run oa-bus use in this folder.",
+      })),
+    );
+    expect(r).toEqual({
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: "This folder is not mapped to an Open Artifacts instance. Ask the user to run `oa-bus use <instance>` in this folder, or start the session in a connected folder listed by `oa-bus status --instances`. To reach agents in another project on the same instance, run `oa-bus link . <other-folder>`.",
+        },
+      ],
     });
   });
 
@@ -334,7 +439,9 @@ describe("claude mcp tools", () => {
     expect(await callTool("nope", {}, err)).toMatchObject({ isError: true });
     const r = await callTool("fetch", { msg_id: "mmmmmmmmmmmmmmm1" }, err);
     expect(r).toMatchObject({ isError: true });
-    expect(r.content[0].text).toMatch(/the hub is not connected/);
+    expect(r.content[0].text).toBe(
+      "The bus daemon cannot reach this Open Artifacts instance. Run `oa-bus doctor` to check the connection.",
+    );
   });
 });
 
@@ -377,7 +484,12 @@ describe("late deliveries (C17)", () => {
       })),
     );
     expect(err).toEqual({
-      content: [{ type: "text", text: `oa-bus: gone\n\n${LATE}` }],
+      content: [
+        {
+          type: "text",
+          text: `Message not found. Check the msg_id from the bus notice.\n\n${LATE}`,
+        },
+      ],
       isError: true,
     });
     const plain = await callTool(
@@ -390,7 +502,10 @@ describe("late deliveries (C17)", () => {
         agent: null,
       })),
     );
-    expect(plain.content[0]?.text).toBe("null");
+    expect(plain.isError).toBe(true);
+    expect(plain.content[0]?.text).toBe(
+      "The bus has not registered this session yet. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
+    );
   });
 });
 

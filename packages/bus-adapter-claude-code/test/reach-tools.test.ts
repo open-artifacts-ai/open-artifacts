@@ -2,6 +2,7 @@
 import {
   type DaemonClient,
   type DaemonFrame,
+  REACH_COPY,
   REACH_OLD_DAEMON,
   reachProposedText,
 } from "@oa/bus-ipc";
@@ -70,19 +71,21 @@ describe("propose_reach tool", () => {
       undefined,
       "a",
       ["A"],
+      ["oa_pat_SECRET"],
       [""],
       Array.from({ length: 11 }, (_, i) => `n${i}`),
     ]) {
       const r = await call({ namespaces }, d);
       expect(r.isError).toBe(true);
       expect(r.content[0]?.text).toMatch(/^oa-bus: namespaces/);
+      expect(r.content[0]?.text).not.toContain("SECRET");
     }
     expect(d.frames).toEqual([]);
     const ten = Array.from({ length: 10 }, (_, i) => `n${i}`);
     expect((await call({ namespaces: ten }, d)).isError).not.toBe(true);
   });
 
-  it("shows the daemon's refusal as-is", async () => {
+  it("shows the known recovery for a refused proposal", async () => {
     for (const [code, message] of [
       ["no_role", "You hold no role."],
       ["ambiguous", "You hold more than one role."],
@@ -93,7 +96,7 @@ describe("propose_reach tool", () => {
       );
       expect(r).toMatchObject({
         isError: true,
-        content: [{ text: `oa-bus: ${message}` }],
+        content: [{ text: `oa-bus: ${REACH_COPY[code]}` }],
       });
     }
   });
