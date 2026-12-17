@@ -172,6 +172,32 @@ describe("#4650 iPhone replay", () => {
     expect((await send(replies, body, crypto.randomUUID())).status).toBe(409);
   });
 
+  it("rechecks the target directly without relying on the paged list", async () => {
+    const path = R.comments(page);
+    const id = crypto.randomUUID();
+    const thread = await (await send(path, note, id)).json<CommentThread>();
+    await send(path, { ...note, body: "Newer thread" }, crypto.randomUUID());
+    const url = `${path}?status=all&mobileThread=${thread.id}`;
+    const auth = { headers: { "X-OA-Mobile-Request": crypto.randomUUID() } };
+    expect((await api(app, url, user.cookie, auth, off)).status).toBe(404);
+    expect((await api(app, url, user.cookie, {}, on)).status).toBe(404);
+    const check = await api(app, url, user.cookie, auth, on);
+    expect(check.headers.get("X-OA-Mobile-Received")).toBe("0");
+    const list = await check.json<CommentList>();
+    expect(list.threads.map((row) => row.id)).toEqual([thread.id]);
+    const missing = `${path}?status=all&mobileThread=${newId()}`;
+    expect((await api(app, missing, user.cookie, auth, on)).status).toBe(404);
+    const accepted = await api(
+      app,
+      missing,
+      user.cookie,
+      { headers: { "X-OA-Mobile-Request": id } },
+      on,
+    );
+    expect(accepted.headers.get("X-OA-Mobile-Received")).toBe("1");
+    expect((await accepted.json<CommentList>()).threads).toEqual([]);
+  });
+
   it("isolates receipts by account and leaves later replies unread on replay", async () => {
     const path = R.comments(page);
     const id = crypto.randomUUID();

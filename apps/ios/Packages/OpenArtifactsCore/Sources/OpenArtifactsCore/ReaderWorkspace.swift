@@ -40,8 +40,10 @@ extension APIClient {
   /// Ask whether the exact request committed before a lost response. This is
   /// independent of the current thread list, which can be truncated or edited.
   func checkReceipt(_ item: PendingAction) async throws -> (list: CommentList, received: Bool) {
+    var query = [URLQueryItem(name: "status", value: "all")]
+    if let target = item.threadID { query.append(URLQueryItem(name: "mobileThread", value: target)) }
     let (data, response) = try await authenticatedRequest(path: Self.pagePath(item.pageID) + "/comments",
-      queryItems: [URLQueryItem(name: "status", value: "all")], method: "GET", mobileRequest: item.id)
+      queryItems: query, method: "GET", mobileRequest: item.id)
     guard let receipt = response.value(forHTTPHeaderField: "X-OA-Mobile-Received"),
           receipt == "1" || receipt == "0" else { throw APIError.forbidden }
     return (try Self.decode(CommentList.self, data), receipt == "1")

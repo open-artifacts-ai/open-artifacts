@@ -252,6 +252,9 @@ struct ReaderWorkspaceTests {
     await workspace.reconnect()
     #expect(workspace.queue.isEmpty)
     #expect(fx.requests.last?.value(forHTTPHeaderField: "X-OA-Mobile-Request") == item.id.uuidString)
+    let target = try #require(fx.requests.last?.url)
+    #expect(URLComponents(url: target, resolvingAgainstBaseURL: false)?.queryItems?
+      .contains(URLQueryItem(name: "mobileThread", value: "thread")) == true)
     #expect(fx.requests.filter { $0.httpMethod == "POST" }.count == 1)
   }
 

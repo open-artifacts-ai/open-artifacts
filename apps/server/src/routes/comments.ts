@@ -513,12 +513,19 @@ export function mountComments(app: AppType): void {
       proof,
     } = await open(c, "comments.read");
     const key = await mobileKey(c);
+    const target = c.req.query("mobileThread");
+    if (target !== undefined) {
+      if (!key) throw new ApiError("not_found", "Not found");
+      if (!isId(target)) throw new ApiError("bad_request", "Invalid thread ID");
+    }
     // Reconcile an interrupted POST even if the thread has since closed,
     // moved out of the list, or been deleted. Never return another user's ID.
     if (key) {
       const received = await receivedMobileWrite(c.env, proof, key);
       c.header("X-OA-Mobile-Received", received ? "1" : "0");
       c.header("Cache-Control", "private, no-store");
+      if (received && target)
+        return c.json({ threads: [], open: 0, truncated: false });
     }
     const q = StatusQuery.safeParse({
       status: c.req.query("status") ?? undefined,
@@ -545,6 +552,9 @@ export function mountComments(app: AppType): void {
     if (viewer.guest && viewer.userId)
       viewer.readOnly = !proof.commenterPath || capOfCaller(cw) !== "guest";
     const v = { ...viewer, owner: level === "owner" };
+    // A reply or decision can outlive the 500-thread page window. Verify
+    // its actual thread, with the same access checks as a full read.
+    if (target) return c.json(await listThread(c.env, id, v, target));
     if (answeredSince === undefined && mentionedSince === undefined) {
       const list = await listComments(c.env, proof, q.data.status, v);
       // Signed-out readers never get /me. Keep the same rollout and read ACL.
