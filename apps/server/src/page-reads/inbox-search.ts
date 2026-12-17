@@ -27,6 +27,10 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import type { StoredActor } from "../runtime/comments-store.js";
+import {
+  decodeInboxCursor,
+  encodeInboxCursor,
+} from "../services/inbox-cursor.js";
 import { pushOn } from "../services/web-push.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
@@ -1059,25 +1063,6 @@ export async function clearInboxLaterKeys(
 
 const UNREAD_UPDATES_PAGE = 30;
 
-const encodeUnreadCursor = (createdAt: number, id: string): string =>
-  btoa(`${createdAt}:${id}`)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-
-const decodeUnreadCursor = (s: string): { at: number; id: string } => {
-  try {
-    const raw = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
-    const i = raw.indexOf(":");
-    const at = Number(raw.slice(0, i));
-    const id = raw.slice(i + 1);
-    if (i > 0 && Number.isInteger(at) && id) return { at, id };
-  } catch {
-    // falls through
-  }
-  throw new ApiError("bad_request", "Invalid cursor");
-};
-
 /**
  * One page of unread ACL-scoped update rows for `who` (newest first, capped at
  * 30 per page with opaque cursor), used by the bell popover (`?unread=1`).
@@ -1089,7 +1074,7 @@ export async function readInboxUnreadUpdatesPage(
   opts?: ReadOpts,
 ): Promise<{ rows: InboxSearchUpdateRow[]; next: string | null }> {
   requestCallerOf(who);
-  const at = cursor ? decodeUnreadCursor(cursor) : null;
+  const at = cursor ? decodeInboxCursor(cursor) : null;
   const rows = (await pageDb(env)
     .select({
       id: inboxItems.id,
@@ -1140,7 +1125,7 @@ export async function readInboxUnreadUpdatesPage(
   const last = page[page.length - 1];
   return {
     rows: page,
-    next: more && last ? encodeUnreadCursor(last.createdAt, last.id) : null,
+    next: more && last ? encodeInboxCursor(last.createdAt, last.id) : null,
   };
 }
 

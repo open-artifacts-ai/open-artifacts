@@ -26,13 +26,13 @@ import { artifacts, inboxItems } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
-import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import { VISIBLE_INBOX_THREAD_SQL } from "../page-reads/index.js";
 import type { StoredActor, StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { apnsDeviceUsers } from "./apns.js";
 import { emailCommentRecipients } from "./comment-email.js";
+import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor.js";
 import { isOutsideUser } from "./mention-guards.js";
 import { agentMuteKeys, deliverPushEvent, queueMentionPush } from "./push.js";
 import type { SystemInboxAccess } from "./system-asks.js";
@@ -765,25 +765,6 @@ export async function unreadUpdateCount(
   return r[0]?.n ?? 0;
 }
 
-const encodeCursor = (createdAt: number, id: string): string =>
-  btoa(`${createdAt}:${id}`)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-
-const decodeCursor = (s: string): { at: number; id: string } => {
-  try {
-    const raw = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
-    const i = raw.indexOf(":");
-    const at = Number(raw.slice(0, i));
-    const id = raw.slice(i + 1);
-    if (i > 0 && Number.isInteger(at) && id) return { at, id };
-  } catch {
-    // falls through
-  }
-  throw new ApiError("bad_request", "Invalid cursor");
-};
-
 /** One page of my updates, newest first; `cursor` (opaque) continues after the last item of the previous page. */
 export async function updatesPage(
   env: Env,
@@ -791,7 +772,7 @@ export async function updatesPage(
   cursor: string | undefined,
   opts?: InboxOpts,
 ): Promise<{ rows: ItemRow[]; next: string | null }> {
-  const at = cursor ? decodeCursor(cursor) : null;
+  const at = cursor ? decodeInboxCursor(cursor) : null;
   const rows = (await getDb(env)
     .select(cols)
     .from(inboxItems)
@@ -815,7 +796,7 @@ export async function updatesPage(
   const last = page[page.length - 1];
   return {
     rows: page,
-    next: more && last ? encodeCursor(last.createdAt, last.id) : null,
+    next: more && last ? encodeInboxCursor(last.createdAt, last.id) : null,
   };
 }
 

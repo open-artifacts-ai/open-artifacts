@@ -484,6 +484,70 @@ describe("inbox updates: rules", () => {
 });
 
 describe("inbox updates: reads", () => {
+  it("shares existing cursors across All and Unread when timestamps tie", async () => {
+    const reader = await mk("u-tied");
+    const artifactId = await mkArtifact([reader]);
+    // Fixed IDs exercise both URL-safe characters, omitted padding and embedded colons.
+    const ids = Array.from(
+      { length: 33 },
+      (_, i) => `~bc?:row:${String(32 - i).padStart(2, "0")}`,
+    );
+    const insert = E.DB.prepare(
+      `insert into inbox_items (id, user_id, kind, level, key, artifact_id, actor, excerpt, created_at)
+       values (?, ?, 'comment', 'update', ?, ?, ?, 'note', 1700000000000)`,
+    );
+    const actor = JSON.stringify({ kind: "user", ref: owner.userId });
+    await E.DB.batch(
+      ids.map((id) => insert.bind(id, reader.userId, id, artifactId, actor)),
+    );
+
+    const all = await inbox(reader);
+    expect(all.updates.map((u) => u.id)).toEqual(ids.slice(0, 30));
+    expect(all.counts.unreadUpdates).toBe(33);
+    expect(all.cursor).toBe("MTcwMDAwMDAwMDAwMDp-YmM_OnJvdzowMw");
+
+    const marked = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { ids: [ids[0]] },
+    });
+    expect(await marked.json()).toEqual({ read: 1 });
+    const unread = await inbox(reader, "?unread=1");
+    expect(unread.updates.map((u) => u.id)).toEqual(ids.slice(1, 31));
+    expect(unread.cursor).toBe("MTcwMDAwMDAwMDAwMDp-YmM_OnJvdzowMg");
+    expect(unread.counts.unreadUpdates).toBe(32);
+    const me = (await (await api(app, R.me, reader.cookie)).json()) as Me;
+    expect(me.inbox?.unreadUpdates).toBe(32);
+
+    // Both views resume after the last row, even across a filter change.
+    for (const filter of ["", "&unread=1"]) {
+      const afterAll = await inbox(reader, `?cursor=${all.cursor}${filter}`);
+      expect(afterAll.updates.map((u) => u.id)).toEqual(ids.slice(30));
+      expect(afterAll.cursor).toBeNull();
+      const afterUnread = await inbox(
+        reader,
+        `?cursor=${unread.cursor}${filter}`,
+      );
+      expect(afterUnread.updates.map((u) => u.id)).toEqual(ids.slice(31));
+      expect(afterUnread.cursor).toBeNull();
+    }
+  });
+
+  it("rejects malformed cursors identically for All and Unread", async () => {
+    for (const cursor of ["!!", btoa("1:"), btoa("1.5:id")]) {
+      for (const filter of ["", "&unread=1"]) {
+        const r = await api(
+          app,
+          `${R.meInbox}?cursor=${cursor}${filter}`,
+          me.cookie,
+        );
+        expect(r.status).toBe(400);
+        expect(await r.json()).toEqual({
+          error: { code: "bad_request", message: "Invalid cursor" },
+        });
+      }
+    }
+  });
+
   it("pages newest first by an opaque cursor, with read and read-all", async () => {
     const reader = await mk("u-page");
     const id = await mkArtifact([reader]);
