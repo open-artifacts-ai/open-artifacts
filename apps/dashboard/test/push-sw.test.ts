@@ -55,6 +55,78 @@ const click = (href: unknown) => ({
 });
 
 describe("sw.js", () => {
+  it("shows a test and the next mention with distinct tags, then opens the thread with no tabs (#4941)", async () => {
+    const w = worker();
+    const href = "/a/Cd5fGhJkLm6nPqRs?thread=t1";
+    const message = { v: 1, title: "Open Artifacts" };
+    await w.run(
+      "push",
+      push({
+        ...message,
+        tag: "push-test",
+        href: "/settings/notifications",
+        body: "Test notification. It works.",
+      }),
+    );
+    await w.run(
+      "push",
+      push({
+        ...message,
+        tag: "needs-you",
+        href,
+        body: "Someone mentioned you",
+      }),
+    );
+    expect(w.shown.map((n) => n.options)).toMatchObject([
+      { tag: "push-test", data: { href: "/settings/notifications" } },
+      {
+        tag: "needs-you",
+        data: { href },
+        renotify: true,
+        body: "Someone mentioned you",
+      },
+    ]);
+    const close = vi.fn();
+    await w.run("notificationclick", {
+      notification: { close, data: w.shown[1]?.options.data },
+    });
+    expect(close).toHaveBeenCalledOnce();
+    expect(w.opened).toEqual([href]);
+    expect(w.posted).toEqual([]);
+  });
+
+  it("stops suppressing a mention as soon as the focused viewer closes (#4941)", async () => {
+    const id = "Cd5fGhJkLm6nPqRs";
+    const w = worker([
+      { url: `${ORIGIN}/settings/notifications` },
+      { url: `${ORIGIN}/a/${id}?thread=t1`, focused: true },
+    ]);
+    const mention = {
+      v: 1,
+      title: "Open Artifacts",
+      body: "Someone mentioned you",
+      tag: "needs-you",
+    };
+    const first = `/a/${id}?thread=t1`;
+    await w.run("push", push({ ...mention, href: first }));
+    expect(w.shown).toHaveLength(0);
+    expect(w.posted).toEqual([
+      { oa: "push-suppressed", artifactId: id, href: first },
+    ]);
+    w.wins.pop();
+    const href = `/a/${id}?thread=t2`;
+    await w.run("push", push({ ...mention, href }));
+    expect(w.shown).toHaveLength(1);
+    expect(w.shown[0]?.options).toMatchObject({
+      data: { href },
+      renotify: true,
+    });
+    await w.run("notificationclick", click(href));
+    expect(w.wins[0]?.focus).toHaveBeenCalledOnce();
+    expect(w.posted.at(-1)).toEqual({ oa: "notification-open", href });
+    expect(w.opened).toEqual([]);
+  });
+
   it("shows the server's text, its link, and no buttons", async () => {
     const w = worker();
     await w.run(
