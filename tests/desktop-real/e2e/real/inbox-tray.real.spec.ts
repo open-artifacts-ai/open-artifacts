@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import {
   fallbacks,
   filtered,
+  resizeComments,
   review,
   reviewQueue,
   screenshots,
@@ -33,7 +34,7 @@ test("#4788 native Back closes the tray, Open full page opens another tab", asyn
     await signIn(desktop, target, leg);
     const view = await workspaceView(desktop, target);
     await assertRealDashboard(view, target);
-    const resize = async (width: 390 | 1280, theme: "light" | "dark") => {
+    const resize = async (width: 390 | 960 | 1280, theme: "light" | "dark") => {
       await applyVariant(desktop, view, {
         key: "inbox-tray",
         viewport: width === 390 ? "390" : "desktop",
@@ -53,6 +54,11 @@ test("#4788 native Back closes the tray, Open full page opens another tab", asyn
     await fallbacks(view, asks.board, resize, shot);
     await resize(1280, "light");
     await view.goto(inbox);
+    await test.step("#4933 resize Comments in the workspace view", async () => {
+      await resizeComments(view, asks, resize, shot);
+    });
+    await resize(1280, "light");
+    await view.goto(inbox);
     const { opened, link, full, choice, button } = review(view);
     await link(asks.board).click();
     await opened(asks.board, 2);
@@ -63,19 +69,26 @@ test("#4788 native Back closes the tray, Open full page opens another tab", asyn
     await shot("answer");
     await expect(full).toHaveAttribute("target", "_blank");
     await full.click();
-    await expect
-      .poll(() =>
-        app
-          .context()
-          .pages()
-          .some(
-            (p) =>
-              p !== view &&
-              p.url().startsWith(`${target.origin}/a/${asks.board.id}`),
-          ),
-      )
-      .toBe(true);
+    const fullTab = () =>
+      app
+        .context()
+        .pages()
+        .find(
+          (p) =>
+            p !== view &&
+            p.url().startsWith(`${target.origin}/a/${asks.board.id}`),
+        );
+    await expect.poll(() => !!fullTab()).toBe(true);
     await opened(asks.board, 2);
+    const viewer = fullTab();
+    if (!viewer) throw new Error("Missing full viewer tab");
+    const divider = viewer.getByRole("separator", { name: "Resize comments" });
+    await expect(divider).toHaveAttribute("aria-valuenow", "800");
+    await divider.press("Home");
+    await expect(view.locator(".oa-resizer")).toHaveAttribute(
+      "aria-valuenow",
+      "300",
+    );
     await view.unrouteAll({ behavior: "ignoreErrors" });
   } finally {
     await desktop.close();

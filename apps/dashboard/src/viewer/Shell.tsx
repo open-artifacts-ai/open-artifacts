@@ -3802,14 +3802,13 @@ function Viewer({
                 )}
               </div>
             )}
-            {!embedded &&
-              ((effectiveCommentsOn &&
-                surface === "column" &&
-                columnShown &&
-                !panelOpen) ||
-                (panelOpen && (authed || commentsTab) && !chromeless)) && (
-                <CommentsResizer flat={topNavV2} />
-              )}
+            {((effectiveCommentsOn &&
+              surface === "column" &&
+              columnShown &&
+              !panelOpen) ||
+              (panelOpen && (authed || commentsTab) && !chromeless)) && (
+              <CommentsResizer flat={topNavV2} tray={!!embedded} />
+            )}
             {effectiveCommentsOn &&
               surface === "column" &&
               columnShown &&

@@ -1,9 +1,11 @@
 import { R } from "@oa/shared";
+import type { Page } from "@playwright/test";
 import { freshSignInUrl } from "./bus-confirm";
 import { expect, test } from "./fixtures";
 import {
   fallbacks,
   filtered,
+  resizeComments,
   review,
   reviewQueue,
   screenshots,
@@ -17,11 +19,7 @@ test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-test("#4788 Inbox review, Undo, queue, Back and full-route fallbacks", async ({
-  page,
-  member,
-}) => {
-  test.setTimeout(90_000);
+async function openQueue(page: Page, member: { pat: string; email: string }) {
   const asks = await trayAsks(member.pat);
   const me = await (await page.request.get(R.me)).json();
   expect(me.instance.hosted).toBe(process.env.OA_E2E_HOSTED === "1");
@@ -33,6 +31,25 @@ test("#4788 Inbox review, Undo, queue, Back and full-route fallbacks", async ({
   await resize(1280, "light");
   await trayFlag(page, true);
   await page.goto(freshSignInUrl(member.email, filtered));
+  return { asks, resize, shot };
+}
+
+test("#4933 Comments resize within the tray and share the full viewer preference", async ({
+  page,
+  member,
+}) => {
+  // Multiple cold loads across the tray, full viewer and phone sheet.
+  test.slow();
+  const { asks, resize, shot } = await openQueue(page, member);
+  await resizeComments(page, asks, resize, shot);
+});
+
+test("#4788 Inbox review, Undo, queue, Back and full-route fallbacks", async ({
+  page,
+  member,
+}) => {
+  test.setTimeout(90_000);
+  const { asks, resize, shot } = await openQueue(page, member);
   await reviewQueue(page, asks, shot, () => page.goBack());
   await fallbacks(page, asks.board, resize, shot);
 });
