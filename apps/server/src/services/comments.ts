@@ -14,6 +14,7 @@ import {
   type Comment,
   type CommentAuthor,
   type CommentList,
+  type CommentMention,
   type CommentPicture,
   type CommentPictureRef,
   type CompactAnswer,
@@ -1192,9 +1193,8 @@ async function withWaiting(
 }
 
 /**
- * #3425: marks queued mention/notified targets whose agent is currently live on
- * a connected machine (busy in its current step, not away/offline), plus
- * `busySince` when the bus reports `status = 'working'`. One hub call per
+ * #3425, #4138: distinguish fresh work, pending delivery and confirmed
+ * offline sessions on queued mentions and notifications. One hub call per
  * distinct owner of queued targets, none when no target is queued. Outsiders
  * and unauthenticated viewers learn nothing of an agent's state (#2004).
  */
@@ -1210,15 +1210,15 @@ async function withBusy(
     { identities: Set<string>; roles: Set<string>; names: Set<string> }
   >();
   const pending: {
-    commentId: string;
-    field: "mentions" | "notified";
-    key: string;
+    target: CommentMention;
     owner: string;
+    away?: true;
     roleId?: string;
     identityId?: string;
     lname?: string;
   }[] = [];
 
+  const viewOf = new Map(views.map((v) => [v.id, v] as const));
   for (const c of stored) {
     const held = new Set(
       (c.held ?? []).filter((h) => h.state === "held").map((h) => h.key),
@@ -1228,7 +1228,15 @@ async function withBusy(
       field: "mentions" | "notified",
     ) => {
       for (const m of list ?? []) {
-        if (m.state !== "queued" || !m.owner || held.has(m.key)) continue;
+        if (m.state !== "queued") continue;
+        const target = viewOf.get(c.id)?.[field]?.find((t) => t.key === m.key);
+        if (target?.delivery !== "queued") continue;
+        if (!m.owner || held.has(m.key)) {
+          // Legacy or gated targets get no presence lookup. A verified
+          // request fact, when available, takes priority over pending.
+          if (!m.away) target.busy = false;
+          continue;
+        }
         let q = byOwner.get(m.owner);
         if (!q) {
           q = { identities: new Set(), roles: new Set(), names: new Set() };
@@ -1242,10 +1250,9 @@ async function withBusy(
         else if (lname) q.names.add(lname);
         else continue;
         pending.push({
-          commentId: c.id,
-          field,
-          key: m.key,
+          target,
           owner: m.owner,
+          away: m.away,
           ...(roleId ? { roleId } : {}),
           ...(identityId ? { identityId } : {}),
           ...(lname ? { lname } : {}),
@@ -1272,29 +1279,23 @@ async function withBusy(
     }),
   );
 
-  const viewOf = new Map(views.map((v) => [v.id, v] as const));
   for (const p of pending) {
     const res = results.get(p.owner);
-    if (!res) continue;
-    let isBusy = false;
-    let since: number | undefined;
-    if (p.roleId && res.roles.has(p.roleId)) {
-      isBusy = true;
-      since = res.roles.get(p.roleId);
-    } else if (p.identityId && res.identities.has(p.identityId)) {
-      isBusy = true;
-      since = res.identities.get(p.identityId);
-    } else if (p.lname && res.names.has(p.lname)) {
-      isBusy = true;
-      since = res.names.get(p.lname);
-    }
-    if (!isBusy) continue;
-    const list = viewOf.get(p.commentId)?.[p.field];
-    const target = list?.find((t) => t.key === p.key);
-    if (target?.delivery !== "queued") continue;
-    target.busy = true;
-    if (since !== undefined && Number.isFinite(since)) {
-      target.busySince = new Date(since).toISOString();
+    const presence = p.roleId
+      ? res?.roles.get(p.roleId)
+      : p.identityId
+        ? res?.identities.get(p.identityId)
+        : p.lname
+          ? res?.names.get(p.lname)
+          : undefined;
+    if (presence?.offline || (!presence && p.away)) continue;
+    const { target } = p;
+    if (presence?.since !== undefined && presence.until !== undefined) {
+      target.busy = true;
+      target.busySince = new Date(presence.since).toISOString();
+      target.busyUntil = new Date(presence.until).toISOString();
+    } else {
+      target.busy = false;
     }
   }
 }
@@ -1400,7 +1401,12 @@ async function withRequestFacts(
     // A direct ask's target counts like a mention (one fact per agent).
     const offline = new Set<string>();
     for (const m of [...(c.mentions ?? []), ...(c.asked ?? [])])
-      if (m.away === true && m.state === "queued" && !held.has(m.key))
+      if (
+        m.away === true &&
+        m.state === "queued" &&
+        !held.has(m.key) &&
+        !view.mentions?.some((t) => t.key === m.key && t.busy !== undefined)
+      )
         offline.add(m.key);
     for (const key of offline) facts.push({ key, status: "offline" });
     if (facts.length) view.requestFacts = facts;

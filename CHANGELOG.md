@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.519.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.518.0...v0.519.0) (2026-12-17)
+
+
+### Features
+
+* **videos:** script the launch film and five 1080p60 tutorials ([#4958](https://github.com/open-artifacts-ai/open-artifacts/issues/4958)) ([fe2572b](https://github.com/open-artifacts-ai/open-artifacts/commit/fe2572b08f46dc993faa87fc01463a508919d4e0))
+
+
+### Bug Fixes
+
+* **inbox:** share Ask parsing and bounded reads with decision history ([#4959](https://github.com/open-artifacts-ai/open-artifacts/issues/4959)) ([935c971](https://github.com/open-artifacts-ai/open-artifacts/commit/935c971d2acda4485d1db39e0891318f1c6fb00d))
+
+## [0.518.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.4...v0.518.0) (2026-12-17)
+
+
+### Features
+
+* **asks:** route standalone system decisions through AskEffectRegistry ([#4927](https://github.com/open-artifacts-ai/open-artifacts/issues/4927)) ([09d0788](https://github.com/open-artifacts-ai/open-artifacts/commit/09d0788b6168eca942acf9a670aa5e51bb48bebc))
+
+
+### Bug Fixes
+
+* **asks:** allow withdrawing unanswered Asks in resolved threads ([#4950](https://github.com/open-artifacts-ai/open-artifacts/issues/4950)) ([47cd400](https://github.com/open-artifacts-ai/open-artifacts/commit/47cd400c1a3bb295121ebf3f9c1d74985805e51d))
+
 ## [0.517.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.3...v0.517.4) (2026-12-17)
 
 

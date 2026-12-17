@@ -24,6 +24,7 @@ import { z } from "zod";
  * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
+ * `bus.send_only`: single-recipient CI alert credentials (#3808).
  * `artifacts.pdf_export`: server-side PDF export (`download_pdf` MCP tool + Viewer menu, #3996).
  * `artifacts.streams`: live telemetry streams (M4, #3998).
  * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
@@ -181,6 +182,7 @@ export const RUNTIME_FLAGS = [
   "comments.permalinks",
   "agents.consolidated_view",
   "auth.readonly_tokens",
+  "bus.send_only",
   PDF_EXPORT_FLAG,
   "artifacts.streams",
   "asks.phase2",
@@ -257,6 +259,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "comments.permalinks": false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
+  "bus.send_only": false,
   "artifacts.pdf_export": true,
   "artifacts.streams": false,
   "asks.phase2": true,
@@ -312,6 +315,7 @@ export const RuntimeFlagsSchema = z.object({
   "comments.permalinks": z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
+  "bus.send_only": z.boolean().default(false),
   "artifacts.pdf_export": z.boolean(),
   "artifacts.streams": z.boolean(),
   "asks.phase2": z.boolean(),
@@ -456,6 +460,7 @@ export const RUNTIME_FLAG_CATALOG: {
   "comments.permalinks": { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
+  "bus.send_only": { tier: "internal" },
   [PDF_EXPORT_FLAG]: {
     tier: "beta",
     title: "PDF export",
