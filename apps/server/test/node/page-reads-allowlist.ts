@@ -207,7 +207,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason:
       "declares the Worker bindings (FILES, ARTIFACT_RUNTIME, DOC_ROOM); reads nothing",
     statements: {
-      "Env [40b2c6217d18] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
+      "Env [4d8a534d2ad1] export interface Env { DB: D1Database; FILES: R2Bucke...": 3,
     },
   },
   "mcp/consent-template.ts": {
@@ -584,7 +584,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       reindexStale: 2,
       purgeDeleted: 4,
       purgeOne: 8,
-      purgeNow: 4,
+      purgeNow: 3,
       destroyRuntime: 1,
     },
   },
@@ -1023,13 +1023,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       createUpload: 9,
       putUpload: 13,
       sweepUploads: 5,
-    },
-  },
-  "services/user-word-recall.ts": {
-    tag: "not yet moved",
-    units: {
-      flushDeletes: 3,
-      embedUserWords: 18,
     },
   },
   "services/user-words.ts": {

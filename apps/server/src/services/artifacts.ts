@@ -86,6 +86,8 @@ import {
   authorizePage,
   callerOfProof,
   clearMemoryAlwaysOnOnRename,
+  drainRecallDeletes,
+  HAS_RECALL_VECTORS_SQL,
   inTrashedFolder,
   isScopeCap,
   type PageProof,
@@ -2186,6 +2188,10 @@ export async function softDelete(
   }
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
   invalidateAskSlotsCache(id, env);
+  // Includes forget_memory. The delete trigger already durably queued the
+  // IDs in the guarded mutation. A remote failure is retried by cron.
+  if (env.RECALL_INDEX)
+    await drainRecallDeletes(env, Date.now(), { artifact: id });
 }
 
 const parentInTrash = () =>
@@ -2395,23 +2401,30 @@ export async function purgeDeleted(env: Env, now: number): Promise<number> {
   // Artifacts whose purge failed wait out their backoff and then queue behind
   // never-failed ones, so permanently failing ones can't fill every run's window.
   const { results } = await env.DB.prepare(
-    `select id, rowid as rid, purge_attempts as attempts,
+    `select id, rowid as rid, purge_attempts as attempts, ${HAS_RECALL_VECTORS_SQL} as vectors,
        ${sealedRaw()} as sealed from artifacts
      where deleted_at is not null and deleted_at < ?
        and (purge_after is null or purge_after <= ?)
      order by purge_attempts, deleted_at limit ?`,
   )
     .bind(cutoff, now, PURGE_BATCH)
-    .all<{ id: string; rid: number; attempts: number; sealed: number }>();
+    .all<{
+      id: string;
+      rid: number;
+      attempts: number;
+      sealed: number;
+      vectors: number;
+    }>();
   const budget: PurgeBudget = {
     deletes: PURGE_R2_DELETES,
     listed: PURGE_KEYS_LISTED,
   };
   let purged = 0;
-  for (const { id, rid, attempts, sealed } of results) {
+  for (const { id, rid, attempts, sealed, vectors } of results) {
     if (!canPurge(budget)) break;
     try {
-      if (await purgeOne(env, id, rid, !!sealed, cutoff, budget)) purged++;
+      if (await purgeOne(env, id, rid, !!sealed, cutoff, budget, !!vectors))
+        purged++;
     } catch (e) {
       // One bad artifact must not block the rest; it is retried after a backoff.
       logError("purge_failed", e, { artifactId: id });
@@ -2429,7 +2442,7 @@ export async function purgeDeleted(env: Env, now: number): Promise<number> {
   return purged;
 }
 
-/** True when fully purged; false when the R2 budget ran out first. */
+/** False while remote erasure is pending or the R2 budget is exhausted. */
 async function purgeOne(
   env: Env,
   id: string,
@@ -2437,7 +2450,14 @@ async function purgeOne(
   sealed: boolean,
   cutoff: number,
   budget: PurgeBudget,
+  hasVectors: boolean,
 ): Promise<boolean> {
+  // Keep the soft-delete fence and source rows until erasure is confirmed.
+  if (
+    hasVectors &&
+    !(await drainRecallDeletes(env, Date.now(), { artifact: id }))
+  )
+    return false;
   // Deleted keys vanish from the listing, so each page re-lists from the start.
   // 999 per page leaves room for the thumbnail in R2's 1000-key delete.
   for (;;) {
@@ -2495,22 +2515,28 @@ async function purgeOne(
  * takes their seeded Welcome with them). True when it is gone.
  */
 export async function purgeNow(env: Env, id: string): Promise<boolean> {
-  const row = await env.DB.prepare(
-    `select rowid as rid, ${sealedRaw()} as sealed from artifacts where id = ?`,
-  )
-    .bind(id)
-    .first<{ rid: number; sealed: number }>();
-  if (!row) return true;
   const now = Date.now();
-  await env.DB.prepare(
-    "update artifacts set deleted_at = coalesce(deleted_at, ?1) where id = ?2",
+  // Fence new writes and inspect the ledger in one statement. A member
+  // erasure can visit 200 pages, most without any recall records.
+  const row = await env.DB.prepare(
+    `update artifacts set deleted_at=coalesce(deleted_at,?1) where id=?2
+     returning rowid as rid, ${sealedRaw()} as sealed, ${HAS_RECALL_VECTORS_SQL} as vectors`,
   )
     .bind(now, id)
-    .run();
-  return purgeOne(env, id, row.rid, !!row.sealed, now + 1, {
-    deletes: PURGE_R2_DELETES,
-    listed: PURGE_KEYS_LISTED,
-  });
+    .first<{ rid: number; sealed: number; vectors: number }>();
+  if (!row) return drainRecallDeletes(env, now, { artifact: id });
+  return purgeOne(
+    env,
+    id,
+    row.rid,
+    !!row.sealed,
+    now + 1,
+    {
+      deletes: PURGE_R2_DELETES,
+      listed: PURGE_KEYS_LISTED,
+    },
+    !!row.vectors,
+  );
 }
 
 async function destroyRuntime(env: Env, id: string): Promise<void> {

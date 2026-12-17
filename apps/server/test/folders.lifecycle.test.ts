@@ -421,7 +421,7 @@ describe("trash and restore", () => {
 
 describe("statement counts", () => {
   /** An env whose DB records the length and the rows read and written of every batch. */
-  function counting(base: Env) {
+  function counting(base: Env, afterWrite?: () => Promise<void>) {
     const batches: number[] = [];
     const meta = { read: 0, written: 0 };
     const DB = new Proxy(base.DB, {
@@ -431,11 +431,13 @@ describe("statement counts", () => {
             batches.push(s.length);
             const out = await t.batch(s as never);
             // The write itself: the drain's acknowledgement (1 or 2) is not it.
-            if (s.length > 2)
+            if (s.length > 2) {
               for (const r of out) {
                 meta.read += r.meta.rows_read ?? 0;
                 meta.written += r.meta.rows_written ?? 0;
               }
+              await afterWrite?.();
+            }
             return out;
           };
         const v = Reflect.get(t, k) as unknown;
@@ -525,7 +527,17 @@ describe("statement counts", () => {
       search: 20_000,
       follows: 20_000,
     });
-    const t = counting(OFF);
+    // Measure the actual outbox at commit. A standalone run has no earlier
+    // backlog, so the request's drain can acknowledge the first 40 pages
+    // before trashFolder returns.
+    const t = counting(OFF, async () => {
+      const n = await env.DB.prepare(
+        "select (select count(*) from artifacts where deleted_via = ?1 and deleted_at is not null) as pages, (select count(*) from revoke_outbox where reason = 'folder_trash' and target_id in (select id from artifacts where deleted_via = ?1)) as outbox",
+      )
+        .bind(f.id)
+        .first<{ pages: number; outbox: number }>();
+      expect(n).toEqual({ pages: 20_000, outbox: 20_000 });
+    });
     const r = await trashFolder(t.env, own.m, f.id);
     expect(r.pages).toBe(20_000);
     expect(t.batches.filter((n) => n > 2)).toEqual([10]);
@@ -536,12 +548,6 @@ describe("statement counts", () => {
       search: 0,
       follows: 0,
     });
-    const n = await env.DB.prepare(
-      "select (select count(*) from artifacts where deleted_via = ?1 and deleted_at is not null) as pages, (select count(*) from revoke_outbox where reason = 'folder_trash' and target_id in (select id from artifacts where deleted_via = ?1)) as outbox",
-    )
-      .bind(f.id)
-      .first<{ pages: number; outbox: number }>();
-    expect(n).toEqual({ pages: 20_000, outbox: 20_000 });
     // Rows read and written grow with the rows touched and no faster: per
     // page, an outbox row, an FTS delete, a follow delete and a page update,
     // with their index entries. Measured at 15 read and 11 written per page;
