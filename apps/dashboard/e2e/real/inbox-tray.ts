@@ -133,7 +133,7 @@ export function review(page: Page) {
   };
 }
 
-type Width = 390 | 1280;
+type Width = 390 | 960 | 1280;
 type Size = (width: Width, theme: "light" | "dark") => Promise<void>;
 
 export function screenshots(
@@ -141,12 +141,12 @@ export function screenshots(
   client: "web" | "desktop",
   resize: Size,
 ) {
-  return async (state: string, width: Width = 1280) => {
+  return async (state: string, width: Width = 1280, keepPointer = false) => {
     const dir = process.env.OA_4788_SHOTS;
     if (!dir) return;
     const hosted =
       process.env.OA_E2E_HOSTED === "1" || process.env.HOSTED === "1";
-    await page.mouse.move(0, 0);
+    if (!keepPointer) await page.mouse.move(0, 0);
     await page.evaluate(() => document.fonts.ready);
     for (const theme of ["light", "dark"] as const) {
       await resize(width, theme);
@@ -315,4 +315,138 @@ export async function standaloneReview(
     await close.click();
     await expect(tray).toHaveCount(0);
   }
+}
+
+// #4933: exercise the same divider in a real browser and Electron workspace.
+export async function resizeComments(
+  page: Page,
+  { board, last }: Awaited<ReturnType<typeof trayAsks>>,
+  resize: Size,
+  shot: ReturnType<typeof screenshots>,
+) {
+  const { tray, link, opened, close, choice, button, full, fullPage } =
+    review(page);
+  const handle = page.getByRole("separator", { name: "Resize comments" });
+  const body = tray.locator(".oa-vbody");
+  const saved = () =>
+    page.evaluate(() => localStorage.getItem("oa.comments.width"));
+  const check = async (width: number) => {
+    await expect(handle).toHaveAttribute("aria-valuenow", String(width));
+    await expect(tray.locator("[data-flat-shelf]")).toHaveCSS(
+      "width",
+      `${width}px`,
+    );
+    expect(
+      await tray
+        .locator(".oa-vmain")
+        .evaluate((el) => el.getBoundingClientRect().width),
+    ).toBeGreaterThanOrEqual(480);
+  };
+  const limit = async () =>
+    Math.floor(await body.evaluate((el) => el.getBoundingClientRect().width)) -
+    480;
+  await link(board).click();
+  await opened(board, 2);
+  await expect(choice).toBeVisible();
+  for (const viewport of [1280, 960] as const) {
+    await resize(viewport, "light");
+    const initial = viewport === 1280 ? 360 : 320;
+    const max = await limit();
+    await expect(handle).toHaveAttribute("aria-valuemax", String(max));
+    await expect(handle).toHaveCSS("width", "10px");
+    await expect(handle).toHaveCSS("cursor", "col-resize");
+    await check(initial);
+    await shot("default", viewport);
+    await handle.hover();
+    await expect
+      .poll(() =>
+        handle.evaluate((el) => {
+          const line = getComputedStyle(el, "::after");
+          return (
+            line.width === "2px" && line.backgroundColor !== "rgba(0, 0, 0, 0)"
+          );
+        }),
+      )
+      .toBe(true);
+    await shot("hover", viewport, true);
+    await page.mouse.move(0, 0);
+    await handle.press("Home");
+    await check(300);
+    await expect(handle).toBeFocused();
+    await expect(handle).not.toHaveCSS("box-shadow", "none");
+    await shot("focus", viewport);
+    await handle.blur();
+    await shot("narrow", viewport);
+    await handle.press("End");
+    await check(max);
+    await handle.blur();
+    await shot("wide", viewport);
+    await handle.press("Enter");
+    await check(initial);
+    await handle.blur();
+    expect(await saved()).toBeNull();
+    await shot("reset", viewport);
+  }
+  await resize(1280, "light");
+  await check(360);
+  for (const [key, width] of [
+    ["ArrowLeft", 376],
+    ["Shift+ArrowLeft", 440],
+    ["ArrowRight", 424],
+    ["Shift+ArrowRight", 360],
+  ] as const) {
+    await handle.press(key);
+    await check(width);
+  }
+  await handle.press("End");
+  await handle.dblclick();
+  await check(360);
+  expect(await saved()).toBeNull();
+  const box = await handle.boundingBox();
+  if (!box) throw new Error("Missing divider");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 140, y);
+  await expect(body).toHaveAttribute("data-resizing", "");
+  await check(500);
+  expect(await saved()).toBeNull();
+  await page.mouse.up();
+  expect(await saved()).toBe("500");
+  await button("Next (J)").click();
+  await opened(last, 3);
+  await check(500);
+  await close.click();
+  await link(board).click();
+  await opened(board, 2);
+  await check(500);
+  await page.reload();
+  await opened(board, 2);
+  await check(500);
+
+  // Follow the canonical full-view URL in this workspace (Desktop opens a new tab).
+  const inbox = page.url();
+  await page.goto(await full.evaluate((a) => (a as HTMLAnchorElement).href));
+  await fullPage(board);
+  await expect(handle).toHaveAttribute("aria-valuenow", "500");
+  await handle.press("End");
+  expect(await saved()).toBe("800");
+  await page.goto(inbox);
+  await opened(board, 2);
+  for (const viewport of [1280, 960, 1280] as const) {
+    await resize(viewport, "light");
+    await check(await limit());
+    expect(await saved()).toBe("800");
+    await shot("clamped", viewport);
+  }
+  await resize(390, "light");
+  await fullPage(board);
+  await expect(handle).toHaveCount(0);
+  if (await page.locator("[data-topnav-mobile]").count()) {
+    await expect(page.locator("[data-sheet-height]")).toBeVisible();
+  }
+  await expect(page.locator(`[data-thread="${board.threadId}"]`)).toBeVisible();
+  expect(await saved()).toBe("800");
+  await shot("phone", 390);
 }

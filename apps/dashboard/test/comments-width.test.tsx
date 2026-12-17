@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useRef } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CommentsResizer,
   clampWidth,
@@ -246,5 +246,117 @@ describe("#1986 handle", () => {
     expect(handle()).toBeInTheDocument();
     expect(val()).toBe(352);
     expect(handle()).toHaveAttribute("aria-valuemax", "480");
+  });
+});
+
+describe("#4933 Inbox tray", () => {
+  let measure: () => void;
+  beforeEach(() => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          measure = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  function openTray() {
+    const body = document.createElement("div");
+    document.body.append(body);
+    let width = 1074.2;
+    body.getBoundingClientRect = () => new DOMRect(0, 0, width, 750);
+    const { unmount } = render(<CommentsResizer tray flat />, {
+      container: body,
+    });
+    return {
+      unmount,
+      css: () => body.style.getPropertyValue("--oa-comments-w"),
+      resize: (next: number) => {
+        width = next;
+        act(measure);
+      },
+    };
+  }
+
+  it("uses the measured body, restoring a wider preference even without a window resize", () => {
+    localStorage.setItem(KEY, "760");
+    resetWidthStore();
+    const tray = openTray();
+    expect(val()).toBe(594);
+    expect(tray.css()).toBe("594px");
+    tray.resize(805.9);
+    expect(handle()).toHaveAttribute("aria-valuemax", "325");
+    expect(val()).toBe(325);
+    expect(loadWidth()).toBe(760);
+    setWin(1800);
+    tray.resize(1511);
+    expect(val()).toBe(760);
+    expect(tray.css()).toBe("760px");
+    expect(handle()).toHaveAttribute("aria-valuemax", "900");
+    tray.unmount();
+    render(<CommentsResizer flat />);
+    expect(val()).toBe(760);
+  });
+
+  it("resets to the responsive default and clears the preference for the next open", () => {
+    const tray = openTray();
+    expect(val()).toBe(360);
+    fireEvent.keyDown(handle(), { key: "End" });
+    expect(loadWidth()).toBe(594);
+    fireEvent.keyDown(handle(), { key: "Enter" });
+    expect(val()).toBe(360);
+    expect(tray.css()).toBe("");
+    expect(localStorage.getItem(KEY)).toBeNull();
+    setWin(1050);
+    expect(val()).toBe(336);
+    fireEvent.keyDown(handle(), { key: "Home" });
+    expect(val()).toBe(300);
+    fireEvent.doubleClick(handle());
+    expect(localStorage.getItem(KEY)).toBeNull();
+    setWin(960);
+    expect(val()).toBe(320);
+    setWin(959);
+    expect(screen.queryByRole("separator")).toBeNull();
+  });
+
+  it("tracks the viewer in another tab and drafts equal to the full viewer default", () => {
+    const tray = openTray();
+    fireEvent.pointerDown(handle(), { pointerId: 1, clientX: 700 });
+    fireEvent.pointerMove(handle(), { pointerId: 1, clientX: 708 });
+    expect(tray.css()).toBe("352px");
+    fireEvent.pointerUp(handle(), { pointerId: 1, clientX: 708 });
+    localStorage.setItem(KEY, "800");
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+    });
+    expect(val()).toBe(594);
+    expect(loadWidth()).toBe(800);
+    localStorage.removeItem(KEY);
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: KEY }));
+    });
+    expect(val()).toBe(360);
+    expect(tray.css()).toBe("");
+  });
+
+  it("drags and steps from the displayed width and saves only on release", () => {
+    localStorage.setItem(KEY, "730");
+    resetWidthStore();
+    const tray = openTray();
+    fireEvent.pointerDown(handle(), { pointerId: 1, clientX: 700 });
+    fireEvent.pointerMove(handle(), { pointerId: 1, clientX: 760 });
+    expect(tray.css()).toBe("534px");
+    expect(loadWidth()).toBe(730);
+    fireEvent.pointerUp(handle(), { pointerId: 1, clientX: 760 });
+    expect(loadWidth()).toBe(534);
+    fireEvent.keyDown(handle(), { key: "ArrowLeft", shiftKey: true });
+    expect(loadWidth()).toBe(594);
+    fireEvent.keyDown(handle(), { key: "ArrowRight" });
+    expect(loadWidth()).toBe(578);
   });
 });
