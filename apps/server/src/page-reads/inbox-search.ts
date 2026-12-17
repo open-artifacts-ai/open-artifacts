@@ -305,18 +305,24 @@ export async function readInboxAskAgents(
 }
 
 /**
- * #4420: count of open asks addressed to the user, excluding snoozed/later,
- * matching needsYou semantics for the Decisions badge.
+ * Open, filled, readable decisions that aren't snoozed (#4420, #4553).
+ * Probe the receiver and unread indexes in the same trip so /me can skip
+ * building large queries for empty queues (#4975). Only a miss is conclusive.
+ * Hits still need the full access and visibility checks before counting.
  */
-export async function countOpenDecisionsForUser(
+export async function readInboxBadge(
   env: Env,
   who: UserCaller,
   opts?: ReadOpts,
-): Promise<number> {
+  now = Date.now(),
+) {
   requestCallerOf(who);
-  const now = Date.now();
-  const r = await pageDb(env)
-    .select({ n: sql<number>`count(distinct ${artifactAsks.commentId})` })
+  const [row] = await pageDb(env)
+    .select({
+      asks: sql<number>`count(distinct ${artifactAsks.commentId})`,
+      hasHeld: sql<number>`exists (select 1 from ${heldRequests} where ${heldRequests.receiverId} = ${who.user.id})`,
+      hasUnread: sql<number>`exists (select 1 from ${inboxItems} where ${inboxItems.userId} = ${who.user.id} and ${inboxItems.readAt} is null)`,
+    })
     .from(artifactAsks)
     .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
     .where(
@@ -330,7 +336,11 @@ export async function countOpenDecisionsForUser(
         sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${now})`,
       ),
     );
-  return r[0]?.n ?? 0;
+  return {
+    asks: row?.asks ?? 0,
+    hasHeld: row?.hasHeld !== 0,
+    hasUnread: row?.hasUnread !== 0,
+  };
 }
 
 /** The unique (user, item) join partitions asks before either list is capped. */
