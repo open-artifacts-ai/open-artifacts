@@ -701,7 +701,8 @@ const REVOKE_PATS = `update tokens set revoked_at = ?2
   where user_id = ?1 and revoked_at is null and ?3 <> 'active'
   and exists (select 1 from users where id = ?1 and status = ?3
     and (role <> 'admin' or ?4 = 1))`;
-const STATUS_OF = `select status,
+const STATUS_OF = `select status,session_epoch as epoch,
+  (select value from settings n where n.key='directory:owner-offboard:'||hex(cast(users.id as blob))||':'||users.session_epoch) as notice,
   (?2 is null or ${sameGoogleHolderSql("?2", "?3")}) as same_holder
   from users where id = ?1`;
 // #1291: the same rule for bus machines, in the same batch (their tokens stop
@@ -763,7 +764,17 @@ export async function setUserStatus(
     why === "owner_leave" &&
     status === "removed";
   const roleAudit = offboarding
-    ? [auditDirectoryOwnerDemotion(env, userId, why, undefined, recycled)]
+    ? [
+        auditDirectoryOwnerDemotion(env, userId, why, undefined, recycled),
+        // Immediately after THAT guarded owner audit, in the same atomic
+        // status batch. The next session epoch identifies only this cutoff;
+        // no mailbox/recipient or public notification capability is stored.
+        env.DB.prepare(`insert into settings(key,value)
+          select 'directory:owner-offboard:'||hex(cast(id as blob))||':'||(session_epoch+1),
+          json_object('v',1,'userId',id,'epoch',session_epoch+1,'status',?2,'state','pending')
+          from users where id=?1 and role='owner' and status='active' and changes()=1
+          on conflict(key) do nothing`).bind(userId, status),
+      ]
     : [];
   const batch = await env.DB.batch([
     ...roleAudit,
@@ -821,14 +832,43 @@ export async function setUserStatus(
     }
   }
   const captured = out[3]?.results[0] as
-    | { status?: string; same_holder?: number }
+    | {
+        status?: string;
+        epoch?: number;
+        same_holder?: number;
+        notice?: string | null;
+      }
     | undefined;
   // The same atomic owner batch already proved a stale lookup. Do not adopt
   // an unrelated removal's cutoff or continue address cleanup on that tuple.
   if (recycled && captured?.same_holder === 0) return;
   const now = captured?.status;
   if (status === "active" || now !== status) return;
-  const notify = offboarding && out[0]?.meta.changes && batch[0]?.meta.changes;
+  const noticeKey =
+    offboarding && Number.isSafeInteger(captured?.epoch)
+      ? `directory:owner-offboard:${Array.from(new TextEncoder().encode(userId))
+          .map((x) => x.toString(16).padStart(2, "0"))
+          .join("")
+          .toUpperCase()}:${captured?.epoch}`
+      : undefined;
+  const noticeValue = noticeKey ? (captured?.notice ?? null) : null;
+  let pendingNotice:
+    | { v: 1; userId: string; epoch: number; status: string; state: "pending" }
+    | undefined;
+  if (noticeValue !== null) {
+    const notice = JSON.parse(noticeValue);
+    if (
+      Object.keys(notice).sort().join(",") !== "epoch,state,status,userId,v" ||
+      notice.v !== 1 ||
+      notice.userId !== userId ||
+      notice.epoch !== captured?.epoch ||
+      notice.status !== status ||
+      !["pending", "claimed"].includes(notice.state)
+    )
+      throw new Error("owner_offboard_notice_unavailable");
+    if (notice.state === "pending") pendingNotice = notice;
+  }
+  const notify = pendingNotice !== undefined;
   // Keep main's all-started revocations and post-close notification order,
   // while canonical grant cleanup still requires its owned positive receipt.
   const revoked = await Promise.allSettled([
@@ -845,7 +885,24 @@ export async function setUserStatus(
       `user ${status}`,
       notify ? undefined : ctx,
     );
-    if (notify) await alertOwnerOffboarded(env, ctx);
+    if (pendingNotice && noticeKey && errors.length === 0) {
+      // requireCompletedPostCutoffGrantDemand above proved this exact current
+      // cutoff. Claim once only while its epoch/status still match. A stale
+      // restore cannot send; failed/unknown mail never releases this claim.
+      const claim =
+        await env.DB.prepare(`update settings set value=? where key=? and value=?
+        and exists(select 1 from users where id=? and session_epoch=? and status=?)`)
+          .bind(
+            JSON.stringify({ ...pendingNotice, state: "claimed" }),
+            noticeKey,
+            noticeValue,
+            userId,
+            pendingNotice.epoch,
+            status,
+          )
+          .run();
+      if (claim.meta.changes === 1) await alertOwnerOffboarded(env, ctx);
+    }
   } catch (error) {
     errors.push(error);
   }

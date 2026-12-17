@@ -441,6 +441,19 @@ describe("UserPresence", () => {
         await removing;
         await Promise.all(tasks);
       }
+      const sentBeforeRetry = send.mock.calls.length;
+      await setUserStatus(
+        {
+          ...env,
+          EMAIL_FROM: "from@example.org",
+          EMAIL: { send } as unknown as SendEmail,
+        },
+        id,
+        "removed",
+        "directory_delete",
+        SYSTEM_ACTOR,
+      );
+      expect(send.mock.calls.length).toBe(sentBeforeRetry);
     },
   );
 

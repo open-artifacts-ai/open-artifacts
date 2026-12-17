@@ -486,7 +486,7 @@ export async function releaseQuiescentRefreshControls(
   input: {
     userId?: string;
     clientId: string;
-    currentRefreshAuthority?: string;
+    compatibleRefreshScope?: RefreshScope;
   },
 ) {
   const keys = [
@@ -507,12 +507,16 @@ export async function releaseQuiescentRefreshControls(
       (g.clientId !== input.clientId && g.userId !== input.userId)
     )
       throw fail();
-    if (g.summary.live !== 0 || g.authority === input.currentRefreshAuthority)
+    if (
+      g.summary.live !== 0 ||
+      (input.compatibleRefreshScope &&
+        text(refreshScopeOf(g)) === text(input.compatibleRefreshScope))
+    )
       continue;
     const a = await oauthStoreAuthority(env);
     if (
-      input.currentRefreshAuthority &&
-      a.authority !== input.currentRefreshAuthority
+      input.compatibleRefreshScope &&
+      a.authority !== input.compatibleRefreshScope.authority
     )
       throw fail();
     let value = observed.value;
@@ -521,7 +525,7 @@ export async function releaseQuiescentRefreshControls(
       try {
         await sealQuiescent(env.DB, g, value, a);
       } catch (error) {
-        if (!input.currentRefreshAuthority) throw error;
+        if (!input.compatibleRefreshScope) throw error;
         failure = error;
       }
       const sealed = await env.DB.prepare(
@@ -531,7 +535,7 @@ export async function releaseQuiescentRefreshControls(
         .first<{ value: string | null; seal: string | null }>();
       if (!sealed?.value) throw failure ?? fail();
       if (failure) {
-        // Only the prior-authority adapter can reconcile this fixed S reply.
+        // Only the incompatible-scope adapter can reconcile this fixed S reply.
         // Another original must have installed THIS exact immutable seal;
         // arbitrary storage errors or a different closer remain failures.
         const expected = text({
@@ -566,31 +570,38 @@ export async function releaseQuiescentRefreshControls(
   }
 }
 
-/** Store-mode authority changes cannot join the old authority's originals.
- * Only that distinct, positively quiescent case uses a bounded C handoff;
- * compatible current-authority refresh always goes directly to atomic AR.
+/** A compatible original goes directly to AR. A positively completed old
+ * scope can instead hand off its markers, including a supported callback's
+ * new nonrotation policy. Live or unknown old scopes are never detached.
  */
-export async function releasePriorAuthorityRefreshControls(
+export async function releaseIncompatibleRefreshControls(
   env: Env,
-  input: { userId: string; clientId: string; authority: string },
+  scope: RefreshScope,
 ) {
+  const keys = [
+    `oauth:control:user:${encodeURIComponent(scope.userId)}`,
+    `oauth:control:client:${encodeURIComponent(scope.clientId)}`,
+  ];
   const old = await env.DB.prepare(
-    "select 1 from settings u join settings c on c.key=?2 join settings g on g.key='oauth:refresh-group:'||json_extract(u.value,'$.producer')" +
-      " where u.key=?1 and json_extract(c.value,'$.producer')=json_extract(u.value,'$.producer')" +
-      " and json_extract(u.value,'$.producerKind')='refresh-group' and json_extract(c.value,'$.producerKind')='refresh-group'" +
-      " and json_extract(g.value,'$.authority')<>?3",
+    "select 1 from settings c join settings g on g.key='oauth:refresh-group:'||json_extract(c.value,'$.producer')" +
+      " where c.key in (select value from json_each(?1)) and json_extract(c.value,'$.producerKind')='refresh-group'" +
+      " and not (json_extract(g.value,'$.userId')=json_extract(?2,'$.userId')" +
+      " and json_extract(g.value,'$.clientId')=json_extract(?2,'$.clientId')" +
+      " and json_extract(g.value,'$.grantId')=json_extract(?2,'$.grantId')" +
+      " and json_extract(g.value,'$.userGeneration')=json_extract(?2,'$.userGeneration')" +
+      " and json_extract(g.value,'$.clientGeneration')=json_extract(?2,'$.clientGeneration')" +
+      " and json_extract(g.value,'$.authority')=json_extract(?2,'$.authority')" +
+      " and json_extract(g.value,'$.policyStamp')=json_extract(?2,'$.policyStamp')" +
+      " and json_extract(g.value,'$.clientDigest')=json_extract(?2,'$.clientDigest')" +
+      " and json_extract(g.value,'$.grantPolicyDigest')=json_extract(?2,'$.grantPolicyDigest')) limit 1",
   )
-    .bind(
-      `oauth:control:user:${encodeURIComponent(input.userId)}`,
-      `oauth:control:client:${encodeURIComponent(input.clientId)}`,
-      input.authority,
-    )
+    .bind(text(keys), text(scope))
     .first();
   if (old)
     await releaseQuiescentRefreshControls(env, {
-      userId: input.userId,
-      clientId: input.clientId,
-      currentRefreshAuthority: input.authority,
+      userId: scope.userId,
+      clientId: scope.clientId,
+      compatibleRefreshScope: scope,
     });
 }
 

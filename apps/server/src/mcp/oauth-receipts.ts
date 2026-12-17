@@ -56,7 +56,7 @@ import {
   refreshClosingFrame,
   refreshCollectionEvidence,
   refreshPinKey,
-  releasePriorAuthorityRefreshControls,
+  releaseIncompatibleRefreshControls,
   releaseQuiescentRefreshControls,
   releaseRecoveredRefreshRequest,
 } from "./oauth-refresh-runtime.js";
@@ -12963,14 +12963,6 @@ async function enterOriginalRefresh(
       (await digestText(refreshPolicyText(grant))) !== prep.grantPolicyDigest
     )
       return undefined;
-    // Compatible originals go directly to atomic AR. A distinct historical
-    // store authority requires a positive old-group handoff, never a join.
-    const currentAuthority = await oauthStoreAuthority(request.env);
-    await releasePriorAuthorityRefreshControls(request.env, {
-      userId: target.userId as string,
-      clientId: target.clientId as string,
-      authority: currentAuthority.authority,
-    });
     const userControl = controlKey("user", target.userId as string),
       clientControl = controlKey("client", target.clientId as string);
     await request.env.DB.batch([
@@ -13009,23 +13001,25 @@ async function enterOriginalRefresh(
       return undefined;
     const owner = "w_" + newId(),
       authority = (await oauthStoreAuthority(request.env)).authority;
+    const scope = {
+      userId: target.userId as string,
+      clientId: target.clientId as string,
+      grantId: target.grantId as string,
+      userGeneration: controls.userGeneration,
+      clientGeneration: controls.clientGeneration,
+      authority,
+      policyStamp: controls.policyStamp,
+      clientDigest: target.clientDigest as string,
+      grantPolicyDigest: prep.grantPolicyDigest,
+    };
+    await releaseIncompatibleRefreshControls(request.env, scope);
     let admitted: Awaited<ReturnType<typeof admitOriginalRefresh>>;
     try {
       admitted = await admitOriginalRefresh(
         request.env,
         request,
         request.env.OAUTH_KV,
-        {
-          userId: target.userId as string,
-          clientId: target.clientId as string,
-          grantId: target.grantId as string,
-          userGeneration: controls.userGeneration,
-          clientGeneration: controls.clientGeneration,
-          authority,
-          policyStamp: controls.policyStamp,
-          clientDigest: target.clientDigest as string,
-          grantPolicyDigest: prep.grantPolicyDigest,
-        },
+        scope,
         {
           owner,
           digest: await digestText(JSON.stringify([target, value])),
