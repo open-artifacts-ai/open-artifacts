@@ -788,6 +788,7 @@ describe("skill.md drift", () => {
     for (const h of ["pi", "omp"] as const) {
       const md = await (await get(`${APP}/skill.md?harness=${h}`)).text();
       expect(md).toContain("Bus tools by harness");
+      expect(md).toContain("Gemini CLI uses `mcp_oa_bus_*`");
       expect(md).toContain(
         "pi, oh-my-pi, OpenClaw and Hermes use `oabus_list_agents`, `oabus_send_message`",
       );
@@ -818,6 +819,26 @@ describe("skill.md drift", () => {
     ).text();
     expect(offPi).not.toContain("Bus tools by harness");
   });
+
+  it.each([
+    ["kimi-work", "mcp__oa_bus__"],
+    ["gemini-cli", "mcp_oa_bus_"],
+  ])(
+    "gives %s the right bus tools and notices on the next call",
+    async (kind, prefix) => {
+      const url = `${APP}/skill.md?harness=${kind}`;
+      const enabled = await (await get(url)).text();
+      for (const tool of ["self", "follow", "list_agents", "send_message"])
+        expect(enabled).toContain(`${prefix}${tool}`);
+      expect(enabled).toContain("each turn for messages");
+      expect(enabled.includes("share an address")).toBe(kind === "kimi-work");
+      expect(enabled).toContain(`/skill.md?harness=${kind}`);
+      const off = E({ BUS_HUB: undefined });
+      expect(await (await get(url, {}, off)).text()).toBe(
+        await (await get(`${APP}/skill.md`, {}, off)).text(),
+      );
+    },
+  );
 
   it("304s a harness ETag and 200s the plain one", async () => {
     const harnessEtag =
@@ -2256,14 +2277,38 @@ describe("flag-aware format selection & collaboration habits", () => {
       [
         "all-off",
         "",
-        GA_SKILL_OFF,
-        { docs: false, docSuggest: false, slides: false, folders: false },
+        `${GA_SKILL_OFF},memory.enabled=false`,
+        {
+          docs: false,
+          docSuggest: false,
+          slides: false,
+          folders: false,
+          memory: false,
+        },
+      ],
+      [
+        "all-on-except-memory",
+        "1",
+        "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar,memory.enabled=false",
+        {
+          docs: true,
+          docSuggest: true,
+          slides: true,
+          folders: true,
+          memory: false,
+        },
       ],
       [
         "all-on",
         "1",
-        "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
-        { docs: true, docSuggest: true, slides: true, folders: true },
+        "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar,memory.enabled",
+        {
+          docs: true,
+          docSuggest: true,
+          slides: true,
+          folders: true,
+          memory: true,
+        },
       ],
     ] as const;
 

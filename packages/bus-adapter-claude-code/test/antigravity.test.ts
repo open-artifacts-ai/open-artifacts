@@ -387,7 +387,9 @@ describe("oa-bus mcp antigravity", () => {
     });
     const r = await client.callTool({ name: "self", arguments: {} });
     expect(r.isError).toBe(true);
-    expect(textOf(r)).toContain("daemon down");
+    expect(textOf(r)).toBe(
+      "The bus daemon did not respond. Run `oa-bus doctor` to check the connection.",
+    );
     expect(hellos[0]).toMatchObject({
       kind: "antigravity",
       agent_ref: REF,

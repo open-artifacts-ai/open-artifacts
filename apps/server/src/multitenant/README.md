@@ -9,6 +9,7 @@ Build with `pnpm --filter @oa/server gen` and use `src/multitenant/index.ts` as 
 - Provide a private `TENANT_CONFIG` service binding. On object startup, GET `https://config.internal/workspaces/<installId>` must return the matching `TenantConfig` as JSON. Configuration lives for that object incarnation. Plan eviction on credential rotation. Missing or mismatched configuration fails closed.
 - Share `FILES` under `<installId>/`. The app sees dedicated keys. Copy this prefix separately when moving a workspace. Provision all existing recall metadata indexes plus a string index on `installId` before writing vectors. Physical vector IDs use the 13-byte install prefix, leaving 51 bytes for logical IDs.
 - The adapter only forwards the bindings in `SharedEnv`. OAuth uses workspace SQL. Account-wide analytics credentials are excluded.
+- For native iPhone push, bind `APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID` and `APNS_BUNDLE_ID` on the shared Worker. Workspace variables cannot supply them. If any binding is missing or `mobile.apns_push` is off, `/api/v1/me/push/apns` returns 404.
 
 ## Semantic recall
 

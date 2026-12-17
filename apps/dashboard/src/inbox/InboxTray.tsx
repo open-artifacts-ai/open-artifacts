@@ -180,6 +180,43 @@ function RetryAnswer({
   );
 }
 
+export function useTrayQueue(
+  target: TrayTarget,
+  row: string | undefined,
+  rows: readonly InboxSearchItem[],
+  ready: boolean,
+) {
+  // A copied link has no row ID. Keep its opening position even when a
+  // timestamp changes the comment target or another reply arrives.
+  const [opening] = useState(target);
+  const [linkedRow, setLinkedRow] = useState<string>();
+  const [snapshot, setSnapshot] = useState(() => ({
+    rows: ready ? rows : undefined,
+    queue: ready ? trayQueue(rows) : [],
+  }));
+  const { queue } = snapshot;
+  const index = trayIndex(queue, opening, row || linkedRow);
+  const item = queue[index];
+  const current = item?.row;
+  useLayoutEffect(() => {
+    if (!row && current) setLinkedRow(current);
+    if (ready && snapshot.rows !== rows)
+      setSnapshot({ rows, queue: trayQueue(rows, snapshot.queue, current) });
+  }, [ready, rows, row, current, snapshot]);
+
+  // An unmatched link sits just before the results. J enters the live list
+  // at its first row, and a truly empty list still reads "1 of 1".
+  return {
+    index,
+    item,
+    previous: queue[index - 1],
+    next: queue[index + 1],
+    count: item
+      ? `${index + 1} of ${queue.length}`
+      : `1 of ${queue.length + 1}`,
+  };
+}
+
 const EDITOR =
   "input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox],[role=menu],[role=listbox],[data-oa-inline-editing]";
 
@@ -200,23 +237,13 @@ export function InboxTray({
   const navigate = useNavigate();
   const loc = useLocation();
   const row = loc.state.inboxTrayRow;
-  // A copied link has no row ID. Keep its opening position even when a
-  // timestamp inside that discussion changes the current comment target.
-  const [opening] = useState(target);
-  // Freeze the opening order. Reading an update or answering an Ask can
-  // immediately move it, remove it, or even empty the current search.
-  const [snapshot, setSnapshot] = useState(() =>
-    ready ? trayQueue(rows) : null,
+  const { index, item, previous, next, count } = useTrayQueue(
+    target,
+    row,
+    rows,
+    ready,
   );
-  const queue = snapshot ?? [];
-  useLayoutEffect(() => {
-    if (ready && !snapshot) setSnapshot(trayQueue(rows));
-  }, [ready, rows, snapshot]);
   const full = fullPageHref(target);
-  const index = trayIndex(queue, opening, row);
-  const item = queue[index];
-  const previous = queue[index - 1];
-  const next = index >= 0 ? queue[index + 1] : undefined;
   const closeButton = useRef<HTMLButtonElement>(null);
 
   // Direct links have no Inbox entry behind them. Install one once so native
@@ -285,7 +312,7 @@ export function InboxTray({
         <ChevronLeft size={16} />
       </button>
       <span className="oa-tray-count" aria-live="polite">
-        {item ? `${index + 1} of ${queue.length}` : "1 of 1"}
+        {count}
       </span>
       <button
         type="button"

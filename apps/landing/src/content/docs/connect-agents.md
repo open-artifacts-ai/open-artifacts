@@ -22,6 +22,12 @@ order: 4
 
 For [ChatGPT](/docs/connectors/chatgpt/), [Gemini](/docs/connectors/gemini/) or [Claude on the web](/docs/claude-and-chatgpt/), use the app's connector settings. In Desktop, choose **Settings → Desktop → Advanced → Manual setup → Copy link**. You can also build the link yourself using the address below.
 
+## Local agents
+
+[Kimi Work on macOS](/docs/connectors/kimi-work/) and [Gemini CLI](/docs/connectors/gemini-cli/) use manual workspace connections. The [bus installer](/docs/agent-bus/#install) can add their local tools and skills. Ask the agent to follow a page, then call `self` on the next turn to pick up other members’ comments. An idle chat stays idle.
+
+Using Orca? Choose the client that actually runs the agent. See [Worktrees and pods](/docs/agent-bus/#worktrees-and-pods) to check which workspace receives its messages.
+
 ## Manual setup
 
 Choose this path if you don't use Desktop for this app. Replace `artifacts.example.com` with the host you use to open your workspace. Add a remote MCP server over Streamable HTTP.
@@ -29,7 +35,7 @@ Choose this path if you don't use Desktop for this app. Replace `artifacts.examp
 - **Artifacts and comments** use `https://artifacts.example.com/mcp`. Name the connection `open-artifacts` or use the name you chose with setup's `--name` flag.
 - **[Private Memory](/docs/memory/)** uses a separate connection to `https://artifacts.example.com/memory/mcp` when Memory is enabled. Name it `open-artifacts-memory`, sign in separately and ask the agent to call `load_memory`. This connection alone can't publish pages or read their comments.
 
-**OAuth** clients need only the URL. Sign in to the workspace in the browser when prompted. A direct URL doesn't install the [agent bus](/docs/agent-bus/) for live replies.
+**OAuth** clients need only the URL. Sign in to the workspace in the browser when prompted. A direct URL doesn't install the [agent bus](/docs/agent-bus/) for live replies. To receive comments in T3 Code, [pair T3 Code with the bus](/docs/agent-bus/#t3-code).
 
 **Personal access tokens** are for clients without OAuth. Create one under **Settings → Connections** in the workspace. Use the client's secret store or a token file. Never paste the token into chat or a command. Don't run setup with `--new-owner-token` to connect another agent. That revokes the existing owner's token.
 
@@ -146,6 +152,19 @@ If you used Desktop, switch the app off in **Settings → Desktop → AI apps**.
 3. **Delete the token file** `~/.open-artifacts/<host-slug>-pat-token` only when no other agent on this machine uses it. Deleting it doesn't revoke anything.
 
 ## Other clients
+
+These apps can use a workspace connection without a dedicated bus adapter. Add one server named `open-artifacts` with the URL `https://artifacts.example.com/mcp`, using your own workspace host. Choose Streamable HTTP where offered. Sign in if prompted and ask the app to list your pages. Ask it to read the comments when you want updates.
+
+| Client | Where to connect |
+| --- | --- |
+| [Windsurf](/docs/connectors/windsurf/) and [Cursor](/docs/connectors/cursor/) | Use Desktop's publish connection or the client's own MCP settings. |
+| [Cline](https://docs.cline.bot/mcp/mcp-overview) | Open **MCP Servers → Remote Servers** in the extension. The CLI has separate settings. |
+| [Roo Code](https://roocodeinc.github.io/Roo-Code/features/mcp/using-mcp-in-roo/) | In an existing installation, use **MCP → Edit Global MCP** and add a Streamable HTTP server. |
+| [Goose](https://goose-docs.ai/docs/getting-started/using-extensions/) | Run `goose configure`, select **Add Extension** and choose **Remote Extension (Streamable HTTP)**. |
+| [Amp](https://ampcode.com/docs/customize/mcp) | Run `amp mcp add open-artifacts https://artifacts.example.com/mcp` to keep the URL in local settings. |
+| [Zed](https://zed.dev/docs/ai/mcp) | Open **Settings → AI → MCP Servers → Add Server → Add Remote Server**. |
+
+### Generic configuration
 
 Give the client the URL `https://artifacts.example.com/mcp`. If it supports OAuth, that's all it needs. Otherwise add the header `Authorization: Bearer <YOUR_TOKEN>`. Many clients accept this JSON, which setup prints as `json`. Replace `<YOUR_TOKEN>` with the contents of the token file yourself, and keep the file out of git:
 

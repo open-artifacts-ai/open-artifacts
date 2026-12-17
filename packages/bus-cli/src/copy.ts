@@ -5,6 +5,7 @@ import {
   BUS_ROUTES,
   verifiedInstallHint,
 } from "@oa/bus-protocol";
+import type { Harness as HarnessName } from "@oa/shared/harness-skills";
 import type { Isolation } from "./context.ts";
 import { box, glyph, paint, type Style, type Tone } from "./term.ts";
 
@@ -17,18 +18,20 @@ import { box, glyph, paint, type Style, type Tone } from "./term.ts";
 export const WIDTH = 80;
 const MIN = 10 * 60_000;
 
-export type HarnessName =
-  | "claude"
-  | "opencode"
-  | "cyberstrike"
-  | "pi"
-  | "omp"
-  | "codex"
-  | "hermes"
-  | "openclaw"
-  | "antigravity"
-  | "freehand"
-  | "t3code";
+// Keep help and the instructions shown before opening T3's browser page together.
+export const T3CODE_OAUTH_STEPS = [
+  "  1. In T3 Code, open Settings → Sharing & access and click + Create link.",
+  "     Do not click Use in another app (MCP).",
+  "     Confirm with Create link, then click Copy code.",
+  "     If you see Share, use Share → Copy code only.",
+  "     Or run `t3 auth pairing create` in a terminal and copy the Token value.",
+  "  2. Paste the code into the Sign-in code field on the browser page.",
+  '  3. Under "What it may do", choose Full access for Full access threads',
+  "     or Auto for Auto threads. Click Approve for the level you chose.",
+  "  Read only lets oa-bus see threads but blocks sending messages to them.",
+] as const;
+
+export type { HarnessName };
 export const HARNESS_LABEL: Record<HarnessName, string> = {
   claude: "Claude Code",
   opencode: "OpenCode",
@@ -41,6 +44,8 @@ export const HARNESS_LABEL: Record<HarnessName, string> = {
   antigravity: "Antigravity",
   freehand: "FreeHand",
   t3code: "T3 Code",
+  "kimi-work": "Kimi Work",
+  "gemini-cli": "Gemini CLI",
 };
 /** The dashboard's labels for AGENT_KINDS. */
 export const KIND_LABEL: Record<AgentKind, string> = {
@@ -55,6 +60,8 @@ export const KIND_LABEL: Record<AgentKind, string> = {
   antigravity: "Antigravity",
   freehand: "FreeHand",
   t3code: "T3 Code",
+  "kimi-work": "Kimi Work",
+  "gemini-cli": "Gemini CLI",
 };
 /** A known kind's label; any other kind shows as its own token (C26h). */
 export const kindLabel = (kind: string): string =>
@@ -267,9 +274,7 @@ export function copy(
         )}`,
       ),
     noHarness: () => [
-      warn(
-        "No Claude Code, OpenCode, Pi, oh-my-pi, Codex, Hermes or OpenClaw found",
-      ),
+      warn("No supported agent harnesses found"),
       next(`Install one, then run ${bus} again.`),
     ],
     restarted: () => done("Restarted the OpenCode service to load the plugin"),
@@ -641,7 +646,7 @@ export function copy(
       "  auto-update  off, on or status: whether the bus keeps itself up to date",
       "  upgrade      [x.y.z] Install a newer bus, after checking its release proof",
       "  update       Install the update that is waiting",
-      "  mcp          <claude|opencode|codex|pi>: the MCP server a harness runs",
+      "  mcp          <claude|opencode|codex|pi|antigravity|freehand|t3code>: the MCP server a harness runs",
       "  version      Print the version",
       "  help         This text",
       "",
@@ -657,7 +662,7 @@ export function copy(
       "                                  and leave every harness setting alone. To use a second",
       "                                  instance with your main bus, run add <address>, then use in a folder",
       "               --no-open          do not open a browser for approval",
-      "               --t3code-oauth     authorize T3 Code via interactive OAuth (for full-access threads)",
+      "               --t3code-oauth     authorize oa-bus in T3 Code (steps below)",
       "               --json             the result as one JSON line on stdout",
       "               --yes, -y          answer yes where install asks",
       "  login        --instance <url>, --no-open",
@@ -674,11 +679,14 @@ export function copy(
       "  daemon       --instance <url>",
       "  uninstall    --purge            also delete the bus home and what install made",
       "  namespace    --yes, -y          approve without asking (namespace approve)",
-      "  start        --name <role>, --app <claude|codex|pi|opencode>, --dir <folder>, --message <text>",
+      "  start        --name <role>, --app <claude|codex|pi|opencode|t3code>, --dir <folder>, --message <text>",
       "  stream       --run <cmd>, --allow-action <id>=<cmd> (repeat), --allow-config <file>, --key-file <file>, --instance <url>",
       "               the key is read from OA_STREAM_KEY or --key-file, never from the command line",
       "  keys         --scope stream, --name <stream>, --label <text>, --key-file <file> (written owner-only; else the key is printed once)",
       "  every command: --home <dir> (bus home), --no-color, --help, -h, --version, -v",
+      "",
+      "T3 Code sign-in",
+      ...T3CODE_OAUTH_STEPS,
     ],
     skipped: (h: HarnessName, reason: string) => [
       warn(

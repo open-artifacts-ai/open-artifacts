@@ -1,6 +1,11 @@
 import { type Ctx, say } from "../context.ts";
 import type { Harness } from "../index.ts";
 
+async function startStdio(kind: "kimi-work" | "gemini-cli") {
+  const { start } = await import("@oa/bus-adapter-claude-code/stdio");
+  await start(kind);
+}
+
 /**
  * Each harness's MCP server: importing its main starts it on stdio. Literal
  * imports, so the bundle carries each.
@@ -12,6 +17,8 @@ export const MCP_SERVER = {
   antigravity: () => import("@oa/bus-adapter-claude-code/antigravity"),
   freehand: () => import("@oa/bus-adapter-claude-code/freehand"),
   t3code: () => import("@oa/bus-adapter-claude-code/t3code"),
+  "kimi-work": () => startStdio("kimi-work"),
+  "gemini-cli": () => startStdio("gemini-cli"),
 } as const;
 
 type McpHarness = keyof typeof MCP_SERVER;

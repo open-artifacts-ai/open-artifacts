@@ -1,5 +1,44 @@
 # Changelog
 
+## [0.524.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.524.0...v0.524.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **inbox:** unify Inbox row status badges, folder icon, and project filter ([#5012](https://github.com/open-artifacts-ai/open-artifacts/issues/5012)) ([8a9819f](https://github.com/open-artifacts-ai/open-artifacts/commit/8a9819f1f027ccfddc479583c8abd2fb3d89c3f9))
+* **presence:** persist anonymous animals, cap agent faces, and harden revocation reach ([#5003](https://github.com/open-artifacts-ai/open-artifacts/issues/5003)) ([3536639](https://github.com/open-artifacts-ai/open-artifacts/commit/3536639eb6a4e8e397f0533d1fb411369f6e240d))
+
+## [0.524.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.523.0...v0.524.0) (2026-12-17)
+
+
+### Features
+
+* **landing:** add Launch Video dialog and inline Docs tutorial players ([#4999](https://github.com/open-artifacts-ai/open-artifacts/issues/4999)) ([771aa12](https://github.com/open-artifacts-ai/open-artifacts/commit/771aa12888093433a962199391f8a74549d649a5))
+
+
+### Bug Fixes
+
+* **test:** eliminate Codex discovery race ([#4969](https://github.com/open-artifacts-ai/open-artifacts/issues/4969)) and /api/v1/me CPU flake ([#4975](https://github.com/open-artifacts-ai/open-artifacts/issues/4975)) ([#5009](https://github.com/open-artifacts-ai/open-artifacts/issues/5009)) ([ae1d22c](https://github.com/open-artifacts-ai/open-artifacts/commit/ae1d22cc0c80c4bbe5462db4b5930414e749c7f9))
+
+## [0.523.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.3...v0.523.0) (2026-12-17)
+
+
+### Features
+
+* **bus,docs:** add Kimi Work harness support and expand harness docs/compatibility ([#5000](https://github.com/open-artifacts-ai/open-artifacts/issues/5000)) ([1718af1](https://github.com/open-artifacts-ai/open-artifacts/commit/1718af11e5f827f2f124c2f85a327eac330e1428))
+
+
+### Bug Fixes
+
+* **bus:** return actionable recovery instructions when oa_bus tools fail ([#5005](https://github.com/open-artifacts-ai/open-artifacts/issues/5005)) ([b63ada0](https://github.com/open-artifacts-ai/open-artifacts/commit/b63ada09560ca661e164debf7da783147f9b7700))
+
+## [0.522.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.2...v0.522.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **mcp:** include backwards-compatible text payload for claude.ai and modern MCP clients ([#4996](https://github.com/open-artifacts-ai/open-artifacts/issues/4996)) ([0baf296](https://github.com/open-artifacts-ai/open-artifacts/commit/0baf2962e3d47aa75e11862321749c1384d948ac))
+
 ## [0.522.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.1...v0.522.2) (2026-12-17)
 
 

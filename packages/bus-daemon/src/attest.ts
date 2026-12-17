@@ -73,6 +73,7 @@ import {
   readT3CodeThread,
   resolveT3CodeThreadWorkspace,
   T3CODE_READ_TIMEOUT_MS,
+  T3CODE_TOKEN_BINDING_ERRORS,
   type T3CodeFetch,
   type T3CodeLivenessDeps,
   t3codeHome,
@@ -180,12 +181,23 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
         : attestOpenCode(hello, deps);
     case "cyberstrike":
       return attestProcBinary(hello, "cyberstrike", deps);
-    // omp runs under bun and Hermes under python, OpenClaw under node, so comm is never read: the start time is the check.
+    // Runtime-hosted plugins and stdio servers use their process start time.
+    // The daemon also binds the ref to the socket with a reconnect token.
     case "pi":
     case "omp":
     case "hermes":
+    case "kimi-work":
+    case "gemini-cli":
     case "openclaw": {
       const kind = hello.kind;
+      if (
+        (kind === "kimi-work" || kind === "gemini-cli") &&
+        (!hello.agent_ref.startsWith(`${kind}:`) ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+            hello.agent_ref.slice(kind.length + 1),
+          ))
+      )
+        return { ok: false, reason: `invalid ${kind} process reference` };
       if (!hello.attest.proc_start) {
         return { ok: false, reason: `${kind} hello has no proc_start` };
       }
@@ -577,6 +589,7 @@ function inspectT3RuntimeForAttest(t3Home: string, deps: AttestDeps) {
 
 /** Canonical T3 Code refusal messages logged under stable event keys. */
 export const T3CODE_REFUSALS = {
+  ...T3CODE_TOKEN_BINDING_ERRORS,
   t3code_bad_ref: "T3 Code hello agent_ref must be t3code:<threadId>",
   t3code_thread_id_mismatch: "T3 Code hello thread_id mismatch",
   t3code_session_id_mismatch: "T3 Code hello session_id mismatch",
@@ -592,9 +605,9 @@ export const T3CODE_REFUSALS = {
   t3code_thread_mismatch:
     "caller process T3CODE_THREAD_ID does not match claimed T3 Code thread",
   t3code_token_missing:
-    "T3 Code session token is missing; run 'oa-bus install'",
+    "T3 Code session token is missing. Run 'oa-bus install --t3code-oauth'",
   t3code_token_rejected:
-    "T3 Code session token was rejected; run 'oa-bus install'",
+    "T3 Code session token was rejected. Run 'oa-bus install --t3code-oauth'",
   t3code_thread_not_found: "T3 Code thread was not found",
   t3code_cwd_mismatch:
     "caller working directory does not match T3 Code thread workspace",
@@ -612,24 +625,6 @@ export function t3codeRefusalKey(reason: string): string | undefined {
       if (key === "t3code_proc_cwd_mismatch") return "t3code_cwd_mismatch";
       return key;
     }
-  }
-  if (
-    reason ===
-    "t3code-token.json is not bound to a verified T3 Code origin or instance; run 'oa-bus install'"
-  ) {
-    return "t3code_token_unbound";
-  }
-  if (
-    reason ===
-    "t3code-token.json origin does not match running T3 Code server; run 'oa-bus install'"
-  ) {
-    return "t3code_token_origin_mismatch";
-  }
-  if (
-    reason ===
-    "t3code-token.json instance home does not match T3CODE_HOME; run 'oa-bus install'"
-  ) {
-    return "t3code_token_home_mismatch";
   }
   if (reason === "t3code-token.json must have mode 0600 (run chmod 600)") {
     return "t3code_token_open";

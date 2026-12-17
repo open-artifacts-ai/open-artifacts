@@ -1,23 +1,24 @@
 // GET /llms.txt on the app host: this instance's setup guide for any AI agent
 // (Connect, Restart, Verify, Troubleshoot). All of its wording lives in this
-// file. The per-client blocks come from agentClients (@oa/shared), the same
-// source as the dashboard's Settings → Connections tab, so the two can't drift.
+// file. The dashboard clients come from agentClients (@oa/shared). Additional
+// manual connections below do not change Settings → Connections.
 // Public: the instance's address and nothing else (no user data, no tokens).
-// Memoized by app host and feature switches: no session, and
-// this route reads no D1. With OAUTH_STORE dual or d1, serveAppHost's store
+// Memoized by app host and feature switches. No session. The public Memory
+// flag can include workspace Early Access. With OAUTH_STORE dual or d1, serveAppHost's store
 // marker check still runs first, as on every app-host path but /healthz: an
 // OAuthStoreConfigError from it is a 503, and any other failure there (D1
 // erroring on a cold isolate) is uncaught.
 import {
   agentClients,
   hostSlug,
+  MEMORY_MCP_PATH,
   PRODUCT_NAME,
   type Snippet,
   secretFile,
 } from "@oa/shared";
 import type { Context } from "hono";
 import type { Env } from "../env.js";
-import type { AppEnv } from "../http/middleware.js";
+import { type AppEnv, execCtx } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
 import { BoundedMemo } from "../util/bounded-memo.js";
 import {
@@ -33,6 +34,7 @@ import {
   busNoPin,
   pinHasSkillCommand,
 } from "./bus-install.js";
+import { isMemoryEnabled } from "./oauth-api.js";
 import { SKILL_PATH, skillEnabled } from "./skill.js";
 import { skillOrigin } from "./skill-common.js";
 
@@ -56,6 +58,48 @@ const SERVER_NAME = "open-artifacts";
 
 type LlmsEnv = Pick<Env, "APP_HOST" | "SKILL_MD"> & Parameters<typeof busOn>[0];
 
+const KIMI_WORK_HOME =
+  "~/Library/Application Support/kimi-desktop/daimon-share/daimon";
+
+/** Manual OAuth connections with no Desktop toggle or dashboard card. */
+function manualClients(mcpUrl: string): Snippet[] {
+  return [
+    {
+      agent: "Kimi Work",
+      variant: "oauth",
+      language: "json",
+      file: `${KIMI_WORK_HOME}/runtime/kimi-code/home/mcp.json`,
+      code: JSON.stringify(
+        { mcpServers: { [SERVER_NAME]: { url: mcpUrl, auth: "oauth" } } },
+        null,
+        2,
+      ),
+      hint: "Open a local Work project in Kimi for macOS first. Confirm the daimon folder exists. If KIMI_SHARE_DIR is set, use its daimon folder. Leave Kimi Code CLI and Codex settings alone.",
+      verify:
+        "Restart Kimi, sign in through the browser and check that open-artifacts lists publish_artifact in Work.",
+      reload: "Quit Kimi completely and reopen the Work project.",
+    },
+    {
+      agent: "Gemini CLI",
+      variant: "oauth",
+      language: "json",
+      file: "~/.gemini/settings.json",
+      code: JSON.stringify(
+        { mcpServers: { [SERVER_NAME]: { httpUrl: mcpUrl } } },
+        null,
+        2,
+      ),
+      hint: "Use the gemini terminal client in a trusted project. If GEMINI_CLI_HOME is set, use the .gemini folder inside it. Gemini on the web and Antigravity have separate setup.",
+      verify:
+        "Run `/mcp auth open-artifacts` in Gemini CLI, sign in through the browser and check the tools with `/mcp`.",
+      reload: "Use `/mcp reload` or restart Gemini CLI.",
+    },
+  ];
+}
+
+const orcaSetup = (bus: boolean) =>
+  `**Orca.** In orca.dev, use the section for the CLI running in the worktree (such as Claude Code, Codex CLI or OpenCode). Configure it once on the machine that runs it. In an itsorca.dev pod, check which home and tools the pod can access. The orca-desktop.com MCP server manages containers.${bus ? " With multiple instances, an explicit folder mapping wins. A registered Git worktree otherwise inherits the primary checkout's mapping. A separate clone or an isolated pod may need its own bus setup. Check `oa-bus status --instances` where the CLI runs. If a mapping is missing, have the person run `oa-bus use` in a terminal in that worktree." : ""}`;
+
 /** The guide's inputs for one instance. */
 export const llmsInputs = (host: string) => {
   const origin = skillOrigin(host);
@@ -64,7 +108,11 @@ export const llmsInputs = (host: string) => {
   // The dashboard's call (Settings → Connections). Token variants read the file at
   // connect time (headersHelper, http_headers_helper, {file:}): never a token.
   const all = agentClients(mcpUrl, { tokenFile });
-  const clients = all.filter((s) => s.variant === "oauth");
+  const clients = all
+    .filter((s) => s.variant === "oauth")
+    .flatMap((s) =>
+      s.agent === "Generic" ? [...manualClients(mcpUrl), s] : [s],
+    );
   const tokens = all.filter((s) => s.variant === "token");
   return { origin, mcpUrl, tokenFile, clients, tokens };
 };
@@ -175,7 +223,7 @@ const setupSteps = (
     pin
       ? `Run these in a shell, in order. They download one copy of the bus (version ${pin.version}), check it against this instance's pin, and run the installer from that checked copy. Never run \`npx @open-artifacts/bus\` instead: it would download a second copy that nobody checked.\n\n${busInstallBlocks(origin, pin)}\n\n${BUS_CHECK_STOP}`
       : busNoPin(pinWhy)
-  } The bus is how you hear when your person comments or answers an ask on your pages, even with one agent on one machine. They approve this machine once, in their browser. That approval is the one thing they have to do.`,
+  } The bus is how you hear when your person comments or answers an ask on your pages, even with one agent on one machine. They approve this machine once, in their browser. For T3 Code, follow the [separate pairing steps](https://open-artifacts.com/docs/agent-bus.md#t3-code). Have the person paste the code only into T3 Code's sign-in page.`,
   ...(skill ? [skillStep(origin, pin, plugin, skillMin)] : []),
   "**Habit lines.** The installer asks nothing about habits: the bus sends its rules to each session. It prints one line if it removed an old habit block.",
   "**Check.** The bus tools load when your session restarts or reloads. If the installer says to restart, tell the person the next session finishes setup by itself, then restart. Check after the restart: the bus `self` tool answers with your name and the server's tool list shows `publish_artifact`. If it still doesn't, setup is not done: tell the person what failed and the exact fix.",
@@ -216,7 +264,12 @@ export const CHAT_APPS_TITLE = "First: check what app you are in";
 export const CODING_AGENTS_TITLE = "For coding agents";
 export const CHAT_APPS_DOCS =
   "https://open-artifacts.com/docs/claude-and-chatgpt/";
-const chatAppsBlock = (mcpUrl: string, origin: string, bus: boolean) =>
+const chatAppsBlock = (
+  mcpUrl: string,
+  origin: string,
+  bus: boolean,
+  memory: boolean,
+) =>
   `## ${CHAT_APPS_TITLE}
 
 If you are in a chat app (claude.ai, Claude Desktop's Chat or Cowork tab, ChatGPT, or mobile chat), you cannot run the setup steps below, even if you have a sandboxed Linux VM or linked-computer shell. STOP HERE and ignore the rest of this file.
@@ -228,11 +281,20 @@ Give them these two options in plain language:
 1. Best option (${bus ? "full setup with live comment auto-replies" : "full local setup"}): Open Claude Desktop, click the Code tab at the top (not Chat or Cowork), pick any folder (like Documents), and paste this same setup line there.
 2. Or connect this chat in 60 seconds${bus ? " (no auto-replies)" : ""}, using the path for the app you are in:
    - In Claude: open Settings -> Connectors -> Add custom connector, name it ${PRODUCT_NAME}, paste ${mcpUrl}, sign in, and reply "Connected".
-   - In ChatGPT (on the web): open Settings -> Apps & Connectors / Developer Mode, add a custom connector with OAuth using ${mcpUrl}, name it ${PRODUCT_NAME}, sign in, and reply "Connected" (note that some plans or mobile only allow reading pages).
+   - In ChatGPT (on the web): open Settings -> Apps & Connectors / Developer Mode, add a custom connector with OAuth using ${mcpUrl}, name it ${PRODUCT_NAME}, sign in, and reply "Connected" (note that some plans or mobile only allow reading pages).${memory ? `\n\nIf they want Private Memory too, add a separate connector named open-artifacts-memory at ${origin}${MEMORY_MCP_PATH} and sign in again.` : ""}
 
 Let them know the connector belongs to their account so they only add it once, and that in a regular chat you only see new comments or answers when they ask you to look. Guide: ${CHAT_APPS_DOCS}
 
 If they choose option 2 and reply "Connected": skip ${bus ? "all naming and bus steps" : "the coding-agent setup steps"} below. First check whether publish/write tools are available before promising to publish a starter page. If publish/write tools are available, verify your access to ${PRODUCT_NAME}, publish one private starter page with a quick ask, and share the link (along with ${origin}). If this chat only has read-only access, confirm the connection by listing their pages (along with ${origin}) and tell them plainly that publishing is read-only on this plan.
+
+`;
+
+const memorySetup = (origin: string, bus: boolean) =>
+  `## Private Memory
+
+If the person wants Private Memory outside Open Artifacts Desktop, add a second HTTP MCP server named \`open-artifacts-memory\` at \`${origin}${MEMORY_MCP_PATH}\`. Keep the existing \`/mcp\` connection. Sign in separately with OAuth. For token-only clients, create a personal access token (PAT) at ${origin}/settings/connections and use the client's secure token storage. Never paste a token in chat.${bus ? `\n\nFor a stdio client, set the server command to \`oa-bus mcp-memory --instance ${origin}\` and sign in when prompted.` : ""}
+
+After restarting the client, call \`load_memory\` and check that \`save_memory\` appears for write access.
 
 `;
 
@@ -243,6 +305,7 @@ export function renderLlms(
     plugin?: boolean;
     skill?: boolean;
     bus?: boolean;
+    memory?: boolean;
     /** Tests: the release pin; default this build's (null: none). */
     pin?: BusPin | null;
     /** Tests: why there is no pin; default this build's. */
@@ -254,6 +317,7 @@ export function renderLlms(
   const plugin = opts.plugin ?? CLAUDE_PLUGIN_ENABLED;
   const skill = opts.skill ?? true;
   const bus = opts.bus ?? false;
+  const memory = opts.memory === true;
   const pin = opts.pin === undefined ? BUS_PKG : opts.pin;
   const pinWhy = opts.pinWhy ?? BUS_PKG_WHY;
   const skillMin =
@@ -270,7 +334,7 @@ export function renderLlms(
   ];
   return `# ${PRODUCT_NAME} at ${host}
 
-${chatAppsBlock(mcpUrl, origin, bus)}## ${CODING_AGENTS_TITLE}
+${chatAppsBlock(mcpUrl, origin, bus, memory)}## ${CODING_AGENTS_TITLE}
 
 You are setting up ${PRODUCT_NAME} for the person you're working with. Do every step below yourself. Never ask them to paste a token, password or secret into this chat. Sign-in happens in their browser.
 
@@ -278,9 +342,17 @@ Keep your replies to the person in plain language: describe outcomes (such as ${
 
 Server address (MCP, streamable HTTP): ${mcpUrl}
 
-${bus ? setupBlock(origin, mcpUrl, skill, pin, pinWhy, plugin, skillMin) : ""}## Connect
+${
+  bus
+    ? `**Kimi Work and Gemini CLI.** The workspace connection below and the local \`oa_bus\` server are separate. Skip the naming step and the introductory @ comment below. Call \`self\` in the project, then \`follow\` the page. Check \`self\` each turn for other members’ comments. Read your person’s comments and answers to asks with \`list_comments\` on the page. Idle chats cannot wake. Chats sharing a Kimi Work project server share one address. After a server restart, check the new address and follow again.${skill ? ` Work reads skills at \`${KIMI_WORK_HOME}/skills/<name>/SKILL.md\`. Gemini CLI reads \`~/.gemini/skills/<name>/SKILL.md\`.` : ""}
 
-Use the section for the client you are running in: you know which one that is. Only if the person asks you to set up a different client, find it with \`which claude codex cursor opencode\`; if none fits, use Generic.
+${setupBlock(origin, mcpUrl, skill, pin, pinWhy, plugin, skillMin)}`
+    : ""
+}## Connect
+
+Use the section for the client you are running in: you know which one that is. Only if the person asks you to set up a different client, find it with \`which claude codex cursor opencode gemini\`; if none fits, use Generic.
+
+${orcaSetup(bus)}
 
 ${clients.map(clientBlock).join("\n\n")}
 
@@ -295,7 +367,7 @@ ${clients
   )
   .join("\n\n")}
 
-## Restart
+${memory ? memorySetup(origin, bus) : ""}## Restart
 
 ${clients.map((s) => `- ${s.agent}: ${s.reload}`).join("\n")}
 
@@ -325,13 +397,14 @@ const sha8 = async (s: string): Promise<string> => {
 /** The body and its ETag (version plus the body's hash), memoized per isolate. */
 export async function llmsDoc(
   env: LlmsEnv,
+  memory = false,
 ): Promise<{ body: string; etag: string }> {
   const skill = skillEnabled(env);
   const bus = busOn(env);
-  const key = `${env.APP_HOST}|${skill ? "s" : ""}${bus ? "b" : ""}`;
+  const key = `${env.APP_HOST}|${skill ? "s" : ""}${bus ? "b" : ""}${memory ? "m" : ""}`;
   const hit = memo.get(key);
   if (hit) return hit;
-  const body = renderLlms(env.APP_HOST, { skill, bus });
+  const body = renderLlms(env.APP_HOST, { skill, bus, memory });
   const h = await sha8(body);
   const doc = { body, etag: `"${VERSION}-llms-${h}"` };
   memo.set(key, doc);
@@ -339,10 +412,13 @@ export async function llmsDoc(
 }
 
 export async function serveLlms(c: Context<AppEnv>) {
-  const { body, etag } = await llmsDoc(c.env);
+  const memory = await isMemoryEnabled(c.env, execCtx(c));
+  const { body, etag } = await llmsDoc(c.env, memory);
   const headers = {
     "Content-Type": "text/plain; charset=utf-8",
-    "Cache-Control": "public, max-age=300",
+    "Cache-Control": memory
+      ? "public, max-age=0, must-revalidate"
+      : "public, max-age=300",
     "Access-Control-Allow-Origin": "*",
     ETag: etag,
   };

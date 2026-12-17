@@ -1,15 +1,18 @@
 import { env } from "cloudflare:workers";
 import type { Client } from "@modelcontextprotocol/client";
-import { newId } from "@oa/shared";
+import { newId, R } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { MCP_OFFLOAD_CLIFF_BYTES, utf8Bytes } from "../src/mcp/size-budget.js";
 import { DIFF_MAX_BYTES, FIND_MAX_BYTES } from "../src/services/page-text.js";
-import { login } from "./helpers.js";
+import { api, login, runIndex } from "./helpers.js";
 import {
   APP,
   callWorker,
   close,
   connect,
+  E,
   MCP_URL,
   oauthToken,
   type ToolResult,
@@ -17,8 +20,8 @@ import {
   tool,
 } from "./mcp-helpers.js";
 
-// #3473: MCP clients that do not consume structuredContent (Antigravity, or
-// pre-2025-06-18 MCP protocol clients) receive the JSON payload in
+// #3473, #4985: MCP clients that do not consume structuredContent (Antigravity,
+// claude.ai, or pre-2025-06-18 clients) receive the JSON payload in
 // content[0].text while keeping existing size caps. Clients that consume
 // structuredContent (Claude Code, Codex, generic 2025-06-18+ clients) keep the
 // lean one-line summary in content[0].text without duplication.
@@ -35,6 +38,7 @@ async function rawToolCall(
   opts: {
     headers?: Record<string, string>;
     meta?: Record<string, unknown>;
+    env?: unknown;
   } = {},
 ): Promise<ToolResult> {
   const params: Record<string, unknown> = { name, arguments: args };
@@ -55,6 +59,7 @@ async function rawToolCall(
         params,
       }),
     }),
+    opts.env,
   );
   expect(res.status, `POST /mcp ${name}`).toBe(200);
   const body = await res.text();
@@ -120,6 +125,7 @@ function parseContentPayload<T = Record<string, unknown>>(
   ).toBeGreaterThan(0);
   const summary = text.slice(0, nl);
   const jsonText = text.slice(nl + 1);
+  expect(jsonText).toBe(JSON.stringify(r.structuredContent));
   const payload = JSON.parse(jsonText) as T;
   return { summary, payload };
 }
@@ -127,6 +133,7 @@ function parseContentPayload<T = Record<string, unknown>>(
 /** Asserts content[0].text is a single terse summary line (no JSON bloat). */
 function expectLeanText(r: ToolResult): string {
   expect(r.isError, textOf(r)).toBeFalsy();
+  expect(r.content).toHaveLength(1);
   const text = r.content[0]?.text ?? "";
   expect(text).not.toContain("\n");
   expect(r.structuredContent).toBeDefined();
@@ -266,9 +273,216 @@ afterAll(async () => {
   await close(setupClient);
 });
 
-describe("MCP text payload fallback for non-structuredContent clients (#3473)", () => {
-  it("get_artifact: Antigravity receives summary + JSON in content[0].text for raw, view=text, find, sinceVersion, and preserves size caps", async () => {
-    const wire = agyWire();
+const installs = [
+  { mode: "self-hosted", bindings: {} },
+  { mode: "hosted", bindings: { HOSTED: "1", PLAN: undefined } },
+];
+
+describe.each(installs)(
+  "claude.ai connector on $mode (#4985)",
+  ({ bindings }) => {
+    it("uses the OAuth client name on 2025 requests but keeps relayed Code reads lean", async () => {
+      const e = E(bindings);
+      // The connector's OAuth registration survives a stateless 2025 tools/call
+      // even if the request has no clientInfo or identifying User-Agent.
+      const { accessToken } = await oauthToken(
+        `mcp-3473-${tag}@x.com`,
+        "Claude",
+        owner,
+        e,
+      );
+      const id = pageId;
+      const versions = await rawToolCall(
+        accessToken,
+        "list_versions",
+        { id },
+        {
+          env: e,
+          headers: { "mcp-protocol-version": "2025-06-18" },
+        },
+      );
+      expect(parseContentPayload(versions).payload).toMatchObject({
+        items: [{ version: 2 }, { version: 1 }],
+        nextCursor: null,
+      });
+
+      // Code can use the very same OAuth grant and User-Agent via the relay.
+      const code = await rawToolCall(
+        accessToken,
+        "get_artifact",
+        { id },
+        {
+          env: e,
+          headers: {
+            "mcp-protocol-version": "2025-11-25",
+            "user-agent": "Claude-User",
+            "x-anthropic-client": "ClaudeCode",
+          },
+        },
+      );
+      expect(expectLeanText(code)).not.toContain("zephyr-signal-ready");
+      expect(code.structuredContent?.content).toContain("zephyr-signal-ready");
+    });
+
+    it("delivers an answered ask and search results on the 2026 per-request protocol", async () => {
+      const e = E(bindings);
+      const c = await connect(patToken, {
+        env: e,
+        modern: true,
+        clientInfo: { name: "Anthropic/ClaudeAI", version: "1.0.0" },
+      });
+      try {
+        expect(c.getNegotiatedProtocolVersion()).toBe("2026-07-28");
+        const q = `orchard${newId().toLowerCase()}`;
+        const pub = await tool(c, "publish_artifact", {
+          title: q,
+          format: "html",
+          content: "<p>Choose the first crop.</p>",
+        });
+        const { id } = parseContentPayload<{ id: string }>(pub).payload;
+        await runIndex(id, e);
+        const ask = await tool(c, "add_comment", {
+          id,
+          body: "First crop",
+          ask: {
+            question: "Which fruit?",
+            options: [
+              { id: "pear", label: "Pear" },
+              { id: "apple", label: "Apple" },
+            ],
+            to: [{ key: "me" }],
+          },
+        });
+        const { threadId, commentId } = parseContentPayload<{
+          threadId: string;
+          commentId: string;
+        }>(ask).payload;
+        const answer = await api(
+          createApp(),
+          R.commentAnswer(id, threadId, commentId),
+          owner.cookie,
+          { method: "POST", body: { optionId: "pear" } },
+          e,
+        );
+        expect(answer.status).toBe(200);
+        const read = await tool(c, "list_comments", { id, threadId });
+        const { payload } = parseContentPayload(read);
+        expect(payload).toMatchObject({
+          threads: [
+            {
+              id: threadId,
+              comments: [{ ask: { answer: { optionId: "pear", yes: true } } }],
+            },
+          ],
+        });
+        const decisions = await tool(c, "list_user_decisions", {
+          artifactId: id,
+        });
+        expect(parseContentPayload(decisions).payload).toMatchObject({
+          entries: [{ commentId, threadId, optionId: "pear", yes: true }],
+        });
+        const found = await tool(c, "search_artifacts", { q });
+        expect(utf8Bytes(textOf(found))).toBeLessThanOrEqual(
+          MCP_OFFLOAD_CLIFF_BYTES,
+        );
+        const result = parseContentPayload<{ items: { id: string }[] }>(found);
+        expect(result.summary).toMatch(/^1 match:/);
+        expect(result.payload.items.map((a) => a.id)).toEqual([id]);
+        const empty = await tool(c, "search_artifacts", { q: `${q}absent` });
+        expect(parseContentPayload(empty).summary).toMatch(/^0 matches:/);
+      } finally {
+        await close(c);
+      }
+    });
+
+    it("recognizes the web relay and User-Agent independently of the token label", async () => {
+      const variants: Record<string, string>[] = [
+        { "user-agent": "claude.ai/1.0" },
+        { "user-agent": "Claude-User" },
+        { "x-anthropic-client": "ClaudeAI" },
+      ];
+      for (const headers of variants) {
+        const r = await rawToolCall(
+          patToken,
+          "get_artifact",
+          { id: pageId },
+          {
+            env: E(bindings),
+            headers: { "mcp-protocol-version": "2025-11-25", ...headers },
+          },
+        );
+        const { payload } = parseContentPayload(r);
+        expect(payload.content).toContain("zephyr-signal-ready");
+      }
+    });
+
+    it.each([
+      ["claude.ai", undefined],
+      // Some web chats use Cowork with a Claude Code clientInfo name.
+      ["claude-code", "Cowork"],
+    ] as const)(
+      "reads via 2026 clientInfo %s and relay %s",
+      async (name, product) => {
+        const client = await connect(patToken, {
+          env: E(bindings),
+          modern: true,
+          clientInfo: { name, version: "1.0" },
+          headers: product ? { "x-anthropic-client": product } : undefined,
+        });
+        try {
+          const r = await tool(client, "get_artifact", { id: pageId });
+          expect(parseContentPayload(r).payload.content).toContain(
+            "zephyr-signal-ready",
+          );
+        } finally {
+          await close(client);
+        }
+      },
+    );
+  },
+);
+
+it("returns records when the March SDK omits the version header (#3521)", async () => {
+  const r = await rawToolCall(patToken, "list_versions", { id: pageId });
+  expect(parseContentPayload(r).payload).toMatchObject({
+    items: [{ version: 2 }, { version: 1 }],
+  });
+});
+
+it.each(["cursor", "opencode"])("keeps modern %s reads lean", async (name) => {
+  const c = await connect(patToken, {
+    modern: true,
+    clientInfo: { name, version: "1.0" },
+  });
+  try {
+    const r = await tool(c, "get_artifact", { id: pageId });
+    expect(expectLeanText(r)).not.toContain("zephyr-signal-ready");
+    expect(r.structuredContent?.content).toContain("zephyr-signal-ready");
+  } finally {
+    await close(c);
+  }
+});
+
+// Exercise exactly the same payload and size contract across the two
+// text-only clients, including the relay's shared User-Agent (#3473, #4985).
+const readers = [
+  { name: "Antigravity", wire: () => agyWire() },
+  ...installs.map(({ mode, bindings }) => ({
+    name: `claude.ai (${mode})`,
+    wire: () => ({
+      env: E(bindings),
+      headers: {
+        "mcp-protocol-version": "2025-11-25",
+        "user-agent": "Claude-User",
+        "x-anthropic-client": "ClaudeAI",
+      },
+    }),
+  })),
+];
+
+describe.each(readers)("$name text payloads", ({ wire: clientWire }) => {
+  it("get_artifact returns raw content, text, matches and diffs within their size caps", async () => {
+    const wire = clientWire();
 
     // Raw HTML inline
     const raw = await rawToolCall(
@@ -308,16 +522,31 @@ describe("MCP text payload fallback for non-structuredContent clients (#3473)", 
       { id: pageId, find: "zephyr-match-token" },
       wire,
     );
-    const { payload: findPayload } = parseContentPayload<{
+    const { summary, payload: findPayload } = parseContentPayload<{
       content: string;
       matches: number;
     }>(found);
     expect(findPayload).toEqual(found.structuredContent);
     expect(findPayload.matches).toBe(80);
-    expect(
-      new TextEncoder().encode(findPayload.content).byteLength,
-    ).toBeLessThanOrEqual(FIND_MAX_BYTES + 64);
+    expect(summary).toContain("index.html 80 matches:");
+    expect(utf8Bytes(findPayload.content)).toBeLessThanOrEqual(FIND_MAX_BYTES);
+    expect(findPayload.content).toContain("zephyr-match-token");
     expect(findPayload.content).toContain("truncated at 4 KB");
+
+    for (const [find, label] of [
+      ["absent-marker", "0 matches"],
+      ["zephyr-signal-ready", "1 match"],
+    ] as const) {
+      const match = await rawToolCall(
+        patToken,
+        "get_artifact",
+        { id: pageId, find },
+        wire,
+      );
+      expect(parseContentPayload(match).summary).toContain(
+        `index.html ${label}:`,
+      );
+    }
 
     // sinceVersion: 8 KB cap stays enforced in content[0].text JSON
     const diff = await rawToolCall(
@@ -331,9 +560,7 @@ describe("MCP text payload fallback for non-structuredContent clients (#3473)", 
     );
     expect(diffPayload).toEqual(diff.structuredContent);
     expect(diffPayload.content).toContain("--- v1");
-    expect(
-      new TextEncoder().encode(diffPayload.content).byteLength,
-    ).toBeLessThanOrEqual(DIFF_MAX_BYTES + 64);
+    expect(utf8Bytes(diffPayload.content)).toBeLessThanOrEqual(DIFF_MAX_BYTES);
     expect(diffPayload.content).toContain("truncated at 8 KB");
 
     // Over 1 MB text file: still returns downloadUrl, never inlines >1 MB content
@@ -353,8 +580,8 @@ describe("MCP text payload fallback for non-structuredContent clients (#3473)", 
     expect((overCap.content[0]?.text ?? "").length).toBeLessThan(8192);
   });
 
-  it("artifact_data_list, artifact_data_get, and artifact_data_query: Antigravity receives rows & pagination in content[0].text", async () => {
-    const wire = agyWire();
+  it("artifact_data_list, artifact_data_get, and artifact_data_query return rows and pagination in content[0].text", async () => {
+    const wire = clientWire();
 
     const listed = await rawToolCall(
       patToken,
@@ -404,8 +631,8 @@ describe("MCP text payload fallback for non-structuredContent clients (#3473)", 
     expect(qPayload.items).toHaveLength(3);
   });
 
-  it("list_comments: Antigravity receives threads, comments, cursor, and threadId read in content[0].text", async () => {
-    const wire = agyWire();
+  it("list_comments returns threads, comments, cursor, and threadId reads in content[0].text", async () => {
+    const wire = clientWire();
 
     const listed = await rawToolCall(
       patToken,
@@ -468,6 +695,21 @@ describe("MCP text payload fallback for non-structuredContent clients (#3473)", 
     expect(listPayload.items.map((a) => a.id)).toContain(queueArtifactId);
   });
 
+  it("leaves error results unchanged", async () => {
+    const err = await rawToolCall(
+      patToken,
+      "get_artifact",
+      { id: newId() },
+      clientWire(),
+    );
+    expect(err.isError).toBe(true);
+    expect(err.content[0]?.text).toMatch(/^not_found: /);
+    expect(err.content[0]?.text).not.toContain("\n");
+    expect(err.structuredContent).toBeUndefined();
+  });
+});
+
+describe("MCP text payload selection (#3473)", () => {
   it("does NOT bloat replies for Claude Code or Codex (OAuth or PAT) on 2025-06-18+", async () => {
     // 1. Claude Code OAuth (2025-11-25)
     for (const [name, args, secret] of [
@@ -627,18 +869,5 @@ describe("MCP text payload fallback for non-structuredContent clients (#3473)", 
         `protocol ${ver}`,
       ).toHaveLength(2);
     }
-  });
-
-  it("leaves error results unchanged for Antigravity clients", async () => {
-    const err = await rawToolCall(
-      patToken,
-      "get_artifact",
-      { id: newId() },
-      agyWire(),
-    );
-    expect(err.isError).toBe(true);
-    expect(err.content[0]?.text).toMatch(/^not_found: /);
-    expect(err.content[0]?.text).not.toContain("\n");
-    expect(err.structuredContent).toBeUndefined();
   });
 });

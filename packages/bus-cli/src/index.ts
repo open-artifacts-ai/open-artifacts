@@ -9,7 +9,9 @@ export type Harness =
   | "pi"
   | "antigravity"
   | "freehand"
-  | "t3code";
+  | "t3code"
+  | "kimi-work"
+  | "gemini-cli";
 export type Command = (
   | {
       cmd: "install";
@@ -162,6 +164,8 @@ const HARNESSES = [
   "antigravity",
   "freehand",
   "t3code",
+  "kimi-work",
+  "gemini-cli",
 ];
 const GLOBAL_USAGE = `usage: ${BUS_CMD} global <add|rm> <dir>, or global list`;
 const LINK_USAGE = `usage: ${BUS_CMD} link <dir> <dir>, ${BUS_CMD} unlink <dir> <dir>, or link list`;
@@ -276,8 +280,12 @@ export function parse(argv: string[]): Command {
   const cmd = head ?? "install";
   if (!COMMANDS.has(cmd)) throw new Error(`unknown command: ${cmd}`);
   const tokenFile = values["token-file"];
+  // The recovery command `daemon start` runs the same foreground daemon.
   const takes =
-    cmd === "mcp" || cmd === "add" || cmd === "use"
+    cmd === "mcp" ||
+    cmd === "add" ||
+    cmd === "use" ||
+    (cmd === "daemon" && rest[0] === "start")
       ? 1
       : cmd === "global"
         ? rest[0] === "list"
@@ -286,7 +294,7 @@ export function parse(argv: string[]): Command {
         : 0;
   if (cmd === "mcp" && rest.length === 0)
     throw new Error(
-      `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|open-artifacts>`,
+      `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|kimi-work|gemini-cli|open-artifacts>`,
     );
   if (cmd === "add" && rest.length === 0)
     throw new Error(`usage: ${BUS_CMD} add <address> [--name <name>]`);
@@ -533,7 +541,7 @@ function route(cmd: string, values: Values, positionals: string[]) {
         );
       if (!HARNESSES.includes(harness))
         throw new Error(
-          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|open-artifacts|open-artifacts-memory>`,
+          `usage: ${BUS_CMD} mcp <claude|opencode|codex|pi|antigravity|freehand|t3code|kimi-work|gemini-cli|open-artifacts|open-artifacts-memory>`,
         );
       return { cmd, harness: harness as Harness };
     }

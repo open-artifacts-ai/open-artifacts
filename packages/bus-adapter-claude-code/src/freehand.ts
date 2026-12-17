@@ -3,20 +3,15 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
-import {
   ADAPTER_CAPS,
-  BUS_CMD,
   CLIENT_VERSION,
   type DaemonClient,
   fitName,
   Hello,
-  HelloRefused,
+  SESSION_CHECK,
 } from "@oa/bus-ipc";
 import { detectT3CodeThread, t3codeHello } from "./t3code.ts";
-import { callTool, TOOLS, type ToolResult } from "./tools.ts";
+import { registerBusTools } from "./tools.ts";
 
 const AgentRefSchema = Hello.shape.agent_ref;
 
@@ -163,11 +158,6 @@ export function freehandHello(
   });
 }
 
-const errorResult = (text: string): ToolResult => ({
-  isError: true,
-  content: [{ type: "text", text }],
-});
-
 /**
  * Stdio MCP server for FreeHand (`oa-bus mcp freehand`).
  * Resolves the session from `FREEHAND_SESSION` and connects to the bus daemon
@@ -179,11 +169,7 @@ export function freehandServer(deps: FreeHandServerDeps): Server {
     { capabilities: { tools: {} } },
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: TOOLS,
-  }));
-
-  server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
+  registerBusTools(server, async () => {
     const env = (deps.env ?? (() => process.env))();
     const t3 = detectT3CodeThread(env);
     let hello: Hello;
@@ -195,43 +181,18 @@ export function freehandServer(deps: FreeHandServerDeps): Server {
         provider: "freehand",
       });
       if (!t3h) {
-        return errorResult(
-          "Invalid T3CODE_THREAD_ID for T3 Code bus identity.",
-        );
+        return `Invalid T3CODE_THREAD_ID for T3 Code bus identity. ${SESSION_CHECK}`;
       }
       hello = t3h;
     } else {
       const userHome = (deps.userHome ?? homedir)();
       const session = discoverFreeHandSession(env, userHome);
       if (!session) {
-        return errorResult(
-          `No active FreeHand session found via FREEHAND_SESSION. Start FreeHand or run \`${BUS_CMD} doctor\`.`,
-        );
+        return `No active FreeHand session found via FREEHAND_SESSION. Start FreeHand. ${SESSION_CHECK}`;
       }
       hello = freehandHello(session, (deps.pid ?? (() => process.pid))());
     }
-    let client: DaemonClient;
-    try {
-      client = await deps.connect(hello);
-    } catch (e) {
-      if (e instanceof HelloRefused) {
-        return errorResult(`Bus daemon refused FreeHand session: ${e.message}`);
-      }
-      return errorResult(
-        `Could not reach the Open Artifacts bus daemon (${e instanceof Error ? e.message : String(e)}). Run \`${BUS_CMD} doctor\`.`,
-      );
-    }
-
-    try {
-      const args =
-        req.params.arguments && typeof req.params.arguments === "object"
-          ? (req.params.arguments as Record<string, unknown>)
-          : {};
-      return await callTool(req.params.name, args, client, extra.signal);
-    } finally {
-      client.close();
-    }
+    return deps.connect(hello);
   });
-
   return server;
 }

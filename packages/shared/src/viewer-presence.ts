@@ -143,6 +143,8 @@ export const PresenceKeySchema = z.string().regex(PRESENCE_KEY_RE);
  * `ownerActor` is `u:{id}`.
  */
 export type AgentTouch = {
+  /** Request start, before any credential or artifact access read. */
+  authzAt: number;
   key: string;
   product: string | null;
   owner: string;

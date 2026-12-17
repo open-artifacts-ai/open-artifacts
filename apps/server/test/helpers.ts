@@ -17,7 +17,7 @@ import {
   type RequestCaller,
 } from "../src/page-reads/caller.js";
 import { authorizePage } from "../src/page-reads/index.js";
-import { runtimeStub } from "../src/runtime/do.js";
+import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { getUser } from "../src/services/users.js";
 
 /** Inserts the user and mints a session cookie for them. */
@@ -195,14 +195,34 @@ export const errOf = async (r: Response) =>
     }
   ).error;
 
-/**
- * Fires the artifact DO's alarm now (C3: search indexing runs there), so
- * tests index deterministically, without sleeps. True if an alarm was set.
- */
-export const runIndex = (id: string, e: { ARTIFACT_RUNTIME: unknown } = env) =>
-  runDurableObjectAlarm(
-    runtimeStub(e as never, id) as unknown as DurableObjectStub,
-  );
+/** Fire the first index attempt at its debounce deadline. Retry tests
+ * advance the clock themselves to exercise the backoff. */
+export async function runIndex(
+  id: string,
+  e: { ARTIFACT_RUNTIME: unknown } = env,
+) {
+  const stub = runtimeStub(
+    e as never,
+    id,
+  ) as unknown as DurableObjectStub<ArtifactRuntime>;
+  let original: ArtifactRuntime["now"] | undefined;
+  await runInDurableObject(stub, (i) => {
+    const job = i.pendingIndex();
+    if (job?.attempts === 0 && i.now() < job.due) {
+      original = i.now;
+      i.now = () => job.due;
+    }
+  });
+  try {
+    return await runDurableObjectAlarm(stub);
+  } finally {
+    const restore = original;
+    if (restore)
+      await runInDurableObject(stub, (i) => {
+        i.now = restore;
+      });
+  }
+}
 
 /** env with PLAN "paid": the 1 MB data-doc limit and the Paid /mcp body cap. */
 export const PAID_ENV = { ...(env as object), PLAN: "paid" } as typeof env;

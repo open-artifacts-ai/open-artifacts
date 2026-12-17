@@ -136,12 +136,12 @@ export {
   type InboxDecisionActorHint,
   type InboxProjectRef,
   clearInboxLaterKeys,
-  countOpenDecisionsForUser,
   type InboxBulkTarget,
   type InboxSearchUpdateRow,
   markArtifactInboxUpdatesRead,
   readAgentInboxItems,
   readInboxAskRows,
+  readInboxBadge,
   readHeldAskStates,
   readHeldInboxRows,
   readInboxBulkTargetsByArtifact,
@@ -188,6 +188,7 @@ export {
   type PageProof,
   pageOf,
 } from "./proof.js";
+export { touchViewerAgentLater } from "./viewer-presence.js";
 export {
   captureMovedPages,
   closeRuntimeTargets,

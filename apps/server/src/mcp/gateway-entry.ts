@@ -37,6 +37,7 @@ import { guardMcpEntry, linkOrUnlinked } from "./entry.js";
 import type { MemoryCredential } from "./memory-auth.js";
 import { gatewayCutoffKey } from "./oauth-api.js";
 import { capMcpBody, createServer, mcpHandler } from "./server.js";
+import { mcpSession, sessionResponse } from "./session.js";
 
 /** The one props version this install understands (D8). */
 export const GATEWAY_PROPS_VERSION = 1;
@@ -98,6 +99,7 @@ async function serveGatewayMcpUnguarded(
   env: Env,
   ctx: ExecutionContext,
 ): Promise<Response> {
+  const authzAt = Date.now();
   // 1. One credential only: props alone. A LOGIN prop never comes with them.
   if (req.headers.has("authorization"))
     return Response.json(
@@ -187,6 +189,15 @@ async function serveGatewayMcpUnguarded(
     kind: "gateway_grant",
     grantId: p.grantId,
   };
+  const session = await mcpSession(
+    link,
+    env,
+    flags,
+    user,
+    agent,
+    authzAt,
+    `gateway:${p.grantId}`,
+  );
   const analyticsState: McpTrackingState = { handled: false };
   const analyticsReq = mcpTrackingOn(env, flags) ? link.req.clone() : undefined;
   const res = await withCred({ kind: "gateway_grant", id: p.grantId }, () =>
@@ -194,6 +205,7 @@ async function serveGatewayMcpUnguarded(
       env,
       () =>
         createServer({
+          viewerAgent: session.viewer,
           env,
           user,
           sessionEpoch,
@@ -224,5 +236,5 @@ async function serveGatewayMcpUnguarded(
       state: analyticsState,
     });
   }
-  return res;
+  return sessionResponse(res, session);
 }

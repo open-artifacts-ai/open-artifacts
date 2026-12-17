@@ -67,15 +67,41 @@ export function fullPageHref(next: TrayTarget) {
   return viewerPath(next.id, next.v) + setFocus(new URLSearchParams(), next);
 }
 
-export function trayQueue(rows: readonly InboxSearchItem[]) {
-  return rows.flatMap((item) => {
+type TrayEntry = TrayTarget & {
+  row: string;
+  title?: string;
+  retained?: boolean;
+};
+
+export function trayQueue(
+  rows: readonly InboxSearchItem[],
+  previous: readonly TrayEntry[] = [],
+  current?: string,
+) {
+  const live = new Map<string, TrayEntry>();
+  for (const item of rows) {
     const to = rowTarget(item);
-    return to ? [{ ...to, row: item.id, title: item.artifact?.title }] : [];
-  });
+    if (to)
+      live.set(item.id, { ...to, row: item.id, title: item.artifact?.title });
+  }
+
+  // Keep the review order across re-sorts. An answer can remove the open
+  // row, but it must remain reachable for Undo / Unsend. Skip other removals.
+  const queue: TrayEntry[] = [];
+  for (const entry of previous) {
+    const updated = live.get(entry.row);
+    if (updated) {
+      queue.push(updated);
+      live.delete(entry.row);
+    } else if (entry.row === current || entry.retained) {
+      queue.push({ ...entry, retained: true });
+    }
+  }
+  return [...queue, ...live.values()];
 }
 
 export function trayIndex(
-  queue: ReturnType<typeof trayQueue>,
+  queue: readonly TrayEntry[],
   opening: TrayTarget,
   row?: string,
 ) {

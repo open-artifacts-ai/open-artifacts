@@ -7,8 +7,10 @@ import {
 } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import {
+  AGENTS_PER_OWNER,
   type AgentRow,
   buildRoster,
+  byArrival,
   cleanName,
   colorOf,
   fnv1a,
@@ -215,6 +217,9 @@ describe("buildRoster", () => {
     const r = buildRoster(seats, [], NOW);
     expect(r.viewers).toHaveLength(PRESENCE_LIST_MAX);
     expect(r.total).toBe(130);
+    // The caller joined first. Its key is in hello.you but outside the frame.
+    expect(r.viewers.some((v) => v.key === key(1))).toBe(false);
+    expect(r.total - 1).toBe(seats.length - 1);
   });
 
   it('JSON of the roster never contains ownerActor or "u:"', () => {
@@ -297,13 +302,54 @@ describe("buildRoster", () => {
     expect(r.viewers[0]?.name).toBe("Early");
   });
 
-  it("equal keys at equal times do not break the sort", () => {
-    const r = buildRoster(
-      [seat(1, { since: 5 }), seat(1, { since: 5 })],
+  it("reserves animal slots even when a new key sorts before the incumbent", () => {
+    const [a, b, c] = clashing(3) as [string, string, string];
+    const survivor = { ...anon(c, 5), animalSlot: 1 };
+    const f = buildRoster([survivor, anon(a, 5), anon(b, 5)], [], NOW);
+    expect(f.viewers.map((v) => v.key)).toEqual([a, b, c]);
+    expect(f.viewers.map((v) => v.animal)).toEqual([
+      ANIMALS[0]?.id,
+      ANIMALS[2]?.id,
+      ANIMALS[1]?.id,
+    ]);
+    const after = buildRoster([survivor], [], NOW);
+    expect(after.viewers).toEqual([f.viewers[2]]);
+    expect(after.viewers[0]?.animal).toBe(ANIMALS[1]?.id);
+    const overflow = buildRoster(
+      [{ ...survivor, animalSlot: ANIMALS.length + 1 }],
       [],
       NOW,
     );
-    expect(r.total).toBe(1);
+    expect(overflow.viewers[0]?.name).toBe(`Anonymous ${ANIMALS[1]?.name} 2`);
+  });
+
+  it("keeps all human seats ahead of agent overflow and counts every admitted face", () => {
+    const seats = Array.from({ length: 99 }, (_, i) => seat(i + 1));
+    const burst = Array.from({ length: 110 }, (_, i) =>
+      agent(i + 200, { ownerActor: "u:one" }),
+    );
+    const r = buildRoster(seats, [...burst, agent(400)], NOW);
+    expect(r.total).toBe(99 + AGENTS_PER_OWNER + 1);
+    expect(r.viewers).toHaveLength(100);
+    expect(r.viewers[0]?.key).toBe(key(400));
+    expect(r.viewers.filter((v) => v.kind === "person")).toHaveLength(99);
+    expect(r.viewers.at(-1)?.key).toBe(key(1));
+  });
+
+  it("uses key order for tied arrivals across kinds and keeps the first equivalent seat", () => {
+    // A sort can appear stable even when the comparator returns +1 for equals.
+    expect(byArrival(seat(1), seat(1, { name: "Second" }))).toBe(0);
+    const r = buildRoster(
+      [
+        seat(3, { since: 5 }),
+        seat(1, { since: 5, name: "First" }),
+        seat(1, { since: 5, name: "Second" }),
+      ],
+      [agent(2, { since: 5 })],
+      NOW,
+    );
+    expect(r.viewers.map((v) => v.key)).toEqual([key(1), key(2), key(3)]);
+    expect(r.viewers[0]?.name).toBe("First");
   });
 
   it('an email-shaped product shows as "Agent"', () => {
