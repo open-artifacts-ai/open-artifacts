@@ -832,12 +832,6 @@ summary:focus-visible {
   color: var(--oa-text-2);
 }
 
-.oa-field-hint-tag {
-  font-weight: 500;
-  font-size: 11px;
-  color: var(--oa-text-muted);
-}
-
 .oa-resolve-row {
   min-height: 28px;
   padding: 5px 10px;
@@ -903,20 +897,6 @@ summary:focus-visible {
 .oa-solo-footer a {
   font-weight: 600;
   color: var(--oa-accent-fg);
-}
-
-.oa-host-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: 999px;
-  background: var(--oa-surface-2);
-  border: 1px solid var(--oa-divider);
-  font: 600 12px / 1.2 var(--oa-font-mono);
-  color: var(--oa-text);
-  max-width: 100%;
-  overflow-wrap: anywhere;
 }
 
 .oa-app-tile {
@@ -1237,13 +1217,6 @@ summary:focus-visible {
 .oa-popover.tray-pop {
   position: relative;
   width: 298px;
-}
-
-.oa-popover.row-menu-pop {
-  top: calc(100% + 4px);
-  right: 0;
-  width: 196px;
-  z-index: 35;
 }
 
 .oa-pop-item:disabled {
