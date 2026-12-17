@@ -23,6 +23,7 @@ import {
   ADAPTER_CAPS,
   AGY_NO_SESSION,
   AGY_WATCHER_RUNNING,
+  BUS_RECOVERY,
   type ConfigFile,
   correctedDeliveredText,
   type DaemonFrame,
@@ -40,6 +41,7 @@ import {
   serveDaemon,
   stripTerminalControls,
   unconfirmedText,
+  unmappedFolderText,
 } from "@oa/bus-ipc";
 import {
   AGY_STARTING_LABEL,
@@ -196,9 +198,11 @@ import {
   changedSuggestionNote,
   folderHomeLookup,
   folderKey,
+  unmappedFolder,
   unmappedFolderNote,
 } from "./folders.ts";
 import {
+  DEFAULT_WATCH_POLL_MS,
   WatchFallbackTracker,
   type WatchFn,
   type WatchHandle,
@@ -272,7 +276,13 @@ import {
   type SavedSession,
   writeRestoreSessions,
 } from "./restore-sessions.ts";
-import { type AgentCap, capOf, Pending, routeLocal } from "./routes.ts";
+import {
+  type AgentCap,
+  capOf,
+  Pending,
+  type RouteCtx,
+  routeLocal,
+} from "./routes.ts";
 import {
   DELIVERED_WAIT_MS,
   type Notice,
@@ -390,6 +400,27 @@ const SWITCH_ACK_MS = 5000;
 /** How often queued update reports are sent. */
 const REPORT_FLUSH_MS = 5000;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const instanceUnavailable = {
+  type: "error",
+  code: "hub_unavailable",
+  message: BUS_RECOVERY.instance,
+} as const;
+const machineRevoked = {
+  type: "error",
+  code: "machine_revoked",
+  message: BUS_RECOVERY.revoked,
+} as const;
+const instanceRevoked = {
+  type: "error",
+  code: "instance_revoked",
+  message: BUS_RECOVERY.secondaryRevoked,
+} as const;
+
+function linkError(lane: Lane) {
+  if (!lane.revoked) return instanceUnavailable;
+  return lane.main ? machineRevoked : instanceRevoked;
+}
+
 /** #1956: a ref binding whose link has been closed this long lapses, even if its pid lives. */
 export const BINDING_IDLE_MS = 24 * 60 * 60_000;
 /** #1956: how often the bindings map is swept; the sync tick runs more often than needed. */
@@ -428,13 +459,16 @@ const LATE_WINDOW_MS = 60 * 60_000;
 /**
  * Pi and omp (a Pi fork) run the same extension; Hermes, OpenClaw, CyberStrike
  * and OpenCode v1 run in-process plugins that speak the same socket protocol.
- * Each lives as long as its connection and receives on it.
+ * Kimi Work and Gemini CLI use it from their stdio MCP servers. Each
+ * lives as long as its connection and receives on it.
  */
 const piLike = (hello: Hello) =>
   hello.kind === "pi" ||
   hello.kind === "omp" ||
   hello.kind === "hermes" ||
   hello.kind === "openclaw" ||
+  hello.kind === "kimi-work" ||
+  hello.kind === "gemini-cli" ||
   hello.kind === "cyberstrike" ||
   isSocketOpenCodeHello(hello);
 
@@ -467,7 +501,7 @@ export type DaemonDeps = {
   log?: (msg: string) => void;
   /** #3880: injectable fs.watch implementation (tests). */
   fsWatch?: WatchFn;
-  /** #3880: poll interval (ms) when fs.watch falls back to polling. */
+  /** Poll interval (ms) for fs.watch fallback and the first Codex lock directory. */
   watchPollMs?: number;
   /**
    * The always-on event log (#2029): joins, refusals, liveness, hub link.
@@ -910,6 +944,31 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       );
     }
     return undefined;
+  };
+  // A registered session keeps its instance across edits to the folder map.
+  // Consult the map only to diagnose a session that never got a link.
+  const instanceError: NonNullable<RouteCtx["instanceError"]> = (agent) => {
+    const lane = lanes.get(agent.instance);
+    if (lane) return lane.revoked ? linkError(lane) : undefined;
+    const mapping = lookup(agent.cwd);
+    if ("unmapped" in mapping) {
+      const unmapped = unmappedFolder(agent.cwd, instHome);
+      return {
+        ...instanceUnavailable,
+        unmapped,
+        message: unmappedFolderText(unmapped),
+      };
+    }
+    // A secondary revoked before daemon startup never got a lane.
+    if (instHome && mapping.instance !== MAIN_INSTANCE) {
+      try {
+        credentialsFor(mapping.instance, instHome);
+      } catch (e) {
+        if (e instanceof StartError && e.code === "REVOKED")
+          return instanceRevoked;
+      }
+    }
+    return instanceUnavailable;
   };
   let busyChanged = () => {};
   // A timed-out request still queued is dropped: an adapter's retry must not send twice.
@@ -1940,6 +1999,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     omp: (agent, text, msgId) => pi.notify(agent, text, msgId),
     hermes: (agent, text, msgId) => pi.notify(agent, text, msgId),
     openclaw: (agent, text, msgId) => pi.notify(agent, text, msgId),
+    "kimi-work": (agent, text, msgId) => pi.notify(agent, text, msgId),
+    "gemini-cli": (agent, text, msgId) => pi.notify(agent, text, msgId),
     codex: (agent, text, msgId) => codex.notify(agent, text, msgId),
     ...deps.notifiers,
   };
@@ -3720,6 +3781,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       omp: (agent, mail) => pi.deliver(agent, mail),
       hermes: (agent, mail) => pi.deliver(agent, mail),
       openclaw: (agent, mail) => pi.deliver(agent, mail),
+      "kimi-work": (agent, mail) => pi.deliver(agent, mail),
+      "gemini-cli": (agent, mail) => pi.deliver(agent, mail),
       codex: (agent, mail) => codex.deliver(agent, mail),
       // agy S2b: a starting session has no conversation to put mail in: held,
       // the receipt pending. The hub hands its mail to the conversation that
@@ -4144,6 +4207,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           deps.onRevoked?.(true);
           return;
         }
+        lane.revoked = true;
         log(`this machine was revoked; run \`${BUS_CMD} install\``);
         process.exitCode = 1;
         try {
@@ -4222,9 +4286,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     );
     // A send not yet answered waits for the next link; anything else fails now.
     resends.dropped(lane);
+    const failure = linkError(lane);
     pending.failAll(
-      "hub_unavailable",
-      "the hub connection dropped",
+      failure.code,
+      failure.message,
       (id) => resends.held(id) || (lanes.multi && idLane.get(id) !== lane),
     );
   };
@@ -4327,26 +4392,30 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       // Invalid, revoked or disappearing records are never dialed.
     }
   };
-  /** The namespace roster as `ref` sees it, or undefined if the hub does not answer in time. */
-  const hubRoster = (ref: string) =>
-    new Promise<Extract<DaemonFrame, { type: "roster" }>["agents"] | undefined>(
-      (resolve) => {
-        const id = pending.open("status", (f) =>
-          resolve(f.type === "roster" ? f.agents : undefined),
-        );
-        const timer = setTimeout(() => {
-          pending.cancel(id);
-          cancelOn(id);
-          resolve(undefined);
-        }, deps.statusRosterMs ?? 1500);
-        timer.unref();
-        if (!hubSend({ v: 1, id, type: "list", from_ref: ref })) {
-          clearTimeout(timer);
-          pending.cancel(id);
-          resolve(undefined);
-        }
-      },
-    );
+  /** self distinguishes a refusal or a dropped link from a slow roster.
+   * Other status consumers only need the list when one is available. */
+  const rosterReply = (ref: string) =>
+    new Promise<DaemonFrame | undefined>((resolve) => {
+      const id = pending.open("status", (frame) => {
+        clearTimeout(timer);
+        resolve(frame);
+      });
+      const timer = setTimeout(() => {
+        pending.cancel(id);
+        cancelOn(id);
+        resolve(undefined);
+      }, deps.statusRosterMs ?? 1500);
+      timer.unref();
+      if (!hubSend({ v: 1, id, type: "list", from_ref: ref })) {
+        clearTimeout(timer);
+        pending.cancel(id);
+        resolve(undefined);
+      }
+    });
+  const hubRoster = async (ref: string) => {
+    const reply = await rosterReply(ref);
+    return reply?.type === "roster" ? reply.agents : undefined;
+  };
   /** #2079: pending mail for this machine's own away refs, one frame; undefined if the hub did not answer. */
   const hubWaitingCounts = (refs: string[]) =>
     new Promise<Record<string, number> | undefined>((resolve) => {
@@ -5583,7 +5652,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           limited.has(ref) ? (caps.get(ref) ?? "machine") : undefined,
         version,
         configFiles,
-        unmapped: (cwd) => "unmapped" in lookup(cwd),
+        instanceError,
         proposeReach: (ref, namespaces) => {
           // The agent's own instance: a key goes only to its own address.
           const lane = laneOfRef(ref);
@@ -5730,13 +5799,24 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ownRow: (ref) => {
           const me = agents.byRef(ref);
           const lane = laneOfRef(ref);
-          if (!me || !lane?.hub.open || lane.version === undefined)
-            return undefined;
-          return hubRoster(ref).then((rows) =>
-            rows?.find(
+          if (!me || !lane) return undefined;
+          if (!lane.hub.open) return Promise.resolve(linkError(lane));
+          if (lane.version === undefined) return undefined;
+          return rosterReply(ref).then((reply) => {
+            if (reply?.type === "error") {
+              if (reply.code === "not_registered")
+                return {
+                  type: "error",
+                  code: reply.code,
+                  message: BUS_RECOVERY.unregistered,
+                } as const;
+              if (!lane.hub.open || lane.revoked) return linkError(lane);
+            }
+            if (reply?.type !== "roster") return undefined;
+            return reply.agents.find(
               (a) => a.name === me.busName && a.namespace === me.namespace,
-            ),
-          );
+            );
+          });
         },
         setStatus: (f, ref, reply) => {
           // Open but no hello_ok yet: the link is not ready.
@@ -6472,6 +6552,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   let codexDiscoverStarted = false;
   let codexLockWatcher: WatchHandle | undefined;
   let codexHomeWatcher: WatchHandle | undefined;
+  let codexHomePoll: ReturnType<typeof setInterval> | undefined;
   let codexDiscoverTimer: ReturnType<typeof setTimeout> | undefined;
   let codexStopped = false;
   const CODEX_CONTROL_RETRIES = 3;
@@ -6988,6 +7069,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
 
   const closeCodexHomeWatch = (): void => {
     if (!codexHomeWatcher) return;
+    clearInterval(codexHomePoll);
+    codexHomePoll = undefined;
     try {
       codexHomeWatcher.close();
     } catch {}
@@ -7051,22 +7134,29 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     try {
       const onParent = () => {
         if (codexStopped || !existsSync(locksDir)) return;
-        closeCodexHomeWatch();
+        // Keep the parent watch until the child watch is actually installed.
         ensureCodexLockWatch();
         scheduleCodexDiscover(undefined, 0);
       };
       const hw = watchWithFallback(cxHome, onParent, {
         ...daemonWatchOpts,
         onError: () => {
-          try {
-            hw.close();
-          } catch {}
-          if (codexHomeWatcher === hw) codexHomeWatcher = undefined;
+          if (codexHomeWatcher === hw) closeCodexHomeWatch();
         },
       });
       hw.unref();
       codexHomeWatcher = hw;
-      if (existsSync(locksDir)) onParent();
+      // macOS can coalesce the only mkdir notification while fs.watch is
+      // starting (#4969). Check just the missing path until we can switch
+      // watches, then scan for locks written before the switch.
+      if (!hw.isPolling()) {
+        codexHomePoll = setInterval(
+          onParent,
+          deps.watchPollMs ?? DEFAULT_WATCH_POLL_MS,
+        );
+        codexHomePoll.unref();
+      }
+      onParent();
     } catch {}
   };
 

@@ -62,6 +62,7 @@ export {
   type ConnectDeps,
   type ConnectOutcome,
   connectOutcome,
+  daemonFailure,
   noSessionMessage,
 } from "./connect.ts";
 export {
@@ -158,4 +159,4 @@ export {
   t3codeHello,
   t3codeServer,
 } from "./t3code.ts";
-export { callTool, TOOLS, type ToolResult } from "./tools.ts";
+export { callTool, callWithDaemon, TOOLS, type ToolResult } from "./tools.ts";

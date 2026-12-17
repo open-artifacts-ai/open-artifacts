@@ -641,21 +641,14 @@ function toProfile(
   };
 }
 
-/** Me's name fields. */
+const PROFILE_BY_ID = `select email, name, display_name as displayName, handle,
+  comment_email as commentEmail from users where id = ?1`;
+
+/** Me's name fields. Reuse the statement, always read the current row. */
 export async function getProfile(env: Env, id: string): Promise<Profile> {
-  const row = (
-    await getDb(env)
-      .select({
-        email: users.email,
-        name: users.name,
-        displayName: users.displayName,
-        handle: users.handle,
-        commentEmail: users.commentEmail,
-      })
-      .from(users)
-      .where(eq(users.id, id))
-      .limit(1)
-  )[0];
+  const row = await stmt(env.DB, PROFILE_BY_ID)
+    .bind(id)
+    .first<NameFields & Pick<UserRow, "handle" | "commentEmail">>();
   if (!row) throw new Error("user not found");
   return toProfile(row);
 }

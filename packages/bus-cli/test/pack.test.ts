@@ -236,20 +236,34 @@ describe("the published oa-bus package", () => {
     expect(out).toMatch(/Pi uses the bus extension/);
   });
 
+  const sessionCheck =
+    "Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.";
   it.each([
-    // Neither has a session here, and each says so in its own words. No
-    // Claude Code is above this one (#1448 item 6): no install advice.
+    // Outside their own harness, no install could help these two (#1448).
     [
       "claude",
-      /^This MCP server is for Claude Code; use this harness's own bus tools\.$/,
+      "This MCP server is for Claude Code; use this harness's own bus tools.",
     ],
-    ["opencode", /did not send a session id/],
-    // No `_meta` here: no thread, so no hello.
-    ["codex", /did not send the thread's identity/],
-  ])(
+    [
+      "antigravity",
+      "This MCP server is for Antigravity (agy); use this harness's own bus tools.",
+    ],
+    // No session environment or call metadata. The packed servers must
+    // explain how to recover without making a hello or leaking a path.
+    ["opencode", `OpenCode did not send a session ID. ${sessionCheck}`],
+    ["codex", `Codex did not send a valid thread identity. ${sessionCheck}`],
+    [
+      "freehand",
+      `No active FreeHand session found via FREEHAND_SESSION. Start FreeHand. ${sessionCheck}`,
+    ],
+    [
+      "t3code",
+      `No active T3 Code thread found via T3CODE_THREAD_ID. Start a thread in T3 Code. ${sessionCheck}`,
+    ],
+  ] as const)(
     "mcp %s answers MCP over stdio as its own server",
     async (harness, says) => {
-      const child = spawn(process.execPath, [entry, "mcp", harness as string], {
+      const child = spawn(process.execPath, [entry, "mcp", harness], {
         env,
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -298,11 +312,14 @@ describe("the published oa-bus package", () => {
       };
       // Always listed: the Claude ancestor is checked at call time, not at startup.
       expect(listed.result.tools.length).toBeGreaterThan(0);
-      const res = (await call(2, "tools/call", {
+      const res = await call(2, "tools/call", {
         name: "list_agents",
         arguments: {},
-      })) as { result: { content: { text: string }[] } };
-      expect(res.result.content[0]?.text).toMatch(says);
+      });
+      expect(res.result).toEqual({
+        isError: true,
+        content: [{ type: "text", text: says }],
+      });
       child.kill();
     },
     30_000,

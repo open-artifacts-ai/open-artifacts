@@ -1,10 +1,9 @@
-import { BUS_CMD, HelloRefused } from "@oa/bus-ipc";
+import { BUS_RECOVERY, HelloRefused } from "@oa/bus-ipc";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   BUSY_MESSAGE,
   type ConnectDeps,
   connectOutcome,
-  NOT_CONNECTED_MESSAGE,
   noSessionMessage,
   RESTARTING_MESSAGE,
   resetConnectedBefore,
@@ -89,20 +88,22 @@ describe("connect failure kinds", () => {
     for (const c of ["ETIMEDOUT", "ECONNRESET"])
       expect((await connectOutcome(failing(coded(c)))).kind).toBe("busy");
   });
-  it("a hello refusal carries the daemon's reason", async () => {
+  it("a hello refusal hides untrusted diagnostics and explains session recovery", async () => {
     const out = await connectOutcome(
       failing(new HelloRefused({ type: "error", message: "nope" } as never)),
     );
-    expect(out).toEqual({ kind: "refused", reason: "nope" });
-    expect(noSessionMessage(out as never, true)).toContain("nope");
+    expect(out.kind).toBe("refused");
+    expect(noSessionMessage(out as never, true)).toBe(
+      "The bus daemon did not recognize this session. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
+    );
   });
 });
 
 describe("noSessionMessage", () => {
-  it("names the real cause for busy, the install hint otherwise", () => {
+  it("distinguishes a busy daemon, a stopped daemon and a possible restart", () => {
     expect(noSessionMessage({ kind: "busy" }, true)).toBe(BUSY_MESSAGE);
     expect(noSessionMessage({ kind: "no-socket", seen: false }, true)).toBe(
-      NOT_CONNECTED_MESSAGE,
+      BUS_RECOVERY.stopped,
     );
     expect(noSessionMessage({ kind: "no-socket", seen: true }, true)).toBe(
       RESTARTING_MESSAGE,
@@ -163,7 +164,7 @@ describe("daemon restart (#2364)", () => {
     expect(out).toEqual({ kind: "no-socket", seen: true });
     expect(noSessionMessage(out as never, true)).toBe(RESTARTING_MESSAGE);
   });
-  it("no daemon at all keeps the install hint, after a bounded wait", async () => {
+  it("no daemon at all gives the start command after a bounded wait", async () => {
     const sleeps: number[] = [];
     const out = await connectOutcome(
       deps({
@@ -175,7 +176,7 @@ describe("daemon restart (#2364)", () => {
     );
     expect(out).toEqual({ kind: "no-socket", seen: false });
     expect(sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(2000);
-    expect(noSessionMessage(out as never, true)).toBe(NOT_CONNECTED_MESSAGE);
+    expect(noSessionMessage(out as never, true)).toBe(BUS_RECOVERY.stopped);
   });
   it("no session does not wait", async () => {
     let slept = 0;
@@ -220,7 +221,7 @@ describe("no-session reasons (#2364)", () => {
   });
   it("never connected: none says to tell the user, exact string", () => {
     expect(noSessionMessage({ kind: "no-session", reason: "none" }, true)).toBe(
-      `oa-bus: this session isn't connected to the bus. Tell your user. Installing restarts the bus for every session on this machine, so ask them before running \`${BUS_CMD} install\`.`,
+      "The bus couldn't identify this Claude session. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
     );
   });
   it("prior success + one miss then a hit is ok", async () => {
@@ -253,7 +254,7 @@ describe("no-session reasons (#2364)", () => {
     expect(slept).toBeGreaterThanOrEqual(2000);
     expect(slept).toBeLessThanOrEqual(2200);
     expect(noSessionMessage(out as never, true)).toBe(
-      "oa-bus: couldn't reach the bus just now. Wait a few seconds and try again. Don't run the installer.",
+      "The bus lost track of this session. Retry in a few seconds, then run `oa-bus status` if it is still missing.",
     );
     expect(UNREACHABLE_MESSAGE).not.toContain("npx");
   });

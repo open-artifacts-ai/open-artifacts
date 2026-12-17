@@ -151,6 +151,13 @@ describe("cli", () => {
         /--(home|instance) needs a value/,
       );
   });
+  it("accepts the recovery command daemon start as the foreground daemon", () => {
+    expect(parse(["daemon", "start"])).toEqual(parse(["daemon"]));
+    expect(() => parse(["daemon", "stop"])).toThrow(/unexpected argument/);
+    expect(() => parse(["daemon", "start", "extra"])).toThrow(
+      /unexpected argument/,
+    );
+  });
   it("rejects bad input", () => {
     expect(() => parse(["status", "extra"])).toThrow(
       /unexpected argument: extra/,

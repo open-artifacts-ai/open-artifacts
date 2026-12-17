@@ -12,7 +12,7 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
@@ -423,6 +423,36 @@ describe("Me.notices.guestShares (parity 2)", () => {
 });
 
 describe("Me.notices.guestSummary (parity 2)", () => {
+  it("skips the owner's share list only when the summary rules it out (#4975)", async () => {
+    const guest = await user("summary", "guest");
+    await artifact(guest.userId, "Guest page");
+    const page = await artifact(owner.userId, "Owner page");
+    const prepare = vi.spyOn(env.DB, "prepare");
+    const preparedShareList = () =>
+      prepare.mock.calls.some(([q]) => q.includes("guest_share.artifact_id"));
+    try {
+      const empty = await notices(owner.cookie);
+      expect(empty?.guestSummary).toMatchObject({
+        shares: 0,
+        guestOwners: [{ userId: guest.userId }],
+      });
+      expect(empty?.guestShares).toBeUndefined();
+      expect(preparedShareList()).toBe(false);
+
+      await share(page, guest.email);
+      const both = await notices(owner.cookie);
+      expect(preparedShareList()).toBe(true);
+      expect(both?.guestSummary?.shares).toBe(1);
+      expect(both?.guestShares?.items).toMatchObject([{ artifactId: page }]);
+      expect((await dismiss(owner.cookie, "guest_summary")).status).toBe(204);
+      expect(await notices(owner.cookie)).toEqual({
+        guestShares: both?.guestShares,
+      });
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
   it("counts guest shares and owners with no titles or share emails, and lists guests who own artifacts", async () => {
     const a = await user("a");
     const b = await user("b");

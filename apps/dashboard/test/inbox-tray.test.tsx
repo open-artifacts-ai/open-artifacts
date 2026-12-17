@@ -5,12 +5,13 @@ import {
 } from "@oa/shared";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { useTrayAnswers } from "../src/inbox/InboxTray";
+import { useTrayAnswers, useTrayQueue } from "../src/inbox/InboxTray";
 import {
   fullPageHref,
   inboxHref,
   resolveItemHref,
   rowTarget,
+  type TrayTarget,
   trayIndex,
   trayQueue,
   trayTarget,
@@ -174,5 +175,105 @@ describe("#4788 Inbox review links", () => {
     rerender({ ...page, items: [updated], total: 1 });
     act(() => latest("sent"));
     expect(result.current.data?.items).toEqual([updated]);
+  });
+});
+
+describe("#4993 live Inbox review queue", () => {
+  const one = ask("one", "/a/board?thread=first&comment=one");
+  const two = ask("two", "/a/board?thread=second&comment=two");
+  const three = ask("three", "/a/memo");
+  const first = { id: "board", thread: "first", comment: "one" };
+
+  function open(
+    rows: InboxSearchItem[],
+    row: string,
+    target: TrayTarget = first,
+  ) {
+    return renderHook((p) => useTrayQueue(p.target, p.row, p.rows, p.ready), {
+      initialProps: { rows, row, target, ready: true },
+    });
+  }
+
+  it("recovers from a ready but empty search and ignores placeholder rows", () => {
+    const { result, rerender } = open([], two.id);
+    expect(result.current.count).toBe("1 of 1");
+    expect(result.current.next).toBeUndefined();
+    const view = { row: two.id, target: first };
+    rerender({ ...view, rows: [three], ready: false });
+    expect(result.current.next).toBeUndefined();
+    rerender({ ...view, rows: [one, two, three], ready: true });
+    expect(result.current).toMatchObject({
+      count: "2 of 3",
+      previous: { row: one.id },
+      item: { row: two.id },
+      next: { row: three.id },
+    });
+  });
+
+  it("keeps the answered item, appends arrivals once and preserves the next open row", () => {
+    const { result, rerender } = open([one, two], one.id);
+    const view = { target: first, row: one.id, ready: true };
+    rerender({ ...view, rows: [two] });
+    expect(result.current.count).toBe("1 of 2");
+    expect(result.current.item?.row).toBe(one.id);
+    const rows = [three, two, three];
+    rerender({ ...view, rows });
+    expect(result.current.count).toBe("1 of 3");
+    expect(result.current.next?.row).toBe(two.id);
+    rerender({ ...view, rows, row: two.id });
+    expect(result.current).toMatchObject({
+      count: "2 of 3",
+      previous: { row: one.id },
+      next: { row: three.id },
+    });
+    rerender({ ...view, rows: [three, one, two], row: two.id });
+    expect(result.current.count).toBe("2 of 3");
+    expect(result.current.previous?.row).toBe(one.id);
+  });
+
+  it("skips vanished neighbors and gets past the old end after a refill", () => {
+    const { result, rerender } = open([one, two, three], two.id);
+    const view = { target: first, row: two.id, ready: true };
+    rerender({ ...view, rows: [one] });
+    expect(result.current.count).toBe("2 of 2");
+    expect(result.current.previous?.row).toBe(one.id);
+    expect(result.current.next).toBeUndefined();
+    const refill = ask("new", "/a/new/v/2?thread=t&comment=c");
+    rerender({ ...view, rows: [refill, one] });
+    expect(result.current.count).toBe("2 of 3");
+    expect(result.current.next).toMatchObject({
+      row: refill.id,
+      id: "new",
+      v: 2,
+      thread: "t",
+      comment: "c",
+    });
+  });
+
+  it.each(["", "ask:missing"])(
+    "steps from a missing row (%s) into the first live result",
+    (row) => {
+      const { result } = open([ask("skip", "/settings"), two, three], row);
+      expect(result.current.count).toBe("1 of 3");
+      expect(result.current.previous).toBeUndefined();
+      expect(result.current.next?.row).toBe(two.id);
+    },
+  );
+
+  it("keeps a matched thread-only link pinned as replies arrive or the user follows a timestamp", () => {
+    const link = { id: "board", thread: "first" };
+    const { result, rerender } = open([one, two], "", link);
+    const reply = ask("reply", "/a/board?thread=first&comment=reply");
+    rerender({
+      rows: [reply, two],
+      target: { ...link, comment: "reply" },
+      ready: true,
+      row: "",
+    });
+    expect(result.current).toMatchObject({
+      count: "1 of 3",
+      item: { row: one.id },
+      next: { row: two.id },
+    });
   });
 });

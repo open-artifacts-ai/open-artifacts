@@ -268,7 +268,9 @@ describe("two instances, one bus (#2793)", () => {
     expect(me).toMatchObject({
       type: "error",
       code: "hub_unavailable",
-      message: expect.stringContaining("not connected to a bus instance"),
+      message: expect.stringContaining(
+        "not mapped to an Open Artifacts instance",
+      ),
     });
   });
 });
