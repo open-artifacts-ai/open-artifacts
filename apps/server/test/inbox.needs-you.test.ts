@@ -10,7 +10,7 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
@@ -788,12 +788,28 @@ describe("Later (#2762)", () => {
     },
   );
 
+  it("skips held-item, unread and workspace snooze queries for empty badges (#4975)", async () => {
+    const u = await mk("empty-badge");
+    const prepare = vi.spyOn(E.DB, "prepare");
+    try {
+      expect(await meBadge(u)).toBe(0);
+      const queries = prepare.mock.calls.map(([q]) => q).join("\n");
+      expect(queries).toContain("artifact_asks");
+      expect(queries).not.toContain("held_request_items");
+      expect(queries).not.toContain('select count(*) from "inbox_items"');
+      expect(queries).not.toContain("select item_id, until from inbox_later");
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
   // #3024 step 5: the audit saw a held request twice in For you. One held
   // request is one entry and one count, however many items it holds.
   it("one held request is one entry and one count, not two (#3024 step 5)", async () => {
     const u = await mk("held-dupe");
     const id = await mkArtifact([u]);
     const sender = await mk("held-sender");
+    expect(await meBadge(u)).toBe(0);
     const rid = `hr-${newId().slice(0, 8)}`;
     const now = Date.now();
     await E.DB.prepare(
@@ -836,15 +852,12 @@ describe("Later (#2762)", () => {
       artifact: { id },
     });
     // The count is the list: one, and it matches the bell.
-    const meBadge = async () =>
-      (
-        (await (await api(app, R.me, u.cookie)).json()) as {
-          inbox: { needsYou: number };
-        }
-      ).inbox.needsYou;
     expect(inb.counts.needsYou).toBe(inb.needsYou.length);
     expect(inb.counts.needsYou).toBe(1);
-    expect(await meBadge()).toBe(1);
+    expect(await meBadge(u)).toBe(1);
+    // A receiver index hit never substitutes for checking comment access.
+    await deleteShare(E, owner.member, id, u.email);
+    expect(await meBadge(u)).toBe(0);
   });
 
   it("can replace an active wake time without duplicating the item", async () => {
