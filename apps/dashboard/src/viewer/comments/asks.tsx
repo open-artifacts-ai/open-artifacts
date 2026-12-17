@@ -285,9 +285,11 @@ export function nextAskFor(
 
 type DState = MentionDelivery;
 type RequestFact = NonNullable<CommentT["requestFacts"]>[number];
-/** What a mark shows: a queued notice is "busy" when the live session is mid-turn, or "sending" until the comment is HELD_AFTER_MS old. */
-type Shown = DState | "sending" | "busy";
-const isWait = (d: Shown) => d === "queued" || d === "gone" || d === "busy";
+/** "queued" is the existing offline receipt. A live idle session is "pending". */
+type Shown = DState | "sending" | "busy" | "pending";
+const isWait = (d: Shown) =>
+  d === "queued" || d === "gone" || d === "busy" || d === "pending";
+const pendingText = (name: string) => `Delivery to ${name} pending.`;
 
 const factMap = (facts?: readonly RequestFact[]) =>
   new Map((facts ?? []).map((f) => [f.key, f]));
@@ -388,39 +390,51 @@ export const busyText = (
     : `Will reach ${name} when it finishes its current step`;
 };
 
-/** Maps each state to what to show now; re-renders once when the oldest pending one turns held. */
-function useShown(
+type DeliveryMark = Pick<CommentMention, "delivery" | "busy" | "busyUntil"> & {
+  fact?: RequestFact;
+};
+
+/** #4138: a queued receipt can outlive the work it was waiting on. Wake at
+ * the next transition even if no delivery event arrives in this open tab. */
+export function useDeliveryState(
   createdAt: string | undefined,
-  items: readonly { delivery: DState; busy?: boolean; fact?: RequestFact }[],
+  items: readonly DeliveryMark[],
 ) {
   const [, tick] = useState(0);
+  const now = Date.now();
   const born = createdAt ? Date.parse(createdAt) : Number.NaN;
-  // The end of "sending", fixed on first sight and clamped: a client clock running
-  // behind cannot stretch it past HELD_AFTER_MS from now.
+  // A slow client clock cannot stretch "sending" past HELD_AFTER_MS.
   const until = useRef<number | null>(null);
   if (until.current === null)
     until.current = Number.isNaN(born)
       ? 0
-      : Date.now() + Math.min(HELD_AFTER_MS, born + HELD_AFTER_MS - Date.now());
+      : Math.min(now, born) + HELD_AFTER_MS;
   const end = until.current;
-  const sending = Date.now() < end;
-  const pending =
-    sending && items.some((x) => x.delivery === "queued" && !x.busy && !x.fact);
+  const shown = (m: DeliveryMark): Shown => {
+    if (m.fact) return "queued";
+    if (m.delivery !== "queued") return m.delivery ?? "delivered";
+    // A long turn can have a recent refresh. Never infer freshness from
+    // busySince or trust an old cached busy flag without an expiry.
+    if (m.busy && m.busyUntil && Date.parse(m.busyUntil) > now) return "busy";
+    if (now < end) return "sending";
+    return m.busy === undefined ? "queued" : "pending";
+  };
+  let next = Infinity;
+  for (const m of items) {
+    const state = shown(m);
+    if (state === "busy" && m.busyUntil)
+      next = Math.min(next, Date.parse(m.busyUntil));
+    if (state === "sending") next = Math.min(next, end);
+  }
   useEffect(() => {
-    if (!pending) return;
-    const t = setTimeout(() => tick((n) => n + 1), end - Date.now() + 5);
+    if (!Number.isFinite(next)) return;
+    const t = setTimeout(
+      () => tick((n) => n + 1),
+      Math.max(0, next - Date.now()),
+    );
     return () => clearTimeout(t);
-  }, [pending, end]);
-  return (d: DState, busy?: boolean, fact?: RequestFact): Shown =>
-    fact
-      ? "queued"
-      : d === "queued"
-        ? busy
-          ? "busy"
-          : sending
-            ? "sending"
-            : "queued"
-        : d;
+  }, [next]);
+  return shown;
 }
 
 /** #2229/#3425: the details a mark opens. A busy live session says when it will reach it; a mention's gone is its own word. */
@@ -429,24 +443,25 @@ export const markText = (
   d: Shown,
   mention = false,
   busySince?: string,
-) =>
-  d === "busy"
-    ? busyText(name, busySince)
-    : `${name}: ${
-        d === "sending"
-          ? "sending"
-          : d === "queued"
-            ? "held until it's back"
-            : d === "gone"
-              ? mention
-                ? "not on the bus"
-                : "expired, offline too long"
-              : d === "withdrawn"
-                ? "removed before delivery"
-                : d === "seen"
-                  ? "seen"
-                  : "delivered"
-      }`;
+) => {
+  if (d === "pending") return pendingText(name);
+  if (d === "busy") return busyText(name, busySince);
+  return `${name}: ${
+    d === "sending"
+      ? "sending"
+      : d === "queued"
+        ? "held until it's back"
+        : d === "gone"
+          ? mention
+            ? "not on the bus"
+            : "expired, offline too long"
+          : d === "withdrawn"
+            ? "removed before delivery"
+            : d === "seen"
+              ? "seen"
+              : "delivered"
+  }`;
+};
 
 /** Two ticks for delivered or seen, a clock for held or expired. */
 export function DeliveryIcon({ d }: { d: Shown }) {
@@ -498,6 +513,8 @@ function mentionCardLine(
       return "Sending";
     case "busy":
       return busyText(name, busySince);
+    case "pending":
+      return "Delivery pending.";
     case "queued":
       return "Away. Gets this when its machine reconnects, within an hour.";
     case "gone":
@@ -531,12 +548,11 @@ function MentionToken({
   const person = face.person;
   const delivery = face.delivery;
   const hasDelivery = marks && !guest && delivery !== undefined;
-  const shown = useShown(
+  const mark = { ...face, fact };
+  const shown = useDeliveryState(
     hasDelivery ? createdAt : undefined,
-    hasDelivery
-      ? [{ delivery: delivery as DState, busy: face.busy, fact }]
-      : [],
-  )(delivery ?? "delivered", face.busy, fact);
+    hasDelivery ? [mark] : [],
+  )(mark);
   const dashed =
     person?.invited === true ||
     (hasDelivery && shown !== "delivered" && shown !== "seen");
@@ -603,14 +619,14 @@ const problemLine = (
   d: Shown,
   notified: boolean,
   busySince?: string,
-) =>
-  d === "busy"
-    ? busyText(name, busySince)
-    : d === "queued"
-      ? `${name} is offline. Held until it's back.`
-      : notified
-        ? `${name} didn't get this: it was offline too long. @-mention it to try again.`
-        : `${name} isn't on the bus anymore. Mention another agent.`;
+) => {
+  if (d === "pending") return pendingText(name);
+  if (d === "busy") return busyText(name, busySince);
+  if (d === "queued") return `${name} is offline. Held until it's back.`;
+  return notified
+    ? `${name} didn't get this: it was offline too long. @-mention it to try again.`
+    : `${name} isn't on the bus anymore. Mention another agent.`;
+};
 
 type Problem = {
   id: string;
@@ -627,16 +643,15 @@ export function newProblems(comments: readonly CommentT[]) {
   for (const c of comments) {
     const facts = factMap(c.requestFacts);
     const list: Problem[] = [];
-    const addedKeys = new Set<string>();
     const add = (m: CommentMention, notified: boolean) => {
       const fact = facts.get(m.key);
       if (!fact && (!m.delivery || !isWait(m.delivery))) return;
-      const id = fact
-        ? `${m.key}:fact:${fact.status}`
-        : `${m.key}:${m.delivery}`;
+      // An offline mention and the reply notification describe the same queue.
+      const state =
+        fact?.status === "offline" ? "queued" : (fact?.status ?? m.delivery);
+      const id = `${m.key}:${state}`;
       if (seen.has(id)) return;
       seen.add(id);
-      addedKeys.add(m.key);
       list.push({
         id: `${notified ? "n" : "m"}-${m.key}`,
         m: { ...m, delivery: m.delivery ?? "queued" } as CommentNotified,
@@ -663,14 +678,11 @@ export function Delivery({
   problems?: readonly Problem[];
 }) {
   const all = problems ?? newProblems([c]).get(c.id) ?? [];
-  // A queued notice is only "held" once the comment is HELD_AFTER_MS old (unless live & busy or requestFact).
-  const shownOf = useShown(
+  const shownOf = useDeliveryState(
     c.createdAt,
-    all.map((p) => ({ delivery: p.m.delivery, busy: p.m.busy, fact: p.fact })),
+    all.map(({ m, fact }) => ({ ...m, fact })),
   );
-  const list = all.filter(
-    (p) => shownOf(p.m.delivery, p.m.busy, p.fact) !== "sending",
-  );
+  const list = all.filter(({ m, fact }) => fact || shownOf(m) !== "sending");
   if (!list.length) return null;
   return (
     <ul className={`m-0 list-none p-0 ${TXT} ${MUTED}`}>
@@ -686,12 +698,7 @@ export function Delivery({
           <PartyFace p={m} guest={guest} />
           {fact
             ? factProblemLine(m.name, fact, m.for)
-            : problemLine(
-                m.name,
-                shownOf(m.delivery, m.busy),
-                notified,
-                m.busySince,
-              )}
+            : problemLine(m.name, shownOf(m), notified, m.busySince)}
         </li>
       ))}
     </ul>
@@ -724,14 +731,11 @@ export function DeliveryFaces({
     ...mentions.map((m) => ({ ...m, mention: true, fact: facts.get(m.key) })),
     ...told.map((m) => ({ ...m, mention: false, fact: facts.get(m.key) })),
   ].filter((m) => !seen.has(m.key) && seen.add(m.key));
-  const shownOf = useShown(
-    createdAt,
-    merged.map((m) => ({ delivery: m.delivery, busy: m.busy, fact: m.fact })),
-  );
+  const shownOf = useDeliveryState(createdAt, merged);
   if (!merged.length) return null;
   const all = merged.map((m) => ({
     ...m,
-    shown: shownOf(m.delivery, m.busy, m.fact),
+    shown: shownOf(m),
   }));
   // A removed notice was never sent: it is listed in the details, not counted.
   const told2 = all.filter((m) => m.shown !== "withdrawn");
@@ -745,6 +749,11 @@ export function DeliveryFaces({
     m.fact
       ? factMarkText(m.name, m.fact, m.for, true)
       : markText(m.name, m.shown, m.mention, m.busySince);
+  const description = rows
+    .map(rowText)
+    .reduce((summary, line) =>
+      summary.endsWith(".") ? `${summary} ${line}` : `${summary}. ${line}`,
+    );
   const faces: Face[] = sorted.map((m) => ({
     key: m.key,
     round: false,
@@ -757,7 +766,7 @@ export function DeliveryFaces({
     <span className="relative inline-flex shrink-0" data-delivery-faces="">
       {/* #2247: the label is the name; each agent's state is the description. */}
       <span id={did} hidden>
-        {rows.map(rowText).join(". ")}
+        {description}
       </span>
       <button
         type="button"
@@ -3240,6 +3249,7 @@ type MentionedProps = {
     delivery?: DState;
     busy?: boolean;
     busySince?: string;
+    busyUntil?: string;
     /** A mentioned person, shown with their initials. */
     person?: CommentAuthor;
   })[];

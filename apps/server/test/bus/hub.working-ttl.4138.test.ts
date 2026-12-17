@@ -13,7 +13,7 @@ import {
   STATUS_WINDOW_MS,
   WORKING_STATUS_TTL_MS,
 } from "@oa/bus-protocol";
-import { BusAgentSchema } from "@oa/shared";
+import { BusAgentSchema, CommentListSchema } from "@oa/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { BusHub, OWNER_ORG_ID } from "../../src/bus/hub.js";
 import {
@@ -23,14 +23,22 @@ import {
   statusFields,
   statusWire,
 } from "../../src/bus/status.js";
+import { runtimeStub } from "../../src/runtime/do.js";
+import { lookupBounds } from "../../src/services/bus.js";
+import { listComments } from "../../src/services/comments.js";
+import { ownerProof } from "../helpers.js";
 import {
+  connectBusAgents,
   type Daemon,
   daemon,
+  e,
   hello,
   hubOf,
   inOwnerHub,
   machine,
   ns,
+  seedNoticeArtifact,
+  theOwner,
   up,
   waitFor,
   waitForId,
@@ -163,6 +171,19 @@ describe("working TTL in status.ts (#4138)", () => {
         applyStatus(sql, a, { state: "working", label: "next" }, T0 + 1000),
       ).toEqual({ applied: false, due: T0 + STATUS_WINDOW_MS });
       expect(readRow(sql, a).statusSeenAt).toBe(T0 + 1000);
+    }));
+
+  it("a late alarm cannot make a coalesced working report fresh again", () =>
+    onRow((sql, a) => {
+      applyStatus(sql, a, { state: "idle" }, T0);
+      const sent = T0 + 1000;
+      applyStatus(sql, a, { state: "working", label: LABEL }, sent);
+      const late = sent + TTL;
+      applyDueStatus(sql, late, 50);
+      expect(statusFields(readRow(sql, a), late)).toEqual({
+        status: "idle",
+        statusAt: isoOf(late),
+      });
     }));
 
   it("re-saying working after it expired starts a new busy span", () =>
@@ -390,7 +411,7 @@ describe("working TTL over the wire (#4138)", () => {
 
       await setClock(t0 + TTL - 1);
       expect((await hub.busyOf({ names: [name] })).names).toEqual([
-        { name: lname, since: t0 },
+        { name: lname, since: t0, until: t0 + TTL },
       ]);
       // Still live on a connected machine (the notice says it will reach it),
       // but no "busy for 4 hr 36 min" from a stale status_at.
@@ -399,6 +420,128 @@ describe("working TTL over the wire (#4138)", () => {
         { name: lname },
       ]);
     } finally {
+      closeAll(d);
+    }
+  });
+
+  it("projects only fresh work onto queued mentions and reply notifications, never task labels", async () => {
+    const namespace = ns("ttl-comments");
+    const name = "Manager";
+    const { userId } = await theOwner();
+    const identity = { identityId: newId(), kind: "opencode" };
+    const ref = `ref-${identity.identityId}`;
+    const d = await connectBusAgents(userId, [
+      { ...identity, name, namespace },
+    ]);
+    // Wait for the real RPC, even on a loaded runner (#2700).
+    const bound = lookupBounds.link;
+    lookupBounds.link = null;
+    try {
+      const id = newId();
+      await seedNoticeArtifact(id);
+      const room = runtimeStub(e, id);
+      const agent = {
+        kind: "agent" as const,
+        key: `agent:${newId()}`,
+        name,
+        owner: userId,
+        identity,
+      };
+      const author = {
+        actor: { kind: "user" as const, ref: userId, typed: true as const },
+        rate: `u:${userId}`,
+      };
+      const { id: threadId, comments } = await room.commentsAdd({
+        ...author,
+        anchor: { kind: "note" },
+        version: 1,
+        body: "@Manager please review",
+        extras: { mentions: [agent] },
+      });
+      // The agent was away when the mention was accepted. Its live session
+      // must supersede that old evidence, including after the work expires.
+      const root = comments[0];
+      if (!root) throw new Error("Missing root comment");
+      await room.commentsTargetStates({
+        threadId,
+        commentId: root.id,
+        states: [
+          { kind: "mention", key: agent.key, state: "queued", away: true },
+        ],
+      });
+      const reply = await room.commentsReply({
+        ...author,
+        threadId,
+        body: "One more detail",
+      });
+      await room.commentsReplyTargets({
+        threadId,
+        commentId: reply.id,
+        targets: [{ p: { ...agent, namespace }, state: "queued" }],
+      });
+
+      const read = async () => {
+        const view = await listComments(
+          e,
+          await ownerProof(id, "comments.read"),
+          "all",
+          {
+            userId,
+            short: null,
+            moderator: true,
+            interactive: true,
+          },
+        );
+        expect(JSON.stringify(view)).not.toContain("Wave A");
+        const comments = CommentListSchema.parse(view).threads[0]?.comments;
+        expect(comments?.[0]?.requestFacts).toBeUndefined();
+        return [comments?.[0]?.mentions?.[0], comments?.[1]?.notified?.[0]];
+      };
+      const t0 = Date.now() + 3_600_000;
+      await setClock(t0);
+      setStatus(d, ref, "working", "Wave A running");
+      await barrier(d);
+      const refreshed = t0 + 10 * 60_000;
+      await setClock(refreshed);
+      setStatus(d, ref, "working", "Wave A running");
+      await barrier(d);
+      await setClock(refreshed + TTL - 1);
+      for (const target of await read())
+        expect(target).toMatchObject({
+          delivery: "queued",
+          busy: true,
+          busySince: isoOf(t0),
+          busyUntil: isoOf(refreshed + TTL),
+        });
+      const pending = async () => {
+        for (const target of await read()) {
+          expect(target).toMatchObject({ delivery: "queued", busy: false });
+          expect(target).not.toHaveProperty("busySince");
+          expect(target).not.toHaveProperty("busyUntil");
+        }
+      };
+      await setClock(refreshed + TTL);
+      await pending();
+      const later = t0 + 4 * 3_600_000 + 36 * 60_000;
+      await setClock(later);
+      await pending();
+      setStatus(d, ref, "working", "Wave A again");
+      await barrier(d);
+      expect((await read())[0]?.busy).toBe(true);
+      await setClock(later + STATUS_WINDOW_MS);
+      setStatus(d, ref, "idle");
+      await barrier(d);
+      await pending();
+      await room.commentsTargetStates({
+        threadId,
+        commentId: root.id,
+        states: [{ kind: "mention", key: agent.key, state: "delivered" }],
+      });
+      const [settled] = await read();
+      expect(settled?.delivery).toBe("delivered");
+      expect(settled).not.toHaveProperty("busy");
+    } finally {
+      lookupBounds.link = bound;
       closeAll(d);
     }
   });

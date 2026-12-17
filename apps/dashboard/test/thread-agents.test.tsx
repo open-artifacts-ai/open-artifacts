@@ -1,5 +1,6 @@
 import type { CommentThread, ThreadAgent } from "@oa/shared";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -39,11 +40,33 @@ const thread = (agents: ThreadAgent[], replies = 1) =>
 const api = { artifactId: "a1", guest: false, capped: false } as never;
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   mutate.mockReset();
 });
 
 describe("ThreadAgents", () => {
+  it("removes the busy clock at the last refresh's deadline (#4138)", () => {
+    vi.useFakeTimers();
+    const a = agent("Manager", true);
+    const t = thread([a]);
+    const c = t.comments[0];
+    if (!c) throw new Error("Missing root comment");
+    c.mentions = [
+      {
+        ...a,
+        delivery: "queued",
+        busy: true,
+        busyUntil: new Date(Date.now() + 1_000).toISOString(),
+      },
+    ];
+    const { container } = render(<ThreadAgents t={t} api={api} />);
+    expect(container.querySelector("[data-busy-icon]")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(container.querySelector("[data-busy]")).toBeNull();
+    expect(container.querySelector("[data-busy-icon]")).toBeNull();
+  });
+
   it("shows nothing without agents", () => {
     const { container } = render(<ThreadAgents t={thread([])} api={api} />);
     expect(container).toBeEmptyDOMElement();

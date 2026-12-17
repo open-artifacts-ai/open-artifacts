@@ -156,6 +156,19 @@ export type AgentPresence =
   | { state: "live" }
   | { state: "away"; awaySince: number };
 
+/** #4138: a connected session can be idle. Only fresh work carries a time range. */
+export type DeliveryPresence = {
+  offline?: true;
+  since?: number;
+  until?: number;
+};
+
+export type BusyAgents = {
+  identities: ({ id: string } & DeliveryPresence)[];
+  roles: ({ id: string } & DeliveryPresence)[];
+  names: ({ name: string } & DeliveryPresence)[];
+};
+
 /** What the Worker calls on a member's BusHub (bus/hub.ts), typed here so callers need not load the DO. */
 export type BusHubRpc = {
   /** #2552: sockets of one machine that took an `install_now` frame. */
@@ -242,16 +255,12 @@ export type BusHubRpc = {
   ): Promise<{ identityId: string; since: number }[]>;
   /** #4904: current presence in request order. Null means no evidence either way. */
   presenceOf(targets: PresenceTarget[]): Promise<(AgentPresence | null)[]>;
-  /** #3425: which of this member's agents are live on a connected machine (and since when working, if known). */
+  /** #3425, #4138: delivery presence and the lifetime of any fresh work. */
   busyOf(query: {
     identities?: string[];
     roles?: string[];
     names?: string[];
-  }): Promise<{
-    identities: { id: string; since?: number }[];
-    roles: { id: string; since?: number }[];
-    names: { name: string; since?: number }[];
-  }>;
+  }): Promise<BusyAgents>;
   /** The machines with a live socket now, and the open agents, in one read. */
   snapshot(opts?: {
     away?: boolean;
@@ -1116,16 +1125,14 @@ export async function agentPresenceOf(
 }
 
 export type BusyLookupResult = {
-  identities: Map<string, number | undefined>;
-  roles: Map<string, number | undefined>;
-  names: Map<string, number | undefined>;
+  identities: Map<string, DeliveryPresence>;
+  roles: Map<string, DeliveryPresence>;
+  names: Map<string, DeliveryPresence>;
 };
 
 /**
- * #3425: which of `userId`'s agents are currently live on a connected machine
- * (so an unacked notice is waiting for their current step, not an away/offline
- * session), with the `status_at` timestamp (ms) when `status === 'working'`.
- * Fails soft to empty maps; never throws.
+ * #3425: delivery presence for queued notices. A missing row, failed lookup
+ * or timeout gives no evidence that the agent is busy or offline.
  */
 export async function agentsBusyOn(
   env: Env,
@@ -1156,9 +1163,9 @@ export async function agentsBusyOn(
       lookupBounds.link,
     );
     if (!res) return out;
-    for (const r of res.identities) out.identities.set(r.id, r.since);
-    for (const r of res.roles) out.roles.set(r.id, r.since);
-    for (const r of res.names) out.names.set(r.name, r.since);
+    for (const r of res.identities) out.identities.set(r.id, r);
+    for (const r of res.roles) out.roles.set(r.id, r);
+    for (const r of res.names) out.names.set(r.name, r);
   } catch (e) {
     logError("bus_busy_lookup_failed", e);
   }

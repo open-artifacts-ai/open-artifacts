@@ -1,4 +1,4 @@
-import type { CommentThread, ThreadAgent } from "@oa/shared";
+import type { CommentMention, CommentThread, ThreadAgent } from "@oa/shared";
 import {
   Tooltip,
   TooltipContent,
@@ -20,7 +20,7 @@ import {
 } from "../../api/comments";
 import { TXT } from "../ui";
 import { PartyFace } from "./AuthorFace";
-import { busyText } from "./asks";
+import { busyText, useDeliveryState } from "./asks";
 import type { CommentsApi } from "./useComments";
 
 const MUTED = "text-muted-foreground";
@@ -59,20 +59,20 @@ export function Tip({
   );
 }
 
-/** #3425: per agent key in this thread, `busySince` (or undefined) if its latest delivery is queued & busy. */
-function busyAgentsInThread(t: CommentThread): Map<string, string | undefined> {
-  const seen = new Set<string>();
-  const busy = new Map<string, string | undefined>();
+/** #3425, #4138: only the latest delivery for each agent can light its clock. */
+function useBusyAgents(t: CommentThread) {
+  const latest = new Map<string, CommentMention>();
   for (let i = t.comments.length - 1; i >= 0; i--) {
     const c = t.comments[i];
     if (!c) continue;
     for (const m of [...(c.mentions ?? []), ...(c.notified ?? [])]) {
-      if (!m.delivery || seen.has(m.key)) continue;
-      seen.add(m.key);
-      if (m.delivery === "queued" && m.busy) {
-        busy.set(m.key, m.busySince);
-      }
+      if (m.delivery && !latest.has(m.key)) latest.set(m.key, m);
     }
+  }
+  const shown = useDeliveryState(undefined, [...latest.values()]);
+  const busy = new Map<string, string | undefined>();
+  for (const [key, m] of latest) {
+    if (shown(m) === "busy") busy.set(key, m.busySince);
   }
   return busy;
 }
@@ -307,7 +307,7 @@ export function ThreadAgents({
 }) {
   const rm = useAgentRemoval(t, api);
   const { run, set, gone, agents } = rm;
-  const busyMap = busyAgentsInThread(t);
+  const busyMap = useBusyAgents(t);
   const [all, setAll] = useState(false);
   const { row, ghost, fit } = useFit(
     agents.length,

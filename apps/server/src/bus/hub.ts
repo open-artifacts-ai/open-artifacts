@@ -58,7 +58,7 @@ import {
   utf8Bytes,
   WAITING_PERMISSION_HEADER,
   WORKING_STATUS_TTL_MS,
-  workingExpired,
+  workingExpiresAt,
 } from "@oa/bus-protocol";
 import {
   type AwayRoleAction,
@@ -109,7 +109,9 @@ import { noteMemberFirst } from "../services/analytics.js";
 import {
   type AgentPresence,
   type BusCloseKind,
+  type BusyAgents,
   busCloseKind,
+  type DeliveryPresence,
   MAX_ACTIVE_MACHINES,
   NATIVE_ARRIVE_WAIT_MS,
   PROOF_LOOKUP_MS,
@@ -7093,23 +7095,15 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /**
-   * #3425: which of the requested agents in this member's hub are currently
-   * live on a connected, unrevoked machine (so an unacked notice is waiting
-   * for the agent's current step, not an away/offline session), plus when they
-   * started working (`since`, ms) if `status = 'working'`. At most
-   * NAMES_OF_MAX per category. Worker only. #4138: a `working` status past
-   * WORKING_STATUS_TTL_MS since its last refresh gives no `since`, so a
-   * notice never shows a stale "busy for 4 hr".
+   * #3425, #4138: queued delivery is separate from work. A live session may
+   * have no fresh work, and a missing session has no known presence. Only
+   * return the start and expiry of fresh work, never its global task label.
    */
   async busyOf(query: {
     identities?: string[];
     roles?: string[];
     names?: string[];
-  }): Promise<{
-    identities: { id: string; since?: number }[];
-    roles: { id: string; since?: number }[];
-    names: { name: string; since?: number }[];
-  }> {
+  }): Promise<BusyAgents> {
     const clean = (xs: string[] | undefined) =>
       Array.isArray(xs)
         ? [
@@ -7120,132 +7114,81 @@ export class BusHub extends DurableObject<Env> {
     const roleIds = clean(query?.roles);
     const names = [...new Set(clean(query?.names).map((n) => n.toLowerCase()))];
     const online = new Map<string, boolean>();
-    const isOnline = (machineId: string): boolean => {
-      let on = online.get(machineId);
-      if (on === undefined) {
-        on = machineOnline(this.ctx, machineId);
-        online.set(machineId, on);
-      }
-      return on;
-    };
     const now = this.#now();
-    const sinceOf = (
-      status: string | null,
-      statusAt: number | null,
-      seenAt: number | null,
-    ) =>
-      status === "working" &&
-      statusAt !== null &&
-      Number.isFinite(Number(statusAt)) &&
-      !workingExpired(
-        status,
-        Number(statusAt),
-        seenAt === null ? null : Number(seenAt),
-        now,
-      )
-        ? Number(statusAt)
-        : undefined;
-    const merge = (
-      map: Map<string, number | undefined>,
-      key: string,
-      since: number | undefined,
-    ) => {
-      if (!map.has(key)) {
-        map.set(key, since);
-        return;
+    const sql = this.ctx.storage.sql;
+    type Row = PresenceRow & {
+      key: string;
+      status: string | null;
+      statusAt: number | null;
+      seenAt: number | null;
+    };
+    const cols = `${PRESENCE_COLS}, a.status, a.status_at as statusAt, a.status_seen_at as seenAt`;
+    const collect = (rows: Iterable<Row>) => {
+      const byKey = new Map<string, DeliveryPresence>();
+      for (const r of rows) {
+        const presence = sessionPresence(this.ctx, online, r);
+        if (!presence) continue;
+        const prev = byKey.get(r.key);
+        if (presence.state === "away") {
+          if (!prev) byKey.set(r.key, { offline: true });
+          continue;
+        }
+        // A legacy name can match multiple sessions. Prefer a connected
+        // session, keeping the earliest fresh start and its own deadline.
+        const until = workingExpiresAt(r.status, r.statusAt, r.seenAt);
+        if (
+          until !== null &&
+          until > now &&
+          until <= now + WORKING_STATUS_TTL_MS &&
+          r.statusAt !== null &&
+          r.statusAt >= 0 &&
+          r.statusAt <= now &&
+          (prev?.since === undefined || r.statusAt < prev.since)
+        ) {
+          byKey.set(r.key, { since: r.statusAt, until });
+        } else if (!prev || prev.offline) byKey.set(r.key, {});
       }
-      const prev = map.get(key);
-      if (since !== undefined && (prev === undefined || since < prev)) {
-        map.set(key, since);
-      }
+      return [...byKey];
     };
 
-    const sql = this.ctx.storage.sql;
-    const idMap = new Map<string, number | undefined>();
-    if (identityIds.length > 0) {
-      const rows = sql
-        .exec<{
-          id: string;
-          machineId: string;
-          status: string | null;
-          statusAt: number | null;
-          seenAt: number | null;
-        }>(
-          `select a.identity_id as id, a.machine_id as machineId, a.status, a.status_at as statusAt, a.status_seen_at as seenAt
-             from agents a join machines m on m.id = a.machine_id
-            where a.org_id = ? and a.live = 1 and m.revoked_at is null
-              and a.identity_id in (${identityIds.map(() => "?").join(",")})`,
-          OWNER_ORG_ID,
-          ...identityIds,
+    const identities = identityIds.length
+      ? collect(
+          sql.exec<Row>(
+            `select a.identity_id as key, ${cols}
+         from agents a join machines m on m.id = a.machine_id and m.org_id = a.org_id
+        where a.org_id = ? and a.identity_id in (select value from json_each(?))`,
+            OWNER_ORG_ID,
+            JSON.stringify(identityIds),
+          ),
         )
-        .toArray();
-      for (const r of rows) {
-        if (!isOnline(r.machineId)) continue;
-        merge(idMap, r.id, sinceOf(r.status, r.statusAt, r.seenAt));
-      }
-    }
-
-    const roleMap = new Map<string, number | undefined>();
-    if (roleIds.length > 0) {
-      const rows = sql
-        .exec<{
-          id: string;
-          machineId: string;
-          status: string | null;
-          statusAt: number | null;
-          seenAt: number | null;
-        }>(
-          `select ro.id as id, a.machine_id as machineId, a.status, a.status_at as statusAt, a.status_seen_at as seenAt
-             from roles ro
-             join agents a on a.id = ro.agent_id
-             join machines m on m.id = a.machine_id
-            where ro.org_id = ? and a.org_id = ? and a.live = 1 and m.revoked_at is null
-              and ro.id in (${roleIds.map(() => "?").join(",")})`,
-          OWNER_ORG_ID,
-          OWNER_ORG_ID,
-          ...roleIds,
+      : [];
+    const roles = roleIds.length
+      ? collect(
+          sql.exec<Row>(
+            `select ro.id as key, ${cols}
+         from roles ro join agents a on a.id = ro.agent_id and a.org_id = ro.org_id
+         join machines m on m.id = a.machine_id and m.org_id = a.org_id
+        where ro.org_id = ? and ro.id in (select value from json_each(?))`,
+            OWNER_ORG_ID,
+            JSON.stringify(roleIds),
+          ),
         )
-        .toArray();
-      for (const r of rows) {
-        if (!isOnline(r.machineId)) continue;
-        merge(roleMap, r.id, sinceOf(r.status, r.statusAt, r.seenAt));
-      }
-    }
-
-    const nameMap = new Map<string, number | undefined>();
-    if (names.length > 0) {
-      const rows = sql
-        .exec<{
-          lname: string;
-          machineId: string;
-          status: string | null;
-          statusAt: number | null;
-          seenAt: number | null;
-        }>(
-          `select lower(a.name) as lname, a.machine_id as machineId, a.status, a.status_at as statusAt, a.status_seen_at as seenAt
-             from agents a join machines m on m.id = a.machine_id
-            where a.org_id = ? and a.live = 1 and m.revoked_at is null
-              and lower(a.name) in (${names.map(() => "?").join(",")})`,
-          OWNER_ORG_ID,
-          ...names,
+      : [];
+    const byName = names.length
+      ? collect(
+          sql.exec<Row>(
+            `select lower(a.name) as key, ${cols}
+         from agents a join machines m on m.id = a.machine_id and m.org_id = a.org_id
+        where a.org_id = ? and lower(a.name) in (select value from json_each(?))`,
+            OWNER_ORG_ID,
+            JSON.stringify(names),
+          ),
         )
-        .toArray();
-      for (const r of rows) {
-        if (!isOnline(r.machineId)) continue;
-        merge(nameMap, r.lname, sinceOf(r.status, r.statusAt, r.seenAt));
-      }
-    }
-
+      : [];
     return {
-      identities: [...idMap].map(([id, since]) =>
-        since !== undefined ? { id, since } : { id },
-      ),
-      roles: [...roleMap].map(([id, since]) =>
-        since !== undefined ? { id, since } : { id },
-      ),
-      names: [...nameMap].map(([name, since]) =>
-        since !== undefined ? { name, since } : { name },
-      ),
+      identities: identities.map(([id, state]) => ({ id, ...state })),
+      roles: roles.map(([id, state]) => ({ id, ...state })),
+      names: byName.map(([name, state]) => ({ name, ...state })),
     };
   }
 
