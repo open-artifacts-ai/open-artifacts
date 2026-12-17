@@ -11,7 +11,6 @@ import {
   shownName,
 } from "../services/agent-display.js";
 import { type AgentAttr, viaKey } from "../services/agent-usage.js";
-import { runtimeStub } from "./do.js";
 import { viewerPresenceKey } from "./viewer-presence-key.js";
 
 /** Request facts only. Raw credential and session identifiers never reach the DO. */
@@ -82,22 +81,4 @@ export async function agentTouch(
   } catch (e) {
     logError("viewer_presence_touch_failed", e);
   }
-}
-
-/** Only an artifact read needs an extra runtime call. Data and publish carry
- * their touch on the original RPC, after their access checks. */
-export function touchViewerAgentLater(
-  env: Env,
-  ctx: Pick<ExecutionContext, "waitUntil"> | undefined,
-  artifactId: string,
-  agent: ViewerAgent | undefined,
-  activity?: string,
-) {
-  if (!agent) return;
-  const task = agentTouch(env, artifactId, agent, false, activity)
-    .then(
-      (touch) => touch && runtimeStub(env, artifactId).touchViewerAgent(touch),
-    )
-    .catch((e) => logError("viewer_presence_touch_failed", e));
-  ctx?.waitUntil(task);
 }

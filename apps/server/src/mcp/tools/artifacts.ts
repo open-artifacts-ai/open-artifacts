@@ -21,7 +21,10 @@ import {
 } from "../../content/signing.js";
 import type { Env } from "../../env.js";
 import { ApiError, appOrigin, contentOrigin } from "../../http/errors.js";
-import { touchViewerAgentLater } from "../../runtime/viewer-presence-agent.js";
+import {
+  authorizePage,
+  touchViewerAgentLater,
+} from "../../page-reads/index.js";
 import {
   getSummary,
   isSettingsOnly,
@@ -471,7 +474,8 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
             "sinceVersion cannot be combined with view",
           );
       }
-      const artifact = await getSummary(env, caller, input.id);
+      const proof = await authorizePage(env, caller, input.id, "view");
+      const artifact = await getSummary(env, proof);
       const v = input.version ?? artifact.currentVersion;
       if (input.sinceVersion !== undefined && input.sinceVersion >= v)
         throw new ApiError(
@@ -581,13 +585,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         );
       }
       if (attachments) out.attachments = attachments;
-      touchViewerAgentLater(
-        env,
-        t.exec,
-        input.id,
-        t.viewerAgent,
-        input.activity,
-      );
+      touchViewerAgentLater(env, t.exec, proof, t.viewerAgent, input.activity);
       const what =
         out.content !== undefined
           ? input.sinceVersion !== undefined

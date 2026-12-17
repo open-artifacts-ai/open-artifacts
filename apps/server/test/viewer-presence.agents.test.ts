@@ -14,13 +14,24 @@ import {
 } from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
+import {
+  authorizePage,
+  touchViewerAgentLater,
+} from "../src/page-reads/index.js";
 import { ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { revokeUserLive } from "../src/runtime/revoke.js";
 import { AGENTS_PER_OWNER } from "../src/runtime/roster.js";
-import { publish } from "../src/services/artifacts.js";
+import { viewerAgent } from "../src/runtime/viewer-presence-agent.js";
+import { getSummary, publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
-import { drainPendingWaitUntil, login, api as request } from "./helpers.js";
+import {
+  drainPendingWaitUntil,
+  login,
+  api as request,
+  requestCallerFor,
+} from "./helpers.js";
 import {
   callWorker,
   connect as connectClient,
@@ -224,6 +235,31 @@ const countAgents = (id: string) =>
   );
 
 describe("viewer presence: AI agents", () => {
+  it("binds read touches to the approved page and the request's own actor", async () => {
+    const id = await pub(owner, { visibility: "private" });
+    const proof = await authorizePage(
+      env,
+      requestCallerFor(callerOf(owner.member)),
+      id,
+      "view",
+    );
+    const other = viewerAgent(
+      viewer.member,
+      { name: "test", version: null, via: { kind: "token", id: "other" } },
+      Date.now(),
+      null,
+    );
+    const ctx = { waitUntil: vi.fn() };
+    const copy = { ...proof };
+    await expect(getSummary(env, copy)).rejects.toThrow('no proof of "view"');
+    expect(() => touchViewerAgentLater(env, ctx, copy, other)).toThrow(
+      'no proof of "view"',
+    );
+    touchViewerAgentLater(env, ctx, proof, other);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(await countAgents(id)).toBe(0);
+  });
+
   it("denied REST and MCP reads never invoke the presence RPC, including data reads", async () => {
     const id = await pub(owner, { visibility: "private" });
     const outsider = await pat(viewer, "denied");
@@ -586,7 +622,7 @@ describe("viewer presence: event and agent gates", () => {
           ...baseEnv,
           ...(hosted
             ? { HOSTED: "1", PLAN: "paid", INSTALL_ID: "presence" }
-            : {}),
+            : { HOSTED: undefined }),
           FLAG_OVERRIDES: `artifacts.viewer_presence=${enabled ? "1" : "0"}`,
         };
         const id = await pub();

@@ -84,9 +84,11 @@ import {
 } from "../mcp/size-budget.js";
 import {
   authorizePage,
+  callerOfProof,
   clearMemoryAlwaysOnOnRename,
   inTrashedFolder,
   isScopeCap,
+  type PageProof,
   pageVersions,
   type RequestCaller,
   scopeCapStatements,
@@ -673,11 +675,16 @@ export const shareCountSql = distinctGranteeCountSql();
 /** Viewer+; otherwise 404. Deleted artifacts are 404 (see list includeDeleted). */
 export async function getSummary(
   env: Env,
-  caller: Caller,
-  id: string,
+  ...source: [caller: Caller, id: string] | [proof: PageProof<"view">]
 ): Promise<ArtifactSummary> {
-  const r = await accessLevel(env, caller, id);
+  // REST and MCP reuse one authorization for the summary and any later
+  // presence touch. A proof always supplies both the caller and the page.
+  const caller =
+    source.length === 1 ? callerOfProof(source[0], "view") : source[0];
+  const r =
+    source.length === 1 ? source[0] : await accessLevel(env, caller, source[1]);
   if (!r) throw notFound();
+  const id = r.artifact.id;
   const [owner, pub] = await Promise.all([
     ownerRef(env, r.artifact.ownerId, caller),
     // Only with a last agent: one PK read beside the owner's.
