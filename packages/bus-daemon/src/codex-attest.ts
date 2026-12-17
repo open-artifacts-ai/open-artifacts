@@ -190,6 +190,8 @@ export type CodexAttestDeps = {
   sameProcesses?: typeof sameDarwinProcesses;
   /** #2029: every pid holding each file, for `holders`; default one lsof. */
   holdersOf?: (files: string[]) => Map<string, number[]> | undefined;
+  /** Is this rollout's current writer a provider under the live T3 server? */
+  underT3Code?: (pid: number, start: string) => boolean;
   /** Test overrides (#2079): the OS and the /proc root the default holder lookup reads. */
   platform?: NodeJS.Platform;
   procRoot?: string;
@@ -302,7 +304,14 @@ export type DiscoveredCodex = {
 export type CodexRestore =
   | { cwd: string }
   | { unknown: true }
-  | { dropped: "other_process" | "no_rollout" | "subagent" | "no_lock" };
+  | {
+      dropped:
+        | "other_process"
+        | "no_rollout"
+        | "subagent"
+        | "no_lock"
+        | "t3code";
+    };
 
 /** What a thread proved under one (P, start). `rollout` is absent until Codex materializes it (#3027). */
 type Proof = { cwd: string; rollout?: string };
@@ -465,6 +474,14 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     if (meta) metas.set(thread, { rollout, meta });
     return meta;
   };
+  // T3's app-server also takes a Codex writer lock. Suppress only passive
+  // registration. A T3 MCP call still needs the full Codex attestation below.
+  // The originator alone survives a later standalone resume.
+  const t3Provider = (
+    meta: Record<string, unknown> | undefined,
+    pid: number,
+    start: string,
+  ) => meta?.originator === "T3 Code" && deps.underT3Code?.(pid, start);
   const no = (reason: string): CodexAttest => ({ ok: false, reason });
 
   /** P is gone or is another process now: nothing it proved stands. */
@@ -742,6 +759,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const meta = metaOf(rollout, thread);
     const cwd = row?.cwd ?? absoluteCwd(meta?.cwd);
     if (!meta || !cwd) return { dropped: "no_rollout" };
+    if (t3Provider(meta, pid, start)) return { dropped: "t3code" };
     // The same bar as the first hello: never a subagent.
     if (
       isSubagent(row ? row.source : meta.source) ||
@@ -996,6 +1014,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
         break;
       }
       if (!hit) continue;
+      if (rollout && t3Provider(metaOf(rollout, t), hit.pid, hit.proc.start))
+        continue;
       const key = `${hit.pid}\0${hit.proc.start}\0${t}`;
       pinned.set(hit.pid, hit.proc.start);
       proofs.set(key, {

@@ -83,13 +83,6 @@ How it works:
 
 ## T3 Code
 
-Each T3 Code thread joins the bus as one `t3code` agent, named after the
-thread's title. Renaming the thread in T3 Code renames the agent within about
-10 seconds. A Claude Code session that T3 Code runs is that same agent: it never
-shows up a second time as a `claude-code` agent. A thread opened at a
-project's root registers under that project's folder (its `workspaceRoot` in
-T3 Code), whatever folder the MCP process started in.
-
 To receive comments and bus messages, start T3 Code and run this on the same machine.
 
 ```sh
@@ -105,6 +98,8 @@ oa-bus install --t3code-oauth
 If the token expires or you revoke it, the bus holds incoming messages for retry. Run `oa-bus install --t3code-oauth` with a fresh code to reconnect.
 
 Run `oa-bus doctor` to check the connection and access level. In an active T3 Code thread, call the bus `self` tool, then look for the thread title in `oa-bus status --agents`.
+
+Each thread appears once as a `t3code` agent, including when T3 Code runs Claude Code or Codex. If you rename the thread, the agent name updates within about 10 seconds. A thread opened at a project's root uses that project folder (`workspaceRoot`) even if the MCP process starts elsewhere.
 
 ## Send-only CI alerts
 

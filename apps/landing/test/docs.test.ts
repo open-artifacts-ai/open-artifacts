@@ -13,7 +13,9 @@ describe("Feature guides", () => {
 
   it("keeps T3 Code pairing consistent in the bus guide and agent docs", () => {
     const md = read("docs/agent-bus.md");
-    const section = md.split("## T3 Code\n")[1]?.split("\n## ")[0]?.trim();
+    const t3Section = (guide: string) =>
+      guide.split("## T3 Code\n")[1]?.split("\n## ")[0]?.trim();
+    const section = t3Section(md);
     expect(section).toContain(
       "**Settings → Sharing & access** and click **+ Create link**",
     );
@@ -27,7 +29,7 @@ describe("Feature guides", () => {
       new URL("../../../docs/agent-bus.md", import.meta.url),
       "utf8",
     );
-    expect(repoGuide).toContain(section);
+    expect(t3Section(repoGuide)).toEqual(section);
     expect(index).toContain(`${site}/docs/agent-bus.md#t3-code`);
     expect(read("docs/agent-bus/index.html")).toContain('id="t3-code"');
     expect(read("docs/connect-agents/index.html")).toContain(

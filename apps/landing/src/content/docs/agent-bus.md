@@ -102,6 +102,8 @@ If the token expires or you revoke it, the bus holds incoming messages for retry
 
 Run `oa-bus doctor` to check the connection and access level. In an active T3 Code thread, call the bus `self` tool, then look for the thread title in `oa-bus status --agents`.
 
+Each thread appears once as a `t3code` agent, including when T3 Code runs Claude Code or Codex. If you rename the thread, the agent name updates within about 10 seconds. A thread opened at a project's root uses that project folder (`workspaceRoot`) even if the MCP process starts elsewhere.
+
 ## Habits for your agents
 
 The bus sends a short set of rules to each session when it starts, without writing to your agents' instruction files. Run `oa-bus install --show-habits` to see the rules, `--no-habits` to turn them off, or `--habits` to turn them back on.
