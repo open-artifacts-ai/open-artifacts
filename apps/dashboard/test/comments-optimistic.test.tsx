@@ -433,24 +433,30 @@ describe("picking an option on an ask shows at once", () => {
     },
   );
 
-  it.each([true, false])(
-    "#5014 a failed pick cancels Resolve, shows the error and allows retry (Undo %s)",
-    async (enabled) => {
+  it.each([
+    [true, 409],
+    [false, 409],
+    [true, 500],
+    [false, 500],
+    [true, 0],
+  ] as const)(
+    "#5014 #5015 a failed pick cancels Resolve, shows the error and allows retry (Undo %s, status %i)",
+    async (enabled, status) => {
       const { c, resolve, writes, release, saved } =
         await pickAndResolve(enabled);
       fireEvent.click(opt(c, "a"));
       fireEvent.click(resolve());
       release(
-        enabled
-          ? HttpResponse.error()
-          : new HttpResponse(null, { status: 409 }),
+        status ? new HttpResponse(null, { status }) : HttpResponse.error(),
       );
       await settle();
       expect(writes).toEqual(["POST"]);
+      expect(saved().status).toBe("open");
+      expect(saved().comments[0]?.ask?.answer).toBeUndefined();
       expect(within(c).getByRole("alert")).toHaveTextContent(
-        enabled
-          ? "Couldn't send your answer. Try again."
-          : "The agent already closed this ask",
+        status === 409
+          ? "The agent already closed this ask"
+          : "Couldn't send your answer. Try again.",
       );
       expect(opt(c, "a")).toBeEnabled();
       expect(opt(c, "a")).not.toHaveAttribute("aria-pressed", "true");

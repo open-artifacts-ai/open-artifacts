@@ -9,8 +9,11 @@ test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: "wait" });
 });
 
-for (const surface of ["Comments", "inline", "Inbox"] as const) {
-  test(`#5014 ${surface} saves the pick before resolving its thread`, async ({
+const cases = ["Comments", "inline", "Inbox"].flatMap((surface) =>
+  [true, false].map((undo) => ({ surface, undo })),
+);
+for (const { surface, undo } of cases) {
+  test(`#5014 #5015 ${surface} saves the pick before resolving its thread (Undo ${undo ? "on" : "off"})`, async ({
     page,
     member,
   }) => {
@@ -44,9 +47,9 @@ for (const surface of ["Comments", "inline", "Inbox"] as const) {
       commentId: string;
     };
 
-    await trayFlag(page, true);
+    await trayFlag(page, true, undo);
     const start = Date.now();
-    await page.clock.install({ time: new Date(start) });
+    if (undo) await page.clock.install({ time: new Date(start) });
     await page.goto(
       freshSignInUrl(
         member.email,
@@ -70,9 +73,10 @@ for (const surface of ["Comments", "inline", "Inbox"] as const) {
         : thread.locator('[data-option="fri"]');
     await expect(resolve).toBeVisible();
     await expect(choice).toBeVisible();
-    await page.clock.pauseAt(new Date(start + 60_000));
+    if (undo) await page.clock.pauseAt(new Date(start + 60_000));
 
-    // Keep the five-second grace clock stopped and the real POST in flight.
+    // Hold the real POST. Resolve must flush a draft with the grace clock
+    // stopped, or wait for a request already in flight with Undo off.
     // A PATCH sent before the answer commits would close the Ask (409).
     const answerPath = R.commentAnswer(id, threadId, commentId);
     const threadPath = R.commentThread(id, threadId);
@@ -96,13 +100,18 @@ for (const surface of ["Comments", "inline", "Inbox"] as const) {
     });
     try {
       await choice.click();
-      await expect(
-        page.getByRole("button", { name: "Undo send" }),
-      ).toBeVisible();
+      const cancel = page.getByRole("button", { name: "Undo send" });
+      if (undo) {
+        await expect(cancel).toBeVisible();
+        expect(writes).toEqual([]);
+      } else {
+        await expect.poll(() => writes).toEqual(["POST"]);
+        await expect(cancel).toHaveCount(0);
+      }
       await resolve.click();
       await expect.poll(() => writes.length).toBeGreaterThan(0);
       expect(writes).toEqual(["POST"]);
-      await page.clock.resume();
+      if (undo) await page.clock.resume();
       await expect(resolve).toBeDisabled();
       expect(writes).toEqual(["POST"]);
     } finally {
