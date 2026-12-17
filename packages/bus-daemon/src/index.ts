@@ -199,6 +199,7 @@ import {
   unmappedFolderNote,
 } from "./folders.ts";
 import {
+  DEFAULT_WATCH_POLL_MS,
   WatchFallbackTracker,
   type WatchFn,
   type WatchHandle,
@@ -467,7 +468,7 @@ export type DaemonDeps = {
   log?: (msg: string) => void;
   /** #3880: injectable fs.watch implementation (tests). */
   fsWatch?: WatchFn;
-  /** #3880: poll interval (ms) when fs.watch falls back to polling. */
+  /** Poll interval (ms) for fs.watch fallback and the first Codex lock directory. */
   watchPollMs?: number;
   /**
    * The always-on event log (#2029): joins, refusals, liveness, hub link.
@@ -6472,6 +6473,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   let codexDiscoverStarted = false;
   let codexLockWatcher: WatchHandle | undefined;
   let codexHomeWatcher: WatchHandle | undefined;
+  let codexHomePoll: ReturnType<typeof setInterval> | undefined;
   let codexDiscoverTimer: ReturnType<typeof setTimeout> | undefined;
   let codexStopped = false;
   const CODEX_CONTROL_RETRIES = 3;
@@ -6988,6 +6990,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
 
   const closeCodexHomeWatch = (): void => {
     if (!codexHomeWatcher) return;
+    clearInterval(codexHomePoll);
+    codexHomePoll = undefined;
     try {
       codexHomeWatcher.close();
     } catch {}
@@ -7051,22 +7055,29 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     try {
       const onParent = () => {
         if (codexStopped || !existsSync(locksDir)) return;
-        closeCodexHomeWatch();
+        // Keep the parent watch until the child watch is actually installed.
         ensureCodexLockWatch();
         scheduleCodexDiscover(undefined, 0);
       };
       const hw = watchWithFallback(cxHome, onParent, {
         ...daemonWatchOpts,
         onError: () => {
-          try {
-            hw.close();
-          } catch {}
-          if (codexHomeWatcher === hw) codexHomeWatcher = undefined;
+          if (codexHomeWatcher === hw) closeCodexHomeWatch();
         },
       });
       hw.unref();
       codexHomeWatcher = hw;
-      if (existsSync(locksDir)) onParent();
+      // macOS can coalesce the only mkdir notification while fs.watch is
+      // starting (#4969). Check just the missing path until we can switch
+      // watches, then scan for locks written before the switch.
+      if (!hw.isPolling()) {
+        codexHomePoll = setInterval(
+          onParent,
+          deps.watchPollMs ?? DEFAULT_WATCH_POLL_MS,
+        );
+        codexHomePoll.unref();
+      }
+      onParent();
     } catch {}
   };
 

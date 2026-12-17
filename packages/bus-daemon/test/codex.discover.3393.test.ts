@@ -11,6 +11,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  watch,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,6 +32,7 @@ import {
   parseCodexConfigHome,
 } from "../src/codex-attest.ts";
 import { readFolders, writeFolders } from "../src/folders.ts";
+import { DEFAULT_WATCH_POLL_MS } from "../src/fs-watch.ts";
 import { daemonHarness, hello, stopAll, wsServer } from "./helpers.ts";
 
 const dirs: string[] = [];
@@ -123,9 +125,9 @@ function writeCodexConfig(codexDir: string, busDir?: string) {
   );
 }
 
-function makeWorld() {
+function makeWorld({ fresh = false } = {}) {
   const codexDir = tmp("ob-cx3393-");
-  mkdirSync(join(codexDir, "thread-writer-locks"), { recursive: true });
+  if (!fresh) mkdirSync(join(codexDir, "thread-writer-locks"));
   const state = {
     locks: new Map<string, number[]>(),
     procs: new Map<number, Proc>([
@@ -1591,22 +1593,25 @@ describe("daemon Codex first-write registration (#3393)", () => {
     expect(lsofCalls).toBe(1);
   });
 
-  it("discovers a fresh Codex thread immediately when thread-writer-locks did not exist at daemon start (#3393)", async () => {
-    const w = makeWorld();
-    // Simulate a brand-new Codex profile where thread-writer-locks does not exist yet.
-    rmSync(join(w.codexDir, "thread-writer-locks"), {
-      recursive: true,
-      force: true,
-    });
+  async function freshProfile(controlParent = false) {
+    const w = makeWorld({ fresh: true });
     const myBusHome = tmp("ob-bh3393-");
-    let seenUp!: () => void;
-    const upReady = new Promise<void>((r) => {
-      seenUp = r;
-    });
+    let notifyParent: (() => void) | undefined;
+    let watchingLocks = false;
     const h = await daemonHarness({
       attest: undefined,
-      // Long sync interval so only the parent-directory watcher can discover it promptly.
+      // The periodic sync must not be what discovers the first lock.
       claude: { syncMs: 60_000 },
+      fsWatch: (path, opts, listener) => {
+        if (controlParent && path === w.codexDir) {
+          notifyParent = () => listener("rename", "thread-writer-locks");
+          return watch(path, opts, () => {});
+        }
+        const handle = watch(path, opts, listener);
+        if (path === join(w.codexDir, "thread-writer-locks"))
+          watchingLocks = true;
+        return handle;
+      },
       codex: {
         home: w.codexDir,
         busHome: myBusHome,
@@ -1621,15 +1626,39 @@ describe("daemon Codex first-write registration (#3393)", () => {
         relockEvery: 15,
       },
     });
-    h.onFrame((f) => {
-      if (f.type === "agent_up" && f.agent_ref === THREAD) seenUp();
-    });
+    return { h, w, notifyParent, watchingLocks: () => watchingLocks };
+  }
 
+  it("discovers a fresh Codex thread immediately when thread-writer-locks did not exist at daemon start (#3393)", async () => {
+    const { h, w } = await freshProfile();
     // Codex creates thread-writer-locks/ and its first lock + rollout AFTER daemon start.
     w.state.locks.set(THREAD, [P]);
     writeThread(w.codexDir, THREAD);
 
-    await upReady;
+    expect(await h.next("agent_up")).toMatchObject({ agent_ref: THREAD });
     expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
   });
+
+  it.each(["delivered", "lost"])(
+    "attaches and scans when the first lock directory event is %s (#4969)",
+    async (event) => {
+      vi.useFakeTimers({
+        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+      });
+      const { h, w, notifyParent, watchingLocks } = await freshProfile(true);
+      expect(notifyParent).toBeDefined();
+      expect(watchingLocks()).toBe(false);
+      w.state.locks.set(THREAD, [P]);
+      writeThread(w.codexDir, THREAD);
+      // The event path must work before the first fallback check.
+      if (event === "delivered") notifyParent?.();
+      await vi.advanceTimersByTimeAsync(
+        event === "delivered" ? 0 : DEFAULT_WATCH_POLL_MS + 1,
+      );
+      await h.barrier();
+      expect(watchingLocks()).toBe(true);
+      expect(h.of("agent_up").map((f) => f.agent_ref)).toEqual([THREAD]);
+      expect(h.daemon.agents.byRef(THREAD)?.live).toBe(true);
+    },
+  );
 });
