@@ -1,6 +1,9 @@
 import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import { configuredOwnerEmail, contactIdSql } from "../src/billing/contact.js";
+import { admitOriginalRefresh } from "../src/mcp/oauth-refresh-runtime.js";
+import { oauthStoreAuthority } from "../src/mcp/oauth-store.js";
 import {
   refreshAdmissionStatements,
   refreshExistingSealGuard,
@@ -257,6 +260,71 @@ const current = async (
     .first();
 
 describe("full refresh admission SQL compilation", () => {
+  it("materializes all AR20 members and rolls back a duplicate original without an ordinal hole", async () => {
+    const userId = newId(),
+      clientId = newId(),
+      grantId = newId();
+    const userGeneration = newId(),
+      clientGeneration = newId();
+    const userKey = `oauth:control:user:${userId}`,
+      clientKey = `oauth:control:client:${clientId}`;
+    await put(userKey, { v: 1, generation: userGeneration, phase: "open" });
+    await put(clientKey, { v: 1, generation: clientGeneration, phase: "open" });
+    // This is SQL transaction coverage, not an authenticated SDK proof: this
+    // random user has no row and its exact policy tuple is bound accordingly.
+    const policyStamp = await env.DB.prepare(`select json_array(null,
+      (select value from directory_state where key='sync.state'),0,
+      (select value from settings where key='billing.plan'),
+      (select value from settings where key='billing.check'),${contactIdSql("?1")}) as stamp`)
+      .bind(configuredOwnerEmail(env))
+      .first<string>("stamp");
+    const scope = {
+      userId,
+      clientId,
+      grantId,
+      userGeneration,
+      clientGeneration,
+      authority: (await oauthStoreAuthority(env)).authority,
+      policyStamp: policyStamp as string,
+      clientDigest: "a".repeat(64),
+      grantPolicyDigest: "b".repeat(64),
+    };
+    const input = {
+      owner: newId(),
+      digest: "d".repeat(64),
+      parentId: newId(),
+      successorId: newId(),
+      preparedInitialCurrentId: "",
+    };
+    input.preparedInitialCurrentId = input.parentId;
+    await admitOriginalRefresh(env, {}, {}, scope, input);
+    const control = JSON.parse((await read(userKey)) as string);
+    const g = parseRefreshGroup(
+      (await read(`oauth:refresh-group:${control.producer}`)) as string,
+    );
+    expect(g.summary).toMatchObject({ allocated: 1, live: 1, finished: 0 });
+    const member = parseRefreshMember(
+      (await read(refreshMemberKey(g.id, 1))) as string,
+    );
+    expect(member).toMatchObject({
+      owner: input.owner,
+      ordinal: 1,
+      group: g.id,
+      phase: "joined",
+    });
+    expect(await read(member.root)).not.toBeNull();
+    expect(await read(member.requestRef)).not.toBeNull();
+    expect(await read(member.groupRef)).not.toBeNull();
+    await expect(
+      admitOriginalRefresh(env, {}, {}, scope, input),
+    ).rejects.toThrow();
+    expect(
+      parseRefreshGroup((await read(`oauth:refresh-group:${g.id}`)) as string)
+        .summary,
+    ).toEqual(g.summary);
+    expect(await read(refreshMemberKey(g.id, 2))).toBeNull();
+    expect(await read(`oauth:refresh-route:${input.owner}`)).toBeNull();
+  });
   it("compiles all twenty transactional members at the actual D1 expression limit", async () => {
     const statements = refreshAdmissionStatements();
     expect(statements).toHaveLength(20);
