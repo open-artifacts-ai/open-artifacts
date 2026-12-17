@@ -30,6 +30,7 @@ import {
 import { logError } from "../log.js";
 import { mintRequestCaller, type RequestCaller } from "../page-reads/caller.js";
 import { toRuntimeApiError } from "../runtime/do.js";
+import type { ViewerAgent } from "../runtime/viewer-presence-agent.js";
 import {
   type AgentAttr,
   clientVersionOf,
@@ -92,6 +93,8 @@ export type McpContext = {
   /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
   analyticsState?: McpTrackingState;
   desktopProof?: DesktopProofKey;
+  /** Present only on the ordinary MCP endpoint when viewer presence is enabled. */
+  viewerAgent?: ViewerAgent;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */

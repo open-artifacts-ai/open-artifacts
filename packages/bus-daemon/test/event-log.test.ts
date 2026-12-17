@@ -69,10 +69,14 @@ describe("refusalKey", () => {
   it("names the CODEX_REFUSALS key, maps T3 Code refusals, else other", () => {
     expect(refusalKey(CODEX_REFUSALS.subagent)).toBe("subagent");
     expect(
-      refusalKey("T3 Code session token is missing; run 'oa-bus install'"),
+      refusalKey(
+        "T3 Code session token is missing. Run 'oa-bus install --t3code-oauth'",
+      ),
     ).toBe("t3code_token_missing");
     expect(
-      refusalKey("T3 Code session token was rejected; run 'oa-bus install'"),
+      refusalKey(
+        "T3 Code session token was rejected. Run 'oa-bus install --t3code-oauth'",
+      ),
     ).toBe("t3code_token_rejected");
     expect(
       refusalKey("caller is not a descendant of the T3 Code server process"),

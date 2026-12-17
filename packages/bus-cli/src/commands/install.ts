@@ -41,6 +41,7 @@ import { codexMcpProblems } from "../steps/codex-check.ts";
 import { habitsOptedOut, removeHabitsBlocks } from "../steps/habits.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
 import { noteMade, pruneMade } from "../steps/leftovers.ts";
+import { memorySetupHint } from "../steps/machine-proxy.ts";
 import {
   isMacPlatform,
   readMenubarSetting,
@@ -55,6 +56,7 @@ import { parseAddress } from "./add.ts";
 import { type HabitsMode, habitsCommand, removeOldHabits } from "./habits.ts";
 import { DifferentMain, LoginFailed, login } from "./login.ts";
 import { provisionSshHosts, type SshExec } from "./ssh-install.ts";
+import { probeHealthz } from "./status.ts";
 
 /** Transcript state 6: four attempts, waiting 2, 4 and 8 s between them. */
 export const CODE_RETRY_MS = [2000, 4000, 8000];
@@ -211,9 +213,7 @@ export async function loginStep(
 
 async function harnessesStep(
   ctx: Ctx,
-  hub: string | undefined,
-  noOpen = false,
-  t3codeOauth = false,
+  { hub, noOpen, t3codeOauth, json }: InstallOpts,
 ): Promise<boolean> {
   const c = ctx.copy;
   const hubOrigin = hub ? originOf(hub) : machineOrigin(ctx);
@@ -251,8 +251,11 @@ async function harnessesStep(
   if (out.installed.includes("codex"))
     for (const { head, fixes } of await codexMcpProblems(ctx))
       say(ctx, c.check("warn", head, fixes));
-  for (const s of out.skipped)
+  for (const s of out.skipped) {
+    // reportT3CodeFailure emits the full reason once, including in JSON mode.
+    if (s.harness === "t3code" && out.t3codeAuthFailed) continue;
     say(ctx, await skippedLines(ctx, s.harness, s.reason));
+  }
   if (out.installed.includes("opencode")) {
     if (out.opencodeV1) say(ctx, c.opencodeV1Restart());
     else if (out.opencodeRestartByUser)
@@ -275,18 +278,36 @@ async function harnessesStep(
         app: ctx.codexApp,
       })
     : undefined;
+  // Use only the freshly fetched, redirect-free skill, never a possibly
+  // stale file on disk. A CLI-only install has no skill request to reuse.
+  let memory = false;
   const skill = await installSkill(
     {
       home: ctx.userHome,
       env: ctx.env,
       codexVersion,
-      fetchSkill: (url) => fetchSkillText(ctx.fetch, url),
+      fetchSkill: async (url) => {
+        const text = await fetchSkillText(ctx.fetch, url);
+        memory = text.includes(`\`${hubOrigin}/memory/mcp\``);
+        return text;
+      },
     },
-    hub ? originOf(hub) : machineOrigin(ctx),
+    hubOrigin,
     out.installed,
   );
   for (const n of skill.notes) say(ctx, [n]);
   if (skill.failedUrl) skillFailure.set(ctx, skill.failedUrl);
+  else if (!json && hubOrigin) {
+    const hint = memorySetupHint(hubOrigin);
+    if (hint && out.installed.length === 0) {
+      const health = await probeHealthz(ctx, hubOrigin, {
+        hints: true,
+        timeoutMs: 500,
+      });
+      memory = health.memory === true && !health.problem;
+    }
+    if (hint && memory) say(ctx, hint);
+  }
   // The Claude Code plugins (session shortcuts, output style), through Claude Code's own
   // marketplace commands. A failure here is a note, never a stop.
   try {
@@ -297,7 +318,7 @@ async function harnessesStep(
         env: ctx.env,
         exec: ctx.exec,
         version: ctx.version,
-        origin: hub ? originOf(hub) : machineOrigin(ctx),
+        origin: hubOrigin,
         copy: c,
       },
       out.installed,
@@ -655,7 +676,7 @@ function harnessesStepDef(opts: InstallOpts, bus: string): Step<Ctx> {
       const states = await harnessStates(ctx);
       return Object.values(states).some((st) => BAD.has(st)) ? "todo" : "done";
     },
-    apply: (ctx) => harnessesStep(ctx, opts.hub, opts.noOpen, opts.t3codeOauth),
+    apply: (ctx) => harnessesStep(ctx, opts),
   };
 }
 

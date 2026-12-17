@@ -158,10 +158,23 @@ describe("ArtifactRuntime docs", () => {
 });
 
 describe("ArtifactRuntime limits", () => {
+  // Hosted workers always use Paid limits regardless of PLAN. Free cases
+  // need an explicitly self-hosted DO even in a hosted worker pool.
+  const doAsFree = (s: RuntimeStub, overrides: Record<string, string> = {}) =>
+    inDo(s, (i) => {
+      (i as unknown as { env: object }).env = {
+        ...env,
+        HOSTED: undefined,
+        PLAN: "free",
+        ...overrides,
+      };
+    });
+
   for (const plan of ["free", "paid"] as const)
     it(`${plan}: a doc over ${dataDocLimit(plan) / 1024} KB (UTF-8) is too_large; exactly at it is ok`, async () => {
       const s = stubFor();
       if (plan === "paid") await doAsPaid(s);
+      else await doAsFree(s);
       const limit = dataDocLimit(plan);
       // JSON.stringify("x...") adds 2 quote bytes.
       const ok = "x".repeat(limit - 2);
@@ -289,26 +302,13 @@ describe("ArtifactRuntime limits", () => {
 
   it("Free override: a lower DATA_DOC_BYTES applies; a higher one clamps to 256 KB", async () => {
     const s = stubFor();
-    await inDo(s, (i) => {
-      (i as unknown as { env: object }).env = {
-        ...env,
-        PLAN: "free",
-        DATA_DOC_BYTES: "1024",
-        DATA_DAILY_WRITES: "",
-      };
-    });
+    await doAsFree(s, { DATA_DOC_BYTES: "1024", DATA_DAILY_WRITES: "" });
     await s.set("v", "ok", "x".repeat(1022), "u:1");
     expect(await codeOf(s.set("v", "big", "x".repeat(1023), "u:1"))).toBe(
       "too_large",
     );
     const t = stubFor();
-    await inDo(t, (i) => {
-      (i as unknown as { env: object }).env = {
-        ...env,
-        PLAN: "free",
-        DATA_DOC_BYTES: String(1024 * 1024),
-      };
-    });
+    await doAsFree(t, { DATA_DOC_BYTES: String(1024 * 1024) });
     const limit = 256 * 1024;
     await t.set("v", "ok", "x".repeat(limit - 2), "u:1");
     expect(await codeOf(t.set("v", "big", "x".repeat(limit - 1), "u:1"))).toBe(

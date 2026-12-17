@@ -91,13 +91,13 @@ Directory): sign-in and user-status checks keep running, nothing syncs. Hosted a
 
 ## Presence (both tiers)
 
-Who else has an artifact open, as faces. Module: `viewer-presence.ts`.
+The `artifacts.viewer_presence` flag enables viewer rosters on both tiers and defaults to off. Embeds never join or receive a roster.
 
-- **Frame.** On the `R.events` socket: `{ type: "presence", viewers: PresenceEntry[], total }`, most recent arrival first, at most `PRESENCE_LIST_MAX` (100) viewers, `total` counts all. Sent on join, leave and agent expiry, coalesced over `PRESENCE_COALESCE_MS`. `hello.you` is the caller's own key.
+- **Frame.** The `R.events` socket sends `{ type: "presence", viewers: PresenceEntry[], total }` on join, leave and agent expiry. Updates coalesce over `PRESENCE_COALESCE_MS`. The newest arrivals appear first. People and anonymous viewers have priority for the 100 visible places. `hello.you` is the caller's own key and `total` includes the caller even when the key is outside the visible list.
 - **Entry.** `key` (opaque, per artifact: it cannot link a viewer across artifacts), `kind` (`person | anon | agent`), `name` (at most 80), `named` (false when `name` is a placeholder: "Member", "Guest", "Anonymous <Animal>", "Agent"), `color` (0 to 8), `animal?` (anonymous viewers), `agent?` (`owner`, `product?`, `label?`, `state` viewing or editing, `activity?`). No email, user id, token id, IP or anonId ever appears. `agent.label` is a token's private note and goes only to that token's owner.
-- **Anonymous id.** Session cookie `oa_pid` on the app origin, matching `PRESENCE_ID_RE`; the server treats it as opaque and ignores any other value.
+- **Anonymous id.** The server treats a session cookie `oa_pid` matching `PRESENCE_ID_RE` as opaque and otherwise assigns a fresh key per socket. The artifact keeps each active key's animal and number stable through departures and hibernation. A bounded cache preserves up to 512 assignments for reconnects for 24 hours, subject to slot availability.
 - **Ping.** A client opening `R.events` with `?ping=1` sends the text `ping` every `PRESENCE_PING_MS` (30 s); the server answers `pong` without waking. Such a socket with no ping for `PRESENCE_STALE_MS` (60 s) is swept (every `PRESENCE_SWEEP_MS`); a closed socket's face lingers `PRESENCE_GRACE_MS`. Sockets without `?ping=1` are never swept for silence. `ping` is the only client message allowed; any other closes with 1008.
-- **Agents.** Present for `AGENT_PRESENT_MS` (120 s) after a touch, "editing" while a write is that recent.
+- **Agents.** At most four live sessions per owner per artifact, present for `AGENT_PRESENT_MS` (120 s) after a touch and "editing" while a write is that recent. Existing sessions keep their assigned suffixes. Legacy MCP clients can echo a signed `Mcp-Session-Id` issued at initialization. Other calls use one identity per connection. The session identifier grants no access.
 - **Animals.** `ANIMALS` is 55 ids (13 `lucide: true`, 42 drawn). Compared with the first draft: removed beaver, camel, capybara, eagle, gecko, hippo, kangaroo, llama, moose, wolf, zebra (Design: unreadable at 16px); added bat, chicken, hamster, lizard, seahorse, starfish, toucan (presence is unshipped, so no compat).
 
 ## CHANGED existing shapes (all fields optional, appended last)

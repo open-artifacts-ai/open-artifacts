@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.525.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.524.1...v0.525.0) (2026-12-17)
+
+
+### Features
+
+* **memory:** add non-Desktop Memory setup hints to /llms.txt, /skill.md, and oa-bus CLI ([#5011](https://github.com/open-artifacts-ai/open-artifacts/issues/5011)) ([3857eef](https://github.com/open-artifacts-ai/open-artifacts/commit/3857eefee1f43485ee38a1dffce303ddfa9a4aaf))
+* **push:** forward APNS_* bindings in SharedEnv and log push_sent receipts ([#5020](https://github.com/open-artifacts-ai/open-artifacts/issues/5020)) ([dd3b63c](https://github.com/open-artifacts-ai/open-artifacts/commit/dd3b63c7605ba4aba1d0d4cb279f5e973289835c))
+
+
+### Bug Fixes
+
+* **inbox:** keep InboxTray navigation live when items resolve or refill ([#5010](https://github.com/open-artifacts-ai/open-artifacts/issues/5010)) ([a0d2cdb](https://github.com/open-artifacts-ai/open-artifacts/commit/a0d2cdb6ab292e5dfb58c60cc2a5487e3976f385))
+* **t3code:** clarify Sharing & access '+ Create link' steps and verify T3 Code flow end to end ([#5004](https://github.com/open-artifacts-ai/open-artifacts/issues/5004)) ([ff6778d](https://github.com/open-artifacts-ai/open-artifacts/commit/ff6778d5655598e167176975507e475666cd3941))
+
+## [0.524.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.524.0...v0.524.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **inbox:** unify Inbox row status badges, folder icon, and project filter ([#5012](https://github.com/open-artifacts-ai/open-artifacts/issues/5012)) ([8a9819f](https://github.com/open-artifacts-ai/open-artifacts/commit/8a9819f1f027ccfddc479583c8abd2fb3d89c3f9))
+* **presence:** persist anonymous animals, cap agent faces, and harden revocation reach ([#5003](https://github.com/open-artifacts-ai/open-artifacts/issues/5003)) ([3536639](https://github.com/open-artifacts-ai/open-artifacts/commit/3536639eb6a4e8e397f0533d1fb411369f6e240d))
+
+## [0.524.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.523.0...v0.524.0) (2026-12-17)
+
+
+### Features
+
+* **landing:** add Launch Video dialog and inline Docs tutorial players ([#4999](https://github.com/open-artifacts-ai/open-artifacts/issues/4999)) ([771aa12](https://github.com/open-artifacts-ai/open-artifacts/commit/771aa12888093433a962199391f8a74549d649a5))
+
+
+### Bug Fixes
+
+* **test:** eliminate Codex discovery race ([#4969](https://github.com/open-artifacts-ai/open-artifacts/issues/4969)) and /api/v1/me CPU flake ([#4975](https://github.com/open-artifacts-ai/open-artifacts/issues/4975)) ([#5009](https://github.com/open-artifacts-ai/open-artifacts/issues/5009)) ([ae1d22c](https://github.com/open-artifacts-ai/open-artifacts/commit/ae1d22cc0c80c4bbe5462db4b5930414e749c7f9))
+
 ## [0.523.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.3...v0.523.0) (2026-12-17)
 
 

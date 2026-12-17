@@ -69,6 +69,142 @@ test("#4788 standalone link, empty Comments and long title", async ({
   );
 });
 
+// Constrain only the initial search. The refetch, Asks and writes stay real.
+async function limitInitialSearch(page: Page, limit: number) {
+  const search = (url: URL) =>
+    url.pathname === R.inboxSearch &&
+    url.searchParams.get("q") === "type:ask is:open";
+  await page.route(search, async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...data,
+        groups: undefined,
+        items: data.items.slice(0, limit),
+        ...(limit ? { pageSize: limit, hasMore: true } : { total: 0 }),
+      },
+    });
+  });
+  return () => page.unroute(search);
+}
+
+test("#4993 an empty first search fills in around the open thread", async ({
+  page,
+  member,
+}) => {
+  const { first, board, last } = await trayAsks(member.pat);
+  const { tray, rows, title, button, opened, close } = review(page);
+  await trayFlag(page, true);
+  await page.clock.install();
+  const restore = await limitInitialSearch(page, 0);
+  await page.goto(
+    freshSignInUrl(
+      member.email,
+      `${filtered}&open=${board.id}&thread=${board.threadId}`,
+    ),
+  );
+  await expect(page.locator("[data-inbox-empty]")).toBeAttached();
+  await expect(title).toHaveText(board.title);
+  await expect(tray.locator(".oa-tray-count")).toHaveText("1 of 1");
+  await expect(button("Next (J)")).toBeDisabled();
+
+  // Refocus after the search cache goes stale, without remounting the tray.
+  await restore();
+  await page.clock.fastForward(10_001);
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("visibilitychange")),
+  );
+  await expect(rows).toHaveCount(3);
+  await opened(board, 2);
+  await expect(button("Previous (K)")).toBeEnabled();
+  await expect(button("Next (J)")).toBeEnabled();
+  await close.press("j");
+  await opened(last, 3);
+  await close.press("k");
+  await opened(board, 2);
+  await button("Previous (K)").click();
+  await opened(first, 1);
+});
+
+test("#4993 answering the first Ask keeps it open and appends the refill", async ({
+  page,
+  member,
+}) => {
+  const { first, board, last } = await trayAsks(member.pat);
+  const { tray, row, link, choice, button, opened } = review(page);
+  await trayFlag(page, true);
+  // The last Ask is beyond the first page until the answer frees a slot.
+  const restore = await limitInitialSearch(page, 2);
+  await page.goto(freshSignInUrl(member.email, filtered));
+  await link(first).click();
+  const count = tray.locator(".oa-tray-count");
+  await expect(count).toHaveText("1 of 2");
+  await expect(row(last)).toHaveCount(0);
+  await restore();
+  await choice.click();
+  await expect(row(first)).toHaveCount(0);
+  await expect(button("Undo send")).toBeVisible();
+  await expect(count).toHaveText("1 of 2");
+  await button("Send now").click();
+  await expect(row(last)).toBeAttached();
+  await expect(button("Unsend")).toBeVisible();
+  await opened(first, 1);
+  await page.keyboard.press("j");
+  await opened(board, 2);
+  await button("Next (J)").click();
+  await opened(last, 3);
+  await expect(button("Next (J)")).toBeDisabled();
+});
+
+test("#4993 Resolve at the end enables Next for newly arrived Asks", async ({
+  page,
+  member,
+}) => {
+  // Two batches of real publishes and Ask writes, with the tray open between them.
+  test.slow();
+  const { asks, shot } = await openQueue(page, member);
+  const { tray, row, link, button, opened, title } = review(page);
+  const count = tray.locator(".oa-tray-count");
+  await link(asks.last).click();
+  await opened(asks.last, 3);
+  await expect(button("Next (J)")).toBeDisabled();
+  const arrivals = await trayAsks(member.pat);
+  await button("Resolve").click();
+  await expect(row(arrivals.first)).toBeAttached();
+  await expect(row(asks.last)).toHaveCount(0);
+  await expect(title).toHaveText(asks.last.title);
+  await expect(count).toHaveText("3 of 6");
+  await expect(button("Next (J)")).toBeEnabled();
+  await shot("resolved");
+  await page.keyboard.press("j");
+  await expect(count).toHaveText("4 of 6");
+  await expect(
+    tray.locator(`[data-thread="${arrivals.first.threadId}"]`),
+  ).toBeVisible();
+  await shot("arrival");
+});
+
+test("#4993 Next from a link outside the results reaches the first live Ask", async ({
+  page,
+  member,
+}) => {
+  const { first, board } = await trayAsks(member.pat);
+  const { tray, title, close, button, opened } = review(page);
+  await trayFlag(page, true);
+  // The page itself is not the Ask on that page.
+  await page.goto(freshSignInUrl(member.email, `${filtered}&open=${board.id}`));
+  await expect(title).toHaveText(board.title);
+  await expect(tray.locator(".oa-tray-count")).toHaveText("1 of 4");
+  await expect(button("Previous (K)")).toBeDisabled();
+  await expect(button("Next (J)")).toBeEnabled();
+  await close.press("j");
+  await opened(first, 1);
+  await button("Next (J)").click();
+  await opened(board, 2);
+});
+
 test("#4788 hover, focus, exact scroll and #4790 targets through step, refresh and full page", async ({
   page,
   member,
