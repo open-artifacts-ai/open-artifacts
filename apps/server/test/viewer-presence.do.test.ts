@@ -23,6 +23,7 @@ import {
 } from "../src/runtime/do.js";
 import {
   presenceStub,
+  retryBackoffMs,
   SKEW_MS,
   type UserPresence,
 } from "../src/runtime/presence.js";
@@ -763,7 +764,7 @@ describe("viewer presence hardening", () => {
         async (uid, at) => {
           const accepted = await real(uid, at);
           expect(accepted).toBe(true);
-          expect(i.closeActor(actor, "removed while connecting")).toBe(1);
+          expect(await i.closeActor(actor, "removed while connecting")).toBe(1);
           return accepted;
         },
       );
@@ -932,6 +933,39 @@ describe("viewer presence hardening", () => {
     expect(watch.presence()).toHaveLength(1);
     await stubOf(id).touchViewerAgent({ ...t, authzAt: revoked + SKEW_MS + 1 });
     expect(await agentRow(id)).toHaveLength(1);
+  });
+
+  it("retries a failed agent-only cleanup through the UserPresence alarm", async () => {
+    const id = fresh();
+    const uid = newId();
+    const user = presenceStub(
+      env,
+      uid,
+    ) as unknown as DurableObjectStub<UserPresence>;
+    await stubOf(id).touchViewerAgent(touch({ ownerActor: `u:${uid}` }));
+    await inDo(id, (i) => {
+      const { viewers } = i as unknown as { viewers: ViewerPresence };
+      vi.spyOn(viewers, "revoke").mockRejectedValueOnce(
+        new Error("transient cleanup failure"),
+      );
+    });
+    const now = Date.now() + 60_000;
+    await runInDurableObject(user, (p) => {
+      p.now = () => now;
+    });
+    await revokeUserLive(env, uid, "removed");
+    expect(await agentRow(id)).toHaveLength(1);
+    await runInDurableObject(user, (p) => {
+      expect(p.pendingRetries()).toMatchObject([
+        { artifactId: id, attempts: 1 },
+      ]);
+      p.now = () => now + retryBackoffMs(1);
+    });
+    expect(await runDurableObjectAlarm(user)).toBe(true);
+    expect(await agentRow(id)).toHaveLength(0);
+    expect(await runInDurableObject(user, (p) => p.pendingRetries())).toEqual(
+      [],
+    );
   });
 
   it("rejects missing or pre-change authorization even for an agent with no socket", async () => {

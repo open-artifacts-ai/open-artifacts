@@ -2696,7 +2696,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
    * get a `gone` frame first. Returns the number closed. Other actors'
    * sockets stay open.
    */
-  closeActor(actor: string, reason: string): number {
+  async closeActor(actor: string, reason: string): Promise<number> {
     const a = actorOf(actor);
     const why = String(reason).slice(0, 120);
     // "ea:" too: events sockets accepted before "a:" was added to them.
@@ -2704,7 +2704,9 @@ export class ArtifactRuntime extends DurableObject<Env> {
       ...this.ctx.getWebSockets(`a:${a}`),
       ...this.ctx.getWebSockets(`ea:${a}`),
     ]);
-    this.ctx.waitUntil(this.viewers.revoke(a, socks));
+    // Invalidate pending registration before closing sockets. Await the
+    // cleanup below so UserPresence retries a failed agent-only removal too.
+    const cleanup = this.viewers.revoke(a, socks);
     for (const ws of socks) {
       try {
         if (this.ctx.getTags(ws).includes(EVENTS_TAG)) ws.send(GONE_CHANGED);
@@ -2719,6 +2721,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     ) {
       this.inlineEditRoom().onSocketsClosed(socks);
     }
+    await cleanup;
     return socks.size;
   }
 
