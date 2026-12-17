@@ -199,6 +199,47 @@ export function parseRefreshMember(value: string): RefreshMember {
   return m;
 }
 
+// D1 limits expression depth. These are fixed internal conjunctions: balance
+// their top-level AND tree without dropping a term or splitting BETWEEN/quotes.
+// This is not a parser or execution surface for caller-provided SQL.
+function balancedConjunction(sql: string): string {
+  const terms: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let between = false;
+  for (let i = 0; i < sql.length; i++) {
+    const char = sql[i];
+    if (char === "'") {
+      for (i++; i < sql.length; i++) {
+        if (sql[i] !== "'") continue;
+        if (sql[i + 1] === "'") i++;
+        else break;
+      }
+    } else if (char === "(") depth++;
+    else if (char === ")") depth--;
+    else if (depth === 0 && char && /[A-Za-z_]/.test(char)) {
+      const wordStart = i;
+      while (i + 1 < sql.length && /[A-Za-z_]/.test(sql[i + 1] ?? "")) i++;
+      const word = sql.slice(wordStart, i + 1).toUpperCase();
+      if (word === "BETWEEN") between = true;
+      else if (word === "AND") {
+        if (between) between = false;
+        else {
+          terms.push(sql.slice(start, wordStart).trim());
+          start = i + 1;
+        }
+      } else if (word === "OR") throw new TypeError("not_a_fixed_conjunction");
+    }
+  }
+  terms.push(sql.slice(start).trim());
+  const join = (low: number, high: number): string => {
+    if (high - low === 1) return `(${terms[low]})`;
+    const middle = low + Math.floor((high - low) / 2);
+    return `(${join(low, middle)} and ${join(middle, high)})`;
+  };
+  return join(0, terms.length);
+}
+
 // Both C and AR must use this SAME current-state predicate. Its alias and frame
 // expressions are fixed internal source fragments, never caller SQL.
 export function quiescentCurrentSQL(): string {
@@ -302,7 +343,7 @@ export function quiescentCurrentSQL(): string {
        and json_extract(p.value,'$.ordinal')=${x(`${which}.checked`)}
        and json_extract(p.value,'$.phase') in ('checked','collected')
        and json_extract(p.value,'$.proof.checkedHash')=${x(`${which}.checkedHash`)})))`;
-  return `json_valid(g.value) and ${x("v")}=1 and ${x("family")}='refresh-group'
+  return balancedConjunction(`json_valid(g.value) and ${x("v")}=1 and ${x("family")}='refresh-group'
     and ${header}
     and ${canonical(x("id"))} and g.key='oauth:refresh-group:'||${x("id")}
     and ${scopeMatches} and ${controls}
@@ -343,7 +384,7 @@ export function quiescentCurrentSQL(): string {
        and ${closed(x("drained"), ["sealId", "through", "checkedHash"])}
        and ${x("drained.sealId")}=${x("seal.id")}
        and ${x("drained.through")}=${x("seal.through")}
-       and ${x("drained.checkedHash")}=${x("summary.checkedHash")}))`;
+       and ${x("drained.checkedHash")}=${x("summary.checkedHash")}))`);
 }
 
 /** C and AR share the same closed eligibility; these are not live entrypoints. */

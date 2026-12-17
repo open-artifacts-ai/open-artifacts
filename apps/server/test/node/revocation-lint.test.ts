@@ -249,6 +249,13 @@ const WIDENS: Readonly<Record<string, string>> = {
   // (trashFolder, mergeFolder) run its statements (LAPSE_CAPTURE first) inside withRevokeDrain.
   "page-reads/folders-lifecycle.ts:guestLapseStmts":
     "statement builder only; callers trashFolder and mergeFolder execute it inside withRevokeDrain",
+  // Disconnected SQL constructors only. The test below forbids DB/SDK execution
+  // calls in this module; activation requires replacing this classification with
+  // the actual guarded consumer registry, not hiding a producing call here.
+  "mcp/oauth-refresh-sql.ts:refreshJoinStatements":
+    "pure disconnected SQL constructor; no executing consumer",
+  "mcp/oauth-refresh-sql.ts:refreshAdmissionStatements":
+    "pure disconnected SQL constructor; no executing consumer",
   // #3788: the pass-it-on picker's all_members_role scan reads restricted_* in
   // its WHERE clause so restricted members don't crowd out eligible editors;
   // it writes nothing (getUsers/accessLevels still authorize every candidate).
@@ -688,6 +695,30 @@ describe("revocation lint (P3 T7)", () => {
 
   it("every registered function calls its guard", () => {
     expect(check(fns, REGISTRY).unguarded).toEqual([]);
+  });
+
+  it("disconnected refresh SQL constructors cannot execute DB or SDK work", () => {
+    const text = readFileSync(join(SRC, "mcp/oauth-refresh-sql.ts"), "utf8");
+    const src = ts.createSourceFile(
+      "refresh.ts",
+      text,
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const unexpected: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node)) {
+        const callee = node.expression;
+        const permitted = ts.isIdentifier(callee)
+          ? callee.text === "quiescentCurrentSQL"
+          : ts.isPropertyAccessExpression(callee) &&
+            ["map", "replaceAll"].includes(callee.name.text);
+        if (!permitted) unexpected.push(callee.getText(src));
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(src);
+    expect(unexpected).toEqual([]);
   });
 
   it("every STATEMENTS entry names a module constant that matches a marker", () => {
