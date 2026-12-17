@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.524.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.523.0...v0.524.0) (2026-12-17)
+
+
+### Features
+
+* **landing:** add Launch Video dialog and inline Docs tutorial players ([#4999](https://github.com/open-artifacts-ai/open-artifacts/issues/4999)) ([771aa12](https://github.com/open-artifacts-ai/open-artifacts/commit/771aa12888093433a962199391f8a74549d649a5))
+
+
+### Bug Fixes
+
+* **test:** eliminate Codex discovery race ([#4969](https://github.com/open-artifacts-ai/open-artifacts/issues/4969)) and /api/v1/me CPU flake ([#4975](https://github.com/open-artifacts-ai/open-artifacts/issues/4975)) ([#5009](https://github.com/open-artifacts-ai/open-artifacts/issues/5009)) ([ae1d22c](https://github.com/open-artifacts-ai/open-artifacts/commit/ae1d22cc0c80c4bbe5462db4b5930414e749c7f9))
+
 ## [0.523.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.3...v0.523.0) (2026-12-17)
 
 
