@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.519.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.518.0...v0.519.0) (2026-12-17)
+
+
+### Features
+
+* **videos:** script the launch film and five 1080p60 tutorials ([#4958](https://github.com/open-artifacts-ai/open-artifacts/issues/4958)) ([fe2572b](https://github.com/open-artifacts-ai/open-artifacts/commit/fe2572b08f46dc993faa87fc01463a508919d4e0))
+
+
+### Bug Fixes
+
+* **inbox:** share Ask parsing and bounded reads with decision history ([#4959](https://github.com/open-artifacts-ai/open-artifacts/issues/4959)) ([935c971](https://github.com/open-artifacts-ai/open-artifacts/commit/935c971d2acda4485d1db39e0891318f1c6fb00d))
+
+## [0.518.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.4...v0.518.0) (2026-12-17)
+
+
+### Features
+
+* **asks:** route standalone system decisions through AskEffectRegistry ([#4927](https://github.com/open-artifacts-ai/open-artifacts/issues/4927)) ([09d0788](https://github.com/open-artifacts-ai/open-artifacts/commit/09d0788b6168eca942acf9a670aa5e51bb48bebc))
+
+
+### Bug Fixes
+
+* **asks:** allow withdrawing unanswered Asks in resolved threads ([#4950](https://github.com/open-artifacts-ai/open-artifacts/issues/4950)) ([47cd400](https://github.com/open-artifacts-ai/open-artifacts/commit/47cd400c1a3bb295121ebf3f9c1d74985805e51d))
+
+## [0.517.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.3...v0.517.4) (2026-12-17)
+
+
+### Bug Fixes
+
+* **bus:** keep peer coordination out of human threads ([#4948](https://github.com/open-artifacts-ai/open-artifacts/issues/4948)) ([2dc164d](https://github.com/open-artifacts-ai/open-artifacts/commit/2dc164daae1fb0bba104123b8b1169966e129030))
+* **comments:** show handles and unify notification recipients ([#4953](https://github.com/open-artifacts-ai/open-artifacts/issues/4953)) ([be67238](https://github.com/open-artifacts-ai/open-artifacts/commit/be672382a6fa57fff86b5e9d5b6bbd7beb0a9f86))
+
+## [0.517.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.2...v0.517.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **dashboard:** remove 14 unused Spaces administration hooks ([#4949](https://github.com/open-artifacts-ai/open-artifacts/issues/4949)) ([ca2f882](https://github.com/open-artifacts-ai/open-artifacts/commit/ca2f8824c9ca601886ea95915b4b7fa87c12d56c))
+* **push:** keep Send a test out of the ten-minute notification bundle ([#4946](https://github.com/open-artifacts-ai/open-artifacts/issues/4946)) ([5ae1967](https://github.com/open-artifacts-ai/open-artifacts/commit/5ae1967e716f0a9ef33ebda7f062f2fbe4a03492))
+
 ## [0.517.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.1...v0.517.2) (2026-12-17)
 
 

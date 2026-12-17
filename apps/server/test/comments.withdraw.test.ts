@@ -182,6 +182,36 @@ describe("withdraw", () => {
     expect(await rows(id, c)).toBe(0);
   });
 
+  it("allows only the asker to withdraw a resolved, unanswered ask and keeps it out on reopen (#4936)", async () => {
+    const id = await page();
+    const { t, c } = await ask(id, asAgent(owner, "Bot"));
+    const status = (status: Thread["status"]) =>
+      api(app, R.commentThread(id, t.id), owner.cookie, {
+        method: "PATCH",
+        body: { status },
+      });
+    const withdraw = (u: U) =>
+      api(app, R.commentWithdraw(id, t.id, c), u.cookie, {
+        method: "POST",
+        body: {},
+      });
+    expect((await status("resolved")).status).toBe(200);
+    expect((await withdraw(viewer)).status).toBe(403);
+    const res = await withdraw(owner);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      ask: { closed: true, picks: [], withdrawn: { at: expect.any(String) } },
+    });
+    expect(await rows(id, c)).toBe(0);
+    expect((await status("open")).status).toBe(200);
+    // A full read reconciles the Inbox index from the stored threads.
+    expect((await api(app, R.comments(id), owner.cookie)).status).toBe(200);
+    expect(await rows(id, c)).toBe(0);
+    await expect(pick(id, t.id, c)).rejects.toMatchObject({
+      code: "withdrawn",
+    });
+  });
+
   it("refuses another agent of the same person, another person, a guest and an unknown card", async () => {
     const id = await page();
     const bot = asAgent(owner, "Bot");
@@ -224,6 +254,19 @@ describe("withdraw", () => {
     ).rejects.toMatchObject({ code: "already_answered" });
     await expect(ask(id, bot, { replaces: c })).rejects.toMatchObject({
       code: "already_answered",
+    });
+    const resolved = await api(app, R.commentThread(id, t.id), owner.cookie, {
+      method: "PATCH",
+      body: { status: "resolved" },
+    });
+    expect(resolved.status).toBe(200);
+    const res = await api(app, R.commentWithdraw(id, t.id, c), owner.cookie, {
+      method: "POST",
+      body: {},
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({
+      error: { code: "already_answered" },
     });
   });
 
@@ -290,6 +333,48 @@ describe("audit", () => {
 });
 
 describe("replace", () => {
+  it.each(["same", "other"])(
+    "allows replacement on the %s page after Unsend, preserving weigh-ins (#4936)",
+    async (where) => {
+      const id = await page();
+      const bot = asAgent(owner, "Bot");
+      const { t, c } = await ask(id, bot);
+      await pick(id, t.id, c);
+      const path = R.commentAnswer(id, t.id, c);
+      const answer = await api(app, path, owner.cookie, {
+        method: "POST",
+        body: { optionId: "b" },
+      });
+      expect(answer.status).toBe(200);
+      const unsent = await api(
+        app,
+        path,
+        owner.cookie,
+        { method: "DELETE" },
+        {
+          ...E,
+          FLAG_OVERRIDES: "asks.undo_send=true",
+        },
+      );
+      expect(unsent.status).toBe(200);
+      const same = where === "same";
+      const fresh = await ask(same ? id : await page(), bot, {
+        replaces: same ? c : { artifactId: id, threadId: t.id, commentId: c },
+      });
+      expect(fresh.t.comments[0]?.notice).toBeUndefined();
+      const old = await runtimeStub(E, id).commentsGet(t.id);
+      const prior = old.comments[0]?.ask;
+      expect(prior?.replacedBy ?? prior?.withdrawn?.replacedBy?.commentId).toBe(
+        fresh.c,
+      );
+      expect(prior?.history).toMatchObject([
+        { optionId: "a" },
+        { decision: true, optionId: "b" },
+        { retracted: true },
+      ]);
+    },
+  );
+
   it("on this page the old card leaves the index and refuses picks", async () => {
     const id = await page();
     const bot = asAgent(owner, "Bot");

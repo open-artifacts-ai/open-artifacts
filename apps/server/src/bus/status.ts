@@ -59,13 +59,14 @@ function set(
   agentId: string,
   s: AgentStatus,
   now: number,
+  seenAt = now,
 ): void {
   sql.exec(
     "update agents set status = ?, status_label = ?, status_at = ?, status_seen_at = ?, status_next = null, status_due = null where id = ?",
     s.state,
     s.label ?? null,
     now,
-    now,
+    seenAt,
     agentId,
   );
 }
@@ -142,8 +143,16 @@ export function applyDueStatus(
 ): StatusChange[] {
   if (limit <= 0) return [];
   const rows = sql
-    .exec<StatusChange & { live: number; next: string | null }>(
-      `select id, namespace, global, live, status_next as next from agents
+    .exec<
+      StatusChange & {
+        live: number;
+        next: string | null;
+        seen: number;
+        due: number;
+      }
+    >(
+      `select id, namespace, global, live, status_next as next,
+              coalesce(status_seen_at, status_due) as seen, status_due as due from agents
         indexed by agents_status_due where status_due <= ? order by status_due limit ?`,
       now,
       limit,
@@ -159,7 +168,8 @@ export function applyDueStatus(
       // Unparseable: dropped below.
     }
     if (r.live === 1 && next !== null) {
-      set(sql, r.id, next, now);
+      // The alarm may run late. Its execution is not evidence of a live turn.
+      set(sql, r.id, next, next.state === "working" ? r.due : now, r.seen);
       changed.push({ id: r.id, namespace: r.namespace, global: r.global });
     } else
       sql.exec(

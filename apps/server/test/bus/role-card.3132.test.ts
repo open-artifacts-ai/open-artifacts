@@ -853,3 +853,101 @@ describe("the handover card (#3132)", () => {
     s.d.close();
   });
 });
+
+describe("role system Asks (#4730)", () => {
+  const on = { ...e, FLAG_OVERRIDES: "asks.system=true,inbox.search_v2=true" };
+  it.each(["confirm", "reject"])(
+    "keeps the existing Inbox card and one decision on %s",
+    async (optionId) => {
+      const s = await setup();
+      const { proposal } = await s.propose();
+      const cookie = s.who.cookie;
+      const page = (await (
+        await api(app, R.meInbox, cookie, {}, on)
+      ).json()) as Inbox;
+      const item = page.needsYou[0];
+      expect(page.needsYou).toHaveLength(1);
+      expect(item).toMatchObject({
+        kind: "role",
+        id: `role:${proposal.id}`,
+        systemAsk: {
+          id: `role_${proposal.id}`,
+          kind: "bus_role_handover",
+          artifactId: null,
+        },
+      });
+      const card = item?.systemAsk;
+      if (!item || !card) throw new Error("Missing role Ask");
+      const search = await api(
+        app,
+        `${R.inboxSearch}?scope=needs_you`,
+        cookie,
+        {},
+        on,
+      );
+      expect(
+        InboxSearchResponseSchema.parse(await search.json()).items[0],
+      ).toMatchObject({ id: item.id, systemAsk: card });
+      const later = await api(
+        app,
+        R.meInboxLater(item.id),
+        cookie,
+        { method: "POST", body: { until: "hour" } },
+        on,
+      );
+      expect(later.status, await later.clone().text()).toBe(200);
+      expect(
+        await (await api(app, R.meInbox, cookie, {}, on)).json(),
+      ).toMatchObject({
+        needsYou: [],
+        later: [{ id: item.id }],
+        counts: { needsYou: 0 },
+      });
+      if (optionId === "confirm") {
+        const legacy = await api(
+          app,
+          R.busRoleProposal(proposal.id),
+          cookie,
+          { method: "POST", body: { decision: optionId } },
+          on,
+        );
+        expect(legacy.status, await legacy.clone().text()).toBe(200);
+        expect(await legacy.json()).toMatchObject({
+          role: { agentId: s.idOf(s.names[1] as string) },
+        });
+      }
+      const decide = () =>
+        api(
+          app,
+          R.systemAskAnswer(card.id),
+          cookie,
+          { method: "POST", body: { optionId } },
+          on,
+        );
+      const r = await decide();
+      expect(r.status, await r.clone().text()).toBe(200);
+      await e.DB.prepare(
+        "update ask_effects set status='pending', result_json=null, decided_at=null where id=?",
+      )
+        .bind(card.id)
+        .run();
+      const recovered = await decide();
+      expect(recovered.status, await recovered.clone().text()).toBe(200);
+      expect(await recovered.json()).toMatchObject({
+        result: { status: optionId === "confirm" ? "applied" : "refused" },
+      });
+      expect(await (await decide()).json()).toMatchObject({
+        result: { status: optionId === "confirm" ? "applied" : "refused" },
+      });
+      expect(
+        (await rows(s.who.userId)).filter(
+          (a) => a === "bus.role.confirmed" || a === "bus.role.refused",
+        ),
+      ).toHaveLength(1);
+      expect(
+        await (await api(app, R.meInbox, cookie, {}, on)).json(),
+      ).toMatchObject({ needsYou: [], later: [] });
+      s.d.close();
+    },
+  );
+});

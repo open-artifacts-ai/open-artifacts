@@ -14,6 +14,7 @@ import {
   type Comment,
   type CommentAuthor,
   type CommentList,
+  type CommentMention,
   type CommentPicture,
   type CommentPictureRef,
   type CompactAnswer,
@@ -65,6 +66,7 @@ import {
   askDeleteError,
   bodyOk,
   type HeldAgent,
+  hasDecisionPick,
   type LatestActivity,
   mayExtendAnswer,
   type NewExtras,
@@ -1188,9 +1190,8 @@ async function withWaiting(
 }
 
 /**
- * #3425: marks queued mention/notified targets whose agent is currently live on
- * a connected machine (busy in its current step, not away/offline), plus
- * `busySince` when the bus reports `status = 'working'`. One hub call per
+ * #3425, #4138: distinguish fresh work, pending delivery and confirmed
+ * offline sessions on queued mentions and notifications. One hub call per
  * distinct owner of queued targets, none when no target is queued. Outsiders
  * and unauthenticated viewers learn nothing of an agent's state (#2004).
  */
@@ -1206,15 +1207,15 @@ async function withBusy(
     { identities: Set<string>; roles: Set<string>; names: Set<string> }
   >();
   const pending: {
-    commentId: string;
-    field: "mentions" | "notified";
-    key: string;
+    target: CommentMention;
     owner: string;
+    away?: true;
     roleId?: string;
     identityId?: string;
     lname?: string;
   }[] = [];
 
+  const viewOf = new Map(views.map((v) => [v.id, v] as const));
   for (const c of stored) {
     const held = new Set(
       (c.held ?? []).filter((h) => h.state === "held").map((h) => h.key),
@@ -1224,7 +1225,15 @@ async function withBusy(
       field: "mentions" | "notified",
     ) => {
       for (const m of list ?? []) {
-        if (m.state !== "queued" || !m.owner || held.has(m.key)) continue;
+        if (m.state !== "queued") continue;
+        const target = viewOf.get(c.id)?.[field]?.find((t) => t.key === m.key);
+        if (target?.delivery !== "queued") continue;
+        if (!m.owner || held.has(m.key)) {
+          // Legacy or gated targets get no presence lookup. A verified
+          // request fact, when available, takes priority over pending.
+          if (!m.away) target.busy = false;
+          continue;
+        }
         let q = byOwner.get(m.owner);
         if (!q) {
           q = { identities: new Set(), roles: new Set(), names: new Set() };
@@ -1238,10 +1247,9 @@ async function withBusy(
         else if (lname) q.names.add(lname);
         else continue;
         pending.push({
-          commentId: c.id,
-          field,
-          key: m.key,
+          target,
           owner: m.owner,
+          away: m.away,
           ...(roleId ? { roleId } : {}),
           ...(identityId ? { identityId } : {}),
           ...(lname ? { lname } : {}),
@@ -1268,29 +1276,23 @@ async function withBusy(
     }),
   );
 
-  const viewOf = new Map(views.map((v) => [v.id, v] as const));
   for (const p of pending) {
     const res = results.get(p.owner);
-    if (!res) continue;
-    let isBusy = false;
-    let since: number | undefined;
-    if (p.roleId && res.roles.has(p.roleId)) {
-      isBusy = true;
-      since = res.roles.get(p.roleId);
-    } else if (p.identityId && res.identities.has(p.identityId)) {
-      isBusy = true;
-      since = res.identities.get(p.identityId);
-    } else if (p.lname && res.names.has(p.lname)) {
-      isBusy = true;
-      since = res.names.get(p.lname);
-    }
-    if (!isBusy) continue;
-    const list = viewOf.get(p.commentId)?.[p.field];
-    const target = list?.find((t) => t.key === p.key);
-    if (target?.delivery !== "queued") continue;
-    target.busy = true;
-    if (since !== undefined && Number.isFinite(since)) {
-      target.busySince = new Date(since).toISOString();
+    const presence = p.roleId
+      ? res?.roles.get(p.roleId)
+      : p.identityId
+        ? res?.identities.get(p.identityId)
+        : p.lname
+          ? res?.names.get(p.lname)
+          : undefined;
+    if (presence?.offline || (!presence && p.away)) continue;
+    const { target } = p;
+    if (presence?.since !== undefined && presence.until !== undefined) {
+      target.busy = true;
+      target.busySince = new Date(presence.since).toISOString();
+      target.busyUntil = new Date(presence.until).toISOString();
+    } else {
+      target.busy = false;
     }
   }
 }
@@ -1396,7 +1398,12 @@ async function withRequestFacts(
     // A direct ask's target counts like a mention (one fact per agent).
     const offline = new Set<string>();
     for (const m of [...(c.mentions ?? []), ...(c.asked ?? [])])
-      if (m.away === true && m.state === "queued" && !held.has(m.key))
+      if (
+        m.away === true &&
+        m.state === "queued" &&
+        !held.has(m.key) &&
+        !view.mentions?.some((t) => t.key === m.key && t.busy !== undefined)
+      )
         offline.add(m.key);
     for (const key of offline) facts.push({ key, status: "offline" });
     if (facts.length) view.requestFacts = facts;
@@ -1792,6 +1799,13 @@ const commentOfRaw = (
     ]),
     ...asked,
   ];
+  // #3718: old clients wrote @<email> into the body. Mask that token
+  // even after an invitee signs in and their profile is no longer pending.
+  for (const id of c.people ?? []) {
+    const user = users.users.get(id);
+    if (user) pairs.push([user.email, user.handle ?? "Member"]);
+    pairs.push([id, user?.handle ?? "Member"]);
+  }
   return {
     id: c.id,
     body: maskBody(c.body, pairs),
@@ -2539,6 +2553,8 @@ type Resolved = {
   mentions: string[];
   /** #2770: the people @mentioned, resolved (each can read the artifact). */
   people?: string[];
+  /** Private tokens used by older composers, never sent to the comment store. */
+  personMasks?: [string, string][];
   /** What the stored mention rows are: plain mentions, or the agents a reply to the asker reached (#1614). */
   mentionKind: "mention" | "asker";
   participants: StoredParticipant[];
@@ -3120,9 +3136,12 @@ async function resolveExtras(
   // anyone else (unknown, removed, no access) is the same refusal, so the
   // answer never says whether they exist.
   const people: string[] = [];
+  const personMasks: [string, string][] = [];
+  const anonymousLabels: Record<string, string> = {};
   const unsharedPeople: string[] = [];
   let personLabels = x.personLabels;
   if (wantsPeople) {
+    const addresses = new Map<string, string>();
     if (
       viewerId &&
       ((await isGuestMember(env, viewerId)) ||
@@ -3144,6 +3163,11 @@ async function resolveExtras(
         unsharedPeople.push(user.id);
       }
       people.push(user.id);
+      addresses.set(id, user.email);
+      if (user.lastSeenAt === null && user.name === user.email) {
+        // Keep @Member bound to this person after they sign in and set a handle.
+        anonymousLabels[id] = "Member";
+      }
     }
     if (!personLabels) {
       const { results } = await stmt(
@@ -3152,9 +3176,14 @@ async function resolveExtras(
       )
         .bind(JSON.stringify(people))
         .all<{ id: string; handle: string }>();
-      personLabels = Object.fromEntries(
-        results.map((row) => [row.id, row.handle]),
-      );
+      personLabels = {
+        ...anonymousLabels,
+        ...Object.fromEntries(results.map((row) => [row.id, row.handle])),
+      };
+    }
+    for (const [id, email] of addresses) {
+      const label = personLabels[id] ?? "Member";
+      personMasks.push([id, label], [email, label]);
     }
   }
   let ask: NewExtras["ask"];
@@ -3347,7 +3376,7 @@ async function resolveExtras(
         // Keep the stored target. deliver() records unsent mentions as gone.
         agents.delete(target.key);
         notice =
-          'Comment posted. Agent mention limit reached in this thread. Follow up only for agents whose mentions[].delivery is "gone".';
+          'Comment posted. Agent mention limit reached in this thread. Do not repost. If action is needed, message only agents whose mentions[].delivery is "gone".';
       }
     }
   }
@@ -3385,6 +3414,7 @@ async function resolveExtras(
     },
     held,
     people,
+    personMasks,
     agents: [...agents.values()],
     mentions: mentioned.map((m) => m.key),
     mentionKind: "mention",
@@ -3740,7 +3770,7 @@ async function addThreadInner(
         counted: true,
         anchor,
         version,
-        body,
+        body: maskBody(body, r.personMasks ?? []),
         ...(claim ? { allowEmpty: true } : {}),
         ...(r.extras ? { extras: r.extras } : {}),
         ...(participants.length ? { participants } : {}),
@@ -4218,7 +4248,7 @@ async function addReplyInner(
           ? { ...actor, ownWordsMirror: true as const }
           : actor,
         rate: rateKeyOf(who),
-        body: text,
+        body: maskBody(text, r.personMasks ?? []),
         ...(claim ? { allowEmpty: true } : {}),
         ...(r.extras ? { extras: r.extras } : {}),
         ...(participants.length ? { participants } : {}),
@@ -5153,7 +5183,7 @@ async function checkCrossReplace(
       throw new ApiError("withdrawn", "That ask was withdrawn");
     return auth.byRole;
   }
-  if (c.ask?.answer || c.ask?.history?.some((p) => p.decision))
+  if (c.ask?.answer || hasDecisionPick(c.ask?.history))
     throw new ApiError(
       "already_answered",
       "That ask is answered: post a new ask instead of replacing it",
@@ -5176,10 +5206,11 @@ export const MEMORY_PROPOSAL_ROLLBACK = Symbol("memory-proposal-rollback");
 
 /**
  * Withdraws the ask on `commentId`: its asker only (the asking agent, or the
- * person it acts for), while it has no decision. It stays in the thread, takes
- * no picks (409 withdrawn), and leaves the asks index and the inbox. Nobody is
- * told. Idempotent; a repeat that names `replacedBy` finishes a cross-page
- * replace. 403 for a guest. 403 on the server's memory confirmation card
+ * person it acts for), while it has no current decision, even in a resolved
+ * thread. The card stays in place, takes no more picks (409 withdrawn), and
+ * leaves the asks index and inbox. Nobody is told. A retry is idempotent
+ * and can name `replacedBy` to finish a cross-page replacement.
+ * 403 for a guest. 403 on the server's memory confirmation card
  * (#4333), unless `rollback` is MEMORY_PROPOSAL_ROLLBACK: the server itself
  * withdrawing the card it failed to finish posting.
  */

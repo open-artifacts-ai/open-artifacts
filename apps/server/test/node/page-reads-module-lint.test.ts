@@ -258,6 +258,8 @@ const API = [
   "readAgentInboxItems",
   "readCommentThreads",
   "readDocState",
+  "readHeldAskStates",
+  "readHeldInboxRows",
   "readInboxAskAgents",
   "readInboxAskForSnoozeNotice",
   "readInboxAskRows",

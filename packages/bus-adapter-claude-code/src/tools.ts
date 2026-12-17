@@ -53,7 +53,7 @@ export const TOOLS = [
   {
     name: "send_message",
     description:
-      "Send an off-page update to another agent by name. On a page, use @Name in the thread. Send the same update here only to a different, unmentioned agent or if add_comment reports mentions[].delivery as gone for that agent.",
+      "Use the bus by default for peer coordination, including handoffs, holds, reviews and CI, never for acknowledgments. After an @Name mention, message only a different, unmentioned agent with work to do or a recipient whose mentions[].delivery is gone in add_comment.",
     inputSchema: {
       type: "object",
       properties: {
@@ -93,7 +93,7 @@ export const TOOLS = [
   {
     name: "set_status",
     description:
-      "Tell the user what you are doing: working, idle, blocked, or waiting_on_owner (waiting on the user), with an optional short label. The user sees it labelled as your own report.",
+      "Report progress without waking peers (working, idle, blocked or waiting_on_owner for user input) with an optional short label. The user sees it labelled as your own report.",
     inputSchema: {
       type: "object",
       properties: {

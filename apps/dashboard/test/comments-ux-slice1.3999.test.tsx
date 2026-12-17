@@ -368,18 +368,37 @@ describe("#3999 Slice 1 UI flows", () => {
     return screen.findByRole("complementary", { name: "Comments" });
   };
 
-  it("does not render a stale in-thread '· working' indicator row when a mentioned bus agent is working (#4179)", async () => {
+  it("keeps one queued delivery line and no global activity strip (#4138, #4179)", async () => {
+    const thread = makeThread();
+    const first = thread.comments[0];
+    if (!first) throw new Error("Missing root comment");
+    const target = {
+      key: ROLE_PRODUCT_KEY,
+      name: "Product",
+      delivery: "queued" as const,
+      busy: false,
+    };
+    first.mentions = [target];
+    thread.comments.push({
+      ...first,
+      id: "c-2",
+      body: "Following up",
+      mentions: undefined,
+      notified: [target],
+    });
     const busAgentsHandler = vi.fn(() =>
       HttpResponse.json({
         live: true,
-        agents: [makeBusAgent({ status: "working" })],
+        agents: [
+          makeBusAgent({ status: "working", statusLabel: "Wave A running" }),
+        ],
         droppedNotices: 0,
       }),
     );
     server.use(
       http.get(`*${R.comments(OWNED)}`, () =>
         HttpResponse.json({
-          threads: [makeThread()],
+          threads: [thread],
           open: 1,
           truncated: false,
         }),
@@ -414,8 +433,14 @@ describe("#3999 Slice 1 UI flows", () => {
       }),
     );
     expect(col.querySelector("[data-thread-agent-activity]")).toBeNull();
+    expect(
+      col.querySelectorAll("[data-mention], [data-notified]"),
+    ).toHaveLength(1);
+    expect(col.querySelector("[data-mention]")).toHaveTextContent(
+      "Delivery to Product pending.",
+    );
     expect(col.textContent).not.toContain("· working");
-    expect(col.textContent).not.toContain('working: "Updating v3..."');
+    expect(col.textContent).not.toContain("Wave A running");
   });
 
   it("floats top-3 recently mentioned people/agents in @ picker and preserves keyboard nav + Escape (#3985)", async () => {

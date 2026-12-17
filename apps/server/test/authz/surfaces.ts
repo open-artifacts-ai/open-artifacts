@@ -2506,6 +2506,11 @@ const code =
   (...c: string[]) =>
   (r: Answer) =>
     c.includes(r.code);
+/** #4730: a missing card reached its handler, distinct from a policy or flag denial. */
+const noSystemAsk = (r: Answer) =>
+  r.status === 404 &&
+  r.code === "not_found" &&
+  r.message === "No such system Ask";
 /** #2577: the 404 of a request the caller does not hold (see NO_HELD in services/agent-requests.ts). */
 const noHeld = (r: Answer) =>
   r.code === "not_found" && r.message === "No such held request";
@@ -3259,6 +3264,16 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: code("reauth_required"),
     },
   },
+  "POST /api/v1/me/system-asks/:id/answer": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "/api/v1/me/system-asks/probe/answer",
+        body: { optionId: "reject" },
+      }),
+      allow: noSystemAsk,
+    },
+  },
   // #2577: the receiver's held requests. A browser session of the receiver
   // only; an allowed caller has no such request, so a 404 with its own text before
   // anything is written (a capped caller's 404 from the cap guard says "Not found").
@@ -3673,6 +3688,24 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: either(ok(204), code("conflict")),
     },
   },
+  // #3808: a nonexistent recipient can never mint a credential. Revocation
+  // by name is idempotent and only affects the caller's own keys.
+  "PUT /api/v1/bus/send-keys/:name": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "/api/v1/bus/send-keys/matrix-probe",
+        body: { namespace: "probe/ns", agent: "missing" },
+      }),
+      allow: code("conflict"),
+    },
+  },
+  "DELETE /api/v1/bus/send-keys/:name": {
+    real: {
+      req: () => ({ path: "/api/v1/bus/send-keys/matrix-probe" }),
+      allow: ok(204),
+    },
+  },
   // #1296: the caller's own role addresses. A vacant role (agentId null) is
   // 200 on a member's bus, or the named conflict while they have none.
   "POST /api/v1/bus/roles": {
@@ -3806,6 +3839,9 @@ function orgProbe(
           : fill(path, t);
     if (method === "GET") {
       const r = await send(io, base, p, cred);
+      // A missing binding is distinct from a denial at the policy gate.
+      if (route === "GET /api/v1/me/system-asks/:id")
+        return classify(route, r, noSystemAsk);
       // A 409 is allowed only as member_active (past the transfer guard).
       // A guest on a member-only read (members_only): seen, refused.
       if (r.status === 403 && r.code === "members_only") return "deny";
@@ -4067,6 +4103,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/passkeys/register/finish", U],
   ["POST /api/v1/passkeys/:id/challenge", U],
   // #2577: held requests to the caller's agents. A browser session only.
+  ["GET /api/v1/me/system-asks/:id", org("mcp.connect")],
+  ["POST /api/v1/me/system-asks/:id/answer", org("mcp.connect")],
   ["GET /api/v1/me/agent-asks/held", U, [200]],
   ["POST /api/v1/me/agent-asks/held/:id/allow", U],
   ["POST /api/v1/me/agent-asks/held/:id/allow/challenge", U],
@@ -4147,6 +4185,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // CAPPED_ALLOWED); agents need mcp.connect.
   ["GET /api/v1/bus/machines", U, [200]],
   ["DELETE /api/v1/bus/machines/:id", U],
+  ["PUT /api/v1/bus/send-keys/:name", org("mcp.connect")],
+  ["DELETE /api/v1/bus/send-keys/:name", U],
   ["GET /api/v1/bus/ping", U, [200]],
   ["GET /api/v1/bus/agents", org("mcp.connect"), [200]],
   // #1296: role addresses; writes also need a cookie session (the handler).
@@ -4265,6 +4305,8 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /bus/approve",
   "POST /bus/approve",
   "GET /bus/connect",
+  // #3808: bearer-only, checked against every bus route in send-only.test.ts.
+  "POST /bus/send",
   // #1300: the member's /bus page (cookie session and form token, checked
   // by the handler; bus.page.test.ts covers each).
   "GET /bus",

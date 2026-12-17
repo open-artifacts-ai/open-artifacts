@@ -35,6 +35,7 @@ import { apnsDeviceUsers } from "./apns.js";
 import { emailCommentRecipients } from "./comment-email.js";
 import { isOutsideUser } from "./mention-guards.js";
 import { agentMuteKeys, deliverPushEvent, queueMentionPush } from "./push.js";
+import type { SystemInboxAccess } from "./system-asks.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
 
@@ -661,6 +662,7 @@ type Me = Extract<Caller, { kind: "user" }>;
 
 /** A token never sees a Memory page's rows (#1217): the route picks this, never the caller. */
 export type InboxOpts = {
+  systemAsks?: SystemInboxAccess;
   excludeMemory?: boolean;
   permalinks?: boolean;
   /** Skip BusHub live waiting lookups (`waitingAgents` / `waitingOf`) when callers do not need `urgency: "waiting"` or `waitingSince`. */

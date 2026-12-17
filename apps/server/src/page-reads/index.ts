@@ -142,6 +142,8 @@ export {
   markArtifactInboxUpdatesRead,
   readAgentInboxItems,
   readInboxAskRows,
+  readHeldAskStates,
+  readHeldInboxRows,
   readInboxBulkTargetsByArtifact,
   readInboxBulkTargetsByIds,
   inboxProjectRef,

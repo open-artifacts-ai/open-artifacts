@@ -67,6 +67,7 @@ import {
   agoText,
   askQuestion,
   safePath,
+  serverReview,
   waitMs,
   waitText,
 } from "../foryou/model";
@@ -191,7 +192,8 @@ function useOpenHref(openTray: (row: InboxSearchItem) => boolean) {
         return;
       }
       e.preventDefault();
-      if (!row || !openTray(row)) void navigate({ href: to });
+      if (!row || !openTray(row))
+        void navigate(serverReview(to) ?? { href: to });
     },
     [navigate, openTray],
   );
@@ -2391,7 +2393,10 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         const row = visibleRows.find((r) => r.id === focusedRowIdRef.current);
         if (!row) return;
         e.preventDefault();
-        if (!tray.open(row)) void navigate({ href: resolveItemHref(row) });
+        if (!tray.open(row)) {
+          const href = resolveItemHref(row);
+          void navigate(serverReview(href) ?? { href });
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
