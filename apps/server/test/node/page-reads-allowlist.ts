@@ -329,8 +329,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [bc0707b6be2d] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [5456a7472901] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [717f009bb7c4] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [3eb5d99985fe] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [cd50dd96b799] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [97688e230145] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -399,7 +399,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [94bc7a9f5e2c] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 8,
-      'TOOL_DEFS [e5722c056854] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
+      'TOOL_DEFS [3cc4e286b8ed] export const TOOL_DEFS = [ { name: "design_create", i...': 23,
       "defOf [00a369bed06c] const d = TOOL_DEFS.find((t) => t.name === name);": 2,
       "defOf [7f77464ff60a] if (!d) throw new Error(`unknown tool ${name}`);": 1,
       "defOf [c3e4c2326b21] return d as Extract<ToolDef, { name: N }>;": 1,

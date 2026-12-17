@@ -1,13 +1,15 @@
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
-import type {
-  StoredComment,
-  StoredParty,
-  StoredPick,
-  StoredThread,
+import {
+  latestPicks,
+  type StoredComment,
+  type StoredParty,
+  type StoredThread,
 } from "../runtime/comments-store.js";
 import { queueAskPush } from "./push.js";
+
+export { latestPicks };
 
 /**
  * The asks index (#1623): artifact_asks, in D1, so the library can count and
@@ -127,16 +129,6 @@ export const indexAsk = (
       info,
     );
   });
-
-/** #2381: the latest pick of each person, oldest first by their last change. */
-export const latestPicks = (h: readonly StoredPick[]): StoredPick[] => {
-  const last = new Map<string, StoredPick>();
-  for (const p of h) {
-    last.delete(p.by.ref);
-    if (!p.retracted) last.set(p.by.ref, p);
-  }
-  return [...last.values()];
-};
 
 /** An answer closes the ask for everyone it was put to. */
 export const indexAnswered = (

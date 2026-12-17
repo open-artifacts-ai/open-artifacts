@@ -616,6 +616,31 @@ const pickOf = (r: PickRow): StoredPick => ({
   ...(r.guest ? { guest: true } : {}),
   ...(r.decision ? { decision: true as const } : {}),
 });
+
+function pickRows(sql: SqlStorage, commentId: string): StoredPick[] {
+  return sql
+    .exec<PickRow>(
+      "select comment_id, option_id, by, at, verified, guest, decision, reason, own_words, retracted from comment_ask_picks where comment_id = ? order by seq",
+      commentId,
+    )
+    .toArray()
+    .map(pickOf);
+}
+
+/** #2381: the latest pick of each person, oldest first by their last change. */
+export const latestPicks = (h: readonly StoredPick[]): StoredPick[] => {
+  const last = new Map<string, StoredPick>();
+  for (const p of h) {
+    last.delete(p.by.ref);
+    if (!p.retracted) last.set(p.by.ref, p);
+  }
+  return [...last.values()];
+};
+
+/** Unsend leaves the decision in history. Only current picks can block withdrawal or replacement. */
+export const hasDecisionPick = (history: readonly StoredPick[] = []) =>
+  latestPicks(history).some((p) => p.decision);
+
 /** An ask answered before #2381 has no pick rows: its answer is its one pick. */
 const withLegacy = (
   ask: StoredAsk,
@@ -908,7 +933,10 @@ function checkReplaces(
     .one().n;
   if (taken > 0) refuse("already_replaced", "That ask is already replaced");
   // #2511: an answered card's pick is the record; a withdrawn one is already gone.
-  if ((row as { answer: string | null }).answer || hasDecision(sql, old))
+  if (
+    (row as { answer: string | null }).answer ||
+    hasDecisionPick(pickRows(sql, old))
+  )
     refuse(
       "already_answered",
       "That ask is answered: post a new ask instead of replacing it",
@@ -917,21 +945,9 @@ function checkReplaces(
     refuse("withdrawn", "That ask was withdrawn");
 }
 
-/** Whether the ask has a decision (a pick made as its decider, or a stored answer). */
-function hasDecision(sql: SqlStorage, commentId: string): boolean {
-  return (
-    sql
-      .exec<{ n: number }>(
-        "select count(*) as n from comment_ask_picks where comment_id = ? and decision = 1",
-        commentId,
-      )
-      .one().n > 0
-  );
-}
-
 /**
  * #2511: withdraws the ask on `commentId` (its asker's check is the service's).
- * Refused 409 `already_answered` once it has a decision. Idempotent: a repeat
+ * Refused 409 `already_answered` while it has a decision. Idempotent: a repeat
  * returns the same state, and a repeat that names the card that replaces it
  * fills that in (the retry of a cross-page replace); a different one is
  * `already_replaced`. Returns whether anything changed. A memory confirmation
@@ -970,7 +986,7 @@ export function withdrawAsk(
     );
     return true;
   }
-  if (r.ask.answer || hasDecision(sql, commentId))
+  if (r.ask.answer || hasDecisionPick(r.ask.history))
     throw new Error(
       "oa:already_answered:That ask is answered: post a new ask instead of withdrawing it",
     );
@@ -2080,13 +2096,7 @@ export function askRow(
     .toArray()[0];
   if (!r) return null;
   const ask = askOf(r);
-  const rows = sql
-    .exec<PickRow>(
-      "select comment_id, option_id, by, at, verified, guest, decision, reason, own_words, retracted from comment_ask_picks where comment_id = ? order by seq",
-      commentId,
-    )
-    .toArray()
-    .map(pickOf);
+  const rows = pickRows(sql, commentId);
   const author = (JSON.parse(r.author) as StoredActor).ref;
   ask.history = withLegacy(ask, rows, author);
   const by = sql
