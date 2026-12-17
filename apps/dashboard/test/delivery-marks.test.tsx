@@ -141,6 +141,15 @@ describe("#2229 faces in the header", () => {
 describe("#2229 a problem gets its sentence once", () => {
   const held = (id: string) =>
     comment(id, { notified: [ag("Sirius", "queued")] });
+  it("counts an observed offline mention and a queued reply as one notice", () => {
+    const first = comment("c1", {
+      mentions: [ag("Sirius", "queued")],
+      requestFacts: [{ key: "agent:Sirius", status: "offline" }],
+    });
+    const problems = newProblems([first, held("c2")]);
+    expect([...problems.keys()]).toEqual(["c1"]);
+    expect(problems.get("c1")?.[0]?.fact?.status).toBe("offline");
+  });
   it("only the first comment it happens in carries it", () => {
     const cs = [held("c1"), held("c2"), comment("c3")];
     const m = newProblems(cs);
@@ -474,6 +483,7 @@ describe("#3425 busy live session vs away vs delivered", () => {
       ...ag("OA Agy Link", "queued"),
       busy: true,
       busySince: at(-25 * 60_000),
+      busyUntil: at(10 * 60_000),
     };
     const { container, rerender } = render(
       <>
@@ -529,6 +539,7 @@ describe("#3425 busy live session vs away vs delivered", () => {
     const busyMention: CommentNotified = {
       ...ag("OA Agy Link", "queued"),
       busy: true,
+      busyUntil: at(60_000),
     };
     const { container } = render(
       <MentionedText
@@ -574,6 +585,117 @@ describe("#3425 busy live session vs away vs delivered", () => {
       container.querySelector('[data-mention="agent:Sirius"]')?.textContent,
     ).toBe("Sirius is offline. Held until it's back.");
   });
+});
+
+describe("#4138 pending delivery without a live working report", () => {
+  const now = Date.parse("2026-12-09T14:00:00Z");
+  const at = (ms: number) => new Date(now + ms).toISOString();
+  afterEach(() => vi.useRealTimers());
+
+  it("expires each pending target independently in the header", () => {
+    vi.useFakeTimers({ now });
+    const targets = ["Manager", "Design"].map((name, i) => ({
+      ...ag(name, "queued"),
+      busy: true,
+      busyUntil: at((i + 1) * 1_000),
+    }));
+    render(<DeliveryFaces told={targets} />);
+    const header = screen.getByRole("button");
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(header).toHaveAccessibleDescription(
+      "Delivery to Manager pending. Will reach Design when it finishes its current step",
+    );
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(header).toHaveAccessibleDescription(
+      "Delivery to Manager pending. Delivery to Design pending.",
+    );
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps Sending first, then shows a single pending line for an idle agent", () => {
+    vi.useFakeTimers({ now });
+    const m = { ...ag("Design", "queued"), busy: false };
+    const { container } = render(
+      <>
+        <DeliveryFaces mentions={[m]} told={[m]} createdAt={at(0)} />
+        <Delivery
+          c={comment("c", { createdAt: at(0), mentions: [m], notified: [m] })}
+        />
+      </>,
+    );
+    expect(
+      container.querySelector('[data-mark="sending"]'),
+    ).toBeInTheDocument();
+    expect(container.querySelector("[data-mention]")).toBeNull();
+    act(() => vi.advanceTimersByTime(HELD_AFTER_MS));
+    expect(
+      container.querySelectorAll("[data-mention], [data-notified]"),
+    ).toHaveLength(1);
+    expect(container.querySelector("[data-mention]")).toHaveTextContent(
+      "Delivery to Design pending.",
+    );
+    expect(container.querySelector('[data-mark="wait"]')).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(
+      /busy|offline|working|current step/,
+    );
+  });
+
+  it("expires in place on the delivery line, profile and header, and honors a refresh", () => {
+    vi.useFakeTimers({ now });
+    const view = (ms: number) => {
+      const m = {
+        ...ag("Manager", "queued"),
+        busy: true,
+        busySince: at(-25 * 60_000),
+        busyUntil: at(ms),
+      };
+      return (
+        <>
+          <MentionedText body="@Manager" mentions={[m]} marks />
+          <DeliveryFaces told={[m]} />
+          <Delivery c={comment("c", { notified: [m] })} />
+        </>
+      );
+    };
+    const { container, rerender } = render(view(1_000));
+    const line = container.querySelector("[data-notified]");
+    const header = screen.getByRole("button", { name: "0 of 1 delivered" });
+    fireEvent.mouseEnter(
+      container.querySelector("[data-mention-chip]") as Element,
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent("busy for 25 min");
+    rerender(view(2_000));
+    act(() => vi.advanceTimersByTime(1_999));
+    expect(line).toHaveTextContent("busy for 25 min");
+    expect(header).toHaveAccessibleDescription(/busy for 25 min/);
+    act(() => vi.advanceTimersByTime(1));
+    expect(line).toHaveTextContent("Delivery to Manager pending.");
+    expect(header).toHaveAccessibleDescription("Delivery to Manager pending.");
+    expect(screen.getByRole("dialog")).toHaveTextContent("Delivery pending.");
+    expect(container.textContent).not.toMatch(
+      /offline|working|current step|busy for/,
+    );
+    rerender(view(10_000));
+    expect(line).toHaveTextContent("busy for 25 min");
+  });
+
+  it.each([undefined, "invalid", at(-1)])(
+    "never trusts a cached busy claim with deadline %s",
+    (busyUntil) => {
+      vi.useFakeTimers({ now });
+      const m = {
+        ...ag("Manager", "queued"),
+        busy: true,
+        busyUntil,
+        busySince: at(-276 * 60_000),
+      };
+      const { container } = render(
+        <Delivery c={comment("c", { mentions: [m] })} />,
+      );
+      expect(container.textContent).toBe("Delivery to Manager pending.");
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 });
 
 describe("#2577 sender-side requestFacts (gap 1)", () => {

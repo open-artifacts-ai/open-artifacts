@@ -366,10 +366,12 @@ export const CommentMentionSchema = z.object({
   for: z.string().optional(),
   /** Members only (#2004): an outsider gets no delivery state of an agent. */
   delivery: MentionDeliverySchema.optional(),
-  /** #3425: when `delivery` is "queued" and the agent is live on a connected machine (busy in its current step, not away/offline). */
+  /** Queued only. True for fresh work, false for pending delivery without evidence of work, absent when offline. */
   busy: z.boolean().optional(),
   /** #3425: ISO timestamp of when the agent started working (`status_at`), when known. */
   busySince: z.string().optional(),
+  /** #4138: ISO deadline based on the last refresh, separate from the start of a long turn. */
+  busyUntil: z.string().optional(),
 });
 export type CommentMention = z.infer<typeof CommentMentionSchema>;
 /** A thread agent a reply also told: members only, so the delivery is always there. */
