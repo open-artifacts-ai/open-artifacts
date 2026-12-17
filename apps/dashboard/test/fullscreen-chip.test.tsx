@@ -76,6 +76,90 @@ afterEach(() => {
 
 describe("full-screen controls, top level", () => {
   it.each([
+    [true, "?embed=ios&v=1", 1],
+    [false, "?embed=ios&v=1", 4],
+    [true, "?embed=ios&v=0", 4],
+    [true, "?embed=ios&v=bad", 4],
+    [true, "?embed=ios&v=9007199254740992", 4],
+    // The router normalizes repeated parameters to their last value.
+    [true, "?embed=ios&v=1&v=2", 2],
+    [true, "?embed=ios&v=1&v=bad", 4],
+    [true, "?embed=ios", 4],
+  ] as const)(
+    "iPhone version, actions %s, query %s",
+    async (on, query, expected) => {
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            flags: {
+              ...DEFAULT_RUNTIME_FLAGS,
+              "mobile.native_comments": true,
+              "mobile.native_actions": on,
+            },
+          }),
+        ),
+        http.get(`*${R.artifact(OWNED)}`, () =>
+          HttpResponse.json({
+            ...fixtures.artifacts.find((a) => a.id === OWNED),
+            currentVersion: 4,
+          }),
+        ),
+      );
+      mount(FULL + query);
+      await waitFor(() =>
+        expect(document.querySelector("[data-oa-ios-version]")).toHaveAttribute(
+          "data-oa-ios-version",
+          String(expected),
+        ),
+      );
+      expect(document.querySelector(".oa-fsbar")).toBeNull();
+    },
+  );
+
+  it.each([
+    [true, "?v=1"],
+    [true, "?embed=other&v=1"],
+    [false, "?embed=ios&v=1"],
+  ] as const)(
+    "keeps ordinary fullscreen current with comments %s and %s",
+    async (comments, query) => {
+      const minted: (string | null)[] = [];
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            flags: {
+              ...DEFAULT_RUNTIME_FLAGS,
+              "mobile.native_comments": comments,
+              "mobile.native_actions": true,
+            },
+          }),
+        ),
+        http.get(`*${R.artifact(OWNED)}`, () =>
+          HttpResponse.json({
+            ...fixtures.artifacts.find((a) => a.id === OWNED),
+            currentVersion: 4,
+          }),
+        ),
+        http.get(`*${R.contentUrl(OWNED)}`, ({ request }) => {
+          minted.push(new URL(request.url).searchParams.get("v"));
+          return HttpResponse.json({
+            version: 4,
+            url: "https://content.example.com/c/current",
+            expiresAt: null,
+          });
+        }),
+      );
+      mount(FULL + query);
+      await waitFor(() => expect(minted.length).toBeGreaterThan(0));
+      await chip();
+      expect(minted).not.toContain("1");
+      expect(document.querySelector("[data-oa-ios-version]")).toBeNull();
+    },
+  );
+
+  it.each([
     [true, "?embed=ios", false],
     [false, "?embed=ios", true],
     [true, "", true],

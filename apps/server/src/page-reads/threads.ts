@@ -126,6 +126,25 @@ async function release<S, T>(
   return out;
 }
 
+/** Only the caller's receipt bit. Never release a key, comment or thread id. */
+export async function readMobileReceipt(
+  env: Env,
+  proof: PageProof<"comments.read">,
+  key: string,
+): Promise<boolean> {
+  const page = pageOf(proof, "comments.read");
+  if (
+    proof.caller.kind !== "user" ||
+    !key.startsWith(`mobile:${proof.caller.user.id}:`)
+  )
+    throw new ApiError("not_found", "Not found");
+  const received = await storeCall(() =>
+    runtimeStub(env, page).commentsReceived(key),
+  );
+  await recheck(env, page, proof.caller, "comments.enabled");
+  return received;
+}
+
 /** The page's threads (comments.read), released after the recheck. */
 export async function readCommentThreads<T>(
   env: Env,

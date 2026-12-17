@@ -77,11 +77,12 @@ struct ReaderMessage: View {
 struct MentionRow: View {
   let target: MentionTarget
   var quick = false
+  var identity = false
   @Environment(StudioEnvironment.self) private var env
 
   var body: some View {
     HStack(spacing: 10) {
-      ReaderFace(name: target.name, animal: target.animal, size: quick ? 29 : 32)
+      ReaderFace(name: target.name, animal: target.animal, size: quick ? 29 : identity ? 36 : 32)
       VStack(alignment: .leading, spacing: 2) {
         Text((quick ? "@" : "") + target.name).font(.oa(15, .bold)).foregroundStyle(OA.text)
         HStack(spacing: 4) {
@@ -101,14 +102,14 @@ struct MentionRow: View {
         }.foregroundStyle(online ? OA.success : OA.muted).fixedSize()
       }
     }
-    .padding(.horizontal, quick ? 10 : 0).padding(.vertical, quick ? 7 : 4)
-    .frame(width: quick ? 265 : nil).frame(minHeight: quick ? 59 : 51)
+    .padding(.horizontal, quick ? 10 : 0).padding(.vertical, quick ? 7 : identity ? 0 : 4)
+    .frame(width: quick ? 265 : nil).frame(minHeight: quick ? 59 : identity ? 36 : 51)
     .background(quick ? OA.surface2 : Color.clear, in: RoundedRectangle(cornerRadius: 14))
     .contentShape(Rectangle())
   }
 
   private var detail: String {
-    if target.key == nil { return LaunchOptions.demoMode ? "Acme member" : "\(env.workspaceLabel) member" }
+    if target.key == nil && !identity { return LaunchOptions.demoMode ? "Acme member" : "\(env.workspaceLabel) member" }
     return [target.product ?? target.appKind, target.machine].compactMap { $0 }
       .filter { !$0.isEmpty }.joined(separator: " · ")
   }
@@ -197,11 +198,12 @@ struct MentionComposer: View {
             session.beforeVoice = session.draft
             session.sheet = .voice
           } label: { OAIcon(.mic, size: 20).frame(width: 34, height: 34) }
+            .disabled(session.review != nil)
             .accessibilityLabel("Voice comment")
           Spacer()
           OACircleButton(systemImage: "arrow.up", size: 34, label: "Send") {
             Task { await session.send() }
-          }.disabled(session.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+          }.disabled(session.review != nil || session.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                      session.draft.query != nil)
         }.foregroundStyle(OA.accentFg)
       }

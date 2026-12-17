@@ -21,6 +21,9 @@ final class ReaderConversation {
   var directory: [MentionTarget] = []
   var directoryError = false
   var searching = false
+  var review: PendingAction.State?
+  var reselecting = false
+  var hasSelection = false
   var retry = 0
   var focus = 0
 
@@ -44,6 +47,7 @@ final class ReaderConversation {
   }
 
   func begin(_ quote: ReaderQuote? = nil, voice: Bool = false, thread: String? = nil) {
+    review = nil
     returnTo = sheet
     reader.clearError()
     threadID = thread
@@ -68,7 +72,7 @@ final class ReaderConversation {
   }
 
   func send() async {
-    guard await reader.post(draft, quote: quote, replyTo: threadID) else { return }
+    guard review == nil, await reader.post(draft, quote: quote, replyTo: threadID) else { return }
     draft = CommentDraft()
     quote = nil
     beforeVoice = nil
@@ -101,9 +105,11 @@ struct NativeReader: View {
   let openVoice: Bool
   let replyThreadId: String?
   @Environment(StudioEnvironment.self) private var env
-  @Environment(\.dismiss) private var dismiss
   @State private var session: ReaderConversation
   @State private var selection = ReaderSelection()
+  #if DEBUG
+  @State private var studioPDF: ExportedDocument?
+  #endif
 
   init(model: ReaderModel, backTitle: String, openSheet: Bool, openVoice: Bool, replyThreadId: String?) {
     self.model = model
@@ -115,18 +121,109 @@ struct NativeReader: View {
   }
 
   var body: some View {
+    ReaderSurface(session: session, selection: selection, backTitle: backTitle) { source in
+      ArtifactWebView(source: source, workspaceOrigin: env.workspaceOrigin, selection: selection)
+        .ignoresSafeArea(edges: .bottom)
+    }
+    #if DEBUG
+    .sheet(item: $studioPDF) { ShareDocument(document: $0).ignoresSafeArea() }
+    #endif
+    .task {
+      selection.onSelect = { [weak current = session] quote, voice in
+        guard let session = current, session.sheet == nil else { return }
+        if session.reselecting { session.finishReselect(quote) }
+        else { session.begin(quote, voice: voice) }
+      }
+      if model.actions != nil {
+        selection.onQuoteChanged = { [weak current = session] selected in
+          if current?.reselecting == true { current?.hasSelection = selected }
+        }
+        selection.onSnapshot = { [weak model] document, version in
+          Task { await model?.remember(document: document, displayed: version) }
+        }
+        selection.onFailure = { [weak model] error, page in model?.navigationFailed(error, page: page) }
+      }
+      if LaunchOptions.demoMode { selection.demoVersion = model.version }
+      await model.load()
+      guard !model.offline else { return }
+      if openVoice { session.begin(voice: true, thread: replyThreadId) }
+      else if openSheet { session.openComments() }
+      #if DEBUG
+      if LaunchOptions.demoMode { prepareDemo() }
+      #endif
+    }
+  }
+
+  #if DEBUG
+  private func prepareDemo() {
+    let screen = LaunchOptions.demoScreen
+    let quote = session.thread("renewal")?.anchor?.quote
+    switch screen {
+    case "m1-pdf-handoff" where UserDefaults.standard.bool(forKey: "OAStudioProof"):
+      studioPDF = try? ExportedDocument.studioExample()
+    case "m1-blank", "m1-comments": session.sheet = .comments
+    case "m1-thread": session.sheet = .thread("renewal")
+    case "m1-voice", "m1-voicefail", "m1-review": session.begin(quote, voice: true)
+    case "m1-compose", "m1-mention", "m1-mentionfail", "m1-long", "m1-nomatch":
+      session.begin(quote)
+      if screen != "m1-compose" { session.draft = CommentDraft(screen == "m1-nomatch" ? "@zz" : "@") }
+    default: break
+    }
+  }
+  #endif
+}
+
+/// The Reader owns the selected layer and the conversation. The live web
+/// canvas is a child, so saved or unavailable pages never construct one.
+struct ReaderSurface<Canvas: View>: View {
+  let session: ReaderConversation
+  let selection: ReaderSelection
+  let backTitle: String
+  @State var flow: ReaderActionSession? = nil
+  @ViewBuilder let content: (ReaderSource) -> Canvas
+  private var model: ReaderModel { session.reader }
+  @Environment(StudioEnvironment.self) private var env
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    if model.accessLost {
+      VStack(spacing: 12) {
+        StateMessage(systemImage: "doc.questionmark", title: "Couldn't open this page",
+                     message: "This page is unavailable.", tint: OA.danger, tintSoft: OA.dangerSoft)
+        Button("Back to Library") { dismiss(); env.tab = .library }.buttonStyle(OAButtonStyle())
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      .background(OA.surface.ignoresSafeArea())
+      .toolbar(.hidden, for: .navigationBar)
+      .toolbar(.hidden, for: .tabBar)
+      .onAppear { flow = nil; session.sheet = nil; selection.reset() }
+    } else {
+      permittedReader
+    }
+  }
+
+  private var permittedReader: some View {
     ZStack(alignment: .bottom) {
       VStack(spacing: 0) {
-        navigation
+        if let actions = model.actions, model.workspace?.features.readerActions == true {
+          ReaderNavigation(model: model, backTitle: backTitle, selection: selection, session: session) {
+            flow = ReaderActionSession(actions: actions, step: $0)
+          }
+          ReaderVersionNotice(model: model)
+        } else {
+          navigation
+        }
         ZStack(alignment: .bottom) {
           canvas.frame(maxWidth: .infinity, maxHeight: .infinity)
-          ReaderDock(commentsLabel: Presentation.commentsLabel(model.commentCount),
-                     askLabel: askLabel, onComments: { session.sheet = .comments },
-                     onAsks: openAsks, onMic: { session.begin(voice: true) }, nativeComments: true)
-            .padding(.horizontal, 12).padding(.bottom, 2)
+          if !session.reselecting && !model.offline && (model.actions == nil || model.source != nil) {
+            ReaderDock(commentsLabel: Presentation.commentsLabel(model.commentCount),
+                       askLabel: askLabel, onComments: { session.sheet = .comments },
+                       onAsks: openAsks, onMic: { session.begin(voice: true) }, nativeComments: true)
+              .padding(.horizontal, 12).padding(.bottom, 2)
+          }
         }
       }
-      .accessibilityHidden(session.sheet != nil)
+      .accessibilityHidden(session.sheet != nil || flow != nil)
       if let sheet = session.sheet {
         OA.scrim.ignoresSafeArea().accessibilityHidden(true)
           .onTapGesture {
@@ -152,21 +249,25 @@ struct NativeReader: View {
       }
     }
     .background(OA.surface.ignoresSafeArea())
+    .oaSheet(isPresented: Binding(get: { flow != nil }, set: { if !$0 { flow = nil } }),
+             dismissOnScrimTap: flow?.locked == false, triage: true) {
+      if let flow {
+        ReaderActionSheet(flow: flow, model: model, close: { self.flow = nil },
+                          trashed: { self.flow = nil; dismiss() })
+      }
+    }
+    .onChange(of: session.reselecting) { _, value in selection.reselecting = value }
+    .onChange(of: model.workspace?.revision) { _, _ in
+      Task { await model.loadComments() }
+    }
+    .onChange(of: model.workspace?.offline) { _, disconnected in
+      if disconnected == false && model.offline && !model.selecting && !model.accessLost { Task { await model.load() } }
+    }
+    .onChange(of: model.workspace?.features.readerActions) { _, enabled in
+      if enabled == false { flow = nil; session.sheet = nil }
+    }
     .toolbar(.hidden, for: .navigationBar)
     .toolbar(.hidden, for: .tabBar)
-    .task {
-      selection.onSelect = { [weak current = session] quote, voice in
-        guard let session = current, session.sheet == nil else { return }
-        session.begin(quote, voice: voice)
-      }
-      if LaunchOptions.demoMode { selection.demoVersion = model.version }
-      await model.load()
-      if openVoice { session.begin(voice: true, thread: replyThreadId) }
-      else if openSheet { session.openComments() }
-      #if DEBUG
-      if LaunchOptions.demoMode { prepareDemo() }
-      #endif
-    }
     .onChange(of: session.sheet) { _, _ in
       session.notice = nil
       model.clearError()
@@ -214,9 +315,12 @@ struct NativeReader: View {
   }
 
   @ViewBuilder private var canvas: some View {
-    if let source = model.source {
-      ArtifactWebView(source: source, workspaceOrigin: env.workspaceOrigin, selection: selection)
-        .ignoresSafeArea(edges: .bottom)
+    if let saved = model.saved {
+      SavedReader(copy: saved).id(saved.id).ignoresSafeArea(edges: .bottom)
+    } else if model.offline {
+      UncachedReader(model: model)
+    } else if let source = model.source {
+      content(source)
     } else if let error = model.sourceError {
       StateMessage(systemImage: "doc.questionmark", title: "Couldn't open this page", message: error,
                    tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.loadSource() } })
@@ -231,7 +335,7 @@ struct NativeReader: View {
         if let thread = session.thread(id) { conversation(thread) }
         else { header("Thread") { session.sheet = .comments }; Text("Thread unavailable.") }
       case .decision(let id):
-        if let ask = model.openAsks.first(where: { $0.id == id }) { decision(ask) }
+        if let ask = session.pending(id)?.card ?? model.openAsks.first(where: { $0.id == id }) { decision(ask) }
         else { comments }
       case .compose, .voice:
         let reply = session.thread(session.threadID)
@@ -239,7 +343,11 @@ struct NativeReader: View {
         let title = sheet == .voice ? (session.threadID == nil ? "Voice comment" : "Voice reply")
           : name.map { "Reply to " + $0 } ?? (session.quote == nil ? "Page comment" : "New comment")
         header(title, close: "Cancel") { session.cancel() }
-        if let quote = session.quote { quoteHeader(quote) }
+        if let quote = session.quote {
+          if session.review == .staleQuote { ActionNote("From v\(quote.version)") }
+          quoteHeader(quote)
+        }
+        if session.review != nil { ReviewAnchor(session: session, selection: selection) }
         if sheet == .voice {
           NativeVoiceComposer(session: session)
         } else {
@@ -302,7 +410,17 @@ struct NativeReader: View {
     }
     if model.sheetTab == .comments {
       let threads = model.threads.filter { $0.comments.first?.ask == nil }
-      if threads.isEmpty && model.commentsState == .loaded {
+      ForEach(session.unfiled) { item in
+        if let card = item.card {
+          Text(card.ask.question).triageText(17, 700)
+          if case .pick(_, let choice) = item.payload {
+            Text(card.ask.options.first(where: { $0.id == choice })?.label ?? choice)
+              .triageText(15, 600).foregroundStyle(OA.accentFg)
+          }
+          PendingPick(item: item, session: session)
+        } else { PendingComment(item: item, session: session) }
+      }
+      if threads.isEmpty && session.unfiled.isEmpty && model.commentsState == .loaded {
         VStack(spacing: 12) {
           ReaderBubble(size: 32).foregroundStyle(OA.muted)
           Text("Start the conversation").font(.oa(17, .bold))
@@ -314,6 +432,9 @@ struct NativeReader: View {
           Button { session.sheet = .thread(thread.id) } label: {
             VStack(alignment: .leading, spacing: 10) {
               ReaderMessage(comment: root)
+              if model.pending.contains(where: {
+                $0.threadID == thread.id && $0.pickID == nil && $0.state != .missingThread
+              }) { ActionNote("Pending") }
               let n = thread.comments.count - 1
               Text(thread.status == "resolved" ? "Resolved · View thread"
                    : n == 0 ? "View thread" : "\(n) \(n == 1 ? "reply" : "replies") · View thread")
@@ -325,12 +446,20 @@ struct NativeReader: View {
         }
       }
     } else {
-      ForEach(model.openAsks) { card in
+      let waiting = model.pending.filter { $0.pickID != nil && $0.state != .conflict("Ask unavailable") }
+      ForEach(waiting) { item in
+        if let card = item.card {
+          Button(card.ask.question + (item.state == .waiting ? " · Pending" : " · Not sent")) {
+            session.sheet = .decision(card.id)
+          }.buttonStyle(ActionButton())
+        }
+      }
+      ForEach(model.openAsks.filter { session.pending($0.id) == nil }) { card in
         Button(card.ask.question) { session.choice = nil; session.sheet = .decision(card.id) }
           .buttonStyle(OAButtonStyle(size: .regular, fullWidth: true))
       }
       ForEach(model.decidedAsks) { SheetDecisionCard(card: $0) }
-      if model.openAsks.isEmpty && model.decidedAsks.isEmpty { Text("No decisions on this page yet.") }
+      if waiting.isEmpty && model.openAsks.isEmpty && model.decidedAsks.isEmpty { Text("No decisions on this page yet.") }
     }
     HStack(spacing: 9) {
       Button("Add comment") { session.begin() }.buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
@@ -342,7 +471,10 @@ struct NativeReader: View {
     header("Thread") { session.sheet = .comments }
     if let quote = thread.anchor?.quote { quoteHeader(quote) }
     ForEach(thread.comments) { ReaderMessage(comment: $0) }
-    if thread.status == "resolved" {
+    let pending = model.pending.filter { $0.threadID == thread.id && $0.pickID == nil && $0.state != .missingThread }
+    if !pending.isEmpty {
+      ForEach(pending) { PendingComment(item: $0, session: session) }
+    } else if thread.status == "resolved" {
       let by = thread.resolvedBy.map { " by " + $0.name } ?? ""
       let when = thread.resolvedAt.map { " · " + Presentation.relativeTime($0) } ?? ""
       Text("Resolved\(by)\(when)").font(.oa(14)).foregroundStyle(OA.success)
@@ -378,42 +510,37 @@ struct NativeReader: View {
     }
     Text(card.ask.question).font(.oa(17, .bold))
     if card.ask.role == "decide" {
+      let pending = session.pending(card.id)
+      let chosen = choice(for: pending)
       ForEach(card.ask.options) { option in
         Button { session.choice = option.id } label: {
           HStack {
             Text(option.label)
-            if session.choice == option.id { Image(systemName: "checkmark") }
+            if chosen == option.id { Image(systemName: "checkmark") }
           }
           .font(.oa(15, .semibold)).frame(maxWidth: .infinity, minHeight: 44)
-          .background(session.choice == option.id ? OA.accentSoft : OA.surface)
-          .foregroundStyle(session.choice == option.id ? OA.accentFg : OA.text)
+          .background(chosen == option.id ? OA.accentSoft : OA.surface)
+          .foregroundStyle(chosen == option.id ? OA.accentFg : OA.text)
           .clipShape(RoundedRectangle(cornerRadius: 12))
           .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(OA.sep, lineWidth: OA.hairline))
-        }
+        }.disabled(pending != nil).opacity(pending == nil ? 1 : 0.55)
       }
-      Button("Send answer") {
-        guard let choice = session.choice else { return }
-        Task {
-          if await model.answer(card, optionId: choice) { session.sheet = .comments }
-        }
-      }.buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
-        .disabled(session.choice == nil)
+      if let pending {
+        PendingPick(item: pending, session: session)
+      } else {
+        Button("Send answer") {
+          guard let choice = session.choice else { return }
+          Task {
+            if await model.answer(card, optionId: choice) { session.sheet = .comments }
+          }
+        }.buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
+          .disabled(session.choice == nil)
+      }
     } else { Text("Waiting on the decider.") }
   }
 
-  #if DEBUG
-  private func prepareDemo() {
-    let screen = LaunchOptions.demoScreen
-    let quote = session.thread("renewal")?.anchor?.quote
-    switch screen {
-    case "m1-blank", "m1-comments": session.sheet = .comments
-    case "m1-thread": session.sheet = .thread("renewal")
-    case "m1-voice", "m1-voicefail", "m1-review": session.begin(quote, voice: true)
-    case "m1-compose", "m1-mention", "m1-mentionfail", "m1-long", "m1-nomatch":
-      session.begin(quote)
-      if screen != "m1-compose" { session.draft = CommentDraft(screen == "m1-nomatch" ? "@zz" : "@") }
-    default: break
-    }
+  private func choice(for pending: PendingAction?) -> String? {
+    if case .pick(_, let choice) = pending?.payload { return choice }
+    return session.choice
   }
-  #endif
 }

@@ -8,6 +8,7 @@ import UIKit
 @MainActor
 final class NativeTriage {
   let client: APIClient
+  let features: StudioFeatures
   let inbox: InboxSearchModel?
   let agents: AgentsModel
   let libraryFormats: [LibraryFormat]
@@ -17,6 +18,7 @@ final class NativeTriage {
     let features = StudioFeatures(flags: me.flags)
     guard features.nativeTriage else { return nil }
     self.client = client
+    self.features = features
     libraryFormats = features.libraryFormats
     inbox = features.inboxSearch ? InboxSearchModel(
       client: client, account: origin + "|" + me.user.id, badge: me.inbox?.needsYou ?? 0
@@ -39,6 +41,18 @@ final class StudioEnvironment {
   let deviceLabel: String
   let thumbnailLoader: ThumbnailLoader
   var triage: NativeTriage?
+  var workspace: ReaderWorkspace?
+  var libraryRevision = 0
+  var confirmation: String?
+  private var toastTimer: Timer?
+
+  func confirm(_ text: String) {
+    toastTimer?.invalidate()
+    confirmation = text
+    toastTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: false) { [weak self] _ in
+      Task { @MainActor in self?.confirmation = nil }
+    }
+  }
   /// The selected tab, shared by the tab roots' `StudioTabBar`.
   var tab: OATab = .inbox
   var agentsPath: [StudioRoute] = []

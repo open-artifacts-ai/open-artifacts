@@ -7,41 +7,85 @@ struct LibraryBrowser: View {
   private struct Selection: Equatable {
     let query: String
     let filters: LibraryFilters
+    let offline: Bool
+    let revision: Int
   }
 
   @State var model: LibraryModel
   @Environment(StudioEnvironment.self) private var env
   let backTitle: String
   @State private var showingFilters = false
+  @State private var capture: LibraryCapture?
+  @State private var flow: CaptureSession?
+  @State private var created: Folder?
+  @State private var hiddenUpload: ArtifactSummary?
   @State private var displayed: Selection?
   @State private var requested: Selection?
 
   private var title: String { model.folder?.name ?? "Library" }
-  private var selection: Selection { Selection(query: model.query, filters: model.filters) }
+  private var actions: Bool { env.workspace?.features.libraryActions == true }
+  private var selection: Selection {
+    Selection(query: model.query, filters: model.filters,
+              offline: actions && env.workspace?.offline == true && model.folder == nil,
+              revision: actions ? env.libraryRevision : 0)
+  }
+  private var skeleton: Bool {
+    actions && !selection.offline && (model.state == .idle || model.state == .loading)
+  }
+  private var addAvailable: Bool {
+    guard let capture, actions, env.workspace?.offline != true, !model.disconnected else { return false }
+    return capture.canCreate || (!capture.ready && capture.error != nil)
+  }
+
+  private func add() {
+    guard let capture else { return }
+    capture.choose(nil)
+    capture.folderName = ""
+    flow = CaptureSession(capture)
+  }
 
   var body: some View {
     VStack(spacing: 0) {
       TriageHeader(title: title, backTitle: model.folder == nil ? nil : backTitle) {
         Button { showingFilters = true } label: {
           HStack(spacing: 8) {
-            Image(systemName: "line.3.horizontal.decrease")
+            if actions { ActionIcon("ListFilter", 18) }
+            else { Image(systemName: "line.3.horizontal.decrease") }
             Text(model.filters.count == 0 ? "Filter" : "Filter (\(model.filters.count))")
           }
         }
         .buttonStyle(OAButtonStyle(minimumHitSize: 44)).fixedSize().frame(minHeight: 44)
         .accessibilityIdentifier("library-filters")
+        if addAvailable {
+          Button(action: add) { ActionIcon("Plus", 21).frame(width: 44, height: 44) }
+            .foregroundStyle(OA.accentFg).accessibilityLabel("Add").accessibilityIdentifier("library-add")
+        }
       } bottom: {
         SearchField(text: $model.query, prompt: model.folder == nil ? "Search artifacts and folders" : "Search \(title)",
                     live: true)
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 11) {
+          if actions && model.folder != nil && (model.disconnected || env.workspace?.offline == true) {
+            HStack(spacing: 8) {
+              ActionNotice(text: "Offline · Read only")
+              if model.disconnected && model.state == .loaded {
+                Button("Retry") { Task { await retry() } }.buttonStyle(OAButtonStyle(minimumHitSize: 44))
+              }
+            }
+          } else if model.offline, let latest = env.workspace?.saved.first {
+            ActionNotice(text: "Offline · Saved at \(latest.savedAt.formatted(date: .omitted, time: .shortened)) · Read only")
+            TriageCaption(text: "Saved on this device")
+          }
           if let message = model.loadError {
             ActionErrorBanner(message: message) { model.loadError = nil }
             Button("Try again") { Task { await retry() } }.buttonStyle(OAButtonStyle(minimumHitSize: 44))
           }
           let folders = model.recent.isEmpty && model.visibleFolders.isEmpty ? model.folders : model.visibleFolders
-          if !folders.isEmpty {
+          if skeleton {
+            TriageCaption(text: "Folders").accessibilityHidden(true)
+            SkeletonBar(0.9, 36)
+          } else if !folders.isEmpty {
             TriageCaption(text: "Folders")
             TriageFolderStrip(folders: folders, parent: title)
           }
@@ -70,27 +114,79 @@ struct LibraryBrowser: View {
       }
       .scrollDismissesKeyboard(.interactively)
       .scrollPosition(id: $model.row)
-      .refreshable { await model.load() }
+      .refreshable { await retry() }
       StudioTabBar()
     }
     .background(OA.bg.ignoresSafeArea())
+    .overlay(alignment: .bottom) {
+      if let page = hiddenUpload {
+        ActionToast(text: "Uploaded " + page.title) {
+          _ = model.recordUpload(page, reveal: true)
+          hiddenUpload = nil
+        }
+      }
+    }
+    .navigationDestination(item: $created) { folder in
+      StudioRoute.folder(folder, backTitle: title).destination(env: env)
+    }
     .toolbar(.hidden, for: .navigationBar)
     .announceChanges(model.loadError ?? model.state.triageFailure)
     .task(id: selection) { await update(selection) }
+    .task(id: actions && env.workspace?.offline == false) {
+      guard actions, let session = env.workspace, !session.offline else { capture = nil; return }
+      let destination = LibraryCapture(client: session.client, me: session.me, parent: model.folder)
+      capture = destination
+      if model.folder != nil { await destination?.prepare() }
+    }
+    .onChange(of: model.disconnected) { _, disconnected in
+      if actions, disconnected, env.workspace?.features.readerActions == true { env.workspace?.disconnected() }
+    }
+    .onChange(of: env.workspace?.offline) { _, offline in
+      if actions, offline == false, model.folder != nil, model.disconnected { Task { await model.load() } }
+    }
+    .onChange(of: env.workspace?.saved.map(\.id)) { _, _ in
+      if model.offline { model.useSavedPages(env.workspace?.recent ?? []) }
+    }
     .onDisappear {
       if let folder = model.folder { env.triage?.folderLocations[folder.id] = model.location }
     }
     .oaSheet(isPresented: $showingFilters, triage: true) {
       LibraryFilterSheet(model: model) { showingFilters = false }
     }
+    .oaSheet(isPresented: Binding(get: { flow != nil }, set: { if !$0 { flow = nil } }),
+             dismissOnScrimTap: flow?.step == .menu, triage: true) {
+      if let flow {
+        CaptureSheet(flow: flow, close: { self.flow = nil }, created: { folder in
+          self.flow = nil
+          created = folder
+          env.libraryRevision += 1
+        }, uploaded: { page in
+          self.flow = nil
+          hiddenUpload = model.recordUpload(page) ? nil : page
+          env.libraryRevision += 1
+        })
+      }
+    }
   }
 
   private func update(_ next: Selection) async {
     guard displayed != next || requested != next else { return }
     requested = next
+    model.retainFolderOnDisconnect = actions
+    if next.offline {
+      model.useSavedPages(env.workspace?.recent ?? [])
+      displayed = next
+      return
+    }
+    if model.offline {
+      model.useSavedPages(nil)
+      displayed = nil
+      guard next == selection else { return }
+    }
     if let displayed, displayed.query.isEmpty, displayed.filters.count == 0 { model.unfilteredRow = model.row }
-    let target = displayed == nil ? model.row : (model.isFiltering ? nil : model.unfilteredRow)
-    if displayed == nil {
+    let refreshing = displayed?.revision != next.revision
+    let target = refreshing ? model.row : (model.isFiltering ? nil : model.unfilteredRow)
+    if refreshing {
       await model.load(debounce: !next.query.isEmpty)
     } else {
       await model.search(debounce: displayed?.query != next.query, through: target)
@@ -101,24 +197,41 @@ struct LibraryBrowser: View {
   }
 
   private func retry() async {
+    if model.offline || (actions && model.folder != nil && env.workspace?.offline == true) {
+      await env.workspace?.reconnect()
+      return
+    }
     if model.nextCursor != nil { await model.loadMore() } else { await model.load() }
   }
 
   @ViewBuilder private var results: some View {
     switch model.state {
     case .idle, .loading:
-      ProgressView().frame(maxWidth: .infinity, minHeight: 100)
+      if skeleton { StudioSkeleton(surface: .library) }
+      else { ProgressView().frame(maxWidth: .infinity, minHeight: 100) }
     case .failed:
-      TriageEmpty(icon: "exclamationmark.circle", title: model.folder == nil ? "Can’t load Library" : "Couldn’t open this folder",
-                  message: "Your search and folder are still here.", button: "Try again") { Task { await model.load() } }
+      if actions {
+        ActionEmpty(icon: "CircleAlert", title: model.folder == nil ? "Can’t load Library" : "Couldn’t open this folder",
+                    message: "Your search and folder are still here.") { Task { await model.load() } }
+      } else {
+        TriageEmpty(icon: "exclamationmark.circle", title: model.folder == nil ? "Can’t load Library" : "Couldn’t open this folder",
+                    message: "Your search and folder are still here.", button: "Try again") { Task { await model.load() } }
+      }
     case .loaded:
-      if !model.recent.isEmpty {
-        ArtifactGrid(items: model.recent, backTitle: title, cursor: model.nextCursor, more: model.loadMore,
+      let visible = model.recent.filter { env.workspace?.blocks($0.id) != true }
+      if !visible.isEmpty {
+        ArtifactGrid(items: visible, backTitle: title, cursor: model.nextCursor, more: model.loadMore,
                      inFolder: model.folder != nil, trackPosition: true)
+      } else if model.offline && env.workspace?.saved.isEmpty == true {
+        ActionEmpty(icon: "CircleAlert", title: "No pages saved offline",
+                    message: "Reconnect to load your Library.", button: "Retry") { Task { await retry() } }
       } else if model.isFiltering {
         TriageEmpty(icon: "magnifyingglass", title: "No matching files",
                     message: "Try removing a format or clearing your search.", button: "Clear search & filters",
                     action: model.clearFilters)
+      } else if model.visibleFolders.isEmpty, model.folder != nil, addAvailable {
+        ActionEmpty(icon: "Folder", title: "No artifacts in this folder yet.",
+                    message: "Upload a photo or file to get started.", button: "Add to folder", action: add)
       } else if model.visibleFolders.isEmpty {
         TriageEmpty(icon: "folder", title: model.folder == nil ? "No artifacts yet." : "No artifacts in this folder yet.",
                     message: "")
@@ -198,7 +311,11 @@ struct LibraryFilterSheet: View {
       }
     }
     Text("Scope").oaText(15, 700).foregroundStyle(OA.text)
-    FilterStrip(choices: LibraryFilters.Scope.allCases, selected: draft.scope) { draft.scope = $0 }
+    if model.offline {
+      FilterChip(title: "Saved on this device", selected: true) {}.disabled(true)
+    } else {
+      FilterStrip(choices: LibraryFilters.Scope.allCases, selected: draft.scope) { draft.scope = $0 }
+    }
     FilterButtons(label: "Show results") {
       model.clearFilters()
       close()

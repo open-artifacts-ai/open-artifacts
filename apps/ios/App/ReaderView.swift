@@ -38,9 +38,20 @@ struct ReaderView: View {
         ProgressView()
       }
     }
+    .onChange(of: env.workspace?.features.readerActions) { _, enabled in
+      guard enabled == false, model.actions != nil, let workspace = env.workspace, !workspace.revoked else { return }
+      model.detach()
+      nativeComments = workspace.me.flags?["mobile.native_comments"] == true
+    }
+    .id(model.actions != nil)
     .task {
       guard nativeComments == nil else { return }
-      nativeComments = await model.discussion?.nativeCommentsEnabled() ?? false
+      if let workspace = env.workspace, workspace.features.readerActions {
+        model.attach(workspace)
+        nativeComments = true
+      } else {
+        nativeComments = await model.discussion?.nativeCommentsEnabled() ?? false
+      }
     }
   }
 

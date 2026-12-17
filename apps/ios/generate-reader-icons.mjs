@@ -50,6 +50,54 @@ for (const [name, mark] of Object.entries(AGENT_MARKS)) {
     `<g transform="scale(${24 / size})">${mark.body}</g>`,
   );
 }
+// iPhone v2 v4 (iXKMp3zLdZV6sNYc). The native share mark is custom.
+const { createElement } = require("react");
+const lucide = require("lucide-react");
+for (const name of [
+  "History",
+  "Camera",
+  "Users",
+  "Pin",
+  "Files",
+  "FolderPlus",
+  "Globe",
+  "Check",
+  "CircleEllipsis",
+  "ChevronDown",
+  "ChevronRight",
+  "Link2",
+  "Lock",
+  "Plus",
+  "Image",
+  "FileUp",
+  "ScanLine",
+  "FileText",
+  "Trash2",
+  "Folder",
+  "WifiOff",
+  "CircleAlert",
+  "CircleCheck",
+  "ChevronLeft",
+  "CheckCheck",
+  "ListFilter",
+]) {
+  const svg = renderToStaticMarkup(
+    createElement(lucide[name], { strokeWidth: 1.85 }),
+  );
+  add(
+    `action-${name}`,
+    svg
+      .replace(
+        /^<svg[^>]*>/,
+        '<g fill="none" stroke="black" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">',
+      )
+      .replace("</svg>", "</g>"),
+  );
+}
+add(
+  "action-Share",
+  '<path d="M8.5 8H6.8A2.8 2.8 0 0 0 4 10.8v7.4A2.8 2.8 0 0 0 6.8 21h10.4a2.8 2.8 0 0 0 2.8-2.8v-7.4A2.8 2.8 0 0 0 17.2 8h-1.7" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 14.5V3.2M8.4 6.8L12 3.2l3.6 3.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>',
+);
 const height = Math.ceil(tiles.length / 8) * 24;
 const base = new URL("App/", import.meta.url);
 writeFileSync(

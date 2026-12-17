@@ -2,7 +2,7 @@ import Foundation
 
 /// A text quote always names the version displayed when it was selected.
 /// Other server anchors (notes, pins, design targets) have no text quote.
-public struct ReaderQuote: Equatable, Sendable {
+public struct ReaderQuote: Codable, Equatable, Sendable {
   public let exact: String
   public let prefix: String
   public let suffix: String
@@ -42,7 +42,7 @@ public struct ThreadAnchor: Codable, Equatable, Sendable {
 
 /// The agent key (including role keys) or member id is authoritative. Never
 /// reconstruct a recipient from display text, which need not be unique.
-public struct MentionTarget: Decodable, Equatable, Sendable, Identifiable {
+public struct MentionTarget: Codable, Equatable, Sendable, Identifiable {
   public struct Animal: Codable, Hashable, Sendable {
     public let id: String
     public let color: Int
@@ -59,11 +59,14 @@ public struct MentionTarget: Decodable, Equatable, Sendable, Identifiable {
   let canRead: Bool?
   let invited: Bool?
   let askState: String?
+  public private(set) var owner: String?
+  public private(set) var vacant: Bool?
+  public var reachable: Bool { key != nil && owner == nil && online == true && vacant != true && askState != "off" }
   public var id: String { key ?? "person:" + (userID ?? "") }
   public var token: String { "@" + (handle ?? name) }
 
   enum CodingKeys: String, CodingKey {
-    case key, name, handle, userID = "id", product, appKind, machine, animal, online, canRead, invited, askState
+    case key, name, handle, userID = "id", product, appKind, machine, animal, online, canRead, invited, askState, owner, vacant
   }
 
   init(name: String, key: String? = nil, userID: String? = nil, product: String? = nil,
@@ -83,8 +86,8 @@ public struct MentionTarget: Decodable, Equatable, Sendable, Identifiable {
   }
 }
 
-public struct CommentDraft: Equatable, Sendable {
-  public struct Token: Equatable, Sendable {
+public struct CommentDraft: Codable, Equatable, Sendable {
+  public struct Token: Codable, Equatable, Sendable {
     public var range: NSRange
     public let target: MentionTarget
   }
@@ -173,7 +176,7 @@ extension APIClient: ReaderCommentSource {
     (try? await me().flags?["mobile.native_comments"]) == true
   }
 
-  private func agents(_ path: String) async throws -> [MentionTarget] {
+  func agents(_ path: String) async throws -> [MentionTarget] {
     let (data, _) = try await authenticatedRequest(path: path + "/agents", method: "GET")
     return try Self.decode([MentionTarget].self, data)
   }
@@ -199,6 +202,11 @@ extension APIClient: ReaderCommentSource {
 
   @discardableResult
   public func submit(artifactId: String, draft: CommentDraft, quote: ReaderQuote?, thread: String?) async throws -> PostedComment {
+    try await submit(artifactId: artifactId, draft: draft, quote: quote, thread: thread, requestID: nil)
+  }
+
+  func submit(artifactId: String, draft: CommentDraft, quote: ReaderQuote?, thread: String?,
+              requestID: UUID?) async throws -> PostedComment {
     var path = "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments"
     var payload: [String: Any] = ["body": draft.text.trimmingCharacters(in: .whitespacesAndNewlines)]
     if let thread {
@@ -213,7 +221,8 @@ extension APIClient: ReaderCommentSource {
     let people = draft.recipients.filter { $0.key == nil }.compactMap(\.userID)
     if !agents.isEmpty { payload["mentions"] = agents.map { ["key": $0] } }
     if !people.isEmpty { payload["people"] = people }
-    let (data, _) = try await authenticatedRequest(path: path, method: "POST", body: try Self.json(payload))
+    let (data, _) = try await authenticatedRequest(path: path, method: "POST", body: try Self.json(payload),
+                                                    mobileRequest: requestID)
     // A successful POST is committed. Never offer to send it again just
     // because an older workspace returned an unfamiliar response shape.
     if thread != nil {

@@ -54,6 +54,24 @@ final class PreviewTests: XCTestCase {
   }
 
   @MainActor
+  func testPDFActivitySheet() {
+    let app = XCUIApplication()
+    app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+                           "-OADemoMode", "YES", "-OAStudioProof", "YES", "-OADemoScreen", "m1-pdf-handoff"]
+    app.launch()
+    defer { app.terminate() }
+    let systemAction = app.descendants(matching: .any).matching(NSPredicate(
+      format: "label CONTAINS[c] 'Save to Files' OR label == 'AirDrop' OR label == 'Copy' OR label == 'Print'"
+    )).firstMatch
+    let presented = systemAction.waitForExistence(timeout: 45)
+    let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    shot.name = "m3-sharepdf"
+    shot.lifetime = .keepAlways
+    add(shot)
+    XCTAssertTrue(presented, "Expected the system activity list for the exported file")
+  }
+
+  @MainActor
   func testSwipeMentionToSnooze() {
     continueAfterFailure = false
     let app = XCUIApplication()

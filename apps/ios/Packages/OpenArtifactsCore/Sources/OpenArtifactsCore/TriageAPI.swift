@@ -3,6 +3,13 @@ import Foundation
 /// A workspace may support the new Library and Agents while its Inbox still
 /// uses the pre-search API. Missing flags (including older /me) fail closed.
 public struct StudioFeatures: Equatable, Sendable {
+  public let readerActions: Bool
+  public let libraryActions: Bool
+  public let inboxSkeleton: Bool
+  public let folders: Bool
+  public let pins: Bool
+  public let relink: Bool
+  public let pdfExport: Bool
   public let nativeTriage: Bool
   public let inboxSearch: Bool
   public let folderLinks: Bool
@@ -11,6 +18,14 @@ public struct StudioFeatures: Equatable, Sendable {
   public init(flags: [String: Bool]? = nil) {
     nativeTriage = flags?["mobile.native_triage"] == true
     inboxSearch = nativeTriage && flags?["inbox.search_v2"] == true
+    let actions = flags?["mobile.native_actions"] == true
+    readerActions = actions && flags?["mobile.native_comments"] == true
+    libraryActions = actions && nativeTriage
+    inboxSkeleton = libraryActions && inboxSearch
+    folders = flags?["folders.enabled"] == true
+    pins = readerActions && flags?["library.pins"] == true
+    relink = readerActions && flags?["artifacts.relink_agent"] == true
+    pdfExport = readerActions && flags?["artifacts.pdf_export"] == true
     folderLinks = nativeTriage && flags?["folders.enabled"] == true && flags?["folders.project_links"] == true
     // Both list endpoints 404 for these two filters while their format
     // is disabled. Offer the same choices as the dashboard.

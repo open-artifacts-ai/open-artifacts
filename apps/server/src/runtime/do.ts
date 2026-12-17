@@ -565,6 +565,11 @@ const DATA_IP_TAG = "~d:ip";
 export const EVENTS_VERSION_HEADER = "X-OA-Version";
 export const EVENTS_NAMED_HEADER = "X-OA-Named";
 export const EVENTS_COMMENTS_HEADER = "X-OA-Comments";
+/** An opaque, account-scoped request identifier plus a hash of the intended write. */
+export type MobileRequest = { key: string; digest: string };
+
+type Replayable<T> = T & { replayed?: true };
+
 /** Why R.events sockets get `gone`: a soft delete, or any other access change. */
 export type GoneReason = "deleted" | "changed";
 const GONE_DELETED = '{"type":"gone","reason":"deleted"}';
@@ -2963,12 +2968,47 @@ export class ArtifactRuntime extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => this.countComment(rate));
   }
 
+  // The result IDs and the write share one SQLite transaction. Rebuild the
+  // response from current rows (including edits/deletions), never stored text.
+  commentsReceived(key: string): boolean {
+    this.ensureSchema();
+    return (
+      key.startsWith("mobile:") && this.ctx.storage.kv.get(key) !== undefined
+    );
+  }
+
+  private mobileReceipt(request?: MobileRequest) {
+    if (!request) return;
+    const receipt = this.ctx.storage.kv.get<{
+      digest: string;
+      threadId: string;
+      commentId: string;
+    }>(request.key);
+    if (receipt && receipt.digest !== request.digest)
+      fail("conflict", "This request ID was already used.");
+    return receipt;
+  }
+
+  private rememberMobile(
+    request: MobileRequest | undefined,
+    threadId: string,
+    commentId: string,
+  ) {
+    if (request)
+      this.ctx.storage.kv.put(request.key, {
+        digest: request.digest,
+        threadId,
+        commentId,
+      });
+  }
+
   /** A new thread with its root comment. `rate`: "u:{id}" or "ip:{key}"; `counted`: commentsTake already took it. */
   async commentsAdd(a: {
     threadId?: string;
     commentId?: string;
     actor: StoredActor;
     rate: string;
+    mobile?: MobileRequest;
     counted?: boolean;
     anchor: Anchor;
     version: number;
@@ -2979,9 +3019,15 @@ export class ArtifactRuntime extends DurableObject<Env> {
     extras?: NewExtras;
     /** #1900: the agents this comment brings into the thread. */
     participants?: StoredParticipant[];
-  }): Promise<StoredThread> {
+  }): Promise<Replayable<StoredThread>> {
     this.checkBody(a.body, a.allowEmpty);
     const out = await this.wordMutation(() => {
+      const prior = this.mobileReceipt(a.mobile);
+      if (prior) {
+        const saved = getThread(this.sql, prior.threadId);
+        if (!saved) fail("conflict", "This comment is no longer available.");
+        return { ...saved, replayed: true as const };
+      }
       if (!a.counted) this.countComment(a.rate);
       if (
         a.extras?.ask?.replaces &&
@@ -2990,9 +3036,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
         fail("conflict", "This card is currently being confirmed.");
       const t = insertThread(this.sql, this.iso(), a);
       if (a.participants) addParticipants(this.sql, t.id, a.participants);
+      if (t.comments[0]) this.rememberMobile(a.mobile, t.id, t.comments[0].id);
       return t;
     });
-    this.broadcastComments();
+    if (!("replayed" in out)) this.broadcastComments();
     return this.indexedWords(out);
   }
 
@@ -3001,6 +3048,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     threadId: string;
     actor: StoredActor;
     rate: string;
+    mobile?: MobileRequest;
     body: string;
     /** #2508: the comment carries pictures, so its text may be empty. */
     allowEmpty?: boolean;
@@ -3009,10 +3057,18 @@ export class ArtifactRuntime extends DurableObject<Env> {
     participants?: StoredParticipant[];
     /** #2577: the comment this agent reply answers, and the agent's roster key (the service's verified author participant). */
     request?: { commentId: string; key: string; sessionKey?: string };
-  }): Promise<StoredComment> {
+  }): Promise<Replayable<StoredComment>> {
     this.checkBody(a.body, a.allowEmpty);
     const out = await this.wordMutation(() => {
+      const prior = this.mobileReceipt(a.mobile);
+      if (prior) {
+        const saved = getComment(this.sql, prior.threadId, prior.commentId);
+        if (!saved) fail("conflict", "This comment is no longer available.");
+        return { ...saved, replayed: true as const };
+      }
       if (!threadExists(this.sql, a.threadId)) fail("not_found", "Not found");
+      if (a.mobile && threadStatus(this.sql, a.threadId) !== "open")
+        fail("conflict", "This thread was resolved.");
       if (replyCount(this.sql, a.threadId) >= COMMENTS_MAX_REPLIES)
         fail("conflict", "This thread has reached its reply limit");
       if (a.extras?.ask && threadStatus(this.sql, a.threadId) === "resolved")
@@ -3057,10 +3113,11 @@ export class ArtifactRuntime extends DurableObject<Env> {
       const c = insertComment(this.sql, now, a.threadId, a.actor, a.body);
       if (extras) insertExtras(this.sql, a.threadId, c.id, extras);
       if (a.participants) addParticipants(this.sql, a.threadId, a.participants);
+      this.rememberMobile(a.mobile, a.threadId, c.id);
       touchThread(this.sql, a.threadId, now);
       return getComment(this.sql, a.threadId, c.id) as StoredComment;
     });
-    this.broadcastComments();
+    if (!("replayed" in out)) this.broadcastComments();
     return this.indexedWords(out);
   }
 
@@ -3227,6 +3284,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     reason?: string;
     addToAnswer?: string;
     rate: string;
+    mobile?: MobileRequest;
     /** True when `commentsAnswerReserve` already counted this call's minute limit. */
     counted?: boolean;
     /** Reservation lock token returned by `commentsAnswerReserve`. */
@@ -3280,6 +3338,25 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
       const r = askRow(this.sql, a.threadId, a.commentId);
       if (!r) fail("not_found", "Not found");
+      // Never replay over a changed decision, or turn a delayed pick into a
+      // confirmation, action, or weigh-in. Check inside the write transaction.
+      if (a.mobile) {
+        const prior = this.mobileReceipt(a.mobile);
+        if (
+          r.editedAt ||
+          r.ask.confirm ||
+          r.ask.irreversible ||
+          r.ask.shape ||
+          r.ask.options.some((option) => option.action) ||
+          a.by.ref !== (r.ask.decider ?? r.author) ||
+          (r.ask.answer &&
+            (!prior ||
+              r.ask.answer.optionId !== a.optionId ||
+              r.ask.answer.by.ref !== a.by.ref)) ||
+          (prior && !r.ask.answer)
+        )
+          fail("conflict", "This decision needs review.");
+      }
       // Close the gap between the iPhone's live read and the actual write.
       // A handoff must not silently turn an approval into a weigh-in.
       if (
@@ -3433,6 +3510,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
             r.ask.answer.by.typed === true) === typedNow &&
           (r.ask.answer.verified ?? null) === (a.verified ?? null)
         : mine?.optionId === a.optionId && mine?.ownWords === words;
+      // Another client can choose the same option with different authorship.
+      // A late duplicate must never turn a token pick into a person's answer.
+      if (a.mobile && r.ask.answer && !unchanged)
+        fail("conflict", "This decision needs review.");
       // #2886: on an action ask an untyped pick (a token, an agent) by the
       // decider is data in `picks`; it never replaces a typed decision.
       const keepTyped =
@@ -3483,7 +3564,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
               : {}),
           });
       }
-      if (!unchanged) touchThread(this.sql, a.threadId, now);
+      if (!unchanged) {
+        this.rememberMobile(a.mobile, a.threadId, a.commentId);
+        touchThread(this.sql, a.threadId, now);
+      }
       if (a.lockId && !lockExpired)
         releaseAnswerLock(this.sql, a.commentId, a.lockId);
       return {
@@ -3492,7 +3576,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         decided: isDecider && !keepTyped,
       };
     });
-    this.broadcastComments();
+    if (!a.mobile || !out.unchanged) this.broadcastComments();
     return this.indexedWords(out);
   }
 
@@ -4539,6 +4623,7 @@ type RpcMethods =
   | "storageDelete"
   | "storageList"
   | "commentsList"
+  | "commentsReceived"
   | "commentsOpenMentions"
   | "commentsTypedFirsts"
   | "commentsGet"

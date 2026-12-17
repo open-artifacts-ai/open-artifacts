@@ -8,10 +8,17 @@ import WebKit
 final class ReaderSelection: NSObject, WKScriptMessageHandler {
   static let world = WKContentWorld.world(name: "app.openartifacts.reader.selection")
   static let channel = "selection"
+  var onSnapshot: ((String, Int) -> Void)?
+  var onFailure: ((Error, ReaderPage) -> Void)?
+  var reselecting = false
+  private var capturing = false
+  private var pendingSnapshots: [(source: String, frame: WKFrameInfo)] = []
+  private var captured = false
   var onSelect: ((ReaderQuote, Bool) -> Void)?
   var page: ReaderPage?
   var demoVersion: Int?
-  private(set) var quote: ReaderQuote?
+  var onQuoteChanged: ((Bool) -> Void)?
+  private(set) var quote: ReaderQuote? { didSet { onQuoteChanged?(quote != nil) } }
   private var generation = 0
   weak var view: WKWebView?
   // The viewer may keep the previous, visible and preloaded versions alive.
@@ -22,6 +29,10 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
   private(set) var source = ""
 
   func install(in controller: WKUserContentController) {
+    if onSnapshot != nil {
+      controller.addUserScript(WKUserScript(source: ReadingSnapshot.observer, injectionTime: .atDocumentStart,
+                                             forMainFrameOnly: false, in: Self.world))
+    }
     controller.add(self, contentWorld: Self.world, name: Self.channel)
     controller.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentStart,
                                            forMainFrameOnly: false, in: Self.world))
@@ -29,6 +40,9 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
 
   func reset() {
     generation += 1
+    captured = false
+    capturing = false
+    pendingSnapshots.removeAll()
     quote = nil
     frames.removeAll()
     source = ""
@@ -71,7 +85,7 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
           let source = envelope["source"] as? String, let value = envelope["value"] else { return }
     let frame = message.frameInfo
     if let page {
-      guard page.allows(url, mainFrame: true), url.query == "embed=ios",
+      guard page.allows(url, mainFrame: true), url.query == page.nativeURL.query,
             let frameURL = frame.request.url, page.allows(frameURL, mainFrame: frame.isMainFrame) else { return }
       if frame.isMainFrame {
         guard source.isEmpty else { return }
@@ -89,6 +103,10 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
     } else {
       guard demoVersion != nil, source.isEmpty, frame.isMainFrame, url.scheme == "about" else { return }
     }
+    if value as? String == "snapshot", !captured, onSnapshot != nil, let page {
+      capture(in: web, page: page, frame: frame, sender: source)
+      return
+    }
     let fields = value as? [String: String]
     guard value as? String == "clear" || fields?.count == 3 else { return }
     if let demoVersion {
@@ -101,6 +119,35 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
     web.evaluateJavaScript(Self.layerScript, in: nil, in: Self.world) { [weak self] result in
       guard let self, self.generation == current, case .success(let layer) = result else { return }
       self.apply(fields, from: source, sequence: sequence, layer: layer)
+    }
+  }
+
+  private func capture(in web: WKWebView, page: ReaderPage, frame: WKFrameInfo, sender: String) {
+    guard let query = URLComponents(url: page.url, resolvingAgainstBaseURL: false)?.queryItems,
+          let raw = query.first(where: { $0.name == "v" })?.value, let version = Int(raw), version > 0 else { return }
+    // A shell or outgoing frame can signal while the active one loads. Keep
+    // the latest signal per frame until the in-flight check finishes.
+    pendingSnapshots.removeAll { $0.source == sender }
+    pendingSnapshots.append((sender, frame))
+    if pendingSnapshots.count > 3 { pendingSnapshots.removeFirst() }
+    guard !capturing else { return }
+    let current = generation
+    capturing = true
+    Task { @MainActor [weak self, weak web] in
+      guard let self, let web else { return }
+      defer { if self.generation == current { self.capturing = false } }
+      while self.generation == current, let next = self.pendingSnapshots.popLast() {
+        guard await self.visibleSource(web, version: version) == next.source,
+              self.generation == current, web.url == page.nativeURL,
+              let copy = try? await web.evaluateJavaScript(ReadingSnapshot.body, in: next.frame,
+                                                            contentWorld: Self.world) as? String,
+              await self.visibleSource(web, version: version) == next.source,
+              self.generation == current, web.url == page.nativeURL else { continue }
+        self.captured = true
+        self.pendingSnapshots.removeAll()
+        self.onSnapshot?(copy, version)
+        break
+      }
     }
   }
 
@@ -177,7 +224,7 @@ final class ReaderWebView: WKWebView {
     super.buildMenu(with: builder)
     guard let bridge = selectionBridge, let quote = bridge.quote else { return }
     let source = bridge.source
-    let actions = ["Comment", "Voice"].map { title in
+    let actions = (bridge.reselecting ? ["Use selection"] : ["Comment", "Voice"]).map { title in
       UIAction(title: title) { [weak bridge] _ in
         Task { await bridge?.choose(quote, from: source, voice: title == "Voice") }
       }

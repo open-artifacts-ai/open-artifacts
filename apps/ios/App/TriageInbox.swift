@@ -120,13 +120,22 @@ struct TriageInbox: View {
     }
   }
 
+  private var actions: Bool { env.workspace?.features.inboxSkeleton == true }
+
   @ViewBuilder private var results: some View {
     switch model.state {
     case .idle, .loading:
-      ProgressView().frame(maxWidth: .infinity, minHeight: 100)
+      if actions { StudioSkeleton(surface: .inbox) }
+      else { ProgressView().frame(maxWidth: .infinity, minHeight: 100) }
     case .failed(let reason):
-      TriageEmpty(icon: "exclamationmark.circle", title: "Couldn’t load Inbox", message: reason,
-                  button: "Try again") { Task { await reload() } }
+      if actions {
+        ActionEmpty(icon: "CircleAlert", title: "Couldn’t load Inbox", message: "Check your connection, then try again.") {
+          Task { await reload() }
+        }
+      } else {
+        TriageEmpty(icon: "exclamationmark.circle", title: "Couldn’t load Inbox", message: reason,
+                    button: "Try again") { Task { await reload() } }
+      }
     case .loaded:
       let sections = model.sections
       if sections.isEmpty && model.nextPage == nil {
@@ -135,6 +144,9 @@ struct TriageInbox: View {
                       message: "Try another search or clear the current filters.", button: "Clear filters") {
             model.filters.reset()
           }
+        } else if actions {
+          ActionEmpty(icon: "CheckCheck", title: "You’re caught up",
+                      message: model.filters.segment == .updates ? "New updates will appear here." : "New requests will appear here.")
         } else {
           TriageEmpty(icon: "checkmark", title: "You’re caught up",
                       message: model.filters.segment == .updates ? "New updates will appear here." : "New requests will appear here.")

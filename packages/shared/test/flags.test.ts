@@ -56,6 +56,7 @@ describe("runtime flag registry (#3947)", () => {
       "mobile.apns_push",
       "mobile.native_comments",
       "mobile.native_triage",
+      "mobile.native_actions",
       "viewer.top_nav_v2",
       "app.command_palette",
       "billing.referral_invites",

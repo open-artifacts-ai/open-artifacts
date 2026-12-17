@@ -42,7 +42,9 @@ public actor WorkspaceStore {
   public var all: [Workspace] { workspaces }
 
   func signIn(address: WorkspaceAddress, credential: OAuthCredential) async throws {
+    let previous = try? await credentialStore.load(for: address.origin)
     try await credentialStore.save(credential, for: address.origin)
+    if previous?.webSession != credential.webSession { await ReaderStorage.shared.revoke(address.origin) }
     let workspace = workspaces.first { $0.address.origin == address.origin } ?? Workspace(address: address)
     if !workspaces.contains(where: { $0.id == workspace.id }) { workspaces.append(workspace) }
     activeId = workspace.id
@@ -104,6 +106,7 @@ public actor WorkspaceStore {
   public func remove(id: String) async throws {
     guard let workspace = workspaces.first(where: { $0.id == id }) else { return }
     try await credentialStore.delete(for: workspace.address.origin)
+    await ReaderStorage.shared.revoke(workspace.address.origin)
     workspaces.removeAll { $0.id == id }
     if activeId == id {
       activeId = workspaces.first?.id

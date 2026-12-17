@@ -85,7 +85,7 @@ import {
   type StoredThread,
   signoffState,
 } from "../runtime/comments-store.js";
-import { runtimeStub } from "../runtime/do.js";
+import { type MobileRequest, runtimeStub } from "../runtime/do.js";
 import {
   agentFace,
   agentOwnedBy,
@@ -2518,6 +2518,7 @@ export type CommentExtras = {
 
 /** Who may mention and ask. `moderator`: the owner or an editor. */
 export type ExtrasOpts = {
+  mobile?: MobileRequest;
   /** MCP only. New threads use the preallocated id for the shared wake cap. */
   siblingMentions?: { names: string[]; threadId: string };
   moderator?: boolean;
@@ -3759,6 +3760,7 @@ async function addThreadInner(
   try {
     t = await call(() =>
       stub(env, a.id).commentsAdd({
+        mobile: opts.mobile,
         ...(opts.preallocatedIds
           ? {
               threadId: opts.preallocatedIds.threadId,
@@ -3780,73 +3782,78 @@ async function addThreadInner(
     if (claim) await releasePictures(env, claim.holder);
     throw e;
   }
-  const root = t.comments[0];
-  if (root?.ask && r.slot && who.kind === "user") {
-    try {
-      await insertOwnAskSlot(env, {
-        artifactId: a.id,
-        key: r.slot,
-        threadId: t.id,
-        commentId: root.id,
-        placedBy: who.id,
-        placedAgent: who.agent?.name ?? null,
-      });
-    } catch (e) {
-      if (claim) await releasePictures(env, claim.holder);
-      await stub(env, a.id)
-        .commentsDelete({
+  let crossNotice: string | undefined;
+  // A replay returns the same masked view without repeating delivery,
+  // indexing, notifications or the callbacks for a newly written row.
+  if (!t.replayed) {
+    const root = t.comments[0];
+    if (root?.ask && r.slot && who.kind === "user") {
+      try {
+        await insertOwnAskSlot(env, {
+          artifactId: a.id,
+          key: r.slot,
           threadId: t.id,
           commentId: root.id,
-          by: null,
-          moderator: true,
-        })
-        .catch((err) =>
-          logWarn("ask_slot_rollback_failed", err, {
-            artifactId: a.id,
-            slot: r.slot,
-          }),
-        );
-      throw e;
+          placedBy: who.id,
+          placedAgent: who.agent?.name ?? null,
+        });
+      } catch (e) {
+        if (claim) await releasePictures(env, claim.holder);
+        await stub(env, a.id)
+          .commentsDelete({
+            threadId: t.id,
+            commentId: root.id,
+            by: null,
+            moderator: true,
+          })
+          .catch((err) =>
+            logWarn("ask_slot_rollback_failed", err, {
+              artifactId: a.id,
+              slot: r.slot,
+            }),
+          );
+        throw e;
+      }
     }
+    if (root) opts.onThreadWritten?.(t.id, root.id);
+    if (claim) {
+      if (root) await bindPictures(env, claim.holder, t.id, root.id);
+      else await releasePictures(env, claim.holder);
+    }
+    if (root) opts.written?.(root);
+    if (root && who.kind === "user" && r.held?.length)
+      await recordHolds(env, who.id, a.id, t.id, root.id, r.held);
+    if (root?.ask)
+      await indexAsk(
+        env,
+        a.id,
+        t.id,
+        root.id,
+        root.ask.to,
+        root.ask.shape ? undefined : (root.ask.decider ?? root.author.ref),
+        askInfo(root),
+        heldAskOwners(r.held),
+      );
+    // #2511: a replaced ask leaves the index; one on another page is withdrawn now.
+    if (root?.ask?.replaces) {
+      await indexDeleted(env, a.id, t.id, root.ask.replaces, false);
+      invalidateAskSlotsCache(a.id, env);
+    }
+    if (root?.ask && r.crossReplace)
+      crossNotice = await finishCrossReplace(env, who, viewer, r.crossReplace, {
+        artifactId: a.id,
+        threadId: t.id,
+        commentId: root.id,
+      });
+    if (root && (r.agents.length > 0 || r.mentions.length > 0)) {
+      const sent = await deliver(env, a, t.id, root, r);
+      t.comments[0] = sent;
+    }
+    await announce(env, a.id, who, opts.after, r);
+    await emailPeople(env, a.id, t.id, root, false, opts.after);
   }
-  if (root) opts.onThreadWritten?.(t.id, root.id);
-  if (claim) {
-    if (root) await bindPictures(env, claim.holder, t.id, root.id);
-    else await releasePictures(env, claim.holder);
-  }
-  if (root) opts.written?.(root);
-  if (root && who.kind === "user" && r.held?.length)
-    await recordHolds(env, who.id, a.id, t.id, root.id, r.held);
-  if (root?.ask)
-    await indexAsk(
-      env,
-      a.id,
-      t.id,
-      root.id,
-      root.ask.to,
-      root.ask.shape ? undefined : (root.ask.decider ?? root.author.ref),
-      askInfo(root),
-      heldAskOwners(r.held),
-    );
-  // #2511: a replaced ask leaves the index; one on another page is withdrawn now.
-  if (root?.ask?.replaces) {
-    await indexDeleted(env, a.id, t.id, root.ask.replaces, false);
-    invalidateAskSlotsCache(a.id, env);
-  }
-  let crossNotice: string | undefined;
-  if (root?.ask && r.crossReplace)
-    crossNotice = await finishCrossReplace(env, who, viewer, r.crossReplace, {
-      artifactId: a.id,
-      threadId: t.id,
-      commentId: root.id,
-    });
-  if (root && (r.agents.length > 0 || r.mentions.length > 0)) {
-    const sent = await deliver(env, a, t.id, root, r);
-    t.comments[0] = sent;
-  }
-  await announce(env, a.id, who, opts.after, r);
-  await emailPeople(env, a.id, t.id, root, false, opts.after);
   const view = (await threadViews(env, a.id, [t], viewer))[0] as Thread;
+  if (t.replayed) return view;
   const first = view.comments[0];
   const note = r.notice ?? crossNotice;
   if (note && first) view.comments[0] = { ...first, notice: note };
@@ -4238,11 +4245,12 @@ async function addReplyInner(
     pics,
     r.extras?.ask,
   );
-  let c: StoredComment;
+  let c: StoredComment & { replayed?: true };
   try {
     const actor = actorOf(who);
     c = await call(() =>
       stub(env, artifactId).commentsReply({
+        mobile: opts.mobile,
         threadId,
         actor: opts.ownWordsMirror
           ? { ...actor, ownWordsMirror: true as const }
@@ -4268,6 +4276,7 @@ async function addReplyInner(
     if (claim) await releasePictures(env, claim.holder);
     throw e;
   }
+  if (c.replayed) return commentView(env, c, viewer);
   if (c.ask && r.slot && who.kind === "user") {
     try {
       await insertOwnAskSlot(env, {
@@ -4336,12 +4345,10 @@ async function addReplyInner(
   });
   const withNotice = (v: Comment): Comment =>
     r.notice ? { ...v, notice: r.notice } : v;
-  if (r.agents.length === 0 && r.mentions.length === 0) {
-    await announce(env, artifactId, who, opts.after, r);
-    await emailPeople(env, artifactId, threadId, c, true, opts.after);
-    return withNotice(await commentView(env, c, viewer));
-  }
-  const sent = await deliver(env, a, threadId, c, r);
+  const sent =
+    r.agents.length === 0 && r.mentions.length === 0
+      ? c
+      : await deliver(env, a, threadId, c, r);
   await announce(env, artifactId, who, opts.after, r);
   await emailPeople(env, artifactId, threadId, sent, true, opts.after);
   return withNotice(await commentView(env, sent, viewer));
@@ -4352,6 +4359,7 @@ export type PickAuth = {
   interactive: boolean;
   assertion?: unknown;
   notificationApproval?: boolean;
+  mobile?: MobileRequest;
 };
 
 /** The stored ask of a comment and its thread's status, or 404. */
@@ -4543,6 +4551,7 @@ export async function answerAsk(
               ? { counted: true, allowAlreadyCommitted: true }
               : {}),
           ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
+          mobile: _pick.mobile,
           ...(_pick.notificationApproval ? { notificationApproval: true } : {}),
           ...(reason ? { reason } : {}),
           canDecide: caps.canDecide,
@@ -5673,6 +5682,9 @@ export async function addThread(
     args[4],
     opts,
   );
+  // A replay rebuilt the view without writing a row. Do not count it as
+  // fresh activity, including onboarding and mention notifications.
+  if (opts.mobile && !written) return t;
   // A thread on someone's seeded Welcome: it is no longer untouched (#2632).
   await markWelcomeTouched(args[0], args[1].id);
   // Only the person's own comment counts, never one an agent posted for them.
@@ -5714,6 +5726,8 @@ export async function addReply(
     args[6],
     opts,
   );
+  if (opts.mobile && !written) return c;
+  if (written) args[7]?.written?.(written);
   if (args[3].kind === "user" && !args[3].agent)
     await noteCommented(args[0], args[3].id, args[1]);
   await noteTypedComment(args[0], args[3], args[1], written, opts.after?.ctx);

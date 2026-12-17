@@ -27,6 +27,9 @@ public struct ReaderPage: Sendable, Equatable {
     guard target.scheme == "https", target.user == nil, target.password == nil else { return false }
     let port = target.port ?? 443
     if mainFrame {
+      // A pinned layer must not leave the exact selection the native title,
+      // composer and export name. Fragment-only scrolls remain permitted.
+      if url.query != nil && target.query != nativeURL.query { return false }
       return target.host == url.host && port == (url.port ?? 443) && target.path == url.path
     }
     return target.host == contentHost && port == contentPort
