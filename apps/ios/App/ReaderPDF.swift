@@ -75,7 +75,7 @@ final class ExportedDocument {
   deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
 
-private struct ShareDocument: UIViewControllerRepresentable {
+struct ShareDocument: UIViewControllerRepresentable {
   let document: ExportedDocument
 
   func makeUIViewController(context: Context) -> UIActivityViewController {

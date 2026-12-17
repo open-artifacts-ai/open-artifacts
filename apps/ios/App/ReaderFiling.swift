@@ -90,7 +90,7 @@ struct ReaderAgentSheet: View {
   let displayed: Int
   @Binding var choosing: Bool
   let close: () -> Void
-  @State private var key: String?
+  @State var key: String?
 
   var body: some View {
     TriageSheetTitle(title: choosing ? "Change linked agent" : "Linked agent",

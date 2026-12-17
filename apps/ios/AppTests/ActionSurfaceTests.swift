@@ -1,0 +1,324 @@
+import OpenArtifactsCore
+import PDFKit
+import SwiftUI
+import WebKit
+import XCTest
+@testable import OpenArtifacts
+
+@MainActor
+final class ActionSurfaceTests: XCTestCase {
+  private struct Session {
+    let routes: ActionRoutes
+    let client: APIClient
+    let workspace: ReaderWorkspace
+    let env: StudioEnvironment
+    let model: ReaderModel
+  }
+
+  private func session(_ tab: OATab = .library) async throws -> Session {
+    let address = try WorkspaceAddress(raw: "https://studio.example.com")
+    let store = InMemoryCredentialStore()
+    let routes = ActionRoutes()
+    var credential = OAuthCredential(accessToken: "simulator")
+    let cookie = try JSONSerialization.data(withJSONObject: [
+      "origin": address.origin, "value": "simulator",
+      "expiresAt": Date.now.addingTimeInterval(3600).timeIntervalSinceReferenceDate,
+    ])
+    credential.webSession = try JSONDecoder().decode(WorkspaceSession.self, from: cookie)
+    try await store.save(credential, for: address.origin)
+    let client = APIClient(workspace: address, credentialStore: store, transport: routes, boundSession: credential.webSession)
+    let workspace = try await ReaderWorkspace.connect(client)
+    let env = StudioEnvironment(source: client, workspaceLabel: "Acme", workspaceOrigin: address.origin,
+                                thumbnailLoader: ThumbnailLoader(client: client))
+    env.workspace = workspace
+    env.triage = try XCTUnwrap(NativeTriage(client: client, origin: address.origin, me: workspace.me))
+    env.tab = tab
+    env.inboxBadge = workspace.me.inbox?.needsYou ?? 0
+    let model = ReaderModel(artifactId: "memo", title: "", version: 0, source: client)
+    model.attach(workspace)
+    await model.load()
+    XCTAssertNotNil(model.source, model.sourceError ?? "")
+    XCTAssertEqual(model.version, 4)
+    XCTAssertEqual(model.commentCount, 3)
+    return Session(routes: routes, client: client, workspace: workspace, env: env, model: model)
+  }
+
+  private func reader(_ s: Session, flow: ReaderActionSession? = nil,
+                      conversation: ReaderConversation? = nil) -> some View {
+    ReaderSurface(session: conversation ?? ReaderConversation(s.model), selection: ReaderSelection(),
+                  backTitle: "Library", flow: flow) { _ in
+      ArtifactWebView(source: .html(ReaderExample.html(ReaderExample.document, inset: s.model.earlier ? 16 : 20)),
+                      workspaceOrigin: s.env.workspaceOrigin).ignoresSafeArea(edges: .bottom)
+    }
+  }
+
+  private func capture(_ state: String, _ s: Session, _ flow: ReaderActionSession? = nil,
+                       conversation: ReaderConversation? = nil) async throws {
+    try await studioCapture("m3-" + state, env: s.env, view: reader(s, flow: flow, conversation: conversation),
+                            ready: { window in state == "uncached" || ReaderExample.ready(window) })
+  }
+
+  func testActionsAndVersions() async throws {
+    let s = try await session()
+    let actions = try XCTUnwrap(s.model.actions)
+    XCTAssertTrue(actions.canShare && actions.canPin && actions.canMove && actions.canTrash && actions.canExport(4))
+    let flow = ReaderActionSession(actions: actions, step: .menu)
+    try await capture("actions", s, flow)
+    await actions.togglePin()
+    XCTAssertTrue(actions.pinned)
+    try await capture("pinned", s, flow)
+    s.routes.viewer = true
+    try await actions.refresh()
+    XCTAssertFalse(actions.canShare || actions.canPin || actions.canMove || actions.canTrash || actions.canRelink)
+    try await capture("limited", s, flow)
+    s.routes.viewer = false
+    try await actions.refresh()
+    flow.step = .versions
+    await actions.loadHistory(restart: true)
+    XCTAssertEqual(actions.versions.map(\.version), [4, 3, 2, 1])
+    try await capture("versions", s, flow)
+    await s.model.display(3)
+    XCTAssertTrue(s.model.earlier)
+    try await capture("older", s)
+    try await capture("history-earlier", s, flow)
+    await s.model.display(nil)
+    XCTAssertEqual(s.model.version, 4)
+    flow.step = .trash
+    try await capture("trash", s, flow)
+  }
+
+  func testAccessFilingAndAgent() async throws {
+    let s = try await session()
+    let actions = try XCTUnwrap(s.model.actions)
+    let flow = ReaderActionSession(actions: actions, step: .access)
+    let access = flow.access
+    await access.load()
+    XCTAssertEqual(access.grants.first?.name, "Maya Chen")
+    access.visibility = .workspace
+    try await capture("access", s, flow)
+    access.email = "alex@example.com"
+    try await studioCapture("m3-invite", env: s.env, view: reader(s).oaSheet(isPresented: .constant(true), triage: true) {
+      ReaderAccessSheet(access: access, copy: {}, cancel: {}, saved: {}, inviting: true)
+    }, ready: ReaderExample.ready)
+    let success = await access.save()
+    XCTAssertFalse(success)
+    XCTAssertTrue(access.canSave)
+    try await capture("accesserr", s, flow)
+    flow.step = .move
+    await flow.move.load()
+    let finance = try XCTUnwrap(flow.move.options.first { $0.id == "finance" })
+    await flow.move.select(finance)
+    XCTAssertTrue(flow.move.canMove(at: Date()))
+    XCTAssertEqual(flow.move.lines.count, 1)
+    try await capture("move", s, flow)
+    flow.step = .agent
+    await actions.loadAgents(version: 4)
+    XCTAssertEqual(actions.linked?.name, "Design")
+    XCTAssertEqual(actions.publisher(4)?.name, "Product")
+    XCTAssertEqual(actions.agents.filter(\.reachable).count, 2)
+    try await capture("linked", s, flow)
+    try await studioCapture("m3-relink", env: s.env, view: reader(s).oaSheet(isPresented: .constant(true), triage: true) {
+      ReaderAgentSheet(actions: actions, displayed: 4, choosing: .constant(true), close: {}, key: "product")
+    }, ready: ReaderExample.ready)
+  }
+
+  func testLocalPDFAndSystemHandoff() async throws {
+    let s = try await session()
+    let page = try await ReaderExample.load(ReaderExample.document)
+    let picture = try await page.takeSnapshot(configuration: nil)
+    s.routes.pdf = try CaptureMedia.scan(pages: 3) { _ in picture }.data
+    let actions = try XCTUnwrap(s.model.actions)
+    let bytes = try await actions.export(version: 4)
+    XCTAssertThrowsError(try ExportedDocument(Data(), name: "broken.pdf"))
+    let file = try ExportedDocument(bytes, name: "Q4 Board Memo.pdf")
+    XCTAssertEqual(file.pages, 3)
+    XCTAssertTrue(file.url.isFileURL)
+    XCTAssertEqual(try Data(contentsOf: file.url), bytes)
+    let flow = ReaderActionSession(actions: actions, step: .pdf)
+    try await capture("pdf", s, flow)
+    let share = reader(s).sheet(isPresented: .constant(true)) { ShareDocument(document: file).ignoresSafeArea() }
+    try await studioCapture("m3-sharepdf", env: s.env, view: share, ready: { window in
+      guard let controller = window.rootViewController?.presentedViewController else { return false }
+      return controller.viewIfLoaded?.window != nil && !controller.isBeingPresented && ReaderExample.ready(window)
+    })
+  }
+
+  func testQueueAndConflict() async throws {
+    let s = try await session()
+    let conversation = ReaderConversation(s.model)
+    conversation.begin(thread: "renewal")
+    conversation.draft = CommentDraft("@Design Please update the chart.")
+    await conversation.send()
+    let reply = try XCTUnwrap(s.model.pending.first)
+    XCTAssertEqual(reply.state, .waiting)
+    XCTAssertEqual(reply.threadID, "renewal")
+    try await capture("queued", s, conversation: conversation)
+    await conversation.edit(reply)
+    XCTAssertTrue(s.model.pending.isEmpty)
+    XCTAssertEqual(conversation.draft.text, "@Design Please update the chart.")
+    let question = try XCTUnwrap(s.model.openAsksForYou.first)
+    let answered = await s.model.answer(question, optionId: "use")
+    XCTAssertFalse(answered)
+    XCTAssertEqual(s.model.pending.first?.state, .waiting)
+    let decision = ReaderConversation(s.model)
+    await decision.loadDirectory("")
+    decision.sheet = .decision(question.id)
+    try await capture("pickqueued", s, conversation: decision)
+    s.routes.answered = true
+    await s.workspace.reconnect()
+    await s.model.loadComments()
+    let conflict = try XCTUnwrap(s.model.pending.first)
+    XCTAssertEqual(conflict.state, .conflict("This ask was answered elsewhere. Your choice was not sent."))
+    try await capture("conflict", s, conversation: decision)
+    _ = await decision.discard(conflict)
+    XCTAssertTrue(s.model.pending.isEmpty)
+  }
+
+  func testSavedVersionAndIsolation() async throws {
+    let s = try await session()
+    let interactive = """
+      <script>window.token="private-token"</script>
+      <form><input value="private-field"></form>
+      <a href="https://example.com/hidden-url">Link text</a>
+      <aside hidden>private-panel</aside><button>private-button</button>
+      <span onclick="private-handler()">Readable text</span><iframe srcdoc="private-embed"></iframe>
+      """
+    let web = try await ReaderExample.load(ReaderExample.document + interactive)
+    let result = try await web.evaluateJavaScript(ReadingSnapshot.body, in: nil, contentWorld: ReaderSelection.world)
+    let document = try XCTUnwrap(result as? String)
+    for value in ["private-", "hidden-url", "onclick", "<script", "<iframe", "<button", "<form"] {
+      XCTAssertFalse(document.contains(value))
+    }
+    XCTAssertTrue(document.contains("Net retention reached 124%."))
+    XCTAssertTrue(document.contains("Link text"))
+    XCTAssertTrue(document.contains("Readable text"))
+    await s.model.remember(document: document, displayed: 4)
+    s.routes.disconnected = true
+    await s.model.load()
+    XCTAssertNotNil(s.model.saved)
+    XCTAssertNil(s.model.source)
+    try await capture("offline", s)
+    await s.model.display(3)
+    XCTAssertNil(s.model.saved)
+    XCTAssertTrue(s.model.offline)
+    try await capture("uncached", s)
+    try await studioCapture("m3-saved-library", env: s.env, view: LibraryView(model: LibraryModel(source: s.client)))
+    await s.workspace.forget("memo")
+    XCTAssertTrue(s.workspace.saved.isEmpty)
+  }
+
+  func testLoadingAndRecovery() async throws {
+    let s = try await session(.inbox)
+    let inbox = try XCTUnwrap(s.env.triage?.inbox)
+    let gate = AsyncStream<Void>.makeStream()
+    s.routes.held = gate.stream
+    defer { gate.continuation.finish() }
+    s.routes.feed = .loading
+    try await studioCapture("m3-inload", env: s.env, view: TriageInbox(model: inbox),
+                            ready: { _ in inbox.state == .loading })
+    s.env.tab = .library
+    let library = LibraryModel(source: s.client)
+    let loading = AsyncStream<Void>.makeStream()
+    s.routes.held = loading.stream
+    try await studioCapture("m3-libload", env: s.env, view: LibraryView(model: library),
+                            ready: { _ in library.state == .loading })
+    loading.continuation.finish()
+    s.routes.held = nil
+    s.routes.feed = .failed
+    let empty = LibraryModel(source: s.client)
+    await empty.load()
+    try await studioCapture("m3-libfail", env: s.env, view: LibraryView(model: empty), ready: { _ in
+      if case .failed = empty.state { return true }
+      return false
+    })
+    s.env.tab = .inbox
+    let fresh = try XCTUnwrap(NativeTriage(client: s.client, origin: s.env.workspaceOrigin, me: s.workspace.me)?.inbox)
+    await fresh.load()
+    try await studioCapture("m3-infail", env: s.env, view: TriageInbox(model: fresh), ready: { _ in
+      if case .failed = fresh.state { return true }
+      return false
+    })
+    s.routes.feed = .empty
+    await fresh.load()
+    XCTAssertTrue(fresh.sections.isEmpty)
+    try await studioCapture("m3-inempty", env: s.env, view: TriageInbox(model: fresh),
+                            ready: { _ in fresh.state == .loaded })
+  }
+
+  func testCaptureAndUpload() async throws {
+    let s = try await session()
+    let library = LibraryModel(source: s.client)
+    await library.load()
+    let view = LibraryView(model: library)
+    let model = try XCTUnwrap(LibraryCapture(client: s.client, me: s.workspace.me, parent: nil))
+    let flow = CaptureSession(model)
+    func sheet(_ name: String, _ step: CaptureSession.Step) async throws {
+      flow.step = step
+      let screen = view.oaSheet(isPresented: .constant(true), triage: true) {
+        CaptureSheet(flow: flow, close: {}, created: { _ in }, uploaded: { _ in })
+      }
+      try await studioCapture("m3-" + name, env: s.env, view: screen, ready: { _ in
+        if name == "upload" { return model.progress > 0 && model.busy }
+        if name == "uploadfail" { return flow.step == .paused }
+        return library.state == .loaded
+      })
+    }
+    try await sheet("create", .menu)
+    try await sheet("camera", .camera)
+    try await sheet("denied", .denied)
+    try await sheet("unavailable", .unavailable)
+    model.folderName = "Field notes"
+    try await sheet("newfolder", .folder)
+    model.folderName = "Design"
+    let duplicate = await model.createFolder()
+    XCTAssertNil(duplicate)
+    XCTAssertNotNil(model.error)
+    try await sheet("duplicate", .folder)
+
+    let web = try await ReaderExample.load(ReaderExample.chart, height: 164)
+    let picture = try await web.takeSnapshot(configuration: nil)
+    let photo = try CaptureMedia.photo(XCTUnwrap(picture.pngData()), name: "Revenue chart.jpg")
+    flow.accept(.success(photo))
+    XCTAssertEqual(flow.step, .review)
+    try await sheet("photo", .review)
+    let scan = try CaptureMedia.scan(pages: 3) { _ in picture }
+    XCTAssertEqual(PDFDocument(data: scan.data)?.pageCount, 3)
+    flow.accept(.success(scan))
+    model.name = "Board scan.pdf"
+    try await sheet("scan", .review)
+    let file = try ExportedDocument(scan.data, name: "Board notes.pdf")
+    let selected = try await CaptureMedia.read(file.url)
+    XCTAssertEqual(selected.name, "Board notes.pdf")
+    flow.accept(.success(selected))
+    try await sheet("file", .review)
+
+    let gate = AsyncStream<Void>.makeStream()
+    s.routes.held = gate.stream
+    try await sheet("upload", .upload)
+    gate.continuation.finish()
+    s.routes.held = nil
+    // Keep the source on the same form through the interrupted transfer.
+    XCTAssertEqual(flow.capture.name, "Board notes.pdf")
+    try await sheet("uploadfail", .upload)
+    XCTAssertEqual(model.name, "Board notes.pdf")
+    XCTAssertFalse(library.recent.contains { $0.id == "notes" })
+    s.routes.uploaded = true
+    let item = try await s.client.artifact(id: "notes")
+    XCTAssertTrue(library.recordUpload(item))
+    try await studioCapture("m3-uploaded", env: s.env, view: view, ready: { _ in
+      library.state == .loaded && library.recent.first?.id == "notes"
+    })
+    XCTAssertEqual(library.recent.filter { $0.id == "notes" }.count, 1)
+    let board = try XCTUnwrap(library.folders.first)
+    let child = LibraryModel(source: s.client, folder: board)
+    await child.load()
+    let parent = try XCTUnwrap(LibraryCapture(client: s.client, me: s.workspace.me, parent: board))
+    await parent.prepare()
+    XCTAssertEqual(parent.destination, "Library / Q4 Board")
+    try await studioCapture("m3-folder-create", env: s.env, view: NavigationStack {
+      LibraryBrowser(model: child, backTitle: "Library")
+    }.oaSheet(isPresented: .constant(true), triage: true) {
+      CaptureSheet(flow: CaptureSession(parent), close: {}, created: { _ in }, uploaded: { _ in })
+    })
+  }
+}
