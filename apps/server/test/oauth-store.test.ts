@@ -22,6 +22,7 @@ import {
   OAuthStoreMarkersError,
   type OAuthStoreMode,
   oauthEnv,
+  oauthStoreAuthority,
   resetOAuthStoreMarkers,
   sweepOAuthStore,
   syncStoreMarkers,
@@ -613,6 +614,14 @@ describe("shared MCP sign-in (#3904)", () => {
       phase: "open",
       summary: { allocated: 1, live: 0, finished: 1 },
     });
+    if (mode !== initialMode) {
+      // Establish the distinct target authority as an explicit fixture state
+      // before two legitimate originals contend for its OLD group's handoff.
+      // Concurrent creation of the store authority is a different contract.
+      const target = await oauthStoreAuthority(inMode(mode));
+      expect(target.authority).not.toBe(idle.authority);
+      resetOAuthStoreMarkers();
+    }
 
     // Ordinary scheduling barrier, not a failing DB or retry: if an
     // exclusive C prelude regresses into refresh, return BOTH real idle
