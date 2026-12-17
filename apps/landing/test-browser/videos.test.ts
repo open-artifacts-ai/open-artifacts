@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { type Browser, chromium, type Page } from "playwright";
+import { type Browser, chromium, type Page, webkit } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createTestHarness } from "wrangler";
 
@@ -67,11 +67,37 @@ afterAll(async () => {
   rmSync(temp, { recursive: true, force: true });
 });
 
-async function visit(path: string, dark = false, freeze = false) {
-  const page = await browser.newPage({
-    viewport: dark ? { width: 390, height: 844 } : { width: 1280, height: 850 },
+async function visit(
+  path: string,
+  {
+    dark = false,
+    freeze = false,
+    client = browser,
+    width = dark ? 390 : 1280,
+  }: {
+    dark?: boolean;
+    freeze?: boolean;
+    client?: Browser;
+    width?: number;
+  } = {},
+) {
+  const page = await client.newPage({
+    viewport: { width, height: dark ? 844 : 850 },
     colorScheme: dark ? "dark" : "light",
   });
+  let origin = base;
+  if (client.browserType() === webkit) {
+    // WebKit upgrades the loopback server's HTTP subresources under the site's
+    // CSP. Give the same local build an HTTPS origin for this browser.
+    origin = new URL("https://landing.test/");
+    await page.route(`${origin.href}**`, async (route) => {
+      const url = new URL(route.request().url());
+      const response = await route.fetch({
+        url: new URL(url.pathname, base).href,
+      });
+      await route.fulfill({ response });
+    });
+  }
   const requests: string[] = [];
   if (freeze) {
     await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
@@ -97,7 +123,7 @@ async function visit(path: string, dark = false, freeze = false) {
       headers: { "Accept-Ranges": "bytes" },
     });
   });
-  const response = await page.goto(new URL(path, base).href);
+  const response = await page.goto(new URL(path, origin).href);
   expect(await response?.headerValue("content-security-policy")).toContain(
     "default-src 'self'",
   );
@@ -107,10 +133,16 @@ async function visit(path: string, dark = false, freeze = false) {
 }
 
 async function playing(page: Page, dir: string) {
+  // WebKit can show the first frame and caption with paused === false while
+  // stalled at 0:00. Wait for the playback clock to advance.
   await page.waitForFunction(() => {
     const v = document.querySelector("video");
     return (
-      v && !v.paused && v.currentTime > 0 && v.textTracks[0].activeCues?.length
+      v &&
+      !v.paused &&
+      v.currentTime > 0.25 &&
+      v.querySelector("track")?.readyState === HTMLTrackElement.LOADED &&
+      v.textTracks[0].activeCues?.length === 1
     );
   });
   const video = page.locator(
@@ -157,7 +189,7 @@ it("starts the overview by keyboard in the selected theme, stops it and restores
 });
 
 it("suspends a running board until the overview closes", async () => {
-  const page = await visit("/", false, true);
+  const page = await visit("/", { freeze: true });
   const scene = page.locator("#scene");
   await page.clock.runFor(450);
   await page.locator("#watch").click();
@@ -175,7 +207,7 @@ for (const dark of [false, true]) {
   it.each(tutorials)(
     `plays %s in place with ${dark ? "dark" : "light"} footage and a transcript`,
     async (slug, id) => {
-      const page = await visit(`/docs/${slug}/`, dark);
+      const page = await visit(`/docs/${slug}/`, { dark });
       const unit = page.locator(".prose > .lede + .videoUnit");
       const film = unit.locator(".film");
       const size = () =>
@@ -200,6 +232,43 @@ for (const dark of [false, true]) {
     },
   );
 }
+
+it.each([
+  { path: "/", id: "launch", width: 390, file: "video.mp4" },
+  { path: "/docs/get-started/", id: "setup", width: 1280, file: "video.mp4" },
+  {
+    path: "/docs/get-started/",
+    id: "setup",
+    width: 1280,
+    file: "captions.en.vtt",
+  },
+])(
+  "WebKit resumes $id at $width px after a 503 for $file",
+  async ({ path, id, width, file }) => {
+    const client = await webkit.launch();
+    try {
+      const page = await visit(path, { client, width, dark: true });
+      await page.route(
+        `**/${file}`,
+        (route) => route.fulfill({ status: 503 }),
+        { times: 1 },
+      );
+      await page.locator(id === "launch" ? "#watch" : ".start").click();
+      await page.locator(".error button:focus").waitFor();
+      if (file === "video.mp4") {
+        await page.waitForFunction(
+          () =>
+            document.querySelector("track")?.readyState ===
+            HTMLTrackElement.LOADED,
+        );
+      }
+      await page.getByRole("button", { name: "Try again" }).click();
+      await playing(page, `/films/dark/${id}`);
+    } finally {
+      await client.close();
+    }
+  },
+);
 
 it.each(["video.mp4", "captions.en.vtt"])(
   "keeps the transcript after a failed %s, retries and replays",
