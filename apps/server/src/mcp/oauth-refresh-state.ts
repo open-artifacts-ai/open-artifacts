@@ -53,7 +53,7 @@ const groupSchema = z.strictObject({
   summary: summarySchema,
   gcThrough: integer,
   gc: z.strictObject({
-    phase: z.enum(["members", "finish-links", "seal", "root"]),
+    phase: z.enum(["members", "finish-links"]),
     after: z.string(),
     removed: integer,
   }),
@@ -88,6 +88,13 @@ export function parseRefreshGroup(value: string): RefreshGroup {
   if (
     !validSummary(s) ||
     g.gcThrough > s.checked ||
+    g.gc.removed > (g.gc.phase === "members" ? s.allocated : s.finished) ||
+    g.gc.after !==
+      (g.gc.removed === 0
+        ? ""
+        : g.gc.phase === "members"
+          ? refreshMemberKey(g.id, g.gc.removed)
+          : refreshFinishKey(g.id, g.gc.removed)) ||
     g.userControl !== `oauth:control:user:${encodeURIComponent(g.userId)}` ||
     g.clientControl !==
       `oauth:control:client:${encodeURIComponent(g.clientId)}` ||
@@ -215,6 +222,54 @@ export function parseRefreshMember(value: string): RefreshMember {
     throw new TypeError("invalid_refresh_member");
   return m;
 }
+
+const finishSchema = z.strictObject({
+  v: z.literal(1),
+  family: z.literal("refresh-finish"),
+  group: id,
+  sequence: integer.min(1),
+  previous: z.string().nullable(),
+  member: z.string(),
+  owner: id,
+  ordinal: integer.min(1),
+  terminal: row,
+});
+export function parseRefreshFinish(key: string, value: string) {
+  const link = finishSchema.parse(JSON.parse(value));
+  if (
+    key !== refreshFinishKey(link.group, link.sequence) ||
+    link.member !== refreshMemberKey(link.group, link.ordinal) ||
+    link.terminal.key !== "oauth:writer:" + link.owner ||
+    link.previous !==
+      (link.sequence === 1
+        ? null
+        : refreshFinishKey(link.group, link.sequence - 1))
+  )
+    throw new TypeError("invalid_refresh_finish");
+  const root = parseRefreshWriter(link.terminal.value);
+  if (
+    root.owner !== link.owner ||
+    root.refresh.group !== link.group ||
+    root.refresh.ordinal !== link.ordinal ||
+    root.refresh.finish?.key !== key ||
+    root.refresh.finish.sequence !== link.sequence ||
+    root.lifetimeSettled !== true ||
+    !["committed", "aborted", "interrupted"].includes(root.phase)
+  )
+    throw new TypeError("invalid_refresh_finish_root");
+  return link;
+}
+export const refreshScopeOf = (g: RefreshGroup): RefreshScope => ({
+  userId: g.userId,
+  clientId: g.clientId,
+  grantId: g.grantId,
+  userGeneration: g.userGeneration,
+  clientGeneration: g.clientGeneration,
+  authority: g.authority,
+  policyStamp: g.policyStamp,
+  clientDigest: g.clientDigest,
+  grantPolicyDigest: g.grantPolicyDigest,
+});
 
 const refreshFields = z.strictObject({
   group: id,

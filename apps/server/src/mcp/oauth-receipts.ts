@@ -46,6 +46,7 @@ import {
   collectRefreshWriter,
   finishOriginalRefresh,
   type OriginalRefresh,
+  positiveRefreshEffect,
 } from "./oauth-refresh-runtime.js";
 import { refreshRecoverySelector } from "./oauth-refresh-sql.js";
 import {
@@ -5090,6 +5091,7 @@ async function prepareSDKMutation(
     writer.value = root;
     let cap: AuthorizationStoreOutcome | undefined,
       entered = false,
+      bodyAllowed = false,
       ended = false;
     let settle = () => {};
     const completion = new Promise<void>((resolve) => {
@@ -5124,7 +5126,7 @@ async function prepareSDKMutation(
         if (result.meta.changes !== 1) {
           const error = unavailable();
           writerFailure(request, writer, error);
-          finish();
+          if (!writer.originalRefresh) finish();
           throw error;
         }
         entered = true;
@@ -5135,9 +5137,10 @@ async function prepareSDKMutation(
             key,
             target,
           );
+          bodyAllowed = true;
         } catch (error) {
           writerFailure(request, writer, error);
-          finish();
+          if (!writer.originalRefresh) finish();
           throw error;
         }
       },
@@ -5175,11 +5178,53 @@ async function prepareSDKMutation(
           return;
         }
         writerFailure(request, writer, error);
-        if (cap) {
-          finishOAuthWriterOutcome(request.env, cap);
-          cap = undefined;
+        try {
+          if (writer.originalRefresh && !bodyAllowed) {
+            const outcome = {
+              v: 1,
+              owner: writer.record.owner,
+              effectId: key,
+              method: "not-started",
+              authoritative: "not-required",
+            };
+            const out = await request.env.DB.prepare(
+              "update settings set value=? where key=? and value in (?,?)" +
+                " and exists(select 1 from settings where key=? and value=?)",
+            )
+              .bind(
+                JSON.stringify({ ...effect, phase: "definite", outcome }),
+                key,
+                value,
+                JSON.stringify({ ...effect, phase: "executing" }),
+                writer.key,
+                writer.value,
+              )
+              .run();
+            if (out.meta.changes !== 1) throw unavailable();
+          }
+          if (cap) {
+            const outcome = finishOAuthWriterOutcome(request.env, cap);
+            cap = undefined;
+            if (
+              writer.originalRefresh &&
+              "physical" in outcome &&
+              outcome.physical === "settled"
+            ) {
+              const out = await request.env.DB.prepare(
+                "update settings set value=? where key=? and value=?",
+              )
+                .bind(
+                  JSON.stringify({ ...effect, phase: "definite", outcome }),
+                  key,
+                  JSON.stringify({ ...effect, phase: "executing" }),
+                )
+                .run();
+              if (out.meta.changes !== 1) throw unavailable();
+            }
+          }
+        } finally {
+          finish();
         }
-        finish();
       },
     };
   });
@@ -6496,11 +6541,18 @@ export async function collectTerminalOAuthWriter(env: Env) {
               effect.outcome?.v === 1 &&
               effect.outcome.owner === root.owner &&
               effect.outcome.effectId === child.key &&
-              effect.outcome.method === "settled" &&
-              effect.outcome.authoritative === "applied"
+              ((effect.outcome.method === "settled" &&
+                effect.outcome.authoritative === "applied") ||
+                (root.refresh !== undefined &&
+                  positiveRefreshEffect(
+                    effect,
+                    parseRefreshWriter(row.value),
+                    child.key,
+                    removed,
+                  )))
             ) {
               const next = JSON.stringify({
-                ...root,
+                ...(root.refresh ? JSON.parse(row.value) : root),
                 gc: { v: 1, removed: removed + 1 },
               });
               const out = await e.DB.batch([
@@ -12310,7 +12362,7 @@ async function prepareOriginalRefresh(request: SDKRequest, input: unknown) {
       issuance.sessionEpoch !== user.sessionEpoch) ||
     !(await checkAuthorizationAccess(request.env, {
       userId: target.userId as string,
-      grantId: target.grantId,
+      grantId: target.grantId as string,
       issuedAt: issuance.issuedAt as number | undefined,
     }))
   )

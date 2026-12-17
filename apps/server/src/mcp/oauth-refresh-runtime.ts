@@ -5,11 +5,13 @@ import { maintenanceCensus } from "../services/maintenance-budget.js";
 import { releaseRefreshInvalidation } from "./oauth-refresh-invalidation.js";
 import {
   refreshAdmissionStatements,
+  refreshFinishConfirmation,
   refreshFinishStatements,
   refreshFirstSealStatements,
   refreshRecoveredFinishStatements,
 } from "./oauth-refresh-sql.js";
 import {
+  parseRefreshFinish,
   parseRefreshGroup,
   parseRefreshMember,
   parseRefreshScope,
@@ -21,6 +23,7 @@ import {
   type RefreshWriter,
   refreshGroupKey,
   refreshMemberKey,
+  refreshScopeOf,
 } from "./oauth-refresh-state.js";
 import { oauthStoreAuthority } from "./oauth-store.js";
 
@@ -377,22 +380,24 @@ export async function finishOriginalRefresh(
   } catch (e) {
     failure = e;
   }
-  const terminal = await row(env.DB, r.member.root),
-    m = await row(env.DB, refreshMemberKey(r.member.group, r.member.ordinal));
-  if (!terminal || !m) throw failure ?? fail();
-  const end = parseRefreshWriter(terminal.value),
-    member = parseRefreshMember(m.value);
-  const link = member.finish ? await row(env.DB, member.finish.key) : null;
+  const terminal = await env.DB.prepare(
+    "select value from settings where key=?2 and (" +
+      refreshFinishConfirmation +
+      ")",
+  )
+    .bind(text(frame), r.member.root)
+    .first<string>("value");
+  if (!terminal) throw failure ?? fail();
+  const end = parseRefreshWriter(terminal);
   if (
-    !link ||
-    !member.finish ||
-    text(end.refresh.finish) !== text(member.finish) ||
-    JSON.parse(link.value).terminal?.value !== terminal.value ||
-    JSON.parse(link.value).owner !== root.owner
+    end.owner !== root.owner ||
+    end.digest !== root.digest ||
+    end.count !== root.count ||
+    !end.refresh.finish
   )
     throw failure ?? fail();
   r.state = "finished";
-  return { complete: true, value: terminal.value };
+  return { complete: true, value: terminal };
 }
 
 const guard = (g: RefreshGroup, value: string) => ({
@@ -401,7 +406,7 @@ const guard = (g: RefreshGroup, value: string) => ({
 });
 const effectKey = (owner: string, index: number) =>
   `oauth:writer-effect:${owner}:${index.toString().padStart(16, "0")}`;
-const positiveEffect = (
+export const positiveRefreshEffect = (
   effect: Record<string, unknown>,
   root: RefreshWriter,
   key: string,
@@ -423,8 +428,12 @@ const positiveEffect = (
     out?.v === 1 &&
     out.owner === root.owner &&
     out.effectId === key &&
-    out.method === "settled" &&
-    ["applied", "not-required"].includes(out.authoritative as string)
+    ((out.method === "settled" &&
+      ["applied", "not-required"].includes(out.authoritative as string)) ||
+      (out.method === "not-started" && out.authoritative === "not-required") ||
+      (out.method === "unknown" &&
+        out.authoritative === "unknown" &&
+        out.physical === "settled"))
   );
 };
 
@@ -604,7 +613,25 @@ async function collectGroup(db: D1Database, g: RefreshGroup, value: string) {
       mrow = await row(db, memberKey);
     if (!mrow) throw fail();
     const m = parseRefreshMember(mrow.value);
+    if (
+      m.group !== g.id ||
+      m.ordinal !== g.gcThrough + 1 ||
+      text(m.scope) !== text(refreshScopeOf(g))
+    )
+      throw fail();
     if (m.phase === "checked") {
+      const finish = parseRefreshFinish(
+        m.proof.finish.key,
+        m.proof.finish.value,
+      );
+      if (
+        finish.member !== memberKey ||
+        finish.terminal.value !== m.proof.terminal.value ||
+        finish.terminal.key !== m.proof.terminal.key ||
+        text(m.finish) !==
+          text(parseRefreshWriter(finish.terminal.value).refresh.finish)
+      )
+        throw fail();
       const next = { ...m, phase: "collecting" };
       const out = await db.batch([
         db
@@ -673,25 +700,65 @@ async function collectGroup(db: D1Database, g: RefreshGroup, value: string) {
     .bind(prefix, end)
     .first<Row>();
   if (child) {
-    await db
-      .prepare(
-        "delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=?)",
+    if (g.gc.phase === "members") {
+      const m = parseRefreshMember(child.value);
+      if (
+        m.group !== g.id ||
+        m.phase !== "collected" ||
+        m.ordinal !== g.gc.removed + 1 ||
+        m.proof.sealId !== g.seal?.id ||
+        child.key !== refreshMemberKey(g.id, m.ordinal) ||
+        m.ordinal > g.gcThrough
       )
-      .bind(child.key, child.value, refreshGroupKey(g.id), value)
-      .run();
-    return "group-child-collected";
+        throw fail();
+    } else {
+      const link = parseRefreshFinish(child.key, child.value);
+      if (
+        link.group !== g.id ||
+        link.sequence !== g.gc.removed + 1 ||
+        link.sequence > g.summary.finished
+      )
+        throw fail();
+    }
+    const next = {
+      ...g,
+      gc: { ...g.gc, after: child.key, removed: g.gc.removed + 1 },
+    };
+    const out = await db.batch([
+      db
+        .prepare(
+          "delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=?)",
+        )
+        .bind(child.key, child.value, refreshGroupKey(g.id), value),
+      db
+        .prepare(
+          "update settings set value=? where key=? and value=? and changes()=1",
+        )
+        .bind(text(next), refreshGroupKey(g.id), value),
+      db
+        .prepare(
+          "select json(case when exists(select 1 from settings where key=? and value=?) and not exists(select 1 from settings where key=?) then 'true' else '!' end)",
+        )
+        .bind(refreshGroupKey(g.id), text(next), child.key),
+    ]);
+    return out[0]?.meta.changes === 1
+      ? "group-child-collected"
+      : "pending-group-child";
   }
   if (g.gc.phase === "members") {
+    if (g.gc.removed !== g.summary.allocated) throw fail();
     await db
       .prepare("update settings set value=? where key=? and value=?")
       .bind(
-        text({ ...g, gc: { ...g.gc, phase: "finish-links" } }),
+        text({ ...g, gc: { phase: "finish-links", after: "", removed: 0 } }),
         refreshGroupKey(g.id),
         value,
       )
       .run();
     return "group-links";
   }
+  if (g.gc.removed !== g.summary.finished || g.gcThrough !== g.seal?.through)
+    throw fail();
   const cutover = await db
     .prepare(
       "select key,value from settings where key>=? and key<? order by key limit 1",
@@ -699,7 +766,34 @@ async function collectGroup(db: D1Database, g: RefreshGroup, value: string) {
     .bind(`oauth:refresh-cutover:${g.id}:`, `oauth:refresh-cutover:${g.id};`)
     .first<Row>();
   if (cutover) return "retained-cutover";
+  const eligibility =
+    "exists(select 1 from settings where key=? and value=?)" +
+    " and not exists(select 1 from settings where key>=? and key<?)" +
+    " and not exists(select 1 from settings where key>=? and key<?)" +
+    " and not exists(select 1 from settings where key>=? and key<?)" +
+    " and not exists(select 1 from settings where key>=? and key<?)" +
+    " and not exists(select 1 from settings where key in (?,?) and json_extract(value,'$.producer')=?)";
+  const eligibilityArgs = [
+    refreshGroupKey(g.id),
+    value,
+    "oauth:refresh-group-ref:" + g.id + ":",
+    "oauth:refresh-group-ref:" + g.id + ";",
+    "oauth:refresh-member:" + g.id + ":",
+    "oauth:refresh-member:" + g.id + ";",
+    "oauth:refresh-finish:" + g.id + ":",
+    "oauth:refresh-finish:" + g.id + ";",
+    "oauth:refresh-cutover:" + g.id + ":",
+    "oauth:refresh-cutover:" + g.id + ";",
+    g.userControl,
+    g.clientControl,
+    g.id,
+  ];
   const out = await db.batch([
+    db
+      .prepare(
+        "select json(case when " + eligibility + " then 'true' else '!' end)",
+      )
+      .bind(...eligibilityArgs),
     db
       .prepare(
         "delete from settings where key=? and exists(select 1 from settings where key=? and value=?)",
@@ -736,8 +830,13 @@ async function collectGroup(db: D1Database, g: RefreshGroup, value: string) {
         `oauth:refresh-group-ref:${g.id}:`,
         `oauth:refresh-group-ref:${g.id};`,
       ),
+    db
+      .prepare(
+        "select json(case when not exists(select 1 from settings where key in (?,?)) then 'true' else '!' end)",
+      )
+      .bind(refreshGroupKey(g.id), pinRefPrefix(g) + g.id),
   ]);
-  return out[4]?.meta.changes === 1
+  return out[5]?.meta.changes === 1
     ? "group-root-collected"
     : "pending-group-gc";
 }
@@ -830,6 +929,25 @@ async function verifyMember(db: D1Database, g: RefreshGroup, value: string) {
   const root = parseRefreshWriter(rootRow.value),
     link = await row(db, m.finish.key);
   if (
+    text(m.scope) !== text(refreshScopeOf(g)) ||
+    root.digest !== m.admissionDigest ||
+    root.refresh.parentId !== m.parentId ||
+    root.refresh.successorId !== m.successorId ||
+    root.refresh.clientDigest !== g.clientDigest ||
+    root.refresh.grantPolicyDigest !== g.grantPolicyDigest
+  )
+    throw fail();
+  if (link) {
+    const proof = parseRefreshFinish(link.key, link.value);
+    if (
+      proof.owner !== m.owner ||
+      proof.member !== key ||
+      proof.ordinal !== m.ordinal ||
+      proof.group !== g.id
+    )
+      throw fail();
+  }
+  if (
     !link ||
     text(root.refresh.finish) !== text(m.finish) ||
     JSON.parse(link.value).terminal?.value !== rootRow.value ||
@@ -847,7 +965,7 @@ async function verifyMember(db: D1Database, g: RefreshGroup, value: string) {
     const effect = await row(db, effectKey(root.owner, index));
     if (
       !effect ||
-      !positiveEffect(JSON.parse(effect.value), root, effect.key, index)
+      !positiveRefreshEffect(JSON.parse(effect.value), root, effect.key, index)
     )
       return "pending-positive-effect";
     const next = {
@@ -1002,7 +1120,7 @@ async function recoverRefreshOriginal(env: Env, rowValue: Row, a: Authority) {
     const effect = await row(env.DB, effectKey(r.owner, checked));
     if (
       !effect ||
-      !positiveEffect(JSON.parse(effect.value), r, effect.key, checked)
+      !positiveRefreshEffect(JSON.parse(effect.value), r, effect.key, checked)
     )
       return "pending-positive-effect";
     const next = {
@@ -1077,7 +1195,8 @@ export async function collectRefreshWriter(
     text(member.finish) !== text(root.refresh.finish) ||
     member.proof.checkedHash === undefined ||
     member.proof.terminal.key !== rootRow.key ||
-    member.proof.terminal.value !== text((({ gc, ...rest }) => rest)(root))
+    member.proof.terminal.value !==
+      text((({ gc, ...rest }) => rest)(JSON.parse(rootRow.value)))
   )
     throw fail();
   const collected = {

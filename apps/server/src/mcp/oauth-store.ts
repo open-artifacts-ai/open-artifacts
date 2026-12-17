@@ -186,6 +186,22 @@ export function oauthEnv(
           () => noteOutcome(evidence, key, "put", takeAppliedPut(store, key)),
           (error) => {
             noteOutcome(evidence, key, "put", undefined, true);
+            const refusal =
+              error && typeof error === "object"
+                ? physicalRefusals.get(error)
+                : undefined;
+            const owned = evidence ? outcomes.get(evidence) : undefined;
+            if (
+              refusal?.store === store &&
+              refusal.key === key &&
+              owned?.store === store &&
+              owned.operation === "put" &&
+              owned.expected.has(key) &&
+              owned.seen.has(key)
+            ) {
+              owned.physical ??= new Set();
+              owned.physical.add(key);
+            }
             throw error;
           },
         ),
@@ -233,6 +249,7 @@ type OutcomeRecord = {
   expected: Set<string>;
   seen: Map<string, boolean | undefined>;
   failed: boolean;
+  physical?: Set<string>;
 };
 const outcomes = new WeakMap<AuthorizationStoreOutcome, OutcomeRecord>();
 const activeOutcome = new WeakMap<StoreBase, AuthorizationStoreOutcome>();
@@ -241,6 +258,13 @@ const writerOutcomes = new WeakMap<
   Map<string, AuthorizationStoreOutcome>
 >();
 const appliedPuts = new WeakMap<StoreBase, Map<string, boolean | undefined>>();
+// Only checkIssued's fully awaited, definite rotation/refusal branch can mint
+// this private brand. Unknown KV/D1 rejections never enter this map.
+const physicalRefusals = new WeakMap<
+  object,
+  { store: StoreBase; key: string }
+>();
+
 function appliedPut(
   store: StoreBase,
   key: string,
@@ -378,10 +402,17 @@ function closeOutcome(cap: AuthorizationStoreOutcome, r: OutcomeRecord) {
     !r.failed &&
     r.seen.size === r.expected.size &&
     [...r.seen.values()].every((value) => value !== undefined);
+  const physicalSettled =
+    !settled &&
+    r.seen.size === r.expected.size &&
+    [...r.expected].every(
+      (key) => r.seen.get(key) !== undefined || r.physical?.has(key),
+    );
   return {
     v: 1,
     owner: r.owner,
     effectId: r.effectId,
+    ...(physicalSettled ? { physical: "settled" as const } : {}),
     method: settled ? ("settled" as const) : ("unknown" as const),
     authoritative: !settled
       ? ("unknown" as const)
@@ -1144,17 +1175,21 @@ class TokenEndpointStore extends StoreBase {
     // Store helpers also run in Node. Only the Worker token endpoint can
     // load the provider, which imports cloudflare:workers.
     const { OAuthError } = await import("@cloudflare/workers-oauth-provider");
-    if (!winner)
-      throw new OAuthError("invalid_grant", {
-        description: "Invalid refresh token",
-      });
-    // This authenticated request cannot reproduce the current successor.
-    // Do not tell a client to clear the shared credential.
-    throw new OAuthError("temporarily_unavailable", {
-      description: "Concurrent refresh. Retry with the latest credential.",
-      statusCode: 503,
-      headers: { "retry-after": "1" },
-    });
+    const refusal = !winner
+      ? new OAuthError("invalid_grant", {
+          description: "Invalid refresh token",
+        })
+      : new OAuthError("temporarily_unavailable", {
+          description: "Concurrent refresh. Retry with the latest credential.",
+          statusCode: 503,
+          headers: { "retry-after": "1" },
+        });
+    // Reaching here means the actual rotation read returned and the optional
+    // undo returned. If written is absent this branch performed no mirror;
+    // if present its actual put and any undo both completed before this point.
+    // A thrown/ambiguous put, rotation query or undo never reaches the brand.
+    physicalRefusals.set(refusal, { store: this, key: written ?? grant.key });
+    throw refusal;
   }
 
   delete(key: string) {

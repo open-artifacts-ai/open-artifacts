@@ -128,7 +128,7 @@ async function groupFixture(count = 3) {
       authority: g.authority,
       userGeneration: g.userGeneration,
       clientGeneration: g.clientGeneration,
-      digest: "c".repeat(64),
+      digest: "d".repeat(64),
       phase: "writing",
       count: 2,
       refresh: {
@@ -316,6 +316,89 @@ describe("disconnected refresh transaction core", () => {
       parseRefreshGroup((await read(`oauth:refresh-group:${g.id}`)) as string)
         .summary.finished,
     ).toBe(2);
+  });
+
+  it("executes all four first-seal members for an exact quiescent empty group", async () => {
+    const { g } = await groupFixture(0);
+    const seal = {
+      id: g.id,
+      through: 0,
+      reason: "quiescent",
+      initialSummary: { ...g.summary },
+    };
+    const next = { ...g, phase: "sealed", seal };
+    const frame = {
+      ...g,
+      groupId: g.id,
+      groupKey: "oauth:refresh-group:" + g.id,
+      oldGroup: encode(g),
+      newGroup: encode(next),
+      sealReason: "quiescent",
+      sealKey: "oauth:refresh-seal:" + g.id,
+      sealValue: encode(seal),
+      authorityRows: await snapshot(),
+    };
+    await env.DB.batch(
+      refreshFirstSealStatements().map((sql) =>
+        env.DB.prepare(sql).bind(encode(frame)),
+      ),
+    );
+    expect(await read(frame.groupKey)).toBe(frame.newGroup);
+    expect(await read(frame.sealKey)).toBe(frame.sealValue);
+    await expect(
+      env.DB.batch(
+        refreshFirstSealStatements().map((sql) =>
+          env.DB.prepare(sql).bind(encode(frame)),
+        ),
+      ),
+    ).rejects.toThrow();
+    expect(await read(frame.groupKey)).toBe(frame.newGroup);
+  });
+
+  it("executes recovered6 association SQL from a seeded exact original checkpoint", async () => {
+    const { g, frames } = await groupFixture(1);
+    const first = frames[0] as Record<string, unknown>,
+      root = JSON.parse(first.oldRoot as string);
+    const old = {
+      ...root,
+      phase: "unknown",
+      lifetimeSettled: true,
+      recovery: { v: 1, count: 2, checked: 2, hash: "f".repeat(64) },
+    };
+    const terminal = {
+      ...old,
+      phase: "interrupted",
+      recovery: { ...old.recovery, complete: true },
+    };
+    const frame = {
+      ...first,
+      oldRoot: encode(old),
+      terminalRootBase: encode(terminal),
+    };
+    await env.DB.prepare("update settings set value=? where key=?")
+      .bind(frame.oldRoot, first.ownRoot)
+      .run();
+    await env.DB.batch(
+      refreshRecoveredFinishStatements().map((sql) =>
+        env.DB.prepare(sql).bind(encode(frame)),
+      ),
+    );
+    const member = parseRefreshMember(
+      (await read(first.ownMember as string)) as string,
+    );
+    expect(member.finish).toEqual({
+      key: refreshFinishKey(g.id, 1),
+      sequence: 1,
+    });
+    expect(
+      JSON.parse((await read(first.ownRoot as string)) as string).refresh
+        .finish,
+    ).toEqual(member.finish);
+    // Recovery defers original request-ref deletion; the runtime validates the
+    // actual original's numbered effect evidence before constructing this frame.
+    expect(await read(first.ownRequestRef as string)).toBe(
+      first.requestRefValue,
+    );
   });
 
   it("both C and AR accept exact drained-before-cutover with no successor", async () => {
