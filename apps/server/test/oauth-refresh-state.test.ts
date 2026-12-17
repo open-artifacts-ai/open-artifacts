@@ -360,6 +360,18 @@ describe("full refresh admission SQL compilation", () => {
       parseRefreshGroup((await read(`oauth:refresh-group:${g.id}`)) as string)
         .summary,
     ).toMatchObject({ allocated: 1, live: 0, finished: 1 });
+    const following = await admitOriginalRefresh(env, {}, {}, scope, {
+      ...input,
+      owner: newId(),
+      parentId: input.successorId,
+      preparedInitialCurrentId: input.successorId,
+      successorId: newId(),
+    });
+    expect(following.root.refresh.group).toBe(g.id);
+    expect(
+      parseRefreshGroup((await read(`oauth:refresh-group:${g.id}`)) as string)
+        .summary,
+    ).toMatchObject({ allocated: 2, live: 1, finished: 1 });
   });
   it("compiles all twenty transactional members at the actual D1 expression limit", async () => {
     const statements = refreshAdmissionStatements();
