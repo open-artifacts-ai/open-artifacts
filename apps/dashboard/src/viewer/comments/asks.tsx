@@ -33,7 +33,7 @@ import {
   useWithdrawAsk,
 } from "../../api/comments";
 import { fk } from "../../api/folders";
-import { useFlag } from "../../api/useFlag";
+import { useFlag, useMePassiveQuery } from "../../api/useFlag";
 import { AppMark, appName } from "../../bus/AgentApp";
 import {
   type AlwaysOnProposalChoice,
@@ -1202,42 +1202,58 @@ function DecidedTag({ by }: { by: string }) {
   );
 }
 
-/** #4401: 2-step inline withdraw control for asks.tsx (Comments drawer). */
-function WithdrawAskControl({
+/** Resolution closes voting, but the asker can still retire the card (#4936). */
+export const canWithdrawAsk = (author: CommentAuthor, ask: AskT) =>
+  author.me &&
+  author.kind !== "guest" &&
+  !ask.answer &&
+  !ask.withdrawn &&
+  !ask.replacedBy &&
+  !ask.memoryProposal &&
+  !ask.shape;
+
+/** #4401: the thread and same-page slots share one inline confirmation. */
+export function WithdrawAskControl({
   artifactId,
   threadId,
   commentId,
+  label = "Withdraw ask",
 }: {
   artifactId: string;
   threadId: string;
   commentId: string;
+  label?: "Withdraw ask" | "Withdraw";
 }) {
   const [confirming, setConfirming] = useState(false);
   const withdraw = useWithdrawAsk(artifactId);
-  const errCtx = useCommentErrorCtx();
 
   if (withdraw.isPending) {
     return (
-      <span className="text-[12px] text-muted-foreground">Withdrawing…</span>
-    );
-  }
-  if (withdraw.isError) {
-    return (
-      <span role="alert" className="text-[12px] text-destructive">
-        {answerError(withdraw.error, errCtx)}
+      <span role="status" className="text-[12px] text-muted-foreground">
+        Withdrawing…
       </span>
     );
   }
   if (!confirming) {
     return (
-      <button
-        type="button"
-        data-withdraw-ask=""
-        onClick={() => setConfirming(true)}
-        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] text-muted-foreground underline underline-offset-2 hover:text-destructive"
-      >
-        Withdraw ask
-      </button>
+      <>
+        <button
+          type="button"
+          data-withdraw-ask=""
+          onClick={() => {
+            withdraw.reset();
+            setConfirming(true);
+          }}
+          className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] text-muted-foreground underline underline-offset-2 hover:text-destructive"
+        >
+          {label}
+        </button>
+        {withdraw.isError && (
+          <span role="alert" className="text-[12px] text-destructive">
+            Couldn’t withdraw ask. Try again.
+          </span>
+        )}
+      </>
     );
   }
   return (
@@ -1246,9 +1262,10 @@ function WithdrawAskControl({
       <button
         type="button"
         data-withdraw-confirm=""
-        onClick={() =>
-          withdraw.mutate({ thread: threadId, comment: commentId })
-        }
+        onClick={() => {
+          setConfirming(false);
+          withdraw.mutate({ thread: threadId, comment: commentId });
+        }}
         className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] font-medium text-destructive underline underline-offset-2"
       >
         Withdraw
@@ -1314,6 +1331,7 @@ export function AskBlock({
     },
   });
   const takeBack = useTakeBackAsk(artifactId);
+  const readOnly = useMePassiveQuery().data?.auth?.readOnly;
   const askCardsV2 = useFlag("comments.ask_cards_v2");
   const memoryEnabled = useFlag("memory.enabled");
   // #2864: no ask needs a passkey. A pick is one plain answer, even when an old
@@ -1776,20 +1794,14 @@ export function AskBlock({
         I'll decide this
       </button>
     ) : null;
-  const canWithdraw =
-    c.author.me &&
-    !ask.closed &&
-    !ask.withdrawn &&
-    !ask.replacedBy &&
-    !ask.answer &&
-    !ask.memoryProposal;
-  const withdrawControl = canWithdraw ? (
-    <WithdrawAskControl
-      artifactId={artifactId}
-      threadId={thread.id}
-      commentId={c.id}
-    />
-  ) : null;
+  const withdrawControl =
+    !guest && !outsider && !readOnly && canWithdrawAsk(c.author, ask) ? (
+      <WithdrawAskControl
+        artifactId={artifactId}
+        threadId={thread.id}
+        commentId={c.id}
+      />
+    ) : null;
   const v2TallyNote =
     v2Bars && !decidedCard ? (
       <span data-ask-tally="" className="text-[13px] text-[var(--oa-text-2)]">
@@ -2800,8 +2812,7 @@ export function AskBlock({
               {v2TallyNote}
             </div>
           )}
-          {askCardsV2 &&
-            !undo.busy &&
+          {!undo.busy &&
             !hasV2OpenFoot &&
             !showV2WeighedFoot &&
             (takeBackControl || withdrawControl || v2TallyNote) && (

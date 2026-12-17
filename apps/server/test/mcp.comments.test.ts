@@ -732,6 +732,80 @@ describe("add_comment with an ask (#1535)", () => {
     to: to.map((key) => ({ key })),
   });
 
+  it.each(["0", "1"])(
+    "withdraw_ask after Unsend and resolve preserves the thread and history (#4936, HOSTED=%s)",
+    async (HOSTED) => {
+      const id = await pub();
+      const env = { ...E, HOSTED, FLAG_OVERRIDES: "asks.undo_send=true" };
+      const { token } = await createPat(env, owner.userId, "withdraw");
+      const client = await connect(token, { env });
+      clients.push(client);
+      const { threadId, commentId } = sc<{
+        threadId: string;
+        commentId: string;
+      }>(
+        await tool(client, "add_comment", {
+          id,
+          body: "Layout?",
+          ask: ASK(["me"]),
+        }),
+      );
+      const answer = R.commentAnswer(id, threadId, commentId);
+      const picked = await api(
+        app,
+        answer,
+        owner.cookie,
+        {
+          method: "POST",
+          body: { optionId: "wide" },
+        },
+        env,
+      );
+      expect(picked.status).toBe(200);
+      const unsent = await api(
+        app,
+        answer,
+        owner.cookie,
+        { method: "DELETE" },
+        env,
+      );
+      expect(unsent.status).toBe(200);
+      const { thread } = sc<{ thread: Thread }>(
+        await tool(client, "resolve_comment", { id, threadId, verbose: true }),
+      );
+      expect(thread.status).toBe("resolved");
+      expect(thread.comments[0]?.ask).toMatchObject({
+        closed: true,
+        picks: [],
+      });
+      expect(thread.comments[0]?.ask?.answer).toBeUndefined();
+      expect(thread.comments[0]?.ask?.withdrawn).toBeUndefined();
+
+      const ref = { id, threadId, commentId };
+      expect(sc(await tool(client, "withdraw_ask", ref))).toEqual({
+        threadId,
+        commentId,
+        askId: commentId,
+        status: "withdrawn",
+      });
+      const saved = await runtimeStub(E, id).commentsGet(threadId);
+      expect(saved.status).toBe("resolved");
+      expect(saved.resolvedAt).toBe(thread.resolvedAt);
+      expect(saved.comments[0]?.ask?.history).toMatchObject([
+        { decision: true, optionId: "wide" },
+        { retracted: true },
+      ]);
+      const retry = sc<{ comment: Comment }>(
+        await tool(client, "withdraw_ask", { ...ref, verbose: true }),
+      );
+      expect(retry.comment.ask).toMatchObject({
+        closed: true,
+        picks: [],
+        withdrawn: { at: saved.comments[0]?.ask?.withdrawn?.at },
+      });
+    },
+  );
+
   it("preserves caller-specific yes, indexes changed answers, and filters before paging", async () => {
     const id = await pub();
     await inDo(id, (i) => {

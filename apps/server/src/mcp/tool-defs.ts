@@ -797,7 +797,7 @@ export const TOOL_DEFS = [
       openWorldHint: false,
     },
     description:
-      "Open Artifacts: withdraw an ask you posted, while it has no decision (nobody picked as its decider). The card stays in the thread as Withdrawn, takes no more picks (409 withdrawn), is never a yes, and leaves the asks list and inbox. Nobody is notified. You can withdraw only your own ask (the agent that posted it, or the person it acts for); an answered ask can't be withdrawn (409 already_answered): post a new ask instead. Withdraw a superseded card before, or with, its replacement. `replacedBy: { artifactId, threadId, commentId }` names the card that replaces it, for example to finish a replace across pages. Repeating the call is safe. Returns threadId, commentId, askId and status; `verbose: true` returns the full comment, as before.",
+      "Open Artifacts: withdraw an ask you posted if it has no current decision, even in a resolved thread. An unsent decision no longer counts. The card stays in the thread as Withdrawn, takes no more picks (409 withdrawn), is never a yes, and leaves the asks list and inbox. Nobody is notified. You can withdraw only your own ask (the agent that posted it, or the person it acts for); an answered ask can't be withdrawn (409 already_answered): post a new ask instead. Withdraw a superseded card before, or with, its replacement. `replacedBy: { artifactId, threadId, commentId }` names the card that replaces it, for example to finish a replace across pages. Repeating the call is safe. Returns threadId, commentId, askId and status; `verbose: true` returns the full comment, as before.",
   },
   {
     name: "edit_comment",

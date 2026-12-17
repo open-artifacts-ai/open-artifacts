@@ -65,6 +65,7 @@ import {
   askDeleteError,
   bodyOk,
   type HeldAgent,
+  hasDecisionPick,
   type LatestActivity,
   mayExtendAnswer,
   type NewExtras,
@@ -5156,7 +5157,7 @@ async function checkCrossReplace(
       throw new ApiError("withdrawn", "That ask was withdrawn");
     return auth.byRole;
   }
-  if (c.ask?.answer || c.ask?.history?.some((p) => p.decision))
+  if (c.ask?.answer || hasDecisionPick(c.ask?.history))
     throw new ApiError(
       "already_answered",
       "That ask is answered: post a new ask instead of replacing it",
@@ -5179,10 +5180,11 @@ export const MEMORY_PROPOSAL_ROLLBACK = Symbol("memory-proposal-rollback");
 
 /**
  * Withdraws the ask on `commentId`: its asker only (the asking agent, or the
- * person it acts for), while it has no decision. It stays in the thread, takes
- * no picks (409 withdrawn), and leaves the asks index and the inbox. Nobody is
- * told. Idempotent; a repeat that names `replacedBy` finishes a cross-page
- * replace. 403 for a guest. 403 on the server's memory confirmation card
+ * person it acts for), while it has no current decision, even in a resolved
+ * thread. The card stays in place, takes no more picks (409 withdrawn), and
+ * leaves the asks index and inbox. Nobody is told. A retry is idempotent
+ * and can name `replacedBy` to finish a cross-page replacement.
+ * 403 for a guest. 403 on the server's memory confirmation card
  * (#4333), unless `rollback` is MEMORY_PROPOSAL_ROLLBACK: the server itself
  * withdrawing the card it failed to finish posting.
  */
