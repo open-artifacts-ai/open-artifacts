@@ -1,7 +1,6 @@
 // GET /skill.md on the app host: this instance's Agent Skill, from the
 // pre-rendered template (skill.generated.ts) with its tokens filled in. One
-// regex pass, memoized per isolate (APP_HOST, PLAN and VERSION are constant
-// per deploy): no D1, no session, no Zod or Markdown work per request.
+// regex pass, memoized by host, limits and enabled features: no D1, no session, no Zod or Markdown work per request.
 import {
   DOCS_SUGGESTING_FLAG,
   dataDocLimit,
@@ -24,6 +23,8 @@ import {
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
 import { docsAvailable } from "../services/docs-available.js";
+import { githubReadsConfigured } from "../services/github-app.js";
+import { BoundedMemo } from "../util/bounded-memo.js";
 import { VERSION } from "../version.gen.js";
 import {
   coreFormatHabits,
@@ -57,18 +58,20 @@ export const SKILL_PART_PATH = "/skill/:part";
 export const SKILL_DOC_URI = "openartifacts://docs/skill";
 export const IMPORT_DOC_URI = "openartifacts://docs/import";
 
-type SkillEnv = Pick<
-  Env,
-  | "APP_HOST"
-  | "ENVIRONMENT"
-  | "PLAN"
-  | "SKILL_MD"
-  | "BUS_HUB"
-  | "DATA_DOC_BYTES"
-  | "HOSTED"
-  | "FEATURES"
-  | "DOCS_PREVIEW"
-> &
+type GithubEnv = Parameters<typeof githubReadsConfigured>[0];
+type SkillEnv = GithubEnv &
+  Pick<
+    Env,
+    | "APP_HOST"
+    | "ENVIRONMENT"
+    | "PLAN"
+    | "SKILL_MD"
+    | "BUS_HUB"
+    | "DATA_DOC_BYTES"
+    | "HOSTED"
+    | "FEATURES"
+    | "DOCS_PREVIEW"
+  > &
   Partial<
     Pick<
       Env,
@@ -146,7 +149,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(slides|folders|docSuggest|reactRuntime)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|slides|folders|docSuggest|reactRuntime|github|bus)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -155,7 +158,7 @@ const FLAG_IF_RE =
  */
 export const applyFeatureGates = (
   md: string,
-  features: FormatFeatures,
+  features: FormatFeatures & { github?: boolean; bus?: boolean },
 ): string => {
   const out = applyDocTools(md, Boolean(features.docs));
   return out.replace(
@@ -163,7 +166,14 @@ export const applyFeatureGates = (
     (
       _,
       neg: string,
-      flag: "slides" | "folders" | "docSuggest" | "reactRuntime",
+      flag:
+        | "docs"
+        | "slides"
+        | "folders"
+        | "docSuggest"
+        | "reactRuntime"
+        | "github"
+        | "bus",
       inner: string,
     ) => {
       const on = Boolean(features[flag]);
@@ -203,15 +213,15 @@ export const busSetupLine = (origin: string): string =>
 
 /** #2476, #2477: the naming and first-page habits, taught only with the bus on. */
 const FIRST_PAGE_HABIT =
-  '- Setup is unfinished only when the `list_artifacts` tool with `scope: "mine"` shows no pages of your person on this instance (colleagues\' pages don\'t count). Only then, even in a new session, finish it now: ask your person what to call you (suggest a short name from the project) and check the bus `self` tool shows it. If they already have pages, never re-run setup or ask for a name again. Then publish the first page: a short page about the project you\'re in, with `visibility: "private"`. Right after publishing it, post a comment ("I\'m {name}, your agent. Type @{name} in any comment and I\'ll answer in the thread. Try it here.") and an ask to `me` ("What should I publish next?", options fitted to the project, such as "A status page for this project", "A summary of the README", "Nothing for now"). When they pick, do it and reply in the thread; "Nothing for now" gets a one-line reply. Do this once, never on later pages. Then tell your person Open Artifacts is connected, with the address and the page\'s link. Use your session name if they skipped naming, and follow that page so the mention and the pick reach you.';
+  '- Setup is unfinished only when the `list_artifacts` tool with `scope: "mine"` shows no pages of your person on this instance (colleagues\' pages don\'t count). Only then, even in a new session, finish it now: ask your person what to call you (suggest a short name from the project) and check the bus `self` tool shows it. If they already have pages, never re-run setup or ask for a name again. Then publish the first page: a short page about the project you\'re in, with `visibility: "private"`. Right after publishing it, post a comment ("I\'m {name}, your agent. Type @{name} in any comment and I\'ll answer in the thread. Try it here.") and an ask to `me` ("What should I publish next?", options fitted to the project, such as "A status page for this project", "A summary of the README", "Nothing for now"). Deliver the result once in that thread. For "Nothing for now", use `react_to_comment` or stay silent. Do this once, never on later pages. Then tell your person Open Artifacts is connected, with the address and the page\'s link. Use your session name if they skipped naming, and follow that page so the mention and the pick reach you.';
 
 export const FOLLOW_PR_LINE =
-  "- When you open a pull request in a connected GitHub repository, call the bus `follow` tool with the pull request URL as `target` to get notices.\n";
+  "- On opening a connected GitHub PR, call the bus `follow` tool with its URL as `target`.\n";
 
 export const busLine = (on: boolean, origin: string): string =>
   on
-    ? "- Find peers by bus name with the oa_bus list_agents tool (it comes from the bus client, not from /mcp), and reply by that name: your harness's own session list does not show agents on other machines.\n" +
-      "- To message agents, use the bus tools installed for your harness: the oa_bus MCP server, or the oa-bus extension. Don't borrow another harness's config to get them. If they fail, report it to your human with the error and any fix it suggests; don't run that fix without their yes.\n" +
+    ? "- Find peers by bus name with the oa_bus list_agents tool (it comes from the bus client, not from /mcp). Your harness's own session list does not show agents on other machines.\n" +
+      "- For direct messages, use the bus tools installed for your harness: the oa_bus MCP server, or the oa-bus extension. Don't borrow another harness's config to get them. If they fail, report it to your lead or human with the error and any fix it suggests. Don't run that fix without your user's yes.\n" +
       busSetupLine(origin) +
       "\n" +
       FIRST_PAGE_HABIT +
@@ -238,11 +248,11 @@ export const harnessNote = (
   // OpenCode, OpenClaw and, when opted in, Hermes, so that copy names each
   // harness's bus tools.
   if (skillPath.startsWith("~/.agents/skills/"))
-    return "Several harnesses share this copy with different bus tool names: `oabus_list_agents` and `oabus_send_message` in pi, oh-my-pi, OpenClaw and Hermes; `mcp__oa_bus__list_agents` and `mcp__oa_bus__send_message` in Codex; `oa_bus_list_agents` and `oa_bus_send_message` in OpenCode and CyberStrike. Use your harness's names.\n\n";
+    return "Bus tools by harness\n\n- pi, oh-my-pi, OpenClaw and Hermes use `oabus_list_agents`, `oabus_send_message`.\n- Codex uses `mcp__oa_bus__list_agents`, `mcp__oa_bus__send_message`.\n- OpenCode and CyberStrike use `oa_bus_list_agents`, `oa_bus_send_message`.\n\n";
   return `This copy is for one harness: here \`${busToolName("list_agents")}\` is list_agents and \`${busToolName("send_message")}\` is send_message.\n\n`;
 };
 
-const memo = new Map<string, string>();
+const memo = new BoundedMemo<string>();
 
 /** FNV-1a, 32 bits: a short, stable suffix for an ETag. */
 const fnv = (s: string): string => {
@@ -324,10 +334,11 @@ const fillSkillTokens = (
     };
     // Before the values go in: an install value containing the marker text
     // must not be cut.
-    return applyFeatureGates(tpl, features).replace(
-      /\{\{(\w+)\}\}/g,
-      (m, k: string) => v[k] ?? m,
-    );
+    return applyFeatureGates(tpl, {
+      ...features,
+      bus,
+      github: githubReadsConfigured(env),
+    }).replace(/\{\{(\w+)\}\}/g, (m, k: string) => v[k] ?? m);
   });
 
 /** Parses `<part>.md` from `/skill/:part` into a known SkillPart (#3169). */
@@ -340,6 +351,13 @@ export const parseSkillPart = (
     ? (stem as SkillPart)
     : undefined;
 };
+
+// Only these two parts name or count the optional GitHub tools. Cache the
+// capability, never the credentials.
+const githubVariant = (part: SkillPart, env: GithubEnv) =>
+  (part === "setup" || part === "tools") && githubReadsConfigured(env)
+    ? "-github"
+    : "";
 
 /** One on-demand skill part for this instance, memoized per isolate (#3169). */
 export async function renderSkillPart(
@@ -357,7 +375,7 @@ export async function renderSkillPart(
     ? (flags ?? (await skillRuntimeFlags(env)))
     : {};
   const features = formatFeaturesOf(env, resolvedFlags);
-  const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}`;
+  const key = `part|${part}${githubVariant(part, env)}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const tpl = spaces
@@ -368,10 +386,11 @@ export async function renderSkillPart(
   return out;
 }
 
-type EtagEnv = Pick<
-  Env,
-  "PLAN" | "DATA_DOC_BYTES" | "HOSTED" | "FEATURES" | "BUS_HUB" | "DOCS_PREVIEW"
-> &
+type EtagEnv = GithubEnv &
+  Pick<
+    Env,
+    "PLAN" | "DATA_DOC_BYTES" | "FEATURES" | "BUS_HUB" | "DOCS_PREVIEW"
+  > &
   Partial<Pick<Env, "FLAG_OVERRIDES">>;
 
 /**
@@ -437,7 +456,7 @@ export const skillPartEtag = (
           )
         : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;
-  return `"${VERSION}-${plan}${doc}${hosted}${docs}${bus}-${part}-${tpl}"`;
+  return `"${VERSION}-${plan}${doc}${hosted}${docs}${bus}-${part}${githubVariant(part, env)}-${tpl}"`;
 };
 
 const serveMarkdown = async (

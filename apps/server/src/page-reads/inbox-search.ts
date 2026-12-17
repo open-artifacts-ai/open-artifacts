@@ -27,6 +27,10 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import type { StoredActor } from "../runtime/comments-store.js";
+import {
+  decodeInboxCursor,
+  encodeInboxCursor,
+} from "../services/inbox-cursor.js";
 import { pushOn } from "../services/web-push.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
@@ -40,6 +44,7 @@ import {
   recheck,
   sameUserSql,
 } from "./guard.js";
+import { VISIBLE_INBOX_THREAD_SQL } from "./inbox-threads.js";
 import { notSealedPageSql } from "./sealed.js";
 
 /** Max recent update rows loaded into an inbox search or facets scan. */
@@ -57,13 +62,12 @@ export type InboxSearchUpdateRow = {
   agentName: string | null;
   createdAt: number;
   readAt: number | null;
+  doneAt: number | null;
 };
 
 type UserCaller = Extract<RequestCaller, { kind: "user" }>;
 type ReadOpts = {
   excludeMemory?: boolean;
-  /** Unread rows only (the Updates tab's default view, #4550). */
-  unreadOnly?: boolean;
 };
 
 /**
@@ -74,7 +78,7 @@ type ReadOpts = {
 export async function readInboxUpdateRows(
   env: Env,
   who: UserCaller,
-  opts?: ReadOpts,
+  opts?: ReadOpts & { done?: boolean; read?: boolean },
 ): Promise<InboxSearchUpdateRow[]> {
   requestCallerOf(who);
   const rows = await pageDb(env)
@@ -90,6 +94,7 @@ export async function readInboxUpdateRows(
       agentName: inboxItems.agentName,
       createdAt: inboxItems.createdAt,
       readAt: inboxItems.readAt,
+      doneAt: inboxItems.doneAt,
     })
     .from(inboxItems)
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
@@ -106,7 +111,15 @@ export async function readInboxUpdateRows(
         opts?.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
         or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
-        opts?.unreadOnly ? isNull(inboxItems.readAt) : undefined,
+        sql.raw(VISIBLE_INBOX_THREAD_SQL),
+        // Partition before the cap so newer read or archived rows can't
+        // crowd an older unread update out of the Unread filter (#4550).
+        opts?.done ? isNotNull(inboxItems.doneAt) : isNull(inboxItems.doneAt),
+        opts?.read === undefined
+          ? undefined
+          : opts.read
+            ? isNotNull(inboxItems.readAt)
+            : isNull(inboxItems.readAt),
         isNull(artifacts.deletedAt),
         inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
       ),
@@ -735,7 +748,11 @@ export async function readInboxBulkTargetsByArtifact(
   const canReadComments =
     visiblePage.canReadComments === 1 && visiblePage.comments === 1;
 
-  if (opts.action === "read" || opts.action === "done") {
+  if (
+    opts.action === "read" ||
+    opts.action === "done" ||
+    opts.action === "unread"
+  ) {
     const rows = await db
       .select({
         id: inboxItems.id,
@@ -750,7 +767,8 @@ export async function readInboxBulkTargetsByArtifact(
         and(
           eq(inboxItems.userId, who.user.id),
           eq(inboxItems.artifactId, artifactId),
-          isNull(inboxItems.readAt),
+          eligibleUpdate(opts.action),
+          sql.raw(VISIBLE_INBOX_THREAD_SQL),
           canReadComments
             ? inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])
             : eq(inboxItems.kind, "share"),
@@ -849,9 +867,10 @@ export async function readInboxBulkTargetsByArtifact(
         and(
           eq(inboxItems.userId, who.user.id),
           eq(inboxItems.artifactId, artifactId),
-          ...(opts.action === "snooze"
+          ...(opts.action === "snooze" || opts.action === "withdraw"
             ? [sql`0`]
             : [
+                sql.raw(VISIBLE_INBOX_THREAD_SQL),
                 canReadComments
                   ? inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])
                   : eq(inboxItems.kind, "share"),
@@ -911,6 +930,70 @@ export async function readInboxBulkTargetsByArtifact(
   }
 
   return { readable: true, items };
+}
+
+type UpdateAction = "read" | "done" | "unread";
+
+// Use the same state guard before the artifact limit and at write time.
+function eligibleUpdate(action: UpdateAction) {
+  return and(
+    or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
+    action === "unread"
+      ? isNotNull(inboxItems.doneAt)
+      : isNull(inboxItems.doneAt),
+    action === "read" ? isNull(inboxItems.readAt) : undefined,
+  );
+}
+
+/** Only caller-owned, ACL-resolved updates. Test state at write time too:
+ * a concurrent open must not overwrite the original read time or reopen Done.
+ * RETURNING identifies the exact subset to keep after an optimistic edit. */
+export async function setInboxUpdateState(
+  env: Env,
+  who: UserCaller,
+  targets: readonly InboxBulkTarget[],
+  action: UpdateAction,
+  now: number,
+): Promise<string[]> {
+  requestCallerOf(who);
+  const ids = targets.filter((t) => t.kind === "inbox_item").map((t) => t.id);
+  if (!ids.length) return [];
+  const db = pageDb(env);
+  const userId = who.user.id;
+  const change = db
+    .update(inboxItems)
+    .set(
+      action === "done"
+        ? { doneAt: now, readAt: sql`coalesce(${inboxItems.readAt}, ${now})` }
+        : action === "unread"
+          ? { doneAt: null, readAt: null }
+          : { readAt: now },
+    )
+    .where(
+      and(
+        eq(inboxItems.userId, userId),
+        inArray(inboxItems.id, ids),
+        eligibleUpdate(action),
+      ),
+    )
+    .returning({ id: inboxItems.id });
+  if (action !== "done") return (await change).map((row) => row.id);
+
+  // Clear legacy mention snoozes even on an already-read row. Commit both
+  // writes together so a failed cleanup cannot leave a half-archived batch.
+  const keys = ids.flatMap((id) => [id, `mention:${id}`]);
+  const [changed] = await db.batch([
+    change,
+    db
+      .delete(inboxLater)
+      .where(
+        and(
+          eq(inboxLater.userId, userId),
+          sql`${inboxLater.itemId} in (select value from json_each(${JSON.stringify(keys)}))`,
+        ),
+      ),
+  ]);
+  return changed.map((row) => row.id);
 }
 
 /** One atomic D1 batch (at most INBOX_BULK_MAX_ITEMS), one wake-up alarm. */
@@ -980,25 +1063,6 @@ export async function clearInboxLaterKeys(
 
 const UNREAD_UPDATES_PAGE = 30;
 
-const encodeUnreadCursor = (createdAt: number, id: string): string =>
-  btoa(`${createdAt}:${id}`)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-
-const decodeUnreadCursor = (s: string): { at: number; id: string } => {
-  try {
-    const raw = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
-    const i = raw.indexOf(":");
-    const at = Number(raw.slice(0, i));
-    const id = raw.slice(i + 1);
-    if (i > 0 && Number.isInteger(at) && id) return { at, id };
-  } catch {
-    // falls through
-  }
-  throw new ApiError("bad_request", "Invalid cursor");
-};
-
 /**
  * One page of unread ACL-scoped update rows for `who` (newest first, capped at
  * 30 per page with opaque cursor), used by the bell popover (`?unread=1`).
@@ -1010,7 +1074,7 @@ export async function readInboxUnreadUpdatesPage(
   opts?: ReadOpts,
 ): Promise<{ rows: InboxSearchUpdateRow[]; next: string | null }> {
   requestCallerOf(who);
-  const at = cursor ? decodeUnreadCursor(cursor) : null;
+  const at = cursor ? decodeInboxCursor(cursor) : null;
   const rows = (await pageDb(env)
     .select({
       id: inboxItems.id,
@@ -1024,6 +1088,7 @@ export async function readInboxUnreadUpdatesPage(
       agentName: inboxItems.agentName,
       createdAt: inboxItems.createdAt,
       readAt: inboxItems.readAt,
+      doneAt: inboxItems.doneAt,
     })
     .from(inboxItems)
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
@@ -1040,6 +1105,8 @@ export async function readInboxUnreadUpdatesPage(
         opts?.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
         or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
+        sql.raw(VISIBLE_INBOX_THREAD_SQL),
+        isNull(inboxItems.doneAt),
         isNull(inboxItems.readAt),
         isNull(artifacts.deletedAt),
         inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
@@ -1058,7 +1125,7 @@ export async function readInboxUnreadUpdatesPage(
   const last = page[page.length - 1];
   return {
     rows: page,
-    next: more && last ? encodeUnreadCursor(last.createdAt, last.id) : null,
+    next: more && last ? encodeInboxCursor(last.createdAt, last.id) : null,
   };
 }
 
@@ -1088,6 +1155,7 @@ export async function readAgentInboxItems(
       agentName: inboxItems.agentName,
       createdAt: inboxItems.createdAt,
       readAt: inboxItems.readAt,
+      doneAt: inboxItems.doneAt,
     })
     .from(inboxItems)
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
@@ -1101,6 +1169,7 @@ export async function readAgentInboxItems(
         listFilterSql(who, "all"),
         opts.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
+        isNull(inboxItems.doneAt),
         isNull(inboxItems.readAt),
         isNull(artifacts.deletedAt),
         or(
@@ -1178,6 +1247,7 @@ export async function markArtifactInboxUpdatesRead(
     eq(inboxItems.userId, who.user.id),
     eq(inboxItems.artifactId, target.artifactId),
     or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
+    isNull(inboxItems.doneAt),
     isNull(inboxItems.readAt),
     threads === null
       ? eq(inboxItems.kind, "share")
@@ -1202,4 +1272,75 @@ export async function markArtifactInboxUpdatesRead(
   }
   const r = await db.update(inboxItems).set({ readAt: now }).where(baseCond);
   return r.meta.changes ?? 0;
+}
+
+/**
+ * System Ask version of a receiver's held request. No words, sender names
+ * or titles leave this query. The caller still checks comments.read before
+ * showing a card or accepting a pick. The DO checks the exact words again.
+ */
+export async function readHeldAskStates(
+  env: Env,
+  receiverId: string,
+  requestId?: string,
+  now = Date.now(),
+) {
+  const { results } =
+    await env.DB.prepare(`select r.id,r.artifact_id,r.created_at,r.quiet_until,
+       min(i.expires_at) as expires_at,
+       json_array(r.quiet_until, json_group_array(json_array(i.id,i.expires_at) order by i.id)) as revision,
+       json_group_array(distinct i.comment_id) as selection
+     from held_requests r join held_request_items i on i.request_id=r.id
+     where r.receiver_id=?1 and (?2 is null or r.id=?2)
+       and i.state='held' and i.expires_at>?3 group by r.id`)
+      .bind(receiverId, requestId ?? null, now)
+      .all<{
+        id: string;
+        artifact_id: string;
+        created_at: number;
+        quiet_until: number | null;
+        expires_at: number;
+        revision: string;
+        selection: string;
+      }>();
+  return results;
+}
+
+/** The title, sender and timing of held requests the receiver may review.
+ * Check comments access before selecting titles or applying the Inbox cap.
+ * The notice never reads held words. Match the bulk triage query above. */
+export async function readHeldInboxRows(
+  env: Env,
+  who: UserCaller,
+  limit: number,
+  opts?: ReadOpts,
+  now = Date.now(),
+) {
+  requestCallerOf(who);
+  return pageDb(env)
+    .select({
+      id: heldRequests.id,
+      senderId: heldRequests.senderId,
+      artifactId: heldRequests.artifactId,
+      createdAt: heldRequests.createdAt,
+      title: artifacts.title,
+    })
+    .from(heldRequests)
+    .innerJoin(artifacts, eq(artifacts.id, heldRequests.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        eq(heldRequests.receiverId, who.user.id),
+        isNull(artifacts.deletedAt),
+        eq(artifacts.comments, 1),
+        commentsReadableSql(who),
+        listFilterSql(who, "all"),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+        sql`(${heldRequests.quietUntil} is null or ${heldRequests.quietUntil} <= ${now})`,
+        sql`exists (select 1 from held_request_items i where i.request_id = ${heldRequests.id} and i.state = 'held' and i.expires_at > ${now})`,
+      ),
+    )
+    .orderBy(heldRequests.lastAt)
+    .limit(limit);
 }

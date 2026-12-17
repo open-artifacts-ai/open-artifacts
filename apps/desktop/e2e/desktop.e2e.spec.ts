@@ -1,5 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+import { once } from "node:events";
 import {
   chmodSync,
   copyFileSync,
@@ -19,17 +20,21 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, createServer as createSocketServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
 import {
   daemonStatus,
   readPipeSecret,
   verifyPipeStatusProof,
   windowsDaemonPipePath,
 } from "@oa/bus-ipc";
-import type { WorkspaceBridge } from "@oa/desktop-core";
+import {
+  resolveConnectorConfigPath,
+  type WorkspaceBridge,
+} from "@oa/desktop-core";
 import {
   type ElectronApplication,
   _electron as electron,
@@ -37,6 +42,7 @@ import {
   type Page,
   test,
 } from "@playwright/test";
+import { stringify as stringifyToml } from "smol-toml";
 import { build } from "vite";
 import { resolveDesktopVersion } from "../scripts/desktop-version.mjs";
 import { ensureElectronBinary } from "../scripts/ensure-electron.mjs";
@@ -80,9 +86,11 @@ interface MockServerHandle {
 async function startMockServer({
   frames,
   secureCookie = false,
+  agents = [{ state: "live" }, { state: "away" }],
 }: {
   frames?: { content: string; widget: string };
   secureCookie?: boolean;
+  agents?: Record<string, unknown>[];
 } = {}): Promise<MockServerHandle> {
   const connections = new Map<
     string,
@@ -128,37 +136,52 @@ async function startMockServer({
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (
-      parsed.pathname === "/api/v1/desktop/connections" ||
-      parsed.pathname === "/mcp"
-    ) {
+    if (parsed.pathname === "/api/v1/desktop/enroll-machine") {
       const chunks: Buffer[] = [];
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
         const body = JSON.parse(Buffer.concat(chunks).toString());
-        if (parsed.pathname === "/mcp") {
-          const row = connections.get(body.params.clientInfo.name);
-          const auth = req.headers.authorization;
-          if (row && row.attempt === parsed.searchParams.get("oa_setup")) {
-            row.state = !auth
-              ? "auth"
-              : auth === "Bearer other"
-                ? "wrong"
-                : auth === "Bearer waiting"
-                  ? "checking"
-                  : auth === "Bearer timeout"
-                    ? "timeout"
-                    : "verified";
-          }
-          res.writeHead(auth ? 200 : 401);
-          res.end(
-            JSON.stringify({
-              id: body.id,
-              result: { serverInfo: { name: "workspace" } },
-            }),
-          );
+        if (req.headers.authorization !== "Bearer tok_e2e_live") {
+          res.writeHead(401);
+          res.end();
           return;
         }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify(
+            body.credential_sha256
+              ? {
+                  hub: origin,
+                  current: true,
+                  machine_id: "A".repeat(16),
+                  owned:
+                    !body.credential_sha256 || !agents.some((a) => a.linked),
+                }
+              : {
+                  bus_machine: {
+                    hub: origin,
+                    machine_id: "A".repeat(16),
+                    label: "Desktop",
+                    machine_token: `oa_machine_${"B".repeat(32)}`,
+                  },
+                },
+          ),
+        );
+      });
+      return;
+    }
+    // This navigation fixture has no MCP endpoint. An actual initialize
+    // and tools/list pass is covered by desktop-real/one-click.real.spec.ts.
+    if (parsed.pathname === "/mcp" || parsed.pathname === "/skill.md") {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    if (parsed.pathname === "/api/v1/desktop/connections") {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString());
         if (req.headers.authorization !== "Bearer tok_e2e_live") {
           res.writeHead(401);
           res.end();
@@ -206,16 +229,6 @@ async function startMockServer({
           JSON.stringify({
             session_token: "tok_e2e_live",
             token_id: "C".repeat(16),
-            ...(body.get("bus_machine_label")
-              ? {
-                  bus_machine: {
-                    hub: origin,
-                    machine_id: "A".repeat(16),
-                    label: "Desktop",
-                    machine_token: `oa_machine_${"B".repeat(32)}`,
-                  },
-                }
-              : {}),
           }),
         );
       });
@@ -288,7 +301,7 @@ async function startMockServer({
       res.end(
         JSON.stringify({
           live: true,
-          agents: [{ state: "live" }, { state: "away" }],
+          agents,
         }),
       );
       return;
@@ -566,6 +579,8 @@ test.beforeAll(async () => {
   stagedBusEntryPath = staged.entryPath;
 });
 
+const headless = (process.env.OA_DESKTOP_HEADLESS ?? "1") === "1";
+
 async function launchDesktopForTest(opts: {
   homeOrigin: string;
   userDataDir: string;
@@ -580,6 +595,10 @@ async function launchDesktopForTest(opts: {
     if (typeof v === "string") env[k] = v;
   }
   env.TEST_DESKTOP_ROOT = DESKTOP_ROOT;
+  if (opts.withBus && process.platform !== "win32") {
+    env.PATH = [dirname(process.execPath), "/usr/bin", "/bin"].join(":");
+  }
+  env.OA_DESKTOP_HEADLESS = "1";
   env.OA_DESKTOP_USER_DATA_DIR = opts.userDataDir;
   env.OA_DESKTOP_HOME_URL = opts.homeOrigin;
   env.OA_DESKTOP_ALLOW_DEV_HTTP = "1";
@@ -591,6 +610,9 @@ async function launchDesktopForTest(opts: {
   // macOS also detects bundles outside the test home, even without a config.
   env.OA_DESKTOP_APPLICATIONS_DIR = join(opts.userDataDir, "Applications");
   mkdirSync(env.OA_DESKTOP_APPLICATIONS_DIR, { recursive: true });
+  env.OA_BUS_HOME = join(homeDir, ".oa-bus");
+  env.XDG_CONFIG_HOME = join(homeDir, ".config");
+  env.XDG_DATA_HOME = join(homeDir, ".local", "share");
   env.HOME = homeDir;
   env.CFFIXED_USER_HOME = homeDir;
   env.USERPROFILE = homeDir;
@@ -640,23 +662,18 @@ async function signInToMock(
   await expect(win.locator(".oa-tab-home").first()).toBeVisible();
 }
 
-async function clientRequest(url: string, client: string, account?: string) {
-  return fetch(url, {
-    method: "POST",
-    headers: account ? { Authorization: `Bearer ${account}` } : {},
-    body: JSON.stringify({
-      id: 12,
-      jsonrpc: "2.0",
-      method: "initialize",
-      params: { clientInfo: { name: client, version: "1" } },
-    }),
-  });
-}
-async function openSetup(win: Page) {
+async function openSetup(win: Page, app?: ElectronApplication) {
   await expect(win.locator(".oa-tab-home").first()).toBeVisible();
-  await win.keyboard.press(
-    process.platform === "darwin" ? "Meta+k" : "Control+k",
-  );
+  // After a renderer reload macOS can still be transferring keyboard focus
+  // to the workspace. Use the same command via File > Quick Open there.
+  if (app)
+    await app.evaluate(({ Menu }) =>
+      Menu.getApplicationMenu()?.getMenuItemById("oa-quick-open")?.click(),
+    );
+  else
+    await win.keyboard.press(
+      process.platform === "darwin" ? "Meta+k" : "Control+k",
+    );
   await win
     .getByRole("option", { name: "1-Click Connect Setup" })
     .first()
@@ -684,7 +701,8 @@ async function deliverLink(
 async function visibleWorkspaceUrls(app: ElectronApplication) {
   return app.evaluate(({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows()[0];
-    if (!win.isVisible()) return [];
+    // A hidden test window still has a selected workspace view.
+    if (process.env.OA_DESKTOP_HEADLESS !== "1" && !win.isVisible()) return [];
     return win.contentView.children.flatMap((view: unknown) => {
       const child = view as {
         getVisible(): boolean;
@@ -710,25 +728,108 @@ function linkNotice(app: ElectronApplication) {
   return app.evaluate(() => (globalThis as { linkNotice?: string }).linkNotice);
 }
 
-async function routeTestWorkspace(app: ElectronApplication, origin: string) {
+async function routeTestWorkspace(
+  app: ElectronApplication,
+  origin: string,
+  workspace = "https://workspace.test",
+) {
   // The form accepts HTTPS domains only. Route the test workspace to our
   // loopback server without changing the app's address or IPC validation.
-  await app.evaluate(({ shell, session }, origin) => {
-    const request = globalThis.fetch;
-    const local = (url: string) =>
-      url.replace("https://workspace.test", origin);
-    shell.openExternal = async (url: string) => {
-      await request(local(url));
-    };
-    globalThis.fetch = (input, init) =>
-      request(typeof input === "string" ? local(input) : input, init);
-    session
-      .fromPartition("persist:oa-servers")
-      .protocol.handle("https", (req: Request) => request(local(req.url)));
-  }, origin);
+  await app.evaluate(
+    ({ shell, session }, { origin, workspace }) => {
+      const request = globalThis.fetch;
+      const local = (url: string) => url.replace(workspace, origin);
+      shell.openExternal = async (url: string) => {
+        await request(local(url));
+      };
+      globalThis.fetch = (input, init) =>
+        request(typeof input === "string" ? local(input) : input, init);
+      session
+        .fromPartition("persist:oa-servers")
+        .protocol.handle("https", (req: Request) => request(local(req.url)));
+    },
+    { origin, workspace },
+  );
 }
 
 test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () => {
+  test("Create workspace returns via the active deep link directly to AI setup", async () => {
+    const mock = await startMockServer({ secureCookie: true });
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-first-run-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const win = await getChromeWindow(app);
+      await routeTestWorkspace(
+        app,
+        mock.origin,
+        "https://acme.open-artifacts.app",
+      );
+      await app.evaluate(({ shell }) => {
+        shell.openExternal = async (url: string) => {
+          (globalThis as { signup?: string }).signup = url;
+        };
+      });
+      const create = win.getByRole("button", { name: "Create workspace" });
+      const palette = () =>
+        create.evaluate((button) => {
+          const style = getComputedStyle(button);
+          return [style.backgroundColor, style.color, style.borderColor];
+        });
+      for (const colorScheme of ["light", "dark"] as const) {
+        await win.emulateMedia({ colorScheme });
+        await expect(win.locator(".oa-win")).toHaveAttribute(
+          "data-theme",
+          colorScheme,
+        );
+        await win.mouse.move(0, 0);
+        const before = await palette();
+        await create.hover();
+        expect(await palette()).toEqual(before);
+      }
+      await create.click();
+      await expect(win.getByText("Finish setup in your browser")).toBeVisible();
+      const launch = () =>
+        app.evaluate(() => (globalThis as { signup?: string }).signup);
+      await expect
+        .poll(launch)
+        .toContain("https://signup.open-artifacts.app/#desktop=");
+      const first = await launch();
+      await win.getByText("Cancel", { exact: true }).click();
+      await expect(win.getByText("Setup paused")).toBeVisible();
+      await win.getByText("Try again").click();
+      await expect.poll(launch).not.toEqual(first);
+      const nonce =
+        new URL((await launch()) ?? "").hash
+          .slice("#desktop=".length)
+          .split(".")[0] ?? "";
+      const mac = createHmac("sha256", nonce)
+        .update("acme")
+        .digest("base64url");
+      const link = `open-artifacts://auth/callback?code=mock_e2e_auth_code&state=${mac}.acme`;
+      await app.evaluate(
+        ({ app }, link) =>
+          app.emit("second-instance", {}, ["OpenArtifacts", link], "", {}),
+        link,
+      );
+      await expect(
+        win.getByText(/Connect your AI apps|No desktop AI apps found/).first(),
+      ).toBeVisible();
+      expect(await win.evaluate(() => window.oaDesktop?.auth.status())).toEqual(
+        {
+          signedIn: true,
+          instanceOrigin: "https://acme.open-artifacts.app",
+        },
+      );
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("1. boots real Electron with app://desktop strict CSP and hardened sandboxed preload", async () => {
     const mock = await startMockServer();
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-boot-"));
@@ -740,8 +841,13 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       });
       const win = await getChromeWindow(app);
 
-      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
+      await expect(win.getByText("Welcome to Open Artifacts")).toBeVisible();
+      await win.getByText("Sign in", { exact: true }).click();
       expect(win.url()).toMatch(/^app:\/\/desktop\//);
+      const main = await app.browserWindow(win);
+      expect(await main.evaluate((w) => w.isVisible())).toBe(!headless);
+      if (headless)
+        expect(await main.evaluate((w) => w.isFocused())).toBe(false);
 
       // Window chrome: the title bar drags the frameless window while its
       // controls stay clickable, and on macOS the real window buttons sit in
@@ -847,7 +953,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           instanceOrigin: mock.origin,
         },
       );
-      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
+      await expect(win.getByText("Welcome to Open Artifacts")).toBeVisible();
       const home = (instance: ElectronApplication) =>
         instance.evaluate(({ BrowserWindow }) => {
           const child = BrowserWindow.getAllWindows()[0]?.contentView
@@ -1349,6 +1455,129 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("P32 restores active workspace tabs, P34 guards close and quit, and sign-out forgets them", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-tabs-"));
+    const launch = () =>
+      launchDesktopForTest({ homeOrigin: mock.origin, userDataDir });
+    let app = await launch();
+    try {
+      const first = await getChromeWindow(app);
+      await signInToMock(app, first, mock.origin);
+      const urls = ["one", "two", "three", "four", "five", "six", "seven"].map(
+        (id) => `${mock.origin}/a/${id}`,
+      );
+      for (const url of urls) await deliverLink(app, "open-url", url);
+      const target = urls[1] as string;
+      await deliverLink(app, "open-url", target);
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
+      await app.evaluate(({ session }) =>
+        session.fromPartition("persist:oa-servers").cookies.flushStore(),
+      );
+      await app.close();
+      app = await launch();
+      const chrome = await getChromeWindow(app);
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
+      const list = () =>
+        chrome.evaluate(async () => {
+          const snapshot =
+            (await window.oaDesktop?.tabs.list()) as TabBarSnapshot;
+          return [...snapshot.visibleTabs, ...snapshot.overflowTabs].map(
+            (t) => t.url,
+          );
+        });
+      expect(await list()).toEqual(urls);
+      const page = app
+        .context()
+        .pages()
+        .find((p) => p.url() === target);
+      if (!page) throw Error("Restored page missing");
+      const dirty = () =>
+        app
+          .context()
+          .pages()
+          .filter((p) => urls.includes(p.url()));
+      await expect.poll(() => dirty().length).toBe(urls.length);
+      for (const doc of dirty()) {
+        await doc.evaluate(() => {
+          document.title = "Quarterly operating results ".repeat(6);
+          const veto = (event: BeforeUnloadEvent) => event.preventDefault();
+          window.addEventListener("beforeunload", veto);
+          window.addEventListener(
+            "release-veto",
+            () => window.removeEventListener("beforeunload", veto),
+            { once: true },
+          );
+        });
+      }
+      const menu = (action: string) =>
+        app.evaluate(
+          ({ Menu }, id) =>
+            Menu.getApplicationMenu()?.getMenuItemById(id)?.click(),
+          `oa-${action}`,
+        );
+      await menu("quit");
+      const guard = chrome.getByRole("dialog");
+      await expect(guard).toContainText("before quitting");
+      async function checkRows(count: number) {
+        const badges = guard.getByText("Unsaved", { exact: true });
+        await expect(badges).toHaveCount(count);
+        for (const width of [390, 1280]) {
+          await app.evaluate(
+            ({ BrowserWindow }, width) =>
+              BrowserWindow.getAllWindows()[0]?.setContentSize(width, 720),
+            width,
+          );
+          await expect
+            .poll(() => chrome.evaluate(() => innerWidth))
+            .toBe(width);
+          expect(
+            await badges.evaluateAll((nodes) =>
+              nodes.every((node) => {
+                const row = node.parentElement;
+                const card = node.closest('[role="dialog"]');
+                const title = row?.querySelector("[title]");
+                return (
+                  !!row &&
+                  !!card &&
+                  !!title &&
+                  title.scrollWidth > title.clientWidth &&
+                  row.scrollWidth === row.clientWidth &&
+                  card.scrollWidth === card.clientWidth &&
+                  node.getBoundingClientRect().right <=
+                    row.getBoundingClientRect().right &&
+                  row.getBoundingClientRect().right <=
+                    card.getBoundingClientRect().right
+                );
+              }),
+            ),
+          ).toBe(true);
+        }
+      }
+      await checkRows(7);
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([]);
+      await guard.getByText("Cancel").click();
+      await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
+      await menu("close");
+      await expect(guard).toContainText("closing this tab");
+      await checkRows(1);
+      for (const doc of dirty()) {
+        if (doc !== page)
+          await doc.evaluate(() =>
+            window.dispatchEvent(new Event("release-veto")),
+          );
+      }
+      await guard.getByText("Close anyway").click();
+      await expect.poll(list).toEqual(urls.filter((url) => url !== target));
+      await chrome.evaluate(() => window.oaDesktop?.auth.signOut());
+      expect(existsSync(join(userDataDir, "workspace-tabs.json"))).toBe(false);
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("P37 restores a hidden window, reuses exact tabs and rejects unsafe handoffs", async () => {
     const mock = await startMockServer();
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-links-"));
@@ -1434,7 +1663,8 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     try {
       const win = await getChromeWindow(app);
       await routeTestWorkspace(app, mock.origin);
-      await win.getByLabel(/Workspace address/).fill("workspace.test");
+      await win.getByText("Sign in", { exact: true }).click();
+      await win.getByLabel("Workspace name or website").fill("workspace.test");
       expect(await visibleWorkspaceUrls(app)).toEqual([]);
       await win.getByRole("button", { name: "Continue in browser" }).click();
       await expect.poll(() => visibleWorkspaceUrls(app)).toEqual([target]);
@@ -1484,7 +1714,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     });
     try {
       const win = await getChromeWindow(app);
-      await expect(win.getByLabel(/Workspace address/)).toBeVisible();
+      await expect(win.getByText("Welcome to Open Artifacts")).toBeVisible();
       await captureLinkNotice(app);
       await deliverLink(app, "open-url", `${mock.origin}/settings`);
       expect(await linkNotice(app)).toBe("");
@@ -1970,9 +2200,11 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         "isDesktop",
         "openAgentsPanel",
         "openDesktopSettings",
+        "openPresenter",
         "openSyncedFolders",
         "openTab",
         "pickAndAddFolder",
+        "reportSettingsSlot",
         "subscribeDesktopSidebarState",
       ];
       expect(partitionReport.preloadsInServerViews).toEqual([methods, methods]);
@@ -2493,7 +2725,8 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await routeTestWorkspace(app, mock.origin);
 
       const shortcut = process.platform === "darwin" ? "Meta+k" : "Control+k";
-      await win.getByLabel(/Workspace address/).fill("workspace.test");
+      await win.getByText("Sign in", { exact: true }).click();
+      await win.getByLabel("Workspace name or website").fill("workspace.test");
       await win.keyboard.press(shortcut);
       await win.getByRole("button", { name: "Continue in browser" }).click();
       await expect(
@@ -2505,17 +2738,17 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         win.getByRole("button", { name: "Switch workspace" }),
       ).toBeVisible();
       const repair = win
-        .locator(".oa-ob-row", { hasText: "Claude Code" })
-        .locator(".oa-ob-note.warn");
+        .locator("[data-setup-row]", { hasText: "Claude Code" })
+        .getByText(/Nothing was changed/);
       await expect(repair).toContainText("Nothing was changed.");
       expect(readFileSync(broken, "utf8")).toBe("{broken");
       writeFileSync(broken, "{}");
-      await repair.getByRole("button", { name: "Try again" }).click();
+      await win.getByRole("button", { name: "Re-check", exact: true }).click();
       await expect(repair).toHaveCount(0);
       await expect(
         win
-          .locator(".oa-ob-row", { hasText: "Claude Code" })
-          .getByRole("button", { name: "Connect" }),
+          .locator("[data-setup-row]", { hasText: "Claude Code" })
+          .getByRole("switch"),
       ).toBeVisible();
       await win.getByRole("button", { name: /Open Workspace/ }).click();
       await expect(win.locator(".oa-tab-home").first()).toBeVisible();
@@ -2532,7 +2765,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
-  test("#4747 Agents drops a reviewed repair when Re-detect finds an external fix", async () => {
+  test("#4747 Agents drops a reviewed repair when Re-check finds an external fix", async () => {
     const mock = await startMockServer();
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-redetect-"));
     const homeDir = join(userDataDir, "home");
@@ -2557,12 +2790,14 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           window as unknown as { oaDesktop: WorkspaceBridge }
         ).oaDesktop.openAgentsPanel(),
       );
-      const panel = win.locator(".oa-agents");
+      const panel = win.locator(".settings-pane");
       const row = panel.locator('[data-setup-row="cursor"]');
-      const review = row.getByRole("button", { name: "Review repair" });
-      const confirm = row.getByRole("button", { name: "Back up and repair" });
+      const review = row.getByRole("button", { name: "Back up & fix" });
+      const confirm = row
+        .getByRole("group")
+        .getByRole("button", { name: "Back up & fix" });
       const redetect = panel.getByRole("button", {
-        name: "Re-detect",
+        name: "Re-check",
         exact: true,
       });
       await review.click();
@@ -2576,9 +2811,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await redetect.click();
       await expect(panel.locator('[data-setup-row="codex"]')).toBeVisible();
       await expect(confirm).toHaveCount(0);
-      await expect(
-        row.getByRole("button", { name: "Connect", exact: true }),
-      ).toBeVisible();
+      await expect(row.getByRole("switch")).toBeVisible();
       expect(readFileSync(cursor, "utf8")).toBe(fixed);
       expect(readdirSync(dirname(cursor))).toEqual(["mcp.json"]);
 
@@ -2594,7 +2827,120 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
-  test("A3 signs in with a bundled daemon and connects and disconnects Cursor without changing its sibling", async () => {
+  test("#4778 preserves linked developer sessions and never promotes untested legacy entries", async () => {
+    test.skip(
+      process.platform !== "darwin",
+      "Uses a macOS profile and Unix socket",
+    );
+    const agents = ["codex", "antigravity", "claude-code"].map((kind) => ({
+      kind,
+      name: kind,
+      machine: "CLI",
+      state: "live",
+    }));
+    const mock = await startMockServer({
+      agents: agents.map((agent) => ({
+        ...agent,
+        namespace: "repo",
+        machineLabel: "CLI",
+        machineId: "A".repeat(16),
+        linked: true,
+      })),
+    });
+    const userDataDir = realpathSync(mkdtempSync("/tmp/oa-mix-"));
+    const homeDir = join(userDataDir, "home");
+    const busHome = join(homeDir, ".oa-bus");
+    mkdirSync(busHome, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(busHome, "machine.json"),
+      JSON.stringify({
+        hub: mock.origin,
+        label: "CLI",
+        machine_token: `oa_machine_${"B".repeat(32)}`,
+      }),
+      { mode: 0o600 },
+    );
+    const daemon = createSocketServer((socket) =>
+      socket.once("data", () => {
+        socket.end(
+          `${JSON.stringify({ v: 1, id: "status", type: "status", pid: process.pid, version: "0.497.0", label: "CLI", machine_id: "", hub: "connected", namespaces: [{ namespace: "repo", agents }], claude_sessions: [{ name: "claude-code", cwd: homeDir, state: "linked" }] })}\n`,
+        );
+      }),
+    );
+    daemon.listen(daemonSocketPath(busHome));
+    await once(daemon, "listening");
+    const direct = { type: "http", url: `${mock.origin}/mcp`, timeout: 10000 };
+    const proxy = {
+      command: join(busHome, "bin/node"),
+      args: [
+        join(busHome, "bin/dist/index.js"),
+        "mcp-artifacts",
+        "--instance",
+        mock.origin,
+      ],
+    };
+    const originals = new Map<string, string>();
+    for (const id of [
+      "codex",
+      "antigravity",
+      "claude-code",
+      "vscode",
+    ] as const) {
+      const file = resolveConnectorConfigPath(id, "darwin", {
+        homeDir,
+      }) as string;
+      mkdirSync(dirname(file), { recursive: true });
+      const data =
+        id === "codex"
+          ? stringifyToml({ mcp_servers: { "open-artifacts": proxy } })
+          : JSON.stringify({
+              [id === "vscode" ? "servers" : "mcpServers"]: {
+                "open-artifacts": id === "antigravity" ? proxy : direct,
+              },
+            });
+      writeFileSync(file, data);
+      originals.set(file, data);
+    }
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchDesktopForTest({
+        homeOrigin: mock.origin,
+        userDataDir,
+        homeDir,
+        withBus: true,
+      });
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      await openSetup(win);
+      expect(await win.getByRole("switch").count()).toBe(4);
+      await expect(
+        win.locator("[data-setup-row]").getByText("Connected"),
+      ).toHaveCount(0);
+      for (const [file, original] of originals)
+        expect(readFileSync(file, "utf8")).toBe(original);
+      const row = win.locator('[data-setup-row="vscode"]');
+      await row.getByRole("switch").click();
+      await expect(row.getByRole("alert")).toBeVisible();
+      const file = resolveConnectorConfigPath("vscode", "darwin", {
+        homeDir,
+      }) as string;
+      const saved = JSON.parse(readFileSync(file, "utf8")).servers[
+        "open-artifacts"
+      ];
+      expect(saved.args.slice(-2)).toEqual(["--instance", mock.origin]);
+      expect(saved).not.toHaveProperty("url");
+      await expect(row.getByText("Connected")).toHaveCount(0);
+    } finally {
+      await app?.close();
+      daemon.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  // Clean and CLI-owned enrollments run against the real Worker and daemon
+  // on all platforms in tests/desktop-real/e2e/real/one-click.real.spec.ts.
+  test("A3 signs in with a bundled daemon and keeps failed Cursor setup removable without changing its sibling", async () => {
     const mock = await startMockServer();
     const userDataDir = realpathSync(mkdtempSync(join(tmpdir(), "oa-a3-")));
     const homeDir = join(userDataDir, "home");
@@ -2648,7 +2994,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           window as unknown as { oaDesktop: WorkspaceBridge }
         ).oaDesktop.openAgentsPanel(),
       );
-      const panel = win.locator(".oa-agents");
+      const panel = win.locator(".settings-pane");
       const clipboard = () =>
         app.evaluate(({ clipboard }) => clipboard.readText());
       await panel
@@ -2656,70 +3002,45 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         .first()
         .click();
       await expect.poll(clipboard).toBe(`${mock.origin}/mcp`);
-      await panel.getByText(/Other AI apps/).click();
+      await panel.getByRole("button", { name: "Advanced" }).click();
       await panel.getByRole("button", { name: "Copy MCP config" }).click();
       await expect.poll(clipboard).toContain("mcpServers");
       expect(JSON.parse(await clipboard())).toEqual({
         mcpServers: { "open-artifacts": { url: `${mock.origin}/mcp` } },
       });
-      const row = win.locator(".oa-agent-row", { hasText: "Cursor" });
-      await expect(row.getByText("Not connected")).toBeVisible();
+      await panel.getByRole("button", { name: "AI apps", exact: true }).click();
+      const row = win.locator("[data-setup-row]", { hasText: "Cursor" });
+      await expect(row.getByText("Off", { exact: true })).toBeVisible();
       await expect.poll(count).toBe(0);
-      await row.getByRole("button", { name: "Connect", exact: true }).click();
-      await expect(row.getByText("Settings added")).toBeVisible();
+      await row.getByRole("switch").click();
+      await expect(row.getByRole("alert")).toBeVisible();
       const saved = JSON.parse(readFileSync(cursor, "utf8")).mcpServers;
-      expect(saved).toEqual({
-        ...sibling,
-        "open-artifacts": {
-          url: expect.stringContaining(`${mock.origin}/mcp?oa_setup=`),
-        },
-      });
+      expect(saved).toMatchObject(sibling);
+      expect(saved["open-artifacts"].args.slice(-2)).toEqual([
+        "--instance",
+        mock.origin,
+      ]);
+      expect(saved["open-artifacts"]).not.toHaveProperty("url");
       await expect.poll(count).toBe(0);
-      const url = saved["open-artifacts"].url;
-      await clientRequest(url, "codex", "correct");
-      await row.getByText("Check again").click();
-      await expect(row.getByText("Settings added")).toBeVisible();
-      await expect.poll(count).toBe(0);
-      await clientRequest(url, "cursor", "correct");
-      await row.getByText("Check again").click();
-      await expect(row.getByText("✓ Connected")).toBeVisible();
-      await expect.poll(count).toBe(1);
-      await clientRequest(url, "cursor");
-      await panel
-        .getByRole("button", { name: "Re-detect", exact: true })
-        .click();
-      await expect(row.getByText(/Finish signing in/)).toBeVisible();
-      await expect.poll(count).toBe(0);
-      await row.getByRole("button", { name: "Disconnect" }).click();
-      await expect(row.getByText("Not connected")).toBeVisible();
-      await row.getByText("Connect", { exact: true }).click();
-      await expect(row.getByText("Settings added")).toBeVisible();
-      expect(
-        JSON.parse(readFileSync(cursor, "utf8")).mcpServers["open-artifacts"]
-          .url,
-      ).not.toBe(url);
-      await clientRequest(url, "cursor", "correct");
-      await row.getByText("Check again").click();
-      await expect(row.getByText("Settings added")).toBeVisible();
-      await expect.poll(count).toBe(0);
-      await row.getByRole("button", { name: "Disconnect" }).click();
-      await expect(row.getByText("Not connected")).toBeVisible();
+      await row.getByText("Details").click();
+      await row.getByText("Remove setup").click();
+      await expect(row.getByRole("alert")).toHaveCount(0);
       expect(JSON.parse(readFileSync(cursor, "utf8")).mcpServers).toEqual(
         sibling,
       );
       await expect.poll(count).toBe(0);
-      const back = win.getByRole("button", { name: "Back to workspace" });
+      const back = win.getByRole("button", { name: "← Workspace" });
       await expect(back).toHaveCount(1);
-      await panel.getByText(/Not detected/).click();
+      await panel.getByRole("button", { name: "Advanced" }).click();
       for (const width of [1280, 390]) {
         await app.evaluate(
           ({ BrowserWindow }, w) =>
-            BrowserWindow.getAllWindows()[0]?.setContentSize(w, 500),
+            BrowserWindow.getAllWindows()[0]?.setContentSize(w, 440),
           width,
         );
         await expect.poll(() => win.evaluate(() => innerWidth)).toBe(width);
         await panel
-          .getByRole("button", { name: "Copy MCP config" })
+          .getByRole("button", { name: "Install CLI tools" })
           .scrollIntoViewIfNeeded();
         await expect
           .poll(() =>
@@ -2744,7 +3065,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         await expect(back).toBeInViewport();
       }
       await back.click();
-      await expect(win.locator(".oa-agents")).toHaveCount(0);
+      await expect(win.locator(".settings-pane")).toHaveCount(0);
       await win.evaluate(() => window.oaDesktop?.auth.signOut());
       expect((await bus()).state).toBe("stopped");
       expect(existsSync(machine)).toBe(false);
@@ -2790,11 +3111,6 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     const repairPath = (file: string) => join(alias, relative(homeDir, file));
     chmodSync(code, 0);
     const outDir = join(userDataDir, "main");
-    mkdirSync(join(userDataDir, "preload"));
-    copyFileSync(
-      join(DESKTOP_ROOT, "dist/preload/workspace.cjs"),
-      join(userDataDir, "preload/workspace.cjs"),
-    );
     await build({
       root: DESKTOP_ROOT,
       configFile: false,
@@ -2810,6 +3126,11 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         },
       },
     });
+    // The workspace adapter is bundled beside main, and Vite clears outDir.
+    copyFileSync(
+      join(DESKTOP_ROOT, "dist/main/workspace.js"),
+      join(outDir, "workspace.js"),
+    );
     const launch = () =>
       launchDesktopForTest({
         homeOrigin: mock.origin,
@@ -2824,47 +3145,35 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await signInToMock(app, win, mock.origin);
       await openSetup(win);
       const row = (name: string) =>
-        win.locator(".oa-ob-row", { hasText: name });
+        win.locator("[data-setup-row]", { hasText: name });
       const helper = row("Claude Desktop");
       const editor = row("VS Code");
       const backups = () =>
         readdirSync(dirname(code)).filter((name) =>
-          name.startsWith("mcp.json.oa-backup-"),
+          name.startsWith("mcp.json.oa-backup"),
         );
-      await helper.getByText("Connect", { exact: true }).click();
-      await expect(helper.getByText("Starting helper")).toBeVisible();
-      await expect(editor.getByText(/We couldn’t read/)).toBeVisible();
-      await expect(editor.getByText("Review repair")).toHaveCount(0);
-      await editor.getByRole("button", { name: "Try again" }).click();
-      await expect(
-        row("Cursor").getByText("Connect", { exact: true }),
-      ).toBeEnabled();
-      await expect(helper.getByText("Setup paused")).toBeVisible({
-        timeout: 10000,
-      });
-      expect(readFileSync(claude, "utf8")).toBe("{}");
-      await helper.getByRole("button", { name: "Try again" }).click();
-      await expect(helper.getByText("Starting helper")).toBeVisible();
-      await app.evaluate(() => {
-        process.env.TEST_READY = "1";
-      });
-      await expect(helper.getByText("Settings added")).toBeVisible();
+      await helper.getByRole("switch").click();
+      await expect(editor.getByText(/Couldn’t read/)).toBeVisible();
+      await expect(editor.getByText("Back up & fix")).toHaveCount(0);
+      await expect(row("Cursor").getByRole("switch")).toBeEnabled();
+      // Even with the test workspace unreachable for agent messaging,
+      // writing the Claude entry doesn't wait for a hub connection.
+      await expect(helper.getByRole("alert")).toBeVisible();
       const entry = JSON.parse(readFileSync(claude, "utf8")).mcpServers[
         "open-artifacts"
       ];
       expect(entry.env.OA_DESKTOP_SETUP).toMatch(/^[a-f0-9-]{36}$/);
-      await expect(helper.getByText("Restart")).toBeVisible();
+      await expect(win.getByText("Setup paused")).toHaveCount(0);
       await expect(win.locator(".oa-onboard-head>.oa-pill")).toHaveText(
         "3 AI apps detected",
       );
       chmodSync(code, 0o600);
       await editor.getByRole("button", { name: "Try again" }).click();
-      const review = editor.getByText("Review repair", { exact: true });
-      const confirm = editor.getByRole("button", {
-        name: "Back up and repair",
-      });
-      const startReview = () =>
-        editor.getByRole("button", { name: "Review repair" }).click();
+      const review = editor.getByRole("button", { name: "Back up & fix" });
+      const confirm = editor
+        .getByRole("group")
+        .getByRole("button", { name: "Back up & fix" });
+      const startReview = () => review.click();
       await startReview();
       await expect(editor.getByText("Cancel")).toBeFocused();
       await win.keyboard.press("Escape");
@@ -2877,21 +3186,20 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await startReview();
       writeFileSync(code, "{external edit");
       await confirm.click();
-      await expect(editor.getByText("Settings changed")).toBeVisible();
+      await expect(editor.getByText(/Another app changed/)).toBeVisible();
       expect(readFileSync(code, "utf8")).toBe("{external edit");
       expect(backups()).toEqual([]);
-      await editor.getByText("Check again").click();
+      await win.getByRole("button", { name: "Re-check" }).click();
       await startReview();
       chmodSync(dirname(code), 0o500);
       try {
         await confirm.click();
-        await expect(editor.getByText("Backup failed")).toBeVisible();
+        await expect(editor.getByText(/Couldn’t save a backup/)).toBeVisible();
         expect(readFileSync(code, "utf8")).toBe("{external edit");
         expect(backups()).toEqual([]);
       } finally {
         chmodSync(dirname(code), 0o700);
       }
-      await editor.getByRole("button", { name: "Try again" }).click();
       await startReview();
       await app.evaluate((_, file) => {
         process.env.TEST_REPAIR_FILE = file;
@@ -2904,33 +3212,28 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       expect(readFileSync(code, "utf8")).toBe("{external edit");
       await expect(editor.getByText("Show backup")).toBeVisible();
       const before = backups();
-      await editor.getByRole("button", { name: "Try again" }).click();
       await startReview();
       await confirm.click();
-      await expect(editor.getByText(/Backup saved/)).toBeVisible();
       await expect(editor.getByText("Show backup")).toBeVisible();
-      await expect(editor.getByText("Settings added")).toBeVisible();
-      const saved = backups().filter((path) => !before.includes(path));
-      expect(saved).toHaveLength(1);
-      expect(saved[0]).toMatch(/oa-backup-\d{13}-[a-f0-9]+$/);
-      expect(
-        readFileSync(join(dirname(code), saved[0] as string), "utf8"),
-      ).toBe("{external edit");
-      expect(
-        JSON.parse(readFileSync(code, "utf8")).servers["open-artifacts"].url,
-      ).toContain("?oa_setup=");
-      expect(readFileSync(cursor, "utf8")).toBe("{}");
-      await expect(win.locator(".oa-onboard-body")).not.toContainText(
-        /\b(bus|syntax|permissions)\b/i,
+      await expect(editor.getByRole("alert")).toBeVisible();
+      expect(before).toEqual(["mcp.json.oa-backup.orig"]);
+      expect(backups()).toEqual(before);
+      expect(readFileSync(`${code}.oa-backup.orig`, "utf8")).toBe(
+        "{external edit",
       );
+      expect(
+        JSON.parse(readFileSync(code, "utf8")).servers[
+          "open-artifacts"
+        ].args.slice(-2),
+      ).toEqual(["--instance", mock.origin]);
+      expect(readFileSync(cursor, "utf8")).toBe("{}");
       await app.close();
       app = await launch();
       const next = await getChromeWindow(app);
       await expect(next.locator(".oa-tab-home").first()).toBeVisible();
       await openSetup(next);
-      await expect(next.getByText("Settings added")).toHaveCount(2);
-      await expect(next.getByText("Restart", { exact: true })).toBeVisible();
-      await expect(next.getByText("✓ Connected")).toHaveCount(0);
+      await expect(next.getByRole("alert")).toHaveCount(2);
+      await expect(next.getByText("Connected")).toHaveCount(0);
       writeFileSync(cursor, "{bad");
       await app.evaluate((_, file) => {
         process.env.TEST_REPAIR_FILE = file;
@@ -2938,10 +3241,13 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       }, repairPath(cursor));
       await next.reload();
       await openSetup(next);
-      const broken = next.locator(".oa-ob-row", { hasText: "Cursor" });
-      await broken.getByRole("button", { name: "Review repair" }).click();
-      await broken.getByRole("button", { name: "Back up and repair" }).click();
-      await expect(broken.getByText(/We couldn’t restore/)).toBeVisible();
+      const broken = next.locator("[data-setup-row]", { hasText: "Cursor" });
+      await broken.getByRole("button", { name: "Back up & fix" }).click();
+      await broken
+        .getByRole("group")
+        .getByRole("button", { name: "Back up & fix" })
+        .click();
+      await expect(broken.getByText(/Couldn’t restore/)).toBeVisible();
       await expect(broken.getByText("Show backup")).toBeVisible();
       await expect(broken.getByText(/were restored/)).toHaveCount(0);
     } finally {
@@ -2951,7 +3257,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
-  test("5. runs 1-Click Connect onboarding in the real window: connects an app, shows a failed one, and opens the workspace", async () => {
+  test("5. runs 1-Click Connect onboarding in the real window: isolates unavailable enrollment and file errors, and opens the workspace", async () => {
     const mock = await startMockServer();
     mock.setLocalSyncFlag(true);
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-onboard-"));
@@ -2990,7 +3296,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         .click();
       await expect(
         win.getByRole("heading", {
-          name: "Connect your AI apps & local folders",
+          name: "Connect your AI apps",
         }),
       ).toBeVisible();
 
@@ -3022,55 +3328,28 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         expect(shell.dotVisibility).toBe("hidden");
       }
 
-      // Connect Cursor: the real config file in the throwaway home gets the entry.
-      const cursorRow = win.locator(".oa-ob-row", { hasText: "Cursor" });
-      await cursorRow.getByRole("button", { name: "Connect" }).click();
-      const settings = cursorRow.getByText("Settings added");
-      const check = cursorRow.getByText("Check again");
-      await expect(settings).toBeVisible();
-      const readUrl = () =>
-        JSON.parse(readFileSync(cursorConfig, "utf8")).mcpServers[
-          "open-artifacts"
-        ].url;
-      const url = readUrl();
-      expect(url).toContain(`${mock.origin}/mcp?oa_setup=`);
-      const count = win.locator(".oa-onboard-head > .oa-pill");
-      await expect(count).toHaveText("2 AI apps detected");
-      for (const [account, text] of [
-        [undefined, "Finish signing in"],
-        ["other", "Switch workspace"],
-        ["waiting", "Checking connection"],
-        ["timeout", "No reply yet"],
-        ["correct", "✓ Connected"],
-      ] as const) {
-        const reply = await clientRequest(url, "cursor", account);
-        expect(reply.status).toBe(account ? 200 : 401);
-        if (account !== "timeout") await check.click();
-        await expect(cursorRow.getByText(text, { exact: false })).toBeVisible();
-        await expect(count).toHaveText(
-          account === "correct" ? "1 of 2 connected" : "2 AI apps detected",
-        );
-      }
-      await clientRequest(url, "cursor");
-      await win.reload();
-      await openSetup(win);
-      await expect(cursorRow.getByText(/Finish signing in/)).toBeVisible();
-      await expect(count).toHaveText("2 AI apps detected");
-      expect(readUrl()).toBe(url);
-      // Connect Codex: the write fails, and the row says so with a way out.
-      const codexRow = win.locator(".oa-ob-row", { hasText: "Codex" });
+      // This build deliberately has no bus. Never write an unauthenticated
+      // fallback, and leave the other switches available.
+      const cursorRow = win.locator('[data-setup-row="cursor"]');
+      await cursorRow.getByRole("switch").click();
+      await expect(cursorRow.getByRole("alert")).toBeVisible();
+      expect(readFileSync(cursorConfig, "utf8")).toBe("{}\n");
+      const codexRow = win.locator('[data-setup-row="codex"]');
       mkdirSync(codexConfig);
-      await codexRow.getByRole("button", { name: "Connect" }).click();
-      await expect(codexRow.getByText("Needs attention")).toBeVisible();
-      await expect(codexRow.getByText(/We couldn’t read/)).toBeVisible();
-      await expect(codexRow.getByText("Review repair")).toHaveCount(0);
+      await expect(codexRow.getByRole("switch")).toBeEnabled();
+      await codexRow.getByRole("switch").click();
+      await expect(codexRow.getByText(/Couldn’t read/)).toBeVisible();
+      await expect(codexRow.getByText("Back up & fix")).toHaveCount(0);
       await codexRow.getByRole("button", { name: "Try again" }).click();
-      await expect(codexRow.getByText("Needs attention")).toBeVisible();
+      await expect(codexRow.getByText(/Couldn’t read/)).toBeVisible();
+      await expect(win.locator(".oa-onboard-head>.oa-pill")).toHaveText(
+        "2 AI apps detected",
+      );
       // On to the workspace.
       await win.getByRole("button", { name: /Open Workspace/ }).click();
       await expect(
         win.getByRole("heading", {
-          name: "Connect your AI apps & local folders",
+          name: "Connect your AI apps",
         }),
       ).toHaveCount(0);
       await expect(win.locator(".oa-tab-home").first()).toBeVisible();
@@ -3083,10 +3362,10 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
   });
 });
 
-// CI passes the executable extracted from the ZIP, outside the checkout.
+// CI runs this against both the NSIS installation and the extracted ZIP.
 const packagedExe = process.env.OA_DESKTOP_WIN_EXE;
 if (packagedExe) {
-  test("Windows portable .exe launches, serves bundled oa-bus on a named pipe without Node and quits cleanly", async () => {
+  test("Windows packaged .exe launches, serves bundled oa-bus on a named pipe without Node and quits cleanly", async () => {
     const profile = realpathSync(mkdtempSync(join(tmpdir(), "oa-win-")));
     const busHome = join(profile, "oa-bus");
     let app: ElectronApplication | undefined;
@@ -3133,13 +3412,32 @@ if (packagedExe) {
         version: resolveDesktopVersion(),
       });
       const win = await getChromeWindow(app);
-      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
+      await expect(win.getByText("Welcome to Open Artifacts")).toBeVisible();
       const status = (await win.evaluate(() =>
         window.oaDesktop?.app.status(),
       )) as { busStatus: { pid: number; state: string; restarts: number } };
       expect(status.busStatus).toMatchObject({ state: "stopped", pid: null });
       // Packaged builds refuse loopback HTTP sign-in. Exercise their exact
       // staged binary in isolation here. Signed-in lifecycle runs above.
+      const launcher = join(dirname(packagedExe), "resources", "runtime");
+      assertBundledBusVersion(
+        execFileSync(
+          join(launcher, "node.exe"),
+          [join(launcher, "oa-bus.mjs"), "--version"],
+          {
+            encoding: "utf8",
+            env: {
+              ...env,
+              PATH: "",
+              USERPROFILE: profile,
+              HOME: profile,
+              OA_BUS_HOME: busHome,
+            },
+            windowsHide: true,
+          },
+        ),
+        runtime.version,
+      );
       helper = spawn(
         packagedExe,
         [
@@ -3223,16 +3521,19 @@ test("A4 Settings keeps the current session on Back, signs out and clears every 
       (url) => window.oaDesktop?.tabs.open(url),
       `${mock.origin}/a/old`,
     );
-    await win.getByRole("button", { name: "Desktop Settings" }).click();
-    await expect(
-      win.getByText("Advanced (Developer & CLI Tools)"),
-    ).toBeVisible();
+    await win.keyboard.press(
+      process.platform === "darwin" ? "Meta+k" : "Control+k",
+    );
+    await win.getByRole("option", { name: "Desktop Settings" }).first().click();
+    await win.getByRole("button", { name: "Advanced" }).click();
     await win.getByText("Copy MCP config").click();
     await expect(win.getByText("MCP config copied.")).toBeVisible();
     expect(
       await app.evaluate(({ clipboard }) => clipboard.readText()),
     ).toContain(`${mock.origin}/mcp`);
-    await win.getByText("Switch workspace...").click();
+    await win
+      .getByRole("button", { name: "Switch workspace", exact: true })
+      .click();
     await win.getByLabel("Workspace address").fill("workspace.test");
     await app.evaluate(({ shell }) => {
       shell.openExternal = async () => {};
@@ -3247,9 +3548,11 @@ test("A4 Settings keeps the current session on Back, signs out and clears every 
     ).toMatchObject({
       visibleTabs: [{ url: `${mock.origin}/a/old` }],
     });
-    await expect(win.getByText(mock.origin, { exact: false })).toBeVisible();
+    await expect(
+      win.getByText(new URL(mock.origin).host, { exact: true }),
+    ).toBeVisible();
     expect(mock.revoked).toEqual([]);
-    await win.getByRole("button", { name: "Back to workspace" }).click();
+    await win.getByRole("button", { name: "← Workspace" }).click();
     const main = await app.browserWindow(win);
     await main.evaluate((w) =>
       w.webContents.sendInputEvent({
@@ -3259,10 +3562,10 @@ test("A4 Settings keeps the current session on Back, signs out and clears every 
       }),
     );
     await expect(
-      win.getByRole("heading", { name: "Desktop Settings" }),
+      win.getByRole("heading", { name: "Settings", exact: true }),
     ).toBeVisible();
     await win.getByText("Sign out", { exact: true }).click();
-    await expect(win.getByLabel(/Workspace address/)).toBeVisible();
+    await expect(win.getByText("Welcome to Open Artifacts")).toBeVisible();
     await expect.poll(() => mock.revoked.length).toBe(1);
     expect(
       await win.evaluate(() => window.oaDesktop?.tabs.list()),
@@ -3294,10 +3597,22 @@ async function openTray(app: ElectronApplication, win: Page) {
   const tray = app.windows().find((w) => w.url().endsWith("#tray"));
   if (!tray) throw new Error("Missing tray");
   const popup = await app.browserWindow(tray);
-  await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(true);
+  await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(!headless);
+  if (headless) {
+    // The panel is positioned after the first paint and content measurement.
+    await expect(tray.locator(".tray-pop")).toBeVisible();
+    await expect
+      .poll(async () => {
+        const height = await tray.evaluate(() =>
+          Math.ceil(document.body.getBoundingClientRect().height),
+        );
+        return (await popup.evaluate((w) => w.getBounds().height)) === height;
+      })
+      .toBe(true);
+  }
   await tray.evaluate(() => document.fonts.ready.then(() => undefined));
   if (process.platform === "darwin") {
-    expect(await popup.evaluate((w) => w.isFocused())).toBe(true);
+    expect(await popup.evaluate((w) => w.isFocused())).toBe(!headless);
   }
   return tray;
 }
@@ -3318,9 +3633,15 @@ for (let run = 1; run <= firstOpens; run++) {
       });
       const win = await getChromeWindow(app);
       await signInToMock(app, win, mock.origin);
-      await win.getByRole("button", { name: "Desktop Settings" }).click();
+      await win.keyboard.press(
+        process.platform === "darwin" ? "Meta+k" : "Control+k",
+      );
+      await win
+        .getByRole("option", { name: "Desktop Settings" })
+        .first()
+        .click();
       await expect(
-        win.getByRole("heading", { name: "Desktop Settings" }),
+        win.getByRole("heading", { name: "Settings", exact: true }),
       ).toBeVisible();
       const tray = await openTray(app, win);
       const popup = await app.browserWindow(tray);
@@ -3345,9 +3666,9 @@ for (let run = 1; run <= firstOpens; run++) {
           }),
       );
       expect(stayedVisible).toBe(true);
-      expect(await popup.evaluate((w) => w.isVisible())).toBe(true);
+      expect(await popup.evaluate((w) => w.isVisible())).toBe(!headless);
       if (process.platform === "darwin") {
-        expect(await popup.evaluate((w) => w.isFocused())).toBe(true);
+        expect(await popup.evaluate((w) => w.isFocused())).toBe(!headless);
       }
       await tray.getByText("Quick Open").click();
       const quick = win.getByRole("dialog", { name: "Quick Open" });
@@ -3357,7 +3678,9 @@ for (let run = 1; run <= firstOpens; run++) {
 
       await openTray(app, win);
       const main = await app.browserWindow(win);
-      await main.evaluate((w) => w.focus());
+      // Hidden windows cannot receive an OS focus transfer.
+      if (headless) await popup.evaluate((w) => w.emit("blur"));
+      else await main.evaluate((w) => w.focus());
       await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(false);
       await expect(
         tray.evaluate(() => window.oaTray?.request("quick-open")),
@@ -3438,15 +3761,15 @@ test("A4 live tray stays alive on close, opens decisions and Docs, routes a nati
         globalThis as typeof globalThis & { alerts: TestAlert[] }
       ).alerts[0]?.emit("click", {});
     });
-    await expect.poll(visible).toBe(true);
+    await expect.poll(visible).toBe(!headless);
     await expect.poll(path).toBe(`${mock.origin}/a/reply?thread=t1`);
     await (await open()).getByText("New Doc").click();
     await expect.poll(path).toBe(`${mock.origin}/a/newdoc`);
     await (await open()).getByText("Agents", { exact: true }).click();
-    await expect(win.locator(".oa-agents")).toBeVisible();
+    await expect(win.locator(".settings-pane")).toBeVisible();
     await (await open()).getByText("Settings...").click();
     await expect(
-      win.getByRole("heading", { name: "Desktop Settings" }),
+      win.getByRole("heading", { name: "Settings", exact: true }),
     ).toBeVisible();
     await (await open()).getByText("Open Workspace").click();
     await expect(win.locator(".oa-tab-home")).toHaveAttribute(
@@ -3465,7 +3788,7 @@ test("A4 live tray stays alive on close, opens decisions and Docs, routes a nati
     await app.evaluate(({ app }) => {
       app.emit("activate");
     });
-    await expect.poll(visible).toBe(true);
+    await expect.poll(visible).toBe(!headless);
     const quit = (await open()).getByText("Quit Open Artifacts");
     await Promise.all([app.waitForEvent("close"), quit.click()]);
     expect(launcher.exitCode).toBe(0);
@@ -3513,12 +3836,15 @@ for (const withCursor of [false, true]) {
         ).oaDesktop.openDesktopSettings?.(),
       );
       await routeTestWorkspace(app, next.origin);
-      await win.getByText("Switch workspace...").click();
+      await win.getByRole("button", { name: "Advanced" }).click();
+      await win
+        .getByRole("button", { name: "Switch workspace", exact: true })
+        .click();
       await win.getByLabel("Workspace address").fill("workspace.test");
       await win.getByRole("button", { name: "Continue in browser" }).click();
       // Installed apps can be detected even with an empty test home on macOS.
       const host = win
-        .locator(".oa-onboard-workspace")
+        .locator(".oa-foot")
         .getByText("workspace.test", { exact: true });
       const manual = win
         .locator("code")

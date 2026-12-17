@@ -207,8 +207,8 @@ describe("oa-bus status detail views (#3328 S3)", () => {
     expect(await statusCmd(ctx, { instances: true })).toBe(0);
     const out = ctx.out().join("\n");
     expect(out).toContain("Instances");
-    expect(out).toContain("main (main)");
-    expect(out).toContain("https://bus.example.com");
+    expect(out).toContain("  main  https://bus.example.com");
+    expect(out).not.toContain("main (main)");
     expect(out).toContain("work");
     expect(out).toContain("guest session: Visitor");
     expect(out).toContain("Folders");

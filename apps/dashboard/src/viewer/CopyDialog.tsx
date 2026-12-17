@@ -14,7 +14,7 @@ import { useCopyArtifact } from "../api/queries";
 import { useCan, useHosted } from "../auth/permissions";
 import { LabelledCheckbox } from "../layout/LabelledCheckbox";
 import { Modal } from "../layout/Modal";
-import { SpacePicker } from "../spaces/SpacePicker";
+import { publishTargets, SpacePicker } from "../spaces/SpacePicker";
 
 const TITLE_MAX = 200;
 
@@ -29,8 +29,8 @@ export function CopyDialog({
   artifact: ArtifactSummary;
   version: number;
 }) {
-  const { features, personalSpaceId } = useHosted();
-  const hasSpaces = features.includes("spaces");
+  const targets = publishTargets(useHosted());
+  const { personalSpaceId, hasChoice } = targets;
   const can = useCan(artifact);
   const canShare = can.share;
   const hasComments = artifact.comments !== false;
@@ -69,7 +69,7 @@ export function CopyDialog({
   const spaceHelp = copyShares
     ? spaceId && spaceId === personalSpaceId
       ? "Copies the current people and visibility."
-      : "People in this space also get access by their role."
+      : "People in this shared folder also get access by their role."
     : undefined;
 
   const handleSubmit = async (e: FormEvent) => {
@@ -84,7 +84,7 @@ export function CopyDialog({
     const input: CopyArtifactInput = {
       title: trimmed,
       version,
-      ...(hasSpaces && spaceId ? { spaceId } : {}),
+      ...(hasChoice && spaceId ? { spaceId } : {}),
       copyComments: hasComments ? copyComments : false,
       copyShares: canShare ? copyShares : false,
     };
@@ -137,7 +137,7 @@ export function CopyDialog({
     >
       <form
         id={formId}
-        className="grid gap-[var(--oa-space-4)]"
+        className="grid min-w-0 gap-[var(--oa-space-4)]"
         onSubmit={(e) => void handleSubmit(e)}
       >
         <div className="grid gap-1.5">
@@ -159,8 +159,9 @@ export function CopyDialog({
             onChange={(e) => setTitle(e.target.value)}
           />
         </div>
-        {hasSpaces && (
+        {hasChoice && (
           <SpacePicker
+            targets={targets}
             value={spaceId}
             onChange={setSpaceId}
             help={spaceHelp}

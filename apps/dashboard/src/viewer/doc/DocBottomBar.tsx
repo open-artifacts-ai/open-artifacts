@@ -57,6 +57,7 @@ import { errorCopy } from "../../api/errorCopy";
 import { BUS_POLL_MS, useArtifact } from "../../api/queries";
 import { useFlag } from "../../api/useFlag";
 import { AppMark } from "../../bus/AgentApp";
+import { usePaletteEnabled } from "../../layout/shortcuts";
 import { editorKeepsLinkKey } from "../../palette/shortcut";
 import { trackViewportVar, useKeyboardOpen } from "../comments/viewport";
 import {
@@ -1182,7 +1183,7 @@ export function DocBottomBar({
 
   // Mod-K opens the link popover from the editor when directEditing (parity with Toolbar.tsx).
   // #4513: with the palette on, only on a selection or a link (Mod-Shift-K is the palette's).
-  const paletteOn = useFlag("app.command_palette");
+  const paletteOn = usePaletteEnabled();
   useEffect(() => {
     if (!directEditing) return;
     const dom = editor.view.dom;

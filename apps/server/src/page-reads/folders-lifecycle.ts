@@ -4,9 +4,9 @@ import {
   newId,
   type PublishInput,
   type PublishResult,
-  planOf,
   stripNameControls,
   type TrashFolder,
+  workerPlanOf,
 } from "@oa/shared";
 import {
   and,
@@ -708,7 +708,7 @@ export async function trashFolder(
     if (!now2 || now2.deletedAt !== null) throw notFound();
     throw conflict();
   }
-  invalidateAskSlotsCacheAll();
+  invalidateAskSlotsCacheAll(env);
   return { pages: out[3]?.meta.changes ?? 0 };
 }
 
@@ -979,7 +979,7 @@ export async function purgeFolders(
   budget: { queries?: number; spent?: { n: number } } = {},
 ): Promise<number> {
   const cutoff = now - LIMITS.softDeleteDays * DAY;
-  const cap = PURGE_QUERIES[planOf(env.PLAN)];
+  const cap = PURGE_QUERIES[workerPlanOf(env)];
   let left = Math.min(cap, budget.queries ?? cap);
   const spent = budget.spent ?? { n: 0 };
   let purged = 0;

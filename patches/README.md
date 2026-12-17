@@ -13,6 +13,18 @@ The authorization server, resource validator, OA response work, registration
 tracking, store branches and captured `waitUntil` tasks retain the same owned
 request lifetime. Errors and unknown effects remain visible through completion.
 
+The fixed main522 rebase also composes its deterministic refresh successor
+hook into both canonical JavaScript and declarations. The active patch remains
+workers-oauth-provider-1.2.3.patch; main's smaller successor-only patch is
+subsumed, not installed as a second provider. TokenEndpointStore retains main's
+D1 current/previous arbitration and tombstone refusal. Managed fresh grant
+reads join that same request store so both digest rechecks and its verified
+parent identity see current rotation state. An accepted convergence is positive
+only inside the original live mutation, with the committed parent/successor
+pair and unchanged non-rotation grant fields; an id or settled call alone does
+not certify callback or lifetime changes. The canonical writer still observes
+the store's actual writes and rejects uncertain or suppressed effects.
+
 `listUserGrantsPage` reads exactly one underlying store page, preserving empty
 filtered continuations. The fixed-target store API has no raw SQL callback.
 D1 and KV are separate phases in dual mode; tombstones remain authoritative,

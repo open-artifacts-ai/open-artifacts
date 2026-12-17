@@ -13,6 +13,7 @@ import { K, UPSERT } from "../../src/directory/store.js";
 import type { Env } from "../../src/env.js";
 import worker from "../../src/index.js";
 import { oauthApi } from "../../src/mcp/oauth-api.js";
+import { artifactColumns } from "../../src/page-reads/index.js";
 import { runtimeStub } from "../../src/runtime/do.js";
 import { publish } from "../../src/services/artifacts.js";
 import { busHub, busOn } from "../../src/services/bus.js";
@@ -114,7 +115,11 @@ export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   // #1499, #3488, #3526, #3929, #3996, #4363, #4005, #4142, #4143, #4145, #4308, #4263, #1500, #4270: runtime-flagged surfaces are off in production;
   // the authz matrix proves every route's policy with the flags on.
   FLAG_OVERRIDES:
-    "asks.undo_send=true,folders.enabled=true,design.enabled=true,slides.enabled=true,slides.manual_edit=true,artifacts.pdf_export=true,artifacts.esigning=true,inbox.search_v2=true,artifacts.inline_edit=true,docs.suggesting_and_ask_bar=true,labs.early_access=true,library.pins=true,artifacts.attachments=true,artifacts.relink_agent=true,docs.images=true,artifacts.react_runtime=true,mobile.apns_push=true,billing.referral_invites=true,sharing.cross_instance=true,folders.project_links=true,desktop.local_sync=true,desktop.app=true",
+    "asks.system=true,asks.undo_send=true,folders.enabled=true,design.enabled=true,slides.enabled=true,slides.manual_edit=true,artifacts.pdf_export=true,artifacts.esigning=true,inbox.search_v2=true,artifacts.inline_edit=true,docs.suggesting_and_ask_bar=true,labs.early_access=true,library.pins=true,artifacts.attachments=true,artifacts.relink_agent=true,docs.images=true,artifacts.react_runtime=true,mobile.apns_push=true,billing.referral_invites=true,sharing.cross_instance=true,folders.project_links=true,folders.bulk_mcp_move=true,desktop.local_sync=true,desktop.app=true,bus.send_only=true",
+  // #4825: exercise the GitHub tool policies on self-host. Hosted still
+  // refuses the tools even with credentials. The fixture has no linked repos.
+  GITHUB_APP_ID: "123",
+  GITHUB_APP_PRIVATE_KEY: "fixture",
   // #4453: the APNs routes need all four secrets (fixture values; nothing is sent).
   APNS_KEY_P8: "fixture",
   APNS_KEY_ID: "FIXTUREKEY",
@@ -583,9 +588,10 @@ export async function buildWorld(): Promise<World> {
         name: string;
       }>()
     ).results.map((r) => r.name);
-  const artCols = (await cols("artifacts")).filter(
-    (c) => c !== "id" && c !== "slug",
-  );
+  // Clone only active fields. PRAGMA also lists retired columns until the next migration.
+  const artCols = Object.values(artifactColumns)
+    .map((column) => column.name)
+    .filter((name) => name !== "id" && name !== "slug");
   const verCols = (await cols("versions")).filter((c) => c !== "artifact_id");
   const shareCols = (await cols("shares")).filter((c) => c !== "artifact_id");
   const clone = async (art: ArtifactName, o: CloneOpts = {}) => {

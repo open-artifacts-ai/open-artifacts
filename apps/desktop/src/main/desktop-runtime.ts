@@ -26,6 +26,7 @@ import {
   type SyncStateStore,
   scanSyncedFolder,
 } from "@oa/local-sync";
+import { R } from "@oa/shared";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
 import type {
   ConnectConnectorResult,
@@ -60,6 +61,7 @@ import {
   type TraySyncStatus,
 } from "./tray-menu.ts";
 import { machineForOrigin, type WorkspaceBus } from "./workspace-bus.ts";
+import { workspaceFiles } from "./workspace-files.ts";
 import {
   isWorkspaceDocument,
   registerWorkspaceIpc,
@@ -78,6 +80,15 @@ export interface ContentBounds {
 
 export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
   workspaceContents?: WorkspaceContents;
+  openPresenter?(url: string): Promise<void>;
+  command?(action: string, query?: string): Promise<void>;
+  notifyWorkspace?(
+    dispatch: (
+      payload: unknown,
+      frame: WorkspaceContents["mainFrame"],
+    ) => Promise<unknown>,
+  ): Promise<void>;
+  invalidate?(): void;
   captureBackdrop?(): Promise<string | undefined>;
   onReady?(handler: () => void): void;
   setBounds(bounds: ContentBounds): void;
@@ -85,6 +96,10 @@ export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
 }
 
 export interface DesktopWindowHost {
+  settingsSlot?(
+    sender: unknown,
+    rect: import("@oa/desktop-core").SettingsSlot | null,
+  ): void;
   updateHistory?(back: boolean, forward: boolean): void;
   minimize(): void;
   maximize(): void;
@@ -139,8 +154,10 @@ export interface DesktopFolderSummary {
 const SIGN_IN_CANCELLED = "Sign-in failed: cancelled";
 
 export interface DesktopRuntimeOptions {
+  homeDir?: string;
+  notice?(message: string): void;
+  tabSession?: ReturnType<typeof import("./tab-session.ts").tabSession>;
   homeUrl: string;
-  workspacePreloadPath?: string;
   notify?: FeedHost["notify"];
   settings?: (action: Exclude<SettingsAction, "restart">) => Promise<unknown>;
   readAgentCount?: (origin: string) => Promise<number>;
@@ -238,6 +255,7 @@ export interface DesktopRuntime {
   connectionQuery(
     origin: string,
     start?: { client: ConnectorId; attempt: string },
+    prove?: boolean,
   ): Promise<unknown>;
   readonly tabManager: TabManager;
   readonly syncStore: SyncStateStore;
@@ -246,6 +264,10 @@ export interface DesktopRuntime {
   handleWindowResize(): void;
   navigateHistory(direction: "back" | "forward"): boolean;
   handleWorkspaceLink(link: string): void;
+  openFile(path: string): void;
+  command(action: string): Promise<void>;
+  isWorkspace(contents: WorkspaceContents): boolean;
+  closeTab(id: string): Promise<boolean>;
   handleCloseAttempt(): Promise<QuitGuardDecision>;
   handleTrayAction(itemId: string): Promise<void>;
   refreshTrayMenu(): void;
@@ -255,6 +277,10 @@ export interface DesktopRuntime {
 const DEFAULT_TOKEN_KEY = "session_token";
 const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync";
 const FLAG_FETCH_TIMEOUT_MS = 10_000;
+// Enrollment and registration can include a cold workspace start and a
+// database write. The local MCP probe has its own two-second deadline.
+const CONNECTOR_SETUP_TIMEOUT_MS = 15_000;
+const CONNECTOR_POLL_TIMEOUT_MS = 5_000;
 export const DEFAULT_FLAG_POLL_INTERVAL_MS = 5 * 60_000;
 
 type LocalSyncFlagState = "on" | "off" | "unknown";
@@ -378,6 +404,7 @@ export function createDesktopRuntime(
 
   // The native child sits above the entire renderer, including Sign In.
   let viewVisible = false;
+  let settingsOwner: HostWebContentsViewAdapter | undefined;
   let signedIn = false;
   let authIssue: DesktopAuthIssue | undefined;
   let offline = false;
@@ -403,11 +430,17 @@ export function createDesktopRuntime(
       if (view.workspaceContents) yield view.workspaceContents;
     }
   }
+  function notifyView(view: HostWebContentsViewAdapter) {
+    const contents = view.workspaceContents;
+    if (!contents || !isWorkspace(contents)) return;
+    if (view.notifyWorkspace)
+      void view.notifyWorkspace((payload, frame) =>
+        dispatchWorkspace({ sender: contents, senderFrame: frame }, payload),
+      );
+    else contents.mainFrame.send("workspace:changed");
+  }
   function notifySidebar() {
-    for (const contents of workspaceContents()) {
-      if (isWorkspaceDocument(contents, signedInOrigin()))
-        contents.mainFrame.send("workspace:changed");
-    }
+    for (const view of viewsByTabId.values()) notifyView(view);
   }
   let liveAgentCount = 0;
   let connectedAppCount = 0;
@@ -499,6 +532,95 @@ export function createDesktopRuntime(
 
   const getStoredSessionToken = async () =>
     (await storedSession(currentInstanceOrigin))?.token ?? null;
+  // Keep the Desktop PAT and the returned machine credential in main.
+  // Never follow a redirect or finish a write across a workspace switch.
+  async function desktopRequest(origin: string, path: string, body?: object) {
+    const generation = signInGeneration;
+    if (origin !== signedInOrigin()) return;
+    const token = await getStoredSessionToken();
+    if (
+      !token ||
+      generation !== signInGeneration ||
+      origin !== signedInOrigin()
+    )
+      return;
+    const signal = AbortSignal.timeout(
+      body ? CONNECTOR_SETUP_TIMEOUT_MS : CONNECTOR_POLL_TIMEOUT_MS,
+    );
+    let response: Response;
+    let result: unknown;
+    try {
+      response = await (opts.fetchFn ?? fetch)(origin + path, {
+        method: "POST",
+        redirect: "error",
+        signal,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body ?? {}),
+      });
+      if (generation !== signInGeneration || origin !== signedInOrigin())
+        return;
+      result = await response.json().catch((error: unknown) => {
+        if (response.ok || signal.aborted) throw error;
+        return null;
+      });
+    } catch (error) {
+      if (generation !== signInGeneration || origin !== signedInOrigin())
+        return;
+      // DOMException.code is numeric. Never misreport it as a file error
+      // or leak the request, response body or token into the renderer.
+      const step =
+        path === R.desktopEnrollMachine
+          ? "enroll this computer"
+          : "verify this app";
+      if (
+        signal.aborted ||
+        (error instanceof Error && error.name === "TimeoutError")
+      )
+        throw new Error(
+          `The workspace took too long to ${step}. Check your connection and retry.`,
+        );
+      throw new Error(
+        `Could not ${step} with this workspace. Check your connection and retry.`,
+      );
+    }
+    if (generation !== signInGeneration || origin !== signedInOrigin()) return;
+    if (!response.ok) {
+      if (path !== R.desktopEnrollMachine) return;
+      if (response.status === 404) return { unsupported: true };
+      const error =
+        result && typeof result === "object" && "error" in result
+          ? result.error
+          : undefined;
+      switch (error) {
+        case "machine_limit":
+          throw new Error(
+            "Machine limit reached. Remove an unused computer in Settings and retry.",
+          );
+        case "different_account":
+          throw new Error(
+            "This computer is linked to a different account on this workspace.",
+          );
+        case "plan_capped":
+          throw new Error("This workspace’s plan does not allow new machines.");
+        case "bus_off":
+          throw new Error("The bus is disabled on this workspace.");
+        default:
+          throw new Error(
+            `The workspace could not enroll this computer (HTTP ${response.status}).`,
+          );
+      }
+    }
+    return result;
+  }
+  opts.busSupervisor?.setEnrollmentHandler?.((origin, fingerprint) =>
+    desktopRequest(origin, R.desktopEnrollMachine, {
+      bus_machine_label: "Desktop",
+      credential_sha256: fingerprint,
+    }),
+  );
   const revokeSaved = async (
     origin: string,
     saved: Awaited<ReturnType<typeof storedSession>>,
@@ -708,10 +830,25 @@ export function createDesktopRuntime(
     flagPollTimer.unref?.();
   };
 
+  function persistTabs() {
+    const origin = signedInOrigin();
+    if (!opts.tabSession || !origin || restoringTabs) return;
+    const token = opts.tokenStore.get(tokenKey);
+    if (token)
+      opts.tabSession.save(
+        origin,
+        token,
+        tabManager.listTabs(),
+        tabManager.getTabBarSnapshot().activeTabId,
+      );
+  }
+  let restoringTabs = false;
   let busStopped: void | Promise<void>;
   const stopOnce = (): void => {
     if (stopped) return;
+    persistTabs();
     stopped = true;
+    clearWorkspace();
     stopRoster();
     void discardPendingHome();
     clearFlagPollTimer();
@@ -725,6 +862,9 @@ export function createDesktopRuntime(
     quitting = true;
     stopOnce();
     if (busStopped) await busStopped;
+    // The guard has already cleared every page or the user chose to discard.
+    for (const view of viewsByTabId.values()) view.destroy();
+    viewsByTabId.clear();
     opts.appHost.quitNow();
   };
 
@@ -776,7 +916,6 @@ export function createDesktopRuntime(
 
   const tabManager = createTabManager({
     homeUrl: initialHomeUrl,
-    workspacePreloadPath: opts.workspacePreloadPath,
     onTabsChanged: () => sendTabs(),
     openWorkspaceTab: (url, origin) => {
       if (origin !== signedInOrigin()) return false;
@@ -793,6 +932,7 @@ export function createDesktopRuntime(
       if (stopped || origin !== (pendingHome?.origin ?? currentInstanceOrigin))
         return;
       authIssue = "expired";
+      clearWorkspace();
       void opts.busSupervisor?.stop(true);
       signedIn = false;
       stopRoster();
@@ -808,12 +948,7 @@ export function createDesktopRuntime(
     openExternal: (url) => opts.shell.openExternal(url),
     createView: (prefs) => {
       const view = opts.createView(prefs);
-      if (view.workspaceContents)
-        view.onReady?.(() => {
-          const contents = view.workspaceContents;
-          if (contents && isWorkspaceDocument(contents, signedInOrigin()))
-            contents.mainFrame.send("workspace:changed");
-        });
+      if (view.workspaceContents) view.onReady?.(() => notifyView(view));
       pendingView = view;
       return view;
     },
@@ -822,6 +957,13 @@ export function createDesktopRuntime(
   function sendTabs() {
     if (stopped) return;
     const tabs = tabManager.getTabBarSnapshot();
+    if (settingsOwner && viewsByTabId.get(tabs.activeTabId) !== settingsOwner) {
+      const previous = settingsOwner;
+      settingsOwner = undefined;
+      opts.windowHost.settingsSlot?.(previous.workspaceContents, null);
+      void previous.command?.("settings-scope", "dismiss").catch(() => {});
+    }
+    persistTabs();
     updateHistory(activeTab(tabs));
     opts.windowHost.sendToChrome("app:state-changed", { tabs });
   }
@@ -890,6 +1032,11 @@ export function createDesktopRuntime(
     const link = pendingLink;
     pendingLink = undefined;
     if (link) handleWorkspaceLink(link);
+    if (pendingFile) {
+      const file = pendingFile;
+      pendingFile = undefined;
+      openFile(file);
+    }
   }
 
   const registerHomeView = () => {
@@ -933,7 +1080,10 @@ export function createDesktopRuntime(
     },
     activateTab(tabId: string) {
       const ok = origActivateTab(tabId);
-      if (ok) syncBoundsAndVisibility();
+      if (ok) {
+        syncBoundsAndVisibility();
+        persistTabs();
+      }
       return ok;
     },
     closeTab(tabId: string) {
@@ -1117,11 +1267,29 @@ export function createDesktopRuntime(
       return;
     }
     authIssue = undefined;
+    const encrypted = opts.tokenStore.get(tokenKey);
+    const saved = encrypted
+      ? opts.tabSession?.read(currentInstanceOrigin, encrypted)
+      : undefined;
     if (opts.hasWebSession) {
-      await wrappedTabManager.navigateHome(`${currentInstanceOrigin}/`);
+      await wrappedTabManager.navigateHome(
+        saved?.urls[0] ?? `${currentInstanceOrigin}/`,
+      );
       if (signInGeneration !== generation || stopped || authIssue) return;
     }
+    if (saved) {
+      restoringTabs = true;
+      try {
+        const ids = [tabManager.getTabBarSnapshot().homeTab.id];
+        for (const url of saved.urls.slice(1))
+          ids.push(wrappedTabManager.openTab(url).id);
+        wrappedTabManager.activateTab(ids[saved.active] ?? "tab_home");
+      } finally {
+        restoringTabs = false;
+      }
+    }
     completeSignIn();
+    if (saved) sendTabs();
     opts.busSupervisor?.start(
       currentInstanceOrigin,
       undefined,
@@ -1169,17 +1337,65 @@ export function createDesktopRuntime(
     opts.windowHost.sendToChrome("app:state-changed", {});
   };
 
+  let decisionGeneration = 0;
+  let closingTab: string | undefined;
+  let checking = false;
+  async function closeTab(id: string, force = false) {
+    if (
+      checking ||
+      (closingTab !== undefined && closingTab !== id) ||
+      quitting ||
+      !tabManager.listTabs().some((t) => t.id === id && !t.pinned)
+    )
+      return false;
+    checking = true;
+    try {
+      if (!force) {
+        const decision = await wrappedTabManager.requestQuit({ tabId: id });
+        if (decision.action === "prompt") {
+          closingTab = id;
+          show("workspace");
+          opts.windowHost.sendToChrome("app:quit-guard", {
+            dirtyTabs: decision.dirtyTabs,
+            reason: "tab",
+          });
+          return false;
+        }
+      }
+      closingTab = undefined;
+      const closed = wrappedTabManager.closeTab(id);
+      sendTabs();
+      return closed;
+    } finally {
+      checking = false;
+    }
+  }
   const handleCloseAttempt = async (): Promise<QuitGuardDecision> => {
     if (quitting) return { action: "proceed" };
-    const decision = await wrappedTabManager.requestQuit({
-      flushDirty: opts.flushDirtyTabs,
-    });
+    if (checking || closingTab)
+      return {
+        action: "prompt",
+        dirtyTabs: tabManager.listTabs().filter((t) => t.dirty),
+      };
+    checking = true;
+    const decision = await wrappedTabManager
+      .requestQuit({
+        flushDirty: opts.flushDirtyTabs,
+      })
+      .finally(() => {
+        checking = false;
+      });
     if (decision.action === "proceed") {
       await shutdownAndQuit();
       return decision;
     }
-    viewVisible = false;
-    syncBoundsAndVisibility();
+    if (
+      !viewsByTabId.get(tabManager.getTabBarSnapshot().activeTabId)
+        ?.captureBackdrop
+    ) {
+      viewVisible = false;
+      syncBoundsAndVisibility();
+    }
     show("workspace");
     opts.windowHost.sendToChrome("app:quit-guard", {
       dirtyTabs: decision.dirtyTabs,
@@ -1249,16 +1465,145 @@ export function createDesktopRuntime(
     } satisfies DesktopFolderSummary;
   };
 
-  registerWorkspaceIpc({
+  let pendingFile: string | undefined;
+  const notice = (message: string) => opts.notice?.(message);
+  const files = workspaceFiles({
+    origin: signedInOrigin,
+    token: getStoredSessionToken,
+    generation: () => signInGeneration,
+    dialog: opts.dialog,
+    store: syncStore,
+    home: opts.homeDir,
+    request: (input, init) => (opts.fetchFn ?? fetch)(input, init),
+    show: (state) => {
+      if (stopped) return;
+      if (state) opts.windowHost.focus();
+      opts.windowHost.sendToChrome("app:state-changed", { importState: state });
+    },
+    synced: (id) =>
+      Array.from(folderSnapshots.values()).some(
+        (s) => s.status === "synced" && s.syncedArtifactIds?.includes(id),
+      ),
+    canSync: () =>
+      !!liveSyncEngine && liveSyncActiveOrigin === signedInOrigin(),
+    sync: async (path) => {
+      const result = await addPickedFolder(path);
+      show("folder", "id" in result ? result.id : result.folderId);
+    },
+    navigate: (path) => {
+      if (path.startsWith("folder:")) show("folder", path.slice(7));
+      else {
+        openWorkspaceTab(currentInstanceOrigin + path);
+        show("workspace");
+      }
+    },
+  });
+  function clearWorkspace() {
+    decisionGeneration++;
+    closingTab = undefined;
+    pendingFile = undefined;
+    files.reset();
+    for (const view of viewsByTabId.values()) view.invalidate?.();
+  }
+  function openFile(path: string) {
+    opts.windowHost.focus();
+    if (!signedInOrigin()) {
+      pendingFile = path;
+      return;
+    }
+    if (!files.openFile(path))
+      notice(
+        "Choose a supported local file, or finish the current import first.",
+      );
+  }
+  function isWorkspace(contents: WorkspaceContents) {
+    return (
+      Array.from(workspaceContents()).includes(contents) &&
+      isWorkspaceDocument(contents, signedInOrigin())
+    );
+  }
+  async function command(action: string, query?: string) {
+    const origin = signedInOrigin();
+    if (!origin) return;
+    const tab = activeTab();
+    if (action === "new-tab") {
+      openWorkspaceTab(`${origin}/`, "Workspace");
+      show("workspace");
+      return;
+    }
+    if (action === "next" || action === "previous") {
+      const tabs = tabManager.listTabs();
+      const index = tabs.findIndex((t) => t.id === tab?.id);
+      const target =
+        tabs[
+          (index + (action === "next" ? 1 : -1) + tabs.length) % tabs.length
+        ];
+      if (target) wrappedTabManager.activateTab(target.id);
+      sendTabs();
+      show("workspace");
+      return;
+    }
+    if (action === "import") {
+      await files.action({ action: "import" });
+      return;
+    }
+    if (
+      ["pick-folder", "skipped", "reveal", "find", "commands"].includes(
+        action,
+      ) &&
+      query === undefined
+    ) {
+      opts.windowHost.focus();
+      opts.windowHost.sendToChrome("app:state-changed", { command: action });
+      return;
+    }
+    if (!tab || tab.loadFailed) return;
+    const view = viewsByTabId.get(tab.id);
+    if (!view?.workspaceContents || !isWorkspace(view.workspaceContents))
+      return;
+    if (action === "export" && !viewVisible) {
+      show("workspace");
+      viewVisible = true;
+      syncBoundsAndVisibility();
+    }
+    try {
+      await view.command?.(action, query);
+    } catch {
+      notice(
+        action === "export"
+          ? "Could not save this page as a PDF. Choose another location and try again."
+          : "This action is unavailable on the current page.",
+      );
+    }
+  }
+
+  const dispatchWorkspace = registerWorkspaceIpc({
     ipcMain: opts.ipcMain,
     dialog: opts.dialog,
     origin: signedInOrigin,
+    settingsSlot(sender, rect) {
+      const activeId = tabManager.getTabBarSnapshot().activeTabId;
+      if (
+        settingsOwner &&
+        settingsOwner === viewsByTabId.get(activeId) &&
+        settingsOwner.workspaceContents === sender
+      ) {
+        if (!rect) settingsOwner = undefined;
+        opts.windowHost.settingsSlot?.(sender, rect);
+      }
+    },
     navigateHistory: (sender, direction) => {
       const activeId = tabManager.getTabBarSnapshot().activeTabId;
       if (viewsByTabId.get(activeId)?.workspaceContents === sender)
         navigateHistory(direction);
     },
     generation: () => signInGeneration,
+    async openPresenter(sender, url) {
+      const view = viewsByTabId.get(tabManager.getTabBarSnapshot().activeTabId);
+      if (!view?.openPresenter || view.workspaceContents !== sender)
+        throw new Error("Inactive workspace");
+      await view.openPresenter(url);
+    },
     contents: workspaceContents,
     state: () => ({
       liveAgentCount,
@@ -1290,11 +1635,7 @@ export function createDesktopRuntime(
         notifyStateChanged();
         return opened;
       },
-      close: (tabId) => {
-        const closed = wrappedTabManager.closeTab(tabId);
-        notifyStateChanged();
-        return closed;
-      },
+      close: closeTab,
       navigateHistory,
       activate: (tabId) => {
         const ok = wrappedTabManager.activateTab(tabId);
@@ -1413,7 +1754,9 @@ export function createDesktopRuntime(
             const oldSession = switching
               ? storedSession(previousOrigin)
               : undefined;
+            if (switching) clearWorkspace();
             opts.tokenStore.set(tokenKey, encrypted);
+            opts.tabSession?.clear();
             opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
             stopLiveSync();
             stopRoster();
@@ -1476,6 +1819,9 @@ export function createDesktopRuntime(
         await Promise.all([discardPendingHome(), opts.cancelSignIn?.()]);
       },
       onSignOut: async () => {
+        clearWorkspace();
+        opts.tabSession?.clear();
+        closingTab = undefined;
         pendingLink = undefined;
         syncStore.setCacheSession(currentInstanceOrigin, null);
         signInGeneration += 1;
@@ -1532,6 +1878,24 @@ export function createDesktopRuntime(
       },
       recover: async (id, action) => {
         if (!signedInOrigin()) throw new Error("Sign in to connect");
+        if (action === "open-proof") {
+          const origin = signedInOrigin();
+          const generation = signInGeneration;
+          const row = (await opts.detectConnectorsFn()).find(
+            (r) => r.id === id,
+          );
+          const artifact = row?.proof?.artifactId;
+          if (
+            !origin ||
+            generation !== signInGeneration ||
+            row?.status !== "connected" ||
+            !artifact ||
+            !/^[1-9A-HJ-NP-Za-km-z]{16}$/.test(artifact)
+          )
+            throw new Error("Open the proof from the connected app.");
+          showArtifact(`${origin}/a/${artifact}`, "Hello");
+          return { ok: true };
+        }
         const result = await opts.connectConnectorFn(id, action);
         notifyStateChanged();
         return result;
@@ -1775,6 +2139,21 @@ export function createDesktopRuntime(
       },
     },
     app: {
+      workspace: async (req) => {
+        if (!signedInOrigin()) return;
+        if (req.action === "open") {
+          openWorkspaceTab(`${currentInstanceOrigin}/a/${req.id}`);
+          show("workspace");
+          return;
+        }
+        if (req.action === "export" || req.action === "find")
+          return command(
+            req.action,
+            req.action === "find" ? req.query : undefined,
+          );
+        return files.action(req);
+      },
+      drop: (paths) => files.drop(paths),
       cachedDocs: () => {
         const session = cacheSession();
         return session
@@ -1790,7 +2169,41 @@ export function createDesktopRuntime(
       settings: async (action) => {
         const origin = signedInOrigin();
         if (!origin) throw new Error("Sign in to open settings");
-        if (action !== "restart") return opts.settings?.(action);
+        if (
+          action === "desktop" ||
+          action === "dismiss" ||
+          action === "profile" ||
+          action === "members" ||
+          action === "return"
+        ) {
+          const tab = activeTab();
+          const view = tab && viewsByTabId.get(tab.id);
+          if (
+            view?.workspaceContents &&
+            isWorkspace(view.workspaceContents) &&
+            view.command
+          ) {
+            try {
+              if (action === "desktop") settingsOwner = view;
+              if (action === "dismiss") {
+                if (settingsOwner !== view) return false;
+                settingsOwner = undefined;
+                opts.windowHost.settingsSlot?.(view.workspaceContents, null);
+              }
+              await view.command("settings-scope", action);
+              return action !== "desktop" || settingsOwner === view;
+            } catch {
+              if (action === "desktop") settingsOwner = undefined;
+              /* A workspace running an older dashboard has no listener. */
+            }
+          }
+          if (action === "desktop" || action === "dismiss") return false;
+          if (action !== "return")
+            openWorkspaceTab(`${origin}/settings/${action}`);
+          return;
+        }
+        if (action !== "restart" && action !== "recheck")
+          return opts.settings?.(action);
         const bus = opts.busSupervisor;
         if (!bus) throw new Error("Bus unavailable");
         const generation = signInGeneration;
@@ -1801,6 +2214,16 @@ export function createDesktopRuntime(
           origin !== signedInOrigin()
         )
           throw new Error("Session changed");
+        await bus.recheck?.();
+        const { state } = bus.getStatus();
+        if (
+          action === "recheck" ||
+          state === "running" ||
+          state === "starting" ||
+          generation !== signInGeneration ||
+          origin !== signedInOrigin()
+        )
+          return;
         await bus.stop();
         if (generation === signInGeneration && origin === signedInOrigin())
           bus.start(origin, undefined, saved.machineId);
@@ -1842,22 +2265,28 @@ export function createDesktopRuntime(
         return opts.appHost.restartToUpdate();
       },
       submitQuitDecision: async (decision: QuitDecisionAction) => {
+        const generation = ++decisionGeneration;
         if (decision === "cancel") {
+          closingTab = undefined;
           viewVisible = true;
           syncBoundsAndVisibility();
           return { ok: true };
         }
-        if (decision === "quit-anyway") {
-          await shutdownAndQuit();
-          return { ok: true };
+        const tabId = closingTab;
+        if (decision === "wait-and-save") {
+          const retry = await wrappedTabManager.requestQuit({
+            tabId,
+            waitForSave: true,
+            flushDirty: opts.flushDirtyTabs,
+          });
+          // Cancel, discard, sign-out or a newer decision wins during a save.
+          if (generation !== decisionGeneration || tabId !== closingTab)
+            return { ok: false };
+          if (retry.action === "prompt") return retry;
         }
-        const retryDecision = await wrappedTabManager.requestQuit({
-          flushDirty: opts.flushDirtyTabs,
-        });
-        if (retryDecision.action === "proceed") {
-          await shutdownAndQuit();
-        }
-        return retryDecision;
+        if (tabId) return { ok: await closeTab(tabId, true) };
+        await shutdownAndQuit();
+        return { ok: true };
       },
       setViewVisible: async (visible, tabBackdrop) => {
         // The native child sits above HTML popovers. Keep a still of just
@@ -1964,36 +2393,18 @@ export function createDesktopRuntime(
   return {
     connectorSession: () =>
       !stopped && signedInOrigin() ? signInGeneration : null,
-    async connectionQuery(origin, start) {
-      const generation = signInGeneration;
-      if (origin !== signedInOrigin()) return;
-      const token = await getStoredSessionToken();
-      if (
-        !token ||
-        generation !== signInGeneration ||
-        origin !== signedInOrigin()
-      )
-        return;
-      const response = await (opts.fetchFn ?? fetch)(
-        `${origin}/api/v1/desktop/connections`,
-        {
-          method: "POST",
-          redirect: "error",
-          signal: AbortSignal.timeout(3500),
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ start }),
-        },
-      );
-      const result = response.ok ? await response.json() : undefined;
-      if (generation === signInGeneration && origin === signedInOrigin())
-        return result;
-    },
+    connectionQuery: (origin, start, prove) =>
+      desktopRequest(
+        origin,
+        R.desktopConnections,
+        start ? (prove ? { prove: start } : { start }) : undefined,
+      ),
     tabManager: wrappedTabManager,
     navigateHistory,
     handleWorkspaceLink,
+    openFile,
+    command,
+    isWorkspace,
     syncStore,
     start() {
       opts.busSupervisor?.subscribe?.(notifyStateChanged);
@@ -2007,6 +2418,7 @@ export function createDesktopRuntime(
     handleWindowResize() {
       syncBoundsAndVisibility();
     },
+    closeTab,
     handleCloseAttempt,
     handleTrayAction,
     pollFeed: () => {

@@ -6,6 +6,7 @@ import {
   type Folder,
   type Member,
   type MoveArtifactFolderToolInput,
+  type MoveArtifactsFolderToolInput,
   type MoveFolderToolInput,
   newId,
   type ShareRole,
@@ -13,8 +14,10 @@ import {
 } from "@oa/shared";
 import { authorize, withAccessCache } from "../auth/authz.js";
 import {
+  askRef,
   MOVE_CANCEL as CANCEL_OPTION_ID,
   MOVE_CONFIRM as CONFIRM_PREFIX,
+  readEffect,
 } from "../db/ask-effects.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
@@ -28,9 +31,11 @@ import {
   discardConfirmTokenEffect,
   type FolderMoveConfirmRow,
   findFolderMoveConfirmByCard,
+  type MoveCardAction,
   type MovePreviewSnapshot,
   moveArtifactFolder,
   moveFolder,
+  previewBulkFolderMove,
   type RequestCaller,
   type ResolvedAccessChanges,
   recordFolderMoveConfirm,
@@ -292,7 +297,7 @@ export type MoveFolderNoOpResult = {
   folder: Folder;
 };
 
-async function attachConfirmCard(args: {
+type MoveCardArgs = {
   env: Env;
   user: Member;
   agent: AgentAttr | null;
@@ -300,24 +305,22 @@ async function attachConfirmCard(args: {
   askArtifactId: string;
   explicitAskArtifact: boolean;
   itemSpaceId: string;
-  action: "artifact.move_folder" | "folder.move";
-  itemId: string;
-  destinationId: string | null;
-  itemLabel: string;
-  fromLabel: string;
-  toLabel: string;
   preview: AccessChangePreview;
-  accessChanges: ResolvedAccessChanges;
   confirmToken: string;
-}): Promise<MoveConfirmCardRef> {
+};
+
+async function attachConfirmCard(
+  args: MoveCardArgs & {
+    action: "artifact.move_folder" | "folder.move";
+    itemId: string;
+    destinationId: string | null;
+    itemLabel: string;
+    fromLabel: string;
+    toLabel: string;
+    accessChanges: ResolvedAccessChanges;
+  },
+): Promise<MoveConfirmCardRef> {
   const {
-    env,
-    user,
-    agent,
-    caller,
-    askArtifactId,
-    explicitAskArtifact,
-    itemSpaceId,
     action,
     itemId,
     destinationId,
@@ -326,9 +329,54 @@ async function attachConfirmCard(args: {
     toLabel,
     preview,
     accessChanges,
-    confirmToken,
   } = args;
+  const kind = action === "artifact.move_folder" ? "artifact" : "folder";
+  const previewBody = formatMovePreviewBody({
+    kind,
+    itemLabel,
+    fromLabel,
+    toLabel,
+    preview,
+    accessChanges,
+  });
 
+  const widens = widensAccess(preview, accessChanges);
+  const previewQuestion = clip(
+    `Confirm moving ${kind === "artifact" ? "page" : "folder"} "${itemLabel}" to ${toLabel}?`,
+    ASK_QUESTION_MAX,
+  );
+  return postMoveCard({
+    ...args,
+    previewBody,
+    previewQuestion,
+    widens,
+    move: { action, itemId, destinationId },
+  });
+}
+
+async function postMoveCard(
+  args: MoveCardArgs & {
+    previewBody: string;
+    previewQuestion: string;
+    widens: boolean;
+    move: MoveCardAction;
+  },
+): Promise<MoveConfirmCardRef> {
+  const {
+    env,
+    user,
+    agent,
+    caller,
+    askArtifactId,
+    explicitAskArtifact,
+    itemSpaceId,
+    preview,
+    confirmToken,
+    previewBody,
+    previewQuestion,
+    widens,
+  } = args;
+  const confirmId = newId();
   const { artifact: askArtifact } = await authorize(
     env,
     caller,
@@ -351,22 +399,6 @@ async function attachConfirmCard(args: {
     );
   }
 
-  const kind = action === "artifact.move_folder" ? "artifact" : "folder";
-  const previewBody = formatMovePreviewBody({
-    kind,
-    itemLabel,
-    fromLabel,
-    toLabel,
-    preview,
-    accessChanges,
-  });
-
-  const confirmId = newId();
-  const widens = widensAccess(preview, accessChanges);
-  const previewQuestion = clip(
-    `Confirm moving ${kind === "artifact" ? "page" : "folder"} "${itemLabel}" to ${toLabel}?`,
-    ASK_QUESTION_MAX,
-  );
   const who: CommentWho = { kind: "user", id: user.id, agent };
   const viewer = { userId: user.id, short: null, agent, caller };
 
@@ -418,9 +450,7 @@ async function attachConfirmCard(args: {
       askArtifactId,
       threadId: card.threadId,
       actorId: user.id,
-      action,
-      itemId,
-      destinationId,
+      ...args.move,
       confirmToken,
       previewBody,
       previewQuestion,
@@ -437,14 +467,11 @@ async function attachConfirmCard(args: {
   } catch (error) {
     if (card) {
       try {
-        const bound = await findFolderMoveConfirmByCard(
+        const bound = await readEffect(
           env,
-          askArtifactId,
-          card.threadId,
-          card.commentId,
-          confirmId,
+          askRef(askArtifactId, card.threadId, card.commentId),
         );
-        if (!bound) {
+        if (bound?.id !== confirmId) {
           await withdrawAsk(
             env,
             askArtifactId,
@@ -782,5 +809,97 @@ export async function executeFolderMove(
       }
     }
     throw err;
+  }
+}
+
+function bulkAccessSummary(p: AccessChangePreview) {
+  const lines: string[] = [];
+  const describe = (
+    count: { people: number; pages: number },
+    action: string,
+  ) => {
+    if (count.people)
+      lines.push(
+        `${count.people} ${count.people === 1 ? "person" : "people"} will ${action} on ${plural(count.pages, "page")}.`,
+      );
+  };
+  for (const g of p.gains) describe(g, `gain ${g.role} access`);
+  describe(p.losses, "lose access");
+  for (const change of p.roleChanges)
+    describe(change, `change from ${change.from} to ${change.to}`);
+  if (p.commentReadChanges) {
+    describe(p.commentReadChanges.gained, "gain comment read access");
+    describe(p.commentReadChanges.lost, "lose comment read access");
+  }
+  return lines.join("\n") || "No access changes.";
+}
+
+export async function requestBulkFolderMove(
+  env: Env,
+  user: Member,
+  input: MoveArtifactsFolderToolInput,
+  agent: AgentAttr | null,
+  caller: RequestCaller,
+) {
+  const { snapshot, preview, rootLabel, host, titles } =
+    await previewBulkFolderMove(env, user, input);
+  const confirmToken = preview.confirmToken;
+  if (!confirmToken) throw new Error("Missing bulk move preview token");
+  try {
+    const askArtifactId = input.askArtifactId ?? host;
+    if (!askArtifactId)
+      throw new ApiError(
+        "comments_off",
+        "Pass askArtifactId for a page with comments enabled in this space.",
+      );
+    const to = snapshotLocationLabel(
+      snapshot.folderId,
+      snapshot.destPath,
+      rootLabel,
+    );
+    const count = snapshot.ids.length;
+    const remaining = count - titles.length;
+    const previewQuestion = clip(
+      `Move ${plural(count, "page")} to ${to}?`,
+      ASK_QUESTION_MAX,
+    );
+    const sample =
+      titles.map((t) => `- ${clip(t, 120)}`).join("\n") +
+      (remaining ? `\n+ ${remaining} more` : "");
+    const summary = bulkAccessSummary(preview);
+    // Even a twenty-level folder path must leave room for every access change.
+    const header = clip(
+      `Move ${plural(count, "page")} to ${to}.`,
+      COMMENT_BODY_MAX - sample.length - summary.length - 4,
+    );
+    const previewBody = [header, sample, summary].join("\n\n");
+    const widens =
+      preview.gains.length > 0 ||
+      preview.roleChanges.some((c) => ROLE_RANK[c.to] > ROLE_RANK[c.from]) ||
+      !!preview.commentReadChanges?.gained.people;
+    const card = await postMoveCard({
+      env,
+      user,
+      agent,
+      caller,
+      askArtifactId,
+      explicitAskArtifact: input.askArtifactId !== undefined,
+      itemSpaceId: snapshot.spaceId,
+      preview,
+      confirmToken,
+      previewBody,
+      previewQuestion,
+      widens,
+      move: { action: "artifact.bulk_move_folder", snapshot },
+    });
+    return {
+      requiresConfirmation: true,
+      count,
+      expiresAt: preview.expiresAt,
+      card: { ...card, url: `${card.url}?thread=${card.threadId}` },
+    };
+  } catch (error) {
+    await discardConfirmTokenEffect(env, confirmToken).catch(() => {});
+    throw error;
   }
 }

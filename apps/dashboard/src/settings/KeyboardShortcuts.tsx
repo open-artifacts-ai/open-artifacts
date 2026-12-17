@@ -15,9 +15,8 @@ export function KeyboardShortcuts() {
       <div>
         <strong id="keys-name">Keyboard shortcuts</strong>
         <p id="keys-note">
-          When off, keys like J and sequences like G then I stop working. Their
-          hints disappear from Inbox and the command palette. Cmd/Ctrl+K and Esc
-          still work.
+          Turn on Cmd/Ctrl+K for the command palette, G then I for Inbox, and
+          single-key shortcuts like J. Esc always works.
         </p>
       </div>
       <button

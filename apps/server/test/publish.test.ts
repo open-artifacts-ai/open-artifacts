@@ -27,7 +27,10 @@ const version = (id: string, v: number) =>
       created_by: string;
     }>();
 const artifact = (id: string) =>
-  env.DB.prepare("select * from artifacts where id = ?")
+  env.DB.prepare(
+    `select current_version, format, visibility, title, last_agent_name, last_agent_version, capabilities
+     from artifacts where id = ?`,
+  )
     .bind(id)
     .first<Record<string, unknown>>();
 

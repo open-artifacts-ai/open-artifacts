@@ -1076,12 +1076,36 @@ export const InboxSearchItemSchema = InboxItemSchema.safeExtend({
       commentId: z.string(),
     })
     .optional(),
+  /** Current bus presence for filters and badges. Null means unknown or not an agent. */
   agentState: z.enum(["live", "away"]).nullable(),
+  /** When the session closed or its machine disconnected, if known. */
+  awaySince: z.string().datetime({ offset: true }).optional(),
   agentHarness: z.string().nullable(),
+  /** Needs-you drawer membership, independent of current presence. */
   liveBucket: z.enum(["live", "away"]).optional(),
   decision: InboxSearchDecisionMetaSchema.optional(),
 });
 export type InboxSearchItem = z.infer<typeof InboxSearchItemSchema>;
+
+// Keep the Worker and optimistic Read edits in the same order, including ties.
+export function compareInboxNewest(
+  a: InboxSearchItem,
+  b: InboxSearchItem,
+): number {
+  if (a.createdAt !== b.createdAt)
+    return b.createdAt.localeCompare(a.createdAt);
+  return a.id.localeCompare(b.id);
+}
+
+export function compareInboxUnreadFirst(
+  a: InboxSearchItem,
+  b: InboxSearchItem,
+): number {
+  return (
+    Number(a.readAt !== null) - Number(b.readAt !== null) ||
+    compareInboxNewest(a, b)
+  );
+}
 
 export const InboxSearchPageGroupSchema = z.object({
   key: z.string(),

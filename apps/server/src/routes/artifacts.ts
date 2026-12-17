@@ -304,7 +304,7 @@ export function mountArtifacts(app: AppType): void {
       if (!pq.success)
         throw new ApiError("bad_request", "Invalid query", pq.error.issues);
       return c.json(
-        await listPinned(c.env, callerOf(user), pq.data, {
+        await listPinned(c.env, requestCaller(c), pq.data, {
           excludeMemory,
           ctx: execCtx(c),
         }),

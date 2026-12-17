@@ -74,6 +74,7 @@ export const SQL_TABLES: readonly string[] = [
   "listed_deliveries",
   "agent_listens",
   "inbox_items",
+  "inbox_agent_threads",
   "inbox_later",
   "chat_messages",
   "chat_pictures",

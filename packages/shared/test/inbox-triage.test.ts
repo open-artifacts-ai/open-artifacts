@@ -137,7 +137,28 @@ describe("Inbox Saved Filters & Bulk Triage shared schemas (#4145 Slice 2)", () 
   });
 
   describe("InboxBulkBodySchema & InboxBulkResponseSchema", () => {
-    it("accepts all 4 actions with either itemIds or artifactId", () => {
+    it("accepts exactly one bounded withdrawal target and rejects unrelated fields", () => {
+      const byIds = {
+        action: "withdraw",
+        itemIds: Array.from(
+          { length: INBOX_BULK_MAX_ITEMS },
+          (_, i) => `ask:${i}`,
+        ),
+      };
+      const byPage = { action: "withdraw", artifactId: "art123" };
+      expect(InboxBulkBodySchema.parse(byIds)).toEqual(byIds);
+      expect(InboxBulkBodySchema.parse(byPage)).toEqual(byPage);
+      for (const bad of [
+        { ...byPage, ...byIds },
+        { ...byIds, itemIds: [] },
+        { ...byIds, itemIds: [...byIds.itemIds, "extra"] },
+        { ...byPage, until: "hour" },
+        { action: "withdraw" },
+      ])
+        expect(InboxBulkBodySchema.safeParse(bad).success).toBe(false);
+    });
+
+    it("accepts actions with either itemIds or artifactId", () => {
       expect(
         InboxBulkBodySchema.parse({ action: "done", itemIds: ["i1", "i2"] }),
       ).toEqual({ action: "done", itemIds: ["i1", "i2"] });

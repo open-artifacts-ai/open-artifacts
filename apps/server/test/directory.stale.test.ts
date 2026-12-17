@@ -198,6 +198,10 @@ async function revokedAt(uid: string) {
 
 beforeEach(async () => {
   await resetDirectory();
+  // D1 persists across cases. Each recovery fixture has its own last owner.
+  await env.DB.prepare(
+    "update users set role = 'member' where role = 'owner'",
+  ).run();
   mail = mailer();
   e = directEnv(mail.env);
 });

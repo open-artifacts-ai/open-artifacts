@@ -6,6 +6,7 @@ import {
   InboxSavedFilterPatchBodySchema,
   InboxSearchQuerySchema,
   R,
+  SYSTEM_ASKS_FLAG,
 } from "@oa/shared";
 import { interactiveSession, requireUser } from "../auth/authz.js";
 import { runtimeFlags } from "../flags/index.js";
@@ -20,6 +21,7 @@ import {
   updateSavedFilter,
 } from "../services/inbox-filters.js";
 import { inboxFacets, searchInbox } from "../services/inbox-search.js";
+import { systemInboxAccess } from "../services/system-asks.js";
 import type { AppType } from "./index.js";
 
 // Module-scope warm-up so Zod compiles parsers ahead of first request.
@@ -47,7 +49,9 @@ export function mountInboxSearch(app: AppType): void {
     }
     return c.json(
       await searchInbox(c.env, who, parsed.data, {
+        systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
         excludeMemory: !interactiveSession(c),
+        permalinks: flags["comments.permalinks"],
         foldersEnabled: flags["folders.enabled"],
       }),
     );
@@ -70,6 +74,7 @@ export function mountInboxSearch(app: AppType): void {
     }
     return c.json(
       await inboxFacets(c.env, who, parsed.data, {
+        systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
         excludeMemory: !interactiveSession(c),
         foldersEnabled: flags["folders.enabled"],
       }),
@@ -145,6 +150,7 @@ export function mountInboxSearch(app: AppType): void {
     return c.json(
       await bulkTriageInbox(c.env, who, body, {
         ctx: execCtx(c),
+        systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
         excludeMemory: !interactiveSession(c),
       }),
     );

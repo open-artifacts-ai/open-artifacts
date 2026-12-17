@@ -14,8 +14,18 @@ export interface DesktopSidebarState {
   connectedAppCount: number;
 }
 
+export interface SettingsSlot {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface WorkspaceBridge {
+  /** Empty space reserved by the dashboard. No local settings cross this bridge. */
+  reportSettingsSlot?(rect: SettingsSlot | null): Promise<void>;
   readonly isDesktop: true;
+  openPresenter?(url: string): Promise<void>;
   openDesktopSettings?(): Promise<void>;
   openAgentsPanel(): Promise<void>;
   openSyncedFolders(folderId?: string): Promise<void>;

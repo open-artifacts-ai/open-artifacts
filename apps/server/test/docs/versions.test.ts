@@ -18,6 +18,7 @@ import {
   type DocRoom,
   SAVE_RETRY_MS,
 } from "../../src/docs/room.js";
+import { docSaveJson } from "../../src/docs/versions.js";
 import { ACTOR_HEADER, AUTHZ_AT_HEADER } from "../../src/runtime/do.js";
 import { DOC_SWITCH } from "../../src/services/doc-switch.js";
 import { api, login, runIndex } from "../helpers.js";
@@ -25,6 +26,7 @@ import { api, login, runIndex } from "../helpers.js";
 const app = createApp();
 let owner: { cookie: string; userId: string };
 let other: { cookie: string; userId: string };
+const savedDocSwitch = DOC_SWITCH.creation;
 DOC_SWITCH.creation = true;
 const savedPlan = (env as { PLAN?: string }).PLAN;
 beforeAll(async () => {
@@ -34,7 +36,7 @@ beforeAll(async () => {
 });
 afterAll(() => {
   (env as { PLAN?: string }).PLAN = savedPlan;
-  DOC_SWITCH.creation = false;
+  DOC_SWITCH.creation = savedDocSwitch;
 });
 
 const T0 = 1_800_000_000_000;
@@ -206,6 +208,34 @@ const tick = async (room: Room, to: number) => {
 };
 const last = (c: Client, type: string) =>
   [...c.frames].reverse().find((f) => f.type === type);
+
+it.each(["auto", "named", "before_agent", "restore"] as const)(
+  "preserves the stored doc_save JSON for %s",
+  (kind) => {
+    expect(docSaveJson(kind, null)).toBe(`{"kind":"${kind}"}`);
+    expect(docSaveJson(kind, { kind: "person", key: "anon" })).toBe(
+      `{"kind":"${kind}","by":{"kind":"person","userId":"anon"}}`,
+    );
+    expect(
+      docSaveJson(kind, { kind: "person", key: "editor", userId: "u1" }),
+    ).toBe(`{"kind":"${kind}","by":{"kind":"person","userId":"u1"}}`);
+    expect(docSaveJson(kind, { kind: "agent", key: "bot" })).toBe(
+      `{"kind":"${kind}","by":{"kind":"agent","name":"Agent","version":null,"via":null,"userId":null}}`,
+    );
+    expect(
+      docSaveJson(kind, {
+        kind: "agent",
+        key: "bot",
+        agentName: "Edit Bot",
+        agentVersion: "1.2",
+        agentVia: "mcp",
+        userId: "u2",
+      }),
+    ).toBe(
+      `{"kind":"${kind}","by":{"kind":"agent","name":"Edit Bot","version":"1.2","via":"mcp","userId":"u2"}}`,
+    );
+  },
+);
 
 describe("automatic saves", () => {
   it("saves after a 2-minute pause, not before", async () => {

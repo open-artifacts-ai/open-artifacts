@@ -29,6 +29,7 @@ import {
   installHarness,
   lastClient,
   mount,
+  mountHosted,
   server,
   wait,
 } from "./harness";
@@ -1166,6 +1167,40 @@ describe("comments: actions", () => {
     await within(c).findByText(/No comments yet/);
     expect(within(c).queryByText(/\d+ open/)).toBeNull();
   });
+
+  it.each(["self-hosted", "hosted"])(
+    "keeps Reply blue beside outline Resolve and Reopen (%s)",
+    async (mode) => {
+      (mode === "hosted" ? mountHosted : mount)(viewerPath(OWNED));
+      const c = await col();
+      fireEvent.click(
+        await within(c).findByRole("button", { name: "Show resolved (1)" }),
+      );
+      for (const action of ["Resolve", "Reopen"]) {
+        const status = within(c).getByRole("button", { name: action });
+        const card = within(status.closest("[data-thread]") as HTMLElement);
+        const pair = () => {
+          expect(card.getByRole("button", { name: action })).toHaveAttribute(
+            "data-variant",
+            "outline",
+          );
+          const reply = card.getByRole("button", { name: "Reply" });
+          expect(reply).toHaveClass(
+            "bg-[var(--oa-accent)]",
+            "text-[var(--oa-accent-text)]",
+            "hover:bg-[var(--oa-accent-fg)]",
+          );
+          return reply;
+        };
+        fireEvent.click(pair());
+        expect(pair()).toBeDisabled();
+        fireEvent.change(card.getByRole("textbox", { name: "Reply" }), {
+          target: { value: "Done" },
+        });
+        expect(pair()).toBeEnabled();
+      }
+    },
+  );
 
   it("replies, and resolves from the reply box", async () => {
     const posts = calls("POST");

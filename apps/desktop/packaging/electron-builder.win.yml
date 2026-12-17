@@ -1,6 +1,4 @@
-# Windows 11 x64 NSIS installer & Authenticode signing configuration for Open Artifacts Desktop.
-# Used by release pipelines when building signed Windows installers; local & CI portable
-# bundles are staged directly via `scripts/package-win.mjs` with zero extra npm dependencies.
+# PR and release builds wrap the same prepackaged tree from package-win.mjs.
 appId: com.openartifacts.desktop
 productName: Open Artifacts
 copyright: Copyright © Open Artifacts
@@ -13,17 +11,26 @@ directories:
 files:
   - package.json
   - dist/main/electron-main.mjs
+  - dist/main/workspace.js
+  - dist/preload/tray.cjs
   - dist/preload/entry.cjs
   - dist/renderer/**/*
 
 extraResources:
   - from: resources/runtime/oa-bus.mjs
     to: runtime/oa-bus.mjs
+  - from: resources/runtime
+    filter:
+      - node.exe
+      - LICENSE.node
+    to: runtime
   - from: resources/assets
     to: assets
   - from: resources/icons
     to: icons
 
+# NSIS needs explicit HKCU registrations. See installer.nsh for the URL
+# handler and Open With entries that leave existing file defaults intact.
 protocols:
   - name: Open Artifacts
     schemes:
@@ -36,15 +43,15 @@ win:
         - x64
   icon: packaging/icons/icon.ico
   executableName: Open Artifacts
-  # Authenticode signing is env-gated in release workflows (WIN_CSC_LINK / WIN_CSC_KEY_PASSWORD
-  # or external Azure Trusted Signing / signtool via WIN_SIGN_COMMAND).
+  # package-win.mjs supplies the Authenticode callback on signed releases.
   signAndEditExecutable: true
   verifyUpdateCodeSignature: true
 
 nsis:
-  oneClick: false
+  include: packaging/installer.nsh
+  oneClick: true
   perMachine: false
-  allowToChangeInstallationDirectory: true
+  packElevateHelper: false
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: Open Artifacts

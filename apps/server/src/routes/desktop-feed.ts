@@ -2,9 +2,11 @@ import { DesktopFeedQuerySchema, R } from "@oa/shared";
 import { interactiveSession, requireUser } from "../auth/authz.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import { requestCaller } from "../http/middleware.js";
+import { execCtx, requestCaller } from "../http/middleware.js";
 import { desktopConnections, desktopQuery } from "../mcp/desktop-connection.js";
+import { desktopMemoryEnabled } from "../mcp/desktop-memory.js";
 import { desktopFeedOf } from "../services/desktop-feed.js";
+import { sha256Hex } from "../util/crypto.js";
 import type { AppType } from "./index.js";
 
 // Module-scope warm-up so Zod compiles the parser ahead of the first request.
@@ -18,15 +20,18 @@ export function mountDesktopFeed(app: AppType): void {
     if (c.var.authMethod !== "pat" || c.var.tokenScope !== "full" || !token)
       throw new ApiError("forbidden", "Desktop sign-in required");
     c.header("Cache-Control", "no-store");
-    return c.json(
-      await desktopConnections(
-        c.env,
-        token,
-        user.id,
-        new URL(c.req.url).origin,
-        body,
-      ),
+    const connections = await desktopConnections(
+      c.env,
+      token,
+      user.id,
+      new URL(c.req.url).origin,
+      body,
     );
+    // Only a routing id and the signed-in member, never a credential.
+    const memory = (await desktopMemoryEnabled(c.env, user, execCtx(c)))
+      ? { userId: user.id, profile: await sha256Hex(token) }
+      : null;
+    return c.json({ ...connections, memory });
   });
   // #4270: the desktop app's feed: the caller's open asks and the unread
   // replies and mentions an agent wrote to them, read with the app's token.

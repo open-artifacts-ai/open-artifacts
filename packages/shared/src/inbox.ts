@@ -1,9 +1,15 @@
 import { z } from "zod";
+import { AllowBodySchema } from "./agent-asks.js";
 import {
   type RoleTransferCounts,
   RoleTransferCountsSchema,
 } from "./bus-notices.js";
-import { CommentAuthorSchema } from "./comments.js";
+import {
+  AnswerBodySchema,
+  CommentAskSchema,
+  CommentAuthorSchema,
+} from "./comments.js";
+import { TokenLabelSchema } from "./schemas.js";
 
 /** A same-origin path: starts with one "/", never "//" or a scheme. */
 const SameOriginPath = z
@@ -127,6 +133,35 @@ export type ShownInboxKind = (typeof SHOWN_INBOX_KINDS)[number];
 export const isShownInboxKind = (kind: string): boolean =>
   (SHOWN_INBOX_KINDS as readonly string[]).includes(kind);
 
+/** #4730. System cards have the page Ask contract, without invented page,
+ * thread or comment coordinates. The server alone creates and binds them. */
+export const SystemAskSchema = z.object({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+  artifactId: z.null(),
+  kind: z.enum([
+    "stream_key_mint",
+    "bus_role_handover",
+    "bus_reach_link",
+    "held_agent_request",
+  ]),
+  createdAt: Iso,
+  ask: CommentAskSchema.safeExtend({
+    irreversible: z.literal(true),
+    decider: CommentAuthorSchema,
+    expiresAt: Iso,
+  }),
+});
+export type SystemAsk = z.infer<typeof SystemAskSchema>;
+
+/** The effect and its target are always server-owned. The selected words
+ * for held requests and optional stream key label are the only extra input. */
+export const SystemAskAnswerBodySchema = z.strictObject({
+  optionId: AnswerBodySchema.shape.optionId.unwrap(),
+  allow: AllowBodySchema.optional(),
+  label: TokenLabelSchema.optional(),
+});
+export type SystemAskAnswerBody = z.infer<typeof SystemAskAnswerBodySchema>;
+
 export const InboxItemSchema = z
   .object({
     id: z.string(),
@@ -147,7 +182,9 @@ export const InboxItemSchema = z
     ]),
     urgency: z.enum(["waiting", "approval", "plain"]).optional(),
     waitingSince: Iso.optional(),
-    /** Null only for kind "role", "away" and "machine_update"; every other kind has its page. */
+    /** Optional on existing role and held-request rows during the transition. */
+    systemAsk: SystemAskSchema.optional(),
+    /** A standalone Ask, role, away summary or machine update has no page. */
     artifact: z.object({ id: z.string(), title: z.string() }).nullable(),
     actor: CommentAuthorSchema.nullable(),
     /** Machine that failed its self-check, when this is a machine_update. */
@@ -187,12 +224,19 @@ export const InboxItemSchema = z
     href: SameOriginPath,
     createdAt: Iso,
     readAt: Iso.nullable(),
+    /** Stored Updates are active until Done, independently of opening them. */
+    doneAt: Iso.nullable().optional(),
     later: z.object({ until: Iso, used: z.literal(true) }).optional(),
     backFromLater: z.literal(true).optional(),
   })
   .superRefine((item, ctx) => {
     if (
       item.artifact === null &&
+      !(
+        item.kind === "ask" &&
+        item.systemAsk &&
+        item.id === `system:${item.systemAsk.id}`
+      ) &&
       item.kind !== "role" &&
       item.kind !== "away" &&
       item.kind !== "machine_update"

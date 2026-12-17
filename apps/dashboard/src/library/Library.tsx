@@ -15,7 +15,7 @@ import {
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { Folder as FolderIcon, FolderPlus } from "lucide-react";
+import { Folder as FolderIcon, FolderPlus, FolderUsers } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError } from "../api/client";
 import { useTopFolders } from "../api/folders";
@@ -34,7 +34,10 @@ import { canUseBus } from "../bus/access";
 import { FolderChip } from "../folders/FolderChip";
 import { useFolderDnd } from "../folders/FolderDndContext";
 import { FolderNameDialog } from "../folders/FolderNameDialog";
-import { TeamFoldersBanner } from "../folders/TeamFoldersBanner";
+import {
+  folderCountLabel,
+  SharedBreadcrumb,
+} from "../folders/SharedBreadcrumb";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import {
   AgentSetupBody,
@@ -78,8 +81,10 @@ import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
 import { NeedsMyAnswerEmpty, needsCount, readAsksParam } from "./NeedsMyAnswer";
 import { NewDesign } from "./NewDesign";
 import { DocsGate, NewDocButton, useCanCreate, useGate } from "./NewDoc";
+import { MorePins, PinFilters, PinStatus } from "./Pins";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
+import { useLibraryPins } from "./useLibraryPins";
 import { type Scope, useLibraryQuery } from "./useLibraryQuery";
 import { useWelcomeRedirect } from "./useWelcomeRedirect";
 import {
@@ -232,10 +237,17 @@ export function Library({ scope }: { scope: Scope }) {
   const set = (patch: Record<string, unknown>) =>
     void navigate({
       to: PATH[scope],
-      search: (prev: Record<string, unknown>) => ({ ...prev, ...patch }),
+      replace: pins.toolbar?.active && !!patch.view,
+      search: (prev: Record<string, unknown>) => ({
+        ...prev,
+        ...(pins.toolbar?.active && !patch.view ? { pinned: undefined } : {}),
+        ...patch,
+      }),
     } as never);
 
   const foldersEnabled = useFlag("folders.enabled");
+  const sharedRoot =
+    foldersEnabled && space?.kind === "shared" && scope === "all";
   const filtered = Boolean(format || agent || agentVia || asks || audience);
   const guest = me.status === "authed" && me.me.user.role === "guest";
   // #4372: the unfiltered Library root (the views that draw the Folders strip)
@@ -287,7 +299,17 @@ export function Library({ scope }: { scope: Scope }) {
     if (spaceId && revoked && spaceId !== revoked.id) setRevoked(null);
   }, [spaceId, revoked]);
   const showRevoked = gone || revoked !== null;
-  const items = uniqueItems(q.data?.pages);
+  const authedMe = me.status === "authed" ? me.me : null;
+  const meId = authedMe?.user.id;
+  const rows = uniqueItems(q.data?.pages);
+  const pins = useLibraryPins({
+    userId: meId,
+    lift: !space && scope === "all" && !filtered,
+    unfiled,
+    rows,
+    view,
+  });
+  const items = pins.items;
   // Remember agents seen so far so others stay selectable while one is filtered.
   // A masked agent (another member's token, shown as "<owner>'s agent") gets
   // no chip: no filter matches it.
@@ -316,8 +338,6 @@ export function Library({ scope }: { scope: Scope }) {
     seenCounts.current.set(name, count);
   }
   const agents = [...seenAgents.current].sort();
-  const authedMe = me.status === "authed" ? me.me : null;
-  const meId = authedMe?.user.id;
   const incoming = useIncoming(
     !space && !filtered && scope === "shared" ? authedMe : null,
     "library",
@@ -396,13 +416,17 @@ export function Library({ scope }: { scope: Scope }) {
   // agents fail canConnect), so the space prompt's Copy is off. The prompt
   // stays readable in the empty text.
   const frozen = useFrozen();
-  const sentinel = useSentinel(q);
+  const sentinel = useSentinel({
+    ...q,
+    hasNextPage: !pins.only && q.hasNextPage,
+  });
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const dnd = useFolderDnd();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const libraryFilePickerRef = useRef<HTMLInputElement>(null);
   const selectionResetKey = JSON.stringify([
     scope,
+    pins.only,
     spaceId,
     s.format,
     agent,
@@ -440,6 +464,7 @@ export function Library({ scope }: { scope: Scope }) {
       : canCreate && canPublishHere);
   const showTopFolders =
     foldersEnabled &&
+    !pins.only &&
     !guest &&
     !filtered &&
     !showRevoked &&
@@ -458,8 +483,8 @@ export function Library({ scope }: { scope: Scope }) {
       : space && scope === "all"
         ? personal
           ? [
-              "Your personal space",
-              "Only you can see what's here until you share it or move it to a space.",
+              "Your personal folder",
+              "Only you can see what's here until you share it or move it to a shared folder.",
             ]
           : canPublishHere
             ? [
@@ -468,7 +493,7 @@ export function Library({ scope }: { scope: Scope }) {
               ]
             : [
                 `Nothing in ${space.name} yet`,
-                "You can view this space. What its editors publish shows up here.",
+                "You can view this shared folder. What its editors publish shows up here.",
               ]
         : EMPTY[scope];
   const emptyAction =
@@ -497,6 +522,7 @@ export function Library({ scope }: { scope: Scope }) {
   const gate = useGate();
   const showDocsGate =
     docs === "needs_paid" &&
+    !pins.only &&
     canCreate &&
     !filtered &&
     scope === "all" &&
@@ -514,7 +540,7 @@ export function Library({ scope }: { scope: Scope }) {
   const results = (
     <>
       {showDocsGate && <DocsGate gateRef={gate.ref} />}
-      {!filtered && !space && scope === "all" && !showRevoked && (
+      {!pins.only && !filtered && !space && scope === "all" && !showRevoked && (
         // Your own artifacts only: ones shared with you aren't your first.
         <>
           <GetStarted
@@ -556,7 +582,9 @@ export function Library({ scope }: { scope: Scope }) {
           }}
         />
       )}
-      {incoming.enabled && meId && (
+      {!headerV2 && pins.toolbar && <PinFilters pins={pins.toolbar} />}
+      <PinStatus pins={pins} />
+      {!pins.only && incoming.enabled && meId && (
         <Shared
           key={meId}
           uid={meId}
@@ -565,7 +593,8 @@ export function Library({ scope }: { scope: Scope }) {
           localEmpty={q.isSuccess && items.length === 0}
         />
       )}
-      {q.isError &&
+      {!pins.only &&
+        q.isError &&
         !showRevoked &&
         (headerV2 ? (
           <LibraryErrorV2 onRetry={() => void q.refetch()} />
@@ -585,7 +614,7 @@ export function Library({ scope }: { scope: Scope }) {
             </Button>
           </div>
         ))}
-      {q.isPending && !q.isError && (
+      {(pins.loading || (!pins.only && q.isPending && !q.isError)) && (
         <div
           className={view === "grid" ? GRID : LIST}
           role="status"
@@ -601,7 +630,9 @@ export function Library({ scope }: { scope: Scope }) {
           ))}
         </div>
       )}
-      {q.isSuccess &&
+      {!pins.only &&
+        !pins.loading &&
+        q.isSuccess &&
         !incoming.enabled &&
         items.length === 0 &&
         topFolders.length === 0 &&
@@ -752,22 +783,27 @@ export function Library({ scope }: { scope: Scope }) {
         </div>
       )}
       {q.isSuccess &&
+        !pins.loading &&
         unfiled &&
         topFolders.length > 0 &&
         items.length === 0 && <LibraryOrganizedEmpty onSearch={focusSearch} />}
       {/* #4372 (DoR NMA6WY4FvwqGdMzC, state 2): root pages under Folders. */}
-      {unfiled && topFolders.length > 0 && items.length > 0 && (
-        <h2
-          className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase"
-          data-library-unfiled-heading=""
-        >
-          Unfiled artifacts
-        </h2>
-      )}
+      {!pins.list?.pinnedCount &&
+        (sharedRoot || (unfiled && topFolders.length > 0)) &&
+        items.length > 0 && (
+          <h2
+            className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase"
+            data-library-unfiled-heading=""
+          >
+            {sharedRoot ? "Pages" : "Unfiled artifacts"}
+          </h2>
+        )}
       {items.length > 0 && (
         <LibraryItems
           key={selectionResetKey}
           items={items}
+          pins={pins.list}
+          hasMore={q.hasNextPage}
           view={view}
           meId={meId}
           showSpace={!space}
@@ -776,16 +812,17 @@ export function Library({ scope }: { scope: Scope }) {
           selectionVariant={headerV2 ? "library" : undefined}
         />
       )}
+      <MorePins pins={pins} />
       <div ref={sentinel} className="h-px" />
     </>
   );
 
-  const revokedName = revoked?.name || space?.name || "this space";
+  const revokedName = revoked?.name || space?.name || "this shared folder";
   const revokedPanel = (
     <Empty
       icon={<LibraryIcon />}
       title={`You no longer have access to ${revokedName}.`}
-      description="Your role in it changed or the space was deleted. Ask a space manager if you think this is a mistake."
+      description="Your role in it changed or the shared folder was deleted. Ask a folder manager if you think this is a mistake."
       action={
         <Button
           size="sm"
@@ -804,20 +841,64 @@ export function Library({ scope }: { scope: Scope }) {
 
   return (
     <section className={PAGE}>
-      {foldersEnabled && <TeamFoldersBanner />}
+      {sharedRoot && !showRevoked && (
+        <nav
+          aria-label="Breadcrumb"
+          className="flex flex-wrap items-center gap-1 text-[length:var(--oa-text-sm)] text-muted-foreground"
+        >
+          <SharedBreadcrumb />
+          <span
+            className="min-w-0 truncate"
+            aria-current="page"
+            title={space.name}
+          >
+            {space.name}
+          </span>
+        </nav>
+      )}
       {headerV2 ? (
-        <div className="libv2-header-row" data-library-header-v2="">
-          <div className="min-w-0">
-            {/* #2590: a guest's home is what was shared with them. */}
-            <h1 className="libv2-h1">
-              {spaceName ?? (guest ? GUEST.home : "Library")}
-            </h1>
-            {myRole && !personal && (
-              <p className="mt-[2px] text-[length:var(--oa-text-sm)] text-muted-foreground">
-                {ROLE_LINE[myRole]}
-              </p>
-            )}
-          </div>
+        <div
+          className={
+            sharedRoot
+              ? "libv2-folder-header flex flex-wrap items-center gap-2"
+              : "libv2-header-row"
+          }
+          data-folder-header={sharedRoot ? "" : undefined}
+          data-library-header-v2=""
+        >
+          {sharedRoot ? (
+            <>
+              <div className="libv2-folder-title-wrap flex min-w-0 flex-1 items-center gap-2">
+                <FolderUsers
+                  className="libv2-folder-icon size-[18px] flex-none text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <h1
+                  className={`${H1} libv2-folder-h1 truncate`}
+                  title={space.name}
+                >
+                  {space.name}
+                </h1>
+              </div>
+              {(!canPublishHere || !canCreate) && (
+                <span className="text-[12px] font-medium whitespace-nowrap text-[var(--oa-text-muted)]">
+                  View only
+                </span>
+              )}
+            </>
+          ) : (
+            <div className="min-w-0">
+              {/* #2590: a guest's home is what was shared with them. */}
+              <h1 className="libv2-h1">
+                {spaceName ?? (guest ? GUEST.home : "Library")}
+              </h1>
+              {myRole && !personal && (
+                <p className="mt-[2px] text-[length:var(--oa-text-sm)] text-muted-foreground">
+                  {ROLE_LINE[myRole]}
+                </p>
+              )}
+            </div>
+          )}
           <LibraryCreationCluster
             canCreateFolder={canCreateFolder}
             onNewFolder={() => setNewFolderOpen(true)}
@@ -914,6 +995,20 @@ export function Library({ scope }: { scope: Scope }) {
       >
         {headerV2 ? (
           <LibraryToolbarV2
+            pins={pins.toolbar}
+            leftElement={
+              sharedRoot ? (
+                <span
+                  className="flex-1 text-[12px] text-muted-foreground"
+                  data-folder-count=""
+                >
+                  {q.isSuccess
+                    ? folderCountLabel(topFolders.length, items.length)
+                    : " "}
+                </span>
+              ) : undefined
+            }
+            filterPopoverLabel={sharedRoot ? "Filter folder" : undefined}
             pendingShares={incoming.count}
             authedMember={me.status === "authed" && !guest}
             inSpace={Boolean(space)}
@@ -924,9 +1019,7 @@ export function Library({ scope }: { scope: Scope }) {
             via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
             asks={asks}
             needsCount={
-              q.isSuccess
-                ? needsCount(items, Boolean(q.hasNextPage))
-                : undefined
+              q.isSuccess ? needsCount(rows, Boolean(q.hasNextPage)) : undefined
             }
             sort={sort}
             view={view}

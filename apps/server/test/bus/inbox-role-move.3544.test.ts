@@ -156,10 +156,16 @@ describe("Inbox actor name after role move (#3544)", () => {
       )
     ).id;
 
-    // Agent 0 posts a comment on m2's artifact while holding the role.
+    // Address m2 so this agent comment belongs in their Updates (#4935).
+    const handle = uniq("reader");
+    const profile = await api(app, R.me, m2.cookie, {
+      method: "PATCH",
+      body: { handle },
+    });
+    expect(profile.ok).toBe(true);
     const commentRes = await tool(c, "add_comment", {
       id: artifactId2,
-      body: "Draft is ready for review.",
+      body: `@${handle} Draft is ready for review.`,
     });
     expect(commentRes.isError, JSON.stringify(commentRes.content)).toBeFalsy();
 

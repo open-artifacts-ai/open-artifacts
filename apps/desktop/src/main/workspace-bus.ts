@@ -1,121 +1,88 @@
 import { randomBytes } from "node:crypto";
+import { lstatSync } from "node:fs";
 import {
-  closeSync,
-  constants,
-  fstatSync,
-  fsyncSync,
-  linkSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { join } from "node:path";
-import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
+  daemonSocketPath,
+  enrolledProxyTargets,
+  socketDirProblem,
+} from "@oa/bus-adapter-claude-code";
 import {
+  DaemonSilentError,
   daemonStatus,
-  isMachineToken,
   readPipeSecret,
   verifyPipeStatusProof,
 } from "@oa/bus-ipc";
+import {
+  forgetMachine,
+  type LocalMachine,
+  type Machine,
+  machineForOrigin,
+  machineSlot,
+  saveMachine,
+} from "./bus-profile.ts";
 import type { BusSupervisor, BusSupervisorStatus } from "./bus-supervisor.ts";
 
-export interface Machine {
-  hub: string;
-  machine_id: string;
-  label: string;
-  machine_token: string;
-}
+export { type Machine, machineForOrigin } from "./bus-profile.ts";
 
-export function machineForOrigin(
-  value: unknown,
-  origin: string,
-): Machine | undefined {
-  const m = value as Partial<Machine> | null;
+type Reply = Awaited<ReturnType<typeof daemonStatus>>;
+
+// IPC status can include remote, queued and secondary-workspace agents.
+// Cross-check the signed-in user's live roster before trusting a session.
+export function liveClients(reply: Reply, roster: unknown) {
+  const clients = new Set<string>();
   if (
-    !m ||
-    (m.hub !== origin && m.hub !== `${origin}/`) ||
-    typeof m.machine_id !== "string" ||
-    !/^[1-9A-HJ-NP-Za-km-z]{16}$/.test(m.machine_id) ||
-    !isMachineToken(m.machine_token) ||
-    typeof m.label !== "string" ||
-    !m.label ||
-    m.label.length > 128
+    reply.hub !== "connected" ||
+    !roster ||
+    typeof roster !== "object" ||
+    !("live" in roster) ||
+    roster.live !== true ||
+    !("agents" in roster) ||
+    !Array.isArray(roster.agents)
   )
-    return;
-  return {
-    hub: origin,
-    machine_id: m.machine_id,
-    label: m.label,
-    machine_token: m.machine_token,
-  };
-}
-
-function privateFile(path: string, dir = false) {
-  const st = lstatSync(path);
-  if (
-    (dir ? !st.isDirectory() : !st.isFile() || st.nlink !== 1) ||
-    (process.platform !== "win32" &&
-      (st.uid !== process.getuid?.() ||
-        (st.mode & (dir ? 0o022 : 0o077)) !== 0))
-  )
-    throw new Error("Unsafe bus profile");
-  return st;
-}
-
-function readMachine(home: string): unknown {
-  try {
-    privateFile(home, true);
-    const path = join(home, "machine.json");
-    const st = privateFile(path);
-    const fd = openSync(
-      path,
-      constants.O_RDONLY |
-        (constants.O_NOFOLLOW ?? 0) |
-        (constants.O_NONBLOCK ?? 0),
-    );
-    try {
-      const file = fstatSync(fd);
-      if (
-        file.dev !== st.dev ||
-        file.ino !== st.ino ||
-        !file.isFile() ||
-        file.size > 16384
+    return clients;
+  const same = roster.agents.filter(
+    (a) => a?.state === "live" && a.machineLabel === reply.label,
+  );
+  if (!reply.machine_id && new Set(same.map((a) => a.machineId)).size !== 1)
+    return clients;
+  for (const agent of same) {
+    if (
+      agent.linked !== true ||
+      typeof agent.kind !== "string" ||
+      typeof agent.machineId !== "string" ||
+      !agent.machineId ||
+      (reply.machine_id && agent.machineId !== reply.machine_id)
+    )
+      continue;
+    if (
+      agent.kind === "claude-code" &&
+      !reply.claude_sessions?.some(
+        (c) => c.name === agent.name && c.state === "linked",
       )
-        throw new Error("Unsafe machine record");
-      return JSON.parse(readFileSync(fd, "utf8")) ?? {};
-    } finally {
-      closeSync(fd);
-    }
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new Error("Unreadable bus profile");
+    )
+      continue;
+    if (
+      reply.namespaces.some(
+        (ns) =>
+          ns.namespace === agent.namespace &&
+          ns.agents.some(
+            (a) =>
+              a.kind === agent.kind &&
+              a.name === agent.name &&
+              a.state === "live" &&
+              a.machine === reply.label,
+          ),
+      )
+    )
+      clients.add(agent.kind);
   }
+  return clients;
 }
 
-// Publish a complete, private file only if no CLI enrollment won the race.
-// Never back up a machine token or keep a second copy in Desktop's profile.
-function enroll(home: string, machine: Machine) {
-  mkdirSync(home, { recursive: true, mode: 0o700 });
-  privateFile(home, true);
-  const tmp = join(home, `.desktop-${randomBytes(12).toString("hex")}`);
-  const fd = openSync(tmp, "wx", 0o600);
-  try {
-    try {
-      writeFileSync(fd, JSON.stringify(machine));
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    linkSync(tmp, join(home, "machine.json"));
-  } finally {
-    unlinkSync(tmp);
-  }
-}
-
-async function probe(home: string) {
+export async function probeWorkspaceDaemon(
+  home: string,
+  attachInstance?: string,
+) {
+  if (socketDirProblem(home)) throw new Error("Unsafe bus socket directory");
   const secret =
     process.platform === "win32"
       ? (readPipeSecret(home) ?? undefined)
@@ -123,10 +90,19 @@ async function probe(home: string) {
   if (process.platform === "win32" && !secret) return null;
   const nonce = randomBytes(16).toString("hex");
   try {
+    const path = daemonSocketPath(home, process.platform, secret);
+    if (!secret) {
+      const st = lstatSync(path);
+      if (!st.isSocket() || st.uid !== process.getuid?.())
+        throw new Error("Unsafe bus socket");
+    }
     const reply = await daemonStatus({
-      path: daemonSocketPath(home, process.platform, secret),
+      path,
+      attachInstance,
       nonce,
-      timeoutMs: 1500,
+      // Cold Windows named pipes and the first roster refresh can exceed the
+      // Unix status budget. No connector or stdio probe waits on this call.
+      timeoutMs: process.platform === "win32" ? 5000 : 1500,
     });
     if (secret && !verifyPipeStatusProof(secret, nonce, reply.proof))
       throw new Error("Unverified bus");
@@ -142,24 +118,40 @@ async function probe(home: string) {
   }
 }
 
+type Enroll = (origin: string, fingerprint?: string) => Promise<unknown>;
+
 export interface WorkspaceBus {
+  setEnrollmentHandler?(handler: Enroll): void;
+  ensureEnrollment?(origin: string): Promise<{ name?: string }>;
+
   start(origin: string, machine?: Machine, ownedId?: string): void;
   stop(forget?: boolean): void | Promise<void>;
   getStatus(): BusSupervisorStatus & { hubConnected?: boolean };
+  recheck?(): Promise<void>;
   subscribe?(notify: () => void): void;
-  shouldEnroll?(): boolean;
+  primaryOrigin?(): string | undefined;
+  enrolledByDesktop?(origin: string): boolean;
+  liveClients?(origin: string, roster: unknown): ReadonlySet<string>;
 }
 
-/** One shared CLI home. Only this process's child is ever signalled. */
+/** One shared CLI home. Only this process's child is ever signalled.
+ * Enrollment is the sole prerequisite for stdio. The socket and the hub
+ * are observed separately and never enter the setup promise. */
 export function createWorkspaceBus(
   home: string,
   processBus: BusSupervisor,
-  inspect = probe,
+  inspect = probeWorkspaceDaemon,
 ): WorkspaceBus {
   let generation = 0;
+  let active: string | undefined;
+  let attached: { origin: string; reply: Reply } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let probeNow: (() => Promise<void>) | undefined;
   let notify = () => {};
-  let owner: { origin: string; id: string } | undefined;
+  let enroll: Enroll | undefined;
+  let preparing: Promise<LocalMachine> | undefined;
+  let owner: { origin: string; machine: LocalMachine } | undefined;
+  let monitoring: LocalMachine | undefined;
   let stopping: Promise<void> | undefined;
   let status: ReturnType<WorkspaceBus["getStatus"]> = {
     state: "stopped",
@@ -180,12 +172,20 @@ export function createWorkspaceBus(
       hubConnected: false,
       pid: null,
       lastError:
-        "Bus offline. Check this computer’s enrollment and sign in again.",
+        "The helper is offline. Re-check to retry live comment delivery.",
     });
   }
-  function stop(forget = false) {
+  function reset() {
     generation++;
+    probeNow = undefined;
+    attached = undefined;
+    monitoring = undefined;
+    preparing = undefined;
     clearTimeout(timer);
+  }
+  function stop(forget = false) {
+    reset();
+    active = undefined;
     const done = processBus.stop();
     if (done) stopping = done;
     set({
@@ -197,11 +197,7 @@ export function createWorkspaceBus(
     });
     if (forget && owner) {
       try {
-        if (
-          machineForOrigin(readMachine(home), owner.origin)?.machine_id ===
-          owner.id
-        )
-          unlinkSync(join(home, "machine.json"));
+        forgetMachine(home, owner.origin, owner.machine);
       } catch {
         fail();
       }
@@ -209,100 +205,270 @@ export function createWorkspaceBus(
     }
     return stopping;
   }
-  return {
-    shouldEnroll() {
-      try {
-        return readMachine(home) === undefined || !!owner;
-      } catch {
+  const mainOrigin = () => {
+    try {
+      return enrolledProxyTargets(home).find((t) => !t.name)?.origin;
+    } catch {
+      return;
+    }
+  };
+
+  function monitor(origin: string, expected: LocalMachine) {
+    if (monitoring?.fingerprint === expected.fingerprint && probeNow) return;
+    if (monitoring && monitoring.fingerprint !== expected.fingerprint) {
+      const done = processBus.stop();
+      if (done) stopping = done;
+    }
+    const id = ++generation;
+    monitoring = expected;
+    attached = undefined;
+    clearTimeout(timer);
+    let attempts = 0;
+    let owned = false;
+    let pending: Promise<void> | undefined;
+    const primary = expected.name ? mainOrigin() : origin;
+    const identity =
+      primary && primary !== origin
+        ? machineSlot(home, primary).current
+        : expected;
+    const matches = () => {
+      const saved = machineSlot(home, origin).current;
+      return (
+        saved?.id === expected.id &&
+        saved.fingerprint === expected.fingerprint &&
+        saved.label === expected.label &&
+        saved.name === expected.name &&
+        (!expected.name ||
+          (!!primary &&
+            machineSlot(home, primary).current?.fingerprint ===
+              identity?.fingerprint))
+      );
+    };
+    const sameDaemon = (reply: Reply) =>
+      !!identity &&
+      (identity.id
+        ? reply.machine_id === identity.id
+        : reply.machine_id === "" && reply.label === identity.label);
+    processBus.onUnexpectedExit?.(() => {
+      if (id === generation)
+        set({ ...processBus.getStatus(), hubConnected: false });
+    });
+    function poll() {
+      if (id !== generation) return Promise.resolve();
+      if (pending) return pending;
+      clearTimeout(timer);
+      pending = check()
+        .catch(unavailable)
+        .finally(() => {
+          pending = undefined;
+        });
+      return pending;
+    }
+    function childStopped() {
+      const current = processBus.getStatus();
+      if (!owned || (current.state !== "error" && current.state !== "stopped"))
         return false;
+      probeNow = undefined;
+      set({ ...current, hubConnected: false });
+      return true;
+    }
+    // A listener accepted the request. A delayed response must not start a
+    // competing daemon or kill a healthy one while its hub is reconnecting.
+    // Retry with fresh status challenges. Never retry a failed identity check.
+    async function readStatus(name?: string) {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await inspect(home, name);
+        } catch (error) {
+          if (
+            !(error instanceof DaemonSilentError) ||
+            attempt >= 2 ||
+            id !== generation ||
+            !matches()
+          )
+            throw error;
+          set({ ...status, state: "starting", hubConnected: false });
+        }
       }
+    }
+    async function check() {
+      if (id !== generation || childStopped()) return;
+      if (!matches()) throw new Error("Enrollment changed");
+      const reply = await readStatus(expected.name);
+      if (id !== generation || childStopped()) return;
+      const current = processBus.getStatus();
+      if (
+        reply &&
+        sameDaemon(reply) &&
+        matches() &&
+        (!owned || reply.pid === current.pid)
+      ) {
+        attempts = 0;
+        // A shared daemon identifies itself by the primary machine. Never
+        // present its primary hub's state as the selected instance's link.
+        const lane = reply.instances?.find((row) => row.name === expected.name);
+        const connected = expected.name
+          ? !!lane &&
+            !lane.revoked &&
+            (!lane.machine_id || lane.machine_id === expected.id) &&
+            lane.link === "connected"
+          : reply.hub === "connected";
+        attached = {
+          origin,
+          reply: expected.name
+            ? {
+                ...reply,
+                label: expected.label,
+                machine_id: expected.id,
+                hub: connected ? "connected" : "connecting",
+              }
+            : reply,
+        };
+        set({
+          ...current,
+          pid: reply.pid,
+          state: "running",
+          hubConnected: connected,
+        });
+      } else if (!owned || (current.pid !== null && ++attempts >= 40)) {
+        throw new Error("Bus unavailable");
+      } else set({ ...current, state: "starting", hubConnected: false });
+      timer = setTimeout(
+        () => void poll(),
+        status.state === "running" ? 5000 : 500,
+      );
+      timer.unref();
+    }
+    function unavailable() {
+      if (id !== generation) return;
+      if (owned || !attached) probeNow = undefined;
+      if (owned) stopping = processBus.stop() || undefined;
+      fail();
+      if (!owned && attached) {
+        timer = setTimeout(() => void poll(), 5000);
+        timer.unref();
+      }
+    }
+    async function begin() {
+      await stopping;
+      if (id !== generation) return;
+      const live = await readStatus();
+      if (id !== generation) return;
+      if (!matches()) throw new Error("Enrollment changed");
+      if (live) {
+        if (!sameDaemon(live)) throw new Error("Different daemon");
+      } else {
+        owned = true;
+        processBus.start(matches);
+      }
+      probeNow = poll;
+      await poll();
+    }
+    void begin().catch(unavailable);
+  }
+
+  async function prepare(origin: string, initial?: Machine, ownedId?: string) {
+    if (origin !== active) throw new Error("Workspace changed.");
+    const id = generation;
+    const slot = machineSlot(home, origin);
+    let current = slot.current;
+    let machine = !current && machineForOrigin(initial, origin);
+    let ours = !!current && current.id === ownedId;
+    if (!machine && enroll) {
+      const answer = (await enroll(origin, current?.fingerprint)) as
+        | {
+            unsupported?: boolean;
+            current?: boolean;
+            hub?: string;
+            machine_id?: string;
+            owned?: boolean;
+            bus_machine?: unknown;
+          }
+        | undefined;
+      if (id !== generation || origin !== active)
+        throw new Error("Workspace changed.");
+      if (answer?.unsupported === true) {
+        if (!current)
+          throw new Error(
+            "This workspace needs an update before Desktop can connect AI apps automatically.",
+          );
+        if (
+          machineSlot(home, origin).current?.fingerprint !== current.fingerprint
+        )
+          throw new Error("Enrollment changed. Re-check this app.");
+        ours = false;
+      } else if (
+        current &&
+        answer?.current === true &&
+        answer.hub === origin &&
+        (!current.id || answer.machine_id === current.id)
+      ) {
+        if (
+          machineSlot(home, origin).current?.fingerprint !== current.fingerprint
+        )
+          throw new Error("Enrollment changed. Re-check this app.");
+        ours = answer.owned === true;
+      } else {
+        machine = machineForOrigin(answer?.bus_machine, origin);
+        if (!machine)
+          throw new Error("The workspace could not verify this computer.");
+      }
+    }
+    if (machine) {
+      current = saveMachine(home, machine, slot);
+      ours = true;
+    }
+    if (!current)
+      throw new Error("This computer needs an enrollment. Re-check this app.");
+    if (ours) owner = { origin, machine: current };
+    // A daemon failure must never reject a successful machine enrollment.
+    try {
+      monitor(origin, current);
+    } catch {
+      fail();
+    }
+    return current;
+  }
+  function ensure(origin: string, initial?: Machine, ownedId?: string) {
+    if (origin !== active)
+      return Promise.reject(new Error("Workspace changed."));
+    if (preparing) return preparing;
+    const task = prepare(origin, initial, ownedId).finally(() => {
+      if (preparing === task) preparing = undefined;
+    });
+    preparing = task;
+    return task;
+  }
+  return {
+    primaryOrigin: mainOrigin,
+    enrolledByDesktop: (origin) => owner?.origin === origin,
+    setEnrollmentHandler(handler) {
+      enroll = handler;
+    },
+    async ensureEnrollment(origin) {
+      const { name } = await ensure(origin);
+      return { name };
+    },
+    liveClients(origin, roster) {
+      return attached?.origin === origin && status.hubConnected
+        ? liveClients(attached.reply, roster)
+        : new Set();
     },
     subscribe(fn) {
       notify = fn;
     },
     getStatus: () => status,
+    recheck: async () => probeNow?.(),
     stop,
     start(origin, machine, ownedId) {
-      const id = ++generation;
-      clearTimeout(timer);
+      if (active && active !== origin) stop();
+      reset();
+      active = origin;
+      const id = generation;
       set({ ...status, state: "starting", pid: null, hubConnected: false });
-      let owned = false;
-      let expected: string;
-      let attempts = 0;
-      const matches = () =>
-        machineForOrigin(readMachine(home), origin)?.machine_id === expected;
-      processBus.onUnexpectedExit?.(() => {
-        if (id === generation)
-          set({ ...processBus.getStatus(), hubConnected: false });
+      void ensure(origin, machine, ownedId).catch(() => {
+        if (id === generation) fail();
       });
-      async function check() {
-        if (id !== generation) return;
-        const before = processBus.getStatus();
-        if (!matches()) throw new Error("Enrollment changed");
-        if (owned && before.state === "error") {
-          set(before);
-          return;
-        }
-        const reply = await inspect(home);
-        if (id !== generation) return;
-        const current = processBus.getStatus();
-        if (owned && current.state === "error") {
-          set(current);
-          return;
-        }
-        if (
-          reply &&
-          reply.machine_id === expected &&
-          (!owned || reply.pid === current.pid)
-        ) {
-          attempts = 0;
-          set({
-            ...current,
-            pid: reply.pid,
-            state: "running",
-            hubConnected: reply.hub === "connected",
-          });
-        } else if (!owned || (current.pid !== null && ++attempts >= 40)) {
-          throw new Error("Bus unavailable");
-        } else {
-          set({ ...current, state: "starting", hubConnected: false });
-        }
-        timer = setTimeout(
-          () => void check().catch(unavailable),
-          status.state === "running" ? 5000 : 500,
-        );
-        timer.unref();
-      }
-      function unavailable() {
-        if (id !== generation) return;
-        if (owned) stopping = processBus.stop() || undefined;
-        fail();
-      }
-      async function begin() {
-        await stopping;
-        if (id !== generation) return;
-        if (ownedId) owner = { origin, id: ownedId };
-        const saved = readMachine(home);
-        const existing = machineForOrigin(saved, origin);
-        if (saved !== undefined && !existing)
-          throw new Error("Different bus workspace");
-        const identity = existing ?? machineForOrigin(machine, origin);
-        if (!identity) throw new Error("Not enrolled");
-        expected = identity.machine_id;
-        const live = await inspect(home);
-        if (id !== generation) return;
-        if (live) {
-          if (!existing || live.machine_id !== expected)
-            throw new Error("Different daemon");
-        } else {
-          if (!existing) enroll(home, identity);
-          if (!matches()) throw new Error("Enrollment changed");
-          owned = true;
-          processBus.start(matches);
-        }
-        await check();
-      }
-      void begin().catch(unavailable);
     },
   };
 }

@@ -1,11 +1,15 @@
-import { APP_COMMAND_PALETTE_FLAG, hasSearchCriteria } from "@oa/shared";
+import { hasSearchCriteria } from "@oa/shared";
 import { Input } from "@oa/ui/shadcn";
 import { useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useFolder } from "../api/folders";
 import { useFlag } from "../api/useFlag";
 import { folderIdFromPath } from "../folders/FolderTree";
-import { shortcutsBlocked, useShortcutsEnabled } from "../layout/shortcuts";
+import {
+  shortcutsBlocked,
+  usePaletteEnabled,
+  useShortcutsEnabled,
+} from "../layout/shortcuts";
 import { PaletteHint } from "../palette/PaletteHint";
 import { useCurrentSpace } from "../spaces/useCurrentSpace";
 
@@ -52,7 +56,7 @@ export function SearchBox() {
   const urlQ = onSearch ? (locationParams.get("q") ?? "") : "";
   const foldersEnabled = useFlag("folders.enabled");
   // #4513: the Cmd+K hint; off, nothing below changes.
-  const paletteOn = useFlag(APP_COMMAND_PALETTE_FLAG);
+  const paletteOn = usePaletteEnabled();
   const pathFolderId = foldersEnabled
     ? decodeSegment(folderIdFromPath(pathname))
     : undefined;

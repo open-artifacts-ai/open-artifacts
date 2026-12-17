@@ -163,7 +163,7 @@ export interface Env {
    */
   SERVER_THUMBNAILS?: string;
   /**
-   * The Workers plan: "paid", else free (unset or anything else; planOf).
+   * Self-hosted Workers plan. Hosted always runs on Paid (workerPlanOf).
    * Sets the data-doc limit and the /mcp body cap. Setup sets it from the
    * detected plan.
    */
@@ -371,6 +371,8 @@ export interface Env {
   OAUTH_COPY_KEY?: string;
   SESSION_SECRET: string;
   CONTENT_SIGNING_KEY: string;
+  /** Public Universal Links application identifier (TEAMID.app.openartifacts.ios). Unset disables AASA. */
+  IOS_APP_ID?: string;
   /**
    * Apple Push (APNs, #4453 Slice 2). All four are secrets and all four must be
    * set for APNs delivery: APNS_KEY_P8 is the .p8 signing key (PKCS#8 PEM),
@@ -410,4 +412,14 @@ export interface Env {
   GITHUB_APP_PRIVATE_KEY_NEXT?: string;
   /** Optional edge rate limiter for shared GitHub reads (#2619 Step 2). */
   RL_GITHUB_READ?: RateLimit;
+}
+
+// Present only on the private env of a workspace-prefixed Durable Object.
+export const WORKSPACE_NAME_KEY = "workspace:name";
+export const LOGICAL_NAME = Symbol("logical DO name");
+export function objectName(
+  ctx: DurableObjectState,
+  env: Env & { [LOGICAL_NAME]?: string },
+) {
+  return env[LOGICAL_NAME] ?? ctx.id.name;
 }

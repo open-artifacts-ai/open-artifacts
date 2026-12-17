@@ -7,6 +7,10 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("oa:shortcuts", "on"));
+});
+
 const LANDING = "Cd5fGhJkLm6nPqRs";
 const ON = "flags=app.command_palette";
 // Every + New gate open, so Quick actions match the DoR (docs on needs ?mock=newdoc).

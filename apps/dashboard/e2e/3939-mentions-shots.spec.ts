@@ -125,11 +125,9 @@ for (const theme of ["light", "dark"] as const)
         actions.locator("[data-notify-trigger]").boundingBox(),
         actions.getByRole("button", { name: "Comment" }).boundingBox(),
       ]);
-      expect(pb).not.toBeNull();
-      expect(nb).not.toBeNull();
-      expect(cb).not.toBeNull();
-      expect(Math.abs(pb!.y - cb!.y)).toBeLessThan(12);
-      expect(Math.abs(nb!.y - cb!.y)).toBeLessThan(12);
+      if (!pb || !nb || !cb) throw Error("Missing composer action");
+      expect(Math.abs(pb.y - cb.y)).toBeLessThan(12);
+      expect(Math.abs(nb.y - cb.y)).toBeLessThan(12);
 
       // 1. The picker: People (initials) then Agents (animal tiles, one
       // unlinked dashed robot).
@@ -180,7 +178,7 @@ for (const theme of ["light", "dark"] as const)
       const dd = page.locator("[data-notify-menu]");
       await expect(dd).toBeVisible();
       await expect(dd.getByText("Notify when you post")).toBeVisible();
-      const claude = dd.locator('[data-notify-item="agent:claude-code"]');
+      const claude = dd.getByRole("menuitemcheckbox", { name: /Claude Code/ });
       await expect(claude).toBeVisible();
       await expect(claude).toHaveAttribute("aria-checked", "true");
       await claude.click();

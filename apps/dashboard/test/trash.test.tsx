@@ -97,7 +97,7 @@ it("rows: chip, deleted date and the countdown, warning at 7 days or less", asyn
   mountHosted("/trash", true, undefined, trashApi(ROWS));
   expect(await screen.findByRole("heading", { name: "Trash" })).toBeVisible();
   screen.getByText(
-    "Your deleted artifacts, and those in spaces you manage. Each is deleted for good 30 days after it was deleted.",
+    "Your deleted artifacts, and those in shared folders you manage. Each is deleted for good 30 days after it was deleted.",
   );
   const expected: [string, string, string, string, boolean][] = [
     [
@@ -237,15 +237,30 @@ const asMemberManager = (m: Me): Me => ({
   user: { ...m.user, role: "member" },
 });
 
+it("hides the trash filter and Personal chips without managed folders", async () => {
+  mountHosted(
+    "/trash",
+    true,
+    (me) => ({
+      ...me,
+      spaces: me.spaces?.map((space) => ({ ...space, myRole: "editor" })),
+    }),
+    trashApi(ROWS),
+  );
+  const item = within(await row("Week ahead"));
+  expect(screen.queryByRole("combobox", { name: "Folder" })).toBeNull();
+  expect(item.queryByText("Personal")).toBeNull();
+});
+
 it("a member's space filter lists Personal and the spaces they manage, and sends spaceId", async () => {
   const gets = calls("GET");
   const router = mountHosted("/trash", true, asMemberManager, trashApi(ROWS));
   await screen.findByText("Q3 planning board");
-  fireEvent.click(screen.getByRole("combobox", { name: "Space" }));
+  fireEvent.click(screen.getByRole("combobox", { name: "Folder" }));
   // Engineering (manager) is listed; Exec (viewer) isn't.
   expect(
     (await screen.findAllByRole("option")).map((o) => o.textContent),
-  ).toEqual(["All spaces", "Personal", "Engineering"]);
+  ).toEqual(["All folders", "Personal", "Engineering"]);
   fireEvent.click(screen.getByRole("option", { name: "Engineering" }));
   await waitFor(() =>
     expect(router.state.location.search).toEqual({ spaceId: ENG }),
@@ -262,10 +277,10 @@ it("a member's space filter lists Personal and the spaces they manage, and sends
 it("an org admin's filter is by space role too: Exec, where they only view, isn't listed", async () => {
   mountHosted("/trash", true, undefined, trashApi(ROWS));
   await screen.findByText("Q3 planning board");
-  fireEvent.click(screen.getByRole("combobox", { name: "Space" }));
+  fireEvent.click(screen.getByRole("combobox", { name: "Folder" }));
   expect(
     (await screen.findAllByRole("option")).map((o) => o.textContent),
-  ).toEqual(["All spaces", "Personal", "Engineering"]);
+  ).toEqual(["All folders", "Personal", "Engineering"]);
 });
 
 it("Load more: the next page is asked for with the cursor", async () => {
@@ -330,7 +345,7 @@ it("self-hosted: no space filter and no chips; Restore says Restored.", async ()
   screen.getByText(
     "Your deleted artifacts. Each is deleted for good 30 days after it was deleted.",
   );
-  expect(screen.queryByRole("combobox", { name: "Space" })).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Folder" })).toBeNull();
   expect(r.queryByText("Engineering")).toBeNull();
   expect(r.queryByText("Personal")).toBeNull();
   r.getByText("Deleted Oct 24");

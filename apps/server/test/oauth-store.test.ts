@@ -26,7 +26,7 @@ import {
 } from "../src/mcp/oauth-store.js";
 import { runMaintenance } from "../src/page-reads/index.js";
 import { insertFolder } from "./folder-fixtures.js";
-import { login } from "./helpers.js";
+import { deferred, login } from "./helpers.js";
 import {
   APP,
   authorizeUrl,
@@ -507,6 +507,250 @@ describe("contract: the provider's flows in kv, dual and d1", () => {
         mode !== "d1",
       ]);
     }
+  });
+});
+
+describe("shared MCP sign-in (#3904)", () => {
+  // The provider charges tok:<client> after reading and verifying the grant.
+  // Hold there to force different requests to work from the same snapshot.
+  function barrier(clientId: string, count: number) {
+    let arrived = 0;
+    const ready = deferred<void>();
+    const gate = deferred<void>();
+    return {
+      allHere: ready.promise,
+      release: gate.resolve,
+      RL_ANON: {
+        async limit({ key }: { key: string }) {
+          if (key === `tok:${clientId}`) {
+            if (++arrived === count) ready.resolve();
+            await gate.promise;
+          }
+          return { success: true };
+        },
+      },
+    };
+  }
+
+  it.each(MODES)(
+    "%s: 15 sessions at expiry can persist replies in any order",
+    async (mode) => {
+      const e = inMode(mode);
+      const a = await connectAgent(e);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(Date.now() + 86_401_000);
+      expect((await mcp(e, a.access_token)).status).toBe(401);
+      const { allHere, release, RL_ANON } = barrier(a.clientId, 15);
+      const requests = Array.from({ length: 15 }, () =>
+        refresh(isolate(mode, { RL_ANON }), a.clientId, a.refresh_token),
+      );
+      await allHere;
+      release();
+      const tokens = await Promise.all(
+        requests.map(async (request) => {
+          const r = await request;
+          expect(r.status).toBe(200);
+          return (await r.json()) as Tokens;
+        }),
+      );
+      expect(new Set(tokens.map((t) => t.access_token)).size).toBe(15);
+      expect(new Set(tokens.map((t) => t.refresh_token)).size).toBe(1);
+      const first = tokens[0] as Tokens;
+      expect(first.refresh_token).not.toBe(a.refresh_token);
+      // Any writer can finish last. Every access token must work too.
+      const calls = await Promise.all(
+        tokens.map((t) => mcp(e, t.access_token)),
+      );
+      expect(calls.map((r) => r.status)).toEqual(Array(15).fill(200));
+      // A previous-token retry after the commit must converge too.
+      const retry = await refresh(e, a.clientId, a.refresh_token);
+      expect(await retry.json()).toMatchObject({
+        refresh_token: first.refresh_token,
+      });
+      const next = await refresh(e, a.clientId, first.refresh_token);
+      expect(next.status).toBe(200);
+      expect(((await next.json()) as Tokens).refresh_token).not.toBe(
+        first.refresh_token,
+      );
+      // No extension of the provider's current/previous window.
+      const old = await refresh(e, a.clientId, a.refresh_token);
+      expect(old.status).toBe(400);
+      expect(await old.json()).toMatchObject({ error: "invalid_grant" });
+    },
+  );
+
+  it("only the current token can advance after a change of issuer key", async () => {
+    const e = inMode("d1");
+    const a = await connectAgent(e);
+    const res = await refresh(e, a.clientId, a.refresh_token);
+    expect(res.status).toBe(200);
+    const current = (await res.json()) as Tokens;
+    const record = await rowOf(
+      `rotation:${await grantKeyFor(a.member.userId)}`,
+    );
+    expect(record?.expires_at).toBeGreaterThan(nowS());
+    for (const token of [
+      a.refresh_token,
+      current.refresh_token,
+      current.access_token,
+    ])
+      expect(record?.value).not.toContain(token.split(":")[2]);
+    // As with a pre-upgrade random rotation, the old parent is genuine but
+    // cannot recreate this successor. Never let it replace the current one.
+    const changed = isolate("d1", { SESSION_SECRET: "changed".repeat(8) });
+    const previous = await refresh(changed, a.clientId, a.refresh_token);
+    expect(previous.status).toBe(503);
+    expect(await previous.json()).toMatchObject({
+      error: "temporarily_unavailable",
+    });
+    expect(
+      (await refresh(changed, a.clientId, current.refresh_token)).status,
+    ).toBe(200);
+  });
+
+  it.each(MODES)(
+    "%s: a late refresh cannot roll back a newer generation",
+    async (mode) => {
+      const e = inMode(mode);
+      const a = await connectAgent(e);
+      const { allHere, release, RL_ANON } = barrier(a.clientId, 1);
+      const late = refresh(
+        isolate(mode, { RL_ANON }),
+        a.clientId,
+        a.refresh_token,
+      );
+      await allHere;
+      const r1 = await refresh(e, a.clientId, a.refresh_token);
+      const t1 = (await r1.json()) as Tokens;
+      const r2 = await refresh(e, a.clientId, t1.refresh_token);
+      const t2 = (await r2.json()) as Tokens;
+      release();
+      const lost = await late;
+      expect(lost.status).toBe(503);
+      expect(await lost.json()).toMatchObject({
+        error: "temporarily_unavailable",
+      });
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      expect((await refresh(e, a.clientId, a.refresh_token)).status).toBe(400);
+      expect((await refresh(e, a.clientId, t2.refresh_token)).status).toBe(200);
+    },
+  );
+
+  function beforePut(cb: (key: string) => void | Promise<void>) {
+    return isolate("kv", {
+      OAUTH_KV: new Proxy(env.OAUTH_KV, {
+        get(t, p) {
+          if (p === "put")
+            return async (
+              key: string,
+              value: string,
+              opt: KVNamespacePutOptions,
+            ) => {
+              await cb(key);
+              return t.put(key, value, opt);
+            };
+          const v = Reflect.get(t, p);
+          return typeof v === "function" ? v.bind(t) : v;
+        },
+      }),
+    });
+  }
+
+  it("only one KV grant write at expiry, even if it stalls through another rotation", async () => {
+    const e = inMode("kv");
+    const a = await connectAgent(e);
+    const stalled = deferred<void>();
+    const gate = deferred<void>();
+    let writes = 0;
+    const slow = beforePut(async (key) => {
+      if (key.startsWith("grant:") && ++writes === 1) {
+        stalled.resolve();
+        await gate.promise;
+      }
+    });
+    const delayed = refresh(slow, a.clientId, a.refresh_token);
+    await stalled.promise;
+    const sibling = await refresh(slow, a.clientId, a.refresh_token);
+    const t1 = (await sibling.json()) as Tokens;
+    const next = await refresh(slow, a.clientId, t1.refresh_token);
+    const t2 = (await next.json()) as Tokens;
+    gate.resolve();
+    const late = await delayed;
+    expect(sibling.status).toBe(200);
+    expect(next.status).toBe(200);
+    expect(writes).toBe(2);
+    expect(late.status).toBe(503);
+    expect((await refresh(e, a.clientId, a.refresh_token)).status).toBe(400);
+    expect((await refresh(e, a.clientId, t2.refresh_token)).status).toBe(200);
+  });
+
+  it.each(["grant:", "token:"])(
+    "revocation during the %s write wins over the in-flight refresh",
+    async (prefix) => {
+      const e = inMode("kv");
+      const a = await connectAgent(e);
+      const slow = beforePut(async (key) => {
+        if (key.startsWith(prefix))
+          await revokeAllGrants(e as never, a.member.userId);
+      });
+      const late = await refresh(slow, a.clientId, a.refresh_token);
+      expect(late.status).toBe(400);
+      expect(await late.json()).toMatchObject({ error: "invalid_grant" });
+      expect(await grants(e, a.member.cookie)).toEqual([]);
+      expect(
+        (await env.OAUTH_KV.list({ prefix: `token:${a.member.userId}:` })).keys,
+      ).toEqual([]);
+      expect((await refresh(e, a.clientId, a.refresh_token)).status).toBe(400);
+    },
+  );
+
+  it("a lost KV grant write can be retried and revoked at a stale edge", async () => {
+    const e = inMode("kv");
+    const a = await connectAgent(e);
+    const failing = beforePut((key) => {
+      if (key.startsWith("grant:")) throw new Error("KV PUT failed: 503");
+    });
+    expect((await refresh(failing, a.clientId, a.refresh_token)).status).toBe(
+      503,
+    );
+    const edge = isolate("kv", { OAUTH_KV: staleKv(env.OAUTH_KV) });
+    const first = await refresh(edge, a.clientId, a.refresh_token);
+    expect(first.status).toBe(200);
+    const t1 = (await first.json()) as Tokens;
+    const next = await refresh(edge, a.clientId, t1.refresh_token);
+    expect(next.status).toBe(200);
+    const t2 = (await next.json()) as Tokens;
+    expect((await refresh(edge, a.clientId, a.refresh_token)).status).toBe(400);
+    const revoked = await form(edge, {
+      token: t2.refresh_token,
+      token_type_hint: "refresh_token",
+      client_id: a.clientId,
+    });
+    expect(revoked.status).toBe(200);
+    expect((await refresh(edge, a.clientId, t2.refresh_token)).status).toBe(
+      400,
+    );
+    expect((await mcp(e, t1.access_token)).status).toBe(401);
+  });
+
+  it("a transient access-token write failure cannot burn a sibling's success", async () => {
+    const e = inMode("kv");
+    const a = await connectAgent(e);
+    const r = await refresh(e, a.clientId, a.refresh_token);
+    const winner = (await r.json()) as Tokens;
+    const failing = beforePut((key) => {
+      if (key.startsWith("token:")) throw new Error("KV PUT failed: 503");
+    });
+    const failed = await refresh(failing, a.clientId, a.refresh_token);
+    expect(failed.status).toBe(503);
+    expect(await failed.json()).toMatchObject({
+      error: "temporarily_unavailable",
+    });
+    expect((await mcp(e, winner.access_token)).status).toBe(200);
+    expect((await refresh(e, a.clientId, winner.refresh_token)).status).toBe(
+      200,
+    );
   });
 });
 

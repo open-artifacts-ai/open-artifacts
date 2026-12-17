@@ -26,6 +26,12 @@ enum LaunchOptions {
     #endif
   }
   static var demoScreen: String { UserDefaults.standard.string(forKey: "OADemoScreen") ?? "inbox" }
+
+  #if DEBUG
+  static let allowDevHTTP = true
+  #else
+  static let allowDevHTTP = false
+  #endif
 }
 
 /// What the app root presents over any screen: the workspace switcher and
@@ -46,7 +52,9 @@ struct OpenArtifactsApp: App {
   @State private var studio: StudioEnvironment?
   @State private var checkedSession = false
   @State private var router: AppRouter
-  @State private var notificationPage: ReaderTarget?
+  @State private var initialRoute: StudioRoute?
+  @State private var pendingLink: URL?
+  @State private var linkMessage: String?
   private let credentialStore: any CredentialStore
 
   init() {
@@ -82,14 +90,14 @@ struct OpenArtifactsApp: App {
         } else if let signIn = demoSignIn {
           signIn
         } else if let studio {
-          TabShell(initialScreen: initialScreen, notificationPage: notificationPage)
+          TabShell(initialScreen: initialScreen, initialRoute: initialRoute)
             .environment(studio)
             .id(ObjectIdentifier(studio))
         } else if !checkedSession {
           ProgressView()
         } else {
           SignInView(workspaceStore: workspaceStore) {
-            Task { await restoreSession() }
+            Task { await workspaceChanged() }
           }
         }
       }
@@ -114,6 +122,25 @@ struct OpenArtifactsApp: App {
         }
       }
       .tint(OA.accent)
+      .safeAreaInset(edge: .top, spacing: 0) {
+        if let linkMessage {
+          ActionErrorBanner(message: linkMessage) { self.linkMessage = nil }
+            .padding(.horizontal, 16)
+        }
+      }
+      .onOpenURL { url in
+        // The system browser session owns the PKCE callback.
+        if url.scheme?.lowercased() == "open-artifacts", url.host?.lowercased() == "auth" { return }
+        pendingLink = url
+      }
+      .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+        if let url = activity.webpageURL, url.scheme?.lowercased() == "https" { pendingLink = url }
+      }
+      // Cold launches must restore the saved workspaces before matching a link.
+      .task(id: checkedSession ? pendingLink : nil) {
+        guard checkedSession, let url = pendingLink else { return }
+        await openLink(url)
+      }
       .task(id: checkedSession ? PushRouter.shared.destination?.id : nil) {
         guard checkedSession, let tap = PushRouter.shared.destination,
               let ws = await workspaceStore.all.first(where: { $0 == tap.workspace }) else { return }
@@ -178,30 +205,61 @@ struct OpenArtifactsApp: App {
   /// workspace, or go back to sign-in when none is left.
   @MainActor
   private func workspaceChanged() async {
+    pendingLink = nil
+    linkMessage = nil
     #if DEBUG
     if LaunchOptions.demoMode { demoDestination = "inbox"; return }
     #endif
     await restoreSession(reload: false)
   }
 
+  @MainActor
+  private func openLink(_ url: URL) async {
+    linkMessage = nil
+    defer { if pendingLink == url { pendingLink = nil } }
+    do {
+      let link = try await workspaceStore.openLink(url, allowDevHTTP: LaunchOptions.allowDevHTTP)
+      guard !Task.isCancelled, pendingLink == url else { return }
+      await restoreSession(reload: false, link: link)
+    } catch {
+      guard !Task.isCancelled, pendingLink == url, !(error is CancellationError) else { return }
+      // Never echo a supplied URL or offer to open an unrecognized host.
+      switch error {
+      case WorkspaceLinkError.unknownWorkspace, WorkspaceLinkError.signedOut, APIError.unauthorized:
+        linkMessage = "Sign in to this workspace, then open the link again."
+      case WorkspaceLinkError.invalid:
+        linkMessage = "This link can’t be opened in Open Artifacts."
+      default:
+        linkMessage = "Couldn’t open this link. Check your connection and workspace access."
+      }
+    }
+  }
+
   /// Open the active workspace if it has a stored credential.
   @MainActor
-  private func restoreSession(reload: Bool = true, tap: PushRouter.Destination? = nil) async {
+  private func restoreSession(
+    reload: Bool = true, tap: PushRouter.Destination? = nil, link: WorkspaceNavigation? = nil
+  ) async {
     if reload { await workspaceStore.load() }
-    defer { checkedSession = true }
     guard let ws = await workspaceStore.active,
           let credential = try? await credentialStore.load(for: ws.address.origin),
           credential.webSession?.isValid(for: ws.address) == true else {
       studio = nil
+      checkedSession = true
       return
     }
-    let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
-    notificationPage = nil
+    let client = APIClient(workspace: ws.address, credentialStore: credentialStore, boundSession: credential.webSession)
+    var route: StudioRoute?
     if let tap {
       guard ws == tap.workspace, await client.registeredApnsDeviceId() == tap.deviceId,
             !Task.isCancelled else { return }
-      notificationPage = tap.target
+      route = .reader(tap.target)
     }
+    if let link {
+      guard ws == link.workspace, !Task.isCancelled else { return }
+      route = StudioRoute(link.destination)
+    }
+    guard await workspaceStore.active == ws, !Task.isCancelled else { return }
     let origin = ws.address.origin
     let env = StudioEnvironment(
       source: client,
@@ -211,12 +269,16 @@ struct OpenArtifactsApp: App {
       thumbnailLoader: ThumbnailLoader(client: client)
     )
     env.showWorkspacesAction = { [router] in router.switcherShown = true }
-    if notificationPage != nil {
+    if tap != nil || link != nil {
       router.switcherShown = false
       router.addingWorkspace = false
-      env.tab = .library
+      env.tab = route == nil ? .inbox : .library
     }
+    initialRoute = route
     studio = env
+    // URL delivery must not wait on APNs registration or replay while it runs.
+    if link != nil { pendingLink = nil }
+    checkedSession = true
     await PushRegistrar.shared.refreshEnrollment(client)
   }
 
@@ -255,6 +317,7 @@ struct OpenArtifactsApp: App {
 /// each tab root draws the DoR bar (`StudioTabBar`) as its last row, so a
 /// pushed Reader has none.
 struct TabShell: View {
+  @Environment(\.scenePhase) private var phase
   @Environment(StudioEnvironment.self) private var env
   @State private var inbox: InboxModel?
   @State private var library: LibraryModel?
@@ -262,7 +325,7 @@ struct TabShell: View {
   private let initialScreen: String
   private let libraryPath: [StudioRoute]
 
-  init(initialScreen: String, notificationPage: ReaderTarget?) {
+  init(initialScreen: String, initialRoute: StudioRoute?) {
     self.initialScreen = initialScreen
     switch initialScreen {
     case let screen where screen.hasPrefix("folder") && LaunchOptions.demoMode:
@@ -281,6 +344,10 @@ struct TabShell: View {
       default:
         libraryPath = [.folder(parent)]
       }
+    case let screen where screen.hasPrefix("m1-") && LaunchOptions.demoMode:
+      libraryPath = [.reader(ReaderTarget(
+        artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, backTitle: "Library", openSheet: false
+      ))]
     case "reader", "sheet", "voice", "voice-review", "voice-denied":
       // The voice states anchor the comment to the DoR's highlighted text.
       let anchored = initialScreen == "voice" || initialScreen == "voice-review"
@@ -290,7 +357,7 @@ struct TabShell: View {
         voiceAnchor: anchored ? "real-time Docs and collaborative commenting" : nil
       ))]
     default:
-      libraryPath = notificationPage.map { [.reader($0)] } ?? []
+      libraryPath = initialRoute.map { [$0] } ?? []
     }
   }
 
@@ -298,18 +365,18 @@ struct TabShell: View {
     @Bindable var env = env
     TabView(selection: $env.tab) {
       Group {
-        if let inbox { InboxView(model: inbox) } else { Color.clear }
+        if let inbox { InboxView(model: inbox) } else { ProgressView() }
       }
       .toolbar(.hidden, for: .tabBar)
       .tag(OATab.inbox)
 
       Group {
-        if let library { LibraryView(model: library, initialPath: libraryPath) } else { Color.clear }
+        if let library { LibraryView(model: library, initialPath: libraryPath) } else { ProgressView() }
       }
       .toolbar(.hidden, for: .tabBar)
       .tag(OATab.library)
 
-      PlaceholderTab(title: "Agents", message: "Your agents and their status land in a later slice.")
+      AgentsView()
         .toolbar(.hidden, for: .tabBar)
         .tag(OATab.agents)
 
@@ -320,16 +387,35 @@ struct TabShell: View {
       .tag(OATab.settings)
     }
     .tint(OA.accent)
-    .onAppear {
-      if inbox == nil { inbox = InboxModel(source: env.source) }
-      if library == nil { library = LibraryModel(source: env.source) }
-      if settings == nil { settings = SettingsModel(source: env.settingsSource) }
+    .overlay(alignment: .bottom) {
+      if let text = env.confirmation { ActionToast(text: text).allowsHitTesting(false) }
     }
-    .onChange(of: inbox?.badgeCount ?? 0, initial: true) { _, count in
+    .onChange(of: env.triage?.inbox?.badge ?? inbox?.badgeCount ?? 0, initial: true) { _, count in
       env.inboxBadge = count
     }
+    .task(id: env.workspace?.features.readerActions) {
+      guard let workspace = env.workspace, workspace.features.readerActions else { return }
+      for await _ in ConnectionUpdates.available() {
+        guard !Task.isCancelled else { return }
+        await workspace.reconnect()
+      }
+    }
+    .onChange(of: phase) { _, value in
+      if value == .active { Task { await env.workspace?.reconnect() } }
+    }
     .task {
-      guard let inbox else { return }
+      guard inbox == nil else { return }
+      if let client = env.source as? APIClient, let session = try? await ReaderWorkspace.connect(client) {
+        env.workspace = session
+        env.triage = NativeTriage(client: client, origin: env.workspaceOrigin, me: session.me)
+        if session.offline && session.features.libraryActions && libraryPath.isEmpty { env.tab = .library }
+      }
+      guard !Task.isCancelled else { return }
+      let inbox = InboxModel(source: env.source)
+      self.inbox = inbox
+      library = LibraryModel(source: env.source)
+      settings = SettingsModel(source: env.settingsSource)
+      guard env.triage?.inbox == nil else { return }
       // The Inbox badge shows on every tab, so load it even when another tab opens first.
       if env.tab != .inbox, inbox.state == .idle { await inbox.load() }
       #if DEBUG
@@ -343,27 +429,6 @@ struct TabShell: View {
       }
       #endif
     }
-  }
-}
-
-struct PlaceholderTab: View {
-  let title: String
-  let message: String
-  @Environment(StudioEnvironment.self) private var env
-
-  var body: some View {
-    VStack(spacing: 0) {
-      StudioHeader(title: title, workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
-        EmptyView()
-      } bottom: {
-        EmptyView()
-      }
-      ScrollView {
-        StateMessage(systemImage: "hammer", title: "Coming soon", message: message, tint: OA.muted, tintSoft: OA.fill)
-      }
-      StudioTabBar()
-    }
-    .background(OA.bg.ignoresSafeArea())
   }
 }
 

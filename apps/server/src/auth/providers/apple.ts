@@ -1,15 +1,10 @@
 import { normalizeEmail } from "@oa/auth-core";
 import { AUTH } from "@oa/shared";
-import {
-  createRemoteJWKSet,
-  importPKCS8,
-  type JWTPayload,
-  jwtVerify,
-  SignJWT,
-} from "jose";
+import { importPKCS8, type JWTPayload, jwtVerify, SignJWT } from "jose";
 import type { Env } from "../../env.js";
 import { ApiError, appOrigin } from "../../http/errors.js";
 import { type AppleConfig, authConfig } from "../config.js";
+import { providerKeys } from "../jwks.js";
 import { cookieKeys } from "../keys.js";
 import { fail, safeEqual } from "../oidc.js";
 import type { OidcProvider, VerifiedIdentity } from "./types.js";
@@ -39,12 +34,6 @@ function appleConfig(env: Env): AppleConfig {
   const cfg = authConfig(env);
   if (!cfg.apple) throw new ApiError("not_found", "Not found");
   return cfg.apple;
-}
-
-let appleJwks: ReturnType<typeof createRemoteJWKSet> | undefined;
-function jwks() {
-  appleJwks ??= createRemoteJWKSet(new URL(APPLE_JWKS_URL));
-  return appleJwks;
 }
 
 /** Signs a short-lived ES256 client_secret JWT for Apple, or returns the static secret. */
@@ -134,14 +123,18 @@ export const appleProvider: OidcProvider = {
 
     let claims: JWTPayload & Record<string, unknown>;
     try {
-      ({ payload: claims } = await jwtVerify(idToken, jwks(), {
-        algorithms: ["RS256"],
-        issuer: APPLE_ISSUER,
-        audience: apple.clientId,
-        clockTolerance: CLOCK_TOLERANCE_S,
-        maxTokenAge: MAX_TOKEN_AGE,
-        requiredClaims: ["sub", "exp", "iat", "nonce"],
-      }));
+      ({ payload: claims } = await jwtVerify(
+        idToken,
+        providerKeys(env, APPLE_JWKS_URL),
+        {
+          algorithms: ["RS256"],
+          issuer: APPLE_ISSUER,
+          audience: apple.clientId,
+          clockTolerance: CLOCK_TOLERANCE_S,
+          maxTokenAge: MAX_TOKEN_AGE,
+          requiredClaims: ["sub", "exp", "iat", "nonce"],
+        },
+      ));
     } catch {
       return fail("jwt_verify");
     }

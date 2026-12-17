@@ -9,6 +9,7 @@ packages:
 allowBuilds:
   "@swc/core": false
   core-js-pure: false
+  electron-winstaller: false
   esbuild: false
   msw: false
   workerd: false

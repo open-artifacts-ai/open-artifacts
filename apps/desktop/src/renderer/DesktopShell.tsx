@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { TrayMenuState } from "../main/tray-menu.ts";
 import { ConnectorsPanel } from "./components/ConnectorsPanel.tsx";
+import { HelperPopover } from "./components/HelperPopover.tsx";
 import { OnboardingConnectView } from "./components/OnboardingConnectView.tsx";
 import { QuickOpenModal } from "./components/QuickOpenModal.tsx";
 import { QuitGuardDialog } from "./components/QuitGuardDialog.tsx";
@@ -55,9 +56,17 @@ export interface DesktopShellProps {
   /** Set when the operating system draws the window buttons itself (macOS Electron window). */
   nativeChrome?: NativeChrome;
   screen: DesktopChromeScreen;
-  settingsView?: React.ReactNode;
-  onSettings?: () => void;
+  dockedSettings?: boolean;
+  settingsView?: (
+    apps: React.ReactNode,
+    reviewHelper: () => void,
+  ) => React.ReactNode;
+  onAdvanced?: () => void;
+  onCheckHelper?: () => void;
   quickOpenRequest?: number;
+  search?: (query: string) => Promise<QuickOpenItem[]>;
+  overlayOpen?: boolean;
+  closingTab?: boolean;
   signInMode?: SignInMode;
   signInServerError?: string | null;
   signInWorkspaceInput?: string;
@@ -95,6 +104,7 @@ export interface DesktopShellProps {
   quickOpenDefault?: boolean;
   quickOpenItems?: readonly QuickOpenItem[];
   quitGuardDirtyTabs?: readonly DesktopTabSummary[];
+  checkingApps?: boolean;
   connectors?: readonly ConnectorItemState[];
   activeFolder?: SyncedFolderState;
   duplicateFolder?: boolean;
@@ -115,11 +125,8 @@ export interface DesktopShellProps {
   onClearSignInError?: () => void;
   onConnectConnector?: import("./components/ConnectorSetup.tsx").OnSetup;
   onRedetectConnectors?: () => void;
-  onUpdateAllConnectors?: () => void;
   onRestartApp?: (id: ConnectorId) => void;
-  onOpenDocs?: (id: ConnectorId | "gemini") => void;
   onPickFolder?: () => void;
-  onImportFiles?: () => void;
   onUseCustomServer?: () => void;
   onRevealFolder?: (folderId: string) => void;
   onNewDocInFolder?: (folderId: string) => unknown;
@@ -162,9 +169,14 @@ export function DesktopShell({
   theme,
   nativeChrome = null,
   screen,
+  dockedSettings,
   settingsView,
-  onSettings,
+  onAdvanced,
+  onCheckHelper,
   quickOpenRequest,
+  search,
+  overlayOpen,
+  closingTab,
   signInMode = "input",
   signInServerError = null,
   signInWorkspaceInput,
@@ -193,6 +205,7 @@ export function DesktopShell({
   quickOpenDefault = false,
   quickOpenItems = [],
   quitGuardDirtyTabs,
+  checkingApps,
   connectors = [],
   activeFolder,
   duplicateFolder,
@@ -213,11 +226,8 @@ export function DesktopShell({
   onClearSignInError,
   onConnectConnector,
   onRedetectConnectors,
-  onUpdateAllConnectors,
   onRestartApp,
-  onOpenDocs,
   onPickFolder,
-  onImportFiles,
   onUseCustomServer,
   onRevealFolder,
   onNewDocInFolder,
@@ -247,11 +257,29 @@ export function DesktopShell({
   const [updatePopoverOpen, setUpdatePopoverOpen] = useState(
     updatePopoverOpenDefault,
   );
+  const [helperOpen, setHelperOpen] = useState(false);
+  const helperRef = useRef<HTMLDivElement>(null);
+  const helperTrigger = useRef<HTMLButtonElement>(null);
+  const closeHelper = useCallback(() => setHelperOpen(false), []);
+  const reviewHelper = () => setHelperOpen(true);
+  useDismissablePopover(helperOpen, helperRef, closeHelper, helperTrigger);
+  const helper = helperOpen && (
+    <HelperPopover
+      panel={helperRef}
+      close={closeHelper}
+      state={busState}
+      offline={offline || workspaceUnreachable}
+      host={workspaceHost}
+      check={onCheckHelper}
+      advanced={() => {
+        closeHelper();
+        onAdvanced?.();
+      }}
+    />
+  );
   const [overflowOpen, setOverflowOpen] = useState(overflowOpenDefault);
   const [quickOpen, setQuickOpen] = useState(quickOpenDefault);
-  useEffect(() => {
-    if (quickOpenRequest) setQuickOpen(true);
-  }, [quickOpenRequest]);
+  const consumedQuickOpen = useRef(0);
   const [showQuitGuard, setShowQuitGuard] = useState(
     Boolean(quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0),
   );
@@ -259,15 +287,25 @@ export function DesktopShell({
   const updateTriggerRef = useRef<HTMLButtonElement | null>(null);
   const closeUpdatePopover = useCallback(() => setUpdatePopoverOpen(false), []);
 
+  useEffect(() => {
+    const request = quickOpenRequest ?? 0;
+    const fresh = request !== consumedQuickOpen.current;
+    consumedQuickOpen.current = request;
+    if (overlayOpen || showQuitGuard || quitGuardDirtyTabs?.length)
+      setQuickOpen(false);
+    else if (fresh && request) setQuickOpen((open) => !open);
+  }, [overlayOpen, showQuitGuard, quitGuardDirtyTabs, quickOpenRequest]);
   const webviewVisible =
-    screen === "workspace" &&
+    !overlayOpen &&
+    (screen === "workspace" || !!dockedSettings) &&
+    !helperOpen &&
     !quickOpen &&
     !updatePopoverOpen &&
     !overflowOpen &&
     !showQuitGuard;
 
   const [backdrop, setBackdrop] = useState<string>();
-  const showBackdrop = screen === "workspace" && overflowOpen && !showQuitGuard;
+  const showBackdrop = screen === "workspace" && !webviewVisible;
   useEffect(() => {
     let current = true;
     setBackdrop(undefined);
@@ -325,7 +363,7 @@ export function DesktopShell({
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        if (showQuitGuard) return;
+        if (showQuitGuard || overlayOpen) return;
         e.preventDefault();
         setQuickOpen((prev) => !prev);
       } else if (e.key === "Escape") {
@@ -335,9 +373,9 @@ export function DesktopShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [screen, showQuitGuard]);
+  }, [screen, showQuitGuard, overlayOpen]);
 
-  if (screen === "settings" || screen === "switch") return settingsView;
+  if (screen === "switch") return settingsView?.(null, reviewHelper);
   if (screen === "signin" && soloRecovery === "keychain_unavailable") {
     return (
       <main className="oa-solo-main" data-os={os} data-theme={theme}>
@@ -413,25 +451,29 @@ export function DesktopShell({
   if (screen === "onboarding") {
     return (
       <main className="oa-solo-main" data-os={os} data-theme={theme}>
+        {helper}
         <OnboardingConnectView
+          offline={offline || workspaceUnreachable}
+          onDisconnect={onDisconnectConnector}
+          onHelper={() => setHelperOpen((open) => !open)}
+          helperOpen={helperOpen}
+          helperTriggerRef={helperTrigger}
+          busState={busState}
           os={os}
           theme={theme}
           workspaceHost={workspaceHost}
           mcpUrl={mcpUrl}
           selectedFolderPath={selectedFolderPath}
           localSyncEnabled={localSyncEnabled}
+          checkingApps={checkingApps}
           connectors={connectors}
           onConnect={(id, action) => onConnectConnector?.(id, action)}
           onPickFolder={() => onPickFolder?.()}
-          onImportFiles={onImportFiles}
           onUseCustomServer={onUseCustomServer}
           onOpenWorkspace={() => onActivateTab?.(tabSnapshot.homeTab.id)}
           onCopyMcpUrl={() => void onCopyConnector?.("chatgpt").catch(() => {})}
           onRedetect={() => onRedetectConnectors?.()}
           onRestartApp={onRestartApp}
-          onCopyManualSnippet={(id) =>
-            void onCopyConnector?.(id).catch(() => {})
-          }
           onWindowMinimize={onWindowMinimize}
           onWindowMaximize={onWindowMaximize}
           onWindowClose={onWindowClose}
@@ -475,15 +517,24 @@ export function DesktopShell({
         );
   // Native panels suppress the active tab. Updates, workspace connectivity
   // and folder trouble still take priority over the bus in the titlebar.
-  const busOfflineInTitlebar =
-    (busState === "error" || busState === "offline") &&
-    updateState.status !== "ready" &&
-    updateState.status !== "downloading" &&
-    !homeUnreachable &&
-    !offline &&
-    !folderStatuses?.some(
-      (status) => status === "paused" || status === "error",
-    );
+  const apps = (
+    <ConnectorsPanel
+      theme={theme}
+      checkingApps={checkingApps}
+      connectors={connectors}
+      onConnect={(id, action) => onConnectConnector?.(id, action)}
+      onRedetect={() => onRedetectConnectors?.()}
+      onRestartApp={onRestartApp}
+      onDisconnect={onDisconnectConnector}
+      onCopy={onCopyConnector}
+      onDownload={onDownloadConnector}
+      os={os}
+      localSyncEnabled={localSyncEnabled}
+      selectedFolderPath={selectedFolderPath}
+      onPickFolder={onPickFolder}
+      mcpUrl={mcpUrl}
+    />
+  );
   const showLaunchOffline = activeTab === homeTab && homeUnreachable;
   const failedTab =
     activeTab && activeTab !== homeTab && activeTab.loadFailed
@@ -495,10 +546,13 @@ export function DesktopShell({
       <Titlebar
         os={os}
         snapshot={tabSnapshot}
-        onSettings={screen === "workspace" ? onSettings : undefined}
-        suppressActiveTab={screen !== "workspace"}
+        onHelper={() => setHelperOpen((open) => !open)}
+        helperOpen={helperOpen}
+        helperTriggerRef={helperTrigger}
+        suppressActiveTab={screen === "folder"}
+        settingsOpen={screen === "settings" || screen === "connectors"}
         offline={offline}
-        busOffline={busOfflineInTitlebar}
+        busState={busState}
         unreachable={homeUnreachable}
         liveAgentCount={liveAgentCount}
         folderStatuses={folderStatuses}
@@ -515,6 +569,7 @@ export function DesktopShell({
         onWindowClose={onWindowClose}
       />
 
+      {helper}
       {updatePopoverOpen && updateState.status !== "idle" && (
         <UpdatePopover
           popoverRef={updatePopoverRef}
@@ -533,48 +588,8 @@ export function DesktopShell({
           background: "var(--oa-bg)",
         }}
       >
-        {screen === "connectors" && (
-          <ConnectorsPanel
-            theme={theme}
-            connectors={connectors}
-            onConnect={(id, action) => onConnectConnector?.(id, action)}
-            onRedetect={() => onRedetectConnectors?.()}
-            onRetryAllFailed={
-              onConnectConnector
-                ? () => {
-                    for (const c of connectors) {
-                      if (c.status === "failed" && c.id !== "gemini") {
-                        onConnectConnector(c.id);
-                      }
-                    }
-                  }
-                : undefined
-            }
-            onUpdateAll={
-              onUpdateAllConnectors ??
-              (onConnectConnector
-                ? () => {
-                    for (const c of connectors) {
-                      if (
-                        c.status === "update_available" &&
-                        c.id !== "gemini"
-                      ) {
-                        onConnectConnector(c.id);
-                      }
-                    }
-                  }
-                : undefined)
-            }
-            onRestartApp={onRestartApp}
-            busOfflineInTitlebar={busOfflineInTitlebar}
-            onDisconnect={onDisconnectConnector}
-            onCopy={onCopyConnector}
-            onDownload={onDownloadConnector}
-            busState={busState}
-            mcpUrl={mcpUrl}
-            onOpenDocs={onOpenDocs}
-          />
-        )}
+        {(screen === "settings" || screen === "connectors") &&
+          (settingsView?.(apps, reviewHelper) ?? apps)}
 
         {screen === "folder" &&
           (activeFolder ? (
@@ -680,7 +695,8 @@ export function DesktopShell({
 
       <QuickOpenModal
         os={os}
-        open={quickOpen}
+        open={quickOpen && !overlayOpen && !showQuitGuard}
+        search={search}
         items={quickOpenItems}
         onSelect={(id) => {
           setQuickOpen(false);
@@ -695,6 +711,7 @@ export function DesktopShell({
 
       {showQuitGuard && quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0 && (
         <QuitGuardDialog
+          closingTab={closingTab}
           dirtyTabs={quitGuardDirtyTabs}
           onCancel={() => {
             setShowQuitGuard(false);

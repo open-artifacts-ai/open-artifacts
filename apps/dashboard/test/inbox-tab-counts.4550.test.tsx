@@ -109,7 +109,8 @@ describe("Inbox tab counts (#4550)", () => {
       inbox: { needsYou: 5, unreadUpdates: 3, openDecisions: 0 },
       // The Needs you list total differs from /me on purpose: the old code
       // put this placeholder total on the Updates badge.
-      totals: { needs_you: 7, updates: 3 },
+      // The Updates total now includes six read-but-open updates.
+      totals: { needs_you: 7, updates: 9 },
       holdUpdates: hold.p,
     });
     mount("/inbox");

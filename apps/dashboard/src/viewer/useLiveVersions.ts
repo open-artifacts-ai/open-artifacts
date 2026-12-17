@@ -61,24 +61,29 @@ export const expireSwapped = (s: Swapped | null, version: number) =>
 
 /** Design's announcements (one polite status region in the top document). */
 export const say = {
-  held: (v: number, full: boolean) =>
-    `Version ${v} is available. View is ${full ? "at the bottom right" : "in the title bar"}.`,
+  held: (v: number, full: boolean, action = "View") =>
+    `Version ${v} is available. ${action} is ${full ? "at the bottom right" : "in the title bar"}.`,
   swapped: (v: number) => `Updated to version ${v}.`,
   restored: (from: number, v: number) => `Restored v${from} as v${v}.`,
-  heldRestore: (from: number, v: number, full: boolean) =>
-    `Restored v${from} as v${v}. View is ${full ? "at the bottom right" : "in the title bar"}.`,
+  heldRestore: (from: number, v: number, full: boolean, action = "View") =>
+    `Restored v${from} as v${v}. ${action} is ${full ? "at the bottom right" : "in the title bar"}.`,
   /** Deleted, to its owner. */
   deleted: "You deleted this artifact.",
   unavailable: "This artifact is no longer available to you.",
 };
 
-const updateCopy = (u: LiveUpdate, held: boolean, full: boolean) =>
+const updateCopy = (
+  u: LiveUpdate,
+  held: boolean,
+  full: boolean,
+  action?: string,
+) =>
   u.restoredFrom !== undefined
     ? held
-      ? say.heldRestore(u.restoredFrom, u.version, full)
+      ? say.heldRestore(u.restoredFrom, u.version, full, action)
       : say.restored(u.restoredFrom, u.version)
     : held
-      ? say.held(u.version, full)
+      ? say.held(u.version, full, action)
       : say.swapped(u.version);
 
 /**
@@ -172,8 +177,6 @@ export function useLiveVersions(o: {
    * newer saved version (its own autosave, #2750) is never held or swapped.
    */
   doc?: boolean;
-  /** Keep a versioned frame in place until the reader chooses New version. */
-  manual?: boolean;
   /**
    * True (or a ref whose `.current` is true) while an inline or source edit
    * save/flush is in flight (#4202): incoming version events are held until
@@ -184,6 +187,8 @@ export function useLiveVersions(o: {
   frame: () => FrameState;
   /** A menu or dialog is open (not the side panel). */
   chromeOpen: () => boolean;
+  /** Accessible name of the held-update action button (defaults to "View"). */
+  actionLabel?: string;
 }) {
   const { id, embed } = o;
   const qc = useQueryClient();
@@ -287,6 +292,29 @@ export function useLiveVersions(o: {
     [],
   );
 
+  const clearPreload = useCallback((maxVersion?: number) => {
+    const cur = now.current.preload;
+    if (maxVersion === undefined || (cur && cur.version <= maxVersion)) {
+      now.current.preload = null;
+    }
+    if (maxVersion === undefined) {
+      setPreload(null);
+    } else {
+      setPreload((p) => (p && p.version <= maxVersion ? null : p));
+    }
+  }, []);
+  const clearHeld = useCallback((maxVersion?: number) => {
+    const cur = now.current.held;
+    if (maxVersion === undefined || (cur && cur.version <= maxVersion)) {
+      now.current.held = null;
+    }
+    if (maxVersion === undefined) {
+      setHeld(null);
+    } else {
+      setHeld((h) => (h && h.version <= maxVersion ? null : h));
+    }
+  }, []);
+
   const decide = useCallback(
     (u: LiveUpdate) => {
       if (unmounted.current || isStaleVersion(u.version)) return;
@@ -300,14 +328,17 @@ export function useLiveVersions(o: {
       const frame = n.o.frame();
       if (n.o.doc) {
         // Already current: no chip, and no layer to preload (#2751).
+        now.current.shown = u.version;
         setShown(u.version);
         return;
       }
       // The native canvas updates in place, preserving its editor state.
       if (frame.nativeDesign) {
+        const prev = n.shown;
+        now.current.shown = u.version;
         setShown(u.version);
-        setHeld(null);
-        setSwapped({ ...u, prev: n.shown });
+        clearHeld();
+        setSwapped({ ...u, prev });
         announce(updateCopy(u, false, n.o.chromeless));
         return;
       }
@@ -316,24 +347,40 @@ export function useLiveVersions(o: {
         ...frame,
         chromeOpen: n.o.chromeOpen(),
       });
-      if (safe && !n.o.manual) {
-        setHeld(null);
-        setPreload({ ...u, prev: n.shown, mode: "swap" });
+      if (safe) {
+        clearHeld();
+        const nextPreload = { ...u, prev: n.shown, mode: "swap" as const };
+        now.current.preload = nextPreload;
+        setPreload(nextPreload);
         return;
       }
+      now.current.held = u;
       setHeld(u);
-      announce(
-        n.o.manual
-          ? "New version available in the title bar."
-          : updateCopy(u, true, n.o.chromeless),
-      );
+      announce(updateCopy(u, true, n.o.chromeless, n.o.actionLabel));
     },
-    [announce, isStaleVersion, isInlineSaveInFlight, holdDuringSave],
+    [announce, clearHeld, isStaleVersion, isInlineSaveInFlight, holdDuringSave],
   );
 
   // Coalescing: restart the debounce on each event; act once, on the highest.
   const pending = useRef<LiveUpdate | null>(null);
   const deferred = useRef<LiveUpdate | null>(null);
+  const consumeDeferredNewer = useCallback(
+    (base: LiveUpdate): LiveUpdate => {
+      const d = deferred.current;
+      deferred.current = null;
+      if (!d || isStaleVersion(d.version)) return base;
+      if (d.version > base.version) return d;
+      if (
+        d.version === base.version &&
+        d.restoredFrom !== undefined &&
+        base.restoredFrom === undefined
+      ) {
+        return d;
+      }
+      return base;
+    },
+    [isStaleVersion],
+  );
   const deferredPromoteTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const deferredPromoteUpdate = useRef<LiveUpdate | null>(null);
   const cancelDeferredPromotion = useCallback((maxVersion?: number) => {
@@ -559,8 +606,8 @@ export function useLiveVersions(o: {
         heldDuringSave.current = null;
       }
       setLatest((l) => Math.max(l, version));
-      setHeld((h) => (h && h.version <= version ? null : h));
-      setPreload((p) => (p && p.version <= version ? null : p));
+      clearHeld(version);
+      clearPreload(version);
       setSwapped((s) => (s && s.version <= version ? null : s));
       qc.setQueryData<ArtifactSummary>(qk.artifact(id), (a) =>
         a && version > a.currentVersion ? { ...a, currentVersion: version } : a,
@@ -574,6 +621,8 @@ export function useLiveVersions(o: {
       qc,
       id,
       cancelDeferredPromotion,
+      clearHeld,
+      clearPreload,
       isStaleVersion,
       scheduleDeferredPromotion,
       isInlineSaveInFlight,
@@ -596,16 +645,16 @@ export function useLiveVersions(o: {
       qc.setQueryDefaults(qk.artifact(id), { enabled: false });
       void qc.cancelQueries({ queryKey: qk.artifact(id) });
       setGone(g);
-      setHeld(null);
+      clearHeld();
       setSwapped(null);
-      setPreload(null);
+      clearPreload();
       announce(
         g === "deleted" && now.current.o.data?.access === "owner"
           ? say.deleted
           : say.unavailable,
       );
     },
-    [announce, cancelDeferredPromotion, qc, id],
+    [announce, cancelDeferredPromotion, clearHeld, clearPreload, qc, id],
   );
 
   // A gone frame, a data socket's 4403 or a focus refetch: ask the API.
@@ -728,7 +777,7 @@ export function useLiveVersions(o: {
         return;
       }
       if (isStaleVersion(version)) {
-        setPreload((cur) => (cur && cur.version <= version ? null : cur));
+        clearPreload(version);
         const d = deferred.current;
         if (d) {
           deferred.current = null;
@@ -738,8 +787,39 @@ export function useLiveVersions(o: {
         }
         return;
       }
+      if (p.mode === "swap") {
+        const n = now.current;
+        if (n.gone || !n.following || n.shown === undefined) {
+          clearPreload();
+          deferred.current = null;
+          return;
+        }
+        const base: LiveUpdate = {
+          version: p.version,
+          restoredFrom: p.restoredFrom,
+        };
+        if (isInlineSaveInFlight()) {
+          clearPreload();
+          holdDuringSave(consumeDeferredNewer(base), false, true);
+          return;
+        }
+        const safe = isSafeSwap({
+          following: n.following,
+          ...n.o.frame(),
+          chromeOpen: n.o.chromeOpen(),
+        });
+        if (!safe) {
+          clearPreload();
+          const u = consumeDeferredNewer(base);
+          now.current.held = u;
+          setHeld(u);
+          announce(updateCopy(u, true, n.o.chromeless, n.o.actionLabel));
+          return;
+        }
+      }
+      now.current.shown = version;
       setShown(version);
-      setPreload(null);
+      clearPreload();
       clearTimeout(fade.current);
       if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
         setLeaving(p.prev);
@@ -749,14 +829,24 @@ export function useLiveVersions(o: {
         setSwapped({ version, prev: p.prev, restoredFrom: p.restoredFrom });
         announce(updateCopy(p, false, now.current.o.chromeless));
       } else setSwapped(null);
-      setHeld((h) => (h && h.version > version ? h : null));
+      clearHeld(version);
       const d = deferred.current;
       deferred.current = null;
       // A newer version landed while this one loaded: decide again, on the
       // new frame (untouched, but it must say hello first).
       if (d && d.version > version) scheduleDeferredPromotion(d);
     },
-    [announce, decide, isStaleVersion, scheduleDeferredPromotion],
+    [
+      announce,
+      clearHeld,
+      clearPreload,
+      consumeDeferredNewer,
+      decide,
+      holdDuringSave,
+      isInlineSaveInFlight,
+      isStaleVersion,
+      scheduleDeferredPromotion,
+    ],
   );
 
   /** The shown frame was touched: a swap still loading becomes the chip. */
@@ -764,7 +854,7 @@ export function useLiveVersions(o: {
     const p = now.current.preload;
     if (!p) return;
     if (isStaleVersion(p.version)) {
-      setPreload((cur) => (cur && cur.version <= p.version ? null : cur));
+      clearPreload(p.version);
       const d = deferred.current;
       if (d) {
         deferred.current = null;
@@ -775,17 +865,37 @@ export function useLiveVersions(o: {
       return;
     }
     if (p.mode !== "swap") return;
-    setPreload(null);
-    const u = { version: p.version, restoredFrom: p.restoredFrom };
+    clearPreload();
+    const u = consumeDeferredNewer({
+      version: p.version,
+      restoredFrom: p.restoredFrom,
+    });
+    if (isInlineSaveInFlight()) {
+      holdDuringSave(u, false, true);
+      return;
+    }
+    now.current.held = u;
     setHeld(u);
-    announce(updateCopy(u, true, now.current.o.chromeless));
-  }, [announce, isStaleVersion, scheduleDeferredPromotion]);
+    announce(
+      updateCopy(u, true, now.current.o.chromeless, now.current.o.actionLabel),
+    );
+  }, [
+    announce,
+    clearPreload,
+    consumeDeferredNewer,
+    holdDuringSave,
+    isInlineSaveInFlight,
+    isStaleVersion,
+    scheduleDeferredPromotion,
+  ]);
 
   /** View on the chip: preload the held version, then swap to it. */
   const view = useCallback(() => {
     const n = now.current;
     if (!n.held || n.shown === undefined || n.preload) return;
-    setPreload({ ...n.held, prev: n.shown, mode: "view" });
+    const nextPreload = { ...n.held, prev: n.shown, mode: "view" as const };
+    now.current.preload = nextPreload;
+    setPreload(nextPreload);
   }, []);
 
   /** Jump straight to `targetVersion` (or latest known) after an inline-edit conflict reload (#4143). */
@@ -815,13 +925,14 @@ export function useLiveVersions(o: {
           heldDuringSave.current = null;
         }
         setLatest((l) => Math.max(l, next));
-        setHeld(null);
-        setPreload(null);
+        clearHeld();
+        clearPreload();
         setSwapped((s) => (s && s.version <= next ? null : s));
+        now.current.shown = next;
         setShown(next);
       }
     },
-    [cancelDeferredPromotion],
+    [cancelDeferredPromotion, clearHeld, clearPreload],
   );
 
   return {

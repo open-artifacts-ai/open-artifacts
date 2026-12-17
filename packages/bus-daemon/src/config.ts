@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -9,6 +9,9 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
@@ -178,6 +181,24 @@ export const tokenHash = (token: string): string =>
 /** The revoked marker's body for `token`. */
 export const revokedMarker = (token: string, at = new Date()): string =>
   `${JSON.stringify({ at: at.toISOString(), token_sha256: tokenHash(token) })}\n`;
+
+/** A reader treats an empty marker as revoking every token, even one
+ * Desktop just obtained. Publish the entire marker in one rename. */
+export function writeRevokedMarker(file: string, token: string): void {
+  const tmp = `${file}.${randomBytes(12).toString("hex")}.tmp`;
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, revokedMarker(token));
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, file);
+  } catch (error) {
+    unlinkSync(tmp);
+    throw error;
+  }
+}
 
 /**
  * Whether `h`'s revoked marker holds for `token`. A marker for another token

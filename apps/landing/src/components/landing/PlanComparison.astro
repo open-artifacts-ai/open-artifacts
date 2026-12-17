@@ -1,0 +1,62 @@
+---
+import { PLAN_GROUPS, PLAN_LIST } from "../../lib/pricing";
+import PlanIcon from "./PlanIcon.astro";
+import PlanValue from "./PlanValue.astro";
+
+const features = PLAN_GROUPS.flatMap((group) => group.rows);
+const shared = (values: (string | boolean)[]) =>
+  values.every((value) => value === true);
+---
+
+<section class="tile pp-compare" id="compare">
+  <h2>Compare plans.</h2>
+  <table class="pp-wide" aria-label="Plan comparison">
+    <colgroup><col style="width:36%" /><col /><col /><col /><col /></colgroup>
+    <thead>
+      <tr>
+        <th scope="col">Features</th>
+        {PLAN_LIST.map(({name}, i) => <th id={`pc${i}`} scope="col" data-plan={i}>{name}</th>)}
+      </tr>
+    </thead>
+    {PLAN_GROUPS.map(group => (
+      <tbody>
+        <tr class="pp-family"><th colspan="5" scope="rowgroup">{group.name}</th></tr>
+        {group.rows.map(([label, values]) => (
+          <tr>
+            <th scope="row">{label}</th>
+            {values.map((value, i) => <td data-plan={i}><PlanValue value={value} /></td>)}
+          </tr>
+        ))}
+      </tbody>
+    ))}
+  </table>
+  <div class="pp-compact">
+    <table aria-label="Plan differences">
+      <thead>
+        <tr>
+          {PLAN_LIST.map(({name}, i) => (
+            <th id={`small-plan${i}`} scope="col" data-plan={i}><PlanIcon index={i} size={21} />{name}</th>
+          ))}
+        </tr>
+      </thead>
+      {features.filter(([, values]) => !shared(values)).map(([label, values], row) => (
+        <tbody>
+          <tr><th id={`feature${row}`} scope="rowgroup" colspan="4">{label}</th></tr>
+          <tr>
+            {values.map((value, i) => (
+              <td headers={`feature${row} small-plan${i}`} data-plan={i}><PlanValue value={value} /></td>
+            ))}
+          </tr>
+        </tbody>
+      ))}
+    </table>
+    <section class="pp-all">
+      <h3>Included in every plan</h3>
+      <ul>
+        {features.filter(([, values]) => shared(values)).map(([label]) => (
+          <li><PlanValue value={true} common />{label}</li>
+        ))}
+      </ul>
+    </section>
+  </div>
+</section>

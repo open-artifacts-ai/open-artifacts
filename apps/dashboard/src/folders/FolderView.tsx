@@ -67,7 +67,10 @@ import {
   needsCount,
   readAsksParam,
 } from "../library/NeedsMyAnswer";
+import { MorePins, PinFilters, PinStatus } from "../library/Pins";
 import { Empty, GRID, GRID_MOBILE_SINGLE, H1, LIST, PAGE } from "../library/ui";
+import { uniqueItems } from "../library/useInfinite";
+import { useLibraryPins } from "../library/useLibraryPins";
 import { ViewToggle } from "../library/ViewToggle";
 import {
   type LibraryView,
@@ -75,7 +78,6 @@ import {
   writeStoredLibraryView,
 } from "../library/viewPreference";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
-import { sharedSpaceName } from "../spaces/label";
 import { DropZone } from "../upload/DropZone";
 import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
 import { FolderChip } from "./FolderChip";
@@ -87,6 +89,7 @@ import { FolderShareDialog } from "./FolderShareDialog";
 import { MemoryFolderView } from "./MemoryFolderView";
 import { Loading } from "./ProjectLinkStates";
 import { LinkedProjects, LinkProjects, ProjectMenuItem } from "./ProjectLinks";
+import { folderCountLabel, SharedBreadcrumb } from "./SharedBreadcrumb";
 
 function BreadcrumbDropLink({
   href,
@@ -211,7 +214,12 @@ export function FolderView({ folderId }: { folderId: string }) {
     void navigate({
       to: "/f/$folderId",
       params: { folderId },
-      search: (prev: Record<string, unknown>) => ({ ...prev, ...patch }),
+      replace: pins.toolbar?.active && !!patch.view,
+      search: (prev: Record<string, unknown>) => ({
+        ...prev,
+        ...(pins.toolbar?.active && !patch.view ? { pinned: undefined } : {}),
+        ...patch,
+      }),
     } as never);
   const setView = (next: LibraryView) => {
     writeStoredLibraryView(next);
@@ -246,6 +254,16 @@ export function FolderView({ folderId }: { folderId: string }) {
     sort: sort !== "updated" ? sort : undefined,
     asks,
   });
+  const filtered = Boolean(format || agent || asks || audience);
+  const rows = uniqueItems(childrenQ.data?.pages);
+  const pins = useLibraryPins({
+    userId: folder && folder.kind !== "sealed" ? authedMe?.user.id : undefined,
+    folder,
+    lift: !filtered,
+    rows,
+    view,
+  });
+  const pages = pins.items;
   const trashFolder = useTrashFolder();
   const restoreFolder = useRestoreFolder();
 
@@ -258,10 +276,9 @@ export function FolderView({ folderId }: { folderId: string }) {
     setPrevFolderId(folderId);
     if (selecting) setSelecting(false);
   }
-  const hasManageableChildren =
-    childrenQ.data?.pages.some((p) =>
-      p.items.some((a) => artifactPermissions(a, hosted).delete),
-    ) ?? false;
+  const hasManageableChildren = pages.some(
+    (a) => artifactPermissions(a, hosted).delete,
+  );
   useEffect(() => {
     if (selecting && childrenQ.isSuccess && !hasManageableChildren) {
       setSelecting(false);
@@ -285,8 +302,8 @@ export function FolderView({ folderId }: { folderId: string }) {
     : isPersonal
       ? "My Artifacts"
       : spaceObj
-        ? sharedSpaceName(spaceObj.name)
-        : "Space";
+        ? spaceObj.name
+        : "Shared folder";
   const spaceRootHref = isDirectShare
     ? "/shared"
     : folder?.spaceId && !isPersonal
@@ -375,8 +392,6 @@ export function FolderView({ folderId }: { folderId: string }) {
       asks: undefined,
     });
   const setAsks = (next: AsksParam | undefined) => set({ asks: next });
-
-  const filtered = Boolean(format || agent || asks || audience);
 
   const createNewPage = async () => {
     if (!folder || creatingDoc) return;
@@ -530,6 +545,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   }
 
   const subfolders = (() => {
+    if (pins.only) return [];
     const seen = new Set<string>();
     const out: Folder[] = [];
     for (const p of childrenQ.data?.pages ?? []) {
@@ -542,24 +558,13 @@ export function FolderView({ folderId }: { folderId: string }) {
     }
     return out;
   })();
-  const pages = (() => {
-    const seen = new Set<string>();
-    const out = [];
-    for (const p of childrenQ.data?.pages ?? []) {
-      for (const a of p.items) {
-        if (seen.has(a.id)) continue;
-        seen.add(a.id);
-        out.push(a);
-      }
-    }
-    return out;
-  })();
   const isEmpty =
-    childrenQ.isSuccess && subfolders.length === 0 && pages.length === 0;
-  const hasManageablePages = pages.some(
-    (a) => artifactPermissions(a, hosted).delete,
-  );
-  const effectiveSelecting = selecting && hasManageablePages;
+    !pins.only &&
+    !pins.loading &&
+    childrenQ.isSuccess &&
+    subfolders.length === 0 &&
+    pages.length === 0;
+  const effectiveSelecting = selecting && hasManageableChildren;
   const isSealed = folder.kind === "sealed";
 
   if (memoryEnabled && isSealed) {
@@ -586,13 +591,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     );
   }
 
-  const countLabel =
-    subfolders.length > 0 && pages.length > 0
-      ? `${subfolders.length} ${subfolders.length === 1 ? "folder" : "folders"} · ${pages.length} ${pages.length === 1 ? "artifact" : "artifacts"}`
-      : subfolders.length > 0
-        ? `${subfolders.length} ${subfolders.length === 1 ? "folder" : "folders"}`
-        : `${pages.length} ${pages.length === 1 ? "artifact" : "artifacts"}`;
-
+  const countLabel = folderCountLabel(subfolders.length, pages.length);
   return (
     <section className={PAGE} data-folder-view={folder.id}>
       {/* Breadcrumb trail */}
@@ -600,6 +599,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         aria-label="Breadcrumb"
         className="flex flex-wrap items-center gap-1 text-[length:var(--oa-text-sm)] text-muted-foreground"
       >
+        {spaceObj && !isPersonal && <SharedBreadcrumb />}
         <BreadcrumbDropLink
           href={spaceRootHref}
           label={spaceLabel}
@@ -609,7 +609,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             spaceId: folder.spaceId ?? null,
             readOnly: isDirectShare || !canMove,
           }}
-          className="rounded-sm px-1 py-0.5 hover:bg-[var(--oa-surface-2)] hover:text-foreground"
+          className="max-w-full truncate rounded-sm px-1 py-0.5 hover:bg-[var(--oa-surface-2)] hover:text-foreground"
         />
         {folder.breadcrumb.map((crumb, idx) => {
           const isLast = idx === folder.breadcrumb.length - 1;
@@ -766,7 +766,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             className="libv2-folder-actions ml-auto flex flex-none items-center gap-2"
             data-folder-actions=""
           >
-            {!headerV2 && hasManageablePages && (
+            {!headerV2 && hasManageableChildren && (
               <button
                 type="button"
                 className={`libv2-btn libv2-btn-mob-xs${effectiveSelecting ? " libv2-btn-accent-soft" : ""}`}
@@ -858,6 +858,7 @@ export function FolderView({ folderId }: { folderId: string }) {
       {/* ROW 2: Full Library operator strip (#4382 DoR Row 2) */}
       {headerV2 && (
         <LibraryToolbarV2
+          pins={pins.toolbar}
           authedMember={me.status === "authed" && !guest}
           inSpace={Boolean(spaceObj)}
           multiMember={multiMember}
@@ -868,7 +869,7 @@ export function FolderView({ folderId }: { folderId: string }) {
           asks={asks}
           needsCount={
             childrenQ.isSuccess
-              ? needsCount(pages, Boolean(childrenQ.hasNextPage))
+              ? needsCount(rows, Boolean(childrenQ.hasNextPage))
               : undefined
           }
           sort={sort}
@@ -885,7 +886,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             set({ sort: next === "updated" ? undefined : next })
           }
           onView={setView}
-          canSelect={!isSealed && hasManageablePages}
+          canSelect={!isSealed && hasManageableChildren}
           selecting={effectiveSelecting}
           onSelectingChange={setSelecting}
           filterPopoverLabel="Filter folder"
@@ -912,7 +913,9 @@ export function FolderView({ folderId }: { folderId: string }) {
       )}
 
       {/* Children loading / error / empty / lists */}
-      {childrenQ.isError && (
+      {!headerV2 && pins.toolbar && <PinFilters pins={pins.toolbar} />}
+      <PinStatus pins={pins} />
+      {!pins.only && childrenQ.isError && (
         <LoadError
           title="Couldn't load folder contents."
           error={childrenQ.error}
@@ -924,7 +927,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         />
       )}
 
-      {childrenQ.isPending && (
+      {(pins.loading || (!pins.only && childrenQ.isPending)) && (
         <div
           className={
             view === "grid" ? (headerV2 ? GRID : GRID_MOBILE_SINGLE) : LIST
@@ -1138,8 +1141,10 @@ export function FolderView({ folderId }: { folderId: string }) {
 
       {pages.length > 0 && (
         <LibraryItems
-          key={folder.id}
+          key={`${folder.id}:${pins.only}`}
           items={pages}
+          pins={pins.list}
+          hasMore={childrenQ.hasNextPage}
           view={view}
           meId={meId}
           showSpace={false}
@@ -1159,7 +1164,8 @@ export function FolderView({ folderId }: { folderId: string }) {
         />
       )}
 
-      {childrenQ.hasNextPage && (
+      <MorePins pins={pins} />
+      {!pins.only && childrenQ.hasNextPage && (
         <Button
           type="button"
           variant="outline"

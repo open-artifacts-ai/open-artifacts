@@ -299,5 +299,11 @@ describe("#4384: /memory route", () => {
       screen.getByRole("button", { name: "Copy URL" }),
     ).toBeInTheDocument();
     expect(document.querySelector("[data-memory-privacy]")).not.toBeNull();
+    fireEvent.click(
+      screen.getByRole("link", { name: "Settings > Connections" }),
+    );
+    expect(
+      await screen.findByRole("radio", { name: "Memory (/memory/mcp)" }),
+    ).toBeChecked();
   });
 });

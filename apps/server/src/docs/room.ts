@@ -11,6 +11,7 @@
  * Wire format: y-websocket framing (0 = sync, 1 = awareness) over binary
  * frames; errors are text frames `{"type":"error","code":...}`.
  */
+
 import { DurableObject } from "cloudflare:workers";
 import {
   applyDocOps,
@@ -49,9 +50,16 @@ import {
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as Y from "yjs";
-import type { Env } from "../env.js";
+import { type Env, objectName } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { logError } from "../log.js";
+import {
+  closeMigrationSockets,
+  type DoSnapshotPayload,
+  exportSnapshot,
+  importSnapshot,
+  migrateExclusively,
+} from "../multitenant/do-snapshot.js";
 import { docImageExists } from "../page-reads/index.js";
 import {
   ACTOR_HEADER,
@@ -561,10 +569,15 @@ export class DocRoom extends DurableObject<Env> {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS suggestion_authors (suggestion_id TEXT PRIMARY KEY, author_id TEXT NOT NULL)",
     );
+    this.reloadState();
+  }
+
+  private reloadState() {
+    this.vs = freshVs();
     const sv = this.sql
       .exec<{ v: ArrayBuffer }>("SELECT v FROM meta WHERE k = 'sv'")
       .toArray()[0];
-    if (sv) this.sv = Y.decodeStateVector(new Uint8Array(sv.v));
+    this.sv = sv ? Y.decodeStateVector(new Uint8Array(sv.v)) : new Map();
     this.snapBytes =
       this.sql
         .exec<{ bytes: number }>("SELECT bytes FROM snapshot WHERE id = 1")
@@ -596,6 +609,43 @@ export class DocRoom extends DurableObject<Env> {
         logError("doc_room_vs_unreadable", e);
       }
     }
+  }
+
+  exportMigrationSnapshot() {
+    return migrateExclusively(this.ctx, async () => {
+      await this.suggestChain;
+      await this.chain;
+      await this.seeding;
+      this.flush();
+      this.persistVs();
+      return exportSnapshot(this.ctx.storage, "doc_room");
+    });
+  }
+
+  importMigrationSnapshot(payload: DoSnapshotPayload) {
+    return migrateExclusively(this.ctx, async () => {
+      await this.suggestChain;
+      await this.chain;
+      await this.seeding;
+      const result = importSnapshot(this.ctx.storage, "doc_room", payload);
+      closeMigrationSockets(this.ctx);
+      this.buffer = [];
+      this.bufferBytes = 0;
+      this.docLoads = 0;
+      this.compactPending = this.squeeze = false;
+      this.synced = new WeakSet();
+      this.awRate = new WeakMap();
+      this.budgets.clear();
+      this.editRate.clear();
+      this.editMinute = -1;
+      this.clientOwners = this.suggestionAuthorMap = null;
+      this.seeding = null;
+      this.reloadState();
+      const due = this.saveDue();
+      if (due === null) await this.ctx.storage.deleteAlarm();
+      else await this.ctx.storage.setAlarm(due);
+      return result;
+    });
   }
 
   protected now(): number {
@@ -795,7 +845,7 @@ export class DocRoom extends DurableObject<Env> {
     actor: string,
     authzAt: number,
   ): Promise<boolean> {
-    const id = this.ctx.id.name;
+    const id = objectName(this.ctx, this.env);
     const p = presenceStub(this.env, actor.slice(actor.indexOf(":") + 1));
     if (!p || !id) return true;
     try {
@@ -1557,11 +1607,13 @@ export class DocRoom extends DurableObject<Env> {
   }
 
   override async webSocketClose(ws: WebSocket) {
+    if (!ws.deserializeAttachment()) return;
     this.dropAwareness(ws);
     await this.lastEditorLeft(ws);
   }
 
   override async webSocketError(ws: WebSocket) {
+    if (!ws.deserializeAttachment()) return;
     this.dropAwareness(ws);
     await this.lastEditorLeft(ws);
   }
@@ -1781,7 +1833,7 @@ export class DocRoom extends DurableObject<Env> {
   // ------------------------------------------------------------ versions
 
   private artifactId(): string {
-    const id = this.ctx.id.name;
+    const id = objectName(this.ctx, this.env);
     if (!id) throw new Error("DocRoom needs a named id");
     return id;
   }

@@ -42,6 +42,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ApiClientError, api } from "../api/client";
+import { useViewerPin } from "../api/pins";
 import {
   qk,
   useDeleteArtifact,
@@ -56,6 +57,7 @@ import { useMuteToggle } from "../foryou/muteToggle";
 import { OpenInApp, useHasHandoff } from "../handoff/Handoff";
 import { toast } from "../layout/toast";
 import { canMoveArtifactToFolder } from "../library/LibraryItems";
+import { PinMenuItem, PinnedBadge } from "../library/Pins";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { sharedSpaceName } from "../spaces/label";
 import { CopyDialog } from "./CopyDialog";
@@ -361,7 +363,10 @@ export function EditableTitle({
       </h1>
     );
   return (
-    <h1 className={compact ? H1_COMPACT_EDITING : H1_EDITING}>
+    <h1
+      className={compact ? H1_COMPACT_EDITING : H1_EDITING}
+      data-oa-composing=""
+    >
       <Input
         ref={inputRef}
         className={`oa-vt-input h-8 w-full min-w-0 ${compact ? "" : "max-w-[480px] "}text-[length:var(--oa-text-lg)]`}
@@ -521,6 +526,10 @@ export function TitleBar({
   // Passive /me read via useHosted: never refetch a failed (anonymous) /me.
   const hosted = useHosted();
   const foldersEnabled = useFlag("folders.enabled");
+  const pin = useViewerPin(
+    artifact,
+    authed && !gone ? (meId ?? undefined) : undefined,
+  );
   const canMoveFolder =
     foldersEnabled &&
     authed &&
@@ -601,6 +610,7 @@ export function TitleBar({
       artifact.title,
       foldersEnabled ? (artifact.folder?.name ?? "") : "",
       artifact.visibility,
+      pin?.pinned,
       org,
       version,
       publisher?.agent?.name ?? publisher?.person.id ?? "",
@@ -628,6 +638,7 @@ export function TitleBar({
       artifact.title,
       foldersEnabled ? (artifact.folder?.name ?? "") : "",
       artifact.visibility,
+      pin?.pinned,
       org,
       pill ? asks.count : "",
       comments?.open,
@@ -981,6 +992,9 @@ export function TitleBar({
               org={org}
             />
           ))}
+        {pin?.pinned && !phone && stage === 0 && !hideCompactPills && (
+          <PinnedBadge />
+        )}
         {/* #2932: one access label. A signed-in person sees their access named
             (Viewer, Commenter, Editor…), in a space or on a page shared with
             them; the owner off a space sees none. "View only" is only for a
@@ -1270,6 +1284,7 @@ export function TitleBar({
                 <TooltipContent>More actions</TooltipContent>
               </Tooltip>
               <DropdownMenuContent align="end" className={TXT}>
+                {pin && <PinMenuItem pin={pin} viewer />}
                 <DropdownMenuItem
                   className="gap-1 min-[601px]:hidden"
                   disabled={gone}

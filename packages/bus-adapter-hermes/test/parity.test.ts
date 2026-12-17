@@ -205,6 +205,18 @@ describe("the Hermes plugin's text is bus-ipc's text", () => {
           [{ from: "peer", to: "me", namespace: "ns", global, body }],
         ]);
     cases.push(["messageHeader", [{ from: "a", to: "b", namespace: "n" }]]);
+    for (const global of [false, true]) {
+      const notice = {
+        from: "open-artifacts",
+        to: "me",
+        namespace: "ns",
+        global,
+        sentAt: 0,
+        now: 120_000,
+        body: "Reply in the thread only.",
+      };
+      cases.push(["messageHeader", [notice]], ["deliveredText", [notice]]);
+    }
     cases.push(["oversizedText", [2000000, "mmmmmmmmmmmmmmm1"]]);
     cases.push(["earlierStatusText", ["Too often."]]);
     cases.push(["statusLabelTooLong", [70]]);

@@ -780,7 +780,7 @@ function Row({
         body={
           <p>
             {spaces
-              ? `${first} will only be able to view, in every space and in their personal space.`
+              ? `${first} will only be able to view, in shared folders and in My Artifacts.`
               : `${first} will only be able to view.`}{" "}
             They can't publish, edit, share or write live data, from the app or
             any AI agent. Their artifacts stay where they are.
@@ -800,7 +800,7 @@ function Row({
             {groups.length
               ? `${first} stays restricted ${restrictionReason({ manual: false, groups })}. To lift that, remove ${groups.map((g) => g.name ?? g.email).join(", ")} from Restricted groups in Directory.`
               : spaces
-                ? `${first} gets back the roles their spaces and groups give them.`
+                ? `${first} gets back the roles their shared folders and groups give them.`
                 : `${first} gets back what their role allows.`}
           </p>
         }
@@ -1256,7 +1256,7 @@ function DepartedRow({
         {n} {spaces && "personal "}
         {n === 1 ? "artifact" : "artifacts"}
         {summary.deleted > 0 && ` (plus ${summary.deleted} in trash)`}
-        {spaces && " · their space artifacts stay put"}
+        {spaces && " · their shared folder artifacts stay put"}
       </small>
       <div
         data-testid="departed-actions"

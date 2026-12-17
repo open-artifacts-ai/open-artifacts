@@ -1,3 +1,4 @@
+import { inboxThreadStatements } from "../page-reads/index.js";
 import { isTyped } from "../services/comment-provenance.js";
 import { COMMENTS_MAX_TOTAL } from "../services/comment-rules.js";
 import { indexedKeywords } from "../services/user-word-keywords.js";
@@ -118,7 +119,13 @@ export async function flushWords(
     const cutoff = rows.some((row) => row.ambiguousAt !== null)
       ? await importedThrough(sql, db, artifactId)
       : null;
+    // The dirty queue also covers silent human replies, mentions and deletes.
+    // Rebuild whole threads, even when only one of their comments is dirty.
+    const threads = inboxThreadStatements(db, sql, artifactId, [
+      ...new Set(dirty.map((r) => r.thread_id)),
+    ]);
     const statements = [
+      ...threads,
       db
         .prepare(
           "delete from user_words where artifact_id=? and comment_id in (select value from json_each(?))",
@@ -138,7 +145,14 @@ export async function flushWords(
       where ?3 is null or value->>'ambiguousAt' is null or value->>'ambiguousAt' not between a.created_at and ?3`)
           .bind(artifactId, JSON.stringify(rows), cutoff),
       );
-    await db.batch(statements);
+    try {
+      await db.batch(statements);
+    } catch (error) {
+      // An unrelated word-index rollback must not keep a human reply hidden.
+      // These statements are idempotent. Leave the queue intact for the alarm.
+      await db.batch(threads).catch(() => {});
+      throw error;
+    }
     for (const { seq } of dirty)
       sql.exec("delete from dirty_words where rowid=?", seq);
   }

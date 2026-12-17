@@ -1871,7 +1871,7 @@ export async function patch(
     // page its first slug (the same rule publish follows).
     if (p.slug === undefined && p.title !== undefined && p.title !== a.title)
       await ensureSlugOnRename(env, user, a.ownerId, id, a.slug, p.title, ctx);
-    invalidateAskSlotsCache(id);
+    invalidateAskSlotsCache(id, env);
     // #4354: a memory item's rename rejected its pending always-on proposals
     // (`clearMemoryAlwaysOnOnRename` at `patchNow`); withdraw their Ask cards.
     if (access.sealed && p.title !== undefined && p.title !== a.title) {
@@ -2175,7 +2175,7 @@ export async function softDelete(
     if (live) throw notFound();
   }
   await closeRuntimeSockets(env, [id], "artifact deleted", ctx, "deleted");
-  invalidateAskSlotsCache(id);
+  invalidateAskSlotsCache(id, env);
 }
 
 const parentInTrash = () =>

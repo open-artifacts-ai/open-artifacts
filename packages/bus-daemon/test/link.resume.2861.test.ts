@@ -52,8 +52,10 @@ describe("a ref switch under one process keeps the proof (#2861)", () => {
     });
     const upA = await h.next("agent_up");
     h.toDaemon({ id: upA.id, type: "agent_ok", agent_ref: "A", bus_name: "n" });
+    await h.quiet();
     await daemonLinkProof({ path: h.socketPath, pid: 4242, hash: H1 });
-    await vi.waitFor(() => expect(h.of("link_bind")).toHaveLength(1));
+    await h.quiet();
+    expect(h.of("link_bind")).toHaveLength(1);
     file(d, "B");
     await vi.waitFor(() =>
       expect(h.of("agent_up").map((f) => f.agent_ref)).toContain("B"),
@@ -107,8 +109,10 @@ describe("a ref switch under one process keeps the proof (#2861)", () => {
     });
     const upA = await h.next("agent_up");
     h.toDaemon({ id: upA.id, type: "agent_ok", agent_ref: "A", bus_name: "n" });
+    await h.quiet();
     await daemonLinkProof({ path: h.socketPath, pid: 4242, hash: H1 });
-    await vi.waitFor(() => expect(h.of("link_bind")).toHaveLength(1));
+    await h.quiet();
+    expect(h.of("link_bind")).toHaveLength(1);
     // The resumed session's MCP hello arrives while the file still lists A.
     await h.adapter("B", { kind: "claude-code", pid: 4242, cwd: "/repo" });
     const upB = await h.next("agent_up", 2);

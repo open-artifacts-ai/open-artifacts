@@ -12,12 +12,24 @@ import {
   TooltipTrigger,
 } from "@oa/ui/shadcn";
 import { Clock, Paperclip, X } from "lucide-react";
-import { type ReactNode, useEffect, useRef } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { TabStrip } from "../../layout/TabStrip";
 import { AttachmentsTab } from "../attachments/AttachmentsTab";
 import { useAttachments } from "../attachments/useAttachments";
+import { SheetBackdrop, SheetHandle, usePhone } from "../comments/surfaces";
 import { useCommentsApi } from "../comments/useComments";
 import { useWide } from "../comments/useWide";
+import {
+  keyboardInset,
+  onViewport,
+  trackViewportVar,
+} from "../comments/viewport";
 import { TXT } from "../ui";
 import { Details } from "./Details";
 import { Share } from "./Share";
@@ -50,6 +62,56 @@ const PROGRAMMATIC =
 
 /** Whatever opened the panel; kept across a remount (row clicks change the route). */
 let opener: HTMLElement | null = null;
+
+// Direct Files and Info keep the original inspector. Once Comments opens the
+// phone sheet, keep its height through tab switches until the panel closes.
+function useCommentsSheet(flat: boolean, tab: PanelTab) {
+  const phone = usePhone();
+  const inspector =
+    flat &&
+    phone &&
+    (tab === "comments" || tab === "attachments" || tab === "details");
+  const [height, setHeight] = useState<"half" | "full">();
+  const active = inspector && (tab === "comments" || height !== undefined);
+  useEffect(() => {
+    if (!inspector) setHeight(undefined);
+    else if (tab === "comments") setHeight((h) => h ?? "half");
+  }, [inspector, tab]);
+
+  // Follow the visual viewport even for a reply or quote without a page note.
+  const [keyboard, setKeyboard] = useState<"tiny" | "short" | "open">();
+  useLayoutEffect(() => {
+    if (!active) {
+      setKeyboard(undefined);
+      return;
+    }
+    const untrack = trackViewportVar();
+    const sync = () => {
+      const room = window.visualViewport?.height ?? window.innerHeight;
+      setKeyboard(
+        !keyboardInset()
+          ? undefined
+          : room < 320
+            ? "tiny"
+            : room < 420
+              ? "short"
+              : "open",
+      );
+    };
+    sync();
+    const off = onViewport(sync);
+    return () => {
+      off();
+      untrack();
+    };
+  }, [active]);
+  return {
+    active,
+    height: active ? (height ?? "half") : undefined,
+    setHeight,
+    keyboard,
+  };
+}
 
 export function SidePanel({
   artifact,
@@ -90,6 +152,7 @@ export function SidePanel({
 }) {
   const ref = useRef<HTMLElement>(null);
   const cmt = useCommentsApi();
+  const sheet = useCommentsSheet(flat, tab);
   const attachmentsQuery = useAttachments(
     artifact.id,
     attachmentsEnabled && authed,
@@ -117,8 +180,8 @@ export function SidePanel({
       : tab;
   const returnFocusRef = useRef(returnFocus);
   returnFocusRef.current = returnFocus;
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const sheetOpen = useRef(sheet.active);
+  sheetOpen.current = sheet.active;
   // Focus moves to the active tab's search, else the active tab, on open (the
   // container itself shows no ring) and back to whatever opened the panel on
   // close; if that remounted, to the version chip.
@@ -157,6 +220,11 @@ export function SidePanel({
           return;
         const to =
           returnFocusRef.current?.() ??
+          (sheetOpen.current
+            ? host?.querySelector<HTMLElement>(
+                '[data-topnav-mobile] button[title="Comments"]',
+              )
+            : null) ??
           (opener?.isConnected
             ? opener
             : host?.querySelector<HTMLElement>(
@@ -167,21 +235,42 @@ export function SidePanel({
       });
     };
   }, []);
-  return (
+  const panel = (
     <aside
       data-oa-keep-selection=""
       ref={ref}
       tabIndex={-1}
-      // Below 960px the panel covers the frame.
+      // Below 960px the panel covers the frame unless it is a phone sheet.
       className="relative flex w-[var(--oa-comments-w)] flex-none flex-col overflow-hidden border-0 border-l border-l-[var(--oa-border)] bg-card outline-none max-[959.98px]:absolute max-[959.98px]:inset-0 max-[959.98px]:z-10 max-[959.98px]:w-auto max-[959.98px]:border-l-0"
       data-flat-shelf={flat ? "" : undefined}
+      data-sheet-height={sheet.height}
+      data-shelf-keyboard={sheet.keyboard}
+      onFocusCapture={(e) => {
+        if (!sheet.active || !e.target.matches("textarea, input")) return;
+        sheet.setHeight("full");
+      }}
       aria-label="Side panel"
       onKeyDown={(e) => {
-        if (e.key === "Escape" && !e.defaultPrevented) onClose();
+        if (
+          e.key === "Escape" &&
+          !e.defaultPrevented &&
+          (!sheet.active || !e.nativeEvent.isComposing)
+        ) {
+          if (sheet.active) e.stopPropagation();
+          onClose();
+        }
       }}
     >
+      {sheet.active && (
+        <SheetHandle
+          full={sheet.height === "full"}
+          setFull={(full) => sheet.setHeight(full ? "full" : "half")}
+          preview={ref}
+        />
+      )}
       {flat ? (
         <FlatShelf
+          sheet={sheet.active}
           {...{
             artifact,
             version,
@@ -355,9 +444,16 @@ export function SidePanel({
       )}
     </aside>
   );
+  return (
+    <>
+      {sheet.active && <SheetBackdrop flat onClose={onClose} />}
+      {panel}
+    </>
+  );
 }
 
 function FlatShelf({
+  sheet,
   artifact,
   version,
   comments,
@@ -370,6 +466,7 @@ function FlatShelf({
   tabs,
   onLatest,
 }: {
+  sheet: boolean;
   artifact: ArtifactSummary;
   version: number;
   comments?: ReactNode;
@@ -387,6 +484,7 @@ function FlatShelf({
       type="button"
       className="vbtn icon"
       aria-label="Close panel"
+      onMouseDown={sheet ? (e) => e.preventDefault() : undefined}
       onClick={onClose}
     >
       <X size={14} />
@@ -451,7 +549,10 @@ function FlatShelf({
       }}
       className="min-h-0 min-w-0 flex-1 gap-0"
     >
-      <div className="shelf-tabs-row">
+      <div
+        className="shelf-tabs-row"
+        data-comments-header={sheet ? "" : undefined}
+      >
         <TabsList variant="line" aria-label="Inspector" className="shelf-tabs">
           {visible.map(({ key, label, count }) => (
             <TabsTrigger
@@ -470,9 +571,12 @@ function FlatShelf({
         <TabsContent
           key={key}
           value={key}
+          // Keep the draft, uploads and scroll offset when inspecting Files or Info.
+          {...(sheet &&
+            key === "comments" && { forceMount: true, hidden: tab !== key })}
           className={
             key === "comments"
-              ? "min-h-0 flex-col data-[state=active]:flex"
+              ? "shelf-comments min-h-0 flex-col data-[state=active]:flex"
               : "shelf-body"
           }
         >

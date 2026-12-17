@@ -8,6 +8,7 @@ import {
   LABS_EARLY_ACCESS_FLAG,
   OwnerIdsSchema,
   type Role,
+  SETTINGS_DIRECTORY_FLAG,
   SearchQuerySchema,
   SignInViaSchema,
 } from "@oa/shared";
@@ -23,7 +24,7 @@ import {
 } from "@tanstack/react-router";
 import { hasFeature } from "./api/contract";
 import { useTopFolders } from "./api/folders";
-import { useFlagState } from "./api/useFlag";
+import { useFlag, useFlagState } from "./api/useFlag";
 import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
 import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
@@ -64,8 +65,6 @@ import { Notifications } from "./settings/Notifications";
 import { Plan } from "./settings/Plan";
 import { Profile } from "./settings/Profile";
 import { Gate, SettingsLayout } from "./settings/SettingsLayout";
-import { canAdminSpaces } from "./settings/spaces/access";
-import { Spaces } from "./settings/spaces/Spaces";
 import { Usage } from "./settings/Usage";
 import { Trash } from "./trash/Trash";
 import { Diff } from "./viewer/Diff";
@@ -136,10 +135,32 @@ function ViewerRoute() {
   return <Shell id={id} v={n} />;
 }
 
-/** Chromeless: the artifact alone, current version, same access as /a/$id. */
+/** Only the native iPhone viewer can request a fixed, chromeless version.
+ * The ordinary fullscreen link still follows the newest version. */
 function FullRoute() {
   const { id } = useParams({ strict: false }) as { id: string };
-  return <Shell id={id} chromeless />;
+  const { embed, v } = useSearch({ strict: false }) as {
+    embed?: unknown;
+    v?: unknown;
+  };
+  return embed === "ios" &&
+    typeof v === "string" &&
+    /^[1-9]\d*$/.test(v) &&
+    Number.isSafeInteger(Number(v)) ? (
+    <ReaderVersion id={id} version={Number(v)} />
+  ) : (
+    <Shell id={id} chromeless />
+  );
+}
+
+function ReaderVersion({ id, version }: { id: string; version: number }) {
+  const actions = useFlagState("mobile.native_actions");
+  const comments = useFlag("mobile.native_comments");
+  // Don't briefly display the latest page under an earlier version's label.
+  if (actions === null) return null;
+  return (
+    <Shell id={id} chromeless v={actions && comments ? version : undefined} />
+  );
 }
 
 function PresenterRoute() {
@@ -521,26 +542,6 @@ const gated = (
       </Gate>
     ),
   });
-/** Hosted only; org admins and members who manage a space. Guests go to /shared. */
-function SpacesRoute() {
-  const state = useMe();
-  if (state.status !== "authed") return null;
-  const role = state.me.user.role;
-  const ok = canAdminSpaces(state.me);
-  return (
-    <Gate
-      allow={ok ? [role] : []}
-      redirects={{
-        guest: "/shared",
-        member: "/settings/connections",
-        owner: "/settings/connections",
-        admin: "/settings/connections",
-      }}
-    >
-      <Spaces />
-    </Gate>
-  );
-}
 /** Revoke-only with nothing to revoke: no Connections page, so Profile, the first tab. */
 function ConnectionsRoute() {
   const none = useNoAgentsPage();
@@ -568,6 +569,38 @@ function ExperimentalRoute() {
       redirects={{ guest: "/shared", member: "/settings/connections" }}
     >
       <ExperimentalSettings />
+    </Gate>
+  );
+}
+/**
+ * Settings > Directory: hidden behind `settings.directory` (Refs #4838).
+ * While off, redirect cleanly to `/settings/profile` (guests go to `/shared`)
+ * without mounting Directory or calling `/api/v1/directory`.
+ */
+function DirectoryRoute() {
+  const on = useFlagState(SETTINGS_DIRECTORY_FLAG);
+  if (on === null) return null;
+  if (!on) {
+    return (
+      <Gate
+        allow={[]}
+        redirects={{
+          guest: "/shared",
+          member: "/settings/profile",
+          owner: "/settings/profile",
+          admin: "/settings/profile",
+        }}
+      >
+        {null}
+      </Gate>
+    );
+  }
+  return (
+    <Gate
+      allow={ADMINS}
+      redirects={{ guest: "/shared", member: "/settings/connections" }}
+    >
+      <Directory />
     </Gate>
   );
 }
@@ -702,9 +735,15 @@ const routeTree = root.addChildren([
     createRoute({
       getParentRoute: () => settings,
       path: "/settings/spaces",
-      component: SpacesRoute,
+      beforeLoad: () => {
+        throw redirect({ to: "/", replace: true, search: {} } as never);
+      },
     }),
-    gated("/settings/directory", ADMINS, "/settings/connections", Directory),
+    createRoute({
+      getParentRoute: () => settings,
+      path: "/settings/directory",
+      component: DirectoryRoute,
+    }),
     createRoute({
       getParentRoute: () => settings,
       path: "/settings/connections",

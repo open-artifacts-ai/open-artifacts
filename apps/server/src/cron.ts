@@ -1,4 +1,4 @@
-import { planOf } from "@oa/shared";
+import { workerPlanOf } from "@oa/shared";
 import { sharingGate, withBrokerProps } from "./auth/broker-transport.js";
 import { usageTick } from "./billing/creators.js";
 import { planNow, withPlanScope } from "./billing/features.js";
@@ -336,7 +336,7 @@ async function run(
   }
   if (event.cron === RECOVERY_CRON) {
     const at = event.scheduledTime ?? Date.now();
-    const freeDailySlot = inDailySlot(at) && planOf(env.PLAN) === "free";
+    const freeDailySlot = inDailySlot(at) && workerPlanOf(env) === "free";
     if (freeDailySlot) {
       // Preserve main's Free daily-only winning tick, using the owned claim.
       // A non-winning tick may still run its ordinary recovery children.
@@ -442,7 +442,7 @@ export const DAILY_RAN_KEY = "cron_daily_ran";
  * Actual production admission uses each fixed child's physical ledger and
  * the owning parent's complete suffix, never this historical idle estimate.
  */
-export const NIGHTLY_OTHER_QUERIES = 36;
+export const NIGHTLY_OTHER_QUERIES = 37;
 export const NIGHTLY_FOLDER_QUERIES = { free: 11, paid: 900 } as const;
 export const NIGHTLY_BUDGET = { free: 50, paid: 1000 } as const;
 

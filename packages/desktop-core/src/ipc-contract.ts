@@ -25,7 +25,42 @@ export interface DesktopTabLoadState {
   readonly loadError?: DesktopLoadError;
 }
 
+const WorkspaceAction = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("search"),
+    query: z.string().trim().min(1).max(200),
+  }),
+  z.strictObject({
+    action: z.literal("open"),
+    id: z.string().regex(/^[\w-]{1,128}$/),
+  }),
+  z.strictObject({ action: z.literal("find"), query: z.string().max(200) }),
+  z.strictObject({
+    action: z.enum(["pick-files", "pick-folder", "choose"]),
+    folder: z.string().regex(/^[\w-]{0,128}$/),
+  }),
+  z.strictObject({
+    action: z.literal("retry"),
+    index: z.number().int().min(0).max(500),
+  }),
+  z.strictObject({
+    action: z.enum([
+      "import",
+      "cancel",
+      "hide",
+      "stop",
+      "copy",
+      "sync",
+      "destination",
+      "export",
+    ]),
+  }),
+]);
+export type WorkspaceAction = z.infer<typeof WorkspaceAction>;
+
 export const DESKTOP_IPC_CHANNELS = [
+  "app:workspace-action",
+  "app:drop",
   "tabs:go-back",
   "tabs:go-forward",
   "tabs:list",
@@ -283,9 +318,28 @@ function schemaForChannel(
     case "window:maximize":
     case "window:close":
       return EmptyPayload;
+    case "app:workspace-action":
+      return WorkspaceAction;
+    case "app:drop":
+      return z.strictObject({
+        paths: z.array(z.string().min(1).max(4096)).min(1).max(500),
+      });
     case "app:settings":
       return z.strictObject({
-        action: z.enum(["read", "login", "logs", "install", "restart"]),
+        action: z.enum([
+          "read",
+          "login",
+          "logs",
+          "install",
+          "restart",
+          "recheck",
+          "tray",
+          "profile",
+          "members",
+          "desktop",
+          "dismiss",
+          "return",
+        ]),
       });
     case "folders:thumbnail":
       return FolderIdPayload.extend({
@@ -306,7 +360,15 @@ function schemaForChannel(
       return z.object({ refresh: z.boolean().optional() }).strict();
     case "connectors:recover":
       return ConnectorConnectPayload.extend({
-        action: z.enum(["review", "cancel", "repair", "show-backup", "check"]),
+        action: z.enum([
+          "review",
+          "cancel",
+          "repair",
+          "show-backup",
+          "check",
+          "prove",
+          "open-proof",
+        ]),
       });
     case "connectors:connect":
     case "connectors:disconnect":

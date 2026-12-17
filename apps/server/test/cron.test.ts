@@ -5,6 +5,7 @@ import worker from "../src/index.js";
 import { publish, purgeDeleted } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
 import { login } from "./helpers.js";
+import { pendingStreamAsk } from "./system-ask-fixture.js";
 
 const DAY = 86400_000;
 const tag = newId().slice(0, 6).toLowerCase();
@@ -84,6 +85,12 @@ describe("purgeDeleted", () => {
 
   it("scheduled() runs purge and sweep under ctx.waitUntil, and index wires it", async () => {
     const gone = await mk("gone2", 40);
+    const expiredAsk = await pendingStreamAsk(
+      env,
+      user.id,
+      Date.now() - 2 * DAY,
+    );
+    const liveAsk = await pendingStreamAsk(env, user.id, Date.now());
     const waits: Promise<unknown>[] = [];
     const ctx = {
       waitUntil: (p: Promise<unknown>) => waits.push(p),
@@ -105,6 +112,18 @@ describe("purgeDeleted", () => {
     expect(
       await count("select count(*) n from artifacts where id = ?", gone),
     ).toBe(0);
+    expect(
+      await count(
+        "select count(*) n from ask_effects where id = ?",
+        expiredAsk.row.id,
+      ),
+    ).toBe(0);
+    expect(
+      await count(
+        "select count(*) n from ask_effects where id = ?",
+        liveAsk.row.id,
+      ),
+    ).toBe(1);
   });
 
   it("the daily run lapses a held request past its expiry (#2577)", async () => {

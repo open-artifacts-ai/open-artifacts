@@ -24,8 +24,10 @@ describe("runtime flag registry (#3947)", () => {
       "slides.manual_edit",
       "folders.enabled",
       "comments.ask_cards_v2",
+      "comments.permalinks",
       "agents.consolidated_view",
       "auth.readonly_tokens",
+      "bus.send_only",
       "artifacts.pdf_export",
       "artifacts.streams",
       "asks.phase2",
@@ -33,6 +35,8 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.esigning",
       "docs.suggesting_and_ask_bar",
       "inbox.search_v2",
+      "asks.system",
+      "inbox.slide_over_tray",
       "artifacts.inline_edit",
       "library.header_v2",
       "library.dnd_context_menu",
@@ -50,13 +54,17 @@ describe("runtime flag registry (#3947)", () => {
       "onboarding.inspiration_v1",
       "artifacts.react_runtime",
       "mobile.apns_push",
+      "mobile.native_comments",
+      "mobile.native_triage",
+      "mobile.native_actions",
       "viewer.top_nav_v2",
       "app.command_palette",
       "billing.referral_invites",
-      "inbox.swipe_snooze",
       "folders.project_links",
+      "folders.bulk_mcp_move",
       "asks.undo_send",
       "settings.theme_picker",
+      "settings.directory",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
@@ -76,6 +84,14 @@ describe("runtime flag registry (#3947)", () => {
     const ga = new Set<string>(GA_RUNTIME_FLAGS);
     for (const key of RUNTIME_FLAGS)
       expect(DEFAULT_RUNTIME_FLAGS[key], key).toBe(ga.has(key));
+  });
+
+  it("keeps the Inbox tray off on older servers and out of Early Access", () => {
+    const key = "inbox.slide_over_tray";
+    const { [key]: _, ...older } = DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(older)[key]).toBe(false);
+    expect(runtimeFlagTier(key)).toBe("internal");
+    expect(parseFlagOverrides(key)[key]).toBe(true);
   });
 
   it("keeps every GA flag a kill-switch: FLAG_OVERRIDES=<key>=false parses to off", () => {
@@ -135,6 +151,7 @@ describe("runtime flag registry (#3947)", () => {
     const {
       "slides.enabled": _omittedSlides,
       "inbox.search_v2": _omittedInbox,
+      "asks.system": _omittedSystemAsks,
       "artifacts.inline_edit": _omittedInlineEdit,
       ...olderServerFlags
     } = DEFAULT_RUNTIME_FLAGS;
@@ -142,6 +159,7 @@ describe("runtime flag registry (#3947)", () => {
       ...DEFAULT_RUNTIME_FLAGS,
       "slides.enabled": false,
       "inbox.search_v2": false,
+      "asks.system": false,
       "artifacts.inline_edit": false,
     });
   });
@@ -285,6 +303,7 @@ describe("Early Access catalog (#4308)", () => {
       "comments.ask_cards_v2",
       "agents.consolidated_view",
       "auth.readonly_tokens",
+      "bus.send_only",
       "asks.phase2",
       "library.header_v2",
       "library.dnd_context_menu",

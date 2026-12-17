@@ -659,6 +659,46 @@ describe("SuggestionCard ACL and rendering", () => {
     return ctx;
   }
 
+  it("shows the current handle in a plain suggestion reply without a profile", () => {
+    const createdAt = sampleSuggestion.createdAt;
+    renderCard({}, true, {
+      pairedThreads: [
+        {
+          id: "t-mention",
+          version: 1,
+          anchor: { kind: "note", suggestionId: "s-1" },
+          status: "open",
+          resolvedBy: null,
+          resolvedAt: null,
+          createdAt,
+          comments: [
+            {
+              id: "c-mention",
+              author: { kind: "user", name: "Sam", me: false },
+              people: [
+                {
+                  kind: "user",
+                  id: "pia-id",
+                  name: "Pia Ortiz",
+                  handle: "pia",
+                  me: false,
+                },
+              ],
+              body: "Thanks @Pia Ortiz!",
+              createdAt,
+              editedAt: null,
+              typed: true,
+              can: { edit: false, delete: false },
+              reactions: [],
+            },
+          ],
+        },
+      ],
+    });
+    const reply = screen.getByText("Thanks @pia!");
+    expect(reply.querySelector("[data-mention-chip]")).toBeNull();
+  });
+
   it("shows Accept and Reject for Owners/Editors and triggers atomic callbacks with authorId", () => {
     const ctx = renderCard({ canEdit: true, viewerId: "owner-1" });
     expect(screen.getByText("legacy PDF flow")).toBeTruthy();

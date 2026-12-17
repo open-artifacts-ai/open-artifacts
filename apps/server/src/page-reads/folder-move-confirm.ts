@@ -1,4 +1,5 @@
 import type { ShareRole } from "@oa/shared";
+import type { z } from "zod";
 import {
   askRef,
   expireEffects,
@@ -15,7 +16,7 @@ import {
   parseConfirmTokenId,
   ROLE_RANK,
 } from "./confirm-effect.js";
-import { verifyMovePreviewFresh } from "./folder-move.js";
+import { type bulkMoveSchema, verifyMovePreviewFresh } from "./folder-move.js";
 
 export type AccessChangePersonGain = {
   email: string;
@@ -66,8 +67,6 @@ export type FolderMoveConfirmRow = {
   expiresAt: number;
 };
 
-const META_PRINCIPAL = "__meta";
-
 /**
  * Resolves the human-readable people (email, display name, role) who newly
  * gain, shift, or lose live access under a stored `confirm_effects` preview
@@ -80,18 +79,25 @@ export async function resolveConfirmTokenPeople(
   const parsed = await parseConfirmTokenId(env, confirmToken);
   if (!parsed) return { gained: [], roleChanges: [], lost: [] };
 
+  // Group before expanding classes. The token primary key guarantees a single
+  // row per principal, kind and resource, so these counts are disjoint per
+  // person. No list of pages (or repeated capability vector) leaves D1.
   // page-read-ok: already authorized by Step 1 preview computation for this mover
   const { results } = await env.DB.prepare(
-    `select principal, resource_kind, resource_id, before, after
-     from confirm_effects
-     where token_id = ? and principal <> ? and resource_kind in ('artifact', 'folder')`,
+    `with counts as materialized (
+       select principal, resource_kind, before, after, count(*) as n
+       from confirm_effects where token_id = ?1 and resource_kind in ('artifact', 'folder')
+       group by principal, resource_kind, before, after
+     )
+     select coalesce(m.user_id, c.principal) as principal, c.resource_kind, c.before, c.after, c.n
+     from counts c left join confirm_effect_members m on m.token_id = ?1 and m.class_key = c.principal`,
   )
-    .bind(parsed.tokenId, META_PRINCIPAL)
-    .all<EffectRow>();
+    .bind(parsed.tokenId)
+    .all<Omit<EffectRow, "resource_id"> & { n: number }>();
 
   const gainByPrincipal = new Map<
     string,
-    { role: ShareRole; pages: Set<string>; folders: Set<string> }
+    { role: ShareRole; pages: number; folders: number }
   >();
   const shiftByKey = new Map<
     string,
@@ -99,14 +105,11 @@ export async function resolveConfirmTokenPeople(
       principal: string;
       from: ShareRole;
       to: ShareRole;
-      pages: Set<string>;
-      folders: Set<string>;
+      pages: number;
+      folders: number;
     }
   >();
-  const lossByPrincipal = new Map<
-    string,
-    { pages: Set<string>; folders: Set<string> }
-  >();
+  const lossByPrincipal = new Map<string, { pages: number; folders: number }>();
 
   const principals = new Set<string>();
 
@@ -125,22 +128,22 @@ export async function resolveConfirmTokenPeople(
       principals.add(row.principal);
       let entry = gainByPrincipal.get(row.principal);
       if (!entry) {
-        entry = { role: aWord, pages: new Set(), folders: new Set() };
+        entry = { role: aWord, pages: 0, folders: 0 };
         gainByPrincipal.set(row.principal, entry);
       } else if (ROLE_RANK[aWord] > ROLE_RANK[entry.role]) {
         entry.role = aWord;
       }
-      if (row.resource_kind === "artifact") entry.pages.add(row.resource_id);
-      else entry.folders.add(row.resource_id);
+      if (row.resource_kind === "artifact") entry.pages += row.n;
+      else entry.folders += row.n;
     } else if (bWord !== null && aWord === null) {
       principals.add(row.principal);
       let entry = lossByPrincipal.get(row.principal);
       if (!entry) {
-        entry = { pages: new Set(), folders: new Set() };
+        entry = { pages: 0, folders: 0 };
         lossByPrincipal.set(row.principal, entry);
       }
-      if (row.resource_kind === "artifact") entry.pages.add(row.resource_id);
-      else entry.folders.add(row.resource_id);
+      if (row.resource_kind === "artifact") entry.pages += row.n;
+      else entry.folders += row.n;
     } else if (bWord !== null && aWord !== null && bWord !== aWord) {
       principals.add(row.principal);
       const key = `${row.principal}\n${bWord}\n${aWord}`;
@@ -150,13 +153,13 @@ export async function resolveConfirmTokenPeople(
           principal: row.principal,
           from: bWord,
           to: aWord,
-          pages: new Set(),
-          folders: new Set(),
+          pages: 0,
+          folders: 0,
         };
         shiftByKey.set(key, entry);
       }
-      if (row.resource_kind === "artifact") entry.pages.add(row.resource_id);
-      else entry.folders.add(row.resource_id);
+      if (row.resource_kind === "artifact") entry.pages += row.n;
+      else entry.folders += row.n;
     }
   }
 
@@ -166,13 +169,12 @@ export async function resolveConfirmTokenPeople(
   }
 
   const usersById = new Map<string, { email: string; name: string | null }>();
-  for (let i = 0; i < userIds.length; i += 50) {
-    const chunk = userIds.slice(i, i + 50);
+  if (userIds.length) {
     const { results: rows } = await env.DB.prepare(
       `select id, email, name, display_name as displayName
-       from users where id in (${chunk.map(() => "?").join(",")})`,
+       from users where id in (select value from json_each(?))`,
     )
-      .bind(...chunk)
+      .bind(JSON.stringify(userIds))
       .all<{
         id: string;
         email: string;
@@ -210,8 +212,8 @@ export async function resolveConfirmTokenPeople(
     .map(([principal, info]) => ({
       ...identityOf(principal),
       role: info.role,
-      pages: info.pages.size,
-      folders: info.folders.size,
+      pages: info.pages,
+      folders: info.folders,
     }))
     .sort(
       (a, b) =>
@@ -223,8 +225,8 @@ export async function resolveConfirmTokenPeople(
       ...identityOf(info.principal),
       from: info.from,
       to: info.to,
-      pages: info.pages.size,
-      folders: info.folders.size,
+      pages: info.pages,
+      folders: info.folders,
     }))
     .sort((a, b) => {
       const aWiden = ROLE_RANK[a.to] > ROLE_RANK[a.from] ? 0 : 1;
@@ -235,8 +237,8 @@ export async function resolveConfirmTokenPeople(
   const lost: AccessChangePersonLoss[] = [...lossByPrincipal.entries()]
     .map(([principal, info]) => ({
       ...identityOf(principal),
-      pages: info.pages.size,
-      folders: info.folders.size,
+      pages: info.pages,
+      folders: info.folders,
     }))
     .sort((a, b) => a.email.localeCompare(b.email));
 
@@ -280,6 +282,13 @@ export async function discardConfirmTokenEffect(
   await deleteConfirmEffect(env, parsed.tokenId);
 }
 
+export type MoveCardAction =
+  | { action: FolderMoveAction; itemId: string; destinationId: string | null }
+  | {
+      action: "artifact.bulk_move_folder";
+      snapshot: z.infer<typeof bulkMoveSchema>;
+    };
+
 /** Records a server-authored Ask card binding for an MCP folder/page move. */
 export async function recordFolderMoveConfirm(
   env: Env,
@@ -289,15 +298,12 @@ export async function recordFolderMoveConfirm(
     askArtifactId: string;
     threadId: string;
     actorId: string;
-    action: FolderMoveAction;
-    itemId: string;
-    destinationId: string | null;
     confirmToken: string;
     previewBody: string;
     previewQuestion: string;
     createdAt: number;
     expiresAt: number;
-  },
+  } & MoveCardAction,
 ): Promise<void> {
   const { id, actorId, createdAt, expiresAt, ...payload } = row;
   await env.DB.batch([
@@ -305,10 +311,13 @@ export async function recordFolderMoveConfirm(
     env.DB.prepare(
       `insert into ask_effects
          (id,ask_ref,kind,actor_id,ask_artifact_id,target_artifact_id,confirm_option_id,cancel_option_id,payload_json,created_at,expires_at)
-       values (?,?,'folder_move',?,?,?,?,?,?,?,?)`,
+       values (?,?,?,?,?,?,?,?,?,?,?)`,
     ).bind(
       id,
       askRef(row.askArtifactId, row.threadId, row.commentId),
+      row.action === "artifact.bulk_move_folder"
+        ? "bulk_folder_move"
+        : "folder_move",
       actorId,
       row.askArtifactId,
       row.action === "artifact.move_folder" ? row.itemId : null,
@@ -373,22 +382,26 @@ export async function cancelFolderMoveConfirm(
   env: Env,
   id: string,
   confirmToken: string,
+  kind: "folder_move" | "bulk_folder_move" = "folder_move",
 ): Promise<boolean> {
   const parsed = await parseConfirmTokenId(env, confirmToken);
-  if (!parsed) return markFolderMoveConfirmStatus(env, id, "cancelled");
+  const cancel = env.DB.prepare(
+    "update ask_effects set status = 'cancelled', decided_at=? where kind=? and id = ? and status = 'pending'",
+  ).bind(Date.now(), kind, id);
+  // After key rotation the card can still be cancelled, but its token ID
+  // cannot be trusted for deleting preview rows. Let those expire.
+  if (!parsed) return (await cancel.run()).meta.changes > 0;
   const results = await env.DB.batch([
-    env.DB.prepare(
-      "update ask_effects set status = 'cancelled', decided_at=? where kind='folder_move' and id = ? and status = 'pending'",
-    ).bind(Date.now(), id),
+    cancel,
     env.DB.prepare(
       `delete from confirm_effects
        where token_id = ?
-         and exists (select 1 from folder_move_asks where id = ? and status = 'cancelled')`,
+         and exists (select 1 from ask_effects where id = ? and status = 'cancelled')`,
     ).bind(parsed.tokenId, id),
     env.DB.prepare(
       `delete from confirm_effect_members
        where token_id = ?
-         and exists (select 1 from folder_move_asks where id = ? and status = 'cancelled')`,
+         and exists (select 1 from ask_effects where id = ? and status = 'cancelled')`,
     ).bind(parsed.tokenId, id),
   ]);
   return (results[0]?.meta?.changes ?? 0) > 0;
@@ -413,9 +426,14 @@ export async function readActorMovePreviews(
     const { results } = await env.DB.prepare(
       `select comment_id as commentId, preview_body as previewBody, preview_question as previewQuestion
        from folder_move_asks
-       where actor_id = ? and comment_id in (${chunk.map(() => "?").join(",")})`,
+       where actor_id = ?1 and comment_id in (select value from json_each(?2))
+       union all
+       select json_extract(payload_json,'$.commentId'), json_extract(payload_json,'$.previewBody'),
+              json_extract(payload_json,'$.previewQuestion')
+       from ask_effects where kind='bulk_folder_move' and actor_id=?1
+         and json_extract(payload_json,'$.commentId') in (select value from json_each(?2))`,
     )
-      .bind(actorId, ...chunk)
+      .bind(actorId, JSON.stringify(chunk))
       .all<{
         commentId: string;
         previewBody: string;

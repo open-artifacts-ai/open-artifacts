@@ -1,7 +1,7 @@
 import { type SuggestionItem, suggestionKey } from "@oa/doc-schema";
 import type { CommentThread } from "@oa/shared";
 import { Bot } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   isSending,
   useCreateThread,
@@ -15,10 +15,49 @@ import type {
 import type { SlideRailSuggestion } from "../slides/slideSuggestions";
 import { versionDate } from "../versionDate";
 import { initials } from "./AuthorFace";
-import { scrollWithin } from "./keepScroll";
+import { revealComment, scrollWithin } from "./keepScroll";
+import { plainCommentText } from "./people";
+import {
+  type CommentLink,
+  CommentTime,
+  commentLink,
+  useCommentMenu,
+} from "./permalinks";
 import type { CommentsApi } from "./useComments";
 
 export type RailFilter = "all" | "suggestions" | "comments";
+
+function SuggestionByline({
+  link,
+  at,
+  className,
+  children,
+}: {
+  link: CommentLink;
+  at: string;
+  className: string;
+  children: ReactNode;
+}) {
+  const menu = useCommentMenu(link);
+  return (
+    <>
+      <div className={className}>
+        {children}
+        <time className="oa-sug-time" dateTime={at || undefined}>
+          {link ? (
+            <CommentTime link={link} at={at} />
+          ) : at ? (
+            versionDate(at)
+          ) : (
+            "just now"
+          )}
+        </time>
+        {link && menu.trigger}
+      </div>
+      {menu.open && link && <div>{menu.copy}</div>}
+    </>
+  );
+}
 
 type PendingResolveBatch = {
   undone: boolean;
@@ -260,13 +299,33 @@ export function SuggestionCard({
     Boolean(api.revealed?.id) &&
     pairedThreads.some((t) => t.id === api.revealed?.id);
   const revealTick = api.revealed?.tick ?? 0;
+  const targetId = api.revealed?.commentId;
   const initialRevealTick = useRef(revealTick);
+  const consumedBeforeSelection = useRef(api.revealDone?.current ?? 0);
   const lastHandledRevealTick = useRef(0);
   const active =
     (!resolvedOutcome && docSuggestions.activeSuggestionKey === cardKey) ||
     hasActiveThread;
   useEffect(() => {
+    if (!hasActiveThread)
+      consumedBeforeSelection.current = api.revealDone?.current ?? 0;
     if (!hasActiveThread || !revealedHere || revealTick <= 0) return;
+    if (
+      targetId &&
+      el.current &&
+      revealTick > consumedBeforeSelection.current
+    ) {
+      const clear = revealComment(
+        el.current,
+        targetId,
+        revealTick > initialRevealTick.current,
+      );
+      if (clear) {
+        lastHandledRevealTick.current = revealTick;
+        api.revealDone.current = revealTick;
+        return clear;
+      }
+    }
     if (revealTick <= lastHandledRevealTick.current) return;
     if (api.revealDone && revealTick <= api.revealDone.current) {
       lastHandledRevealTick.current = revealTick;
@@ -285,11 +344,8 @@ export function SuggestionCard({
       );
     }
     el.current?.focus({ preventScroll: true });
-  }, [hasActiveThread, revealedHere, revealTick, api.revealDone]);
+  }, [hasActiveThread, revealedHere, revealTick, api.revealDone, targetId]);
   const authorLabel = suggestion.authorName || "Someone";
-  const timeLabel = suggestion.createdAt
-    ? versionDate(suggestion.createdAt)
-    : "just now";
 
   const primaryThread =
     pairedThreads.find((t) => t.status === "open") ?? pairedThreads[0];
@@ -471,25 +527,25 @@ export function SuggestionCard({
     }
   };
 
-  const replies = pairedThreads
-    .flatMap((t) => t.comments)
+  const messages = pairedThreads.flatMap((t) =>
+    t.comments.map((c) => ({ c, thread: t.id })),
+  );
+  const root = slide
+    ? messages.find(({ c }) => c.id === slide.rootCommentId)
+    : undefined;
+  const rootLink = root && commentLink(api, root.thread, root.c.id);
+  const replies = messages
     // A slide suggestion's root comment is the card itself, not a reply (#4232).
-    .filter((c) => !slide || c.id !== slide.rootCommentId)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    .filter((message) => message !== root)
+    .sort((a, b) => a.c.createdAt.localeCompare(b.c.createdAt));
 
-  return (
-    <li
-      ref={el}
-      tabIndex={-1}
-      className={`oa-sug-card ${active ? "is-active" : ""} ${resolvedOutcome ? "is-resolved" : ""}`}
-      data-active={active ? "" : undefined}
-      data-suggestion-card={suggestion.suggestionId}
-      data-suggestion-author={suggestion.authorId}
-      data-suggestion-kind={suggestion.kind}
-      data-slide-suggestion={slide ? slide.op : undefined}
-      data-suggestion-resolved={resolvedOutcome}
-    >
-      <div className="oa-sug-head">
+  const summary = (
+    <>
+      <SuggestionByline
+        className="oa-sug-head"
+        at={suggestion.createdAt}
+        link={rootLink}
+      >
         {suggestion.authorKind === "agent" ? (
           <span className="oa-sug-av is-agent" aria-hidden="true">
             <Bot className="size-3.5" />
@@ -500,13 +556,7 @@ export function SuggestionCard({
           </span>
         )}
         <strong className="oa-sug-author">{authorLabel}</strong>
-        <time
-          className="oa-sug-time"
-          dateTime={suggestion.createdAt || undefined}
-        >
-          {timeLabel}
-        </time>
-      </div>
+      </SuggestionByline>
 
       <button
         type="button"
@@ -580,22 +630,50 @@ export function SuggestionCard({
         ) : suggestion.kind === "replace" ? (
           <>
             <strong>Replace:</strong> &ldquo;
-            <span className="oa-sug-del">{suggestion.deletedText}</span>&rdquo;
-            with &ldquo;
-            <span className="oa-sug-ins">{suggestion.insertedText}</span>&rdquo;
+            <span className="oa-sug-del">{suggestion.deletedText}</span>
+            &rdquo; with &ldquo;
+            <span className="oa-sug-ins">{suggestion.insertedText}</span>
+            &rdquo;
           </>
         ) : suggestion.kind === "insert" ? (
           <>
             <strong>Insert:</strong> &ldquo;
-            <span className="oa-sug-ins">{suggestion.insertedText}</span>&rdquo;
+            <span className="oa-sug-ins">{suggestion.insertedText}</span>
+            &rdquo;
           </>
         ) : (
           <>
             <strong>Delete:</strong> &ldquo;
-            <span className="oa-sug-del">{suggestion.deletedText}</span>&rdquo;
+            <span className="oa-sug-del">{suggestion.deletedText}</span>
+            &rdquo;
           </>
         )}
       </button>
+    </>
+  );
+
+  return (
+    <li
+      ref={el}
+      tabIndex={-1}
+      className={`oa-sug-card ${active ? "is-active" : ""} ${resolvedOutcome ? "is-resolved" : ""}`}
+      data-active={active ? "" : undefined}
+      data-suggestion-card={suggestion.suggestionId}
+      data-suggestion-author={suggestion.authorId}
+      data-suggestion-kind={suggestion.kind}
+      data-slide-suggestion={slide ? slide.op : undefined}
+      data-suggestion-resolved={resolvedOutcome}
+    >
+      {rootLink ? (
+        <div
+          data-comment-id={rootLink.comment}
+          className="grid min-w-0 grid-cols-1 gap-[7px]"
+        >
+          {summary}
+        </div>
+      ) : (
+        summary
+      )}
 
       {resolvedOutcome ? (
         <div className="oa-sug-actions">
@@ -657,18 +735,25 @@ export function SuggestionCard({
 
       {(replies.length > 0 || (api.canComment && !resolvedOutcome)) && (
         <div className="oa-sug-reply">
-          {replies.map((c) => (
-            <div key={c.id} className="oa-sug-reply-item">
-              <div className="oa-sug-reply-meta">
+          {replies.map(({ c, thread }) => (
+            <div
+              key={c.id}
+              data-comment-id={c.id}
+              className="oa-sug-reply-item"
+            >
+              <SuggestionByline
+                className="oa-sug-reply-meta"
+                at={c.createdAt}
+                link={commentLink(api, thread, c.id)}
+              >
                 <span className="oa-sug-av sm" aria-hidden="true">
                   {initials(c.author.name)}
                 </span>
-                <strong>{c.author.name}</strong>
-                <time className="oa-sug-time" dateTime={c.createdAt}>
-                  {versionDate(c.createdAt)}
-                </time>
-              </div>
-              <span className="oa-sug-reply-body">{c.body}</span>
+                <strong className={api.permalinkPath ? "truncate" : undefined}>
+                  {c.author.name}
+                </strong>
+              </SuggestionByline>
+              <span className="oa-sug-reply-body">{plainCommentText(c)}</span>
             </div>
           ))}
           {api.canComment && !resolvedOutcome && (

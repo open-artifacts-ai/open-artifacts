@@ -7,8 +7,17 @@
       "url": "https://mcp.example.com/github"
     },
     "open-artifacts": {
-      "type": "http",
-      "url": "https://artifacts.example.com/mcp"
+      "command": "oa-bus",
+      "args": [
+        "mcp",
+        "open-artifacts",
+        "--instance",
+        "https://artifacts.example.com"
+      ],
+      "type": "stdio",
+      "env": {
+        "OA_DESKTOP_CLIENT": "claude-code"
+      }
     }
   },
   "projects": {

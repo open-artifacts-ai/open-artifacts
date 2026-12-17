@@ -5,10 +5,10 @@ import {
   type Member,
   newId,
   normalizePath,
-  planOf,
   R,
   type UploadCreated,
   type UploadCreateInput,
+  workerPlanOf,
 } from "@oa/shared";
 import {
   authorize,
@@ -327,7 +327,7 @@ export async function putUpload(
   // R2 verified the supplied checksum while storing the bytes. Without one,
   // paid plans reread and hash; Free keeps null to stay within its CPU budget.
   let digest: string | null = row.expected_sha256;
-  if (!digest && planOf(env.PLAN) === "paid") {
+  if (!digest && workerPlanOf(env) === "paid") {
     try {
       const stored = await env.FILES.get(row.r2_key);
       if (!stored) throw new Error("upload not readable after put");

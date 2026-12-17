@@ -460,7 +460,7 @@ export type CodeEligibility =
   | { kind: "none"; reason?: "invite_expired"; why: CodeWhy };
 
 /** The user row codeRule reads, by email (?1). */
-export const ELIGIBILITY = `select u.id, u.role, u.status,
+export const ELIGIBILITY = `select u.id, u.role, u.status, u.email_recycled as emailRecycled,
     u.invited_at as invitedAt, u.last_seen_at as lastSeenAt,
     exists (select 1 from identities i where i.user_id = u.id) as linked
   from users u where u.email = ?1 limit 1`;
@@ -469,7 +469,7 @@ export const ELIGIBILITY = `select u.id, u.role, u.status,
  * provider only, so a Google-linked member can add GitHub. Plain code
  * sign-in uses its own mailbox eligibility rules.
  */
-const LINK_ELIGIBILITY = `select u.id, u.role, u.status,
+const LINK_ELIGIBILITY = `select u.id, u.role, u.status, u.email_recycled as emailRecycled,
     u.invited_at as invitedAt, u.last_seen_at as lastSeenAt,
     exists (select 1 from identities i where i.user_id = u.id and i.provider = ?2) as linked
   from users u where u.email = ?1 limit 1`;
@@ -541,7 +541,7 @@ export async function linkEligibility(
       ? { kind: "none", why: "outsider_off" }
       : { kind: "guest", userId: null };
   }
-  if (row.status !== "active" || !row.id)
+  if (row.status !== "active" || row.emailRecycled || !row.id)
     return { kind: "none", why: "row_inactive" };
   if (row.linked) return { kind: "none", why: "linked" };
   if (inviteLapsed(row, Date.now()))
@@ -561,6 +561,8 @@ export type CodeRow = {
   id: string | null;
   role: Role;
   status: string;
+  /** A mailbox reassigned by Workspace no longer identifies this row. */
+  emailRecycled?: number;
   /** Read for linkEligibility; codeRule ignores it (#3184). */
   linked: number | boolean;
 };
@@ -577,7 +579,7 @@ export async function codeRule(
   row: CodeRow | null,
   shared: () => Promise<boolean>,
 ): Promise<CodeEligibility> {
-  if (row && row.status !== "active")
+  if (row && (row.status !== "active" || row.emailRecycled))
     return { kind: "none", why: "row_inactive" };
   // #3184: a code proves the mailbox of the row's exact address, so any
   // owner, admin or member row signs in by code as itself, linked or not,

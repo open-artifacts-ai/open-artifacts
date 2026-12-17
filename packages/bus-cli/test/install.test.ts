@@ -311,6 +311,16 @@ describe("install: Codex (C26e)", () => {
     expect(text).toContain(
       '[mcp_servers.oa_bus]\ncommand = "oa-bus"\nargs = ["mcp", "codex"]\ndefault_tools_approval_mode = "approve"\n',
     );
+    // Without a detectable version the proxy can't be installed. Give both
+    // fallback commands and the approval setting for the missing server.
+    expect(ctx.raw()).toContain(
+      `codex mcp add open-artifacts --url ${HUB}/mcp`,
+    );
+    expect(ctx.raw()).toContain("codex mcp login open-artifacts");
+    expect(ctx.raw()).toContain(
+      'default_tools_approval_mode = "approve" under [mcp_servers.open-artifacts]',
+    );
+    expect(ctx.raw()).not.toContain("Its tools still work");
   });
 
   it("install --check writes nothing, then passes after an install; uninstall restores the config", async () => {

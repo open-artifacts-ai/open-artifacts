@@ -9,6 +9,7 @@ import {
   type DesktopLoadError,
   IpcValidationError,
   validateIpcRequest,
+  type WorkspaceAction,
 } from "@oa/desktop-core";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
 
@@ -49,7 +50,19 @@ export interface EncryptedTokenStore {
   delete(key: string): void;
 }
 
-export type SettingsAction = "read" | "login" | "logs" | "install" | "restart";
+export type SettingsAction =
+  | "read"
+  | "login"
+  | "logs"
+  | "install"
+  | "restart"
+  | "recheck"
+  | "tray"
+  | "profile"
+  | "members"
+  | "desktop"
+  | "dismiss"
+  | "return";
 export interface DesktopIpcHandlers {
   readonly tabs: {
     list(): unknown;
@@ -95,6 +108,8 @@ export interface DesktopIpcHandlers {
     retry(folderId: string): Promise<unknown> | unknown;
   };
   readonly app: {
+    workspace?(request: WorkspaceAction): Promise<unknown>;
+    drop?(paths: string[]): Promise<unknown>;
     cachedDocs?(): unknown;
     readCachedDoc?(artifactId: string): unknown;
     status(): unknown;
@@ -132,8 +147,8 @@ const DEFAULT_TOKEN_KEY = "session_token";
 /**
  * Registers every channel in `DESKTOP_IPC_CHANNELS` on Electron's `ipcMain`, enforcing
  * pinned `app://desktop` main-frame sender verification and strict Zod payload validation
- * before dispatching. Never accepts filesystem paths from the renderer and never returns
- * raw decrypted tokens over IPC.
+ * before dispatching. Only the isolated preload's trusted drop listener submits paths.
+ * Never return decrypted tokens over IPC.
  */
 export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
   const tokenKey = opts.tokenKey ?? DEFAULT_TOKEN_KEY;
@@ -304,6 +319,10 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
             (validated as { artifactId: string }).artifactId,
           ) ?? null
         );
+      case "app:workspace-action":
+        return opts.app.workspace?.(validated as WorkspaceAction);
+      case "app:drop":
+        return opts.app.drop?.((validated as { paths: string[] }).paths);
       case "app:settings":
         if (!opts.app.settings) throw new Error("Settings unavailable");
         return opts.app.settings(

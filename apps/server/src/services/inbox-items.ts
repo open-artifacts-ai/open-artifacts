@@ -26,14 +26,16 @@ import { artifacts, inboxItems } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
-import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import { VISIBLE_INBOX_THREAD_SQL } from "../page-reads/index.js";
 import type { StoredActor, StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { apnsDeviceUsers } from "./apns.js";
 import { emailCommentRecipients } from "./comment-email.js";
+import { decodeInboxCursor, encodeInboxCursor } from "./inbox-cursor.js";
 import { isOutsideUser } from "./mention-guards.js";
 import { agentMuteKeys, deliverPushEvent, queueMentionPush } from "./push.js";
+import type { SystemInboxAccess } from "./system-asks.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
 
@@ -85,6 +87,11 @@ export type NewItem = {
 const isPersonalMention = (item: NewItem) =>
   item.kind === "mention" && item.key.startsWith("person:");
 
+// Agents share their owner's user id. Only the person's own comment is a
+// self-mention, and it must not spend a slot from their shared daily limit.
+const canDeliverPersonalMention = (author: StoredActor, userId: string) =>
+  author.kind === "user" && (author.ref !== userId || !!author.agent);
+
 /**
  * #3024 step 3: the items that can interrupt at some level. A personal mention
  * (asks and @-mentions) and, at "Everything for me", a reply in your thread or
@@ -106,11 +113,12 @@ export async function writeInboxItems(
   try {
     // Who can still read what: one batch of member reads and one batch of
     // access reads per artifact, not a D1 call per recipient.
-    const candidates = items.filter(
-      (it) =>
-        it.actor.kind !== "user" ||
-        it.actor.ref !== it.userId ||
-        (it.actor.agent && (isPersonalMention(it) || it.kind === "reply")),
+    const candidates = items.filter((it) =>
+      isPersonalMention(it)
+        ? canDeliverPersonalMention(it.actor, it.userId)
+        : it.actor.kind !== "user" ||
+          it.actor.ref !== it.userId ||
+          (it.actor.agent && it.kind === "reply"),
     );
     const users = await getUsers(env, [
       ...new Set(candidates.map((it) => it.userId)),
@@ -197,16 +205,17 @@ export async function writeInboxItems(
         key: r.key,
         artifactId: r.artifactId,
         threadId: r.threadId ?? "",
-        askerName: r.actor.agent?.name ?? r.actor.name ?? "Someone",
         excerpt: r.excerpt,
       };
       // The member's Durable Object sends now or arms the next alarm.
       // Inserting into push_pending alone won't wake it.
-      if (isPersonalMention(r)) await queueMentionPush(env, r.userId, item);
+      if (isPersonalMention(r))
+        await queueMentionPush(env, r.userId, item, r.actor);
       else
         await deliverPushEvent(env, [r.userId], {
           ...item,
           kind: "ask",
+          askerName: r.actor.agent?.name ?? r.actor.name ?? "Someone",
           agentKey: r.kind === "reply" ? agentMuteKeys(r.actor) : null,
         });
     }
@@ -260,8 +269,7 @@ export async function deliverSharedMentions(
       if (
         !user ||
         isOutsideUser(env, user) ||
-        c.author.kind === "guest" ||
-        (c.author.ref === user.id && !c.author.agent)
+        !canDeliverPersonalMention(c.author, user.id)
       )
         continue;
       const key = `person:${c.id}`;
@@ -411,7 +419,12 @@ export async function recordCommentItems(
       const mentionedUsers = await getUsers(env, c.people ?? []);
       const ordered = (c.people ?? [])
         .map((id) => mentionedUsers.get(id))
-        .filter((u): u is Member => !!u && !isOutsideUser(env, u));
+        .filter(
+          (u): u is Member =>
+            !!u &&
+            !isOutsideUser(env, u) &&
+            canDeliverPersonalMention(c.author, u.id),
+        );
       const callers = ordered.map((u) => callerOf(u));
       const levels = ordered.length
         ? await accessLevels(env, callers, j.artifactId)
@@ -649,7 +662,9 @@ type Me = Extract<Caller, { kind: "user" }>;
 
 /** A token never sees a Memory page's rows (#1217): the route picks this, never the caller. */
 export type InboxOpts = {
+  systemAsks?: SystemInboxAccess;
   excludeMemory?: boolean;
+  permalinks?: boolean;
   /** Skip BusHub live waiting lookups (`waitingAgents` / `waitingOf`) when callers do not need `urgency: "waiting"` or `waitingSince`. */
   skipBus?: boolean;
   /** Return only unread updates (`read_at IS NULL`) for the bell popover. */
@@ -668,8 +683,9 @@ const mineOn = (caller: Me, opts?: InboxOpts) =>
     ),
     unsealed(opts),
     eq(inboxItems.userId, caller.user.id),
+    sql.raw(VISIBLE_INBOX_THREAD_SQL),
     // Personal mentions written before #4676 still have level needs_you.
-    sql`(level = 'update' or kind = 'mention')`,
+    sql`(level = 'update' or kind = 'mention') and done_at is null`,
     sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
   );
 
@@ -749,25 +765,6 @@ export async function unreadUpdateCount(
   return r[0]?.n ?? 0;
 }
 
-const encodeCursor = (createdAt: number, id: string): string =>
-  btoa(`${createdAt}:${id}`)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-
-const decodeCursor = (s: string): { at: number; id: string } => {
-  try {
-    const raw = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
-    const i = raw.indexOf(":");
-    const at = Number(raw.slice(0, i));
-    const id = raw.slice(i + 1);
-    if (i > 0 && Number.isInteger(at) && id) return { at, id };
-  } catch {
-    // falls through
-  }
-  throw new ApiError("bad_request", "Invalid cursor");
-};
-
 /** One page of my updates, newest first; `cursor` (opaque) continues after the last item of the previous page. */
 export async function updatesPage(
   env: Env,
@@ -775,7 +772,7 @@ export async function updatesPage(
   cursor: string | undefined,
   opts?: InboxOpts,
 ): Promise<{ rows: ItemRow[]; next: string | null }> {
-  const at = cursor ? decodeCursor(cursor) : null;
+  const at = cursor ? decodeInboxCursor(cursor) : null;
   const rows = (await getDb(env)
     .select(cols)
     .from(inboxItems)
@@ -799,7 +796,7 @@ export async function updatesPage(
   const last = page[page.length - 1];
   return {
     rows: page,
-    next: more && last ? encodeCursor(last.createdAt, last.id) : null,
+    next: more && last ? encodeInboxCursor(last.createdAt, last.id) : null,
   };
 }
 
@@ -829,7 +826,7 @@ export async function markRead(
   for (let i = 0; i < uniq.length; i += CHUNK) {
     const part = uniq.slice(i, i + CHUNK);
     const r = await env.DB.prepare(
-      `update inbox_items set read_at = ? where user_id = ? and read_at is null and id in (${part.map(() => "?").join(",")})`,
+      `update inbox_items set read_at = ? where user_id = ? and done_at is null and read_at is null and id in (${part.map(() => "?").join(",")})`,
     )
       .bind(now, userId, ...part)
       .run();
@@ -842,7 +839,7 @@ export async function markRead(
 export async function markAllRead(env: Env, userId: string): Promise<number> {
   const r = await stmt(
     env.DB,
-    `update inbox_items set read_at = ? where user_id = ? and (level = 'update' or kind = 'mention') and read_at is null`,
+    `update inbox_items set read_at = ? where user_id = ? and (level = 'update' or kind = 'mention') and done_at is null and read_at is null and ${VISIBLE_INBOX_THREAD_SQL}`,
   )
     .bind(Date.now(), userId)
     .run();

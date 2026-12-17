@@ -14,6 +14,7 @@ import { withCred } from "./auth/cred.js";
 import { verifyPat } from "./auth/pat.js";
 import { withPlanScope } from "./billing/features.js";
 import { touchMachine, verifyMachineToken } from "./bus/machine-auth.js";
+import { BUS_SEND_PATH, SEND_BEARER } from "./bus/send-only.js";
 import { RELEASE_LAG_HUB, releaseOf } from "./bus/updates.js";
 import { contentApp } from "./content/app.js";
 import { scheduled } from "./cron.js";
@@ -26,7 +27,7 @@ import {
   type McpTrackingState,
   trackPreDispatchMcpRejection,
 } from "./mcp/analytics.js";
-import { rejectedSetup } from "./mcp/desktop-connection.js";
+import { desktopProofKey, rejectedSetup } from "./mcp/desktop-connection.js";
 import { guardMcpEntry, linkOrUnlinked } from "./mcp/entry.js";
 import { isGatewayCall, serveGatewayMcp } from "./mcp/gateway-entry.js";
 import {
@@ -44,6 +45,7 @@ import {
   mintMcpCaller,
   refuseReadOnlyMcpCall,
 } from "./mcp/server.js";
+import { handleDoMigration } from "./multitenant/do-snapshot.js";
 import { type AgentAttr, lateVersion } from "./services/agent-usage.js";
 import { analyticsOn, mcpTrackingOn } from "./services/analytics.js";
 import { busOn, hubNoticeDelivery, reportLink } from "./services/bus.js";
@@ -380,6 +382,9 @@ async function mcpWithMachineUnguarded(
           user,
           sessionEpoch,
           agent,
+          desktopProof: flags[DESKTOP_APP_FLAG]
+            ? desktopProofKey(link.req, machine.id, link.identity?.identityId)
+            : undefined,
           credential: machineCred,
           exec: ctx,
           linkKind: link.linkKind,
@@ -414,6 +419,10 @@ async function mcpWithMachineUnguarded(
 // invocation (withReadBudget).
 export default {
   fetch(req, env, ctx) {
+    if ((ctx.props as { MIGRATION?: unknown })?.MIGRATION === true)
+      return env.HOSTED === "1"
+        ? handleDoMigration(req, env)
+        : new Response("Not found", { status: 404 });
     const e = withRetries(env);
     // The platform's broker capabilities (ctx.props) for this invocation,
     // then (hosted) the billing plan, read once for every features check.
@@ -472,6 +481,20 @@ async function serve(
   // auth, OAuth, the route policy or D1. Plain body, no other headers.
   if (isForeignHost(env, url.hostname))
     return new Response("Not found", { status: 404 });
+  // #3808: deny by default, even on anonymous device flows, before OAuth,
+  // MCP, an upgrade or a browser cookie could supply any other authority.
+  if (
+    SEND_BEARER.test(req.headers.get("authorization") ?? "") &&
+    (req.method !== "POST" || url.pathname !== BUS_SEND_PATH)
+  )
+    return withSecurityHeaders(
+      errorJson(
+        403,
+        "insufficient_scope",
+        "This key can only send a bus alert",
+      ),
+      appHostOpts(env, req.method, url.pathname),
+    );
   if (url.pathname.startsWith("/xshare/")) return receiveSharing(req, env, ctx);
   observeRunningRelease(env, ctx);
   // #1217, #3947: /memory/mcp is gated behind Quonfig memory.enabled (default

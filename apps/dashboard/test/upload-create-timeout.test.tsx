@@ -26,9 +26,6 @@ vi.mock("../src/upload/uploadPipeline", async (orig) => ({
   createArtifact: m.createArtifact,
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => m.navigate }));
-vi.mock("../src/auth/permissions", () => ({
-  useHosted: () => ({ features: [], personalSpaceId: undefined }),
-}));
 
 import { CREATE_TIMEOUT_MS, UploadDialog } from "../src/upload/UploadDialog";
 

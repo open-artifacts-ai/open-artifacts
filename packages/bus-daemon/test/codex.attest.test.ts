@@ -4,6 +4,7 @@
 // not a subagent. The rollout fixtures are a live Codex 0.165 capture,
 // redacted and abridged (docs/probes/codex.md §2).
 import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   appendFileSync,
   chmodSync,
@@ -19,6 +20,7 @@ import {
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import type { Hello } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -61,8 +63,15 @@ const AFTER = fixture("codex-rollout-after.jsonl");
 
 const procs: ChildProcess[] = [];
 afterEach(async () => {
-  // Only our own pids.
-  for (const p of procs.splice(0)) p.kill("SIGKILL");
+  // EOF releases the adapter. Its parent reaps it and drops the writer lock.
+  await Promise.all(
+    procs.splice(0).map(async (p) => {
+      if (p.exitCode !== null || p.signalCode !== null) return;
+      const exited = once(p, "exit");
+      p.stdin?.end();
+      await exited;
+    }),
+  );
   await stopAll();
 });
 
@@ -603,7 +612,7 @@ describe("codex attestation (C26c)", () => {
     expect(h.daemon.agents.byRef(THREAD)?.live).toBe(false);
   });
 
-  it("uses Darwin LCK only on the continuing file, never for a new lock proof", () => {
+  it("parses Darwin LCK candidates only for explicitly requested files", () => {
     const out = [
       "p100",
       "f45",
@@ -1161,31 +1170,45 @@ describe("codex attestation (C26c)", () => {
 
 /**
  * A fake Codex: perl run as `codex` (so its comm is codex), flock-ing `lock`
- * when given, with a child standing in for the adapter: it blocks on a pipe it
- * holds both ends of, so it never exits on its own.
+ * when given. The adapter reports its PID after exec, when it no longer has
+ * the fork's copy of the writer descriptor. It stays alive until stdin closes.
  */
 async function fakeCodex(
   lock?: string,
+  unlock = false,
 ): Promise<{ p: number; adapter: number }> {
   const dir = mkdtempSync(join(tmpdir(), "ob-fakecodex-"));
   const bin = join(dir, "codex");
   symlinkSync("/usr/bin/perl", bin);
   const script = `
-    use Fcntl ":flock"; $| = 1;
-    if (@ARGV) { open(my $f, "<", $ARGV[0]) or die; flock($f, LOCK_EX) or die; our $keep = $f; }
-    my $c = fork(); if ($c == 0) { exec($^X, "-e", q{pipe(my $r, my $w); <$r>}); }
-    print "$c\\n"; waitpid($c, 0);`;
-  const proc = spawn(bin, ["-e", script, ...(lock ? [lock] : [])], {
-    stdio: ["ignore", "pipe", "inherit"],
-  });
+    use Fcntl ":flock";
+    my $f;
+    if (@ARGV) {
+      open($f, "<", $ARGV[0]) or die $!;
+      flock($f, LOCK_EX | LOCK_NB) or die $!;
+      if ($ARGV[1]) { flock($f, LOCK_UN) or die $!; }
+    }
+    my $c = fork(); die $! unless defined $c;
+    if ($c == 0) {
+      close($f) if $f;
+      exec($^X, "-e", q{$| = 1; print "$$\\n"; <STDIN>}) or die $!;
+    }
+    waitpid($c, 0);`;
+  const proc = spawn(
+    bin,
+    ["-e", script, ...(lock ? [lock, unlock ? "1" : "0"] : [])],
+    {
+      stdio: ["pipe", "pipe", "inherit"],
+    },
+  );
   procs.push(proc);
-  const adapter = await new Promise<number>((resolve, reject) => {
-    proc.stdout?.once("data", (d) => resolve(Number(String(d).trim())));
-    proc.once("error", reject);
-  });
-  // The adapter child outlives a SIGKILLed parent unless killed itself.
-  procs.push({ kill: () => process.kill(adapter, "SIGKILL") } as ChildProcess);
-  return { p: proc.pid as number, adapter };
+  await once(proc, "spawn");
+  for await (const line of createInterface({ input: proc.stdout })) {
+    if (/^[1-9]\d*$/.test(line))
+      return { p: proc.pid as number, adapter: Number(line) };
+    break;
+  }
+  throw new Error("fake Codex exited without an adapter PID");
 }
 
 /** Synthetic: a code-mode turn whose `exec` (item ctc_synthetic01) is in flight. */
@@ -1619,6 +1642,17 @@ describe("codex attestation against real processes (C26c)", () => {
         { pid: pb.adapter, file: a.lock },
       ]),
     ).toEqual([true, true, false, false]);
+  });
+
+  it("never credits a released descriptor with another process's lock (#4733)", async () => {
+    const { lock } = codexHome();
+    const former = await fakeCodex(lock, true);
+    const claim = [{ pid: former.p, file: lock }];
+    expect(holdingFiles(claim)).toEqual([false]);
+    // The old fd stays open. Looking up only former.p would miss the real
+    // writer and make a historical LCK appear unique on Darwin.
+    await fakeCodex(lock);
+    expect(holdingFiles(claim)).toEqual([false]);
   });
 
   it("admits the thread through the daemon's real attest, then refuses a replay", async () => {

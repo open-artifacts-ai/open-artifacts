@@ -142,6 +142,8 @@ export {
   markArtifactInboxUpdatesRead,
   readAgentInboxItems,
   readInboxAskRows,
+  readHeldAskStates,
+  readHeldInboxRows,
   readInboxBulkTargetsByArtifact,
   readInboxBulkTargetsByIds,
   inboxProjectRef,
@@ -152,7 +154,13 @@ export {
   readProjectsForPages,
   readVisibleFoldersForPages,
   recordInboxLaterKeys,
+  setInboxUpdateState,
 } from "./inbox-search.js";
+export {
+  backfillInboxThreads,
+  inboxThreadStatements,
+  VISIBLE_INBOX_THREAD_SQL,
+} from "./inbox-threads.js";
 export {
   asksForMeSql,
   compareTitleCursor,
@@ -199,6 +207,7 @@ export {
   loadAuditAskThreads,
   readCommentThreads,
   readInboxAskForSnoozeNotice,
+  readMobileReceipt,
   releaseAskAnswerLock,
   reserveAskAnswerLock,
   retractAskPick,
@@ -289,6 +298,9 @@ export {
   type MoveOpts,
   type MovePreviewSnapshot,
   moveArtifactFolder,
+  bulkMoveSchema,
+  previewBulkFolderMove,
+  commitBulkFolderMove,
   moveFolder,
 } from "./folder-move.js";
 export {
@@ -299,6 +311,7 @@ export {
   decodeFolderPathLabel,
   discardConfirmTokenEffect,
   type FolderMoveAction,
+  type MoveCardAction,
   type FolderMoveConfirmRow,
   findFolderMoveConfirmByCard,
   markFolderMoveConfirmStatus,
@@ -434,3 +447,8 @@ export { ownsRealPage } from "./owner-pages.js";
 export { enqueueXShare, serveXShare, xShareSummary } from "./xshare.js";
 
 export { readDocState } from "./doc-state.js";
+export {
+  tenantStores,
+  transferDoSnapshot,
+  type PageStores,
+} from "./tenant-stores.js";

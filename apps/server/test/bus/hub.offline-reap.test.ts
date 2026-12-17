@@ -552,8 +552,23 @@ describe("closeAll and the offline clock (#1350)", () => {
     const { uid, t0, m, d, name, stub } = await setup("Access");
     await closing(stub, async () => {
       expect(await stub.closeAll("space role lowered", "access")).toBe(1);
-      expect((await d.closed).code).toBe(4403);
+      expect((await d.closed).code).toBe(1012);
       d.close(); // the client's echo is what reaches the hub's close handler
+    });
+    expect(await disconnectedAt(m.id, uid)).toBeNull();
+    const d2 = await connect(m.token);
+    await alarmAtTime(t0 + 2 * OFFLINE_REAP_MS, uid);
+    expect(await liveOf(m.id, uid)).toEqual([name]);
+    expect(await disconnectedAt(m.id, uid)).toBeNull();
+    d2.close();
+  });
+
+  it('closeAll("token_revoked") defaults to "access": closes with 1012 and leaves the clock unset (#4833)', async () => {
+    const { uid, t0, m, d, name, stub } = await setup("TokenRevoked");
+    await closing(stub, async () => {
+      expect(await stub.closeAll("token_revoked")).toBe(1);
+      expect((await d.closed).code).toBe(1012);
+      d.close();
     });
     expect(await disconnectedAt(m.id, uid)).toBeNull();
     const d2 = await connect(m.token);
@@ -579,7 +594,8 @@ describe("closeAll and the offline clock (#1350)", () => {
 
   // Every revokeUserLive / revokeUsersLive / closeInstall reason in src.
   const KINDS: [string, "access" | "revoked"][] = [
-    // Space-only: bus access (canConnect) is per member, never per space.
+    // Space-only and PAT revocations: bus access (canConnect) is per member, never per space or PAT.
+    ["token_revoked", "access"],
     ["space role lowered", "access"],
     ["removed from space", "access"],
     ["space mapping lowered", "access"],
@@ -618,13 +634,13 @@ describe("closeAll and the offline clock (#1350)", () => {
   it('an "access" closeAll\'s socket close (replaced, no successor) never starts the clock', async () => {
     const { uid, m, d, stub } = await setup("Closed");
     expect(await stub.closeAll("space role lowered", "access")).toBe(1);
-    expect((await d.closed).code).toBe(4403);
+    expect((await d.closed).code).toBe(1012);
     // Miniflare leaves the hub's side CLOSING and never delivers the close
     // event here; it is delivered as the runtime would.
     await inHub(async (i, s) => {
       const ws = s.getWebSockets(m.id)[0];
       if (!ws) throw new Error("no socket");
-      await i.webSocketClose(ws, 4403);
+      await i.webSocketClose(ws, 1012);
     }, uid);
     expect(await disconnectedAt(m.id, uid)).toBeNull();
   });

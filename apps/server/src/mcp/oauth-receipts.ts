@@ -4594,7 +4594,10 @@ export function prepareOAuthWriterEnv(
   // Bounded maintenance uses its fixed existing owner, never this live mint
   // path. Reject before SQL rather than running an opaque SDK loop in Cron.
   if (maintenanceCensus()) throw unavailable();
-  const e = oauthEnv({ ...env });
+  const e = oauthEnv(
+    { ...env },
+    { tokenEndpoint: options?.tokenRequest === true },
+  );
   let settlePrimary = () => {};
   const primaryReady = new Promise<void>((resolve) => {
     settlePrimary = resolve;
@@ -4638,7 +4641,7 @@ export function prepareOAuthWriterEnv(
           !canonicalId(input.grantId)
         )
           throw unavailable();
-        return oauthEnv({ ...env }).OAUTH_KV.get(
+        return (options?.tokenRequest ? e : oauthEnv({ ...env })).OAUTH_KV.get(
           `grant:${input.userId}:${input.grantId}`,
           "json",
         );

@@ -47,8 +47,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Fragment, type ReactNode, useRef, useState } from "react";
+import { Fragment, type ReactNode, useContext, useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
+import { useViewerPin } from "../api/pins";
 import { useDeleteArtifact, useVersionInfo } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useCan, useHosted } from "../auth/permissions";
@@ -60,10 +61,12 @@ import { toast } from "../layout/toast";
 import { UserAvatar } from "../layout/UserAvatar";
 import { AppLink } from "../library/AppLink";
 import { canMoveArtifactToFolder } from "../library/LibraryItems";
+import { PinMenuItem, PinnedBadge } from "../library/Pins";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { useAttachments } from "./attachments/useAttachments";
 import { CopyDialog } from "./CopyDialog";
 import { usePhone } from "./comments/surfaces";
+import { type EmbeddedViewer, NavigateInTray } from "./EmbeddedViewer";
 import { InboxReturn } from "./InboxReturn";
 import { PenIcon } from "./InlineEditBanner";
 import { ACCESS, Share } from "./panels/Share";
@@ -89,6 +92,7 @@ type Command = {
 };
 
 export function TopNavV2({
+  embedded,
   artifact,
   version,
   explicitVersion,
@@ -121,6 +125,7 @@ export function TopNavV2({
   onFreshTitleEnter,
   onAttachments,
 }: {
+  embedded?: EmbeddedViewer;
   /** #4505: opens the Attachments panel tab; present only when artifacts.attachments is on. */
   onAttachments?: () => void;
   inlineEdit?: { active: boolean; onToggle: () => void; disabled?: boolean };
@@ -170,7 +175,12 @@ export function TopNavV2({
   const [movingFolder, setMovingFolder] = useState(false);
   const [editingTitle, setEditingTitle] = useState(freshTitle);
   const hosted = useHosted();
+  const navigateInTray = useContext(NavigateInTray);
   const foldersEnabled = useFlag("folders.enabled");
+  const pin = useViewerPin(
+    artifact,
+    authed && !gone ? (meId ?? undefined) : undefined,
+  );
   const canMoveFolder =
     foldersEnabled &&
     authed &&
@@ -219,6 +229,7 @@ export function TopNavV2({
     [
       artifact.title,
       artifact.visibility,
+      pin?.pinned,
       org,
       version,
       publisher?.agent?.name ?? publisher?.person.id ?? "",
@@ -475,7 +486,11 @@ export function TopNavV2({
             className="vbtn newVersion"
             title="Open the latest version"
             onClick={() =>
-              explicitVersion ? go(viewerPath(artifact.id)) : onLatest?.()
+              explicitVersion
+                ? navigateInTray
+                  ? navigateInTray({ v: undefined })
+                  : go(viewerPath(artifact.id))
+                : onLatest?.()
             }
           >
             New version
@@ -625,6 +640,7 @@ export function TopNavV2({
         </Popover>
       )}
       {!phone &&
+        !embedded &&
         (gone ? (
           <button
             type="button"
@@ -665,6 +681,7 @@ export function TopNavV2({
           className="oa-nav-menu"
           aria-label="More actions"
         >
+          {pin && <PinMenuItem pin={pin} viewer />}
           {groups
             .filter((group) => group.length)
             .map((group, i) => (
@@ -703,7 +720,7 @@ export function TopNavV2({
   const breadcrumb = artifact.folderBreadcrumb ?? [];
   const leafFolder = artifact.folder;
 
-  return (
+  const navigation = (
     <>
       {/* Bar 1: 36px navigation/mode bar */}
       <div
@@ -819,12 +836,89 @@ export function TopNavV2({
           {viewer && <UserAvatar {...viewer} />}
         </div>
       </div>
+    </>
+  );
+  const mobileNavigation = (
+    <div
+      className="flex flex-col bg-card min-[601px]:hidden"
+      data-topnav-mobile=""
+    >
+      <div className="mob-row" style={handoff ? { gap: 5 } : undefined}>
+        {!outsider && (
+          <InboxReturn>
+            <button
+              type="button"
+              className="vbtn icon"
+              aria-label="Back"
+              onClick={back}
+            >
+              <ArrowLeft size={15} />
+            </button>
+          </InboxReturn>
+        )}
+        <div className="mob-title-wrap">
+          {/* #4589: one EditableTitle at a time, in whichever bar shows (both are mounted; CSS hides one). */}
+          {canRename && phone ? (
+            <EditableTitle
+              artifact={artifact}
+              editing={editingTitle}
+              onEditingChange={setEditingTitle}
+              fresh={freshTitle}
+              onFreshEnter={onFreshTitleEnter}
+              compact
+            />
+          ) : (
+            <h1 className="min-w-0 flex-1 truncate text-[length:14.5px] font-semibold leading-tight">
+              {artifact.title}
+            </h1>
+          )}
+          <VisibilityBadge
+            visibility={artifact.visibility}
+            org={org}
+            iconOnly
+          />
+        </div>
+        {phone && live}
+        {publisher && (
+          <button
+            type="button"
+            className="size-[22px] shrink-0 rounded-md"
+            style={{
+              background: "#9f2950",
+              color: "#fff",
+              display: "grid",
+              placeItems: "center",
+              fontSize: 11,
+              border: 0,
+              cursor: "pointer",
+              padding: 0,
+            }}
+            ref={mobilePublisher}
+            onClick={() => setSheet(true)}
+            aria-label={`Published by ${publisher.person.name ?? "agent"}`}
+          >
+            {(publisher.person.name ?? "?")[0].toUpperCase()}
+          </button>
+        )}
+        {phone && handoff && !editingTitle && (
+          <OpenInApp title={artifact.title} />
+        )}
+        {phone && authed && <ForYouBell className="bell-pill" />}
+      </div>
+      {phone && !editingTitle && docSync}
+      <div className="mob-row sub">{phone && actions}</div>
+    </div>
+  );
+  return (
+    <>
+      {!embedded && navigation}
       {/* Bar 2: 46px identity/collaboration bar */}
       <div
         ref={bar2}
         className="flex min-h-[46px] items-center gap-3 border-0 border-b border-[var(--oa-divider)] bg-card px-4 py-1.5 max-[600px]:hidden"
         data-topnav-bar2=""
       >
+        {embedded?.controls}
         <div ref={bar2Left} className="flex min-w-0 flex-1 items-center gap-2">
           {iconFormat && (
             <FormatIcon
@@ -860,8 +954,13 @@ export function TopNavV2({
             </TooltipProvider>
           )}
           {!phone && !editingTitle && docSync}
-          <VisibilityBadge visibility={artifact.visibility} org={org} />
-          {publisher && (
+          <VisibilityBadge
+            visibility={artifact.visibility}
+            org={org}
+            iconOnly={!!embedded}
+          />
+          {pin?.pinned && !phone && !embedded && <PinnedBadge />}
+          {!embedded && publisher && (
             <PublisherLine
               p={publisher}
               first={firstPublisher}
@@ -884,77 +983,10 @@ export function TopNavV2({
 
         <div ref={bar2Right} className="flex shrink-0 items-center gap-[5px]">
           {!phone && actions}
+          {embedded?.openFull}
         </div>
       </div>
-      <div
-        className="flex flex-col bg-card min-[601px]:hidden"
-        data-topnav-mobile=""
-      >
-        <div className="mob-row" style={handoff ? { gap: 5 } : undefined}>
-          {!outsider && (
-            <InboxReturn>
-              <button
-                type="button"
-                className="vbtn icon"
-                aria-label="Back"
-                onClick={back}
-              >
-                <ArrowLeft size={15} />
-              </button>
-            </InboxReturn>
-          )}
-          <div className="mob-title-wrap">
-            {/* #4589: one EditableTitle at a time, in whichever bar shows (both are mounted; CSS hides one). */}
-            {canRename && phone ? (
-              <EditableTitle
-                artifact={artifact}
-                editing={editingTitle}
-                onEditingChange={setEditingTitle}
-                fresh={freshTitle}
-                onFreshEnter={onFreshTitleEnter}
-                compact
-              />
-            ) : (
-              <h1 className="min-w-0 flex-1 truncate text-[length:14.5px] font-semibold leading-tight">
-                {artifact.title}
-              </h1>
-            )}
-            <VisibilityBadge
-              visibility={artifact.visibility}
-              org={org}
-              iconOnly
-            />
-          </div>
-          {phone && live}
-          {publisher && (
-            <button
-              type="button"
-              className="size-[22px] shrink-0 rounded-md"
-              style={{
-                background: "#9f2950",
-                color: "#fff",
-                display: "grid",
-                placeItems: "center",
-                fontSize: 11,
-                border: 0,
-                cursor: "pointer",
-                padding: 0,
-              }}
-              ref={mobilePublisher}
-              onClick={() => setSheet(true)}
-              aria-label={`Published by ${publisher.person.name ?? "agent"}`}
-            >
-              {(publisher.person.name ?? "?")[0].toUpperCase()}
-            </button>
-          )}
-          {phone && handoff && !editingTitle && (
-            <OpenInApp title={artifact.title} />
-          )}
-          {phone && authed && <ForYouBell className="bell-pill" />}
-        </div>
-        {phone && !editingTitle && docSync}
-        <div className="mob-row sub">{phone && actions}</div>
-      </div>
+      {!embedded && mobileNavigation}
       <ConfirmDialog
         open={confirm}
         onClose={() => setConfirm(false)}

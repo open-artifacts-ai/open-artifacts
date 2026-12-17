@@ -14,6 +14,7 @@ import {
   RELINK_AGENT_FLAG,
   type RuntimeFlagKey,
   SLIDES_MANUAL_EDIT_FLAG,
+  SYSTEM_ASKS_FLAG,
 } from "@oa/shared";
 import type { OrgAction, PolicyAction } from "./policy.js";
 
@@ -87,6 +88,9 @@ const signedIn = { signedIn: true } as const;
 export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /healthz": { public: "health probe" },
   "GET /robots.txt": { public: "robots" },
+  "GET /.well-known/apple-app-site-association": {
+    public: "iOS Universal Links association",
+  },
   "GET /skill.md": { public: "agent skill" },
   "GET /skill/:part": { public: "agent skill part" },
   "GET /upgrade.md": { public: "upgrade guide" },
@@ -98,6 +102,7 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   "ALL /healthz": { public: "405" },
   "ALL /robots.txt": { public: "405" },
+  "ALL /.well-known/apple-app-site-association": { public: "405" },
   "ALL /skill.md": { public: "405" },
   "ALL /skill/:part": { public: "405" },
   "ALL /upgrade.md": { public: "405" },
@@ -247,6 +252,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // #2456 Phase 2: the caller's own decisions and open asks across pages (asks.phase2 gated).
   "GET /api/v1/me/decisions": { user: "the caller" },
   // #4270: the desktop app's feed: the caller's own open asks and unread agent replies and mentions (desktop.app gated).
+  "POST /api/v1/desktop/enroll-machine": {
+    user: "the caller's Desktop sign-in only",
+    runtimeFlag: DESKTOP_APP_FLAG,
+  },
   "POST /api/v1/desktop/connections": {
     user: "the caller",
     runtimeFlag: DESKTOP_APP_FLAG,
@@ -790,6 +799,14 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/passkeys/settings/challenge": {
     user: "the caller's passkey settings",
   },
+  "GET /api/v1/me/system-asks/:id": {
+    org: "mcp.connect",
+    runtimeFlag: SYSTEM_ASKS_FLAG,
+  },
+  "POST /api/v1/me/system-asks/:id/answer": {
+    org: "mcp.connect",
+    runtimeFlag: SYSTEM_ASKS_FLAG,
+  },
   // #2577: the receiver's side of asking someone else's agent; the handlers refuse anything but a browser session.
   "GET /api/v1/me/agent-asks/held": { user: "the caller's held requests" },
   "POST /api/v1/me/agent-asks/held/:id/allow": {
@@ -865,6 +882,20 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
       "bus code check and decision; session, form token, mcp.connect, plan cap refuses the decide, RL per member and IP",
   },
   "GET /bus/connect": { signed: "bus machine token (oa_machine_), D1" },
+  // #3808: no cookie or machine token can send an alert. Only an interactive
+  // session can issue/rotate a key or remove one of its own keys.
+  "POST /bus/send": {
+    signed: "send-only key (oa_send_), one pinned recipient, D1",
+    runtimeFlag: "bus.send_only",
+  },
+  "PUT /api/v1/bus/send-keys/:name": {
+    org: "mcp.connect",
+    runtimeFlag: "bus.send_only",
+  },
+  "DELETE /api/v1/bus/send-keys/:name": {
+    user: "the caller's own send-only key",
+    runtimeFlag: "bus.send_only",
+  },
   // #1300 the member's server-rendered /bus page (bus/page.ts): the handler
   // reads the cookie session (a token is 401, no session redirects to
   // sign-in), checks canConnect or revoke-only, and every POST checks its
@@ -1166,6 +1197,9 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
     user: "owner of My Artifacts, or Manager of the space (the service)",
   },
   move_artifact_folder: {
+    user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  move_artifacts_folder: {
     user: "owner of My Artifacts, or Manager of the space (the service)",
   },
   move_folder: {

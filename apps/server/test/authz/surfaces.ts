@@ -65,9 +65,8 @@ export type Surface = {
    */
   mutates?: "data" | "access";
   /**
-   * An MCP tool the install offers only conditionally (edit_doc, with docs
-   * on). scripts/authz-probe.ts runs the surface only where tools/list shows
-   * it; the local matrix opens the switch, so it always runs there.
+   * An MCP tool offered only when the instance supports it. The live probe
+   * checks that hidden tools are also uncallable.
    */
   offeredTool?: string;
   probe(
@@ -597,7 +596,9 @@ const mcp = (
   action: SurfaceAction,
   probe: Surface["probe"],
   mutates?: Surface["mutates"],
-  offeredTool?: string,
+  offeredTool: string | undefined = name.startsWith("github_")
+    ? name
+    : undefined,
 ): Surface => ({
   ...(offeredTool ? { offeredTool } : {}),
   name: `mcp ${name}`,
@@ -1864,6 +1865,17 @@ export const SURFACES: readonly Surface[] = [
     "data",
   ),
   mcp(
+    "move_artifacts_folder",
+    "move",
+    tool(
+      "move_artifacts_folder",
+      (id) => ({ ids: [id], folderId: null }),
+      (o) => !o.isError,
+      (o) => /^(folder_add_owner_only|move_needs_share_right)\b/.test(o.text),
+    ),
+    "data",
+  ),
+  mcp(
     "suggest_folder",
     "reach",
     tool("suggest_folder", () => ({ title: "Roadmap" })),
@@ -2494,6 +2506,11 @@ const code =
   (...c: string[]) =>
   (r: Answer) =>
     c.includes(r.code);
+/** #4730: a missing card reached its handler, distinct from a policy or flag denial. */
+const noSystemAsk = (r: Answer) =>
+  r.status === 404 &&
+  r.code === "not_found" &&
+  r.message === "No such system Ask";
 /** #2577: the 404 of a request the caller does not hold (see NO_HELD in services/agent-requests.ts). */
 const noHeld = (r: Answer) =>
   r.code === "not_found" && r.message === "No such held request";
@@ -2548,6 +2565,13 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   // #2512 S2: the caller's own inbox items; ids that are not theirs change nothing.
   // #4746. Invalid setup ids exercise the signed-in route gate without
   // requiring a Desktop sign-in or replacing an existing attempt.
+  "POST /api/v1/desktop/enroll-machine": {
+    refuse: invalid(),
+    real: {
+      req: () => ({ path: "", body: { hub: "not-a-client-field" } }),
+      allow: badRequest,
+    },
+  },
   "POST /api/v1/desktop/connections": {
     refuse: invalid(),
     real: { req: () => ({ path: "", body: { start: {} } }), allow: badRequest },
@@ -3240,6 +3264,16 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: code("reauth_required"),
     },
   },
+  "POST /api/v1/me/system-asks/:id/answer": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "/api/v1/me/system-asks/probe/answer",
+        body: { optionId: "reject" },
+      }),
+      allow: noSystemAsk,
+    },
+  },
   // #2577: the receiver's held requests. A browser session of the receiver
   // only; an allowed caller has no such request, so a 404 with its own text before
   // anything is written (a capped caller's 404 from the cap guard says "Not found").
@@ -3654,6 +3688,24 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: either(ok(204), code("conflict")),
     },
   },
+  // #3808: a nonexistent recipient can never mint a credential. Revocation
+  // by name is idempotent and only affects the caller's own keys.
+  "PUT /api/v1/bus/send-keys/:name": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "/api/v1/bus/send-keys/matrix-probe",
+        body: { namespace: "probe/ns", agent: "missing" },
+      }),
+      allow: code("conflict"),
+    },
+  },
+  "DELETE /api/v1/bus/send-keys/:name": {
+    real: {
+      req: () => ({ path: "/api/v1/bus/send-keys/matrix-probe" }),
+      allow: ok(204),
+    },
+  },
   // #1296: the caller's own role addresses. A vacant role (agentId null) is
   // 200 on a member's bus, or the named conflict while they have none.
   "POST /api/v1/bus/roles": {
@@ -3787,6 +3839,9 @@ function orgProbe(
           : fill(path, t);
     if (method === "GET") {
       const r = await send(io, base, p, cred);
+      // A missing binding is distinct from a denial at the policy gate.
+      if (route === "GET /api/v1/me/system-asks/:id")
+        return classify(route, r, noSystemAsk);
       // A 409 is allowed only as member_active (past the transfer guard).
       // A guest on a member-only read (members_only): seen, refused.
       if (r.status === 403 && r.code === "members_only") return "deny";
@@ -3866,6 +3921,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["GET /api/v1/me/decisions", U, [200, 404]],
   ["GET /api/v1/desktop/feed", U, [200]],
   ["POST /api/v1/desktop/connections", U],
+  ["POST /api/v1/desktop/enroll-machine", U],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],
   ["POST /api/v1/me/inbox/read-all", U, [200]],
@@ -4047,6 +4103,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/passkeys/register/finish", U],
   ["POST /api/v1/passkeys/:id/challenge", U],
   // #2577: held requests to the caller's agents. A browser session only.
+  ["GET /api/v1/me/system-asks/:id", org("mcp.connect")],
+  ["POST /api/v1/me/system-asks/:id/answer", org("mcp.connect")],
   ["GET /api/v1/me/agent-asks/held", U, [200]],
   ["POST /api/v1/me/agent-asks/held/:id/allow", U],
   ["POST /api/v1/me/agent-asks/held/:id/allow/challenge", U],
@@ -4127,6 +4185,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // CAPPED_ALLOWED); agents need mcp.connect.
   ["GET /api/v1/bus/machines", U, [200]],
   ["DELETE /api/v1/bus/machines/:id", U],
+  ["PUT /api/v1/bus/send-keys/:name", org("mcp.connect")],
+  ["DELETE /api/v1/bus/send-keys/:name", U],
   ["GET /api/v1/bus/ping", U, [200]],
   ["GET /api/v1/bus/agents", org("mcp.connect"), [200]],
   // #1296: role addresses; writes also need a cookie session (the handler).
@@ -4188,12 +4248,14 @@ export const ORG_SURFACES: readonly OrgSurface[] = ORG.map(
 export const PUBLIC_ROUTES: readonly string[] = [
   "GET /healthz",
   "GET /robots.txt",
+  "GET /.well-known/apple-app-site-association",
   "GET /skill.md",
   "GET /skill/:part",
   "GET /upgrade.md",
   "GET /llms.txt",
   "ALL /healthz",
   "ALL /robots.txt",
+  "ALL /.well-known/apple-app-site-association",
   "ALL /skill.md",
   "ALL /skill/:part",
   "ALL /upgrade.md",
@@ -4243,6 +4305,8 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /bus/approve",
   "POST /bus/approve",
   "GET /bus/connect",
+  // #3808: bearer-only, checked against every bus route in send-only.test.ts.
+  "POST /bus/send",
   // #1300: the member's /bus page (cookie session and form token, checked
   // by the handler; bus.page.test.ts covers each).
   "GET /bus",

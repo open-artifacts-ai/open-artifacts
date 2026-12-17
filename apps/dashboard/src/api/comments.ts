@@ -15,6 +15,7 @@ import {
   type CommentThread,
   CommentThreadSchema,
   type DecisionsList,
+  deletedComment,
   MENTIONS_MAX,
   type Me,
   type NewThreadBody,
@@ -27,11 +28,18 @@ import {
 } from "@oa/shared";
 import {
   type QueryClient,
+  queryOptions,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useMemo, useRef, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useContext,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from "react";
 import { z } from "zod";
 import { decisionsKey } from "../decisions/api";
 import { inboxKey } from "../foryou/api";
@@ -211,11 +219,8 @@ export const commentsUnavailable = (e: unknown): boolean =>
   e instanceof ApiClientError &&
   (e.status === 404 || e.code === "comments_off");
 
-/** Every thread, open and resolved: the shell filters and counts. Posts still in flight are laid over the list. */
-export const useThreads = (id: string, enabled: boolean, guest = false) => {
-  const qc = useQueryClient();
-  const q = useQuery({
-    enabled,
+export const threadsQuery = (qc: QueryClient, id: string, guest = false) =>
+  queryOptions({
     queryKey: commentsKey(id),
     // A server without comments, or comments off: no retry, the shell hides them.
     retry: (n, e) => !commentsUnavailable(e) && n < 2,
@@ -226,6 +231,11 @@ export const useThreads = (id: string, enabled: boolean, guest = false) => {
       return overlayPendingAsksOnComments(qc, id, data);
     },
   });
+
+/** Every thread, open and resolved: the shell filters and counts. Posts still in flight are laid over the list. */
+export const useThreads = (id: string, enabled: boolean, guest = false) => {
+  const qc = useQueryClient();
+  const q = useQuery({ ...threadsQuery(qc, id, guest), enabled });
   const pending = usePending(id);
   const data = useMemo(
     () => (q.data ? overlayPending(q.data, pending) : q.data),
@@ -286,20 +296,20 @@ const useRefetching = <V, T>(
         }
       : undefined,
     // Settled, not success: a 404 or 403 means the list is stale too.
-    onSettled: () => {
-      // #2426 B / #3504: an answer/edit/resolve may update slots on this or other pages.
-      void invalidateAskSlots(qc);
-      // #3017: an answered, withdrawn or resolved ask leaves the Inbox without reload.
-      void qc.invalidateQueries({ queryKey: inboxKey });
-      // #2456 Phase 2: answering or changing an ask refreshes the Decisions view immediately.
-      void qc.invalidateQueries({ queryKey: decisionsKey });
-      // #4358: and Inbox > Decisions, which reads inbox search.
-      void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
-      void qc.invalidateQueries({ queryKey: qk.me, exact: true });
-      return qc.invalidateQueries({ queryKey: commentsKey(id) });
-    },
+    onSettled: () => refreshComments(qc, id),
   });
 };
+
+function refreshComments(qc: QueryClient, id: string) {
+  // #2426 B / #3504: changes may update slots on this or other pages.
+  void invalidateAskSlots(qc);
+  // #3017 / #4358: refresh For you, Inbox and Decisions without a reload.
+  void qc.invalidateQueries({ queryKey: inboxKey });
+  void qc.invalidateQueries({ queryKey: decisionsKey });
+  void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
+  void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+  return qc.invalidateQueries({ queryKey: commentsKey(id) });
+}
 
 const mapThread = (
   list: CommentList,
@@ -909,6 +919,14 @@ function applyStateToCaches(
   }
 }
 
+/** A mounted Inbox may hide a waiting row through the grace period and POST.
+ * The card itself still waits for the real, server-confirmed answer. */
+export type FailedAnswer = { id: string; vars: AnswerAskVars };
+export type FinishAnswer = (result: "undo" | "sent" | FailedAnswer) => void;
+export const PendingAnswer = createContext<
+  ((comment: string) => FinishAnswer) | null
+>(null);
+
 /**
  * Tap an option on an ask (#4190): immediately render the chosen/decided/picked
  * state across comments, inline ask slots, and cached decisions; reconcile
@@ -925,12 +943,17 @@ export const useAnswerAsk = (
   const qc = useQueryClient();
   const onErrorRef = useRef(options?.onError);
   onErrorRef.current = options?.onError;
+  const pending = useContext(PendingAnswer);
 
   return useMutation<
     Comment,
     ApiClientError,
     AnswerAskVars,
-    { askKey: string; seq: number }
+    {
+      askKey: string;
+      seq: number;
+      finish?: FinishAnswer;
+    }
   >({
     mutationFn: (v) =>
       v.retractAt !== undefined
@@ -1026,7 +1049,14 @@ export const useAnswerAsk = (
       if (!v.waitForServer && v.retractAt === undefined)
         applyStateToCaches(qc, id, askKey, v, flight, click);
 
-      return { askKey, seq };
+      return {
+        askKey,
+        seq,
+        finish:
+          v.retractAt === undefined && !v.addToAnswer
+            ? pending?.(v.comment)
+            : undefined,
+      };
     },
     onSuccess: (serverComment, v, ctx) => {
       if (!ctx) return;
@@ -1108,19 +1138,27 @@ export const useAnswerAsk = (
       );
       onErrorRef.current?.(e, v);
     },
-    onSettled: (_data, _error, _v, ctx) => {
+    onSettled: (_data, error, vars, ctx) => {
       const flights = askFlightMap(qc);
       const flight = ctx ? flights.get(ctx.askKey) : undefined;
       if (flight && ctx) {
         flight.pending.delete(ctx.seq);
-        if (flight.pending.size > 0) return;
+        if (flight.pending.size > 0) {
+          ctx.finish?.(error ? { id, vars } : "sent");
+          return;
+        }
         flights.delete(ctx.askKey);
         deletePendingAskOverlay(qc, ctx.askKey);
       }
       void invalidateAskSlots(qc);
       void qc.invalidateQueries({ queryKey: inboxKey });
       void qc.invalidateQueries({ queryKey: decisionsKey });
-      void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
+      const refreshed = qc.invalidateQueries({
+        queryKey: inboxSearchKeys.lists(),
+      });
+      // Mutation-level callbacks survive stepping to another row or closing the tray.
+      if (error) ctx?.finish?.({ id, vars });
+      else if (ctx?.finish) void refreshed.then(() => ctx.finish?.("sent"));
       void qc.invalidateQueries({ queryKey: qk.me, exact: true });
       void qc.invalidateQueries({ queryKey: commentsKey(id) });
     },
@@ -1140,18 +1178,45 @@ export const useTakeBackAsk = (id: string) =>
     ),
   );
 
-/** #4401: the asker withdraws their open unanswered ask. */
-export const useWithdrawAsk = (id: string) =>
-  useRefetching(id, false, false, (v: { thread: string; comment: string }, x) =>
-    api.send(
-      "POST",
-      R.commentWithdraw(id, v.thread, v.comment),
-      {},
-      CommentSchema,
-      undefined,
-      x,
-    ),
-  );
+/** #4936: keep the thread's status and retire the card wherever it is mounted. */
+export const useWithdrawAsk = (id: string) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ thread, comment }: { thread: string; comment: string }) =>
+      api.send(
+        "POST",
+        R.commentWithdraw(id, thread, comment),
+        {},
+        CommentSchema,
+      ),
+    onSuccess: ({ ask }, { thread, comment }) => {
+      if (!ask?.withdrawn) return;
+      cancelCachedAskQueries(qc, id);
+      qc.setQueryData<CommentList>(
+        commentsKey(id),
+        (list) =>
+          list &&
+          mapThread(list, thread, (t) => ({
+            ...t,
+            comments: t.comments.map((c) =>
+              c.id === comment ? { ...c, ask } : c,
+            ),
+          })),
+      );
+      mapAskSlotCaches(
+        qc,
+        (s) =>
+          s.home.artifactId === id &&
+          s.threadId === thread &&
+          s.commentId === comment,
+        (s) => ({ ...s, ask }),
+      );
+      void qc.invalidateQueries({ queryKey: inboxSearchKeys.allFacets() });
+    },
+    // On a conflict, show the winning answer or withdrawal from the server.
+    onSettled: () => refreshComments(qc, id),
+  });
+};
 
 export const usePassAsk = (id: string) =>
   useRefetching(
@@ -1374,11 +1439,7 @@ export const useToggleReaction = (id: string, guest = false) => {
   };
   return { ...mut, mutate };
 };
-export const useDeleteComment = (
-  id: string,
-  guest = false,
-  guestShare = false,
-) =>
+export const useDeleteComment = (id: string, guest = false) =>
   useRefetching(
     id,
     guest,
@@ -1392,18 +1453,25 @@ export const useDeleteComment = (
         undefined,
         x,
       ),
-    // Deleting the root takes the thread with it, as the server does.
     {
       apply: (list, v) => {
         const t = list.threads.find((x) => x.id === v.thread);
         if (!t) return list;
-        if (guestShare && t.comments[0]?.id === v.comment) return list;
-        if (t.comments[0]?.id === v.comment)
+        const root = t.comments[0];
+        if (root?.id === v.comment) {
+          if (root.author.me && t.comments.length > 1) {
+            const pending = { ...deletedComment(root), pendingDelete: true };
+            return mapThread(list, v.thread, (x) => ({
+              ...x,
+              comments: [pending, ...x.comments.slice(1)],
+            }));
+          }
           return {
             ...list,
             threads: list.threads.filter((x) => x.id !== v.thread),
             open: list.open - (t.status === "open" ? 1 : 0),
           };
+        }
         return mapThread(list, v.thread, (x) => ({
           ...x,
           comments: x.comments.filter((c) => c.id !== v.comment),
@@ -1417,6 +1485,15 @@ export const useDeleteComment = (
         const gone = was.comments[at];
         if (!gone) return list;
         if (at === 0) {
+          // A refetch may already have replaced our placeholder. Restore only
+          // our pending row, keeping any new replies or changes to the thread.
+          if (gone.author.me && was.comments.length > 1)
+            return mapThread(list, v.thread, (x) => {
+              const root = x.comments[0];
+              return root?.id === v.comment && "pendingDelete" in root
+                ? { ...x, comments: [gone, ...x.comments.slice(1)] }
+                : x;
+            });
           if (list.threads.some((x) => x.id === v.thread)) return list;
           const i = prev.threads.indexOf(was);
           const threads = [...list.threads];
@@ -1475,6 +1552,7 @@ export function commentError(
   e: unknown,
   capped = false,
   ctx?: ErrorContext,
+  fallback = "Couldn't post your comment. Try again.",
 ): string {
   if (e instanceof TooManyMentions)
     return `Mention at most ${MENTIONS_MAX} agents or people in one comment.`;
@@ -1490,9 +1568,8 @@ export function commentError(
   if (isPlanRefusal(code))
     return planOutsider(ctx)
       ? cappedCopy("comment")
-      : errorCopy(e, "Couldn't post your comment. Try again.", ctx);
-  if (isBillingDown(code))
-    return errorCopy(e, "Couldn't post your comment. Try again.", ctx);
+      : errorCopy(e, fallback, ctx);
+  if (isBillingDown(code)) return errorCopy(e, fallback, ctx);
   switch (code) {
     case "rate_limited":
       return e instanceof ApiClientError && e.retryAfter
@@ -1506,6 +1583,9 @@ export function commentError(
       return "Comments are off for this page.";
     case "forbidden":
       return "You can't do that on this comment.";
+    case "already_answered":
+    case "already_replaced":
+      return e instanceof ApiClientError ? e.message : fallback;
     case "not_found":
       return "That comment is gone.";
     case "conflict":
@@ -1516,7 +1596,7 @@ export function commentError(
     case "comments_signed_in_only":
       return "Log in to comment.";
     default:
-      return "Couldn't post your comment. Try again.";
+      return fallback;
   }
 }
 

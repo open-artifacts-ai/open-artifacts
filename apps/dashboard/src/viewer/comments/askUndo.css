@@ -54,7 +54,6 @@
   }
 }
 
-/* #4672, v2. Both actions share the same fixed-width target. */
 .ask-undo {
   display: grid;
   gap: 5px;
@@ -69,29 +68,27 @@
     display: flex;
     align-items: center;
     white-space: nowrap;
-    gap: 8px;
+    gap: 6px;
+    min-height: 30px;
+    padding: 3px 9px;
+    border: 1px solid var(--oa-divider);
+    border-radius: 30px;
+    background: var(--oa-surface);
+    font-size: 12px;
+    font-weight: 450;
     font-variant-numeric: tabular-nums;
-    font-weight: 550;
-    min-height: 20px;
   }
   .dial {
-    width: 15px;
-    height: 15px;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
+    display: inline-flex;
     flex: none;
-  }
-  .dial:after {
-    content: "";
-    height: 9px;
-    width: 9px;
+    width: 13px;
+    height: 13px;
     border-radius: 50%;
-  }
-  button {
-    border: 0;
-    background: transparent;
-    cursor: pointer;
+    background: conic-gradient(
+      var(--oa-accent) var(--progress),
+      var(--oa-border-strong) 0
+    );
+    mask: radial-gradient(circle, transparent 4px, #000 4.5px);
   }
   .feedback {
     padding: 9px 10px;
@@ -110,18 +107,9 @@
     color: var(--oa-danger);
   }
   .snack {
-    border-radius: 8px;
     display: flex;
     align-items: center;
-    gap: 6px;
-    min-height: 46px;
-    padding: 2px 6px 2px 14px;
-    color: #fafbff;
-    background: #262a31;
-    box-shadow: 0 2px 6px #10141d18;
-    font-size: 13px;
     font-weight: 500;
-    line-height: 1.4;
   }
   .snack > :first-child {
     margin-right: auto;
@@ -129,85 +117,106 @@
   .snack button {
     color: inherit;
     min-height: 40px;
-    padding: 0 8px;
+    padding: 0 6px;
+    border: 0;
     border-radius: 6px;
+    background: transparent;
+    cursor: pointer;
     font-size: 13px;
     white-space: nowrap;
     font-weight: 550;
   }
-  .snack button.recall {
-    width: 85px;
-    color: #a6cdff;
-    font-weight: 650;
-  }
-  .snack button:hover {
-    background: #ffffff15;
-  }
-  .snack button:focus-visible {
-    outline-color: #a6cdff;
-    outline-offset: -2px;
-  }
-  .snack .dial:after {
-    background: #262a31;
-  }
-  .snack.sent {
-    padding-inline-start: 0;
-    background: transparent;
-    color: var(--oa-text-2);
-    box-shadow: none;
-  }
-  .snack.sent .recall {
+  .snack .recall {
     color: var(--oa-accent-fg);
   }
-  .sent button:hover {
-    background: var(--oa-sunken);
-  }
-  .sent button:focus-visible {
+  .snack button:focus-visible {
     outline-color: var(--oa-accent-fg);
+    outline-offset: 1px;
   }
-  @media (max-width: 850px) {
-    .snack {
+  /* Compact countdown (#4800). The shelf can be narrow even on desktop. */
+  .snack:not(.sent) {
+    flex-wrap: wrap;
+    gap: 4px;
+    min-height: 40px;
+    line-height: 1.35;
+    button:hover {
+      background: var(--oa-accent-soft);
+    }
+    .recall {
+      background: var(--oa-accent-soft);
+      border-radius: 22px;
+      min-height: 32px;
+      padding: 0 10px;
+      font-weight: 600;
+    }
+    @media (max-width: 480px) {
+      button {
+        min-height: 42px;
+        padding: 0 5px;
+      }
+    }
+    /* The 350px mock leaves 296px inside the card. */
+    @container (max-width: 296px) {
+      padding: 0 2px;
       gap: 2px;
-      padding: 2px 3px 2px 10px;
+      justify-content: flex-end;
+      .count {
+        font-size: 11.5px;
+        gap: 4px;
+        padding: 0 3px;
+      }
+      button,
+      .recall {
+        font-size: 12px;
+        padding: 0 3px;
+      }
     }
-    .snack button {
-      min-height: 44px;
-      padding: 0 5px;
-    }
-    .count {
-      gap: 6px;
+    @container (max-width: 230px) {
+      .count {
+        width: 100%;
+      }
     }
   }
-  @container (max-width: 310px) {
-    .count {
-      gap: 5px;
+  .snack.sent {
+    gap: 6px;
+    min-height: 46px;
+    padding: 2px 6px 2px 0;
+    line-height: 1.4;
+    .recall {
+      padding: 0 8px;
+      width: 85px;
+      font-weight: 650;
     }
-    .snack {
+    button:hover {
+      background: var(--oa-sunken);
+    }
+    button:focus-visible {
+      outline-offset: -2px;
+    }
+    @media (max-width: 850px) {
       gap: 2px;
-      padding: 2px 3px 2px 10px;
+      padding-right: 3px;
+      .recall {
+        min-height: 44px;
+        padding: 0 5px;
+      }
     }
-    .snack button {
-      padding: 0 5px;
+    @container (max-width: 310px) {
+      gap: 2px;
+      padding-right: 3px;
+      .recall {
+        padding: 0 5px;
+      }
     }
-  }
-  @container (max-width: 285px) {
-    .snack .dial {
-      display: none;
-    }
-    .snack button,
-    .snack {
+    @container (max-width: 285px) {
       font-size: 12px;
+      .recall {
+        font-size: 12px;
+        width: 74px;
+      }
     }
-    .snack button.recall {
-      width: 74px;
-    }
-  }
-  @container (max-width: 230px) {
-    .snack {
+    @container (max-width: 230px) {
       flex-wrap: wrap;
-    }
-    .count {
-      width: 100%;
     }
   }
 }

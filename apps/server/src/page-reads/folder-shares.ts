@@ -51,9 +51,9 @@ import {
   isFolderTooLargeError,
   isPreviewStaleError,
   isWideningShareChange,
+  narrowingPreview,
   previewStale,
   requireInteractiveCommit,
-  runEffectParts,
   storePreviewAndSign,
   summarizeEffect,
   verifyConfirmToken,
@@ -534,6 +534,7 @@ export async function putFolderShare(
     };
     const effectFrag = folderShareEffectSql({
       env,
+      ranges: size,
       folderId,
       spaceId: folder.spaceId,
       email,
@@ -711,6 +712,7 @@ export async function putFolderShare(
     }
     const effectParts = folderShareEffectSql({
       env,
+      ranges: size,
       folderId,
       spaceId: folder.spaceId,
       email,
@@ -718,8 +720,7 @@ export async function putFolderShare(
       now,
       plan: planOfMember(user) ?? scopedPlan(),
     });
-    const results = await runEffectParts(env, effectParts);
-    return summarizeEffect(results, { confirmToken: null, expiresAt: null });
+    return narrowingPreview(env, effectParts);
   }
 
   const [, updRes] = await withRevokeDrain(

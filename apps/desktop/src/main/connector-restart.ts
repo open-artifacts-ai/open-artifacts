@@ -141,3 +141,35 @@ export async function restartConnectorApp(
   }
   return { ok: true, id };
 }
+
+// A process check never quits, activates or opens the app. If the OS cannot
+// answer, wait for the real app's receipt before counting this connection.
+export async function claudeDesktopRunning(
+  opts: RestartConnectorAppOptions = {},
+) {
+  const run = opts.run ?? runFile;
+  const platform = opts.platform ?? process.platform;
+  try {
+    if (platform === "win32")
+      return /"Claude\.exe"/i.test(
+        await run(
+          "tasklist.exe",
+          ["/FI", "IMAGENAME eq Claude.exe", "/FO", "CSV", "/NH"],
+          2000,
+        ),
+      );
+    // macOS ps reports an absolute executable path, even for an app moved
+    // out of /Applications. Querying Launch Services by id can prompt for
+    // the app's location on a machine that only has an old config file.
+    // Claude Code uses the lowercase executable name "claude".
+    return /^(?:.*\/)?(?:Claude|claude-desktop)$/m.test(
+      await run(
+        platform === "darwin" ? "/bin/ps" : "/usr/bin/ps",
+        ["-A", "-o", "comm="],
+        2000,
+      ),
+    );
+  } catch {
+    return true;
+  }
+}

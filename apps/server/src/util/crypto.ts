@@ -1,5 +1,7 @@
+import { BoundedMemo } from "./bounded-memo.ts";
+
 const enc = new TextEncoder();
-const keys = new Map<string, CryptoKey>();
+const keys = new BoundedMemo<CryptoKey>();
 
 async function getKey(secret: string): Promise<CryptoKey> {
   const hit = keys.get(secret);

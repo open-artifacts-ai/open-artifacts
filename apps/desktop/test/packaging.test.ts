@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ensureElectronBinary,
@@ -22,22 +23,27 @@ import {
 } from "../scripts/ensure-electron.mjs";
 import {
   assertMacAppArch,
+  assertMacAppIcon,
   buildPackagedAppPackageJson,
   configureInfoPlist,
   MAC_APPLE_EVENTS_USAGE,
   MAC_BUNDLE_ID,
   MAC_LIPO_ARCH,
   MAC_PROTOCOL_SCHEME,
+  macIconFile,
   parseMacArchArg,
   readMacBinaryArchs,
   resolveDesktopVersion,
   resolveMacArch,
   signMacAppBundle,
+  stageMacIcon,
 } from "../scripts/package-mac.mjs";
+import { stampWindowsExecutable } from "../scripts/package-win.mjs";
 import {
   assertBundledBusVersion,
   stageBusRuntime,
 } from "../scripts/stage-bus.mjs";
+import { assertWindowsResources } from "../scripts/verify-win-resources.mjs";
 
 const DESKTOP_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -193,6 +199,23 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     });
     expect(res.entryPath).toBe(join(outResources, "runtime", "oa-bus.mjs"));
     expect(existsSync(res.entryPath)).toBe(true);
+    const stagedNode = join(
+      outResources,
+      "runtime",
+      process.platform === "win32" ? "node.exe" : "node",
+    );
+    expect(
+      execFileSync(stagedNode, [res.entryPath], {
+        env: {
+          HOME: tmp,
+          USERPROFILE: tmp,
+          PATH: "",
+          SystemRoot: process.env.SystemRoot,
+        },
+        encoding: "utf8",
+        windowsHide: true,
+      }).trim(),
+    ).toBe("oa-bus");
     expect(existsSync(join(outResources, "assets", "skill.md"))).toBe(true);
     if (process.platform !== "win32") {
       expect(statSync(res.entryPath).mode & 0o111).toBeGreaterThan(0);
@@ -342,6 +365,7 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     expect(winYml).toContain("target: nsis");
     expect(winYml).toContain("icon: packaging/icons/icon.ico");
     expect(winYml).toContain("resources/runtime/oa-bus.mjs");
+    expect(winYml).toContain("- node.exe");
 
     // Packaged app package.json uses ESM and points at self-contained electron-main.mjs.
     const appPkg = buildPackagedAppPackageJson("0.424.0");
@@ -386,6 +410,83 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
       expectSquarePng(frame, size);
       if (size === 32) expect(frame).toEqual(tray);
     }
+  });
+
+  it("stamps the PE version and replaces Electron's icon before packaging", () => {
+    const file = join(makeTempDir("oa-pe-"), "Open Artifacts.exe");
+    const icon = join(DESKTOP_ROOT, "packaging/icons/icon.ico");
+    const language = { lang: 1033, codepage: 1200 };
+    const exe = NtExecutable.createEmpty(false, false);
+    const res = NtExecutableResource.from(exe);
+    const version = Resource.VersionInfo.createEmpty();
+    version.lang = language.lang;
+    version.setStringValues(language, { ProductName: "Electron" });
+    version.outputToResourceEntries(res.entries);
+    Resource.IconGroupEntry.replaceIconsForResource(
+      res.entries,
+      1,
+      language.lang,
+      [Data.IconFile.from(readFileSync(icon)).icons[0].data],
+    );
+    function writeFixture(level: string) {
+      res.replaceResourceEntryFromString(
+        24,
+        1,
+        language.lang,
+        `<requestedExecutionLevel level="${level}" uiAccess="false"/>`,
+      );
+      res.outputResource(exe);
+      writeFileSync(file, Buffer.from(exe.generate()));
+    }
+    writeFixture("requireAdministrator");
+    expect(() => assertWindowsResources(file)).toThrow(/asInvoker/);
+    writeFixture("asInvoker");
+    expect(() => assertWindowsResources(file)).toThrow(/icon count/);
+
+    stampWindowsExecutable(file, "1.512.3", icon);
+    assertWindowsResources(file);
+    const { entries } = NtExecutableResource.from(
+      NtExecutable.from(readFileSync(file)),
+    );
+    const [info] = Resource.VersionInfo.fromEntries(entries);
+    expect(info.getStringValues(language)).toMatchObject({
+      ProductName: "Open Artifacts",
+      FileDescription: "Open Artifacts",
+      OriginalFilename: "Open Artifacts.exe",
+      FileVersion: "1.512.3",
+      ProductVersion: "1.512.3",
+    });
+    expect(info.fixedInfo).toMatchObject({
+      productVersionMS: (1 << 16) | 512,
+      productVersionLS: 3 << 16,
+      fileVersionMS: (1 << 16) | 512,
+      fileVersionLS: 3 << 16,
+    });
+  });
+
+  it("builds one-click NSIS for the current user and pairs protocol registration with guarded removal", () => {
+    const packaging = join(DESKTOP_ROOT, "packaging");
+    const config = readFileSync(
+      join(packaging, "electron-builder.win.yml"),
+      "utf8",
+    );
+    expect(config).toContain("oneClick: true");
+    expect(config).toContain("perMachine: false");
+    expect(config).toContain("packElevateHelper: false");
+    expect(config).toContain("createStartMenuShortcut: true");
+    expect(config).toContain("include: packaging/installer.nsh");
+    expect(config).not.toContain("fileAssociations:");
+    const nsis = readFileSync(join(packaging, "installer.nsh"), "utf8");
+    const [install, uninstall] = nsis.split("!macro customUnInstall");
+    expect(install).toContain(`Software\\Classes\\${MAC_PROTOCOL_SCHEME}`);
+    expect(install).toContain("!macro customInstall");
+    expect(install).toContain('"URL Protocol" ""');
+    expect(install).toContain('"$appExe" "%1"');
+    expect(uninstall).toMatch(/ReadRegStr.*shell\\open\\command/);
+    expect(uninstall).toMatch(
+      /\$\{If\}.*\$INSTDIR.*"%1"[^\n]*\n\s*DeleteRegKey HKCU/,
+    );
+    expect(nsis).not.toContain("HKLM");
   });
 
   it("lets only the outer macOS app ask to control other apps, and tells macOS why", () => {
@@ -454,16 +555,104 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     );
   });
 
+  it("replaces template icons, preserves unrelated resources and rejects stale packaged artwork", () => {
+    const tmp = makeTempDir("oa-mac-icon-");
+    const app = join(tmp, "Open Artifacts.app");
+    const resources = join(app, "Contents", "Resources");
+    mkdirSync(join(resources, "icons"), { recursive: true });
+    const tray = join(resources, "icons", "tray-iconTemplate.png");
+    writeFileSync(tray, "tray");
+    for (const name of ["electron.icns", "icon.icns", "Assets.car"])
+      writeFileSync(join(resources, name), "template");
+
+    const official = readFileSync(
+      join(DESKTOP_ROOT, "packaging", "icons", "icon.png"),
+    );
+    const digest = createHash("sha256").update(official).digest("hex");
+    const file = `OpenArtifacts-${digest.slice(0, 12)}.icns`;
+    const icon = join(resources, file);
+    const dock = join(resources, "icons", "icon.png");
+    stageMacIcon(resources, tmp, DESKTOP_ROOT, (png: string, out: string) => {
+      expect(readFileSync(png).equals(official)).toBe(true);
+      writeFileSync(
+        out,
+        Buffer.from("69636e73000000106963313000000008", "hex"),
+      );
+    });
+    const check = (extra = {}) =>
+      assertMacAppIcon(app, DESKTOP_ROOT, () => ({
+        CFBundleIconFile: file,
+        ...extra,
+      }));
+    expect(check()).toBe(icon);
+    expect(readFileSync(dock).equals(official)).toBe(true);
+    expect(readFileSync(tray, "utf8")).toBe("tray");
+
+    expect(() => check({ CFBundleIconFile: "icon.icns" })).toThrow(
+      /CFBundleIconFile/,
+    );
+    for (const key of [
+      "CFBundleIconName",
+      "CFBundleIcons",
+      "CFBundleIconFiles",
+    ])
+      expect(() => check({ [key]: "Electron" })).toThrow(/CFBundleIconFile/);
+    for (const name of ["electron.icns", "Assets.car"]) {
+      writeFileSync(join(resources, name), "stale");
+      expect(() => check()).toThrow(/conflicting/);
+      rmSync(join(resources, name));
+    }
+    writeFileSync(dock, "old");
+    expect(() => check()).toThrow(/Dock PNG/);
+    writeFileSync(dock, official);
+    writeFileSync(icon, "icns-truncated");
+    expect(() => check()).toThrow(/Invalid macOS icon/);
+    rmSync(icon);
+    expect(() => check()).toThrow(/Missing/);
+    expect(() => stageMacIcon(resources, tmp, tmp)).toThrow(/ENOENT/);
+  });
+
+  it("signs ShipIt before Squirrel.framework and skips non-code resources", () => {
+    const bundle = join(makeTempDir("oa-shipit-"), "Open Artifacts.app");
+    const framework = join(
+      bundle,
+      "Contents",
+      "Frameworks",
+      "Squirrel.framework",
+    );
+    const resources = join(framework, "Versions", "A", "Resources");
+    mkdirSync(resources, { recursive: true });
+    const shipIt = join(resources, "ShipIt");
+    writeFileSync(shipIt, Buffer.from("cffaedfe", "hex"));
+    writeFileSync(join(resources, "Info.plist"), "<plist/>");
+    const sign = vi.fn();
+    signMacAppBundle(bundle, "Developer ID", "outer", "nested", sign);
+    expect(sign.mock.calls).toEqual([
+      [shipIt, "Developer ID", "nested"],
+      [framework, "Developer ID", "nested"],
+      [bundle, "Developer ID", "outer"],
+    ]);
+  });
+
   it.skipIf(process.platform !== "darwin")(
-    "writes the Automation sentence and app metadata into Info.plist",
+    "writes the Automation sentence and selects only the generated app icon in Info.plist",
     () => {
       const tmp = makeTempDir("oa-plist-");
-      const plist = join(tmp, "Info.plist");
+      const app = join(tmp, "Open Artifacts.app");
+      const resources = join(app, "Contents", "Resources");
+      mkdirSync(resources, { recursive: true });
+      const plist = join(app, "Contents", "Info.plist");
       writeFileSync(
         plist,
         `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>CFBundleName</key><string>Electron</string></dict></plist>
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Electron</string>
+<key>CFBundleIconFile</key><string>electron.icns</string>
+<key>CFBundleIconName</key><string>AppIcon</string>
+<key>CFBundleIcons</key><dict/>
+<key>CFBundleIconFiles</key><array><string>Electron</string></array>
+</dict></plist>
 `,
       );
       configureInfoPlist(plist, "1.2.3");
@@ -475,9 +664,17 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
         MAC_APPLE_EVENTS_USAGE,
       );
       expect(read("CFBundleIdentifier")).toBe(MAC_BUNDLE_ID);
-      expect(read("CFBundleIconFile")).toBe("icon.icns");
+      expect(read("CFBundleIconFile")).toBe(macIconFile());
       expect(read("CFBundleShortVersionString")).toBe("1.2.3");
+      stageMacIcon(resources, tmp);
+      const icns = assertMacAppIcon(app);
+      const iconset = join(tmp, "check.iconset");
+      execFileSync("/usr/bin/iconutil", ["-c", "iconset", icns, "-o", iconset]);
+      expect(
+        statSync(join(iconset, "icon_512x512@2x.png")).size,
+      ).toBeGreaterThan(0);
     },
+    30_000,
   );
 
   it("packages for Apple Silicon or Intel only, and reads --arch strictly", () => {

@@ -2,6 +2,7 @@ import { ASK_SLOT_KEY, ASK_SLOTS_MAX, type AskSlot } from "@oa/shared";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { installCache } from "../install-cache.js";
 
 /**
  * #2536: 5-second per-viewer cache for GET /api/v1/artifacts/:id/ask-slots.
@@ -16,16 +17,21 @@ export type CachedAskSlotEntry = {
   /** Every home artifact ID traversed to resolve this slot (initial, intermediate replacements, and final home). */
   homes: string[];
 };
-const slotCache = new Map<
-  string,
-  { artifactId: string; entries: CachedAskSlotEntry[]; expiresAt: number }
->();
+const slotCacheFor = installCache(
+  () =>
+    new Map<
+      string,
+      { artifactId: string; entries: CachedAskSlotEntry[]; expiresAt: number }
+    >(),
+);
 
 export function getCachedAskSlotsEntries(
   artifactId: string,
   userId: string,
   now = Date.now(),
+  env?: Env,
 ): CachedAskSlotEntry[] | null {
+  const slotCache = slotCacheFor(env);
   const k = `${artifactId}:${userId}`;
   const hit = slotCache.get(k);
   if (!hit) return null;
@@ -40,8 +46,9 @@ export function getCachedAskSlots(
   artifactId: string,
   userId: string,
   now = Date.now(),
+  env?: Env,
 ): AskSlot[] | null {
-  const entries = getCachedAskSlotsEntries(artifactId, userId, now);
+  const entries = getCachedAskSlotsEntries(artifactId, userId, now, env);
   return entries ? entries.map((e) => e.slot) : null;
 }
 
@@ -51,7 +58,9 @@ export function setCachedAskSlots(
   items: AskSlot[],
   now = Date.now(),
   homesByKey?: ReadonlyMap<string, readonly string[]>,
+  env?: Env,
 ): void {
+  const slotCache = slotCacheFor(env);
   if (slotCache.size >= ASK_SLOTS_CACHE_MAX) {
     const oldest = slotCache.keys().next().value;
     if (oldest !== undefined) slotCache.delete(oldest);
@@ -74,11 +83,12 @@ export function setCachedAskSlots(
 
 /** Drops cached slot responses for `artifactId` (either as showing page or as a home page). */
 /** Drops every cached list (a folder trash touches many pages; the cache lives 5 seconds). */
-export function invalidateAskSlotsCacheAll(): void {
-  slotCache.clear();
+export function invalidateAskSlotsCacheAll(env?: Env): void {
+  slotCacheFor(env).clear();
 }
 
-export function invalidateAskSlotsCache(artifactId: string): void {
+export function invalidateAskSlotsCache(artifactId: string, env?: Env): void {
+  const slotCache = slotCacheFor(env);
   for (const [k, entry] of slotCache) {
     if (
       entry.artifactId === artifactId ||
@@ -160,5 +170,5 @@ export async function insertOwnAskSlot(
     }
     throw e;
   }
-  invalidateAskSlotsCache(input.artifactId);
+  invalidateAskSlotsCache(input.artifactId, env);
 }

@@ -198,6 +198,7 @@ it.each(["fresh install", "upgrade from 0087"])(
                 ask_state,
                 ask_was,
                 ask_final,
+                done_at,
                 ...row
               }) => {
                 if (native_design !== undefined) expect(native_design).toBe(0);
@@ -216,6 +217,8 @@ it.each(["fresh install", "upgrade from 0087"])(
                 // #4549: 0102 adds the nullable ask-state columns to user_words.
                 for (const col of [ask_state, ask_was, ask_final])
                   if (col !== undefined) expect(col).toBeNull();
+                // #4789: 0112 keeps this unread mention open.
+                if (done_at !== undefined) expect(done_at).toBeNull();
                 return row;
               },
             ),

@@ -6,5 +6,5 @@
     "allowJs": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["e2e", "playwright.real.config.ts"]
+  "include": ["e2e", "test", "playwright.real.config.ts", "vitest.config.ts"]
 }

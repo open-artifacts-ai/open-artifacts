@@ -1,10 +1,14 @@
 import type { CommentAuthor, Inbox, InboxItem } from "@oa/shared";
-import { roleCardPath, roleCardText, viewerPath } from "@oa/shared";
+import {
+  commentHref,
+  roleCardPath,
+  roleCardText,
+  viewerPath,
+} from "@oa/shared";
 import { and, eq, sql } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
 import { type Caller, capOfCaller, listFilterSql } from "../auth/authz.js";
 import { capsReads, isGuestRole } from "../auth/policy.js";
-import { notSealedRaw } from "../auth/sealed.js";
 import { machineUpdateNotices } from "../bus/updates.js";
 import { getDb } from "../db/client.js";
 import { artifactAsks, artifacts } from "../db/schema.js";
@@ -14,13 +18,13 @@ import { logWarn } from "../log.js";
 import {
   countOpenDecisionsForUser,
   type RequestCaller,
+  readHeldInboxRows,
   readInboxAskRows,
   readInboxUnreadUpdatesPage,
   recordInboxLaterKeys,
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
-import { receiverCanOpen } from "./agent-requests.js";
 import { ownAgentId, waitingAgents, waitingSince } from "./ask-waiting.js";
 import { pendingRoleCards } from "./bus.js";
 import { notifyAskLater } from "./comment-agents.js";
@@ -39,6 +43,8 @@ import {
   updatesPage,
 } from "./inbox-items.js";
 import { laterRows, laterUntil, laterWhen } from "./inbox-later.js";
+import { systemInboxItems } from "./system-ask-inbox.js";
+import type { SystemInboxAccess } from "./system-asks.js";
 
 /** The most items the Needs-you list holds (the contract's cap). */
 export const NEEDS_YOU_MAX = 200;
@@ -98,7 +104,7 @@ export async function machineFailures(
  */
 export async function needsYouCount(
   env: Env,
-  caller: Me,
+  caller: Extract<RequestCaller, { kind: "user" }>,
   opts?: InboxOpts,
 ): Promise<{ needsYou: number; asks: number }> {
   const now = Date.now();
@@ -117,18 +123,18 @@ export async function needsYouCount(
         sql`not exists (select 1 from inbox_later l where l.user_id = ${caller.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${now})`,
       ),
     );
-  const held = await heldRequestRows(env, caller, opts).catch(() => []);
+  const asks = r[0]?.n ?? 0;
+  // Use the list's own workspace ids, including snoozes that outlive a
+  // flag change. The Decisions badge still counts only page decisions.
+  const items = await workspaceItems(env, caller, opts, now);
   const away = await laterRows(
     env,
     caller.user.id,
-    held.map((h) => `request:${h.id}`),
+    items.map((i) => i.id),
   );
-  const shown = held.filter((h) => (away.get(`request:${h.id}`) ?? 0) <= now);
-  // #3132: handover cards (a hub that can't be read adds none).
-  const roles = await roleItems(env, caller).catch(() => [] as InboxItem[]);
-  const asks = r[0]?.n ?? 0;
+  const visible = items.filter((i) => (away.get(i.id) ?? 0) <= now);
   return {
-    needsYou: Math.min(asks + shown.length + roles.length, NEEDS_YOU_MAX),
+    needsYou: Math.min(asks + visible.length, NEEDS_YOU_MAX),
     asks: Math.min(asks, NEEDS_YOU_MAX),
   };
 }
@@ -261,7 +267,11 @@ export async function needsYou(
         ? { agentKey: idn }
         : {}),
       text: `${face.name} asks: ${[...r.question].slice(0, QUESTION_MAX).join("")}`,
-      href: `${viewerPath(r.artifactId)}?thread=${encodeURIComponent(r.threadId)}`,
+      href: commentHref(
+        viewerPath(r.artifactId),
+        r.threadId,
+        opts?.permalinks ? r.commentId : null,
+      ),
       createdAt: iso(r.askedAt),
       readAt: null,
       ...(r.until === null
@@ -320,6 +330,7 @@ async function itemsOf(
   env: Env,
   caller: Me,
   rows: ItemRow[],
+  permalinks = false,
 ): Promise<InboxItem[]> {
   if (rows.length === 0) return [];
   const viewer: CommentViewer = {
@@ -346,46 +357,16 @@ async function itemsOf(
       ...(r.kind === "mention" || r.kind === "reply" || r.kind === "comment"
         ? { excerpt: r.excerpt }
         : {}),
-      href: r.threadId
-        ? `${viewerPath(r.artifactId)}?thread=${encodeURIComponent(r.threadId)}`
-        : viewerPath(r.artifactId),
+      href: commentHref(
+        viewerPath(r.artifactId),
+        r.threadId,
+        permalinks ? r.commentId : null,
+      ),
       createdAt: new Date(r.createdAt).toISOString(),
       readAt: r.readAt === null ? null : new Date(r.readAt).toISOString(),
     };
   });
 }
-
-/** Requests to the caller's agents that wait for them, not quieted by "Not now": one row each. */
-const heldRequestRows = async (
-  env: Env,
-  caller: Me,
-  opts?: InboxOpts,
-  now = Date.now(),
-) => {
-  const rows = (
-    await env.DB.prepare(
-      `select r.id, r.sender_id, r.artifact_id, r.created_at, a.title as title
-         from held_requests r join artifacts a on a.id = r.artifact_id and a.deleted_at is null and a.comments = 1
-        where r.receiver_id = ?1 and (r.quiet_until is null or r.quiet_until <= ?2)
-          and exists (select 1 from held_request_items i where i.request_id = r.id and i.state = 'held' and i.expires_at > ?2)
-          ${opts?.excludeMemory ? `and ${notSealedRaw("a")}` : ""}
-        order by r.last_at limit ?3`,
-    )
-      .bind(caller.user.id, now, NEEDS_YOU_MAX)
-      .all<{
-        id: string;
-        sender_id: string;
-        artifact_id: string;
-        created_at: number;
-        title: string;
-      }>()
-  ).results;
-  // A page the caller can no longer open is not theirs to answer.
-  const open: typeof rows = [];
-  for (const r of rows)
-    if (await receiverCanOpen(env, caller, r.artifact_id)) open.push(r);
-  return open;
-};
 
 /**
  * #2577: someone asked one of the caller's agents; the request is held for them. One item per
@@ -393,10 +374,10 @@ const heldRequestRows = async (
  */
 export async function heldRequestItems(
   env: Env,
-  caller: Me,
+  caller: Extract<RequestCaller, { kind: "user" }>,
   opts?: InboxOpts,
 ): Promise<InboxItem[]> {
-  const rows = await heldRequestRows(env, caller, opts);
+  const rows = await readHeldInboxRows(env, caller, NEEDS_YOU_MAX, opts);
   if (rows.length === 0) return [];
   const viewer: CommentViewer = {
     userId: caller.user.id,
@@ -407,7 +388,7 @@ export async function heldRequestItems(
   const faces = await askerFaces(
     env,
     viewer,
-    rows.map((r): StoredActor => ({ kind: "user", ref: r.sender_id })),
+    rows.map((r): StoredActor => ({ kind: "user", ref: r.senderId })),
   );
   return rows.map((r, i): InboxItem => {
     const face = faces[i] as CommentAuthor;
@@ -416,12 +397,12 @@ export async function heldRequestItems(
       level: "needs_you",
       kind: "request",
       urgency: "approval",
-      waitingSince: iso(new Date(r.created_at).toISOString()),
-      artifact: { id: r.artifact_id, title: r.title },
+      waitingSince: iso(new Date(r.createdAt).toISOString()),
+      artifact: { id: r.artifactId, title: r.title },
       actor: face,
       text: `${face.name} wants to ask your agent`,
-      href: viewerPath(r.artifact_id),
-      createdAt: new Date(r.created_at).toISOString(),
+      href: viewerPath(r.artifactId),
+      createdAt: new Date(r.createdAt).toISOString(),
       readAt: null,
     };
   });
@@ -453,6 +434,27 @@ export async function roleItems(env: Env, caller: Me): Promise<InboxItem[]> {
   );
 }
 
+export async function workspaceItems(
+  env: Env,
+  caller: Extract<RequestCaller, { kind: "user" }>,
+  opts?: InboxOpts,
+  now = Date.now(),
+) {
+  const [requests, roles] = await Promise.all([
+    heldRequestItems(env, caller, opts).catch((e) => {
+      logWarn("inbox_held_requests_failed", e);
+      return [] as InboxItem[];
+    }),
+    roleItems(env, caller).catch((e) => {
+      logWarn("inbox_roles_failed", e);
+      return [] as InboxItem[];
+    }),
+  ]);
+  return opts?.systemAsks && canConnect(caller.user)
+    ? systemInboxItems(env, caller.user, requests, roles, now, opts.systemAsks)
+    : [...requests, ...roles];
+}
+
 /** The whole inbox response: Needs you (asks, held requests and handovers) and one page of Updates. */
 export async function inboxOf(
   env: Env,
@@ -461,45 +463,35 @@ export async function inboxOf(
   opts?: InboxOpts,
 ): Promise<Inbox> {
   const now = Date.now();
-  const [asks, requests, roles, failures, page, unread, awayRow] =
-    await Promise.all([
-      needsYou(env, caller, opts, now),
-      heldRequestItems(env, caller, opts).catch((e) => {
-        logWarn("inbox_held_requests_failed", e);
-        return [] as InboxItem[];
-      }),
-      roleItems(env, caller).catch((e) => {
-        logWarn("inbox_roles_failed", e);
-        return [] as InboxItem[];
-      }),
-      cursor || opts?.unreadOnly ? [] : machineFailures(env, caller),
-      opts?.unreadOnly
-        ? readInboxUnreadUpdatesPage(
-            env,
-            caller as Extract<RequestCaller, { kind: "user" }>,
-            cursor,
-            opts,
-          )
-        : updatesPage(env, caller, cursor, opts),
-      unreadUpdateCount(env, caller, opts),
-      // "While you were away": the quiet-hours summary, on the first page only.
-      cursor
-        ? Promise.resolve(null)
-        : awayItem(env, caller, Date.now(), opts).catch((e) => {
-            logWarn("inbox_away_failed", e);
-            return null;
-          }),
-    ]);
+  const [asks, workspace, failures, page, unread, awayRow] = await Promise.all([
+    needsYou(env, caller, opts, now),
+    workspaceItems(env, caller, opts, now),
+    cursor || opts?.unreadOnly ? [] : machineFailures(env, caller),
+    opts?.unreadOnly
+      ? readInboxUnreadUpdatesPage(
+          env,
+          caller as Extract<RequestCaller, { kind: "user" }>,
+          cursor,
+          opts,
+        )
+      : updatesPage(env, caller, cursor, opts),
+    unreadUpdateCount(env, caller, opts),
+    // "While you were away": the quiet-hours summary, on the first page only.
+    cursor
+      ? Promise.resolve(null)
+      : awayItem(env, caller, Date.now(), opts).catch((e) => {
+          logWarn("inbox_away_failed", e);
+          return null;
+        }),
+  ]);
   // Waiting agents first, then what needs an approval (asks and requests, oldest first), then the rest.
   const byAge = (a: InboxItem, b: InboxItem) =>
     a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0;
   const ordered = [
     ...asks.filter((i) => i.urgency === "waiting"),
-    ...[
-      ...asks.filter((i) => i.urgency === "approval"),
-      ...requests,
-      ...roles,
-    ].sort(byAge),
+    ...[...asks.filter((i) => i.urgency === "approval"), ...workspace].sort(
+      byAge,
+    ),
     ...asks
       .filter((i) => i.urgency !== "waiting" && i.urgency !== "approval")
       .sort(byAge),
@@ -510,7 +502,7 @@ export async function inboxOf(
   const away = await laterRows(
     env,
     caller.user.id,
-    requests.map((r) => r.id),
+    workspace.map((r) => r.id),
   );
   const laterList: InboxItem[] = [];
   const back: InboxItem[] = [];
@@ -540,7 +532,7 @@ export async function inboxOf(
   const list = [...back, ...rest].slice(0, NEEDS_YOU_MAX);
   const updates = [
     ...failures,
-    ...(await itemsOf(env, caller, page.rows)),
+    ...(await itemsOf(env, caller, page.rows, opts?.permalinks)),
   ].sort((x, y) => y.createdAt.localeCompare(x.createdAt));
   // The summary leads the Updates; the rows it sums up stay listed below it,
   // so it adds nothing to the unread count.
@@ -569,18 +561,23 @@ export async function deferItem(
   /** The person's IANA zone (the browser's); absent: UTC until their saved zone is stored. */
   timeZone?: string,
   now = Date.now(),
+  systemAsks?: SystemInboxAccess,
 ): Promise<InboxItem> {
-  const [asks, requests] = await Promise.all([
-    needsYou(env, caller),
-    heldRequestItems(env, caller).catch(() => [] as InboxItem[]),
-  ]);
-  const item = [...asks, ...requests].find((i) => i.id === id);
+  let items: InboxItem[] = [];
+  if (id.startsWith("ask:")) items = await needsYou(env, caller);
+  else if (/^(request|role|system):/.test(id)) {
+    if (systemAsks)
+      items = await workspaceItems(env, caller, { systemAsks }, now);
+    else if (id.startsWith("request:"))
+      items = await heldRequestItems(env, caller);
+  }
+  const item = items.find((i) => i.id === id);
   if (!item) throw new ApiError("not_found", "Not found");
   const key = item.id;
   const zone = timeZone ?? "UTC";
   const until = laterUntil(which, now, zone);
   await recordInboxLaterKeys(env, caller, [key], until, now);
-  if (item.kind === "ask")
+  if (item.kind === "ask" && !item.systemAsk)
     await tellAsker(env, caller, id, {
       until,
       when: laterWhen(until, now, zone),

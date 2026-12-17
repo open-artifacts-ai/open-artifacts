@@ -21,6 +21,8 @@ function setup() {
       folders: [],
     })),
     openTab: vi.fn(),
+    openPresenter: vi.fn(async () => {}),
+    settingsSlot: vi.fn(),
     showPanel: vi.fn(),
     addFolder: vi.fn(async () => ({ localPath: "/private" })),
     dialog: {
@@ -43,6 +45,52 @@ function setup() {
 }
 
 describe("workspace IPC", () => {
+  it("accepts only bounded slot dimensions from the workspace top frame, never local actions", async () => {
+    const { invoke, event, settingsSlot, showPanel } = setup();
+    const rect = { x: 16, y: 160, width: 358, height: 644 };
+    const request = { action: "settings-slot", rect };
+    await expect(
+      invoke({ ...event, senderFrame: { ...event.senderFrame } }, request),
+    ).rejects.toThrow("Unauthorized");
+    for (const bad of [
+      { ...rect, x: -1 },
+      { ...rect, y: NaN },
+      { ...rect, width: 65536 },
+      { ...rect, action: "install" },
+    ])
+      await expect(invoke(event, { ...request, rect: bad })).rejects.toThrow(
+        "Invalid",
+      );
+    expect(settingsSlot).not.toHaveBeenCalled();
+    await invoke(event, request);
+    expect(settingsSlot).toHaveBeenCalledWith(event.sender, rect);
+    await invoke(event, { ...request, rect: null });
+    expect(settingsSlot).toHaveBeenLastCalledWith(event.sender, null);
+    expect(showPanel).not.toHaveBeenCalled();
+  });
+
+  it("only accepts Presenter requests from the registered top frame", async () => {
+    const { invoke, event, openPresenter } = setup();
+    const request = {
+      action: "presenter",
+      url: `${origin}/a/page/v/1/presenter#session=0123456789abcdefghijkL`,
+    };
+    await expect(
+      invoke({ ...event, senderFrame: { ...event.senderFrame } }, request),
+    ).rejects.toThrow("Unauthorized");
+    await expect(invoke(event, { ...request, action: "swap" })).rejects.toThrow(
+      "Invalid",
+    );
+    await expect(invoke(event, { ...request, action: "end" })).rejects.toThrow(
+      "Invalid",
+    );
+    expect(openPresenter).not.toHaveBeenCalled();
+    await invoke(event, request);
+    expect(openPresenter).toHaveBeenCalledExactlyOnceWith(
+      event.sender,
+      request.url,
+    );
+  });
   it("projects verified bindings and safe explanations without chrome paths", () => {
     const summary = {
       id: "fld",

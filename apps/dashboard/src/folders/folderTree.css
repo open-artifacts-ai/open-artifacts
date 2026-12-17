@@ -478,3 +478,22 @@ button.oa-ft-caret:hover {
     height: 28px;
   }
 }
+
+.oa-ft-link:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  border-radius: 4px;
+}
+.oa-ft-loading {
+  padding: 9px 40px;
+  display: grid;
+  gap: 14px;
+}
+.oa-ft-loading div {
+  height: 8px;
+  width: 86%;
+  border-radius: 4px;
+  background: var(--oa-border);
+}
+.oa-ft-loading div + div {
+  width: 53%;
+}

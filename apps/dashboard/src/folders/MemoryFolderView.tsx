@@ -35,6 +35,7 @@ import "../library/dndContextMenu.css";
 import "./memoryUi.css";
 import { DragGhostPill } from "./DragGhostPill";
 import { getTransparentDragImage } from "./FolderDndContext";
+import { MemoryConnect } from "./MemoryConnect";
 import { MEMORY_DRAG_TYPE, setMemoryGlobalDrag } from "./memoryDragStore";
 
 export const ALWAYS_ON_TIP =
@@ -732,6 +733,7 @@ export function MemoryFolderView({
                 : "Private to you, never shared"}
             </span>
           </div>
+          <MemoryConnect />
         </div>
 
         {/* Capacity / Always-on meter */}

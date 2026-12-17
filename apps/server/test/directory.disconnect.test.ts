@@ -920,16 +920,25 @@ describe("during customer_mismatch", () => {
   }
 
   it("retiring a Workspace drops a bound co-owner and preserves the billing contact", async () => {
+    const mail = mailer();
     const person = await boundUser("retired-owner");
     const payer = await boundUser("retired-payer");
     await env.DB.prepare("update users set role = 'owner' where id in (?, ?)")
       .bind(person.userId, payer.userId)
       .run();
-    const retireEnv = { ...e, HOSTED: "1", OWNER_EMAIL: payer.email };
+    const retireEnv = {
+      ...e,
+      ...mail.env,
+      HOSTED: "1",
+      OWNER_EMAIL: payer.email,
+    };
     await startTenantRetirementFixture(retireEnv, g.customerId);
     await completeTenantRetirementFixture(retireEnv);
     expect(await statusOf(person.userId)).toBe("suspended");
     expect(await statusOf(payer.userId)).toBe("active");
+    expect(mail.sent.map((m) => m.to).sort()).toEqual(
+      [owner.email, payer.email].sort(),
+    );
     expect(
       await env.DB.prepare("select role from users where id = ?")
         .bind(person.userId)

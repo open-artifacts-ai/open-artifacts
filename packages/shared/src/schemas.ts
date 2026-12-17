@@ -2689,6 +2689,14 @@ export const MoveArtifactFolderToolInputSchema = z.strictObject({
 export type MoveArtifactFolderToolInput = z.infer<
   typeof MoveArtifactFolderToolInputSchema
 >;
+export const MoveArtifactsFolderToolInputSchema =
+  MoveArtifactFolderToolInputSchema.omit({ id: true }).extend({
+    ids: z.array(IdSchema).min(1).max(500),
+  });
+export type MoveArtifactsFolderToolInput = z.infer<
+  typeof MoveArtifactsFolderToolInputSchema
+>;
+
 export const MoveFolderToolInputSchema = z.strictObject({
   id: IdSchema,
   /** Destination parent folder in the same space, or null for the top of the space. */

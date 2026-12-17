@@ -49,7 +49,8 @@ export async function mintStreamKey(
          and (select count(*) from tokens where user_id = ?2 and revoked_at is null)
            + ${LIVE_STREAM_KEYS_SQL} < ?7
          and (?8 is null or exists (select 1 from stream_key_requests r
-           where r.id = ?8 and r.user_id = ?2 and r.outcome = 'pending' and r.expires_at > ?6))`,
+           join bus_machines m on m.id=r.machine_id and m.user_id=r.user_id and m.revoked_at is null
+           where r.id = ?8 and r.user_id = ?2 and r.stream_name=?5 and r.outcome = 'pending' and r.expires_at > ?6))`,
     ).bind(
       id,
       o.userId,
@@ -93,7 +94,7 @@ export async function mintStreamKey(
     if (!active) throw new ApiError("unauthorized", "Log in again");
     if (a) {
       const still = await env.DB.prepare(
-        "select 1 as x from stream_key_requests where id = ? and user_id = ? and outcome = 'pending' and expires_at > ?",
+        "select 1 as x from stream_key_requests r join bus_machines m on m.id=r.machine_id and m.user_id=r.user_id and m.revoked_at is null where r.id = ? and r.user_id = ? and r.outcome = 'pending' and r.expires_at > ?",
       )
         .bind(a.requestId, o.userId, now)
         .first();

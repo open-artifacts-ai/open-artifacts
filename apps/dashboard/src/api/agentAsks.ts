@@ -14,8 +14,8 @@ import {
   R,
 } from "@oa/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { invalidateAllInbox } from "../foryou/api";
 import { api } from "./client";
-import { qk } from "./queries";
 
 export const heldKey = ["agent-asks", "held"] as const;
 export const listensKey = ["agent-asks", "listens"] as const;
@@ -37,8 +37,7 @@ const useRefresh = () => {
   return () => {
     void qc.invalidateQueries({ queryKey: heldKey });
     void qc.invalidateQueries({ queryKey: listensKey });
-    void qc.invalidateQueries({ queryKey: ["inbox"] });
-    void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+    invalidateAllInbox(qc);
   };
 };
 

@@ -13,9 +13,11 @@ import { NotFound } from "../pages/NotFound";
 import { ArtifactRow } from "./ArtifactRow";
 import { SearchIcon } from "./icons";
 import "./libraryHeaderV2.css";
+import { PinButton, PinReadError } from "./Pins";
 import { SearchFilters } from "./SearchFilters";
 import { ALERT, Empty, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
+import { usePinIndex } from "./useLibraryPins";
 import { type SearchAddress, useSearchQuery } from "./useSearchQuery";
 
 export function SearchPage() {
@@ -66,6 +68,7 @@ function SearchPageBody({
   const r = useSearchQuery(raw, { enabled: !raw.folderId || foldersEnabled });
   const sentinel = useSentinel(r);
   const items = uniqueItems(r.data?.pages);
+  const pins = usePinIndex(items.length ? meId : undefined);
   return (
     <section className={PAGE}>
       <h1 className={H1}>Search</h1>
@@ -168,13 +171,21 @@ function SearchPageBody({
           {q && ` for “${q}”`}
         </p>
       )}
+      <PinReadError {...pins.status} />
       <div className={LIST}>
         {items.map((a) => (
           <ArtifactRow
             key={a.id}
             artifact={a}
             meId={meId}
-            controlsSlot="none"
+            controlsSlot={pins.enabled ? "icon" : "none"}
+            controls={
+              pins.enabled && (
+                <div className="pin-controls">
+                  <PinButton pin={pins.action(a)} />
+                </div>
+              )
+            }
             snippet={a.snippet}
           />
         ))}

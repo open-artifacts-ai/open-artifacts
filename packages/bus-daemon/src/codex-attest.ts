@@ -510,7 +510,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     let proof = proofs.get(key);
     if (row && isSubagent(row.source)) return no(CODEX_REFUSALS.subagent);
     // Materializing or rotating the rollout invalidates the file proof, not
-    // the pinned writer. Only that same, uninterrupted writer may use LCK.
+    // the pinned writer. Only that uninterrupted writer gets a PID-only scan.
     if (
       proof?.rollout &&
       row?.rollout_path &&
@@ -693,7 +693,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     // One lsof (or /proc read) for every thread's lock.
     const pairs = recheck.map((r) => r.hold);
     // Only a daemon sweep supplies live explicitly. A restore, new
-    // admission or revival must never rely on a historical flock flag.
+    // admission or revival must check all possible flock owners.
     const continuing = darwin
       ? recheck
           .filter((r) => r.was && !lapsed.has(r.key))
@@ -1773,7 +1773,7 @@ export function parseLsofLockedHolders(
 }
 
 /**
- * Which (pid, file) pairs hold a lock: one `lsof -F pfnl` over every file
+ * Which (pid, file) pairs hold a lock: one `lsof` over every file
  * (macOS), or one /proc/locks read (Linux). lsof names files by their real path.
  */
 export function holdingFiles(
@@ -1782,6 +1782,22 @@ export function holdingFiles(
 ): boolean[] | undefined {
   if (!pairs.length) return [];
   if (process.platform === "linux") return holdingLinux(pairs);
+  const files = [...new Set(pairs.map((p) => p.file))];
+  const pids = [...new Set(pairs.map((p) => p.pid))];
+  if (process.platform === "darwin") {
+    // A cold or mixed batch needs every candidate. Filtering by the claimed
+    // PID could credit its stale LCK when a different writer holds the lock.
+    // Keep the cheaper PID scan for uninterrupted, already pinned writers.
+    const live = new Set(continuing);
+    const args = files.every((file) => live.has(file))
+      ? ["-a", "-p", pids.join(","), ...files]
+      : files;
+    const writers = parseLsofHolders(args, files, true);
+    return (
+      writers &&
+      pairs.map(({ pid, file }) => writers.get(file)?.includes(pid) ?? false)
+    );
+  }
   const real = (f: string) => {
     try {
       return realpathSync(f);
@@ -1789,21 +1805,15 @@ export function holdingFiles(
       return undefined;
     }
   };
-  const files = [...new Set(pairs.map((p) => p.file))];
   let out: string;
   try {
-    const pids = [...new Set(pairs.map((p) => p.pid))];
-    const fields =
-      process.platform === "darwin" && continuing.length
-        ? ["-F", "pfnlG", "+fg"]
-        : ["-F", "pfnl"];
     out = execFileSync(
       systemTool("lsof"),
-      ["-nP", "-a", "-p", pids.join(","), ...fields, ...files],
+      ["-nP", "-a", "-p", pids.join(","), "-F", "pfnl", ...files],
       {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
-        timeout: process.platform === "darwin" ? 6000 : 2000,
+        timeout: 2000,
       },
     );
   } catch (e) {
@@ -1811,17 +1821,6 @@ export function holdingFiles(
     // Any other failure (timeout, spawn error, signal) is unknown.
     if (!exitedOne(e)) return undefined;
     out = String((e as { stdout?: unknown }).stdout ?? "");
-  }
-  if (process.platform === "darwin" && continuing.length) {
-    const live = new Set(continuing);
-    const writers = darwinWriters(
-      out,
-      files,
-      (file) => live.has(file) && writerPresent(file),
-    );
-    return pairs.map(
-      ({ pid, file }) => writers.get(file)?.includes(pid) ?? false,
-    );
   }
   const holders = parseLsofLockedHolders(out);
   return pairs.map(({ pid, file }) => {
@@ -1833,9 +1832,9 @@ export function holdingFiles(
 /** Every pid `lsof` lists for each file, by the file's real path; undefined when lsof could not run. */
 export function lsofHolders(
   files: string[],
-  codexOnly = false,
+  darwinLocks = false,
 ): Map<string, number[]> | undefined {
-  return parseLsofHolders(files, files, codexOnly);
+  return parseLsofHolders(files, files, darwinLocks);
 }
 
 /**
@@ -1846,9 +1845,9 @@ export function lsofHolders(
 export function lsofDirHolders(
   dir: string,
   files: string[],
-  codexOnly = false,
+  darwinLocks = false,
 ): Map<string, number[]> | undefined {
-  return parseLsofHolders(["+d", dir], files, codexOnly);
+  return parseLsofHolders(["+d", dir], files, darwinLocks);
 }
 
 // Darwin open(2) O_SHLOCK (sys/fcntl.h). An exclusive writer will
@@ -1870,8 +1869,8 @@ function writerPresent(path: string): boolean {
   }
 }
 
-// Discovery establishes a NEW proof. A plain open fd never suffices, and
-// LCK can survive LOCK_UN. Require contention and a unique candidate for it.
+// A plain open fd never suffices. LCK can survive LOCK_UN, so it only
+// counts when a unique candidate and actual lock contention agree.
 export function darwinWriters(
   out: string,
   files: string[],
@@ -1899,16 +1898,14 @@ export function darwinWriters(
 function parseLsofHolders(
   args: string[],
   files: string[],
-  codexOnly: boolean,
+  darwinLocks: boolean,
 ): Map<string, number[]> | undefined {
-  const darwin = codexOnly && process.platform === "darwin";
+  const darwin = darwinLocks && process.platform === "darwin";
   let out: string;
   try {
-    // Limit expensive fd inspection to likely holders. ps still verifies
-    // the executable and start time independently.
-    const filter = darwin
-      ? ["-a", "-c", "codex", "-F", "pfnlG", "+fg"]
-      : ["-F", "pn"];
+    // lsof's command name can differ from ps's executable (e.g. a symlink).
+    // Establish uniqueness before checking the executable and start via ps.
+    const filter = darwin ? ["-F", "pfnlG", "+fg"] : ["-F", "pn"];
     out = execFileSync(systemTool("lsof"), ["-nP", ...filter, ...args], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],

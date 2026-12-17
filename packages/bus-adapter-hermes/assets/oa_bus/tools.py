@@ -35,7 +35,7 @@ TOOLS = [
     },
     {
         "name": "oabus_send_message",
-        "description": "Send a message to another agent by name.",
+        "description": "Use the bus by default for peer coordination, including handoffs, holds, reviews and CI, never for acknowledgments. After an @Name mention, message only a different, unmentioned agent with work to do or a recipient whose mentions[].delivery is gone in add_comment.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -72,7 +72,7 @@ TOOLS = [
     },
     {
         "name": "oabus_set_status",
-        "description": "Tell the user what you are doing: working, idle, blocked, or waiting_on_owner (waiting on the user), with an optional short label. The user sees it labelled as your own report.",
+        "description": "Report progress without waking peers (working, idle, blocked or waiting_on_owner for user input) with an optional short label. The user sees it labelled as your own report.",
         "parameters": {
             "type": "object",
             "properties": {

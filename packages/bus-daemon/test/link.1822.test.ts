@@ -60,6 +60,7 @@ async function start(caps: string[], start = () => "t0", syncMs = 20) {
   helloOk();
   await h.next("agent_up");
   agentOk(1);
+  await h.quiet(); // finish registration before the helper uses the IPC socket
   return { h, helloOk, agentOk };
 }
 const proof = (h: { socketPath: string }, pid: number, hash = HASH) =>
@@ -239,6 +240,8 @@ describe("link_proof to link_bind (#1822)", () => {
         agent_ref: "s-a",
         bus_name: "open-artifacts-9e",
       });
+      await h.quiet();
+      expect(h.of("link_bind")).toEqual([]);
       // A later proof from the real process proves the daemon kept looking.
       expect(await proof(h, 4242, HASH2)).toBe(true);
       await h.next("link_bind");

@@ -11,7 +11,9 @@ import { deriveKey } from "../auth/keys.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
+import { installCache } from "../install-cache.js";
 import { logInfo, logWarn } from "../log.js";
+import { BoundedMemo } from "../util/bounded-memo.js";
 import {
   b64urlDecode,
   b64urlEncode,
@@ -172,11 +174,10 @@ function pemToPkcs8(pemRaw: string): Uint8Array<ArrayBuffer> | null {
   return null;
 }
 
-const importedAppKeys = new Map<string, CryptoKey>();
-const installationTokens = new Map<
-  string,
-  { token: string; expiresAt: number }
->();
+const importedAppKeys = new BoundedMemo<CryptoKey>();
+const installationTokensFor = installCache(
+  () => new Map<string, { token: string; expiresAt: number }>(),
+);
 
 export type PrivateReadMemoryEntry = {
   repo: string;
@@ -185,18 +186,23 @@ export type PrivateReadMemoryEntry = {
   expiresAt: number;
 };
 
-const privateReadMemory = new Map<string, PrivateReadMemoryEntry>();
+const privateReadMemoryFor = installCache(
+  () => new Map<string, PrivateReadMemoryEntry>(),
+);
 
 export function getPrivateReadMemory(
   key: string,
+  env?: Env,
 ): PrivateReadMemoryEntry | undefined {
-  return privateReadMemory.get(key);
+  return privateReadMemoryFor(env).get(key);
 }
 
 export function setPrivateReadMemory(
   key: string,
   entry: PrivateReadMemoryEntry,
+  env?: Env,
 ): void {
+  const privateReadMemory = privateReadMemoryFor(env);
   privateReadMemory.delete(key);
   while (privateReadMemory.size >= PRIVATE_READ_CACHE_MAX) {
     const oldest = privateReadMemory.keys().next().value;
@@ -206,7 +212,8 @@ export function setPrivateReadMemory(
   privateReadMemory.set(key, entry);
 }
 
-export function clearPrivateReadCache(repo?: string): void {
+export function clearPrivateReadCache(repo?: string, env?: Env): void {
+  const privateReadMemory = privateReadMemoryFor(env);
   if (!repo) {
     privateReadMemory.clear();
     return;
@@ -216,9 +223,9 @@ export function clearPrivateReadCache(repo?: string): void {
   }
 }
 
-export function clearGithubAppCaches(): void {
-  installationTokens.clear();
-  privateReadMemory.clear();
+export function clearGithubAppCaches(env?: Env): void {
+  installationTokensFor(env).clear();
+  privateReadMemoryFor(env).clear();
 }
 
 async function importAppSigningKey(pem: string): Promise<CryptoKey> {
@@ -642,7 +649,7 @@ export async function finishGithubAppManifest(
     )
       .bind(GITHUB_APP_ROW_ID, appId, slug, now, actor.id)
       .run();
-    clearGithubAppCaches();
+    clearGithubAppCaches(env);
     logWarn("github_app_writable_permissions_refused", undefined, { slug });
     await audit(
       env,
@@ -793,7 +800,7 @@ async function persistGithubAppPermissions(
           break;
         }
         if (instBody.suspended_at != null) {
-          clearGithubAppCaches();
+          clearGithubAppCaches(env);
           suspended.add(installationId);
         }
       }
@@ -851,7 +858,7 @@ async function persistGithubAppPermissions(
     .run();
 
   if (!permissionsOk) {
-    clearGithubAppCaches();
+    clearGithubAppCaches(env);
     logWarn("github_app_permissions_invalid", undefined, {
       reason: permissionsError,
     });
@@ -935,7 +942,7 @@ export async function disconnectGithubApp(
   env: Env,
   actor: Member,
 ): Promise<void> {
-  clearGithubAppCaches();
+  clearGithubAppCaches(env);
   await env.DB.batch([
     stmt(env.DB, "delete from github_app_config where id = ?1").bind(
       GITHUB_APP_ROW_ID,
@@ -980,7 +987,7 @@ export async function assertGithubReadsEnabled(
     appRow = await getGithubAppRow(env);
   }
   if (!appRow || appRow.appId !== appId || appRow.permissionsOk !== 1) {
-    clearGithubAppCaches();
+    clearGithubAppCaches(env);
     throw new ApiError(
       "forbidden",
       "GitHub App shared reads disabled: App permissions are missing or writable",
@@ -1003,6 +1010,7 @@ export async function getRepoInstallationToken(
   const { appId } = await assertGithubReadsEnabled(env, now);
 
   const cacheKey = `${appId}:${installationId}:${repoFullName}`;
+  const installationTokens = installationTokensFor(env);
   const cached = installationTokens.get(cacheKey);
   if (cached && cached.expiresAt - INST_TOKEN_REFRESH_MARGIN_MS > now) {
     return cached.token;

@@ -1,6 +1,7 @@
 import { sweepLoginCodes } from "../auth/codes.js";
 import { sweepRevokedSessions } from "../auth/session.js";
 import { withReadBudget, withRetries } from "../db/retry.js";
+import { sweepSystemAsks } from "../db/system-asks.js";
 import { advanceDisconnectNotice } from "../directory/disconnect-notices.js";
 import { retireTenant } from "../directory/retire.js";
 import { readRetire } from "../directory/store.js";
@@ -372,8 +373,16 @@ export async function runMaintenance(
               targets: 2,
               fair: true,
             });
-          case "comment-pictures":
-            return sweepPictures(env, request.at);
+          case "comment-pictures": {
+            // Preserve retention's existing31 envelope. This existing small
+            // child has room for main's single bounded system-Ask delete:
+            // pictures3-read+1-delete plus1, admitted before either effect.
+            const result = await maintenanceUnit(env, 5, async (e) => {
+              await sweepSystemAsks(e, request.at);
+              return sweepPictures(e, request.at);
+            });
+            return result.admitted ? result.value : 0;
+          }
           case "retention": {
             // Full current-main bounds, not idle observations: OAuth5 +
             // audit5 + confirms2 + counters1 + codes1 + email events3 +

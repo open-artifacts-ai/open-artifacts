@@ -12,7 +12,11 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ensureElectronBinary } from "./ensure-electron.mjs";
+import { Data, NtExecutable, NtExecutableResource, Resource } from "resedit";
+import {
+  ensureElectronBinary,
+  loadElectronManifest,
+} from "./ensure-electron.mjs";
 import {
   buildPackagedAppPackageJson,
   resolveDesktopVersion,
@@ -25,6 +29,39 @@ const REPO_ROOT = dirname(dirname(DESKTOP_ROOT));
 
 export const WIN_APP_NAME = "Open Artifacts";
 export const WIN_EXE_NAME = "Open Artifacts.exe";
+
+// electron-builder skips its resource editor for a prepackaged tree. Stamp
+// the verified Electron copy once, before signing it for both ZIP and NSIS.
+export function stampWindowsExecutable(file, version, iconPath) {
+  const exe = NtExecutable.from(readFileSync(file));
+  const resources = NtExecutableResource.from(exe);
+  const [info] = Resource.VersionInfo.fromEntries(resources.entries);
+  const [group] = Resource.IconGroupEntry.fromEntries(resources.entries);
+  if (!info || !group) throw new Error("Missing Electron version or icon");
+  info.setFileVersion(version);
+  info.setProductVersion(version);
+  for (const language of info.getAllLanguagesForStringValues()) {
+    info.setStringValues(language, {
+      CompanyName: WIN_APP_NAME,
+      FileDescription: WIN_APP_NAME,
+      FileVersion: version,
+      InternalName: WIN_EXE_NAME,
+      LegalCopyright: "Copyright © Open Artifacts",
+      OriginalFilename: WIN_EXE_NAME,
+      ProductName: WIN_APP_NAME,
+      ProductVersion: version,
+    });
+  }
+  info.outputToResourceEntries(resources.entries);
+  Resource.IconGroupEntry.replaceIconsForResource(
+    resources.entries,
+    group.id,
+    group.lang,
+    Data.IconFile.from(readFileSync(iconPath)).icons.map((icon) => icon.data),
+  );
+  resources.outputResource(exe);
+  writeFileSync(file, Buffer.from(exe.generate()));
+}
 
 function sha256File(filePath) {
   const hash = createHash("sha256");
@@ -39,7 +76,7 @@ function ensureBuiltDist(desktopRoot) {
   if (
     existsSync(mainEntry) &&
     existsSync(preloadEntry) &&
-    existsSync(join(desktopRoot, "dist", "preload", "workspace.cjs")) &&
+    existsSync(join(desktopRoot, "dist", "main", "workspace.js")) &&
     existsSync(join(desktopRoot, "dist", "preload", "tray.cjs")) &&
     existsSync(rendererHtml)
   ) {
@@ -68,7 +105,81 @@ function archiveZip(sourceDir, outZipPath, hostPlatform = process.platform) {
   });
 }
 
+export function windowsSigner(env = process.env, run = execFileSync) {
+  const tool = env.WIN_SIGNTOOL_PATH?.trim();
+  const thumbprint = env.WIN_SIGN_THUMBPRINT?.trim();
+  const timestamp = env.WIN_TIMESTAMP_URL?.trim();
+  if (!tool && !thumbprint && !timestamp) return null;
+  if (!tool || !thumbprint)
+    throw new Error(
+      "Windows signing requires both signtool and a certificate thumbprint",
+    );
+  return (file) => {
+    run(
+      tool,
+      [
+        "sign",
+        "/fd",
+        "SHA256",
+        "/sha1",
+        thumbprint,
+        "/tr",
+        timestamp || "http://timestamp.digicert.com",
+        "/td",
+        "SHA256",
+        file,
+      ],
+      { stdio: "inherit" },
+    );
+    run(tool, ["verify", "/pa", "/v", file], { stdio: "inherit" });
+  };
+}
+
+// NSIS wraps the same verified Electron tree as the portable ZIP. Keep
+// electron-builder out of the ordinary portable build and disable auto-publish.
+export async function buildWindowsInstaller(
+  desktopRoot,
+  appOutDir,
+  version,
+  sign,
+) {
+  const { build, Platform, Arch } = await import("electron-builder");
+  const releaseDir = join(desktopRoot, "release", "win-x64");
+  const name = `Open-Artifacts-${version}-win-x64-setup.exe`;
+  const installer = join(releaseDir, name);
+  await build({
+    projectDir: desktopRoot,
+    prepackaged: appOutDir,
+    targets: Platform.WINDOWS.createTarget("nsis", Arch.x64),
+    publish: "never",
+    config: {
+      extends: "./packaging/electron-builder.win.yml",
+      electronVersion: loadElectronManifest().version,
+      extraMetadata: {
+        name: buildPackagedAppPackageJson(version).name,
+        version,
+        description: WIN_APP_NAME,
+        author: { name: WIN_APP_NAME },
+      },
+      directories: { output: releaseDir },
+      forceCodeSigning: Boolean(sign),
+      win: sign
+        ? {
+            signtoolOptions: {
+              signingHashAlgorithms: ["sha256"],
+              sign: ({ path }) => sign(path),
+            },
+          }
+        : {},
+    },
+  });
+  const sha256 = sha256File(installer);
+  writeFileSync(`${installer}.sha256`, `${sha256}  ${name}\n`, "utf8");
+  return installer;
+}
+
 export async function packageWinApp(opts = {}) {
+  const sign = windowsSigner();
   const desktopRoot = opts.desktopRoot ?? DESKTOP_ROOT;
   const version = opts.version ?? resolveDesktopVersion(desktopRoot);
 
@@ -114,8 +225,8 @@ export async function packageWinApp(opts = {}) {
     join(appDir, "dist", "preload", "entry.cjs"),
   );
   copyFileSync(
-    join(desktopRoot, "dist", "preload", "workspace.cjs"),
-    join(appDir, "dist", "preload", "workspace.cjs"),
+    join(desktopRoot, "dist", "main", "workspace.js"),
+    join(appDir, "dist", "main", "workspace.js"),
   );
   copyFileSync(
     join(desktopRoot, "dist", "preload", "tray.cjs"),
@@ -148,34 +259,13 @@ export async function packageWinApp(opts = {}) {
     );
   }
   const icoSrc = join(desktopRoot, "packaging", "icons", "icon.ico");
-  if (existsSync(icoSrc)) {
-    copyFileSync(icoSrc, join(bundleResourcesDir, "icon.ico"));
-  }
+  copyFileSync(icoSrc, join(bundleResourcesDir, "icon.ico"));
 
-  // Optional env-gated Authenticode signing via signtool (fixed argv, zero shell interpolation).
-  // Note: Electron fuses (keeping RunAsNode=true per Q2) will be applied before signed release distribution.
-  const signtoolPath = process.env.WIN_SIGNTOOL_PATH?.trim();
-  const certThumbprint = process.env.WIN_SIGN_THUMBPRINT?.trim();
-  const timestampUrl =
-    process.env.WIN_TIMESTAMP_URL?.trim() || "http://timestamp.digicert.com";
-  if (signtoolPath && certThumbprint) {
-    execFileSync(
-      signtoolPath,
-      [
-        "sign",
-        "/fd",
-        "SHA256",
-        "/sha1",
-        certThumbprint,
-        "/tr",
-        timestampUrl,
-        "/td",
-        "SHA256",
-        exePath,
-      ],
-      { cwd: appOutDir, stdio: "inherit" },
-    );
-  }
+  stampWindowsExecutable(exePath, version, icoSrc);
+  sign?.(exePath);
+  const installer = opts.installer
+    ? await buildWindowsInstaller(desktopRoot, appOutDir, version, sign)
+    : undefined;
 
   const zipName = `Open-Artifacts-${version}-win-x64.zip`;
   const zipPath = join(releaseDir, zipName);
@@ -192,7 +282,8 @@ export async function packageWinApp(opts = {}) {
     zipPath,
     shaPath,
     zipSha256,
-    signed: Boolean(signtoolPath && certThumbprint),
+    installer,
+    signed: Boolean(sign),
   };
 }
 
@@ -200,7 +291,9 @@ const isEntrypoint =
   process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isEntrypoint) {
-  const result = await packageWinApp();
+  const result = await packageWinApp({
+    installer: process.argv.includes("--installer"),
+  });
   console.log(
     `[package-win] Built ${result.appOutDir} and ${result.zipPath} (sha256=${result.zipSha256}, signed=${result.signed})`,
   );

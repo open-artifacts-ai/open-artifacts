@@ -47,9 +47,19 @@ test.describe("Make a copy happy path", () => {
     await expect(dialog.getByLabel("Name")).toHaveValue(
       "Copy of Onboarding guide",
     );
-    await expect(dialog.getByRole("combobox", { name: "Space" })).toContainText(
+    const folder = dialog.getByRole("combobox", { name: "Folder" });
+    await expect(folder).toContainText("Personal");
+    await folder.click();
+    const list = page.getByRole("listbox");
+    const shared = list.getByRole("group", { name: "Shared folders" });
+    await expect(shared.getByText("Shared folders")).toBeVisible();
+    await expect(shared.getByRole("option")).toHaveText(["Engineering"]);
+    await expect(list.getByRole("option")).toHaveText([
       "Personal",
-    );
+      "Engineering",
+    ]);
+    await page.keyboard.press("Escape");
+    await expect(list).toBeHidden();
     await expect(
       dialog.getByRole("checkbox", { name: "Copy comments" }),
     ).not.toBeChecked();

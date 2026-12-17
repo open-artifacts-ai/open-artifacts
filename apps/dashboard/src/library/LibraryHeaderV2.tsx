@@ -20,7 +20,7 @@ import {
   TabsTrigger,
 } from "@oa/ui/shadcn";
 import { FolderCheck } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useFlag } from "../api/useFlag";
 import { AppMark } from "../bus/AgentApp";
 import { PendingBadge } from "../sharing/Shared";
@@ -35,6 +35,9 @@ import {
   NEEDS_MY_ANSWER,
   NeedsMyAnswerSection,
 } from "./NeedsMyAnswer";
+import { PinFilters } from "./Pins";
+import { useIsPhoneViewport } from "./useIsPhoneViewport";
+import type { LibraryPins } from "./useLibraryPins";
 import type { Scope } from "./useLibraryQuery";
 import { ViewToggle } from "./ViewToggle";
 import "./libraryHeaderV2.css";
@@ -91,27 +94,6 @@ const SCOPE_TABS: readonly { id: Scope; label: string }[] = [
   { id: "shared", label: "Shared with me" },
   { id: "team", label: "Team" },
 ];
-
-function useIsPhone(maxWidth = 520): boolean {
-  const [phone, setPhone] = useState(() =>
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia(`(max-width: ${maxWidth}px)`).matches
-      : false,
-  );
-  useEffect(() => {
-    if (
-      typeof window === "undefined" ||
-      typeof window.matchMedia !== "function"
-    )
-      return;
-    const mq = window.matchMedia(`(max-width: ${maxWidth}px)`);
-    const update = () => setPhone(mq.matches);
-    update();
-    mq.addEventListener("change", update);
-    return () => mq.removeEventListener("change", update);
-  }, [maxWidth]);
-  return phone;
-}
 
 const FilterFunnelIcon = () => (
   <svg
@@ -274,6 +256,7 @@ export type LibraryToolbarV2Props = {
   asks: AsksParam | undefined;
   /** Shown pages waiting on the caller ("3", "3+"), on the popover toggle. */
   needsCount?: string;
+  pins?: LibraryPins["toolbar"];
   sort: LibrarySort;
   view: "grid" | "list";
   agentCatalog: readonly UnifiedAgentEntry[];
@@ -306,7 +289,7 @@ type ActiveChip = {
 export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
   const slidesOn = useFlag("slides.enabled");
   const designOn = useFlag("design.enabled");
-  const isPhone = useIsPhone(520);
+  const isPhone = useIsPhoneViewport();
   const [filterOpen, setFilterOpen] = useState(false);
   const [agentQuery, setAgentQuery] = useState("");
 
@@ -648,6 +631,18 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
             {p.selecting ? "Done" : "Select"}
           </button>
         )}
+        {p.pins && (
+          <PinFilters
+            pins={p.pins}
+            asks={!!p.asks}
+            needsCount={p.needsCount}
+            onAsks={
+              p.authedMember
+                ? () => p.onAsks(p.asks ? undefined : "for_me")
+                : undefined
+            }
+          />
+        )}
         {isPhone ? (
           <Sheet open={filterOpen} onOpenChange={setFilterOpen}>
             <SheetTrigger asChild>{filterTrigger}</SheetTrigger>
@@ -656,6 +651,7 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
               showCloseButton={false}
               className="libv2-sheet-host border-0 bg-transparent p-0 shadow-none"
               data-library-filter-popover=""
+              data-pin-filter-sheet={p.pins ? "" : undefined}
             >
               <div className="libv2-sheet">{filterPanelBody(true)}</div>
             </SheetContent>

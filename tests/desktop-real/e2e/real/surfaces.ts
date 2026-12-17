@@ -15,6 +15,7 @@ import type { Variant } from "./matrix.ts";
 import type { SeededDoc, Workspace } from "./seed.ts";
 import { type BrowserLeg, uniq } from "./session.ts";
 import type { Target } from "./target.ts";
+import { realTimeout } from "./timeouts.ts";
 
 export interface Ctx {
   readonly desktop: Desktop;
@@ -34,7 +35,7 @@ export interface Surface {
 }
 
 /** How long a content frame gets to show its document. */
-const FRAME = { timeout: 8_000 };
+const FRAME = { timeout: realTimeout(8_000) };
 
 /** Loads a workspace path in the view, and refuses a stand-in. */
 async function open(ctx: Ctx, path: string): Promise<void> {
@@ -130,12 +131,12 @@ const serverHas = (
         const res = await ctx.ws.agent.call(tool, args);
         return `${res.text}\n${JSON.stringify(res.data)}`.includes(needle);
       },
-      { timeout: 20_000 },
+      { timeout: realTimeout(20_000) },
     )
     .toBe(true);
 
 /** The comments panel, on its Comments tab, whatever was open before. */
-async function openComments(view: Page) {
+export async function openComments(view: Page) {
   const box = view.getByRole("textbox", { name: "Comment on the whole page" });
   if (await box.isVisible()) return;
   const tab = view.getByRole("tab", { name: /^Comments/ });
@@ -181,25 +182,124 @@ export const SURFACES: readonly Surface[] = [
     async run(ctx) {
       const { view, desktop, variant } = ctx;
       await open(ctx, "/");
+      if (variant.viewport === "390") {
+        await view.getByRole("button", { name: /^Toggle navigation/ }).click();
+        const header = view.locator('[data-sidebar="header"]:visible');
+        await expect(
+          header.getByRole("button", { name: "Done" }),
+        ).toBeVisible();
+        // "Done" becomes visible while the sheet is still sliding in. Its
+        // fractional translation can put two aligned edges on different pixels.
+        const sheet = view.locator(
+          '[data-sidebar="sidebar"][data-mobile="true"]',
+        );
+        await expect(sheet).toBeInViewport({ ratio: 1 });
+        const fits = await header.evaluate(async (el) => {
+          await document.fonts.ready;
+          const box = el.getBoundingClientRect();
+          return ["a", "button"].every((selector) => {
+            const item = el.querySelector(selector)?.getBoundingClientRect();
+            return (
+              item &&
+              item.top >= box.top &&
+              item.bottom <= box.bottom &&
+              item.left >= box.left &&
+              item.right <= box.right
+            );
+          });
+        });
+        expect(fits).toBe(true);
+      }
+      const nav = view.getByRole("navigation", { name: "Primary" });
+      const tree = view.getByRole("navigation", { name: "My Artifacts" });
+      await tree.getByRole("button", { name: "Synced Folders" }).click();
+      await expect(tree.getByText("Manage folders")).toBeVisible();
+      await expect(nav.getByText("Sync a folder")).toHaveCount(0);
+      await expect(view.getByText("Desktop Settings")).toHaveCount(0);
+      await nav.getByRole("link", { name: "Agents" }).click();
+      await expect(view).toHaveURL(/\/agents/);
+      await view.getByRole("button", { name: "Connect AI apps" }).click();
+      const groups = view.getByRole("navigation", { name: "Settings groups" });
+      const heading = view.getByRole("heading", {
+        name: "Settings",
+        exact: true,
+      });
+      const back = view.getByRole("button", { name: "← Workspace" });
+      const shell = async () =>
+        Promise.all([
+          heading.boundingBox(),
+          groups.boundingBox(),
+          view.locator("header:visible").first().boundingBox(),
+        ]);
+      async function nativeSettings() {
+        await expect(
+          groups.getByRole("button", { name: "Desktop" }),
+        ).toHaveAttribute("aria-current", "page");
+        await expect
+          .poll(() =>
+            desktop.app
+              .context()
+              .pages()
+              .some((p) => p.url() === "about:blank"),
+          )
+          .toBe(true);
+        const child = desktop.app
+          .context()
+          .pages()
+          .find((p) => p.url() === "about:blank");
+        if (!child) throw Error("Missing native settings view");
+        await expect(
+          child.getByRole("navigation", { name: "Desktop sections" }),
+        ).toBeVisible();
+        expect(
+          await child.evaluate(() => Reflect.has(window, "oaDesktop")),
+        ).toBe(false);
+        await expect(
+          view.getByRole("navigation", { name: "Desktop sections" }),
+        ).toHaveCount(0);
+        await expect
+          .poll(() =>
+            desktop.app.evaluate(
+              ({ BrowserWindow }) =>
+                BrowserWindow.getAllWindows()[0]?.contentView.children.filter(
+                  (c: { getVisible(): boolean }) => c.getVisible(),
+                ).length,
+            ),
+          )
+          .toBe(2);
+        return child;
+      }
+      const apps = await nativeSettings();
+      await expect(
+        apps.getByRole("heading", { name: "Connect your AI apps" }),
+      ).toBeVisible();
+      await back.click();
+      await expect.poll(() => apps.isClosed()).toBe(true);
+      await expect(view).toHaveURL(/\/agents/);
       if (variant.viewport === "390")
         await view.getByRole("button", { name: /^Toggle navigation/ }).click();
-      const nav = view.getByRole("navigation", { name: "Primary" });
+      await view.getByRole("link", { name: /^Settings/ }).click();
+      const native = await nativeSettings();
+      const bounds = await shell();
+      await groups.getByRole("link", { name: "Account" }).click();
+      await expect(view).toHaveURL(/\/settings\/profile/);
+      await expect.poll(() => native.isClosed()).toBe(true);
+      await expect.poll(shell).toEqual(bounds);
+      await groups.getByRole("link", { name: "Workspace" }).click();
       await expect(
-        nav.getByRole("button", { name: /^Synced Folders/ }),
-      ).toBeVisible();
+        groups.getByRole("link", { name: "Workspace" }),
+      ).toHaveAttribute("aria-current", "page");
+      await expect.poll(shell).toEqual(bounds);
+      await groups.getByRole("button", { name: "Desktop" }).click();
+      const reopened = await nativeSettings();
+      await expect.poll(shell).toEqual(bounds);
+      await reopened.getByRole("button", { name: "Synced folders" }).click();
       await expect(
-        nav.getByRole("button", { name: "Sync a folder" }),
+        reopened.getByRole("heading", { name: "Synced folders" }),
       ).toBeVisible();
-      await nav.getByRole("button", { name: /^Agents/ }).click();
-      await expect(
-        desktop.chrome.getByRole("heading", {
-          name: "Connect your AI apps",
-          exact: true,
-        }),
-      ).toBeVisible();
-      await desktop.chrome
-        .getByRole("button", { name: "Back to workspace", exact: true })
-        .click();
+      await back.click();
+      await expect.poll(() => reopened.isClosed()).toBe(true);
+      await expect(view).toHaveURL(/\/agents/);
       await expect(
         desktop.chrome.locator("[data-oa-webview-slot]"),
       ).toBeAttached();
@@ -420,7 +520,9 @@ export const SURFACES: readonly Surface[] = [
       await expect(heading).toHaveAttribute("contenteditable", /.*/, FRAME);
       const token = `inline-${variant.key}-${uniq()}`;
       await heading.click();
-      await view.keyboard.press("End");
+      // In offscreen Electron the click can leave focus on the iframe.
+      // Target the editable heading for the first keystroke.
+      await heading.press("End");
       await view.keyboard.type(` ${token}`);
       await expect(heading).toContainText(token);
       await view.locator("[data-inline-edit-done]").click();

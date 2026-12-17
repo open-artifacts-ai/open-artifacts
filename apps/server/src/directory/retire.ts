@@ -305,7 +305,7 @@ export async function retireTenant(
     } else if (member.stage === "alert") {
       if (member.sending !== null) return { done: false, suspended: [] };
       const owner = await e.DB.prepare(
-        "select id,email from users where role='owner' and status='active' and id>? order by id limit 1",
+        "select id,email from users where role='owner' and status='active' and email_recycled=0 and id>? order by id limit 1",
       )
         .bind(member.after)
         .first<{ id: string; email: string }>();

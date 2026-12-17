@@ -3,6 +3,7 @@ import { type CommentList, type Member, newId } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import {
+  accessQuery,
   authorize,
   type Caller,
   callerOf,
@@ -11,12 +12,14 @@ import {
 import { getDb } from "../src/db/client.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
+import { pageDb } from "../src/page-reads/db.js";
 import {
   authorizePage,
   listensFor,
   type RequestCaller,
   readableTitles,
   readCommentThreads,
+  readMobileReceipt,
 } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
 import {
@@ -131,6 +134,33 @@ const beforeRecheck = (f: () => Promise<void>, nth = 1) =>
   raced(E, /page_reads_recheck/, "before", f, nth);
 
 describe("DO read: comment threads (readCommentThreads)", () => {
+  it("only releases a mobile receipt to its author while still authorized", async () => {
+    const { id, threadId } = await sharedPage();
+    const proof = await authorizePage(
+      E,
+      rc(reader.member),
+      id,
+      "comments.read",
+    );
+    const key = `mobile:${reader.userId}:${crypto.randomUUID()}`;
+    expect(await readMobileReceipt(E, proof, key)).toBe(false);
+    await addReply(
+      E,
+      id,
+      threadId,
+      who(reader),
+      view(reader),
+      "From my phone",
+      {},
+      { mobile: { key, digest: "reply" } },
+    );
+    expect(await readMobileReceipt(E, proof, key)).toBe(true);
+    const other = await authorizePage(E, rc(owner.member), id, "comments.read");
+    await notFound(readMobileReceipt(E, other, key));
+    const raced = beforeRecheck(() => revoke(id));
+    await notFound(readMobileReceipt(raced, proof, key));
+  });
+
   it("a stale proof: revoked, then the owner writes; refused, and no words", async () => {
     const { id, threadId } = await sharedPage();
     const proof = await authorizePage(
@@ -462,6 +492,15 @@ describe("callers come from the request (attack round 3, S2)", () => {
   });
 });
 
+it("keeps retired fields out of relational and explicit page reads (#4651)", () => {
+  const db = pageDb(E);
+  expect(Object.keys(db.query)).toEqual([]);
+  expect(Object.keys(db._.fullSchema)).toEqual([]);
+  const { sql } = accessQuery(E, callerOf(owner.member), newId()).toSQL();
+  expect(sql).toContain("comment_access");
+  expect(sql).not.toMatch(/\bchat(?:_agent(?:_name)?)?\b/i);
+});
+
 describe("getDb() omits page-linked tables (attack round 3, B2)", () => {
   it("outside db exposes no page-linked table on .query, ._.schema, or ._.fullSchema", () => {
     const db = getDb(E);
@@ -478,6 +517,7 @@ describe("getDb() omits page-linked tables (attack round 3, B2)", () => {
       "spaces",
       "inboxItems",
       "chatMessages",
+      "chatPictures",
       "agentListens",
     ]) {
       expect(query[table]).toBeUndefined();

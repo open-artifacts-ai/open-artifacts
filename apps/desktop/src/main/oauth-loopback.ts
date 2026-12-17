@@ -12,6 +12,7 @@ import {
   DEFAULT_AUTH_TTL_MS,
   normalizeInstanceOrigin,
 } from "@oa/desktop-core";
+import type { createDesktopMemory } from "./desktop-memory.ts";
 
 export type LoopbackOAuthOutcome =
   | AuthCallbackResult
@@ -285,6 +286,7 @@ export interface ExchangeDesktopAuthCodeOptions {
   readonly codeVerifier: string;
   readonly redirectUri: string;
   readonly enrollMachine?: boolean;
+  readonly seedMemory?: ReturnType<typeof createDesktopMemory>["seed"];
   readonly allowDevHttp?: boolean;
   readonly fetchFn?: typeof fetch;
 }
@@ -460,6 +462,7 @@ export async function exchangeDesktopAuthCode(
     code,
     code_verifier: codeVerifier,
     redirect_uri: redirectUri,
+    ...(opts.seedMemory ? { memory: "1" } : {}),
     ...(opts.enrollMachine ? { bus_machine_label: "Desktop" } : {}),
   });
 
@@ -505,13 +508,22 @@ export async function exchangeDesktopAuthCode(
     normalizedOrigin,
     opts.allowDevHttp === true,
   );
+  const tokenId =
+    typeof obj.token_id === "string" &&
+    /^[1-9A-HJ-NP-Za-km-z]{16}$/.test(obj.token_id)
+      ? obj.token_id
+      : undefined;
+  if (tokenId && webSessionCookie && "memory_oauth" in obj && opts.seedMemory) {
+    // Keep Desktop usable on a Memory-only failure. The connector will
+    // verify the grant before it reports success and offer an inline retry.
+    await opts
+      .seedMemory(normalizedOrigin, tokenId, obj.memory_oauth, codeVerifier)
+      .catch(() => {});
+  }
 
   return {
     sessionToken: token,
-    ...(typeof obj.token_id === "string" &&
-    /^[1-9A-HJ-NP-Za-km-z]{16}$/.test(obj.token_id)
-      ? { tokenId: obj.token_id }
-      : {}),
+    ...(tokenId ? { tokenId } : {}),
     ...(opts.enrollMachine && obj.bus_machine
       ? { busMachine: obj.bus_machine }
       : {}),

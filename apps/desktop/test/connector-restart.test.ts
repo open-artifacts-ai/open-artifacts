@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  claudeDesktopRunning,
   MAC_RESTARTABLE_APPS,
   QUIT_COMMAND_TIMEOUT_MS,
   restartConnectorApp,
@@ -41,6 +42,47 @@ function fakeSystem(opts: {
     },
   };
 }
+
+describe("Claude Desktop detection", () => {
+  it.each([
+    ["darwin", "/Users/test/Apps/Claude.app/Contents/MacOS/Claude\n", true],
+    ["darwin", "/usr/local/bin/claude\nClaude Helper\n", false],
+    ["linux", "claude\nclaude-desktop\n", true],
+    ["linux", "claude\n", false],
+    ["win32", '"Claude.exe","2301","Console"', true],
+    ["win32", "No tasks are running.", false],
+  ] as const)(
+    "checks %s without launching an app (%s)",
+    async (platform, out, running) => {
+      const calls: string[] = [];
+      expect(
+        await claudeDesktopRunning({
+          platform,
+          run: async (file) => {
+            calls.push(file);
+            return out;
+          },
+        }),
+      ).toBe(running);
+      expect(calls).toEqual([
+        platform === "win32"
+          ? "tasklist.exe"
+          : platform === "darwin"
+            ? "/bin/ps"
+            : "/usr/bin/ps",
+      ]);
+    },
+  );
+  it("waits for the client receipt when the OS cannot report whether the app is running", async () => {
+    expect(
+      await claudeDesktopRunning({
+        run: async () => {
+          throw Error("Unavailable");
+        },
+      }),
+    ).toBe(true);
+  });
+});
 
 describe("restartConnectorApp (#4270, Product's rules for the Restart button)", () => {
   it("only knows desktop apps with a window, never a terminal or CLI", () => {

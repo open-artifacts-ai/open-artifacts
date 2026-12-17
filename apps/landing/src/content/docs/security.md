@@ -1,7 +1,7 @@
 ---
 title: Security model
 description: How Open Artifacts isolates untrusted artifacts and decides who sees what.
-order: 5
+order: 15
 ---
 
 Agents write the code in your artifacts, so Open Artifacts treats every artifact as untrusted. An artifact must never be able to read a viewer's session, call the API as the viewer, or reach the dashboard.
@@ -35,14 +35,14 @@ Cloudflare Access is the identity provider, using a one-time PIN by email, or Gi
 
 | Visibility | Who can open it |
 |---|---|
-| `private` (default) | The creator and the people it's shared with |
+| `private` (default) | The owner and people with direct or inherited folder access |
 | `team` | Every member of the instance |
 | `public` | Anyone with the link, without logging in |
 
 - **Roles:** the owner and admins manage members and settings. Members publish. Guests see only what's shared with them.
-- **Removed members:** someone an admin removes and later restores gets their space roles back, but not their old tokens or agent connections. They have to log in again, and a former admin comes back as a member.
-- **Shares** grant access by email. Viewer can read. Commenter can also post when comments are on. Editor, the default for new shares, can also publish new versions, edit the title and description, and restore versions. A guest assigned Editor can only view until they join the team. A direct Viewer share preserves commenting rights the person already has through their team, a space or a public link.
-- **Only the creator** can share an artifact, change its visibility, or delete it. Admins can't see other people's private artifacts.
+- **Restored members** get their shared folder roles back. They have to log in again and reconnect their agents. Old tokens stay revoked. A former admin comes back as a member.
+- **[Shares](/docs/sharing/)** grant access by email. A Viewer can read the artifact. A Commenter can also read and post comments when they're on. An Editor, the default for new shares, can also publish new versions, edit the title and description, and restore versions. A guest assigned Editor can only view until they join the team. A direct Viewer share preserves commenting rights the person already has through their team, a folder or a public link.
+- **Owners and shared folder managers** can share an artifact, change its visibility or delete it. Being an admin alone doesn't grant access to other people's private artifacts.
 - **No access looks like no artifact.** Anything you can't see returns `404`, never `403`.
 
 ## Tokens
@@ -51,7 +51,7 @@ Personal access tokens look like `oa_pat_` followed by 32 characters. Only a SHA
 
 ## Audit log
 
-Admin actions, such as changes to members, roles, spaces and the Google directory, are recorded in an audit log. The owner and admins can read and export it. Each event records who did what using account ids, and emails are looked up only when the log is read.
+Admin actions, such as changes to members, roles, shared folders and the Google directory, are recorded in an audit log. The owner and admins can read and export it. Each event records who did what using account ids, and emails are looked up only when the log is read.
 
 Events are kept for 400 days. A daily job then deletes older ones; a large backlog can take a few extra days to clear.
 

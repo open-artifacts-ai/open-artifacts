@@ -11,10 +11,13 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { instanceSlug } from "@oa/bus-adapter-claude-code";
 import { BUS_CMD, isMachineToken } from "@oa/bus-protocol";
 import {
   type Config,
@@ -223,6 +226,17 @@ export function listInstances(h: string = home()): Instance[] {
  */
 export function credentialsFor(name: string, h: string = home()): Config {
   if (name === MAIN_INSTANCE) return readConfig(h);
+  const c = readAddedConfig(name, h);
+  // A revoked key can be replaced, but must never be returned to a caller.
+  if (markerHolds(join(instancesDir(h), `${name}.revoked`), c.machine_token))
+    throw new StartError(
+      "NOT_LOGGED_IN",
+      `instance ${name} was revoked by its hub: run \`${BUS_CMD} login --instance <url>\``,
+    );
+  return c;
+}
+
+function readAddedConfig(name: string, h: string): Config {
   if (nameProblem(name))
     throw new StartError("NOT_LOGGED_IN", `no instance named ${name}`);
   const file = instanceFile(name, h);
@@ -267,13 +281,6 @@ export function credentialsFor(name: string, h: string = home()): Config {
       `instance ${name} has a malformed machine token: run \`${BUS_CMD} add\` again`,
     );
   checkHub(r.hub);
-  // The hub refused this key: the daemon wrote the marker. A restart must not
-  // dial it again; a newer key (the marker names another token) is fine.
-  if (markerHolds(join(instancesDir(h), `${name}.revoked`), r.machine_token))
-    throw new StartError(
-      "NOT_LOGGED_IN",
-      `instance ${name} was revoked by its hub: run \`${BUS_CMD} add\` again`,
-    );
   return {
     hub: r.hub,
     machine_id: typeof r.machine_id === "string" ? r.machine_id : "",
@@ -329,16 +336,7 @@ export function addProblem(
 
 /** A name for an address that has none: the first label of its host, made fit. */
 export function suggestName(address: string, h: string = home()): string {
-  let base = "instance";
-  try {
-    const host = new URL(address).hostname.split(".")[0] ?? "";
-    const fit = host
-      .toLowerCase()
-      .replace(/[^a-z0-9-]/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 28);
-    if (fit && fit !== MAIN_INSTANCE) base = fit;
-  } catch {}
+  const base = instanceSlug(address);
   let name = base;
   for (let n = 2; existsSync(instanceFile(name, h)); n++) name = `${base}-${n}`;
   return name;
@@ -358,6 +356,27 @@ export function saveInstance(
   // Check before chmod: chmod follows a link. Our own looser folder is fixed.
   checkDir(dir, true);
   chmodSync(dir, 0o700);
+  writeInstance(c, h, "add");
+}
+
+/** Re-approve an existing secondary only if its checked file still names this hub. */
+export function renewInstance(
+  c: Config & { name: string },
+  h: string = home(),
+): void {
+  const current = readAddedConfig(c.name, h);
+  if (canonicalAddress(current.hub) !== canonicalAddress(c.hub))
+    throw new Error(`instance ${c.name} changed during login`);
+  writeInstance({ ...c, hub: current.hub }, h, "renew");
+  rmSync(join(instancesDir(h), `${c.name}.revoked`), { force: true });
+}
+
+function writeInstance(
+  c: Config & { name: string },
+  h: string,
+  mode: "add" | "renew",
+): void {
+  const dir = instancesDir(h);
   const tmp = join(dir, `.${c.name}.${randomBytes(8).toString("hex")}.tmp`);
   const fd = openSync(tmp, "wx", 0o600);
   try {
@@ -383,6 +402,10 @@ export function saveInstance(
   closeSync(fd);
   try {
     chmodSync(tmp, 0o600);
+    if (mode === "renew") {
+      renameSync(tmp, instanceFile(c.name, h));
+      return;
+    }
     // linkSync refuses to overwrite, so a concurrent add of the same name loses.
     linkSync(tmp, instanceFile(c.name, h));
   } catch (e) {

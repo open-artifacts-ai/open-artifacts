@@ -4,8 +4,6 @@ import { callerOf } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
 import {
   askRef,
-  type EffectRow,
-  expireEffects,
   KEEP_UNSENT,
   lookupEffect,
   MOVE_CONFIRM,
@@ -19,83 +17,30 @@ import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import {
+  bulkMoveSchema,
+  cancelFolderMoveConfirm,
+  commitBulkFolderMove,
   MEMORY_ALWAYS_ON_DISCARD_PREFIX,
   MEMORY_ALWAYS_ON_REJECT_PREFIX,
   type MemoryAlwaysOnProposalRow,
 } from "../page-reads/index.js";
+import {
+  type PageContext as Context,
+  checkEffectExpiry,
+  conflict,
+  type Effect,
+  type Handler,
+  type Result,
+  register,
+  replay,
+} from "./ask-effect-registry.js";
 import { executeFolderMove } from "./folder-move-confirm.js";
-import { isFoldersEnabled } from "./folders.js";
+import { isBulkMoveEnabled, isFoldersEnabled } from "./folders.js";
 import {
   executeMemoryDecision,
   readDiscardResult,
 } from "./memory-always-on.js";
-
-type Context = {
-  user: Member;
-  artifactId: string;
-  threadId: string;
-  commentId: string;
-  ctx?: Pick<ExecutionContext, "waitUntil">;
-};
-type Result = Record<string, unknown>;
-type Effect<T> = EffectRow & { payload: T };
-type Handler<T> = (
-  env: Env,
-  ctx: Context,
-  effect: Effect<T>,
-  pick: string,
-) => Promise<Result>;
-
-function conflict(): never {
-  throw new ApiError("conflict", "This confirmation is no longer available.");
-}
-
-// Parse before crossing the handler boundary, including on legacy cards.
-function register<T>(definition: {
-  schema: z.ZodType<T>;
-  cardRef?: (payload: T) => string;
-  execute: Handler<T>;
-  cancel?: Handler<T>;
-  recover?: (
-    env: Env,
-    ctx: Context,
-    effect: Effect<T>,
-    pick: string,
-  ) => Promise<Result | undefined>;
-  alternateCancel?: (row: EffectRow) => string;
-  deferredOption?: string;
-  check?: (env: Env, ctx: Context, pick: string) => Promise<void>;
-}) {
-  return {
-    ...definition,
-    bind(row: EffectRow, pick: string) {
-      const parsed = definition.schema.safeParse(JSON.parse(row.payloadJson));
-      if (!parsed.success) conflict();
-      const effect = { ...row, payload: parsed.data };
-      if (
-        definition.cardRef &&
-        row.askRef !== definition.cardRef(effect.payload)
-      )
-        conflict();
-      const cancelling =
-        pick === row.cancelOptionId ||
-        pick === definition.alternateCancel?.(row);
-      if (!cancelling && pick !== row.confirmOptionId)
-        throw new ApiError(
-          "bad_request",
-          "Pick one of this card's confirmation options.",
-        );
-      const handler = cancelling ? definition.cancel : definition.execute;
-      return {
-        cancelling,
-        recover: (env: Env, ctx: Context) =>
-          definition.recover?.(env, ctx, effect, pick),
-        run: (env: Env, ctx: Context) =>
-          handler ? handler(env, ctx, effect, pick) : Promise.resolve({}),
-      };
-    },
-  };
-}
+import { systemEffects } from "./system-ask-effects.js";
 
 // Domain guards still depend on exact page coordinates. Do not let a
 // mismatched serialized payload target a different card.
@@ -180,7 +125,47 @@ const memory: Handler<z.infer<typeof memorySchema>> = async (
   ),
 });
 
-export const AskEffectRegistry = {
+const pageEffects = {
+  bulk_folder_move: register({
+    schema: card.extend({
+      action: z.literal("artifact.bulk_move_folder"),
+      snapshot: bulkMoveSchema,
+      confirmToken: z.string(),
+      previewBody: z.string(),
+      previewQuestion: z.string(),
+    }),
+    cardRef,
+    check: async (env, c) => {
+      if (!(await isBulkMoveEnabled(env, callerOf(c.user), c.ctx)))
+        throw new ApiError(
+          "not_found",
+          "Bulk folder moves are not enabled on this instance.",
+        );
+    },
+    execute: async (env, c, e) => ({
+      move: await commitBulkFolderMove(
+        env,
+        c.user,
+        e.payload.snapshot,
+        e.payload.confirmToken,
+        e.id,
+        c.ctx,
+      ),
+    }),
+    cancel: async (env, _c, e) => {
+      if (
+        e.status !== "cancelled" &&
+        !(await cancelFolderMoveConfirm(
+          env,
+          e.id,
+          e.payload.confirmToken,
+          "bulk_folder_move",
+        ))
+      )
+        conflict();
+      return { move: { cancelled: true } };
+    },
+  }),
   folder_move: register({
     schema: moveSchema,
     cardRef,
@@ -263,21 +248,11 @@ export const AskEffectRegistry = {
   }),
 };
 
+export const AskEffectRegistry = { ...pageEffects, ...systemEffects };
+
 export function effectHandler(kind: string) {
   if (!Object.hasOwn(AskEffectRegistry, kind)) conflict();
   return AskEffectRegistry[kind as keyof typeof AskEffectRegistry];
-}
-
-function replay(row: EffectRow, pick: string): Result | undefined {
-  if (row.resultJson === null) return;
-  const cached = JSON.parse(row.resultJson);
-  if (
-    (row.status !== "committed" && row.status !== "cancelled") ||
-    cached?.optionId !== pick ||
-    !cached.result
-  )
-    conflict();
-  return cached.result;
 }
 
 /** All domain writes happen in answerAsk's exclusive reservation, before the
@@ -327,7 +302,14 @@ export async function prepareAskEffect(
       "Pick one of this card's confirmation options.",
     );
   const c = { artifactId, threadId, commentId, user, ctx };
-  const entry = effectHandler(row.kind);
+  // An older page row may have only the exact, already verified artifact:
+  // reference. Reject mismatched hosts and system-only handlers.
+  if (
+    !Object.hasOwn(pageEffects, row.kind) ||
+    (row.askArtifactId !== null && row.askArtifactId !== artifactId)
+  )
+    conflict();
+  const entry = AskEffectRegistry[row.kind as keyof typeof pageEffects];
   await entry.check?.(env, c, pick);
   const { cancelling } = entry.bind(row, pick);
   let result: Result | undefined;
@@ -362,19 +344,7 @@ export async function prepareAskEffect(
         const fresh = await current();
         result = replay(fresh, pick);
         if (result) return;
-        const now = Date.now();
-        if (
-          fresh.status === "expired" ||
-          (fresh.status === "pending" &&
-            fresh.expiresAt !== null &&
-            fresh.expiresAt <= now)
-        ) {
-          await expireEffects(env, now, row.id).run();
-          throw new ApiError(
-            "preview_stale",
-            "This confirmation has expired. Request a fresh preview.",
-          );
-        }
+        await checkEffectExpiry(env, fresh, Date.now());
         const status = cancelling ? "cancelled" : "committed";
         if (fresh.status !== "pending" && fresh.status !== status) conflict();
         const bound = entry.bind(fresh, pick);

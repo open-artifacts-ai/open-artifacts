@@ -2,7 +2,7 @@
 // and search, data and storage, content, sockets, all MCP tools), and every
 // caller on every instance route, against the hand-written tables in
 // test/authz/expect.ts. Then the customer_mismatch world: synced callers
-// fail closed, and only the org owner's break-glass reaches the directory.
+// fail closed, and only a protected owner's break-glass reaches the directory.
 // #839: every cookie write sends X-OA-Request (as the app does), so it runs
 // through readOnlyCap and the route's rules; writes run for real on per-cell
 // throwaways and count as allowed only on the route's documented success.
@@ -65,7 +65,9 @@ import {
 import { contentPath, uploadQuery } from "./authz/foreign.ts";
 import {
   type Cred,
+  callTool,
   contentUnlisted,
+  hiddenToolAnswer,
   ORG_SURFACES,
   ORG_WRITES,
   type OrgTarget,
@@ -79,7 +81,7 @@ import {
   uncovered,
   unlisted,
 } from "./authz/surfaces.ts";
-import { machine } from "./bus/helpers.js";
+import { hubOf, machine } from "./bus/helpers.js";
 import {
   createTrackedExecutionContext,
   drainPendingWaitUntil,
@@ -501,6 +503,8 @@ const MEMORY_OFF_ROUTES = new Set([
 ]);
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
+  "PUT /api/v1/bus/send-keys/:name",
+  "DELETE /api/v1/bus/send-keys/:name",
   "POST /api/v1/bus/roles",
   "PUT /api/v1/bus/roles",
   "POST /api/v1/bus/roles/proposals/:id",
@@ -510,8 +514,9 @@ const BUS_OFF_ROUTES = new Set([
   "PUT /api/v1/bus/reach",
   "DELETE /api/v1/bus/reach/:id",
 ]);
-/** A surface this world doesn't offer: a bus tool while the bus is off, or a stream surface while artifacts.streams is off. */
+/** Skip ordinary policy cases for unavailable features. Hidden tools are probed separately. */
 const notOffered = (s: Surface) =>
+  (HOSTED_RUN && s.offeredTool?.startsWith("github_")) ||
   (BUS_OFF && BUS_TOOL_SURFACES.has(s.name)) ||
   (STREAMS_OFF && STREAM_SURFACES.has(s.name)) ||
   (MEMORY_OFF && MEMORY_SURFACES.has(s.name));
@@ -608,6 +613,70 @@ describe("artifact surfaces (sync stale 8 days)", () => {
       );
     },
   );
+});
+
+describe("unattended live data over plain HTTP (#3925)", () => {
+  it("enforces token scope, revocation and the page's writer policy independently of link history", async () => {
+    const id = await w.clone("spacePrivate", { editorsOnly: true });
+    const editor = w.users.spaceEditor as string;
+    const script = await createPat(E, editor, "status publisher");
+    const readOnly = await createPat(E, editor, "status reader", "read");
+    const target = { id, collection: "status", docId: "current" };
+    const read = (cred: Cred) =>
+      callTool(io, BASE, cred, "artifact_data_get", target);
+    const write = (cred: Cred, state: string) =>
+      callTool(io, BASE, cred, "artifact_data_set", {
+        ...target,
+        data: { state },
+      });
+
+    if (busOn(E)) {
+      // Only this PAT linked. It cannot write without proof, even for an
+      // editor, and a denied page still gets its ordinary authorization error.
+      const chat = await createPat(E, editor, "chat");
+      await (await hubOf(editor)).linkVerdict({
+        cred: `token:${chat.id}`,
+        linked: true,
+        call: false,
+      });
+      expect((await write(chat, "chat")).text).toMatch(/^not_linked:/);
+      const denied = await callTool(io, BASE, chat, "artifact_data_set", {
+        ...target,
+        id: w.ids.personalPrivate,
+        data: { state: "private" },
+      });
+      expect(denied.text).toMatch(/^not_found:/);
+    }
+
+    expect(await write(script, "ready")).toMatchObject({
+      http: 200,
+      isError: false,
+      structured: { data: { state: "ready" } },
+    });
+    const snapshot = await read(readOnly);
+    expect(snapshot).toMatchObject({
+      http: 200,
+      isError: false,
+      structured: { doc: { data: { state: "ready" } } },
+    });
+    const denied = await write(readOnly, "read-only");
+    expect(denied.http).toBe(403);
+    expect(denied.text).toContain("insufficient_scope");
+    expect((await write(w.creds.spaceViewer, "viewer")).text).toMatch(
+      /^data_editors_only:/,
+    );
+
+    const revoked = await io.fetch?.(
+      new Request(`${BASE}${R.token(script.id)}`, {
+        method: "DELETE",
+        headers: { cookie: await cookieOf(editor), "x-oa-request": "1" },
+      }),
+    );
+    expect(revoked?.status).toBe(204);
+    expect((await write(script, "revoked")).http).toBe(401);
+    expect((await read(script)).http).toBe(401);
+    expect(await read(readOnly)).toEqual(snapshot);
+  });
 });
 
 // #681: the same data-write and anon-id surfaces on copies of every artifact
@@ -720,6 +789,23 @@ describe("instance routes", () => {
   });
 });
 
+describe.runIf(HOSTED_RUN)("GitHub MCP tools on hosted", () => {
+  it.each(
+    SURFACES.flatMap((s) =>
+      s.offeredTool?.startsWith("github_") ? [s.offeredTool] : [],
+    ),
+  )(
+    "%s is unavailable to every caller",
+    async (name) => {
+      for (const who of CALLERS)
+        expect(await hiddenToolAnswer(io, BASE, w.creds[who], name), who).toBe(
+          "unknown_tool",
+        );
+    },
+    SLOW,
+  );
+});
+
 // The bus tool, while the bus is off: never allowed. A caller MCP admits
 // finds no such tool; the rest are refused before the tool list.
 describe.runIf(BUS_OFF)("bus off: its MCP tool is offered to no one", () => {
@@ -763,12 +849,22 @@ describe("GET /api/v1/settings/login: editable as the install's setup says", () 
 });
 
 describe("ownership changes require a browser session", () => {
+  const temporaryOwners: string[] = [];
+  afterAll(async () => {
+    // The later recovery matrix starts with the world's single active owner.
+    await env.DB.prepare(
+      "update users set role = 'member' where id in (select value from json_each(?))",
+    )
+      .bind(JSON.stringify(temporaryOwners))
+      .run();
+  });
   it.each(["PAT", "agent machine", "MCP OAuth"] as const)(
     "%s cannot promote, demote or leave",
     async (kind) => {
       const email = `owner-${kind.split(" ")[0].toLowerCase()}@owner.test`;
       const actor = await login(email, "owner");
       const second = await login(`second-${email}`, "owner");
+      temporaryOwners.push(actor.userId, second.userId);
       const target = await login(`member-${email}`, "member");
       const token =
         kind === "PAT"
@@ -1243,6 +1339,70 @@ describe("customer_mismatch: synced callers resolve to no one", () => {
     "POST /api/v1/directory/cancel",
     "POST /api/v1/directory/sync",
   ]);
+  it(
+    "rechecks the last owner and hosted contact on all six recovery routes",
+    async () => {
+      const owner = w.users.orgOwner as string;
+      const other = w.users.staleSynced as string;
+      const primary = await googleCookie(owner);
+      const secondary = await googleCookie(other);
+      const check = async (cookie: string, allowed: boolean) => {
+        const routes = ORG_SURFACES.filter((s) => BREAK_GLASS.has(s.route));
+        expect(routes).toHaveLength(BREAK_GLASS.size);
+        for (const s of routes) {
+          if (allowed && s.route === "POST /api/v1/directory/confirm")
+            await w.seedConsent(true);
+          if (allowed && s.route === "POST /api/v1/directory/cancel")
+            await w.seedConsent(false);
+          const result = await s.probe(
+            BASE,
+            { cookie },
+            { ...target, real: {} },
+            io,
+          );
+          expect(result, s.route).toBe(allowed ? "allow" : "deny");
+        }
+        const me = await io.fetch?.(
+          new Request(`${BASE}${R.me}`, { headers: { cookie } }),
+        );
+        expect(me?.status).toBe(401);
+        expect(
+          (await me?.json<{ error: { code: string } }>())?.error.code,
+        ).toBe(allowed ? "break_glass_required" : "unauthorized");
+      };
+      const role = (value: string) =>
+        env.DB.prepare("update users set role = ? where id = ?")
+          .bind(value, other)
+          .run();
+      await check(secondary, false); // Synced member with fresh, forced Google auth.
+      await role("owner");
+      try {
+        // No resolved contact. The same fresh sessions confer no exemption.
+        await check(primary, false);
+        await env.DB.prepare(
+          "insert into settings(key, value) values ('billing.contact_id', ?)",
+        )
+          .bind(owner)
+          .run();
+        await check(secondary, false); // Ordinary co-owner.
+        await check(primary, HOSTED_RUN); // Billing has no authority on self-host.
+        expect(
+          await env.DB.prepare(
+            "select count(*) as n from audit_events where action = 'directory.break_glass' and actor_id = ?",
+          )
+            .bind(other)
+            .first("n"),
+        ).toBe(0);
+      } finally {
+        await env.DB.prepare(
+          "delete from settings where key = 'billing.contact_id'",
+        ).run();
+        await role("member");
+      }
+      await check(primary, true); // Last active owner, same cookie.
+    },
+    SLOW,
+  );
   it(
     "break-glass: the owner's fresh forced Google session reaches the directory routes only",
     async () => {

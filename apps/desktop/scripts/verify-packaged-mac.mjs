@@ -12,7 +12,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assertMacAppArch,
-  assertMacDmgArch,
+  assertMacAppIcon,
+  assertMacDmg,
   MAC_APPLE_EVENTS_USAGE,
   parseMacArchArg,
   resolveMacArch,
@@ -60,6 +61,7 @@ console.log(`[verify-packaged-mac] Automation usage: ${appleEventsUsage}`);
 // 0b. The app, and the app inside the one .dmg people download, are built for
 //     the chip the package is named for.
 const lipoArch = assertMacAppArch(appBundle, arch);
+const bundleIcon = assertMacAppIcon(appBundle);
 const dmgs = readdirSync(releaseDir).filter((f) => f.endsWith(".dmg"));
 if (dmgs.length !== 1 || !dmgs[0].endsWith(`-mac-${arch}.dmg`)) {
   throw new Error(
@@ -68,7 +70,7 @@ if (dmgs.length !== 1 || !dmgs[0].endsWith(`-mac-${arch}.dmg`)) {
 }
 const tmpMountRoot = mkdtempSync(join(tmpdir(), "oa-pkg-dmg-"));
 try {
-  assertMacDmgArch(join(releaseDir, dmgs[0]), arch, tmpMountRoot);
+  assertMacDmg(join(releaseDir, dmgs[0]), arch, tmpMountRoot, bundleIcon);
 } finally {
   rmSync(tmpMountRoot, { recursive: true, force: true });
 }
@@ -109,6 +111,23 @@ try {
     encoding: "utf8",
   }).trim();
   assertBundledBusVersion(busVersion, packagedVersion);
+  // AI apps use the standalone runtime. Check it after signing, with no
+  // system Node, Electron flags or developer PATH.
+  const launcher = join(dirname(packagedBus), "node");
+  const launchEnv = { HOME: tmpBusHome, OA_BUS_HOME: tmpBusHome, PATH: "" };
+  const nodeArch = execFileSync(launcher, ["-p", "process.arch"], {
+    env: launchEnv,
+    encoding: "utf8",
+  }).trim();
+  if (nodeArch !== arch)
+    throw new Error(`Packaged Node runs as ${nodeArch}, expected ${arch}`);
+  assertBundledBusVersion(
+    execFileSync(launcher, [packagedBus, "--version"], {
+      env: launchEnv,
+      encoding: "utf8",
+    }),
+    packagedVersion,
+  );
   console.log(
     `[verify-packaged-mac] bundled oa-bus: ${busVersion} (app ${packagedVersion})`,
   );
@@ -142,6 +161,35 @@ try {
   if (appArch !== arch) {
     throw new Error(`Packaged app runs as ${appArch}, expected ${arch}`);
   }
+
+  // Decode the signed bundle's actual Finder icon and compare its full-size
+  // pixels with the verified Dock PNG. Compare artwork, not PNG metadata.
+  const iconset = join(testHome, "app.iconset");
+  execFileSync("/usr/bin/iconutil", [
+    "-c",
+    "iconset",
+    bundleIcon,
+    "-o",
+    iconset,
+  ]);
+  const retina = readFileSync(join(iconset, "icon_512x512@2x.png"));
+  const matches = await app.evaluate(({ nativeImage }, encoded) => {
+    const dock = nativeImage.createFromPath(
+      `${process.resourcesPath}/icons/icon.png`,
+    );
+    const finder = nativeImage.createFromBuffer(Buffer.from(encoded, "base64"));
+    return (
+      dock.getSize().width === 1024 &&
+      dock.getSize().height === 1024 &&
+      finder.getSize().width === 1024 &&
+      finder.getSize().height === 1024 &&
+      dock.toBitmap().equals(finder.toBitmap())
+    );
+  }, retina.toString("base64"));
+  if (!matches) throw new Error("Finder and Dock icon artwork differs");
+  console.log(
+    "[verify-packaged-mac] PASS: official Dock PNG and matching app and DMG icons",
+  );
 
   const profile = await app.evaluate(({ app }) => app.getPath("userData"));
   if (!realpathSync(profile).startsWith(`${testHome}/`)) {
@@ -206,6 +254,13 @@ try {
   // 3. Exercise the packaged bridge, real loopback, async safeStorage and
   // Chromium cookie jar. Only the external browser and HTTPS server are fixtures.
   const origin = "https://workspace.example.com";
+  await chromeWin
+    .getByRole("heading", { name: "Welcome to Open Artifacts", exact: true })
+    .waitFor();
+  await expect(
+    chromeWin.getByRole("button", { name: "Create workspace", exact: true }),
+  ).toBeVisible();
+  await chromeWin.getByRole("button", { name: "Sign in", exact: true }).click();
   await chromeWin.locator("#oa-workspace-address-input").waitFor();
   await app.evaluate(({ session, shell }, origin) => {
     const server = session.fromPartition("persist:oa-servers");

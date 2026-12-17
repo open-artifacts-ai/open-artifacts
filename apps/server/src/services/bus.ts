@@ -44,13 +44,16 @@ import type { LinkReport, LinkVerdictArgs } from "../bus/link-creds.js";
 import type {
   LinkDecideResult,
   LinkProposalAction,
+  LinkProposalView,
   LinkProposeResult,
   LinkViewResult,
+  ProposalKey,
 } from "../bus/link-proposals.js";
 import type { PutReachResult, ReachGrant } from "../bus/reach.js";
 import type {
   ReachAudit,
   ReachDecideResult,
+  ReachProposalView,
   ReachProposeResult,
   ReachViewResult,
 } from "../bus/reach-proposals.js";
@@ -71,15 +74,17 @@ import type {
   RoleFaceRow,
   RoleMove,
 } from "../bus/roles.js";
+import type { AlertResult } from "../bus/send-only.js";
 import {
   RUN_VERSION_KEY,
   readRunVersion,
   UPDATES_PAUSED_KEY,
 } from "../bus/updates.js";
 import { stmt } from "../db/stmt.js";
+import { insertSystemAsks } from "../db/system-asks.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
-import { logError, logInfo } from "../log.js";
+import { logError, logInfo, logWarn } from "../log.js";
 import { lookupUserGrant } from "../mcp/oauth-api.js";
 import { MEMORY_WRITE_TOOLS, WRITE_TOOLS } from "../mcp/write-tools.js";
 import { b64urlEncode, sha256Hex } from "../util/crypto.js";
@@ -104,6 +109,12 @@ import type {
   DeliveryScope,
   NoticeDelivery,
 } from "./bus-delivery.js";
+import { deliverPushEvent, systemPushItem } from "./push.js";
+import {
+  busBinding,
+  roleBinding,
+  systemAsksOn,
+} from "./system-ask-bindings.js";
 
 // The bus's D1 side and the dashboard's reads of a member's BusHub (#1291).
 // A BusHub exists only for a member with a machine that has connected at
@@ -134,6 +145,7 @@ export type BusCloseKind = "access" | "revoked";
  * transient change, since a reconnect clears the clock.
  */
 const ACCESS_REASONS: ReadonlySet<string> = new Set([
+  "token_revoked",
   "space role lowered",
   "removed from space",
   "space mapping lowered",
@@ -148,6 +160,25 @@ const ACCESS_REASONS: ReadonlySet<string> = new Set([
 
 export const busCloseKind = (reason: string): BusCloseKind =>
   ACCESS_REASONS.has(reason) ? "access" : "revoked";
+
+/** A dated action follows the role its author held at the time (#3132). */
+export type PresenceTarget = { identityId: string; originAt: number };
+export type AgentPresence =
+  | { state: "live" }
+  | { state: "away"; awaySince: number };
+
+/** #4138: a connected session can be idle. Only fresh work carries a time range. */
+export type DeliveryPresence = {
+  offline?: true;
+  since?: number;
+  until?: number;
+};
+
+export type BusyAgents = {
+  identities: ({ id: string } & DeliveryPresence)[];
+  roles: ({ id: string } & DeliveryPresence)[];
+  names: ({ name: string } & DeliveryPresence)[];
+};
 
 /** What the Worker calls on a member's BusHub (bus/hub.ts), typed here so callers need not load the DO. */
 export type BusHubRpc = {
@@ -176,6 +207,8 @@ export type BusHubRpc = {
   ping(): Promise<true>;
   /** #1317: one server notice for one address, sent as the reserved sender; see services/bus-delivery.ts. */
   deliverNotice(notice: BusNotice): Promise<DeliveryOutcome>;
+  /** #3808: a send-only credential can address only its D1-pinned agent. */
+  deliverAlert(hash: string, message: string): Promise<AlertResult>;
   /** #2175: drop the notices still held for an agent removed from thread `threadId` (its thread_reply and asker rows, and `commentIds`' targets); returns the withdrawn targets (not settled). */
   withdrawHeld(args: {
     namespace: string;
@@ -233,16 +266,14 @@ export type BusHubRpc = {
   waitingOf(
     identityIds: string[],
   ): Promise<{ identityId: string; since: number }[]>;
-  /** #3425: which of this member's agents are live on a connected machine (and since when working, if known). */
+  /** #4904: current presence in request order. Null means no evidence either way. */
+  presenceOf(targets: PresenceTarget[]): Promise<(AgentPresence | null)[]>;
+  /** #3425, #4138: delivery presence and the lifetime of any fresh work. */
   busyOf(query: {
     identities?: string[];
     roles?: string[];
     names?: string[];
-  }): Promise<{
-    identities: { id: string; since?: number }[];
-    roles: { id: string; since?: number }[];
-    names: { name: string; since?: number }[];
-  }>;
+  }): Promise<BusyAgents>;
   /** The machines with a live socket now, and the open agents, in one read. */
   snapshot(opts?: {
     away?: boolean;
@@ -251,9 +282,9 @@ export type BusHubRpc = {
   /** Closes the machine's sockets and drains its agents; false when unknown or already revoked. */
   revokeMachine(id: string): Promise<boolean>;
   /**
-   * Records revokedAt, then closes every daemon socket (4403). Returns how
-   * many. "revoked" also starts the offline clock (#1350); the default kind
-   * is busCloseKind(reason).
+   * Records revokedAt, then closes every daemon socket (1012 for transient
+   * "access" changes, 4403 for "revoked"). Returns how many. "revoked" also
+   * starts the offline clock (#1350); the default kind is busCloseKind(reason).
    */
   closeAll(reason: string, kind?: BusCloseKind): Promise<number>;
   /** Closes every socket and deletes all of the hub's storage (erase). */
@@ -320,6 +351,9 @@ export type BusHubRpc = {
   ): Promise<PutReachResult>;
   /** #1346: removes a reach grant; false when unknown. */
   deleteReach(id: string): Promise<boolean>;
+  pendingNamespaceProposals(): Promise<
+    (LinkProposalView | ReachProposalView)[]
+  >;
   /** #1346: records a reach proposal from a machine's agent under its link's hash; grants nothing. */
   proposeReach(
     input: { nativeRef: string; namespaces: string[] },
@@ -327,10 +361,10 @@ export type BusHubRpc = {
     tokenHash: string,
   ): Promise<ReachProposeResult>;
   /** #1346: the reach proposal behind a link's hash, for the confirm page. */
-  viewReachProposal(tokenHash: string): Promise<ReachViewResult>;
+  viewReachProposal(tokenHash: ProposalKey): Promise<ReachViewResult>;
   /** #1346: confirms (applies) or rejects the reach proposal behind a link's hash, once. */
   decideReachProposal(
-    tokenHash: string,
+    tokenHash: ProposalKey,
     decision: "confirm" | "reject",
   ): Promise<ReachDecideResult>;
   /** #1567: records a link proposal under its link's hash; links nothing. */
@@ -340,10 +374,10 @@ export type BusHubRpc = {
     tokenHash: string,
   ): Promise<LinkProposeResult>;
   /** #1567: the link proposal behind a link's hash, for the confirm page. */
-  viewLinkProposal(tokenHash: string): Promise<LinkViewResult>;
+  viewLinkProposal(tokenHash: ProposalKey): Promise<LinkViewResult>;
   /** #1567: confirms (applies) or rejects the proposal behind a link's hash, once. */
   decideLinkProposal(
-    tokenHash: string,
+    tokenHash: ProposalKey,
     decision: "confirm" | "reject",
   ): Promise<LinkDecideResult>;
   /** #1372: records a role proposal under its link's hash; changes no role. */
@@ -671,12 +705,14 @@ export async function listBusMachines(
   return (await busView(env, userId, { versions })).machines;
 }
 
-/** The member's open agents, or [] (with live false) when the hub can't be read. */
+/** The member's open agents and, on request, retained away sessions.
+ * Returns [] with live false when the hub can't be read. */
 export async function listBusAgents(
   env: Env,
   userId: string,
+  opts: { away?: boolean } = {},
 ): Promise<{ agents: BusAgent[]; live: boolean }> {
-  const v = await busView(env, userId);
+  const v = await busView(env, userId, opts);
   return { agents: v.agents, live: v.live };
 }
 
@@ -1076,17 +1112,43 @@ export async function agentsWaitingOn(
   return out;
 }
 
+/** #4904: batch all of the caller's sessions under one deadline, including D1.
+ * A missing hub, timeout or failure must never be treated as a disconnect. */
+export async function agentPresenceOf(
+  env: Env,
+  userId: string,
+  targets: PresenceTarget[],
+): Promise<(AgentPresence | null)[]> {
+  if (!busOn(env) || !targets.length) return [];
+  try {
+    const rows = await within(
+      (async () => {
+        if (!(await hasConnectedMachine(env, userId))) return [];
+        const hub = busHub(env, userId);
+        if (!hub) return [];
+        const chunks = [];
+        for (let i = 0; i < targets.length; i += NAMES_OF_MAX)
+          chunks.push(hub.presenceOf(targets.slice(i, i + NAMES_OF_MAX)));
+        return (await Promise.all(chunks)).flat();
+      })(),
+      lookupBounds.link,
+    );
+    return rows ?? [];
+  } catch (e) {
+    logError("bus_presence_lookup_failed", e);
+    return [];
+  }
+}
+
 export type BusyLookupResult = {
-  identities: Map<string, number | undefined>;
-  roles: Map<string, number | undefined>;
-  names: Map<string, number | undefined>;
+  identities: Map<string, DeliveryPresence>;
+  roles: Map<string, DeliveryPresence>;
+  names: Map<string, DeliveryPresence>;
 };
 
 /**
- * #3425: which of `userId`'s agents are currently live on a connected machine
- * (so an unacked notice is waiting for their current step, not an away/offline
- * session), with the `status_at` timestamp (ms) when `status === 'working'`.
- * Fails soft to empty maps; never throws.
+ * #3425: delivery presence for queued notices. A missing row, failed lookup
+ * or timeout gives no evidence that the agent is busy or offline.
  */
 export async function agentsBusyOn(
   env: Env,
@@ -1117,9 +1179,9 @@ export async function agentsBusyOn(
       lookupBounds.link,
     );
     if (!res) return out;
-    for (const r of res.identities) out.identities.set(r.id, r.since);
-    for (const r of res.roles) out.roles.set(r.id, r.since);
-    for (const r of res.names) out.names.set(r.name, r.since);
+    for (const r of res.identities) out.identities.set(r.id, r);
+    for (const r of res.roles) out.roles.set(r.id, r);
+    for (const r of res.names) out.names.set(r.name, r);
   } catch (e) {
     logError("bus_busy_lookup_failed", e);
   }
@@ -2350,6 +2412,28 @@ const LINK_PROPOSAL_REFUSALS = {
   no_bus: "Connect a machine to the bus first",
 } as const;
 
+/** The hub already owns the pending proposal. Losing the projection must
+ * not lose its one-time URL. Inbox and the original form can both adopt it.
+ * The hub handles handover pushes because it knows if the holder is live. */
+export async function recordBusSystemAsk(
+  env: Env,
+  userId: string,
+  p: BusRoleProposal | LinkProposalView | ReachProposalView,
+) {
+  try {
+    if (!(await systemAsksOn(env, userId))) return;
+    const card =
+      "freedRole" in p
+        ? roleBinding(userId, p, p.createdAt)
+        : busBinding(userId, p);
+    const inserted = await insertSystemAsks(env, [card]).run();
+    if (inserted.meta.changes && card.kind !== "bus_role_handover")
+      await deliverPushEvent(env, [userId], systemPushItem(card));
+  } catch (e) {
+    logWarn("bus_system_ask_failed", e, { proposalId: p.id });
+  }
+}
+
 /**
  * The machine-token route's proposal (#1567): records a link or unlink in
  * the member's own hub and returns its one-time confirm URL (the only copy
@@ -2379,37 +2463,56 @@ export async function proposeBusLink(
       });
     throw refuse(r.reason);
   }
+  await recordBusSystemAsk(env, userId, r.proposal);
   return {
     confirmUrl: `${appOrigin(env)}${LINK_CONFIRM_PATH}#${secret}`,
     expiresAt: new Date(r.proposal.expiresAt).toISOString(),
   };
 }
 
+/** As on the one-time links, a revoked machine cannot leave a live prompt. */
+export async function pendingNamespaceProposals(env: Env, userId: string) {
+  if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return [];
+  const hub = busHub(env, userId);
+  if (!hub) return [];
+  await sweepRevokedProposers(env, userId, hub);
+  return linkCall(hub.pendingNamespaceProposals());
+}
+
 /** The link confirm page's read of the proposal behind `secret`, in the member's own hub only. null without a hub. */
 export async function viewBusLinkProposal(
   env: Env,
   userId: string,
-  secret: string,
+  secret: ProposalKey,
 ): Promise<LinkViewResult | null> {
   if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return null;
   const hub = busHub(env, userId);
   if (!hub) return null;
   await sweepRevokedProposers(env, userId, hub);
-  return linkCall(hub.viewLinkProposal(await sha256Hex(secret)));
+  return linkCall(
+    hub.viewLinkProposal(
+      typeof secret === "string" ? await sha256Hex(secret) : secret,
+    ),
+  );
 }
 
 /** The link confirm page's POST: decides the proposal behind `secret`, once. null without a hub. */
 export async function decideBusLinkProposal(
   env: Env,
   userId: string,
-  secret: string,
+  secret: ProposalKey,
   decision: "confirm" | "reject",
 ): Promise<LinkDecideResult | null> {
   if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return null;
   const hub = busHub(env, userId);
   if (!hub) return null;
   await sweepRevokedProposers(env, userId, hub);
-  return linkCall(hub.decideLinkProposal(await sha256Hex(secret), decision));
+  return linkCall(
+    hub.decideLinkProposal(
+      typeof secret === "string" ? await sha256Hex(secret) : secret,
+      decision,
+    ),
+  );
 }
 
 // ---------------------------------------------------------- role proposals
@@ -2773,6 +2876,7 @@ export async function proposeBusRole(
       }),
     },
   ).run();
+  await recordBusSystemAsk(env, userId, p);
   return {
     proposal: p,
     confirmUrl: `${appOrigin(env)}${ROLE_CONFIRM_PATH}#${secret}`,
@@ -2820,7 +2924,7 @@ export async function viewBusRoleProposal(
 export async function decideBusRoleProposal(
   env: Env,
   userId: string,
-  secret: string,
+  secret: ProposalKey,
   decision: "confirm" | "reject",
 ): Promise<(DecideResult & { conflictMessage?: string }) | null> {
   if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return null;
@@ -2828,7 +2932,9 @@ export async function decideBusRoleProposal(
   if (!hub) return null;
   await sweepRevokedProposers(env, userId, hub);
   const r = await roleCall(
-    hub.decideRoleProposal(await sha256Hex(secret), decision),
+    typeof secret === "string"
+      ? hub.decideRoleProposal(await sha256Hex(secret), decision)
+      : hub.decideRoleProposalById(secret.id, decision),
   );
   await auditExpired(env, userId, r.expired);
   const actor = userActor(userId);
@@ -2862,6 +2968,18 @@ export async function decideBusRoleProposal(
   return r;
 }
 
+/** Look up a single owner's proposal, including its recorded disposition.
+ * The card lasts longer than the secret URL. Do not extend the latter. */
+export async function roleProposalForAsk(env: Env, userId: string, id: string) {
+  if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return;
+  const hub = busHub(env, userId);
+  if (!hub) return;
+  await sweepRevokedProposers(env, userId, hub);
+  const { proposals, expired } = await roleCall(hub.listRoleProposals());
+  await auditExpired(env, userId, expired);
+  return proposals.find((p) => p.id === id);
+}
+
 /**
  * #3132: the answer on the handover card (POST R.busRoleProposal(id)): the
  * member's browser session decides proposal `id` in their own hub, once. The
@@ -2877,40 +2995,22 @@ export async function decideBusRoleProposalById(
   id: string,
   decision: "confirm" | "reject",
 ): Promise<BusRoleProposalDecided> {
-  if (!busOn(env) || !(await hasConnectedMachine(env, userId)))
-    throw new ApiError("not_found", "Not found");
-  const hub = busHub(env, userId);
-  if (!hub) throw new ApiError("not_found", "Not found");
-  await sweepRevokedProposers(env, userId, hub);
-  const r = await roleCall(hub.decideRoleProposalById(id, decision));
-  await auditExpired(env, userId, r.expired);
-  const actor = userActor(userId);
-  if (r.ok) {
-    await audit(env, "bus.role.confirmed", auditTarget(userId), actor, {
-      detail: detailOf(r.audit),
-    }).run();
-    if (r.moved !== null) await auditRoleMoves(env, userId, hub, r.moved);
-    return { proposal: r.proposal, role: r.role };
-  }
-  if (r.proposal === null) throw new ApiError("not_found", "Not found");
-  await audit(env, "bus.role.refused", auditTarget(userId), actor, {
-    detail: detailOf(
-      r.audit ?? {
-        proposalId: r.proposal.id,
-        action: r.proposal.action,
-        roleId: r.proposal.roleId,
-        agentId: r.proposal.agentId,
-        priorAgentId: r.proposal.priorAgentId,
-      },
-      r.reason,
-    ),
-  }).run();
-  if (r.reason === "rejected") return { proposal: r.proposal, role: null };
-  if (r.reason === "name_taken")
-    throw await nameConflict(hub, r.proposal.namespace, r.proposal.name);
-  throw new ApiError("conflict", DECIDE_REFUSALS[r.reason], {
-    reason: r.reason,
-  });
+  return roleDecisionResult(
+    await decideBusRoleProposal(env, userId, { id }, decision),
+  );
+}
+
+export function roleDecisionResult(
+  r: Awaited<ReturnType<typeof decideBusRoleProposal>>,
+): BusRoleProposalDecided {
+  if (!r || r.proposal === null) throw new ApiError("not_found", "Not found");
+  if (r.ok || r.reason === "rejected")
+    return { proposal: r.proposal, role: r.ok ? r.role : null };
+  throw new ApiError(
+    "conflict",
+    r.conflictMessage ?? DECIDE_REFUSALS[r.reason],
+    { reason: r.reason },
+  );
 }
 
 const DECIDE_REFUSALS: Record<ProposalRefusalReason, string> = {
@@ -3176,6 +3276,7 @@ export async function proposeBusReach(
       }),
     },
   ).run();
+  await recordBusSystemAsk(env, userId, p);
   return {
     confirmUrl: `${appOrigin(env)}${REACH_CONFIRM_PATH}#${secret}`,
     expiresAt: new Date(p.expiresAt).toISOString(),
@@ -3198,14 +3299,16 @@ async function reachProposalCall<T>(p: Promise<T>): Promise<T> {
 export async function viewBusReachProposal(
   env: Env,
   userId: string,
-  secret: string,
+  secret: ProposalKey,
 ): Promise<ReachViewResult | null> {
   if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return null;
   const hub = busHub(env, userId);
   if (!hub) return null;
   await sweepRevokedProposers(env, userId, hub);
   const r = await reachProposalCall(
-    hub.viewReachProposal(await sha256Hex(secret)),
+    hub.viewReachProposal(
+      typeof secret === "string" ? await sha256Hex(secret) : secret,
+    ),
   );
   await auditReachExpired(env, userId, r.expired);
   return r;
@@ -3220,7 +3323,7 @@ export async function viewBusReachProposal(
 export async function decideBusReachProposal(
   env: Env,
   userId: string,
-  secret: string,
+  secret: ProposalKey,
   decision: "confirm" | "reject",
 ): Promise<ReachDecideResult | null> {
   if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return null;
@@ -3228,7 +3331,10 @@ export async function decideBusReachProposal(
   if (!hub) return null;
   await sweepRevokedProposers(env, userId, hub);
   const r = await reachProposalCall(
-    hub.decideReachProposal(await sha256Hex(secret), decision),
+    hub.decideReachProposal(
+      typeof secret === "string" ? await sha256Hex(secret) : secret,
+      decision,
+    ),
   );
   const actor = userActor(userId);
   // The decision is made: an audit write that fails is logged and rethrown

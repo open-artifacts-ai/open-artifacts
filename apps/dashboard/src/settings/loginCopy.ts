@@ -61,7 +61,7 @@ export const LOGIN = {
   rolesTitle: "Members and guests",
   member: "Member",
   memberLine:
-    "Part of the team. Sees its spaces and can publish. Joins by your domain, or by an invite.",
+    "Part of the team. Can access shared folders and publish. Joins by your domain, or by an invite.",
   guest: "Guest",
   guestLine:
     "Sees only the pages shared with them, and can comment there. Free. Becomes a guest when you share a page with their address.",

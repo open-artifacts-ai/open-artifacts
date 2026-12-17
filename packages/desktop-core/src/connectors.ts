@@ -17,11 +17,13 @@ import { dirname, posix, win32 } from "node:path";
 
 export const CONNECTOR_IDS = [
   "claude-desktop",
+  "claude-code",
   "vscode",
   "cursor",
-  "claude-code",
   "codex",
   "antigravity",
+  "opencode",
+  "windsurf",
   "chatgpt",
   "gemini",
 ] as const;
@@ -31,7 +33,9 @@ export type ConnectorAction =
   | "cancel"
   | "repair"
   | "show-backup"
-  | "check";
+  | "check"
+  | "prove"
+  | "open-proof";
 export type ConnectorId = (typeof CONNECTOR_IDS)[number];
 
 export type ConnectorDocsId = ConnectorId;
@@ -45,6 +49,8 @@ export const CONNECTOR_DOCS_URLS: Readonly<Record<ConnectorDocsId, string>> =
     "claude-code": "https://open-artifacts.com/docs/connectors/claude-code",
     codex: "https://open-artifacts.com/docs/connectors/codex",
     antigravity: "https://open-artifacts.com/docs/connectors/antigravity",
+    opencode: "https://open-artifacts.com/docs/connectors/opencode",
+    windsurf: "https://open-artifacts.com/docs/connectors/windsurf",
     chatgpt: "https://open-artifacts.com/docs/connectors/chatgpt",
     gemini: "https://open-artifacts.com/docs/connectors/gemini",
   });
@@ -58,6 +64,7 @@ export type ConnectorCategory =
 export type ConnectorConfigFormat =
   | "json-mcpServers"
   | "json-servers"
+  | "json-opencode"
   | "toml"
   | "remote-mcp";
 
@@ -80,6 +87,14 @@ export const CONNECTOR_REGISTRY: readonly ConnectorDefinition[] = [
     logoKey: "claude-desktop",
   },
   {
+    id: "claude-code",
+    displayName: "Claude Code",
+    category: "cli-harness",
+    configFormat: "json-mcpServers",
+    supportsOneClick: true,
+    logoKey: "claude-code",
+  },
+  {
     id: "vscode",
     displayName: "VS Code",
     category: "editor",
@@ -96,14 +111,6 @@ export const CONNECTOR_REGISTRY: readonly ConnectorDefinition[] = [
     logoKey: "cursor",
   },
   {
-    id: "claude-code",
-    displayName: "Claude Code",
-    category: "cli-harness",
-    configFormat: "json-mcpServers",
-    supportsOneClick: true,
-    logoKey: "claude-code",
-  },
-  {
     id: "codex",
     displayName: "Codex",
     category: "cli-harness",
@@ -118,6 +125,22 @@ export const CONNECTOR_REGISTRY: readonly ConnectorDefinition[] = [
     configFormat: "json-mcpServers",
     supportsOneClick: true,
     logoKey: "antigravity",
+  },
+  {
+    id: "opencode",
+    displayName: "OpenCode",
+    category: "cli-harness",
+    configFormat: "json-opencode",
+    supportsOneClick: true,
+    logoKey: "opencode",
+  },
+  {
+    id: "windsurf",
+    displayName: "Windsurf",
+    category: "editor",
+    configFormat: "json-mcpServers",
+    supportsOneClick: true,
+    logoKey: "windsurf",
   },
   {
     id: "chatgpt",
@@ -243,6 +266,13 @@ export function resolveConnectorConfigPath(
           "claude_desktop_config.json",
         );
       }
+      if (platform === "linux")
+        return pathApi.join(
+          homeDir,
+          ".config",
+          "Claude",
+          "claude_desktop_config.json",
+        );
       return null;
 
     case "vscode":
@@ -277,6 +307,11 @@ export function resolveConnectorConfigPath(
       // writes it); ~/.gemini/antigravity/mcp_config.json is the older path
       // it no longer reads.
       return pathApi.join(homeDir, ".gemini", "config", "mcp_config.json");
+
+    case "opencode":
+      return pathApi.join(homeDir, ".config", "opencode", "opencode.json");
+    case "windsurf":
+      return pathApi.join(homeDir, ".codeium", "windsurf", "mcp_config.json");
 
     case "chatgpt":
     case "gemini":
@@ -497,21 +532,17 @@ function lstatOrNull(path: string) {
   }
 }
 
-/**
- * Atomically writes a connector config. Desktop supplies the expected bytes and a unique backup suffix,
- * preserving the user's original pre-OA config via `O_NOFOLLOW` + `O_CREAT | O_EXCL` + `fchmodSync`,
- * fsyncing both backup and temp fds before atomic rename, and refusing symlinks or directories.
- */
-export function writeConnectorConfigAtomic(
+interface ConnectorWriteOptions {
+  expectedRaw?: string | null;
+  onBackupVerified?: (path: string) => void;
+  backupSuffix?: string;
+  platform?: NodeJS.Platform;
+}
+
+function prepareConnectorWrite(
   targetPath: string,
-  nextRaw: string,
-  opts: {
-    expectedRaw?: string | null;
-    onBackupVerified?: (path: string) => void;
-    backupSuffix?: string;
-    platform?: NodeJS.Platform;
-  } = {},
-): void {
+  opts: ConnectorWriteOptions,
+) {
   const platform = opts.platform ?? process.platform;
   const backupSuffix = opts.backupSuffix ?? ".oa-backup";
   if (!/^\.[a-zA-Z0-9._-]+$/.test(backupSuffix))
@@ -568,8 +599,17 @@ export function writeConnectorConfigAtomic(
         `Refusing to use backup symlink: ${backupPath}`,
       );
     }
-    if (existingBackupStat && opts.expectedRaw !== undefined)
-      throw new Error("Backup collision");
+    if (existingBackupStat) {
+      if (!existingBackupStat.isFile() || existingBackupStat.nlink !== 1)
+        throw new Error("Unsafe backup");
+      // Repeated toggles keep the very first snapshot. Destructive repair is
+      // allowed only if that snapshot covers the exact reviewed bytes.
+      if (opts.onBackupVerified) {
+        if (opts.expectedRaw == null || !verify(backupPath, opts.expectedRaw))
+          throw new Error("Backup collision");
+        opts.onBackupVerified(backupPath);
+      }
+    }
     if (!existingBackupStat) {
       let srcFd: number | undefined;
       let originalBytes: Buffer;
@@ -648,6 +688,45 @@ export function writeConnectorConfigAtomic(
     }
   }
 
+  return {
+    platform,
+    backupSuffix,
+    oNoFollow,
+    verify,
+    targetStat,
+    parent,
+    parentStat,
+  };
+}
+
+/** Snapshot an existing settings file before the CLI's adapter performs
+ * its own ownership-aware update. Never replace an earlier original. */
+export function backupConnectorConfig(targetPath: string, expectedRaw: string) {
+  prepareConnectorWrite(targetPath, {
+    expectedRaw,
+    backupSuffix: ".oa-backup.orig",
+  });
+}
+
+/**
+ * Atomically writes a connector config. Desktop supplies the expected bytes and a fixed backup suffix,
+ * preserving the user's original pre-OA config via `O_NOFOLLOW` + `O_CREAT | O_EXCL` + `fchmodSync`,
+ * fsyncing both backup and temp fds before atomic rename, and refusing symlinks or directories.
+ */
+export function writeConnectorConfigAtomic(
+  targetPath: string,
+  nextRaw: string,
+  opts: ConnectorWriteOptions = {},
+): void {
+  const {
+    platform,
+    backupSuffix,
+    oNoFollow,
+    verify,
+    targetStat,
+    parent,
+    parentStat,
+  } = prepareConnectorWrite(targetPath, opts);
   const tmpPath = `${targetPath}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
   let fd: number | undefined;
   try {
@@ -682,8 +761,11 @@ export function writeConnectorConfigAtomic(
         `Refusing to write connector config through symlink: ${targetPath}`,
       );
     }
-    if (opts.onBackupVerified && opts.expectedRaw != null) {
-      if (!verify(targetPath + backupSuffix, opts.expectedRaw))
+    if (opts.expectedRaw != null) {
+      if (
+        opts.onBackupVerified &&
+        !verify(targetPath + backupSuffix, opts.expectedRaw)
+      )
         throw new Error("Backup verification failed");
       if (!verify(tmpPath, nextRaw) || !verify(targetPath, opts.expectedRaw))
         throw new Error("Config changed");

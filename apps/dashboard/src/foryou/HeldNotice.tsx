@@ -201,10 +201,9 @@ export function HeldCard({
 
   if (wide && !stale) {
     const space = wide === "space";
-    const until = untilOf(days);
     const n = items.length;
     const title = space
-      ? `Allow ${who} in the "${r.space?.name}" space?`
+      ? `Allow ${who} in the "${r.space?.name}" shared folder?`
       : `Allow ${who} on all pages?`;
     return (
       <div data-held-confirm="" className="grid gap-2.5">
@@ -381,7 +380,7 @@ export function HeldCard({
                 disabled={busy}
                 onClick={() => enter("space")}
               >
-                {`Allow in the "${r.space.name}" space…`}
+                {`Allow in the "${r.space.name}" shared folder…`}
               </button>
             )}
             <button

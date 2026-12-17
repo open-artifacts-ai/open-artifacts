@@ -1,13 +1,41 @@
 // Hosted P4 Task 4: the directory sync-health banner (D13 B) and usage_off.
-import type { InstanceDirectory, Me } from "@oa/shared";
-import { R } from "@oa/shared";
+import {
+  type InstanceDirectory,
+  type Me,
+  R,
+  SETTINGS_DIRECTORY_FLAG,
+} from "@oa/shared";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, expect, it, vi } from "vitest";
-import { calls, installHarness, mount, mountHosted } from "./harness";
+import {
+  calls,
+  installHarness,
+  mount,
+  mountHosted as mountHostedDefault,
+} from "./harness";
 
 installHarness();
 afterEach(() => vi.useRealTimers());
+
+const mountHosted: typeof mountHostedDefault = (
+  path,
+  opts = true,
+  me,
+  overrides = [],
+) =>
+  mountHostedDefault(
+    path,
+    opts,
+    (m) => {
+      const next: Me = {
+        ...m,
+        flags: { ...m.flags, [SETTINGS_DIRECTORY_FLAG]: true },
+      };
+      return me ? me(next) : next;
+    },
+    overrides,
+  );
 
 /** 4:10 PM local: the mock's outage began 2 hours earlier, at 2:10 PM today. */
 const at410 = () => {
@@ -232,7 +260,7 @@ it("shows on Settings pages, inside the settings measure", async () => {
 });
 
 it("the dot sits on Settings and the Directory tab while unhealthy", async () => {
-  mountHosted("/settings/profile", { unhealthy: true });
+  mountHosted("/settings/members", { unhealthy: true });
   expect(
     await screen.findByRole("link", { name: "Settings, needs attention" }),
   ).toHaveAttribute("href", "/settings/members");
@@ -242,8 +270,16 @@ it("the dot sits on Settings and the Directory tab while unhealthy", async () =>
   ).toHaveAttribute("href", "/settings/directory");
 });
 
+// The hosted fixture includes a departed member with artifacts, which lights
+// Settings independently of directory sync. Keep only the sync signal here.
+const noDepartures = http.get(`*${R.members}`, ({ request }) => {
+  if (new URL(request.url).searchParams.get("status") === "suspended,removed")
+    return HttpResponse.json([]);
+});
+
 it("all holds snoozed: the row is listed but heldSweeps 0 keeps the dot off", async () => {
   mountHosted("/settings/directory", true, dir({ heldSweeps: 0 }), [
+    noDepartures,
     http.get("*/api/v1/directory", () =>
       HttpResponse.json({
         mode: "google",
@@ -286,7 +322,7 @@ it("all holds snoozed: the row is listed but heldSweeps 0 keeps the dot off", as
 });
 
 it("a held sweep lights the dot but never raises the banner", async () => {
-  mountHosted("/settings/profile"); // healthy; the mock holds gSales03
+  mountHosted("/settings/profile", true, undefined, [noDepartures]); // healthy; the mock holds gSales03
   expect(
     await screen.findByRole("link", { name: "Settings, needs attention" }),
   ).toBeVisible();
@@ -295,7 +331,9 @@ it("a held sweep lights the dot but never raises the banner", async () => {
 });
 
 it("healthy with nothing held: no banner, no dot", async () => {
-  mountHosted("/settings/profile", true, dir({ heldSweeps: 0 }));
+  mountHosted("/settings/members", true, dir({ heldSweeps: 0 }), [
+    noDepartures,
+  ]);
   const tabs = await screen.findByRole("navigation", {
     name: "Settings sections",
   });
@@ -331,7 +369,7 @@ it("members see no banner, no dot and no Directory tab", async () => {
 });
 
 it("self-hosted: no banner, no dot, no Directory tab", async () => {
-  mount("/settings/profile");
+  mount("/settings/members");
   const tabs = await screen.findByRole("navigation", {
     name: "Settings sections",
   });
@@ -346,7 +384,7 @@ it("self-hosted: no banner, no dot, no Directory tab", async () => {
 
 it("usage_off hides Usage and never requests it", async () => {
   const seen = calls("GET");
-  mountHosted("/settings/profile");
+  mountHosted("/settings/members");
   await screen.findByRole("navigation", { name: "Settings sections" });
   await screen.findByRole("link", { name: /^Settings/ });
   expect(screen.queryByRole("link", { name: "Usage" })).toBeNull();
@@ -358,4 +396,20 @@ it("/settings/usage redirects to /settings/profile under usage_off", async () =>
   await waitFor(() =>
     expect(router.state.location.pathname).toBe("/settings/profile"),
   );
+});
+
+it("settings.directory off (default, Refs #4838): hides SyncBanner, sync dot, and Directory tab", async () => {
+  mountHostedDefault(
+    "/settings/profile",
+    { unhealthy: true, unhealthyState: "auth_failed" },
+    undefined,
+    [noDepartures],
+  );
+  const tabs = await screen.findByRole("navigation", {
+    name: "Settings sections",
+  });
+  expect(within(tabs).queryByRole("link", { name: /Directory/ })).toBeNull();
+  expect(screen.queryByRole("link", { name: /needs attention/ })).toBeNull();
+  expect(screen.queryByRole("alert", { name: "Directory sync" })).toBeNull();
+  expect(screen.queryByRole("status", { name: "Directory sync" })).toBeNull();
 });

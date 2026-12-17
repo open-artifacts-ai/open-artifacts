@@ -17,6 +17,11 @@ import {
 } from "../page-reads/index.js";
 import { type CommentViewer, listThread, usersById } from "./comments.js";
 import { inboxOf } from "./inbox.js";
+import {
+  runBounded,
+  stripAskPrefix,
+  threadParam,
+} from "./inbox-decision-helpers.js";
 import { getProfile, personName } from "./users.js";
 
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
@@ -35,41 +40,6 @@ const DECISION_KINDS = [
   "own_words_answer",
   "signoff_vote",
 ] as const;
-
-async function runBounded<T>(
-  items: readonly T[],
-  concurrency: number,
-  fn: (item: T) => Promise<void>,
-): Promise<void> {
-  let next = 0;
-  const workers = Array.from(
-    { length: Math.min(concurrency, items.length) },
-    async () => {
-      while (next < items.length) {
-        const idx = next++;
-        const item = items[idx];
-        if (item !== undefined) await fn(item);
-      }
-    },
-  );
-  await Promise.all(workers);
-}
-
-function threadParam(href: string): string {
-  try {
-    return new URL(href, "https://oa.local").searchParams.get("thread") ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function stripAskPrefix(text: string, actor: CommentAuthor | null): string {
-  if (actor) {
-    const prefix = `${actor.name} asks: `;
-    if (text.startsWith(prefix)) return text.slice(prefix.length);
-  }
-  return text;
-}
 
 function answerTextOf(
   kind: "decision" | "own_words_answer" | "signoff_vote",

@@ -21,12 +21,15 @@ import { z } from "zod";
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
  * `folders.enabled`: the Folders surface (#1499) is on.
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
+ * `comments.permalinks`: link to individual comments and Inbox replies (#4790).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
+ * `bus.send_only`: single-recipient CI alert credentials (#3808).
  * `artifacts.pdf_export`: server-side PDF export (`download_pdf` MCP tool + Viewer menu, #3996).
  * `artifacts.streams`: live telemetry streams (M4, #3998).
  * `asks.phase2`: One Ask, Many Pages Phase 2 — answer-in-place on placed ask
  * cards and the dedicated Decisions sidebar view (#2456).
+ * `asks.system`: standalone workspace confirmations and their interactive API (#4730).
  * `artifacts.slug_urls`: optional human-readable slugged artifact URLs
  * `/@<handle>/<slug>` with permanent 308 redirects (#3997 Slice 2). Slug rule
  * (#4296), the same for PATCH and publish_artifact: a page gets its slug from
@@ -36,6 +39,7 @@ import { z } from "zod";
  * `artifacts.esigning`: legal e-signing on artifacts (#4005).
  * `docs.suggesting_and_ask_bar`: Docs Suggesting mode, Comments sidebar
  * suggestion cards, floating bottom bar, Ask Agent, and in-doc @-mentions (#4142).
+ * `inbox.slide_over_tray`: review artifacts over the mounted Inbox on wide screens (#4788).
  * `inbox.search_v2`: GitHub-style inbox query parser and ACL-scoped inbox search/facets API (#4145).
  * `artifacts.inline_edit`: surgical inline text editing on HTML & Markdown
  * artifacts with session-coalesced versioning (#4143).
@@ -86,9 +90,9 @@ import { z } from "zod";
  * strip (open-artifacts-cloud#862 Slice 3): six invites per owner that earn
  * free months. Hosted only, owner only. Off, the `/api/v1/referrals` routes
  * 404 and neither surface renders (fail closed).
- * `inbox.swipe_snooze`: swipe left to snooze on For you and Inbox Needs you
- * rows, and to wake Later or snoozed rows (#4554). Off, rows do not move and
- * the Later and Snooze buttons stay the only way (fail closed).
+ * `settings.directory`: Settings > Directory tab, `/settings/directory` route,
+ * Google Workspace disconnect row, and directory sync/thaw banners (Refs #4838).
+ * Off by default (fail closed) until `/api/v1/directory/connect` is fixed.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -99,6 +103,9 @@ export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
 export const DOCS_SUGGESTING_FLAG = "docs.suggesting_and_ask_bar" as const;
 /** Runtime flag key for Inbox search & facets v2 (#4145). */
 export const INBOX_SEARCH_V2_FLAG = "inbox.search_v2" as const;
+/** Standalone confirmations in Needs you and the interactive system Ask API. */
+export const SYSTEM_ASKS_FLAG = "asks.system" as const;
+export const INBOX_SLIDE_OVER_TRAY_FLAG = "inbox.slide_over_tray" as const;
 /** Runtime flag key for surgical inline editing (#4143). */
 export const INLINE_EDIT_FLAG = "artifacts.inline_edit" as const;
 /** Runtime flag key for Library header & filters simplification v2 (#4163). */
@@ -135,23 +142,32 @@ export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
 export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 /** Runtime flag key for APNs push to the member's iPhones (#4453). */
 export const MOBILE_APNS_PUSH_FLAG = "mobile.apns_push" as const;
+/** #4650: native iPhone reader comments and isolated text selection. */
+export const MOBILE_NATIVE_COMMENTS_FLAG = "mobile.native_comments" as const;
+/** #4650 M2: iPhone Inbox triage, Library filters and Agents. */
+export const MOBILE_NATIVE_TRIAGE_FLAG = "mobile.native_triage" as const;
+/** #4650 M3: iPhone Reader actions, in-app capture and offline recovery. */
+export const MOBILE_NATIVE_ACTIONS_FLAG = "mobile.native_actions" as const;
 /** Runtime flag key for 2-bar viewer top nav redesign (#4439). */
 export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
 /** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
 export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
 /** Runtime flag key for referral invites that earn free months (cloud#862). */
 export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
-/** Runtime flag key for swipe left to snooze on Inbox and For you rows (#4554). */
-export const INBOX_SWIPE_SNOOZE_FLAG = "inbox.swipe_snooze" as const;
 /**
  * Runtime flag key for linking folders to agent projects (bus namespaces) so
  * new pages file automatically (#4591). Off, filing is unchanged and the
  * `/api/v1/folder-project-links` routes 404 (fail closed).
  */
 export const FOLDER_PROJECT_LINKS_FLAG = "folders.project_links" as const;
+/** Browser-confirmed bulk MCP filing also requires folders.enabled. */
+export const BULK_MCP_MOVE_FLAG = "folders.bulk_mcp_move" as const;
 
 /** Web Profile appearance picker and persistent palette action (#4657). */
 export const THEME_PICKER_FLAG = "settings.theme_picker" as const;
+
+/** Settings > Directory UI and Google Workspace directory surfaces (Refs #4838). */
+export const SETTINGS_DIRECTORY_FLAG = "settings.directory" as const;
 
 /** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
@@ -163,8 +179,10 @@ export const RUNTIME_FLAGS = [
   SLIDES_MANUAL_EDIT_FLAG,
   "folders.enabled",
   "comments.ask_cards_v2",
+  "comments.permalinks",
   "agents.consolidated_view",
   "auth.readonly_tokens",
+  "bus.send_only",
   PDF_EXPORT_FLAG,
   "artifacts.streams",
   "asks.phase2",
@@ -172,6 +190,8 @@ export const RUNTIME_FLAGS = [
   ESIGNING_FLAG,
   DOCS_SUGGESTING_FLAG,
   INBOX_SEARCH_V2_FLAG,
+  SYSTEM_ASKS_FLAG,
+  INBOX_SLIDE_OVER_TRAY_FLAG,
   INLINE_EDIT_FLAG,
   LIBRARY_HEADER_V2_FLAG,
   LIBRARY_DND_CONTEXT_MENU_FLAG,
@@ -189,13 +209,17 @@ export const RUNTIME_FLAGS = [
   ONBOARDING_INSPIRATION_FLAG,
   REACT_RUNTIME_FLAG,
   MOBILE_APNS_PUSH_FLAG,
+  MOBILE_NATIVE_COMMENTS_FLAG,
+  MOBILE_NATIVE_TRIAGE_FLAG,
+  MOBILE_NATIVE_ACTIONS_FLAG,
   VIEWER_TOP_NAV_V2_FLAG,
   APP_COMMAND_PALETTE_FLAG,
   REFERRAL_INVITES_FLAG,
-  INBOX_SWIPE_SNOOZE_FLAG,
   FOLDER_PROJECT_LINKS_FLAG,
+  BULK_MCP_MOVE_FLAG,
   "asks.undo_send",
   THEME_PICKER_FLAG,
+  SETTINGS_DIRECTORY_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -232,8 +256,10 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SLIDES_MANUAL_EDIT_FLAG]: false,
   "folders.enabled": true,
   "comments.ask_cards_v2": true,
+  "comments.permalinks": false,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
+  "bus.send_only": false,
   "artifacts.pdf_export": true,
   "artifacts.streams": false,
   "asks.phase2": true,
@@ -241,6 +267,8 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [ESIGNING_FLAG]: false,
   [DOCS_SUGGESTING_FLAG]: true,
   [INBOX_SEARCH_V2_FLAG]: true,
+  [SYSTEM_ASKS_FLAG]: false,
+  [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
   [INLINE_EDIT_FLAG]: false,
   [LIBRARY_HEADER_V2_FLAG]: true,
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: true,
@@ -258,13 +286,17 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [ONBOARDING_INSPIRATION_FLAG]: false,
   [REACT_RUNTIME_FLAG]: false,
   [MOBILE_APNS_PUSH_FLAG]: false,
+  [MOBILE_NATIVE_COMMENTS_FLAG]: false,
+  [MOBILE_NATIVE_TRIAGE_FLAG]: false,
+  [MOBILE_NATIVE_ACTIONS_FLAG]: false,
   [VIEWER_TOP_NAV_V2_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
-  [INBOX_SWIPE_SNOOZE_FLAG]: false,
   [FOLDER_PROJECT_LINKS_FLAG]: false,
+  [BULK_MCP_MOVE_FLAG]: false,
   "asks.undo_send": false,
   [THEME_PICKER_FLAG]: false,
+  [SETTINGS_DIRECTORY_FLAG]: false,
 };
 
 /**
@@ -280,8 +312,10 @@ export const RuntimeFlagsSchema = z.object({
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   "folders.enabled": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
+  "comments.permalinks": z.boolean().default(false),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
+  "bus.send_only": z.boolean().default(false),
   "artifacts.pdf_export": z.boolean(),
   "artifacts.streams": z.boolean(),
   "asks.phase2": z.boolean(),
@@ -289,6 +323,8 @@ export const RuntimeFlagsSchema = z.object({
   [ESIGNING_FLAG]: z.boolean(),
   [DOCS_SUGGESTING_FLAG]: z.boolean().default(false),
   [INBOX_SEARCH_V2_FLAG]: z.boolean().default(false),
+  [SYSTEM_ASKS_FLAG]: z.boolean().default(false),
+  [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
   [INLINE_EDIT_FLAG]: z.boolean().default(false),
   [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
@@ -306,13 +342,17 @@ export const RuntimeFlagsSchema = z.object({
   [ONBOARDING_INSPIRATION_FLAG]: z.boolean().default(false),
   [REACT_RUNTIME_FLAG]: z.boolean().default(false),
   [MOBILE_APNS_PUSH_FLAG]: z.boolean().default(false),
+  [MOBILE_NATIVE_COMMENTS_FLAG]: z.boolean().default(false),
+  [MOBILE_NATIVE_TRIAGE_FLAG]: z.boolean().default(false),
+  [MOBILE_NATIVE_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
-  [INBOX_SWIPE_SNOOZE_FLAG]: z.boolean().default(false),
   [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
+  [BULK_MCP_MOVE_FLAG]: z.boolean().default(false),
   "asks.undo_send": z.boolean().default(false),
   [THEME_PICKER_FLAG]: z.boolean().default(false),
+  [SETTINGS_DIRECTORY_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -417,8 +457,10 @@ export const RUNTIME_FLAG_CATALOG: {
     stage: "beta",
   },
   "comments.ask_cards_v2": { tier: "internal" },
+  "comments.permalinks": { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },
+  "bus.send_only": { tier: "internal" },
   [PDF_EXPORT_FLAG]: {
     tier: "beta",
     title: "PDF export",
@@ -454,6 +496,8 @@ export const RUNTIME_FLAG_CATALOG: {
       "Propose edits in Docs as suggestions, mention people inline, and ask an agent from a bar at the bottom.",
     stage: "beta",
   },
+  [SYSTEM_ASKS_FLAG]: { tier: "internal" },
+  [INBOX_SLIDE_OVER_TRAY_FLAG]: { tier: "internal" },
   [INBOX_SEARCH_V2_FLAG]: {
     tier: "beta",
     title: "Inbox search",
@@ -490,13 +534,17 @@ export const RUNTIME_FLAG_CATALOG: {
   [ONBOARDING_INSPIRATION_FLAG]: { tier: "internal" },
   [REACT_RUNTIME_FLAG]: { tier: "internal" },
   [MOBILE_APNS_PUSH_FLAG]: { tier: "internal" },
+  [MOBILE_NATIVE_COMMENTS_FLAG]: { tier: "internal" },
+  [MOBILE_NATIVE_TRIAGE_FLAG]: { tier: "internal" },
+  [MOBILE_NATIVE_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },
-  [INBOX_SWIPE_SNOOZE_FLAG]: { tier: "internal" },
   [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
+  [BULK_MCP_MOVE_FLAG]: { tier: "internal" },
   "asks.undo_send": { tier: "internal" },
   [THEME_PICKER_FLAG]: { tier: "internal" },
+  [SETTINGS_DIRECTORY_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

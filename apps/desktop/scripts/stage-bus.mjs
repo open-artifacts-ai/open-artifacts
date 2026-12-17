@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  constants,
   copyFileSync,
   cpSync,
   existsSync,
@@ -53,10 +54,10 @@ export function assertBundledBusVersion(output, expectedVersion) {
 }
 
 /** What `<entry> --version` prints, run away from the real home and bus home. */
-export function readBusVersionOutput(entryPath) {
+export function readBusVersionOutput(entryPath, executable = process.execPath) {
   const home = mkdtempSync(join(tmpdir(), "oa-stage-bus-home-"));
   try {
-    return execFileSync(process.execPath, [entryPath, "--version"], {
+    return execFileSync(executable, [entryPath, "--version"], {
       env: {
         ...process.env,
         HOME: home,
@@ -122,6 +123,23 @@ export function stageBusRuntime(opts = {}) {
   copyFileSync(distEntry, targetEntry);
   chmodSync(targetEntry, 0o755);
 
+  // Ship the same native Node runtime used to build and verify this CLI.
+  // Unlike Electron's executable it runs independently of the app bundle
+  // (including after a translocated macOS volume has been unmounted).
+  const node = join(
+    runtimeDir,
+    process.platform === "win32" ? "node.exe" : "node",
+  );
+  copyFileSync(process.execPath, node, constants.COPYFILE_FICLONE);
+  chmodSync(node, 0o755);
+  const license = join(
+    dirname(process.execPath),
+    process.platform === "win32" ? "." : "..",
+    "LICENSE",
+  );
+  if (existsSync(license))
+    copyFileSync(license, join(runtimeDir, "LICENSE.node"));
+
   const srcAssetsDir = join(busPkgDir, "assets");
   const targetAssetsDir = join(resourcesDir, "assets");
   if (existsSync(srcAssetsDir)) {
@@ -132,7 +150,7 @@ export function stageBusRuntime(opts = {}) {
   // The staged file is the one the packagers copy into the app: it must report
   // the version it was asked for, never the unpublished 0.0.0.
   if (!opts.skipBuild) {
-    assertBundledBusVersion(readBusVersionOutput(targetEntry), version);
+    assertBundledBusVersion(readBusVersionOutput(targetEntry, node), version);
   }
 
   return {

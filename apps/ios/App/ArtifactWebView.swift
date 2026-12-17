@@ -10,6 +10,7 @@ import WebKit
 struct ArtifactWebView: UIViewRepresentable {
   let source: ReaderSource
   let workspaceOrigin: String
+  var selection: ReaderSelection? = nil
   @Environment(\.dismiss) private var dismiss
 
   func makeCoordinator() -> Coordinator {
@@ -22,7 +23,10 @@ struct ArtifactWebView: UIViewRepresentable {
     config.defaultWebpagePreferences.allowsContentJavaScript = true
     config.allowsInlineMediaPlayback = true
 
-    let webView = WKWebView(frame: .zero, configuration: config)
+    selection?.install(in: config.userContentController)
+    let webView = ReaderWebView(frame: .zero, configuration: config)
+    webView.selectionBridge = selection
+    selection?.view = webView
     webView.navigationDelegate = context.coordinator
     context.coordinator.observeLocation(of: webView)
     webView.isInspectable = false
@@ -39,19 +43,28 @@ struct ArtifactWebView: UIViewRepresentable {
   func updateUIView(_ webView: WKWebView, context: Context) {
     guard context.coordinator.loaded != source else { return }
     context.coordinator.loaded = source
+    selection?.reset()
     switch source {
     case .viewer(let page):
       guard Coordinator.origin(of: page.url) == context.coordinator.workspaceOrigin else { return }
+      selection?.page = page
+      let url = selection == nil ? page.url : page.nativeURL
       let coordinator = context.coordinator
       let cookies = webView.configuration.websiteDataStore.httpCookieStore
       Task { @MainActor [weak webView, weak coordinator] in
         await cookies.setCookie(page.cookie)
         guard coordinator?.loaded == .viewer(page) else { return }
-        webView?.load(URLRequest(url: page.url))
+        webView?.load(URLRequest(url: url))
       }
     case .html(let html):
       webView.loadHTMLString(html, baseURL: nil)
     }
+  }
+
+  static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+    webView.configuration.userContentController.removeAllScriptMessageHandlers()
+    (webView as? ReaderWebView)?.selectionBridge?.reset()
+    webView.stopLoading()
   }
 
   @MainActor
@@ -91,6 +104,14 @@ struct ArtifactWebView: UIViewRepresentable {
       }
     }
     #endif
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+      if case .viewer(let page) = loaded { (webView as? ReaderWebView)?.selectionBridge?.onFailure?(error, page) }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+      if case .viewer(let page) = loaded { (webView as? ReaderWebView)?.selectionBridge?.onFailure?(error, page) }
+    }
 
     private func exit(_ webView: WKWebView) {
       guard location != nil else { return }

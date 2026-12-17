@@ -1,10 +1,11 @@
 ---
 import { REPO_URL } from "@oa/shared";
 import Base from "../layouts/Base.astro";
-import { desktopRelease, installers } from "../lib/desktop-release";
+import { installers } from "../lib/desktop-release";
+import { landingRelease } from "../lib/landing";
 import "../styles/download.css";
 
-const release = await desktopRelease();
+const release = await landingRelease();
 const description =
   "One native app for your workspace, 1-click AI app connections, and automatic local folder sync.";
 ---
@@ -19,10 +20,11 @@ const description =
         </svg>
       </div>
       <h1 id="desktop-title">Open Artifacts for Desktop</h1>
-      <p>{description}{release && " Signed and notarized for macOS and Windows."}</p>
+      <p>{description}</p>
       <div class="dl-cards">
         {installers.map(({id, label, description, action}) => {
           const file = release?.downloads.get(id);
+          if (release && !file) return null;
           return (
             <div class="dl-card" data-installer={id}>
               <div class="dl-name">
@@ -36,7 +38,7 @@ const description =
                   <span>{action}</span>
                 </a>
               ) : (
-                <button type="button" class="dl-button" disabled>{action}</button>
+                <button type="button" class="dl-button" disabled>Not available yet</button>
               )}
             </div>
           );
@@ -46,7 +48,8 @@ const description =
         {release ? (
           <>
             <span>Version {release.version} (Stable)</span><span aria-hidden="true">·</span>
-            <span>Developer ID signed &amp; notarized</span><span aria-hidden="true">·</span>
+            <span>macOS signed &amp; notarized</span><span aria-hidden="true">·</span>
+            {release.downloads.has("win-x64") && <><span>Windows signed</span><span aria-hidden="true">·</span></>}
             <a href={release.notes}>Release notes &amp; SHA-256 checksums</a>
           </>
         ) : (

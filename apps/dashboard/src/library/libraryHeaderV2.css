@@ -783,40 +783,6 @@
   font-family: var(--oa-font-mono);
 }
 
-.libv2-check-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 7px;
-  background: var(--oa-surface-2);
-  border: 1px solid var(--oa-divider);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.libv2-check-row-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.libv2-pill-warn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  line-height: 1.3;
-  background: var(--oa-warning-soft);
-  color: var(--oa-warning);
-}
-
 /* #4339: "Needs my answer" in the Filter popover (DoR 5Lw3HREA7YQTeYdD, State 4). */
 .libv2-needs-toggle {
   --libv2-warn-line: var(

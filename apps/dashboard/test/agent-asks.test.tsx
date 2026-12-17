@@ -56,7 +56,7 @@ const openNotice = async (...first: HttpHandler[]) => {
 };
 
 describe("the held-request notice", () => {
-  it("shows who asked, the words, and the four choices of a page in a space", async () => {
+  it("shows who asked, the words, and the four choices of a page in a shared folder", async () => {
     const panel = await openNotice();
     expect(panel).toHaveTextContent("Dev Patel wants to ask your agent");
     expect(panel).toHaveTextContent('on "Launch status" · 3 requests');
@@ -65,7 +65,7 @@ describe("the held-request notice", () => {
     for (const name of [
       "Allow once",
       "Allow on this page for 30 days",
-      'Allow in the "Launch" space…',
+      'Allow in the "Launch" shared folder…',
       "Allow on all pages…",
       "Not now",
     ])
@@ -112,7 +112,7 @@ describe("the held-request notice", () => {
     [
       "space",
       "ent_space_1",
-      'Allow in the "Launch" space…',
+      'Allow in the "Launch" shared folder…',
       'Allow Dev in "Launch"',
     ],
     ["all", "ent_all_1", "Allow on all pages…", "Allow Dev on all pages"],
@@ -142,6 +142,13 @@ describe("the held-request notice", () => {
       );
       const undo = await screen.findByRole("button", { name: "Undo" });
       expect(undo, scope).toBeInTheDocument();
+      if (scope === "space") {
+        expect(
+          screen.getByText(
+            /pages in the "Launch" shared folder go straight to your agents/,
+          ),
+        ).toBeInTheDocument();
+      }
       fireEvent.click(undo);
       await waitFor(() =>
         expect(
@@ -432,14 +439,19 @@ describe("the held-request notice", () => {
     expect(posts.some((c) => c.path.includes("/challenge"))).toBe(false);
   });
 
-  it("space asks for an end date only and sends level space", async () => {
+  it("a shared folder asks for an end date only and sends level space", async () => {
     const posts = calls("POST");
     const panel = await openNotice();
     fireEvent.click(
       within(panel).getByRole("button", {
-        name: `Allow in the "Launch" space\u2026`,
+        name: `Allow in the "Launch" shared folder\u2026`,
       }),
     );
+    expect(
+      within(panel).getByRole("heading", {
+        name: 'Allow Dev in the "Launch" shared folder?',
+      }),
+    ).toBeVisible();
     fireEvent.click(
       await within(panel).findByRole("button", {
         name: `Allow Dev in "Launch"`,
@@ -570,7 +582,9 @@ describe("Settings: who can ask my agents", () => {
     expect(row("l_maya")).toHaveTextContent("Maya Chen");
     expect(row("l_maya")).toHaveTextContent("All pages my agents work on");
     expect(row("l_dev")).toHaveTextContent('"Launch status" only');
-    expect(row("l_priya")).toHaveTextContent('Pages in the "Launch" space');
+    expect(row("l_priya")).toHaveTextContent(
+      'Pages in the "Launch" shared folder',
+    );
     expect(row("l_dev")).toHaveTextContent(/until \d+ \w+/);
   });
 

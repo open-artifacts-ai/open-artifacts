@@ -29,6 +29,7 @@ import {
   folderTooLarge,
   isFolderTooLargeError,
   isPreviewStaleError,
+  MERGE_BOUNDS,
   previewStale,
   requireInteractiveCommit,
   storePreviewAndSign,
@@ -351,11 +352,20 @@ export async function mergeFolder(
   if (clash) throw nameTaken();
 
   // Size bound check (widening operation).
-  const size = await countSubtreeSize(env, source.id, source.spaceId);
-  if (size.overBound) throw folderTooLarge();
+  const size = await countSubtreeSize(
+    env,
+    source.id,
+    source.spaceId,
+    MERGE_BOUNDS,
+  );
+  if (size.overBound) throw folderTooLarge(MERGE_BOUNDS);
 
   const now = Date.now();
-  const sizeTarget = { folderId: source.id, spaceId: source.spaceId };
+  const sizeTarget = {
+    folderId: source.id,
+    spaceId: source.spaceId,
+    bounds: MERGE_BOUNDS,
+  };
   const op: ConfirmOp = {
     action: "folder.merge",
     actorId: user.id,
@@ -562,7 +572,7 @@ export async function mergeFolder(
       ]),
     );
   } catch (e) {
-    if (isFolderTooLargeError(e)) throw folderTooLarge();
+    if (isFolderTooLargeError(e)) throw folderTooLarge(MERGE_BOUNDS);
     if (isPreviewStaleError(e)) throw previewStale();
     if (isUnique(e)) throw nameTaken();
     throw e;

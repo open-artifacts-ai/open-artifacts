@@ -27,6 +27,12 @@ import { ApiError } from "../http/errors.js";
 import { decodeBase64 } from "../util/base64.js";
 import { isWellFormed, utf8Encoder, utf8Length } from "../util/text.js";
 import {
+  badFile as bad,
+  digestOf,
+  type InlineSource,
+  fileTooLarge as tooLarge,
+} from "./publish-file.js";
+import {
   checkSlidesManifestSize,
   consumeSlidesManifest,
   parseSlidesManifest,
@@ -46,23 +52,8 @@ export type ManifestEntry = {
   digest?: string;
 };
 
-/** SHA-256 hex of an inline file's bytes. */
-async function digestOf(s: InlineSource): Promise<string> {
-  const bytes = "text" in s ? utf8Encoder.encode(s.text) : s.bytes;
-  const h = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", bytes as BufferSource),
-  );
-  return Array.from(h, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-/**
- * Inline files are sized once, here, so their size is exact before any write.
- * Well-formed text stays a string (R2 encodes it natively; `size` is its UTF-8
- * length): no 2× copy of the content in an encoded buffer per publish.
- */
-type InlineSource = { bytes: Uint8Array } | { text: string; size: number };
 export type PlannedSource =
-  | { bytes: Uint8Array }
-  | { text: string; size: number }
+  | InlineSource
   | { uploadId: string }
   /** A file of the current version, reused as is (edits, #1540): same R2 object, nothing written. */
   | { keep: ManifestEntry };
@@ -79,43 +70,6 @@ export type Plan = {
   byBytes?: true;
 };
 
-/** What each bad_request reason says to do next (#1540); others fall back to a generic fix. */
-const REASON_TEXT: Record<string, string> = {
-  invalid_upload:
-    "This upload was already used or has expired. Create a new one with create_upload.",
-  upload_incomplete:
-    "The bytes for this upload have not arrived. PUT the file to the upload url, then publish again.",
-  reserved_name:
-    "That file name is reserved. Rename the file and publish again.",
-  duplicate: "Two files have the same path. Give each file its own path.",
-  case_collision:
-    "Two paths differ only by letter case. Rename one so they differ by more than case.",
-  empty: "No files were given. Pass at least one file in files.",
-  invalid_base64:
-    "The base64 is not valid. Re-encode the file as standard base64 and publish again.",
-  not_reserved:
-    "No artifact you can publish to has this id, and it was not reserved for you. Leave id out to create a new artifact, or call create_upload without artifactId to reserve one.",
-};
-const bad = (path: string, reason: string, message?: string) =>
-  new ApiError(
-    "bad_request",
-    message ??
-      REASON_TEXT[reason] ??
-      `Invalid file "${path}" (${reason}). Fix that file and publish again.`,
-    {
-      path,
-      reason,
-    },
-  );
-const tooLarge = (path: string, limit: number) =>
-  new ApiError(
-    "too_large",
-    `"${path}" exceeds the ${limit}-byte limit. Split it, or publish a smaller file.`,
-    {
-      path,
-      reason: "too_large",
-    },
-  );
 /** Inline bytes over LIMITS.inlineBytes: 413 with the create_upload hint (C3). */
 const inlineTooLarge = (path: string) =>
   new ApiError("too_large", INLINE_TOO_LARGE_MESSAGE, {
@@ -558,9 +512,7 @@ export async function planEdits(
   };
 }
 
-const inlineSize = (
-  s: { bytes: Uint8Array } | { text: string; size: number },
-) => ("text" in s ? s.size : s.bytes.length);
+const inlineSize = (s: InlineSource) => ("text" in s ? s.size : s.bytes.length);
 
 type UploadRow = {
   id: string;

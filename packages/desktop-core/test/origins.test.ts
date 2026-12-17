@@ -539,18 +539,9 @@ describe("origins & partition security policy", () => {
   });
 });
 
-it("only accepts the dedicated sandboxed workspace bundle in the server zone", () => {
+it("rejects workspace preloads even in the server zone", () => {
   const workspacePreloadPath = "/app/preload/workspace.cjs";
-  expect(
-    webPreferencesForZone("server", { workspacePreloadPath }),
-  ).toMatchObject({
-    sandbox: true,
-    contextIsolation: true,
-    nodeIntegration: false,
-    nodeIntegrationInSubFrames: false,
-    preload: workspacePreloadPath,
-  });
-  for (const zone of ["local-page", "chrome"] as const)
+  for (const zone of ["server", "local-page", "chrome"] as const)
     expect(() =>
       webPreferencesForZone(zone, { workspacePreloadPath }),
     ).toThrow();

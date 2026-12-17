@@ -1,4 +1,4 @@
-import { planOf } from "@oa/shared";
+import { type WorkerPlanEnv, workerPlanOf } from "@oa/shared";
 import { logAuth } from "../auth/audit.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
@@ -174,8 +174,8 @@ export const REVOKE_PAGE = 50;
  */
 export const REVOKE_FANOUT_CAP = { free: 20, paid: 450 } as const;
 
-export const revokeFanoutCap = (env: Pick<Env, "PLAN">): number =>
-  REVOKE_FANOUT_CAP[planOf(env.PLAN)];
+export const revokeFanoutCap = (env: WorkerPlanEnv): number =>
+  REVOKE_FANOUT_CAP[workerPlanOf(env)];
 
 /**
  * revokeUserLive for many users after a space-wide narrowing (a mapping
@@ -191,7 +191,7 @@ export const revokeFanoutCap = (env: Pick<Env, "PLAN">): number =>
  * the response never waits on it. Never throws.
  */
 export async function revokeUsersLive(
-  env: Pick<Env, "USER_PRESENCE" | "PLAN">,
+  env: Pick<Env, "USER_PRESENCE"> & WorkerPlanEnv,
   userIds: readonly string[],
   reason: string,
   ctx?: Ctx,

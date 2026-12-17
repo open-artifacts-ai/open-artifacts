@@ -323,7 +323,11 @@ export function DocEditor(props: DocEditorProps) {
   useEffect(() => () => onStatus?.(null), [onStatus]);
   // Design: while this tab holds edits the room does not have, leaving or
   // closing it asks first. Off again once they are delivered.
-  const holding = holdsUnsaved(snap);
+  // Desktop can close the native view without a browser prompt. Cover
+  // in-flight and offline edits there, including the outgoing batch.
+  const holding =
+    holdsUnsaved(snap) ||
+    Boolean(window.oaDesktop && !snap.ended && snap.pendingWrites);
   useEffect(() => {
     if (!holding) return;
     const warn = (e: BeforeUnloadEvent) => {
@@ -332,7 +336,12 @@ export function DocEditor(props: DocEditorProps) {
       e.returnValue = "";
     };
     window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      // A pending desktop close can recheck the document once the room
+      // drains its outgoing writes. The event itself never authorizes a close.
+      if (window.oaDesktop) window.dispatchEvent(new Event("oa-doc-unblocked"));
+    };
   }, [holding]);
   // Logged out: Log in opens another tab. Ask again whenever this tab comes
   // back (focus, visible) and slowly meanwhile; signed in, the room resumes

@@ -21,6 +21,33 @@ xcodegen generate
 open OpenArtifacts.xcodeproj
 ```
 
+## Workspace links
+
+The app accepts Universal Links and `open-artifacts://open?url=<percent-encoded-workspace-URL>`.
+The latter also works on custom domains without an Associated Domains entry.
+The workspace must already be saved with a valid interactive session. The app
+checks the HTTPS origin, including the port, and opens the Reader, Folder or
+Inbox. It resolves readable links through the workspace's authenticated slug
+API. Debug builds recognize HTTP only for `localhost` and `127.0.0.1`. Sign-in
+and interactive cookies still require HTTPS.
+
+Set the server's public `IOS_APP_ID` to the ten-character Apple team ID followed
+by `.app.openartifacts.ios`. Without a valid value the association endpoint
+returns 404. Verify it returns JSON directly over HTTPS without a session.
+
+```sh
+curl -i https://example.org/.well-known/apple-app-site-association
+```
+
+Unsigned builds leave Associated Domains off. Once the signing team and
+provisioning profile support it, add `applinks:*.open-artifacts.app` to
+`com.apple.developer.associated-domains` under the main app's
+`entitlements.properties` in `project.yml` and regenerate with XcodeGen.
+For wildcard delivery the association file must also be available on
+`https://open-artifacts.app/.well-known/apple-app-site-association`.
+An explicitly listed custom domain needs its own file. See
+[Apple’s Universal Links checks](https://developer.apple.com/documentation/technotes/tn3155-debugging-universal-links).
+
 ## Release bundle checks
 
 Generate the project before building. Pass the same `MARKETING_VERSION` and

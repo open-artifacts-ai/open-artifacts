@@ -11,9 +11,10 @@ import {
   type NoticeId,
   PersonHandleSchema,
   parseTier,
-  planOf,
   R,
+  SYSTEM_ASKS_FLAG,
   type Tier,
+  workerPlanOf,
 } from "@oa/shared";
 import type { Context } from "hono";
 import { canConnect } from "../auth/agents.js";
@@ -73,6 +74,8 @@ import { OUTSIDE_SHARING_KEY, outsideSharingOn } from "../services/outside.js";
 import { handleAvailability } from "../services/person-handles.js";
 import { instanceUpdate, RELEASE_KEY } from "../services/release.js";
 import { directoryMode, mySharedSpaces, spacesOn } from "../services/spaces.js";
+import { systemAsksOn } from "../services/system-ask-bindings.js";
+import { systemInboxAccess } from "../services/system-asks.js";
 import { listTeammates } from "../services/teammates.js";
 import { getProfile, type Profile, setDisplayName } from "../services/users.js";
 import { sharingHome } from "../services/xshare-in.js";
@@ -111,7 +114,7 @@ async function toMe(
       appUrl,
       mcpUrl: appUrl + MCP_PATH,
       emailEnabled: emailEnabled(c.env),
-      plan: planOf(c.env.PLAN),
+      plan: workerPlanOf(c.env),
       ...(docsState(c.env) ? { docs: docsState(c.env) } : {}),
       // Hosted tenants are upgraded by the platform: no self-host nudge
       // (review item 39).
@@ -132,7 +135,10 @@ async function toMe(
   if (notices) me.notices = notices;
   // #2512: the header badge, from one indexed query (no bus lookups). A
   // failure leaves it out: /me still answers.
-  const memoryOpts = { excludeMemory: !interactiveSession(c) };
+  const memoryOpts = {
+    excludeMemory: !interactiveSession(c),
+    systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
+  };
   const whoReq = requestCaller(c);
   if (whoReq.kind === "user") {
     try {
@@ -343,13 +349,16 @@ export function mountMe(app: AppType): void {
   // #2512: the "For you" inbox. Signed-in callers only, like /me; the list is
   // the caller's own, so no one reads another person's.
   app.get(R.meInbox, async (c) => {
-    requireUser(c);
+    const user = requireUser(c);
     const who = requestCaller(c);
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
+    const flags = await runtimeFlags(c.env, user, execCtx(c));
     return c.json(
       await inboxOf(c.env, who, c.req.query("cursor"), {
+        permalinks: flags["comments.permalinks"],
         excludeMemory: !interactiveSession(c),
+        systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
         unreadOnly: c.req.query("unread") === "1",
       }),
     );
@@ -489,8 +498,12 @@ export function mountMe(app: AppType): void {
         "rate_limited",
         "Too many changes. Try again shortly.",
       );
+    const id = c.req.param("id");
+    const access = /^(request|role|system):/.test(id)
+      ? systemInboxAccess(c, await systemAsksOn(c.env, user))
+      : undefined;
     return c.json(
-      await deferItem(c.env, who, c.req.param("id"), until, timeZone),
+      await deferItem(c.env, who, id, until, timeZone, Date.now(), access),
     );
   });
   app.post(R.meInboxReadAll, async (c) => {

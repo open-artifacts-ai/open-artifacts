@@ -131,9 +131,11 @@ export type InboxSavedFilterPatchBody = z.infer<
 export const INBOX_BULK_ACTIONS = [
   "done",
   "read",
+  "unread",
   "snooze",
   "unsnooze",
   "mute_source",
+  "withdraw",
 ] as const;
 export const InboxBulkActionSchema = z.enum(INBOX_BULK_ACTIONS);
 export type InboxBulkAction = z.infer<typeof InboxBulkActionSchema>;
@@ -189,6 +191,10 @@ export const InboxBulkBodySchema = z
       ...BulkTargetFields,
     }),
     z.strictObject({
+      action: z.literal("unread"),
+      ...BulkTargetFields,
+    }),
+    z.strictObject({
       action: z.literal("snooze"),
       until: InboxSnoozeUntilSchema,
       timeZone: z
@@ -201,6 +207,10 @@ export const InboxBulkBodySchema = z
     }),
     z.strictObject({
       action: z.literal("unsnooze"),
+      ...BulkTargetFields,
+    }),
+    z.strictObject({
+      action: z.literal("withdraw"),
       ...BulkTargetFields,
     }),
     z.strictObject({
@@ -218,7 +228,9 @@ export const InboxBulkResponseSchema = z.object({
   action: InboxBulkActionSchema,
   updated: z.number().int().min(0),
   skipped: z.number().int().min(0),
-  /** Newly snoozed targets for a partial batch, so Undo leaves skipped rows alone. */
+  /** Changed targets for partial batches, for precise Undo or rollback. */
   updatedIds: z.array(z.string()).max(INBOX_BULK_MAX_ITEMS).optional(),
+  /** Server time applied by a successful Read or Done batch. */
+  updatedAt: Iso.optional(),
 });
 export type InboxBulkResponse = z.infer<typeof InboxBulkResponseSchema>;

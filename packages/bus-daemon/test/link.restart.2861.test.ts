@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { daemonLinkProof } from "@oa/bus-ipc";
 import { BUS_CAPS } from "@oa/bus-protocol";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { daemonHarness, stopAll } from "./helpers.ts";
 
 afterEach(async () => {
@@ -64,21 +64,23 @@ describe("the proof in use survives (#2861)", () => {
       hello(h);
       await h.next("agent_up");
       ok(h, "s-4242");
+      await h.quiet(); // finish registration and any replay before new proofs
       return h;
     };
     const one = await boot();
     for (let i = 1; i <= 20; i++)
       await daemonLinkProof({ path: one.socketPath, pid: 4242, hash: hx(i) });
-    await vi.waitFor(() => expect(one.of("link_bind")).toHaveLength(20));
+    await one.quiet();
+    expect(one.of("link_bind")).toHaveLength(20);
     await one.daemon.stop();
     const two = await boot();
-    await vi.waitFor(() => expect(two.of("link_bind")).toHaveLength(16));
+    expect(two.of("link_bind")).toHaveLength(16);
     const got = two.of("link_bind").map((f) => f.hash);
     expect(got[0]).toBe(hx(1));
     expect(got).toContain(hx(20));
   });
 
-  it("T2: two proofs for a pid the scan hides both bind once the session is adopted", async () => {
+  it("T2: a hidden pid's proofs bind on adoption and replay on registration", async () => {
     const d = mkdtempSync(join(tmpdir(), "ob-l2861-"));
     session(d);
     const h = await daemonHarness({
@@ -92,16 +94,22 @@ describe("the proof in use survives (#2861)", () => {
       },
     });
     hello(h);
+    await h.quiet(); // negotiate link_bind before the helper uses the IPC socket
     expect(
       await daemonLinkProof({ path: h.socketPath, pid: 4242, hash: hx(1) }),
     ).toBe(true);
     expect(
       await daemonLinkProof({ path: h.socketPath, pid: 4242, hash: hx(2) }),
     ).toBe(true);
-    await h.next("agent_up");
+    // The helper sends each hash immediately. The hub's agent_ok then
+    // requests a replay of both. Check each phase at a WebSocket barrier.
+    await h.quiet();
+    expect(h.of("agent_up").map((f) => f.agent_ref)).toEqual(["s-4242"]);
+    const hashes = () => h.of("link_bind").map((f) => f.hash);
+    expect(hashes()).toEqual([hx(1), hx(2)]);
     ok(h, "s-4242");
-    await vi.waitFor(() => expect(h.of("link_bind")).toHaveLength(2));
-    expect(h.of("link_bind").map((f) => f.hash)).toEqual([hx(1), hx(2)]);
+    await h.quiet();
+    expect(hashes()).toEqual([hx(1), hx(2), hx(1), hx(2)]);
   });
 
   it("T3: a scanned session that never called this home's helper is not adopted (#2806)", async () => {

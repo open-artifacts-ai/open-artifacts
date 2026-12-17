@@ -9,7 +9,7 @@ const PLACEHOLDERS = await docsPlaceholders();
 const fill = (body: string) => fillPlaceholders(body, PLACEHOLDERS);
 // This wraps the glob loader to fill it in before rendering.
 function docsLoader(): Loader {
-  const base = glob({ pattern: "*.md", base: "./src/content/docs" });
+  const base = glob({ pattern: "**/*.md", base: "./src/content/docs" });
   return {
     name: "docs",
     async load(ctx) {

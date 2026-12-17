@@ -78,9 +78,13 @@ const RETRY_FLAGS = /--retry \d+ --retry-delay \d+ --retry-max-time \d+/;
 
 describe("ci.yml", () => {
   const w = wf("ci.yml");
-  it("triggers on pull_request and dispatch, never on push (#965)", () => {
+  it("triggers on pull_request, merge_group and dispatch, never on push (#965)", () => {
     expect(triggers(w)).toEqual(
-      expect.arrayContaining(["pull_request", "workflow_dispatch"]),
+      expect.arrayContaining([
+        "pull_request",
+        "merge_group",
+        "workflow_dispatch",
+      ]),
     );
     // Main moves only through the merge queue, which already ran CI on the
     // same commit; a push run would only retest it and take runners.
@@ -109,8 +113,10 @@ describe("ci.yml", () => {
     expect(cadence).toContain("statusCheckRollup");
     expect(cadence).toContain("mergeQueue(branch: $branch)");
   });
-  it("test: nine shards (server-1..6, rest-1, rest-2, cpu); pull requests run the affected packages, everything else the whole shard (#965)", () => {
+  it("test: six server shards, both dashboard shards, the remaining packages and isolated CPU budgets", () => {
     const job = w.jobs["test-shard"];
+    expect(Object.keys(job.strategy.matrix)).toEqual(["shard"]);
+    expect(JSON.stringify(job)).not.toContain("continue-on-error");
     expect(job.strategy.matrix.shard).toEqual([
       "server-1",
       "server-2",
@@ -118,8 +124,9 @@ describe("ci.yml", () => {
       "server-4",
       "server-5",
       "server-6",
-      "rest-1",
-      "rest-2",
+      "dashboard-1",
+      "dashboard-2",
+      "rest",
       "cpu",
     ]);
     expect(job.strategy["fail-fast"]).toBe(false);
@@ -135,7 +142,7 @@ describe("ci.yml", () => {
     expect(suite.env.TEST_SHARD).toBe("${{ matrix.shard }}");
     expect(suite.if).toContain("steps.ro.outputs.release_only != 'true'");
     const hermes = steps.find((s) => s.id === "hermes");
-    expect(hermes.if).toContain("matrix.shard == 'rest-2'");
+    expect(hermes.if).toContain("matrix.shard == 'rest'");
     expect(hermes.if).toContain("steps.ro.outputs.release_only != 'true'");
     expect(steps.some((s) => s.run === "pnpm test")).toBe(false);
     // test:cpu runs only in its own shard, never after another suite.
@@ -154,7 +161,7 @@ describe("ci.yml", () => {
     const steps = w.jobs.e2e.steps as { name?: string }[];
     expect(steps.map((s) => s.name)).toEqual(["Every shard passed"]);
     const report = w.jobs["e2e-report"];
-    expect(report.needs).toEqual(["e2e-shard"]);
+    expect(report.needs).toEqual(["e2e-shard", "e2e-hosted"]);
     expect(report.if).toBe("${{ !cancelled() }}");
     const reportSteps = report.steps as {
       id?: string;
@@ -431,6 +438,8 @@ describe("ci.yml", () => {
   });
   it("e2e shards run both Playwright suites locally, in the pinned Playwright image", () => {
     const job = w.jobs["e2e-shard"];
+    expect(Object.keys(job.strategy.matrix).sort()).toEqual(["shard", "suite"]);
+    expect(JSON.stringify(job)).not.toContain("continue-on-error");
     // Eight shards on every event but a pull request, which runs the one-shard
     // smoke (see "pull request smoke" below for the exact expressions).
     const SHARDS = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -456,10 +465,14 @@ describe("ci.yml", () => {
     ].map(at);
     expect(order.every((i) => i > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+    // Both run on a PR. On separate runners, each partition runs exactly once.
     // A mock failure must not skip the real suite; a failed browser install must.
     expect(steps[order[2] as number].id).toBe("install");
+    expect(steps[order[4] as number].if).toMatch(
+      /^\$\{\{ matrix\.suite != 'real' && steps\.ro\.outputs\.release_only != 'true' && steps\.docs\.outputs\.docs_only != 'true' && steps\.e2e\.outputs\.run != 'false' \}\}$/,
+    );
     expect(steps[order[5] as number].if).toMatch(
-      /^\$\{\{ !cancelled\(\) && steps\.ro\.outputs\.release_only != 'true' && steps\.docs\.outputs\.docs_only != 'true' && steps\.e2e\.outputs\.run != 'false' && steps\.install\.outcome == 'success' \}\}$/,
+      /^\$\{\{ !cancelled\(\) && matrix\.suite != 'mock' && steps\.ro\.outputs\.release_only != 'true' && steps\.docs\.outputs\.docs_only != 'true' && steps\.e2e\.outputs\.run != 'false' && steps\.install\.outcome == 'success' \}\}$/,
     );
     // Pull requests may skip the browser suites, decided inside the job by
     // e2e-affected.sh: every step after it runs unless it said exactly
@@ -498,6 +511,13 @@ describe("ci.yml", () => {
       "apps/dashboard/blob-report",
       "apps/dashboard/test-results",
     ]);
+    // The two suites now upload from different runners with the same index.
+    expect(uploads.map((u) => u.with.name)).toEqual([
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      "blob-report-${{ matrix.suite }}-${{ matrix.shard }}",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      "test-results-${{ matrix.suite }}-${{ matrix.shard }}",
+    ]);
     expect(uploads[1].if).toBe("failure()");
     // Unsharded browser suites spread across shards 1-3 (#3706): ui on 1,
     // landing on 2, spaces on 3.
@@ -506,6 +526,7 @@ describe("ci.yml", () => {
         (s) => s.run === `bash scripts/ci/e2e.sh ${name}`,
       );
       const cond = step.if as string;
+      expect(cond).toContain("matrix.suite == 'real' && matrix.shard == ");
       const picks = [...cond.matchAll(/matrix\.shard == (\S+)/g)].map((m) =>
         Number(m[1]),
       );
@@ -528,7 +549,11 @@ describe("ci.yml", () => {
   // shard; the merge queue and every other event run the whole suite on eight.
   describe("pull request smoke", () => {
     const job = () => w.jobs["e2e-shard"];
-    it("only the pull_request event gets one shard; anything else gets eight", () => {
+    it("only a pull request combines both suites on one runner, otherwise each gets eight shards", () => {
+      expect(job().strategy.matrix.suite).toBe(
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+        "${{ fromJSON(github.event_name == 'pull_request' && '[\"both\"]' || '[\"mock\", \"real\"]') }}",
+      );
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(job().strategy.matrix.shard).toBe(
         "${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8]') }}",
@@ -540,10 +565,34 @@ describe("ci.yml", () => {
       // Decided inside the job: no job-level if (a skipped job passes a
       // required check), and the aggregate and its name are unchanged.
       expect(job().if).toBeUndefined();
-      expect(w.jobs.e2e.needs).toEqual(["e2e-shard"]);
+      expect(w.jobs.e2e.needs).toEqual(["e2e-shard", "e2e-hosted"]);
       // The workflow never names the filter: only e2e.sh applies it.
       expect(JSON.stringify(job())).not.toContain("@smoke");
       expect(JSON.stringify(job())).not.toContain("--grep");
+    });
+    it("runs one independent hosted shard on every PR, even when the main browser suites skip", () => {
+      const hosted = w.jobs["e2e-hosted"];
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      expect(hosted.if).toBe("${{ github.event_name == 'pull_request' }}");
+      expect(hosted.needs).toBeUndefined();
+      expect(hosted.strategy).toBeUndefined();
+      expect(hosted.container).toEqual(job().container);
+      expect(hosted.env).toMatchObject({
+        E2E_SHARD: "1/1",
+        PLAYWRIGHT_IMAGE_VERSION: job().env.PLAYWRIGHT_IMAGE_VERSION,
+      });
+      const steps: { run?: string; if?: string; with?: { name?: string } }[] =
+        hosted.steps;
+      expect(steps.filter((s) => s.run && !s.if).map((s) => s.run)).toEqual([
+        "pnpm install --frozen-lockfile",
+        "bash scripts/ci/e2e.sh install",
+        "bash scripts/ci/e2e.sh hosts",
+        "bash scripts/ci/e2e.sh hosted",
+      ]);
+      expect(steps.some((s) => s.with?.name === "blob-report-hosted")).toBe(
+        true,
+      );
+      expect(JSON.stringify(hosted)).not.toContain("secrets.");
     });
     // Runs e2e.sh with a stand-in pnpm that records its arguments. For
     // `--list` it prints `list` (default: two tests) and exits `listExit`.
@@ -598,8 +647,21 @@ describe("ci.yml", () => {
       );
       expect(ran(real)).toContain("--grep @smoke --project chromium");
     });
+    it("builds shared before listing and running only hosted Chromium smoke, including locally", () => {
+      for (const event of ["pull_request", undefined]) {
+        const hosted = run("hosted", event);
+        const cmd =
+          "--filter @oa/dashboard exec playwright test -c playwright.hosted.config.ts --grep @smoke --project chromium";
+        expect(hosted.status).toBe(0);
+        expect(hosted.calls).toEqual([
+          "--filter @oa/shared build",
+          `${cmd} --list --reporter=json`,
+          cmd,
+        ]);
+      }
+    });
     it("a smoke selection of 0 tests, an unreadable list, or a failed list fails before the run", () => {
-      for (const suite of ["mock", "real"]) {
+      for (const suite of ["mock", "real", "hosted"]) {
         for (const o of [
           { list: JSON.stringify({ suites: [] }) },
           { list: JSON.stringify({ suites: [{ specs: [] }] }) },
@@ -656,11 +718,15 @@ describe("ci.yml", () => {
     it("the workflow and the script never rely on Playwright's empty-selection exit", () => {
       expect(ci("e2e.sh")).not.toContain("--pass-with-no-tests");
       expect(ci("e2e.sh")).not.toContain("passWithNoTests");
-      const cfgs = readdirSync(join(root, "apps/dashboard")).filter((f) =>
-        f.startsWith("playwright"),
-      );
+      // A local smoke run also leaves a playwright-report directory here.
+      const cfgs = readdirSync(join(root, "apps/dashboard"), {
+        withFileTypes: true,
+      });
       for (const c of cfgs)
-        expect(read(`apps/dashboard/${c}`)).not.toContain("passWithNoTests");
+        if (c.isFile() && c.name.startsWith("playwright"))
+          expect(read(`apps/dashboard/${c.name}`)).not.toContain(
+            "passWithNoTests",
+          );
     });
     it("the smoke set is not empty and not large", () => {
       const dir = join(root, "apps/dashboard/e2e");
@@ -681,7 +747,7 @@ describe("ci.yml", () => {
       // Source count: a few looped tests carry a tag on one iteration only.
       expect(tagged).toBeGreaterThan(0);
       expect(tagged).toBeLessThanOrEqual(60);
-      // Nothing in the browser suites outside mock and real carries the tag.
+      // The separate spaces suite still runs whole in the merge queue.
       expect(
         files.filter(
           (f) =>
@@ -737,7 +803,7 @@ describe("ci.yml", () => {
     // shard succeeded, so a skipped, cancelled or failed shard fails it.
     it("e2e is the aggregate of the shards: always runs, passes only when all passed", () => {
       const job = w.jobs.e2e;
-      expect(job.needs).toEqual(["e2e-shard"]);
+      expect(job.needs).toEqual(["e2e-shard", "e2e-hosted"]);
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(job.if).toBe("${{ always() }}");
       const [gate] = steps("e2e");
@@ -745,7 +811,20 @@ describe("ci.yml", () => {
       expect(gate["continue-on-error"]).toBeUndefined();
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(gate.env.SHARDS).toBe("${{ needs.e2e-shard.result }}");
-      expect(gate.run).toMatch(/^\[ "\$SHARDS" = success \]$/m);
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      expect(gate.env.HOSTED).toBe("${{ needs.e2e-hosted.result }}");
+      const passes = (event: string, shards: string, hosted: string) =>
+        spawnSync("bash", ["-e", "-c", gate.run], {
+          env: { GITHUB_EVENT_NAME: event, SHARDS: shards, HOSTED: hosted },
+        }).status === 0;
+      expect(passes("pull_request", "success", "success")).toBe(true);
+      for (const result of ["failure", "cancelled", "skipped"]) {
+        expect(passes("pull_request", "success", result)).toBe(false);
+        expect(passes("pull_request", result, "success")).toBe(false);
+        expect(passes("merge_group", result, "skipped")).toBe(false);
+      }
+      expect(passes("merge_group", "success", "skipped")).toBe(true);
+      expect(passes("workflow_dispatch", "success", "skipped")).toBe(true);
       expect(JSON.stringify(job)).not.toContain("secrets.");
     });
     // Same for `test` (#965): it always runs, and its first, ungated step
@@ -2147,6 +2226,7 @@ describe("release cadence", () => {
       "release-please",
       "CI",
       "pr-title",
+      "Desktop Build, E2E & Packaging",
     ]);
     expect(w.on.workflow_run.types).toEqual(["completed"]);
     expect(w.concurrency.group).toBe("release-cadence");
@@ -2181,14 +2261,6 @@ describe("release cadence", () => {
         "apps/dashboard/e2e/real/pdf.ts",
         "apps/dashboard/e2e/real/fixtures/slides-demo/**",
         ".github/workflows/desktop-real.yml",
-      ],
-      "desktop.yml": [
-        "apps/desktop/**",
-        "tests/desktop-real/**",
-        "packages/desktop-core/**",
-        "packages/local-sync/**",
-        "packages/bus-cli/**",
-        ".github/workflows/desktop.yml",
       ],
       "ios.yml": ["apps/ios/**", ".github/workflows/ios.yml"],
       "landing-preview.yml": ["apps/landing/**"],
@@ -3001,6 +3073,59 @@ describe("workflow supply chain (#472)", () => {
       .map((s) => s.where)
       .filter((w) => !(w in mayPersist));
     expect(bad).toEqual([]);
+  });
+});
+
+describe("Windows per-user installer (#4655)", () => {
+  type Step = {
+    if?: string;
+    run?: string;
+    uses?: string;
+    with?: { name?: string; path?: string; "if-no-files-found"?: string };
+  };
+  const desktop = wf("desktop.yml");
+  const windows = desktop.jobs["desktop-windows"];
+  const release = wf("desktop-release.yml").jobs.windows;
+  const pack = "pnpm --filter @oa/desktop run package:win --installer";
+  const smoke = "./apps/desktop/scripts/verify-packaged-win.ps1";
+
+  it("runs the installer even on PRs outside the full desktop suite", () => {
+    expect(desktop.on.pull_request).toBeNull();
+    expect(windows.if).toBeUndefined();
+    expect(windows["runs-on"]).toBe("windows-latest");
+    const steps: Step[] = windows.steps;
+    expect(steps.findIndex((s) => s.run === smoke)).toBeLessThan(
+      steps.findIndex((s) => s.run?.endsWith("run test:e2e")),
+    );
+    const scope = desktop.jobs.scope.steps.find(
+      (s: { id?: string }) => s.id === "paths",
+    );
+    for (const path of desktop.on.push.paths) {
+      expect(scope.run).toContain(path.replace(/\/\*\*$/, ""));
+    }
+  });
+
+  it.each([
+    ["PR", windows],
+    ["release", release],
+  ] as const)("checks the same setup before %s uploads", (_, job) => {
+    const steps: Step[] = job.steps;
+    const build = steps.findIndex((s) => s.run === pack && !s.if);
+    const check = steps.findIndex((s) => s.run === smoke && !s.if);
+    const upload = steps.findIndex(
+      (s) => s.uses?.startsWith("actions/upload-artifact@") && !s.if,
+    );
+    expect(build).toBeGreaterThan(-1);
+    expect(check).toBeGreaterThan(build);
+    expect(upload).toBeGreaterThan(check);
+    const options = steps[upload].with;
+    expect(options?.["if-no-files-found"]).toBe("error");
+    const paths = options?.path?.trim().split(/\s+/);
+    const suffixes = ["*-setup.exe", "*-setup.exe.sha256"];
+    if (job === windows) suffixes.push("*.zip", "*.zip.sha256");
+    for (const suffix of suffixes) {
+      expect(paths).toContain(`apps/desktop/release/win-x64/${suffix}`);
+    }
   });
 });
 

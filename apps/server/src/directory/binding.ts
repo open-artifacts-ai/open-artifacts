@@ -49,13 +49,13 @@ const MARK_BOUND = `update identities
 /**
  * Email match (initial pass only): in-domain addresses only (?4 is
  * AUTH_DOMAINS, belt and braces over the plan's filter), never onto a user
- * with a Google identity.
+ * with a Google identity or a confirmed recycled address.
  */
 const LINK_BY_EMAIL = `insert or ignore into identities
   (provider, subject, tenant, user_id, created_at, directory_bound)
   select 'google', ${ID}, ?2, u.id, ?3, 1
   from json_each(?1) j join users u on u.email = ${EMAIL}
-  where substr(u.email, instr(u.email, '@') + 1)
+  where u.email_recycled = 0 and substr(u.email, instr(u.email, '@') + 1)
           in (select value from json_each(?4))
     and not exists (select 1 from identities i
                     where i.provider = 'google' and i.subject = ${ID})

@@ -4,6 +4,7 @@
 !package.json
 !pnpm-lock.yaml
 !pnpm-workspace.yaml
+!patches/*.patch
 !tsconfig*.json
 !vitest.config.ts
 !scripts/test
