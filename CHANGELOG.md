@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.522.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.521.3...v0.522.0) (2026-12-17)
+
+
+### Features
+
+* **ios:** add Reader actions, in-app capture and offline reading ([#4978](https://github.com/open-artifacts-ai/open-artifacts/issues/4978)) ([696d313](https://github.com/open-artifacts-ai/open-artifacts/commit/696d3138afc8645e8c542758e8935a5a1b61876a))
+
+
+### Bug Fixes
+
+* **desktop,dashboard:** share window controls and remove unused CSS ([#4976](https://github.com/open-artifacts-ai/open-artifacts/issues/4976)) ([74f80e7](https://github.com/open-artifacts-ai/open-artifacts/commit/74f80e746bb560b11bfb825dfb0898e361d8ff51))
+
 ## [0.521.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.521.2...v0.521.3) (2026-12-17)
 
 
