@@ -33,7 +33,7 @@ struct LibraryBrowser: View {
     actions && !selection.offline && (model.state == .idle || model.state == .loading)
   }
   private var addAvailable: Bool {
-    guard let capture, actions, env.workspace?.offline != true else { return false }
+    guard let capture, actions, env.workspace?.offline != true, !model.disconnected else { return false }
     return capture.canCreate || (!capture.ready && capture.error != nil)
   }
 
@@ -66,7 +66,14 @@ struct LibraryBrowser: View {
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 11) {
-          if model.offline, let latest = env.workspace?.saved.first {
+          if actions && model.folder != nil && (model.disconnected || env.workspace?.offline == true) {
+            HStack(spacing: 8) {
+              ActionNotice(text: "Offline · Read only")
+              if model.disconnected && model.state == .loaded {
+                Button("Retry") { Task { await retry() } }.buttonStyle(OAButtonStyle(minimumHitSize: 44))
+              }
+            }
+          } else if model.offline, let latest = env.workspace?.saved.first {
             ActionNotice(text: "Offline · Saved at \(latest.savedAt.formatted(date: .omitted, time: .shortened)) · Read only")
             TriageCaption(text: "Saved on this device")
           }
@@ -132,9 +139,13 @@ struct LibraryBrowser: View {
       if model.folder != nil { await destination?.prepare() }
     }
     .onChange(of: model.disconnected) { _, disconnected in
-      if actions, disconnected, model.folder == nil, env.workspace?.saved.isEmpty == false {
-        env.workspace?.disconnected()
-      }
+      if actions, disconnected, env.workspace?.features.readerActions == true { env.workspace?.disconnected() }
+    }
+    .onChange(of: env.workspace?.offline) { _, offline in
+      if actions, offline == false, model.folder != nil, model.disconnected { Task { await model.load() } }
+    }
+    .onChange(of: env.workspace?.saved.map(\.id)) { _, _ in
+      if model.offline { model.useSavedPages(env.workspace?.recent ?? []) }
     }
     .onDisappear {
       if let folder = model.folder { env.triage?.folderLocations[folder.id] = model.location }
@@ -161,6 +172,7 @@ struct LibraryBrowser: View {
   private func update(_ next: Selection) async {
     guard displayed != next || requested != next else { return }
     requested = next
+    model.retainFolderOnDisconnect = actions
     if next.offline {
       model.useSavedPages(env.workspace?.recent ?? [])
       displayed = next
@@ -185,7 +197,10 @@ struct LibraryBrowser: View {
   }
 
   private func retry() async {
-    if model.offline { await env.workspace?.reconnect(); return }
+    if model.offline || (actions && model.folder != nil && env.workspace?.offline == true) {
+      await env.workspace?.reconnect()
+      return
+    }
     if model.nextCursor != nil { await model.loadMore() } else { await model.load() }
   }
 
@@ -203,8 +218,9 @@ struct LibraryBrowser: View {
                     message: "Your search and folder are still here.", button: "Try again") { Task { await model.load() } }
       }
     case .loaded:
-      if !model.recent.isEmpty {
-        ArtifactGrid(items: model.recent, backTitle: title, cursor: model.nextCursor, more: model.loadMore,
+      let visible = model.recent.filter { env.workspace?.blocks($0.id) != true }
+      if !visible.isEmpty {
+        ArtifactGrid(items: visible, backTitle: title, cursor: model.nextCursor, more: model.loadMore,
                      inFolder: model.folder != nil, trackPosition: true)
       } else if model.offline && env.workspace?.saved.isEmpty == true {
         ActionEmpty(icon: "CircleAlert", title: "No pages saved offline",

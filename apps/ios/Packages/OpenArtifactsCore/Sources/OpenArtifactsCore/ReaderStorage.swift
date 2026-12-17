@@ -61,6 +61,14 @@ actor ReaderStorage {
     try? FileManager.default.removeItem(at: location(origin))
   }
 
+  // A delayed refusal for a former login must never erase the replacement
+  // account's outbox. Sign-in and sign-out advance the origin generation.
+  func revoke(_ key: Key, user: String?) {
+    guard generations[key.origin, default: 0] == key.generation else { return }
+    if let user, let live = profile(key), live.user.id != user { return }
+    revoke(key.origin)
+  }
+
   private func valid(_ key: Key) -> Bool {
     key.expiresAt > Date() && generations[key.origin, default: 0] == key.generation
   }

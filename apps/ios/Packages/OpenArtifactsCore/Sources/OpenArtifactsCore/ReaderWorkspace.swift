@@ -68,7 +68,13 @@ extension APIClient {
 public final class ReaderWorkspace {
   public let client: APIClient
   public private(set) var me: MeResponse
-  public var features: StudioFeatures { StudioFeatures(flags: me.flags) }
+  public var features: StudioFeatures { revoked ? StudioFeatures() : StudioFeatures(flags: me.flags) }
+  public private(set) var revoked = false
+  public private(set) var unavailable = Set<String>()
+
+  public func blocks(_ page: String) -> Bool {
+    revoked || unavailable.contains(page) || !session.isValid(for: client.workspace)
+  }
   public private(set) var offline: Bool
   public private(set) var saved: [SavedReading]
   public private(set) var queue: [PendingAction]
@@ -96,7 +102,7 @@ public final class ReaderWorkspace {
       guard isDisconnected(error), let cached = await storage.profile(key),
             StudioFeatures(flags: cached.flags).readerActions else {
         if (error as? APIError) == .unauthorized || (error as? APIError) == .forbidden {
-          await storage.revoke(client.workspace.origin)
+          await storage.revoke(key, user: nil)
         }
         throw error
       }
@@ -131,20 +137,27 @@ public final class ReaderWorkspace {
   }
 
   public func copy(of id: String, version: Int?) -> SavedReading? {
-    guard features.readerActions, session.isValid(for: client.workspace) else { return nil }
+    guard features.readerActions, !blocks(id) else { return nil }
     return saved.first { $0.page.id == id && (version == nil || $0.page.currentVersion == version) }
   }
 
   func save(page: ArtifactSummary, version: Int, document: String) async {
-    guard features.readerActions, version > 0, version <= page.currentVersion, page.deletedAt == nil,
+    guard features.readerActions, !blocks(page.id), version > 0, version <= page.currentVersion, page.deletedAt == nil,
           (try? await client.interactiveSession()) == session else { return }
     let snapshot = SavedReading(page: page, version: version, document: document, now: Date())
-    if let pages = try? await storage.save(snapshot, key: key, user: me.user.id) {
-      saved = pages
+    if let pages = try? await storage.save(snapshot, key: key, user: me.user.id), features.readerActions {
+      saved = pages.filter { !blocks($0.page.id) }
     }
   }
 
   public func disconnected() { offline = true }
+
+  func permitted(_ id: String) { unavailable.remove(id) }
+
+  func accessLost(_ id: String) async {
+    unavailable.insert(id)
+    await forget(id)
+  }
 
   public func forget(_ id: String) async {
     saved.removeAll { $0.page.id == id }
@@ -152,7 +165,7 @@ public final class ReaderWorkspace {
   }
 
   public func pending(_ page: String) -> [PendingAction] {
-    guard features.readerActions else { return [] }
+    guard features.readerActions, !blocks(page) else { return [] }
     return queue.reversed().filter { $0.pageID == page }
   }
 
@@ -172,7 +185,7 @@ public final class ReaderWorkspace {
   /// lost response must never produce a second request ID for this action.
   func submit(page: String, version: Int, current: Int, thread: String?,
               payload: PendingAction.Payload) async throws -> PostedComment? {
-    guard features.readerActions, version > 0, current >= version,
+    guard features.readerActions, !blocks(page), version > 0, current >= version,
           try await client.interactiveSession() == session else { throw APIError.unauthorized }
     let item = PendingAction(id: UUID(), pageID: page, version: version,
                              currentAtCreation: current, threadID: thread, payload: payload)
@@ -202,9 +215,10 @@ public final class ReaderWorkspace {
     let page: ArtifactSummary
     do { page = try await client.readerDetails(item.pageID).page }
     catch {
-      if Self.denied(error) { await forget(item.pageID) }
+      if Self.denied(error) { await accessLost(item.pageID) }
       throw error
     }
+    permitted(item.pageID)
     let check = try await client.checkReceipt(item)
     if check.received { return (true, nil) }
     let thread = check.list.threads.first { $0.id == item.threadID }
@@ -248,7 +262,9 @@ public final class ReaderWorkspace {
         }
       }
       try Task.checkCancellation()
-      guard features.readerActions, try await client.interactiveSession() == session else { throw APIError.unauthorized }
+      guard features.readerActions, !blocks(item.pageID), try await client.interactiveSession() == session else {
+        throw APIError.unauthorized
+      }
       let posted = try await client.deliver(item)
       await finish(item, state: nil)
       return posted
@@ -282,15 +298,19 @@ public final class ReaderWorkspace {
     do {
       guard try await client.interactiveSession() == session else { throw APIError.unauthorized }
       let live = try await client.me()
-      guard live.user.id == me.user.id else { throw APIError.unauthorized }
+      guard live.user.id == me.user.id, try await client.interactiveSession() == session else { throw APIError.unauthorized }
       me = live
-      await storage.saveProfile(me, key: key)
-      guard features.readerActions else { saved = []; return }
       offline = false
+      if !features.readerActions { saved = []; queue = [] }
+      await storage.saveProfile(me, key: key)
+      guard features.readerActions else { return }
     } catch {
       if Self.denied(error) {
+        revoked = true
         saved = []
-        await storage.revoke(client.workspace.origin)
+        queue = []
+        offline = false
+        await storage.revoke(key, user: me.user.id)
       }
       return
     }

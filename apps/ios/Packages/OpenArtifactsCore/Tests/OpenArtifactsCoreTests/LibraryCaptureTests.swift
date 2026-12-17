@@ -29,6 +29,66 @@ struct LibraryCaptureTests {
             "commentReadChanges": ["lost": ["people": 1, "pages": 1], "gained": ["people": 1, "pages": 3]]]
   }
 
+  @Test func localRecentAndUploadRestoreOnlinePosition() async throws {
+    let model = LibraryModel(source: try await fx.client())
+    let memo = try JSONDecoder().decode(ArtifactSummary.self, from: APIClient.json(fx.page))
+    var notes = fx.page
+    notes["id"] = "notes"
+    notes["title"] = "Board notes.pdf"
+    notes["format"] = "pdf"
+    let page = try JSONDecoder().decode(ArtifactSummary.self, from: APIClient.json(notes))
+    model.query = "Board"
+    model.row = 16
+    model.unfilteredRow = 28
+    model.filters.scope = .shared
+    model.filters.formats = [.html]
+    let online = model.location
+    model.useSavedPages([memo, page])
+    #expect(model.recent.map(\.id) == ["memo"])
+    #expect(model.filters.scope == .all && model.offline)
+    model.clearFilters()
+    await model.sort(by: .title)
+    #expect(model.recent.map(\.id) == ["notes", "memo"])
+    model.query = "absent"
+    await model.search()
+    #expect(model.state == .loaded && model.recent.isEmpty)
+    model.query = "NOTES"
+    await model.search()
+    #expect(model.recent.map(\.id) == ["notes"])
+    model.useSavedPages(nil)
+    #expect(!model.offline && model.query == online.query && model.filters == online.filters)
+    #expect(model.sort == online.sort && model.row == online.row && model.unfilteredRow == online.unfilteredRow)
+    #expect(!model.recordUpload(page))
+    #expect(model.row == 16 && model.filters.scope == .shared)
+    #expect(model.recordUpload(page, reveal: true))
+    #expect(model.row == 0 && !model.isFiltering && model.recent.map(\.id) == ["notes"])
+    #expect(model.recordUpload(page))
+    #expect(model.recent.count == 1 && fx.requests.isEmpty)
+  }
+
+  @Test func keepFolderGridOnDisconnectOnlyWhenEnabled() async throws {
+    let folder = try JSONDecoder().decode(Folder.self, from: APIClient.json(fx.folder("board")))
+    for enabled in [false, true] {
+      let model = LibraryModel(source: try await fx.client(), folder: folder)
+      model.retainFolderOnDisconnect = enabled
+      model.query = "Board"
+      model.filters.formats = [.html]
+      fx.response(["folders": [], "items": [fx.page]])
+      await model.load()
+      #expect(model.state == .loaded && model.recent.count == 1)
+      model.row = 0
+      fx.drop()
+      await model.load()
+      #expect(model.disconnected && (model.state == .loaded) == enabled)
+      #expect(model.recent.count == 1 && model.row == 0 && model.query == "Board")
+      model.useSavedPages([])
+      #expect(!model.offline && model.recent.count == 1)
+      fx.response(["folders": [], "items": [fx.page]])
+      await model.load()
+      #expect(!model.disconnected && model.state == .loaded && model.recent.count == 1)
+    }
+  }
+
   @Test func moveChecksNestedPathsPreviewAndStaleness() async throws {
     let actions = try await fx.actions()
     #expect(actions.canMove)

@@ -5628,6 +5628,9 @@ export async function addThread(
     args[4],
     opts,
   );
+  // A replay rebuilt the view without writing a row. Do not count it as
+  // fresh activity, including onboarding and mention notifications.
+  if (opts.mobile && !written) return t;
   // A thread on someone's seeded Welcome: it is no longer untouched (#2632).
   await markWelcomeTouched(args[0], args[1].id);
   // Only the person's own comment counts, never one an agent posted for them.
@@ -5669,6 +5672,8 @@ export async function addReply(
     args[6],
     opts,
   );
+  if (opts.mobile && !written) return c;
+  if (written) args[7]?.written?.(written);
   if (args[3].kind === "user" && !args[3].agent)
     await noteCommented(args[0], args[3].id, args[1]);
   await noteTypedComment(args[0], args[3], args[1], written, opts.after?.ctx);

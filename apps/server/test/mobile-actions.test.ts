@@ -5,6 +5,8 @@ import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import { publish } from "../src/services/artifacts.js";
 import { addThread } from "../src/services/comments.js";
+import { writeInboxItems } from "../src/services/inbox-items.js";
+import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 
@@ -168,6 +170,63 @@ describe("#4650 iPhone replay", () => {
       body: { status: "resolved" },
     });
     expect((await send(replies, body, crypto.randomUUID())).status).toBe(409);
+  });
+
+  it("isolates receipts by account and leaves later replies unread on replay", async () => {
+    const path = R.comments(page);
+    const id = crypto.randomUUID();
+    const thread = await (await send(path, note, id)).json<CommentThread>();
+    const email = `peer-${newId()}@example.com`;
+    const peer = await login(email);
+    const check = () =>
+      api(
+        app,
+        path,
+        peer.cookie,
+        {
+          headers: { "X-OA-Mobile-Request": id },
+        },
+        on,
+      );
+    const denied = await check();
+    expect(denied.status).toBe(404);
+    expect(denied.headers.get("X-OA-Mobile-Received")).toBeNull();
+    const member = await getUser(env, user.userId);
+    if (!member) throw new Error("Missing test user");
+    await putShare(env, member, page, { email, role: "editor" });
+    expect((await check()).headers.get("X-OA-Mobile-Received")).toBe("0");
+    const other = await (
+      await send(path, note, id, peer.cookie)
+    ).json<CommentThread>();
+    expect(other.id).toBeTruthy();
+    expect(other.id).not.toBe(thread.id);
+    expect((await check()).headers.get("X-OA-Mobile-Received")).toBe("1");
+
+    const url = R.commentReplies(page, thread.id);
+    const request = crypto.randomUUID();
+    const reply = () => send(url, { body: "Thanks!" }, request);
+    expect((await reply()).status).toBe(201);
+    const commentId = newId();
+    await writeInboxItems(env, [
+      {
+        userId: user.userId,
+        kind: "reply",
+        key: `reply:${commentId}`,
+        artifactId: page,
+        threadId: thread.id,
+        commentId,
+        at: Date.now(),
+        actor: { kind: "user", ref: peer.userId, name: "Peer" },
+        excerpt: "Another reply",
+      },
+    ]);
+    expect((await reply()).status).toBe(201);
+    const row = await env.DB.prepare(
+      "select read_at from inbox_items where user_id = ? and comment_id = ?",
+    )
+      .bind(user.userId, commentId)
+      .first<{ read_at: number | null }>();
+    expect(row?.read_at).toBeNull();
   });
 
   it("retries its own answer once but never overwrites an answer or replays an action", async () => {

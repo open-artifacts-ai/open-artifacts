@@ -118,6 +118,7 @@ public final class ReaderActions {
   public let client: APIClient
   public let features: StudioFeatures
   public let id: String
+  weak var workspace: ReaderWorkspace?
   public private(set) var details: ReaderDetails?
   public var page: ArtifactSummary? { details?.page }
   public private(set) var versions: [ReaderVersion] = []
@@ -132,7 +133,8 @@ public final class ReaderActions {
   public var canShare: Bool { page?.can?.share == true || page?.can?.setVisibility == true }
   public var canTrash: Bool { page?.can?.delete == true }
   public var canPin: Bool {
-    features.pins && page?.pinned != nil && page?.access != "viewer" && page?.archived != true
+    features.pins && page?.pinned != nil && ["owner", "manager", "editor"].contains(page?.access ?? "")
+      && page?.archived != true
   }
   public var canRelink: Bool { features.relink && page?.can?.edit == true }
   public var canMove: Bool {
@@ -168,10 +170,21 @@ public final class ReaderActions {
   }
 
   public func refresh() async throws {
-    let result = try await client.readerDetails(id)
-    try Task.checkCancellation()
-    details = result
-    if !busy { pinned = result.page.pinned == true }
+    do {
+      let result = try await client.readerDetails(id)
+      try Task.checkCancellation()
+      workspace?.permitted(id)
+      details = result
+      if !busy { pinned = result.page.pinned == true }
+    } catch {
+      if ReaderWorkspace.denied(error) {
+        details = nil
+        versions = []
+        agents = []
+        await workspace?.accessLost(id)
+      }
+      throw error
+    }
   }
 
   func acceptMove(_ moved: ArtifactSummary) {

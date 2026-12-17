@@ -178,6 +178,23 @@ struct ReaderSurface<Canvas: View>: View {
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
+    if model.accessLost {
+      VStack(spacing: 12) {
+        StateMessage(systemImage: "doc.questionmark", title: "Couldn't open this page",
+                     message: "This page is unavailable.", tint: OA.danger, tintSoft: OA.dangerSoft)
+        Button("Back to Library") { dismiss(); env.tab = .library }.buttonStyle(OAButtonStyle())
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      .background(OA.surface.ignoresSafeArea())
+      .toolbar(.hidden, for: .navigationBar)
+      .toolbar(.hidden, for: .tabBar)
+      .onAppear { flow = nil; session.sheet = nil; selection.reset() }
+    } else {
+      permittedReader
+    }
+  }
+
+  private var permittedReader: some View {
     ZStack(alignment: .bottom) {
       VStack(spacing: 0) {
         if let actions = model.actions, model.workspace?.features.readerActions == true {
@@ -236,7 +253,7 @@ struct ReaderSurface<Canvas: View>: View {
       Task { await model.loadComments() }
     }
     .onChange(of: model.workspace?.offline) { _, disconnected in
-      if disconnected == false && model.offline { Task { await model.load() } }
+      if disconnected == false && model.offline && !model.selecting && !model.accessLost { Task { await model.load() } }
     }
     .onChange(of: model.workspace?.features.readerActions) { _, enabled in
       if enabled == false { flow = nil; session.sheet = nil }

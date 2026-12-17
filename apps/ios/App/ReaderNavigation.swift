@@ -72,7 +72,13 @@ struct ReaderVersionNotice: View {
   let model: ReaderModel
 
   @ViewBuilder var body: some View {
-    if let copy = model.saved {
+    if let error = model.versionError {
+      HStack(spacing: 8) {
+        ActionNotice(text: error, error: true)
+        Button("Retry") { Task { await model.retryVersion() } }
+          .buttonStyle(OAButtonStyle(minimumHitSize: 44)).disabled(model.selecting)
+      }.padding(.horizontal, 19).padding(.top, 12)
+    } else if let copy = model.saved {
       ActionNotice(text: "Offline · Saved at \(copy.savedAt.formatted(date: .omitted, time: .shortened)) · Read only")
         .padding(.horizontal, 19).padding(.top, 20)
     } else if model.earlier {

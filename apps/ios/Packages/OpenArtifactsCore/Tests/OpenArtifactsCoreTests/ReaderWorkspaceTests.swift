@@ -69,10 +69,8 @@ struct ReaderWorkspaceTests {
     let reopened = ReaderModel(artifactId: "memo", title: "", version: 4, source: client)
     reopened.attach(cold)
     fx.drop()
-    fx.drop()
     await reopened.load()
     #expect(reopened.saved == copy && reopened.offline && reopened.source == nil)
-    fx.drop()
     fx.drop()
     await reopened.display(3)
     #expect(reopened.offline && reopened.version == 3 && reopened.saved == nil)
@@ -83,6 +81,77 @@ struct ReaderWorkspaceTests {
     #expect(cold.recent.isEmpty)
     fx.response([:], status: 401)
     await #expect(throws: APIError.unauthorized) { try await ReaderWorkspace.connect(client, storage: fx.storage) }
+    fx.drop()
+    await #expect(throws: URLError.self) { try await ReaderWorkspace.connect(client, storage: fx.storage) }
+  }
+
+  @Test func switchKeepsDisplayedVersionAndRetriesExactTarget() async throws {
+    defer { fx.clean() }
+    let client = try await fx.client()
+    let workspace = try await fx.workspace(client)
+    let model = ReaderModel(artifactId: "memo", title: "", version: 0, source: client)
+    model.attach(workspace)
+    fx.response(fx.page)
+    fx.response(["url": "https://content.example.com/view", "version": 4])
+    await model.display(nil)
+    let prior = try #require(model.source)
+    model.draft = "Keep this draft"
+    fx.response(fx.page)
+    fx.response([:], status: 503)
+    await model.display(3)
+    #expect(model.source == prior && model.version == 4)
+    #expect(model.versionError == "Couldn’t load v3. Still showing v4.")
+    #expect(model.draft == "Keep this draft")
+    fx.response(fx.page)
+    fx.response(["url": "https://content.example.com/view", "version": 3])
+    await model.retryVersion()
+    #expect(model.version == 3 && model.earlier && model.versionError == nil)
+    #expect(fx.requests.last?.url?.query == "v=3")
+    fx.response([:], status: 500)
+    await model.display(nil)
+    #expect(model.version == 3 && model.versionError == "Couldn’t load the latest version.")
+    fx.response([:], status: 404)
+    await model.retryVersion()
+    #expect(model.accessLost && model.title.isEmpty && model.source == nil && model.saved == nil)
+    #expect(model.actions?.details == nil)
+  }
+
+  @Test func refusedReconnectHidesSavedLayerAndPendingWork() async throws {
+    defer { fx.clean() }
+    let client = try await fx.client()
+    let workspace = try await fx.workspace(client)
+    let model = ReaderModel(artifactId: "memo", title: "", version: 0, source: client)
+    model.attach(workspace)
+    fx.response(fx.page)
+    fx.response(["url": "https://content.example.com/view", "version": 4])
+    await model.display(nil)
+    await model.remember(document: "Private page", displayed: 4)
+    _ = try await queuedPick(workspace)
+    fx.drop()
+    await model.load()
+    #expect(model.saved != nil && model.offline)
+    fx.response([:], status: 401)
+    await workspace.reconnect()
+    #expect(model.accessLost && model.saved == nil)
+    #expect(workspace.queue.isEmpty && workspace.saved.isEmpty && !workspace.features.readerActions)
+    #expect(fx.requests.filter { $0.httpMethod == "POST" }.count == 1)
+    fx.drop()
+    await #expect(throws: URLError.self) { try await ReaderWorkspace.connect(client, storage: fx.storage) }
+  }
+
+  @Test func flagOffDuringReconnectForgetsCachedLayer() async throws {
+    defer { fx.clean() }
+    let client = try await fx.client()
+    let workspace = try await fx.workspace(client)
+    _ = try await queuedPick(workspace)
+    let page = try JSONDecoder().decode(ArtifactSummary.self, from: APIClient.json(fx.page))
+    await workspace.save(page: page, version: 4, document: "Private layer")
+    workspace.disconnected()
+    fx.response(APIClientTests().meJSON)
+    await workspace.reconnect()
+    #expect(!workspace.offline && !workspace.features.readerActions)
+    #expect(workspace.recent.isEmpty && workspace.pending("memo").isEmpty)
+    #expect(fx.requests.filter { $0.httpMethod == "POST" }.count == 1)
     fx.drop()
     await #expect(throws: URLError.self) { try await ReaderWorkspace.connect(client, storage: fx.storage) }
   }

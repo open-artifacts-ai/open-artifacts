@@ -237,6 +237,7 @@ public final class LibraryModel {
   private var onlinePosition: Location?
   public var offline: Bool { savedPages != nil }
   public private(set) var disconnected = false
+  public var retainFolderOnDisconnect = false
   private var resultRevision = UUID()
   private var folderRevision = UUID()
   private var submitted: LibraryRequest?
@@ -405,7 +406,11 @@ public final class LibraryModel {
           if state == .loading { state = .idle }
         } else if cursor == nil {
           disconnected = isDisconnected(error)
-          state = .failed(InboxModel.message(for: error))
+          if disconnected && retainFolderOnDisconnect && folder != nil && (!recent.isEmpty || !folders.isEmpty) {
+            state = .loaded
+          } else {
+            state = .failed(InboxModel.message(for: error))
+          }
         } else {
           loadError = InboxModel.message(for: error)
         }
@@ -536,9 +541,15 @@ public final class ReaderModel {
   public private(set) var sourceError: String?
   public private(set) var workspace: ReaderWorkspace?
   public private(set) var actions: ReaderActions?
-  public private(set) var saved: SavedReading?
+  public var accessLost: Bool { workspace?.blocks(artifactId) == true }
+  public var saved: SavedReading? {
+    guard offline, version > 0 else { return nil }
+    return workspace?.copy(of: artifactId, version: version)
+  }
   public private(set) var offline = false
   public private(set) var selecting = false
+  public private(set) var versionError: String?
+  private var failedTarget: Int?
   private var requestedVersion: Int?
   private var pageRevision = UUID()
 
@@ -549,8 +560,23 @@ public final class ReaderModel {
     guard let client = data as? APIClient, client === workspace.client,
           let actions = ReaderActions(client: client, features: workspace.features, id: artifactId) else { return }
     self.workspace = workspace
+    actions.workspace = workspace
     self.actions = actions
   }
+  public func detach() {
+    pageRevision = UUID()
+    commentsRevision = UUID()
+    workspace = nil
+    actions = nil
+    version = 0
+    source = nil
+    sourceError = nil
+    versionError = nil
+    selecting = false
+    offline = false
+    threads = []
+  }
+
   public private(set) var threads: [CommentThread] = []
   public private(set) var commentsState: LoadState = .idle
   public var sheetTab: SheetTab = .comments
@@ -673,36 +699,59 @@ public final class ReaderModel {
     guard let actions, let workspace else { return }
     let revision = UUID()
     pageRevision = revision
-    requestedVersion = requested
     selecting = true
     defer { if revision == pageRevision { selecting = false } }
-    saved = nil
-    source = nil
+    versionError = nil
     sourceError = nil
-    offline = false
-    var expected = requested ?? (version > 0 ? version : nil)
+    var expected = requested
     do {
-      guard workspace.features.readerActions else { throw APIError.forbidden }
       if workspace.offline { await workspace.reconnect() }
+      guard workspace.features.readerActions else { throw APIError.forbidden }
+      if workspace.offline { throw URLError(.notConnectedToInternet) }
       try await actions.refresh()
       guard revision == pageRevision, let page = actions.page else { return }
       title = page.title
       let target = requested ?? page.currentVersion
-      guard target > 0 && target <= page.currentVersion else { throw APIError.notFound }
       expected = target
+      guard target > 0 && target <= page.currentVersion else { throw APIError.notFound }
       let live = try await actions.client.readerSource(artifactId: artifactId, version: target)
-      guard revision == pageRevision, !Task.isCancelled else { return }
+      guard revision == pageRevision, !Task.isCancelled, !accessLost else { return }
+      requestedVersion = requested
       version = target
+      offline = false
       source = live
     } catch {
       guard revision == pageRevision, !Task.isCancelled else { return }
-      if isDisconnected(error) {
-        useSaved(version: expected)
-      } else {
+      if let api = error as? APIError, api == .forbidden || api == .unauthorized {
+        await workspace.accessLost(artifactId)
+      }
+      if accessLost {
+        source = nil
+        title = ""
+        version = 0
+        offline = false
+        threads = []
+        commentsRevision = UUID()
         sourceError = InboxModel.message(for: error)
-        if ReaderWorkspace.denied(error) { await workspace.forget(artifactId) }
+      } else if isDisconnected(error) {
+        requestedVersion = requested
+        useSaved(version: expected ?? (version > 0 ? version : nil))
+      } else if source != nil || saved != nil {
+        // Keep the permitted layer mounted, including its selection and scroll.
+        // The check in Versions remains on the displayed layer until success.
+        failedTarget = expected
+        versionError = expected.map { "Couldn’t load v\($0). Still showing v\(version)." }
+          ?? "Couldn’t load the latest version."
+      } else {
+        requestedVersion = requested
+        sourceError = InboxModel.message(for: error)
       }
     }
+  }
+
+  public func retryVersion() async {
+    guard versionError != nil, !selecting else { return }
+    await display(failedTarget)
   }
 
   private func useSaved(version target: Int?) {
@@ -710,9 +759,9 @@ public final class ReaderModel {
     workspace.disconnected()
     source = nil
     offline = true
-    saved = workspace.copy(of: artifactId, version: target)
-    version = saved?.page.currentVersion ?? target ?? 0
-    if let saved { title = saved.page.title }
+    let copy = workspace.copy(of: artifactId, version: target)
+    version = copy?.page.currentVersion ?? target ?? 0
+    if let copy { title = copy.page.title }
     threads = []
     commentsRevision = UUID()
   }

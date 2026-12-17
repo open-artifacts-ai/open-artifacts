@@ -138,6 +138,9 @@ struct ReaderActionsTests {
       guard case .viewer(let page) = model.source else { Issue.record("Missing viewer"); return }
       #expect(page.nativeURL.query == "v=\(n)&embed=ios")
       #expect(page.url.path == "/a/memo/full")
+      #expect(page.allows(page.nativeURL, mainFrame: true))
+      #expect(!page.allows(page.nativeURL.appending(queryItems: [.init(name: "v", value: "2")]), mainFrame: true))
+      #expect(!page.allows(page.url, mainFrame: true))
     }
     let row: (Int) -> [String: Any] = { n in
       ["version": n, "createdBy": ["id": "user"], "agent": ["name": "Product"],

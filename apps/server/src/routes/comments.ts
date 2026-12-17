@@ -901,6 +901,7 @@ export function mountComments(app: AppType): void {
         : who;
     const { mentions, people, requestCommentId } = raw.data;
     const seenThrough = new Date().toISOString();
+    let written = false;
     const out = await addReply(
       c.env,
       id,
@@ -918,6 +919,9 @@ export function mountComments(app: AppType): void {
         moderator,
         canShare,
         mobile,
+        written: () => {
+          written = true;
+        },
         allowUnsharedPeople: interactiveSession(c),
         after: {
           version: artifact.currentVersion,
@@ -926,7 +930,8 @@ export function mountComments(app: AppType): void {
         },
       },
     );
-    await readAfterAction(c, id, threadId, seenThrough);
+    // A replay must not mark later replies as seen.
+    if (written) await readAfterAction(c, id, threadId, seenThrough);
     return withAnon(issued, c.json(out, 201));
   });
 
