@@ -105,10 +105,8 @@ struct NativeReader: View {
   let openVoice: Bool
   let replyThreadId: String?
   @Environment(StudioEnvironment.self) private var env
-  @Environment(\.dismiss) private var dismiss
   @State private var session: ReaderConversation
   @State private var selection = ReaderSelection()
-  @State private var flow: ReaderActionSession?
 
   init(model: ReaderModel, backTitle: String, openSheet: Bool, openVoice: Bool, replyThreadId: String?) {
     self.model = model
@@ -118,6 +116,66 @@ struct NativeReader: View {
     self.replyThreadId = replyThreadId
     _session = State(initialValue: ReaderConversation(model))
   }
+
+  var body: some View {
+    ReaderSurface(session: session, selection: selection, backTitle: backTitle) { source in
+      ArtifactWebView(source: source, workspaceOrigin: env.workspaceOrigin, selection: selection)
+        .ignoresSafeArea(edges: .bottom)
+    }
+    .task {
+      selection.onSelect = { [weak current = session] quote, voice in
+        guard let session = current, session.sheet == nil else { return }
+        if session.reselecting { session.finishReselect(quote) }
+        else { session.begin(quote, voice: voice) }
+      }
+      if model.actions != nil {
+        selection.onQuoteChanged = { [weak current = session] selected in
+          if current?.reselecting == true { current?.hasSelection = selected }
+        }
+        selection.onSnapshot = { [weak model] document, version in
+          Task { await model?.remember(document: document, displayed: version) }
+        }
+        selection.onFailure = { [weak model] error, page in model?.navigationFailed(error, page: page) }
+      }
+      if LaunchOptions.demoMode { selection.demoVersion = model.version }
+      await model.load()
+      guard !model.offline else { return }
+      if openVoice { session.begin(voice: true, thread: replyThreadId) }
+      else if openSheet { session.openComments() }
+      #if DEBUG
+      if LaunchOptions.demoMode { prepareDemo() }
+      #endif
+    }
+  }
+
+  #if DEBUG
+  private func prepareDemo() {
+    let screen = LaunchOptions.demoScreen
+    let quote = session.thread("renewal")?.anchor?.quote
+    switch screen {
+    case "m1-blank", "m1-comments": session.sheet = .comments
+    case "m1-thread": session.sheet = .thread("renewal")
+    case "m1-voice", "m1-voicefail", "m1-review": session.begin(quote, voice: true)
+    case "m1-compose", "m1-mention", "m1-mentionfail", "m1-long", "m1-nomatch":
+      session.begin(quote)
+      if screen != "m1-compose" { session.draft = CommentDraft(screen == "m1-nomatch" ? "@zz" : "@") }
+    default: break
+    }
+  }
+  #endif
+}
+
+/// The Reader owns the selected layer and the conversation. The live web
+/// canvas is a child, so saved or unavailable pages never construct one.
+struct ReaderSurface<Canvas: View>: View {
+  let session: ReaderConversation
+  let selection: ReaderSelection
+  let backTitle: String
+  @State var flow: ReaderActionSession? = nil
+  @ViewBuilder let content: (ReaderSource) -> Canvas
+  private var model: ReaderModel { session.reader }
+  @Environment(StudioEnvironment.self) private var env
+  @Environment(\.dismiss) private var dismiss
 
   var body: some View {
     ZStack(alignment: .bottom) {
@@ -185,30 +243,6 @@ struct NativeReader: View {
     }
     .toolbar(.hidden, for: .navigationBar)
     .toolbar(.hidden, for: .tabBar)
-    .task {
-      selection.onSelect = { [weak current = session] quote, voice in
-        guard let session = current, session.sheet == nil else { return }
-        if session.reselecting { session.finishReselect(quote) }
-        else { session.begin(quote, voice: voice) }
-      }
-      if model.actions != nil {
-        selection.onQuoteChanged = { [weak current = session] selected in
-          if current?.reselecting == true { current?.hasSelection = selected }
-        }
-        selection.onSnapshot = { [weak model] document, version in
-          Task { await model?.remember(document: document, displayed: version) }
-        }
-        selection.onFailure = { [weak model] error, page in model?.navigationFailed(error, page: page) }
-      }
-      if LaunchOptions.demoMode { selection.demoVersion = model.version }
-      await model.load()
-      guard !model.offline else { return }
-      if openVoice { session.begin(voice: true, thread: replyThreadId) }
-      else if openSheet { session.openComments() }
-      #if DEBUG
-      if LaunchOptions.demoMode { prepareDemo() }
-      #endif
-    }
     .onChange(of: session.sheet) { _, _ in
       session.notice = nil
       model.clearError()
@@ -261,8 +295,7 @@ struct NativeReader: View {
     } else if model.offline {
       UncachedReader(model: model)
     } else if let source = model.source {
-      ArtifactWebView(source: source, workspaceOrigin: env.workspaceOrigin, selection: selection)
-        .ignoresSafeArea(edges: .bottom)
+      content(source)
     } else if let error = model.sourceError {
       StateMessage(systemImage: "doc.questionmark", title: "Couldn't open this page", message: error,
                    tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.loadSource() } })
@@ -485,20 +518,4 @@ struct NativeReader: View {
     if case .pick(_, let choice) = pending?.payload { return choice }
     return session.choice
   }
-
-  #if DEBUG
-  private func prepareDemo() {
-    let screen = LaunchOptions.demoScreen
-    let quote = session.thread("renewal")?.anchor?.quote
-    switch screen {
-    case "m1-blank", "m1-comments": session.sheet = .comments
-    case "m1-thread": session.sheet = .thread("renewal")
-    case "m1-voice", "m1-voicefail", "m1-review": session.begin(quote, voice: true)
-    case "m1-compose", "m1-mention", "m1-mentionfail", "m1-long", "m1-nomatch":
-      session.begin(quote)
-      if screen != "m1-compose" { session.draft = CommentDraft(screen == "m1-nomatch" ? "@zz" : "@") }
-    default: break
-    }
-  }
-  #endif
 }

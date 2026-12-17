@@ -33,6 +33,16 @@ struct ReaderWorkspaceTests {
     return try #require(workspace.pending("memo").first)
   }
 
+  private func checkEncryptedFiles() throws {
+    let contents = try #require(FileManager.default.enumerator(at: fx.directory, includingPropertiesForKeys: nil))
+    for case let file as URL in contents where !file.hasDirectoryPath {
+      let bytes = try Data(contentsOf: file)
+      for value in ["Confidential forecast", "Q4 Board Memo", "test@example.com", "__Host-oa_session"] {
+        #expect(bytes.range(of: Data(value.utf8)) == nil)
+      }
+    }
+  }
+
   @Test func coldStartAndExactVersionIsolation() async throws {
     defer { fx.clean() }
     let client = try await fx.client()
@@ -48,13 +58,7 @@ struct ReaderWorkspaceTests {
     let copy = try #require(workspace.copy(of: "memo", version: 4))
     #expect(copy.page.can == nil)
     #expect(copy.page.pageAgent == nil)
-    let contents = try #require(FileManager.default.enumerator(at: fx.directory, includingPropertiesForKeys: nil))
-    for case let file as URL in contents where !file.hasDirectoryPath {
-      let bytes = try Data(contentsOf: file)
-      for value in ["Confidential forecast", "Q4 Board Memo", "test@example.com", "__Host-oa_session"] {
-        #expect(bytes.range(of: Data(value.utf8)) == nil)
-      }
-    }
+    try checkEncryptedFiles()
 
     fx.drop()
     let cold = try await ReaderWorkspace.connect(client, storage: fx.storage)

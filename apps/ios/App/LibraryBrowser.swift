@@ -127,9 +127,9 @@ struct LibraryBrowser: View {
     .task(id: selection) { await update(selection) }
     .task(id: actions && env.workspace?.offline == false) {
       guard actions, let session = env.workspace, !session.offline else { capture = nil; return }
-      let model = LibraryCapture(client: session.client, me: session.me, parent: model.folder)
-      capture = model
-      if self.model.folder != nil { await model?.prepare() }
+      let destination = LibraryCapture(client: session.client, me: session.me, parent: model.folder)
+      capture = destination
+      if model.folder != nil { await destination?.prepare() }
     }
     .onChange(of: model.disconnected) { _, disconnected in
       if actions, disconnected, model.folder == nil, env.workspace?.saved.isEmpty == false {

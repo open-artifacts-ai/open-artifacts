@@ -147,7 +147,7 @@ public final class LibraryCapture {
     guard !busy else { return }
     self.file = file
     name = file?.name ?? ""
-    error = nil
+    if ready { error = nil }
     progress = 0
     uploaded = nil
   }
