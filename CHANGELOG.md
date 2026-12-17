@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.517.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.1...v0.517.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **auth:** guard co-owner offboarding and directory recovery ([#4938](https://github.com/open-artifacts-ai/open-artifacts/issues/4938)) ([9e2a254](https://github.com/open-artifacts-ai/open-artifacts/commit/9e2a254ec7979653483ccd792fb302c2708ae781))
+* **comments:** distinguish people in decision hand-offs ([#4930](https://github.com/open-artifacts-ai/open-artifacts/issues/4930)) ([c5bdef1](https://github.com/open-artifacts-ai/open-artifacts/commit/c5bdef1ec9a95e5c462dcbcab7268cd64fe876c7))
+
 ## [0.517.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.0...v0.517.1) (2026-12-17)
 
 
