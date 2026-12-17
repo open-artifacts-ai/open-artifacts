@@ -23,7 +23,8 @@ final class ActionRoutes: HTTPTransport {
   var pinned = false
   var answered = false
   var disconnected = false
-  var uploaded = false
+  private(set) var published = false
+  private(set) var transfers = 0
   var pdf = Data()
   var held: AsyncStream<Void>?
 
@@ -113,9 +114,16 @@ final class ActionRoutes: HTTPTransport {
   func upload(_ request: URLRequest, bytes: Data, progress: @escaping @Sendable (Int64) -> Void) async throws -> HTTPURLResponse {
     guard request.url?.absoluteString == origin + "/api/v1/uploads/slot", request.httpMethod == "PUT",
           request.value(forHTTPHeaderField: "Cookie") == nil, !bytes.isEmpty else { throw APIError.unauthorized }
+    transfers += 1
     progress(Int64((Double(bytes.count) * 0.64).rounded(.up)))
-    if let held { for await _ in held { break } }
-    throw URLError(.networkConnectionLost)
+    if let held {
+      for await _ in held { break }
+      throw URLError(.networkConnectionLost)
+    }
+    guard transfers == 2, let url = request.url,
+          let response = HTTPURLResponse(url: url, statusCode: 204, httpVersion: nil, headerFields: nil)
+    else { throw APIError.forbidden }
+    return response
   }
 
   func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -194,8 +202,14 @@ final class ActionRoutes: HTTPTransport {
     case ("POST", "/api/v1/uploads"):
       return try reply(["artifactId": "notes", "uploadId": "slot", "url": origin + "/api/v1/uploads/slot",
                         "expiresAt": stamp(-10)])
-    case ("GET", "/api/v1/artifacts/notes"): return try reply(file)
-    case ("GET", "/api/v1/artifacts") where uploaded:
+    case ("POST", "/api/v1/artifacts") where transfers == 2 && !published:
+      guard let body = request.httpBody, let page = try JSONSerialization.jsonObject(with: body) as? Object,
+            page["id"] as? String == "notes", page["title"] as? String == "Board notes.pdf",
+            page["visibility"] as? String == "private" else { throw APIError.forbidden }
+      published = true
+      return try reply(["id": "notes", "version": 1, "url": origin + "/a/notes"] as Object, 201)
+    case ("GET", "/api/v1/artifacts/notes") where published: return try reply(file)
+    case ("GET", "/api/v1/artifacts") where published:
       let (data, _) = try await triage.send(request)
       let items = (try JSONSerialization.jsonObject(with: data) as? Object)?["items"] as? [Object] ?? []
       return try reply(["items": [file] + items])

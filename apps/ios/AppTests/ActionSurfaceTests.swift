@@ -399,18 +399,14 @@ final class ActionSurfaceTests: XCTestCase {
     let view = LibraryView(model: library)
     let model = try XCTUnwrap(LibraryCapture(client: s.client, me: s.workspace.me, parent: nil))
     let flow = CaptureSession(model)
-    func sheet(_ name: String, _ step: CaptureSession.Step, finish: (() -> Void)? = nil) async throws {
+    func sheet(_ name: String, _ step: CaptureSession.Step) async throws {
       flow.step = step
       let screen = view.oaSheet(isPresented: .constant(true), triage: true) {
         CaptureSheet(flow: flow, close: {}, created: { _ in }, uploaded: { _ in })
       }
       let summaries = await folderSummaries(s)
-      try await studioCapture("m3-" + name, env: s.env, view: screen, received: summaries, ready: { _ in
-        if name == "upload" { return model.progress > 0 && model.busy }
-        return library.state == .loaded
-      }, next: finish.map { release in
-        (name: "m3-uploadfail", advance: release, ready: { flow.step == .paused && model.error != nil })
-      })
+      try await studioCapture("m3-" + name, env: s.env, view: screen, received: summaries,
+                              ready: { _ in library.state == .loaded })
     }
     try await sheet("create", .menu)
     flow.picking = .files
@@ -444,20 +440,37 @@ final class ActionSurfaceTests: XCTestCase {
     let file = try ExportedDocument(scan.data, name: "Board notes.pdf")
     let selected = try await CaptureMedia.read(file.url)
     XCTAssertEqual(selected.name, "Board notes.pdf")
-    flow.accept(.success(selected))
-    try await sheet("file", .review)
-
+    // Only the active sheet should observe the change to .upload. Reusing the
+    // picker session across detached windows lets a disappearing sheet start
+    // the transfer and cancel it before the active sheet receives progress.
+    let transfer = CaptureSession(model)
+    transfer.accept(.success(selected))
+    XCTAssertEqual(model.fileName, "Board notes.pdf")
+    XCTAssertTrue(model.canUpload && !model.busy)
     let gate = AsyncStream<Void>.makeStream()
     s.routes.held = gate.stream
     defer { gate.continuation.finish() }
-    try await sheet("upload", .upload) { gate.continuation.finish() }
+    let review = view.oaSheet(isPresented: .constant(true), triage: true) {
+      CaptureSheet(flow: transfer, close: {}, created: { _ in }, uploaded: { _ in })
+    }
+    let loaded = await folderSummaries(s)
+    try await studioCapture("m3-file", env: s.env, view: review, received: loaded,
+                            ready: { _ in library.state == .loaded && transfer.step == .review },
+                            following: [
+      ("m3-upload", { transfer.step = .upload }, { model.progress > 0 && model.busy }),
+      ("m3-uploadfail", { gate.continuation.finish() }, { transfer.step == .paused && model.error != nil }),
+    ])
     s.routes.held = nil
-    XCTAssertEqual(flow.step, .paused)
+    XCTAssertEqual(s.routes.transfers, 1)
+    XCTAssertEqual(transfer.step, .paused)
     XCTAssertEqual(model.error, "Connection lost. Your file is ready to retry.")
     XCTAssertEqual(model.name, "Board notes.pdf")
     XCTAssertFalse(library.recent.contains { $0.id == "notes" })
-    s.routes.uploaded = true
-    let item = try await s.client.artifact(id: "notes")
+    XCTAssertFalse(s.routes.published)
+    let retried = await model.upload()
+    let item = try XCTUnwrap(retried)
+    XCTAssertTrue(s.routes.published)
+    XCTAssertEqual(s.routes.transfers, 2)
     XCTAssertTrue(library.recordUpload(item))
     let summaries = await folderSummaries(s)
     try await studioCapture("m3-uploaded", env: s.env, view: view, received: summaries, ready: { _ in

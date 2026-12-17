@@ -7,7 +7,7 @@ extension XCTestCase {
   func studioCapture<V: View>(_ state: String, env: StudioEnvironment, view: V,
                               received: XCTestExpectation? = nil, prepare: ((UIWindow) -> Void)? = nil,
                               ready: ((UIWindow) -> Bool)? = nil,
-                              next: (name: String, advance: () -> Void, ready: () -> Bool)? = nil) async throws {
+                              following: [(name: String, advance: () -> Void, ready: () -> Bool)] = []) async throws {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
     let prior = scene.keyWindow
     let window = UIWindow(windowScene: scene)
@@ -35,9 +35,9 @@ extension XCTestCase {
       }
     }
     try await record(state, in: window, ready: ready)
-    // Keep an in-progress transfer mounted while its response arrives. Popping
-    // and recreating the sheet would cancel the task under test.
-    if let next {
+    // Keep the initiating view and its task mounted across state changes.
+    // A previous window may still be tearing down when the next one opens.
+    for next in following {
       next.advance()
       try await record(next.name, in: window, ready: { _ in next.ready() })
     }
@@ -47,7 +47,10 @@ extension XCTestCase {
     if let ready {
       let start = ContinuousClock.now
       while !ready(window) {
-        guard start.duration(to: .now) < .seconds(30) else { throw CaptureError.timedOut(state, "Content ready") }
+        guard start.duration(to: .now) < .seconds(30) else {
+          XCTFail("Content did not become ready for \(state)")
+          throw CaptureError.timedOut(state, "Content ready")
+        }
         try await render(state) { window.layoutIfNeeded() }
       }
       try await render(state) { window.layoutIfNeeded() }
