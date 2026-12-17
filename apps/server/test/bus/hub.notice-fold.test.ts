@@ -130,7 +130,7 @@ describe("comment notice folding (#1752)", () => {
     const d = await comeBack(s);
     const f = await waitFor(d, "deliver");
     expect(f.body).toContain(
-      `2 more comments on artifact ${art}. Read them with list_comments.`,
+      `2 more comments on artifact ${art}. Read only a named thread.`,
     );
   });
 
@@ -141,7 +141,7 @@ describe("comment notice folding (#1752)", () => {
     await send(s, art, "c2");
     const f = await waitFor(await comeBack(s), "deliver");
     expect(f.body).toContain(
-      `\n1 more comment on artifact ${art}. Read them with list_comments.`,
+      `\n1 more comment on artifact ${art}. Read only a named thread.`,
     );
   });
 
@@ -234,7 +234,7 @@ describe("comment notice folding (#1752)", () => {
     expect(await s.hub.deliverNotice(mk("c2"))).toBe("held");
     const f = await waitFor(d, "deliver");
     expect(f.body).toContain(
-      `\n1 more comment on artifact ${art}. Read them with list_comments.`,
+      `\n1 more comment on artifact ${art}. Read only a named thread.`,
     );
     expect(await rows(s)).toEqual([]);
     expect(await targetState(art, "c1")).toBe("queued");

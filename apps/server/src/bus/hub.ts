@@ -4509,7 +4509,7 @@ const WITHDRAW_FORMER_MAX = 8;
  * commentNoticeText format are kept when the old text has that shape.
  */
 function promotedText(old: string, artifactId: string): string {
-  const line = `New comment on artifact ${artifactId}. Read it with list_comments.`;
+  const line = `New comment on artifact ${artifactId}. No thread identified. Do not fetch all threads.`;
   const lines = old.split("\n");
   if (lines.length < 3 || !/^https?:\/\//.test(lines[1] ?? "")) return line;
   return [line, lines[1], lines[lines.length - 1]].join("\n");
@@ -4536,7 +4536,7 @@ function parseAcks(s: string | null): string[] {
 function noticeTextOf(r: NoticeRow): string {
   if (r.foldN <= 0 || !r.foldRef) return r.text;
   try {
-    return `${r.text}\n${r.foldN} more comment${r.foldN === 1 ? "" : "s"} on artifact ${r.foldRef}. Read them with list_comments.`;
+    return `${r.text}\n${r.foldN} more comment${r.foldN === 1 ? "" : "s"} on artifact ${r.foldRef}. Read only a named thread.`;
   } catch {
     return r.text;
   }
