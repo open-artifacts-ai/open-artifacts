@@ -61,6 +61,14 @@ const read = (answer: (q: URLSearchParams) => Response) =>
     answer(new URL(request.url).searchParams),
   );
 
+function holdResponse() {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { pending, release };
+}
+
 function setup(enabled = true, hosted = false) {
   server.use(
     ...createHandlers({
@@ -149,14 +157,11 @@ describe.each([false, true])("personal pins (#3929) · hosted=%s", (hosted) => {
 
 it("optimistically joins the shelf, blocks just the pending pin, rolls back and rechecks before retry", async () => {
   setup();
-  let resolve!: () => void;
-  const gate = new Promise<void>((r) => {
-    resolve = r;
-  });
+  const pin = holdResponse();
   const writes = calls("POST");
   server.use(
     http.post(`*${R.artifactPin(a.id)}`, async () => {
-      await gate;
+      await pin.pending;
       return error();
     }),
     http.get(`*${R.artifact(a.id)}`, () => HttpResponse.json(make(1, true))),
@@ -168,7 +173,7 @@ it("optimistically joins the shelf, blocks just the pending pin, rolls back and 
   expect(order()).toEqual([a.id, c.id, b.id]);
   expect(pressed(a, true)).toBeDisabled();
   expect(pressed(c, true)).toBeEnabled();
-  resolve();
+  pin.release();
   await findVisibleToast("Couldn’t pin");
   expect(order()).toEqual([c.id, b.id, a.id]);
   expect(pressed(a, false)).toBeEnabled();
@@ -388,22 +393,21 @@ it("retains eleven pins after a move and hides actions while selecting across se
 
 it("rolls a refused unpin back without losing a second page's queued pin", async () => {
   setup();
-  let resolve!: () => void;
-  const gate = new Promise<void>((r) => {
-    resolve = r;
-  });
+  const unpin = holdResponse();
+  const pin = holdResponse();
   server.use(
     http.delete(`*${R.artifactPin(c.id)}`, async () => {
-      await gate;
+      await unpin.pending;
       return error();
     }),
-    http.post(`*${R.artifactPin(a.id)}`, () =>
-      HttpResponse.json({
+    http.post(`*${R.artifactPin(a.id)}`, async () => {
+      await pin.pending;
+      return HttpResponse.json({
         id: a.id,
         pinned: true,
         pinnedAt: "2026-10-10T09:00:00.000Z",
-      }),
-    ),
+      });
+    }),
   );
   mount("/");
   await screen.findByText("2 / 10");
@@ -411,8 +415,13 @@ it("rolls a refused unpin back without losing a second page's queued pin", async
   await screen.findByText("1 / 10");
   fireEvent.click(pressed(a, false));
   await waitFor(() => expect(order()).toEqual([a.id, b.id, c.id]));
-  resolve();
+  // Observe rollback before the next success toast can cover the error.
+  unpin.release();
   await findVisibleToast("Couldn’t unpin");
+  await waitFor(() => expect(pressed(c, true)).toBeEnabled());
+  expect(order()).toEqual([a.id, c.id, b.id]);
+  expect(pressed(a, true)).toBeDisabled();
+  pin.release();
   await waitFor(() => expect(pressed(a, true)).toBeEnabled());
   expect(order()).toEqual([a.id, c.id, b.id]);
   expect(pressed(c, true)).toBeEnabled();
