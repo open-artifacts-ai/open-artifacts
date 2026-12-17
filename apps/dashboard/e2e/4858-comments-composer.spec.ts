@@ -31,7 +31,7 @@ async function checkFit(page: Page, top: number, bottom: number) {
     .poll(() =>
       page
         .locator(
-          "[data-oa-composer] :is(textarea, [data-oa-actions], [role=listbox])",
+          "[data-oa-composer] :is(textarea, [data-oa-actions]), [role=listbox]",
         )
         .evaluateAll(
           (els, { top, bottom }) =>
@@ -199,7 +199,9 @@ for (const width of [1280, 390]) {
         await expect(note).toBeInViewport({ ratio: 1 });
         await note.pressSequentially("Cover @");
         await expect(note).toBeInViewport({ ratio: 1 });
-        await expect(field.getByRole("option").first()).toBeInViewport({
+        await expect(
+          page.getByRole("listbox").getByRole("option").first(),
+        ).toBeInViewport({
           ratio: 1,
         });
         await note.press("Escape");
@@ -221,7 +223,9 @@ for (const width of [1280, 390]) {
         await expect(reply).toBeInViewport({ ratio: 1 });
         await expect(replyButton).toBeInViewport({ ratio: 1 });
         await reply.fill("Thread @");
-        await expect(thread.getByRole("option").first()).toBeInViewport({
+        await expect(
+          page.getByRole("listbox").getByRole("option").first(),
+        ).toBeInViewport({
           ratio: 1,
         });
       });
@@ -352,7 +356,8 @@ for (const width of [1280, 390]) {
       if (phone) await expect(reply).toHaveCSS("font-size", "16px");
       await expect(reply).toHaveValue("");
       await reply.fill("Thread draft @");
-      await thread
+      await page
+        .getByRole("listbox")
         .getByRole("option", { name: /^@Sam Rivera/ })
         .first()
         .click();
@@ -474,7 +479,7 @@ for (const width of [1280, 390]) {
       await expect(picture).toBeVisible();
       if (phone) {
         await note.fill(`${text} @`);
-        const first = field.getByRole("option").first();
+        const first = page.getByRole("listbox").getByRole("option").first();
         await expect(first).toBeVisible();
         for (const height of [360, 320, 300]) {
           await keyboard(page, height, 120);

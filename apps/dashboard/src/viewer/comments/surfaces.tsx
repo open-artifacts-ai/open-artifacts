@@ -30,13 +30,14 @@ const media = (q: string) => ({
 });
 const wide = media(WIDE_QUERY);
 const phone = media(PHONE_QUERY);
+const compact = media("(width < 640px)");
 const coarse = media("(pointer: coarse)");
 const narrow = media("(max-width: 599.98px)");
 
 /** Touch input (#1732). */
 export const useCoarsePointer = () =>
   useSyncExternalStore(coarse.subscribe, coarse.get, () => false);
-/** Up to 600px (the CSS `max-[600px]` breakpoint): the phone page bar (#2622). */
+/** The phone layout includes 600px. Tailwind max variants exclude their boundary. */
 export const usePhone = () =>
   useSyncExternalStore(phone.subscribe, phone.get, () => false);
 /** Below 600px: the header button's short label. */
@@ -52,6 +53,17 @@ export function useSurface(chromeless: boolean): Surface {
   const isPhone = useSyncExternalStore(phone.subscribe, phone.get, () => false);
   if (chromeless || isPhone) return "dialog";
   return isWide ? "column" : "panel";
+}
+
+/** #4987: use the existing Comments surface throughout the compact viewer,
+ * including the narrow panel just above the 600px sheet breakpoint. */
+export function useCanPinBeside(legacySurface: Surface): boolean {
+  const isCompact = useSyncExternalStore(
+    compact.subscribe,
+    compact.get,
+    () => false,
+  );
+  return legacySurface !== "dialog" && !isCompact;
 }
 
 /**
@@ -157,7 +169,7 @@ export function SheetBackdrop({
     <div
       data-sheet-backdrop=""
       aria-hidden="true"
-      className={`fixed inset-0 bg-black/40 min-[601px]:hidden ${flat ? "z-[25]" : "z-20"}`}
+      className={`fixed inset-0 bg-black/40 [@media(width>600px)]:hidden ${flat ? "z-[25]" : "z-20"}`}
       // Keep the field's focus through the press: a blur lowers the
       // keyboard, the sheet drops with it, and the tap's click is lost.
       onMouseDown={(e) => e.preventDefault()}
@@ -201,7 +213,7 @@ export function SheetHandle({
       data-sheet-handle=""
       aria-label={full ? "Shrink comments" : "Expand comments"}
       aria-expanded={full}
-      className="flex w-full flex-none cursor-grab touch-none items-center justify-center border-0 bg-transparent py-2 min-[601px]:hidden"
+      className="flex w-full flex-none cursor-grab touch-none items-center justify-center border-0 bg-transparent py-2 [@media(width>600px)]:hidden"
       onClick={() => {
         if (dragged.current) dragged.current = false;
         else setFull(!full);
@@ -279,7 +291,7 @@ export function CommentsDialog({
   const height = full ? "full" : pinCard ? "pin" : "half";
   // #1711: only the phone sheet's short height floats the row; the wide
   // overlay keeps it in the card, like the column and the panel.
-  const onPhone = useSyncExternalStore(phone.subscribe, phone.get, () => false);
+  const onPhone = usePhone();
   const floating = onPhone && height === "pin";
   const [opener] = useState(
     () => returnFocusTo ?? (document.activeElement as HTMLElement | null),
@@ -302,7 +314,11 @@ export function CommentsDialog({
         aria-label="Comments"
         data-sheet-height={height}
         data-pin-replies={height === "pin" && pinReplies ? "" : undefined}
-        className={`group/sheet fixed inset-x-0 bottom-0 z-30 flex flex-col overflow-clip rounded-t-xl border border-border bg-[var(--oa-bg)] shadow-lg outline-none transition-[height] motion-reduce:transition-none max-[600px]:bottom-[var(--oa-kb,0px)] max-[600px]:right-[env(safe-area-inset-right)] max-[600px]:left-[env(safe-area-inset-left)] max-[600px]:max-h-[calc(100dvh-var(--oa-kb,0px)-1rem)] max-[600px]:data-[sheet-height=half]:h-[50dvh] max-[600px]:data-[sheet-height=full]:h-[90dvh] max-[600px]:data-[sheet-height=pin]:h-[34dvh] max-[600px]:data-[pin-replies]:data-[sheet-height=pin]:h-[50dvh] min-[601px]:inset-x-auto min-[601px]:top-14 min-[601px]:right-[max(1rem,env(safe-area-inset-right))] min-[601px]:bottom-4 min-[601px]:w-[360px] min-[601px]:rounded-xl`}
+        className={`group/sheet fixed z-30 flex flex-col overflow-clip border border-border bg-[var(--oa-bg)] shadow-lg outline-none transition-[height] motion-reduce:transition-none ${
+          onPhone
+            ? "inset-x-0 bottom-[var(--oa-kb,0px)] right-[env(safe-area-inset-right)] left-[env(safe-area-inset-left)] max-h-[calc(100dvh-var(--oa-kb,0px)-1rem)] rounded-t-xl data-[sheet-height=half]:h-[50dvh] data-[sheet-height=full]:h-[90dvh] data-[sheet-height=pin]:h-[34dvh] data-[pin-replies]:data-[sheet-height=pin]:h-[50dvh]"
+            : "top-14 right-[max(1rem,env(safe-area-inset-right))] bottom-4 w-[360px] rounded-xl"
+        }`}
         onFocusCapture={(e) => {
           // The phone keyboard would cover a half-height sheet.
           const t = e.target as HTMLElement;

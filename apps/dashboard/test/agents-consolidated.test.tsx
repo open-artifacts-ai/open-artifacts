@@ -835,7 +835,7 @@ describe("@ mention picker ordering (#3933)", () => {
     fireEvent.focus(box);
     fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
 
-    const menu = await within(panel).findByRole("listbox");
+    const menu = await screen.findByRole("listbox");
     const groups = [...menu.querySelectorAll("fieldset")];
     expect(
       groups.map((g) => g.querySelector("legend")?.textContent?.trim()),

@@ -1,4 +1,4 @@
-import { ANON_ID_HEADER, R, viewerPath } from "@oa/shared";
+import { R, VIEWER_TOP_NAV_V2_FLAG, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import {
   act,
@@ -11,15 +11,7 @@ import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fullPath } from "../src/viewer/paths";
 import { installClock } from "./clock";
-import {
-  calls,
-  events,
-  installHarness,
-  lastClient,
-  mount,
-  server,
-  wait,
-} from "./harness";
+import { calls, installHarness, mount, server, wait } from "./harness";
 
 type Opts = {
   iframe: HTMLIFrameElement;
@@ -66,9 +58,6 @@ installClock();
 const OWNED = (
   fixtures.artifacts.find((a) => a.title === "Landing page") as { id: string }
 ).id;
-const PUBLIC = (
-  fixtures.artifacts.find((a) => a.title === "Q4 report") as { id: string }
-).id;
 
 const viewport = (width: number, coarse = false) => {
   vi.spyOn(window, "matchMedia").mockImplementation(
@@ -81,7 +70,7 @@ const viewport = (width: number, coarse = false) => {
               ? width >= 960
               : q === "(max-width: 600px)"
                 ? width <= 600
-                : false,
+                : q === "(width < 640px)" && width < 640,
         media: q,
         addEventListener: () => {},
         removeEventListener: () => {},
@@ -777,6 +766,63 @@ describe("bubble pins and click-to-comment (#2019)", () => {
     expect(box.closest("[role='dialog']")).not.toBeNull();
     expect(document.querySelector("[data-pin-beside]")).toBeNull();
   });
+
+  it.each([
+    [390, true],
+    [599, false],
+    [599, true],
+    [600, false],
+    [600, true],
+    [601, false],
+    [601, true],
+    [639, true],
+    [640, true],
+    [1280, true],
+  ] as const)(
+    "places the image composer at %ipx with top nav v2 %s (#4987)",
+    async (width, topNavV2) => {
+      viewport(width, width === 390);
+      asFormat("image", H1);
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            flags: { ...fixtures.me.flags, [VIEWER_TOP_NAV_V2_FLAG]: topNavV2 },
+          }),
+        ),
+      );
+      mount(viewerPath(OWNED));
+      await hello();
+      await onPinAt({ x: 0.25, y: 0.75 });
+      const box = await screen.findByRole("textbox", { name: "Add a comment" });
+      expect(box).toHaveFocus();
+      if (width < 640) {
+        const dialog = width <= 600 && !topNavV2;
+        expect(
+          box.closest(
+            dialog ? '[role="dialog"]' : "aside[aria-label='Side panel']",
+          ),
+        ).toBeTruthy();
+        if (width <= 600) {
+          if (dialog) {
+            expect(
+              box.closest('[role="dialog"][data-sheet-height="pin"]'),
+            ).toHaveClass("data-[sheet-height=pin]:h-[34dvh]");
+          } else {
+            expect(
+              box.closest("[data-flat-shelf][data-sheet-height]"),
+            ).toBeTruthy();
+          }
+        } else {
+          expect(box.closest("[data-sheet-height]")).toBeNull();
+        }
+        expect(document.querySelector("[data-pin-beside]")).toBeNull();
+      } else {
+        expect(box.closest("[data-pin-beside]")).toBeTruthy();
+        expect(document.querySelector("[data-flat-shelf]")).toBeNull();
+      }
+    },
+  );
 
   it("without a click position (an older frame) the box stays in the list", async () => {
     asFormat("image", H1);

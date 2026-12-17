@@ -80,6 +80,7 @@ import {
   CommentsColumn,
   CommentsDialog,
   SelectionBar,
+  useCanPinBeside,
   useSurface,
 } from "./comments/surfaces";
 import {
@@ -928,6 +929,8 @@ function Viewer({
   // side panel, or a dialog (phones, full screen).
   const legacySurface = useSurface(chromeless);
   const surface = topNavV2 && !chromeless ? "panel" : legacySurface;
+  // The v2 panel can itself be the phone sheet (#2019, #4987).
+  const besideOk = useCanPinBeside(legacySurface);
   const [colOpen, setColOpen] = colState;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogOpener, setDialogOpener] = useState<HTMLElement | null>(null);
@@ -1065,8 +1068,7 @@ function Viewer({
     locateElement,
     locateArtboard,
     openSurface: (returnFocusTo) => openSurface.current(returnFocusTo),
-    // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
-    besideOk: surface !== "dialog",
+    besideOk,
     viewerName: viewer?.name ?? viewer?.email ?? null,
     viewerId: meId ?? null,
     outsider: authed && role === "guest",
@@ -3783,7 +3785,7 @@ function Viewer({
                     )}
                   </>
                 )}
-                {commentsOn && <PinBeside frame={el} />}
+                {commentsOn && besideOk && <PinBeside frame={el} />}
                 <AskSlots
                   frame={el}
                   artifactId={artifact.id}

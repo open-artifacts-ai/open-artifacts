@@ -12,7 +12,13 @@ const OUT = process.env.PINS_SHOTS_DIR;
 
 test.use({
   screenshot: "only-on-failure",
-  launchOptions: { args: ["--disable-features=LocalNetworkAccessChecks"] },
+  launchOptions: async ({ browserName }, use) => {
+    await use(
+      browserName === "chromium"
+        ? { args: ["--disable-features=LocalNetworkAccessChecks"] }
+        : {},
+    );
+  },
 });
 
 const CHART = `data:image/svg+xml;utf8,${encodeURIComponent(
@@ -50,9 +56,17 @@ async function open(
   page: Page,
   kind: "html" | "image" | "pdf",
   w: number,
-  theme = process.env.PINS_THEME ?? "light",
-  htmlBody?: () => string,
-  guestShare?: "commenter" | "viewer",
+  {
+    theme = process.env.PINS_THEME ?? "light",
+    htmlBody,
+    topNavV2 = false,
+    hosted = process.env.HOSTED === "1",
+  }: {
+    theme?: string;
+    htmlBody?: () => string;
+    topNavV2?: boolean;
+    hosted?: boolean;
+  } = {},
 ) {
   const manifest = JSON.parse(
     readFileSync(join(DIST, "runtime.manifest.json"), "utf8"),
@@ -81,9 +95,10 @@ async function open(
     };
   });
   await page.emulateMedia({ colorScheme: theme as "light" | "dark" });
-  await page.setViewportSize({ width: w, height: w < 600 ? 844 : 800 });
+  await page.setViewportSize({ width: w, height: w === 390 ? 844 : 800 });
+  const mock = kind === "html" ? "1" : kind === "image" ? "pins" : "pins-pdf";
   await page.goto(
-    `/a/${ID}?mock=${kind === "html" ? "1" : kind === "image" ? "pins" : "pins-pdf"}${guestShare ? `&role=guest&share=${guestShare}` : ""}`,
+    `/a/${ID}?mock=${mock}&flags=viewer.top_nav_v2=${topNavV2}${hosted ? "&hosted=1" : ""}`,
   );
   return page.frameLocator("iframe.oa-vframe");
 }
@@ -204,7 +219,7 @@ test("image: an ask pin keeps its face, is ringed amber and says Ask (#3128)", a
 test("image: the ask pin's ring and chip in the dark theme (#3128)", async ({
   page,
 }) => {
-  const frame = await open(page, "image", 1280, "dark");
+  const frame = await open(page, "image", 1280, { theme: "dark" });
   await expectAskPin(frame, "dark");
   await shot(page, "1280-image-ask-pin-dark");
 });
@@ -234,36 +249,185 @@ test("image: click-to-comment opens the box beside the flag on a wide screen", a
   await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
 });
 
-test("phone: the flag drops and the box is in the comments sheet", async ({
-  page,
-}) => {
-  const frame = await open(page, "image", 390);
-  await expect(
-    frame.getByRole("button", { name: "Comment by Sam Rivera" }),
-  ).toBeVisible({ timeout: 15_000 });
-  await shot(page, "390-image-bubbles");
-  const img = frame.locator("img");
-  const box = await img.boundingBox();
-  if (!box) throw new Error("no image");
-  await page.mouse.click(box.x + box.width * 0.12, box.y + box.height * 0.72);
-  const textbox = page.getByRole("textbox", { name: "Add a comment" });
-  await expect(textbox).toBeVisible();
-  await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
-  await shot(page, "390-image-sheet");
+test.describe("phone image pins (#4987)", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  for (const v2 of [false, true]) {
+    for (const hosted of [false, true]) {
+      for (const width of [599, 600, 601]) {
+        test(`sheet boundary at ${width}px, ${v2 ? "top nav v2" : "classic"}, ${hosted ? "hosted" : "self-hosted"}`, async ({
+          page,
+        }) => {
+          const frame = await open(page, "image", width, {
+            topNavV2: v2,
+            hosted,
+          });
+          await expect(
+            frame.getByRole("button", { name: "Comment by Sam Rivera" }),
+          ).toBeVisible({ timeout: 15_000 });
+          const prefix = `${width}-${v2 ? "v2" : "classic"}-${hosted ? "hosted" : "self"}`;
+          await shot(page, `${prefix}-image`);
+          const phone = width <= 600;
+          await expect(
+            page.getByRole("navigation", { name: "Breadcrumb" }),
+          ).toHaveCount(phone ? 0 : 1);
+          if (v2) {
+            await expect(page.locator("[data-topnav-mobile]")).toBeVisible({
+              visible: phone,
+            });
+            await expect(page.locator("[data-topnav-bar2]")).toBeVisible({
+              visible: !phone,
+            });
+          }
+          await frame
+            .locator(".oa-image img")
+            .tap({ position: { x: 42, y: 140 } });
+          const field = page.getByRole("textbox", { name: "Add a comment" });
+          await expect(field).toBeFocused();
+          await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
+          await field.fill("@cl");
+          const menu = page.getByRole("listbox");
+          await expect(
+            menu.getByRole("option", { name: /Claude Code/ }),
+          ).toBeVisible();
+          await shot(page, `${prefix}-mention`);
+          // A focused field can still be above the viewport if the dialog has
+          // no height rule. Check the rendered geometry on both sides of 600.
+          await expect(field).toBeInViewport({ ratio: 1 });
+          await expect(menu).toBeInViewport({ ratio: 1 });
+          await expect(page.locator("[data-sheet-handle]")).toHaveCount(
+            phone ? 1 : 0,
+          );
+          const surface = page.locator(
+            phone ? "[data-sheet-height]" : "aside[aria-label='Side panel']",
+          );
+          await expect(surface).toHaveCSS(
+            "position",
+            phone ? "fixed" : "absolute",
+          );
+          if (phone) {
+            await expect
+              .poll(() =>
+                surface.evaluate((el) => {
+                  const { height, bottom } = el.getBoundingClientRect();
+                  return [Math.round(height), Math.round(bottom)];
+                }),
+              )
+              .toEqual([v2 ? 720 : 272, 800]);
+          }
+          await expect
+            .poll(() =>
+              field.evaluate((el) => {
+                const f = el.getBoundingClientRect();
+                const m = document
+                  .getElementById(el.getAttribute("aria-controls") ?? "")
+                  ?.getBoundingClientRect();
+                return (
+                  m && Math.round(Math.max(m.top - f.bottom, f.top - m.bottom))
+                );
+              }),
+            )
+            .toBe(4);
+        });
+      }
+    }
+
+    test(`${v2 ? "top nav v2" : "classic"} opens the sheet and keeps a complete mention next to the field`, async ({
+      page,
+    }) => {
+      const frame = await open(page, "image", 390, { topNavV2: v2 });
+      await expect(
+        frame.getByRole("button", { name: "Comment by Sam Rivera" }),
+      ).toBeVisible({ timeout: 15_000 });
+      const prefix = v2 ? "390-image-v2" : "390-image";
+      await shot(page, `${prefix}-bubbles`);
+      await frame.locator(".oa-image img").tap({ position: { x: 42, y: 140 } });
+      const sheet = page.locator(
+        v2
+          ? "[data-flat-shelf][data-sheet-height]"
+          : '[role="dialog"][data-sheet-height]',
+      );
+      const field = sheet.getByRole("textbox", { name: "Add a comment" });
+      await expect(field).toBeFocused();
+      await expect(field).toBeInViewport({ ratio: 1 });
+      await expect(frame.locator(".pin.ghost")).toHaveCount(1);
+      await expect(page.locator("[data-pin-beside]")).toHaveCount(0);
+      await shot(page, `${prefix}-sheet`);
+      await field.fill("@cl");
+      const menu = page.getByRole("listbox");
+      const option = menu.getByRole("option", { name: /Claude Code/ });
+      await expect(option).toBeVisible();
+      // Move the visual viewport with the picker already open, as on iOS.
+      for (const [height, offsetTop, width, offsetLeft] of [
+        [420, 0, 390, 0],
+        [360, 120, 390, 0],
+        [360, 160, 390, 0], // pan without a resize
+        [330, 150, 280, 55], // zoom and pan sideways
+      ]) {
+        await page.evaluate(
+          (next) => {
+            const vv = window.visualViewport;
+            if (!vv) throw Error("No visual viewport");
+            const resize = next.height !== vv.height || next.width !== vv.width;
+            for (const [key, value] of Object.entries(next)) {
+              Object.defineProperty(vv, key, { configurable: true, value });
+            }
+            if (resize) vv.dispatchEvent(new Event("resize"));
+            vv.dispatchEvent(new Event("scroll"));
+          },
+          { height, offsetTop, width, offsetLeft },
+        );
+        await expect
+          .poll(() =>
+            field.evaluate((el) => {
+              const picker = document.getElementById(
+                el.getAttribute("aria-controls") ?? "",
+              );
+              const row = picker
+                ?.querySelector('[role="option"]')
+                ?.getBoundingClientRect();
+              if (!picker || !row || !window.visualViewport) return null;
+              const m = picker.getBoundingClientRect();
+              const f = el.getBoundingClientRect();
+              const { offsetTop, height, offsetLeft, width } =
+                window.visualViewport;
+              return {
+                gap: Math.round(Math.max(m.top - f.bottom, f.top - m.bottom)),
+                visible: m.top >= offsetTop && m.bottom <= offsetTop + height,
+                aligned:
+                  m.left === Math.max(f.left, offsetLeft + 12) &&
+                  m.right === Math.min(f.right, offsetLeft + width - 12),
+                fullRow: row.top >= m.top && row.bottom <= m.bottom,
+                overflow: picker.scrollWidth - picker.clientWidth,
+              };
+            }),
+          )
+          .toEqual({
+            gap: 4,
+            visible: true,
+            aligned: true,
+            fullRow: true,
+            overflow: 0,
+          });
+      }
+      await shot(page, `${prefix}-mention`);
+      await option.tap();
+      await expect(field).toHaveValue("@Claude Code ");
+      await expect(field).toBeFocused();
+      await expect(menu).toHaveCount(0);
+    });
+  }
 });
 
 for (const width of [1280, 720, 390] as const) {
   test(`HTML comments composer and text selection have no Pin/Record controls and zero clipping at ${width}px`, async ({
     page,
   }) => {
-    const frame = await open(
-      page,
-      "html",
-      width,
-      "light",
-      () =>
+    const frame = await open(page, "html", width, {
+      theme: "light",
+      htmlBody: () =>
         "<style>body{font:16px/1.6 system-ui;padding:24px}</style><article><h1>Review notes</h1><p>Select this sentence to comment on it.</p></article>",
-    );
+    });
     await expect(frame.locator("h1")).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Comment on an element" }),
@@ -344,14 +508,11 @@ for (const size of [
         tag: "@smoke",
       }, async ({ page }) => {
         await page.clock.setFixedTime(new Date("2026-12-04T00:00:00Z"));
-        const frame = await open(
-          page,
-          "html",
-          size.width,
+        const frame = await open(page, "html", size.width, {
           theme,
-          () =>
+          htmlBody: () =>
             `<meta name="viewport" content="width=device-width,initial-scale=1"><style>html{color-scheme:${theme};background:Canvas;color:CanvasText;font:16px system-ui}body{background:Canvas!important;min-height:180vh}article{padding:24px;max-width:38em}p{position:absolute;right:16px;bottom:18px;margin:0}</style><article><h1>Review notes</h1><div>Select the closing line to leave a comment.</div></article><p>Review the selected paragraph</p>`,
-        );
+        });
         await expect(frame.locator("h1")).toBeVisible();
         await expect(
           page.getByRole("button", { name: "Comment on an element" }),
@@ -454,14 +615,11 @@ test("a visible bubble moves with the selection before the next paint at 150% zo
   page,
 }) => {
   await page.clock.setFixedTime(new Date("2026-12-04T00:00:00Z"));
-  const frame = await open(
-    page,
-    "html",
-    1280,
-    "dark",
-    () =>
+  const frame = await open(page, "html", 1280, {
+    theme: "dark",
+    htmlBody: () =>
       "<style>html{font:16px/1.6 system-ui;color-scheme:dark}article{padding:24px;max-width:38em}</style><article><h1>Review notes</h1><p>Your agents put their work in an artifact. Your team reads it, comments and decides, right where the work is. Works with Claude, Codex, Gemini and any agent that can publish a page.</p></article>",
-  );
+  });
   await expect(frame.locator("h1")).toBeVisible();
   await frame
     .locator("h1")

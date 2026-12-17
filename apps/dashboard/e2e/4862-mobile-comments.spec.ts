@@ -164,11 +164,11 @@ test.describe("phone Comments", () => {
     await note(page).fill("Check this @");
     const sheet = page.locator("[data-flat-shelf]");
     await atHeight(sheet, 760);
-    const menu = sheet.getByRole("listbox");
+    const menu = page.getByRole("listbox");
     await expect(menu.getByRole("option").first()).toBeInViewport();
     const tab = sheet.getByRole("tabpanel", { name: /Comments/ });
     await tab.evaluate((box) => {
-      const picker = box.querySelector('[role="listbox"]');
+      const picker = document.querySelector('[role="listbox"]');
       if (!picker) throw Error("No picker");
       box.scrollTop +=
         picker.getBoundingClientRect().top -
