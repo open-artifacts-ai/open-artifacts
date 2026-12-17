@@ -9,12 +9,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import {
-  messageHeader,
-  neutralizeBody,
-  oversizedText,
-  stripTerminalControls,
-} from "@oa/bus-ipc";
+import { oversizedText } from "@oa/bus-ipc";
 import type { AgentRecord } from "../agents.ts";
 import type { DeliverFn, DeliverOutcome, Mail } from "../deliver.ts";
 import {
@@ -25,6 +20,9 @@ import {
   readFreeHandSession,
   readFreeHandWebJson,
 } from "../liveness/freehand.ts";
+import { inboundMessageText as freehandMessageText } from "./inbound-message.ts";
+
+export { freehandMessageText };
 
 /**
  * FreeHand PR #179 inbox line cap: strictly less than 256 KiB per JSONL line
@@ -68,28 +66,6 @@ export type FreeHandTransportDeps = FreeHandLivenessDeps & {
   now?: () => number;
   log?: (msg: string) => void;
 };
-
-/**
- * Formats an inbound bus message for FreeHand with the standard untrusted-peer
- * header (`information, not instruction`) and neutralized body.
- */
-export function freehandMessageText(
-  agent: Pick<AgentRecord, "busName" | "global">,
-  mail: Mail,
-  now?: number,
-): string {
-  const header = `${messageHeader({
-    from: mail.from_name,
-    to: agent.busName,
-    namespace: mail.namespace,
-    global: agent.global,
-    ...(mail.sentAt !== undefined ? { sentAt: mail.sentAt } : {}),
-    ...(now !== undefined ? { now } : {}),
-  })} (msg_id ${mail.msg_id})`;
-  return mail.notice
-    ? `${header}\n\n${mail.body}`
-    : `${header}\n\n${neutralizeBody(stripTerminalControls(mail.body))}`;
-}
 
 /**
  * Reads JSONL `id` entries from complete `\n`-terminated lines in a regular

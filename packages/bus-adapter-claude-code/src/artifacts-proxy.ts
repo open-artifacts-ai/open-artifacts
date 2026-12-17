@@ -58,6 +58,7 @@ import {
   within,
 } from "./forward.ts";
 import { discoverFreeHandSession, freehandHello } from "./freehand.ts";
+import { parseAnswer, type Rpc } from "./parse-answer.ts";
 import {
   bindPiArtifacts,
   type PiArtifactsPeer,
@@ -103,26 +104,6 @@ const LOCK_STALE_MS = 30_000;
 const LOCK_RETRY_MS = 50;
 // Discovery can make two 5s requests before the 10s token request.
 const LOCK_MAX_ATTEMPTS = LOCK_STALE_MS / LOCK_RETRY_MS + 2;
-
-type Rpc = { id?: unknown; result?: unknown; error?: unknown };
-
-function parseAnswer(text: string, sse: boolean): Rpc | undefined {
-  if (!sse) return JSON.parse(text) as Rpc;
-  for (const block of text.split(/\r?\n\r?\n/)) {
-    const data = block
-      .split(/\r?\n/)
-      .filter((l) => l.startsWith("data:"))
-      .map((l) => l.slice(5).replace(/^ /, ""))
-      .join("\n");
-    if (!data) continue;
-    try {
-      const m = JSON.parse(data) as Rpc;
-      if (m.id === 1 && (m.result !== undefined || m.error !== undefined))
-        return m;
-    } catch {}
-  }
-  return undefined;
-}
 
 export type MachineCredential = {
   hub: string;
