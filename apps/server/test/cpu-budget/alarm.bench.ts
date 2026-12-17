@@ -54,6 +54,9 @@ describe.skipIf(!process.env.BENCH_ALARM)("index alarm CPU", () => {
               instance(id: string): { obj: unknown };
             }
           ).instance(id).obj as ArtifactRuntime;
+          const job = obj.pendingIndex();
+          if (!job) throw new Error("nothing pending to index");
+          obj.now = () => job.due;
           return async () => {
             await meterDo(() => obj.alarm());
             if (obj.pendingIndex()) throw new Error("alarm did not index");

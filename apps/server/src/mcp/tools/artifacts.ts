@@ -22,6 +22,10 @@ import {
 import type { Env } from "../../env.js";
 import { ApiError, appOrigin, contentOrigin } from "../../http/errors.js";
 import {
+  authorizePage,
+  touchViewerAgentLater,
+} from "../../page-reads/index.js";
+import {
   getSummary,
   isSettingsOnly,
   list,
@@ -419,7 +423,9 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           const line = `Updated the settings of ${r.id} in place (still v${r.version}, no new version): ${r.url}`;
           return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
         }
-        const r = await publish(env, user, input, t.agentNow(), t.exec, "any");
+        const r = await publish(env, user, input, t.agentNow(), t.exec, "any", {
+          viewerAgent: t.viewerAgent,
+        });
         if (r.version === 1) observeDesktopProof(t, "published", r.id);
         const line = `Published ${input.title ? `"${input.title}" ` : ""}${r.id} v${r.version}: ${r.url}`;
         return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
@@ -469,7 +475,8 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
             "sinceVersion cannot be combined with view",
           );
       }
-      const artifact = await getSummary(env, caller, input.id);
+      const proof = await authorizePage(env, caller, input.id, "view");
+      const artifact = await getSummary(env, proof);
       const v = input.version ?? artifact.currentVersion;
       if (input.sinceVersion !== undefined && input.sinceVersion >= v)
         throw new ApiError(
@@ -579,6 +586,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         );
       }
       if (attachments) out.attachments = attachments;
+      touchViewerAgentLater(env, t.exec, proof, t.viewerAgent, input.activity);
       const what =
         out.content !== undefined
           ? input.sinceVersion !== undefined
@@ -948,6 +956,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input.version,
           t.agentNow(),
           t.exec,
+          t.viewerAgent,
         );
         return ok(
           `Restored v${input.version} of ${r.id} as v${r.version}: ${r.url}`,

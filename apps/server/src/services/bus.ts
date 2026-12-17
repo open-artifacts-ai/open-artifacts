@@ -1408,12 +1408,21 @@ function takeProofArg(text: string): {
   }
 }
 
-/** #3593: whether a JSON-RPC body holds a tools/call of a write tool. Never throws. */
-function bodyHasWriteCall(text: string | undefined): boolean {
-  if (text === undefined) return false;
+/** Only the envelope facts needed by the stateless MCP transport. */
+export type McpEnvelope = {
+  initializeVersion?: string;
+  perRequest?: true;
+};
+
+/** Reuse the write-tool check's parse for presence instead of cloning and
+ * decoding the same POST body again. No arguments or proof leave this check. */
+function bodyFacts(
+  text: string | undefined,
+): McpEnvelope & { writeCall: boolean } {
+  if (text === undefined) return { writeCall: false };
   try {
     const msg: unknown = JSON.parse(text);
-    return (Array.isArray(msg) ? msg : [msg]).some((m) => {
+    const writeCall = (Array.isArray(msg) ? msg : [msg]).some((m) => {
       if (m === null || typeof m !== "object") return false;
       const r = m as { method?: unknown; params?: { name?: unknown } };
       return (
@@ -1423,8 +1432,28 @@ function bodyHasWriteCall(text: string | undefined): boolean {
           MEMORY_WRITE_TOOLS.has(r.params.name))
       );
     });
+    const facts: McpEnvelope & { writeCall: boolean } = { writeCall };
+    if (msg && typeof msg === "object" && !Array.isArray(msg)) {
+      const m = msg as {
+        method?: unknown;
+        id?: unknown;
+        params?: { protocolVersion?: unknown; _meta?: Record<string, unknown> };
+      };
+      if (
+        m.params?._meta?.["io.modelcontextprotocol/protocolVersion"] !==
+        undefined
+      )
+        facts.perRequest = true;
+      if (
+        m.method === "initialize" &&
+        (typeof m.id === "number" || typeof m.id === "string") &&
+        typeof m.params?.protocolVersion === "string"
+      )
+        facts.initializeVersion = m.params.protocolVersion;
+    }
+    return facts;
   } catch {
-    return false;
+    return { writeCall: false };
   }
 }
 
@@ -1797,18 +1826,20 @@ export async function linkRequest(
   userId: string,
   req: Request,
   ctx?: Pick<ExecutionContext, "waitUntil">,
-): Promise<{
-  req: Request;
-  identity?: AgentIdentity;
-  why?: UnlinkedWhy;
-  late?: LateVersion;
-  /** #3593: the body holds a tools/call of a write tool. */
-  writeCall?: boolean;
-  /** #3995: true when the caller explicitly presented a proof token/arg. */
-  proofAttempted?: boolean;
-  /** #3995: validated harness kind from X-OA-Agent-Link-Kind (stripped from req). */
-  linkKind?: AgentKind;
-}> {
+): Promise<
+  McpEnvelope & {
+    req: Request;
+    identity?: AgentIdentity;
+    why?: UnlinkedWhy;
+    late?: LateVersion;
+    /** #3593: the body holds a tools/call of a write tool. */
+    writeCall?: boolean;
+    /** #3995: true when the caller explicitly presented a proof token/arg. */
+    proofAttempted?: boolean;
+    /** #3995: validated harness kind from X-OA-Agent-Link-Kind (stripped from req). */
+    linkKind?: AgentKind;
+  }
+> {
   const header = req.headers.get(LINK_PROOF_HEADER);
   const rawLinkWhy = req.headers.get(LINK_WHY_HEADER);
   const rawLinkKind = req.headers.get(LINK_KIND_HEADER);
@@ -1860,17 +1891,21 @@ export async function linkRequest(
   }
   if (poisoned)
     return { req: out, ...(busOn(env) ? { why: "error" as const } : {}) };
-  const writeCall = bodyHasWriteCall(bodyText);
+  const { writeCall, ...envelope } = bodyFacts(bodyText);
   const proof = header !== null ? header : argProof;
-  const kindField = linkKind !== undefined ? { linkKind } : {};
+  const fields = {
+    req: out,
+    ...envelope,
+    ...(linkKind !== undefined ? { linkKind } : {}),
+  };
   if (proof === undefined) {
     if (busOn(env)) {
       const r = await linkWithoutProof(env, userId, bodyText, ctx);
       if (!r.identity && linkWhy !== undefined)
-        return { req: out, why: linkWhy, writeCall, ...kindField };
-      return { req: out, ...r, writeCall, ...kindField };
+        return { ...fields, why: linkWhy, writeCall };
+      return { ...fields, ...r, writeCall };
     }
-    return { req: out, ...kindField };
+    return fields;
   }
   const r = await lookupProof(
     env,
@@ -1879,7 +1914,7 @@ export async function linkRequest(
     () => bodyHasToolsCall(bodyText),
     ctx,
   );
-  return { req: out, ...r, writeCall, proofAttempted: true, ...kindField };
+  return { ...fields, ...r, writeCall, proofAttempted: true };
 }
 
 /**
