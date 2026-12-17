@@ -12890,7 +12890,8 @@ async function releaseQueuedRefreshClose(
   });
   const guard =
     "exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)" +
-    " and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)";
+    " and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)" +
+    " and exists(select 1 from settings where key=? and value=?)";
   const args = [
     key,
     seen.receipt,
@@ -12900,6 +12901,8 @@ async function releaseQueuedRefreshClose(
     ref.value,
     receiptRef,
     receiptRefValue,
+    "oauth:refresh-seal:" + g.id,
+    JSON.stringify(g.seal),
   ];
   const out = await env.DB.batch([
     env.DB.prepare(

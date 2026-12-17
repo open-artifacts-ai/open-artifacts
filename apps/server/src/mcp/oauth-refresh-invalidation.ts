@@ -255,6 +255,7 @@ export async function releaseRefreshInvalidation(
   if (
     g.phase !== "drained" ||
     !g.seal ||
+    Object.keys(r).sort().join(",") !== "invalidation,kind,owner,sealId,v" ||
     r.v !== 1 ||
     r.kind !== "invalidation" ||
     r.owner !== g.id ||
@@ -274,6 +275,7 @@ export async function releaseRefreshInvalidation(
   if (root.physical !== "settled") return false;
   const guard =
     "exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)" +
+    " and exists(select 1 from settings where key=? and value=?)" +
     " and exists(select 1 from settings where key=? and value=?)";
   const args = [
     key,
@@ -282,6 +284,8 @@ export async function releaseRefreshInvalidation(
     groupValue,
     ref.key,
     ref.value,
+    "oauth:refresh-seal:" + g.id,
+    text(g.seal),
   ];
   const out = await env.DB.batch([
     env.DB.prepare(
