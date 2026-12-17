@@ -444,26 +444,54 @@ describe("standalone system Ask compatibility (#4730)", () => {
       },
     },
   });
-  it("shows time alone in the bell and legacy Inbox for a standalone Ask", async () => {
+  it("shows time alone in For you and legacy Inbox for link and stream Asks", async () => {
+    const streamQuestion = "Create a write-only key for stream “metrics”?";
+    const stream = InboxSearchItemSchema.parse({
+      ...item,
+      id: "system:stream_key",
+      href: "/bus/stream-keys/approve/key",
+      text: streamQuestion,
+      // A blank title must render the same way as the link's missing page.
+      artifact: { id: "page", title: "" },
+      systemAsk: {
+        ...item.systemAsk,
+        id: "stream_key",
+        kind: "stream_key_mint",
+        ask: {
+          ...item.systemAsk?.ask,
+          question: streamQuestion,
+          options: [
+            { id: "approve", label: "Create key" },
+            { id: "deny", label: "Deny" },
+          ],
+        },
+      },
+    });
+    const needsYou = [item, stream].map((row) => ({
+      ...row,
+      createdAt: new Date().toISOString(),
+    }));
     setupMock({ searchV2: false });
     server.use(
       http.get(`*${R.meInbox}`, () =>
-        HttpResponse.json({
-          ...LEGACY_INBOX,
-          needsYou: [{ ...item, createdAt: new Date().toISOString() }],
-        }),
+        HttpResponse.json({ ...LEGACY_INBOX, needsYou }),
       ),
     );
     mount("/inbox");
-    const link = await screen.findByRole("link", { name: question });
-    const legacy = link.closest("li");
-    if (!legacy) throw new Error("Missing legacy Ask row");
-    expect(within(legacy).getByText("just now")).toBeVisible();
+    function expectTimeAlone(link: HTMLElement) {
+      const row = link.closest("li");
+      if (!row) throw new Error("Missing Ask row");
+      expect(within(row).getByText("just now")).toBeVisible();
+      expect(row).not.toHaveTextContent('on ""');
+    }
+    for (const { text } of needsYou) {
+      expectTimeAlone(await screen.findByRole("link", { name: text }));
+    }
     fireEvent.click(screen.getByRole("button", { name: /^For you/ }));
     const bell = await screen.findByRole("dialog", { name: "For you" });
-    await within(bell).findByText(question);
-    expect(within(bell).getByText("just now")).toBeVisible();
-    expect(bell).not.toHaveTextContent('on ""');
+    for (const { text } of needsYou) {
+      expectTimeAlone(await within(bell).findByText(text));
+    }
   });
   it.each([
     { hosted: false, searchV2: false },

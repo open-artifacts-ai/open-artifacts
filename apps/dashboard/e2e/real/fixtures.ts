@@ -182,8 +182,9 @@ export function devConfig(): Record<string, unknown> {
       "artifacts.slug_urls=true",
       // #4790: exercise Inbox and viewer permalinks against real comment IDs.
       "comments.permalinks=true",
-      // #4730: exercise the Inbox-to-Worker confirmation handoff in bus-confirm.
+      // #4730: real stream and link Asks in the bell and both Inbox layouts.
       "asks.system=true",
+      "artifacts.streams=true",
       // #4263: the first-party React runtime at /_oa/react-v1/ for
       // react-runtime-4263.spec.ts. Off is the server tests' (404 on every path).
       "artifacts.react_runtime=true",

@@ -123,13 +123,28 @@ describe("asks", () => {
     expect(askComment(item({ id: "itm:x", kind: "mention" }))).toBeNull();
   });
 
-  it("shows only the age for a standalone Ask and keeps the title for a page Ask (#4730)", () => {
+  it("keeps the title for a page Ask without a named asker (#4730)", () => {
     const ask = item({ id: "ask:c1", actor: null, urgency: "approval" });
     expect(contextLine(ask, NOW)).toBe('on "Open Artifacts Asks" · 1 min ago');
-    expect(
-      contextLine({ ...ask, id: "system:stream_key", artifact: null }, NOW),
-    ).toBe("1 min ago");
   });
+
+  it.each(["system:stream_key", "system:link_proposal"])(
+    "shows time alone for %s with no page or a blank title (#4730)",
+    (id) => {
+      const ask = item({
+        id,
+        artifact: null,
+        actor: null,
+        urgency: "approval",
+      });
+      expect(contextLine(ask, NOW)).toBe("1 min ago");
+      for (const title of ["", "  "]) {
+        expect(
+          contextLine({ ...ask, artifact: { id: "page", title } }, NOW),
+        ).toBe("1 min ago");
+      }
+    },
+  );
 
   it("takes the wait from the server's waitingSince, only when waiting", () => {
     const w = item({ id: "ask:c1", urgency: "waiting", waitingSince: at(4) });
