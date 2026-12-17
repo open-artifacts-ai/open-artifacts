@@ -52,7 +52,7 @@ it.for(["kv", "dual", "d1"])(
       ...(mode === "d1" ? { OAUTH_KV: undefined } : {}),
     }) as Env;
     const initial = await oauthToken(
-      `refresh-life-${newId()}@example.test`,
+      `refresh-life-${newId()}@example.test`.toLowerCase(),
       "Original lifetime",
       undefined,
       e,
