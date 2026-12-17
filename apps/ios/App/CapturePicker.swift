@@ -95,7 +95,7 @@ struct CapturePicker: UIViewControllerRepresentable {
   func updateUIViewController(_ controller: UIViewController, context: Context) {}
 
   @MainActor final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate,
-                                      VNDocumentCameraViewControllerDelegate {
+                                      @preconcurrency VNDocumentCameraViewControllerDelegate {
     let finish: (Result<CaptureFile, Error>?) -> Void
     init(finish: @escaping (Result<CaptureFile, Error>?) -> Void) { self.finish = finish }
 
