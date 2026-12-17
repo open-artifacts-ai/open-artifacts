@@ -87,7 +87,7 @@ import {
   type StoredThread,
   signoffState,
 } from "../runtime/comments-store.js";
-import { runtimeStub } from "../runtime/do.js";
+import { type MobileRequest, runtimeStub } from "../runtime/do.js";
 import {
   agentFace,
   agentOwnedBy,
@@ -2194,6 +2194,16 @@ export async function listThread(
   };
 }
 
+/** Read only a receipt bit. The route builds the key from the signed-in member. */
+export async function receivedMobileWrite(
+  env: Env,
+  proof: PageProof<"comments.read">,
+  key: string,
+): Promise<boolean> {
+  const id = pageOf(proof, "comments.read");
+  return call(() => stub(env, id).commentsReceived(key));
+}
+
 /** Threads by newest activity (at most 500, 200 replies each) and the open count. */
 export async function listComments(
   env: Env,
@@ -2474,6 +2484,7 @@ export type CommentExtras = {
 
 /** Who may mention and ask. `moderator`: the owner or an editor. */
 export type ExtrasOpts = {
+  mobile?: MobileRequest;
   /** MCP only. New threads use the preallocated id for the shared wake cap. */
   siblingMentions?: { names: string[]; threadId: string };
   moderator?: boolean;
@@ -3699,6 +3710,7 @@ async function addThreadInner(
   try {
     t = await call(() =>
       stub(env, a.id).commentsAdd({
+        mobile: opts.mobile,
         ...(opts.preallocatedIds
           ? {
               threadId: opts.preallocatedIds.threadId,
@@ -3720,6 +3732,8 @@ async function addThreadInner(
     if (claim) await releasePictures(env, claim.holder);
     throw e;
   }
+  if (t.replayed)
+    return (await threadViews(env, a.id, [t], viewer))[0] as Thread;
   const root = t.comments[0];
   if (root?.ask && r.slot && who.kind === "user") {
     try {
@@ -4178,11 +4192,12 @@ async function addReplyInner(
     pics,
     r.extras?.ask,
   );
-  let c: StoredComment;
+  let c: StoredComment & { replayed?: true };
   try {
     const actor = actorOf(who);
     c = await call(() =>
       stub(env, artifactId).commentsReply({
+        mobile: opts.mobile,
         threadId,
         actor: opts.ownWordsMirror
           ? { ...actor, ownWordsMirror: true as const }
@@ -4208,6 +4223,7 @@ async function addReplyInner(
     if (claim) await releasePictures(env, claim.holder);
     throw e;
   }
+  if (c.replayed) return commentView(env, c, viewer);
   if (c.ask && r.slot && who.kind === "user") {
     try {
       await insertOwnAskSlot(env, {
@@ -4292,6 +4308,7 @@ export type PickAuth = {
   interactive: boolean;
   assertion?: unknown;
   notificationApproval?: boolean;
+  mobile?: MobileRequest;
 };
 
 /** The stored ask of a comment and its thread's status, or 404. */
@@ -4483,6 +4500,7 @@ export async function answerAsk(
               ? { counted: true, allowAlreadyCommitted: true }
               : {}),
           ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
+          mobile: _pick.mobile,
           ...(_pick.notificationApproval ? { notificationApproval: true } : {}),
           ...(reason ? { reason } : {}),
           canDecide: caps.canDecide,

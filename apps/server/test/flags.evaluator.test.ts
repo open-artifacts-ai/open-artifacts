@@ -95,6 +95,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "mobile.apns_push": false,
       "mobile.native_comments": false,
       "mobile.native_triage": false,
+      "mobile.native_actions": false,
       "viewer.top_nav_v2": false,
       "app.command_palette": false,
       "billing.referral_invites": false,

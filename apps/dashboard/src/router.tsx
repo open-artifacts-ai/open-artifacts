@@ -24,7 +24,7 @@ import {
 } from "@tanstack/react-router";
 import { hasFeature } from "./api/contract";
 import { useTopFolders } from "./api/folders";
-import { useFlagState } from "./api/useFlag";
+import { useFlag, useFlagState } from "./api/useFlag";
 import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
 import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
@@ -135,10 +135,32 @@ function ViewerRoute() {
   return <Shell id={id} v={n} />;
 }
 
-/** Chromeless: the artifact alone, current version, same access as /a/$id. */
+/** Only the native iPhone viewer can request a fixed, chromeless version.
+ * The ordinary fullscreen link still follows the newest version. */
 function FullRoute() {
   const { id } = useParams({ strict: false }) as { id: string };
-  return <Shell id={id} chromeless />;
+  const { embed, v } = useSearch({ strict: false }) as {
+    embed?: unknown;
+    v?: unknown;
+  };
+  return embed === "ios" &&
+    typeof v === "string" &&
+    /^[1-9]\d*$/.test(v) &&
+    Number.isSafeInteger(Number(v)) ? (
+    <ReaderVersion id={id} version={Number(v)} />
+  ) : (
+    <Shell id={id} chromeless />
+  );
+}
+
+function ReaderVersion({ id, version }: { id: string; version: number }) {
+  const actions = useFlagState("mobile.native_actions");
+  const comments = useFlag("mobile.native_comments");
+  // Don't briefly display the latest page under an earlier version's label.
+  if (actions === null) return null;
+  return (
+    <Shell id={id} chromeless v={actions && comments ? version : undefined} />
+  );
 }
 
 function PresenterRoute() {

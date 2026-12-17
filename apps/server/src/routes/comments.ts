@@ -10,6 +10,8 @@ import {
   isId,
   LIVE_ASK_SEEN_MAX,
   MentionCandidatesBodySchema,
+  MOBILE_NATIVE_ACTIONS_FLAG,
+  MOBILE_NATIVE_COMMENTS_FLAG,
   NewThreadBodySchema,
   OWN_WORDS_MAX,
   PassAskBodySchema,
@@ -82,6 +84,7 @@ import {
   listThread,
   passAsk,
   reaskSplit,
+  receivedMobileWrite,
   retractAsk,
   setStatus,
   setThreadAgent,
@@ -92,6 +95,7 @@ import { mentionCandidates } from "../services/mention-candidates.js";
 import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
 import { putShare } from "../services/shares.js";
 import { getUser } from "../services/users.js";
+import { sha256Hex } from "../util/crypto.js";
 import { utf8Decoder } from "../util/text.js";
 import type { AppType } from "./index.js";
 
@@ -118,6 +122,31 @@ const THREAD_AGENT = `${THREAD}/agents/:key`;
 
 /** A body is at most 2,000 characters; the anchor adds under 3 KB. */
 const MAX_BODY = JSON_BODY_MAX;
+
+// A mobile write can outlive its HTTP response. Scope the receipt to this
+// member on this page, and bind it to the operation, target and payload.
+// The marker never substitutes for normal comment or decision authorization.
+async function mobileKey(c: Context<AppEnv>) {
+  const id = c.req.header("X-OA-Mobile-Request");
+  if (id === undefined) return;
+  if (!c.var.user || !interactiveSession(c))
+    throw new ApiError("not_found", "Not found");
+  const flags = await runtimeFlags(c.env, c.var.user, execCtx(c));
+  if (!flags[MOBILE_NATIVE_ACTIONS_FLAG] || !flags[MOBILE_NATIVE_COMMENTS_FLAG])
+    throw new ApiError("not_found", "Not found");
+  if (!z.uuid().safeParse(id).success)
+    throw new ApiError("bad_request", "Invalid request ID");
+  return `mobile:${c.var.user.id}:${id.toLowerCase()}`;
+}
+
+async function mobileRequest(c: Context<AppEnv>, payload: unknown) {
+  const key = await mobileKey(c);
+  if (!key) return;
+  return {
+    key,
+    digest: await sha256Hex(JSON.stringify([c.req.path, payload])),
+  };
+}
 
 // Only a successful action by the person reading this thread clears their
 // notices. A failed receipt must never make the caller retry a posted reply.
@@ -483,6 +512,14 @@ export function mountComments(app: AppType): void {
       artifact: art,
       proof,
     } = await open(c, "comments.read");
+    const key = await mobileKey(c);
+    // Reconcile an interrupted POST even if the thread has since closed,
+    // moved out of the list, or been deleted. Never return another user's ID.
+    if (key) {
+      const received = await receivedMobileWrite(c.env, proof, key);
+      c.header("X-OA-Mobile-Received", received ? "1" : "0");
+      c.header("Cache-Control", "private, no-store");
+    }
     const q = StatusQuery.safeParse({
       status: c.req.query("status") ?? undefined,
       answeredSince: c.req.query("answeredSince") ?? undefined,
@@ -793,6 +830,9 @@ export function mountComments(app: AppType): void {
     peopleByPerson(c, raw.data);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
+    const mobile = await mobileRequest(c, raw.data);
+    if (mobile && (raw.data.pictures?.length || raw.data.sharePeople))
+      throw new ApiError("bad_request", "Only text comments can be retried.");
     const shared = await shareMentionedPeople(
       c,
       id,
@@ -814,6 +854,7 @@ export function mountComments(app: AppType): void {
       {
         moderator,
         canShare,
+        mobile,
         allowUnsharedPeople: interactiveSession(c),
         after: {
           version: artifact.currentVersion,
@@ -844,6 +885,9 @@ export function mountComments(app: AppType): void {
     peopleByPerson(c, raw.data);
     const { who, viewer, issued } = await identity(c, id, true, moderator);
     if (!who) throw new ApiError("unauthorized", "Log in to comment");
+    const mobile = await mobileRequest(c, raw.data);
+    if (mobile && (raw.data.pictures?.length || raw.data.sharePeople))
+      throw new ApiError("bad_request", "Only text comments can be retried.");
     const shared = await shareMentionedPeople(
       c,
       id,
@@ -873,6 +917,7 @@ export function mountComments(app: AppType): void {
       {
         moderator,
         canShare,
+        mobile,
         allowUnsharedPeople: interactiveSession(c),
         after: {
           version: artifact.currentVersion,
@@ -1117,6 +1162,7 @@ export function mountComments(app: AppType): void {
       short: viewer.short ?? "",
       rate: guestRate(c),
     };
+    const mobile = await mobileRequest(c, raw.data);
     const effect = await prepareAskEffect(
       c.env,
       id,
@@ -1131,6 +1177,8 @@ export function mountComments(app: AppType): void {
       canDecide: meetsLevel(level, "editor"),
       guest: capsReads(capOfCaller(cw)),
     };
+    if (mobile && (effect || typeof pick !== "string" || raw.data.assertion))
+      throw new ApiError("conflict", "Open the page to answer this ask.");
     // The marker only tightens the existing interactive answer path.
     const notificationApproval = c.req.header("X-OA-Push-Action") === "approve";
     if (
@@ -1159,6 +1207,7 @@ export function mountComments(app: AppType): void {
         interactive: interactiveSession(c),
         assertion: raw.data.assertion,
         notificationApproval,
+        mobile,
       },
       // #2381: a decider must edit the page; a guest-role member's pick is marked.
       caps,

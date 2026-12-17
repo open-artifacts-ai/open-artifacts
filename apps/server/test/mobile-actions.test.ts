@@ -1,0 +1,188 @@
+import { env } from "cloudflare:workers";
+import { type CommentList, type CommentThread, newId, R } from "@oa/shared";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { createPat } from "../src/auth/pat.js";
+import { publish } from "../src/services/artifacts.js";
+import { addThread } from "../src/services/comments.js";
+import { getUser } from "../src/services/users.js";
+import { api, login } from "./helpers.js";
+
+const app = createApp();
+const on = {
+  ...env,
+  FLAG_OVERRIDES: "mobile.native_actions=true,mobile.native_comments=true",
+};
+const off = { ...env, FLAG_OVERRIDES: "mobile.native_actions=false" };
+let user: Awaited<ReturnType<typeof login>>;
+let page: string;
+const note = { anchor: { kind: "note" }, body: "Response was lost." };
+const send = (
+  path: string,
+  body: unknown,
+  id: string,
+  auth = user.cookie,
+  flags = on,
+) =>
+  api(
+    app,
+    path,
+    auth,
+    {
+      method: "POST",
+      body,
+      headers: { "X-OA-Mobile-Request": id },
+    },
+    flags,
+  );
+
+beforeAll(async () => {
+  user = await login(`reader-${newId()}@example.com`);
+  const member = await getUser(env, user.userId);
+  if (!member) throw new Error("Missing test user");
+  page = (
+    await publish(
+      env,
+      member,
+      {
+        title: "Offline",
+        format: "html",
+        content: "<p>Use this version</p>",
+        comments: "signed-in",
+      },
+      null,
+      undefined,
+      "create",
+    )
+  ).id;
+});
+
+async function decision(action = false) {
+  const thread = await addThread(
+    env,
+    { id: page, currentVersion: 1, format: "html" },
+    { kind: "user", id: user.userId, typed: true },
+    { userId: user.userId, short: null, moderator: true },
+    {
+      anchor: note.anchor,
+      body: "Choose one",
+      ask: {
+        question: "Which layout?",
+        options: [
+          {
+            id: "wide",
+            label: "Wide",
+            ...(action ? { action: "share" as const } : {}),
+          },
+          { id: "compact", label: "Compact" },
+        ],
+        to: [{ key: user.userId }],
+      },
+    },
+    { moderator: true },
+  );
+  const first = thread.comments[0];
+  if (!first) throw new Error("Missing ask");
+  return R.commentAnswer(page, thread.id, first.id);
+}
+
+describe("#4650 iPhone replay", () => {
+  it("fails closed outside interactive flagged sessions and preserves ordinary writes", async () => {
+    const path = R.comments(page);
+    const id = crypto.randomUUID();
+    const pat = await createPat(env, user.userId, "mobile-test");
+    expect((await send(path, note, id, user.cookie, off)).status).toBe(404);
+    expect(
+      (
+        await send(path, note, id, user.cookie, {
+          ...env,
+          FLAG_OVERRIDES:
+            "mobile.native_actions=true,mobile.native_comments=false",
+        })
+      ).status,
+    ).toBe(404);
+    expect((await send(path, note, id, pat.token)).status).toBe(404);
+    expect((await send(path, note, "bad")).status).toBe(400);
+    expect(
+      (await api(app, path, user.cookie, { method: "POST", body: note }, off))
+        .status,
+    ).toBe(201);
+    for (const [flags, enabled] of [
+      [on, true],
+      [off, false],
+    ] as const) {
+      expect(
+        await (await api(app, R.me, user.cookie, {}, flags)).json(),
+      ).toMatchObject({
+        flags: { "mobile.native_actions": enabled },
+      });
+    }
+  });
+
+  it("deduplicates racing posts and replies, binding IDs to target and payload", async () => {
+    const path = R.comments(page);
+    const id = crypto.randomUUID();
+    const probe = (flags = on) =>
+      api(
+        app,
+        path,
+        user.cookie,
+        { headers: { "X-OA-Mobile-Request": id } },
+        flags,
+      );
+    expect((await probe(off)).status).toBe(404);
+    expect((await probe()).headers.get("X-OA-Mobile-Received")).toBe("0");
+    const posts = await Promise.all([
+      send(path, note, id),
+      send(path, note, id),
+    ]);
+    const [thread, repeated] = await Promise.all(
+      posts.map((r) => r.json<CommentThread>()),
+    );
+    expect(posts.map((r) => r.status)).toEqual([201, 201]);
+    expect(thread?.id).toBeTruthy();
+    expect(repeated).toEqual(thread);
+    expect((await probe()).headers.get("X-OA-Mobile-Received")).toBe("1");
+    expect(
+      (await api(app, path, user.cookie)).headers.get("X-OA-Mobile-Received"),
+    ).toBeNull();
+    if (!thread) throw new Error("Missing thread");
+    expect((await send(path, { ...note, body: "different" }, id)).status).toBe(
+      409,
+    );
+    const replies = R.commentReplies(page, thread.id);
+    const body = { body: "Ready for review" };
+    expect((await send(replies, body, id)).status).toBe(409);
+    const second = crypto.randomUUID();
+    const first = await send(replies, body, second);
+    expect(first.status).toBe(201);
+    expect(await (await send(replies, body, second)).json()).toEqual(
+      await first.json(),
+    );
+    const all = await (await api(app, path, user.cookie)).json<CommentList>();
+    expect(all.threads.find((t) => t.id === thread.id)?.comments).toHaveLength(
+      2,
+    );
+    await api(app, R.commentThread(page, thread.id), user.cookie, {
+      method: "PATCH",
+      body: { status: "resolved" },
+    });
+    expect((await send(replies, body, crypto.randomUUID())).status).toBe(409);
+  });
+
+  it("retries its own answer once but never overwrites an answer or replays an action", async () => {
+    const path = await decision();
+    const first = crypto.randomUUID();
+    const pick = { optionId: "compact" };
+    expect((await send(path, pick, first, user.cookie, off)).status).toBe(404);
+    expect((await send(path, pick, first)).status).toBe(200);
+    expect((await send(path, pick, first)).status).toBe(200);
+    expect((await send(path, { optionId: "wide" }, first)).status).toBe(409);
+    expect(
+      (await send(path, { optionId: "wide" }, crypto.randomUUID())).status,
+    ).toBe(409);
+    expect(
+      (await send(await decision(true), pick, crypto.randomUUID())).status,
+    ).toBe(409);
+  });
+});
