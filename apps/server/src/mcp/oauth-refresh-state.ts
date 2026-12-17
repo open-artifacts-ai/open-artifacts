@@ -517,3 +517,90 @@ export const refreshAdmissionCutoverCurrentSQL = () =>
   `select g.key,g.value from settings c join settings g
    on g.key='oauth:refresh-group:'||json_extract(c.value,'$.producer')
    where c.key=json_extract(?1,'$.userControl') and ${quiescentCurrentSQL()}`;
+
+/** AR reads the current OPEN row inside SQL too. P/GC never run on OPEN;
+ * its checked/GC witnesses are therefore exactly their immutable genesis.
+ * A finished head is an actual fixed root/member/FinishLink association.
+ */
+export function refreshOpenGroupSQL(): string {
+  const keys = [
+    "userId",
+    "clientId",
+    "grantId",
+    "userGeneration",
+    "clientGeneration",
+    "authority",
+    "policyStamp",
+    "clientDigest",
+    "grantPolicyDigest",
+    "v",
+    "family",
+    "id",
+    "userControl",
+    "clientControl",
+    "predecessor",
+    "summary",
+    "gcThrough",
+    "gc",
+    "phase",
+    "seal",
+    "drained",
+    "successor",
+  ];
+  const exactKeys = (value: string, keys: string[]) =>
+    "(select count(*) from json_each(" +
+    value +
+    "))=" +
+    keys.length +
+    " and not exists(select 1 from json_each(" +
+    value +
+    ") where key not in (" +
+    keys.map((k) => "'" + k + "'").join(",") +
+    "))";
+  return balancedConjunction(
+    "json_valid(g.value) and " +
+      exactKeys("g.value", keys) +
+      " and " +
+      exactKeys("json_extract(g.value,'$.summary')", [
+        "allocated",
+        "live",
+        "finished",
+        "finishHead",
+        "checked",
+        "checkedHash",
+      ]) +
+      " and " +
+      exactKeys("json_extract(g.value,'$.gc')", ["phase", "after", "removed"]) +
+      " and json_extract(g.value,'$.phase')='open' and json_type(g.value,'$.seal')='null'" +
+      " and json_type(g.value,'$.drained')='null' and json_type(g.value,'$.successor')='null'" +
+      " and json_type(g.value,'$.summary.checked')='integer' and json_extract(g.value,'$.summary.checked')=0" +
+      " and json_extract(g.value,'$.summary.checkedHash')='" +
+      REFRESH_CHECKED_GENESIS +
+      "'" +
+      " and json_type(g.value,'$.gcThrough')='integer' and json_extract(g.value,'$.gcThrough')=0" +
+      " and json_extract(g.value,'$.gc.phase')='members' and json_extract(g.value,'$.gc.after')=''" +
+      " and json_type(g.value,'$.gc.removed')='integer' and json_extract(g.value,'$.gc.removed')=0" +
+      " and (json_type(g.value,'$.predecessor')='null' or (" +
+      exactKeys("json_extract(g.value,'$.predecessor')", ["group", "cutover"]) +
+      " and json_type(g.value,'$.predecessor.group')='text' and length(json_extract(g.value,'$.predecessor.group')) between 1 and 128" +
+      " and json_extract(g.value,'$.predecessor.group') not glob '*[^A-Za-z0-9_-]*'" +
+      " and json_extract(g.value,'$.predecessor.cutover')='oauth:refresh-cutover:'||json_extract(g.value,'$.predecessor.group')||':'||json_extract(g.value,'$.id')))" +
+      " and ((json_extract(g.value,'$.summary.finished')=0 and json_type(g.value,'$.summary.finishHead')='null') or" +
+      " exists(select 1 from settings h join settings m on m.key=json_extract(h.value,'$.member')" +
+      " join settings r on r.key=json_extract(h.value,'$.terminal.key')" +
+      " where h.key=json_extract(g.value,'$.summary.finishHead')" +
+      " and h.key='oauth:refresh-finish:'||json_extract(g.value,'$.id')||':'||printf('%016d',json_extract(g.value,'$.summary.finished'))" +
+      " and json_extract(h.value,'$.v')=1 and json_extract(h.value,'$.family')='refresh-finish'" +
+      " and json_extract(h.value,'$.group')=json_extract(g.value,'$.id')" +
+      " and json_extract(h.value,'$.sequence')=json_extract(g.value,'$.summary.finished')" +
+      " and json_extract(h.value,'$.terminal.value')=r.value and r.key='oauth:writer:'||json_extract(h.value,'$.owner')" +
+      " and json_extract(r.value,'$.owner')=json_extract(m.value,'$.owner')" +
+      " and json_extract(r.value,'$.owner')=json_extract(h.value,'$.owner')" +
+      " and json_extract(r.value,'$.lifetimeSettled')=1 and json_extract(r.value,'$.phase') in ('committed','aborted','interrupted')" +
+      " and json_extract(m.value,'$.group')=json_extract(g.value,'$.id')" +
+      " and json_extract(m.value,'$.ordinal')=json_extract(h.value,'$.ordinal')" +
+      " and m.key='oauth:refresh-member:'||json_extract(g.value,'$.id')||':'||printf('%016d',json_extract(h.value,'$.ordinal'))" +
+      " and json_extract(m.value,'$.finish.key')=h.key and json_extract(m.value,'$.finish.sequence')=json_extract(h.value,'$.sequence')" +
+      " and json_extract(r.value,'$.refresh.finish')=json_extract(m.value,'$.finish')))",
+  );
+}

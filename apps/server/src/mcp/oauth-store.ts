@@ -1265,12 +1265,7 @@ const GET =
  * after a kv isolate's tombstone) can't revive it. The provider never puts
  * a key it deleted (grant and token keys are new ids).
  */
-const PUT =
-  "insert into oauth_kv (key, value, expires_at, metadata) select ?1, ?2, ?3, ?4 where not (" +
-  revokedRefreshPinSQL("?1") +
-  ") on conflict(key) do update set value = excluded.value, expires_at = excluded.expires_at, metadata = excluded.metadata where (oauth_kv.expires_at is null or oauth_kv.expires_at >= 0) and not (" +
-  revokedRefreshPinSQL("oauth_kv.key") +
-  ")";
+const PUT = `insert into oauth_kv (key, value, expires_at, metadata) select ?1, ?2, ?3, ?4 where not (${revokedRefreshPinSQL("?1")}) on conflict(key) do update set value = excluded.value, expires_at = excluded.expires_at, metadata = excluded.metadata where (oauth_kv.expires_at is null or oauth_kv.expires_at >= 0) and not (${revokedRefreshPinSQL("oauth_kv.key")})`;
 /** Every row under a prefix (live or not), for a snapshot. */
 const SNAP =
   "select key, value, expires_at, metadata from oauth_kv where key >= ? and key < ? order by key limit ?";
@@ -2135,15 +2130,9 @@ export const TOMBSTONE_DAYS = 30;
  */
 export const TOMBSTONE_KV_DAYS = 1;
 /** d1 and kv: expired rows and tombstones older than the mode's cutoff. */
-const SWEEP =
-  "delete from oauth_kv where key in (select key from oauth_kv where expires_at is not null and ((expires_at >= 0 and expires_at <= ?) or (expires_at < 0 and expires_at >= ?)) and not (" +
-  retainedRefreshPinSQL("oauth_kv.key") +
-  ") limit ?)";
+const SWEEP = `delete from oauth_kv where key in (select key from oauth_kv where expires_at is not null and ((expires_at >= 0 and expires_at <= ?) or (expires_at < 0 and expires_at >= ?)) and not (${retainedRefreshPinSQL("oauth_kv.key")}) limit ?)`;
 /** dual: expired rows only; tombstones stay. */
-const SWEEP_EXPIRED =
-  "delete from oauth_kv where key in (select key from oauth_kv where expires_at >= 0 and expires_at <= ? and not (" +
-  retainedRefreshPinSQL("oauth_kv.key") +
-  ") limit ?)";
+const SWEEP_EXPIRED = `delete from oauth_kv where key in (select key from oauth_kv where expires_at >= 0 and expires_at <= ? and not (${retainedRefreshPinSQL("oauth_kv.key")}) limit ?)`;
 
 /**
  * Nightly: deletes rows past expires_at (reads already treat them as
@@ -2212,10 +2201,7 @@ const COPY_CHUNK_CHARS = 512_000;
  * statement per chunk, so a page costs COPY_PAGE / COPY_CHUNK D1 queries at
  * most (D1 allows 50 per invocation on Workers Free).
  */
-const COPY =
-  "insert into oauth_kv (key, value, expires_at, metadata) select json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') from json_each(?) where not (" +
-  retainedRefreshPinSQL("json_extract(json_each.value,'$[0]')") +
-  ") on conflict(key) do nothing";
+const COPY = `insert into oauth_kv (key, value, expires_at, metadata) select json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') from json_each(?) where not (${retainedRefreshPinSQL("json_extract(json_each.value,'$[0]')")}) on conflict(key) do nothing`;
 const COUNT_LIVE =
   "select count(*) as n from oauth_kv where expires_at is null or expires_at > ?";
 /** Only while the pass's generation is current (no kv run retired it). */

@@ -4789,7 +4789,10 @@ export function prepareOAuthWriterEnv(
 
 async function enterSDKWriter(request: SDKRequest, input: unknown) {
   const target = sdkTarget(input);
-  if (target.kind === "authorization-code" || target.kind === "refresh")
+  // Refresh has exactly one entry: canonical single-use original preparation.
+  // No old descriptor may silently fall back to scalar exclusion.
+  if (target.kind === "refresh") throw unavailable();
+  if (target.kind === "authorization-code")
     await prepareCurrentUserAuthorizationGeneration(
       request.raw,
       target.userId as string,
@@ -12411,20 +12414,12 @@ async function prepareOriginalRefresh(request: SDKRequest, input: unknown) {
     }))
   )
     return undefined;
-  const [client, grant] = await Promise.all([
-    oauthEnv({ ...request.raw }).OAUTH_KV.get(
-      "client:" + target.clientId,
-      "json",
-    ),
-    request.env.OAUTH_KV.get(
-      "grant:" + target.userId + ":" + target.grantId,
-      "json",
-    ),
-  ]);
+  const grant = await request.env.OAUTH_KV.get(
+    "grant:" + target.userId + ":" + target.grantId,
+    "json",
+  );
   if (
-    !client ||
     !grant ||
-    (await digestText(JSON.stringify(client))) !== target.clientDigest ||
     (await digestText(refreshPolicyText(grant))) !== value.grantPolicyDigest
   )
     return undefined;
@@ -12454,9 +12449,11 @@ async function enterOriginalRefresh(
   const value = input as Record<string, unknown> | null;
   if (
     !value ||
-    Object.keys(value).sort().join(",") !== "grantPolicyDigest,successorId" ||
+    Object.keys(value).sort().join(",") !==
+      "clientDigest,grantPolicyDigest,successorId" ||
     !canonicalId(value.successorId) ||
-    value.grantPolicyDigest !== prep.grantPolicyDigest
+    value.grantPolicyDigest !== prep.grantPolicyDigest ||
+    value.clientDigest !== prep.target.clientDigest
   )
     throw unavailable();
   let release = () => {};
@@ -12475,20 +12472,12 @@ async function enterOriginalRefresh(
     const user = await getUserWithEpoch(request.env, target.userId as string);
     if (!user || user.sessionEpoch !== prep.epoch || !canConnect(user.user))
       return undefined;
-    const [client, grant] = await Promise.all([
-      oauthEnv({ ...request.raw }).OAUTH_KV.get(
-        "client:" + target.clientId,
-        "json",
-      ),
-      request.env.OAUTH_KV.get(
-        "grant:" + target.userId + ":" + target.grantId,
-        "json",
-      ),
-    ]);
+    const grant = await request.env.OAUTH_KV.get(
+      "grant:" + target.userId + ":" + target.grantId,
+      "json",
+    );
     if (
-      !client ||
       !grant ||
-      (await digestText(JSON.stringify(client))) !== target.clientDigest ||
       (await digestText(refreshPolicyText(grant))) !== prep.grantPolicyDigest
     )
       return undefined;

@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@cloudflare/workers-oauth-provider@1.2.3': 8689c9a91551c06ce327368b587a5696376fc5e0b0cca1aa88706da41a631b3c
+  '@cloudflare/workers-oauth-provider@1.2.3': 3d6dea508fb3d600d27c1fc75fe50d38b5e5684bb9ce7e9ac695788111272b92
 
 importers:
 
@@ -406,7 +406,7 @@ importers:
     dependencies:
       '@cloudflare/workers-oauth-provider':
         specifier: 1.2.3
-        version: 1.2.3(patch_hash=8689c9a91551c06ce327368b587a5696376fc5e0b0cca1aa88706da41a631b3c)
+        version: 1.2.3(patch_hash=3d6dea508fb3d600d27c1fc75fe50d38b5e5684bb9ce7e9ac695788111272b92)
       '@modelcontextprotocol/server':
         specifier: 2.3.1
         version: 2.3.1
@@ -10221,7 +10221,7 @@ snapshots:
   '@cloudflare/workerd-windows-64@1.20261023.1':
     optional: true
 
-  '@cloudflare/workers-oauth-provider@1.2.3(patch_hash=8689c9a91551c06ce327368b587a5696376fc5e0b0cca1aa88706da41a631b3c)': {}
+  '@cloudflare/workers-oauth-provider@1.2.3(patch_hash=3d6dea508fb3d600d27c1fc75fe50d38b5e5684bb9ce7e9ac695788111272b92)': {}
 
   '@cloudflare/workers-types@5.20261018.1': {}
 
