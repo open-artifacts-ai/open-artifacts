@@ -94,8 +94,8 @@
         changeFootage()
       }
     }
-    for (const button of section.querySelectorAll("[data-start]")) button.onclick = () => {
-      video.currentTime = Number(button.dataset.start)
+    for (const button of section.querySelectorAll("[data-seek]")) button.onclick = () => {
+      video.currentTime = Number(button.dataset.seek)
       video.play()
       if (matchMedia("(max-width:780px)").matches) video.scrollIntoView({block:"start"})
     }

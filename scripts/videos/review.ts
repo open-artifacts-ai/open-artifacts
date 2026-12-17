@@ -61,10 +61,12 @@ function section(id: FilmId, i: number) {
           .join(" ")
           .split(/\s+/).length
       } words</p>`;
+  // At an exact WebVTT boundary Chromium can keep the previous caption
+  // visible too. Seek 1 ms into the first frame, leaving cue times intact.
   const rows = shots.map(
     ({ start, end, direction, voice }) => `
     <li data-end="${end}">
-      ${first ? `<button data-start="${start}" aria-label="Seek to ${timecode(start)}">${timecode(start)}</button>` : `<time>${timecode(start)}</time>`}
+      ${first ? `<button data-seek="${start + 0.001}" aria-label="Seek to ${timecode(start)}">${timecode(start)}</button>` : `<time>${timecode(start)}</time>`}
       <div>${escapeHtml(voice)}<small>${escapeHtml(direction)}</small></div>
     </li>`,
   );

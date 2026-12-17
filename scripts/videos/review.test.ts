@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { filmIds, films } from "./storyboards.ts";
-import { captions, timeline } from "./timeline.ts";
+import { captions, fps, timeline } from "./timeline.ts";
 
 it("publishes all six scripts and offers playback only for matching cuts", () => {
   const cwd = mkdtempSync(join(tmpdir(), "oa-video-review-"));
@@ -57,9 +57,14 @@ it("publishes all six scripts and offers playback only for matching cuts", () =>
     expect(partial).toContain('src="light/setup/video.mp4"');
     expect(partial).toContain('poster="light/setup/poster.png"');
     expect(partial).toContain(encodeURIComponent(captions(films.setup)));
-    expect(partial.match(/data-start="/g)).toHaveLength(
-      films.setup.shots.length,
+    const seeks = Array.from(partial.matchAll(/data-seek="([\d.]+)"/g), (m) =>
+      Number(m[1]),
     );
+    expect(seeks).toHaveLength(films.setup.shots.length);
+    for (const [i, { start }] of timeline(films.setup).entries()) {
+      expect(seeks[i]).toBeGreaterThan(start);
+      expect(seeks[i]).toBeLessThan(start + 1 / fps);
+    }
     expect(partial).not.toContain("<select>");
     writeFileSync(file("dark/setup/captions.en.vtt"), captions(films.setup));
     expect(review()).toContain('<option value="dark">Dark</option>');
