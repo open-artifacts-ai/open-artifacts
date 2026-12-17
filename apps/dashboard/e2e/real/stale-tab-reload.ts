@@ -69,7 +69,10 @@ test.afterEach(async ({ page }) => {
 test("rollout off ignores both upgrade signals", async ({ page }) => {
   await rollout(page, false);
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Library" })).toBeVisible();
+  // Wait for the signed-in UI so /me has supplied both the flag and header.
+  await expect(
+    page.getByRole("tablist", { name: "Library scope" }),
+  ).toBeVisible();
   await failChunk(page);
   await expect(page.locator(".oa-reload-notice")).toHaveCount(0);
 });
@@ -318,6 +321,11 @@ for (const width of [1280, 390]) {
       await page.goto("/mine?view=grid");
       const card = page.locator(`article[data-artifact-id="${first.id}"]`);
       await expect(card).toBeVisible();
+      // The list can beat /me. The signed-in scope tabs add a row on phones
+      // and the card's byline changes once the current user is known.
+      await expect(
+        page.getByRole("tab", { name: "Mine", exact: true, selected: true }),
+      ).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
       await expect(update(page)).toBeHidden();
       const bounds = await card.boundingBox();
