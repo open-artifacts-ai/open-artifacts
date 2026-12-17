@@ -13,14 +13,20 @@ export const contactIdSql = (email: string) => `coalesce(
 export const configuredOwnerEmail = (env: Pick<Env, "OWNER_EMAIL">) =>
   normalizeEmail(env.OWNER_EMAIL ?? "") ?? "";
 
-/** Evaluate at the write so simultaneous departures preserve an active owner. */
+/**
+ * Evaluate at the write so simultaneous departures preserve an active owner.
+ * For the directory, an unknown contact grants no exemption. The comparison
+ * must be two-valued because sign-in and break-glass negate this expression.
+ * A voluntary departure still requires a known contact on hosted.
+ */
 export const canOffboardOwnerSql = (
   id: string,
   hosted: string,
   email: string,
+  allowMissingContact = "1",
 ) =>
   `(exists (select 1 from users other where other.role = 'owner' and other.status = 'active' and other.id <> ${id})
-    and (${hosted} = 0 or ${id} <> ${contactIdSql(email)}))`;
+    and (${hosted} = 0 or coalesce(${id} <> ${contactIdSql(email)}, ${allowMissingContact})))`;
 
 export function billingContactId(env: Env) {
   return stmt(env.DB, `select ${contactIdSql("?1")} as id`)
