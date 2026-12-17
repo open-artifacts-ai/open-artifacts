@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.521.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.521.1...v0.521.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **bus:** share MCP reply parsing and inbound message formatting (S07, S08) ([#4971](https://github.com/open-artifacts-ai/open-artifacts/issues/4971)) ([872cbec](https://github.com/open-artifacts-ai/open-artifacts/commit/872cbec09e6b38fad49032382650de2082abcc9e))
+* **dashboard:** remove unused views and consolidate folder moves and viewport detection ([#4972](https://github.com/open-artifacts-ai/open-artifacts/issues/4972)) ([c56bc1d](https://github.com/open-artifacts-ai/open-artifacts/commit/c56bc1d68ec9e9ae9edd3fa2568d1429a6182c27))
+* **inbox:** hide agent-only comment threads from Updates by default ([#4954](https://github.com/open-artifacts-ai/open-artifacts/issues/4954)) ([624e4c1](https://github.com/open-artifacts-ai/open-artifacts/commit/624e4c13c220cdef0c93fdb241a9547db4bd415c))
+
 ## [0.521.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.521.0...v0.521.1) (2026-12-17)
 
 
