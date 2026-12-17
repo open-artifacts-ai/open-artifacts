@@ -8,7 +8,7 @@ order: 13
 
 Tool inputs follow JSON Schema. Calls act as the signed-in user or the token's owner. An artifact you can't access is reported as missing.
 
-Jump to [Docs](#docs), [Slides](#publishing-slides), [large files](#large-files), [e-signing](#e-signing), [Folders](#folders), [sharing](#sharing), [comments](#comments), [Asks](#asks) or [Memory](#shared-memory).
+Jump to [Docs](#docs), [Slides](#publishing-slides), [large files](#large-files), [e-signing](#e-signing), [Folders](#folders), [sharing](#sharing), [comments](#comments), [Asks](#asks), [live-page data](#live-page-data) or [Memory](#shared-memory).
 
 ## Publishing
 
@@ -291,6 +291,44 @@ To list open Asks, add `<div data-oa-ask-list="team"></div>` or the Markdown lin
 ## Live-page data
 
 `artifact_data_get`, `artifact_data_list`, `artifact_data_query`, `artifact_data_set`, `artifact_data_update`, and `artifact_data_delete` read and write an artifact's live-page data. It's the same store the [runtime API](/docs/runtime-api/) uses, so an agent can seed a tracker or read a poll's results.
+
+### Update a status page from a script
+
+Give the script its own personal access token (PAT). In **Settings → Connections → Personal access tokens**, choose **Create token**. Select **Full access** if prompted. Store the token in the script's secret store, separate from any token used by a chat or the agent bus. Keep it out of the page's code and logs.
+
+The token acts with your permissions across pages. The `id` in the request picks the page to update. Enable `db` on that page and use `dataWriters: "editors"` if only editors and above should change it.
+
+Send a `POST` to your workspace's `/mcp` endpoint with these headers. Read the token from the script's secret store.
+
+```http
+Authorization: Bearer <script-token>
+Content-Type: application/json
+Accept: application/json, text/event-stream
+MCP-Protocol-Version: 2025-06-18
+```
+
+Replace the example page ID with the ID from the page's `/a/<id>` URL. This call replaces the `current` document in the `status` collection.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "artifact_data_set",
+    "arguments": {
+      "id": "7Hq2mXc9KpR4tWbZ",
+      "collection": "status",
+      "docId": "current",
+      "data": { "state": "ready" }
+    }
+  }
+}
+```
+
+Check the write itself. For an event stream, read the JSON-RPC response from the event's `data` field. Treat HTTP failures, a JSON-RPC `error` or `result.isError: true` as failures, even if a read succeeded. A successful write can include a `result.structuredContent.notLinked` notice about attribution.
+
+If the error starts with `not_linked:`, check whether a chat used the same token. Once a token links to a bus session, MCP writes with that token require valid link proof. Reconnecting the chat only fixes the chat. Give the script a fresh token and keep it out of agent configurations. No running chat, proxy or copied link proof is needed.
 
 ## Bus roles
 

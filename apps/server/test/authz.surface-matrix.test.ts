@@ -64,6 +64,7 @@ import {
 import { contentPath, uploadQuery } from "./authz/foreign.ts";
 import {
   type Cred,
+  callTool,
   contentUnlisted,
   hiddenToolAnswer,
   ORG_SURFACES,
@@ -79,7 +80,7 @@ import {
   uncovered,
   unlisted,
 } from "./authz/surfaces.ts";
-import { machine } from "./bus/helpers.js";
+import { hubOf, machine } from "./bus/helpers.js";
 import {
   createTrackedExecutionContext,
   drainPendingWaitUntil,
@@ -609,6 +610,70 @@ describe("artifact surfaces (sync stale 8 days)", () => {
       );
     },
   );
+});
+
+describe("unattended live data over plain HTTP (#3925)", () => {
+  it("enforces token scope, revocation and the page's writer policy independently of link history", async () => {
+    const id = await w.clone("spacePrivate", { editorsOnly: true });
+    const editor = w.users.spaceEditor as string;
+    const script = await createPat(E, editor, "status publisher");
+    const readOnly = await createPat(E, editor, "status reader", "read");
+    const target = { id, collection: "status", docId: "current" };
+    const read = (cred: Cred) =>
+      callTool(io, BASE, cred, "artifact_data_get", target);
+    const write = (cred: Cred, state: string) =>
+      callTool(io, BASE, cred, "artifact_data_set", {
+        ...target,
+        data: { state },
+      });
+
+    if (busOn(E)) {
+      // Only this PAT linked. It cannot write without proof, even for an
+      // editor, and a denied page still gets its ordinary authorization error.
+      const chat = await createPat(E, editor, "chat");
+      await (await hubOf(editor)).linkVerdict({
+        cred: `token:${chat.id}`,
+        linked: true,
+        call: false,
+      });
+      expect((await write(chat, "chat")).text).toMatch(/^not_linked:/);
+      const denied = await callTool(io, BASE, chat, "artifact_data_set", {
+        ...target,
+        id: w.ids.personalPrivate,
+        data: { state: "private" },
+      });
+      expect(denied.text).toMatch(/^not_found:/);
+    }
+
+    expect(await write(script, "ready")).toMatchObject({
+      http: 200,
+      isError: false,
+      structured: { data: { state: "ready" } },
+    });
+    const snapshot = await read(readOnly);
+    expect(snapshot).toMatchObject({
+      http: 200,
+      isError: false,
+      structured: { doc: { data: { state: "ready" } } },
+    });
+    const denied = await write(readOnly, "read-only");
+    expect(denied.http).toBe(403);
+    expect(denied.text).toContain("insufficient_scope");
+    expect((await write(w.creds.spaceViewer, "viewer")).text).toMatch(
+      /^data_editors_only:/,
+    );
+
+    const revoked = await io.fetch?.(
+      new Request(`${BASE}${R.token(script.id)}`, {
+        method: "DELETE",
+        headers: { cookie: await cookieOf(editor), "x-oa-request": "1" },
+      }),
+    );
+    expect(revoked?.status).toBe(204);
+    expect((await write(script, "revoked")).http).toBe(401);
+    expect((await read(script)).http).toBe(401);
+    expect(await read(readOnly)).toEqual(snapshot);
+  });
 });
 
 // #681: the same data-write and anon-id surfaces on copies of every artifact
