@@ -87,14 +87,23 @@ describe("New doc (#1100)", () => {
     });
   });
 
-  it.each(["needs_paid", undefined] as const)(
-    "hosted never pitches Workers Paid when /me reports docs=%s",
-    async (docs) => {
+  it.each([
+    ["needs_paid", true],
+    ["needs_paid", false],
+    [undefined, true],
+    [undefined, false],
+  ] as const)(
+    "hosted never pitches Workers Paid when /me reports docs=%s and creation=%s",
+    async (docs, creation) => {
       server.use(
         http.get("*/api/v1/me", () =>
           HttpResponse.json({
             ...fixtures.me,
-            flags: { ...fixtures.me.flags, "library.header_v2": false },
+            flags: {
+              ...fixtures.me.flags,
+              "library.header_v2": false,
+              "docs.enabled": creation,
+            },
             instance: {
               ...fixtures.me.instance,
               hosted: true,
@@ -107,7 +116,7 @@ describe("New doc (#1100)", () => {
       mount("/");
       await screen.findByRole("link", { name: "Landing page" });
       const button = screen.queryByRole("button", { name: "New doc" });
-      if (docs) {
+      if (docs && creation) {
         expect(button).toBeVisible();
         expect(button).not.toHaveAttribute("aria-disabled");
       } else expect(button).toBeNull();
