@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { lastWasTouch, useInputKind } from "./inputKind";
+import { scrollerOf } from "./keepScroll";
+import { onViewport, viewBottom } from "./viewport";
 
 /**
  * Open on hover and focus, toggle on tap or click, close on Escape or leaving.
@@ -16,7 +18,20 @@ export function useDetail() {
   useInputKind();
   const float = useRef<HTMLSpanElement>(null);
   const [shift, setShift] = useState(0);
+  const [above, setAbove] = useState(false);
   const open = hover || focus || tap;
+  useEffect(() => {
+    if (!tap) return;
+    const outside = (e: PointerEvent) => {
+      if (
+        e.target instanceof Node &&
+        !float.current?.parentElement?.contains(e.target)
+      )
+        setTap(false);
+    };
+    document.addEventListener("pointerdown", outside, true);
+    return () => document.removeEventListener("pointerdown", outside, true);
+  }, [tap]);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -30,24 +45,60 @@ export function useDetail() {
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [open]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: measured once per opening
   useLayoutEffect(() => {
     const t = float.current;
     const box = t?.closest("[data-comment]");
-    if (!open || !t || !box) {
+    const anchor = t?.parentElement;
+    if (!open || !t || !box || !anchor) {
       setShift(0);
+      setAbove(false);
       return;
     }
-    const r = t.getBoundingClientRect();
-    const b = box.getBoundingClientRect();
-    const left = r.left - shift;
-    const right = r.right - shift;
-    setShift(
-      right > b.right ? b.right - right : left < b.left ? b.left - left : 0,
-    );
-  }, [open]);
+    const profile = t.hasAttribute("data-person-card");
+    const panel = scrollerOf(t);
+    const place = () => {
+      const a = anchor.getBoundingClientRect();
+      const b = box.getBoundingClientRect();
+      const r = t.getBoundingClientRect();
+      // Measure the actual card, undoing the previous translation. The
+      // trigger alone cannot tell us where the card's edges landed.
+      const left = r.left - shift;
+      setShift(Math.max(b.left, Math.min(left, b.right - r.width)) - left);
+      if (!profile) return;
+      // v10 opens below the name. Never obscure Reply or run off the sheet
+      // when the same card fits above the trigger (#3718).
+      const bounds = panel?.getBoundingClientRect();
+      const reply = box
+        .closest("[data-thread]")
+        ?.querySelector("[data-reply-actions], [data-oa-composer]")
+        ?.getBoundingClientRect();
+      const available =
+        Math.min(
+          viewBottom(),
+          bounds?.bottom ?? Infinity,
+          reply && reply.top >= a.bottom ? reply.top : Infinity,
+        ) - a.bottom;
+      const roomAbove =
+        a.top -
+        Math.max(window.visualViewport?.offsetTop ?? 0, bounds?.top ?? 0);
+      setAbove(r.height + 6 > available && roomAbove > available);
+    };
+    place();
+    const off = onViewport(place);
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    observer?.observe(box);
+    observer?.observe(t);
+    panel?.addEventListener("scroll", place);
+    return () => {
+      off();
+      observer?.disconnect();
+      panel?.removeEventListener("scroll", place);
+    };
+  }, [open, shift]);
   return {
     open,
+    above,
     float: {
       ref: float,
       style: shift ? { transform: `translateX(${shift}px)` } : undefined,
@@ -58,7 +109,8 @@ export function useDetail() {
       },
       onMouseLeave: () => {
         setHover(false);
-        setTap(false);
+        // A browser can synthesize mouseout immediately after a touch click.
+        if (!lastWasTouch()) setTap(false);
       },
       onFocus: () => {
         if (!lastWasTouch()) setFocus(true);

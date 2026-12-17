@@ -7,7 +7,7 @@ import { useDetail } from "./detail";
 
 /** The card's own surface: 276 px, matching the v10 design of record (#3939). */
 const CARD =
-  "absolute top-[calc(100%+6px)] left-0 z-20 w-[276px] max-w-[calc(100vw-24px)] rounded-[10px] border border-border bg-popover px-3 py-3 text-popover-foreground shadow-md";
+  "absolute left-0 z-20 w-[276px] max-w-[calc(100vw-24px)] rounded-[10px] border border-border bg-popover px-3 py-3 text-popover-foreground shadow-md before:absolute before:inset-x-0 before:h-[7px]";
 
 const MUTED = "text-muted-foreground";
 const PL = `text-[12.5px] leading-[1.45] ${MUTED}`;
@@ -20,7 +20,10 @@ export type PersonCardDelivery = {
 };
 
 /** The handlers and open state handed to the trigger. */
-export type PersonCardTriggerProps = ReturnType<typeof useDetail>["props"];
+export type PersonCardTriggerProps = Omit<
+  ReturnType<typeof useDetail>["props"],
+  "onMouseLeave"
+>;
 
 /** One card for a person or agent, opened from a name, face or mention (#3939). */
 export function PersonCard({
@@ -42,21 +45,31 @@ export function PersonCard({
   live?: boolean;
   delivery?: PersonCardDelivery;
 }) {
-  const { open, props, float } = useDetail();
+  // Keep the card open across the 6px gap and while the pointer is over it.
+  const {
+    open,
+    above,
+    props: { onMouseLeave, ...props },
+    float,
+  } = useDetail();
   const isAgent = a.kind === "agent";
   const app = isAgent
     ? a.product || (a.appKind ? tidyToken(a.appKind) : "")
     : "";
   const machineName = machine ?? (isAgent ? a.role?.machine : undefined);
   return (
-    <span className="relative inline-block align-middle">
+    // biome-ignore lint/a11y/noStaticElementInteractions: the wrapper tracks pointer exit, the trigger handles focus and Escape
+    <span
+      className="relative inline-block max-w-full align-middle"
+      onMouseLeave={onMouseLeave}
+    >
       {trigger(open, props)}
       {open && (
         <span
           role="dialog"
           data-person-card=""
           aria-label={a.name}
-          className={CARD}
+          className={`${CARD} ${above ? "bottom-[calc(100%+6px)] before:-bottom-[7px]" : "top-[calc(100%+6px)] before:-top-[7px]"}`}
           {...float}
         >
           <span className="flex items-center gap-3">
@@ -79,7 +92,10 @@ export function PersonCard({
                 )}
               </span>
               {!isAgent && a.handle && (
-                <span className={`block ${PL}`} data-person-card-handle="">
+                <span
+                  className={`block [overflow-wrap:anywhere] ${PL}`}
+                  data-person-card-handle=""
+                >
                   @{a.handle}
                 </span>
               )}

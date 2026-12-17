@@ -3975,6 +3975,33 @@ describe("#2344 the comment body on an ask", () => {
     t.comments[0].body = body;
     return t;
   };
+  it("keeps the handle in plain context and expands it into a mention chip", async () => {
+    const t = withBody("Review with **@Pia Ortiz**. See `@Pia Ortiz`.");
+    Object.assign(t.comments[0], {
+      people: [
+        {
+          kind: "user",
+          id: "pia-id",
+          name: "Pia Ortiz",
+          handle: "pia",
+          me: false,
+        },
+      ],
+    });
+    serveThreads(() => [t]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const preview = await within(c).findByText(
+      "Review with @pia. See @Pia Ortiz.",
+    );
+    expect(preview.querySelector("[data-mention-chip]")).toBeNull();
+    fireEvent.click(within(c).getByRole("button", { name: "More" }));
+    const chip = within(preview).getByRole("button", { name: "@pia" });
+    fireEvent.focus(chip);
+    expect(within(preview).getByRole("dialog")).toHaveAccessibleName(
+      "Pia Ortiz",
+    );
+  });
   it("shows context below the question and expands it on request", async () => {
     serveThreads(() => [withBody(STEPS)]);
     mount(viewerPath(OWNED));

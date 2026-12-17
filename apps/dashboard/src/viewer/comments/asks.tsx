@@ -22,6 +22,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -56,7 +57,7 @@ import {
 } from "./AuthorFace";
 import { type Face, FaceStack } from "./FaceStack";
 import { scrollerOf } from "./keepScroll";
-import { Markdown, MarkdownInline } from "./Markdown";
+import { Markdown, MarkdownInline, renderMarkdown } from "./Markdown";
 import { type Block, type Inline, parseMarkdown } from "./mdparse";
 import {
   OWN_ID,
@@ -69,7 +70,18 @@ import {
 } from "./ownWords";
 import { PassAsk, PassFace } from "./PassAsk";
 import { PersonCard } from "./PersonCard";
-import { isPersonKey, isRoleKey } from "./people";
+import {
+  escapeMention,
+  isPersonKey,
+  isRoleKey,
+  MENTION_END,
+  type MentionEntry,
+  type MentionPart,
+  mentionParts,
+  mentionsWithPeople,
+  type PostedMention,
+  plainMentionText,
+} from "./people";
 import { type CommentLink, CommentTime } from "./permalinks";
 import { OptionPicture } from "./pictures/view";
 import { onViewport } from "./viewport";
@@ -522,7 +534,7 @@ function MentionToken({
   fact,
 }: {
   text: string;
-  face: NonNullable<MentionedProps["mentions"]>[number];
+  face: PostedMention;
   guest: boolean;
   marks?: boolean;
   createdAt?: string;
@@ -581,7 +593,7 @@ function MentionToken({
           data-delivery={hasDelivery ? delivery : undefined}
           data-invited={person?.invited ? "true" : undefined}
           aria-expanded={open}
-          className={`inline-flex cursor-pointer items-center rounded-[4px] border-0 px-[3px] py-0 font-[inherit] font-semibold text-[length:inherit] ${
+          className={`inline-flex max-w-full cursor-pointer items-center rounded-[4px] border-0 px-[3px] py-0 font-[inherit] font-semibold text-[length:inherit] [overflow-wrap:anywhere] ${
             me
               ? "bg-[var(--oa-me-soft)] text-[var(--oa-me)]"
               : dashed
@@ -875,23 +887,46 @@ const showLetters = (opts: { id: string; label: string }[]) =>
     (o) => o.id.trim().toLowerCase() === o.label.trim().toLowerCase(),
   );
 
-const inlineText = (nodes: Inline[]): string =>
-  nodes
-    .map((n) => ("s" in n ? n.s : "label" in n ? n.label : inlineText(n.c)))
-    .join("");
-
-const blockText = (blocks: Block[]): string =>
-  blocks
+// Preserve code and link labels as written. Only plain runs can be mentions.
+function blockText(
+  blocks: Block[],
+  text: (s: string) => string = (s) => s,
+): string {
+  const inlineText = (nodes: Inline[]): string =>
+    nodes
+      .map((n) =>
+        n.t === "text"
+          ? text(n.s)
+          : "s" in n
+            ? n.s
+            : "label" in n
+              ? n.label
+              : inlineText(n.c),
+      )
+      .join("");
+  return blocks
     .map((b) =>
       b.t === "pre"
         ? b.s
         : b.t === "list"
           ? b.items.map(inlineText).join(" ")
           : b.t === "q"
-            ? blockText(b.c)
+            ? blockText(b.c, text)
             : inlineText(b.c),
     )
     .join(" ");
+}
+
+function commentParts(parsed: Block[], mentions: MentionedProps["mentions"]) {
+  const runs: string[] = [];
+  if (mentions?.length) {
+    blockText(parsed, (s) => {
+      runs.push(s);
+      return s;
+    });
+  }
+  return mentionParts(runs, mentions ?? []);
+}
 
 const words = (s: string) =>
   s
@@ -904,8 +939,13 @@ function AskContext({ c, body }: { c: CommentT; body: ReactNode }) {
   const askCardsV2 = useFlag("comments.ask_cards_v2");
   const [expanded, setExpanded] = useState(false);
   const id = useId();
-  const preview = blockText(parseMarkdown(c.body));
-  const context = words(preview);
+  const parsed = parseMarkdown(c.body);
+  const context = words(blockText(parsed));
+  const parts = commentParts(parsed, mentionsWithPeople(c));
+  let run = 0;
+  const preview = blockText(parsed, (s) =>
+    plainMentionText(s, parts[run++] ?? []),
+  );
   const question = words(blockText(parseMarkdown(c.ask?.question ?? "")));
   // #3777 (behind comments.ask_cards_v2): hide only when the body repeats or is
   // contained within the question; a body that adds words beyond the question
@@ -3053,10 +3093,6 @@ export function matchAgents(
   return sortAgents(agents.filter((a) => a.name.toLowerCase().includes(q)));
 }
 
-const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-const MENTION_END = "(?=$|[\\s.,;:!?)\\]]|-(?=$|\\s)|['\u2019]s(?!\\w))";
-
 /**
  * Keys of the agents named as "@Name" in the text: after the start or
  * whitespace (so not in an email), before the end, whitespace or punctuation.
@@ -3064,7 +3100,7 @@ const MENTION_END = "(?=$|[\\s.,;:!?)\\]]|-(?=$|\\s)|['\u2019]s(?!\\w))";
  */
 export function mentionedKeys(
   text: string,
-  agents: readonly ArtifactAgent[],
+  agents: readonly MentionEntry[],
 ): string[] {
   return mentionSpans(text, agents).map((s) => s.key);
 }
@@ -3073,15 +3109,26 @@ export function mentionedKeys(
     after the name), in the order `mentionedKeys` lists them. */
 export function mentionSpans(
   text: string,
-  agents: readonly ArtifactAgent[],
+  agents: readonly MentionEntry[],
 ): { key: string; start: number; end: number }[] {
   let rest = text;
   const out: { key: string; start: number; end: number }[] = [];
-  for (const a of [...agents].sort((x, y) => y.name.length - x.name.length)) {
-    const re = new RegExp(`(^|\\s)@${esc(a.name)}${MENTION_END}`, "i");
+  // An explicit pick owns its position, even when two people have the
+  // same label or a session is named like a person's handle.
+  const ordered = [...agents].sort(
+    (x, y) =>
+      (x.pickedAt ?? text.length) - (y.pickedAt ?? text.length) ||
+      y.name.length - x.name.length,
+  );
+  for (const a of ordered) {
+    const re = new RegExp(
+      `(?<!\\S)@${escapeMention(a.name)}${MENTION_END}`,
+      a.pickedAt === undefined ? "i" : "iy",
+    );
+    re.lastIndex = a.pickedAt ?? 0;
     const m = re.exec(rest);
     if (!m) continue;
-    const at = m.index + (m[1]?.length ?? 0);
+    const at = m.index;
     out.push({ key: a.key, start: at, end: at + a.name.length + 1 });
     rest =
       rest.slice(0, at) +
@@ -3129,7 +3176,10 @@ function maskedRest(text: string, agents: readonly ArtifactAgent[]): string {
     " ".repeat(m.length),
   );
   for (const a of [...agents].sort((x, y) => y.name.length - x.name.length)) {
-    const re = new RegExp(`(^|\\s)@${esc(a.name)}${MENTION_END}`, "i");
+    const re = new RegExp(
+      `(^|\\s)@${escapeMention(a.name)}${MENTION_END}`,
+      "i",
+    );
     for (;;) {
       const m = re.exec(rest);
       if (!m) break;
@@ -3204,9 +3254,9 @@ export function removeMention(
         a.name.length > name.length &&
         a.name.toLowerCase().startsWith(name.toLowerCase()),
     )
-    .map((a) => new RegExp(`^@${esc(a.name)}${MENTION_END}`, "i"));
+    .map((a) => new RegExp(`^@${escapeMention(a.name)}${MENTION_END}`, "i"));
   const re = new RegExp(
-    `(^|\\s)@${esc(name)}${MENTION_END}(?:['\u2019]s)?`,
+    `(^|\\s)@${escapeMention(name)}${MENTION_END}(?:['\u2019]s)?`,
     "gi",
   );
   let atStart = false;
@@ -3224,25 +3274,15 @@ export function removeMention(
 /** A posted body as the safe markdown subset (#2338), with each `@name` from its
     mentions as a chip in its text. Text spans and elements only, never HTML. */
 export function MentionedText(props: MentionedProps) {
-  return (
-    <Markdown body={props.body} text={(s) => <>{mentioned(s, props)}</>} />
-  );
+  const parsed = useMemo(() => parseMarkdown(props.body), [props.body]);
+  const parts = commentParts(parsed, props.mentions);
+  let run = 0;
+  return renderMarkdown(parsed, (s) => mentioned(s, props, parts[run++] ?? []));
 }
 
 type MentionedProps = {
   body: string;
-  mentions?: readonly (Parameters<typeof PartyFace>[0]["p"] & {
-    key: string;
-    name: string;
-    for?: string;
-    product?: string;
-    appKind?: string;
-    delivery?: DState;
-    busy?: boolean;
-    busySince?: string;
-    /** A mentioned person, shown with their initials. */
-    person?: CommentAuthor;
-  })[];
+  mentions?: readonly PostedMention[];
   /** #2577: per-target request facts on the sender's own comment. */
   requestFacts?: readonly RequestFact[];
   guest?: boolean;
@@ -3255,31 +3295,20 @@ type MentionedProps = {
 /** One run of plain text with its mention chips. Links were cut out by the parser. */
 function mentioned(
   body: string,
-  { mentions, requestFacts, guest = false, marks, createdAt }: MentionedProps,
+  { requestFacts, guest = false, marks, createdAt }: MentionedProps,
+  parts: readonly MentionPart[],
 ): React.ReactNode[] {
-  if (!mentions?.length) return [body];
+  if (!parts.length) return [body];
   const facts = factMap(requestFacts);
-  const names = [...new Set(mentions.map((m) => m.name))]
-    .sort((x, y) => y.length - x.length)
-    .map(esc);
-  const re = new RegExp(`(^|\\s)@(${names.join("|")})${MENTION_END}`, "gi");
   const out: React.ReactNode[] = [];
   let last = 0;
-  for (const m of body.matchAll(re)) {
-    const at = m.index + (m[1]?.length ?? 0);
-    const end = at + 1 + (m[2]?.length ?? 0);
-    // The chip is text, so it has only a name: two agents sharing it are
-    // ambiguous and get no face rather than the wrong one.
-    const same = mentions.filter(
-      (x) => x.name.toLowerCase() === (m[2] ?? "").toLowerCase(),
-    );
-    const face = same.length === 1 ? same[0] : undefined;
+  for (const { at, end, face, text } of parts) {
     if (at > last) out.push(body.slice(last, at));
     if (face && !guest) {
       out.push(
         <MentionToken
           key={at}
-          text={body.slice(at, end)}
+          text={text}
           face={face}
           guest={guest}
           marks={marks}
@@ -3293,83 +3322,16 @@ function mentioned(
         <span
           key={at}
           data-mention-chip=""
-          className="inline-flex items-center rounded-[4px] bg-[var(--oa-accent-soft)] px-[3px] font-semibold text-[var(--oa-accent-fg)]"
+          className="inline-flex max-w-full items-center rounded-[4px] bg-[var(--oa-accent-soft)] px-[3px] font-semibold text-[var(--oa-accent-fg)] [overflow-wrap:anywhere]"
         >
-          {body.slice(at, end)}
+          {text}
         </span>,
       );
     }
     last = end;
   }
-  if (last === 0) return [body];
   if (last < body.length) out.push(body.slice(last));
   return out;
-}
-
-/** Who gets notified: the mentioned agents and readable signed-in people (invitees have their own note). */
-export function notifyNames(
-  text: string,
-  agents: readonly (ArtifactAgent & { canRead?: boolean; invited?: boolean })[],
-): string[] {
-  const keys = new Set(mentionedKeys(text, agents));
-  return agents
-    .filter((a) => keys.has(a.key) && a.canRead !== false && !a.invited)
-    .map((a) => a.name);
-}
-
-/** The picked mentions as removable chips, and the "Will notify" line. */
-export function MentionChips({
-  text,
-  agents,
-  onRemove,
-}: {
-  text: string;
-  agents: readonly (ArtifactAgent & { canRead?: boolean; invited?: boolean })[];
-  onRemove: (a: ArtifactAgent) => void;
-}) {
-  const keys = mentionedKeys(text, agents);
-  const chips = agents.filter((a) => keys.includes(a.key));
-  const names = notifyNames(text, agents);
-  return (
-    <div aria-live="polite" className={`flex flex-col gap-1 ${TXT}`}>
-      {chips.length > 0 && (
-        <ul className="m-0 flex list-none flex-wrap gap-1 p-0">
-          {chips.map((a) => (
-            <li
-              key={a.key}
-              data-chip={a.key}
-              data-invited={a.invited ? "true" : undefined}
-              className={`inline-flex items-center gap-1 rounded-full py-0.5 pr-1 pl-2 ${
-                a.invited
-                  ? "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"
-                  : "bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]"
-              }`}
-            >
-              {a.invited && (
-                <span
-                  aria-hidden="true"
-                  data-invited-dot=""
-                  className="size-1.5 shrink-0 rounded-full border-[1.5px] border-dashed border-current"
-                />
-              )}
-              @{a.name}
-              <button
-                type="button"
-                aria-label={`Remove mention of ${a.name}`}
-                className="inline-flex min-h-6 min-w-6 items-center justify-center rounded-full leading-none hover:bg-background/60"
-                onClick={() => onRemove(a)}
-              >
-                ×
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {names.length > 0 && (
-        <p className={`m-0 ${MUTED}`}>Will notify {names.join(", ")}</p>
-      )}
-    </div>
-  );
 }
 
 const isOnline = (a: ArtifactAgent) =>
@@ -3500,9 +3462,9 @@ export function MentionMenu({
   anchorRef,
 }: {
   id: string;
-  matches: readonly ArtifactAgent[];
+  matches: readonly MentionEntry[];
   /** Kept for caller compatibility; every own row with a machine now shows it (#3143). */
-  all?: readonly ArtifactAgent[];
+  all?: readonly MentionEntry[];
   /** #3999: leading promoted entries rendered under a dedicated `Recent` group so remaining People/Roles/Sessions runs stay contiguous. */
   recentCount?: number;
   active: number;
@@ -3581,22 +3543,16 @@ export function MentionMenu({
   }, [id, active]);
   // #3939: one line a row — face (presence on the agent), `@handle`, then the
   // name (people) or the app and machine (agents). People first, then agents.
-  const pickerMeta = (
-    a: ArtifactAgent & {
-      personName?: string;
-      canRead?: boolean;
-      invited?: boolean;
-    },
-  ) => {
-    const isPerson = isPersonKey(a.key);
-    if (isPerson) {
-      if (a.invited) {
-        return a.canRead === false
+  const pickerMeta = (a: MentionEntry) => {
+    if (isPersonKey(a.key)) {
+      const status = a.invited
+        ? a.canRead === false
           ? "Hasn't signed in · can't see this page"
-          : "Hasn't signed in · gets an email";
-      }
-      if (a.canRead === false) return "Can't see this page";
-      return a.personName ?? a.name;
+          : "Hasn't signed in · gets an email"
+        : a.canRead === false
+          ? "Can't see this page"
+          : undefined;
+      return [a.personName, status].filter(Boolean).join(" · ");
     }
     // #3933: a role row shows its holder in grey (or "vacant" when nobody
     // holds it); when the holder has a private routing name, `session` is
@@ -3699,21 +3655,19 @@ export function MentionMenu({
       </>
     );
   };
-  const row = (
-    a: ArtifactAgent & {
-      personName?: string;
-      canRead?: boolean;
-      invited?: boolean;
-    },
-    i: number,
-  ) => {
+  const row = (a: MentionEntry, i: number) => {
     const isPerson = isPersonKey(a.key);
     const isInvited = isPerson && a.invited === true;
+    const label = a.inviteAddress ?? a.name;
+    const meta = pickerMeta(a);
     return (
       <div
         key={a.key}
         id={`${id}-${i}`}
         role="option"
+        aria-label={
+          isPerson ? [`@${label}`, meta].filter(Boolean).join(" ") : undefined
+        }
         tabIndex={-1}
         aria-selected={i === active}
         aria-disabled={a.askState === "off" ? true : undefined}
@@ -3729,7 +3683,7 @@ export function MentionMenu({
           <AuthorFace
             a={{
               kind: "user",
-              name: a.personName ?? a.name,
+              name: a.personName ?? label,
               me: false,
               ...(isInvited ? { invited: true } : {}),
             }}
@@ -3763,12 +3717,16 @@ export function MentionMenu({
             {!isUnknown(a) && <PresenceDot on={isOnline(a)} />}
           </span>
         )}
-        <b className="shrink-0 font-semibold whitespace-nowrap">@{a.name}</b>
-        <span
-          className={`min-w-0 flex-1 truncate text-[length:var(--oa-text-xs)] ${MUTED}`}
-        >
-          {pickerMeta(a)}
-        </span>
+        <b className="min-w-0 font-semibold [overflow-wrap:anywhere]">
+          @{label}
+        </b>
+        {meta && (
+          <span
+            className={`${isPerson ? "min-w-16" : "min-w-0"} flex-1 truncate text-[length:var(--oa-text-xs)] ${MUTED}`}
+          >
+            {meta}
+          </span>
+        )}
         {a.askState === "off" && a.owner && (
           <button
             type="button"
@@ -3782,7 +3740,8 @@ export function MentionMenu({
               const person = [...matches, ...all].find(
                 (p) =>
                   isPersonKey(p.key) &&
-                  (p.name === owner || firstName(p.name) === firstName(owner)),
+                  ((p.personName ?? p.name) === owner ||
+                    firstName(p.personName ?? p.name) === firstName(owner)),
               );
               if (person) onPick(person);
               else onMentionOwner?.(owner);
