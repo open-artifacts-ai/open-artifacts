@@ -13,6 +13,7 @@ const MAX_ELEMENTS = 1024;
 function largePageFilter() {
   if (!document.getElementsByTagName("*").item(MAX_ELEMENTS)) return;
   const y = window.scrollY;
+  const fixed = new WeakSet<Element>();
   let remaining = MAX_ELEMENTS;
   return (node: HTMLElement) => {
     // The library calls its filter for text nodes too.
@@ -26,12 +27,17 @@ function largePageFilter() {
       getComputedStyle(node).display !== "contents"
     )
       return false;
-    // The clone starts at the top even if the reader has scrolled already.
-    if (
-      rect.top >= HEIGHT ||
-      (rect.top + y >= HEIGHT && getComputedStyle(node).position !== "fixed")
-    )
-      return false;
+    if (rect.top >= HEIGHT) return false;
+    if (y > 0) {
+      // html-to-image visits parents first. A fixed header's descendants
+      // also use viewport coordinates, even when their position is static.
+      if (
+        (node.parentElement && fixed.has(node.parentElement)) ||
+        getComputedStyle(node).position === "fixed"
+      )
+        fixed.add(node);
+      else if (rect.top + y >= HEIGHT) return false;
+    }
     // Even the first screen can be very dense. Abort optional capture
     // before serializing an unbounded tree or uploading half a page.
     if (--remaining < 0) throw new RangeError("Thumbnail too complex");

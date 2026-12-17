@@ -53,6 +53,30 @@ it("waits for the body and clips large captures to the top of the document (#501
   expect(filter?.(row)).toBe(true);
 });
 
+it("keeps nested text in a fixed header after scrolling past the crop (#5013)", async () => {
+  document.body.innerHTML =
+    '<header style="position:fixed"><strong>Quarterly report</strong><span><b>2026</b></span></header>' +
+    "<p>Report entry</p>".repeat(1070);
+  vi.spyOn(window, "scrollY", "get").mockReturnValue(940);
+  // The header and a scrolled-into-view paragraph share viewport coordinates.
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 320, 68),
+  );
+  const canvas = document.createElement("canvas");
+  vi.spyOn(canvas, "toDataURL").mockReturnValue(thumbnail);
+  vi.mocked(toCanvas).mockResolvedValue(canvas);
+  await snapshot();
+  const filter = vi.mocked(toCanvas).mock.calls[0][1]?.filter;
+  const nodes = document.querySelectorAll<HTMLElement>(
+    "header, header *, p:first-of-type",
+  );
+  expect(
+    Array.from(nodes)
+      .filter((node) => filter?.(node))
+      .map((node) => node.localName),
+  ).toEqual(["header", "strong", "span", "b"]);
+});
+
 it("bounds the clone even when thousands of elements fit above the fold (#5013)", async () => {
   document.body.innerHTML = "<span>Stacked</span>".repeat(2000);
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
