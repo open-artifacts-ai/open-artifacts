@@ -260,7 +260,7 @@ const current = async (
     .first();
 
 describe("full refresh admission SQL compilation", () => {
-  it("materializes all AR20 members and rolls back a duplicate original without an ordinal hole", async () => {
+  it("materializes all AR20 members and rolls back a refused original without an ordinal hole", async () => {
     const userId = newId(),
       clientId = newId(),
       grantId = newId();
@@ -316,7 +316,13 @@ describe("full refresh admission SQL compilation", () => {
     expect(await read(member.requestRef)).not.toBeNull();
     expect(await read(member.groupRef)).not.toBeNull();
     await expect(
-      admitOriginalRefresh(env, {}, {}, scope, input),
+      admitOriginalRefresh(
+        env,
+        {},
+        {},
+        { ...scope, policyStamp: "refused-policy" },
+        { ...input, owner: newId() },
+      ),
     ).rejects.toThrow();
     expect(
       parseRefreshGroup((await read(`oauth:refresh-group:${g.id}`)) as string)
