@@ -10,15 +10,17 @@ enum ReadingSnapshot {
     (() => {
       if (window.parent !== window.top) return;
       const source = window === window.top ? "" : location.href;
-      let scheduled = false, previous = "";
+      let scheduled = false, stopped = false, previous = "";
       const changed = () => {
         if (scheduled || document.readyState !== 'complete') return;
         scheduled = true;
         requestAnimationFrame(() => {
           scheduled = false;
+          if (stopped) return;
           const root = window === window.top
             ? document.querySelector('.oa-vlayer:not([inert]) [data-oa-ios-version]') : document.body;
           if (!root || root.querySelector('iframe.oa-vframe:not([hidden])')) return;
+          if (!root.textContent.trim() && !root.querySelector('img,canvas,svg')) return;
           const key = [root.dataset.oaIosVersion, root.textContent.length, root.childElementCount,
             root.querySelectorAll('img,canvas,svg').length].join('/');
           if (key === previous) return;
@@ -27,9 +29,17 @@ enum ReadingSnapshot {
         });
       };
       addEventListener("load", changed, true);
-      new MutationObserver(changed).observe(document, {
+      const changes = new MutationObserver(changed);
+      changes.observe(document, {
         subtree:true, childList:true, characterData:true, attributes:true, attributeFilter:["data-oa-ios-version","inert"]
       });
+      // This callback lives only in the isolated native content world.
+      window.oaFinishSnapshot = () => {
+        stopped = true;
+        changes.disconnect();
+        removeEventListener("load", changed, true);
+        delete window.oaFinishSnapshot;
+      };
     })();
     """#
 
@@ -115,7 +125,9 @@ enum ReadingSnapshot {
       try { for (const child of root.childNodes) copy(child, clean.body, 0); } catch { return null; }
       if (!clean.body.textContent.trim() && !clean.body.querySelector("img")) return null;
       const result = clean.body.innerHTML;
-      return result.length <= 1048576 ? result : null;
+      if (result.length > 1048576) return null;
+      window.oaFinishSnapshot?.();
+      return result;
     })()
     """#
 }

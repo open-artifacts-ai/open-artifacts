@@ -59,6 +59,32 @@ final class ReaderSelectionTests: XCTestCase {
     XCTAssertEqual(selection.quote?.version, 5)
   }
 
+  func testOfflineCopySkipsUnreadyAndInactiveLayers() async throws {
+    let web = ReaderWebView(frame: .zero, configuration: WKWebViewConfiguration())
+    let world = ReaderSelection.world
+    _ = try await web.evaluateJavaScript("""
+      document.body.innerHTML = '<div class="oa-vlayer" inert><div data-oa-ios-version="4">Old</div></div>' +
+        '<div class="oa-vlayer"><div data-oa-ios-version="3"></div></div>';
+      """)
+    _ = try await web.evaluateJavaScript(ReadingSnapshot.observer + "; true", in: nil, contentWorld: world)
+    let empty = try await web.evaluateJavaScript(ReadingSnapshot.body, in: nil, contentWorld: world)
+    XCTAssertNil(empty as? String)
+    let probe = "typeof window.oaFinishSnapshot"
+    let page = try await web.evaluateJavaScript(probe, in: nil, contentWorld: .page)
+    let watching = try await web.evaluateJavaScript(probe, in: nil, contentWorld: world)
+    XCTAssertEqual(page as? String, "undefined")
+    XCTAssertEqual(watching as? String, "function")
+    let result = try await web.evaluateJavaScript("""
+      document.querySelector('[data-oa-ios-version="3"]').textContent = 'Current selection';
+      \(ReadingSnapshot.body)
+      """, in: nil, contentWorld: world)
+    let document = try XCTUnwrap(result as? String)
+    XCTAssertTrue(document.contains("Current selection"))
+    XCTAssertFalse(document.contains("Old"))
+    let finished = try await web.evaluateJavaScript(probe, in: nil, contentWorld: world)
+    XCTAssertEqual(finished as? String, "undefined")
+  }
+
   func testEditorGuardsNativeOffsets() {
     let length = "👋".utf16.count
     XCTAssertTrue(MentionEditor.fits(NSRange(location: 0, length: 2), length: length))

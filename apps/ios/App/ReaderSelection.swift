@@ -12,6 +12,7 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
   var onFailure: ((Error, ReaderPage) -> Void)?
   var reselecting = false
   private var capturing = false
+  private var pendingSnapshots: [(source: String, frame: WKFrameInfo)] = []
   private var captured = false
   var onSelect: ((ReaderQuote, Bool) -> Void)?
   var page: ReaderPage?
@@ -41,6 +42,7 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
     generation += 1
     captured = false
     capturing = false
+    pendingSnapshots.removeAll()
     quote = nil
     frames.removeAll()
     source = ""
@@ -101,7 +103,7 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
     } else {
       guard demoVersion != nil, source.isEmpty, frame.isMainFrame, url.scheme == "about" else { return }
     }
-    if value as? String == "snapshot", !captured, !capturing, onSnapshot != nil, let page {
+    if value as? String == "snapshot", !captured, onSnapshot != nil, let page {
       capture(in: web, page: page, frame: frame, sender: source)
       return
     }
@@ -123,18 +125,29 @@ final class ReaderSelection: NSObject, WKScriptMessageHandler {
   private func capture(in web: WKWebView, page: ReaderPage, frame: WKFrameInfo, sender: String) {
     guard let query = URLComponents(url: page.url, resolvingAgainstBaseURL: false)?.queryItems,
           let raw = query.first(where: { $0.name == "v" })?.value, let version = Int(raw), version > 0 else { return }
+    // A shell or outgoing frame can signal while the active one loads. Keep
+    // the latest signal per frame until the in-flight check finishes.
+    pendingSnapshots.removeAll { $0.source == sender }
+    pendingSnapshots.append((sender, frame))
+    if pendingSnapshots.count > 3 { pendingSnapshots.removeFirst() }
+    guard !capturing else { return }
     let current = generation
     capturing = true
     Task { @MainActor [weak self, weak web] in
       guard let self, let web else { return }
       defer { if self.generation == current { self.capturing = false } }
-      guard await self.visibleSource(web, version: version) == sender,
-            self.generation == current, web.url == page.nativeURL,
-            let copy = try? await web.evaluateJavaScript(ReadingSnapshot.body, in: frame, contentWorld: Self.world) as? String,
-            await self.visibleSource(web, version: version) == sender,
-            self.generation == current, web.url == page.nativeURL else { return }
-      self.captured = true
-      self.onSnapshot?(copy, version)
+      while self.generation == current, let next = self.pendingSnapshots.popLast() {
+        guard await self.visibleSource(web, version: version) == next.source,
+              self.generation == current, web.url == page.nativeURL,
+              let copy = try? await web.evaluateJavaScript(ReadingSnapshot.body, in: next.frame,
+                                                            contentWorld: Self.world) as? String,
+              await self.visibleSource(web, version: version) == next.source,
+              self.generation == current, web.url == page.nativeURL else { continue }
+        self.captured = true
+        self.pendingSnapshots.removeAll()
+        self.onSnapshot?(copy, version)
+        break
+      }
     }
   }
 
