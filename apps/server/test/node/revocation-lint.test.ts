@@ -716,7 +716,11 @@ describe("revocation lint (P3 T7)", () => {
       if (ts.isCallExpression(node)) {
         const callee = node.expression;
         const permitted = ts.isIdentifier(callee)
-          ? ["quiescentCurrentSQL", "refreshOpenGroupSQL"].includes(callee.text)
+          ? [
+              "quiescentCurrentSQL",
+              "refreshOpenGroupSQL",
+              "balanceFixedRefreshSQL",
+            ].includes(callee.text)
           : ts.isPropertyAccessExpression(callee) &&
             ["map", "replaceAll"].includes(callee.name.text);
         if (!permitted) unexpected.push(callee.getText(src));
@@ -724,6 +728,48 @@ describe("revocation lint (P3 T7)", () => {
       ts.forEachChild(node, visit);
     };
     visit(src);
+    expect(unexpected).toEqual([]);
+  });
+
+  it("the fixed boolean balancing helper is CPU-only and cannot reach DB, SDK or asynchronous work", () => {
+    const text = readFileSync(join(SRC, "mcp/oauth-refresh-state.ts"), "utf8");
+    const src = ts.createSourceFile(
+      "state.ts",
+      text,
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const declaration = src.statements.find(
+      (node): node is ts.FunctionDeclaration =>
+        ts.isFunctionDeclaration(node) &&
+        node.name?.text === "balanceFixedRefreshSQL",
+    );
+    expect(declaration?.body).toBeDefined();
+    const unexpected: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isCallExpression(node) &&
+        ![
+          "sql.match",
+          "Math.floor",
+          "terms.push",
+          "token.toUpperCase",
+          "boundaries.has",
+          "level",
+          "flush",
+          "balanced",
+        ].includes(node.expression.getText(src))
+      )
+        unexpected.push(node.expression.getText(src));
+      if (
+        ts.isAwaitExpression(node) ||
+        ts.isTaggedTemplateExpression(node) ||
+        (ts.isNewExpression(node) && node.expression.getText(src) !== "Set")
+      )
+        unexpected.push(node.getText(src));
+      ts.forEachChild(node, visit);
+    };
+    if (declaration?.body) visit(declaration.body);
     expect(unexpected).toEqual([]);
   });
 

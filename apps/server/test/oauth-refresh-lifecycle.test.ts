@@ -174,6 +174,7 @@ it.for(["kv", "dual", "d1"])(
       )
         await step(negativeKey, true);
     }
+    Object.assign(context.task.meta, { originalRefreshPhysicalCensus: hist });
     await context.annotate(JSON.stringify(hist), "physical-sql-census");
     console.info("refresh_original_census", mode, JSON.stringify(hist));
     expect(await read(groupKey)).toBeNull();
