@@ -255,6 +255,8 @@ async function applyChunk(
  */
 const ROWS = `select json_extract(j.value, '$.id') as sub,
     u.id as uid, u.email, u.status, u.email_recycled as recycled,
+    exists(select 1 from settings n where n.key='directory:owner-offboard:'||hex(cast(u.id as blob))||':'||u.session_epoch
+      and json_extract(n.value,'$.state')='pending') as ownerNoticePending,
     h.id as hid, h.role = 'owner' as howner, h.status as hstatus, h.removed_by_sync as hsync,
     (select hi.subject from identities hi where hi.provider = 'google' and hi.user_id = h.id) as hsub,
     h.google_relink as hrelink,
@@ -326,6 +328,7 @@ type Row = {
   email: string | null;
   status: string | null;
   recycled: number | null;
+  ownerNoticePending: number;
   hid: string | null;
   howner: number | null;
   hsub: string | null;
@@ -536,11 +539,26 @@ async function applyLinked(
       o.ctx,
     );
   }
-  if (u.suspended && r.status === "suspended")
-    await requireCompletedPostCutoffGrantDemand(env, {
-      userId: r.uid,
-      purpose: "status",
-    });
+  if (u.suspended && r.status === "suspended") {
+    if (r.ownerNoticePending) {
+      // A prior invocation committed the cutoff but could not yet send.
+      // Resume through the same current-status/positive-receipt/live-close
+      // boundary; never deliver from this directory snapshot alone.
+      guard();
+      await setUserStatus(
+        env,
+        r.uid,
+        "suspended",
+        "directory_suspend",
+        SYSTEM_ACTOR,
+        o.ctx,
+      );
+    } else
+      await requireCompletedPostCutoffGrantDemand(env, {
+        userId: r.uid,
+        purpose: "status",
+      });
+  }
   if (email && r.email && r.email !== email)
     await changeEmail(env, r.uid, r.email, email, guard);
   else if (r.recycled && !u.suspended && email) {
