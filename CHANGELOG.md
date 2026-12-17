@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.517.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.3...v0.517.4) (2026-12-17)
+
+
+### Bug Fixes
+
+* **bus:** keep peer coordination out of human threads ([#4948](https://github.com/open-artifacts-ai/open-artifacts/issues/4948)) ([2dc164d](https://github.com/open-artifacts-ai/open-artifacts/commit/2dc164daae1fb0bba104123b8b1169966e129030))
+* **comments:** show handles and unify notification recipients ([#4953](https://github.com/open-artifacts-ai/open-artifacts/issues/4953)) ([be67238](https://github.com/open-artifacts-ai/open-artifacts/commit/be672382a6fa57fff86b5e9d5b6bbd7beb0a9f86))
+
 ## [0.517.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.2...v0.517.3) (2026-12-17)
 
 
