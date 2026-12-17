@@ -1,6 +1,5 @@
 import { Buffer } from "node:buffer";
 import {
-  type AccessLevel,
   type Anchor,
   type ArtifactAgent,
   ASK_PASSES_MAX,
@@ -24,7 +23,6 @@ import {
   isId,
   type KeyRef,
   MENTIONS_MAX,
-  type Member,
   type MemoryProposalMeta,
   type MentionDelivery,
   type PageAgent,
@@ -40,10 +38,8 @@ import {
   accessLevel,
   type Caller,
   callerOf,
-  capOfCaller,
   meetsLevel,
 } from "../auth/authz.js";
-import { capsReads, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -67,13 +63,13 @@ import {
 } from "../page-reads/index.js";
 import {
   askDeleteError,
-  askMembers,
   bodyOk,
   type HeldAgent,
   type LatestActivity,
   mayExtendAnswer,
   type NewExtras,
   type ParticipantRow,
+  type PassLabel,
   type StoredActor,
   type StoredAgent,
   type StoredAsk,
@@ -228,6 +224,13 @@ import {
   noteMentionReplied,
   pendingFirst,
 } from "./onboarding-firsts.js";
+import {
+  eligibleDecider,
+  type PassGroup,
+  passGroup,
+  passNames,
+  passRoster,
+} from "./pass-roster.js";
 import { getUser, shownEffectiveName } from "./users.js";
 
 // Comments on any artifact (#682): the service the REST routes call, and the
@@ -661,18 +664,38 @@ const authorView = (
       ctx,
       at,
     );
-  const me = viewer.userId !== null && viewer.userId === a.ref;
+  return userFace(a.ref, viewer, u);
+};
+
+const userFace = (
+  id: string,
+  viewer: CommentViewer,
+  u: UserLite | undefined,
+  label?: string,
+): CommentAuthor => {
   const isOutsider = faceViewer(viewer).outsider;
   return {
     kind: "user",
-    id: a.ref,
+    id,
     ...(u?.handle ? { handle: u.handle } : {}),
     ...(!isOutsider && u?.invited ? { invited: true } : {}),
     name:
-      u?.unnamedInvite && !isOutsider ? u.email : u ? shownName(u) : "Member",
-    me,
+      label ??
+      (u?.unnamedInvite && !isOutsider ? u.email : u ? shownName(u) : "Member"),
+    me: viewer.userId === id,
   };
 };
+
+export function passFaces(
+  ids: Iterable<string>,
+  viewer: CommentViewer,
+  users: Map<string, UserLite>,
+  previous: Map<string, PassLabel>,
+) {
+  const { names } = passNames(ids, users, previous);
+  return (id: string) =>
+    userFace(id, viewer, users.get(id), names.get(id) ?? "Member");
+}
 
 /** #2577: the asker's public name (the one an author shows: never an email); nothing when the member is gone. */
 const askedByView = (
@@ -1584,7 +1607,15 @@ const deciderFields = (
     !ask.options.some((o) => o.action) &&
     moves.filter((m) => !m.takeBack).length < ASK_PASSES_MAX;
   const state = ask.shape ? signoffState(ask) : undefined;
-  const members = askMembers(ask, c.author.ref);
+  const group = passGroup(ask, c.author.ref);
+  const face = moves.length
+    ? passFaces(
+        [...group.members, ...moves.flatMap((m) => [m.from, m.to])],
+        viewer,
+        users.users,
+        group.labels,
+      )
+    : (id: string) => authorView({ kind: "user", ref: id }, viewer, users);
   const named = ask.decider !== undefined && ask.decider !== c.author.ref;
   return {
     ...(ask.shape
@@ -1613,7 +1644,7 @@ const deciderFields = (
             viewer.agent === undefined &&
             ask.to.some((p) => p.key === viewer.userId),
         }
-      : { decider: authorView({ kind: "user", ref: who }, viewer, users) }),
+      : { decider: face(who) }),
     ...(role === "decide" &&
     viewer.moderator &&
     !viewer.readOnly &&
@@ -1628,14 +1659,16 @@ const deciderFields = (
     ...(canPass
       ? {
           canPass: true,
-          ...(members.size >= ASK_TO_MAX ? { passWithin: [...members] } : {}),
+          ...(group.members.length >= ASK_TO_MAX
+            ? { passWithin: group.members }
+            : {}),
         }
       : {}),
     ...(moves.length
       ? {
           handoffs: moves.map((m) => ({
-            from: authorView({ kind: "user", ref: m.from }, viewer, users),
-            to: authorView({ kind: "user", ref: m.to }, viewer, users),
+            from: face(m.from),
+            to: face(m.to),
             at: m.at,
             ...(m.reason ? { reason: maskBody(m.reason, pairs) } : {}),
             ...(m.takeBack ? { takeBack: true as const } : {}),
@@ -2115,7 +2148,7 @@ export async function listThread(
     /** Optional callback invoked with the capped raw `StoredThread` after `commentsGet` so request-scoped loaders can reuse only needed comments. */
     onRawThread?: (thread: StoredThread) => void;
   },
-): Promise<CommentList & { passMembers?: string[] }> {
+): Promise<CommentList & { passMembers?: PassGroup }> {
   // The one thread straight from the store, not the page's capped list, so a
   // thread past the list's 500-thread or size budget is still found. The store
   // holds the root plus at most COMMENTS_MAX_REPLIES replies (commentsReply
@@ -2189,7 +2222,7 @@ export async function listThread(
     truncated,
     ...(opts?.withCursor ? { cursor: encodeCommentCursor(latest) } : {}),
     ...(target?.ask
-      ? { passMembers: [...askMembers(target.ask, target.author.ref)] }
+      ? { passMembers: passGroup(target.ask, target.author.ref) }
       : {}),
   };
 }
@@ -4701,18 +4734,6 @@ async function tellAskerOfPass(
   );
 }
 
-export function eligibleDecider(
-  person: Member,
-  level: AccessLevel | undefined,
-): boolean {
-  return (
-    !isGuestRole(person.role) &&
-    !capsReads(capOfCaller(callerOf(person))) &&
-    !!level &&
-    meetsLevel(level, "editor")
-  );
-}
-
 export async function reaskSplit(
   env: Env,
   artifactId: string,
@@ -4800,14 +4821,28 @@ export async function passAsk(
   const target = await getUser(env, body.passTo);
   const level =
     target && (await accessLevel(env, callerOf(target), artifactId));
-  if (!target || !eligibleDecider(target, level?.level))
+  if (!target || !level || !eligibleDecider(target, level.level))
     throw new ApiError(
       "bad_request",
       "Choose a team member who can edit this page",
     );
+  const group = passGroup(before.ask, before.author);
+  const { idsForLabels } = await passRoster(
+    env,
+    artifactId,
+    who.id,
+    group,
+    level,
+  );
+  const { labels } = passNames(
+    idsForLabels,
+    await usersById(env, idsForLabels),
+    group.labels,
+  );
   const c = await call(() =>
     stub(env, artifactId).commentsPass({
       ...body,
+      toLabel: labels.get(target.id),
       threadId,
       commentId,
       by: actorOf(who),

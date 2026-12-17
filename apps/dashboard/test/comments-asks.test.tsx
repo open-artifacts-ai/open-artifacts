@@ -1875,6 +1875,53 @@ describe("#2381 deciders on the card", () => {
     },
   );
 
+  it("#3742 shows the chosen handle and its initial through the pass and history", async () => {
+    const from = { ...me, name: "@samwu", handle: "samwu" };
+    const to = { ...sam, name: "@samlee", handle: "samlee" };
+    let passed = false;
+    const thread = () =>
+      askThread(
+        {},
+        passed
+          ? {
+              to: [from, to],
+              decider: to,
+              role: "weigh",
+              handoffs: [{ from, to, at: "2026-11-05T10:30:00Z" }],
+            }
+          : { to: [me], decider: me, role: "decide", canPass: true },
+      );
+    serveThreads(() => [thread()]);
+    server.use(
+      http.post(`*${R.artifactMentionCandidates(OWNED)}`, () =>
+        HttpResponse.json({
+          items: [to, { ...priya, name: "@priya", handle: "priya" }],
+        }),
+      ),
+      http.post(
+        `*${R.commentAskDecider(OWNED, "t-ask", "c-ask")}`,
+        async ({ request }) => {
+          const body = (await request.json()) as { passTo: string };
+          passed = body.passTo === to.id;
+          return HttpResponse.json(thread().comments[0]);
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: "Not mine to decide" }),
+    );
+    const row = within(c).getByRole("button", { name: "@samlee" });
+    expect(row).toHaveAttribute("title", "@samlee");
+    expect(row.querySelector(".pass-face")).toHaveTextContent("S");
+    fireEvent.click(row);
+    fireEvent.click(within(c).getByRole("button", { name: "Pass to @samlee" }));
+    await within(c).findByText(/@samwu passed this to @samlee/);
+    expect(c.querySelector(".pass-who strong")).toHaveTextContent("@samlee");
+    expect(c.querySelector(".pass-history .pass-face")).toHaveTextContent("S");
+  });
+
   it("passes to an existing editor on a full ask with an optional reason", async () => {
     const t = askThread(
       {},

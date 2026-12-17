@@ -9,15 +9,21 @@ import {
   type MentionCandidates,
   type PassCandidates,
 } from "@oa/shared";
-import { accessLevels, callerOf } from "../auth/authz.js";
+import { type Access, accessLevels, callerOf } from "../auth/authz.js";
 import { pageGranteesRaw } from "../auth/grants.js";
 import { stmt } from "../db/stmt.js";
 import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { runtimeStub } from "../runtime/do.js";
-import { askerFaces, type CommentViewer, eligibleDecider } from "./comments.js";
+import {
+  askerFaces,
+  type CommentViewer,
+  passFaces,
+  usersById,
+} from "./comments.js";
 import { isGuestUser, isOutsideUser } from "./mention-guards.js";
+import { eligibleDecider, type PassGroup, passRoster } from "./pass-roster.js";
 import { getUsers } from "./users.js";
 
 /** Searches one member may make per minute. */
@@ -118,12 +124,7 @@ export async function mentionCandidates(
   threadId?: string,
   pass?: {
     within?: string[];
-    onAsk?: string[];
-    ownerId?: string;
-    sharedSpace?: {
-      spaceId: string;
-      allMembersEdit: boolean;
-    };
+    onAsk?: PassGroup & { access: Access };
   },
   decidersOnly = false,
 ): Promise<MentionCandidates | PassCandidates> {
@@ -140,85 +141,22 @@ export async function mentionCandidates(
     throw new ApiError("rate_limited", "Too many searches. Try again shortly.");
 
   if (pass?.onAsk) {
-    // At ten participants only people already on the ask remain eligible.
-    const named = new Map(pass.onAsk.map((id, i) => [id, i]));
-    // Personal pages need only their owner and explicit/inherited shares.
-    // Shared spaces can also grant edit access through space_members, org group
-    // mappings, or their all_members_role (bounded by SCAN).
-    const possibleEditors =
-      pass.within ??
-      (pass.sharedSpace
-        ? [
-            ...(
-              await stmt(
-                env.DB,
-                `select distinct u.id from users u
-                  where u.status = 'active' and u.id <> ?2
-                    and (
-                      lower(u.email) in (select email from (${pageGranteesRaw("?1")}))
-                      or u.id in (
-                        select sm.user_id from space_members sm
-                         where sm.space_id = ?3 and sm.role in ('editor', 'manager')
-                      )
-                      or u.id in (
-                        select dm.user_id from org_group_mappings ogm
-                          cross join directory_members dm on dm.group_id = ogm.group_id
-                         where ogm.role in ('editor', 'manager')
-                      )
-                    )
-                  order by u.name, u.id limit ?4`,
-              )
-                .bind(artifactId, me.id, pass.sharedSpace.spaceId, SCAN)
-                .all<{ id: string }>()
-            ).results.map((u) => u.id),
-            ...(pass.sharedSpace.allMembersEdit
-              ? (
-                  await stmt(
-                    env.DB,
-                    `select u.id from users u
-                      where u.status = 'active' and u.id <> ?1
-                        and u.role in ('owner', 'admin', 'member')
-                        and u.restricted_manual = 0 and u.restricted_sync = 0
-                      order by u.name, u.id limit ?2`,
-                  )
-                    .bind(me.id, SCAN)
-                    .all<{ id: string }>()
-                ).results.map((u) => u.id)
-              : []),
-          ]
-        : [
-            ...(pass.ownerId ? [pass.ownerId] : []),
-            ...(
-              await stmt(
-                env.DB,
-                `select u.id from (${pageGranteesRaw("?1")}) g
-                   join users u on lower(u.email) = g.email
-                  where u.status = 'active' and u.id <> ?2`,
-              )
-                .bind(artifactId, me.id)
-                .all<{ id: string }>()
-            ).results.map((u) => u.id),
-          ]);
-    const ids = new Set([...possibleEditors, ...named.keys()]);
-    ids.delete(me.id);
-    const members = await getUsers(env, [...ids]);
-    const people = [...members.values()];
-    const levels = await accessLevels(env, people.map(callerOf), artifactId);
-    const guests = new Set<string>();
-    const visible = people.filter((p, i) => {
-      if (eligibleDecider(p, levels[i]?.level)) return true;
-      if (!named.has(p.id) || !levels[i] || !isGuestUser(p)) return false;
-      guests.add(p.id);
-      return true;
-    });
-    const faces = await askerFaces(
+    const { idsForLabels, visible, guests, named } = await passRoster(
       env,
-      viewer,
-      visible.map((u) => ({ kind: "user", ref: u.id })),
+      artifactId,
+      me.id,
+      pass.onAsk,
+      pass.onAsk.access,
     );
-    const items = faces.map((p) => ({
-      ...p,
-      ...(p.id && guests.has(p.id) ? { guest: true as const } : {}),
+    const face = passFaces(
+      idsForLabels,
+      viewer,
+      await usersById(env, idsForLabels),
+      pass.onAsk.labels,
+    );
+    const items = visible.map((p) => ({
+      ...face(p.id),
+      ...(guests.has(p.id) ? { guest: true as const } : {}),
     }));
     items.sort(
       (a, b) =>

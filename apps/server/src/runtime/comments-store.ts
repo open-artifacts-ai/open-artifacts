@@ -163,6 +163,9 @@ export type StoredPick = {
   decision?: true;
 };
 
+/** How the picker distinguished the recipient, never a snapshot of a name or address. */
+export type PassLabel = "handle" | number;
+
 export type StoredAsk = {
   irreversible?: true;
   shape?: "signoff";
@@ -193,6 +196,7 @@ export type StoredAsk = {
   handoffs?: {
     from: string;
     to: string;
+    toLabel?: PassLabel;
     at: string;
     reason?: string;
     takeBack?: true;
@@ -570,10 +574,12 @@ export function signoffState(ask: StoredAsk): "waiting" | "ready" | "split" {
 
 /** People already on an ask, including an implicit decider and the owners of named agents. */
 export function askMembers(ask: StoredAsk, asker: string): Set<string> {
+  // Keep the append-only addressee order for stable hand-off labels. Moving
+  // the current decider to the front would renumber people on every pass.
   return new Set([
     asker,
-    ask.decider ?? asker,
     ...ask.to.map((p) => (p.kind === "user" ? p.key : p.owner)),
+    ask.decider ?? asker,
   ]);
 }
 
