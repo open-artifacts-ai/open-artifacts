@@ -1,4 +1,6 @@
+import { parseFlagOverrides, SEMANTIC_RECALL_FLAG } from "@oa/shared";
 import type { Env } from "../env.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { logWarn } from "../log.js";
 
 /**
@@ -55,6 +57,11 @@ export async function agentKey(name: string | null): Promise<string> {
 
 /** Settings row: epoch ms until which embedding and recall queries are paused. */
 export const RECALL_PAUSE_KEY = "user_words_embed_paused_until";
+/** One tenant-local counter, shared by notes, recorded words and queries.
+ * 512 inputs at ~410 tokens each cost ~32 neurons per UTC day (#4992).
+ * A batch costs one unit per text, including retries. */
+export const RECALL_DAILY_LIMIT = 512;
+const RECALL_COUNTER = "recall:embeddings";
 /** The meaning list gets about this long before the keyword list stands alone. */
 export const RECALL_BUDGET_MS = 1500;
 export const RECALL_TOP_K = 100;
@@ -81,28 +88,125 @@ export function recallBound(env: Env): boolean {
   return !!env.AI && !!env.RECALL_INDEX;
 }
 
-export async function recallPausedUntil(
-  env: Env,
-  now = Date.now(),
-): Promise<number | null> {
-  const row = await env.DB.prepare("select value from settings where key=?")
-    .bind(RECALL_PAUSE_KEY)
-    .first<{ value: string }>();
-  const until = row ? Number(row.value) : 0;
-  return until > now ? until : null;
+/** Use the same install context for cron, /healthz and both search tools.
+ * Self-hosters opt in by binding their own resources and can opt out locally. */
+export async function recallEnabled(env: Env): Promise<boolean> {
+  if (!recallBound(env)) return false;
+  if (env.HOSTED !== "1")
+    return (
+      parseFlagOverrides(env.FLAG_OVERRIDES)[SEMANTIC_RECALL_FLAG] !== false
+    );
+  const flags = await runtimeFlags(
+    env,
+    flagUserOf({ kind: "anonymous" }),
+    undefined,
+    { allowStale: false },
+  );
+  return flags[SEMANTIC_RECALL_FLAG] === true;
 }
 
-/** "hybrid" when the bindings are present and recall is not paused. Never throws. */
-export async function recallMode(
+function dailyLimit(env: Env): number {
+  const raw = env.RECALL_DAILY_LIMIT?.trim();
+  if (!raw) return RECALL_DAILY_LIMIT;
+  return /^\d+$/.test(raw) ? Math.min(Number(raw), RECALL_DAILY_LIMIT) : 0;
+}
+
+// Only this statement grants hosted AI work. A concurrent search or tick
+// can take the last slot after the read below. A late tick from yesterday
+// cannot reset today's count. A failed AI call may still have cost tokens.
+const RESERVE = `insert into counters(key,n,day)
+  select ?1,?2,?3 where ?2 <= ?4 and not exists (
+    select 1 from settings where key=?5 and cast(value as integer)>?6
+  )
+  on conflict(key) do update set
+    n=case when counters.day=excluded.day then counters.n+excluded.n else excluded.n end,
+    day=excluded.day
+  where counters.day<excluded.day
+     or (counters.day=excluded.day and counters.n+excluded.n<=?4)
+  returning n`;
+
+/** A single search or drain. The remaining count only sizes batches. */
+export type Recall = {
+  mode: "hybrid";
+  index: Vectorize;
+  readonly remaining: number;
+  embed(texts: string[]): Promise<number[][]>;
+};
+
+export class RecallPaused extends Error {}
+
+async function reserveInputs(
+  db: D1Database,
+  count: number,
+  limit: number,
+  day: string,
+  now: number,
+): Promise<number> {
+  let used: number | null;
+  try {
+    used = await db
+      .prepare(RESERVE)
+      .bind(RECALL_COUNTER, count, day, limit, RECALL_PAUSE_KEY, now)
+      .first<number>("n");
+  } catch (e) {
+    // A storage fault must never count as a bad text or trigger fan-out retries.
+    logWarn("recall_budget_failed", e);
+    throw new RecallPaused();
+  }
+  if (used === null) throw new RecallPaused();
+  return limit - used;
+}
+
+/** Read-only until embed() reserves inputs. Never expose the budget on the wire. */
+export async function recallAccess(
   env: Env,
   now = Date.now(),
-): Promise<"hybrid" | "keyword"> {
-  if (!recallBound(env)) return "keyword";
+): Promise<Recall | { mode: "keyword"; reason: string }> {
   try {
-    return (await recallPausedUntil(env, now)) === null ? "hybrid" : "keyword";
-  } catch {
-    return "keyword";
+    const index = env.RECALL_INDEX;
+    if (!index || !env.AI) return { mode: "keyword", reason: "unbound" };
+    if (!(await recallEnabled(env)))
+      return { mode: "keyword", reason: "disabled" };
+    const hosted = env.HOSTED === "1";
+    const limit = hosted ? dailyLimit(env) : Infinity;
+    if (!limit) return { mode: "keyword", reason: "budget" };
+    const day = new Date(now).toISOString().slice(0, 10);
+    const row = await env.DB.prepare(
+      `select (select value from settings where key=?1) as paused,
+              (select n from counters where key=?2 and day=?3) as used`,
+    )
+      .bind(RECALL_PAUSE_KEY, RECALL_COUNTER, day)
+      .first<{ paused: string | null; used: number | null }>();
+    if (!row || Number(row.paused) > now)
+      return { mode: "keyword", reason: "paused" };
+    let remaining = limit - (row.used ?? 0);
+    if (remaining <= 0) return { mode: "keyword", reason: "budget" };
+    return {
+      mode: "hybrid",
+      index,
+      get remaining() {
+        return remaining;
+      },
+      async embed(texts) {
+        if (hosted)
+          remaining = await reserveInputs(
+            env.DB,
+            texts.length,
+            limit,
+            day,
+            now,
+          );
+        return embed(env, texts);
+      },
+    };
+  } catch (e) {
+    logWarn("recall_access_failed", e);
+    return { mode: "keyword", reason: "error" };
   }
+}
+
+export async function recallMode(env: Env, now = Date.now()) {
+  return (await recallAccess(env, now)).mode;
 }
 
 function nextMidnightUtc(now: number): number {
@@ -133,7 +237,7 @@ export function isAllowanceError(e: unknown): boolean {
   );
 }
 
-export async function embed(env: Env, texts: string[]): Promise<number[][]> {
+async function embed(env: Env, texts: string[]): Promise<number[][]> {
   const ai = env.AI as unknown as Embedder | undefined;
   if (!ai) throw new Error("recall_unbound");
   const out = (await ai.run(RECALL_MODEL, {
@@ -225,8 +329,6 @@ const KEY_JOIN = (t: string) =>
 /** A queue row that fails this many ticks in a row is dropped with a warning. */
 const MAX_ATTEMPTS = 3;
 
-class Paused extends Error {}
-
 /**
  * Embed rows in one request. When a batch fails for a reason other than the
  * daily allowance, retry one row at a time so a single bad text cannot block
@@ -234,32 +336,43 @@ class Paused extends Error {}
  */
 async function embedRows(
   env: Env,
+  recall: Recall,
   rows: QueueRow[],
   now: number,
-): Promise<{ vectors: Map<QueueRow, number[]>; failed: QueueRow[] }> {
+) {
   const text = (r: QueueRow) =>
     documentText(r.guest_question, r.guest_option_label, r.guest_text);
   const vectors = new Map<QueueRow, number[]>();
   const failed: QueueRow[] = [];
   const attempt = async (group: QueueRow[]) => {
     try {
-      const out = await embed(env, group.map(text));
+      const out = await recall.embed(group.map(text));
       for (const [i, r] of group.entries()) vectors.set(r, out[i] as number[]);
       return true;
     } catch (e) {
+      if (e instanceof RecallPaused) throw e;
       if (isAllowanceError(e)) {
         await pauseRecall(env, now);
         logWarn("user_words_embed_paused", e, { why: "allowance" });
-        throw new Paused();
+        throw new RecallPaused();
       }
       logWarn("user_words_embed_failed", e, { rows: group.length });
       return false;
     }
   };
-  if (await attempt(rows)) return { vectors, failed };
-  if (rows.length === 1) return { vectors, failed: [...rows] };
-  for (const r of rows) if (!(await attempt([r]))) failed.push(r);
-  return { vectors, failed };
+  const deferred: QueueRow[] = [];
+  if (!(await attempt(rows))) {
+    if (rows.length === 1) failed.push(...rows);
+    else {
+      // The failed batch also spent inputs. Keep successful retries and
+      // leave any untried tail in the queue without bumping its attempts.
+      for (const r of rows) {
+        if (recall.remaining <= 0) deferred.push(r);
+        else if (!(await attempt([r]))) failed.push(r);
+      }
+    }
+  }
+  return { vectors, failed, deferred };
 }
 
 /** Pending deletes handled per call, so a long backlog cannot stall a tick. */
@@ -311,13 +424,14 @@ export async function embedUserWords(
   env: Env,
   now = Date.now(),
 ): Promise<void> {
-  if (!recallBound(env)) return;
-  const index = env.RECALL_INDEX;
-  if (!index) return;
+  const recall = await recallAccess(env, now);
+  if (recall.mode === "keyword") return;
+  const { index } = recall;
   try {
-    if ((await recallPausedUntil(env, now)) !== null) return;
     await flushDeletes(env, index);
     for (let n = 0; n < BATCHES_PER_TICK; n++) {
+      if (recall.remaining <= 0) return;
+      const batch = Math.min(BATCH, recall.remaining);
       const { results } = await env.DB.prepare(
         `select q.artifact_id, q.comment_id, q.user_id, q.kind, q.attempts, w.at, ${revisionSql("w")} as rev,
           w.guest_question, w.guest_option_label, w.guest_text, w.filter_agent, w.guest_agent, v.vector_id, v.rev as vrev, v.fa as vfa, v.ga as vga
@@ -325,7 +439,7 @@ export async function embedUserWords(
          left join user_words w on ${KEY_JOIN("w")}
          left join user_word_vectors v on ${KEY_JOIN("v")}
          order by q.attempts, q.artifact_id, q.comment_id, q.user_id, q.kind
-         limit ${BATCH}`,
+         limit ${batch}`,
       ).all<QueueRow>();
       if (!results.length) return;
       const gone = results.filter((r) => r.at === null && r.vector_id);
@@ -359,15 +473,20 @@ export async function embedUserWords(
         return !!k && (r.vrev !== r.rev || r.vfa !== k.fa || r.vga !== k.ga);
       });
       let failed: QueueRow[] = [];
+      let handled = results;
       if (stale.length) {
         let embedded: Awaited<ReturnType<typeof embedRows>>;
         try {
-          embedded = await embedRows(env, stale, now);
+          embedded = await embedRows(env, recall, stale, now);
         } catch (e) {
-          if (e instanceof Paused) return;
+          if (e instanceof RecallPaused) return;
           throw e;
         }
         failed = embedded.failed;
+        if (embedded.deferred.length) {
+          handled = results.filter((r) => !embedded.deferred.includes(r));
+          if (!handled.length) return;
+        }
         const ok = stale.filter((r) => embedded.vectors.has(r));
         if (ok.length) {
           const ids = await Promise.all(
@@ -458,7 +577,7 @@ export async function embedUserWords(
         // Leave a row queued when it changed while we worked: the current
         // revision must still be the one we handled (empty when the entry is
         // gone).
-        ...results
+        ...handled
           .filter((r) => !retry.includes(r))
           .map((r) =>
             env.DB.prepare(
@@ -473,7 +592,7 @@ export async function embedUserWords(
           ).bind(r.artifact_id, r.comment_id, r.user_id, r.kind),
         ),
       ]);
-      if (results.length < BATCH) return;
+      if (results.length < batch) return;
     }
   } catch (e) {
     logWarn("user_words_embed_failed", e);
@@ -481,8 +600,11 @@ export async function embedUserWords(
 }
 
 /** The query text as one vector. */
-export async function embedQuery(env: Env, text: string): Promise<number[]> {
-  const [vector] = await embed(env, [
+export async function embedQuery(
+  recall: Recall,
+  text: string,
+): Promise<number[]> {
+  const [vector] = await recall.embed([
     RECALL_QUERY_PREFIX + text.slice(0, MAX_CHARS),
   ]);
   return vector as number[];
@@ -490,7 +612,7 @@ export async function embedQuery(env: Env, text: string): Promise<number[]> {
 
 /** Nearest IDs, best first. D1 still checks access and revision. */
 export async function meaningIds(
-  env: Env,
+  recall: Recall,
   userId: string,
   q: {
     text: string;
@@ -507,8 +629,7 @@ export async function meaningIds(
     queryVector?: Promise<number[]>;
   },
 ): Promise<string[]> {
-  const index = env.RECALL_INDEX;
-  if (!index) throw new Error("recall_unbound");
+  const { index } = recall;
   const filter: Record<string, unknown> = {
     u: userId,
     s: q.source ?? "word",
@@ -521,7 +642,7 @@ export async function meaningIds(
       ...(q.beforeMs !== undefined ? { $lt: q.beforeMs } : {}),
     };
   const run = async () => {
-    const vector = await (q.queryVector ?? embedQuery(env, q.text));
+    const vector = await (q.queryVector ?? embedQuery(recall, q.text));
     const found = await index.query(vector, {
       topK: RECALL_TOP_K,
       returnMetadata: "none",

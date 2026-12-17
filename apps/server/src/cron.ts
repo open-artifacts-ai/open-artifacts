@@ -53,11 +53,13 @@ import { sendSetupReminders } from "./services/setup-reminder.js";
 import { directoryMode } from "./services/spaces.js";
 import { clearSuspended, markSuspended } from "./services/suspend.js";
 import { sweepUploads } from "./services/uploads.js";
-import { embedUserWords } from "./services/user-word-recall.js";
+import { embedUserWords, recallEnabled } from "./services/user-word-recall.js";
 import { drainSharing } from "./services/xshare-out.js";
 
-/** Recorded words and Memory notes not yet embedded (bounded; nothing without the bindings). */
+/** Skip the entire drain while off. Each stage also rechecks the budget and
+ * any pause from the previous stage before touching the index. */
 async function embedRecall(env: Env): Promise<void> {
+  if (!(await recallEnabled(env))) return;
   await reconcileUserWords(env);
   await embedUserWords(env);
   await embedMemoryPages(env);

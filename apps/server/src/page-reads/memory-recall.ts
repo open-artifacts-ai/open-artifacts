@@ -2,14 +2,14 @@ import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
 import {
   BATCH,
-  embed,
   isAllowanceError,
   MAX_CHARS,
   meaningIds,
   pauseRecall,
   RECALL_DOCUMENT_PREFIX,
-  recallBound,
-  recallPausedUntil,
+  type Recall,
+  RecallPaused,
+  recallAccess,
 } from "../services/user-word-recall.js";
 import { sealedRaw } from "./sealed.js";
 
@@ -118,11 +118,10 @@ export async function embedMemoryPages(
   env: Env,
   now = Date.now(),
 ): Promise<void> {
-  if (!recallBound(env)) return;
-  const index = env.RECALL_INDEX;
-  if (!index) return;
+  const recall = await recallAccess(env, now);
+  if (recall.mode === "keyword") return;
+  const { index } = recall;
   try {
-    if ((await recallPausedUntil(env, now)) !== null) return;
     const cursor =
       (
         await env.DB.prepare("select value from settings where key=?")
@@ -163,11 +162,13 @@ export async function embedMemoryPages(
       return !m || m.t !== n.updatedAt || m.v !== n.version;
     });
     for (let i = 0; i < stale.length; i += BATCH) {
-      const group = stale.slice(i, i + BATCH);
+      if (recall.remaining <= 0) return;
+      const group = stale.slice(i, i + Math.min(BATCH, recall.remaining));
       let vectors: number[][];
       try {
-        vectors = await embed(env, group.map(noteText));
+        vectors = await recall.embed(group.map(noteText));
       } catch (e) {
+        if (e instanceof RecallPaused) return;
         if (isAllowanceError(e)) {
           await pauseRecall(env, now);
           logWarn("memory_embed_paused", e, { why: "allowance" });
@@ -207,12 +208,12 @@ export async function embedMemoryPages(
  * keywords and re-reads every id from D1 under the full guard.
  */
 export async function memoryMeaningIds(
-  env: Env,
+  recall: Recall,
   userId: string,
   text: string,
   queryVector?: Promise<number[]>,
 ): Promise<string[]> {
-  const ids = await meaningIds(env, userId, {
+  const ids = await meaningIds(recall, userId, {
     text,
     source: "page",
     queryVector,
@@ -274,11 +275,10 @@ export async function reconcileUserWords(
   env: Env,
   now = Date.now(),
 ): Promise<void> {
-  if (!recallBound(env)) return;
-  const index = env.RECALL_INDEX;
-  if (!index) return;
+  const recall = await recallAccess(env, now);
+  if (recall.mode === "keyword") return;
+  const { index } = recall;
   try {
-    if ((await recallPausedUntil(env, now)) !== null) return;
     if (await indexLostRecords(env, index)) {
       const recorded = await env.DB.prepare(
         "select count(*) as n from user_word_vectors",

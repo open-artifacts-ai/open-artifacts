@@ -18,8 +18,9 @@ import {
   pauseRecall,
   RECALL_MIN_SCORE,
   RECALL_TOP_K,
-  recallBound,
-  recallPausedUntil,
+  type Recall,
+  RecallPaused,
+  recallAccess,
   revisionSql,
 } from "../services/user-word-recall.js";
 import { pageDb } from "./db.js";
@@ -247,11 +248,12 @@ function rankedCursor(offset: number): string {
 /** The meaning list: vector hits re-read from D1 under the full scope, current text only. */
 async function meaningHits(
   env: Env,
+  recall: Recall,
   scope: Scope,
   i: ListUserDecisionsInput & { q: string },
 ): Promise<Hit[]> {
   const ids = await meaningIds(
-    env,
+    recall,
     scope.caller.kind === "user" ? scope.caller.user.id : "",
     {
       text: i.q,
@@ -307,14 +309,10 @@ async function rankedHits(
   });
   let mode: "hybrid" | "keyword" = "keyword";
   let meaning: Hit[] = [];
-  const reason = !recallBound(env)
-    ? null
-    : (await recallPausedUntil(env).catch(() => null)) !== null
-      ? "paused"
-      : "";
-  if (reason === "") {
+  const recall = await recallAccess(env);
+  if (recall.mode === "hybrid") {
     try {
-      meaning = await meaningHits(env, scope, i);
+      meaning = await meaningHits(env, recall, scope, i);
       mode = "hybrid";
       // Hybrid means the lookup succeeded. Record what actually survived
       // the cutoff and the D1 recheck, without logging any query or IDs.
@@ -324,12 +322,13 @@ async function rankedHits(
       });
     } catch (e) {
       if (isAllowanceError(e)) await pauseRecall(env).catch(() => undefined);
-      logWarn("user_words_recall_fallback", e, { reason: fallbackReason(e) });
+      if (e instanceof RecallPaused)
+        logInfo("user_words_recall_fallback", { reason: "paused" });
+      else
+        logWarn("user_words_recall_fallback", e, { reason: fallbackReason(e) });
     }
-  } else if (reason === "paused") {
-    logInfo("user_words_recall_fallback", { reason: "paused" });
   } else {
-    logInfo("user_words_recall_fallback", { reason: "unbound" });
+    logInfo("user_words_recall_fallback", { reason: recall.reason });
   }
   const fused = fuseRanks([keyword, meaning]).slice(0, MAX_RANKED);
   const page = fused.slice(offset, offset + limit);

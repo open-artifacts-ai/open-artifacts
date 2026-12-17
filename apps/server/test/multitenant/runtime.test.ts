@@ -38,10 +38,14 @@ import {
   BUNDLE_MS,
   sendTestPush,
 } from "../../src/services/push.js";
-import { meaningIds } from "../../src/services/user-word-recall.js";
+import {
+  meaningIds,
+  recallAccess,
+} from "../../src/services/user-word-recall.js";
 import { b64u } from "../../src/services/web-push.js";
 import { versionFiles } from "../../src/site/hub-data.js";
 import { createTrackedExecutionContext } from "../helpers.js";
+import { fakeAi } from "../recall-fakes.js";
 import { tenant } from "./fixture.js";
 
 const base = env as unknown as SharedEnv;
@@ -484,7 +488,12 @@ it("forces vector filters and scopes direct ID reads, queries and deletes", asyn
       return { matches, count: matches.length };
     },
   } as unknown as Vectorize;
-  const bindings = { ...base, RECALL_INDEX: index };
+  const bindings = {
+    ...base,
+    RECALL_INDEX: index,
+    AI: fakeAi() as unknown as Ai,
+  };
+  B.vars.FLAG_OVERRIDES = "memory.semantic_recall";
   const [a, b] = [A, B].map((c) => withTenantEnv(bindings, c));
   const [ia, ib] = [a.RECALL_INDEX, b.RECALL_INDEX];
   if (!ia || !ib) throw new Error("missing index");
@@ -508,9 +517,9 @@ it("forces vector filters and scopes direct ID reads, queries and deletes", asyn
       })
     ).matches[0].values,
   ).toEqual([1]);
-  expect(
-    await meaningIds(b, "u", { text: "q", queryVector: Promise.resolve([2]) }),
-  ).toEqual(["same"]);
+  const recall = await recallAccess(b);
+  if (recall.mode !== "hybrid") throw new Error("missing recall");
+  expect(await meaningIds(recall, "u", { text: "q" })).toEqual(["same"]);
   await ia.deleteByIds(["same"]);
   expect(await ia.getByIds(["same"])).toEqual([]);
   expect(await ib.getByIds(["same"])).toMatchObject([

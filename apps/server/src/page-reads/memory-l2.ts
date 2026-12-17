@@ -53,8 +53,8 @@ import {
   meaningIds,
   pauseRecall,
   RECALL_TOP_K,
-  recallBound,
-  recallPausedUntil,
+  RecallPaused,
+  recallAccess,
   revisionSql,
 } from "../services/user-word-recall.js";
 import { levelSql, listFilterSql } from "./authz-sql.js";
@@ -950,18 +950,19 @@ async function meaningLists(
   want: { pages: boolean; words: boolean },
 ): Promise<{ pages: string[] | null; words: string[] | null } | null> {
   if (!want.pages && !want.words) return null;
-  if (!recallBound(env)) return null;
+  const recall = await recallAccess(env);
+  if (recall.mode === "keyword") return null;
   try {
-    if ((await recallPausedUntil(env).catch(() => null)) !== null) return null;
     // One embedding serves both lookups.
-    const queryVector = embedQuery(env, q);
+    const queryVector = embedQuery(recall, q);
     queryVector.catch(() => undefined);
     const [pages, words] = await Promise.all([
-      want.pages ? memoryMeaningIds(env, userId, q, queryVector) : null,
-      want.words ? meaningIds(env, userId, { text: q, queryVector }) : null,
+      want.pages ? memoryMeaningIds(recall, userId, q, queryVector) : null,
+      want.words ? meaningIds(recall, userId, { text: q, queryVector }) : null,
     ]);
     return { pages, words };
   } catch (e) {
+    if (e instanceof RecallPaused) return null;
     if (isAllowanceError(e)) await pauseRecall(env).catch(() => undefined);
     logWarn("memory_search_recall_fallback", e);
     return null;

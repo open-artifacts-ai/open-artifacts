@@ -10,6 +10,14 @@ Build with `pnpm --filter @oa/server gen` and use `src/multitenant/index.ts` as 
 - Share `FILES` under `<installId>/`. The app sees dedicated keys. Copy this prefix separately when moving a workspace. Provision all existing recall metadata indexes plus a string index on `installId` before writing vectors. Physical vector IDs use the 13-byte install prefix, leaving 51 bytes for logical IDs.
 - The adapter only forwards the bindings in `SharedEnv`. OAuth uses workspace SQL. Account-wide analytics credentials are excluded.
 
+## Semantic recall
+
+Hosted installs require both `AI` and `RECALL_INDEX` and the internal Quonfig flag `memory.semantic_recall` (default `false`). Target the install, for example by `install.host`. Cron, health and searches use the same anonymous flag context. While off, even vector reconciliation and cleanup skip the bindings. The separate `memory.enabled` flag still controls access to the Memory tools.
+
+Each install has **512 embedding inputs per UTC day**. Set `RECALL_DAILY_LIMIT` in the install's trusted string variables to lower it. Zero disables semantic recall, larger integers clamp to 512 and malformed values fail closed. Empty or unset uses 512. The tenant's `counters` row `recall:embeddings` reserves each input before dispatch, including retries. A batch of 16 documents costs 16 inputs. A search across notes and decisions shares one query embedding.
+
+At the cap, `/healthz`, `memory_search` and `list_user_decisions` with a query report `recall: "keyword"` for that install until 00:00 UTC. Pending work resumes on the next eligible tick. The Workers AI allowance pause still applies independently. Self-hosted installs opt in by binding both resources, have no hosted cap, and can disable recall with `FLAG_OVERRIDES=memory.semantic_recall=false`.
+
 ## Database portability
 
 The generator embeds the ordered D1 migration files. Each database checks its migration history and atomically applies pending files on startup. A divergent history stops startup.
