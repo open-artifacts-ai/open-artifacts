@@ -671,6 +671,7 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
               showCloseButton={false}
               className="libv2-sheet-host border-0 bg-transparent p-0 shadow-none"
               data-library-filter-popover=""
+              data-pin-filter-sheet={p.pins ? "" : undefined}
             >
               <div className="libv2-sheet">{filterPanelBody(true)}</div>
             </SheetContent>

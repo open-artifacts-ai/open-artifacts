@@ -81,9 +81,29 @@ for (const width of [1280, 390]) {
             page.getByRole("heading", { name: "No pinned artifacts yet" }),
           ).toBeVisible();
           await button("Show all artifacts").click();
-          await row(root.id)
-            .getByRole("button", { name: "Pin to top", exact: true })
-            .click();
+          const pin = row(root.id).getByRole("button", {
+            name: "Pin to top",
+            exact: true,
+          });
+          await pin.click();
+          if (width === 390) {
+            await expect(button("Undo")).toBeVisible();
+            await page.locator("[data-library-filter-trigger]").click();
+            const sheet = page.locator("[data-library-filter-popover]");
+            await expect(sheet).toBeVisible();
+            // Radix disables outside clicks. Check paint order too, since an
+            // inert toast can still obscure the sheet's primary action.
+            const layer = (node: Element) =>
+              Number(getComputedStyle(node).zIndex);
+            expect(
+              await page.locator("[data-sonner-toaster]").evaluate(layer),
+            ).toBeLessThan(await sheet.evaluate(layer));
+            await button("Show matching artifacts").click();
+            await expect(sheet).toBeHidden();
+            await button("Undo").click();
+            await expect(pin).toBeEnabled();
+            await pin.click();
+          }
           await expect(page.getByText("1 / 10", { exact: true })).toBeVisible();
           await expect(
             row(root.id).getByRole("button", { name: "Unpin", exact: true }),
