@@ -41,6 +41,7 @@ import {
   REFRESH_PRODUCER_CERTIFICATE_SQL,
   validIncomingProducer,
 } from "./oauth-producer-family.js";
+import { parseRefreshPin } from "./oauth-refresh-fences.js";
 import { parseRefreshInvalidation } from "./oauth-refresh-invalidation.js";
 import {
   admitOriginalRefresh,
@@ -50,6 +51,7 @@ import {
   type OriginalRefresh,
   positiveRefreshEffect,
   refreshClosingFrame,
+  refreshPinKey,
   refreshCollectionEvidence,
 } from "./oauth-refresh-runtime.js";
 import {
@@ -559,10 +561,20 @@ export async function checkAuthorizationAccess(
     controlKey("client", grant.clientId),
   ];
   const rows = await env.DB.prepare(
-    "select key,value from settings where key in (?,?)",
+    "select key,value from settings where key in (?,?,?)",
   )
-    .bind(...keys)
+    .bind(...keys, refreshPinKey(input.userId, input.grantId))
     .all<ReceiptRow>();
+  const pin = rows.results.find(
+    (row) => row.key === refreshPinKey(input.userId, input.grantId),
+  );
+  if (pin) {
+    try {
+      if (parseRefreshPin(pin.value, pin.key).revoked) return false;
+    } catch {
+      return false;
+    }
+  }
   const metadata = grant.metadata as
     | {
         oaUserGeneration?: unknown;
@@ -2235,6 +2247,11 @@ async function authorizationEffect(r: Receipt, input: unknown) {
       userId: r.record.userId,
       grantId: effect.grantId,
       tokenIds: effect.tokenIds,
+      deleteProof: {
+        family: "receipt",
+        root: { key: r.key, value: r.value },
+        effect: scan.value,
+      },
     });
     return;
   }
@@ -2303,6 +2320,11 @@ async function authorizationEffect(r: Receipt, input: unknown) {
         userId: r.record.userId,
         grantId: effect.grantId,
         tokenIds: effect.tokenIds,
+        deleteProof: {
+          family: "receipt",
+          root: { key: r.key, value: r.value },
+          effect: r.effect.value,
+        },
       });
     return;
   }
@@ -5149,6 +5171,11 @@ async function prepareSDKMutation(
             writer.record.owner,
             key,
             target,
+            {
+              family: "sdk",
+              root: { key: writer.key, value: writer.value },
+              effect: JSON.stringify({ ...effect, phase: "executing" }),
+            },
           );
           bodyAllowed = true;
         } catch (error) {
@@ -5691,6 +5718,7 @@ export async function recoverSettledOAuthWriter(env: Env) {
           "oauth:writer:",
           "oauth:refresh-group:",
           "oauth:refresh-member:",
+          "oauth:refresh-pin:",
         ].some((prefix) => after.startsWith(prefix)))
     )
       throw unavailable();
@@ -7447,6 +7475,11 @@ async function clientRetirementEffect(f: RetireFrame, input: unknown) {
           userId: p?.userId as string,
           grantId: v.grantId as string,
           tokenIds: [...v.tokenIds],
+          deleteProof: {
+            family: "client-retirement",
+            root: { key: f.key, value: f.value },
+            effect: active.value,
+          },
         });
     return;
   }
@@ -10331,6 +10364,11 @@ async function userRetirementEffect(f: UserRetireFrame, input: unknown) {
       userId: f.root.userId,
       grantId: p.grantId,
       tokenIds: [...v.tokenIds],
+      deleteProof: {
+        family: "user-retirement",
+        root: f.row,
+        effect: active.value,
+      },
     });
     return;
   }

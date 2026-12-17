@@ -58,3 +58,51 @@ export const revokedRefreshPinSQL = (key: string) =>
   " or json_type(pin.value,'$.revoked')<>'false'" +
   " or 'oauth:refresh-pin:'||hex(cast(json_extract(pin.value,'$.userId') as blob))||':'||json_extract(pin.value,'$.grantId')<>pin.key" +
   " or (select count(*) from json_each(pin.value))<>5,1) else 1 end)";
+
+/** Closed retained negative fence. releaseAfter is minted only by final G,
+ * after every physical original and invalidator is positively drained. It is
+ * never a timeout for an unsettled owner. */
+export function parseRefreshPin(value: string, key: string) {
+  const p = JSON.parse(value) as {
+    v: unknown;
+    family: unknown;
+    userId: unknown;
+    grantId: unknown;
+    revoked: unknown;
+    releaseAfter?: unknown;
+  };
+  const retired = Object.hasOwn(p, "releaseAfter");
+  const keys = Object.keys(p).sort().join(",");
+  if (
+    keys !==
+      (retired
+        ? "family,grantId,releaseAfter,revoked,userId,v"
+        : "family,grantId,revoked,userId,v") ||
+    p.v !== 1 ||
+    p.family !== "refresh-pin" ||
+    typeof p.userId !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(p.userId) ||
+    typeof p.grantId !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(p.grantId) ||
+    typeof p.revoked !== "boolean" ||
+    key !==
+      "oauth:refresh-pin:" +
+        Array.from(new TextEncoder().encode(p.userId))
+          .map((x) => x.toString(16).padStart(2, "0"))
+          .join("")
+          .toUpperCase() +
+        ":" +
+        p.grantId ||
+    (retired &&
+      (p.revoked !== true ||
+        !Number.isSafeInteger(p.releaseAfter) ||
+        (p.releaseAfter as number) < 0))
+  )
+    throw new TypeError("invalid_refresh_pin");
+  return {
+    userId: p.userId,
+    grantId: p.grantId,
+    revoked: p.revoked,
+    releaseAfter: retired ? (p.releaseAfter as number) : undefined,
+  };
+}

@@ -1,4 +1,5 @@
 import { newId } from "@oa/shared";
+import { parseRefreshPin } from "./oauth-refresh-fences.js";
 import type { Env } from "../env.js";
 import { parseRefreshGroup, refreshGroupKey } from "./oauth-refresh-state.js";
 import { oauthStoreAuthority } from "./oauth-store.js";
@@ -49,16 +50,7 @@ export async function invalidatePinnedGrant(env: Env, key: string) {
     }>();
   if (!snapshot?.pin) return undefined;
   const a = await oauthStoreAuthority(env);
-  const pin = JSON.parse(snapshot.pin);
-  if (
-    Object.keys(pin).sort().join(",") !== "family,grantId,revoked,userId,v" ||
-    pin.v !== 1 ||
-    pin.family !== "refresh-pin" ||
-    pin.userId !== userId ||
-    pin.grantId !== grantId ||
-    typeof pin.revoked !== "boolean"
-  )
-    throw fail();
+  const pin = parseRefreshPin(snapshot.pin, pinKey);
   // Existing committed invalidation is not evidence of drain, but its fence
   // already precedes this ordinary delete. Never mint an absent owner.
   if (pin.revoked) return undefined;

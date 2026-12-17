@@ -1,4 +1,5 @@
 import { newId } from "@oa/shared";
+import { parseRefreshPin } from "./oauth-refresh-fences.js";
 import { configuredOwnerEmail } from "../billing/contact.js";
 import type { Env } from "../env.js";
 import { maintenanceCensus } from "../services/maintenance-budget.js";
@@ -25,7 +26,7 @@ import {
   refreshMemberKey,
   refreshScopeOf,
 } from "./oauth-refresh-state.js";
-import { oauthStoreAuthority } from "./oauth-store.js";
+import { oauthStoreAuthority, TOMBSTONE_KV_DAYS } from "./oauth-store.js";
 
 type Row = { key: string; value: string };
 type Authority = Awaited<ReturnType<typeof oauthStoreAuthority>>;
@@ -292,6 +293,7 @@ function finishFrame(
   memberValue: string,
   a: Authority,
   next: RefreshWriter,
+  terminalValue = text(next),
 ) {
   return {
     ...scope,
@@ -307,7 +309,7 @@ function finishFrame(
     requestRefValue: text({ v: 1, owner: root.owner, kind: "request" }),
     oldRoot: value,
     oldMember: memberValue,
-    terminalRootBase: text(next),
+    terminalRootBase: terminalValue,
     authorityRows: a.markerRows,
     groupRefBase: text({
       v: 1,
@@ -373,6 +375,7 @@ export async function finishOriginalRefresh(
     r.memberValue,
     a,
     next,
+    nextValue,
   );
   let failure: unknown;
   try {
@@ -821,7 +824,7 @@ async function collectGroup(
     " and exists(select 1 from settings where key=? and value=?)" +
     " and exists(select 1 from settings where key=? and json_valid(value) and json_extract(value,'$.v')=1" +
     " and json_extract(value,'$.family')='refresh-pin' and json_type(value,'$.revoked') in ('true','false')" +
-    " and (select count(*) from json_each(value))=5 and json_extract(value,'$.userId')=? and json_extract(value,'$.grantId')=?)" +
+    " and (select count(*) from json_each(settings.value))=5 and json_extract(value,'$.userId')=? and json_extract(value,'$.grantId')=?)" +
     " and not exists(select 1 from settings where key>=? and key<?)" +
     " and not exists(select 1 from settings where key>=? and key<?)" +
     " and not exists(select 1 from settings where key>=? and key<?)" +
@@ -868,7 +871,17 @@ async function collectGroup(
       .bind(pinRefPrefix(g) + g.id, refreshGroupKey(g.id), value),
     db
       .prepare(
-        "delete from settings where key=? and not exists(select 1 from settings where key>=? and key<?)",
+        "update settings set value=case when json_type(value,'$.revoked')='true' then json_set(value,'$.releaseAfter',?4) else value end where key=?1 and not exists(select 1 from settings where key>=?2 and key<?3)",
+      )
+      .bind(
+        refreshPinKey(g.userId, g.grantId),
+        pinRefPrefix(g),
+        pinRefPrefix(g).slice(0, -1) + ";",
+        Math.floor(Date.now() / 1000) + TOMBSTONE_KV_DAYS * 86400,
+      ),
+    db
+      .prepare(
+        "delete from settings where key=? and json_type(value,'$.revoked')='false' and not exists(select 1 from settings where key>=? and key<?)",
       )
       .bind(
         refreshPinKey(g.userId, g.grantId),
@@ -903,7 +916,7 @@ async function collectGroup(
       )
       .bind(refreshGroupKey(g.id), pinRefPrefix(g) + g.id),
   ]);
-  return out[5]?.meta.changes === 1
+  return out[6]?.meta.changes === 1
     ? "group-root-collected"
     : "pending-group-gc";
 }
@@ -1137,6 +1150,25 @@ export async function advanceSelectedRefresh(
 ): Promise<string | undefined> {
   if (!maintenanceCensus()) throw fail();
   const report: { outcome: string } = { outcome: "pending" };
+  if (selected.key.startsWith("oauth:refresh-pin:")) {
+    const p = parseRefreshPin(selected.value, selected.key);
+    if (
+      !p.revoked ||
+      p.releaseAfter === undefined ||
+      p.releaseAfter > Math.floor(Date.now() / 1000)
+    )
+      return "retained-physical-fence";
+    const prefix =
+      "oauth:refresh-pin-ref:" + hex(p.userId) + ":" + p.grantId + ":";
+    const out = await env.DB.prepare(
+      "delete from settings where key=? and value=? and not exists(select 1 from settings where key>=? and key<?)",
+    )
+      .bind(selected.key, selected.value, prefix, prefix.slice(0, -1) + ";")
+      .run();
+    return out.meta.changes === 1
+      ? "negative-fence-retired"
+      : "retained-physical-fence";
+  }
   if (selected.key.startsWith("oauth:refresh-group:")) {
     const g = parseRefreshGroup(selected.value);
     if (g.authority !== a.authority) throw fail();

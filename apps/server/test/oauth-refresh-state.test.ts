@@ -2,7 +2,10 @@ import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { configuredOwnerEmail, contactIdSql } from "../src/billing/contact.js";
-import { admitOriginalRefresh } from "../src/mcp/oauth-refresh-runtime.js";
+import {
+  admitOriginalRefresh,
+  finishOriginalRefresh,
+} from "../src/mcp/oauth-refresh-runtime.js";
 import { oauthStoreAuthority } from "../src/mcp/oauth-store.js";
 import {
   refreshAdmissionStatements,
@@ -297,7 +300,15 @@ describe("full refresh admission SQL compilation", () => {
       preparedInitialCurrentId: "",
     };
     input.preparedInitialCurrentId = input.parentId;
-    await admitOriginalRefresh(env, {}, {}, scope, input);
+    const request = {},
+      store = {};
+    const admitted = await admitOriginalRefresh(
+      env,
+      request,
+      store,
+      scope,
+      input,
+    );
     const control = JSON.parse((await read(userKey)) as string);
     const g = parseRefreshGroup(
       (await read(`oauth:refresh-group:${control.producer}`)) as string,
@@ -330,6 +341,25 @@ describe("full refresh admission SQL compilation", () => {
     ).toEqual(g.summary);
     expect(await read(refreshMemberKey(g.id, 2))).toBeNull();
     expect(await read(`oauth:refresh-route:${input.owner}`)).toBeNull();
+    const live = JSON.parse(admitted.value);
+    const terminal = JSON.stringify({
+      ...live,
+      lifetimeSettled: true,
+      phase: "committed",
+    });
+    const result = await finishOriginalRefresh(
+      env,
+      admitted.cap,
+      request,
+      store,
+      admitted.value,
+      terminal,
+    );
+    expect(result.complete).toBe(true);
+    expect(
+      parseRefreshGroup((await read(`oauth:refresh-group:${g.id}`)) as string)
+        .summary,
+    ).toMatchObject({ allocated: 1, live: 0, finished: 1 });
   });
   it("compiles all twenty transactional members at the actual D1 expression limit", async () => {
     const statements = refreshAdmissionStatements();

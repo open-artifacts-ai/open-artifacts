@@ -6,6 +6,7 @@ import { logError, logWarn } from "../log.js";
 import { OAuthEffects, settleOAuthBranches } from "./oauth-effects.js";
 import {
   refreshGrantKeySQL,
+  refreshPinKeySQL,
   retainedRefreshPinSQL,
   revokedRefreshPinSQL,
 } from "./oauth-refresh-fences.js";
@@ -214,15 +215,34 @@ export function oauthEnv(
         activeOutcome.get(store) ?? writerOutcomes.get(store)?.get(key);
       return store.effects.watch(
         (async () => {
-          // Managed consumers already own exact mutation authority and a drained
-          // parent. Only ordinary untracked helper deletion enters V here;
-          // no authority/read helper is appended to an original47 Cron stage.
-          const invalidation =
-            evidence === undefined && key.startsWith("grant:")
-              ? await invalidatePinnedGrant(env, key)
+          const record = evidence && outcomes.get(evidence);
+          const proof: DeleteWitness | undefined =
+            record?.operation === "delete" &&
+            record.expected.has(key) &&
+            record.deleteProof
+              ? {
+                  ...record.deleteProof,
+                  owner: record.owner,
+                  effectId: record.effectId,
+                }
               : undefined;
+          let invalidation: Awaited<ReturnType<typeof invalidatePinnedGrant>> =
+            undefined;
           try {
-            await drop(key);
+            try {
+              await drop(key, proof);
+            } catch (error) {
+              // A returned fixed-key exclusion proves no D1 tombstone OR KV
+              // delete started. Unknown writes never enter this branch.
+              if (
+                !(error instanceof RefreshDeleteNotStarted) ||
+                error.key !== key ||
+                evidence !== undefined
+              )
+                throw error;
+              invalidation = await invalidatePinnedGrant(env, key);
+              await drop(key);
+            }
           } catch (error) {
             if (invalidation) {
               try {
@@ -256,6 +276,21 @@ export function assertRawAuthorizationBindings(env: Env): void {
     throw new TypeError("authorization_receipt_requires_raw_oauth_bindings");
 }
 
+// Internal snapshots of the already-entered original actor/effect. A tracker
+// alone is not mutation authority: the tombstone repeats both exact PK/value
+// witnesses in its own statement, with fixed family/phase/target predicates.
+type CanonicalDeleteProof = {
+  family: "sdk" | "receipt" | "client-retirement" | "user-retirement";
+  root: { key: string; value: string };
+  effect: string;
+};
+type DeleteWitness = CanonicalDeleteProof & { owner: string; effectId: string };
+class RefreshDeleteNotStarted extends Error {
+  constructor(readonly key: string) {
+    super("oauth_refresh_delete_not_started");
+  }
+}
+
 const outcomeBrand: unique symbol = Symbol("authorization store outcome");
 export type AuthorizationStoreOutcome = { readonly [outcomeBrand]: true };
 type OutcomeRecord = {
@@ -267,6 +302,7 @@ type OutcomeRecord = {
   seen: Map<string, boolean | undefined>;
   failed: boolean;
   physical?: Set<string>;
+  deleteProof?: CanonicalDeleteProof;
 };
 const outcomes = new WeakMap<AuthorizationStoreOutcome, OutcomeRecord>();
 const activeOutcome = new WeakMap<StoreBase, AuthorizationStoreOutcome>();
@@ -309,6 +345,7 @@ export function captureAuthorizationStoreOutcome(
     userId: string;
     grantId: string;
     tokenIds: string[];
+    deleteProof?: CanonicalDeleteProof;
   },
 ): AuthorizationStoreOutcome {
   const store = env.OAUTH_KV;
@@ -336,6 +373,7 @@ export function captureAuthorizationStoreOutcome(
     store,
     owner: target.owner,
     effectId: target.effectId,
+    deleteProof: target.deleteProof,
     operation: target.kind === "new-grant-put" ? "put" : "delete",
     expected: new Set(expected),
     seen: new Map(),
@@ -497,6 +535,7 @@ export function captureOAuthWriterOutcome(
   owner: string,
   effectId: string,
   target: OAuthWriterMutation,
+  deleteProof?: CanonicalDeleteProof,
 ): AuthorizationStoreOutcome {
   const store = env.OAUTH_KV;
   if (
@@ -515,6 +554,7 @@ export function captureOAuthWriterOutcome(
     store,
     owner,
     effectId,
+    deleteProof,
     operation: target.kind.endsWith("-put") ? "put" : "delete",
     expected: new Set([key]),
     seen: new Map(),
@@ -858,6 +898,7 @@ const KEYS_CHUNK = 500;
 type Row = {
   /** Fixed pin projection on GET only; never a cached allow. */
   refreshBlocked?: number;
+  refreshPinned?: number;
   key: string;
   value: string;
   expires_at: number | null;
@@ -1209,8 +1250,8 @@ class TokenEndpointStore extends StoreBase {
     throw refusal;
   }
 
-  delete(key: string) {
-    return this.store.delete(key);
+  delete(key: string, proof?: DeleteWitness) {
+    return this.store.delete(key, proof);
   }
 
   list(opt?: KVNamespaceListOptions) {
@@ -1257,7 +1298,9 @@ const GET =
   refreshGrantKeySQL("?1") +
   ") and t.expires_at<0 and t.metadata is not null)) as blocked)" +
   " select coalesce(v.key,?1) as key,case when f.blocked then '' else v.value end as value," +
-  "case when f.blocked then -1 else v.expires_at end as expires_at,v.metadata,f.blocked as refreshBlocked" +
+  "case when f.blocked then -1 else v.expires_at end as expires_at,v.metadata,f.blocked as refreshBlocked," +
+  retainedRefreshPinSQL("?1") +
+  " as refreshPinned" +
   " from fence f left join oauth_kv v on v.key=?1 where f.blocked or v.key is not null";
 /**
  * Never over a tombstone (expires_at < 0): a deleted key stays deleted, so a
@@ -1283,13 +1326,67 @@ const BY_KEYS =
 const DELETE_KEYS =
   "delete from oauth_kv where key in (select value from json_each(?)) and (expires_at is null or expires_at >= 0 or key not glob 'grant:*')";
 /** Every mode: a tombstone for every deleted key. */
-const TOMBSTONE_KEYS =
-  "insert into oauth_kv (key, value, expires_at, metadata) select value, '', ?, null from json_each(?) where true on conflict(key) do update set value = '', expires_at = excluded.expires_at, metadata = case when oauth_kv.expires_at<0 then oauth_kv.metadata else null end";
+const TOMBSTONE_KEYS = `with targets as materialized (
+  select json_extract(value,'$.key') as key,json_extract(value,'$.proof') as proof from json_each(?2)
+), eligible as materialized (
+ select t.key from targets t where t.key not glob 'grant:*:*'
+ or not (${retainedRefreshPinSQL("t.key")})
+ or exists(select 1 from settings pin where pin.key=${refreshPinKeySQL("t.key")}
+   and json_valid(pin.value) and json_extract(pin.value,'$.v')=1
+   and json_extract(pin.value,'$.family')='refresh-pin' and json_type(pin.value,'$.revoked')='true')
+ or exists(select 1 from settings r join settings e on e.key=json_extract(t.proof,'$.effectId')
+   where r.key=json_extract(t.proof,'$.root.key') and r.value=json_extract(t.proof,'$.root.value')
+   and e.value=json_extract(t.proof,'$.effect') and json_valid(r.value) and json_valid(e.value)
+   and json_extract(r.value,'$.v')=1 and json_extract(e.value,'$.v')=1
+   and json_extract(r.value,'$.owner')=json_extract(t.proof,'$.owner')
+   and (
+    (json_extract(t.proof,'$.family')='sdk'
+     and r.key='oauth:writer:'||json_extract(t.proof,'$.owner')
+     and e.key glob 'oauth:writer-effect:'||json_extract(t.proof,'$.owner')||':*'
+     and json_extract(r.value,'$.phase')='writing' and json_type(r.value,'$.refresh') is null
+     and json_extract(e.value,'$.phase')='executing' and json_extract(e.value,'$.owner')=json_extract(r.value,'$.owner')
+     and json_extract(e.value,'$.authority')=json_extract(r.value,'$.authority')
+     and json_extract(e.value,'$.userGeneration')=json_extract(r.value,'$.userGeneration')
+     and json_extract(e.value,'$.target.kind')='grant-delete'
+     and t.key='grant:'||json_extract(e.value,'$.target.userId')||':'||json_extract(e.value,'$.target.grantId')
+     and json_extract(e.value,'$.target.userId')=json_extract(r.value,'$.userId')
+     and json_extract(e.value,'$.target.grantId')=json_extract(r.value,'$.grantId'))
+    or (json_extract(t.proof,'$.family')='receipt'
+     and r.key='oauth:receipt:'||json_extract(t.proof,'$.owner')
+     and e.key glob 'oauth:effect:'||json_extract(t.proof,'$.owner')||':*'
+     and json_extract(r.value,'$.phase') in ('writing','provider','unknown')
+     and json_extract(e.value,'$.phase')='pending' and json_extract(e.value,'$.kind')='replacement-grant-delete'
+     and t.key='grant:'||json_extract(r.value,'$.userId')||':'||json_extract(e.value,'$.grantId'))
+    or (json_extract(t.proof,'$.family')='client-retirement'
+     and r.key='oauth:retirement:'||json_extract(t.proof,'$.owner')
+     and e.key glob 'oauth:retire-effect:'||json_extract(t.proof,'$.owner')||':*'
+     and json_extract(r.value,'$.phase')='closing' and json_extract(e.value,'$.phase')='pending'
+     and json_extract(e.value,'$.family')='client-retirement' and json_extract(e.value,'$.kind')='replacement-grant-delete'
+     and json_extract(e.value,'$.owner')=json_extract(r.value,'$.owner')
+     and json_extract(e.value,'$.generation')=json_extract(r.value,'$.generation')
+     and json_extract(e.value,'$.authority')=json_extract(r.value,'$.authority')
+     and t.key='grant:'||json_extract(e.value,'$.userId')||':'||json_extract(e.value,'$.grantId'))
+    or (json_extract(t.proof,'$.family')='user-retirement'
+     and r.key='oauth:user-retirement:'||json_extract(t.proof,'$.owner')
+     and e.key glob 'oauth:user-retire-effect:'||json_extract(t.proof,'$.owner')||':*'
+     and json_extract(r.value,'$.phase')='closing' and json_extract(e.value,'$.phase')='pending'
+     and json_extract(e.value,'$.family')='user-retirement' and json_extract(e.value,'$.kind')='replacement-grant-delete'
+     and json_extract(e.value,'$.owner')=json_extract(r.value,'$.owner')
+     and json_extract(e.value,'$.generation')=json_extract(r.value,'$.generation')
+     and json_extract(e.value,'$.authority')=json_extract(r.value,'$.authority')
+     and t.key='grant:'||json_extract(r.value,'$.userId')||':'||json_extract(e.value,'$.grantId'))
+   ))
+) insert into oauth_kv(key,value,expires_at,metadata)
+ select key,'',?1,null from eligible where true
+ on conflict(key) do update set value='',expires_at=excluded.expires_at,
+ metadata=case when oauth_kv.expires_at<0 then oauth_kv.metadata else null end
+ returning key`;
 
 type Pending = {
   key: string;
   /** tomb: a delete (tombstone); drop: kv mode's put (no row). */
   kind: "tomb" | "drop";
+  proof?: DeleteWitness;
   done: () => void;
   fail: (e: unknown) => void;
 };
@@ -1357,8 +1454,12 @@ export class D1KvStore extends StoreBase {
 
   /** D1's row for `key`, live or not (null: none). */
   async row(key: string): Promise<Row | null> {
-    // A cached allow cannot outlive immediate pin invalidation.
-    const c = refreshReadableKey(key) ? undefined : this.cached(key);
+    // Positive retained ownership is re-read. Ordinary metadata snapshots retain
+    // main's bounded list/get cache; they are not access/mutation authority.
+    // Access checks read the fixed Pin in the existing control statement, and
+    // deletion repeats pin/no-start atomically even after a cached absence.
+    const cached = this.cached(key);
+    const c = cached?.refreshPinned ? undefined : cached;
     if (c !== undefined) return c;
     const r =
       (await this.q(() => stmt(this.db, GET).bind(key, nowS()).first<Row>())) ??
@@ -1431,9 +1532,9 @@ export class D1KvStore extends StoreBase {
    * A tombstone (tombstoneOf). Batched: the deletes of one tick share one
    * statement per KEYS_CHUNK keys, written before this store's next query.
    */
-  delete(key: string): Promise<void> {
+  delete(key: string, proof?: DeleteWitness): Promise<void> {
     this.remember(key, tombstoneOf(key, nowS()));
-    return this.enqueue(key, "tomb");
+    return this.enqueue(key, "tomb", proof);
   }
 
   /** kv mode's put: D1's row goes (KV holds the value). Batched like delete. */
@@ -1442,9 +1543,13 @@ export class D1KvStore extends StoreBase {
     return this.enqueue(key, "drop");
   }
 
-  private enqueue(key: string, kind: Pending["kind"]): Promise<void> {
+  private enqueue(
+    key: string,
+    kind: Pending["kind"],
+    proof?: DeleteWitness,
+  ): Promise<void> {
     return new Promise((done, fail) => {
-      this.pending.push({ key, kind, done, fail });
+      this.pending.push({ key, kind, proof, done, fail });
       this.timer ??= setTimeout(() => void this.flush().catch(() => {}), 0);
     });
   }
@@ -1457,13 +1562,17 @@ export class D1KvStore extends StoreBase {
     if (batch.length === 0) return this.flushing.catch(() => {});
     this.pending = [];
     // A key's last write in the batch wins.
-    const last = new Map<string, Pending["kind"]>();
+    const last = new Map<string, Pending>();
     for (const p of batch) {
       last.delete(p.key);
-      last.set(p.key, p.kind);
+      last.set(p.key, p);
     }
-    const tombs = [...last].filter(([, k]) => k === "tomb").map(([k]) => k);
-    const drops = [...last].filter(([, k]) => k === "drop").map(([k]) => k);
+    const tombs = [...last.values()]
+      .filter((p) => p.kind === "tomb")
+      .map((p) => ({ key: p.key, proof: p.proof ?? null }));
+    const drops = [...last.values()]
+      .filter((p) => p.kind === "drop")
+      .map((p) => p.key);
     const now = nowS();
     const stmts: D1PreparedStatement[] = [];
     for (let i = 0; i < tombs.length; i += KEYS_CHUNK)
@@ -1483,16 +1592,24 @@ export class D1KvStore extends StoreBase {
       .catch(() => {})
       .then(async () => {
         try {
-          if (stmts.length === 1) await (stmts[0] as D1PreparedStatement).run();
-          else await this.db.batch(stmts);
+          const results =
+            stmts.length === 1
+              ? [await (stmts[0] as D1PreparedStatement).all<{ key: string }>()]
+              : await this.db.batch<{ key: string }>(stmts);
+          const applied = new Set(
+            results.flatMap((r) => r.results).map((r) => r.key),
+          );
+          for (const pending of batch) {
+            if (pending.kind === "tomb" && !applied.has(pending.key))
+              pending.fail(new RefreshDeleteNotStarted(pending.key));
+            else pending.done();
+          }
         } catch (e) {
           throw mapStoreError(e);
         }
       });
     this.flushing = run.then(
-      () => {
-        for (const p of batch) p.done();
-      },
+      () => {},
       (e) => {
         for (const p of batch) p.fail(e);
         throw e;
@@ -1645,9 +1762,12 @@ export class DualKvStore extends StoreBase {
     appliedPut(this, key, takeAppliedPut(this.d1, key));
   }
 
-  async delete(key: string): Promise<void> {
+  async delete(key: string, proof?: DeleteWitness): Promise<void> {
     if (this.env) await checkMarkers(this.env, "dual");
-    await settleOAuthBranches([this.d1.delete(key), this.kv.delete(key)]);
+    // The authoritative conditional tombstone must finish before a physical KV
+    // delete: a protected no-start cannot race a KV branch already in flight.
+    await this.d1.delete(key, proof);
+    await this.kv.delete(key);
   }
 
   async list(opt?: ListOpt): Promise<ListResult> {
@@ -1741,10 +1861,6 @@ class KvModeStore extends StoreBase {
     await checkMarkers(this.env, "kv");
     // return await: a KV rejection is handled at once (workerd reports one
     // adopted a job later as unhandled).
-    if (refreshReadableKey(key)) {
-      const fenced = await this.d1.row(key);
-      if (fenced?.refreshBlocked) return null;
-    }
     return await this.kv.get(key, opt as "text");
   }
   async put(key: string, value: string, opt?: KVNamespacePutOptions) {
@@ -1753,9 +1869,9 @@ class KvModeStore extends StoreBase {
     await this.kv.put(key, value, opt);
     appliedPut(this, key, true);
   }
-  async delete(key: string) {
+  async delete(key: string, proof?: DeleteWitness) {
     await checkMarkers(this.env, "kv");
-    await this.d1.delete(key);
+    await this.d1.delete(key, proof);
     return await this.kv.delete(key);
   }
   async list(opt?: KVNamespaceListOptions) {
