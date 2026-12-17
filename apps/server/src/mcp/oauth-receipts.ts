@@ -42,7 +42,10 @@ import {
   validIncomingProducer,
 } from "./oauth-producer-family.js";
 import { parseRefreshPin } from "./oauth-refresh-fences.js";
-import { parseRefreshInvalidation } from "./oauth-refresh-invalidation.js";
+import {
+  invalidatePinnedGrant,
+  parseRefreshInvalidation,
+} from "./oauth-refresh-invalidation.js";
 import {
   admitOriginalRefresh,
   advanceSelectedRefresh,
@@ -4408,6 +4411,7 @@ type SDKWriterRecord = {
   claim?: string;
   httpRevoke?: { auditId: string; clientName: string };
   refresh?: RefreshWriter["refresh"];
+  negative?: { v: 1; pin: string; invalidation: string | null };
 };
 type SDKWriter = {
   record: SDKWriterRecord;
@@ -4420,6 +4424,7 @@ type SDKWriter = {
   issuanceVerified?: true;
   policyStamp?: string;
   originalRefresh?: OriginalRefresh;
+  negativeInvalidation?: Awaited<ReturnType<typeof invalidatePinnedGrant>>;
 };
 type RefreshPreparation = {
   target: SDKWriterTarget;
@@ -4602,10 +4607,282 @@ async function writerSerial<T>(
     release();
   }
 }
+function assertNegativeSDKRecord(root: SDKWriterRecord) {
+  const n = root.negative;
+  if (
+    !n ||
+    Object.keys(n).sort().join(",") !== "invalidation,pin,v" ||
+    n.v !== 1 ||
+    !["grant-revoke", "token-revoke"].includes(root.kind) ||
+    !canonicalId(root.userId) ||
+    !canonicalId(root.grantId) ||
+    n.pin !== refreshPinKey(root.userId, root.grantId) ||
+    (n.invalidation !== null && n.invalidation !== root.owner)
+  )
+    throw unavailable();
+}
+function negativeSDKGuard(root: SDKWriterRecord) {
+  assertNegativeSDKRecord(root);
+  const n = root.negative!;
+  let sql =
+    "exists(select 1 from settings pin where pin.key=? and json_valid(pin.value) and json_extract(pin.value,'$.v')=1 and json_extract(pin.value,'$.family')='refresh-pin' and json_extract(pin.value,'$.userId')=? and json_extract(pin.value,'$.grantId')=? and json_type(pin.value,'$.revoked')='true' and ((select count(*) from json_each(pin.value))=5 or ((select count(*) from json_each(pin.value))=6 and json_type(pin.value,'$.releaseAfter')='integer' and json_extract(pin.value,'$.releaseAfter')>=0)))";
+  const args: unknown[] = [n.pin, root.userId, root.grantId];
+  if (n.invalidation !== null) {
+    sql +=
+      " and exists(select 1 from settings where key=? and json_valid(value) and json_extract(value,'$.v')=1 and json_extract(value,'$.family')='refresh-invalidation' and json_extract(value,'$.owner')=? and json_extract(value,'$.originalSDK')=? and json_extract(value,'$.userId')=? and json_extract(value,'$.grantId')=? and json_extract(value,'$.phase')='invalidating' and json_extract(value,'$.physical')='pending')";
+    args.push(
+      "oauth:refresh-invalidation:" + n.invalidation,
+      root.owner,
+      root.owner,
+      root.userId,
+      root.grantId,
+    );
+  }
+  return { sql, args };
+}
+/** An authenticated SDK grant negative is not a second positive producer.
+ * It can only delete this exact grant/tokens under the monotonic Pin/V fence;
+ * the old refresh and every unknown original remain physically retained.
+ * No token-only revocation is widened into grant revocation here. */
+async function enterNegativeSDKGrant(
+  request: SDKRequest,
+  target: SDKWriterTarget,
+  admission: {
+    owner: string;
+    key: string;
+    reference: string;
+    claim: string;
+    digest: string;
+    authority: string;
+    clientId: string;
+  },
+) {
+  if (
+    !target.userId ||
+    !target.grantId ||
+    !(
+      target.kind === "grant-revoke" ||
+      (target.kind === "token-revoke" && target.grantDigest !== undefined)
+    )
+  )
+    return undefined;
+  const { owner, key, reference, claim, digest, authority, clientId } =
+    admission;
+  const invalidation = await invalidatePinnedGrant(
+    request.env,
+    `grant:${target.userId}:${target.grantId}`,
+    owner,
+  );
+  const pinKey = refreshPinKey(target.userId, target.grantId);
+  const snapshot = await request.env.DB.prepare(
+    "select (select value from settings where key=?1) as root,(select value from settings where key=?2) as pin",
+  )
+    .bind(key, pinKey)
+    .first<{ root: string | null; pin: string | null }>();
+  if (!snapshot?.root || !snapshot.pin) return undefined;
+  const pin = parseRefreshPin(snapshot.pin, pinKey);
+  if (!pin.revoked) return undefined;
+  const old = JSON.parse(snapshot.root) as SDKWriterRecord;
+  if (
+    old.v !== 1 ||
+    old.owner !== owner ||
+    old.kind !== target.kind ||
+    old.userId !== target.userId ||
+    old.grantId !== target.grantId ||
+    old.clientId !== clientId ||
+    old.digest !== digest ||
+    old.authority !== authority ||
+    old.phase !== "admitted" ||
+    old.count !== 0 ||
+    old.negative !== undefined ||
+    old.refresh !== undefined
+  )
+    throw unavailable();
+  const next: SDKWriterRecord = {
+    ...old,
+    phase: "writing",
+    claim,
+    negative: { v: 1, pin: pinKey, invalidation: invalidation?.owner ?? null },
+  };
+  const value = JSON.stringify(next),
+    guard = negativeSDKGuard(next),
+    refValue = JSON.stringify({ v: 1, owner, kind: "request" });
+  const negativeRef = {
+    key: `oauth:writer-ref:${owner}:negative-invalidation`,
+    value: JSON.stringify({
+      v: 1,
+      owner,
+      kind: "negative-invalidation",
+      invalidation: owner,
+    }),
+  };
+  try {
+    await request.env.DB.batch([
+      request.env.DB.prepare(
+        `update settings set value=? where key=? and value=? and ${guard.sql}`,
+      ).bind(value, key, snapshot.root, ...guard.args),
+      request.env.DB.prepare(
+        "insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?) on conflict(key) do nothing",
+      ).bind(reference, refValue, key, value),
+      ...(invalidation
+        ? [
+            request.env.DB.prepare(
+              "insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?) on conflict(key) do nothing",
+            ).bind(negativeRef.key, negativeRef.value, key, value),
+          ]
+        : []),
+      request.env.DB.prepare(
+        "select json(case when exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)" +
+          (invalidation
+            ? " and exists(select 1 from settings where key=? and value=?)"
+            : "") +
+          " then 'true' else '!' end)",
+      ).bind(
+        key,
+        value,
+        reference,
+        refValue,
+        ...(invalidation ? [negativeRef.key, negativeRef.value] : []),
+      ),
+    ]);
+  } catch (error) {
+    // No producing body started. Keep the committed negative fence and the
+    // possible SDK root; unknown transaction replies never release either.
+    await invalidation?.failed();
+    request.deferred = true;
+    return undefined;
+  }
+  return { value, invalidation };
+}
+
+/** Same original47 driver and reservation, positive original negative-effect
+ * receipts only. This never executes another delete or calls a provider. */
+async function recoverNegativeSDKGrant(
+  e: OAuthEnv,
+  row: ReceiptRow,
+  root: SDKWriterRecord,
+) {
+  assertNegativeSDKRecord(root);
+  if (root.lifetimeSettled !== true) return "pending-original-lifetime";
+  if (
+    root.httpRevoke &&
+    (await e.DB.prepare("select value from settings where key=?")
+      .bind(httpRevocationProof(root).key)
+      .first<string>("value")) !== httpRevocationProof(root).value
+  )
+    return "pending-original-oa-completion";
+  if (root.count === 0) return "pending-positive-effect";
+  const p = root.recovery ?? { v: 1 as const, count: root.count, checked: 0 };
+  if (
+    p.v !== 1 ||
+    p.count !== root.count ||
+    !Number.isSafeInteger(p.checked) ||
+    p.checked < 0 ||
+    p.checked > root.count ||
+    p.complete !== undefined
+  )
+    throw unavailable();
+  if (p.checked < root.count) {
+    const key = sdkEffectKey(root.owner, p.checked),
+      value = await e.DB.prepare("select value from settings where key=?")
+        .bind(key)
+        .first<string>("value");
+    if (!value) return "pending-positive-effect";
+    const effect = JSON.parse(value);
+    assertOAuthWriterMutation(effect.target);
+    if (
+      effect.v !== 1 ||
+      effect.owner !== root.owner ||
+      effect.authority !== root.authority ||
+      effect.userGeneration !== root.userGeneration ||
+      effect.clientGeneration !== root.clientGeneration ||
+      effect.index !== p.checked ||
+      !["grant-delete", "token-delete"].includes(effect.target.kind) ||
+      effect.target.userId !== root.userId ||
+      effect.target.grantId !== root.grantId
+    )
+      throw unavailable();
+    if (
+      effect.phase !== "definite" ||
+      effect.outcome?.v !== 1 ||
+      effect.outcome.owner !== root.owner ||
+      effect.outcome.effectId !== key ||
+      effect.outcome.method !== "settled" ||
+      effect.outcome.authoritative !== "applied"
+    )
+      return "pending-positive-effect";
+    const out = await e.DB.prepare(
+      "update settings set value=? where key=? and value=? and exists(select 1 from settings where key=? and value=?)",
+    )
+      .bind(
+        JSON.stringify({ ...root, recovery: { ...p, checked: p.checked + 1 } }),
+        row.key,
+        row.value,
+        key,
+        value,
+      )
+      .run();
+    return out.meta.changes === 1 ? "negative-effect-proven" : "pending-cas";
+  }
+  const next = JSON.stringify({
+    ...root,
+    phase: "interrupted",
+    recovery: { ...p, complete: true },
+  });
+  const invalidation = root.negative!.invalidation;
+  const vkey =
+    invalidation === null ? null : `oauth:refresh-invalidation:${invalidation}`;
+  const vvalue = vkey
+    ? await e.DB.prepare("select value from settings where key=?")
+        .bind(vkey)
+        .first<string>("value")
+    : null;
+  let settled: string | undefined;
+  if (vkey) {
+    if (!vvalue) return "pending-negative-owner";
+    const v = JSON.parse(vvalue);
+    if (
+      v.v !== 1 ||
+      v.family !== "refresh-invalidation" ||
+      v.owner !== root.owner ||
+      v.originalSDK !== root.owner ||
+      v.userId !== root.userId ||
+      v.grantId !== root.grantId ||
+      !["pending", "unknown", "settled"].includes(v.physical)
+    )
+      throw unavailable();
+    settled = JSON.stringify({ ...v, physical: "settled" });
+  }
+  await e.DB.batch([
+    e.DB.prepare("update settings set value=? where key=? and value=?").bind(
+      next,
+      row.key,
+      row.value,
+    ),
+    ...(vkey
+      ? [
+          e.DB.prepare(
+            "update settings set value=? where key=? and value=? and exists(select 1 from settings where key=? and value=?)",
+          ).bind(settled as string, vkey, vvalue, row.key, next),
+        ]
+      : []),
+    e.DB.prepare(
+      "delete from settings where key=? and value=? and exists(select 1 from settings where key=? and value=?)",
+    ).bind(
+      `oauth:writer-ref:${root.owner}:request`,
+      JSON.stringify({ v: 1, owner: root.owner, kind: "request" }),
+      row.key,
+      next,
+    ),
+  ]);
+  return "negative-original-reconciled";
+}
+
 function writerGuard(
   record: SDKWriterRecord,
   policy?: { stamp: string; ownerEmail: string },
 ) {
+  if (record.negative) return negativeSDKGuard(record);
   // Fixed domain cardinality: one client, optionally its authenticated user.
   const targets = writerTargets(record);
   let sql = targets
@@ -4839,6 +5116,14 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
   try {
     if (request.closed || request.failed) return undefined;
     let clientId = target.clientId;
+    if (!clientId && target.kind === "grant-revoke")
+      clientId = request.writers.find(
+        (w) =>
+          w.record.negative &&
+          w.record.userId === target.userId &&
+          w.record.grantId === target.grantId,
+      )?.record.clientId;
+
     if (!clientId && target.kind === "grant-revoke") {
       const grant = await oauthEnv({ ...request.raw }).OAUTH_KV.get<{
         clientId?: string;
@@ -5008,8 +5293,29 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
           claim,
         ),
       ]);
-      const admitted = result[userKey ? 3 : 2],
-        value = (admitted?.results[0] as { value?: string } | undefined)?.value;
+      const admitted = result[userKey ? 3 : 2];
+      let value = (admitted?.results[0] as { value?: string } | undefined)
+        ?.value;
+      let negativeInvalidation: Awaited<
+        ReturnType<typeof invalidatePinnedGrant>
+      > = undefined;
+      if (
+        !value &&
+        (target.kind === "grant-revoke" ||
+          (target.kind === "token-revoke" && target.grantDigest !== undefined))
+      ) {
+        const fallback = await enterNegativeSDKGrant(request, target, {
+          owner,
+          key,
+          reference,
+          claim,
+          digest,
+          authority,
+          clientId,
+        });
+        value = fallback?.value;
+        negativeInvalidation = fallback?.invalidation;
+      }
       if (!value) {
         request.deferred = true;
         return undefined;
@@ -5022,6 +5328,7 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
         effects: new Set(),
         failed: false,
         policyStamp: stamp ?? undefined,
+        negativeInvalidation,
       };
       request.writers.push(writer);
     }
@@ -5070,6 +5377,15 @@ async function prepareSDKMutation(
       : w.record.userId === userId && w.record.grantId === grantId,
   );
   if (!writer || writer.failed || request.closed || request.failed)
+    return undefined;
+  if (
+    writer.record.negative &&
+    (!["grant-delete", "token-delete"].includes(target.kind) ||
+      !("userId" in target) ||
+      target.userId !== writer.record.userId ||
+      !("grantId" in target) ||
+      target.grantId !== writer.record.grantId)
+  )
     return undefined;
   if (
     writer.record.refresh &&
@@ -5621,6 +5937,12 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
                 : ("unknown" as const)
               : ("committed" as const),
         };
+        if (writer.negativeInvalidation) {
+          if (drained.uncertain || writer.failed || request.failed)
+            await writer.negativeInvalidation.failed();
+          else await writer.negativeInvalidation.completed();
+          writer.negativeInvalidation = undefined;
+        }
         const value = JSON.stringify(next);
         if (writer.originalRefresh) {
           const result = await finishOriginalRefresh(
@@ -5766,7 +6088,9 @@ export async function recoverSettledOAuthWriter(env: Env) {
           )
             throw unavailable();
           report.owner = root.owner;
-          if (root.lifetimeSettled !== true)
+          if (root.negative)
+            report.outcome = await recoverNegativeSDKGrant(e, row, root);
+          else if (root.lifetimeSettled !== true)
             report.outcome = "pending-original-lifetime";
           else if (root.count === 0) report.outcome = "pending-positive-effect";
           else if (
@@ -6349,6 +6673,7 @@ function parseTerminalSDKRecord(
           "recovery",
           "gc",
           "claim",
+          "negative",
         ].includes(k),
     ) ||
     ![
@@ -6374,6 +6699,7 @@ function parseTerminalSDKRecord(
     root.count < 0
   )
     throw unavailable();
+  if (root.negative !== undefined) assertNegativeSDKRecord(root);
   if (
     root.httpRevoke !== undefined &&
     (root.kind !== "grant-revoke" ||
@@ -12566,29 +12892,37 @@ async function enterOriginalRefresh(
       return undefined;
     const owner = "w_" + newId(),
       authority = (await oauthStoreAuthority(request.env)).authority;
-    const admitted = await admitOriginalRefresh(
-      request.env,
-      request,
-      request.env.OAUTH_KV,
-      {
-        userId: target.userId as string,
-        clientId: target.clientId as string,
-        grantId: target.grantId as string,
-        userGeneration: controls.userGeneration,
-        clientGeneration: controls.clientGeneration,
-        authority,
-        policyStamp: controls.policyStamp,
-        clientDigest: target.clientDigest as string,
-        grantPolicyDigest: prep.grantPolicyDigest,
-      },
-      {
-        owner,
-        digest: await digestText(JSON.stringify([target, value])),
-        parentId: prep.parentId,
-        successorId: value.successorId,
-        preparedInitialCurrentId: prep.initialCurrentId,
-      },
-    );
+    let admitted: Awaited<ReturnType<typeof admitOriginalRefresh>>;
+    try {
+      admitted = await admitOriginalRefresh(
+        request.env,
+        request,
+        request.env.OAUTH_KV,
+        {
+          userId: target.userId as string,
+          clientId: target.clientId as string,
+          grantId: target.grantId as string,
+          userGeneration: controls.userGeneration,
+          clientGeneration: controls.clientGeneration,
+          authority,
+          policyStamp: controls.policyStamp,
+          clientDigest: target.clientDigest as string,
+          grantPolicyDigest: prep.grantPolicyDigest,
+        },
+        {
+          owner,
+          digest: await digestText(JSON.stringify([target, value])),
+          parentId: prep.parentId,
+          successorId: value.successorId,
+          preparedInitialCurrentId: prep.initialCurrentId,
+        },
+      );
+    } catch (error) {
+      request.deferred = true;
+      // Nothing entered the canonical producing body. Unknown allocation
+      // records stay retained; do not stamp an invented abort or retry AR.
+      return undefined;
+    }
     const writer: SDKWriter = {
       record: admitted.root,
       value: admitted.value,

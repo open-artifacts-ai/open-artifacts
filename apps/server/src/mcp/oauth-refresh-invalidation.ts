@@ -18,7 +18,12 @@ const hex = (s: string) =>
  * refresh or claims its physical drain; the caller may be that refresh's
  * beforePut callback. Monotonic fence commits before the delete returns.
  */
-export async function invalidatePinnedGrant(env: Env, key: string) {
+export async function invalidatePinnedGrant(
+  env: Env,
+  key: string,
+  originalSDK?: string,
+) {
+  if (originalSDK !== undefined && !id(originalSDK)) throw fail();
   const parts = key.split(":");
   if (
     parts.length !== 3 ||
@@ -63,7 +68,7 @@ export async function invalidatePinnedGrant(env: Env, key: string) {
   });
   if (!groupValue) throw fail();
   const g = parseRefreshGroup(groupValue);
-  if (g.authority !== a.authority || !snapshot.userControl) throw fail();
+  if (!snapshot.userControl) throw fail();
   const user = JSON.parse(snapshot.userControl);
   const owned =
     g.phase === "open" &&
@@ -84,7 +89,7 @@ export async function invalidatePinnedGrant(env: Env, key: string) {
     )
   )
     throw fail();
-  const owner = newId(),
+  const owner = originalSDK ?? newId(),
     rootKey = "oauth:refresh-invalidation:" + owner;
   const root = {
     v: 1,
@@ -100,6 +105,7 @@ export async function invalidatePinnedGrant(env: Env, key: string) {
     phase: "invalidating",
     controlOwned: owned,
     physical: "pending",
+    ...(originalSDK ? { originalSDK } : {}),
   };
   const rootValue = text(root),
     refKey = "oauth:refresh-group-ref:" + g.id + ":invalidation:" + owner;
@@ -237,6 +243,11 @@ export async function invalidatePinnedGrant(env: Env, key: string) {
     if (out.meta.changes !== 1) throw fail();
   };
   return {
+    owner,
+    group: g,
+    rootKey,
+    rootValue,
+    reference: { key: refKey, value: reference },
     completed: () => finish("settled"),
     failed: () => finish("unknown"),
   };
@@ -267,12 +278,45 @@ export async function releaseRefreshInvalidation(
   )
     throw fail();
   const key = "oauth:refresh-invalidation:" + r.invalidation;
-  const row = await env.DB.prepare("select value from settings where key=?")
-    .bind(key)
-    .first<string>("value");
-  if (!row) throw fail();
+  const snapshot = await env.DB.prepare(
+    "select (select value from settings where key=?1) as root,(select value from settings where key=?2) as writer",
+  )
+    .bind(key, "oauth:writer:" + r.invalidation)
+    .first<{ root: string | null; writer: string | null }>();
+  if (!snapshot?.root) throw fail();
+  const row = snapshot.root;
   const root = parseRefreshInvalidation(key, row, g);
   if (root.physical !== "settled") return false;
+  let sdkRef: { key: string; value: string } | undefined;
+  if (root.originalSDK !== undefined) {
+    if (!snapshot.writer) return false;
+    const w = JSON.parse(snapshot.writer);
+    if (
+      w.owner !== root.originalSDK ||
+      w.userId !== g.userId ||
+      w.grantId !== g.grantId ||
+      w.negative?.invalidation !== root.originalSDK ||
+      w.lifetimeSettled !== true ||
+      !(
+        w.phase === "committed" ||
+        (w.phase === "interrupted" &&
+          w.recovery?.complete === true &&
+          w.recovery.count === w.count &&
+          w.recovery.checked === w.count)
+      )
+    )
+      return false;
+    sdkRef = {
+      key: "oauth:writer-ref:" + w.owner + ":negative-invalidation",
+      value: text({
+        v: 1,
+        owner: w.owner,
+        kind: "negative-invalidation",
+        invalidation: root.originalSDK,
+      }),
+    };
+  }
+
   const guard =
     "exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)" +
     " and exists(select 1 from settings where key=? and value=?)" +
@@ -288,6 +332,24 @@ export async function releaseRefreshInvalidation(
     text(g.seal),
   ];
   const out = await env.DB.batch([
+    ...(sdkRef
+      ? [
+          env.DB.prepare(
+            "delete from settings where key=? and value=? and " +
+              guard +
+              " and exists(select 1 from settings where key=? and value=?)",
+          ).bind(
+            sdkRef.key,
+            sdkRef.value,
+            ...args,
+            "oauth:writer:" + root.originalSDK,
+            snapshot.writer,
+          ),
+          env.DB.prepare(
+            "select json(case when changes()=1 then 'true' else '!' end)",
+          ),
+        ]
+      : []),
     env.DB.prepare(
       "update settings set value=json_remove(json_set(value,'$.phase','open'),'$.closer','$.closingPurpose')" +
         " where key=? and json_extract(value,'$.generation')=? and json_extract(value,'$.phase')='closing'" +
@@ -304,7 +366,7 @@ export async function releaseRefreshInvalidation(
       "delete from settings where key=? and value=? and changes()=1 and not exists(select 1 from settings where key=?)",
     ).bind(key, row, ref.key),
   ]);
-  return out[2]?.meta.changes === 1;
+  return out[out.length - 1]?.meta.changes === 1;
 }
 
 export function parseRefreshInvalidation(
@@ -315,7 +377,10 @@ export function parseRefreshInvalidation(
   const root = JSON.parse(value);
   if (
     Object.keys(root).sort().join(",") !==
-      "authority,clientGeneration,controlOwned,family,grantId,group,owner,phase,physical,sealId,userGeneration,userId,v" ||
+      (root.originalSDK === undefined
+        ? "authority,clientGeneration,controlOwned,family,grantId,group,owner,phase,physical,sealId,userGeneration,userId,v"
+        : "authority,clientGeneration,controlOwned,family,grantId,group,originalSDK,owner,phase,physical,sealId,userGeneration,userId,v") ||
+    (root.originalSDK !== undefined && root.originalSDK !== root.owner) ||
     root.v !== 1 ||
     root.family !== "refresh-invalidation" ||
     typeof root.owner !== "string" ||
