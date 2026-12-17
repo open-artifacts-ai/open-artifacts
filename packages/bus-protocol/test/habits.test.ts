@@ -13,16 +13,14 @@ describe("the brief rules (#3043)", () => {
   const rules = lines.slice(1);
 
   it("is a lead line and ten rules, one line each", () => {
-    expect(lines[0]).toBe(
-      "When you're connected to the Open Artifacts bus (details: the bus skill):",
-    );
+    expect(lines[0]).toBe("Open Artifacts bus (see the bus skill)");
     expect(rules).toHaveLength(10);
     for (const r of rules) expect(r.startsWith("- ")).toBe(true);
   });
 
   it("fits the budget a harness will show, so no rule is cut", () => {
     expect(BRIEF_RULES_MAX_BYTES).toBe(1_800);
-    expect(briefRulesBytes()).toBeLessThanOrEqual(BRIEF_RULES_MAX_BYTES);
+    expect(briefRulesBytes()).toBeLessThan(BRIEF_RULES_MAX_BYTES);
     // Every rule survives a byte-for-byte slice at the budget.
     const cut = new TextEncoder()
       .encode(BRIEF_RULES)
@@ -30,7 +28,7 @@ describe("the brief rules (#3043)", () => {
     expect(new TextDecoder().decode(cut)).toBe(BRIEF_RULES);
   });
 
-  it("defaults to the bus and forbids duplicate wakeups (#4875)", () => {
+  it("prevents duplicate wakeups in either channel order (#4875, #4990)", () => {
     const channel = rules.filter((r) =>
       r.includes("One channel per peer update"),
     );
@@ -40,7 +38,13 @@ describe("the brief rules (#3043)", () => {
       "Use send_message for peer sync, set_status for progress.",
     );
     expect(channel[0]).toContain(
-      'add_comment already notifies @Name. Never echo unless their mentions[].delivery is "gone".',
+      "Use plain Name in prose and after send_message.",
+    );
+    expect(channel[0]).toContain(
+      "Use @Name in add_comment only to wake and subscribe a peer to thread replies.",
+    );
+    expect(channel[0]).toContain(
+      'Never echo via send_message unless their mentions[].delivery is "gone".',
     );
     expect(channel[0]).toContain("No text acks. React.");
     expect(BRIEF_RULES).toContain(
@@ -61,16 +65,15 @@ describe("the brief rules (#3043)", () => {
 
   it("sends each habit to the skill rather than repeating it", () => {
     expect(BRIEF_RULES).toContain("the bus skill");
-    expect(BRIEF_RULES).toContain("on the text it decides");
-    expect(BRIEF_RULES).toContain("use place_ask on each data-oa-ask row");
+    expect(BRIEF_RULES).toContain("on the text they decide");
+    expect(BRIEF_RULES).toContain("Use place_ask per data-oa-ask row");
     expect(BRIEF_RULES).toContain("Ask for steps only your user can take.");
     // No letters in option labels: the card adds them (#3040).
-    expect(BRIEF_RULES).toContain("no letters or numbers");
+    expect(BRIEF_RULES).toContain("No letters or numbers on labels.");
     // Check earlier answers and read-only state first; record steps the user does with "Done?" (#3079).
-    expect(BRIEF_RULES).toContain("look for an earlier answer");
-    expect(BRIEF_RULES).toContain("check the real state read-only");
+    expect(BRIEF_RULES).toContain("check past answers and state read-only");
     expect(BRIEF_RULES).toContain(
-      'End each step your user does elsewhere with a "Done?" ask.',
+      'End each user step elsewhere with a "Done?" ask.',
     );
   });
 

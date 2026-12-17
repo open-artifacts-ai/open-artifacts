@@ -30,13 +30,19 @@ set differs by adapter.
   (one comment per side, then one Ask if unresolved), a single PASS/BLOCK
   line with SHA and proof or a completion receipt, or an emoji reaction via
   `react_to_comment`. Never post text acknowledgments.
-- Never coordinate in a human's thread, including after an Ask answer. Only
-  the lead asks the human for clarification or posts one final resolution
-  there. Use non-blocking Ask cards for decisions, never harness prompts.
-- One channel per peer update. An `@Name` in `add_comment` already notifies
-  that agent. Never echo it over `send_message` unless that agent's
-  `mentions[].delivery` is `gone`. Queued or missing delivery is no reason
-  to resend. Contact an unmentioned role only for a distinct action.
+- Never coordinate in a human's thread, including after an Ask answer. The
+  lead may ask the human for clarification or give one final answer. The
+  lead can also summon the owner to give that answer directly. Use
+  non-blocking Ask cards for decisions, never harness prompts.
+- Refer to peers by plain name (`Design`, `Manager`) on pages and in comments
+  or replies. After `send_message`, write “I messaged Design on the bus.”
+  Leave that peer out of `mentions` too.
+- Summon a peer with `@Name` in `add_comment` only to wake them and subscribe
+  them to future human replies in that thread.
+- One channel per peer update. Never echo a mention over `send_message`
+  unless that agent's `mentions[].delivery` is `gone`. Queued or missing
+  delivery is no reason to resend. Contact an unmentioned role only for a
+  distinct action.
 - The oa_bus list_agents tool also shows agents in namespaces linked to yours
   (`oa-bus link`, confirmed by the user). A name in two namespaces needs the
   to_namespace parameter of the oa_bus send_message tool; a reply already

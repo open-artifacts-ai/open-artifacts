@@ -119,7 +119,7 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
 
   it('carries the check-first and "Done?" ask rules in both BRIEF_RULES and the agents skill (#3079)', () => {
     expect(BRIEF_RULES).toContain(
-      '- Before asking, look for an earlier answer and check the real state read-only. End each step your user does elsewhere with a "Done?" ask.',
+      '- Before asking, check past answers and state read-only. End each user step elsewhere with a "Done?" ask.',
     );
     const agents = renderSkillPartTemplate("agents");
     expect(agents).toContain("look for an earlier answer");
@@ -151,16 +151,20 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
     expect(agents).toContain("one line of at most 140 characters");
   });
 
-  it("keeps peer updates in one channel without losing the thread and approval rules (#4875)", () => {
+  it("distinguishes references from summons without losing the thread and approval rules (#4875, #4990)", () => {
     for (const text of [
       BRIEF_RULES,
       renderSkillTemplate(),
       renderSkillPartTemplate("agents"),
     ]) {
-      expect(text).toContain("@Name");
-      expect(text).toContain("already notifies");
-      expect(text).toContain("send_message");
-      expect(text).toContain("gone");
+      const plain = norm(text);
+      expect(plain).toMatch(/plain name/i);
+      expect(plain).toMatch(/after send_message/i);
+      expect(plain).toContain("@Name");
+      expect(plain).toMatch(/wakes? [^.]*subscribes? [^.]*replies/);
+      expect(plain).toMatch(
+        /send_message unless (their|that agent's) mentions\[\]\.delivery is "?gone/,
+      );
     }
     expect(BRIEF_RULES).toContain(
       "Read only the thread a notice names (list_comments with threadId)",
@@ -169,7 +173,7 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
       "Never pick, comment or approve through their signed-in browser",
     );
     expect(BRIEF_RULES).toContain(
-      "For shares, deletes or access changes, give no recommendation.",
+      "Explain recommendations. Give none for shares, deletes or access changes.",
     );
   });
 });

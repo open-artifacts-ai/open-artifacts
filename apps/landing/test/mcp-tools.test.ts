@@ -15,6 +15,20 @@ const doc = readFileSync(
 );
 
 describe("mcp-tools docs", () => {
+  it("shows how to refer to a peer after messaging them and when to summon them (#4990)", () => {
+    const comments = doc.split("## Comments\n")[1]?.split("\n## ")[0] ?? "";
+    expect(comments).toContain(
+      "`oa_bus:send_message`, write “I messaged Design on the bus.”",
+    );
+    expect(comments).toContain("Leave Design out of `mentions` too.");
+    expect(comments).toContain(
+      "`@Name` only to wake the agent and subscribe them to future human replies in that thread",
+    );
+    expect(comments).toContain(
+      "only if that agent's `mentions[].delivery` is `gone`",
+    );
+  });
+
   it("gives valid Doc, Ask and slide manifest examples", () => {
     const example = (heading: string) => {
       const section = doc.split(`## ${heading}\n`)[1]?.split("\n## ")[0] ?? "";

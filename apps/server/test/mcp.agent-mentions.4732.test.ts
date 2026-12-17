@@ -138,6 +138,33 @@ const post = async (
 };
 const notices = () => framesSeen(d).filter((f) => f.type === "deliver");
 
+it("a plain reference after a bus message neither wakes the peer again nor subscribes them (#4990)", async () => {
+  const n = notices().length;
+  d.send({
+    v: 1,
+    id: newId(),
+    type: "send",
+    from_ref: "a",
+    to_name: "Product",
+    body: "Which mock is current?",
+  });
+  const direct = await waitFor(d, "deliver");
+  expect(direct.to_ref).toBe("b");
+  d.send({ v: 1, id: newId(), type: "ack", msg_id: direct.msg_id });
+
+  const root = await post(a, "I messaged Product on the bus.");
+  const reply = await post(a, "AgentB holds the Product role.", {
+    threadId: root.threadId,
+  });
+  expect(root.mentions).toBeUndefined();
+  expect(reply.mentions).toBeUndefined();
+  const rows = await runtimeStub(env, id).commentsParticipants({
+    threadIds: [root.threadId],
+  });
+  expect(rows[0]?.[1].map((p) => p.name)).toEqual(["AgentA"]);
+  expect(notices().slice(n)).toEqual([direct]);
+});
+
 it("routes the current role once, persists it and joins the holder to the thread", async () => {
   const r = await post(a, "@Product, @product. @AgentB please review");
   expect(r.mentions).toMatchObject([
