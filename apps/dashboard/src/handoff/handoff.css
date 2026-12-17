@@ -374,10 +374,6 @@ button.oa-handoff {
   border: 1px solid var(--oa-divider);
   font-size: 14px;
 }
-.oa-handoff.checking {
-  display: block;
-  background: var(--oa-bg);
-}
 .oa-handoff.checking .identity {
   height: 36px;
   padding: 0 16px;
@@ -386,31 +382,10 @@ button.oa-handoff {
   background: var(--oa-chrome);
   border-bottom: 1px solid var(--oa-divider);
 }
-.oa-handoff.checking section {
-  margin: 28px auto;
-  max-width: 760px;
-  padding: 34px 42px;
-  border: 1px solid var(--oa-divider);
-  border-radius: 12px;
-  background: var(--oa-surface);
-  box-shadow: var(--oa-shadow-1);
-  display: grid;
-  gap: 15px;
-}
-.oa-handoff.checking section div {
-  height: 13px;
-  border-radius: 4px;
-  background: var(--oa-sunken);
-}
 @media (max-width: 879px) {
   .oa-handoff.checking .identity {
     padding: 0 10px;
     height: 44px;
-  }
-  .oa-handoff.checking section {
-    margin: 14px;
-    padding: 20px;
-    gap: 12px;
   }
   #oa-main.oa-handoff.launchpad {
     padding-bottom: max(52px, env(safe-area-inset-bottom, 0px));
