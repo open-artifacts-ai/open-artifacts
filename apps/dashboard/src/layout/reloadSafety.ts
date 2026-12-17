@@ -44,6 +44,7 @@ const BARS = [
   "[data-inbox-bulk-notice]",
   "[data-doc-bottom-dock]",
   "[data-slides-bottom-dock]",
+  "nav.oa-slide-controls",
   ".oa-ask-composer",
   ".oa-doc-toolbar:not([data-hidden])",
   ".oa-doc-img-tb-wrap",

@@ -126,20 +126,29 @@ describe("stale tab notice (#4951)", () => {
     expect(check().hidden).toBe(false);
   });
 
-  it("clears tall floating controls and waits if the remaining space is too short", () => {
-    const { container } = render(<div data-slides-bottom-dock="" />);
-    const client = new QueryClient();
-    const bar = document.createElement("section");
-    const box = vi
-      .spyOn(bar, "getBoundingClientRect")
-      .mockReturnValue(new DOMRect(100, 300, 255, 46));
-    vi.spyOn(
-      container.firstElementChild as Element,
-      "getBoundingClientRect",
-    ).mockReturnValue(new DOMRect(0, innerHeight - 115, innerWidth, 115));
-    expect(reloadState(client, bar, "reader").hidden).toBe(false);
-    expect(bar.style.getPropertyValue("--controls")).toBe("127px");
-    box.mockReturnValue(new DOMRect(100, 12, 255, 46));
-    expect(reloadState(client, bar, "reader").hidden).toBe(true);
-  });
+  it.each(["editing dock", "navigation"])(
+    "clears the Slides %s and waits if space is too short",
+    (control) => {
+      const { container } = render(
+        control === "navigation" ? (
+          <nav className="oa-slide-controls" aria-label="Slides" />
+        ) : (
+          <div data-slides-bottom-dock="" />
+        ),
+      );
+      const client = new QueryClient();
+      const bar = document.createElement("section");
+      const box = vi
+        .spyOn(bar, "getBoundingClientRect")
+        .mockReturnValue(new DOMRect(100, 300, 255, 46));
+      vi.spyOn(
+        container.firstElementChild as Element,
+        "getBoundingClientRect",
+      ).mockReturnValue(new DOMRect(0, innerHeight - 115, innerWidth, 115));
+      expect(reloadState(client, bar, "reader").hidden).toBe(false);
+      expect(bar.style.getPropertyValue("--controls")).toBe("127px");
+      box.mockReturnValue(new DOMRect(100, 12, 255, 46));
+      expect(reloadState(client, bar, "reader").hidden).toBe(true);
+    },
+  );
 });

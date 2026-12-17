@@ -372,6 +372,55 @@ for (const width of [1280, 390]) {
       }
     });
 
+    test("the notice clears Slides navigation and leaves Present usable", async ({
+      page,
+      member,
+    }) => {
+      // The real slide-frame bridge reports its state after the deck loads.
+      // Present then appears and the controls wrap to a second row on phones.
+      const { id } = await publishViaApi(member.pat, {
+        title: "Field notes",
+        format: "slides",
+        entry: "deck.html",
+        files: {
+          "deck.html": `<!doctype html><div id="os-frame" class="os-frame" data-osd-canvas>
+            <div class="os-page" data-idx="0">Field notes</div>
+          </div><span id="os-cur">1</span>`,
+          "slides.json": JSON.stringify({
+            schemaVersion: 1,
+            assets: [],
+            slides: [{ id: "cover", title: "Field notes", text: "", alt: [] }],
+          }),
+        },
+      });
+      await rollout(page);
+      await page.goto(`/a/${id}`);
+      const controls = page.locator("nav.oa-slide-controls");
+      const present = controls.getByRole("button", {
+        name: "Present",
+        exact: true,
+      });
+      await expect(present).toBeVisible();
+      await expect(reload(page)).toBeEnabled();
+      await page.evaluate(() => document.fonts.ready);
+      await expect
+        .poll(async () => {
+          const [notice, nav, button] = await Promise.all([
+            update(page).boundingBox(),
+            controls.boundingBox(),
+            present.boundingBox(),
+          ]);
+          if (!notice || !nav || !button) return -1;
+          return Math.min(nav.y, button.y) - (notice.y + notice.height);
+        })
+        .toBeGreaterThanOrEqual(12);
+      await present.click();
+      await expect(
+        controls.getByRole("button", { name: "Exit presentation" }),
+      ).toBeVisible();
+      await expect(update(page)).toBeHidden();
+    });
+
     test("Comments, typing and unsent drafts yield only to a fresh tap", async ({
       page,
       member,
