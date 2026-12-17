@@ -44,7 +44,7 @@ const form = (fields: Record<string, string>) =>
     body: new URLSearchParams(fields).toString(),
   });
 
-it.each(["kv", "dual", "d1"])(
+it.for(["kv", "dual", "d1"])(
   "%s retains an actual SDK original through immediate revocation, then drains and collects under its original cold ledgers",
   async (mode, context) => {
     const e = E({
@@ -57,7 +57,7 @@ it.each(["kv", "dual", "d1"])(
       undefined,
       e,
     );
-    const live = prepareOAuthWriterEnv(e),
+    const live = prepareOAuthWriterEnv(e, { tokenRequest: true }),
       ctx = createExecutionContext();
     const response = await authServer(live).fetch(
       form({
