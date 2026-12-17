@@ -1,0 +1,355 @@
+import { z } from "zod";
+
+// Internal, initially disconnected refresh-group representation. No live caller
+// imports this module until every producer consumer has been ported together.
+const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const hash = z.string().regex(/^[a-f0-9]{64}$/);
+const integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const row = z.strictObject({ key: z.string().min(1), value: z.string() });
+const association = z.strictObject({
+  key: z.string().min(1),
+  sequence: integer.min(1),
+});
+const scope = {
+  userId: id,
+  clientId: z.string().min(1),
+  grantId: id,
+  userGeneration: id,
+  clientGeneration: id,
+  authority: z.string().min(1),
+  policyStamp: z.string().min(1),
+  clientDigest: hash,
+  grantPolicyDigest: hash,
+};
+const summarySchema = z.strictObject({
+  allocated: integer,
+  live: integer,
+  finished: integer,
+  finishHead: z.string().min(1).nullable(),
+  checked: integer,
+  checkedHash: hash,
+});
+const sealSchema = z.strictObject({
+  id,
+  through: integer,
+  reason: z.enum(["quiescent", "invalidation", "exclusive-contender"]),
+  initialSummary: summarySchema,
+});
+const successor = z
+  .strictObject({ group: id, cutover: z.string().min(1) })
+  .nullable();
+const groupSchema = z.strictObject({
+  ...scope,
+  v: z.literal(1),
+  family: z.literal("refresh-group"),
+  id,
+  userControl: z.string().min(1),
+  clientControl: z.string().min(1),
+  predecessor: successor,
+  summary: summarySchema,
+  gcThrough: integer,
+  gc: z.strictObject({
+    phase: z.enum(["members", "finish-links", "seal", "root"]),
+    after: z.string(),
+    removed: integer,
+  }),
+  phase: z.enum(["open", "sealed", "drained"]),
+  seal: sealSchema.nullable(),
+  drained: z
+    .strictObject({ sealId: id, through: integer, checkedHash: hash })
+    .nullable(),
+  successor,
+});
+export type RefreshGroup = z.infer<typeof groupSchema>;
+export const REFRESH_CHECKED_GENESIS = "0".repeat(64);
+export const refreshGroupKey = (group: string) =>
+  `oauth:refresh-group:${id.parse(group)}`;
+export const refreshMemberKey = (group: string, ordinal: number) =>
+  `oauth:refresh-member:${id.parse(group)}:${integer.min(1).parse(ordinal).toString().padStart(16, "0")}`;
+export const refreshFinishKey = (group: string, sequence: number) =>
+  `oauth:refresh-finish:${id.parse(group)}:${integer.min(1).parse(sequence).toString().padStart(16, "0")}`;
+
+function validSummary(s: z.infer<typeof summarySchema>): boolean {
+  return (
+    s.live + s.finished === s.allocated &&
+    s.checked <= s.finished &&
+    (s.finished === 0 ? s.finishHead === null : s.finishHead !== null) &&
+    (s.checked !== 0 || s.checkedHash === REFRESH_CHECKED_GENESIS)
+  );
+}
+
+export function parseRefreshGroup(value: string): RefreshGroup {
+  const g = groupSchema.parse(JSON.parse(value));
+  const s = g.summary;
+  if (
+    !validSummary(s) ||
+    g.gcThrough > s.checked ||
+    g.userControl !== `oauth:control:user:${encodeURIComponent(g.userId)}` ||
+    g.clientControl !==
+      `oauth:control:client:${encodeURIComponent(g.clientId)}` ||
+    (s.finishHead !== null &&
+      s.finishHead !== refreshFinishKey(g.id, s.finished))
+  )
+    throw new TypeError("invalid_refresh_group");
+  if (g.phase === "open") {
+    if (g.seal !== null || g.drained !== null || g.successor !== null)
+      throw new TypeError("invalid_open_refresh_group");
+  } else {
+    const seal = g.seal;
+    if (
+      !seal ||
+      !validSummary(seal.initialSummary) ||
+      seal.through !== s.allocated ||
+      seal.initialSummary.allocated !== seal.through ||
+      seal.initialSummary.checked > s.checked
+    )
+      throw new TypeError("invalid_refresh_seal");
+    if (
+      seal.reason === "quiescent" &&
+      (s.live !== 0 ||
+        s.finished !== s.allocated ||
+        seal.initialSummary.live !== 0 ||
+        seal.initialSummary.finished !== s.finished ||
+        seal.initialSummary.finishHead !== s.finishHead)
+    )
+      throw new TypeError("invalid_quiescent_refresh_seal");
+    if (
+      g.phase === "sealed"
+        ? g.drained !== null
+        : !g.drained ||
+          s.checked !== seal.through ||
+          g.drained.sealId !== seal.id ||
+          g.drained.through !== seal.through ||
+          g.drained.checkedHash !== s.checkedHash
+    )
+      throw new TypeError("invalid_refresh_drained_certificate");
+  }
+  return g;
+}
+
+const memberBase = {
+  v: z.literal(1),
+  family: z.literal("refresh-member"),
+  group: id,
+  ordinal: integer.min(1),
+  owner: id,
+  scope: z.strictObject(scope),
+  admissionDigest: hash,
+  parentId: id,
+  successorId: id,
+  root: z.string().min(1),
+  requestRef: z.string().min(1),
+  groupRef: z.string().min(1),
+  finish: association.nullable(),
+};
+const memberSchema = z.discriminatedUnion("phase", [
+  z.strictObject({
+    ...memberBase,
+    phase: z.literal("joined"),
+    proof: z.null(),
+  }),
+  z.strictObject({
+    ...memberBase,
+    phase: z.literal("verifying"),
+    proof: z.null(),
+    finish: association,
+    progress: z.strictObject({
+      nextEffect: integer,
+      effectsHash: hash,
+      terminal: row,
+      finish: row,
+    }),
+  }),
+  z.strictObject({
+    ...memberBase,
+    phase: z.literal("checked"),
+    finish: association,
+    proof: z.strictObject({
+      terminal: row,
+      effects: integer,
+      effectsHash: hash,
+      finish: row,
+      previousCheckedHash: hash,
+      checkedHash: hash,
+    }),
+  }),
+  z.strictObject({
+    ...memberBase,
+    phase: z.literal("collected"),
+    finish: association,
+    proof: z.strictObject({
+      checkedHash: hash,
+      sealId: id,
+      terminal: row,
+      finish: row,
+    }),
+  }),
+]);
+export type RefreshMember = z.infer<typeof memberSchema>;
+export function parseRefreshMember(value: string): RefreshMember {
+  const m = memberSchema.parse(JSON.parse(value));
+  if (
+    m.root !== `oauth:writer:${m.owner}` ||
+    m.requestRef !== `oauth:writer-ref:${m.owner}:request` ||
+    m.groupRef !== `oauth:writer-ref:${m.owner}:refresh:${m.group}` ||
+    (m.finish !== null &&
+      m.finish.key !== refreshFinishKey(m.group, m.finish.sequence))
+  )
+    throw new TypeError("invalid_refresh_member");
+  return m;
+}
+
+// Both C and AR must use this SAME current-state predicate. Its alias and frame
+// expressions are fixed internal source fragments, never caller SQL.
+export function quiescentCurrentSQL(): string {
+  const x = (path: string) => `json_extract(g.value,'$.${path}')`;
+  const t = (path: string) => `json_type(g.value,'$.${path}')`;
+  const canonical = (expr: string) =>
+    `typeof(${expr})='text' and length(${expr}) between 1 and 128 and ${expr} not glob '*[^A-Za-z0-9_-]*'`;
+  const digest = (expr: string) =>
+    `typeof(${expr})='text' and length(${expr})=64 and ${expr} not glob '*[^a-f0-9]*'`;
+  const n = (path: string) =>
+    `${t(path)}='integer' and ${x(path)} between 0 and 9007199254740991`;
+  const closed = (expr: string, keys: readonly string[]) =>
+    `(select count(*) from json_each(${expr}))=${keys.length} and not exists(select 1 from json_each(${expr}) where key not in (${keys.map((key) => `'${key}'`).join(",")}))`;
+  const header = closed("g.value", [
+    "userId",
+    "clientId",
+    "grantId",
+    "userGeneration",
+    "clientGeneration",
+    "authority",
+    "policyStamp",
+    "clientDigest",
+    "grantPolicyDigest",
+    "v",
+    "family",
+    "id",
+    "userControl",
+    "clientControl",
+    "predecessor",
+    "summary",
+    "gcThrough",
+    "gc",
+    "phase",
+    "seal",
+    "drained",
+    "successor",
+  ]);
+  const scopeMatches = [
+    "userId",
+    "clientId",
+    "grantId",
+    "userGeneration",
+    "clientGeneration",
+    "authority",
+    "policyStamp",
+    "clientDigest",
+    "grantPolicyDigest",
+  ]
+    .map((key) => `${x(key)}=json_extract(?1,'$.${key}')`)
+    .join(" and ");
+  const controls = ["user", "client"]
+    .map(
+      (kind) => `exists(select 1 from settings c
+    where c.key=json_extract(?1,'$.${kind}Control') and c.key=${x(`${kind}Control`)}
+    and json_valid(c.value) and json_extract(c.value,'$.v')=1
+    and json_extract(c.value,'$.generation')=${x(`${kind}Generation`)}
+    and json_extract(c.value,'$.phase')='open'
+    and json_extract(c.value,'$.producer')=${x("id")}
+    and json_extract(c.value,'$.producerKind')='refresh-group'
+    and json_type(c.value,'$.closer') is null and json_type(c.value,'$.closingPurpose') is null)`,
+    )
+    .join(" and ");
+  const head = `exists(select 1 from settings h join settings m
+    on m.key=json_extract(h.value,'$.member')
+    left join settings r on r.key=json_extract(h.value,'$.terminal.key')
+    where h.key=${x("summary.finishHead")}
+    and h.key='oauth:refresh-finish:'||${x("id")}||':'||printf('%016d',${x("summary.finished")})
+    and json_valid(h.value) and json_extract(h.value,'$.v')=1
+    and json_extract(h.value,'$.family')='refresh-finish'
+    and json_extract(h.value,'$.group')=${x("id")}
+    and json_extract(h.value,'$.sequence')=${x("summary.finished")}
+    and json_type(h.value,'$.ordinal')='integer'
+    and json_extract(h.value,'$.ordinal') between 1 and ${x("summary.allocated")}
+    and m.key='oauth:refresh-member:'||${x("id")}||':'||printf('%016d',json_extract(h.value,'$.ordinal'))
+    and json_extract(m.value,'$.owner')=json_extract(h.value,'$.owner')
+    and json_extract(m.value,'$.group')=${x("id")}
+    and json_extract(m.value,'$.ordinal')=json_extract(h.value,'$.ordinal')
+    and json_extract(m.value,'$.finish.key')=h.key
+    and json_extract(m.value,'$.finish.sequence')=json_extract(h.value,'$.sequence')
+    and json_extract(h.value,'$.terminal.key')='oauth:writer:'||json_extract(h.value,'$.owner')
+    and json_valid(json_extract(h.value,'$.terminal.value'))
+    and json_extract(json_extract(h.value,'$.terminal.value'),'$.owner')=json_extract(h.value,'$.owner')
+    and json_extract(json_extract(h.value,'$.terminal.value'),'$.phase') in ('committed','aborted','interrupted')
+    and json_extract(json_extract(h.value,'$.terminal.value'),'$.lifetimeSettled')=1
+    and json_extract(json_extract(h.value,'$.terminal.value'),'$.authority')=${x("authority")}
+    and json_extract(json_extract(h.value,'$.terminal.value'),'$.userGeneration')=${x("userGeneration")}
+    and json_extract(json_extract(h.value,'$.terminal.value'),'$.clientGeneration')=${x("clientGeneration")}
+    and json_extract(json_extract(h.value,'$.terminal.value'),'$.refresh.group')=${x("id")}
+    and json_extract(json_extract(h.value,'$.terminal.value'),'$.refresh.ordinal')=json_extract(h.value,'$.ordinal')
+    and json_extract(json_extract(h.value,'$.terminal.value'),'$.refresh.finish.key')=h.key
+    and json_extract(json_extract(h.value,'$.terminal.value'),'$.refresh.finish.sequence')=json_extract(h.value,'$.sequence')
+    and (r.value=json_extract(h.value,'$.terminal.value') or
+      (json_extract(m.value,'$.phase') in ('checked','collected')
+       and json_extract(m.value,'$.proof.terminal')=json_extract(h.value,'$.terminal')
+       and json_extract(m.value,'$.proof.finish.value')=h.value)))`;
+  const checkedWitness = (which: "summary" | "seal.initialSummary") =>
+    `((${x(`${which}.checked`)}=0 and ${x(`${which}.checkedHash`)}='${REFRESH_CHECKED_GENESIS}') or
+      (${x(`${which}.checked`)}>0 and exists(select 1 from settings p
+       where p.key='oauth:refresh-member:'||${x("id")}||':'||printf('%016d',${x(`${which}.checked`)})
+       and json_extract(p.value,'$.group')=${x("id")}
+       and json_extract(p.value,'$.ordinal')=${x(`${which}.checked`)}
+       and json_extract(p.value,'$.phase') in ('checked','collected')
+       and json_extract(p.value,'$.proof.checkedHash')=${x(`${which}.checkedHash`)})))`;
+  return `json_valid(g.value) and ${x("v")}=1 and ${x("family")}='refresh-group'
+    and ${header}
+    and ${canonical(x("id"))} and g.key='oauth:refresh-group:'||${x("id")}
+    and ${scopeMatches} and ${controls}
+    and ${x("phase")} in ('sealed','drained')
+    and ${closed(x("summary"), ["allocated", "live", "finished", "finishHead", "checked", "checkedHash"])}
+    and ${closed(x("seal"), ["id", "through", "reason", "initialSummary"])}
+    and ${closed(x("seal.initialSummary"), ["allocated", "live", "finished", "finishHead", "checked", "checkedHash"])}
+    and ${closed(x("gc"), ["phase", "after", "removed"])}
+    and ${x("gc.phase")} in ('members','finish-links','seal','root')
+    and ${t("gc.after")}='text' and ${n("gc.removed")}
+    and (${t("predecessor")}='null' or (${t("predecessor")}='object'
+      and ${closed(x("predecessor"), ["group", "cutover"])}
+      and ${canonical(x("predecessor.group"))}
+      and ${x("predecessor.cutover")}='oauth:refresh-cutover:'||${x("predecessor.group")}||':'||${x("id")}))
+    and ${t("txn")} is null and ${t("successor")}='null'
+    and ${n("summary.allocated")} and ${n("summary.finished")} and ${n("summary.live")}
+    and ${n("summary.checked")} and ${n("gcThrough")}
+    and ${x("summary.live")}=0 and ${x("summary.finished")}=${x("summary.allocated")}
+    and ${x("summary.checked")}<=${x("summary.finished")} and ${x("gcThrough")}<=${x("summary.checked")}
+    and ${digest(x("summary.checkedHash"))}
+    and ${canonical(x("seal.id"))} and ${x("seal.reason")}='quiescent'
+    and ${n("seal.through")} and ${x("seal.through")}=${x("summary.allocated")}
+    and ${n("seal.initialSummary.allocated")} and ${n("seal.initialSummary.finished")}
+    and ${n("seal.initialSummary.live")} and ${n("seal.initialSummary.checked")}
+    and ${x("seal.initialSummary.allocated")}=${x("seal.through")}
+    and ${x("seal.initialSummary.finished")}=${x("summary.finished")}
+    and ${x("seal.initialSummary.live")}=0
+    and ${x("seal.initialSummary.checked")}<=${x("summary.checked")}
+    and ${digest(x("seal.initialSummary.checkedHash"))}
+    and ${x("seal.initialSummary.finishHead")} is ${x("summary.finishHead")}
+    and exists(select 1 from settings s where s.key='oauth:refresh-seal:'||${x("id")} and s.value=${x("seal")})
+    and ((${x("summary.allocated")}=0 and ${t("summary.finishHead")}='null'
+          and ${x("summary.checked")}=0 and ${x("gcThrough")}=0)
+         or (${x("summary.allocated")}>0 and ${head}))
+    and ${checkedWitness("summary")} and ${checkedWitness("seal.initialSummary")}
+    and ((${x("phase")}='sealed' and ${t("drained")}='null') or
+      (${x("phase")}='drained' and ${x("summary.checked")}=${x("seal.through")}
+       and ${closed(x("drained"), ["sealId", "through", "checkedHash"])}
+       and ${x("drained.sealId")}=${x("seal.id")}
+       and ${x("drained.through")}=${x("seal.through")}
+       and ${x("drained.checkedHash")}=${x("summary.checkedHash")}))`;
+}
+
+/** C and AR share the same closed eligibility; these are not live entrypoints. */
+export const refreshCutoverCurrentSQL = () =>
+  `select g.key,g.value from settings g where g.key=json_extract(?1,'$.groupKey') and ${quiescentCurrentSQL()}`;
+export const refreshAdmissionCutoverCurrentSQL = () =>
+  `select g.key,g.value from settings c join settings g
+   on g.key='oauth:refresh-group:'||json_extract(c.value,'$.producer')
+   where c.key=json_extract(?1,'$.userControl') and ${quiescentCurrentSQL()}`;
