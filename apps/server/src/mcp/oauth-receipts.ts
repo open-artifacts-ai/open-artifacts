@@ -52,6 +52,7 @@ import {
   positiveRefreshEffect,
   refreshClosingFrame,
   refreshPinKey,
+  releaseQuiescentRefreshControls,
   refreshCollectionEvidence,
 } from "./oauth-refresh-runtime.js";
 import {
@@ -4914,6 +4915,10 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
         )
           return undefined;
       }
+      await releaseQuiescentRefreshControls(request.env, {
+        userId: target.userId,
+        clientId,
+      });
       const key = sdkWriterKey(owner),
         reference = `oauth:writer-ref:${owner}:request`;
       const controlShape =
@@ -12519,6 +12524,10 @@ async function enterOriginalRefresh(
       (await digestText(refreshPolicyText(grant))) !== prep.grantPolicyDigest
     )
       return undefined;
+    await releaseQuiescentRefreshControls(request.env, {
+      userId: target.userId as string,
+      clientId: target.clientId as string,
+    });
     const userControl = controlKey("user", target.userId as string),
       clientControl = controlKey("client", target.clientId as string);
     await request.env.DB.batch([

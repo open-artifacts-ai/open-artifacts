@@ -5,6 +5,7 @@ import { configuredOwnerEmail, contactIdSql } from "../src/billing/contact.js";
 import {
   admitOriginalRefresh,
   finishOriginalRefresh,
+  releaseQuiescentRefreshControls,
 } from "../src/mcp/oauth-refresh-runtime.js";
 import { oauthStoreAuthority } from "../src/mcp/oauth-store.js";
 import {
@@ -528,6 +529,63 @@ describe("disconnected refresh transaction core", () => {
     expect(await read(first.ownRequestRef as string)).toBe(
       first.requestRefValue,
     );
+  });
+
+  it("materializes S4 and the atomic two-marker C orphan handoff, retaining every original witness", async () => {
+    const f = await groupFixture();
+    for (const index of [1, 0, 2])
+      await finish(f.frames[index] as Record<string, unknown>);
+    await releaseQuiescentRefreshControls(env, {
+      userId: f.g.userId,
+      clientId: f.g.clientId,
+    });
+    for (const key of [f.g.userControl, f.g.clientControl]) {
+      const control = JSON.parse((await read(key)) as string);
+      expect(control.phase).toBe("open");
+      expect(control.producer).toBeUndefined();
+      expect(control.producerKind).toBeUndefined();
+    }
+    const sealed = parseRefreshGroup(
+      (await read(`oauth:refresh-group:${f.g.id}`)) as string,
+    );
+    expect(sealed.phase).toBe("sealed");
+    expect(sealed.seal).toMatchObject({ reason: "quiescent", through: 3 });
+    expect(await read(`oauth:refresh-seal:${f.g.id}`)).toBe(
+      JSON.stringify(sealed.seal),
+    );
+    for (const frame of f.frames) {
+      expect(await read(frame.ownRoot as string)).not.toBeNull();
+      expect(await read(frame.ownMember as string)).not.toBeNull();
+      expect(await read(frame.ownGroupRef as string)).not.toBeNull();
+    }
+  });
+  it("the same C handoff cannot release a live original or an unknown lifetime", async () => {
+    const f = await groupFixture(1),
+      frame = f.frames[0] as Record<string, unknown>;
+    await releaseQuiescentRefreshControls(env, {
+      userId: f.g.userId,
+      clientId: f.g.clientId,
+    });
+    expect(JSON.parse((await read(f.g.userControl)) as string).producer).toBe(
+      f.g.id,
+    );
+    const root = JSON.parse((await read(frame.ownRoot as string)) as string);
+    await put(frame.ownRoot as string, {
+      ...root,
+      phase: "unknown",
+      lifetimeSettled: true,
+    });
+    await releaseQuiescentRefreshControls(env, {
+      userId: f.g.userId,
+      clientId: f.g.clientId,
+    });
+    expect(JSON.parse((await read(f.g.clientControl)) as string).producer).toBe(
+      f.g.id,
+    );
+    expect(
+      parseRefreshGroup((await read(`oauth:refresh-group:${f.g.id}`)) as string)
+        .summary.live,
+    ).toBe(1);
   });
 
   it("both C and AR accept exact drained-before-cutover with no successor", async () => {

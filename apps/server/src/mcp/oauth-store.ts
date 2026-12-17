@@ -234,7 +234,7 @@ export function oauthEnv(
             if (
               !(error instanceof RefreshDeleteNotStarted) ||
               error.key !== key ||
-              evidence !== undefined
+              (evidence !== undefined && proof?.family !== "sdk")
             )
               throw error;
             const invalidation = await invalidatePinnedGrant(env, key);
@@ -1336,18 +1336,7 @@ const TOMBSTONE_KEYS = `with targets as materialized (
    and json_extract(r.value,'$.v')=1 and json_extract(e.value,'$.v')=1
    and json_extract(r.value,'$.owner')=json_extract(t.proof,'$.owner')
    and (
-    (json_extract(t.proof,'$.family')='sdk'
-     and r.key='oauth:writer:'||json_extract(t.proof,'$.owner')
-     and e.key glob 'oauth:writer-effect:'||json_extract(t.proof,'$.owner')||':*'
-     and json_extract(r.value,'$.phase')='writing' and json_type(r.value,'$.refresh') is null
-     and json_extract(e.value,'$.phase')='executing' and json_extract(e.value,'$.owner')=json_extract(r.value,'$.owner')
-     and json_extract(e.value,'$.authority')=json_extract(r.value,'$.authority')
-     and json_extract(e.value,'$.userGeneration')=json_extract(r.value,'$.userGeneration')
-     and json_extract(e.value,'$.target.kind')='grant-delete'
-     and t.key='grant:'||json_extract(e.value,'$.target.userId')||':'||json_extract(e.value,'$.target.grantId')
-     and json_extract(e.value,'$.target.userId')=json_extract(r.value,'$.userId')
-     and json_extract(e.value,'$.target.grantId')=json_extract(r.value,'$.grantId'))
-    or (json_extract(t.proof,'$.family')='receipt'
+    (json_extract(t.proof,'$.family')='receipt'
      and r.key='oauth:receipt:'||json_extract(t.proof,'$.owner')
      and e.key glob 'oauth:effect:'||json_extract(t.proof,'$.owner')||':*'
      and json_extract(r.value,'$.phase') in ('writing','provider','unknown')

@@ -12,6 +12,7 @@ import {
   refreshRecoveredFinishStatements,
 } from "./oauth-refresh-sql.js";
 import {
+  quiescentCurrentSQL,
   parseRefreshFinish,
   parseRefreshGroup,
   parseRefreshMember,
@@ -474,6 +475,56 @@ async function sealQuiescent(
     authorityRows: a.markerRows,
   });
   return true;
+}
+
+/** C orphan handoff to an ordinary exclusive producer. Only a complete
+ * closed quiescent certificate may release either marker; every root/member/
+ * FinishLink/PinRef stays in the original bounded inventory for P/D/G. This
+ * is not age-based release and cannot detach a live/unknown original. */
+export async function releaseQuiescentRefreshControls(
+  env: Env,
+  input: { userId?: string; clientId: string },
+) {
+  const keys = [
+    `oauth:control:client:${encodeURIComponent(input.clientId)}`,
+    ...(input.userId
+      ? [`oauth:control:user:${encodeURIComponent(input.userId)}`]
+      : []),
+  ];
+  const found = await env.DB.prepare(
+    "select distinct g.key,g.value from settings c join settings g on g.key='oauth:refresh-group:'||json_extract(c.value,'$.producer') where c.key in (select value from json_each(?)) and json_extract(c.value,'$.producerKind')='refresh-group'",
+  )
+    .bind(text(keys))
+    .all<Row>();
+  for (const observed of found.results) {
+    const g = parseRefreshGroup(observed.value);
+    if (
+      observed.key !== refreshGroupKey(g.id) ||
+      (g.clientId !== input.clientId && g.userId !== input.userId)
+    )
+      throw fail();
+    if (g.summary.live !== 0) continue;
+    const a = await oauthStoreAuthority(env);
+    let value = observed.value;
+    if (g.phase === "open") {
+      await sealQuiescent(env.DB, g, value, a);
+      const sealed = await row(env.DB, observed.key);
+      if (!sealed) throw fail();
+      value = sealed.value;
+    }
+    // One materialized eligibility snapshot for BOTH marker rows. It cannot
+    // release one row then reinterpret a partial handoff as authority for two.
+    const current = parseRefreshGroup(value);
+    const frame = { ...current, groupId: current.id, groupKey: observed.key };
+    await env.DB.prepare(`with eligible as materialized(select g.key from settings g
+      where g.key=json_extract(?1,'$.groupKey') and g.value=?2 and ${quiescentCurrentSQL()})
+      update settings set value=json_remove(value,'$.producer','$.producerKind')
+      where key in (json_extract(?1,'$.userControl'),json_extract(?1,'$.clientControl'))
+      and json_extract(value,'$.producer')=json_extract(?1,'$.id') and json_extract(value,'$.producerKind')='refresh-group'
+      and exists(select 1 from eligible)`)
+      .bind(text(frame), value)
+      .run();
+  }
 }
 
 export async function refreshClosingFrame(
@@ -1171,7 +1222,19 @@ export async function advanceSelectedRefresh(
   }
   if (selected.key.startsWith("oauth:refresh-group:")) {
     const g = parseRefreshGroup(selected.value);
-    if (g.authority !== a.authority) throw fail();
+    if (
+      g.authority !== a.authority &&
+      !(
+        g.phase !== "open" &&
+        g.seal?.reason === "quiescent" &&
+        g.summary.live === 0 &&
+        g.summary.finished === g.summary.allocated
+      )
+    )
+      return "pending-store-authority";
+    // A prior-authority quiescent orphan contains only original settled
+    // lifetimes. P still checks each old-authority effect; no current store
+    // capability, provider call, or unknown-owner release is inferred here.
     if (await consumePredecessor(env.DB, g))
       report.outcome = "cutover-proof-retained";
     else if (g.phase === "open")
