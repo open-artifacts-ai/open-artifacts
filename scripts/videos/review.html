@@ -75,14 +75,24 @@
       for (const row of list) row.classList.toggle("current", row === current)
     }
     const select = section.querySelector("select")
-    if (select) select.onchange = () => {
-      const at = video.currentTime
-      const playing = !video.paused
-      const dir = `${select.value}/${section.id}`
-      video.poster = `${dir}/poster.png`
-      video.src = `${dir}/video.mp4`
-      video.currentTime = at
-      if (playing) video.play()
+    if (select) {
+      const changeFootage = () => {
+        const at = video.currentTime
+        const playing = !video.paused
+        const dir = `${select.value}/${section.id}`
+        video.poster = `${dir}/poster.png`
+        video.src = `${dir}/video.mp4`
+        if (at) {
+          video.preload = "auto"
+          video.currentTime = at
+        }
+        if (playing) video.play()
+      }
+      select.onchange = changeFootage
+      if (matchMedia("(prefers-color-scheme: dark)").matches) {
+        select.value = "dark"
+        changeFootage()
+      }
     }
     for (const button of section.querySelectorAll("[data-start]")) button.onclick = () => {
       video.currentTime = Number(button.dataset.start)

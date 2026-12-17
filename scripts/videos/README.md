@@ -41,7 +41,7 @@ pnpm --filter @oa/videos exec playwright test --project=dark -g 'comments$'
 pnpm --filter @oa/videos review
 ```
 
-Open `scripts/videos/dist/index.html` in a browser with H.264 playback. Select a film, choose a time to seek or hide shot directions to read the narration. The footage selector appears when both renders match the script. Missing or out-of-date cuts show the script alone. Intermediate PNGs and per-shot MP4s live under `scripts/videos/test-results/` and Playwright clears them on the next run. Keep both generated directories out of git.
+Open `scripts/videos/dist/index.html` in a browser with H.264 playback. Select a film, choose a time to seek or hide shot directions to read the narration. When both renders match the script, the footage starts in the browser’s preferred theme. Use the selector to compare the same shot in the other theme. Missing or out-of-date cuts show the script alone. Intermediate PNGs and per-shot MP4s live under `scripts/videos/test-results/` and Playwright clears them on the next run. Keep both generated directories out of git.
 
 ## What is real in the recording
 
