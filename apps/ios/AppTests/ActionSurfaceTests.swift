@@ -87,6 +87,46 @@ final class ActionSurfaceTests: XCTestCase {
     try await capture("trash", s, flow)
   }
 
+  func testFailedSwitchAndLossOfAccess() async throws {
+    let s = try await session()
+    let previous = s.model.source
+    await s.model.remember(document: "<h2>Q4 Board Memo</h2>", displayed: 4)
+    XCTAssertEqual(s.workspace.saved.count, 1)
+    s.routes.currentVersion = 5
+    s.routes.failingVersion = 5
+    await s.model.display(nil)
+    XCTAssertEqual(s.model.versionError, "Couldn’t load v5. Still showing v4.")
+    XCTAssertEqual(s.model.source, previous)
+    XCTAssertEqual(s.model.version, 4)
+    try await capture("switch-failure", s)
+    s.routes.failingVersion = nil
+    await s.model.retryVersion()
+    XCTAssertEqual(s.model.version, 5)
+    XCTAssertNil(s.model.versionError)
+    s.routes.revoked = true
+    await s.model.load()
+    XCTAssertTrue(s.model.accessLost)
+    XCTAssertNil(s.model.source)
+    XCTAssertTrue(s.model.title.isEmpty)
+    XCTAssertTrue(s.workspace.saved.isEmpty)
+    try await studioCapture("m3-revoked", env: s.env, view: reader(s))
+  }
+
+  func testPartialAccessConfirmation() async throws {
+    let s = try await session()
+    let flow = ReaderActionSession(actions: try XCTUnwrap(s.model.actions), step: .access)
+    let access = flow.access
+    await access.load()
+    access.stage("alex@example.com", role: .commenter)
+    access.stage("sam@example.com", role: .viewer)
+    let saved = await access.save()
+    XCTAssertFalse(saved)
+    XCTAssertEqual(access.pending, ["sam@example.com": .viewer])
+    XCTAssertEqual(access.failed, ["sam@example.com"])
+    XCTAssertEqual(access.error, "Some changes weren’t saved.")
+    try await capture("partial", s, flow)
+  }
+
   func testAccessFilingAndAgent() async throws {
     let s = try await session()
     let actions = try XCTUnwrap(s.model.actions)
@@ -175,6 +215,45 @@ final class ActionSurfaceTests: XCTestCase {
     XCTAssertTrue(s.model.pending.isEmpty)
   }
 
+  func testReviewStaleAnchorAndMissingThread() async throws {
+    let s = try await session()
+    let conversation = ReaderConversation(s.model)
+    let quote = try XCTUnwrap(ReaderQuote(exact: "Net retention reached 124%.", prefix: "", suffix: "", version: 4))
+    conversation.begin(quote)
+    conversation.draft = CommentDraft("Can we link to the source?")
+    await conversation.send()
+    let draft = try XCTUnwrap(s.model.pending.first)
+    XCTAssertEqual(draft.state, .waiting)
+    XCTAssertNil(draft.threadID)
+    try await capture("pending-note", s, conversation: conversation)
+    s.routes.currentVersion = 5
+    await s.workspace.reconnect()
+    let stale = try XCTUnwrap(s.model.pending.first)
+    XCTAssertEqual(stale.state, .staleQuote)
+    await conversation.edit(stale)
+    XCTAssertEqual(conversation.review, .staleQuote)
+    XCTAssertEqual(conversation.quote, quote)
+    XCTAssertEqual(conversation.draft.text, "Can we link to the source?")
+    try await capture("stale-quote", s, conversation: conversation)
+    conversation.finishReselect(nil)
+    XCTAssertEqual(conversation.quote, quote)
+    conversation.cancel()
+    conversation.begin(thread: "renewal")
+    conversation.draft = CommentDraft("Please cite the appendix.")
+    await conversation.send()
+    s.routes.missingReplyTarget = true
+    await s.workspace.reconnect()
+    await s.model.loadComments()
+    conversation.sheet = .comments
+    let reply = try XCTUnwrap(conversation.unfiled.first)
+    XCTAssertEqual(reply.state, .missingThread)
+    XCTAssertEqual(conversation.unfiled.count, 1)
+    try await capture("orphan", s, conversation: conversation)
+    await conversation.edit(reply)
+    XCTAssertEqual(conversation.review, .missingThread)
+    XCTAssertTrue(s.model.pending.isEmpty)
+  }
+
   func testSavedVersionAndIsolation() async throws {
     let s = try await session()
     let interactive = """
@@ -227,6 +306,9 @@ final class ActionSurfaceTests: XCTestCase {
     try await studioCapture("m3-saved-library", env: s.env, view: LibraryView(model: LibraryModel(source: s.client)))
     await s.workspace.forget("memo")
     XCTAssertTrue(s.workspace.saved.isEmpty)
+    let library = LibraryModel(source: s.client)
+    try await studioCapture("m3-unsaved-library", env: s.env, view: LibraryView(model: library),
+                            ready: { _ in library.offline })
   }
 
   func testLoadingAndRecovery() async throws {

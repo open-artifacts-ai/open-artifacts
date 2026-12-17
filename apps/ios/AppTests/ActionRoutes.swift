@@ -13,6 +13,10 @@ final class ActionRoutes: HTTPTransport {
   enum Feed { case loading, empty, failed, ready }
   var feed: Feed = .ready
   var viewer = false
+  var revoked = false
+  var currentVersion = 4
+  var failingVersion: Int?
+  var missingReplyTarget = false
   var pinned = false
   var answered = false
   var disconnected = false
@@ -45,7 +49,7 @@ final class ActionRoutes: HTTPTransport {
 
   private var page: Object {
     let can = ["share": !viewer, "setVisibility": !viewer, "delete": !viewer, "edit": !viewer, "comment": !viewer, "move": false]
-    return ["id": "memo", "title": "Q4 Board Memo", "format": "html", "currentVersion": 4,
+    return ["id": "memo", "title": "Q4 Board Memo", "format": "html", "currentVersion": currentVersion,
             "visibility": "private", "access": viewer ? "viewer" : "owner", "owner": ["id": user],
             "folder": ["id": "board", "name": "Q4 Board"], "pinned": pinned, "comments": true, "commenters": "signed-in",
             "createdAt": stamp(4000), "updatedAt": stamp(12), "can": can, "linkedAgent": roster[0], "pageAgent": roster[1]]
@@ -77,7 +81,8 @@ final class ActionRoutes: HTTPTransport {
       ["id": "choice", "createdAt": stamp(2), "status": "open", "comments": [decision]],
       ["id": "page", "createdAt": stamp(8), "status": "open", "comments": [entry("c", 1, "Ready for review.", 8)]],
     ]
-    return ["threads": threads, "open": 3, "truncated": false]
+    let visible = missingReplyTarget ? Array(threads.dropFirst()) : threads
+    return ["threads": visible, "open": visible.count, "truncated": false]
   }
 
   private func folder(_ id: String, _ name: String, parent: String? = nil) -> Object {
@@ -132,14 +137,18 @@ final class ActionRoutes: HTTPTransport {
     }
     switch (method, path) {
     case ("GET", "/api/v1/me"): return try reply(me)
-    case ("GET", "/api/v1/artifacts/memo"): return try reply(page)
+    case ("GET", "/api/v1/artifacts/memo"):
+      if revoked { return try reply([:], 403) }
+      return try reply(page)
     case ("GET", "/api/v1/artifacts/memo/agents"): return try reply(roster)
     case ("POST", "/api/v1/artifacts/memo/mention-candidates"): return try reply(["items": []])
     case ("GET", "/api/v1/artifacts/memo/comments"): return try reply(comments)
     case ("POST", _) where path.hasPrefix("/api/v1/artifacts/memo/comments"):
       throw URLError(.notConnectedToInternet)
     case ("GET", "/api/v1/artifacts/memo/content-url"):
-      return try reply(["url": "https://content.example.com/__view/x", "version": Int(param("v") ?? "") ?? 4] as Object)
+      let version = Int(param("v") ?? "") ?? currentVersion
+      if version == failingVersion { return try reply([:], 503) }
+      return try reply(["url": "https://content.example.com/__view/x", "version": version] as Object)
     case ("GET", "/api/v1/artifacts/memo/versions"):
       let rows: [Object] = [4, 3, 2, 1].map { n in
         ["version": n, "format": "html", "createdBy": ["id": user, "name": "Maya"],
@@ -149,6 +158,10 @@ final class ActionRoutes: HTTPTransport {
     case ("GET", "/api/v1/artifacts/memo/shares"):
       if param("inherited") != nil { return try reply(["inherited": []]) }
       return try reply([["name": "Maya Chen", "email": "maya@example.com", "role": "editor"]])
+    case ("PUT", "/api/v1/artifacts/memo/shares"):
+      guard let body = request.httpBody, let grant = try JSONSerialization.jsonObject(with: body) as? Object,
+            grant["email"] as? String == "alex@example.com" else { return try reply([:], 403) }
+      return try reply(grant)
     case ("PATCH", "/api/v1/artifacts/memo"): return try reply([:], 403)
     case ("POST", "/api/v1/artifacts/memo/pdf"):
       return try reply(["url": origin + path + "/download", "version": 4, "artifactId": "memo"] as Object)
