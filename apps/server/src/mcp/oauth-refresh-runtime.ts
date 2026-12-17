@@ -1,6 +1,8 @@
 import { newId } from "@oa/shared";
+import { configuredOwnerEmail } from "../billing/contact.js";
 import type { Env } from "../env.js";
 import { maintenanceCensus } from "../services/maintenance-budget.js";
+import { releaseRefreshInvalidation } from "./oauth-refresh-invalidation.js";
 import {
   refreshAdmissionStatements,
   refreshFinishStatements,
@@ -190,7 +192,7 @@ export async function admitOriginalRefresh(
     userControl,
     clientControl,
     owner: input.owner,
-    ownerEmail: env.OWNER_EMAIL?.trim().toLowerCase() ?? "",
+    ownerEmail: configuredOwnerEmail(env),
     authorityRows: a.markerRows,
     candidateId: candidate,
     candidateGroupBase: text(g),
@@ -589,7 +591,14 @@ async function collectGroup(db: D1Database, g: RefreshGroup, value: string) {
       `oauth:refresh-group-ref:${g.id};`,
     )
     .first<Row>();
-  if (external) return "retained-parent";
+  if (external) {
+    const ref = JSON.parse(external.value);
+    if (ref.kind === "invalidation")
+      return (await releaseRefreshInvalidation({ DB: db }, value, external))
+        ? "invalidation-released"
+        : "pending-invalidation";
+    return "retained-parent";
+  }
   if (g.gcThrough < g.summary.checked) {
     const memberKey = refreshMemberKey(g.id, g.gcThrough + 1),
       mrow = await row(db, memberKey);

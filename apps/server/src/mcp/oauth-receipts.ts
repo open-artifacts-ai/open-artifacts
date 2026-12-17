@@ -41,8 +41,11 @@ import {
   validIncomingProducer,
 } from "./oauth-producer-family.js";
 import {
+  admitOriginalRefresh,
   advanceSelectedRefresh,
   collectRefreshWriter,
+  finishOriginalRefresh,
+  type OriginalRefresh,
 } from "./oauth-refresh-runtime.js";
 import { refreshRecoverySelector } from "./oauth-refresh-sql.js";
 import {
@@ -4382,6 +4385,15 @@ type SDKWriter = {
   error?: unknown;
   issuanceVerified?: true;
   policyStamp?: string;
+  originalRefresh?: OriginalRefresh;
+};
+type RefreshPreparation = {
+  target: SDKWriterTarget;
+  parentId: string;
+  initialCurrentId: string;
+  grantPolicyDigest: string;
+  epoch: number;
+  used: boolean;
 };
 type SDKRequest = {
   raw: Env;
@@ -4398,6 +4410,7 @@ type SDKRequest = {
   primaryReady: Promise<void>;
   settlePrimary(): void;
   httpRevocations: Map<string, { clientName: string }>;
+  refreshPreparations: WeakMap<object, RefreshPreparation>;
 };
 // The original request's private store owns its promises. No module cache
 // retains worker I/O across request contexts (including request re-entry).
@@ -4570,8 +4583,51 @@ function writerGuard(
   const args: unknown[] = targets.flatMap((target) => [
     target.key,
     target.generation,
-    record.owner,
+    record.refresh?.group ?? record.owner,
   ]);
+  if (record.refresh) {
+    const r = record.refresh;
+    sql +=
+      " and exists(select 1 from settings g where g.key=? and json_valid(g.value) and json_extract(g.value,'$.phase')='open' and json_type(g.value,'$.seal')='null'" +
+      " and json_extract(g.value,'$.userId')=? and json_extract(g.value,'$.clientId')=? and json_extract(g.value,'$.grantId')=?" +
+      " and json_extract(g.value,'$.userGeneration')=? and json_extract(g.value,'$.clientGeneration')=?" +
+      " and json_extract(g.value,'$.authority')=? and json_extract(g.value,'$.clientDigest')=? and json_extract(g.value,'$.grantPolicyDigest')=?)" +
+      " and exists(select 1 from settings m where m.key=? and json_valid(m.value) and json_extract(m.value,'$.owner')=?" +
+      " and json_extract(m.value,'$.phase')='joined' and json_type(m.value,'$.finish')='null' and json_extract(m.value,'$.admissionDigest')=?)" +
+      " and exists(select 1 from settings where key=? and value=?)";
+    args.push(
+      "oauth:refresh-group:" + r.group,
+      record.userId,
+      record.clientId,
+      record.grantId,
+      record.userGeneration,
+      record.clientGeneration,
+      record.authority,
+      r.clientDigest,
+      r.grantPolicyDigest,
+      "oauth:refresh-member:" +
+        r.group +
+        ":" +
+        String(r.ordinal).padStart(16, "0"),
+      record.owner,
+      record.digest,
+      "oauth:writer-ref:" + record.owner + ":refresh:" + r.group,
+      JSON.stringify({
+        v: 1,
+        family: "refresh-member-ref",
+        group: r.group,
+        owner: record.owner,
+        ordinal: r.ordinal,
+      }),
+    );
+    // Both fixed controls must be this group, not a scalar or another family.
+    sql +=
+      " and not exists(select 1 from settings where key in (?,?) and json_extract(value,'$.producerKind') is not 'refresh-group')";
+    args.push(
+      controlKey("user", record.userId as string),
+      controlKey("client", record.clientId),
+    );
+  }
   if (record.userId) {
     if (!policy) throw unavailable();
     // Fixed canonical policy only. Expand its numbered parameters in order
@@ -4635,6 +4691,7 @@ export function prepareOAuthWriterEnv(
     primaryReady,
     settlePrimary,
     httpRevocations: new Map(),
+    refreshPreparations: new WeakMap(),
   };
   Object.defineProperty(e.OAUTH_KV, sdkRequestState, { value: request });
   Object.defineProperty(e.OAUTH_KV, "oauthWriterLifecycle", {
@@ -4665,6 +4722,10 @@ export function prepareOAuthWriterEnv(
           "json",
         );
       },
+      prepareRefresh: (input: unknown) =>
+        prepareOriginalRefresh(request, input),
+      enterRefresh: (cap: object, input: unknown) =>
+        enterOriginalRefresh(request, cap, input),
       enter: (input: unknown) => enterSDKWriter(request, input),
       mutation: (input: OAuthWriterMutation) =>
         prepareSDKMutation(request, input),
@@ -4726,8 +4787,12 @@ async function enterSDKWriter(request: SDKRequest, input: unknown) {
   // verification reaches the primary writer. Wait BEFORE the admission queue
   // and before acquiring any durable target, so no client-only owner can block
   // the same original request's atomic user+client admission.
-  if (target.kind === "client-renew" && request.primaryPending)
-    await request.primaryReady;
+  if (
+    target.kind === "client-renew" &&
+    (request.primaryPending ||
+      request.writers.some((w) => w.record.refresh !== undefined))
+  )
+    return undefined;
   let release = () => {};
   const before = request.admissions;
   request.admissions = new Promise<void>((resolve) => {
@@ -4964,6 +5029,11 @@ async function prepareSDKMutation(
       : w.record.userId === userId && w.record.grantId === grantId,
   );
   if (!writer || writer.failed || request.closed || request.failed)
+    return undefined;
+  if (
+    writer.record.refresh &&
+    !["grant-put", "token-put"].includes(target.kind)
+  )
     return undefined;
   if (
     (writer.record.kind === "grant-revoke" ||
@@ -5462,6 +5532,19 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
               : ("committed" as const),
         };
         const value = JSON.stringify(next);
+        if (writer.originalRefresh) {
+          const result = await finishOriginalRefresh(
+            request.env,
+            writer.originalRefresh,
+            request,
+            request.env.OAUTH_KV,
+            writer.value,
+            value,
+          );
+          writer.value = result.value;
+          writer.record = parseRefreshWriter(result.value);
+          return;
+        }
         const targets = writerTargets(next);
         const result = await request.env.DB.batch([
           request.env.DB.prepare(
@@ -5982,7 +6065,8 @@ async function releaseRetirementConsumer(
       (c.producer !== undefined && !canonicalId(c.producer)) ||
       (c.producerKind !== undefined &&
         (c.producer === undefined ||
-          !["writer", "refresh-group"].includes(c.producerKind))) ||
+          (c.producerKind !== "writer" &&
+            c.producerKind !== "refresh-group"))) ||
       (c.phase === "closing"
         ? !canonicalId(c.closer) ||
           ![
@@ -8220,7 +8304,8 @@ async function admitUserGrantRetirement(
       (c.producer !== undefined && !canonicalId(c.producer)) ||
       (c.producerKind !== undefined &&
         (c.producer === undefined ||
-          !["writer", "refresh-group"].includes(c.producerKind))) ||
+          (c.producerKind !== "writer" &&
+            c.producerKind !== "refresh-group"))) ||
       (c.phase === "open" &&
         (c.closer !== undefined || c.closingPurpose !== undefined)) ||
       (c.phase === "closing" &&
@@ -9052,7 +9137,8 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
                 (c.producer !== undefined && !canonicalId(c.producer)) ||
                 (c.producerKind !== undefined &&
                   (c.producer === undefined ||
-                    !["writer", "refresh-group"].includes(c.producerKind))) ||
+                    (c.producerKind !== "writer" &&
+                      c.producerKind !== "refresh-group"))) ||
                 (c.phase === "closing"
                   ? !canonicalId(c.closer) ||
                     ![
@@ -10460,7 +10546,7 @@ function assertKnownUserControl(c: Record<string, unknown>, userId: string) {
     (c.producer !== undefined && !canonicalId(c.producer)) ||
     (c.producerKind !== undefined &&
       (c.producer === undefined ||
-        !["writer", "refresh-group"].includes(c.producerKind))) ||
+        (c.producerKind !== "writer" && c.producerKind !== "refresh-group"))) ||
     (c.phase === "closing"
       ? !canonicalId(c.closer) ||
         ![
@@ -12160,4 +12246,251 @@ async function prepareCopiedUserLineage(
   // Keep the primary demand. Old terminal GC is a separate bounded frame;
   // only then may a NEW current-authority cleanup root adopt the same cutoff.
   return false;
+}
+
+const ROTATION_FIELDS = new Set([
+  "refreshTokenId",
+  "refreshTokenWrappedKey",
+  "previousRefreshTokenId",
+  "previousRefreshTokenWrappedKey",
+]);
+function refreshPolicyText(input: unknown): string {
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    throw unavailable();
+  const normalize = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(normalize)
+      : v && typeof v === "object"
+        ? Object.fromEntries(
+            Object.entries(v)
+              .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+              .map(([k, value]) => [k, normalize(value)]),
+          )
+        : v;
+  return JSON.stringify(
+    normalize(
+      Object.fromEntries(
+        Object.entries(input).filter(([key]) => !ROTATION_FIELDS.has(key)),
+      ),
+    ),
+  );
+}
+
+/** Original SDK token unwrap/decrypt precedes this. No mutation, client renewal,
+ * control initialization or producing admission occurs before the callback. */
+async function prepareOriginalRefresh(request: SDKRequest, input: unknown) {
+  if (!input || typeof input !== "object" || request.closed || request.failed)
+    throw unavailable();
+  const value = input as Record<string, unknown>;
+  if (
+    Object.keys(value).sort().join(",") !==
+    "grantPolicyDigest,identity,initialCurrentId,issuance"
+  )
+    throw unavailable();
+  const target = sdkTarget(value.identity),
+    issuance = value.issuance as Record<string, unknown> | undefined;
+  if (
+    target.kind !== "refresh" ||
+    !canonicalId(value.initialCurrentId) ||
+    typeof value.grantPolicyDigest !== "string" ||
+    !/^[a-f0-9]{64}$/.test(value.grantPolicyDigest) ||
+    !issuance ||
+    Object.keys(issuance).sort().join(",") !==
+      "issuedAt,propsUserId,sessionEpoch" ||
+    issuance.propsUserId !== target.userId ||
+    (issuance.issuedAt !== undefined &&
+      !Number.isSafeInteger(issuance.issuedAt))
+  )
+    throw unavailable();
+  const user = await getUserWithEpoch(request.env, target.userId as string);
+  if (
+    !user ||
+    !canConnect(user.user) ||
+    (issuance.sessionEpoch !== undefined &&
+      issuance.sessionEpoch !== user.sessionEpoch) ||
+    !(await checkAuthorizationAccess(request.env, {
+      userId: target.userId as string,
+      grantId: target.grantId,
+      issuedAt: issuance.issuedAt as number | undefined,
+    }))
+  )
+    return undefined;
+  const [client, grant] = await Promise.all([
+    oauthEnv({ ...request.raw }).OAUTH_KV.get(
+      "client:" + target.clientId,
+      "json",
+    ),
+    request.env.OAUTH_KV.get(
+      "grant:" + target.userId + ":" + target.grantId,
+      "json",
+    ),
+  ]);
+  if (
+    !client ||
+    !grant ||
+    (await digestText(JSON.stringify(client))) !== target.clientDigest ||
+    (await digestText(refreshPolicyText(grant))) !== value.grantPolicyDigest
+  )
+    return undefined;
+  const cap = Object.freeze({});
+  request.refreshPreparations.set(cap, {
+    target,
+    parentId: target.authProofId as string,
+    initialCurrentId: value.initialCurrentId,
+    grantPolicyDigest: value.grantPolicyDigest,
+    epoch: user.sessionEpoch,
+    used: false,
+  });
+  return cap;
+}
+
+/** Single-use original preparation; callback and crypto never enter an HTTP DTO.
+ * All actual generations, role/epoch and policy are read again after callback. */
+async function enterOriginalRefresh(
+  request: SDKRequest,
+  cap: object,
+  input: unknown,
+) {
+  const prep = request.refreshPreparations.get(cap);
+  if (!prep || prep.used || request.closed || request.failed)
+    throw unavailable();
+  prep.used = true;
+  const value = input as Record<string, unknown> | null;
+  if (
+    !value ||
+    Object.keys(value).sort().join(",") !== "grantPolicyDigest,successorId" ||
+    !canonicalId(value.successorId) ||
+    value.grantPolicyDigest !== prep.grantPolicyDigest
+  )
+    throw unavailable();
+  let release = () => {};
+  const before = request.admissions;
+  request.admissions = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await before;
+  try {
+    if (request.closed || request.failed) return undefined;
+    const target = prep.target;
+    await prepareCurrentUserAuthorizationGeneration(
+      request.raw,
+      target.userId as string,
+    );
+    const user = await getUserWithEpoch(request.env, target.userId as string);
+    if (!user || user.sessionEpoch !== prep.epoch || !canConnect(user.user))
+      return undefined;
+    const [client, grant] = await Promise.all([
+      oauthEnv({ ...request.raw }).OAUTH_KV.get(
+        "client:" + target.clientId,
+        "json",
+      ),
+      request.env.OAUTH_KV.get(
+        "grant:" + target.userId + ":" + target.grantId,
+        "json",
+      ),
+    ]);
+    if (
+      !client ||
+      !grant ||
+      (await digestText(JSON.stringify(client))) !== target.clientDigest ||
+      (await digestText(refreshPolicyText(grant))) !== prep.grantPolicyDigest
+    )
+      return undefined;
+    const userControl = controlKey("user", target.userId as string),
+      clientControl = controlKey("client", target.clientId as string);
+    await request.env.DB.batch([
+      request.env.DB.prepare(INIT_CONTROL).bind(
+        userControl,
+        JSON.stringify({ v: 1, generation: newId(), phase: "open" }),
+      ),
+      request.env.DB.prepare(INIT_CONTROL).bind(
+        clientControl,
+        JSON.stringify({ v: 1, generation: newId(), phase: "open" }),
+      ),
+    ]);
+    const controls = await request.env.DB.prepare(
+      "select (select json_extract(value,'$.generation') from settings where key=?1) as userGeneration," +
+        "(select json_extract(value,'$.generation') from settings where key=?2) as clientGeneration,(" +
+        PRODUCER_POLICY.replaceAll("?1", "?3").replaceAll("?2", "?4") +
+        ") as policyStamp",
+    )
+      .bind(
+        userControl,
+        clientControl,
+        target.userId,
+        configuredOwnerEmail(request.env),
+      )
+      .first<{
+        userGeneration: string;
+        clientGeneration: string;
+        policyStamp: string;
+      }>();
+    if (
+      !controls ||
+      !canonicalId(controls.userGeneration) ||
+      !canonicalId(controls.clientGeneration) ||
+      !controls.policyStamp
+    )
+      return undefined;
+    const owner = "w_" + newId(),
+      authority = (await oauthStoreAuthority(request.env)).authority;
+    const admitted = await admitOriginalRefresh(
+      request.env,
+      request,
+      request.env.OAUTH_KV,
+      {
+        userId: target.userId as string,
+        clientId: target.clientId as string,
+        grantId: target.grantId as string,
+        userGeneration: controls.userGeneration,
+        clientGeneration: controls.clientGeneration,
+        authority,
+        policyStamp: controls.policyStamp,
+        clientDigest: target.clientDigest as string,
+        grantPolicyDigest: prep.grantPolicyDigest,
+      },
+      {
+        owner,
+        digest: await digestText(JSON.stringify([target, value])),
+        parentId: prep.parentId,
+        successorId: value.successorId,
+        preparedInitialCurrentId: prep.initialCurrentId,
+      },
+    );
+    const writer: SDKWriter = {
+      record: admitted.root,
+      value: admitted.value,
+      key: sdkWriterKey(owner),
+      tail: Promise.resolve(),
+      effects: new Set(),
+      failed: false,
+      issuanceVerified: true,
+      policyStamp: controls.policyStamp,
+      originalRefresh: admitted.cap,
+    };
+    request.writers.push(writer);
+    request.primaryPending = false;
+    request.settlePrimary();
+    let done = () => {};
+    const settled = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    request.calls.add(settled);
+    let ended = false;
+    const finish = () => {
+      if (ended) throw unavailable();
+      ended = true;
+      request.calls.delete(settled);
+      done();
+    };
+    return {
+      completed: async () => finish(),
+      failed: async (error: unknown) => {
+        writerFailure(request, writer, error);
+        finish();
+      },
+    };
+  } finally {
+    release();
+  }
 }

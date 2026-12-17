@@ -4,6 +4,12 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logError, logWarn } from "../log.js";
 import { OAuthEffects, settleOAuthBranches } from "./oauth-effects.js";
+import {
+  refreshGrantKeySQL,
+  retainedRefreshPinSQL,
+  revokedRefreshPinSQL,
+} from "./oauth-refresh-fences.js";
+import { invalidatePinnedGrant } from "./oauth-refresh-invalidation.js";
 
 // The OAuth provider's store, per install (post-M1 OAuth store move). The
 // library (@cloudflare/workers-oauth-provider, pinned) only ever reads
@@ -191,7 +197,14 @@ export function oauthEnv(
       const evidence =
         activeOutcome.get(store) ?? writerOutcomes.get(store)?.get(key);
       return store.effects.watch(
-        drop(key).then(
+        (async () => {
+          // Managed consumers already own exact mutation authority and a drained
+          // parent. Only ordinary untracked helper deletion enters V here;
+          // no authority/read helper is appended to an original47 Cron stage.
+          if (evidence === undefined && key.startsWith("grant:"))
+            await invalidatePinnedGrant(env, key);
+          await drop(key);
+        })().then(
           () => noteOutcome(evidence, key, "delete", true),
           (error) => {
             noteOutcome(evidence, key, "delete", undefined, true);
@@ -795,6 +808,8 @@ const SNAPSHOT_MAX = 1000;
 const KEYS_CHUNK = 500;
 
 type Row = {
+  /** Fixed pin projection on GET only; never a cached allow. */
+  refreshBlocked?: number;
   key: string;
   value: string;
   expires_at: number | null;
@@ -972,7 +987,8 @@ const rawKv = (kv: unknown): KVNamespace | undefined =>
 // A row can neither create a grant nor bring back a revoked or expired one.
 const READ_ROTATION = `select
   (select value from oauth_kv where key = ?1) as value
-  where not exists (select 1 from oauth_kv where key in (?1, ?2) and expires_at <= ?3)`;
+  where not exists (select 1 from oauth_kv where key in (?1, ?2) and expires_at <= ?3)
+  and not (${revokedRefreshPinSQL("?2")})`;
 const ADVANCE_ROTATION = `insert into oauth_kv (key, value, expires_at)
   select ?1, ?2, ?3 where (?3 is null or ?3 > ?4) and not exists (
     select 1 from oauth_kv where key = ?5 and expires_at <= ?4
@@ -1170,8 +1186,23 @@ const tombstoneOf = (key: string, now: number): Row => ({
   metadata: null,
 });
 
+const refreshReadableKey = (key: string) =>
+  key.startsWith("grant:") ||
+  key.startsWith("token:") ||
+  key.startsWith("rotation:grant:");
 const GET =
-  "select key, value, expires_at, metadata from oauth_kv where key = ?";
+  "with fence as materialized(select (" +
+  revokedRefreshPinSQL("?1") +
+  " or (" +
+  retainedRefreshPinSQL("?1") +
+  " and exists(select 1 from oauth_kv t where t.key in (" +
+  refreshGrantKeySQL("?1") +
+  ",'rotation:'||" +
+  refreshGrantKeySQL("?1") +
+  ") and t.expires_at is not null and t.expires_at<=?2))) as blocked)" +
+  " select coalesce(v.key,?1) as key,case when f.blocked then '' else v.value end as value," +
+  "case when f.blocked then -1 else v.expires_at end as expires_at,v.metadata,f.blocked as refreshBlocked" +
+  " from fence f left join oauth_kv v on v.key=?1 where f.blocked or v.key is not null";
 /**
  * Never over a tombstone (expires_at < 0): a deleted key stays deleted, so a
  * put racing a delete in another isolate (a dual put's D1 half landing
@@ -1179,7 +1210,11 @@ const GET =
  * a key it deleted (grant and token keys are new ids).
  */
 const PUT =
-  "insert into oauth_kv (key, value, expires_at, metadata) values (?, ?, ?, ?) on conflict(key) do update set value = excluded.value, expires_at = excluded.expires_at, metadata = excluded.metadata where oauth_kv.expires_at is null or oauth_kv.expires_at >= 0";
+  "insert into oauth_kv (key, value, expires_at, metadata) select ?1, ?2, ?3, ?4 where not (" +
+  revokedRefreshPinSQL("?1") +
+  ") on conflict(key) do update set value = excluded.value, expires_at = excluded.expires_at, metadata = excluded.metadata where (oauth_kv.expires_at is null or oauth_kv.expires_at >= 0) and not (" +
+  revokedRefreshPinSQL("oauth_kv.key") +
+  ")";
 /** Every row under a prefix (live or not), for a snapshot. */
 const SNAP =
   "select key, value, expires_at, metadata from oauth_kv where key >= ? and key < ? order by key limit ?";
@@ -1271,10 +1306,12 @@ export class D1KvStore extends StoreBase {
 
   /** D1's row for `key`, live or not (null: none). */
   async row(key: string): Promise<Row | null> {
-    const c = this.cached(key);
+    // A cached allow cannot outlive immediate pin invalidation.
+    const c = refreshReadableKey(key) ? undefined : this.cached(key);
     if (c !== undefined) return c;
     const r =
-      (await this.q(() => stmt(this.db, GET).bind(key).first<Row>())) ?? null;
+      (await this.q(() => stmt(this.db, GET).bind(key, nowS()).first<Row>())) ??
+      null;
     this.remember(key, r);
     return r;
   }
@@ -1653,6 +1690,10 @@ class KvModeStore extends StoreBase {
     await checkMarkers(this.env, "kv");
     // return await: a KV rejection is handled at once (workerd reports one
     // adopted a job later as unhandled).
+    if (refreshReadableKey(key)) {
+      const fenced = await this.d1.row(key);
+      if (fenced?.refreshBlocked) return null;
+    }
     return await this.kv.get(key, opt as "text");
   }
   async put(key: string, value: string, opt?: KVNamespacePutOptions) {
@@ -2039,10 +2080,14 @@ export const TOMBSTONE_DAYS = 30;
 export const TOMBSTONE_KV_DAYS = 1;
 /** d1 and kv: expired rows and tombstones older than the mode's cutoff. */
 const SWEEP =
-  "delete from oauth_kv where key in (select key from oauth_kv where expires_at is not null and ((expires_at >= 0 and expires_at <= ?) or (expires_at < 0 and expires_at >= ?)) limit ?)";
+  "delete from oauth_kv where key in (select key from oauth_kv where expires_at is not null and ((expires_at >= 0 and expires_at <= ?) or (expires_at < 0 and expires_at >= ?)) and not (" +
+  retainedRefreshPinSQL("oauth_kv.key") +
+  ") limit ?)";
 /** dual: expired rows only; tombstones stay. */
 const SWEEP_EXPIRED =
-  "delete from oauth_kv where key in (select key from oauth_kv where expires_at >= 0 and expires_at <= ? limit ?)";
+  "delete from oauth_kv where key in (select key from oauth_kv where expires_at >= 0 and expires_at <= ? and not (" +
+  retainedRefreshPinSQL("oauth_kv.key") +
+  ") limit ?)";
 
 /**
  * Nightly: deletes rows past expires_at (reads already treat them as
@@ -2112,7 +2157,9 @@ const COPY_CHUNK_CHARS = 512_000;
  * most (D1 allows 50 per invocation on Workers Free).
  */
 const COPY =
-  "insert into oauth_kv (key, value, expires_at, metadata) select json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') from json_each(?) where true on conflict(key) do nothing";
+  "insert into oauth_kv (key, value, expires_at, metadata) select json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') from json_each(?) where not (" +
+  retainedRefreshPinSQL("json_extract(json_each.value,'$[0]')") +
+  ") on conflict(key) do nothing";
 const COUNT_LIVE =
   "select count(*) as n from oauth_kv where expires_at is null or expires_at > ?";
 /** Only while the pass's generation is current (no kv run retired it). */
