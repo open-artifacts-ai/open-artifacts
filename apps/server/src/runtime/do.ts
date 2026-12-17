@@ -3497,6 +3497,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
             r.ask.answer.by.typed === true) === typedNow &&
           (r.ask.answer.verified ?? null) === (a.verified ?? null)
         : mine?.optionId === a.optionId && mine?.ownWords === words;
+      // Another client can choose the same option with different authorship.
+      // A late duplicate must never turn a token pick into a person's answer.
+      if (a.mobile && r.ask.answer && !unchanged)
+        fail("conflict", "This decision needs review.");
       // #2886: on an action ask an untyped pick (a token, an agent) by the
       // decider is data in `picks`; it never replaces a typed decision.
       const keepTyped =
@@ -3547,8 +3551,10 @@ export class ArtifactRuntime extends DurableObject<Env> {
               : {}),
           });
       }
-      this.rememberMobile(a.mobile, a.threadId, a.commentId);
-      if (!unchanged) touchThread(this.sql, a.threadId, now);
+      if (!unchanged) {
+        this.rememberMobile(a.mobile, a.threadId, a.commentId);
+        touchThread(this.sql, a.threadId, now);
+      }
       if (a.lockId && !lockExpired)
         releaseAnswerLock(this.sql, a.commentId, a.lockId);
       return {
@@ -3557,7 +3563,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
         decided: isDecider && !keepTyped,
       };
     });
-    this.broadcastComments();
+    if (!a.mobile || !out.unchanged) this.broadcastComments();
     return this.indexedWords(out);
   }
 

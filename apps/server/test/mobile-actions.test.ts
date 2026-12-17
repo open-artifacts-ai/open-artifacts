@@ -255,6 +255,20 @@ describe("#4650 iPhone replay", () => {
     expect(row?.read_at).toBeNull();
   });
 
+  it("doesn't turn a later token pick into a person's answer on a delayed repeat", async () => {
+    const path = await decision();
+    const id = crypto.randomUUID();
+    const pick = { optionId: "compact" };
+    expect((await send(path, pick, id)).status).toBe(200);
+    const pat = await createPat(env, user.userId, "another-client");
+    const updated = await api(app, path, pat.token, {
+      method: "POST",
+      body: pick,
+    });
+    expect(updated.status).toBe(200);
+    expect((await send(path, pick, id)).status).toBe(409);
+  });
+
   it("retries its own answer once but never overwrites an answer or replays an action", async () => {
     const path = await decision();
     const first = crypto.randomUUID();
