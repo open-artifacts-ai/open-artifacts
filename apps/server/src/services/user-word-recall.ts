@@ -6,7 +6,7 @@ import { logWarn } from "../log.js";
 /**
  * Recall by meaning over a user's recorded words (list_user_decisions with q).
  * This module owns the model, its settings, the metadata index list and the
- * queue drain. The authorized search lives in page-reads/decisions.ts.
+ * recall gate. The page-reads module owns the queue drain and authorized search.
  *
  * Request and response shape (Cloudflare Workers AI model page and changelog,
  * 2026-11-12, checked 2026-12-04): env.AI.run(model, { input: string[],
@@ -73,7 +73,6 @@ const MEMORY_MIN_SCORE = 0.7;
 // The model's 8,192-token window may be shared by a whole batch, so keep each
 // batch well under it (16 x 1,600 chars is about 6,400 tokens).
 export const BATCH = 16;
-const BATCHES_PER_TICK = 4;
 export const MAX_CHARS = 1600;
 
 type Embedder = {
@@ -115,8 +114,12 @@ function dailyLimit(env: Env): number {
 // can take the last slot after the read below. A late tick from yesterday
 // cannot reset today's count. A failed AI call may still have cost tokens.
 const RESERVE = `insert into counters(key,n,day)
-  select ?1,?2,?3 where ?2 <= ?4 and not exists (
-    select 1 from settings where key=?5 and cast(value as integer)>?6
+  select ?1,?2,?3 where ?2 <= ?4
+  and not exists (select 1 from settings where key='recall:purge')
+  and not exists (
+    select 1 from settings where key=?5 and (
+      cast(value as integer)>?6 or value='' or value glob '*[^0-9]*'
+    )
   )
   on conflict(key) do update set
     n=case when counters.day=excluded.day then counters.n+excluded.n else excluded.n end,
@@ -173,12 +176,16 @@ export async function recallAccess(
     const day = new Date(now).toISOString().slice(0, 10);
     const row = await env.DB.prepare(
       `select (select value from settings where key=?1) as paused,
-              (select n from counters where key=?2 and day=?3) as used`,
+              (select n from counters where key=?2 and day=?3) as used
+       where not exists (select 1 from settings where key='recall:purge')`,
     )
       .bind(RECALL_PAUSE_KEY, RECALL_COUNTER, day)
       .first<{ paused: string | null; used: number | null }>();
-    if (!row || Number(row.paused) > now)
-      return { mode: "keyword", reason: "paused" };
+    // Only an absent setting or a valid expired pause permits recall. A
+    // failed read, missing result or malformed value is never "unpaused".
+    if (!row || (row.paused !== null && !/^\d+$/.test(row.paused)))
+      return { mode: "keyword", reason: "error" };
+    if (Number(row.paused) > now) return { mode: "keyword", reason: "paused" };
     let remaining = limit - (row.used ?? 0);
     if (remaining <= 0) return { mode: "keyword", reason: "budget" };
     return {
@@ -304,299 +311,14 @@ export async function vectorId(
   return `w:${btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
 }
 
-type QueueRow = {
-  artifact_id: string;
-  comment_id: string;
-  user_id: string;
-  kind: string;
-  attempts: number;
-  at: string | null;
-  rev: string | null;
-  guest_question: string | null;
-  guest_option_label: string | null;
-  guest_text: string | null;
-  filter_agent: string | null;
-  guest_agent: string | null;
-  vector_id: string | null;
-  vrev: string | null;
-  vfa: string | null;
-  vga: string | null;
-};
-
-const KEY_JOIN = (t: string) =>
-  `${t}.artifact_id=q.artifact_id and ${t}.comment_id=q.comment_id and ${t}.user_id=q.user_id and ${t}.kind=q.kind`;
-
-/** A queue row that fails this many ticks in a row is dropped with a warning. */
-const MAX_ATTEMPTS = 3;
-
-/**
- * Embed rows in one request. When a batch fails for a reason other than the
- * daily allowance, retry one row at a time so a single bad text cannot block
- * the rest. Rows that fail alone come back in `failed`.
- */
-async function embedRows(
-  env: Env,
-  recall: Recall,
-  rows: QueueRow[],
-  now: number,
-) {
-  const text = (r: QueueRow) =>
-    documentText(r.guest_question, r.guest_option_label, r.guest_text);
-  const vectors = new Map<QueueRow, number[]>();
-  const failed: QueueRow[] = [];
-  const attempt = async (group: QueueRow[]) => {
-    try {
-      const out = await recall.embed(group.map(text));
-      for (const [i, r] of group.entries()) vectors.set(r, out[i] as number[]);
-      return true;
-    } catch (e) {
-      if (e instanceof RecallPaused) throw e;
-      if (isAllowanceError(e)) {
-        await pauseRecall(env, now);
-        logWarn("user_words_embed_paused", e, { why: "allowance" });
-        throw new RecallPaused();
-      }
-      logWarn("user_words_embed_failed", e, { rows: group.length });
-      return false;
-    }
-  };
-  const deferred: QueueRow[] = [];
-  if (!(await attempt(rows))) {
-    if (rows.length === 1) failed.push(...rows);
-    else {
-      // The failed batch also spent inputs. Keep successful retries and
-      // leave any untried tail in the queue without bumping its attempts.
-      for (const r of rows) {
-        if (recall.remaining <= 0) deferred.push(r);
-        else if (!(await attempt([r]))) failed.push(r);
-      }
-    }
-  }
-  return { vectors, failed, deferred };
-}
-
-/** Pending deletes handled per call, so a long backlog cannot stall a tick. */
-const DELETE_BATCH = 100;
-
-/**
- * Vector ids waiting to be removed from the index. A drain records an id here
- * in D1 in the same batch that decides it is an orphan, then deletes it from
- * the index; a failed index call leaves the row, and the next tick retries.
- * An id the vectors table points at again is never deleted. Never throws.
- */
-async function flushDeletes(
-  env: Env,
-  index: NonNullable<Env["RECALL_INDEX"]>,
-): Promise<void> {
-  try {
-    await env.DB.prepare(
-      "delete from user_word_vector_deletes where vector_id in (select vector_id from user_word_vectors)",
-    ).run();
-    const { results } = await env.DB.prepare(
-      `select vector_id from user_word_vector_deletes order by vector_id limit ${DELETE_BATCH}`,
-    ).all<{ vector_id: string }>();
-    if (!results.length) return;
-    const ids = results.map((r) => r.vector_id);
-    await index.deleteByIds(ids);
-    await env.DB.batch(
-      ids.map((id) =>
-        env.DB.prepare(
-          "delete from user_word_vector_deletes where vector_id=?",
-        ).bind(id),
-      ),
-    );
-  } catch (e) {
-    logWarn("user_words_vector_delete_failed", e);
-  }
-}
-
-/**
- * The queue is filled by triggers on user_words (insert and delete, so a
- * rewrite, an edit, a deletion and an FK cascade all land here). Each tick
- * deletes the vectors of gone rows first, then embeds the guest-masked text
- * (question, option label, reason or own words) of changed rows, and skips
- * rows whose stored vector is for the current user_words.at. A quota or
- * index write error pauses until the next 00:00 UTC. A row whose text fails
- * on its own is retried on later ticks and dropped after MAX_ATTEMPTS, so
- * one bad row cannot block the queue. Never throws.
- */
+/** Keep the existing service entry point without importing page readers
+ * into setup's model/metadata module during initialization. */
 export async function embedUserWords(
   env: Env,
   now = Date.now(),
 ): Promise<void> {
-  const recall = await recallAccess(env, now);
-  if (recall.mode === "keyword") return;
-  const { index } = recall;
-  try {
-    await flushDeletes(env, index);
-    for (let n = 0; n < BATCHES_PER_TICK; n++) {
-      if (recall.remaining <= 0) return;
-      const batch = Math.min(BATCH, recall.remaining);
-      const { results } = await env.DB.prepare(
-        `select q.artifact_id, q.comment_id, q.user_id, q.kind, q.attempts, w.at, ${revisionSql("w")} as rev,
-          w.guest_question, w.guest_option_label, w.guest_text, w.filter_agent, w.guest_agent, v.vector_id, v.rev as vrev, v.fa as vfa, v.ga as vga
-         from user_words_embed_queue q
-         left join user_words w on ${KEY_JOIN("w")}
-         left join user_word_vectors v on ${KEY_JOIN("v")}
-         order by q.attempts, q.artifact_id, q.comment_id, q.user_id, q.kind
-         limit ${batch}`,
-      ).all<QueueRow>();
-      if (!results.length) return;
-      const gone = results.filter((r) => r.at === null && r.vector_id);
-      if (gone.length) {
-        await env.DB.batch(
-          gone.flatMap((r) => [
-            env.DB.prepare(
-              "insert or ignore into user_word_vector_deletes(vector_id) values(?)",
-            ).bind(r.vector_id),
-            env.DB.prepare(
-              "delete from user_word_vectors where vector_id=?",
-            ).bind(r.vector_id),
-          ]),
-        );
-        await flushDeletes(env, index);
-      }
-      // A vector is current when its version and both agent keys match.
-      const keys = new Map<QueueRow, { fa: string; ga: string }>();
-      await Promise.all(
-        results
-          .filter((r) => r.at !== null && r.guest_text !== null)
-          .map(async (r) =>
-            keys.set(r, {
-              fa: await agentKey(r.filter_agent),
-              ga: await agentKey(r.guest_agent),
-            }),
-          ),
-      );
-      const stale = results.filter((r) => {
-        const k = keys.get(r);
-        return !!k && (r.vrev !== r.rev || r.vfa !== k.fa || r.vga !== k.ga);
-      });
-      let failed: QueueRow[] = [];
-      let handled = results;
-      if (stale.length) {
-        let embedded: Awaited<ReturnType<typeof embedRows>>;
-        try {
-          embedded = await embedRows(env, recall, stale, now);
-        } catch (e) {
-          if (e instanceof RecallPaused) return;
-          throw e;
-        }
-        failed = embedded.failed;
-        if (embedded.deferred.length) {
-          handled = results.filter((r) => !embedded.deferred.includes(r));
-          if (!handled.length) return;
-        }
-        const ok = stale.filter((r) => embedded.vectors.has(r));
-        if (ok.length) {
-          const ids = await Promise.all(
-            ok.map((r) =>
-              vectorId(
-                r.artifact_id,
-                r.comment_id,
-                r.user_id,
-                r.kind,
-                r.rev as string,
-              ),
-            ),
-          );
-          const fa = ok.map((r) => (keys.get(r) as { fa: string }).fa);
-          const ga = ok.map((r) => (keys.get(r) as { ga: string }).ga);
-          try {
-            await index.upsert(
-              ok.map((r, i) => ({
-                id: ids[i] as string,
-                values: embedded.vectors.get(r) as number[],
-                metadata: {
-                  u: r.user_id,
-                  a: r.artifact_id,
-                  t: Date.parse(r.at as string),
-                  s: "word",
-                  fa: fa[i] as string,
-                  ga: ga[i] as string,
-                },
-              })),
-            );
-          } catch (e) {
-            await pauseRecall(env, now);
-            logWarn("user_words_embed_paused", e, { why: "index_write" });
-            return;
-          }
-          // One row per key holds the current vector id, and only a live
-          // entry at this revision may take it: the row must still exist in
-          // user_words with this at and these agents. A drain of an older
-          // revision never replaces a newer one, even at the same at. In one batch, every id that turns out to be
-          // an orphan is recorded for deletion: the vector this one replaces
-          // (when it wins) and this one (when it loses or the entry is gone).
-          const keyOf = (r: QueueRow) =>
-            [r.artifact_id, r.comment_id, r.user_id, r.kind] as const;
-          const LIVE = `exists (select 1 from user_words w where w.artifact_id=?2 and w.comment_id=?3 and w.user_id=?4 and w.kind=?5 and ${revisionSql("w")}=?10)`;
-          await env.DB.batch(
-            ok.flatMap((r, i) => [
-              env.DB.prepare(
-                `insert or ignore into user_word_vector_deletes(vector_id)
-                 select v.vector_id from user_word_vectors v
-                 where v.artifact_id=?2 and v.comment_id=?3 and v.user_id=?4 and v.kind=?5
-                 and v.vector_id<>?1 and v.at<=?6 and ${LIVE}`,
-              ).bind(ids[i], ...keyOf(r), r.at, null, null, null, r.rev),
-              env.DB.prepare(
-                `insert into user_word_vectors(vector_id,artifact_id,comment_id,user_id,kind,at,model,fa,ga,rev)
-                 select ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10
-                 where ${LIVE}
-                 on conflict(artifact_id,comment_id,user_id,kind) do update
-                 set vector_id=excluded.vector_id, at=excluded.at, rev=excluded.rev, model=excluded.model, fa=excluded.fa, ga=excluded.ga
-                 where excluded.at >= user_word_vectors.at`,
-              ).bind(
-                ids[i],
-                ...keyOf(r),
-                r.at,
-                RECALL_MODEL,
-                fa[i],
-                ga[i],
-                r.rev,
-              ),
-              env.DB.prepare(
-                `insert or ignore into user_word_vector_deletes(vector_id)
-                 select ?1 where not exists (select 1 from user_word_vectors where vector_id=?1)`,
-              ).bind(ids[i]),
-            ]),
-          );
-          await flushDeletes(env, index);
-        }
-      }
-      const park = failed.filter((r) => r.attempts + 1 >= MAX_ATTEMPTS);
-      for (const r of park)
-        logWarn("user_words_embed_dropped", undefined, {
-          artifactId: r.artifact_id,
-          commentId: r.comment_id,
-          kind: r.kind,
-          attempts: r.attempts + 1,
-        });
-      const retry = failed.filter((r) => !park.includes(r));
-      await env.DB.batch([
-        // Leave a row queued when it changed while we worked: the current
-        // revision must still be the one we handled (empty when the entry is
-        // gone).
-        ...handled
-          .filter((r) => !retry.includes(r))
-          .map((r) =>
-            env.DB.prepare(
-              `delete from user_words_embed_queue
-               where artifact_id=?1 and comment_id=?2 and user_id=?3 and kind=?4
-               and coalesce((select ${revisionSql("w")} from user_words w where w.artifact_id=?1 and w.comment_id=?2 and w.user_id=?3 and w.kind=?4),'')=?5`,
-            ).bind(r.artifact_id, r.comment_id, r.user_id, r.kind, r.rev ?? ""),
-          ),
-        ...retry.map((r) =>
-          env.DB.prepare(
-            "update user_words_embed_queue set attempts=attempts+1 where artifact_id=?1 and comment_id=?2 and user_id=?3 and kind=?4",
-          ).bind(r.artifact_id, r.comment_id, r.user_id, r.kind),
-        ),
-      ]);
-      if (results.length < batch) return;
-    }
-  } catch (e) {
-    logWarn("user_words_embed_failed", e);
-  }
+  const { embedUserWords: drain } = await import("../page-reads/index.js");
+  return drain(env, now);
 }
 
 /** The query text as one vector. */

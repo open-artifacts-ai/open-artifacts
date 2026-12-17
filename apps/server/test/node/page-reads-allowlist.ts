@@ -584,7 +584,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       reindexStale: 2,
       purgeDeleted: 4,
       purgeOne: 8,
-      purgeNow: 4,
+      purgeNow: 3,
       destroyRuntime: 1,
     },
   },
@@ -1025,13 +1025,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       createUpload: 9,
       putUpload: 13,
       sweepUploads: 5,
-    },
-  },
-  "services/user-word-recall.ts": {
-    tag: "not yet moved",
-    units: {
-      flushDeletes: 3,
-      embedUserWords: 18,
     },
   },
   "services/user-words.ts": {

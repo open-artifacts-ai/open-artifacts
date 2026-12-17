@@ -34,7 +34,6 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
   type MemoryCredential,
-  type MemoryWriteGuard,
   memoryReadCredentialGuardSql,
   verifyMemoryReadCredential,
 } from "../mcp/memory-auth.js";
@@ -62,7 +61,13 @@ import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { inheritedCommentAccessSql } from "./caps.js";
 import { pageDb } from "./db.js";
 import { commenterPathSql, mergedShareRoleSql } from "./grants.js";
-import { callerNow, callerShareOn, readableSql, sameUserSql } from "./guard.js";
+import {
+  callerNow,
+  callerShareOn,
+  readableSql,
+  sameUserSql,
+  sqlFromGuard,
+} from "./guard.js";
 import {
   EFFECTIVE_ALWAYS_ON_SQL,
   liveMemoryMemberGuard,
@@ -136,20 +141,6 @@ function mayReadMemoryComments(
     return true;
   }
   return false;
-}
-
-/** Converts a positional `?`-bound SQL guard into a Drizzle SQL fragment. */
-function sqlFromGuard(guard: MemoryWriteGuard): SQL {
-  const parts = guard.sql.split("?");
-  if (parts.length - 1 !== guard.params.length) {
-    throw new Error("memory guard placeholder mismatch");
-  }
-  const chunks: SQL[] = [];
-  for (let i = 0; i < parts.length; i++) {
-    if (parts[i]) chunks.push(sql.raw(parts[i] as string));
-    if (i < guard.params.length) chunks.push(sql`${guard.params[i]}`);
-  }
-  return sql.join(chunks, sql``);
 }
 
 /**

@@ -94,6 +94,45 @@ it("uses install-targeted Quonfig rules and fails closed on an expired snapshot"
   expect(ai.calls).toHaveLength(0);
 });
 
+it.each(["1", undefined])(
+  "a failed pause read never reaches either binding (HOSTED=%s)",
+  async (hosted) => {
+    const { e, ai, index } = setup({
+      HOSTED: hosted,
+      FLAG_OVERRIDES: "memory.enabled,memory.semantic_recall",
+    });
+    const { userId } = await login(`pause-${newId()}@example.org`, "owner");
+    const { token } = await createPat(env, userId, "pause");
+    const client = await connect(token, { env: e });
+    const prepare = e.DB.prepare.bind(e.DB);
+    const read = vi.spyOn(e.DB, "prepare").mockImplementation((sql) => {
+      if (sql.includes("as paused")) throw new Error("pause read unavailable");
+      return prepare(sql);
+    });
+    const lookup = vi.spyOn(index, "getByIds");
+    try {
+      expect(await recallMode(e)).toBe("keyword");
+      await embedUserWords(e);
+      for (const name of ["memory_search", "list_user_decisions"]) {
+        const result = await tool(client, name, { q: "saffron" });
+        expect(result.isError, textOf(result)).toBeFalsy();
+        expect(result.structuredContent).toMatchObject({ recall: "keyword" });
+      }
+      expect(
+        read.mock.calls.filter(([sql]) => sql.includes("as paused")).length,
+      ).toBeGreaterThanOrEqual(4);
+      expect(ai.calls).toHaveLength(0);
+      expect(lookup).not.toHaveBeenCalled();
+      expect(index.queries).toHaveLength(0);
+      expect(index.upserts).toHaveLength(0);
+      expect(index.deletes).toHaveLength(0);
+    } finally {
+      read.mockRestore();
+      await close(client);
+    }
+  },
+);
+
 it.each([
   ["hosted default", "1", "memory.enabled", "keyword"],
   ["hosted on", "1", "memory.enabled,memory.semantic_recall", "hybrid"],
@@ -176,6 +215,22 @@ it("honors a pause set after the budget read and charges attempted work even on 
   expect(await recallMode(e, today)).toBe("keyword");
   expect((await open(e, midnight)).remaining).toBe(2);
   expect(ai.calls).toHaveLength(1);
+});
+
+it("fails closed on a malformed pause at admission and again during reservation", async () => {
+  const { e, ai, index } = setup();
+  const earlier = await open(e);
+  for (const value of ["", "invalid", "0x1", "-1"]) {
+    await e.DB.prepare("insert or replace into settings(key,value) values(?,?)")
+      .bind(RECALL_PAUSE_KEY, value)
+      .run();
+    expect(await recallMode(e, today)).toBe("keyword");
+    await expect(embedQuery(earlier, "query")).rejects.toBeInstanceOf(
+      RecallPaused,
+    );
+  }
+  expect(ai.calls).toEqual([]);
+  expect(index.queries).toEqual([]);
 });
 
 it("splits a queue at the remaining budget and resumes pending work at midnight", async () => {

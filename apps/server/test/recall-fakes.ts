@@ -152,6 +152,15 @@ function matches(meta: Meta, filter: Record<string, unknown>): boolean {
 
 export function fakeVectorize() {
   const store = new Map<string, Stored>();
+  let processedUpToMutation = "";
+  let processedUpToDatetime = new Date(0).toISOString();
+  const receipt = () => {
+    processedUpToMutation = crypto.randomUUID();
+    // The synchronous double has completed every mutation through this
+    // clock tick, including distinct IDs accepted in the same millisecond.
+    processedUpToDatetime = new Date(Date.now() + 1).toISOString();
+    return { mutationId: processedUpToMutation };
+  };
   const index = {
     store,
     upserts: [] as { id: string; metadata: Meta }[][],
@@ -182,7 +191,7 @@ export function fakeVectorize() {
           metadata: v.metadata ?? {},
           visible: !index.lag,
         });
-      return { mutationId: "m" };
+      return receipt();
     },
     async getByIds(ids: string[]) {
       if (ids.length > 20) throw new Error("getByIds takes at most 20 ids");
@@ -195,13 +204,18 @@ export function fakeVectorize() {
         }));
     },
     async describe() {
-      return { vectorCount: store.size, dimensions: 256 };
+      return {
+        vectorCount: store.size,
+        dimensions: 256,
+        processedUpToMutation,
+        processedUpToDatetime,
+      };
     },
     async deleteByIds(ids: string[]) {
       if (index.failWrites) throw index.failWrites;
       index.deletes.push(ids);
       for (const id of ids) store.delete(id);
-      return { mutationId: "m" };
+      return receipt();
     },
     async query(
       vector: number[],

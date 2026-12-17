@@ -9,9 +9,13 @@ import { callerOf } from "../../src/auth/authz.js";
 import { DIRECTORY_SYNC_CRON, scheduled } from "../../src/cron.js";
 import type { Env } from "../../src/env.js";
 import { type SharedEnv, withTenantEnv } from "../../src/multitenant/env.js";
-import shared from "../../src/multitenant/index.js";
+import shared, {
+  purgeTenantRecall,
+  reconcileTenantRecall,
+} from "../../src/multitenant/index.js";
 import { mintRequestCaller } from "../../src/page-reads/caller.js";
 import {
+  drainRecallDeletes,
   embedMemoryPages,
   listUserDecisions,
   memorySearch,
@@ -19,10 +23,11 @@ import {
 } from "../../src/page-reads/index.js";
 import {
   embedUserWords,
+  pauseRecall,
   recallMode,
 } from "../../src/services/user-word-recall.js";
 import { getUser } from "../../src/services/users.js";
-import { createTrackedExecutionContext } from "../helpers.js";
+import { createTrackedExecutionContext, deferred } from "../helpers.js";
 import { fakeAi, fakeVectorize } from "../recall-fakes.js";
 import { tenant } from "./fixture.js";
 
@@ -124,14 +129,15 @@ it("gates the hosted tick, all three drain stages, both searches and health befo
     DB.prepare("insert into settings(key,value) values('labs_flags',?)").bind(
       JSON.stringify({ autoEnroll: true, enabled: [], disabled: [] }),
     ),
-    // Both reconciliation and deletion have real work if the gate leaks.
+    // Reconciliation has real work if the gate leaks.
     DB.prepare(`insert into user_word_vectors(vector_id,artifact_id,comment_id,user_id,kind,at,model)
       values('old','page','gone','u','decision','2026-01-01T00:00:00.000Z','old')`),
-    DB.prepare(
-      "insert into user_word_vector_deletes(vector_id) values('orphan')",
-    ),
   ]);
   await tick(a.e);
+  // Even pending deletion work cannot open the ordinary read/write paths.
+  await DB.prepare(
+    "insert into user_word_vector_deletes(vector_id) values('orphan')",
+  ).run();
   await embedUserWords(a.e);
   await embedMemoryPages(a.e);
   await reconcileUserWords(a.e);
@@ -343,4 +349,236 @@ it("keeps a provider allowance pause local even with daily inputs left", async (
   expect((await b.decisions("launch")).recall).toBe("hybrid");
   clock.mockReturnValue(midnight);
   expect((await a.decisions("saffron")).recall).toBe("hybrid");
+});
+
+it.each(["off", "paused", "exhausted"] as const)(
+  "durably erases only the affected installation's hard-deleted note and words while %s",
+  async (state) => {
+    const { base, ai, index, lookups } = bindings();
+    const a = await workspace(base, `ierase0000${state[0]}a`, "saffron", {
+      limit: state === "exhausted" ? 2 : 4,
+    });
+    const b = await workspace(base, `ierase0000${state[0]}b`, "launch");
+    await tick(a.e);
+    await tick(b.e);
+    const { DB } = a.e;
+    const ids = [...index.store.keys()];
+    const mine = ids.filter((id) => id.startsWith(`${a.config.installId}:`));
+    expect(mine).toHaveLength(2);
+    expect(
+      (
+        await DB.prepare(
+          "select physical_id from recall_vectors order by physical_id",
+        ).all()
+      ).results,
+    ).toEqual(mine.sort().map((physical_id) => ({ physical_id })));
+    if (state === "paused") await pauseRecall(a.e);
+    const restricted =
+      state === "off"
+        ? withTenantEnv(base, {
+            ...a.config,
+            vars: { ...a.config.vars, FLAG_OVERRIDES: "memory.enabled" },
+          })
+        : a.e;
+    expect(await recallMode(restricted)).toBe("keyword");
+    await DB.prepare("delete from artifacts").run();
+    const pending = DB.prepare(
+      "select count(*) n from user_word_vector_deletes",
+    );
+    expect(await pending.first("n")).toBe(2);
+    await evictDurableObject(base.WORKSPACE_DB.getByName(a.config.installId));
+    lookups.mockClear();
+    const calls = ai.calls.length;
+    await embedMemoryPages(restricted);
+    await embedUserWords(restricted);
+    expect(lookups).not.toHaveBeenCalled();
+    expect(index.deletes).toEqual([]);
+    // Privileged erasure needs no AI binding at all.
+    await tick(state === "off" ? { ...restricted, AI: undefined } : restricted);
+    expect(index.deletes.flat().sort()).toEqual(mine);
+    expect([...index.store.keys()]).toEqual(
+      ids.filter((id) => !mine.includes(id)),
+    );
+    expect(await pending.first("n")).toBe(0);
+    expect(ai.calls).toHaveLength(calls);
+    expect(index.queries).toHaveLength(0);
+    expect(index.upserts).toHaveLength(4);
+  },
+);
+
+it("does not retire an accepted delete until processed and independently absent", async () => {
+  const { base, index } = bindings();
+  const a = await workspace(base, "ipending000a", "saffron");
+  await embedMemoryPages(a.e);
+  const { DB } = a.e;
+  const id = `${a.config.installId}:m:note`;
+  await DB.prepare("update memory_meta set expires_at=1").run();
+  await pauseRecall(a.e);
+  const describe = index.describe.bind(index);
+  const delayed = vi.spyOn(index, "describe");
+  const deletes = vi
+    .spyOn(index, "deleteByIds")
+    .mockImplementationOnce(async () => {
+      delayed.mockResolvedValue({
+        ...(await describe()),
+        processedUpToMutation: "older",
+        processedUpToDatetime: new Date(0).toISOString(),
+      });
+      return { mutationId: "accepted" };
+    });
+  const queued = DB.prepare("select delete_mutation from recall_vectors");
+  await tick(a.e);
+  expect(await queued.first()).toEqual({ delete_mutation: "accepted" });
+  await evictDurableObject(base.WORKSPACE_DB.getByName(a.config.installId));
+  await tick(a.e);
+  expect(deletes).toHaveBeenCalledTimes(1);
+  expect(index.store.has(id)).toBe(true);
+  delayed.mockResolvedValue({
+    ...(await describe()),
+    processedUpToMutation: "accepted",
+    processedUpToDatetime: new Date(0).toISOString(),
+  });
+  await drainRecallDeletes(a.e);
+  // The settled mutation still has a visible vector. Retain the tombstone.
+  expect(await queued.first()).toEqual({ delete_mutation: null });
+  delayed.mockRestore();
+  await tick(a.e);
+  expect(index.store.has(id)).toBe(false);
+  expect(await queued.first()).toBeNull();
+});
+
+it("fences an in-flight upsert before workspace purge and will not acknowledge a pending mutation", async () => {
+  const { base, index, ai } = bindings();
+  const a = await workspace(base, "ipurge00000a", "saffron");
+  const install = a.config.installId;
+  const { DB } = a.e;
+  const upsert = index.upsert.bind(index);
+  const entered = deferred<void>();
+  const gate = deferred<void>();
+  vi.spyOn(index, "upsert").mockImplementationOnce(async (vs) => {
+    entered.resolve();
+    await gate.promise;
+    return upsert(vs);
+  });
+  const writing = embedMemoryPages(a.e);
+  await entered.promise;
+  const id = `${install}:m:note`;
+  const record = DB.prepare("select physical_id from recall_vectors");
+  expect(await record.first("physical_id")).toBe(id);
+  expect(await purgeTenantRecall(base, install)).toBe(false);
+  expect(await recallMode(a.e)).toBe("keyword");
+  await embedUserWords(a.e);
+  expect(ai.calls).toHaveLength(1);
+  expect(index.deletes).toHaveLength(0);
+  const old = await index.describe();
+  const progress = vi.spyOn(index, "describe").mockResolvedValue({
+    ...old,
+    processedUpToDatetime: new Date(0).toISOString(),
+  });
+  gate.resolve();
+  await writing;
+  expect(await purgeTenantRecall(base, install)).toBe(false);
+  expect(index.deletes).toHaveLength(0);
+  expect(index.store.has(id)).toBe(true);
+  progress.mockRestore();
+  expect(await purgeTenantRecall(base, install)).toBe(true);
+  expect(await record.first()).toBeNull();
+  expect(index.store.size).toBe(0);
+  expect(await recallMode(a.e)).toBe("keyword");
+  expect(await purgeTenantRecall(base, install)).toBe(true);
+});
+
+it("reconciles an audited legacy inventory, rejects foreign IDs and resumes purge in bounded batches", async () => {
+  const { base, index } = bindings();
+  const a = await workspace(base, "ilegacy0000a", "saffron");
+  const install = a.config.installId;
+  await embedMemoryPages(a.e);
+  const legacy = Array.from({ length: 24 }, (_, n) => `${install}:m:lost${n}`);
+  const foreign = "ilegacy0000b:m:lost";
+  await index.upsert([...legacy, foreign].map((id) => ({ id, values: [0] })));
+  await expect(
+    reconcileTenantRecall(base, install, [...legacy, foreign]),
+  ).rejects.toThrow("Invalid recall inventory");
+  await expect(purgeTenantRecall(base, "bad")).rejects.toThrow(
+    "Invalid workspace",
+  );
+  await reconcileTenantRecall(base, install, [...legacy, `${install}:m:note`]);
+  await drainRecallDeletes(a.e);
+  expect(index.deletes[0]).toHaveLength(20);
+  expect(index.store.has(`${install}:m:note`)).toBe(true);
+  expect(
+    await purgeTenantRecall({ ...base, RECALL_INDEX: undefined }, install),
+  ).toBe(false);
+  await evictDurableObject(base.WORKSPACE_DB.getByName(install));
+  expect(await purgeTenantRecall(base, install)).toBe(true);
+  expect([...index.store.keys()]).toEqual([foreign]);
+});
+
+it("keeps an absent ID pending across concurrent purges until the deletion receipt settles", async () => {
+  const { base, index, lookups } = bindings();
+  const a = await workspace(base, "iabsent0000a", "saffron");
+  const install = a.config.installId;
+  await embedMemoryPages(a.e);
+  const old = await index.describe();
+  const progress = vi.spyOn(index, "describe").mockResolvedValue({
+    ...old,
+    processedUpToDatetime: new Date(0).toISOString(),
+  });
+  lookups.mockClear();
+  const purge = () => purgeTenantRecall(base, install);
+  expect(await Promise.all([purge(), purge()])).toEqual([false, false]);
+  expect(index.deletes).toEqual([[`${install}:m:note`]]);
+  expect(index.store.size).toBe(0);
+  expect(lookups).not.toHaveBeenCalled();
+  const receipt = await a.e.DB.prepare(
+    "select delete_mutation from recall_vectors",
+  ).first<string>("delete_mutation");
+  expect(receipt).toBeTruthy();
+  expect(await purge()).toBe(false);
+  progress.mockResolvedValue({
+    ...old,
+    processedUpToMutation: String(receipt),
+    processedUpToDatetime: new Date(0).toISOString(),
+  });
+  expect(await purge()).toBe(true);
+  expect(lookups).toHaveBeenCalledWith([`${install}:m:note`]);
+  expect(index.deletes).toHaveLength(1);
+});
+
+it("tracks an in-flight decision ID before a concurrent word deletion can remove its source", async () => {
+  const { base, index } = bindings();
+  const a = await workspace(base, "iwords00000a", "saffron", { limit: 1 });
+  const { DB } = a.e;
+  const upsert = index.upsert.bind(index);
+  const entered = deferred<void>();
+  const gate = deferred<void>();
+  vi.spyOn(index, "upsert").mockImplementationOnce(async (vs) => {
+    entered.resolve();
+    await gate.promise;
+    return upsert(vs);
+  });
+  const writing = embedUserWords(a.e);
+  await entered.promise;
+  const row = DB.prepare(
+    "select physical_id from recall_vectors where comment_id='comment'",
+  );
+  const physical = await row.first<string>("physical_id");
+  expect(physical).toMatch(/^iwords00000a:w:/);
+  expect(await recallMode(a.e)).toBe("keyword");
+  await DB.prepare("delete from user_words").run();
+  expect(
+    await DB.prepare("select count(*) n from user_word_vector_deletes").first(
+      "n",
+    ),
+  ).toBe(1);
+  await drainRecallDeletes(a.e);
+  expect(index.deletes).toEqual([]);
+  gate.resolve();
+  await writing;
+  expect(index.deletes).toEqual([[physical]]);
+  expect(index.store.size).toBe(0);
+  expect(await row.first()).toBeNull();
+  expect(
+    await DB.prepare("select * from user_word_vectors").first(),
+  ).toBeNull();
 });

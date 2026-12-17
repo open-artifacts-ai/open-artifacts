@@ -11,13 +11,14 @@ import {
   RecallPaused,
   recallAccess,
 } from "../services/user-word-recall.js";
+import { drainRecallDeletes, writeRecallVectors } from "./recall-vectors.js";
 import { sealedRaw } from "./sealed.js";
 
 /**
  * Recall by meaning over private Memory notes (#4452). A note is one vector,
  * id `m:<artifactId>`, with metadata u (owner), a (note), s "page", t (the
  * note's updated_at) and v (its version). A write replaces the vector in
- * place, so there are no orphans of an older revision. Nothing here queues:
+ * place, so there are no orphans of an older revision. Deletions have a separate durable queue. For writes,
  * each cron tick checks a bounded window of notes (the newest, and a sweep
  * that walks all of them by id) against the index and embeds the ones that
  * are missing or changed. That covers new notes, edits, notes that existed
@@ -46,9 +47,11 @@ const NOTE_SELECT = `select a.id as id, a.space_id as userId, a.current_version 
        coalesce(s.description, '') as description, coalesce(s.body, '') as body
   from artifacts a
   join memory_meta mm on mm.artifact_id = a.id
+  join users u on u.id = mm.user_id and u.erased_at is null and u.erase_claimed_at is null
   join artifact_search s on s.rowid = a.rowid
  where ${sealedRaw("a")}
-   and a.deleted_at is null
+   and a.deleted_at is null and a.space_id = mm.user_id
+   and not exists (select 1 from user_word_vector_deletes d where d.vector_id='m:' || a.id)
    and (mm.expires_at is null or mm.expires_at > ?1)`;
 
 export function noteText(n: {
@@ -58,55 +61,6 @@ export function noteText(n: {
 }): string {
   const text = [n.title, n.description, n.body].filter(Boolean).join("\n");
   return RECALL_DOCUMENT_PREFIX + text.slice(0, MAX_CHARS);
-}
-
-const PRUNE_CURSOR_KEY = "memory_prune_cursor";
-
-/**
- * Remove the vectors of notes that were deleted or have expired, in a bounded
- * id-ordered window with its own cursor. A note whose row is gone entirely
- * (an account purge) has no id to walk and is not reached here. Errors are
- * logged and never stop embedding.
- */
-async function pruneDeadNotes(
-  env: Env,
-  index: NonNullable<Env["RECALL_INDEX"]>,
-  now: number,
-): Promise<void> {
-  try {
-    const cursor =
-      (
-        await env.DB.prepare("select value from settings where key=?")
-          .bind(PRUNE_CURSOR_KEY)
-          .first<{ value: string }>()
-      )?.value ?? "";
-    // page-read-ok: own-rows cron window over personal sealed memory notes, ids only, never returned to a caller
-    const dead = await env.DB.prepare(
-      `select a.id as id from artifacts a
-         join memory_meta mm on mm.artifact_id = a.id
-        where ${sealedRaw("a")}
-          and (a.deleted_at is not null or (mm.expires_at is not null and mm.expires_at <= ?1))
-          and a.id > ?2
-        order by a.id limit ${WINDOW}`,
-    )
-      .bind(now, cursor)
-      .all<{ id: string }>();
-    const last = dead.results.at(-1);
-    await env.DB.prepare(
-      "insert into settings(key,value) values(?1,?2) on conflict(key) do update set value=excluded.value",
-    )
-      .bind(
-        PRUNE_CURSOR_KEY,
-        dead.results.length < WINDOW || !last ? "" : last.id,
-      )
-      .run();
-    if (!dead.results.length) return;
-    const ids = dead.results.map((r) => MEMORY_VECTOR_PREFIX + r.id);
-    const present = (await index.getByIds(ids)).map((v) => v.id);
-    if (present.length) await index.deleteByIds(present);
-  } catch (e) {
-    logWarn("memory_prune_failed", e);
-  }
 }
 
 /**
@@ -147,7 +101,7 @@ export async function embedMemoryPages(
     )
       .bind(CURSOR_KEY, sweep.results.length < WINDOW || !last ? "" : last.id)
       .run();
-    await pruneDeadNotes(env, index, now);
+    await drainRecallDeletes(env, now);
     const notes = new Map<string, NoteRow>();
     for (const n of [...recent.results, ...sweep.results]) notes.set(n.id, n);
     if (!notes.size) return;
@@ -178,7 +132,9 @@ export async function embedMemoryPages(
         continue;
       }
       try {
-        await index.upsert(
+        await writeRecallVectors(
+          env,
+          index,
           group.map((n, j) => ({
             id: MEMORY_VECTOR_PREFIX + n.id,
             values: vectors[j] as number[],
@@ -191,6 +147,7 @@ export async function embedMemoryPages(
             },
           })),
         );
+        await drainRecallDeletes(env, now);
       } catch (e) {
         await pauseRecall(env, now);
         logWarn("memory_embed_paused", e, { why: "index_write" });
