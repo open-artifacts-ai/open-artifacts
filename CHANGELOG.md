@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.518.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.4...v0.518.0) (2026-12-17)
+
+
+### Features
+
+* **asks:** route standalone system decisions through AskEffectRegistry ([#4927](https://github.com/open-artifacts-ai/open-artifacts/issues/4927)) ([09d0788](https://github.com/open-artifacts-ai/open-artifacts/commit/09d0788b6168eca942acf9a670aa5e51bb48bebc))
+
+
+### Bug Fixes
+
+* **asks:** allow withdrawing unanswered Asks in resolved threads ([#4950](https://github.com/open-artifacts-ai/open-artifacts/issues/4950)) ([47cd400](https://github.com/open-artifacts-ai/open-artifacts/commit/47cd400c1a3bb295121ebf3f9c1d74985805e51d))
+
 ## [0.517.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.3...v0.517.4) (2026-12-17)
 
 
