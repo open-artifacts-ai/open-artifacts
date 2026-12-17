@@ -267,6 +267,7 @@ const API = [
   "readInboxUpdateRows",
   "readLinkedAgentOverrideRow",
   "readMemoryAlwaysOnDiscardState",
+  "readMobileReceipt",
   "readNativeHtmlBody",
   "readPresenterNotes",
   "readProjectsForPages",

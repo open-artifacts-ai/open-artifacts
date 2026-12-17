@@ -19,6 +19,7 @@ import {
   type RequestCaller,
   readableTitles,
   readCommentThreads,
+  readMobileReceipt,
 } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
 import {
@@ -133,6 +134,33 @@ const beforeRecheck = (f: () => Promise<void>, nth = 1) =>
   raced(E, /page_reads_recheck/, "before", f, nth);
 
 describe("DO read: comment threads (readCommentThreads)", () => {
+  it("only releases a mobile receipt to its author while still authorized", async () => {
+    const { id, threadId } = await sharedPage();
+    const proof = await authorizePage(
+      E,
+      rc(reader.member),
+      id,
+      "comments.read",
+    );
+    const key = `mobile:${reader.userId}:${crypto.randomUUID()}`;
+    expect(await readMobileReceipt(E, proof, key)).toBe(false);
+    await addReply(
+      E,
+      id,
+      threadId,
+      who(reader),
+      view(reader),
+      "From my phone",
+      {},
+      { mobile: { key, digest: "reply" } },
+    );
+    expect(await readMobileReceipt(E, proof, key)).toBe(true);
+    const other = await authorizePage(E, rc(owner.member), id, "comments.read");
+    await notFound(readMobileReceipt(E, other, key));
+    const raced = beforeRecheck(() => revoke(id));
+    await notFound(readMobileReceipt(raced, proof, key));
+  });
+
   it("a stale proof: revoked, then the owner writes; refused, and no words", async () => {
     const { id, threadId } = await sharedPage();
     const proof = await authorizePage(

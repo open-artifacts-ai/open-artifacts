@@ -55,6 +55,7 @@ import {
   listAskCandidates,
   markArtifactInboxUpdatesRead,
   readableAskHomes,
+  readMobileReceipt,
 } from "../page-reads/index.js";
 import { readAnonId, resolveAnonId } from "../runtime/anon-id.js";
 import { ipKey } from "../runtime/routes.js";
@@ -84,7 +85,6 @@ import {
   listThread,
   passAsk,
   reaskSplit,
-  receivedMobileWrite,
   retractAsk,
   setStatus,
   setThreadAgent,
@@ -522,7 +522,7 @@ export function mountComments(app: AppType): void {
     // Reconcile an interrupted POST even if the thread has since closed,
     // moved out of the list, or been deleted. Never return another user's ID.
     if (key) {
-      const received = await receivedMobileWrite(c.env, proof, key);
+      const received = await readMobileReceipt(c.env, proof, key);
       c.header("X-OA-Mobile-Received", received ? "1" : "0");
       c.header("Cache-Control", "private, no-store");
       if (received && target)

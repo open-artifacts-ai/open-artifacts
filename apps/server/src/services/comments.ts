@@ -2235,16 +2235,6 @@ export async function listThread(
   };
 }
 
-/** Read only a receipt bit. The route builds the key from the signed-in member. */
-export async function receivedMobileWrite(
-  env: Env,
-  proof: PageProof<"comments.read">,
-  key: string,
-): Promise<boolean> {
-  const id = pageOf(proof, "comments.read");
-  return call(() => stub(env, id).commentsReceived(key));
-}
-
 /** Threads by newest activity (at most 500, 200 replies each) and the open count. */
 export async function listComments(
   env: Env,
@@ -3789,75 +3779,78 @@ async function addThreadInner(
     if (claim) await releasePictures(env, claim.holder);
     throw e;
   }
-  if (t.replayed)
-    return (await threadViews(env, a.id, [t], viewer))[0] as Thread;
-  const root = t.comments[0];
-  if (root?.ask && r.slot && who.kind === "user") {
-    try {
-      await insertOwnAskSlot(env, {
-        artifactId: a.id,
-        key: r.slot,
-        threadId: t.id,
-        commentId: root.id,
-        placedBy: who.id,
-        placedAgent: who.agent?.name ?? null,
-      });
-    } catch (e) {
-      if (claim) await releasePictures(env, claim.holder);
-      await stub(env, a.id)
-        .commentsDelete({
+  let crossNotice: string | undefined;
+  // A replay returns the same masked view without repeating delivery,
+  // indexing, notifications or the callbacks for a newly written row.
+  if (!t.replayed) {
+    const root = t.comments[0];
+    if (root?.ask && r.slot && who.kind === "user") {
+      try {
+        await insertOwnAskSlot(env, {
+          artifactId: a.id,
+          key: r.slot,
           threadId: t.id,
           commentId: root.id,
-          by: null,
-          moderator: true,
-        })
-        .catch((err) =>
-          logWarn("ask_slot_rollback_failed", err, {
-            artifactId: a.id,
-            slot: r.slot,
-          }),
-        );
-      throw e;
+          placedBy: who.id,
+          placedAgent: who.agent?.name ?? null,
+        });
+      } catch (e) {
+        if (claim) await releasePictures(env, claim.holder);
+        await stub(env, a.id)
+          .commentsDelete({
+            threadId: t.id,
+            commentId: root.id,
+            by: null,
+            moderator: true,
+          })
+          .catch((err) =>
+            logWarn("ask_slot_rollback_failed", err, {
+              artifactId: a.id,
+              slot: r.slot,
+            }),
+          );
+        throw e;
+      }
     }
+    if (root) opts.onThreadWritten?.(t.id, root.id);
+    if (claim) {
+      if (root) await bindPictures(env, claim.holder, t.id, root.id);
+      else await releasePictures(env, claim.holder);
+    }
+    if (root) opts.written?.(root);
+    if (root && who.kind === "user" && r.held?.length)
+      await recordHolds(env, who.id, a.id, t.id, root.id, r.held);
+    if (root?.ask)
+      await indexAsk(
+        env,
+        a.id,
+        t.id,
+        root.id,
+        root.ask.to,
+        root.ask.shape ? undefined : (root.ask.decider ?? root.author.ref),
+        askInfo(root),
+        heldAskOwners(r.held),
+      );
+    // #2511: a replaced ask leaves the index; one on another page is withdrawn now.
+    if (root?.ask?.replaces) {
+      await indexDeleted(env, a.id, t.id, root.ask.replaces, false);
+      invalidateAskSlotsCache(a.id, env);
+    }
+    if (root?.ask && r.crossReplace)
+      crossNotice = await finishCrossReplace(env, who, viewer, r.crossReplace, {
+        artifactId: a.id,
+        threadId: t.id,
+        commentId: root.id,
+      });
+    if (root && (r.agents.length > 0 || r.mentions.length > 0)) {
+      const sent = await deliver(env, a, t.id, root, r);
+      t.comments[0] = sent;
+    }
+    await announce(env, a.id, who, opts.after, r);
+    await emailPeople(env, a.id, t.id, root, false, opts.after);
   }
-  if (root) opts.onThreadWritten?.(t.id, root.id);
-  if (claim) {
-    if (root) await bindPictures(env, claim.holder, t.id, root.id);
-    else await releasePictures(env, claim.holder);
-  }
-  if (root) opts.written?.(root);
-  if (root && who.kind === "user" && r.held?.length)
-    await recordHolds(env, who.id, a.id, t.id, root.id, r.held);
-  if (root?.ask)
-    await indexAsk(
-      env,
-      a.id,
-      t.id,
-      root.id,
-      root.ask.to,
-      root.ask.shape ? undefined : (root.ask.decider ?? root.author.ref),
-      askInfo(root),
-      heldAskOwners(r.held),
-    );
-  // #2511: a replaced ask leaves the index; one on another page is withdrawn now.
-  if (root?.ask?.replaces) {
-    await indexDeleted(env, a.id, t.id, root.ask.replaces, false);
-    invalidateAskSlotsCache(a.id, env);
-  }
-  let crossNotice: string | undefined;
-  if (root?.ask && r.crossReplace)
-    crossNotice = await finishCrossReplace(env, who, viewer, r.crossReplace, {
-      artifactId: a.id,
-      threadId: t.id,
-      commentId: root.id,
-    });
-  if (root && (r.agents.length > 0 || r.mentions.length > 0)) {
-    const sent = await deliver(env, a, t.id, root, r);
-    t.comments[0] = sent;
-  }
-  await announce(env, a.id, who, opts.after, r);
-  await emailPeople(env, a.id, t.id, root, false, opts.after);
   const view = (await threadViews(env, a.id, [t], viewer))[0] as Thread;
+  if (t.replayed) return view;
   const first = view.comments[0];
   const note = r.notice ?? crossNotice;
   if (note && first) view.comments[0] = { ...first, notice: note };
@@ -4349,12 +4342,10 @@ async function addReplyInner(
   });
   const withNotice = (v: Comment): Comment =>
     r.notice ? { ...v, notice: r.notice } : v;
-  if (r.agents.length === 0 && r.mentions.length === 0) {
-    await announce(env, artifactId, who, opts.after, r);
-    await emailPeople(env, artifactId, threadId, c, true, opts.after);
-    return withNotice(await commentView(env, c, viewer));
-  }
-  const sent = await deliver(env, a, threadId, c, r);
+  const sent =
+    r.agents.length === 0 && r.mentions.length === 0
+      ? c
+      : await deliver(env, a, threadId, c, r);
   await announce(env, artifactId, who, opts.after, r);
   await emailPeople(env, artifactId, threadId, sent, true, opts.after);
   return withNotice(await commentView(env, sent, viewer));
