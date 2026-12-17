@@ -56,7 +56,9 @@ The camera captures lossless PNGs at 1280 × 720 CSS pixels with 1.5× device sc
 
 Motion uses 30 eased input samples per half second. Playwright's virtual clock advances in 16 and 17 ms steps, totaling exactly 500 ms. Each typed character is held for three frames. For live changes, the camera records the same view before and after the application signal. Reading holds repeat a settled frame for the remaining cue time. The frame count is independent of CPU speed and network latency. Short-lived server IDs, timestamps, agent colors and platform fonts can differ between runs.
 
-Edit the shot list and its matching action in `e2e/` together. The harness checks the shot order and sample budget. Keep a cue to two lines of at most 42 characters each and 15 characters per second. Each cut uses the same integer frame boundaries for video, captions and the narration sheet.
+Edit the shot list and its matching action in `e2e/` together. The harness checks the shot order and sample budget. Keep a cue to two lines of at most 42 characters each and 15 characters per second. Each caption starts on its shot boundary. When two WebVTT cues touch, the first ends 1 ms early so Chromium shows only the new caption when paused at the cut. The final cue ends with the film. Video and narration timings stay unchanged.
+
+For existing renders such as the [cuts from #4958](https://github.com/open-artifacts-ai/open-artifacts/pull/4958), run `pnpm --filter @oa/videos review --refresh-captions` to replace the generated English tracks without re-encoding. This updates both themes for complete cuts whose recorded shots match the storyboard. Plain `review` leaves the tracks untouched.
 
 ```sh
 pnpm exec vitest run scripts/videos
@@ -80,4 +82,20 @@ Each verified `scripts/videos/dist/<light|dark>/<id>/` contains four files.
 
 For optional voiceover, read the timed lines in order. Record a WAV with pauses from time zero to the last cue. To audition a recording from the cut's directory while preserving the original video, run `ffmpeg -i video.mp4 -i leo.wav -map 0:v -map 1:a -c:v copy -c:a aac -af apad -shortest -movflags +faststart voiced.mp4`. Check the first and last cues against the recording.
 
-This pipeline ends at the private review copy. [#4943](https://github.com/open-artifacts-ai/open-artifacts/issues/4943) tracks the later Cloudflare handoff. Keep the matching MP4, WebVTT and poster together for each cut. [#4882](https://github.com/open-artifacts-ai/open-artifacts/issues/4882) tracks the site players with OA Design. Neither publishing to production nor changing site code is part of these commands.
+## Landing and Docs players
+
+`pnpm --filter @oa/videos review` also writes `scripts/videos/dist/landing.json`. It lists the title, timed narration and available themes for each cut that passed the review checks. Missing files, outdated shots or mismatched captions keep that theme out of the manifest. With just one complete theme, both appearances use that cut.
+
+The static site omits the players by default. After the [Cloudflare handoff](https://github.com/open-artifacts-ai/open-artifacts/issues/4943), supply the manifest for the published cuts and their same-origin URL prefix at build time. Keep `<theme>/<id>/{video.mp4,poster.png,captions.en.vtt}` together under that prefix. Serve MP4s with byte ranges and captions as `text/vtt`. The site's content security policy restricts media and posters to its own origin.
+
+To preview the [overview and five tutorials](https://github.com/open-artifacts-ai/open-artifacts/issues/4882) locally after recording, run these commands from the repository root.
+
+```sh
+LANDING_VIDEO_MANIFEST="$PWD/scripts/videos/dist/landing.json" \
+LANDING_VIDEO_BASE_URL=/videos/v1 pnpm --filter @oa/landing build:v10
+mkdir -p apps/landing/dist/videos/v1
+cp -R scripts/videos/dist/{light,dark} apps/landing/dist/videos/v1/
+pnpm --filter @oa/landing preview
+```
+
+The copy step simulates the media route for a local preview only. Keep the private recordings out of git and production builds. The original home page, other guides and Markdown copies have no video placements.

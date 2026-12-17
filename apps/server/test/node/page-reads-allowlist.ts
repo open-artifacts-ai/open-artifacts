@@ -845,8 +845,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "not yet moved",
     units: {
       "<imports>": 3,
-      forMe: 5,
-      needsYouCount: 12,
       unfilled: 10,
       needsYou: 3,
       inboxOf: 2,
