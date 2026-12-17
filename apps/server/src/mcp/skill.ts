@@ -167,9 +167,10 @@ export const applyFeatureGates = (
   md: string,
   features: FormatFeatures & { github?: boolean; bus?: boolean },
 ): string => {
+  const docs = Boolean(features.docs);
   const out =
-    applyDocTools(md, Boolean(features.docs)) +
-    (features.docs && features.docCreation === false
+    applyDocTools(md, docs) +
+    (docs && features.docCreation === false
       ? "\nNew Docs creation is off.\n"
       : "");
   return out.replace(
@@ -190,7 +191,7 @@ export const applyFeatureGates = (
     ) => {
       const on =
         flag === "docCreation"
-          ? Boolean(features.docs) && features.docCreation !== false
+          ? docs && features.docCreation !== false
           : Boolean(features[flag]);
       return (neg === "!" ? !on : on) ? inner : "";
     },
