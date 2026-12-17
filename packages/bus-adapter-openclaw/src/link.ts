@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  daemonFailure,
   daemonSocketPath,
   socketDirProblem,
 } from "@oa/bus-adapter-claude-code";
@@ -65,7 +66,10 @@ export function realConnect(
   return async (root) => {
     const home = resolve(env.OA_BUS_HOME || join(homedir(), ".oa-bus"));
     const problem = socketDirProblem(home);
-    if (problem) throw new LinkError(problem);
+    if (problem)
+      throw new LinkError(
+        "The bus socket folder is unsafe. Run `oa-bus doctor`.",
+      );
     const hello: Hello = {
       v: 1,
       id: "hello",
@@ -99,7 +103,7 @@ export function realConnect(
       return client;
     } catch (e) {
       const refused = typeof e === "object" && e !== null && "frame" in e;
-      throw new LinkError(e instanceof Error ? e.message : String(e), refused);
+      throw new LinkError(daemonFailure(e, home), refused);
     }
   };
 }

@@ -1,22 +1,17 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
-import {
   ADAPTER_CAPS,
   BRIEF_RULES,
-  BUS_CMD,
   CLIENT_VERSION,
   type DaemonClient,
   Hello,
-  HelloRefused,
   habitsOff,
+  SESSION_CHECK,
   SPAWNED_SOURCES,
 } from "@oa/bus-ipc";
 import { busHome } from "./session.ts";
 import { detectT3CodeThread, t3codeHello } from "./t3code.ts";
-import { callTool, TOOLS, type ToolResult } from "./tools.ts";
+import { registerBusTools } from "./tools.ts";
 
 /** Codex sets this on every tools/call, next to `threadId` and `callId`; the model does not control it. */
 export const TURN_META = "x-codex-turn-metadata";
@@ -25,14 +20,9 @@ export const TURN_META = "x-codex-turn-metadata";
 export const SUBAGENT_REFUSAL =
   "oa-bus: a subagent is not on the bus; only the main Codex thread can use Open Artifacts bus";
 
-/**
- * A daemon older than this adapter rejects the hello's shape (bad_frame)
- * until the service restarts on the new bundle (C26j).
- */
-export const RESTART_REFUSAL = `Open Artifacts bus did not accept this thread: the update is half done. Ask the user to run ${BUS_CMD} install.`;
+export { RESTART_REFUSAL } from "./connect.ts";
 
-const NO_IDENTITY =
-  "oa-bus: this Codex version did not send the thread's identity.";
+const NO_IDENTITY = `Codex did not send a valid thread identity. ${SESSION_CHECK}`;
 
 export type CodexCall = {
   threadId: string;
@@ -148,11 +138,6 @@ export function codexHello(
   return hello.success ? hello.data : undefined;
 }
 
-const refused = (t: string): ToolResult => ({
-  content: [{ type: "text", text: t }],
-  isError: true,
-});
-
 export type CodexDeps = {
   connect: (hello: Hello) => Promise<DaemonClient>;
   pid?: number;
@@ -182,15 +167,13 @@ export function codexServer(deps: CodexDeps): Server {
       ...(rules === null ? {} : { instructions: rules }),
     },
   );
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...TOOLS],
-  }));
-  server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
-    try {
+  registerBusTools(
+    server,
+    async (meta) => {
       const env = (deps.env ?? (() => process.env))();
       const t3 = detectT3CodeThread(env);
-      const call = codexCall(req.params._meta);
-      if ("refuse" in call) return refused(call.refuse);
+      const call = codexCall(meta);
+      if ("refuse" in call) return call.refuse;
       let hello: Hello | undefined;
       if (t3) {
         const cwd = call.cwd ?? (deps.cwd ?? (() => process.cwd()))();
@@ -211,46 +194,14 @@ export function codexServer(deps: CodexDeps): Server {
       } else {
         hello = codexHello(call, pid, ppid);
       }
-      if (!hello) return refused(NO_IDENTITY);
+      if (!hello) return NO_IDENTITY;
       // Pinned only by a call whose hello is valid: a bad first call claims nothing.
       thread ??= call.threadId;
       if (call.threadId !== thread)
-        return refused(
-          `oa-bus: this Open Artifacts bus server belongs to Codex thread ${thread}, not ${call.threadId}.`,
-        );
-      let client: DaemonClient;
-      try {
-        client = await deps.connect(hello);
-      } catch (e) {
-        if (
-          e instanceof HelloRefused &&
-          e.frame.type === "error" &&
-          e.frame.code === "bad_frame"
-        )
-          return refused(RESTART_REFUSAL);
-        const reason =
-          e instanceof HelloRefused && e.reason
-            ? e.reason
-            : e instanceof Error
-              ? e.message
-              : String(e);
-        return refused(
-          `Open Artifacts bus did not accept this thread: ${reason}`,
-        );
-      }
-      try {
-        return await callTool(
-          req.params.name,
-          (req.params.arguments ?? {}) as Record<string, unknown>,
-          client,
-          extra.signal,
-        );
-      } finally {
-        client.close();
-      }
-    } catch (e) {
-      return refused(`oa-bus: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  });
+        return `This bus server belongs to another Codex thread. ${SESSION_CHECK}`;
+      return deps.connect(hello);
+    },
+    () => deps.busHome,
+  );
   return server;
 }

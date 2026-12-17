@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.523.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.3...v0.523.0) (2026-12-17)
+
+
+### Features
+
+* **bus,docs:** add Kimi Work harness support and expand harness docs/compatibility ([#5000](https://github.com/open-artifacts-ai/open-artifacts/issues/5000)) ([1718af1](https://github.com/open-artifacts-ai/open-artifacts/commit/1718af11e5f827f2f124c2f85a327eac330e1428))
+
+
+### Bug Fixes
+
+* **bus:** return actionable recovery instructions when oa_bus tools fail ([#5005](https://github.com/open-artifacts-ai/open-artifacts/issues/5005)) ([b63ada0](https://github.com/open-artifacts-ai/open-artifacts/commit/b63ada09560ca661e164debf7da783147f9b7700))
+
+## [0.522.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.2...v0.522.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **mcp:** include backwards-compatible text payload for claude.ai and modern MCP clients ([#4996](https://github.com/open-artifacts-ai/open-artifacts/issues/4996)) ([0baf296](https://github.com/open-artifacts-ai/open-artifacts/commit/0baf2962e3d47aa75e11862321749c1384d948ac))
+
 ## [0.522.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.1...v0.522.2) (2026-12-17)
 
 

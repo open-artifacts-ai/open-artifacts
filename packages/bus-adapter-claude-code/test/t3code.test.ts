@@ -382,7 +382,10 @@ describe("T3 Code thread detection & identity", () => {
       },
     );
     expect(otherThreadRes.isError).toBe(true);
-    expect(JSON.stringify(otherThreadRes.content)).toContain("cx-main-1");
+    expect(JSON.stringify(otherThreadRes.content)).toContain(
+      "another Codex thread",
+    );
+    expect(JSON.stringify(otherThreadRes.content)).not.toContain("cx-main-1");
     expect(codexHellos).toHaveLength(1);
   });
 

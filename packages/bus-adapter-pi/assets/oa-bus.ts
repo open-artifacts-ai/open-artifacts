@@ -512,9 +512,9 @@ const oversizedText = (size: number, msgId: string): string =>
 const STATUS_COPY = {
   rate_limited: "You set your status too often. Wait a minute and try again.",
   hub_unavailable:
-    "This machine is not connected to the hub right now. Try again in a moment.",
+    "The bus daemon cannot reach this Open Artifacts instance. Run `oa-bus doctor` to check the connection.",
   not_registered:
-    "This session is not registered on the bus yet. Try again in a moment.",
+    "The bus has not registered this session yet. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
   bad_frame:
     "The hub did not accept that request. Ask the user to run oa-bus doctor.",
 };
@@ -583,7 +583,8 @@ const reachNamespacesOf = (
   );
   if (bad !== undefined)
     return {
-      error: `oa-bus: namespaces: "${bad.slice(0, 40)}" is not a namespace. Use one as list_agents shows it. Nothing was asked.`,
+      error:
+        "oa-bus: namespaces: invalid namespace. Use one as list_agents shows it. Nothing was asked.",
     };
   return { namespaces: [...new Set(list)] };
 };

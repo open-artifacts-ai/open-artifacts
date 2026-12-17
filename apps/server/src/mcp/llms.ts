@@ -1,7 +1,7 @@
 // GET /llms.txt on the app host: this instance's setup guide for any AI agent
 // (Connect, Restart, Verify, Troubleshoot). All of its wording lives in this
-// file. The per-client blocks come from agentClients (@oa/shared), the same
-// source as the dashboard's Settings → Connections tab, so the two can't drift.
+// file. The dashboard clients come from agentClients (@oa/shared). Additional
+// manual connections below do not change Settings → Connections.
 // Public: the instance's address and nothing else (no user data, no tokens).
 // Memoized by app host and feature switches: no session, and
 // this route reads no D1. With OAUTH_STORE dual or d1, serveAppHost's store
@@ -56,6 +56,48 @@ const SERVER_NAME = "open-artifacts";
 
 type LlmsEnv = Pick<Env, "APP_HOST" | "SKILL_MD"> & Parameters<typeof busOn>[0];
 
+const KIMI_WORK_HOME =
+  "~/Library/Application Support/kimi-desktop/daimon-share/daimon";
+
+/** Manual OAuth connections with no Desktop toggle or dashboard card. */
+function manualClients(mcpUrl: string): Snippet[] {
+  return [
+    {
+      agent: "Kimi Work",
+      variant: "oauth",
+      language: "json",
+      file: `${KIMI_WORK_HOME}/runtime/kimi-code/home/mcp.json`,
+      code: JSON.stringify(
+        { mcpServers: { [SERVER_NAME]: { url: mcpUrl, auth: "oauth" } } },
+        null,
+        2,
+      ),
+      hint: "Open a local Work project in Kimi for macOS first. Confirm the daimon folder exists. If KIMI_SHARE_DIR is set, use its daimon folder. Leave Kimi Code CLI and Codex settings alone.",
+      verify:
+        "Restart Kimi, sign in through the browser and check that open-artifacts lists publish_artifact in Work.",
+      reload: "Quit Kimi completely and reopen the Work project.",
+    },
+    {
+      agent: "Gemini CLI",
+      variant: "oauth",
+      language: "json",
+      file: "~/.gemini/settings.json",
+      code: JSON.stringify(
+        { mcpServers: { [SERVER_NAME]: { httpUrl: mcpUrl } } },
+        null,
+        2,
+      ),
+      hint: "Use the gemini terminal client in a trusted project. If GEMINI_CLI_HOME is set, use the .gemini folder inside it. Gemini on the web and Antigravity have separate setup.",
+      verify:
+        "Run `/mcp auth open-artifacts` in Gemini CLI, sign in through the browser and check the tools with `/mcp`.",
+      reload: "Use `/mcp reload` or restart Gemini CLI.",
+    },
+  ];
+}
+
+const orcaSetup = (bus: boolean) =>
+  `**Orca.** In orca.dev, use the section for the CLI running in the worktree (such as Claude Code, Codex CLI or OpenCode). Configure it once on the machine that runs it. In an itsorca.dev pod, check which home and tools the pod can access. The orca-desktop.com MCP server manages containers.${bus ? " With multiple instances, an explicit folder mapping wins. A registered Git worktree otherwise inherits the primary checkout's mapping. A separate clone or an isolated pod may need its own bus setup. Check `oa-bus status --instances` where the CLI runs. If a mapping is missing, have the person run `oa-bus use` in a terminal in that worktree." : ""}`;
+
 /** The guide's inputs for one instance. */
 export const llmsInputs = (host: string) => {
   const origin = skillOrigin(host);
@@ -64,7 +106,11 @@ export const llmsInputs = (host: string) => {
   // The dashboard's call (Settings → Connections). Token variants read the file at
   // connect time (headersHelper, http_headers_helper, {file:}): never a token.
   const all = agentClients(mcpUrl, { tokenFile });
-  const clients = all.filter((s) => s.variant === "oauth");
+  const clients = all
+    .filter((s) => s.variant === "oauth")
+    .flatMap((s) =>
+      s.agent === "Generic" ? [...manualClients(mcpUrl), s] : [s],
+    );
   const tokens = all.filter((s) => s.variant === "token");
   return { origin, mcpUrl, tokenFile, clients, tokens };
 };
@@ -278,9 +324,17 @@ Keep your replies to the person in plain language: describe outcomes (such as ${
 
 Server address (MCP, streamable HTTP): ${mcpUrl}
 
-${bus ? setupBlock(origin, mcpUrl, skill, pin, pinWhy, plugin, skillMin) : ""}## Connect
+${
+  bus
+    ? `**Kimi Work and Gemini CLI.** The workspace connection below and the local \`oa_bus\` server are separate. Skip the naming step and the introductory @ comment below. Call \`self\` in the project, then \`follow\` the page. Check \`self\` each turn for other members’ comments. Read your person’s comments and answers to asks with \`list_comments\` on the page. Idle chats cannot wake. Chats sharing a Kimi Work project server share one address. After a server restart, check the new address and follow again.${skill ? ` Work reads skills at \`${KIMI_WORK_HOME}/skills/<name>/SKILL.md\`. Gemini CLI reads \`~/.gemini/skills/<name>/SKILL.md\`.` : ""}
 
-Use the section for the client you are running in: you know which one that is. Only if the person asks you to set up a different client, find it with \`which claude codex cursor opencode\`; if none fits, use Generic.
+${setupBlock(origin, mcpUrl, skill, pin, pinWhy, plugin, skillMin)}`
+    : ""
+}## Connect
+
+Use the section for the client you are running in: you know which one that is. Only if the person asks you to set up a different client, find it with \`which claude codex cursor opencode gemini\`; if none fits, use Generic.
+
+${orcaSetup(bus)}
 
 ${clients.map(clientBlock).join("\n\n")}
 

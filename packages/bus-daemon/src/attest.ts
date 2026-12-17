@@ -181,12 +181,23 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
         : attestOpenCode(hello, deps);
     case "cyberstrike":
       return attestProcBinary(hello, "cyberstrike", deps);
-    // omp runs under bun and Hermes under python, OpenClaw under node, so comm is never read: the start time is the check.
+    // Runtime-hosted plugins and stdio servers use their process start time.
+    // The daemon also binds the ref to the socket with a reconnect token.
     case "pi":
     case "omp":
     case "hermes":
+    case "kimi-work":
+    case "gemini-cli":
     case "openclaw": {
       const kind = hello.kind;
+      if (
+        (kind === "kimi-work" || kind === "gemini-cli") &&
+        (!hello.agent_ref.startsWith(`${kind}:`) ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+            hello.agent_ref.slice(kind.length + 1),
+          ))
+      )
+        return { ok: false, reason: `invalid ${kind} process reference` };
       if (!hello.attest.proc_start) {
         return { ok: false, reason: `${kind} hello has no proc_start` };
       }

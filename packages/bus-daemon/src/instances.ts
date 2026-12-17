@@ -230,7 +230,7 @@ export function credentialsFor(name: string, h: string = home()): Config {
   // A revoked key can be replaced, but must never be returned to a caller.
   if (markerHolds(join(instancesDir(h), `${name}.revoked`), c.machine_token))
     throw new StartError(
-      "NOT_LOGGED_IN",
+      "REVOKED",
       `instance ${name} was revoked by its hub: run \`${BUS_CMD} login --instance <url>\``,
     );
   return c;

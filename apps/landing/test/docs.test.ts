@@ -61,6 +61,77 @@ describe("Feature guides", () => {
   });
 });
 
+describe("Manual agent connections (#4186)", () => {
+  const guide = read("docs/connect-agents.md");
+  const bus = read("docs/agent-bus.md");
+  it.each([
+    [
+      "kimi-work",
+      "Kimi Work",
+      "runtime/kimi-code/home/mcp.json",
+      "~/Library/Application Support/kimi-desktop/daimon-share/daimon/skills/<name>/SKILL.md",
+      { url: "https://artifacts.example.com/mcp", auth: "oauth" },
+    ],
+    [
+      "gemini-cli",
+      "Gemini CLI",
+      "~/.gemini/settings.json",
+      "~/.gemini/skills/<name>/SKILL.md",
+      { httpUrl: "https://artifacts.example.com/mcp" },
+    ],
+  ] as const)(
+    "builds %s with workspace and local bus verification",
+    (slug, name, config, skill, server) => {
+      const path = `docs/connectors/${slug}`;
+      const md = read(`${path}.md`);
+      expect(read(`${path}/index.html`)).toContain(`<h1>${name}</h1>`);
+      for (const source of [guide, bus, index])
+        expect(source).toContain(`${site}/${path}.md`);
+      expect(full).toContain(md);
+      expect(md).toContain(config);
+      expect(md).toContain(skill);
+      expect(
+        JSON.parse(md.split("```json\n")[1]?.split("\n```")[0] ?? ""),
+      ).toEqual({ mcpServers: { "open-artifacts": server } });
+      for (const term of [
+        "oa_bus",
+        "oa-bus skill --check",
+        "self",
+        "follow",
+        "idle",
+        "A follow skips your own comments",
+        "list_comments",
+      ])
+        expect(md).toContain(term);
+    },
+  );
+
+  it("explains Orca host, worktree and pod boundaries and manual editor setup", () => {
+    for (const term of [
+      "orca.dev/docs/model/worktrees",
+      "itsorca.dev",
+      "orca-desktop.com",
+      "oa-bus status --instances",
+      "oa-bus use",
+      "primary checkout",
+      "registry",
+      "second clone",
+      "container pods",
+    ])
+      expect(bus).toContain(term);
+    for (const name of [
+      "Windsurf",
+      "Cursor",
+      "Cline",
+      "Roo Code",
+      "Goose",
+      "Amp",
+      "Zed",
+    ])
+      expect(guide).toContain(`[${name}]`);
+  });
+});
+
 describe("Desktop docs links", () => {
   const guide = read("docs/connect-agents.md");
   it.each(Object.entries(CONNECTOR_DOCS_URLS))(

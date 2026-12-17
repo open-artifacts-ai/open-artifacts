@@ -5,6 +5,7 @@ import {
   BUS_ROUTES,
   verifiedInstallHint,
 } from "@oa/bus-protocol";
+import type { Harness as HarnessName } from "@oa/shared/harness-skills";
 import type { Isolation } from "./context.ts";
 import { box, glyph, paint, type Style, type Tone } from "./term.ts";
 
@@ -30,18 +31,7 @@ export const T3CODE_OAUTH_STEPS = [
   "  Read only lets oa-bus see threads but blocks sending messages to them.",
 ] as const;
 
-export type HarnessName =
-  | "claude"
-  | "opencode"
-  | "cyberstrike"
-  | "pi"
-  | "omp"
-  | "codex"
-  | "hermes"
-  | "openclaw"
-  | "antigravity"
-  | "freehand"
-  | "t3code";
+export type { HarnessName };
 export const HARNESS_LABEL: Record<HarnessName, string> = {
   claude: "Claude Code",
   opencode: "OpenCode",
@@ -54,6 +44,8 @@ export const HARNESS_LABEL: Record<HarnessName, string> = {
   antigravity: "Antigravity",
   freehand: "FreeHand",
   t3code: "T3 Code",
+  "kimi-work": "Kimi Work",
+  "gemini-cli": "Gemini CLI",
 };
 /** The dashboard's labels for AGENT_KINDS. */
 export const KIND_LABEL: Record<AgentKind, string> = {
@@ -68,6 +60,8 @@ export const KIND_LABEL: Record<AgentKind, string> = {
   antigravity: "Antigravity",
   freehand: "FreeHand",
   t3code: "T3 Code",
+  "kimi-work": "Kimi Work",
+  "gemini-cli": "Gemini CLI",
 };
 /** A known kind's label; any other kind shows as its own token (C26h). */
 export const kindLabel = (kind: string): string =>
@@ -280,9 +274,7 @@ export function copy(
         )}`,
       ),
     noHarness: () => [
-      warn(
-        "No Claude Code, OpenCode, Pi, oh-my-pi, Codex, Hermes or OpenClaw found",
-      ),
+      warn("No supported agent harnesses found"),
       next(`Install one, then run ${bus} again.`),
     ],
     restarted: () => done("Restarted the OpenCode service to load the plugin"),
