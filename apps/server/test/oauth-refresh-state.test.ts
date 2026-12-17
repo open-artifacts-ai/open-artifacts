@@ -373,6 +373,36 @@ describe("full refresh admission SQL compilation", () => {
       parseRefreshGroup((await read(`oauth:refresh-group:${g.id}`)) as string)
         .summary,
     ).toMatchObject({ allocated: 2, live: 1, finished: 1 });
+    await finishOriginalRefresh(
+      env,
+      following.cap,
+      secondRequest,
+      secondStore,
+      following.value,
+      JSON.stringify({
+        ...JSON.parse(following.value),
+        lifetimeSettled: true,
+        phase: "committed",
+      }),
+    );
+    await releaseQuiescentRefreshControls(env, { userId, clientId });
+    const nextScope = { ...scope, grantPolicyDigest: "c".repeat(64) };
+    const third = await admitOriginalRefresh(env, {}, {}, nextScope, {
+      ...input,
+      owner: newId(),
+    });
+    expect(third.root.refresh.group).not.toBe(g.id);
+    expect(
+      parseRefreshGroup(
+        (await read(
+          `oauth:refresh-group:${third.root.refresh.group}`,
+        )) as string,
+      ).summary,
+    ).toMatchObject({ allocated: 1, live: 1 });
+    expect(
+      parseRefreshGroup((await read(`oauth:refresh-group:${g.id}`)) as string)
+        .phase,
+    ).toBe("sealed");
   });
   it("compiles all twenty transactional members at the actual D1 expression limit", async () => {
     const statements = refreshAdmissionStatements();

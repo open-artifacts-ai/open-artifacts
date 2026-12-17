@@ -100,6 +100,8 @@ export function parseRefreshPin(value: string, key: string) {
   )
     throw new TypeError("invalid_refresh_pin");
   return {
+    v: 1 as const,
+    family: "refresh-pin" as const,
     userId: p.userId,
     grantId: p.grantId,
     revoked: p.revoked,
