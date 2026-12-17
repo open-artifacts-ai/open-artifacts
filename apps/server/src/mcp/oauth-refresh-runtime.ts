@@ -1341,6 +1341,14 @@ async function recoverRefreshOriginal(env: Env, rowValue: Row, a: Authority) {
     memberRow.value,
     a,
     next,
+    // R6 compares the exact old JSON with json_set(phase,recovery.complete).
+    // Preserve its physical key order even when this was a one-effect owner
+    // whose first checkpoint appended recovery after refresh.
+    text({
+      ...JSON.parse(rowValue.value),
+      phase: "interrupted",
+      recovery: { ...JSON.parse(rowValue.value).recovery, complete: true },
+    }),
   );
   await exec(env.DB, refreshRecoveredFinishStatements(), frame);
   return "original-recovered";
@@ -1363,9 +1371,7 @@ export async function releaseRecoveredRefreshRequest(
     !r.lifetimeSettled ||
     !r.recovery?.complete ||
     r.recovery.checked !== r.count ||
-    r.count < 1 ||
-    reference.key !== key ||
-    reference.value !== text({ v: 1, owner: r.owner, kind: "request" })
+    r.count < 1
   )
     return false;
   const memberRow = await row(
@@ -1375,6 +1381,23 @@ export async function releaseRecoveredRefreshRequest(
   if (!memberRow) return false;
   const m = parseRefreshMember(memberRow.value);
   if (m.requestRef !== key) return false;
+  const requestValue = text({ v: 1, owner: r.owner, kind: "request" });
+  const groupValue = text({
+    v: 1,
+    family: "refresh-member-ref",
+    group: m.group,
+    owner: r.owner,
+    ordinal: m.ordinal,
+  });
+  // The prefix's first ref may be the retained group ref (refresh sorts
+  // before request). It must itself be this exact original's association.
+  if (
+    !(
+      (reference.key === key && reference.value === requestValue) ||
+      (reference.key === m.groupRef && reference.value === groupValue)
+    )
+  )
+    return false;
   const frame = finishFrame(
     m.scope,
     r,
