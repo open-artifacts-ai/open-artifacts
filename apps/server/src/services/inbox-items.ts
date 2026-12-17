@@ -28,6 +28,7 @@ import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import { VISIBLE_INBOX_THREAD_SQL } from "../page-reads/index.js";
 import type { StoredActor, StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { apnsDeviceUsers } from "./apns.js";
@@ -682,6 +683,7 @@ const mineOn = (caller: Me, opts?: InboxOpts) =>
     ),
     unsealed(opts),
     eq(inboxItems.userId, caller.user.id),
+    sql.raw(VISIBLE_INBOX_THREAD_SQL),
     // Personal mentions written before #4676 still have level needs_you.
     sql`(level = 'update' or kind = 'mention') and done_at is null`,
     sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
@@ -856,7 +858,7 @@ export async function markRead(
 export async function markAllRead(env: Env, userId: string): Promise<number> {
   const r = await stmt(
     env.DB,
-    `update inbox_items set read_at = ? where user_id = ? and (level = 'update' or kind = 'mention') and done_at is null and read_at is null`,
+    `update inbox_items set read_at = ? where user_id = ? and (level = 'update' or kind = 'mention') and done_at is null and read_at is null and ${VISIBLE_INBOX_THREAD_SQL}`,
   )
     .bind(Date.now(), userId)
     .run();

@@ -56,7 +56,10 @@ import {
   importSnapshot,
   migrateExclusively,
 } from "../multitenant/do-snapshot.js";
-import { persistInlineEditFromRoom } from "../page-reads/index.js";
+import {
+  inboxThreadStatements,
+  persistInlineEditFromRoom,
+} from "../page-reads/index.js";
 import {
   ASKER_NOTICE_WINDOW_MS,
   ASKER_NOTICES_MAX,
@@ -267,6 +270,9 @@ export const INDEX_DELAY_MS = LIMITS.indexDebounceMs;
 export const INDEX_MAX_ATTEMPTS = 5;
 const WORD_RETRY_MS = 60_000;
 const WORD_MAX_FAILURES = 5;
+// At most three legacy-copy read attempts and four batch statements per
+// flush, plus up to two Inbox statements on failure. Stay under 40 per frame.
+const WORD_BACKFILL_BATCHES = 5;
 type WordRetry = { failures: number; due: number | null };
 /** Retry delay after the n-th failure (1-based): 10 s, 20 s, 40 s, 80 s. */
 export const indexBackoffMs = (n: number) => 10_000 * 2 ** (n - 1);
@@ -2790,6 +2796,17 @@ export class ArtifactRuntime extends DurableObject<Env> {
     });
   }
 
+  /** #4935: serialize with live projections so a backfill cannot overwrite a reply. */
+  async backfillInboxThreads(ids: string[]): Promise<void> {
+    this.ensureSchema();
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const db = this.env.DB;
+      await db.batch(
+        inboxThreadStatements(db, this.sql, this.artifactId(), ids),
+      );
+    });
+  }
+
   async backfillWords(after: number): Promise<number | null> {
     this.ensureSchema();
     if (after === 0) {
@@ -2812,11 +2829,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
           row.thread_id,
         );
     });
-    // One fixed backfill frame: each flush has at most one retryable
-    // legacy-copy read (3 attempts) and two non-retried D1 batch members.
-    // Eight flushes stay within 40 statements; ordinary mutations keep
-    // their existing flush behavior. Dirty work is never a terminal page.
-    await this.syncWords(8);
+    // Dirty work is never a terminal page.
+    await this.syncWords(WORD_BACKFILL_BATCHES);
     if (this.wordsPending()) return rows.at(-1)?.n ?? after;
     return rows.length === 20 ? (rows.at(-1)?.n ?? null) : null;
   }
@@ -2827,8 +2841,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       markLegacyOwnWordsMirrors(this.sql),
     );
     // A retry may mark nothing while an earlier frame still owns dirty work.
-    // The existing eight-flush frame stays within 40 physical D1 statements.
-    await this.syncWords(8);
+    await this.syncWords(WORD_BACKFILL_BATCHES);
     return {
       marked,
       complete: this.wordPreparing === 0 && !this.wordsPending(),
@@ -4565,6 +4578,7 @@ type RpcMethods =
   | "commentsDelete"
   | "toggleReaction"
   | "setReaction"
+  | "backfillInboxThreads"
   | "backfillWords"
   | "dedupLegacyMirrors"
   | "commentsImport"

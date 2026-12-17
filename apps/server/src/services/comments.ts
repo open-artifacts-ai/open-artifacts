@@ -47,6 +47,7 @@ import { ApiError } from "../http/errors.js";
 import { installCache } from "../install-cache.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import {
+  storeCall as call,
   designBoardInVersion,
   type PageProof,
   pageOf,
@@ -60,7 +61,6 @@ import {
   reserveAskAnswerLock,
   retractAskPick,
   setThreadStatus,
-  storeCall,
 } from "../page-reads/index.js";
 import {
   askDeleteError,
@@ -351,9 +351,6 @@ const actorOf = (w: CommentWho): StoredActor =>
           : {}),
       }
     : { kind: "guest", ref: w.short, name: cleanGuestName(w.name) };
-
-/** A DO call, its errors as ApiError; a 429 carries Retry-After. */
-const call = storeCall;
 
 const stub = (env: Env, artifactId: string) => runtimeStub(env, artifactId);
 

@@ -40,6 +40,7 @@ import {
   recheck,
   sameUserSql,
 } from "./guard.js";
+import { VISIBLE_INBOX_THREAD_SQL } from "./inbox-threads.js";
 import { notSealedPageSql } from "./sealed.js";
 
 /** Max recent update rows loaded into an inbox search or facets scan. */
@@ -106,6 +107,7 @@ export async function readInboxUpdateRows(
         opts?.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
         or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
+        sql.raw(VISIBLE_INBOX_THREAD_SQL),
         // Partition before the cap so newer read or archived rows can't
         // crowd an older unread update out of the Unread filter (#4550).
         opts?.done ? isNotNull(inboxItems.doneAt) : isNull(inboxItems.doneAt),
@@ -762,6 +764,7 @@ export async function readInboxBulkTargetsByArtifact(
           eq(inboxItems.userId, who.user.id),
           eq(inboxItems.artifactId, artifactId),
           eligibleUpdate(opts.action),
+          sql.raw(VISIBLE_INBOX_THREAD_SQL),
           canReadComments
             ? inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])
             : eq(inboxItems.kind, "share"),
@@ -863,6 +866,7 @@ export async function readInboxBulkTargetsByArtifact(
           ...(opts.action === "snooze" || opts.action === "withdraw"
             ? [sql`0`]
             : [
+                sql.raw(VISIBLE_INBOX_THREAD_SQL),
                 canReadComments
                   ? inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS])
                   : eq(inboxItems.kind, "share"),
@@ -1116,6 +1120,7 @@ export async function readInboxUnreadUpdatesPage(
         opts?.excludeMemory ? notSealedPageSql() : undefined,
         eq(inboxItems.userId, who.user.id),
         or(eq(inboxItems.level, "update"), eq(inboxItems.kind, "mention")),
+        sql.raw(VISIBLE_INBOX_THREAD_SQL),
         isNull(inboxItems.doneAt),
         isNull(inboxItems.readAt),
         isNull(artifacts.deletedAt),

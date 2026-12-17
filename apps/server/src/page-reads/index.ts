@@ -157,6 +157,11 @@ export {
   setInboxUpdateState,
 } from "./inbox-search.js";
 export {
+  backfillInboxThreads,
+  inboxThreadStatements,
+  VISIBLE_INBOX_THREAD_SQL,
+} from "./inbox-threads.js";
+export {
   asksForMeSql,
   compareTitleCursor,
   encodeListCursor,
