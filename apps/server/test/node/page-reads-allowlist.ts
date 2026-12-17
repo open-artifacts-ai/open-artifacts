@@ -316,9 +316,9 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       'renderSkillPartTemplate [cdaf917bbf4b] return `${header("Formats, uploads, sharing and error...': 1,
       "renderSkillPartTemplate [ca701ab763d9] const header = (title: string) => `# Open Artifacts (...": 1,
-      'renderSkillPartTemplate [df5669aa5e18] return `${header("Live data and public interactive pa...': 1,
+      'renderSkillPartTemplate [65fdc1be2d91] return `${header("Live data and public interactive pa...': 1,
       'renderSkillPartTemplate [4dcdbc2df289] return `${header("Import artifacts from past chats")}...': 5,
-      "renderSkillPartTemplate [b1d7551fffed] export function renderSkillPartTemplate( part: SkillP...": 1,
+      "renderSkillPartTemplate [bac305b04580] export function renderSkillPartTemplate( part: SkillP...": 1,
       'renderSkillTemplate [224474de1387] return `--- name: ${T("name")} description: "Open Art...': 2,
       "renderSkillTemplate [6575222bec2c] export function renderSkillTemplate(spaces = true): s...": 1,
       "ASKS_SECTION [e5fda61888a4] const ASKS_SECTION = `## Asks - ${NON_BLOCKING_ASK_RU...": 1,
@@ -329,8 +329,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [5769c25e78d4] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [bc13a321bc2d] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [3efa76f4a8f9] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [f3958eb7f91a] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [cd50dd96b799] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [97688e230145] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },

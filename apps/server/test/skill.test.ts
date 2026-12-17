@@ -417,6 +417,24 @@ describe("skill.md drift", () => {
     );
   });
 
+  it("shows a valid single-page script write and how to recover from not_linked (#3925)", async () => {
+    expect(await skillPart("setup")).toContain("/skill/live-data.md");
+    const md = await skillPart("live-data");
+    expect(md).toContain("separate personal access token");
+    expect(md).toContain("http://app.localhost/settings/connections");
+    expect(md).toContain("http://app.localhost/mcp");
+    expect(md).toContain("not_linked");
+    expect(md).toContain("result.isError");
+    const example = md.match(/```json\n([^`]*artifact_data_set[^`]*)```/)?.[1];
+    const call = JSON.parse(example ?? "");
+    expect(call.method).toBe("tools/call");
+    expect(call.params.name).toBe("artifact_data_set");
+    const set = TOOL_DEFS.find((t) => t.name === call.params.name);
+    expect(set?.inputSchema.safeParse(call.params.arguments).success).toBe(
+      true,
+    );
+  });
+
   it("has the public interactive artifacts section, after the live-data section", async () => {
     const md = await skillPart("live-data");
     const at = md.indexOf("\n## Public interactive artifacts\n");

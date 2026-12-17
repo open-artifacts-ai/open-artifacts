@@ -479,6 +479,7 @@ export function renderSkillPartTemplate(
 - MCP endpoint: \`${T("origin")}/mcp\` (Streamable HTTP).
 - OAuth (preferred): add \`${T("origin")}/mcp\` as a remote MCP server in your client. The client registers itself (dynamic client registration) and the user signs in through the browser.
 - Personal access token: the user creates one at ${T("origin")}/settings/connections and saves it with the line under Secrets in ${T("origin")}/skill.md. Send it as \`Authorization: Bearer <token>\`, read from \`${PAT_FILE}\` in the command or config, never pasted in.
+- Give an unattended script its own token, stored separately from the agent's token. See ${T("origin")}/skill/live-data.md for a single-page write and how to handle \`not_linked\`.
 - Scripts set their own User-Agent (for example \`my-script/1\`): some hosts refuse a library's default one, such as Python urllib's, with 403 and the body \`error code: 1010\`, before the token is checked.
 - Per-client setup is under Client setup below; after a change, reload the client and check that tools/list shows the ${toolCount(spaces)} tools.
 - Only members can connect agents; guests cannot.
@@ -539,6 +540,27 @@ ${sec("errors")}
       const sec = (k: keyof typeof SECTIONS) =>
         `## ${SECTIONS[k].title}\n\n${SECTIONS[k].body(plan)}`;
       return `${header("Live data and public interactive pages")}${sec("liveData")}
+
+## Update a status page from an unattended script
+
+Have the user create a separate personal access token at ${T("origin")}/settings/connections (Full access). Store it only in the script's secret store. It acts with the member's permissions across pages. Keep it out of chats, agent configurations and page code.
+
+POST to ${T("origin")}/mcp with \`Authorization: Bearer <script-token>\`, \`Content-Type: application/json\`, \`Accept: application/json, text/event-stream\` and \`MCP-Protocol-Version: 2025-06-18\`. Replace the example ID with the page's ID from \`/a/<id>\`. The page needs \`db\` to display the data. Use \`dataWriters: "editors"\` to restrict changes to editors and above.
+
+\`\`\`json
+{
+  "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+  "params": {
+    "name": "artifact_data_set",
+    "arguments": {
+      "id": "7Hq2mXc9KpR4tWbZ", "collection": "status",
+      "docId": "current", "data": { "state": "ready" }
+    }
+  }
+}
+\`\`\`
+
+Check HTTP failures, JSON-RPC \`error\` and \`result.isError\` on every write. A successful write can include a \`structuredContent.notLinked\` attribution notice. A successful read does not prove a write will work. Once a token links to a bus session, MCP writes with it need link proof. If a script sharing a chat token gets \`not_linked\`, switch the script to a fresh token. Reconnecting the chat only fixes the chat.
 
 ${sec("runtimeApi")}
 
