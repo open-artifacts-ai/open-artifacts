@@ -1063,6 +1063,28 @@ describe("T14 security review", () => {
     ...o,
   });
 
+  it("initial binding resumes an owner notice only after its actual cutoff completes", async () => {
+    const mail = mailer();
+    e = directEnv(mail.env);
+    const email = uniq("bound-owner");
+    const sub = `g-${newId()}`;
+    const id = await seedUser(email, "owner", {
+      googleSub: sub,
+      tenant: "a.com",
+    });
+    const listed = gu(sub, email, { suspended: true });
+    await bindPage(e, [listed], { tenant: "a.com", allowEmail: true });
+    expect(await one("select role,status from users where id=?", id)).toEqual({
+      role: "member",
+      status: "suspended",
+    });
+    const notices = () =>
+      mail.sent.filter((m) => m.text.includes("offboarded an instance owner"));
+    expect(notices().map((m) => m.to)).toEqual([owner.email]);
+    await bindPage(e, [listed], { tenant: "a.com", allowEmail: true });
+    expect(notices().map((m) => m.to)).toEqual([owner.email]);
+  });
+
   async function recycledOwner(kind: "co-owner" | "last" | "billing") {
     const mail = mailer();
     const email = owner.email;

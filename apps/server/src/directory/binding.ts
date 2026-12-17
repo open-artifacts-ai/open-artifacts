@@ -91,7 +91,9 @@ const LINK_CREATED = `insert or ignore into identities
 /** Active install users bound to a suspended directory user. */
 const SUSPENDED_LINKED = `select i.user_id id from identities i
   join users u on u.id = i.user_id
-  where i.provider = 'google' and u.status = 'active'
+  where i.provider = 'google' and (u.status = 'active' or (u.status='suspended' and exists
+    (select 1 from settings n where n.key='directory:owner-offboard:'||hex(cast(u.id as blob))||':'||u.session_epoch
+      and json_extract(n.value,'$.state')='pending')))
     and i.subject in (select value from json_each(?1))
   limit ${SUSPEND_BATCH}`;
 
