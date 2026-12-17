@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.522.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.0...v0.522.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **inbox:** share the cursor format for unread and all updates ([#4982](https://github.com/open-artifacts-ai/open-artifacts/issues/4982)) ([08bc2a7](https://github.com/open-artifacts-ai/open-artifacts/commit/08bc2a7f3748748884787d6896dab855027b090a))
+
 ## [0.522.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.521.3...v0.522.0) (2026-12-17)
 
 
