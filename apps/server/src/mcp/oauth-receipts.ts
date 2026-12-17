@@ -12962,10 +12962,9 @@ async function enterOriginalRefresh(
       (await digestText(refreshPolicyText(grant))) !== prep.grantPolicyDigest
     )
       return undefined;
-    await releaseQuiescentRefreshControls(request.env, {
-      userId: target.userId as string,
-      clientId: target.clientId as string,
-    });
+    // Refresh owns no exclusive-producer handoff. AR20 selects and handles
+    // the actual open/sealed/drained current group in its one transaction;
+    // a separate stale read -> S/C prelude could refuse a legitimate sibling.
     const userControl = controlKey("user", target.userId as string),
       clientControl = controlKey("client", target.clientId as string);
     await request.env.DB.batch([

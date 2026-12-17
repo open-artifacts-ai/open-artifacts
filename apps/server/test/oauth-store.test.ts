@@ -588,6 +588,104 @@ describe("shared MCP sign-in (#3904)", () => {
     },
   );
 
+  it.each(MODES)(
+    "%s: authenticated siblings admit atomically from the same idle open refresh group",
+    async (mode) => {
+      const e = inMode(mode);
+      const a = await connectAgent(e);
+      const first = await refresh(e, a.clientId, a.refresh_token);
+      expect(first.status).toBe(200);
+      const current = (await first.json()) as Tokens;
+      const userKey = `oauth:control:user:${a.member.userId}`;
+      const control = JSON.parse(
+        (await env.DB.prepare("select value from settings where key=?")
+          .bind(userKey)
+          .first<string>("value")) as string,
+      );
+      const groupKey = `oauth:refresh-group:${control.producer}`;
+      const idle = JSON.parse(
+        (await env.DB.prepare("select value from settings where key=?")
+          .bind(groupKey)
+          .first<string>("value")) as string,
+      );
+      expect(idle).toMatchObject({
+        phase: "open",
+        summary: { allocated: 1, live: 0, finished: 1 },
+      });
+
+      // Ordinary scheduling barrier, not a failing DB or retry: if an
+      // exclusive C prelude regresses into refresh, return BOTH real idle
+      // snapshots only after they were read. The first S can then seal G;
+      // the second must not attempt S with that same stale oldGroup.
+      let exclusiveSnapshots = 0;
+      const bothSnapshots = deferred<void>();
+      const wrap = (statement: D1PreparedStatement): D1PreparedStatement =>
+        new Proxy(statement, {
+          get(t, p) {
+            if (p === "bind")
+              return (...args: unknown[]) => wrap(t.bind(...args));
+            if (p === "all")
+              return async () => {
+                const result = await t.all();
+                exclusiveSnapshots++;
+                if (exclusiveSnapshots === 2) bothSnapshots.resolve();
+                await bothSnapshots.promise;
+                return result;
+              };
+            const value = Reflect.get(t, p);
+            return typeof value === "function" ? value.bind(t) : value;
+          },
+        });
+      const db = new Proxy(env.DB, {
+        get(t, p) {
+          if (p === "prepare")
+            return (sql: string) => {
+              const statement = t.prepare(sql);
+              return sql.startsWith(
+                "select distinct g.key,g.value from settings c join settings g",
+              )
+                ? wrap(statement)
+                : statement;
+            };
+          const value = Reflect.get(t, p);
+          return typeof value === "function" ? value.bind(t) : value;
+        },
+      });
+      const { allHere, release, RL_ANON } = barrier(a.clientId, 2);
+      const requests = Array.from({ length: 2 }, () =>
+        refresh(
+          isolate(mode, { DB: db, RL_ANON }),
+          a.clientId,
+          current.refresh_token,
+        ),
+      );
+      await allHere;
+      release();
+      const responses = await Promise.all(requests);
+      expect(responses.map((response) => response.status)).toEqual([200, 200]);
+      expect(exclusiveSnapshots).toBe(0);
+      const tokens = await Promise.all(
+        responses.map(async (response) => (await response.json()) as Tokens),
+      );
+      expect(new Set(tokens.map((token) => token.refresh_token)).size).toBe(1);
+      expect(new Set(tokens.map((token) => token.access_token)).size).toBe(2);
+      const joined = JSON.parse(
+        (await env.DB.prepare("select value from settings where key=?")
+          .bind(groupKey)
+          .first<string>("value")) as string,
+      );
+      expect(joined).toMatchObject({
+        phase: "open",
+        summary: { allocated: 3, live: 0, finished: 3 },
+      });
+      expect(joined.seal).toBeNull();
+      const access = await Promise.all(
+        tokens.map((token) => mcp(e, token.access_token)),
+      );
+      expect(access.map((response) => response.status)).toEqual([200, 200]);
+    },
+  );
+
   it("only the current token can advance after a change of issuer key", async () => {
     const e = inMode("d1");
     const a = await connectAgent(e);
