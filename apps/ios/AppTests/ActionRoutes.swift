@@ -14,6 +14,8 @@ final class ActionRoutes: HTTPTransport {
   var feed: Feed = .ready
   var viewer = false
   var linkedToDesign = false
+  var emptyWorkspace = false
+  private(set) var folderReads = 0
   var revoked = false
   var currentVersion = 4
   var failingVersion: Int?
@@ -50,11 +52,18 @@ final class ActionRoutes: HTTPTransport {
 
   private var page: Object {
     let can = ["share": !viewer, "setVisibility": !viewer, "delete": !viewer, "edit": !viewer, "comment": !viewer, "move": false]
-    return ["id": "memo", "title": "Q4 Board Memo", "format": "html", "currentVersion": currentVersion,
+    var item: Object = ["id": "memo", "title": "Q4 Board Memo", "format": "html", "currentVersion": currentVersion,
             "visibility": "team", "access": viewer ? "viewer" : "owner", "owner": ["id": user],
             "folder": ["id": "board", "name": "Q4 Board"], "pinned": pinned, "comments": true, "commenters": "signed-in",
             "createdAt": stamp(4000), "updatedAt": stamp(12), "can": can, "linkedAgent": roster[linkedToDesign ? 0 : 1],
             "pageAgent": roster[1]]
+    if emptyWorkspace {
+      item["title"] = "Board review and expansion forecasts for the executive committee"
+      item["folder"] = nil
+      item["linkedAgent"] = NSNull()
+      item["pageAgent"] = nil
+    }
+    return item
   }
 
   private var file: Object {
@@ -142,7 +151,7 @@ final class ActionRoutes: HTTPTransport {
     case ("GET", "/api/v1/artifacts/memo"):
       if revoked { return try reply([:], 403) }
       return try reply(page)
-    case ("GET", "/api/v1/artifacts/memo/agents"): return try reply(roster)
+    case ("GET", "/api/v1/artifacts/memo/agents"): return try reply(emptyWorkspace ? [roster[2]] : roster)
     case ("POST", "/api/v1/artifacts/memo/mention-candidates"): return try reply(["items": []])
     case ("GET", "/api/v1/artifacts/memo/comments"): return try reply(comments)
     case ("POST", _) where path.hasPrefix("/api/v1/artifacts/memo/comments"):
@@ -154,11 +163,12 @@ final class ActionRoutes: HTTPTransport {
     case ("GET", "/api/v1/artifacts/memo/versions"):
       let rows: [Object] = [4, 3, 2, 1].map { n in
         ["version": n, "format": "html", "createdBy": ["id": user, "name": "Maya"],
-         "createdAt": stamp([0, 4320, 2880, 60, 12][n]), "agent": n == 1 ? NSNull() : roster[n == 3 ? 0 : 1] as Any]
+         "createdAt": stamp([0, 4320, 2880, 60, 12][n]), "agent": n == 1 || emptyWorkspace ? NSNull() : roster[n == 3 ? 0 : 1] as Any]
       }
       return try reply(rows)
     case ("GET", "/api/v1/artifacts/memo/shares"):
       if param("inherited") != nil { return try reply(["inherited": []]) }
+      if emptyWorkspace { return try reply([]) }
       return try reply([["name": "Maya Chen", "email": "maya@example.com", "role": "editor"]])
     case ("PUT", "/api/v1/artifacts/memo/shares"):
       guard let body = request.httpBody, let grant = try JSONSerialization.jsonObject(with: body) as? Object,
@@ -172,11 +182,14 @@ final class ActionRoutes: HTTPTransport {
       return try reply(["id": "memo", "pinned": true] as Object)
     case ("POST", "/api/v1/artifacts/memo/folder"): return try reply(preview)
     case ("GET", "/api/v1/folders") where param("limit") == "100":
+      if emptyWorkspace { return try reply(["items": []]) }
       return try reply(["items": [folder("board", "Q4 Board"), folder("finance", "Finance"), folder("design", "Design")]])
     case ("GET", _) where path.hasSuffix("/children") && param("limit") == "100":
       let folders = path.contains("/finance/") ? [folder("forecast", "Forecasts", parent: "finance")] : []
       return try reply(["folders": folders, "items": []])
-    case ("GET", "/api/v1/folders/board"): return try reply(folder("board", "Q4 Board"))
+    case ("GET", "/api/v1/folders/board"):
+      folderReads += 1
+      return try reply(folder("board", "Q4 Board"))
     case ("POST", "/api/v1/folders"): return try reply([:], 409)
     case ("POST", "/api/v1/uploads"):
       return try reply(["artifactId": "notes", "uploadId": "slot", "url": origin + "/api/v1/uploads/slot",

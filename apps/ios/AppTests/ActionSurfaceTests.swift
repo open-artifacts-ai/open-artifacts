@@ -87,6 +87,37 @@ final class ActionSurfaceTests: XCTestCase {
     try await capture("trash", s, flow)
   }
 
+  func testLongTitleAndEmptyDestinations() async throws {
+    let s = try await session()
+    s.routes.emptyWorkspace = true
+    await s.model.load()
+    let actions = try XCTUnwrap(s.model.actions)
+    XCTAssertEqual(actions.pageNoun, "page")
+    XCTAssertEqual(s.model.title, actions.page?.title)
+    let flow = ReaderActionSession(actions: actions, step: .menu)
+    try await capture("long-title", s, flow)
+
+    flow.step = .access
+    await flow.access.load()
+    XCTAssertTrue(flow.access.canInvite && flow.access.grants.isEmpty)
+    try await capture("access-empty", s, flow)
+    flow.step = .move
+    await flow.move.load()
+    XCTAssertTrue(flow.move.options.isEmpty)
+    XCTAssertFalse(flow.move.canMove(at: Date()))
+    try await capture("move-empty", s, flow)
+
+    flow.step = .agent
+    await actions.loadAgents(version: 4)
+    XCTAssertNil(actions.linked)
+    XCTAssertNil(actions.publisher(4))
+    try await capture("unlinked", s, flow)
+    flow.relinking = true
+    XCTAssertEqual(actions.agents.count, 1)
+    XCTAssertFalse(actions.agents.contains(where: \.reachable))
+    try await capture("no-agents", s, flow)
+  }
+
   func testFailedSwitchAndLossOfAccess() async throws {
     let s = try await session()
     let previous = s.model.source
@@ -382,6 +413,12 @@ final class ActionSurfaceTests: XCTestCase {
       })
     }
     try await sheet("create", .menu)
+    flow.picking = .files
+    flow.accept(Result { try CaptureFile(kind: .file, data: Data([1]), name: "Archive.zip") })
+    XCTAssertNil(model.file)
+    XCTAssertTrue(flow.pickerError?.contains("ZIP") == true)
+    try await sheet("unsupported", .menu)
+    flow.pickerError = nil
     try await sheet("camera", .camera)
     try await sheet("denied", .denied)
     try await sheet("unavailable", .unavailable)
@@ -437,6 +474,14 @@ final class ActionSurfaceTests: XCTestCase {
       LibraryBrowser(model: child, backTitle: "Library")
     }.oaSheet(isPresented: .constant(true), triage: true) {
       CaptureSheet(flow: CaptureSession(parent), close: {}, created: { _ in }, uploaded: { _ in })
+    })
+    await s.routes.triage.showEmptyBoard()
+    await child.load()
+    let reads = s.routes.folderReads
+    try await studioCapture("m3-folder-empty", env: s.env, view: NavigationStack {
+      LibraryBrowser(model: child, backTitle: "Library")
+    }, ready: { _ in
+      child.state == .loaded && child.recent.isEmpty && child.folders.isEmpty && s.routes.folderReads > reads
     })
   }
 }
