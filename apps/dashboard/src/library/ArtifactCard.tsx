@@ -23,6 +23,8 @@ export type CardProps = {
   meId?: string;
   /** The cross-space Library: show which space each artifact is in. */
   showSpace?: boolean;
+  pinFolder?: string;
+  pinRank?: number;
   /** When true, clicking the card/title toggles selection instead of navigating. */
   selecting?: boolean;
   /** Renders the selected accent outline (Section 5 DoR). */
@@ -50,6 +52,7 @@ function Meta({
   artifact: a,
   meId,
   showSpace,
+  pinFolder,
   selecting,
   slidesOn,
   hideFormatIcon = false,
@@ -66,6 +69,11 @@ function Meta({
       {isSlides && <span>Slides</span>}
       {!selecting && <SyncedPill artifactId={a.id} />}
       <WhoCanSeeBadge artifact={a} meId={meId} />
+      {pinFolder && (
+        <span className="pin-folder" title={pinFolder}>
+          {pinFolder}
+        </span>
+      )}
       {showSpace && <SpaceMarker space={a.space} />}
       <LibraryAsks a={a} />
       {a.lastAgent && <span>{a.lastAgent.name}</span>}
@@ -95,7 +103,7 @@ export function ArtifactCard(p: CardProps) {
     (p.contextMenuOpen ? " oa-ctx-target" : "");
   return (
     <article
-      className={`${CARD}${extraClass}`}
+      className={`${p.pinRank ? `pin-cap-row ${STRETCH}` : CARD}${extraClass}`}
       data-artifact-id={a.id}
       data-selected={p.selected ? "true" : undefined}
       data-dragging={p.dragging ? "true" : undefined}
@@ -113,29 +121,35 @@ export function ArtifactCard(p: CardProps) {
     >
       {/* The format tile is always there; a thumbnail covers it, so a missing,
           broken or blank one never leaves an empty block. 4:3 on phones. */}
-      <div className="lib-thumb relative aspect-[16/10] overflow-hidden rounded-md bg-background max-[600px]:aspect-[4/3]">
-        <div
-          className="flex h-full flex-col gap-[var(--oa-space-2)] overflow-hidden p-[var(--oa-space-3)] text-muted-foreground"
-          aria-hidden={a.thumbnailUrl ? true : undefined}
-        >
-          <FormatIcon format={displayFormat} size={20} decorative />
-          <span className="line-clamp-3 text-[length:var(--oa-text-md)] leading-[1.3] font-semibold [overflow-wrap:anywhere] text-foreground">
-            {a.title}
-          </span>
+      {p.pinRank ? (
+        <span className="pin-cap-rank">
+          {String(p.pinRank).padStart(2, "0")}
+        </span>
+      ) : (
+        <div className="lib-thumb relative aspect-[16/10] overflow-hidden rounded-md bg-background max-[600px]:aspect-[4/3]">
+          <div
+            className="flex h-full flex-col gap-[var(--oa-space-2)] overflow-hidden p-[var(--oa-space-3)] text-muted-foreground"
+            aria-hidden={a.thumbnailUrl ? true : undefined}
+          >
+            <FormatIcon format={displayFormat} size={20} decorative />
+            <span className="line-clamp-3 text-[length:var(--oa-text-md)] leading-[1.3] font-semibold [overflow-wrap:anywhere] text-foreground">
+              {a.title}
+            </span>
+          </div>
+          {a.thumbnailUrl && (
+            <img
+              src={a.thumbnailUrl}
+              alt=""
+              loading="lazy"
+              draggable={p.draggable ? false : undefined}
+              className="absolute inset-0 block size-full object-cover"
+              onError={(e) => {
+                e.currentTarget.hidden = true;
+              }}
+            />
+          )}
         </div>
-        {a.thumbnailUrl && (
-          <img
-            src={a.thumbnailUrl}
-            alt=""
-            loading="lazy"
-            draggable={p.draggable ? false : undefined}
-            className="absolute inset-0 block size-full object-cover"
-            onError={(e) => {
-              e.currentTarget.hidden = true;
-            }}
-          />
-        )}
-      </div>
+      )}
       {p.selecting ? (
         <div className="flex min-w-0 flex-col gap-1">
           <div className="libv2-card-title-row" data-card-title-row="">
@@ -183,9 +197,23 @@ export function ArtifactCard(p: CardProps) {
           </AppLink>
         </h3>
       )}
-      <Meta {...p} slidesOn={slidesOn} hideFormatIcon={Boolean(p.selecting)} />
+      {!p.pinRank && (
+        <Meta
+          {...p}
+          slidesOn={slidesOn}
+          hideFormatIcon={Boolean(p.selecting)}
+        />
+      )}
       {!p.selecting && p.controls && (
-        <div className="absolute top-2 right-2 z-[1]">{p.controls}</div>
+        <div
+          className={
+            p.pinRank
+              ? "relative z-[1] ml-auto"
+              : "absolute top-2 right-2 z-[1]"
+          }
+        >
+          {p.controls}
+        </div>
       )}
     </article>
   );

@@ -16,7 +16,11 @@ import { userArtifactPins } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
-import { pinPage } from "../page-reads/index.js";
+import {
+  pinPage,
+  type RequestCaller,
+  readVisibleFoldersForPages,
+} from "../page-reads/index.js";
 import { list } from "./artifacts.js";
 import { isFoldersEnabled } from "./folders.js";
 
@@ -147,7 +151,7 @@ export async function withPins<T extends Pick<ArtifactSummary, "id">>(
  */
 export async function listPinned(
   env: Env,
-  caller: Caller,
+  caller: RequestCaller,
   q: PinnedListQuery,
   opts: { excludeMemory: boolean; ctx?: Ctx },
 ): Promise<Page<ArtifactSummary>> {
@@ -171,5 +175,23 @@ export async function listPinned(
     pinned: { userId: caller.user.id, root },
   });
   await withPins(env, caller, page.items, opts.ctx);
+  // Only global pins show locations. A page-only grant must never disclose
+  // its containing folder, so use the same guarded batch read as Inbox.
+  if (
+    q.folderId === undefined &&
+    page.items.length > 0 &&
+    (await isFoldersEnabled(env, caller, opts.ctx))
+  ) {
+    const folders = await readVisibleFoldersForPages(
+      env,
+      caller,
+      page.items.map((item) => item.id),
+      { excludeMemory: opts.excludeMemory },
+    );
+    for (const item of page.items) {
+      const location = folders.get(item.id);
+      if (location) item.folder = location.ref;
+    }
+  }
   return page;
 }

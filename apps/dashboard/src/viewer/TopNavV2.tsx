@@ -49,6 +49,7 @@ import {
 } from "lucide-react";
 import { Fragment, type ReactNode, useContext, useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
+import { useViewerPin } from "../api/pins";
 import { useDeleteArtifact, useVersionInfo } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useCan, useHosted } from "../auth/permissions";
@@ -60,6 +61,7 @@ import { toast } from "../layout/toast";
 import { UserAvatar } from "../layout/UserAvatar";
 import { AppLink } from "../library/AppLink";
 import { canMoveArtifactToFolder } from "../library/LibraryItems";
+import { PinMenuItem, PinnedBadge } from "../library/Pins";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { useAttachments } from "./attachments/useAttachments";
 import { CopyDialog } from "./CopyDialog";
@@ -175,6 +177,10 @@ export function TopNavV2({
   const hosted = useHosted();
   const navigateInTray = useContext(NavigateInTray);
   const foldersEnabled = useFlag("folders.enabled");
+  const pin = useViewerPin(
+    artifact,
+    authed && !gone ? (meId ?? undefined) : undefined,
+  );
   const canMoveFolder =
     foldersEnabled &&
     authed &&
@@ -223,6 +229,7 @@ export function TopNavV2({
     [
       artifact.title,
       artifact.visibility,
+      pin?.pinned,
       org,
       version,
       publisher?.agent?.name ?? publisher?.person.id ?? "",
@@ -674,6 +681,7 @@ export function TopNavV2({
           className="oa-nav-menu"
           aria-label="More actions"
         >
+          {pin && <PinMenuItem pin={pin} viewer />}
           {groups
             .filter((group) => group.length)
             .map((group, i) => (
@@ -951,6 +959,7 @@ export function TopNavV2({
             org={org}
             iconOnly={!!embedded}
           />
+          {pin?.pinned && !phone && !embedded && <PinnedBadge />}
           {!embedded && publisher && (
             <PublisherLine
               p={publisher}
