@@ -9,18 +9,8 @@ import { docsAvailable, docsState } from "../src/services/docs-available.js";
 import { api, errOf, login } from "./helpers.js";
 import { close, connect, E, textOf, tool } from "./mcp-helpers.js";
 
-// #1100, #4839: DOC_SWITCH.creation is GA (true) by default; paid and hosted
-// installs have docs, free self-host reports needs_paid. When toggled off,
-// creation and MCP advertisement close cleanly.
-const toolParamLine = (toolsMd: string, name: string): string => {
-  const section =
-    toolsMd.split(`\n### ${name}\n`)[1]?.split(/\n### |\n## /)[0] ?? "";
-  return (
-    section
-      .split("\n")
-      .find((l) => l.startsWith("Parameters (? = optional): ")) ?? ""
-  );
-};
+// #1100, #4839: the legacy switch is open on every plan. New creation also
+// requires docs.enabled; existing-doc operations keep their legacy capability.
 
 const app = createApp();
 let client: Client;
