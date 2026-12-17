@@ -6790,7 +6790,8 @@ export async function collectTerminalOAuthWriter(env: Env) {
   return maintenanceUnit(env, 35, async (reserved) => {
     const before = maintenanceCensus(),
       e = oauthEnv(reserved);
-    const authority = (await oauthStoreAuthority(e)).authority;
+    const authoritySnapshot = await oauthStoreAuthority(e),
+      authority = authoritySnapshot.authority;
     const cursor = "oauth:receipt-maintenance:writer-gc-cursor";
     await e.DB.prepare(INIT_CONTROL).bind(cursor, "").run();
     const after = await e.DB.prepare("select value from settings where key=?")
@@ -6843,7 +6844,12 @@ export async function collectTerminalOAuthWriter(env: Env) {
             if (
               root.refresh &&
               root.phase === "interrupted" &&
-              (await releaseRecoveredRefreshRequest(e, row, ref, authority))
+              (await releaseRecoveredRefreshRequest(
+                e,
+                row,
+                ref,
+                authoritySnapshot,
+              ))
             ) {
               report.outcome = "request-reference-collected";
             } else if (
