@@ -48,6 +48,7 @@ fitHero();
 addEventListener("resize", fitHero);
 if (document.fonts?.ready) document.fonts.ready.then(fitHero);
 
+const movie = $("#movie");
 let paused = false,
   gen = 0,
   heroSeen = watch(stage);
@@ -59,7 +60,8 @@ function advanceScene(ms) {
     (function tick() {
       if (g !== gen) return;
       const now = performance.now();
-      if (!paused && heroSeen.v && !document.hidden) left -= now - last;
+      if (!paused && !movie?.open && heroSeen.v && !document.hidden)
+        left -= now - last;
       last = now;
       if (left <= 0) res();
       else requestAnimationFrame(tick);

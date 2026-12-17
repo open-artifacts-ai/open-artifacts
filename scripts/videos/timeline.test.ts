@@ -73,9 +73,7 @@ describe("launch films", () => {
         expect(frames).toBe((end - start) * 60);
         expect(Number.isInteger(frames)).toBe(true);
         const [stamp, ...lines] = cues[i].split("\n");
-        expect(stamp.replace(/ line:6%$/, "")).toBe(
-          `00:${timecode(start)}.000 --> 00:${timecode(end)}.000`,
-        );
+        expect(stamp.split(" --> ")[0]).toBe(`00:${timecode(start)}.000`);
         expect(lines.join(" ")).toBe(voice);
         expect(lines.length).toBeLessThanOrEqual(2);
         for (const line of lines) {
@@ -87,10 +85,35 @@ describe("launch films", () => {
     },
   );
 
+  it.each(filmIds)(
+    "%s leaves exactly 1 ms between adjacent WebVTT cues and keeps the final end time",
+    (id) => {
+      const milliseconds = (stamp: string) => {
+        expect(stamp).toMatch(/^00:\d{2}:\d{2}\.\d{3}$/);
+        const [, minutes, seconds, ms] = stamp.split(/[:.]/).map(Number);
+        return (minutes * 60 + seconds) * 1000 + ms;
+      };
+      const cues = Array.from(
+        captions(films[id]).matchAll(/^(\S+) --> (\S+)(?: line:6%)?$/gm),
+        ([, start, end]) => ({
+          start: milliseconds(start),
+          end: milliseconds(end),
+        }),
+      );
+      expect(cues).toHaveLength(films[id].shots.length);
+      for (const [i, { start, end }] of cues.entries()) {
+        expect(end).toBeGreaterThan(start);
+        const next = cues[i + 1];
+        if (next) expect(next.start - end).toBe(1);
+        else expect(end).toBe(runtimes[id] * 1000);
+      }
+    },
+  );
+
   it("keeps the caption above the mobile decision and Desktop controls", () => {
     const track = captions(films.launch);
-    expect(track).toContain("00:00:10.000 --> 00:00:15.000 line:6%");
-    expect(track).toContain("00:01:15.000 --> 00:01:20.000 line:6%");
+    expect(track).toContain("00:00:10.000 --> 00:00:14.999 line:6%");
+    expect(track).toContain("00:01:15.000 --> 00:01:19.999 line:6%");
   });
 
   it("crosses the minute and refuses an unreadable cue", () => {
