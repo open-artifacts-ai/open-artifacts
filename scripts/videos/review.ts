@@ -25,10 +25,15 @@ function available(id: FilmId) {
       if (error instanceof SyntaxError) return false;
       throw error;
     }
-    return (
-      JSON.stringify(shots) === JSON.stringify(timeline(films[id])) &&
-      readFileSync(path("captions.en.vtt"), "utf8") === captions(films[id])
-    );
+    if (JSON.stringify(shots) !== JSON.stringify(timeline(films[id])))
+      return false;
+    const track = path("captions.en.vtt");
+    const expected = captions(films[id]);
+    if (readFileSync(track, "utf8") === expected) return true;
+    // Refresh existing renders only on request, and only for this exact edit.
+    if (!process.argv.includes("--refresh-captions")) return false;
+    writeFileSync(track, expected);
+    return true;
   });
 }
 
@@ -78,12 +83,10 @@ function section(
           .join(" ")
           .split(/\s+/).length
       } words</p>`;
-  // At an exact WebVTT boundary Chromium can keep the previous caption
-  // visible too. Seek 1 ms into the first frame, leaving cue times intact.
   const rows = shots.map(
     ({ start, end, direction, voice }) => `
     <li data-end="${end}">
-      ${first ? `<button data-seek="${start + 0.001}" aria-label="Seek to ${timecode(start)}">${timecode(start)}</button>` : `<time>${timecode(start)}</time>`}
+      ${first ? `<button data-seek="${start}" aria-label="Seek to ${timecode(start)}">${timecode(start)}</button>` : `<time>${timecode(start)}</time>`}
       <div>${escapeHtml(voice)}<small>${escapeHtml(direction)}</small></div>
     </li>`,
   );

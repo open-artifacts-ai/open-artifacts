@@ -11,18 +11,19 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { filmIds, films } from "./storyboards.ts";
-import { captions, fps, timeline } from "./timeline.ts";
+import { captions, timeline } from "./timeline.ts";
 
 it("publishes all six scripts and offers playback only for matching cuts", () => {
   const cwd = mkdtempSync(join(tmpdir(), "oa-video-review-"));
   const file = (name: string) => join(cwd, "dist", name);
   const manifest = () => JSON.parse(readFileSync(file("landing.json"), "utf8"));
-  const review = () => {
+  const review = (...args: string[]) => {
     execFileSync(
       process.execPath,
       [
         "--experimental-strip-types",
         fileURLToPath(new URL("./review.ts", import.meta.url)),
+        ...args,
       ],
       { cwd },
     );
@@ -73,17 +74,24 @@ it("publishes all six scripts and offers playback only for matching cuts", () =>
     const seeks = Array.from(partial.matchAll(/data-seek="([\d.]+)"/g), (m) =>
       Number(m[1]),
     );
-    expect(seeks).toHaveLength(films.setup.shots.length);
-    for (const [i, { start }] of timeline(films.setup).entries()) {
-      expect(seeks[i]).toBeGreaterThan(start);
-      expect(seeks[i]).toBeLessThan(start + 1 / fps);
-    }
+    expect(seeks).toEqual(timeline(films.setup).map(({ start }) => start));
     expect(partial).not.toContain("<select>");
-    writeFileSync(file("dark/setup/captions.en.vtt"), captions(films.setup));
-    expect(review()).toContain('<option value="dark">Dark</option>');
-    expect(manifest().setup.themes).toEqual(["light", "dark"]);
+    const track = file("dark/setup/captions.en.vtt");
+    expect(readFileSync(track, "utf8")).toBe("old captions");
     const timelineFile = file("dark/setup/timeline.json");
     const complete = readFileSync(timelineFile);
+    writeFileSync(
+      timelineFile,
+      JSON.stringify({ shots: timeline(films.launch) }),
+    );
+    expect(review("--refresh-captions")).not.toContain("<select>");
+    expect(readFileSync(track, "utf8")).toBe("old captions");
+    writeFileSync(timelineFile, complete);
+    expect(review("--refresh-captions")).toContain(
+      '<option value="dark">Dark</option>',
+    );
+    expect(readFileSync(track, "utf8")).toBe(captions(films.setup));
+    expect(manifest().setup.themes).toEqual(["light", "dark"]);
     writeFileSync(timelineFile, "{");
     expect(review()).not.toContain("<select>");
     expect(manifest().setup.themes).toEqual(["light"]);

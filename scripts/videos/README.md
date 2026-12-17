@@ -56,7 +56,9 @@ The camera captures lossless PNGs at 1280 × 720 CSS pixels with 1.5× device sc
 
 Motion uses 30 eased input samples per half second. Playwright's virtual clock advances in 16 and 17 ms steps, totaling exactly 500 ms. Each typed character is held for three frames. For live changes, the camera records the same view before and after the application signal. Reading holds repeat a settled frame for the remaining cue time. The frame count is independent of CPU speed and network latency. Short-lived server IDs, timestamps, agent colors and platform fonts can differ between runs.
 
-Edit the shot list and its matching action in `e2e/` together. The harness checks the shot order and sample budget. Keep a cue to two lines of at most 42 characters each and 15 characters per second. Each cut uses the same integer frame boundaries for video, captions and the narration sheet.
+Edit the shot list and its matching action in `e2e/` together. The harness checks the shot order and sample budget. Keep a cue to two lines of at most 42 characters each and 15 characters per second. Each caption starts on its shot boundary. When two WebVTT cues touch, the first ends 1 ms early so Chromium shows only the new caption when paused at the cut. The final cue ends with the film. Video and narration timings stay unchanged.
+
+For existing renders such as the [cuts from #4958](https://github.com/open-artifacts-ai/open-artifacts/pull/4958), run `pnpm --filter @oa/videos review --refresh-captions` to replace the generated English tracks without re-encoding. This updates both themes for complete cuts whose recorded shots match the storyboard. Plain `review` leaves the tracks untouched.
 
 ```sh
 pnpm exec vitest run scripts/videos
