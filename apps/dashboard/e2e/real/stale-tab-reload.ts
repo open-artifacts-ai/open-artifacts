@@ -27,8 +27,12 @@ async function rollout(
 ) {
   let version: string | null = "999.1.0";
   await page.route(`**${R.me}`, async (route) => {
-    if (route.request().method() !== "GET") return route.fallback();
+    // Saving a profile replaces the cached /me with the PATCH response.
+    // Keep the simulated rollout consistent across both reads and saves.
+    const method = route.request().method();
+    if (method !== "GET" && method !== "PATCH") return route.fallback();
     const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
     const me = await response.json();
     Object.assign(me.flags, flags, { [STALE_TAB_RELOAD_FLAG]: on });
     await route.fulfill({
