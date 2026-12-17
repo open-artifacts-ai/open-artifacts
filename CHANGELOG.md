@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.522.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.1...v0.522.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **mobile:** restore mobile image commenting sheet and fix [@mention](https://github.com/mention) picker positioning ([#4988](https://github.com/open-artifacts-ai/open-artifacts/issues/4988)) ([62c6599](https://github.com/open-artifacts-ai/open-artifacts/commit/62c6599b59794aa7a5385fbb94a499ffbee5e690))
+
 ## [0.522.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.0...v0.522.1) (2026-12-17)
 
 
