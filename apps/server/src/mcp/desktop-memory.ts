@@ -1,13 +1,13 @@
-import { MEMORY_MCP_PATH, type Member } from "@oa/shared";
 import type { AuthRequest } from "@cloudflare/workers-oauth-provider";
+import { MEMORY_MCP_PATH, type Member } from "@oa/shared";
 import type { Env } from "../env.js";
 import { redirectInfo } from "../services/agent-usage.js";
 import { getUser } from "../services/users.js";
 import { isMemoryEnabled, oauthApi } from "./oauth-api.js";
 import {
   beginAuthorizationReceipt,
-  completeAuthorizationWithReceipt,
   commitAuthorizationReceipt,
+  completeAuthorizationWithReceipt,
 } from "./oauth-receipts.js";
 import { issuerOrigin, mcpResource } from "./server.js";
 

@@ -35,15 +35,15 @@ import {
   SYNC_DO_NAME,
 } from "../src/services/directory.js";
 import {
+  admit,
   codeEligibility,
   linkEligibility,
-  admit,
 } from "../src/services/identity.js";
 import { SYSTEM_ACTOR } from "../src/services/members.js";
 import {
   getMismatchOwner,
-  upsertOnLogin,
   getUser,
+  upsertOnLogin,
 } from "../src/services/users.js";
 import {
   completeDirectoryApplyFixture,
