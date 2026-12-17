@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.521.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.520.0...v0.521.0) (2026-12-17)
+
+
+### Features
+
+* **viewer,inbox:** share the centered artifact ring and Comments skeleton ([#4964](https://github.com/open-artifacts-ai/open-artifacts/issues/4964)) ([6445939](https://github.com/open-artifacts-ai/open-artifacts/commit/64459398234880d4c461ca40e1ecf076097a3348))
+
 ## [0.520.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.519.0...v0.520.0) (2026-12-17)
 
 
