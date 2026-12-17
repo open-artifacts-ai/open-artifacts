@@ -1327,6 +1327,8 @@ function CommentComposer({
       onFocus={() => setGrown(true)}
       onBlur={(e) => {
         if (e.currentTarget.contains(e.relatedTarget)) return;
+        // The picker's links and buttons now live in a body portal.
+        if (document.getElementById(menuId)?.contains(e.relatedTarget)) return;
         setGrown(false);
         dismissMention();
       }}

@@ -116,7 +116,7 @@ const box = async () => {
   // The agents load on focus; the people come with each query.
   await waitFor(() => {
     fireEvent.change(b, { target: { value: "@", selectionStart: 1 } });
-    expect(within(c).queryByRole("listbox")).not.toBeNull();
+    expect(screen.queryByRole("listbox")).not.toBeNull();
   });
   fireEvent.change(b, { target: { value: "" } });
   return { c, b };
@@ -147,7 +147,7 @@ describe("@ lists people with the agents (#2770)", () => {
     });
     fireEvent.focus(b);
     type(b, "@da");
-    const list = await within(c).findByRole("listbox", {
+    const list = await screen.findByRole("listbox", {
       name: "Agents and people",
     });
     const rows = within(list).getAllByRole("option");
@@ -159,7 +159,7 @@ describe("@ lists people with the agents (#2770)", () => {
     expect(document.body.textContent).not.toContain("dana@acme.test");
     // An agent still matches by its name next to people.
     type(b, "@o");
-    expect(await within(c).findByText("@OA Design")).toBeTruthy();
+    expect(await screen.findByText("@OA Design")).toBeTruthy();
   });
 
   it("Enter never lands on an agent whose person turned asking off (#2577)", async () => {
@@ -189,7 +189,7 @@ describe("@ lists people with the agents (#2770)", () => {
     });
     fireEvent.focus(b);
     type(b, "@");
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
     // The first row is the unpickable one: the active row is the next.
     expect(b.getAttribute("aria-activedescendant")).toMatch(/-1$/);
     fireEvent.keyDown(b, { key: "Enter" });
@@ -223,19 +223,17 @@ describe("@ lists people with the agents (#2770)", () => {
     });
     fireEvent.focus(b);
     type(b, "@da");
-    await within(c).findByRole("listbox");
-    await waitFor(() =>
-      expect(within(c).getAllByRole("option")).toHaveLength(2),
-    );
+    await screen.findByRole("listbox");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
     expect(b.getAttribute("aria-activedescendant")).toMatch(/-0$/);
-    expect(within(c).getAllByRole("option")[1]).toHaveTextContent("@dan-o");
-    expect(within(c).getAllByRole("option")[1]).toHaveTextContent(
+    expect(screen.getAllByRole("option")[1]).toHaveTextContent("@dan-o");
+    expect(screen.getAllByRole("option")[1]).toHaveTextContent(
       "Danielle Okafor",
     );
     fireEvent.keyDown(b, { key: "ArrowDown" });
     fireEvent.keyDown(b, { key: "Enter" });
     expect((b as HTMLTextAreaElement).value).toBe("@dan-o ");
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     type(b, "@dan-o can you check?");
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
     await waitFor(() => expect(posts.length).toBeGreaterThan(0));
@@ -269,10 +267,8 @@ describe("@ lists people with the agents (#2770)", () => {
     });
     fireEvent.focus(b);
     type(b, "@dana");
-    await waitFor(() =>
-      expect(within(c).getAllByRole("option")).toHaveLength(1),
-    );
-    fireEvent.mouseDown(within(c).getByRole("option"));
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+    fireEvent.mouseDown(screen.getByRole("option"));
     type(b, "@Dana Whitfield and @OA Design look");
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
     await waitFor(() => expect(posts.length).toBeGreaterThan(0));
@@ -297,12 +293,10 @@ describe("@ lists people with the agents (#2770)", () => {
     mount(viewerPath(OWNED));
     const { c, b } = await box();
     type(b, "@da");
-    fireEvent.mouseDown(
-      await within(c).findByRole("option", { name: /dana@/ }),
-    );
+    fireEvent.mouseDown(await screen.findByRole("option", { name: /dana@/ }));
     type(b, "@Member and @da");
     fireEvent.mouseDown(
-      await within(c).findByRole("option", { name: /danielle@/ }),
+      await screen.findByRole("option", { name: /danielle@/ }),
     );
     expect(b).toHaveValue("@Member and @Member ");
     const body = "Please check @Member and @Member ";
@@ -363,7 +357,7 @@ describe("@ lists people with the agents (#2770)", () => {
     await settle(250);
     type(b, "@da");
     await waitFor(() =>
-      expect(within(c).getAllByRole("option")[0]?.textContent).toContain(
+      expect(screen.getAllByRole("option")[0]?.textContent).toContain(
         "Danielle Okafor",
       ),
     );
@@ -371,10 +365,10 @@ describe("@ lists people with the agents (#2770)", () => {
       release();
       await settle(50);
     });
-    const rows = within(c).getAllByRole("option");
+    const rows = screen.getAllByRole("option");
     expect(rows).toHaveLength(1);
     expect(rows[0]?.textContent).toContain("Danielle Okafor");
-    expect(within(c).queryByText("Dana Whitfield")).toBeNull();
+    expect(screen.queryByText("Dana Whitfield")).toBeNull();
     expect(aborted).toEqual(["s"]);
   });
 
@@ -406,14 +400,12 @@ describe("@ lists people with the agents (#2770)", () => {
     });
     fireEvent.focus(b);
     type(b, `${many.map((a) => `@${a.name}`).join(" ")} @dana`);
-    await waitFor(() =>
-      expect(within(c).getAllByRole("option")).toHaveLength(1),
-    );
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
     expect(
       within(c).getByText(/mention up to 10 agents or people/),
     ).toBeTruthy();
     // Picking adds nothing at the cap.
-    fireEvent.mouseDown(within(c).getByRole("option"));
+    fireEvent.mouseDown(screen.getByRole("option"));
     expect((b as HTMLTextAreaElement).value.endsWith("@dana")).toBe(true);
     // Ten agents and one typed-in person is the eleventh.
     type(b, `${many.map((a) => `@${a.name}`).join(" ")} @Ag go`);
@@ -431,7 +423,7 @@ describe("@ lists people with the agents (#2770)", () => {
     fireEvent.focus(b);
     type(b, "@da");
     await settle(300);
-    expect(within(c).queryByText("Dana Whitfield")).toBeNull();
+    expect(screen.queryByText("Dana Whitfield")).toBeNull();
   });
 
   it('shows No one called "<q>" here when a query matches nobody (#3376)', async () => {
@@ -449,7 +441,7 @@ describe("@ lists people with the agents (#2770)", () => {
     fireEvent.focus(b);
     type(b, "@zzz");
     expect(
-      await within(c).findByText('No one called "zzz" here'),
+      await screen.findByText('No one called "zzz" here'),
     ).toBeInTheDocument();
   });
 
@@ -506,7 +498,7 @@ describe("@ lists people with the agents (#2770)", () => {
     });
     fireEvent.focus(b);
     type(b, "@ger");
-    const opt = await within(c).findByRole("option", {
+    const opt = await screen.findByRole("option", {
       name: /Dana Whitfield/,
     });
     fireEvent.mouseDown(opt);
@@ -609,7 +601,7 @@ describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
 
     // 1. Share as commenter
     type(b, "@dana");
-    const opt = await within(c).findByRole("option", {
+    const opt = await screen.findByRole("option", {
       name: /Dana Whitfield/,
     });
     expect(opt).toHaveTextContent("Can't see this page");
@@ -641,7 +633,7 @@ describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
     // 2. Share as viewer
     type(b, "@dana");
     fireEvent.mouseDown(
-      await within(c).findByRole("option", { name: /Dana Whitfield/ }),
+      await screen.findByRole("option", { name: /Dana Whitfield/ }),
     );
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
     fireEvent.click(
@@ -656,7 +648,7 @@ describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
     // 3. Mention without sharing
     type(b, "@dana");
     fireEvent.mouseDown(
-      await within(c).findByRole("option", { name: /Dana Whitfield/ }),
+      await screen.findByRole("option", { name: /Dana Whitfield/ }),
     );
     fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
     fireEvent.click(
@@ -729,7 +721,7 @@ describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
     });
     fireEvent.focus(b);
     type(b, "@dana");
-    const opt = await within(c).findByRole("option", {
+    const opt = await screen.findByRole("option", {
       name: /Dana Whitfield/,
     });
     expect(opt).toHaveTextContent("Can't see this page");
@@ -827,10 +819,10 @@ describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
     type(wholeBox, "@");
 
     // Bare @ shows people immediately (with "Can't see this page" for non-readers)
-    const danaOpt = await within(c).findByRole("option", {
+    const danaOpt = await screen.findByRole("option", {
       name: /Dana Whitfield/,
     });
-    const danielleOpt = await within(c).findByRole("option", {
+    const danielleOpt = await screen.findByRole("option", {
       name: /Danielle Okafor/,
     });
     expect(danaOpt).toBeTruthy();
@@ -842,16 +834,16 @@ describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
     await waitFor(() => expect(narrowedQueries).toContain("danielle"));
     await waitFor(() =>
       expect(
-        within(c).queryByRole("option", { name: /Dana Whitfield/ }),
+        screen.queryByRole("option", { name: /Dana Whitfield/ }),
       ).toBeNull(),
     );
     expect(
-      within(c).getByRole("option", { name: /Danielle Okafor/ }),
+      screen.getByRole("option", { name: /Danielle Okafor/ }),
     ).toBeTruthy();
 
     // Reopening bare @ on whole page reuses the per-page cache
     type(wholeBox, "@");
-    await within(c).findByRole("option", { name: /Dana Whitfield/ });
+    await screen.findByRole("option", { name: /Dana Whitfield/ });
     expect(emptyQueries).toEqual([{ q: "" }]);
     type(wholeBox, "");
 
@@ -861,12 +853,12 @@ describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
     const replyBox = await within(c).findByRole("textbox", { name: "Reply" });
     fireEvent.focus(replyBox);
     type(replyBox, "@");
-    await within(c).findByRole("option", { name: /Sam Thread/ });
-    const zzzoeOpt = await within(c).findByRole("option", {
+    await screen.findByRole("option", { name: /Sam Thread/ });
+    const zzzoeOpt = await screen.findByRole("option", {
       name: /E2E zzzoe/,
     });
     expect(zzzoeOpt).toHaveTextContent("Can't see this page");
-    const opts = within(c)
+    const opts = screen
       .getAllByRole("option")
       .map((el) => el.textContent ?? "");
     const samIdx = opts.findIndex((t) => t.includes("Sam Thread"));
@@ -880,7 +872,7 @@ describe("share-on-mention and non-reader mentions (#3376 part 2)", () => {
     // Reopening bare @ in the same thread reuses the cached thread result
     type(replyBox, "");
     type(replyBox, "@");
-    await within(c).findByRole("option", { name: /E2E zzzoe/ });
+    await screen.findByRole("option", { name: /E2E zzzoe/ });
     expect(emptyQueries).toEqual([{ q: "" }, { q: "", threadId: "t-bare-1" }]);
   });
 });
@@ -911,7 +903,7 @@ describe("#3942 who-is-notified recipient logic", () => {
     });
     fireEvent.focus(b);
     type(b, "@pablo");
-    const opt = await within(c).findByRole("option", {
+    const opt = await screen.findByRole("option", {
       name: /pablo\.reyes@mit\.edu/i,
     });
     fireEvent.mouseDown(opt);
@@ -940,7 +932,7 @@ describe("#3942 who-is-notified recipient logic", () => {
     });
     fireEvent.focus(b);
     type(b, "@OA Design and @dana");
-    const opt = await within(c).findByRole("option", {
+    const opt = await screen.findByRole("option", {
       name: /Dana Whitfield/,
     });
     fireEvent.mouseDown(opt);

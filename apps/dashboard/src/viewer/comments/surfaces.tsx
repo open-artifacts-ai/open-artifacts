@@ -30,6 +30,7 @@ const media = (q: string) => ({
 });
 const wide = media(WIDE_QUERY);
 const phone = media(PHONE_QUERY);
+const compact = media("(width < 640px)");
 const coarse = media("(pointer: coarse)");
 const narrow = media("(max-width: 599.98px)");
 
@@ -52,6 +53,17 @@ export function useSurface(chromeless: boolean): Surface {
   const isPhone = useSyncExternalStore(phone.subscribe, phone.get, () => false);
   if (chromeless || isPhone) return "dialog";
   return isWide ? "column" : "panel";
+}
+
+/** #4987: use the existing Comments surface throughout the compact viewer,
+ * including the narrow panel just above the 600px sheet breakpoint. */
+export function useCanPinBeside(legacySurface: Surface): boolean {
+  const isCompact = useSyncExternalStore(
+    compact.subscribe,
+    compact.get,
+    () => false,
+  );
+  return legacySurface !== "dialog" && !isCompact;
 }
 
 /**

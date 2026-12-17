@@ -1226,7 +1226,11 @@ export function createComments(
       : new ResizeObserver(onResize);
   sizer?.observe(document.documentElement);
   document.addEventListener("selectionchange", onSelectionChange);
-  document.addEventListener("click", onClick, true);
+  // Touch WebKit needs a click listener on an element in the image's
+  // ancestry to synthesize a click from a tap. The body may load later.
+  const clickTarget: GlobalEventHandlers =
+    format === "image" ? document.documentElement : document;
+  clickTarget.addEventListener("click", onClick, true);
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("keydown", onKey, true);
   addEventListener("resize", onResize, { passive: true });
@@ -1241,7 +1245,7 @@ export function createComments(
     observer?.disconnect();
     sizer?.disconnect();
     document.removeEventListener("selectionchange", onSelectionChange);
-    document.removeEventListener("click", onClick, true);
+    clickTarget.removeEventListener("click", onClick, true);
     document.removeEventListener("pointerdown", onPointerDown, true);
     document.removeEventListener("keydown", onKey, true);
     removeEventListener("resize", onResize);

@@ -4217,7 +4217,7 @@ describe("@mentions in the composer", () => {
     fireEvent.change(box, {
       target: { value: "@OA D tail", selectionStart: 5, selectionEnd: 5 },
     });
-    const menu = await within(c).findByRole("listbox", {
+    const menu = await screen.findByRole("listbox", {
       name: "Agents on this page",
     });
     fireEvent.mouseDown(
@@ -4246,7 +4246,7 @@ describe("@mentions in the composer", () => {
     });
     fireEvent.focus(box);
     fireEvent.change(box, { target: { value: "@OA D", selectionStart: 5 } });
-    const menu = await within(c).findByRole("listbox", {
+    const menu = await screen.findByRole("listbox", {
       name: "Agents on this page",
     });
     const opt = within(menu).getByRole("option", { name: /OA Design/ });
@@ -4464,7 +4464,7 @@ const noteBox = async () => {
   // Wait for the agents to load: the picker only opens once they have.
   await waitFor(() => {
     fireEvent.change(box, { target: { value: "@" } });
-    expect(within(c).queryByRole("listbox")).not.toBeNull();
+    expect(screen.queryByRole("listbox")).not.toBeNull();
   });
   fireEvent.change(box, { target: { value: "" } });
   return { c, box };
@@ -4961,29 +4961,51 @@ describe("the @ menu rows (per-session state, order, machine, selection)", () =>
 });
 
 describe("@ picker details", () => {
+  it("keeps the portal open while its link has focus and closes on leaving it (#4987)", async () => {
+    withAgents();
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({
+          live: true,
+          agents: [{ ...fixtures.busAgents[0], unnamed: true }],
+        }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const { box } = await noteBox();
+    act(() => box.focus());
+    fireEvent.change(box, { target: { value: "@" } });
+    const link = await screen.findByRole("link", { name: "Name them" });
+    act(() => link.focus());
+    expect(link).toHaveFocus();
+    expect(screen.getByRole("listbox")).toContainElement(link);
+    act(() => link.blur());
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
   it("closes after a pick and stays closed for the rest of the sentence", async () => {
     withAgents();
     mount(viewerPath(OWNED));
-    const { c, box } = await noteBox();
+    const { box } = await noteBox();
     fireEvent.change(box, { target: { value: "@OA D" } });
     fireEvent.mouseDown(
-      within(await within(c).findByRole("listbox")).getByRole("option", {
+      within(await screen.findByRole("listbox")).getByRole("option", {
         name: /OA Design/,
       }),
     );
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     // Typing on past the finished name does not bring back "No agent works...".
     fireEvent.change(box, { target: { value: "@OA Design please" } });
-    expect(within(c).queryByRole("listbox")).toBeNull();
-    expect(within(c).queryByText(/No agent works/)).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.queryByText(/No agent works/)).toBeNull();
   });
 
   it("works from the keyboard: arrows move, Enter picks, Escape closes", async () => {
     withAgents();
     mount(viewerPath(OWNED));
-    const { c, box } = await noteBox();
+    const { box } = await noteBox();
     fireEvent.change(box, { target: { value: "@OA" } });
-    const menu = await within(c).findByRole("listbox");
+    const menu = await screen.findByRole("listbox");
     const opts = () => within(menu).getAllByRole("option");
     expect(opts()[0]).toHaveAttribute("aria-selected", "true");
     expect(box).toHaveAttribute("aria-activedescendant", opts()[0]?.id);
@@ -4992,92 +5014,92 @@ describe("@ picker details", () => {
     expect(box).toHaveAttribute("aria-activedescendant", opts()[1]?.id);
     fireEvent.keyDown(box, { key: "Enter" });
     expect(box).toHaveValue("@OA Design ");
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     fireEvent.change(box, { target: { value: "@OA" } });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
     fireEvent.keyDown(box, { key: "Escape" });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     expect(box).toHaveValue("@OA");
   });
 
   it("keeps @-mention picker dismissed after Escape while editing the same @-token, and reopens on a new @ (#3984)", async () => {
     withAgents();
     mount(viewerPath(OWNED));
-    const { c, box } = await noteBox();
+    const { box } = await noteBox();
     fireEvent.change(box, { target: { value: "@OA", selectionStart: 3 } });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
 
     // Pressing Escape dismisses the menu for this @-token at offset 0.
     fireEvent.keyDown(box, { key: "Escape" });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     // Typing more characters, backspacing to "@", or moving the caret inside the same @-token stays dismissed.
     fireEvent.change(box, { target: { value: "@OA ", selectionStart: 4 } });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     fireEvent.select(box, { target: { selectionStart: 1 } });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     // Deleting the dismissed "@" at offset 0 completely and re-typing "@" at offset 0 reopens the picker.
     fireEvent.change(box, { target: { value: "", selectionStart: 0 } });
     fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
 
     // Dismissing again, then starting a new @-token at a different offset opens the picker cleanly.
     fireEvent.keyDown(box, { key: "Escape" });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     fireEvent.change(box, {
       target: { value: "@OA @", selectionStart: 5 },
     });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
   });
 
   it("keeps a dismissed @-token dismissed after a prefix edit shifts its offset (#3984)", async () => {
     withAgents();
     mount(viewerPath(OWNED));
-    const { c, box } = await noteBox();
+    const { box } = await noteBox();
     fireEvent.change(box, { target: { value: "x @OA", selectionStart: 5 } });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
 
     // Dismiss at offset 2, move caret before "@", insert "x" (shifting "@" to offset 3), then return to end.
     fireEvent.keyDown(box, { key: "Escape" });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     fireEvent.select(box, { target: { selectionStart: 1 } });
     fireEvent.change(box, { target: { value: "xx @OA", selectionStart: 2 } });
     fireEvent.select(box, { target: { selectionStart: 6 } });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("keeps a dismissed @-token dismissed after editing an earlier @-token shifts its offset (#3984)", async () => {
     withAgents();
     mount(viewerPath(OWNED));
-    const { c, box } = await noteBox();
+    const { box } = await noteBox();
     fireEvent.change(box, { target: { value: "@X @OA", selectionStart: 6 } });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
 
     // Dismiss @OA at offset 3, move caret after X, type Y (@XY @OA), then return to end of @OA.
     fireEvent.keyDown(box, { key: "Escape" });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     fireEvent.select(box, { target: { selectionStart: 2 } });
     fireEvent.change(box, { target: { value: "@XY @OA", selectionStart: 3 } });
     fireEvent.select(box, { target: { selectionStart: 7 } });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("shifts a dismissed @-token when inserting a new @-prefix at offset 0 (#3984)", async () => {
     withAgents();
     mount(viewerPath(OWNED));
-    const { c, box } = await noteBox();
+    const { box } = await noteBox();
     // Ensure React's SelectEventPlugin is not stuck in mouseDown from earlier mouseDown-only tests.
     fireEvent.mouseUp(box);
     box.focus();
     fireEvent.change(box, { target: { value: "@OA", selectionStart: 3 } });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
 
     // Dismiss @OA at offset 0, move caret to offset 0, and paste "@ " before it ("@ @OA").
     fireEvent.keyDown(box, { key: "Escape" });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     fireEvent.select(box, { target: { selectionStart: 0, selectionEnd: 0 } });
     fireEvent.change(box, {
       target: { value: "@ @OA", selectionStart: 2, selectionEnd: 2 },
@@ -5085,26 +5107,26 @@ describe("@ picker details", () => {
 
     // The new "@" at offset 0 is NOT suppressed: placing the caret at offset 1 opens the picker.
     fireEvent.select(box, { target: { selectionStart: 1, selectionEnd: 1 } });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
 
     // Moving the caret back to the end of the original "@OA" (shifted to offset 2) keeps it dismissed.
     fireEvent.select(box, { target: { selectionStart: 5, selectionEnd: 5 } });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("drops a dismissed @-token when its '@' is replaced by pasting a new '@' over a selection (#3984)", async () => {
     withAgents();
     mount(viewerPath(OWNED));
-    const { c, box } = await noteBox();
+    const { box } = await noteBox();
     // Ensure React's SelectEventPlugin is not stuck in mouseDown from earlier mouseDown-only tests.
     fireEvent.mouseUp(box);
     box.focus();
     fireEvent.change(box, { target: { value: "@OA", selectionStart: 3 } });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
 
     // Dismiss @OA at offset 0, select "@O" ([0, 2]), and replace/paste "@ " ("@ A", caret at 2).
     fireEvent.keyDown(box, { key: "Escape" });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     fireEvent.select(box, {
       target: { selectionStart: 0, selectionEnd: 2 },
     });
@@ -5116,7 +5138,7 @@ describe("@ picker details", () => {
     fireEvent.select(box, {
       target: { selectionStart: 1, selectionEnd: 1 },
     });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
   });
 
   it("does not reopen the picker after picking a mention name that is a prefix of another roster name (#3984)", async () => {
@@ -5134,18 +5156,18 @@ describe("@ picker details", () => {
       ),
     );
     mount(viewerPath(OWNED));
-    const { c, box } = await noteBox();
+    const { box } = await noteBox();
     fireEvent.change(box, { target: { value: "@OA", selectionStart: 3 } });
-    const menu = await within(c).findByRole("listbox");
+    const menu = await screen.findByRole("listbox");
     fireEvent.mouseDown(
       within(menu).getByRole("option", { name: /@OA(?! Design)/ }),
     );
     expect(box).toHaveValue("@OA ");
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     // Editing the picked mention back to "@O" reopens the picker.
     fireEvent.change(box, { target: { value: "@O", selectionStart: 2 } });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
   });
 
   it("mentions only whole @names after whitespace, longest first", async () => {
@@ -5202,7 +5224,7 @@ describe("@ picker details", () => {
     fireEvent.focus(box);
     await waitFor(() => {
       fireEvent.change(box, { target: { value: "@" } });
-      expect(within(c).queryByRole("listbox")).not.toBeNull();
+      expect(screen.queryByRole("listbox")).not.toBeNull();
     });
     fireEvent.change(box, {
       target: { value: `${many.map((a) => `@${a.name}`).join(" ")} go` },
@@ -5227,7 +5249,7 @@ describe("@ picker details", () => {
     fireEvent.focus(box);
     await waitFor(() => {
       fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
-      expect(within(c).getByRole("listbox")).toBeTruthy();
+      expect(screen.getByRole("listbox")).toBeTruthy();
     });
     expect(within(c).queryByText(/Assign to/)).toBeNull();
     fireEvent.change(box, {
@@ -5286,7 +5308,7 @@ describe("@ picker details", () => {
     });
     fireEvent.focus(box);
     fireEvent.change(box, { target: { value: "@OA", selectionStart: 3 } });
-    const menu = await within(c).findByRole("listbox", {
+    const menu = await screen.findByRole("listbox", {
       name: "Agents on this page",
     });
     const prod = within(menu).getByRole("option", { name: /OA Product/ });
@@ -5342,26 +5364,26 @@ describe("round 2", () => {
       ),
     );
     mount(viewerPath(OWNED));
-    const { c, box } = await noteBox();
+    const { box } = await noteBox();
     fireEvent.change(box, { target: { value: "@OA " } });
-    const menu = await within(c).findByRole("listbox");
+    const menu = await screen.findByRole("listbox");
     expect(
       within(menu).getByRole("option", { name: /OA Design/ }),
     ).toBeInTheDocument();
     fireEvent.change(box, { target: { value: "@OA go" } });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("does not pick on Shift+Enter or during IME composition", async () => {
     withAgents();
     mount(viewerPath(OWNED));
-    const { c, box } = await noteBox();
+    const { box } = await noteBox();
     fireEvent.change(box, { target: { value: "@OA" } });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
     fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
     fireEvent.keyDown(box, { key: "Enter", isComposing: true });
     expect(box).toHaveValue("@OA");
-    expect(within(c).getByRole("listbox")).toBeInTheDocument();
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
   });
 
   it("Next ask lands on an ask whose text is gone (an orphan)", async () => {
@@ -5626,7 +5648,7 @@ describe("agent list loads on composer focus", () => {
     fireEvent.focus(box);
     fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
 
-    const firstMenu = await within(c).findByRole("listbox", {
+    const firstMenu = await screen.findByRole("listbox", {
       name: "Agents on this page",
     });
     const cedar = within(firstMenu).getByRole("option", {
@@ -5642,7 +5664,7 @@ describe("agent list loads on composer focus", () => {
     // Close the picker via Escape, exit Cedar Exit (auto_name=1) and move
     // Manager (explicit auto_name=0 role) to Away, then reopen @ in the same composer.
     fireEvent.keyDown(box, { key: "Escape" });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     let releaseRefetch = () => {};
     const pendingRefetch = new Promise<void>((resolve) => {
@@ -5663,13 +5685,13 @@ describe("agent list loads on composer focus", () => {
     // Reopening must request a fresh roster immediately and must NOT offer the
     // stale cached Cedar Exit row while the fresh roster is still in flight.
     await waitFor(() => expect(hits).toBeGreaterThan(hitsAfterFirstOpen));
-    expect(within(c).queryByRole("option", { name: /Cedar Exit/ })).toBeNull();
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("option", { name: /Cedar Exit/ })).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     // Once the fresh roster lands, Cedar Exit is gone and Manager stays as Away
     // with its #3382 metadata intact.
     releaseRefetch();
-    const reopenedMenu = await within(c).findByRole("listbox", {
+    const reopenedMenu = await screen.findByRole("listbox", {
       name: "Agents on this page",
     });
     expect(
@@ -5749,7 +5771,7 @@ describe("agent list loads on composer focus", () => {
     fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
 
     // Initial open populates both agents and the cached bare-@ people list.
-    const firstMenu = await within(c).findByRole("listbox", {
+    const firstMenu = await screen.findByRole("listbox", {
       name: "Agents and people",
     });
     expect(
@@ -5762,7 +5784,7 @@ describe("agent list loads on composer focus", () => {
 
     // Close picker, defer the next /agents response (Cedar gone, Manager Away).
     fireEvent.keyDown(box, { key: "Escape" });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     let releaseRefetch = () => {};
     const pendingRefetch = new Promise<void>((resolve) => {
@@ -5782,7 +5804,7 @@ describe("agent list loads on composer focus", () => {
     fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
 
     await waitFor(() => expect(agentHits).toBeGreaterThan(hitsAfterFirst));
-    const pendingMenu = within(c).getByRole("listbox", {
+    const pendingMenu = screen.getByRole("listbox", {
       name: "Agents and people",
     });
     const danaOpt = within(pendingMenu).getByRole("option", {
@@ -5799,7 +5821,7 @@ describe("agent list loads on composer focus", () => {
     // Verify Dana is actually selectable immediately while /agents is still deferred.
     fireEvent.keyDown(box, { key: "Enter" });
     expect(box).toHaveValue("@Dana Whitfield ");
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     // Open bare @ again (still before releaseRefetch? Re-defer a fresh promise
     // so we also verify Manager appears Away as soon as /agents settles).
@@ -5817,7 +5839,7 @@ describe("agent list loads on composer focus", () => {
     releaseRefetch();
     fireEvent.change(box, { target: { value: "@", selectionStart: 1 } });
 
-    const secondPending = await within(c).findByRole("listbox", {
+    const secondPending = await screen.findByRole("listbox", {
       name: "Agents and people",
     });
     expect(
@@ -5829,7 +5851,7 @@ describe("agent list loads on composer focus", () => {
 
     // Once /agents settles, Manager appears Away alongside Dana and Cedar stays gone.
     releaseSecond();
-    const settledMenu = await within(c).findByRole("listbox", {
+    const settledMenu = await screen.findByRole("listbox", {
       name: "Agents and people",
     });
     expect(
@@ -5885,15 +5907,15 @@ describe("agent list loads on composer focus", () => {
 
     // Even after people candidates settled with [], the picker must show
     // Loading… and NEVER "No one called" while /agents is still pending.
-    const loadingMenu = c.querySelector("[data-oa-picker-loading]");
+    const loadingMenu = document.querySelector("[data-oa-picker-loading]");
     expect(loadingMenu).toBeInTheDocument();
     expect(loadingMenu).toHaveAttribute("aria-busy", "true");
     expect(loadingMenu).toHaveTextContent("Loading…");
-    expect(within(c).queryByText(/No one called/)).toBeNull();
+    expect(screen.queryByText(/No one called/)).toBeNull();
 
     // Once /agents resolves, Product appears and Loading… disappears.
     releaseAgents();
-    const resolvedMenu = await within(c).findByRole("listbox", {
+    const resolvedMenu = await screen.findByRole("listbox", {
       name: "Agents on this page",
     });
     expect(
@@ -5901,7 +5923,7 @@ describe("agent list loads on composer focus", () => {
     ).toBeInTheDocument();
     expect(resolvedMenu).not.toHaveAttribute("aria-busy");
     expect(within(resolvedMenu).queryByText("Loading…")).toBeNull();
-    expect(within(c).queryByText(/No one called/)).toBeNull();
+    expect(screen.queryByText(/No one called/)).toBeNull();
   });
 
   it("shows Loading… on @ reopen while waitingForFreshAgents and only shows 'No one called' after resolution when unmatched (#3855)", async () => {
@@ -5929,13 +5951,13 @@ describe("agent list loads on composer focus", () => {
     fireEvent.focus(box);
     fireEvent.change(box, { target: { value: "@Prod", selectionStart: 5 } });
     expect(
-      await within(c).findByRole("option", { name: /Product/ }),
+      await screen.findByRole("option", { name: /Product/ }),
     ).toBeInTheDocument();
     const hitsAfterFirst = agentsHits;
 
     // Close picker and defer the fresh /agents fetch on reopen.
     fireEvent.keyDown(box, { key: "Escape" });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
 
     let releaseRefresh = () => {};
     const pendingRefresh = new Promise<void>((resolve) => {
@@ -5962,18 +5984,18 @@ describe("agent list loads on composer focus", () => {
     await waitFor(() => expect(agentsHits).toBeGreaterThan(hitsAfterFirst));
     await waitFor(() => expect(candidatesHits).toBeGreaterThan(0));
 
-    const loadingMenu = c.querySelector("[data-oa-picker-loading]");
+    const loadingMenu = document.querySelector("[data-oa-picker-loading]");
     expect(loadingMenu).toBeInTheDocument();
     expect(loadingMenu).toHaveAttribute("aria-busy", "true");
     expect(loadingMenu).toHaveTextContent("Loading…");
-    expect(within(c).queryByText(/No one called/)).toBeNull();
+    expect(screen.queryByText(/No one called/)).toBeNull();
 
     // Only after the fresh /agents list resolves does "No one called" appear.
     releaseRefresh();
     expect(
-      await within(c).findByText('No one called "Nope" here'),
+      await screen.findByText('No one called "Nope" here'),
     ).toBeInTheDocument();
-    expect(within(c).queryByText("Loading…")).toBeNull();
+    expect(screen.queryByText("Loading…")).toBeNull();
   });
 
   it("MentionMenu renders Loading… when loading is true and 'No one called' when false (#3855)", () => {
@@ -6963,33 +6985,93 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
 });
 
 describe("mentionMenuPos (#3426)", () => {
+  it("uses the viewport beyond a short, transformed scrolling pin card (#4987)", () => {
+    const anchorRef = { current: null as HTMLTextAreaElement | null };
+    const { container } = render(
+      <div style={{ overflowY: "auto", transform: "translateZ(0)" }}>
+        <textarea
+          ref={(el) => {
+            anchorRef.current = el;
+            if (!el?.parentElement) return;
+            vi.spyOn(el.parentElement, "getBoundingClientRect").mockReturnValue(
+              new DOMRect(16, 110, 358, 90),
+            );
+            vi.spyOn(el, "getBoundingClientRect").mockReturnValue(
+              new DOMRect(28, 122, 334, 66),
+            );
+          }}
+        />
+        <MentionMenu
+          id="pin-mentions"
+          anchorRef={anchorRef}
+          matches={AGENTS}
+          active={0}
+          onPick={vi.fn()}
+        />
+      </div>,
+    );
+    const menu = screen.getByRole("listbox");
+    expect(container).not.toContainElement(menu);
+    expect(menu.parentElement?.parentElement).toBe(document.body);
+    expect(menu.style.top).toBe("192px");
+    expect(menu.style.maxHeight).toBe("460px");
+  });
+
+  it("keeps a 4px gap after a keyboard pan in either client coordinate system (#4987)", () => {
+    const vp = {
+      innerWidth: 390,
+      innerHeight: 844,
+      vvTop: 120,
+      vvLeft: 50,
+      vvWidth: 300,
+      vvHeight: 360,
+    };
+    const layout = mentionMenuPos(
+      { top: 332, bottom: 398, left: 70, width: 240 },
+      vp,
+    );
+    // When the fixed origin pans too, the same field reports a smaller rect.
+    const panned = mentionMenuPos(
+      { top: 212, bottom: 278, left: 20, width: 240 },
+      vp,
+      { top: -120, left: -50 },
+    );
+    expect(panned).toEqual(layout);
+    expect(panned).toEqual({
+      top: 328,
+      transform: "translateY(-100%)",
+      left: 70,
+      width: 240,
+      maxHeight: 200,
+    });
+  });
+
   it("opens below on desktop when room below is ample", () => {
     const pos = mentionMenuPos(
-      { top: 120, bottom: 186, left: 900 },
+      { top: 120, bottom: 186, left: 900, width: 360 },
       { innerWidth: 1280, innerHeight: 820 },
     );
     expect(pos.top).toBe(190);
-    expect(pos.bottom).toBeUndefined();
+    expect(pos.transform).toBeUndefined();
     expect(pos.width).toBe(400);
     expect(pos.maxHeight).toBe(460);
   });
 
   it("anchors bottom to composer top when opening above on a scrolled phone sheet", () => {
     const pos = mentionMenuPos(
-      { top: 597, bottom: 663, left: 16 },
+      { top: 597, bottom: 663, left: 16, width: 358 },
       { innerWidth: 390, innerHeight: 664 },
     );
-    expect(pos.top).toBeUndefined();
-    // bottom = innerHeight - (anchor.top - 4) = 664 - 593 = 71
-    expect(pos.bottom).toBe(71);
-    expect(pos.left).toBe(12);
-    expect(pos.width).toBe(366);
+    expect(pos.top).toBe(593);
+    expect(pos.transform).toBe("translateY(-100%)");
+    expect(pos.left).toBe(16);
+    expect(pos.width).toBe(358);
     expect(pos.maxHeight).toBe(460);
   });
 
   it("respects visualViewport height and offsetTop when the mobile keyboard is open", () => {
     const pos = mentionMenuPos(
-      { top: 338, bottom: 404, left: 16 },
+      { top: 338, bottom: 404, left: 16, width: 358 },
       {
         innerWidth: 390,
         innerHeight: 664,
@@ -7000,16 +7082,16 @@ describe("mentionMenuPos (#3426)", () => {
       },
     );
     // Below is 480 - 408 - 8 = 64 (< 220), above is 338 - 4 - 68 = 266 -> opens above
-    expect(pos.top).toBeUndefined();
-    expect(pos.bottom).toBe(664 - 334);
+    expect(pos.top).toBe(334);
+    expect(pos.transform).toBe("translateY(-100%)");
     expect(pos.maxHeight).toBe(266);
     // Menu top edge can never rise above vvTop + 8 = 68
-    expect(664 - (pos.bottom ?? 0) - pos.maxHeight).toBeGreaterThanOrEqual(68);
+    expect(pos.top - pos.maxHeight).toBeGreaterThanOrEqual(68);
   });
 
   it("clamps maxHeight above the keyboard when opening below near the top", () => {
     const pos = mentionMenuPos(
-      { top: 100, bottom: 166, left: 16 },
+      { top: 100, bottom: 166, left: 16, width: 358 },
       {
         innerWidth: 390,
         innerHeight: 664,
@@ -7021,8 +7103,8 @@ describe("mentionMenuPos (#3426)", () => {
     );
     // Below is 340 - 170 - 8 = 162 >= above (88) -> opens below, capped above keyboard
     expect(pos.top).toBe(170);
-    expect(pos.bottom).toBeUndefined();
-    expect((pos.top ?? 0) + pos.maxHeight).toBeLessThanOrEqual(332);
+    expect(pos.transform).toBeUndefined();
+    expect(pos.top + pos.maxHeight).toBeLessThanOrEqual(332);
   });
 });
 
@@ -7039,7 +7121,7 @@ describe("mentionMenuPos horizontal alignment (#4309)", () => {
   it("left-aligns to the composer on a wide composer, not anchor.right - width", () => {
     // 700px composer from x=200 to x=900 on a 1280px desktop.
     const pos = mentionMenuPos(
-      { top: 120, bottom: 186, left: 200 },
+      { top: 120, bottom: 186, left: 200, width: 700 },
       { innerWidth: 1280, innerHeight: 820 },
     );
     expect(pos.width).toBe(400);
@@ -7050,7 +7132,7 @@ describe("mentionMenuPos horizontal alignment (#4309)", () => {
 
   it("left-aligns on a 650px composer flush with the viewport's left padding", () => {
     const pos = mentionMenuPos(
-      { top: 120, bottom: 186, left: 24 },
+      { top: 120, bottom: 186, left: 24, width: 650 },
       { innerWidth: 1024, innerHeight: 820 },
     );
     expect(pos.left).toBe(24);
@@ -7060,7 +7142,7 @@ describe("mentionMenuPos horizontal alignment (#4309)", () => {
   it("clamps left on a narrow right-docked rail near vvRight", () => {
     // ~360px rail docked right: composer spans x=908..1268 on a 1280px desktop.
     const pos = mentionMenuPos(
-      { top: 300, bottom: 366, left: 908 },
+      { top: 300, bottom: 366, left: 908, width: 360 },
       { innerWidth: 1280, innerHeight: 820 },
     );
     expect(pos.width).toBe(400);
@@ -7070,27 +7152,28 @@ describe("mentionMenuPos horizontal alignment (#4309)", () => {
 
   it("never goes past vvLeft + 12 when the anchor sits left of the visible area", () => {
     const pos = mentionMenuPos(
-      { top: 120, bottom: 186, left: -40 },
+      { top: 120, bottom: 186, left: -40, width: 360 },
       { innerWidth: 1280, innerHeight: 820 },
     );
     expect(pos.left).toBe(12);
     inside(pos, 0, 1280);
   });
 
-  it("fills a 390px phone between the 12px paddings", () => {
+  it("matches both field edges on a 390px phone (#4987)", () => {
     const pos = mentionMenuPos(
-      { top: 400, bottom: 466, left: 16 },
+      { top: 400, bottom: 466, left: 28, width: 334 },
       { innerWidth: 390, innerHeight: 664 },
     );
-    expect(pos.width).toBe(366);
-    expect(pos.left).toBe(12);
+    expect(pos.width).toBe(334);
+    expect(pos.left).toBe(28);
+    expect(pos.left + pos.width).toBe(362);
     inside(pos, 0, 390);
   });
 
   it("follows the iOS visualViewport when pinch-zoom pans and shrinks it", () => {
     // Zoomed in: visible area is x=100..300 (vvWidth 200), y=150..450.
     const pos = mentionMenuPos(
-      { top: 260, bottom: 326, left: 40 },
+      { top: 260, bottom: 326, left: 40, width: 310 },
       {
         innerWidth: 390,
         innerHeight: 664,
@@ -7105,12 +7188,12 @@ describe("mentionMenuPos horizontal alignment (#4309)", () => {
     inside(pos, 100, 300);
     // Below is 450 - 330 - 8 = 112 < 220, above is 260 - 4 - 158 = 98 -> below
     expect(pos.top).toBe(330);
-    expect((pos.top ?? 0) + pos.maxHeight).toBeLessThanOrEqual(450 - 8);
+    expect(pos.top + pos.maxHeight).toBeLessThanOrEqual(450 - 8);
   });
 
   it("clamps a right-side anchor inside a panned visualViewport on a 390px phone", () => {
     const pos = mentionMenuPos(
-      { top: 200, bottom: 266, left: 380 },
+      { top: 200, bottom: 266, left: 380, width: 300 },
       {
         innerWidth: 390,
         innerHeight: 664,
@@ -7381,7 +7464,7 @@ describe("an @name that notifies no one (#2306)", () => {
     );
     const { c, b } = await box();
     fireEvent.change(b, { target: { value: "@", selectionStart: 1 } });
-    const menu = await within(c).findByRole("listbox", {
+    const menu = await screen.findByRole("listbox", {
       name: "Agents and people",
     });
     fireEvent.mouseDown(
@@ -7408,7 +7491,7 @@ describe("an @name that notifies no one (#2306)", () => {
     const posts = commentCalls();
     const { c, b } = await box();
     fireEvent.change(b, { target: { value: "@", selectionStart: 1 } });
-    const menu = await within(c).findByRole("listbox", {
+    const menu = await screen.findByRole("listbox", {
       name: "Agents and people",
     });
     expect(

@@ -174,12 +174,22 @@ for (const theme of ["light", "dark"] as const)
       const box = await menu.evaluate((el) => {
         const r = el.getBoundingClientRect();
         return {
+          left: r.left,
           width: r.width,
-          overflows: r.right > window.innerWidth + 1 || r.left < -1,
+          overflows:
+            r.right > window.innerWidth ||
+            r.left < 0 ||
+            el.scrollWidth > el.clientWidth,
         };
       });
       expect(box.overflows).toBe(false);
-      expect(box.width).toBeGreaterThanOrEqual(350);
+      if (vp.name === "phone") {
+        const field = await composer.boundingBox();
+        expect(box.left).toBe(field?.x);
+        expect(box.width).toBe(field?.width);
+      } else {
+        expect(box.width).toBeGreaterThanOrEqual(350);
+      }
       if (OUT) {
         mkdirSync(OUT, { recursive: true });
         await menu.screenshot({
