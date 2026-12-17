@@ -10,7 +10,6 @@ import { authServer, oauthApi } from "../src/mcp/oauth-api.js";
 import {
   beginAuthorizationReceipt,
   claimAuthorizationProducer,
-  cancelAdmittedAuthorizationReceipt,
   collectTerminalOAuthWriter,
   finishOAuthWriterRequest,
   oauthWriterExecutionContext,
@@ -249,11 +248,19 @@ it.for(["kv", "dual", "d1"])(
       )
         await step(negativeKey, true);
     }
-    await cancelAdmittedAuthorizationReceipt(replacement);
+    const pendingApproval = JSON.parse(
+      (await read(`oauth:receipt:${replacementOwner}`)) as string,
+    );
+    expect(pendingApproval).toMatchObject({ phase: "admitted", queued: true });
+    expect(pendingApproval.producer).toBeUndefined();
+    expect(pendingApproval.operation).toBeUndefined();
+    // A queued approval is intentionally durable until that SAME approval is
+    // authenticated and resumed; draining the old group never mints it.
     expect(
-      JSON.parse((await read(`oauth:receipt:${replacementOwner}`)) as string)
-        .phase,
-    ).toBe("aborted");
+      await read(
+        `oauth:receipt-ref:${replacementOwner}:refresh-close:${before.id}`,
+      ),
+    ).toBeNull();
     for (const key of [before.userControl, before.clientControl]) {
       const control = JSON.parse((await read(key)) as string);
       expect(control.phase).toBe("open");
