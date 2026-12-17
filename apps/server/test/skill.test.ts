@@ -1434,11 +1434,12 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       label: string,
       over: Record<string, string>,
       expectDoc: boolean,
+      creation: boolean,
     ) => {
       // With slides.enabled on, the full format enum in /skill/tools.md matches tools/list 1:1.
       const envWithSlides = E({
         ...over,
-        FLAG_OVERRIDES: "slides.enabled",
+        FLAG_OVERRIDES: `slides.enabled,docs.enabled=${creation}`,
       });
       const c = await connect(pat, { env: envWithSlides });
       try {
@@ -1448,7 +1449,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
           const mcpFormats = formatEnumInTool(tools, name);
           const skillFormats = formatEnumInSection(sections.get(name));
           expect(mcpFormats.includes("doc"), `${label} mcp ${name}`).toBe(
-            expectDoc,
+            expectDoc && (name === "list_artifacts" || creation),
           );
           expect(skillFormats, `${label} ${name}`).toEqual(mcpFormats);
         }
@@ -1456,14 +1457,17 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         await c.close();
       }
       // With default flags (slides off), doc presence still matches docsAvailable while slides stays omitted.
-      const defaultEnv = E({ ...over, FLAG_OVERRIDES: GA_SKILL_OFF });
+      const defaultEnv = E({
+        ...over,
+        FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled=${creation}`,
+      });
       const defaultSections = toolSections(
         await skillPart("tools", defaultEnv),
       );
       for (const name of ["publish_artifact", "list_artifacts"] as const) {
         const skillFormats = formatEnumInSection(defaultSections.get(name));
         expect(skillFormats.includes("doc"), `${label} default ${name}`).toBe(
-          expectDoc,
+          expectDoc && (name === "list_artifacts" || creation),
         );
         expect(
           skillFormats.includes("slides"),
@@ -1472,10 +1476,12 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       }
     };
 
-    await open(async () => {
-      await checkParity("hosted", { PLAN: "free", HOSTED: "1" }, true);
-      await checkParity("paid", { PLAN: "paid", HOSTED: "" }, true);
-      await checkParity("free", { PLAN: "free", HOSTED: "" }, false);
+    await withSwitch(true, async () => {
+      for (const creation of [false, true]) {
+        await checkParity("hosted", { PLAN: "free", HOSTED: "1" }, true, creation);
+        await checkParity("paid", { PLAN: "paid", HOSTED: "" }, true, creation);
+        await checkParity("free", { PLAN: "free", HOSTED: "" }, true, creation);
+      }
     });
 
     const prev = DOC_SWITCH.creation;
@@ -1485,6 +1491,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         "switch-off hosted",
         { PLAN: "paid", HOSTED: "1" },
         false,
+        true,
       );
     } finally {
       DOC_SWITCH.creation = prev;

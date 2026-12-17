@@ -1181,3 +1181,33 @@ it("flushes buffered Yjs edits for migration and accepts further edits in the re
   next.ws.close();
   client.ws.close();
 });
+
+it("restores migrated agent cursor deadlines and clears them when importing a room without cursors", async () => {
+  const source = await fresh();
+  const peer = await connect(source);
+  const target = await fresh();
+  try {
+    expect((await post(source.id, { ops: REPLACE })).status).toBe(200);
+    await peer.ping();
+    const data = await source.stub.exportMigrationSnapshot();
+    await target.stub.importMigrationSnapshot(JSON.parse(JSON.stringify(data)));
+    const observe = () =>
+      runInDurableObject(target.stub, async (room, state) => ({
+        cursors: [...(room as unknown as {
+          agentCursors: Map<number, { clock: number; clearAt: number }>;
+        }).agentCursors],
+        alarm: await state.storage.getAlarm(),
+      }));
+    const restored = await observe();
+    expect(restored.cursors).toHaveLength(1);
+    expect(restored.cursors[0][1].clearAt).toBe(source.clock.t + 3000);
+    expect(restored.alarm).toBe(source.clock.t + 3000);
+    const clean = await fresh();
+    await target.stub.importMigrationSnapshot(
+      JSON.parse(JSON.stringify(await clean.stub.exportMigrationSnapshot())),
+    );
+    expect((await observe()).cursors).toEqual([]);
+  } finally {
+    await closeOrdinaryClients(source, [peer]);
+  }
+});

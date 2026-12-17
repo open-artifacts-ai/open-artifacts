@@ -691,6 +691,7 @@ export class DocRoom extends DurableObject<Env> {
   }
 
   private reloadState() {
+    this.agentCursors = new Map();
     this.vs = freshVs();
     const sv = this.sql
       .exec<{ v: ArrayBuffer }>("SELECT v FROM meta WHERE k = 'sv'")
@@ -761,13 +762,21 @@ export class DocRoom extends DurableObject<Env> {
       this.compactPending = this.squeeze = false;
       this.synced = new WeakSet();
       this.awRate = new WeakMap();
+      this.updateSocketRate = new WeakMap();
+      this.updateActorRate.clear();
       this.budgets.clear();
       this.editRate.clear();
       this.editMinute = -1;
       this.clientOwners = this.suggestionAuthorMap = null;
       this.seeding = null;
       this.reloadState();
-      const due = this.saveDue();
+      const cursorDue = Math.min(
+        ...[...this.agentCursors.values()].map((cursor) => cursor.clearAt),
+      );
+      const saveDue = this.saveDue();
+      const due = Number.isFinite(cursorDue)
+        ? Math.min(saveDue ?? cursorDue, cursorDue)
+        : saveDue;
       if (due === null) await this.ctx.storage.deleteAlarm();
       else await this.ctx.storage.setAlarm(due);
       return result;
