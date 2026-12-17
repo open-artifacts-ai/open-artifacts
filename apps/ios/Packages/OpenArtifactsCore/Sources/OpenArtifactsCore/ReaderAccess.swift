@@ -183,6 +183,7 @@ public final class ReaderAccess {
     error = nil
     failed.removeAll()
     var saved = false
+    var uncertain = false
     for (address, role) in pending.sorted(by: { $0.key < $1.key }) {
       if Task.isCancelled { return false }
       do {
@@ -196,6 +197,7 @@ public final class ReaderAccess {
         saved = true
       } catch {
         failed.insert(address)
+        uncertain = uncertain || !ReaderWorkspace.denied(error)
         if isDisconnected(error) { break }
       }
     }
@@ -207,10 +209,14 @@ public final class ReaderAccess {
         page = try await actions.client.patchAccess(actions.id, fields: changes)
         warning = page?.warning
         saved = true
-      } catch { /* Keep staged changes until confirmed. */ }
+      } catch { uncertain = !ReaderWorkspace.denied(error) }
     }
     if !pending.isEmpty || !policyChanges.isEmpty {
-      error = saved ? "Some changes weren’t saved." : "Couldn’t save access. Try again."
+      // "No permissions changed" requires an explicit refusal. A lost
+      // response is ambiguous until the next reconcile.
+      if saved { error = "Some changes weren’t saved." }
+      else if uncertain { error = "Couldn’t save access. Try again." }
+      else { error = "Couldn’t save access. No permissions changed. Try again." }
       return false
     }
     return true

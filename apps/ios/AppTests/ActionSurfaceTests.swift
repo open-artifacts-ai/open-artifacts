@@ -103,6 +103,7 @@ final class ActionSurfaceTests: XCTestCase {
     let success = await access.save()
     XCTAssertFalse(success)
     XCTAssertTrue(access.canSave)
+    XCTAssertEqual(access.error, "Couldn’t save access. No permissions changed. Try again.")
     try await capture("accesserr", s, flow)
     flow.step = .move
     await flow.move.load()
@@ -182,6 +183,8 @@ final class ActionSurfaceTests: XCTestCase {
       <a href="https://example.com/hidden-url">Link text</a>
       <aside hidden>private-panel</aside><button>private-button</button>
       <span onclick="private-handler()">Readable text</span><iframe srcdoc="private-embed"></iframe>
+      <section contenteditable>private-edit</section><span style="opacity:0">private-hidden</span>
+      <div style="background-image:url('data:text/plain,private-url')">Keep me</div>
       """
     let web = try await ReaderExample.load(ReaderExample.document + interactive)
     let result = try await web.evaluateJavaScript(ReadingSnapshot.body, in: nil, contentWorld: ReaderSelection.world)
@@ -192,7 +195,26 @@ final class ActionSurfaceTests: XCTestCase {
     XCTAssertTrue(document.contains("Net retention reached 124%."))
     XCTAssertTrue(document.contains("Link text"))
     XCTAssertTrue(document.contains("Readable text"))
-    await s.model.remember(document: document, displayed: 4)
+    XCTAssertTrue(document.contains("Keep me"))
+    let original = try await ReaderExample.load(ReaderExample.document, inset: 16)
+    let clean = try await original.evaluateJavaScript(ReadingSnapshot.body, in: nil, contentWorld: ReaderSelection.world)
+    let snapshot = try XCTUnwrap(clean as? String)
+    let cached = WKWebView(frame: original.frame)
+    let measure = """
+      Array.from(document.querySelectorAll('h2,i:last-child,h3')).flatMap(el => {
+        const {x,y,width,height} = el.getBoundingClientRect();
+        return [x,y,width,height].map(Math.round);
+      })
+      """
+    let before = try await original.evaluateJavaScript(measure)
+    try await ReaderExample.loadHTML(SavedReader.html(snapshot), in: cached)
+    let after = try await cached.evaluateJavaScript(measure)
+    let liveBounds = try XCTUnwrap(before as? [Int])
+    let savedBounds = try XCTUnwrap(after as? [Int])
+    XCTAssertEqual(liveBounds.count, 12)
+    XCTAssertEqual(liveBounds.count, savedBounds.count)
+    for (live, saved) in zip(liveBounds, savedBounds) { XCTAssertLessThanOrEqual(abs(live - saved), 1) }
+    await s.model.remember(document: snapshot, displayed: 4)
     s.routes.disconnected = true
     await s.model.load()
     XCTAssertNotNil(s.model.saved)

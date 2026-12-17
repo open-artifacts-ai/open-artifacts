@@ -220,6 +220,29 @@ struct ReaderActionsTests {
     await #expect(throws: APIError.self) { try await actions.export(version: 4) }
   }
 
+  @Test func permissionRefusalAndUncertainResponse() async throws {
+    let actions = try await fx.actions()
+    let access = ReaderAccess(actions: actions)
+    fx.response(fx.page)
+    fx.response([])
+    await access.load()
+    access.visibility = .workspace
+    fx.response([:], status: 403)
+    #expect(await access.save() == false)
+    #expect(access.canSave)
+    #expect(access.error == "Couldn’t save access. No permissions changed. Try again.")
+    fx.response(fx.page)
+    fx.drop(.networkConnectionLost)
+    #expect(await access.save() == false)
+    #expect(access.error == "Couldn’t save access. Try again.")
+    #expect(access.canSave)
+    var confirmed = fx.page
+    confirmed["visibility"] = "team"
+    fx.response(confirmed)
+    #expect(await access.save())
+    #expect(fx.requests.filter { $0.httpMethod == "PATCH" }.count == 2)
+  }
+
   @Test func grantPolicyAndRetryOnlyUnsaved() async throws {
     let actions = try await fx.actions()
     let access = ReaderAccess(actions: actions)

@@ -72,13 +72,17 @@ enum ReaderExample {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ready.fulfill() }
   }
 
-  static func load(_ content: String, height: CGFloat = 700) async throws -> WKWebView {
+  static func load(_ content: String, height: CGFloat = 700, inset: Int = 0) async throws -> WKWebView {
     let page = WKWebView(frame: CGRect(x: 0, y: 0, width: 352, height: height))
+    try await loadHTML(html(content, inset: inset), in: page)
+    return page
+  }
+
+  static func loadHTML(_ markup: String, in page: WKWebView) async throws {
     let listener = Navigation()
     page.navigationDelegate = listener
-    page.loadHTMLString(html(content, inset: 0), baseURL: nil)
+    page.loadHTMLString(markup, baseURL: nil)
     let signal = await XCTWaiter.fulfillment(of: [listener.ready], timeout: 15)
     XCTAssertEqual(signal, .completed)
-    return page
   }
 }

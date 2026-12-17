@@ -41,8 +41,10 @@ enum ReadingSnapshot {
       const clean = document.implementation.createHTMLDocument("");
       const tags = new Set("article section aside header footer main div span h1 h2 h3 h4 h5 h6 p br hr ol ul li dl dt dd b strong em i u s small sup sub code pre kbd blockquote figure figcaption table caption thead tbody tr th td".split(" "));
       const omit = new Set("script style noscript template iframe button input textarea select form object embed video audio link meta nav dialog source".split(" "));
+      const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+      const rgb = /^rgba?\([\d., ]+\)$/;
       let nodes = 0, characters = 0;
-      function copy(node, parent, depth) {
+      function copy(node, parent, depth, parentColor) {
         if (++nodes > 6000 || depth > 80) throw Error();
         if (node.nodeType === 3) {
           if ((characters += node.length) > 350000) throw Error();
@@ -51,9 +53,10 @@ enum ReadingSnapshot {
         }
         if (node.nodeType !== 1) return;
         const name = node.localName;
-        if (omit.has(name) || node.hidden || node.inert || node.matches('[role=button],[role=toolbar],[role=menu],[role=dialog],[aria-busy=true],[aria-hidden=true]')) return;
+        if (omit.has(name) || node.hidden || node.inert || node.isContentEditable ||
+            node.matches('[role=button],[role=toolbar],[role=menu],[role=dialog],[role=textbox],[aria-busy=true],[aria-hidden=true]')) return;
         const style = getComputedStyle(node);
-        if (style.display === 'none' || style.visibility === 'hidden') return;
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return;
         if (name === 'img' || name === 'canvas') {
           // Rasterize already loaded pixels only. Never fetch to fill gaps or
           // bypass a tainted canvas. Limit memory even on very large images.
@@ -79,19 +82,34 @@ enum ReadingSnapshot {
           return;
         }
         const target = clean.createElement(tags.has(name) ? name : "span");
-        const layout = ["display","font-size","font-weight","line-height","text-align","gap","flex-direction",
-          "flex-wrap","justify-content","align-items","padding","margin","border-radius","border-width","border-style"];
+        const layout = ["display","font-size","font-weight","line-height","letter-spacing","text-align","gap",
+          "flex-grow","flex-shrink","flex-basis","flex-direction","flex-wrap","justify-content","align-items",
+          "padding","margin","border-radius","border-width","border-style"];
         for (const prop of layout) {
           const value = style.getPropertyValue(prop);
-          if (/^[\w. -]+$/.test(value)) target.style.setProperty(prop, value);
+          if (/^[\w.% -]+$/.test(value)) target.style.setProperty(prop, value);
         }
         if (style.display === "grid") {
           const columns = style.gridTemplateColumns.split(" ").length;
           if (columns > 1 && columns <= 6) target.style.gridTemplateColumns = "repeat("+columns+",minmax(0,1fr))";
         }
-        if (style.backgroundColor !== "rgba(0, 0, 0, 0)" && style.backgroundColor !== "transparent")
+        // Keep CSS charts legible. Never freeze text heights, import stylesheets
+        // or copy a background image, filter, font URL or custom property.
+        if ((node.childElementCount === 0 || style.display === "flex" || style.display === "grid") &&
+            /^\d+(\.\d+)?px$/.test(style.height) && !node.textContent.trim())
+          target.style.height = Math.min(parseFloat(style.height), 1200) + "px";
+        if (name !== "a" && rgb.test(style.color) && style.color !== parentColor)
+          target.style.color = style.color;
+        if (rgb.test(style.backgroundColor) && style.backgroundColor !== "rgba(0, 0, 0, 0)") {
           target.className = "well";
-        for (const child of node.childNodes) copy(child, target, depth + 1);
+          target.style.backgroundColor = style.backgroundColor;
+        }
+        if (parent === clean.body) {
+          target.dataset.appearance = dark ? "dark" : "light";
+          if (parseFloat(style.paddingLeft) >= 12 && parseFloat(style.paddingRight) >= 12)
+            target.dataset.inset = "";
+        }
+        for (const child of node.childNodes) copy(child, target, depth + 1, style.color);
         parent.appendChild(target);
       }
       try { for (const child of root.childNodes) copy(child, clean.body, 0); } catch { return null; }
@@ -117,9 +135,18 @@ struct SavedReader: UIViewRepresentable {
       @media(prefers-color-scheme:dark) {
         :root { --ink:#f3f5f8; --paper:#1c1c1e; --well:#2c2c2e; --line:rgba(84,84,88,.55) }
       }
-      body { margin:0; padding:8px 19px 24px; font:16px/1.5 -apple-system,sans-serif;
+      body { margin:0; padding:16px 19px 24px; font:16px/1.5 -apple-system,sans-serif;
              color:var(--ink); background:var(--paper); overflow-wrap:anywhere }
+      body:has(> [data-inset]:first-child) { padding:0 }
       * { box-sizing:border-box; border-color:var(--line); max-width:100% }
+      @media(prefers-color-scheme:dark) {
+        [data-appearance=light], [data-appearance=light] * { color:inherit!important; background:transparent!important }
+        [data-appearance=light] .well { background:var(--well)!important }
+      }
+      @media(prefers-color-scheme:light) {
+        [data-appearance=dark], [data-appearance=dark] * { color:inherit!important; background:transparent!important }
+        [data-appearance=dark] .well { background:var(--well)!important }
+      }
       .well { background:var(--well) } img { height:auto; display:block } pre { white-space:pre-wrap }
     </style>
     <body>\(body)</body>
