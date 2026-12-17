@@ -701,7 +701,9 @@ const REVOKE_PATS = `update tokens set revoked_at = ?2
   where user_id = ?1 and revoked_at is null and ?3 <> 'active'
   and exists (select 1 from users where id = ?1 and status = ?3
     and (role <> 'admin' or ?4 = 1))`;
-const STATUS_OF = "select status from users where id = ?1";
+const STATUS_OF = `select status,
+  (?2 is null or ${sameGoogleHolderSql("?2", "?3")}) as same_holder
+  from users where id = ?1`;
 // #1291: the same rule for bus machines, in the same batch (their tokens stop
 // at the next connect; the open sockets close through revokeUserLive).
 const REVOKE_MACHINES = `update bus_machines set revoked_at = ?2
@@ -788,9 +790,17 @@ export async function setUserStatus(
       when: { sql: "changes() > 0", args: [] },
     }),
     stmt(env.DB, REVOKE_PATS).bind(userId, Date.now(), status, admins),
-    stmt(env.DB, STATUS_OF).bind(userId),
+    stmt(env.DB, STATUS_OF).bind(
+      userId,
+      recycled?.email ?? null,
+      recycled?.subject ?? null,
+    ),
     stmt(env.DB, REVOKE_MACHINES).bind(userId, Date.now(), status, admins),
-    postCutoffGrantDemandStatement(env, { userId, purpose: "status" }),
+    postCutoffGrantDemandStatement(
+      env,
+      { userId, purpose: "status" },
+      recycled,
+    ),
     ...(recycled ? blockRecycledOwnerEmail(env, userId, recycled) : []),
   ]);
   const out = batch.slice(roleAudit.length);
@@ -810,7 +820,13 @@ export async function setUserStatus(
       throw new ApiError("bad_request", "Another active owner must remain");
     }
   }
-  const now = (out[3]?.results[0] as { status?: string } | undefined)?.status;
+  const captured = out[3]?.results[0] as
+    | { status?: string; same_holder?: number }
+    | undefined;
+  // The same atomic owner batch already proved a stale lookup. Do not adopt
+  // an unrelated removal's cutoff or continue address cleanup on that tuple.
+  if (recycled && captured?.same_holder === 0) return;
+  const now = captured?.status;
   if (status === "active" || now !== status) return;
   const notify = offboarding && out[0]?.meta.changes && batch[0]?.meta.changes;
   // Keep main's all-started revocations and post-close notification order,

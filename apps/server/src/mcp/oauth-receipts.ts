@@ -11350,6 +11350,7 @@ export async function reopenCompletedUserGrantRetirement(
 export function postCutoffGrantDemandStatement(
   env: Env,
   input: { userId: string; purpose: PostCutoffGrantCleanupPurpose },
+  recycled?: { email: string; subject: string },
 ): D1PreparedStatement {
   if (
     !input ||
@@ -11357,10 +11358,22 @@ export function postCutoffGrantDemandStatement(
     !canonicalId(input.userId)
   )
     throw unavailable();
+  if (
+    recycled &&
+    (input.purpose !== "status" ||
+      Object.keys(recycled).sort().join(",") !== "email,subject" ||
+      typeof recycled.email !== "string" ||
+      !recycled.email ||
+      typeof recycled.subject !== "string" ||
+      !recycled.subject)
+  )
+    throw unavailable();
   const policy = grantCleanupCutoffCaptureSQL(input.purpose);
   return env.DB.prepare(`with captured as (
     select json_object('v',1,'purpose',?2,'cutoff',json_object('id',u.id,'epoch',u.session_epoch,'status',u.status,'changed',u.status_changed_at,'role',u.role,'erased',u.erased_at,'guestLapsed',u.guest_lapsed)) payload
     from users u where u.id=?1 and ${policy}
+      and (?4 is null or (u.email=?4 and exists(select 1 from identities i
+        where i.provider='google' and i.user_id=u.id and i.subject=?5)))
   ) insert into settings(key,value)
     select 'oauth:cutoff-demand:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),payload from captured
     union all select 'oauth:gateway-cutoff:'||hex(cast(?1 as blob))||':'||hex(cast(payload as blob)),cast(cast(?3 as integer) as text) from captured
@@ -11370,6 +11383,8 @@ export function postCutoffGrantDemandStatement(
     input.userId,
     input.purpose,
     Date.now(),
+    recycled?.email ?? null,
+    recycled?.subject ?? null,
   );
 }
 

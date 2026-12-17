@@ -3,11 +3,13 @@ import { MEMORY_MCP_PATH, type Member } from "@oa/shared";
 import type { Env } from "../env.js";
 import { redirectInfo } from "../services/agent-usage.js";
 import { getUser } from "../services/users.js";
-import { isMemoryEnabled, oauthApi } from "./oauth-api.js";
+import { isMemoryEnabled, oauthApi, withOAuthApiStore } from "./oauth-api.js";
 import {
   beginAuthorizationReceipt,
   commitAuthorizationReceipt,
   completeAuthorizationWithReceipt,
+  finishOAuthWriterRequest,
+  prepareOAuthWriterEnv,
 } from "./oauth-receipts.js";
 import { issuerOrigin, mcpResource } from "./server.js";
 
@@ -36,18 +38,47 @@ export async function desktopMemoryCode(
   codeChallenge: string,
   issuedAt: number,
 ) {
-  const oauth = oauthApi(env, true);
   const clientName = "Open Artifacts Desktop Memory";
   // The actual handoff is always this HTTPS (dev: loopback) response,
   // including when signup used a private scheme for the Desktop callback.
   const redirectUri = `${issuerOrigin(env)}/auth/desktop/token`;
-  const { clientId } = await oauth.createClient({
-    clientName,
-    redirectUris: [redirectUri],
-    tokenEndpointAuthMethod: "none",
-    grantTypes: ["authorization_code", "refresh_token"],
-    responseTypes: ["code"],
-  });
+  // Client creation and consent cannot hold the same client's producer at
+  // once. This fixed phase owns/drains its original client-create request
+  // before the existing consent receipt claims that client; it is never an
+  // unmanaged helper or a fresh tracker for an earlier unknown write.
+  const clientStore = prepareOAuthWriterEnv(env);
+  let client;
+  let failed = false;
+  let failure: unknown;
+  try {
+    client = await withOAuthApiStore(env, clientStore, () =>
+      oauthApi(env, true).createClient({
+        clientName,
+        redirectUris: [redirectUri],
+        tokenEndpointAuthMethod: "none",
+        grantTypes: ["authorization_code", "refresh_token"],
+        responseTypes: ["code"],
+      }),
+    );
+  } catch (error) {
+    failed = true;
+    failure = error;
+  }
+  let completion;
+  try {
+    completion = await finishOAuthWriterRequest(clientStore);
+  } catch (error) {
+    if (failed && error !== failure)
+      throw new AggregateError(
+        [failure, error],
+        "desktop_memory_client_and_completion_failed",
+      );
+    throw error;
+  }
+  if (failed) throw failure;
+  if (!completion.complete || !client)
+    throw new Error("Desktop Memory client creation is still completing");
+  const { clientId } = client;
   const request: AuthRequest = {
     clientId,
     redirectUri,

@@ -739,16 +739,12 @@ export async function serveAppHost(
       return res;
     try {
       const finished = await finishOAuthWriterRequest(store);
-      const handledRefusal =
-        !finished.complete &&
-        "outcome" in finished &&
-        finished.outcome === "refused" &&
-        "error" in finished &&
-        finished.error instanceof OAuthError &&
-        res?.status === finished.error.statusCode &&
-        res.status >= 400 &&
-        res.status < 500;
-      if (!finished.complete && !handledRefusal)
+      // Keep the provider/app's actual failure response after the owned
+      // lifetime drains. This does not turn an unknown/queued writer into a
+      // positive completion or release it: finish retained that exact owner.
+      // Never return a success response from an incomplete request.
+      const handledFailure = !!res && res.status >= 400 && res.status < 600;
+      if (!finished.complete && !handledFailure)
         throw (
           ("error" in finished ? finished.error : undefined) ??
           new ApiError(

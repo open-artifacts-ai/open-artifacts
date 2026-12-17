@@ -382,7 +382,11 @@ export async function applyUsers(
       domains.has(email.slice(email.lastIndexOf("@") + 1));
     // A replacement may be a new user or an existing member whose primary
     // address changed. Resolve an owner collision before following that move.
-    if (collision && r.hsub && (!r.uid || r.howner)) {
+    if (
+      collision &&
+      r.hsub &&
+      (!r.uid || r.howner || (r.hstatus === "removed" && r.hsync === 1))
+    ) {
       if (!o.lookup) continue;
       const old = await o.lookup(r.hsub);
       if (old && old.id !== r.hsub) continue;
