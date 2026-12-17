@@ -96,6 +96,7 @@ import {
   formatT3CodeCeilingWarning,
   formatT3CodeWrongSubjectDetail,
   inspectT3Code,
+  t3codeAccessLabel,
 } from "../steps/t3code.ts";
 import { habitsLine } from "./habits.ts";
 import { errorTail } from "./login.ts";
@@ -650,10 +651,14 @@ export async function doctor(ctx: Ctx): Promise<number> {
         ]);
       } else if (t3.token.state === "invalid") {
         fail([
-          `T3 Code token ${tilde(ctx, t3.token.path)} is invalid (${t3.token.reason}). Run ${ctx.busCmd} install.`,
+          `T3 Code token ${tilde(ctx, t3.token.path)} is invalid (${t3.token.reason}). Run ${ctx.busCmd} install --t3code-oauth.`,
         ]);
       } else {
-        fail(c.notWired(h));
+        fail(
+          c.check("fail", "T3 Code is not wired", [
+            `Start T3 Code, then run ${ctx.busCmd} install --t3code-oauth.`,
+          ]),
+        );
       }
 
       if (t3.runtime.state === "ok") {
@@ -677,15 +682,11 @@ export async function doctor(ctx: Ctx): Promise<number> {
       const originLabel =
         t3.runtime.state === "ok" ? t3.runtime.runtime.origin : "T3 Code";
       if (t3.mcpAuth?.state === "ok") {
-        if (t3.tokenCeiling?.state === "limited") {
-          pass(
-            `T3 Code MCP read/list auth verified (${t3.mcpAuth.threadCount} thread${t3.mcpAuth.threadCount === 1 ? "" : "s"} visible).`,
-          );
-        } else {
-          pass(
-            `T3 Code MCP auth verified (${t3.mcpAuth.threadCount} thread${t3.mcpAuth.threadCount === 1 ? "" : "s"} visible).`,
-          );
-        }
+        const access = t3codeAccessLabel(t3.tokenCeiling);
+        const count = t3.mcpAuth.threadCount;
+        pass(
+          `T3 Code MCP read/list auth verified (${access ? `${access}, ` : ""}${count} thread${count === 1 ? "" : "s"} visible).`,
+        );
       } else if (t3.mcpAuth?.state === "unauthorized") {
         if (t3.mcpAuth.cause === "binding") {
           fail([
@@ -696,15 +697,15 @@ export async function doctor(ctx: Ctx): Promise<number> {
             t3.mcpAuth.tokenSubject,
           );
           fail([
-            `T3 Code bearer token was rejected by ${originLabel} (${subjectDetail}). Run ${ctx.busCmd} install to issue an mcp-client token.`,
+            `T3 Code bearer token was rejected by ${originLabel} (${subjectDetail}). Run ${ctx.busCmd} install --t3code-oauth to issue an mcp-client token.`,
           ]);
         } else {
           fail([
-            `T3 Code bearer token was rejected by ${originLabel}. Run ${ctx.busCmd} install to re-issue; if ${originLabel} still rejects the new token, check T3CODE_HOME and restart T3 Code.`,
+            `T3 Code bearer token was rejected by ${originLabel}. Run ${ctx.busCmd} install --t3code-oauth to reconnect. If the new token is rejected, check T3CODE_HOME and restart T3 Code.`,
           ]);
         }
       } else if (t3.mcpAuth?.state === "unreachable") {
-        warn([`T3 Code MCP endpoint did not respond (${t3.mcpAuth.message}).`]);
+        warn([`T3 Code MCP check failed (${t3.mcpAuth.message}).`]);
       }
       if (
         t3.token.state === "ok" &&

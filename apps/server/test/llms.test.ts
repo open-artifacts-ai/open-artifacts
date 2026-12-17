@@ -662,6 +662,10 @@ describe("the bus install step (#2543)", () => {
       "If another command fails, stop too, and tell the person which command failed and what it printed. Don't try another way to install.",
     );
     expect(step).toContain("They approve this machine once, in their browser");
+    expect(step).toContain(
+      "https://open-artifacts.com/docs/agent-bus.md#t3-code",
+    );
+    expect(step).toContain("only into T3 Code's sign-in page");
     expect(step).not.toMatch(/npx @open-artifacts\/bus[ @]install/);
     expect(step).not.toContain("npm pack");
     expect(step).not.toContain(".bin/oa-bus");

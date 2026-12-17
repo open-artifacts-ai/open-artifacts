@@ -216,6 +216,7 @@ export type T3CodeMcpResult =
         | "redirect"
         | "unauthorized"
         | "not_found"
+        | "capability_denied"
         | "runtime_mode_escalation_denied"
         | "http_error"
         | "rpc_error"
@@ -1119,6 +1120,16 @@ export function inspectT3CodeToken(
   };
 }
 
+/** Used by both the token checks and the daemon's event keys. */
+export const T3CODE_TOKEN_BINDING_ERRORS = {
+  t3code_token_unbound:
+    "t3code-token.json is not bound to a verified T3 Code origin or instance. Run 'oa-bus install --t3code-oauth'",
+  t3code_token_origin_mismatch:
+    "t3code-token.json origin does not match running T3 Code server. Run 'oa-bus install --t3code-oauth'",
+  t3code_token_home_mismatch:
+    "t3code-token.json instance home does not match T3CODE_HOME. Run 'oa-bus install --t3code-oauth'",
+} as const;
+
 /**
  * Verifies that a stored T3 Code bearer token is explicitly bound to the target
  * verified runtime origin and/or T3 Code instance home before sending the bearer
@@ -1136,8 +1147,7 @@ export function verifyT3CodeTokenForRuntime(
   if (record.origin === undefined && record.t3_home === undefined) {
     return {
       ok: false,
-      reason:
-        "t3code-token.json is not bound to a verified T3 Code origin or instance; run 'oa-bus install'",
+      reason: T3CODE_TOKEN_BINDING_ERRORS.t3code_token_unbound,
     };
   }
   if (record.origin !== undefined) {
@@ -1145,8 +1155,7 @@ export function verifyT3CodeTokenForRuntime(
     if (!safeTokenOrigin || safeTokenOrigin !== safeRuntimeOrigin) {
       return {
         ok: false,
-        reason:
-          "t3code-token.json origin does not match running T3 Code server; run 'oa-bus install'",
+        reason: T3CODE_TOKEN_BINDING_ERRORS.t3code_token_origin_mismatch,
       };
     }
   }
@@ -1154,8 +1163,7 @@ export function verifyT3CodeTokenForRuntime(
     if (canonicalT3Path(record.t3_home) !== canonicalT3Path(t3Home)) {
       return {
         ok: false,
-        reason:
-          "t3code-token.json instance home does not match T3CODE_HOME; run 'oa-bus install'",
+        reason: T3CODE_TOKEN_BINDING_ERRORS.t3code_token_home_mismatch,
       };
     }
   }
@@ -1174,14 +1182,13 @@ export function verifyT3CodeTokenHome(
     return {
       ok: false,
       reason:
-        "t3code-token.json is not bound to T3CODE_HOME; run 'oa-bus install'",
+        "t3code-token.json is not bound to T3CODE_HOME. Run 'oa-bus install --t3code-oauth'",
     };
   }
   if (canonicalT3Path(record.t3_home) !== canonicalT3Path(t3Home)) {
     return {
       ok: false,
-      reason:
-        "t3code-token.json instance home does not match T3CODE_HOME; run 'oa-bus install'",
+      reason: T3CODE_TOKEN_BINDING_ERRORS.t3code_token_home_mismatch,
     };
   }
   return { ok: true };
@@ -1686,6 +1693,33 @@ function raceWithSignal<T>(
   });
 }
 
+// T3 0.1.13 reports Read only as capability_denied, separately from
+// runtime_mode_escalation_denied. Neither means the bearer was revoked.
+function permissionError(
+  code: string,
+  text: string,
+  status: number,
+  rpcCode?: number,
+): Extract<T3CodeMcpResult, { ok: false }> | undefined {
+  const kind =
+    code === "capability_denied" || text === "capability_denied"
+      ? "capability_denied"
+      : /runtime_mode_escalation_denied/i.test(`${text} ${code}`)
+        ? "runtime_mode_escalation_denied"
+        : undefined;
+  if (!kind) return;
+  return {
+    ok: false,
+    kind,
+    status,
+    ...(rpcCode !== undefined ? { rpcCode } : {}),
+    message:
+      kind === "capability_denied"
+        ? "T3 Code did not grant permission for this action (capability_denied)"
+        : "T3 Code refused this action because the thread runs above the granted access (runtime_mode_escalation_denied)",
+  };
+}
+
 function classifyMcpJsonRpcError(
   err: unknown,
   status: number,
@@ -1703,17 +1737,9 @@ function classifyMcpJsonRpcError(
     errObj.data && typeof errObj.data === "object"
       ? String((errObj.data as { code?: unknown }).code ?? "")
       : "";
-  const combined = `${rawErrMsg} ${rawDataCode}`;
+  const denied = permissionError(rawDataCode, rawErrMsg, status, rpcCode);
+  if (denied) return denied;
   const rpcSuffix = rpcCode !== undefined ? ` (RPC ${rpcCode})` : "";
-  if (/runtime_mode_escalation_denied/i.test(combined)) {
-    return {
-      ok: false,
-      kind: "runtime_mode_escalation_denied",
-      status,
-      ...(rpcCode !== undefined ? { rpcCode } : {}),
-      message: `T3 Code MCP refused t3_thread_send (runtime_mode_escalation_denied)${rpcSuffix}: token runtimeModeCeiling is below the thread's runtime mode`,
-    };
-  }
   if (/unauthorized|forbidden|invalid token|revoked/i.test(rawErrMsg)) {
     return {
       ok: false,
@@ -2415,14 +2441,19 @@ export async function callT3CodeMcpTool(opts: {
         !Array.isArray(payload.data)
           ? String((payload.data as { code?: unknown }).code ?? "")
           : "";
-      const combinedToolErr = `${rawErrText} ${errDataCode}`;
-      if (/runtime_mode_escalation_denied/i.test(combinedToolErr)) {
+      const denied = permissionError(errDataCode, rawErrText, res.status);
+      if (denied) return denied;
+      if (
+        opts.name === "t3_thread_launch" &&
+        errDataCode === "invalid_request" &&
+        /project has no default model/i.test(rawErrText)
+      ) {
         return {
           ok: false,
-          kind: "runtime_mode_escalation_denied",
+          kind: "tool_error",
           status: res.status,
           message:
-            "T3 Code MCP refused t3_thread_send (runtime_mode_escalation_denied): token runtimeModeCeiling is below the thread's runtime mode",
+            "Choose a default model for this project in T3 Code, then try again.",
         };
       }
       if (/unauthorized|forbidden|invalid token|revoked/i.test(rawErrText)) {
@@ -2577,44 +2608,93 @@ export async function readT3CodeThread(opts: {
   return { ok: true, thread };
 }
 
-/** Calls `t3_thread_list({ allProjects: true })` on the local T3 Code MCP server. */
-export async function listT3CodeThreads(opts: {
+/** Bound list requests even if the server never returns a final page. */
+const MAX_T3_LIST_PAGES = 20;
+
+type T3ListOptions = {
   runtime: Pick<T3CodeServerRuntime, "origin" | "port" | "connectOrigin">;
   expectedOrigin?: string;
   token: string;
+  allPages?: boolean;
   timeoutMs?: number;
   fetch?: T3CodeFetch;
-}): Promise<
-  | { ok: true; threads: T3CodeThreadInfo[] }
-  | {
-      ok: false;
-      kind: Extract<T3CodeMcpResult, { ok: false }>["kind"];
-      status?: number;
-      rpcCode?: number;
-      message: string;
+};
+
+type T3ListError = Extract<T3CodeMcpResult, { ok: false }>;
+
+/**
+ * T3 defaults to a short first page. Doctor and launch need complete results,
+ * within a single timeout. Never report a partial list as complete.
+ */
+async function listT3CodeItems(
+  key: "threads" | "projects",
+  opts: T3ListOptions,
+  cursor?: number,
+): Promise<{ ok: true; items: unknown[]; nextCursor?: number } | T3ListError> {
+  const name = key === "threads" ? "t3_thread_list" : "t3_project_list";
+  const deadline = Date.now() + (opts.timeoutMs ?? T3CODE_READ_TIMEOUT_MS);
+  const items: unknown[] = [];
+  for (let page = 0; page < MAX_T3_LIST_PAGES; page++) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0)
+      return { ok: false, kind: "timeout", message: `${name} timed out` };
+    const res = await callT3CodeMcpTool({
+      origin: opts.runtime.origin,
+      connectOrigin: opts.runtime.connectOrigin,
+      port: opts.runtime.port,
+      expectedOrigin: opts.expectedOrigin,
+      token: opts.token,
+      name,
+      arguments: {
+        ...(key === "threads" ? { allProjects: true } : {}),
+        ...(opts.allPages ? { limit: 100 } : {}),
+        ...(cursor === undefined ? {} : { cursor }),
+      },
+      timeoutMs: remaining,
+      fetch: opts.fetch,
+    });
+    if (!res.ok) return res;
+    const data = res.data as Record<string, unknown> | null;
+    const rows = Array.isArray(data) ? data : data?.[key];
+    if (!Array.isArray(rows)) {
+      return {
+        ok: false,
+        kind: "bad_response",
+        message: `${name} returned a malformed list`,
+      };
     }
-> {
-  const res = await callT3CodeMcpTool({
-    origin: opts.runtime.origin,
-    connectOrigin: opts.runtime.connectOrigin,
-    port: opts.runtime.port,
-    expectedOrigin: opts.expectedOrigin,
-    token: opts.token,
-    name: "t3_thread_list",
-    arguments: { allProjects: true },
-    timeoutMs: opts.timeoutMs ?? T3CODE_READ_TIMEOUT_MS,
-    fetch: opts.fetch,
-  });
+    for (const row of rows) items.push(row);
+    const next = data?.nextCursor;
+    if (next == null) return { ok: true, items };
+    if (
+      typeof next !== "number" ||
+      !Number.isSafeInteger(next) ||
+      next <= (cursor ?? 0)
+    ) {
+      return {
+        ok: false,
+        kind: "bad_response",
+        message: `${name} returned an invalid cursor`,
+      };
+    }
+    if (!opts.allPages) return { ok: true, items, nextCursor: next };
+    cursor = next;
+  }
+  return {
+    ok: false,
+    kind: "bad_response",
+    message: `${name} exceeded the page limit`,
+  };
+}
+
+/** Auth probes need one page. Doctor needs all visible threads to assess access. */
+export async function listT3CodeThreads(
+  opts: T3ListOptions,
+): Promise<{ ok: true; threads: T3CodeThreadInfo[] } | T3ListError> {
+  const res = await listT3CodeItems("threads", opts);
   if (!res.ok) return res;
-  const items = Array.isArray(res.data)
-    ? res.data
-    : res.data &&
-        typeof res.data === "object" &&
-        Array.isArray((res.data as { threads?: unknown }).threads)
-      ? (res.data as { threads: unknown[] }).threads
-      : [];
   const threads: T3CodeThreadInfo[] = [];
-  for (const item of items) {
+  for (const item of res.items) {
     const info = extractT3CodeThreadInfo(item);
     if (info) threads.push(info);
   }
@@ -2650,53 +2730,16 @@ export function extractT3CodeProjectInfo(
   };
 }
 
-/** Calls `t3_project_list({})` on the local T3 Code MCP server (one page; `cursor` asks for a later one). */
-export async function listT3CodeProjects(opts: {
-  runtime: Pick<T3CodeServerRuntime, "origin" | "port" | "connectOrigin">;
-  expectedOrigin?: string;
-  token: string;
-  timeoutMs?: number;
-  fetch?: T3CodeFetch;
-  cursor?: number;
-}): Promise<
-  | { ok: true; projects: T3CodeProjectInfo[]; nextCursor?: number }
-  | {
-      ok: false;
-      kind: Extract<T3CodeMcpResult, { ok: false }>["kind"];
-      status?: number;
-      rpcCode?: number;
-      message: string;
-    }
+/** Reads one project page for attestation, or all pages to match a launch folder. */
+export async function listT3CodeProjects(
+  opts: T3ListOptions & { cursor?: number },
+): Promise<
+  { ok: true; projects: T3CodeProjectInfo[]; nextCursor?: number } | T3ListError
 > {
-  const res = await callT3CodeMcpTool({
-    origin: opts.runtime.origin,
-    connectOrigin: opts.runtime.connectOrigin,
-    port: opts.runtime.port,
-    expectedOrigin: opts.expectedOrigin,
-    token: opts.token,
-    name: "t3_project_list",
-    arguments: opts.cursor === undefined ? {} : { cursor: opts.cursor },
-    timeoutMs: opts.timeoutMs ?? T3CODE_READ_TIMEOUT_MS,
-    fetch: opts.fetch,
-  });
+  const res = await listT3CodeItems("projects", opts, opts.cursor);
   if (!res.ok) return res;
-  const items = Array.isArray(res.data)
-    ? res.data
-    : res.data &&
-        typeof res.data === "object" &&
-        !Array.isArray(res.data) &&
-        Array.isArray((res.data as { projects?: unknown }).projects)
-      ? (res.data as { projects: unknown[] }).projects
-      : null;
-  if (items === null) {
-    return {
-      ok: false,
-      kind: "bad_response",
-      message: "t3_project_list returned a malformed project list",
-    };
-  }
   const projects: T3CodeProjectInfo[] = [];
-  for (const item of items) {
+  for (const item of res.items) {
     const info = extractT3CodeProjectInfo(item);
     if (!info) {
       return {
@@ -2707,21 +2750,12 @@ export async function listT3CodeProjects(opts: {
     }
     projects.push(info);
   }
-  const next =
-    res.data && typeof res.data === "object" && !Array.isArray(res.data)
-      ? (res.data as { nextCursor?: unknown }).nextCursor
-      : undefined;
   return {
     ok: true,
     projects,
-    ...(typeof next === "number" && Number.isSafeInteger(next) && next >= 0
-      ? { nextCursor: next }
-      : {}),
+    ...(res.nextCursor === undefined ? {} : { nextCursor: res.nextCursor }),
   };
 }
-
-/** Most `t3_project_list` pages read to find one project. */
-const MAX_T3_PROJECT_PAGES = 20;
 
 /**
  * #4299: the folder a T3 Code thread works in. A worktree thread names its
@@ -2757,7 +2791,7 @@ export async function resolveT3CodeThreadWorkspace(opts: {
     };
   }
   let cursor: number | undefined;
-  for (let page = 0; page < MAX_T3_PROJECT_PAGES; page++) {
+  for (let page = 0; page < MAX_T3_LIST_PAGES; page++) {
     const listed = await listT3CodeProjects({
       runtime: opts.runtime,
       expectedOrigin: opts.expectedOrigin,
@@ -2815,8 +2849,8 @@ export function resolveT3CodeProjectId(
 
 /**
  * Calls `t3_thread_launch(...)` on the local T3 Code MCP server (`oa-bus start --app t3code`).
- * Resolves `projectId` via `t3_project_list` for `cwd`, falling back to `"scratch"` when no
- * project matches — never sends raw `cwd` to `t3_thread_launch`.
+ * T3 accepts either a project ID or `scratch: true`, never the raw folder.
+ * Only fall back to Scratch after checking every project page.
  */
 export async function launchT3CodeThread(opts: {
   runtime: Pick<T3CodeServerRuntime, "origin" | "port" | "connectOrigin">;
@@ -2847,6 +2881,7 @@ export async function launchT3CodeThread(opts: {
   let projectId = opts.projectId?.trim() || undefined;
   if (!projectId) {
     const listed = await listT3CodeProjects({
+      allPages: true,
       runtime: opts.runtime,
       expectedOrigin: opts.expectedOrigin,
       token: opts.token,
@@ -2856,7 +2891,7 @@ export async function launchT3CodeThread(opts: {
     if (!listed.ok) {
       return listed;
     }
-    projectId = resolveT3CodeProjectId(listed.projects, opts.cwd) ?? "scratch";
+    projectId = resolveT3CodeProjectId(listed.projects, opts.cwd) ?? undefined;
   }
 
   const res = await callT3CodeMcpTool({
@@ -2867,7 +2902,7 @@ export async function launchT3CodeThread(opts: {
     token: opts.token,
     name: "t3_thread_launch",
     arguments: {
-      projectId,
+      ...(projectId ? { projectId } : { scratch: true }),
       title: opts.title,
       message: opts.message,
     },
@@ -2878,7 +2913,7 @@ export async function launchT3CodeThread(opts: {
   const info = extractT3CodeThreadInfo(res.data);
   return {
     ok: true,
-    projectId,
+    projectId: info?.projectId ?? projectId ?? "scratch",
     ...(info?.threadId ? { threadId: info.threadId } : {}),
     ...(info?.title ? { title: info.title } : {}),
     ...(info?.cwd ? { cwd: info.cwd } : {}),

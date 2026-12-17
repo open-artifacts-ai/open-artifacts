@@ -1855,7 +1855,7 @@ const install: Record<Harness, Step> = {
   },
 
   async t3code(deps, notes) {
-    if (!hasT3Code(deps)) return "absent";
+    if (!deps.t3codeOauth && !hasT3Code(deps)) return "absent";
     const r = await installT3Code({
       home: deps.home,
       busHome: deps.busHome,
@@ -1867,11 +1867,11 @@ const install: Record<Harness, Step> = {
       ...(deps.t3codeOauth ? { preferOAuth: true } : {}),
       ...(deps.print ? { print: deps.print } : {}),
     });
-    notes.push(...r.notes);
     if (!r.ok) {
       if (r.authFailed) notes.push(T3CODE_AUTH_FAILED);
       throw new Error(r.notes[0] ?? "Could not issue T3 Code token");
     }
+    notes.push(...r.notes);
     return "done";
   },
 };
@@ -2405,6 +2405,7 @@ export async function installAdapters(
       restart = true;
   }
   await restartOpencode(deps, notes, restart);
+  const t3codeFailure = skipped.find((s) => s.harness === "t3code");
   return {
     installed: done,
     absent,
@@ -2423,11 +2424,9 @@ export async function installAdapters(
     hermesRestart: done.includes("hermes"),
     openclawRestart: done.includes("openclaw"),
     openclawNix: notes.includes(OPENCLAW_NIX),
-    ...(notes.includes(T3CODE_AUTH_FAILED) &&
-    skipped.find((s) => s.harness === "t3code")
-      ? {
-          t3codeAuthFailed: skipped.find((s) => s.harness === "t3code")?.reason,
-        }
+    ...(t3codeFailure &&
+    (deps.t3codeOauth || notes.includes(T3CODE_AUTH_FAILED))
+      ? { t3codeAuthFailed: t3codeFailure.reason }
       : {}),
   };
 }
