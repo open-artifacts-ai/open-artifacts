@@ -16,20 +16,24 @@ const MAX_ELEMENTS = 1024;
 // without keeping the wrappers' unrelated children.
 function pinnedContent() {
   const keep = new WeakSet<Element>();
-  document.querySelectorAll("*").forEach((node) => {
-    if (keep.has(node)) return;
-    const { position } = getComputedStyle(node);
-    if (position !== "fixed" && position !== "sticky") return;
-    node.querySelectorAll("*").forEach((child) => {
-      keep.add(child);
-    });
-    for (
-      let el: Element | null = node;
-      el && !keep.has(el);
-      el = el.parentElement
-    )
-      keep.add(el);
-  });
+  function visit(node: Element, pinned: boolean): boolean {
+    if (!pinned) {
+      const { position } = getComputedStyle(node);
+      pinned = position === "fixed" || position === "sticky";
+    }
+    // Follow the same children as html-to-image, including slotted content.
+    const children =
+      node instanceof HTMLSlotElement
+        ? node.assignedElements()
+        : (node.shadowRoot ?? node).children;
+    let needed = pinned;
+    for (let i = 0; i < children.length; i++) {
+      if (visit(children[i], pinned)) needed = true;
+    }
+    if (needed) keep.add(node);
+    return needed;
+  }
+  visit(document.documentElement, false);
   return keep;
 }
 

@@ -1,9 +1,15 @@
 import { toCanvas } from "html-to-image";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HEIGHT, snapshot } from "../src/snapshot.js";
 
 vi.mock("html-to-image", () => ({ toCanvas: vi.fn() }));
 const thumbnail = "data:image/webp;base64,AAAA";
+
+beforeEach(() => {
+  const canvas = document.createElement("canvas");
+  vi.spyOn(canvas, "toDataURL").mockReturnValue(thumbnail);
+  vi.mocked(toCanvas).mockResolvedValue(canvas);
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -12,9 +18,6 @@ afterEach(() => {
 });
 
 it("keeps the normal capture path for a small page", async () => {
-  const canvas = document.createElement("canvas");
-  vi.spyOn(canvas, "toDataURL").mockReturnValue(thumbnail);
-  vi.mocked(toCanvas).mockResolvedValue(canvas);
   await expect(snapshot()).resolves.toBe(thumbnail);
   expect(vi.mocked(toCanvas).mock.calls[0][1]?.filter).toBeUndefined();
 });
@@ -23,9 +26,6 @@ it("waits for the body and clips large captures to the top of the document (#501
   const state = vi
     .spyOn(document, "readyState", "get")
     .mockReturnValue("loading");
-  const canvas = document.createElement("canvas");
-  vi.spyOn(canvas, "toDataURL").mockReturnValue(thumbnail);
-  vi.mocked(toCanvas).mockResolvedValue(canvas);
   const pending = snapshot();
   expect(toCanvas).not.toHaveBeenCalled();
   document.body.innerHTML = "<p>Visible</p>".repeat(6500);
@@ -67,9 +67,6 @@ it.each(["fixed", "sticky"])(
       document.querySelector("section") as HTMLElement,
       "getBoundingClientRect",
     ).mockReturnValue(new DOMRect(0, HEIGHT + 1, 320, 68));
-    const canvas = document.createElement("canvas");
-    vi.spyOn(canvas, "toDataURL").mockReturnValue(thumbnail);
-    vi.mocked(toCanvas).mockResolvedValue(canvas);
     await snapshot();
     const filter = vi.mocked(toCanvas).mock.calls[0][1]?.filter;
     const nodes = document.querySelectorAll<HTMLElement>(
@@ -102,3 +99,26 @@ it.each(["static", "fixed", "sticky"])(
     await expect(snapshot()).rejects.toThrow("Thumbnail too complex");
   },
 );
+
+it("keeps a fixed header in an off-crop shadow host and its slotted text (#5013)", async () => {
+  const host = document.createElement("aside");
+  host.innerHTML = "<strong>Quarterly report</strong>";
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML =
+    '<header style="position:fixed"><slot></slot><span>2026</span></header>';
+  document.body.innerHTML = "<p>Report entry</p>".repeat(1070);
+  document.body.append(host);
+  vi.spyOn(window, "scrollY", "get").mockReturnValue(940);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 320, 68),
+  );
+  await snapshot();
+  const filter = vi.mocked(toCanvas).mock.calls[0][1]?.filter;
+  for (const node of [
+    host,
+    ...Array.from(root.querySelectorAll<HTMLElement>("*")),
+    ...Array.from(host.querySelectorAll<HTMLElement>("*")),
+  ]) {
+    expect(filter?.(node), node.localName).toBe(true);
+  }
+});
