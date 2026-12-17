@@ -108,6 +108,9 @@ describe("parseInboxQuery (#4145)", () => {
     expect(normalizeInboxHarness("Claude Code")).toBe("claude-code");
     expect(normalizeInboxHarness("T3-Code")).toBe("t3code");
     expect(normalizeInboxHarness("oh-my-pi")).toBe("omp");
+    expect(normalizeInboxHarness("Kimi Work")).toBe("kimi-work");
+    expect(normalizeInboxHarness("Gemini CLI")).toBe("gemini-cli");
+    expect(normalizeInboxHarness("Gemini")).toBe("gemini");
   });
 
   it("parses updated:, before:, after: relative durations, ISO dates, timestamps, comparisons, and ranges", () => {

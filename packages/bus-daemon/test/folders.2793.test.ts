@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -113,6 +114,16 @@ describe("folderHomeLookup (#2793 S2)", () => {
     writeFolders({ map, no: {}, seen: {} }, h);
     const look = folderHomeLookup(h);
     expect(look(nested)).toEqual({ instance: "work" });
+    // A pod or copy with the same files (even the same .git pointer) is
+    // not the registered worktree. A sibling clone has no backlink either.
+    const copy = scratch();
+    writeFileSync(join(copy, ".git"), readFileSync(join(checkout, ".git")), {
+      mode: 0o600,
+    });
+    expect(look(copy)).toEqual({ unmapped: true });
+    const clone = join(scratch(), "another clone");
+    git("clone", "-q", "--local", primary, clone);
+    expect(look(clone)).toEqual({ unmapped: true });
     writeFolders({ map: { ...map, [checkout]: "main" }, no: {}, seen: {} }, h);
     expect(look(nested)).toEqual({ instance: "main" });
   });
