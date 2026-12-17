@@ -3,6 +3,7 @@ import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { qk } from "../src/api/queries";
 import {
   afterAction,
   base,
@@ -12,6 +13,7 @@ import {
 import { readMove } from "../src/sharing/SharingSettings";
 import {
   installHarness,
+  lastClient,
   lastRedirect,
   mount,
   page,
@@ -311,6 +313,17 @@ it("uses the advertised sharing home URL even when the instance host differs", a
   expect(
     await screen.findByRole("link", { name: "Manage sharing home" }),
   ).toHaveAttribute("href", homeUrl);
+});
+it("withdraws a pending confirmation when the next /me loses the capability", async () => {
+  history.replaceState(null, "", `/settings/profile${hash}`);
+  mount(`/settings/profile${hash}`);
+  await screen.findByRole("button", { name: "Confirm move" });
+  flags(true, true, true, { hosted: true });
+  await lastClient.invalidateQueries({ queryKey: qk.me, exact: true });
+  await screen.findByText(/No remote sharers/);
+  expect(screen.queryByText("Confirm move")).toBeNull();
+  expect(screen.queryByText("Manage sharing home")).toBeNull();
+  expect(seen.some((u) => u.pathname === `${base}/home/confirm`)).toBe(false);
 });
 it.each([{ hosted: true }, { hosted: false, sharingHomeUrl: homeUrl }])(
   "hides the home card without a hosted capability and keeps network settings (hosted $hosted)",
