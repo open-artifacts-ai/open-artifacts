@@ -1,4 +1,7 @@
-import type { AuthRequest, ClientInfo } from "@cloudflare/workers-oauth-provider";
+import type {
+  AuthRequest,
+  ClientInfo,
+} from "@cloudflare/workers-oauth-provider";
 import { MEMORY_MCP_PATH, type Member } from "@oa/shared";
 import type { Env } from "../env.js";
 import { redirectInfo } from "../services/agent-usage.js";
