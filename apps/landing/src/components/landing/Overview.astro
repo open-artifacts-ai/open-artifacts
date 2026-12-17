@@ -7,18 +7,11 @@ interface Props {
 }
 const { video } = Astro.props;
 const { duration, title } = video;
-const minutes = Math.floor(duration / 60);
-const seconds = duration % 60;
-const length = [
-  minutes && `${minutes} minute${minutes === 1 ? "" : "s"}`,
-  seconds && `${seconds} second${seconds === 1 ? "" : "s"}`,
-]
-  .filter(Boolean)
-  .join(" ");
+const runtime = timecode(duration);
 ---
 <button id="watch" class="watch" type="button" aria-haspopup="dialog" aria-controls="movie"
-  aria-label={`Watch the Open Artifacts overview, ${length}`}>
-  <span class="triangle"></span>Watch overview <time datetime={`PT${duration}S`}>{timecode(duration)}</time>
+  aria-label={`Watch overview ${runtime}, ${title}`}>
+  <span class="triangle"></span>Watch overview <time datetime={`PT${duration}S`}>{runtime}</time>
 </button>
 <dialog id="movie" aria-labelledby="filmTitle">
   <div class="movie-top">

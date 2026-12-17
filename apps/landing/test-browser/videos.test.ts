@@ -128,7 +128,8 @@ async function playing(page: Page, dir: string) {
 it("starts the overview by keyboard in the selected theme, stops it and restores focus", async () => {
   const page = await visit("/");
   const watch = page.getByRole("button", {
-    name: /Watch the Open Artifacts overview/,
+    name: "Watch overview 1:00, Watch launch",
+    exact: true,
   });
   const dialog = page.getByRole("dialog", { name: "Watch launch" });
   expect(await dialog.count()).toBe(0);
@@ -182,7 +183,9 @@ for (const dark of [false, true]) {
       const before = await size();
       expect(Math.abs((before[0] * 9) / 16 - before[1])).toBeLessThan(1);
       expect(await unit.locator(".start time").textContent()).toBe("1:00");
-      await unit.getByRole("button", { name: `Play Watch ${id}` }).click();
+      await unit
+        .getByRole("button", { name: `Play 1:00, Watch ${id}`, exact: true })
+        .click();
       await playing(page, `/films/${dark ? "dark" : "light"}/${id}`);
       expect(await size()).toEqual(before);
       expect(await page.getByRole("dialog").count()).toBe(0);

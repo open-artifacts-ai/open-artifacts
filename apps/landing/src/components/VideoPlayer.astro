@@ -8,6 +8,7 @@ interface Props {
 }
 const { video, doc } = Astro.props;
 const { title, duration, cues, light, dark } = video;
+const runtime = timecode(duration);
 const illustrations: Record<string, [string, string]> = {
   "get-started": ["Weekly update", "Update ready"],
   "asks-and-comments": ["Launch plan", "Ready to review"],
@@ -32,8 +33,8 @@ const illustration = doc && illustrations[doc];
           </div>
         </div>
         <div class="bubble" aria-hidden="true"><i>@</i>{illustration[1]}</div>
-        <button class="start" type="button" aria-label={`Play ${title}`}>
-          <i class="triangle"></i> Play <time datetime={`PT${duration}S`}>{timecode(duration)}</time>
+        <button class="start" type="button" aria-label={`Play ${runtime}, ${title}`}>
+          <i class="triangle"></i> Play <time datetime={`PT${duration}S`}>{runtime}</time>
         </button>
       </div>
     )}
