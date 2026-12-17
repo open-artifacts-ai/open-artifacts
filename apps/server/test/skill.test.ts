@@ -707,7 +707,7 @@ describe("skill.md drift", () => {
       expect(agents).not.toContain("To message agents, use the bus tools");
       const add = toolSections(await skillPart("tools", e)).get("add_comment");
       expect(add).toContain(
-        "use send_message for peer coordination when connected to the bus",
+        "use send_message for peer coordination when available",
       );
       expect(add).toContain(
         "limit replies to clarification or one final answer",
