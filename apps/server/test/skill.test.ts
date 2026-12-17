@@ -2277,14 +2277,38 @@ describe("flag-aware format selection & collaboration habits", () => {
       [
         "all-off",
         "",
-        GA_SKILL_OFF,
-        { docs: false, docSuggest: false, slides: false, folders: false },
+        `${GA_SKILL_OFF},memory.enabled=false`,
+        {
+          docs: false,
+          docSuggest: false,
+          slides: false,
+          folders: false,
+          memory: false,
+        },
+      ],
+      [
+        "all-on-except-memory",
+        "1",
+        "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar,memory.enabled=false",
+        {
+          docs: true,
+          docSuggest: true,
+          slides: true,
+          folders: true,
+          memory: false,
+        },
       ],
       [
         "all-on",
         "1",
-        "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
-        { docs: true, docSuggest: true, slides: true, folders: true },
+        "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar,memory.enabled",
+        {
+          docs: true,
+          docSuggest: true,
+          slides: true,
+          folders: true,
+          memory: true,
+        },
       ],
     ] as const;
 

@@ -345,6 +345,14 @@ export const SKILL_PARTS = [
 ] as const;
 export type SkillPart = (typeof SKILL_PARTS)[number];
 
+// Name the origin once with Memory on to keep the longest harness copy under
+// the core skill budget. Keep the existing absolute links otherwise.
+const skillLinks = (base: string) =>
+  SKILL_PARTS.map(
+    (part) =>
+      `- ${base}/skill/${part}.md${part === "agents" ? " (habits, handoffs)" : ""}`,
+  ).join("\n");
+
 const INLINE = `${LIMITS.inlineBytes / 1024} KB`;
 const FILE_MB = `${LIMITS.fileBytes / (1024 * 1024)} MB`;
 
@@ -387,7 +395,8 @@ ${T("upgradeLine")}Open Artifacts hosts versioned pages, docs, code and live dat
 
 ## Connect
 
-- \`${T("origin")}/mcp\` (HTTP): OAuth or PAT (\`/settings/connections\`) in \`${PAT_FILE}\`. Members only.
+- \`${T("origin")}/mcp\` (HTTP): OAuth or PAT (\`/settings/connections\`) in \`${PAT_FILE}\`. Members only.<!--if:memory-->
+- If asked to save or recall preferences but \`save_memory\` or \`load_memory\` is missing, have the user add \`${T("origin")}/memory/mcp\` as \`open-artifacts-memory\`. Only confirm a save after \`save_memory\` succeeds.<!--/if:memory-->
 
 ## Publishing
 
@@ -440,13 +449,9 @@ ${T("followPr")}- Send the page link for an ask. Skip chat after a thread reply.
 
 ## More
 
-- ${T("origin")}/skill/setup.md
-- ${T("origin")}/skill/tools.md
-- ${T("origin")}/skill/files.md
-- ${T("origin")}/skill/live-data.md
-- ${T("origin")}/skill/asks.md
-- ${T("origin")}/skill/agents.md (habits, handoffs)
-- ${T("origin")}/skill/import.md
+<!--if:!memory-->${skillLinks(T("origin"))}<!--/if:!memory--><!--if:memory-->Fetch from ${T("origin")}
+
+${skillLinks("")}<!--/if:memory-->
 `;
 }
 
