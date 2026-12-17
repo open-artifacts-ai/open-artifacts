@@ -29,6 +29,7 @@ import {
   DEFAULT_MENTION_BODY,
   deliverMemberPush,
   queuePush as rawQueuePush,
+  sendTestPush,
 } from "../src/services/push.js";
 import { getUser } from "../src/services/users.js";
 import { b64u, unb64u } from "../src/services/web-push.js";
@@ -929,6 +930,33 @@ describe("delivery to an iPhone", () => {
     const off = await call(u.cookie, R.mePushTest, { method: "POST" }, OFF());
     expect(await off.json()).toEqual({ sent: 0, devices: 0 });
     expect(toApns(sent2)).toHaveLength(0);
+  });
+
+  it("APNs tests record success without starting or extending the account bundle (#4941)", async () => {
+    const { u } = await phoneOnly();
+    const e = ON();
+    const sent = fakeApple();
+    await sendTestPush(e, u.userId, T0);
+    expect((await rows(u.userId))[0]).toMatchObject({
+      last_sent_at: null,
+      last_provider_status: 200,
+      last_provider_reason: null,
+    });
+    const first = T0 + 1;
+    await queue(e, u.userId, item("ask:first"), first);
+    expect(await drain(e, u.userId, first)).toEqual({ sent: 1, next: null });
+    await sendTestPush(e, u.userId, first + 1000);
+    expect((await rows(u.userId))[0]?.last_sent_at).toBe(first);
+    await queue(e, u.userId, item("ask:second"), first + 2000);
+    expect(await drain(e, u.userId, first + BUNDLE_MS - 1)).toEqual({
+      sent: 0,
+      next: first + BUNDLE_MS,
+    });
+    expect(await drain(e, u.userId, first + BUNDLE_MS)).toEqual({
+      sent: 1,
+      next: null,
+    });
+    expect(toApns(sent)).toHaveLength(4);
   });
 });
 

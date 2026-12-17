@@ -44,7 +44,7 @@ import { deliverTo } from "./push-devices.js";
 import { getUser } from "./users.js";
 import { pushEndpointOk, pushKeysOk, pushOn, sendPush } from "./web-push.js";
 
-/** Items that arrive within this long of the last push wait and go as one. */
+/** Items within this long of the last real notification wait and go as one. */
 export const BUNDLE_MS = 10 * 60_000;
 /** Browsers one member may have; the oldest is dropped past it. */
 export const MAX_SUBSCRIPTIONS = 10;
@@ -251,37 +251,27 @@ export async function sendTestPush(
       continue;
     }
     if (r === "unusable" || r === "failed") continue;
-    if (typeof r === "object" && r.providerBody === null) {
-      sent++;
-      await stmt(
-        env.DB,
-        "update push_subscriptions set last_sent_at = ?1, last_provider_status = ?3, last_provider_reason = null where id = ?2",
-      )
-        .bind(now, s.id, r.status)
+    if (r.status === 404 || r.status === 410) {
+      await stmt(env.DB, "delete from push_subscriptions where id = ?1")
+        .bind(s.id)
         .run();
       continue;
     }
-    if (typeof r === "object" && r.status !== 404 && r.status !== 410) {
-      // The provider's reason, already sanitized by sendPush.
-      const preview = r.providerBody ?? "";
-      const reason = /"reason"\s*:\s*"([^"]*)"/u.exec(preview)?.[1] ?? preview;
-      await stmt(
-        env.DB,
-        "update push_subscriptions set last_provider_status = ?1, last_provider_reason = ?2 where id = ?3",
-      )
-        .bind(r.status, reason || null, s.id)
-        .run();
-      continue;
-    }
-    // Gone (or failed): the device cannot be reached, so it is removed.
-    await stmt(env.DB, "delete from push_subscriptions where id = ?1")
-      .bind(s.id)
+    if (r.providerBody === null) sent++;
+    // #4941: record the diagnostic, leaving the account's bundle clock alone.
+    const preview = r.providerBody ?? "";
+    const reason = /"reason"\s*:\s*"([^"]*)"/u.exec(preview)?.[1] ?? preview;
+    await stmt(
+      env.DB,
+      "update push_subscriptions set last_provider_status = ?1, last_provider_reason = ?2 where id = ?3",
+    )
+      .bind(r.status, reason || null, s.id)
       .run();
   }
   // #4453: the member's iPhones, when APNs is on for them (none otherwise).
   const phones = await apnsTargets(env, userId);
   for (const d of phones) {
-    if ((await sendApnsRecorded(env, d, payload, now)).sent) sent++;
+    if ((await sendApnsRecorded(env, d, payload, now, "test")).sent) sent++;
   }
   return { sent, devices: subs.length + phones.length };
 }

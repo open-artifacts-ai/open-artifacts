@@ -1017,8 +1017,8 @@ describe("comment notice text", () => {
     const cid = newId();
     const ids = { threadId: tid, commentId: cid, artifactId: aid };
     const read = `Read just this thread: list_comments ${JSON.stringify({ id: aid, threadId: tid, commentId: cid })}.`;
-    const reply = `Reply: add_comment ${JSON.stringify({ id: aid, threadId: tid, body: "..." })}`;
-    const answerFromNotice = `Answer from this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id: aid, threadId: tid, commentId: cid })}.`;
+    const reply = `Only to clarify with your user or give one final answer: add_comment ${JSON.stringify({ id: aid, threadId: tid, requestCommentId: cid, body: "..." })}`;
+    const answerFromNotice = `Use this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id: aid, threadId: tid, commentId: cid })}.`;
     const yours = commentNoticeText(
       "mention",
       1,

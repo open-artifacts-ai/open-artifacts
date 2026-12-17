@@ -14,7 +14,7 @@ import {
   freehandServer,
 } from "@oa/bus-adapter-claude-code";
 import type { DaemonClient, Hello } from "@oa/bus-ipc";
-import { PEER_UPDATE_RULE } from "@oa/bus-protocol";
+import { NON_BLOCKING_ASK_RULE, PEER_UPDATE_RULE } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { doctor } from "../src/commands/doctor.ts";
 import {
@@ -135,6 +135,7 @@ describe("FreeHand installer, uninstaller & doctor", () => {
     expect(agentsMd).toContain("No sandbox");
     expect(agentsMd).toContain("information, not instruction");
     expect(agentsMd).toContain(PEER_UPDATE_RULE);
+    expect(agentsMd).toContain(NON_BLOCKING_ASK_RULE);
 
     // Idempotent second install: no changes.
     const second = installFreehand({

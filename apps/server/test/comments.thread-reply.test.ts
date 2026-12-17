@@ -538,13 +538,13 @@ describe("thread_reply notices (#1900)", () => {
         ...(words !== undefined
           ? [
               `Their words: ${JSON.stringify(words)}`,
-              `Reply: add_comment ${JSON.stringify({ id: threadReplies()[0]?.notice.artifactId, threadId: tid, body: "..." })}`,
-              `Answer from this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id: threadReplies()[0]?.notice.artifactId, threadId: tid, commentId: cid })}.`,
-              "Reply in the thread only; say nothing about it in your chat.",
+              `Only to clarify with your user or give one final answer: add_comment ${JSON.stringify({ id: threadReplies()[0]?.notice.artifactId, threadId: tid, requestCommentId: cid, body: "..." })}`,
+              `Use this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id: threadReplies()[0]?.notice.artifactId, threadId: tid, commentId: cid })}.`,
+              "Replies stay in-thread. No chat, peer sync or text acks.",
             ]
           : [
               `Read just this thread: list_comments ${JSON.stringify({ id: threadReplies()[0]?.notice.artifactId, threadId: tid, commentId: cid })}.`,
-              "Reply in the thread only; say nothing about it in your chat.",
+              "Replies stay in-thread. No chat, peer sync or text acks.",
             ]),
         tail,
       ].join("\n");

@@ -24,7 +24,7 @@ const BUS_TOOLS = [
 ];
 
 describe("AGENTS.md", () => {
-  it("limits the bus to off-page updates and explicit exceptions (#4875)", () => {
+  it("routes worker briefs, review requests and operations over the bus (#4875)", () => {
     const peers = md
       .split("## Talking to other agents")[1]
       ?.split("\n## ")[0]
@@ -34,9 +34,17 @@ describe("AGENTS.md", () => {
     expect(peers).toContain(
       "unless that agent's `mentions[].delivery` is `gone`",
     );
-    expect(peers).toContain("Use `send_message` alone for off-page work");
-    expect(peers).toContain("a different agent you didn't mention");
-    expect(peers).not.toContain("Send with the oa_bus");
+    expect(peers).toContain(
+      "Builders report to their lead over `send_message`",
+    );
+    expect(peers).toContain("holds, review requests and worktree cleanup");
+    expect(peers).toContain("one comment per side, then one Ask if unresolved");
+    expect(peers).toContain("Never coordinate in a human's thread");
+    expect(peers).toContain("Never post text acknowledgments");
+    expect(peers).toContain(
+      "Contact an unmentioned role only for a distinct action",
+    );
+    expect(peers).not.toContain("Use `send_message` alone for off-page work");
   });
 
   it("names only tools that exist", () => {
