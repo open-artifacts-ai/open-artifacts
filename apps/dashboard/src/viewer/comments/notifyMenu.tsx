@@ -17,7 +17,7 @@ export type NotifyRecipient = {
   key: string;
   /** The item's name: "@pia" for a person, the agent's own name otherwise. */
   name: string;
-  /** The muted line under the name: "page agent", "mentioned", "away…", "can't see this page". */
+  /** The muted reason beside the name. */
   sub: string;
   kind: "person" | "agent";
   /** The face, as a CommentAuthor (people) or the agent's party face. */
@@ -94,7 +94,7 @@ export function WhoIsNotified({
           ) : (
             <span className="flex items-center gap-0.5">
               {ticked.slice(0, SHOWN).map((r) => (
-                <span key={r.key} data-notify-face={r.key}>
+                <span key={r.key} data-notify-face="">
                   {triggerFace(r)}
                 </span>
               ))}
@@ -125,18 +125,18 @@ export function WhoIsNotified({
           return (
             <DropdownMenuCheckboxItem
               key={r.key}
-              data-notify-item={r.key}
+              data-notify-item=""
               checked={on && r.canTick}
               disabled={!r.canTick}
               onSelect={(e) => e.preventDefault()}
               onCheckedChange={() => onToggle(r.key)}
-              className="h-8 rounded px-2 pl-8 text-[13.5px]"
+              className="min-h-8 rounded px-2 py-1 pl-8 text-[13.5px]"
             >
               {menuFace(r)}
-              <span className="shrink-0 whitespace-nowrap font-semibold">
+              <span className="min-w-0 font-semibold whitespace-normal [overflow-wrap:anywhere]">
                 {r.name}
               </span>
-              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+              <span className="min-w-16 flex-1 truncate text-xs text-muted-foreground">
                 {r.sub}
               </span>
             </DropdownMenuCheckboxItem>
@@ -147,7 +147,7 @@ export function WhoIsNotified({
           unreadable.map((r) => (
             <DropdownMenuItem
               key={`share-${r.key}`}
-              data-notify-share={r.key}
+              data-notify-share=""
               onSelect={() => onShare(r)}
               className="gap-2 rounded px-2 py-1.5 text-[13.5px]"
             >
@@ -155,7 +155,9 @@ export function WhoIsNotified({
                 aria-hidden="true"
                 className="size-4 text-muted-foreground"
               />
-              Share this page with {r.name}…
+              <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
+                Share this page with {r.name}…
+              </span>
             </DropdownMenuItem>
           ))}
         <DropdownMenuSeparator />

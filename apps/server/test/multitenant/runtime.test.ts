@@ -1,12 +1,13 @@
 import {
   applyD1Migrations,
   evictDurableObject,
+  runDurableObjectAlarm,
   runInDurableObject,
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { D1Migration } from "@cloudflare/vitest-plugin";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { providerKeys } from "../../src/auth/jwks.js";
 import { createPat, verifyPat } from "../../src/auth/pat.js";
 import { retryRead, setRetryDeps, withRetries } from "../../src/db/retry.js";
@@ -30,7 +31,14 @@ import {
   getPrivateReadMemory,
   setPrivateReadMemory,
 } from "../../src/services/github-app.js";
+import { writeInboxItems } from "../../src/services/inbox-items.js";
+import {
+  addSubscription,
+  BUNDLE_MS,
+  sendTestPush,
+} from "../../src/services/push.js";
 import { meaningIds } from "../../src/services/user-word-recall.js";
+import { b64u } from "../../src/services/web-push.js";
 import { versionFiles } from "../../src/site/hub-data.js";
 import { createTrackedExecutionContext } from "../helpers.js";
 import { tenant } from "./fixture.js";
@@ -229,6 +237,76 @@ it("scopes nested DO bindings, live data, comments and bus state", async () => {
   expect(
     await b.DB.prepare("select value from settings where key='nested'").first(),
   ).toBeNull();
+});
+
+it("sends a hosted mention after a test and flushes the real bundle on cold wake (#4941)", async () => {
+  await populate(A);
+  const e = make(A);
+  expect(e.HOSTED).toBe("1");
+  const { publicKey } = (await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveBits"],
+  )) as CryptoKeyPair;
+  const endpoint = "https://fcm.googleapis.com/fcm/send/hosted";
+  await addSubscription(e, "u", {
+    endpoint,
+    keys: {
+      p256dh: b64u(
+        new Uint8Array(await crypto.subtle.exportKey("raw", publicKey)),
+      ),
+      auth: b64u(crypto.getRandomValues(new Uint8Array(16))),
+    },
+  });
+  const mention = (id: string) =>
+    writeInboxItems(e, [
+      {
+        userId: "u",
+        kind: "mention",
+        key: `person:${id}`,
+        artifactId: "page",
+        threadId: id,
+        commentId: id,
+        actor: { kind: "user", ref: "u", agent: { name: "Scout", via: null } },
+        excerpt: "Please look",
+        at: Date.now(),
+      },
+    ]);
+  const start = Date.UTC(2099, 0, 1, 12);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const topics: (string | null)[] = [];
+  const provider = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (url, init) => {
+      if (url !== endpoint) throw new Error("Unexpected provider");
+      topics.push(new Headers(init?.headers).get("topic"));
+      return new Response(null, { status: 201 });
+    });
+  try {
+    await sendTestPush(e, "u");
+    await mention("first");
+    expect(topics).toEqual(["push-test", "needs-you"]);
+    await mention("second");
+    const stub = e.ARTIFACT_RUNTIME.getByName("push:u");
+    expect(
+      await runInDurableObject(stub, (_, ctx) => ctx.storage.getAlarm()),
+    ).toBe(start + BUNDLE_MS);
+    await evictDurableObject(stub);
+    clock.mockReturnValue(start + BUNDLE_MS);
+    const ns = base.ARTIFACT_RUNTIME;
+    const cold = ns.get(ns.idFromString(stub.id.toString()));
+    expect(await runDurableObjectAlarm(cold)).toBe(true);
+    expect(topics).toEqual(["push-test", "needs-you", "needs-you"]);
+    expect(
+      await e.DB.prepare("select id from push_pending").first(),
+    ).toBeNull();
+    expect(
+      await runInDurableObject(cold, (_, ctx) => ctx.storage.getAlarm()),
+    ).toBeNull();
+  } finally {
+    provider.mockRestore();
+    clock.mockRestore();
+  }
 });
 
 it("takes identity only from dispatch props and rejects foreign hosts", async () => {

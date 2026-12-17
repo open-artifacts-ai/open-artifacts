@@ -2008,6 +2008,47 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
     expect(payload.href).toBe("/settings/notifications");
   });
 
+  it("test successes clear provider errors without delaying the first ask (#4941)", async () => {
+    const { E } = await world();
+    const { u, b } = await enroll(E);
+    const { sent, spy } = fakePush();
+    const device = () =>
+      E.DB.prepare(
+        "select last_sent_at, last_provider_status, last_provider_reason from push_subscriptions where user_id = ?",
+      )
+        .bind(u.userId)
+        .first();
+    spy.mockResolvedValueOnce(
+      new Response('{"reason":"BadJwtToken"}', { status: 403 }),
+    );
+    expect(await sendTestPush(E, u.userId, T0 - 1)).toEqual({
+      sent: 0,
+      devices: 1,
+    });
+    expect(await device()).toEqual({
+      last_sent_at: null,
+      last_provider_status: 403,
+      last_provider_reason: "BadJwtToken",
+    });
+    await sendTestPush(E, u.userId, T0);
+    await sendTestPush(E, u.userId, T0 + 1);
+    expect(await device()).toEqual({
+      last_sent_at: null,
+      last_provider_status: 201,
+      last_provider_reason: null,
+    });
+    await queuePush(E, [u.userId], item("ask:after-test"), T0 + 2);
+    expect(await deliverMemberPush(E, u.userId, T0 + 2)).toEqual({
+      sent: 1,
+      next: null,
+    });
+    expect(sentTo(sent, b).map((s) => s.headers.get("topic"))).toEqual([
+      "push-test",
+      "push-test",
+      "needs-you",
+    ]);
+  });
+
   it("send a test with no device says so, and an agent cannot ring a phone", async () => {
     const { E } = await world();
     const u = await mk("test-none");
@@ -2018,6 +2059,37 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
     expect(
       (await api(app, R.mePushTest, pat, { method: "POST" }, E)).status,
     ).toBe(404);
+  });
+
+  it("a test prunes only gone devices and preserves the last real send on refusal (#4941)", async () => {
+    const { E } = await world();
+    const { u, b } = await enroll(E);
+    const missing = await browser();
+    const gone = await browser();
+    for (const device of [missing, gone])
+      expect((await subscribe(E, u.cookie, device.body)).status).toBe(201);
+    await lastSent(u.userId, T0);
+    fakePush((url) => {
+      if (url === missing.body.endpoint) return 404;
+      if (url === gone.body.endpoint) return 410;
+      return 503;
+    });
+    expect(await sendTestPush(E, u.userId, T0 + 1)).toEqual({
+      sent: 0,
+      devices: 3,
+    });
+    const { results } = await E.DB.prepare(
+      "select endpoint, last_sent_at, last_provider_status from push_subscriptions where user_id = ?",
+    )
+      .bind(u.userId)
+      .all();
+    expect(results).toEqual([
+      {
+        endpoint: b.body.endpoint,
+        last_sent_at: T0,
+        last_provider_status: 503,
+      },
+    ]);
   });
 });
 
@@ -2664,30 +2736,86 @@ describe("a personal @-mention of the member (#2781)", () => {
       },
     });
 
-  it("delivers an own-agent mention after Send a test starts the Web Push bundle window (#3717)", async () => {
+  it("sends an own-agent mention to Chrome and Safari immediately after Send a test (#4941)", async () => {
     const { E } = await world();
-    const u = await mk("home-screen");
-    const b = await browser("web.push.apple.com");
-    expect((await subscribe(E, u.cookie, b.body)).status).toBe(201);
+    const u = await mk("after-test");
+    const chrome = await browser();
+    const safari = await browser("web.push.apple.com");
+    for (const b of [chrome, safari])
+      expect((await subscribe(E, u.cookie, b.body)).status).toBe(201);
+    const { sent } = fakePush();
+    const result = await api(
+      app,
+      R.mePushTest,
+      u.cookie,
+      { method: "POST" },
+      E,
+    );
+    expect(await result.json()).toEqual({ sent: 2, devices: 2 });
+    await ownMention(E, u.userId, "after-test");
+    for (const b of [chrome, safari]) {
+      const deliveries = mineOf(sent, b);
+      expect(deliveries.map(({ headers }) => headers.get("topic"))).toEqual(
+        b === chrome ? ["push-test", "needs-you"] : [null, null],
+      );
+      for (const { headers } of deliveries) {
+        expect(headers.get("ttl")).toBe("14400");
+        expect(headers.get("urgency")).toBe("high");
+        expect(headers.get("content-encoding")).toBe("aes128gcm");
+        expect(headers.get("content-type")).toBe("application/octet-stream");
+      }
+      expect(await bodyOf(sent, b)).toMatchObject({
+        v: 1,
+        tag: "push-test",
+        href: "/settings/notifications",
+      });
+      expect(await bodyOf(sent, b, 1)).toMatchObject({
+        v: 1,
+        tag: "needs-you",
+        body: DEFAULT_MENTION_BODY,
+        href: `/a/${PUB}?thread=after-test`,
+      });
+    }
+    expect(await pendingCount(u.userId)).toBe(0);
+    const stub = E.ARTIFACT_RUNTIME.getByName(`push:${u.userId}`);
+    expect(
+      await runInDurableObject(stub, (_, state) => state.storage.getAlarm()),
+    ).toBeNull();
+  });
+
+  it("a test during a real bundle neither resets nor extends its deadline (#4941)", async () => {
+    const { E } = await world();
+    const { u, b } = await enroll(E);
     const now = Date.UTC(2099, 10, 18, 12);
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const { sent } = fakePush();
+    await ownMention(E, u.userId, "first");
+    clock.mockReturnValue(now + 1000);
+    await ownMention(E, u.userId, "read-during-bundle");
+    clock.mockReturnValue(now + BUNDLE_MS / 2);
     expect(await sendTestPush(E, u.userId)).toEqual({ sent: 1, devices: 1 });
-    await ownMention(E, u.userId, "after-test");
-    expect(mineOf(sent, b)).toHaveLength(1);
-    expect((await bodyOf(sent, b)).tag).toBe("push-test");
+    await ownMention(E, u.userId, "still-unread");
+    expect(mineOf(sent, b)).toHaveLength(2);
+    expect((await bodyOf(sent, b, 1)).tag).toBe("push-test");
+    expect(await pendingCount(u.userId)).toBe(2);
+    await E.DB.prepare("update inbox_items set read_at = ? where id = ?")
+      .bind(Date.now(), await inboxIdOf(u.userId, "read-during-bundle"))
+      .run();
     const stub = E.ARTIFACT_RUNTIME.getByName(`push:${u.userId}`);
     expect(
       await runInDurableObject(stub, (_, state) => state.storage.getAlarm()),
     ).toBe(now + BUNDLE_MS);
     clock.mockReturnValue(now + BUNDLE_MS);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(mineOf(sent, b)).toHaveLength(2);
-    expect(await bodyOf(sent, b, 1)).toMatchObject({
+    expect(mineOf(sent, b)).toHaveLength(3);
+    expect(await bodyOf(sent, b, 2)).toMatchObject({
       body: DEFAULT_MENTION_BODY,
-      href: `/a/${PUB}?thread=after-test`,
+      href: `/a/${PUB}?thread=still-unread`,
     });
     expect(await pendingCount(u.userId)).toBe(0);
+    expect(
+      await runInDurableObject(stub, (_, state) => state.storage.getAlarm()),
+    ).toBeNull();
   });
 
   it("holds own-agent mentions through a pause and checks mutes and preferences at delivery (#3717)", async () => {

@@ -97,6 +97,44 @@ const withAgents = () =>
   http.get(`*${R.artifactAgents(OWNED)}`, () => HttpResponse.json(AGENTS));
 
 describe("the page agent in the who-is-notified dropdown (#3939)", () => {
+  it("unticking an explicitly mentioned page agent also opts out of automatic delivery", async () => {
+    server.use(
+      withAgents(),
+      withPageAgent({
+        ...AGENT,
+        key: "agent:design",
+        for: "Ada Lovelace",
+        me: true,
+      }),
+    );
+    const p = posts();
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const b = noteBox(c);
+    fireEvent.focus(b);
+    fireEvent.change(b, { target: { value: "@OA Design please look" } });
+    await waitFor(() =>
+      expect(c.querySelector("[data-oa-pill]")).toHaveTextContent("@OA Design"),
+    );
+    fireEvent.pointerDown(trigger() as HTMLElement, {
+      button: 0,
+      pointerType: "mouse",
+    });
+    const item = await notifyItem("OA Design");
+    expect(screen.getAllByRole("menuitemcheckbox")).toHaveLength(1);
+    fireEvent.click(item);
+    expect(trigger()).toHaveAccessibleName("No one is notified");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(within(c).getByRole("button", { name: "Comment" }));
+    await waitFor(() =>
+      expect(p.list[0]?.body).toMatchObject({
+        body: "@OA Design please look",
+        notifyPageAgent: false,
+      }),
+    );
+    expect(p.list[0]?.body).not.toHaveProperty("mentions");
+  });
+
   it("an agent @mention replaces the page agent and sends no opt-out", async () => {
     server.use(
       withAgents(),
