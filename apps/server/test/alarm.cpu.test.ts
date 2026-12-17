@@ -7,16 +7,15 @@
 // the runner by the tiny alarm's own time (scaledBound). It still catches a
 // parser blow-up; code CPU is pinned tightly by test/code-cpu (Node, thread
 // CPU). Runs serially via vitest.cpu.config.ts.
-import { runDurableObjectAlarm } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { Member } from "@oa/shared";
 import { beforeAll, describe, it } from "vitest";
 import type { Env } from "../src/env.js";
-import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
+import { runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
 import { budget, calibrated, pairedMs } from "./cpu-time.js";
-import { login } from "./helpers.js";
+import { login, runIndex } from "./helpers.js";
 
 let owner: Member;
 beforeAll(async () => {
@@ -50,9 +49,7 @@ async function alarm(format: string, content: string) {
   const stub = runtimeStub(env as Env, id);
   return async () => {
     await stub.scheduleIndex(id, version);
-    await runDurableObjectAlarm(
-      stub as unknown as DurableObjectStub<ArtifactRuntime>,
-    );
+    await runIndex(id);
   };
 }
 

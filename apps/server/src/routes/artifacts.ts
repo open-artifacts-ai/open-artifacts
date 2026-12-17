@@ -67,6 +67,10 @@ import {
   readPresenterNotes,
 } from "../page-reads/index.js";
 import { ipKey } from "../runtime/routes.js";
+import {
+  restViewerAgent,
+  touchViewerAgentLater,
+} from "../runtime/viewer-presence-agent.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
   getSummary,
@@ -396,6 +400,7 @@ export function mountArtifacts(app: AppType): void {
     await withAttachmentFields(c.env, who, s, execCtx(c));
     // #4263: the owner's importKey while artifacts.react_runtime is on.
     await withImportKeys(c.env, who, [s], execCtx(c));
+    touchViewerAgentLater(c.env, execCtx(c), s.id, await restViewerAgent(c));
     // #2610: the page's publishing agent, members only; a guest or a signed-out visitor gets none.
     if (who.kind !== "user" || hidesAgents(who)) return c.json(s);
     const pageAgent = await pageAgentFor(c.env, s, who.user.id);
@@ -758,6 +763,7 @@ export function mountArtifacts(app: AppType): void {
         v,
         agentOf(c),
         execCtx(c),
+        await restViewerAgent(c),
       ),
       201,
     );
@@ -986,7 +992,9 @@ export function mountArtifacts(app: AppType): void {
     const user = requireUser(c);
     const input = await publishInput(c);
     return c.json(
-      await publish(c.env, user, input, agentOf(c), execCtx(c), "create"),
+      await publish(c.env, user, input, agentOf(c), execCtx(c), "create", {
+        viewerAgent: await restViewerAgent(c),
+      }),
       201,
     );
   });
@@ -997,7 +1005,9 @@ export function mountArtifacts(app: AppType): void {
     if (!isId(id)) throw new ApiError("not_found", "Not found");
     const input = await publishInput(c, id);
     return c.json(
-      await publish(c.env, user, input, agentOf(c), execCtx(c), "version"),
+      await publish(c.env, user, input, agentOf(c), execCtx(c), "version", {
+        viewerAgent: await restViewerAgent(c),
+      }),
       201,
     );
   });

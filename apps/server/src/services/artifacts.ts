@@ -96,6 +96,10 @@ import {
 import { runtimeStub, type VersionEvent } from "../runtime/do.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
 import {
+  agentTouch,
+  type ViewerAgent,
+} from "../runtime/viewer-presence-agent.js";
+import {
   isPrivateAgent,
   knownProduct,
   linkedAgentName,
@@ -175,14 +179,18 @@ export async function enqueueIndex(
   version: number,
   thumb = false,
   event?: VersionEvent,
+  viewerAgent?: ViewerAgent,
+  activity?: string,
 ): Promise<void> {
   // Wall time of the stub call (placement, cold start, round trip): slow
   // hosted installs need it measured.
   const t0 = Date.now();
   let doMs: number | undefined;
   try {
-    doMs = (await runtimeStub(env, id).scheduleIndex(id, version, thumb, event))
-      .ms;
+    const touch = await agentTouch(env, id, viewerAgent, true, activity);
+    doMs = (
+      await runtimeStub(env, id).scheduleIndex(id, version, thumb, event, touch)
+    ).ms;
   } catch (e) {
     logError("index_enqueue_failed", e, { artifactId: id, version });
   } finally {

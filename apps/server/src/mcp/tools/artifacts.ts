@@ -21,6 +21,7 @@ import {
 } from "../../content/signing.js";
 import type { Env } from "../../env.js";
 import { ApiError, appOrigin, contentOrigin } from "../../http/errors.js";
+import { touchViewerAgentLater } from "../../runtime/viewer-presence-agent.js";
 import {
   getSummary,
   isSettingsOnly,
@@ -418,7 +419,9 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           const line = `Updated the settings of ${r.id} in place (still v${r.version}, no new version): ${r.url}`;
           return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
         }
-        const r = await publish(env, user, input, t.agentNow(), t.exec, "any");
+        const r = await publish(env, user, input, t.agentNow(), t.exec, "any", {
+          viewerAgent: t.viewerAgent,
+        });
         if (r.version === 1) observeDesktopProof(t, "published", r.id);
         const line = `Published ${input.title ? `"${input.title}" ` : ""}${r.id} v${r.version}: ${r.url}`;
         return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
@@ -578,6 +581,13 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         );
       }
       if (attachments) out.attachments = attachments;
+      touchViewerAgentLater(
+        env,
+        t.exec,
+        input.id,
+        t.viewerAgent,
+        input.activity,
+      );
       const what =
         out.content !== undefined
           ? input.sinceVersion !== undefined
@@ -947,6 +957,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input.version,
           t.agentNow(),
           t.exec,
+          t.viewerAgent,
         );
         return ok(
           `Restored v${input.version} of ${r.id} as v${r.version}: ${r.url}`,
