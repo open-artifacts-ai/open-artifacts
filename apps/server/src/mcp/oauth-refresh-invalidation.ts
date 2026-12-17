@@ -25,7 +25,7 @@ export async function invalidatePinnedGrant(env: Env, key: string) {
     !id(parts[1] ?? "") ||
     !id(parts[2] ?? "")
   )
-    return false;
+    return undefined;
   const [, userId, grantId] = parts as [string, string, string];
   const pinKey = "oauth:refresh-pin:" + hex(userId) + ":" + grantId;
   const prefix = "oauth:refresh-pin-ref:" + hex(userId) + ":" + grantId + ":";
@@ -47,7 +47,7 @@ export async function invalidatePinnedGrant(env: Env, key: string) {
       currentGroup: string | null;
       retainedGroup: string | null;
     }>();
-  if (!snapshot?.pin) return false;
+  if (!snapshot?.pin) return undefined;
   const a = await oauthStoreAuthority(env);
   const pin = JSON.parse(snapshot.pin);
   if (
@@ -61,7 +61,7 @@ export async function invalidatePinnedGrant(env: Env, key: string) {
     throw fail();
   // Existing committed invalidation is not evidence of drain, but its fence
   // already precedes this ordinary delete. Never mint an absent owner.
-  if (pin.revoked) return true;
+  if (pin.revoked) return undefined;
   const candidates = [snapshot.currentGroup, snapshot.retainedGroup].filter(
     (x): x is string => x !== null,
   );
@@ -107,6 +107,7 @@ export async function invalidatePinnedGrant(env: Env, key: string) {
     clientGeneration: g.clientGeneration,
     phase: "invalidating",
     controlOwned: owned,
+    physical: "pending",
   };
   const rootValue = text(root),
     refKey = "oauth:refresh-group-ref:" + g.id + ":invalidation:" + owner;
@@ -136,6 +137,12 @@ export async function invalidatePinnedGrant(env: Env, key: string) {
     grantKey: key,
     rotationKey: "rotation:" + key,
     now: Math.floor(Date.now() / 1000),
+    tombMetadata: text({
+      v: 1,
+      family: "refresh-invalidation-fence",
+      userId,
+      grantId,
+    }),
   };
   const f = (name: string) => "json_extract(?1,'$." + name + "')";
   const exact = (key: string, value: string) =>
@@ -193,12 +200,14 @@ export async function invalidatePinnedGrant(env: Env, key: string) {
       f("oldPin"),
     "insert into oauth_kv(key,value,expires_at,metadata) select value,'',-max(1," +
       f("now") +
-      "),null from json_each(json_array(" +
+      ")," +
+      f("tombMetadata") +
+      " from json_each(json_array(" +
       f("grantKey") +
       "," +
       f("rotationKey") +
       ")) where true" +
-      " on conflict(key) do update set value='',expires_at=excluded.expires_at,metadata=null",
+      " on conflict(key) do update set value='',expires_at=excluded.expires_at,metadata=excluded.metadata",
     "update settings set value=json_set(value,'$.phase','closing','$.closer'," +
       f("owner") +
       ",'$.closingPurpose','refresh-invalidation')" +
@@ -223,7 +232,22 @@ export async function invalidatePinnedGrant(env: Env, key: string) {
     ),
   ];
   await env.DB.batch(sql.map((s) => env.DB.prepare(s).bind(text(frame))));
-  return true;
+  let ended = false;
+  const finish = async (physical: "settled" | "unknown") => {
+    if (ended) throw fail();
+    ended = true;
+    const next = text({ ...root, physical });
+    const out = await env.DB.prepare(
+      "update settings set value=? where key=? and value=? and exists(select 1 from settings where key=? and value=?)",
+    )
+      .bind(next, rootKey, rootValue, refKey, reference)
+      .run();
+    if (out.meta.changes !== 1) throw fail();
+  };
+  return {
+    completed: () => finish("settled"),
+    failed: () => finish("unknown"),
+  };
 }
 
 /** Invoked only after exact D; never waits on or fabricates original proof.
@@ -254,24 +278,8 @@ export async function releaseRefreshInvalidation(
     .bind(key)
     .first<string>("value");
   if (!row) throw fail();
-  const root = JSON.parse(row);
-  if (
-    Object.keys(root).sort().join(",") !==
-      "authority,clientGeneration,controlOwned,family,grantId,group,owner,phase,sealId,userGeneration,userId,v" ||
-    root.v !== 1 ||
-    root.family !== "refresh-invalidation" ||
-    root.owner !== r.invalidation ||
-    root.group !== g.id ||
-    root.sealId !== g.seal.id ||
-    root.userId !== g.userId ||
-    root.grantId !== g.grantId ||
-    root.authority !== g.authority ||
-    root.userGeneration !== g.userGeneration ||
-    root.clientGeneration !== g.clientGeneration ||
-    root.phase !== "invalidating" ||
-    typeof root.controlOwned !== "boolean"
-  )
-    throw fail();
+  const root = parseRefreshInvalidation(key, row, g);
+  if (root.physical !== "settled") return false;
   const guard =
     "exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)" +
     " and exists(select 1 from settings where key=? and value=?)";
@@ -301,4 +309,33 @@ export async function releaseRefreshInvalidation(
     ).bind(key, row, ref.key),
   ]);
   return out[2]?.meta.changes === 1;
+}
+
+export function parseRefreshInvalidation(
+  key: string,
+  value: string,
+  g: ReturnType<typeof parseRefreshGroup>,
+) {
+  const root = JSON.parse(value);
+  if (
+    Object.keys(root).sort().join(",") !==
+      "authority,clientGeneration,controlOwned,family,grantId,group,owner,phase,physical,sealId,userGeneration,userId,v" ||
+    root.v !== 1 ||
+    root.family !== "refresh-invalidation" ||
+    typeof root.owner !== "string" ||
+    !id(root.owner) ||
+    key !== "oauth:refresh-invalidation:" + root.owner ||
+    root.group !== g.id ||
+    root.sealId !== g.id ||
+    root.userId !== g.userId ||
+    root.grantId !== g.grantId ||
+    root.authority !== g.authority ||
+    root.userGeneration !== g.userGeneration ||
+    root.clientGeneration !== g.clientGeneration ||
+    root.phase !== "invalidating" ||
+    typeof root.controlOwned !== "boolean" ||
+    !["pending", "settled", "unknown"].includes(root.physical)
+  )
+    throw fail();
+  return root;
 }

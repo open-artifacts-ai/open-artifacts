@@ -217,9 +217,26 @@ export function oauthEnv(
           // Managed consumers already own exact mutation authority and a drained
           // parent. Only ordinary untracked helper deletion enters V here;
           // no authority/read helper is appended to an original47 Cron stage.
-          if (evidence === undefined && key.startsWith("grant:"))
-            await invalidatePinnedGrant(env, key);
-          await drop(key);
+          const invalidation =
+            evidence === undefined && key.startsWith("grant:")
+              ? await invalidatePinnedGrant(env, key)
+              : undefined;
+          try {
+            await drop(key);
+          } catch (error) {
+            if (invalidation) {
+              try {
+                await invalidation.failed();
+              } catch (ownershipError) {
+                throw new AggregateError(
+                  [error, ownershipError],
+                  "oauth_delete_and_invalidation_failed",
+                );
+              }
+            }
+            throw error;
+          }
+          await invalidation?.completed();
         })().then(
           () => noteOutcome(evidence, key, "delete", true),
           (error) => {
@@ -1234,7 +1251,11 @@ const GET =
   refreshGrantKeySQL("?1") +
   ",'rotation:'||" +
   refreshGrantKeySQL("?1") +
-  ") and t.expires_at is not null and t.expires_at<=?2))) as blocked)" +
+  ") and t.expires_at is not null and t.expires_at<=?2)) or exists(select 1 from oauth_kv t where t.key in (" +
+  refreshGrantKeySQL("?1") +
+  ",'rotation:'||" +
+  refreshGrantKeySQL("?1") +
+  ") and t.expires_at<0 and t.metadata is not null)) as blocked)" +
   " select coalesce(v.key,?1) as key,case when f.blocked then '' else v.value end as value," +
   "case when f.blocked then -1 else v.expires_at end as expires_at,v.metadata,f.blocked as refreshBlocked" +
   " from fence f left join oauth_kv v on v.key=?1 where f.blocked or v.key is not null";
@@ -1268,7 +1289,7 @@ const DELETE_KEYS =
   "delete from oauth_kv where key in (select value from json_each(?)) and (expires_at is null or expires_at >= 0 or key not glob 'grant:*')";
 /** Every mode: a tombstone for every deleted key. */
 const TOMBSTONE_KEYS =
-  "insert into oauth_kv (key, value, expires_at, metadata) select value, '', ?, null from json_each(?) where true on conflict(key) do update set value = '', expires_at = excluded.expires_at, metadata = null";
+  "insert into oauth_kv (key, value, expires_at, metadata) select value, '', ?, null from json_each(?) where true on conflict(key) do update set value = '', expires_at = excluded.expires_at, metadata = case when oauth_kv.expires_at<0 then oauth_kv.metadata else null end";
 
 type Pending = {
   key: string;

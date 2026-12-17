@@ -66,3 +66,11 @@ export function groupRetirementReference(owner: string, parent: string) {
 }
 export const producerKind = (family: ProducerFamily) =>
   family === "receipt" ? undefined : family;
+
+// Used only against the fixed root row currently named settings. Pending OPEN
+// may be observed, but a sealed/drained producer requires its real first seal.
+export const REFRESH_PRODUCER_CERTIFICATE_SQL =
+  "(json_extract(settings.value,'$.family') is not 'refresh-group'" +
+  " or json_extract(settings.value,'$.phase')='open' or exists(select 1 from settings firstSeal" +
+  " where firstSeal.key='oauth:refresh-seal:'||json_extract(settings.value,'$.id')" +
+  " and firstSeal.value=json_extract(settings.value,'$.seal')))";

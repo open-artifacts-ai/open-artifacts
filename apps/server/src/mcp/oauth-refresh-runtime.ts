@@ -401,8 +401,13 @@ export async function finishOriginalRefresh(
 }
 
 const guard = (g: RefreshGroup, value: string) => ({
-  sql: "exists(select 1 from settings where key=? and value=?)",
-  args: [refreshGroupKey(g.id), value] as unknown[],
+  sql: "exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
+  args: [
+    refreshGroupKey(g.id),
+    value,
+    "oauth:refresh-seal:" + g.id,
+    text(g.seal),
+  ] as unknown[],
 });
 const effectKey = (owner: string, index: number) =>
   `oauth:writer-effect:${owner}:${index.toString().padStart(16, "0")}`;
@@ -468,11 +473,13 @@ async function sealQuiescent(
   return true;
 }
 
-async function sealClosing(
+export async function refreshClosingFrame(
   db: D1Database,
   g: RefreshGroup,
   value: string,
   a: Authority,
+  parseParent: RefreshParentParser,
+  prospective?: { key: string; value: string; parent: Row },
 ) {
   const controls = (
     await db
@@ -486,15 +493,35 @@ async function sealClosing(
       .bind(g.userControl, g.clientControl)
       .all<Row & { parentKey: string | null; parentValue: string | null }>()
   ).results;
+  if (prospective) {
+    const own = controls.find((c) => c.key === prospective.key);
+    if (!own) throw fail();
+    own.value = prospective.value;
+    own.parentKey = prospective.parent.key;
+    own.parentValue = prospective.parent.value;
+  }
+  for (const observed of controls) {
+    const c = JSON.parse(observed.value);
+    if (c.phase === "closing") {
+      if (!observed.parentKey || !observed.parentValue) throw fail();
+      await parseParent(
+        { key: observed.parentKey, value: observed.parentValue },
+        c.closingPurpose,
+        g,
+        observed.key,
+      );
+    }
+  }
   const closed = controls.find((c) => {
     const v = JSON.parse(c.value);
     return (
+      (!prospective || c.key === prospective.key) &&
       v.phase === "closing" &&
       v.producer === g.id &&
       v.producerKind === "refresh-group"
     );
   });
-  if (!closed) return false;
+  if (!closed) return undefined;
   const c = JSON.parse(closed.value);
   if (
     !canonical(c.closer) ||
@@ -516,25 +543,25 @@ async function sealClosing(
       }) as Record<string, string>
     )[purpose];
   if (!closed.parentValue || !closed.parentKey) throw fail();
-  const next = {
-    ...g,
-    phase: "sealed",
-    seal: {
-      id: g.id,
-      through: g.summary.allocated,
-      reason: "exclusive-contender",
-      initialSummary: { ...g.summary },
-    },
+  const seal = g.seal ?? {
+    id: g.id,
+    through: g.summary.allocated,
+    reason:
+      c.closingPurpose === "refresh-invalidation"
+        ? "invalidation"
+        : "exclusive-contender",
+    initialSummary: { ...g.summary },
   };
+  const next = g.phase === "open" ? { ...g, phase: "sealed", seal } : g;
   const frame: Record<string, unknown> = {
     ...g,
     groupId: g.id,
     groupKey: refreshGroupKey(g.id),
     oldGroup: value,
     newGroup: text(next),
-    sealReason: "exclusive-contender",
+    sealReason: seal.reason,
     sealKey: `oauth:refresh-seal:${g.id}`,
-    sealValue: text(next.seal),
+    sealValue: text(seal),
     authorityRows: a.markerRows,
     parentFamily: family(c.closingPurpose),
     parentPurpose: c.closingPurpose,
@@ -559,6 +586,18 @@ async function sealClosing(
       [kind + "CloseValue"]: observed.parentValue,
     });
   }
+  return frame;
+}
+
+async function sealClosing(
+  db: D1Database,
+  g: RefreshGroup,
+  value: string,
+  a: Authority,
+  parseParent: RefreshParentParser,
+) {
+  const frame = await refreshClosingFrame(db, g, value, a, parseParent);
+  if (!frame) return false;
   await exec(db, refreshFirstSealStatements(), frame);
   return true;
 }
@@ -569,7 +608,7 @@ async function detachDrained(db: D1Database, g: RefreshGroup, value: string) {
     .prepare(`update settings set value=json_remove(value,'$.producer','$.producerKind')
     where ((key=? and json_extract(value,'$.generation')=?) or (key=? and json_extract(value,'$.generation')=?))
     and json_extract(value,'$.producer')=? and json_extract(value,'$.producerKind')='refresh-group'
-    and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase')='drained')`)
+    and exists(select 1 from settings where key=? and value=? and json_extract(value,'$.phase')='drained') and exists(select 1 from settings where key=? and value=?)`)
     .bind(
       g.userControl,
       g.userGeneration,
@@ -578,12 +617,19 @@ async function detachDrained(db: D1Database, g: RefreshGroup, value: string) {
       g.id,
       refreshGroupKey(g.id),
       value,
+      "oauth:refresh-seal:" + g.id,
+      text(g.seal),
     )
     .run();
   return (out.meta.changes ?? 0) > 0;
 }
 
-async function collectGroup(db: D1Database, g: RefreshGroup, value: string) {
+async function collectGroup(
+  db: D1Database,
+  g: RefreshGroup,
+  value: string,
+  releaseReceipt: RefreshReceiptCloser,
+) {
   const current = await db
     .prepare(
       "select 1 from settings where key in (?,?) and json_extract(value,'$.producer')=? limit 1",
@@ -606,6 +652,10 @@ async function collectGroup(db: D1Database, g: RefreshGroup, value: string) {
       return (await releaseRefreshInvalidation({ DB: db }, value, external))
         ? "invalidation-released"
         : "pending-invalidation";
+    if (ref.kind === "replacement")
+      return (await releaseReceipt({ DB: db }, value, external))
+        ? "replacement-close-released"
+        : "pending-replacement-close";
     return "retained-parent";
   }
   if (g.gcThrough < g.summary.checked) {
@@ -767,7 +817,11 @@ async function collectGroup(db: D1Database, g: RefreshGroup, value: string) {
     .first<Row>();
   if (cutover) return "retained-cutover";
   const eligibility =
-    "exists(select 1 from settings where key=? and value=?)" +
+    "exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)" +
+    " and exists(select 1 from settings where key=? and value=?)" +
+    " and exists(select 1 from settings where key=? and json_valid(value) and json_extract(value,'$.v')=1" +
+    " and json_extract(value,'$.family')='refresh-pin' and json_type(value,'$.revoked') in ('true','false')" +
+    " and (select count(*) from json_each(value))=5 and json_extract(value,'$.userId')=? and json_extract(value,'$.grantId')=?)" +
     " and not exists(select 1 from settings where key>=? and key<?)" +
     " and not exists(select 1 from settings where key>=? and key<?)" +
     " and not exists(select 1 from settings where key>=? and key<?)" +
@@ -776,6 +830,19 @@ async function collectGroup(db: D1Database, g: RefreshGroup, value: string) {
   const eligibilityArgs = [
     refreshGroupKey(g.id),
     value,
+    "oauth:refresh-seal:" + g.id,
+    text(g.seal),
+    pinRefPrefix(g) + g.id,
+    text({
+      v: 1,
+      family: "refresh-pin-ref",
+      group: g.id,
+      userId: g.userId,
+      grantId: g.grantId,
+    }),
+    refreshPinKey(g.userId, g.grantId),
+    g.userId,
+    g.grantId,
     "oauth:refresh-group-ref:" + g.id + ":",
     "oauth:refresh-group-ref:" + g.id + ";",
     "oauth:refresh-member:" + g.id + ":",
@@ -1022,7 +1089,7 @@ async function verifyMember(db: D1Database, g: RefreshGroup, value: string) {
   const out = await db.batch([
     db
       .prepare(
-        "update settings set value=? where key=? and value=? and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
+        "update settings set value=? where key=? and value=? and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
       )
       .bind(
         text(next),
@@ -1032,6 +1099,8 @@ async function verifyMember(db: D1Database, g: RefreshGroup, value: string) {
         value,
         m.root,
         rootRow.value,
+        "oauth:refresh-seal:" + g.id,
+        text(g.seal),
       ),
     db
       .prepare(
@@ -1048,10 +1117,23 @@ async function verifyMember(db: D1Database, g: RefreshGroup, value: string) {
  * It neither initializes a cursor nor reserves another maintenance frame.
  * undefined delegates only historical non-group writer rows to that same driver.
  */
+export type RefreshReceiptCloser = (
+  env: { DB: D1Database },
+  groupValue: string,
+  ref: Row,
+) => Promise<boolean>;
+export type RefreshParentParser = (
+  row: Row,
+  purpose: string,
+  group: RefreshGroup,
+  control: string,
+) => Promise<void>;
 export async function advanceSelectedRefresh(
   env: Env,
   selected: Row,
   a: Authority,
+  parseParent: RefreshParentParser,
+  releaseReceipt: RefreshReceiptCloser,
 ): Promise<string | undefined> {
   if (!maintenanceCensus()) throw fail();
   const report: { outcome: string } = { outcome: "pending" };
@@ -1062,7 +1144,7 @@ export async function advanceSelectedRefresh(
       report.outcome = "cutover-proof-retained";
     else if (g.phase === "open")
       report.outcome =
-        (await sealClosing(env.DB, g, selected.value, a)) ||
+        (await sealClosing(env.DB, g, selected.value, a, parseParent)) ||
         (await sealQuiescent(env.DB, g, selected.value, a))
           ? "sealed"
           : "pending-original";
@@ -1080,9 +1162,15 @@ export async function advanceSelectedRefresh(
           },
         };
         const result = await env.DB.prepare(
-          "update settings set value=? where key=? and value=?",
+          "update settings set value=? where key=? and value=? and exists(select 1 from settings where key=? and value=?)",
         )
-          .bind(text(next), selected.key, selected.value)
+          .bind(
+            text(next),
+            selected.key,
+            selected.value,
+            "oauth:refresh-seal:" + g.id,
+            text(g.seal),
+          )
           .run();
         report.outcome =
           result.meta.changes === 1 ? "group-drained" : "pending-cas";
@@ -1090,7 +1178,7 @@ export async function advanceSelectedRefresh(
     } else
       report.outcome = (await detachDrained(env.DB, g, selected.value))
         ? "group-producer-detached"
-        : await collectGroup(env.DB, g, selected.value);
+        : await collectGroup(env.DB, g, selected.value, releaseReceipt);
   } else if (selected.key.startsWith("oauth:writer:")) {
     const root = JSON.parse(selected.value);
     if (root.refresh)
@@ -1164,30 +1252,32 @@ async function recoverRefreshOriginal(env: Env, rowValue: Row, a: Authority) {
 /** Existing writer-GC frame: positive member receipt and physical root deletion
  * commit together. Missing roots are never retrospectively "collected".
  */
-export async function collectRefreshWriter(
-  env: Env,
+export async function refreshCollectionEvidence(
+  env: { DB: D1Database },
   rootRow: Row,
-  descriptor: { refresh?: RefreshWriter["refresh"] },
-  guards: string,
-  args: unknown[],
-  effectPrefix: string,
-  effectEnd: string,
 ) {
   const root = parseRefreshWriter(rootRow.value);
-  if (!descriptor.refresh || text(descriptor.refresh) !== text(root.refresh))
-    throw fail();
   const memberKey = refreshMemberKey(root.refresh.group, root.refresh.ordinal);
   const observed = await env.DB.prepare(
-    "select (select value from settings where key=?) as member,(select value from settings where key=?) as groupValue",
+    "select (select value from settings where key=?1) as member,(select value from settings where key=?2) as groupValue,(select value from settings where key=?3) as seal",
   )
-    .bind(memberKey, refreshGroupKey(root.refresh.group))
-    .first<{ member: string | null; groupValue: string | null }>();
+    .bind(
+      memberKey,
+      refreshGroupKey(root.refresh.group),
+      "oauth:refresh-seal:" + root.refresh.group,
+    )
+    .first<{
+      member: string | null;
+      groupValue: string | null;
+      seal: string | null;
+    }>();
   if (!observed?.member || !observed.groupValue) throw fail();
   const member = parseRefreshMember(observed.member),
     g = parseRefreshGroup(observed.groupValue);
   if (
     g.phase !== "drained" ||
     !g.seal ||
+    observed.seal !== text(g.seal) ||
     member.phase !== "collecting" ||
     member.owner !== root.owner ||
     member.scope.authority !== root.authority ||
@@ -1199,6 +1289,43 @@ export async function collectRefreshWriter(
       text((({ gc, ...rest }) => rest)(JSON.parse(rootRow.value)))
   )
     throw fail();
+  return {
+    memberKey,
+    member,
+    memberValue: observed.member,
+    group: g,
+    groupValue: observed.groupValue,
+  };
+}
+
+export async function collectRefreshWriter(
+  env: Env,
+  rootRow: Row,
+  descriptor: { refresh?: RefreshWriter["refresh"] },
+  guards: string,
+  args: unknown[],
+  effectPrefix: string,
+  effectEnd: string,
+  evidence: Awaited<ReturnType<typeof refreshCollectionEvidence>>,
+) {
+  const root = parseRefreshWriter(rootRow.value);
+  if (
+    !descriptor.refresh ||
+    text(descriptor.refresh) !== text(root.refresh) ||
+    evidence.member.root !== rootRow.key
+  )
+    throw fail();
+  const { memberKey, member, memberValue, group: g, groupValue } = evidence;
+  if (
+    !g.seal ||
+    member.phase !== "collecting" ||
+    args[0] !== memberKey ||
+    args[1] !== memberValue ||
+    args[2] !== refreshGroupKey(g.id) ||
+    args[3] !== groupValue
+  )
+    throw fail();
+  const observed = { member: memberValue, groupValue };
   const collected = {
     ...member,
     phase: "collected",
@@ -1210,6 +1337,9 @@ export async function collectRefreshWriter(
     },
   };
   const value = text(collected);
+  // The second member consumes the NEW exact member value from member1;
+  // every other original guard/binding remains unchanged.
+  const finalArgs = [memberKey, value, ...args.slice(2)];
   const out = await env.DB.batch([
     env.DB.prepare(`update settings set value=? where key=? and value=? and ${guards}
       and exists(select 1 from settings where key=? and value=?)
@@ -1227,7 +1357,7 @@ export async function collectRefreshWriter(
       and exists(select 1 from settings where key=? and value=?)`).bind(
       rootRow.key,
       rootRow.value,
-      ...args,
+      ...finalArgs,
       memberKey,
       value,
     ),

@@ -38,8 +38,10 @@ import {
   producerFamily,
   producerKind,
   producerRootKey,
+  REFRESH_PRODUCER_CERTIFICATE_SQL,
   validIncomingProducer,
 } from "./oauth-producer-family.js";
+import { parseRefreshInvalidation } from "./oauth-refresh-invalidation.js";
 import {
   admitOriginalRefresh,
   advanceSelectedRefresh,
@@ -47,8 +49,15 @@ import {
   finishOriginalRefresh,
   type OriginalRefresh,
   positiveRefreshEffect,
+  refreshClosingFrame,
+  refreshCollectionEvidence,
 } from "./oauth-refresh-runtime.js";
-import { refreshRecoverySelector } from "./oauth-refresh-sql.js";
+import {
+  refreshCloseParentGuard,
+  refreshExistingSealGuard,
+  refreshRecoverySelector,
+} from "./oauth-refresh-sql.js";
+import type { RefreshGroup } from "./oauth-refresh-state.js";
 import {
   parseRefreshGroup,
   parseRefreshWriter,
@@ -359,6 +368,7 @@ export async function claimAuthorizationProducer(
       r.record = queued;
       r.value = queuedValue;
       r.possibleValues = new Set([queuedValue]);
+      await closeQueuedRefreshGroup(r);
       return { claimed: false as const, outcome: "queued" as const };
     }
     if (result.slice(1).some((part) => part.meta.changes !== 1))
@@ -5697,6 +5707,8 @@ export async function recoverSettledOAuthWriter(env: Env) {
           e,
           row,
           authoritySnapshot,
+          parseRefreshClosingParent,
+          releaseQueuedRefreshClose,
         );
         if (refreshOutcome !== undefined) report.outcome = refreshOutcome;
         else {
@@ -5756,6 +5768,7 @@ export async function recoverSettledOAuthWriter(env: Env) {
                       "retirement",
                       "replacement",
                       "sdk-recovery",
+                      "refresh-invalidation",
                       "user-retirement",
                     ].includes(v.closingPurpose)))
               )
@@ -6012,7 +6025,10 @@ async function releaseRetirementConsumer(
       throw unavailable();
     producer =
       supplied?.row ??
-      (await env.DB.prepare("select key,value from settings where key=?")
+      (await env.DB.prepare(
+        "select key,value from settings where key=? and " +
+          REFRESH_PRODUCER_CERTIFICATE_SQL,
+      )
         .bind(key)
         .first<ReceiptRow>()) ??
       undefined;
@@ -6118,6 +6134,7 @@ async function releaseRetirementConsumer(
             "replacement",
             "retirement",
             "sdk-recovery",
+            "refresh-invalidation",
             "user-retirement",
           ].includes(c.closingPurpose)
         : c.closer !== undefined || c.closingPurpose !== undefined) ||
@@ -6457,6 +6474,9 @@ export async function collectTerminalOAuthWriter(env: Env) {
               report.outcome = "reference-collected";
           }
         } else {
+          const refreshEvidence = root.refresh
+            ? await refreshCollectionEvidence(e, row)
+            : undefined;
           const effectPrefix = `oauth:writer-effect:${root.owner}:`,
             effectEnd = `oauth:writer-effect:${root.owner};`;
           const child = await e.DB.prepare(
@@ -6499,11 +6519,25 @@ export async function collectTerminalOAuthWriter(env: Env) {
               .first<string>("value");
             if (actual !== proofValue) throw unavailable();
           }
-          const guards = `exists(select 1 from settings where key=? and value=?) and ${noControl}
+          const guards =
+            (refreshEvidence
+              ? "exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?) and "
+              : "") +
+            `exists(select 1 from settings where key=? and value=?) and ${noControl}
           and not exists(select 1 from settings where key>=? and key<?)
           and not exists(select 1 from settings where key>=? and key<? and not(key=? and value is ?))
           ${proofValue === null ? "" : "and exists(select 1 from settings where key=? and value=?)"}`;
           const args = [
+            ...(refreshEvidence
+              ? [
+                  refreshEvidence.memberKey,
+                  refreshEvidence.memberValue,
+                  "oauth:refresh-group:" + refreshEvidence.group.id,
+                  refreshEvidence.groupValue,
+                  "oauth:refresh-seal:" + refreshEvidence.group.id,
+                  JSON.stringify(refreshEvidence.group.seal),
+                ]
+              : []),
             row.key,
             row.value,
             ...controlArgs,
@@ -6578,6 +6612,7 @@ export async function collectTerminalOAuthWriter(env: Env) {
                 args,
                 effectPrefix,
                 effectEnd,
+                refreshEvidence ?? (await refreshCollectionEvidence(e, row)),
               );
             } else {
               const out = await e.DB.batch([
@@ -7638,9 +7673,12 @@ export async function collectTerminalClientRetirement(env: Env) {
                 !["writer", "refresh-group"].includes(control.producerKind))) ||
             (control.phase === "closing"
               ? !canonicalId(control.closer) ||
-                !["replacement", "retirement", "sdk-recovery"].includes(
-                  control.closingPurpose,
-                )
+                ![
+                  "replacement",
+                  "retirement",
+                  "sdk-recovery",
+                  "refresh-invalidation",
+                ].includes(control.closingPurpose)
               : control.closer !== undefined ||
                 control.closingPurpose !== undefined) ||
             (control.phase === "retired" &&
@@ -8209,7 +8247,7 @@ const userRetirementReference = (r: UserGrantRetirementRoot) => {
   return p === null
     ? null
     : {
-        key: `oauth:${p.family === "writer" ? "writer" : "receipt"}-ref:${p.owner}:user-retirement:${r.owner}`,
+        key: `oauth:${p.family}-ref:${p.owner}:user-retirement:${r.owner}`,
         value: JSON.stringify({
           v: 1,
           kind: "user-retirement",
@@ -8366,6 +8404,7 @@ async function admitUserGrantRetirement(
             "replacement",
             "retirement",
             "sdk-recovery",
+            "refresh-invalidation",
             "user-retirement",
           ].includes(c.closingPurpose))) ||
       (c.phase === "retired" &&
@@ -9021,7 +9060,9 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
           const key = producerRootKey(incoming.family, incoming.owner);
           producer =
             (await e.DB.prepare(
-              "select key,value from settings where key=? and exists(select 1 from settings where key=? and value=?)",
+              "select key,value from settings where key=? and " +
+                REFRESH_PRODUCER_CERTIFICATE_SQL +
+                " and exists(select 1 from settings where key=? and value=?)",
             )
               .bind(key, ref?.key, ref?.value)
               .first<ReceiptRow>()) ?? undefined;
@@ -9153,7 +9194,8 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
                   phase: terminalPhase as
                     | "committed"
                     | "aborted"
-                    | "interrupted",
+                    | "interrupted"
+                    | "drained",
                   proof: await digestText((producer as ReceiptRow).value),
                 };
           if (
@@ -9197,6 +9239,7 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
                       "replacement",
                       "retirement",
                       "sdk-recovery",
+                      "refresh-invalidation",
                       "user-retirement",
                     ].includes(c.closingPurpose)
                   : c.closer !== undefined || c.closingPurpose !== undefined) ||
@@ -9649,7 +9692,7 @@ export async function advanceCutoffUserGrantEffects(env: Env) {
       case when json_valid(r.value) then (select value from settings where key='oauth:user-retire-manifest:'||json_extract(r.value,'$.owner')||':header') end header,
       case when json_valid(r.value) then (select value from settings where key='oauth:user-retire-proof:'||json_extract(r.value,'$.owner')||':seal') end seal,
       case when json_valid(r.value) then (select value from settings where key='oauth:user-retire-ref:'||json_extract(r.value,'$.owner')||':manifest') end reference,
-      case when json_valid(r.value) then (select value from settings where key=(case json_extract(r.value,'$.incomingProducer.family') when 'writer' then 'oauth:writer:' when 'receipt' then 'oauth:receipt:' when 'refresh-group' then 'oauth:refresh-group:' end)||json_extract(r.value,'$.incomingProducer.owner')) end producer,
+      case when json_valid(r.value) then (select value from settings where key=(case json_extract(r.value,'$.incomingProducer.family') when 'writer' then 'oauth:writer:' when 'receipt' then 'oauth:receipt:' when 'refresh-group' then 'oauth:refresh-group:' end)||json_extract(r.value,'$.incomingProducer.owner') and ${REFRESH_PRODUCER_CERTIFICATE_SQL}) end producer,
       case when json_valid(r.value) then (select value from settings where key=(case json_extract(r.value,'$.incomingProducer.family') when 'writer' then 'oauth:writer-ref:' when 'receipt' then 'oauth:receipt-ref:' when 'refresh-group' then 'oauth:refresh-group-ref:' end)||json_extract(r.value,'$.incomingProducer.owner')||':user-retirement:'||json_extract(r.value,'$.owner')) end producerRef
       from settings r where r.key>? and r.key>='oauth:user-retirement:' and r.key<'oauth:user-retirement;' and case when json_valid(r.value) then coalesce(json_extract(r.value,'$.phase') not in ('closing','cleanup-complete','terminal'),1) else 1 end order by r.key limit 1`)
         .bind(from)
@@ -10503,7 +10546,7 @@ async function readUserTerminalMetadata(
     (select value from settings where key=json_extract(f,'$.header')) header,
     (select value from settings where key=json_extract(f,'$.seal')) seal,
     (select value from settings where key=json_extract(f,'$.reference')) reference,
-    (select value from settings where key=json_extract(f,'$.producer')) producer,
+    (select value from settings where key=json_extract(f,'$.producer') and ${REFRESH_PRODUCER_CERTIFICATE_SQL}) producer,
     (select value from settings where key=json_extract(f,'$.producerRef')) producerRef,
     (select value from settings where key=json_extract(f,'$.demandRef')) demandRef,
     (select value from settings where key=json_extract(f,'$.lineage')) lineage,
@@ -10605,6 +10648,7 @@ function assertKnownUserControl(c: Record<string, unknown>, userId: string) {
           "replacement",
           "retirement",
           "sdk-recovery",
+          "refresh-invalidation",
           "user-retirement",
         ].includes(c.closingPurpose as string)
       : c.closer !== undefined || c.closingPurpose !== undefined) ||
@@ -12545,4 +12589,316 @@ async function enterOriginalRefresh(
   } finally {
     release();
   }
+}
+
+/** CPU-only existing parent parsing. No SQL, provider re-entry, scope supplied
+ * by HTTP, or new tracker may lend a group another parent's closing authority. */
+async function parseRefreshClosingParent(
+  row: ReceiptRow,
+  purpose: string,
+  g: RefreshGroup,
+  control: string,
+) {
+  if (purpose === "retirement") {
+    const p = parseClientRetirement(row, g.authority);
+    if (
+      control !== g.clientControl ||
+      p.phase !== "closing" ||
+      p.clientId !== g.clientId ||
+      p.generation !== g.clientGeneration ||
+      p.incomingProducer?.family !== "refresh-group" ||
+      p.incomingProducer.owner !== g.id ||
+      p.incomingProducer.sealId !== g.id
+    )
+      throw unavailable();
+  } else if (purpose === "user-retirement") {
+    const p = await parseUserGrantRetirement(row, g.authority);
+    if (
+      control !== g.userControl ||
+      p.phase !== "closing" ||
+      p.userId !== g.userId ||
+      p.generation !== g.userGeneration ||
+      p.incomingProducer?.family !== "refresh-group" ||
+      p.incomingProducer.owner !== g.id ||
+      p.incomingProducer.sealId !== g.id
+    )
+      throw unavailable();
+  } else if (purpose === "refresh-invalidation") {
+    const p = parseRefreshInvalidation(row.key, row.value, g);
+    if (control !== g.userControl || !p.controlOwned) throw unavailable();
+  } else if (purpose === "replacement") {
+    const p = JSON.parse(row.value) as RecordValue;
+    const { resumeTag, ...initial } = p;
+    if (
+      (resumeTag !== undefined && !canonicalId(resumeTag)) ||
+      !neverEnteredUserReceipt(initial) ||
+      p.queued !== true ||
+      p.producer !== undefined ||
+      p.authority !== g.authority ||
+      row.key !== "oauth:receipt:" + p.owner ||
+      p.userId !== g.userId ||
+      p.clientId !== g.clientId ||
+      p.userGeneration !== g.userGeneration ||
+      p.clientGeneration !== g.clientGeneration ||
+      ![g.userControl, g.clientControl].includes(control)
+    )
+      throw unavailable();
+  } else throw unavailable();
+}
+
+/** At most one compatible group. No body/callback retry and no borrowing
+ * another user's/client's parent authority; unrelated groups remain queued. */
+async function closeQueuedRefreshGroup(r: Receipt) {
+  const observed = await r.env.DB.prepare(
+    "select u.value as userValue,c.value as clientValue,g.value as groupValue" +
+      " from settings u join settings c on c.key=?2 join settings g on g.key='oauth:refresh-group:'||json_extract(u.value,'$.producer')" +
+      " where u.key=?1 and json_extract(u.value,'$.producerKind')='refresh-group'" +
+      " and json_extract(c.value,'$.producerKind')='refresh-group' and json_extract(c.value,'$.producer')=json_extract(u.value,'$.producer')",
+  )
+    .bind(r.userKey, r.clientKey)
+    .first<{ userValue: string; clientValue: string; groupValue: string }>();
+  if (!observed) return;
+  const g = parseRefreshGroup(observed.groupValue);
+  if (
+    g.userId !== r.record.userId ||
+    g.clientId !== r.record.clientId ||
+    g.userGeneration !== r.record.userGeneration ||
+    g.clientGeneration !== r.record.clientGeneration ||
+    g.authority !== r.record.authority
+  )
+    return;
+  const choices = [
+    { key: r.userKey, value: observed.userValue },
+    { key: r.clientKey, value: observed.clientValue },
+  ];
+  const target = choices.find((t) => {
+    const c = JSON.parse(t.value);
+    return (
+      c.phase === "open" &&
+      c.producer === g.id &&
+      c.producerKind === "refresh-group"
+    );
+  });
+  if (!target) return;
+  const closed = JSON.stringify({
+    ...JSON.parse(target.value),
+    phase: "closing",
+    closer: r.record.owner,
+    closingPurpose: "replacement",
+  });
+  const authority = await oauthStoreAuthority(r.env);
+  if (authority.authority !== g.authority) throw unavailable();
+  const frame = await refreshClosingFrame(
+    r.env.DB,
+    g,
+    observed.groupValue,
+    authority,
+    parseRefreshClosingParent,
+    { key: target.key, value: closed, parent: { key: r.key, value: r.value } },
+  );
+  if (!frame) throw unavailable();
+  const groupRef =
+      "oauth:refresh-group-ref:" + g.id + ":replacement:" + r.record.owner,
+    groupRefValue = JSON.stringify({
+      v: 1,
+      kind: "replacement",
+      owner: g.id,
+      receipt: r.record.owner,
+      sealId: g.id,
+    }),
+    receiptRef =
+      "oauth:receipt-ref:" + r.record.owner + ":refresh-close:" + g.id,
+    receiptRefValue = JSON.stringify({
+      v: 1,
+      kind: "refresh-close",
+      owner: r.record.owner,
+      group: g.id,
+      sealId: g.id,
+    });
+  const oldGuard =
+    "exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)" +
+    " and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)";
+  const oldArgs = [
+    r.key,
+    r.value,
+    "oauth:refresh-group:" + g.id,
+    observed.groupValue,
+    r.userKey,
+    observed.userValue,
+    r.clientKey,
+    observed.clientValue,
+  ];
+  const sqlGuard =
+    g.phase === "open" ? refreshCloseParentGuard : refreshExistingSealGuard;
+  await r.env.DB.batch([
+    r.env.DB.prepare(
+      "insert into settings(key,value) select ?,? where " + oldGuard,
+    ).bind(groupRef, groupRefValue, ...oldArgs),
+    r.env.DB.prepare(
+      "insert into settings(key,value) select ?,? where changes()=1 and exists(select 1 from settings where key=? and value=?)",
+    ).bind(receiptRef, receiptRefValue, groupRef, groupRefValue),
+    r.env.DB.prepare(
+      "update settings set value=? where key=? and value=? and changes()=1" +
+        " and exists(select 1 from settings where key=? and value=?)",
+    ).bind(closed, target.key, target.value, receiptRef, receiptRefValue),
+    r.env.DB.prepare(
+      "select json(case when (" +
+        sqlGuard +
+        ") and exists(select 1 from settings where key=?2 and value=?3)" +
+        " and exists(select 1 from settings where key=?4 and value=?5) then 'true' else '!' end)",
+    ).bind(
+      JSON.stringify(frame),
+      groupRef,
+      groupRefValue,
+      receiptRef,
+      receiptRefValue,
+    ),
+  ]);
+}
+
+/** Same original47 resource graph: one combined read and four batch members.
+ * No provider body, authority allocator, recovery tracker or nested reservation.
+ */
+async function releaseQueuedRefreshClose(
+  env: { DB: D1Database },
+  groupValue: string,
+  ref: ReceiptRow,
+) {
+  const g = parseRefreshGroup(groupValue),
+    r = JSON.parse(ref.value);
+  if (
+    g.phase !== "drained" ||
+    !g.seal ||
+    Object.keys(r).sort().join(",") !== "kind,owner,receipt,sealId,v" ||
+    r.v !== 1 ||
+    r.kind !== "replacement" ||
+    r.owner !== g.id ||
+    r.sealId !== g.seal.id ||
+    !canonicalId(r.receipt) ||
+    ref.key !== "oauth:refresh-group-ref:" + g.id + ":replacement:" + r.receipt
+  )
+    throw unavailable();
+  const key = "oauth:receipt:" + r.receipt,
+    receiptRef = "oauth:receipt-ref:" + r.receipt + ":refresh-close:" + g.id;
+  const receiptRefValue = JSON.stringify({
+    v: 1,
+    kind: "refresh-close",
+    owner: r.receipt,
+    group: g.id,
+    sealId: g.id,
+  });
+  const seen = await env.DB.prepare(
+    "select (select value from settings where key=?1) as receipt," +
+      "(select value from settings where key=?2) as reference,(select value from settings where key=?3) as userControl," +
+      "(select value from settings where key=?4) as clientControl",
+  )
+    .bind(key, receiptRef, g.userControl, g.clientControl)
+    .first<{
+      receipt: string | null;
+      reference: string | null;
+      userControl: string | null;
+      clientControl: string | null;
+    }>();
+  if (
+    !seen?.receipt ||
+    seen.reference !== receiptRefValue ||
+    !seen.userControl ||
+    !seen.clientControl
+  )
+    throw unavailable();
+  const parent = JSON.parse(seen.receipt) as RecordValue,
+    { resumeTag, ...original } = parent;
+  if (
+    (resumeTag !== undefined && !canonicalId(resumeTag)) ||
+    !["admitted", "aborted"].includes(parent.phase) ||
+    !neverEnteredUserReceipt({ ...original, phase: "admitted" }) ||
+    parent.producer !== undefined ||
+    parent.queued !== true ||
+    parent.owner !== r.receipt ||
+    parent.authority !== g.authority ||
+    parent.userId !== g.userId ||
+    parent.clientId !== g.clientId ||
+    parent.userGeneration !== g.userGeneration ||
+    parent.clientGeneration !== g.clientGeneration
+  )
+    throw unavailable();
+  const controls = [
+    {
+      key: g.userControl,
+      value: seen.userControl,
+      generation: g.userGeneration,
+    },
+    {
+      key: g.clientControl,
+      value: seen.clientControl,
+      generation: g.clientGeneration,
+    },
+  ].map((row) => {
+    const old = JSON.parse(row.value),
+      next = { ...old };
+    if (old.closer === parent.owner) {
+      if (
+        old.v !== 1 ||
+        old.phase !== "closing" ||
+        old.closingPurpose !== "replacement" ||
+        old.generation !== row.generation ||
+        old.producer !== undefined
+      )
+        throw unavailable();
+      next.phase = "open";
+      delete next.closer;
+      delete next.closingPurpose;
+    }
+    if (old.producer === g.id) throw unavailable();
+    return { ...row, next: JSON.stringify(next) };
+  });
+  const guard =
+    "exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)" +
+    " and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)";
+  const args = [
+    key,
+    seen.receipt,
+    "oauth:refresh-group:" + g.id,
+    groupValue,
+    ref.key,
+    ref.value,
+    receiptRef,
+    receiptRefValue,
+  ];
+  const out = await env.DB.batch([
+    env.DB.prepare(
+      "update settings set value=case key when ?1 then ?2 else ?3 end" +
+        " where ((key=?1 and value=?4) or (key=?5 and value=?6)) and " +
+        guard,
+    ).bind(
+      controls[0]?.key,
+      controls[0]?.next,
+      controls[1]?.next,
+      controls[0]?.value,
+      controls[1]?.key,
+      controls[1]?.value,
+      ...args,
+    ),
+    env.DB.prepare(
+      "delete from settings where key=? and value=? and " +
+        guard +
+        " and exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
+    ).bind(
+      ref.key,
+      ref.value,
+      ...args,
+      controls[0]?.key,
+      controls[0]?.next,
+      controls[1]?.key,
+      controls[1]?.next,
+    ),
+    env.DB.prepare(
+      "delete from settings where key=? and value=? and changes()=1 and not exists(select 1 from settings where key=?)",
+    ).bind(receiptRef, receiptRefValue, ref.key),
+    env.DB.prepare(
+      "select json(case when not exists(select 1 from settings where key in (?,?))" +
+        " and exists(select 1 from settings where key=? and value=?) then 'true' else '!' end)",
+    ).bind(ref.key, receiptRef, "oauth:refresh-group:" + g.id, groupValue),
+  ]);
+  return out[2]?.meta.changes === 1;
 }
