@@ -10,33 +10,48 @@ const QUALITIES = [0.8, 0.6, 0.45, 0.3, 0.15];
 // SVG before cropping. On #5013, 6k elements became 70M characters in WebKit.
 // Bound that work independently of the final WebP byte limit.
 const MAX_ELEMENTS = 1024;
+
+// html-to-image visits parents first. An off-crop wrapper can contain a
+// visible fixed or sticky child. Protect those paths and their content,
+// without keeping the wrappers' unrelated children.
+function pinnedContent() {
+  const keep = new WeakSet<Element>();
+  document.querySelectorAll("*").forEach((node) => {
+    if (keep.has(node)) return;
+    const { position } = getComputedStyle(node);
+    if (position !== "fixed" && position !== "sticky") return;
+    node.querySelectorAll("*").forEach((child) => {
+      keep.add(child);
+    });
+    for (
+      let el: Element | null = node;
+      el && !keep.has(el);
+      el = el.parentElement
+    )
+      keep.add(el);
+  });
+  return keep;
+}
+
 function largePageFilter() {
   if (!document.getElementsByTagName("*").item(MAX_ELEMENTS)) return;
   const y = window.scrollY;
-  const fixed = new WeakSet<Element>();
+  const pinned = y > 0 ? pinnedContent() : undefined;
   let remaining = MAX_ELEMENTS;
   return (node: HTMLElement) => {
     // The library calls its filter for text nodes too.
     if (node.nodeType !== 1) return true;
     if (node.localName === "head" || node.localName === "script") return false;
-    const rect = node.getBoundingClientRect();
-    if (
-      !rect.width &&
-      !rect.height &&
-      !node.getClientRects().length &&
-      getComputedStyle(node).display !== "contents"
-    )
-      return false;
-    if (rect.top >= HEIGHT) return false;
-    if (y > 0) {
-      // html-to-image visits parents first. A fixed header's descendants
-      // also use viewport coordinates, even when their position is static.
+    if (!pinned?.has(node)) {
+      const rect = node.getBoundingClientRect();
+      if (rect.top >= HEIGHT || rect.top + y >= HEIGHT) return false;
       if (
-        (node.parentElement && fixed.has(node.parentElement)) ||
-        getComputedStyle(node).position === "fixed"
+        !rect.width &&
+        !rect.height &&
+        !node.getClientRects().length &&
+        getComputedStyle(node).display !== "contents"
       )
-        fixed.add(node);
-      else if (rect.top + y >= HEIGHT) return false;
+        return false;
     }
     // Even the first screen can be very dense. Abort optional capture
     // before serializing an unbounded tree or uploading half a page.

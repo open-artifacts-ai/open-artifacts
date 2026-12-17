@@ -45,6 +45,48 @@ test.use({
   hasTouch: true,
 });
 
+test("a scrolled large report keeps fixed and sticky header text in its thumbnail (#5013)", async ({
+  page,
+  member,
+}) => {
+  const { id } = await publishViaApi(member.pat, {
+    title: "Quarterly report",
+    format: "html",
+    content: `<!doctype html><meta name="viewport" content="width=device-width">
+      <style>
+        body{margin:0;padding-top:68px;font:18px/1.5 system-ui;background:white}
+        header,nav{left:0;width:100%;height:68px;background:#1f3870;color:white;display:flex;align-items:center}
+        header{position:fixed;top:0}nav{position:sticky;top:68px}
+        strong{width:200px;padding-left:20px}p{margin:0;height:44px}
+      </style>
+      <aside style="position:absolute;top:2000px"><div>
+        <header><strong>Quarterly report</strong><span><b>2026</b></span></header>
+      </div></aside>
+      <nav><strong>Revenue</strong><span><b>Totals</b></span></nav>
+      <main>${"<p>Report entry</p>".repeat(50)}</main>`,
+  });
+  const chunk = page.waitForResponse(/\/_oa\/snapshot\.[^/]+\.js$/);
+  await page.goto(`/a/${id}`);
+  // Use the viewer's built chunk. The 50-row control takes the unfiltered
+  // path. Adding 1,020 rows below the fold must not change a single pixel.
+  const result = await artifactFrame(page)
+    .locator("main")
+    .evaluate(async (main, url) => {
+      const { snapshot } = await import(url);
+      await document.fonts.ready;
+      window.scrollTo(0, 940);
+      const control = await snapshot();
+      main.insertAdjacentHTML("beforeend", "<p>Report entry</p>".repeat(1020));
+      const scrolled = await snapshot();
+      return {
+        y: window.scrollY,
+        rows: main.childElementCount,
+        matches: Boolean(control) && scrolled === control,
+      };
+    }, (await chunk).url());
+  expect(result).toEqual({ y: 940, rows: 1070, matches: true });
+});
+
 test("a large HTML report generates a thumbnail and accepts a selection comment (#5013)", async ({
   page,
   member,
