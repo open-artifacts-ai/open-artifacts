@@ -483,7 +483,11 @@ async function sealQuiescent(
  * is not age-based release and cannot detach a live/unknown original. */
 export async function releaseQuiescentRefreshControls(
   env: Env,
-  input: { userId?: string; clientId: string },
+  input: {
+    userId?: string;
+    clientId: string;
+    currentRefreshAuthority?: string;
+  },
 ) {
   const keys = [
     `oauth:control:client:${encodeURIComponent(input.clientId)}`,
@@ -503,13 +507,48 @@ export async function releaseQuiescentRefreshControls(
       (g.clientId !== input.clientId && g.userId !== input.userId)
     )
       throw fail();
-    if (g.summary.live !== 0) continue;
+    if (g.summary.live !== 0 || g.authority === input.currentRefreshAuthority)
+      continue;
     const a = await oauthStoreAuthority(env);
+    if (
+      input.currentRefreshAuthority &&
+      a.authority !== input.currentRefreshAuthority
+    )
+      throw fail();
     let value = observed.value;
     if (g.phase === "open") {
-      await sealQuiescent(env.DB, g, value, a);
-      const sealed = await row(env.DB, observed.key);
-      if (!sealed) throw fail();
+      let failure: unknown;
+      try {
+        await sealQuiescent(env.DB, g, value, a);
+      } catch (error) {
+        if (!input.currentRefreshAuthority) throw error;
+        failure = error;
+      }
+      const sealed = await env.DB.prepare(
+        "select (select value from settings where key=?1) as value,(select value from settings where key=?2) as seal",
+      )
+        .bind(observed.key, `oauth:refresh-seal:${g.id}`)
+        .first<{ value: string | null; seal: string | null }>();
+      if (!sealed?.value) throw failure ?? fail();
+      if (failure) {
+        // Only the prior-authority adapter can reconcile this fixed S reply.
+        // Another original must have installed THIS exact immutable seal;
+        // arbitrary storage errors or a different closer remain failures.
+        const expected = text({
+          id: g.id,
+          through: g.summary.allocated,
+          reason: "quiescent",
+          initialSummary: { ...g.summary },
+        });
+        const actual = parseRefreshGroup(sealed.value);
+        if (
+          sealed.seal !== expected ||
+          text(actual.seal) !== expected ||
+          !["sealed", "drained"].includes(actual.phase) ||
+          text(refreshScopeOf(actual)) !== text(refreshScopeOf(g))
+        )
+          throw failure;
+      }
       value = sealed.value;
     }
     // One materialized eligibility snapshot for BOTH marker rows. It cannot
@@ -525,6 +564,34 @@ export async function releaseQuiescentRefreshControls(
       .bind(text(frame), value)
       .run();
   }
+}
+
+/** Store-mode authority changes cannot join the old authority's originals.
+ * Only that distinct, positively quiescent case uses a bounded C handoff;
+ * compatible current-authority refresh always goes directly to atomic AR.
+ */
+export async function releasePriorAuthorityRefreshControls(
+  env: Env,
+  input: { userId: string; clientId: string; authority: string },
+) {
+  const old = await env.DB.prepare(
+    "select 1 from settings u join settings c on c.key=?2 join settings g on g.key='oauth:refresh-group:'||json_extract(u.value,'$.producer')" +
+      " where u.key=?1 and json_extract(c.value,'$.producer')=json_extract(u.value,'$.producer')" +
+      " and json_extract(u.value,'$.producerKind')='refresh-group' and json_extract(c.value,'$.producerKind')='refresh-group'" +
+      " and json_extract(g.value,'$.authority')<>?3",
+  )
+    .bind(
+      `oauth:control:user:${encodeURIComponent(input.userId)}`,
+      `oauth:control:client:${encodeURIComponent(input.clientId)}`,
+      input.authority,
+    )
+    .first();
+  if (old)
+    await releaseQuiescentRefreshControls(env, {
+      userId: input.userId,
+      clientId: input.clientId,
+      currentRefreshAuthority: input.authority,
+    });
 }
 
 export async function refreshClosingFrame(
