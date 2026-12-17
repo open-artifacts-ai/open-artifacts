@@ -1,4 +1,4 @@
-import type { AuthRequest } from "@cloudflare/workers-oauth-provider";
+import type { AuthRequest, ClientInfo } from "@cloudflare/workers-oauth-provider";
 import { MEMORY_MCP_PATH, type Member } from "@oa/shared";
 import type { Env } from "../env.js";
 import { redirectInfo } from "../services/agent-usage.js";
@@ -47,7 +47,7 @@ export async function desktopMemoryCode(
   // before the existing consent receipt claims that client; it is never an
   // unmanaged helper or a fresh tracker for an earlier unknown write.
   const clientStore = prepareOAuthWriterEnv(env);
-  let client;
+  let client: ClientInfo | undefined;
   let failed = false;
   let failure: unknown;
   try {
@@ -64,7 +64,7 @@ export async function desktopMemoryCode(
     failed = true;
     failure = error;
   }
-  let completion;
+  let completion: Awaited<ReturnType<typeof finishOAuthWriterRequest>>;
   try {
     completion = await finishOAuthWriterRequest(clientStore);
   } catch (error) {
