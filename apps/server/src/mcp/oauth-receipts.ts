@@ -4412,6 +4412,7 @@ type SDKWriterRecord = {
   httpRevoke?: { auditId: string; clientName: string };
   refresh?: RefreshWriter["refresh"];
   negative?: { v: 1; pin: string; invalidation: string | null };
+  noStart?: { v: 1; kind: "authenticated-refresh-refusal" };
 };
 type SDKWriter = {
   record: SDKWriterRecord;
@@ -4450,6 +4451,7 @@ type SDKRequest = {
   settlePrimary(): void;
   httpRevocations: Map<string, { clientName: string }>;
   refreshPreparations: WeakMap<object, RefreshPreparation>;
+  refusedRefresh?: { target: SDKWriterTarget; owner: string };
 };
 // The original request's private store owns its promises. No module cache
 // retains worker I/O across request contexts (including request re-entry).
@@ -4882,6 +4884,7 @@ function writerGuard(
   record: SDKWriterRecord,
   policy?: { stamp: string; ownerEmail: string },
 ) {
+  if (record.noStart !== undefined) throw unavailable();
   if (record.negative) return negativeSDKGuard(record);
   // Fixed domain cardinality: one client, optionally its authenticated user.
   const targets = writerTargets(record);
@@ -5889,6 +5892,7 @@ export async function finishOAuthWriterRequest(env: OAuthEnv) {
   }
   request.closed = true;
   try {
+    await persistAuthenticatedRefreshRefusal(request);
     for (const writer of request.writers)
       await writerSerial(writer, async () => {
         if (
@@ -6674,6 +6678,7 @@ function parseTerminalSDKRecord(
           "gc",
           "claim",
           "negative",
+          "noStart",
         ].includes(k),
     ) ||
     ![
@@ -6697,6 +6702,21 @@ function parseTerminalSDKRecord(
       (!canonicalId(root.userId) || !canonicalId(root.userGeneration))) ||
     !Number.isSafeInteger(root.count) ||
     root.count < 0
+  )
+    throw unavailable();
+  if (
+    root.noStart !== undefined &&
+    (!root.noStart ||
+      Object.keys(root.noStart).sort().join(",") !== "kind,v" ||
+      root.noStart.v !== 1 ||
+      root.noStart.kind !== "authenticated-refresh-refusal" ||
+      root.kind !== "refresh" ||
+      root.phase !== "aborted" ||
+      root.count !== 0 ||
+      root.lifetimeSettled !== true ||
+      root.claim !== undefined ||
+      root.refresh !== undefined ||
+      root.negative !== undefined)
   )
     throw unavailable();
   if (root.negative !== undefined) assertNegativeSDKRecord(root);
@@ -12716,6 +12736,68 @@ async function prepareCopiedUserLineage(
   return false;
 }
 
+/** Private readonly prep records a refusal in memory only. The ordinary
+ * finisher may persist a closed original no-start receipt AFTER full drain;
+ * it has no member, control claim, replay/mutation permit or scalar fallback. */
+function refuseAuthenticatedRefresh(
+  request: SDKRequest,
+  target: SDKWriterTarget,
+) {
+  if (target.kind !== "refresh" || request.refusedRefresh) throw unavailable();
+  request.refusedRefresh = { target, owner: "w_" + newId() };
+  request.failed = true;
+  request.error ??= unavailable();
+}
+async function persistAuthenticatedRefreshRefusal(request: SDKRequest) {
+  const refusal = request.refusedRefresh;
+  if (!refusal) return;
+  const { target, owner } = refusal;
+  const a = await oauthStoreAuthority(request.env);
+  const userKey = controlKey("user", target.userId as string),
+    clientKey = controlKey("client", target.clientId as string);
+  const rows = await request.env.DB.prepare(
+    "select key,value from settings where key in (?,?)",
+  )
+    .bind(userKey, clientKey)
+    .all<ReceiptRow>();
+  const user = rows.results.find((r) => r.key === userKey),
+    client = rows.results.find((r) => r.key === clientKey);
+  // Missing controls are not invented in order to create a refusal witness.
+  if (!user || !client) return;
+  const ug = JSON.parse(user.value).generation,
+    cg = JSON.parse(client.value).generation;
+  if (!canonicalId(ug) || !canonicalId(cg)) throw unavailable();
+  const record: SDKWriterRecord = {
+    v: 1,
+    owner,
+    kind: "refresh",
+    userId: target.userId,
+    clientId: target.clientId as string,
+    grantId: target.grantId,
+    authority: a.authority,
+    userGeneration: ug,
+    clientGeneration: cg,
+    digest: await digestText(JSON.stringify(target)),
+    phase: "aborted",
+    count: 0,
+    lifetimeSettled: true,
+    noStart: { v: 1, kind: "authenticated-refresh-refusal" },
+  };
+  await request.env.DB.prepare(
+    "insert into settings(key,value) select ?,? where exists(select 1 from settings where key=? and value=?) and exists(select 1 from settings where key=? and value=?)",
+  )
+    .bind(
+      sdkWriterKey(owner),
+      JSON.stringify(record),
+      userKey,
+      user.value,
+      clientKey,
+      client.value,
+    )
+    .run();
+  request.refusedRefresh = undefined;
+}
+
 const ROTATION_FIELDS = new Set([
   "refreshTokenId",
   "refreshTokenWrappedKey",
@@ -12781,8 +12863,10 @@ async function prepareOriginalRefresh(request: SDKRequest, input: unknown) {
       grantId: target.grantId as string,
       issuedAt: issuance.issuedAt as number | undefined,
     }))
-  )
+  ) {
+    refuseAuthenticatedRefresh(request, target);
     return undefined;
+  }
   const grant = await request.env.OAUTH_KV.get(
     "grant:" + target.userId + ":" + target.grantId,
     "json",
@@ -12790,8 +12874,10 @@ async function prepareOriginalRefresh(request: SDKRequest, input: unknown) {
   if (
     !grant ||
     (await digestText(refreshPolicyText(grant))) !== value.grantPolicyDigest
-  )
+  ) {
+    refuseAuthenticatedRefresh(request, target);
     return undefined;
+  }
   const cap = Object.freeze({});
   request.refreshPreparations.set(cap, {
     target,
@@ -12821,7 +12907,8 @@ async function enterOriginalRefresh(
     Object.keys(value).sort().join(",") !==
       "clientDigest,grantPolicyDigest,successorId" ||
     !canonicalId(value.successorId) ||
-    value.grantPolicyDigest !== prep.grantPolicyDigest ||
+    typeof value.grantPolicyDigest !== "string" ||
+    !/^[a-f0-9]{64}$/.test(value.grantPolicyDigest) ||
     value.clientDigest !== prep.target.clientDigest
   )
     throw unavailable();

@@ -161,9 +161,12 @@ beforeEach(async () => {
   resetOAuthStoreMarkers();
   // The fixed reconciler scans this install's receipts rather than one
   // fixture's client. Keep this file's new protocol fixtures isolated, just
-  // as its mode-marker fixtures below are reset between scenarios.
+  // as its mode-marker fixtures below are reset between scenarios. Refresh
+  // groups/pins must be removed WITH their fixture-owned writer/member roots;
+  // leaving only dangling groups makes the merged inventory select corruption
+  // from a prior test. This is test isolation, never production cleanup.
   await env.DB.prepare(
-    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%' or key like 'oauth:writer:%' or key like 'oauth:writer-ref:%' or key like 'oauth:writer-effect:%' or key like 'oauth:writer-proof:%' or key like 'oauth:retire-manifest:%' or key like 'oauth:retire-ref:%' or key like 'oauth:retire-proof:%' or key like 'oauth:retire-effect:%' or key like 'oauth:user-retirement:%' or key like 'oauth:user-retire-manifest:%' or key like 'oauth:user-retire-ref:%' or key like 'oauth:user-retire-proof:%' or key like 'oauth:cutoff-demand:%' or key like 'oauth:cutoff-complete:%'",
+    "delete from settings where key like 'oauth:receipt:%' or key like 'oauth:receipt-ref:%' or key like 'oauth:receipt-maintenance:%' or key like 'oauth:effect:%' or key like 'oauth:manifest:%' or key like 'oauth:control:%' or key like 'oauth:recovery:%' or key like 'oauth:retirement:%' or key like 'oauth:audit-proof:%' or key like 'oauth:n1-proof:%' or key like 'oauth:writer:%' or key like 'oauth:writer-ref:%' or key like 'oauth:writer-effect:%' or key like 'oauth:writer-proof:%' or key like 'oauth:retire-manifest:%' or key like 'oauth:retire-ref:%' or key like 'oauth:retire-proof:%' or key like 'oauth:retire-effect:%' or key like 'oauth:user-retirement:%' or key like 'oauth:user-retire-manifest:%' or key like 'oauth:user-retire-ref:%' or key like 'oauth:user-retire-proof:%' or key like 'oauth:cutoff-demand:%' or key like 'oauth:cutoff-complete:%' or key like 'oauth:refresh-group:%' or key like 'oauth:refresh-group-ref:%' or key like 'oauth:refresh-member:%' or key like 'oauth:refresh-finish:%' or key like 'oauth:refresh-seal:%' or key like 'oauth:refresh-cutover:%' or key like 'oauth:refresh-cutover-proof:%' or key like 'oauth:refresh-route:%' or key like 'oauth:refresh-pin:%' or key like 'oauth:refresh-pin-ref:%' or key like 'oauth:refresh-invalidation:%'",
   ).run();
   // The eligibility selector also owns this disposable file's client counters.
   // Clearing protocol controls alone leaves prior scenarios' expired n=0
