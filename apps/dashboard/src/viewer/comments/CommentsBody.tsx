@@ -37,6 +37,7 @@ import {
   useEditComment,
   useReply,
   useSetThreadStatus,
+  useThreadStatusErrors,
   useToggleReaction,
 } from "../../api/comments";
 import { useBusAgents } from "../../api/queries";
@@ -2264,7 +2265,15 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
   );
 }
 
-function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
+function ThreadCard({
+  t,
+  api,
+  statusErr,
+}: {
+  t: CommentThread;
+  api: CommentsApi;
+  statusErr?: string;
+}) {
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
@@ -2277,10 +2286,20 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
     setReplyWanted((n) => n + 1);
     api.select(t.id, true);
   };
-  const status = useSetThreadStatus(api.artifactId, api.guest);
-  const errCtx = useCommentErrorCtx();
-  const [statusErr, setStatusErr] = useState<unknown>(null);
   const el = useRef<HTMLLIElement>(null);
+  const status = useSetThreadStatus(api.artifactId, api.guest, () => {
+    // Keep an earlier reply expanded until its Ask has saved. Deselecting
+    // sooner unmounts the card that needs to show a refusal and allow retry.
+    const card = el.current;
+    if (!card) return;
+    // #3999: anchor the list just before hiding the resolved thread.
+    if (!api.showResolved) {
+      const neighbor = card.nextElementSibling ?? card.previousElementSibling;
+      if (neighbor instanceof HTMLElement) holdAnchor(neighbor);
+    }
+    // Another thread may have been selected during the POST.
+    if (card.hasAttribute("data-active")) api.select(null);
+  });
   const navigate = useNavigate();
   const resolved = t.status === "resolved";
   // A thread still on its way has no id the server knows: no reply or resolve yet.
@@ -2436,26 +2455,8 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
       : t.anchor.kind === "element"
         ? t.anchor.label
         : "comment";
-  const toggle = () => {
-    setStatusErr(null);
-    const resolving = !resolved;
-    if (resolving) {
-      // #3999: keep the list anchored on a neighboring thread so hiding a
-      // resolved thread causes zero scroll jump, and clear active so its
-      // inline highlight / pin clears immediately.
-      if (!api.showResolved && el.current) {
-        const neighbor =
-          (el.current.nextElementSibling as HTMLElement | null) ??
-          (el.current.previousElementSibling as HTMLElement | null);
-        if (neighbor) holdAnchor(neighbor);
-      }
-      if (isActive) api.select(null);
-    }
-    status.mutate(
-      { thread: t.id, status: resolving ? "resolved" : "open" },
-      { onError: setStatusErr },
-    );
-  };
+  const toggle = () =>
+    status.mutate({ thread: t.id, status: resolved ? "open" : "resolved" });
   // Keep the same trailing pair when an Ask activates the reply composer.
   const resolve = !api.outsider && (
     <Button
@@ -2570,7 +2571,7 @@ function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
         </div>
         {statusErr != null && (
           <p role="alert" className={`${TXT} text-destructive`}>
-            {commentError(statusErr, api.capped, errCtx)}
+            {statusErr}
           </p>
         )}
         {/* A post that failed after its box closed, with no box on screen to take it back. */}
@@ -2926,6 +2927,10 @@ export function CommentsBody({
 }) {
   const api = useCommentsApi();
   const docSuggestions = useDocSuggestions();
+  const statusErrors = useThreadStatusErrors(api.artifactId, api.capped);
+  const renderThread = (t: CommentThread) => (
+    <ThreadCard key={t.id} t={t} api={api} statusErr={statusErrors.get(t.id)} />
+  );
   const [railFilter, setRailFilter] = useState<RailFilter>("all");
   // #2486: in the compact panel the tab carries the count (CompactComments).
   const compact = useContext(Compact);
@@ -3256,10 +3261,7 @@ export function CommentsBody({
         ) : api.loading && !api.threads.length ? (
           <CommentsSkeleton />
         ) : decisions ? (
-          <DecisionsView
-            api={api}
-            renderThread={(t) => <ThreadCard key={t.id} t={t} api={api} />}
-          />
+          <DecisionsView api={api} renderThread={renderThread} />
         ) : flat &&
           filter !== "all" &&
           !ordered.length &&
@@ -3318,9 +3320,7 @@ export function CommentsBody({
               )}
             {showComments && ordered.length > 0 && (
               <ul className="m-0 flex list-none flex-col gap-3 p-0">
-                {ordered.map((t) => (
-                  <ThreadCard key={t.id} t={t} api={api} />
-                ))}
+                {ordered.map(renderThread)}
               </ul>
             )}
             {showComments &&
@@ -3338,9 +3338,7 @@ export function CommentsBody({
                   On earlier text
                 </h3>
                 <ul className="m-0 flex list-none flex-col gap-3 p-0">
-                  {orphans.map((t) => (
-                    <ThreadCard key={t.id} t={t} api={api} />
-                  ))}
+                  {orphans.map(renderThread)}
                 </ul>
               </section>
             )}

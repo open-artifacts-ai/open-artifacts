@@ -27,9 +27,12 @@ import {
   ToggleReactionResultSchema,
 } from "@oa/shared";
 import {
+  type MutationFilters,
+  matchMutation,
   type QueryClient,
   queryOptions,
   useMutation,
+  useMutationState,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -253,6 +256,8 @@ type Snapshot = { prev: CommentList | undefined };
  * actions cannot undo each other.
  */
 type Patch<V> = {
+  mutationKey?: readonly string[];
+  before?: (qc: QueryClient, v: V) => Promise<void>;
   apply: (list: CommentList, v: V, me: Comment["author"]) => CommentList;
   undo: (list: CommentList, v: V, prev: CommentList) => CommentList;
 };
@@ -272,9 +277,11 @@ const useRefetching = <V, T>(
 ) => {
   const qc = useQueryClient();
   return useMutation<T, ApiClientError, V, Snapshot | undefined>({
+    mutationKey: patch?.mutationKey,
     mutationFn: (v: V) => withAnon(guest, mints, (x) => fn(v, x)),
     onMutate: patch
       ? async (v) => {
+          if (patch.before) await patch.before(qc, v);
           // A fetch already on its way would overwrite the edit below.
           await qc.cancelQueries({ queryKey: commentsKey(id) });
           const prev = qc.getQueryData<CommentList>(commentsKey(id));
@@ -927,6 +934,46 @@ export const PendingAnswer = createContext<
   ((comment: string) => FinishAnswer) | null
 >(null);
 
+// One Undo countdown per client. Placed cards belong to the home thread,
+// which can be different from the page displaying the timer.
+const bufferedAnswer = new WeakMap<
+  QueryClient,
+  { id: string; thread: string; send: () => void }
+>();
+const answerKey = (id: string) => ["ask-answer", id] as const;
+
+// Resolve closes every Ask in the thread. Flush before the optimistic edit
+// can unmount the card, then wait for the real mutations (including Send now,
+// immediate picks and Unsend). Their cache callbacks survive unmount.
+function flushThreadAnswers(qc: QueryClient, id: string, thread: string) {
+  const flush = () => {
+    const draft = bufferedAnswer.get(qc);
+    if (draft?.id === id && draft.thread === thread) draft.send();
+  };
+  const answers: MutationFilters = {
+    mutationKey: answerKey(id),
+    predicate: (m) => (m.state.variables as AnswerAskVars)?.thread === thread,
+  };
+  flush();
+  if (!qc.isMutating(answers)) return;
+  return new Promise<void>((resolve, reject) => {
+    const off = qc.getMutationCache().subscribe((event) => {
+      if (event.type !== "updated" || !matchMutation(answers, event.mutation))
+        return;
+      if (event.action.type === "error") {
+        off();
+        reject(event.action.error);
+      } else if (event.action.type === "success") {
+        // A second card may have been picked while the first was saving.
+        flush();
+        if (qc.isMutating(answers)) return;
+        off();
+        resolve();
+      }
+    });
+  });
+}
+
 /**
  * Tap an option on an ask (#4190): immediately render the chosen/decided/picked
  * state across comments, inline ask slots, and cached decisions; reconcile
@@ -937,6 +984,7 @@ export const PendingAnswer = createContext<
 export const useAnswerAsk = (
   id: string,
   options?: {
+    inline?: boolean;
     onError?: (error: ApiClientError, vars: AnswerAskVars) => void;
   },
 ) => {
@@ -945,7 +993,7 @@ export const useAnswerAsk = (
   onErrorRef.current = options?.onError;
   const pending = useContext(PendingAnswer);
 
-  return useMutation<
+  const mutation = useMutation<
     Comment,
     ApiClientError,
     AnswerAskVars,
@@ -955,6 +1003,8 @@ export const useAnswerAsk = (
       finish?: FinishAnswer;
     }
   >({
+    mutationKey: answerKey(id),
+    meta: { inline: options?.inline },
     mutationFn: (v) =>
       v.retractAt !== undefined
         ? api.send(
@@ -1163,6 +1213,17 @@ export const useAnswerAsk = (
       void qc.invalidateQueries({ queryKey: commentsKey(id) });
     },
   });
+  return {
+    ...mutation,
+    flushDraft: () => bufferedAnswer.get(qc)?.send(),
+    defer: (thread: string, send: () => void) => {
+      const draft = { id, thread, send };
+      bufferedAnswer.set(qc, draft);
+      return () => {
+        if (bufferedAnswer.get(qc) === draft) bufferedAnswer.delete(qc);
+      };
+    },
+  };
 };
 
 /** #2381: the asker's own user takes the decision back ("I'll decide this"). */
@@ -1243,13 +1304,62 @@ export const usePassAsk = (id: string) =>
       ),
   );
 
-export const useSetThreadStatus = (id: string, guest = false) =>
+type ThreadStatusChange = { thread: string; status: "open" | "resolved" };
+const statusKey = (id: string) => ["thread-status", id] as const;
+
+// An optimistic Resolve unmounts the card. Read the latest result per thread
+// above the list so a failed PATCH still has an alert when the card returns.
+export function useThreadStatusErrors(id: string, capped = false) {
+  const ctx = useCommentErrorCtx();
+  // A pick made on the page reports its own error behind the phone sheet.
+  // Mirror it here only when it stopped Resolve and hasn't been retried.
+  const answers = useMutationState({
+    filters: { mutationKey: answerKey(id) },
+    select: ({ state, meta }) =>
+      [
+        (state.variables as AnswerAskVars | undefined)?.thread,
+        meta?.inline ? state.error : null,
+      ] as const,
+  });
+  const changes = useMutationState({
+    filters: { mutationKey: statusKey(id) },
+    select: ({ state }) =>
+      [
+        (state.variables as ThreadStatusChange | undefined)?.thread,
+        { error: state.error, answer: !state.context },
+      ] as const,
+  });
+  const inline = new Map(answers);
+  const errors = new Map<string, string>();
+  for (const [thread, { error, answer }] of new Map(changes)) {
+    if (!thread || !error) continue;
+    if (answer && inline.get(thread) !== error) continue;
+    errors.set(
+      thread,
+      answer
+        ? answerError(error, ctx)
+        : commentError(
+            error,
+            capped,
+            ctx,
+            "Couldn't update this thread. Try again.",
+          ),
+    );
+  }
+  return errors;
+}
+
+export const useSetThreadStatus = (
+  id: string,
+  guest = false,
+  onResolving?: () => void,
+) =>
   useRefetching(
     id,
     guest,
     false,
     async (
-      v: { thread: string; status: "open" | "resolved" },
+      v: ThreadStatusChange,
       x,
     ): Promise<{ thread: CommentThread; changed: boolean }> => {
       let changedHeader: string | null = null;
@@ -1272,6 +1382,13 @@ export const useSetThreadStatus = (id: string, guest = false) =>
       return { thread, changed };
     },
     {
+      mutationKey: statusKey(id),
+      before: async (qc, v) => {
+        if (v.status !== "resolved") return;
+        const pending = flushThreadAnswers(qc, id, v.thread);
+        if (pending) await pending;
+        onResolving?.();
+      },
       apply: (list, v) => withOpen(list, setStatus(list, v.thread, v.status)),
       // Only this thread's status goes back.
       undo: (list, v, prev) => {

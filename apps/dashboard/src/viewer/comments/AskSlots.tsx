@@ -281,7 +281,7 @@ function AskSlotCard({
   onSize: (key: string, h: number) => void;
 }) {
   const api = useCommentsApi();
-  const answer = useAnswerAsk(slot.home.artifactId);
+  const answer = useAnswerAsk(slot.home.artifactId, { inline: true });
   const undo = useAskUndo(slot.ask, slot.threadId, slot.commentId, answer);
   const errCtx = useCommentErrorCtx();
   const [err, setErr] = useState<unknown>(null);
