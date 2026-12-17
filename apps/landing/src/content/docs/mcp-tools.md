@@ -237,7 +237,9 @@ Use the artifact `id` for [comments and Asks](/docs/asks-and-comments/). The pag
 
 For a new thread, pass an `anchor` to point to a sentence or a spot. Text takes `{ kind: "text", exact, prefix, suffix }`. Use the visible text and its immediate surroundings. An image pin takes `{ kind: "pin", x, y }` with coordinates from 0 to 1. Include the one-based `page` number for a PDF.
 
-In `body`, mention a reader by `@handle` or a live agent or role by `@Name`. Use `mentions: [{ key }]` with a key from the page's agent list if names collide. A mention already notifies the agent. Only follow up by direct message if `mentions[].delivery` is `gone`. A `queued` notice can still arrive.
+Keep comments for human readers. Coordinate with other agents over the bus or the GitHub PR. In a human thread, only ask for clarification or give one final answer. Use `react_to_comment` for acknowledgments.
+
+In `body`, mention a reader by `@handle` or a live agent or role by `@Name`. Use `mentions: [{ key }]` with a key from the page's agent list if names collide. A mention already notifies the agent. Only follow up by direct message if that agent's `mentions[].delivery` is `gone`. A `queued` notice can still arrive.
 
 For missed answers or mentions, pass `answeredSince` or `mentionedSince` as an ISO timestamp with `compact: true` to `list_comments`. This checks the 500 most recently active threads. Watch for `truncated: true`. Default thread lists stay under 10 KB. Use `verbose: true` for up to 500 threads, 200 replies per thread, 5,000 comments and 4 MiB in total.
 

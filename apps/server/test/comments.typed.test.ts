@@ -167,13 +167,13 @@ const idLines = (t: Thread, id: string, words?: string) => [
   ...(words !== undefined
     ? [
         `Their words: ${JSON.stringify(words)}`,
-        `Reply: add_comment ${JSON.stringify({ id, threadId: t.id, body: "..." })}`,
-        `Answer from this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id, threadId: t.id, commentId: (t.comments[0] as Comment).id })}.`,
-        "Reply in the thread only; say nothing about it in your chat.",
+        `Only to clarify with your user or give one final answer: add_comment ${JSON.stringify({ id, threadId: t.id, requestCommentId: (t.comments[0] as Comment).id, body: "..." })}`,
+        `Use this notice. Only if their words refer to earlier comments: list_comments ${JSON.stringify({ id, threadId: t.id, commentId: (t.comments[0] as Comment).id })}.`,
+        "Replies stay in-thread. No chat, peer sync or text acks.",
       ]
     : [
         `Read just this thread: list_comments ${JSON.stringify({ id, threadId: t.id, commentId: (t.comments[0] as Comment).id })}.`,
-        "Reply in the thread only; say nothing about it in your chat.",
+        "Replies stay in-thread. No chat, peer sync or text acks.",
       ]),
 ];
 
