@@ -6,10 +6,15 @@ import { withCap, withPlan } from "../auth/authz.js";
 import { authConfig, type IdentityProvider } from "../auth/config.js";
 import { holdsLiveGrantRaw } from "../auth/grants.js";
 import { capOf, isGuestRole } from "../auth/policy.js";
-import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
+import {
+  canOffboardOwnerSql,
+  configuredOwnerEmail,
+  contactIdSql,
+} from "../billing/contact.js";
 import { seedPlan } from "../billing/features.js";
 import {
   billingActive,
+  billingOn,
   CHECK_KEY,
   PLAN_KEY,
   planOfRaw,
@@ -233,7 +238,7 @@ export function identityLinkStmts(
     stmt(
       env.DB,
       `insert into identities (provider, subject, tenant, user_id, created_at)
-       select ?5, ?1, ?2, id, ?3 from users where email = ?4 and status = 'active'
+       select ?5, ?1, ?2, id, ?3 from users where email = ?4 and status = 'active' and email_recycled = 0
        on conflict do nothing`,
     ).bind(p.subject, p.tenant, p.now, p.email, p.provider),
     stmt(
@@ -323,7 +328,7 @@ export async function upsertOnLogin(
       select ?1, ?2, ?3, 'owner', ?4, ?4
       where not exists (select 1 from users where role = 'owner' and status = 'active')
       on conflict(email) do update set role = 'owner', last_seen_at = excluded.last_seen_at,
-        name = coalesce(?5, users.name) where users.status = 'active'
+        name = coalesce(?5, users.name) where users.status = 'active' and users.email_recycled = 0
       returning id, email, name, display_name as displayName, handle, role, last_seen_at as lastSeenAt`,
     ).bind(newId(), e, name ?? defaultName(e), now, name);
     const statements = [bootstrap];
@@ -346,7 +351,7 @@ export async function upsertOnLogin(
   if (existing) {
     // Deactivated (a guest whose last share went, or P3's sync): no sign-in.
     // A new share reactivates a guest (putShare).
-    if (existing.status !== "active") return null;
+    if (existing.status !== "active" || existing.emailRecycled) return null;
     // The owner's switch (#2590): off ends share-made guests' logins.
     if (
       isGuestRole(existing.role as Role) &&
@@ -364,7 +369,14 @@ export async function upsertOnLogin(
             }
           : {}),
       })
-      .where(eq(users.id, existing.id))
+      .where(
+        and(
+          eq(users.id, existing.id),
+          eq(users.status, "active"),
+          eq(users.emailRecycled, 0),
+          eq(users.email, e),
+        ),
+      )
       .returning();
     // A never-seen row may be an invite: invite.accept goes first, while
     // last_seen_at is still null (it writes only for an invited row).
@@ -406,7 +418,7 @@ export async function upsertWithRole(
 }
 
 const USER_COLS =
-  "id, email, name, display_name as displayName, role, last_seen_at as lastSeenAt, session_epoch as sessionEpoch, restricted_manual as restrictedManual, restricted_sync as restrictedSync, status_changed_at as statusChangedAt";
+  "id, email, name, display_name as displayName, role, last_seen_at as lastSeenAt, session_epoch as sessionEpoch, restricted_manual as restrictedManual, restricted_sync as restrictedSync, status_changed_at as statusChangedAt, email_recycled as emailRecycled";
 
 /**
  * A synced user (P3 T18): a Google identity bound to the connected directory.
@@ -448,13 +460,15 @@ const userById = (
   where id = ?1 and status = 'active' and not ${MISMATCH} limit 1`;
 const USER_BY_ID = userById("");
 const USER_BY_ID_HOSTED = userById(planCols("?3"));
-/** The org owner denied by customer_mismatch, for break-glass only (T18). */
+/** Only an active owner protected from directory offboarding can recover.
+ * Recheck on every request, including sessions minted before a role change. */
 const mismatchOwner = (
   plan: string,
 ) => `select ${USER_COLS}, null as capSince${plan} from ${STATE}, users
-  where id = ?1 and status = 'active' and role = 'owner' and ${MISMATCH} limit 1`;
+  where id = ?1 and status = 'active' and role = 'owner' and ${MISMATCH}
+    and not ${canOffboardOwnerSql("users.id", "?2", "?3")} limit 1`;
 const MISMATCH_OWNER = mismatchOwner("");
-const MISMATCH_OWNER_HOSTED = mismatchOwner(planCols("?2"));
+const MISMATCH_OWNER_HOSTED = mismatchOwner(planCols("?3"));
 
 type UserByIdRow = Pick<
   UserRow,
@@ -468,6 +482,7 @@ type UserByIdRow = Pick<
   | "restrictedManual"
   | "restrictedSync"
   | "statusChangedAt"
+  | "emailRecycled"
 > & {
   capSince: number | null;
   /** Hosted statements only: the settings rows (billing/plan.ts). */
@@ -478,6 +493,8 @@ type UserByIdRow = Pick<
 
 export type UserWithEpoch = {
   user: Member;
+  /** Internal only. Mailbox-derived credentials cannot authenticate this user. */
+  emailRecycled: boolean;
   sessionEpoch: number;
   /** When status last changed (ms) or null: OAuth grants issued at or before it are refused. */
   statusChangedAt: number | null;
@@ -511,6 +528,7 @@ function withEpoch(env: Env, row: UserByIdRow | null): UserWithEpoch | null {
     ) ?? (plan?.lock && !row.billingContact ? "plan" : null);
   return {
     user: withPlan(withCap(toMember(row), cap), plan),
+    emailRecycled: row.emailRecycled !== 0,
     sessionEpoch: row.sessionEpoch,
     statusChangedAt: row.statusChangedAt ?? null,
     capSince: typeof row.capSince === "number" ? row.capSince : null,
@@ -543,7 +561,7 @@ export async function getUserWithEpoch(
 }
 
 /**
- * The org owner that getUserWithEpoch refused for customer_mismatch, else
+ * A protected owner that getUserWithEpoch refused for customer_mismatch, else
  * null. Only the break-glass routes and the Google sign-in read it (T18).
  */
 export async function getMismatchOwner(
@@ -554,7 +572,7 @@ export async function getMismatchOwner(
   return withEpoch(
     env,
     await stmt(env.DB, hosted ? MISMATCH_OWNER_HOSTED : MISMATCH_OWNER)
-      .bind(id, ...(hosted ? [configuredOwnerEmail(env)] : []))
+      .bind(id, billingOn(env) ? 1 : 0, configuredOwnerEmail(env))
       .first<UserByIdRow>(),
   );
 }

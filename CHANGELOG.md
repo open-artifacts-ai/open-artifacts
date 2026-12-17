@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.517.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.517.0...v0.517.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **server:** use one serializer for Docs version saves ([#4937](https://github.com/open-artifacts-ai/open-artifacts/issues/4937)) ([e5ba2ab](https://github.com/open-artifacts-ai/open-artifacts/commit/e5ba2ab18bfbb37b7bbcdff6a65a6eb4d14332b0))
+
+## [0.517.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.516.4...v0.517.0) (2026-12-16)
+
+
+### Features
+
+* **ios:** Inbox search and triage, Library filters and live Agents ([#4650](https://github.com/open-artifacts-ai/open-artifacts/issues/4650) M2) ([#4924](https://github.com/open-artifacts-ai/open-artifacts/issues/4924)) ([01a364a](https://github.com/open-artifacts-ai/open-artifacts/commit/01a364a06a129e4203cd3ba697367ef771a7ff07))
+
+
+### Bug Fixes
+
+* **share:** keep the guest role menu beside the address ([#4928](https://github.com/open-artifacts-ai/open-artifacts/issues/4928)) ([56c07c3](https://github.com/open-artifacts-ai/open-artifacts/commit/56c07c3ade05cdd5c033ba68c087c9d270b6863b))
+
 ## [0.516.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.516.3...v0.516.4) (2026-12-16)
 
 

@@ -97,6 +97,8 @@ export const users = sqliteTable(
      * Google identity.
      */
     googleRelink: integer("google_relink").notNull().default(0),
+    /** A different Workspace account holds this address. Mailbox proof is unsafe. */
+    emailRecycled: integer("email_recycled").notNull().default(0),
     /**
      * 1 while the row is removed because directory sync removed it (a
      * directory_* reason in setUserStatus). Any other status change and a
@@ -127,6 +129,9 @@ export const users = sqliteTable(
     uniqueIndex("users_handle_unique")
       .on(t.handle)
       .where(sql`${t.handle} is not null`),
+    index("users_active_owners_idx")
+      .on(t.id)
+      .where(sql`${t.role} = 'owner' and ${t.status} = 'active'`),
   ],
 );
 

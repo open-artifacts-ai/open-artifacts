@@ -160,7 +160,7 @@ Installs in one environment share a single Google client through the auth broker
 |---|---|
 | `GET AUTH.providers` `/auth/providers` | `AuthProviders` (public, no-store, no D1) |
 | `GET AUTH.loginGoogle` `/auth/login/google?next&reauth` | 302 to Google or the broker; 404 when Google is off. `reauth=1` forces a fresh Google authentication (`max_age=0`) for break-glass |
-| `GET R.me` (break-glass) | 401 `break_glass_required` details `BreakGlassRequiredDetails { fresh }` when the session is the org owner's and a directory customer_mismatch refuses them. `fresh: true`: the session already meets break-glass, so open the directory settings; `false`: sign in with `AUTH.loginGoogle?reauth=1` first. Any other refusal stays a plain 401 `unauthorized` |
+| `GET R.me` (break-glass) | 401 `break_glass_required` details `BreakGlassRequiredDetails { fresh }` when a directory customer_mismatch refuses the session of a protected owner (see Break-glass below). `fresh: true`: the session already meets break-glass, so open the directory settings; `false`: sign in with `AUTH.loginGoogle?reauth=1` first. Any other refusal stays a plain 401 `unauthorized` |
 | `GET AUTH.callbackGoogle` `/auth/callback/google` | 302 `next`; any refusal (incl. `no_access`) 302 `SIGN_IN_PAGE?error=SignInError&next` only; `no_access` adds `&via=google` |
 | `POST AUTH.codeRequest` `/auth/code/request` | `CodeRequest` → 202 `CodeRequested` |
 | `POST AUTH.codeVerify` `/auth/code/verify` | `CodeVerify` → 200 `CodeVerified` |
@@ -273,7 +273,7 @@ Accepted disclosure: `scope=space` (or any `spaceId`) naming another user's pers
 | Route | Response | Who |
 |---|---|---|
 | `GET R.directory` | `SyncStatus` | org owner, admin |
-| `POST R.directoryDisconnect` `/directory/disconnect` | 200 `SyncStatus` (`binding` null, `state` `never`): revokes the Google grant (best effort; a failure is audited `revoke_failed` and the disconnect still completes), deletes the binding, tokens and any pending consent, and stops sync. Synced memberships stay exactly as they are (`directory_members`, `source: "sync"` space rows, `restricted_sync`, Every-space roles), as in frozen mode: nobody loses access. During a `customer_mismatch`, `state` stays `customer_mismatch` and synced users stay denied until an owner reconnects and confirms. Nothing connected: 200, no change (idempotent). Every active owner is emailed | the org owner in an interactive cookie session (CSRF): Cloudflare Access, Google or an email code; a member, an admin, any PAT or grant: 404. Late tokens (committed after the reads) are revoked too, audited `{ outcome: "revoke_late", token: "live" \| "pending", revoke }`. Audited `directory.disconnect` `{ outcome: "disconnected", revoke, pendingRevoke?, mismatchKept?, notified }` |
+| `POST R.directoryDisconnect` `/directory/disconnect` | 200 `SyncStatus` (`binding` null, `state` `never`): revokes the Google grant (best effort; a failure is audited `revoke_failed` and the disconnect still completes), deletes the binding, tokens and any pending consent, and stops sync. Synced memberships stay exactly as they are (`directory_members`, `source: "sync"` space rows, `restricted_sync`, Every-space roles), as in frozen mode: nobody loses access. During a `customer_mismatch`, `state` stays `customer_mismatch` and synced users stay denied until an owner reconnects and confirms. Nothing connected: 200, no change (idempotent). Each active owner with a current address is emailed | the org owner in an interactive cookie session (CSRF): Cloudflare Access, Google or an email code; a member, an admin, any PAT or grant: 404. Late tokens (committed after the reads) are revoked too, audited `{ outcome: "revoke_late", token: "live" \| "pending", revoke }`. Audited `directory.disconnect` `{ outcome: "disconnected", revoke, pendingRevoke?, mismatchKept?, notified }` |
 | `DELETE R.directory` | 204: the same disconnect as `POST R.directoryDisconnect` | same |
 | `GET R.directoryGroups` | `DirectoryGroupsQuery` → `Page<DirectoryGroup>` (group picker) | org admin |
 | `GET R.directoryConnect` | 302 to Google consent | org owner |
@@ -295,15 +295,23 @@ does. `GET R.audit` and the export never return what was deleted; an export
 cursor stays valid (rows past it may be gone). The deletion itself is not
 audited; the cron logs `audit_swept` with the count only.
 
-Break-glass: a stale org owner reaches only the directory status, connect and
-sync routes, after a fresh Google sign-in (10 min); else 401 `reauth_required`.
+**Break-glass.** During `customer_mismatch`, only a directory-bound owner
+protected from offboarding can use recovery. This is the last active owner
+or, on hosted, the resolved billing contact while still an active owner.
+An unresolved contact grants no extra exemption. The server rechecks each
+request. A forced Google sign-in with a verified domain and both issuance
+and authentication within 10 minutes allows only `GET R.directory`,
+`GET R.directoryConnect`, `GET R.directoryCallback`, `POST R.directoryConfirm`,
+`POST R.directoryCancel` and `POST R.directorySync`. A protected owner with
+a valid session that lacks that fresh proof gets 401 `reauth_required`.
+Other synced users stay signed out, including other co-owners.
 
 | Schema | Meaning |
 |---|---|
 | `SyncStatusSchema` | `{ mode, binding, healthy, state, unhealthySince, lastSuccessAt, lastError, nextRunAt, staleAt, alertedAt, customerMismatch, held }` |
 | `DirectoryBindingSchema` | `{ provider, customerId, domain, connectedBy, connectedAt }` |
 | `SyncStatusSchema` pending fields | `pendingCount: number \| null` (active in-domain users the pass would link or create, over at most one page of 500), `pendingCountCapped: boolean` (true: show "500+"), `pendingExpiresAt: string \| null` (ISO, consent + 24 h). Set only while `state` is `pending_confirm` (`SyncState` gains `pending_confirm`). Defaults `null` / `false` / `null` when absent, so a payload from before the confirm step still parses |
-| `SyncStatusSchema.pendingCustomerChange` | `{ previous: { customerId, domain: string \| null }, next: { customerId, domain } } \| null`, optional (absent from older servers). Set only while `state` is `pending_confirm` and the consent is for a different Google Workspace than the one a disconnect during `customer_mismatch` removed (a tenant change). Show "This connects a different Google Workspace than before"; `previous.domain` null: say "the previous Workspace". Users bound to the previous Workspace don't carry over: confirm suspends them and unbinds their Google identity (sessions, PATs and grants end), so they stay refused at Google sign-in and stay signed out after the new binding lifts the customer_mismatch state. The org owner is the exception (break-glass): never suspended, they keep their sessions and PATs, but their Google identity is unbound too, so the new directory never checks them. Confirm audits `directory.connect` `{ outcome: "confirmed", customerId, previousCustomerId? }` |
+| `SyncStatusSchema.pendingCustomerChange` | `{ previous: { customerId, domain: string \| null }, next: { customerId, domain } } \| null`, optional (absent from older servers). Set only while `state` is `pending_confirm` and the consent is for a different Google Workspace than the one a disconnect during `customer_mismatch` removed (a tenant change). Show "This connects a different Google Workspace than before"; `previous.domain` null: say "the previous Workspace". Users bound to the previous Workspace don't carry over: confirm suspends them and unbinds their Google identity (sessions, PATs and grants end), so they stay refused at Google sign-in and stay signed out after the new binding lifts the customer_mismatch state. Protected owners (see Break-glass) keep their status, sessions and PATs. Their Google identities are unbound too, so the new directory never checks them. Confirm audits `directory.connect` `{ outcome: "confirmed", customerId, previousCustomerId? }` |
 | `HeldSweepSchema` | `GroupRef + { wouldRemove, members, since, snoozedUntil, snoozeReason }`; `snoozedUntil` and `snoozeReason` are null unless snoozed (defaulted: absent from older servers); `snoozeReason` is the org owner's only: null in an admin's `GET R.directory` |
 | `DirUserSchema` | `{ id (= Google sub), primaryEmail, suspended, deleted }` |
 | `DirectoryGroupSchema` | `{ groupId, email, name, memberCount }` |
@@ -338,7 +346,7 @@ These are the names P2 and P3 use; the contract wins. There is no
 | `code_unavailable` | 503 | code sign-in can't run: `SESSION_SECRET` is under 32 characters, so the code keys can't be derived, or the `RL_AUTH` rate-limit binding is missing |
 | `storage_unavailable` | 503 | Cloudflare D1 or KV failed on this request, with `Retry-After`. Not a bug in the request: try again. Any other unexpected failure stays `internal`. The server has already retried reads (a few tries, bounded in time); it never retries a write. A 503 on a write doesn't say whether the write applied: clients, AI agents through MCP included, should only auto-retry a write that carries a request id, so a repeat is a no-op. A write without one may have happened: read before retrying |
 | `reauth_required` | 401 | break-glass routes need a fresh Google sign-in |
-| `break_glass_required` | 401 | `GET R.me` for the org owner refused by a directory customer_mismatch; details `{ fresh }` (see Sign-in) |
+| `break_glass_required` | 401 | `GET R.me` for a protected owner refused by a directory customer_mismatch; details `{ fresh }` (see Sign-in) |
 | `space_name_reserved` | 400 | `POST R.spaces` or a `PATCH R.space(id)` rename to "Personal" (trimmed, any case); details `{ field: "name" }`, message `SPACE_NAME_RESERVED_MESSAGE`. Existing spaces with that name are left alone |
 | `invite_unreachable` | 400 | `POST R.members` for an address no offered sign-in method could ever admit (e.g. outside AUTH_DOMAINS with email codes only, or Google off and codes off); nothing is created. Details `InviteUnreachableDetails` `{ field: "email", reason: "outside_domains" \| "no_sign_in_method" }`, message `INVITE_UNREACHABLE_MESSAGE[reason]` (outside_domains: "This address can't sign in to this workspace. Share artifacts with them as a guest instead."). An existing row is still 409. Access installs never refuse |
 | `restrict_admin` | 400 | `PUT R.memberRestricted(id)` on an org owner or admin |

@@ -52,7 +52,8 @@ export class SignInRefused extends Error {
 }
 
 /** The bound directory id, and whether the last-owner or billing exemption applies. */
-const SUBJECT_OF = `select i.subject, (u.role = 'owner' and not ${canOffboardOwnerSql("u.id", "?2", "?3")}) as owner from identities i
+const SUBJECT_OF = `select i.subject, (u.role = 'owner' and u.status = 'active'
+    and not ${canOffboardOwnerSql("u.id", "?2", "?3")}) as owner from identities i
   join users u on u.id = i.user_id
   where i.provider = 'google' and i.user_id = ?1 and i.directory_bound = 1`;
 const STATE = "select value from directory_state where key = ?1";
@@ -134,8 +135,12 @@ export async function directorySignIn(
     // No live binding (never connected, or a first connect waiting for its
     // owner): nothing to check against. A reconnect waiting for confirm
     // keeps the live binding enforced (P2.5 #15).
-    if (!binding || !sealed) return;
     mismatch = state === "customer_mismatch";
+    if (!binding || !sealed) {
+      // Disconnect keeps a mismatch tombstone until a new binding is confirmed.
+      if (mismatch && !owner) throw new SignInRefused("customer_mismatch");
+      return;
+    }
     let u: GoogleUser | null = null;
     let token = "";
     let direct: string[] | null = null;
@@ -150,6 +155,7 @@ export async function directorySignIn(
       // Groups only for this customer's active user: the gone, customer and
       // suspended checks below never wait on (or get skipped by) userGroups.
       if (
+        !mismatch &&
         u &&
         u.id === sub &&
         u.customerId === binding.customerId &&
@@ -196,7 +202,10 @@ export async function directorySignIn(
       ).catch((e) => logWarn("directory_signin_suspend", e));
       throw new SignInRefused("suspended");
     }
-    if (mismatch || !direct) return;
+    // Even a healthy answer for this one subject cannot clear an instance
+    // mismatch. Protected owners returned above without a group diff.
+    if (mismatch) throw new SignInRefused("customer_mismatch");
+    if (!direct) return;
     await signInGroups(env, binding, user.id, sub, direct, partial, token, ctx);
   } catch (e) {
     if (e instanceof SignInRefused) throw e;

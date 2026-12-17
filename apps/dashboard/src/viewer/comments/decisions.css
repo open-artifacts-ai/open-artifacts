@@ -73,6 +73,8 @@
   margin-top: 5px;
   font-size: 12.5px;
   gap: 4px 8px;
+  /* Hand-offs can include two unbroken 30-character handles. */
+  overflow-wrap: anywhere;
 }
 
 .decision-row,
