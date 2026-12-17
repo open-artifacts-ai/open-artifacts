@@ -19,7 +19,10 @@
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
-import { dedupLegacyUserWords } from "../page-reads/index.js";
+import {
+  backfillInboxThreads,
+  dedupLegacyUserWords,
+} from "../page-reads/index.js";
 import { runtimeStub } from "../runtime/do.js";
 import {
   commentedKey,
@@ -66,7 +69,7 @@ export async function scanFirstComments(
   try {
     const { results: marks } = await stmt(
       env.DB,
-      "select key, value from settings where key in (?1, ?2, ?3, 'user_words_backfill', 'user_words_mirror_backfill', 'user_words_ask_state_backfill')",
+      "select key, value from settings where key in (?1, ?2, ?3, 'user_words_backfill', 'user_words_mirror_backfill', 'user_words_ask_state_backfill', 'inbox_threads_backfill')",
     )
       .bind(
         FIRST_COMMENT_SCAN_DONE_KEY,
@@ -75,7 +78,13 @@ export async function scanFirstComments(
       )
       .all<{ key: string; value: string }>();
     const mark = (k: string) => marks.find((r) => r.key === k)?.value;
-    // Both historical comment indexes share this idle marker read.
+    // Historical comment indexes share this idle marker read.
+    if (mark("inbox_threads_backfill") !== undefined)
+      await backfillInboxThreads(env).catch((error) =>
+        logWarn("inbox_threads_backfill_failed", {
+          code: error instanceof Error ? error.name : "error",
+        }),
+      );
     const words = mark("user_words_backfill");
     if (words)
       await backfillUserWords(env, words).catch((error) =>
