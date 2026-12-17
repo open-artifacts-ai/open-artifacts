@@ -7,6 +7,7 @@ import {
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { D1Migration } from "@cloudflare/vitest-plugin";
+import { R } from "@oa/shared";
 import { beforeEach, expect, it, vi } from "vitest";
 import { providerKeys } from "../../src/auth/jwks.js";
 import { createPat, verifyPat } from "../../src/auth/pat.js";
@@ -268,6 +269,56 @@ it("scopes nested DO bindings, live data, comments and bus state", async () => {
   expect(
     await b.DB.prepare("select value from settings where key='nested'").first(),
   ).toBeNull();
+});
+
+it("registers an iPhone only with the hosted flag and all four shared APNs bindings (#5017)", async () => {
+  const { token } = await populate(A);
+  const apns = {
+    APNS_KEY_P8: "test-only",
+    APNS_KEY_ID: "ABC123DEFG",
+    APNS_TEAM_ID: "TEAM123456",
+    APNS_BUNDLE_ID: "ai.openartifacts.app",
+  };
+  const bindings: SharedEnv = { ...base, ...apns };
+  const register = async (worker: SharedEnv, enabled = true) => {
+    const ctx = createTrackedExecutionContext({
+      TENANT: {
+        ...A,
+        vars: { ...A.vars, FLAG_OVERRIDES: `mobile.apns_push=${enabled}` },
+      },
+    });
+    const res = await shared.fetch(
+      new Request(`https://${A.vars.APP_HOST}${R.meApnsDevices}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          deviceToken: "ab".repeat(32),
+          environment: "sandbox",
+          bundleId: apns.APNS_BUNDLE_ID,
+        }),
+      }) as Parameters<typeof shared.fetch>[0],
+      worker,
+      ctx,
+    );
+    await waitOnExecutionContext(ctx);
+    return res.status;
+  };
+
+  expect(withTenantEnv(bindings, A)).toMatchObject({ HOSTED: "1", ...apns });
+  expect(await register(bindings, false)).toBe(404);
+  for (const key of Object.keys(apns)) {
+    expect(await register({ ...bindings, [key]: undefined }), key).toBe(404);
+  }
+  expect(await register(bindings)).toBe(201);
+  // A cached tenant must lose access when the Worker drops a binding.
+  delete bindings.APNS_KEY_P8;
+  expect(await register(bindings)).toBe(404);
+  // Dispatch props cannot supply a missing Worker secret.
+  const vars = { ...A.vars, ...apns };
+  expect(withTenantEnv(bindings, { ...A, vars }).APNS_KEY_P8).toBeUndefined();
 });
 
 it("sends a hosted mention after a test and flushes the real bundle on cold wake (#4941)", async () => {
