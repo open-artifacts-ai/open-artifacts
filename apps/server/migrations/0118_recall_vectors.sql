@@ -51,7 +51,10 @@ CREATE TRIGGER recall_word AFTER INSERT ON user_word_vectors BEGIN
   WHERE NOT EXISTS (SELECT 1 FROM recall_vectors WHERE vector_id=new.vector_id);
 END;
 --> statement-breakpoint
-CREATE TRIGGER recall_forget AFTER UPDATE OF deleted_at ON artifacts WHEN new.deleted_at IS NOT NULL BEGIN
+-- Folder trash updates every page in one batch. Skip the queue write entirely
+-- for pages without vectors, using the leading key of recall_vectors_page.
+CREATE TRIGGER recall_forget AFTER UPDATE OF deleted_at ON artifacts
+WHEN new.deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM recall_vectors WHERE artifact_id=new.id) BEGIN
   INSERT INTO user_word_vector_deletes(vector_id)
   SELECT r.vector_id FROM recall_vectors r WHERE artifact_id=new.id
     AND NOT EXISTS (SELECT 1 FROM user_word_vector_deletes d WHERE d.vector_id=r.vector_id);

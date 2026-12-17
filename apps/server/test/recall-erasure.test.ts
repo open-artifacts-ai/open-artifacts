@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import {
@@ -8,6 +8,7 @@ import {
   embedMemoryPages,
 } from "../src/page-reads/index.js";
 import { purgeNow } from "../src/services/artifacts.js";
+import { makeFolder, trashFolder } from "../src/services/folders.js";
 import { eraseMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import { indexVersionOrThrow } from "../src/services/search.js";
 import {
@@ -15,6 +16,7 @@ import {
   pauseRecall,
   RECALL_PAUSE_KEY,
 } from "../src/services/user-word-recall.js";
+import { getUser } from "../src/services/users.js";
 import { deferred, login } from "./helpers.js";
 import {
   close,
@@ -110,6 +112,49 @@ it("hard deletion waits for an accepted mutation and retries verification withou
   expect(await source.first()).toBeNull();
   expect(read).toHaveBeenCalledTimes(2);
   expect(index.deletes.flat()).toEqual([vid]);
+});
+
+it("trashing a folder with recall off queues only the indexed pages in its subtree", async () => {
+  const { e, off, ai, index, id, userId, client } = await fixture();
+  await close(client);
+  onTestFinished(async () => {
+    await purgeNow(off, id);
+  });
+  const owner = await getUser(e, userId);
+  if (!owner) throw new Error("Missing owner");
+  const root = await makeFolder(e, owner, { name: "Recipes" });
+  const child = await makeFolder(e, owner, { name: "Rice", parentId: root.id });
+  const page = newId();
+  await e.DB.batch([
+    e.DB.prepare(`insert into artifacts(id,owner_id,space_id,folder_id,title,format,created_at,updated_at)
+      values(?1,?2,?2,?3,'Menu','markdown',1,1),(?4,?2,?2,?5,'Draft','markdown',1,1)`).bind(
+      page,
+      userId,
+      child.id,
+      newId(),
+      root.id,
+    ),
+    e.DB.prepare(`insert into user_words(artifact_id,thread_id,comment_id,kind,user_id,at,text,guest_text,eligible,keywords,guest_keywords)
+      values(?1,'t','c','decision',?2,'2026-01-01T00:00:00.000Z','saffron','saffron',0,'[]','[]')`).bind(
+      page,
+      userId,
+    ),
+  ]);
+  await embedUserWords(e);
+  await embedMemoryPages(e);
+  const word = [...index.store.keys()].find((key) => key.startsWith("w:"));
+  expect(word).toBeTruthy();
+  expect(index.store.has(`m:${id}`)).toBe(true);
+  const calls = ai.calls.length;
+  expect(await trashFolder(off, owner, root.id)).toEqual({ pages: 2 });
+  expect(
+    (await e.DB.prepare("select vector_id from user_word_vector_deletes").all())
+      .results,
+  ).toEqual([{ vector_id: word }]);
+  await drainRecallDeletes(off);
+  expect(index.deletes.flat()).toEqual([word]);
+  expect([...index.store.keys()]).toEqual([`m:${id}`]);
+  expect(ai.calls).toHaveLength(calls);
 });
 
 it("member erasure fences the user's words on other pages and notes until verified", async () => {
