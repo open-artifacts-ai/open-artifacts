@@ -20,7 +20,7 @@ import {
   TabsTrigger,
 } from "@oa/ui/shadcn";
 import { FolderCheck } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useFlag } from "../api/useFlag";
 import { AppMark } from "../bus/AgentApp";
 import { PendingBadge } from "../sharing/Shared";
@@ -36,6 +36,7 @@ import {
   NeedsMyAnswerSection,
 } from "./NeedsMyAnswer";
 import { PinFilters } from "./Pins";
+import { useIsPhoneViewport } from "./useIsPhoneViewport";
 import type { LibraryPins } from "./useLibraryPins";
 import type { Scope } from "./useLibraryQuery";
 import { ViewToggle } from "./ViewToggle";
@@ -93,27 +94,6 @@ const SCOPE_TABS: readonly { id: Scope; label: string }[] = [
   { id: "shared", label: "Shared with me" },
   { id: "team", label: "Team" },
 ];
-
-function useIsPhone(maxWidth = 520): boolean {
-  const [phone, setPhone] = useState(() =>
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia(`(max-width: ${maxWidth}px)`).matches
-      : false,
-  );
-  useEffect(() => {
-    if (
-      typeof window === "undefined" ||
-      typeof window.matchMedia !== "function"
-    )
-      return;
-    const mq = window.matchMedia(`(max-width: ${maxWidth}px)`);
-    const update = () => setPhone(mq.matches);
-    update();
-    mq.addEventListener("change", update);
-    return () => mq.removeEventListener("change", update);
-  }, [maxWidth]);
-  return phone;
-}
 
 const FilterFunnelIcon = () => (
   <svg
@@ -309,7 +289,7 @@ type ActiveChip = {
 export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
   const slidesOn = useFlag("slides.enabled");
   const designOn = useFlag("design.enabled");
-  const isPhone = useIsPhone(520);
+  const isPhone = useIsPhoneViewport();
   const [filterOpen, setFilterOpen] = useState(false);
   const [agentQuery, setAgentQuery] = useState("");
 
