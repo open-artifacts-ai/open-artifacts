@@ -248,7 +248,7 @@ struct OpenArtifactsApp: App {
       checkedSession = true
       return
     }
-    let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
+    let client = APIClient(workspace: ws.address, credentialStore: credentialStore, boundSession: credential.webSession)
     var route: StudioRoute?
     if let tap {
       guard ws == tap.workspace, await client.registeredApnsDeviceId() == tap.deviceId,
@@ -317,6 +317,7 @@ struct OpenArtifactsApp: App {
 /// each tab root draws the DoR bar (`StudioTabBar`) as its last row, so a
 /// pushed Reader has none.
 struct TabShell: View {
+  @Environment(\.scenePhase) private var phase
   @Environment(StudioEnvironment.self) private var env
   @State private var inbox: InboxModel?
   @State private var library: LibraryModel?
@@ -386,13 +387,28 @@ struct TabShell: View {
       .tag(OATab.settings)
     }
     .tint(OA.accent)
+    .overlay(alignment: .bottom) {
+      if let text = env.confirmation { ActionToast(text: text).allowsHitTesting(false) }
+    }
     .onChange(of: env.triage?.inbox?.badge ?? inbox?.badgeCount ?? 0, initial: true) { _, count in
       env.inboxBadge = count
     }
+    .task(id: env.workspace?.features.readerActions) {
+      guard let workspace = env.workspace, workspace.features.readerActions else { return }
+      for await _ in ConnectionUpdates.available() {
+        guard !Task.isCancelled else { return }
+        await workspace.reconnect()
+      }
+    }
+    .onChange(of: phase) { _, value in
+      if value == .active { Task { await env.workspace?.reconnect() } }
+    }
     .task {
       guard inbox == nil else { return }
-      if let client = env.source as? APIClient, let me = try? await client.me() {
-        env.triage = NativeTriage(client: client, origin: env.workspaceOrigin, me: me)
+      if let client = env.source as? APIClient, let session = try? await ReaderWorkspace.connect(client) {
+        env.workspace = session
+        env.triage = NativeTriage(client: client, origin: env.workspaceOrigin, me: session.me)
+        if session.offline && session.features.libraryActions && libraryPath.isEmpty { env.tab = .library }
       }
       guard !Task.isCancelled else { return }
       let inbox = InboxModel(source: env.source)

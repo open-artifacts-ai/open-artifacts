@@ -43,6 +43,10 @@ public struct MeResponse: Sendable, Codable, Equatable {
   public let instance: MeInstance
   public let flags: [String: Bool]?
   public private(set) var inbox: InboxCounts?
+  public private(set) var auth: Auth?
+  public struct Auth: Codable, Sendable, Equatable {
+    public let readOnly: Bool
+  }
 
   public init(user: MeUser, instance: MeInstance) {
     self.user = user
@@ -226,10 +230,31 @@ public struct ArtifactSummary: Sendable, Codable, Equatable, Identifiable, Hasha
   public private(set) var archived: Bool?
   public private(set) var folder: FolderRef?
   public private(set) var lastAgent: Publisher?
+  public private(set) var access: String?
+  public private(set) var can: Permissions?
+  public private(set) var space: Space?
+  public private(set) var folderBreadcrumb: [FolderRef]?
+  public private(set) var folderSealed: Bool?
+  public private(set) var comments: Bool?
+  public private(set) var commenters: String?
+  public private(set) var pageAgent: MentionTarget?
+  public private(set) var linkedAgent: MentionTarget?
+  public private(set) var warning: String?
+
+  public struct Permissions: Codable, Sendable {
+    public let share, setVisibility, delete, edit, move: Bool
+    public let comment: Bool?
+  }
+
+  public struct Space: Codable, Sendable {
+    public let id, name, kind: String
+    public let publicLinks: Bool?
+  }
 
   public struct Publisher: Codable, Hashable, Sendable {
     public let name: String
     public let masked: Bool?
+    public let machine: String?
     public let linked: Bool?
     public let product: String?
     public let animal: MentionTarget.Animal?
@@ -285,6 +310,13 @@ public struct Folder: Sendable, Codable, Equatable, Identifiable, Hashable {
   public let id: String
   public let name: String
   public let parentId: String?
+  public private(set) var kind: String?
+  public private(set) var spaceId: String?
+  public private(set) var breadcrumb: [FolderRef]?
+  public private(set) var can: Permissions?
+  public struct Permissions: Codable, Hashable, Sendable {
+    public let createPage, createFolder: Bool
+  }
   public let createdAt: String
   public let updatedAt: String
   /** Not sent by the server today; the folder chip shows a count only when present. */
@@ -331,6 +363,7 @@ public struct AskOption: Sendable, Codable, Equatable, Identifiable, Hashable {
   public let id: String
   public let label: String
   public let detail: String?
+  public private(set) var action: String?
 
   public init(id: String, label: String, detail: String? = nil) {
     self.id = id
@@ -379,6 +412,9 @@ public struct CommentAsk: Sendable, Codable, Equatable {
   public private(set) var closed: Bool?
   public private(set) var replacedBy: String?
   public private(set) var signoffState: String?
+  public private(set) var confirm: String?
+  public private(set) var shape: String?
+  public private(set) var irreversible: Bool?
 
   public init(
     question: String, options: [AskOption], recommended: AskRecommendation? = nil, role: String? = nil,
@@ -404,11 +440,14 @@ public struct CommentAsk: Sendable, Codable, Equatable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case question, options, recommended, role, answer, withdrawn, to, decider, closed, replacedBy, signoffState
+    case question, options, recommended, role, answer, withdrawn, to, decider, closed, replacedBy, signoffState, confirm, shape, irreversible
   }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
+    confirm = try c.decodeIfPresent(String.self, forKey: .confirm)
+    shape = try c.decodeIfPresent(String.self, forKey: .shape)
+    irreversible = try c.decodeIfPresent(Bool.self, forKey: .irreversible)
     question = try c.decode(String.self, forKey: .question)
     options = try c.decodeIfPresent([AskOption].self, forKey: .options) ?? []
     recommended = try? c.decodeIfPresent(AskRecommendation.self, forKey: .recommended)
@@ -429,6 +468,7 @@ public struct Comment: Sendable, Codable, Equatable, Identifiable {
   public let author: Author
   public let createdAt: String
   public let ask: CommentAsk?
+  public private(set) var editedAt: String?
 
   public init(id: String, body: String, author: Author, createdAt: String, ask: CommentAsk? = nil) {
     self.id = id

@@ -75,9 +75,32 @@ public struct ClientRegistrationResponse: Sendable, Codable {
 
 public protocol HTTPTransport: Sendable {
   func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+  func upload(_ request: URLRequest, bytes: Data, progress: @escaping @Sendable (Int64) -> Void) async throws -> HTTPURLResponse
+}
+
+extension HTTPTransport {
+  public func upload(_ request: URLRequest, bytes: Data,
+                     progress: @escaping @Sendable (Int64) -> Void) async throws -> HTTPURLResponse {
+    var put = request
+    put.httpBody = bytes
+    let (_, response) = try await send(put)
+    progress(Int64(bytes.count))
+    return response
+  }
 }
 
 private final class SameOriginAuthRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+  private let progress: (@Sendable (Int64) -> Void)?
+
+  init(progress: (@Sendable (Int64) -> Void)? = nil) {
+    self.progress = progress
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                  totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+    progress?(totalBytesSent)
+  }
+
   func urlSession(
     _ session: URLSession,
     task: URLSessionTask,
@@ -112,6 +135,17 @@ public struct URLSessionTransport: HTTPTransport, Sendable {
   private let delegate = SameOriginAuthRedirectDelegate()
 
   public init() {}
+
+  public func upload(_ request: URLRequest, bytes: Data,
+                     progress: @escaping @Sendable (Int64) -> Void) async throws -> HTTPURLResponse {
+    var isolated = request
+    isolated.httpShouldHandleCookies = false
+    isolated.cachePolicy = .reloadIgnoringLocalCacheData
+    let (_, response) = try await Self.session.upload(for: isolated, from: bytes,
+                                                      delegate: SameOriginAuthRedirectDelegate(progress: progress))
+    guard let http = response as? HTTPURLResponse else { throw OAuthClientError.invalidResponse }
+    return http
+  }
 
   public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     var isolated = request

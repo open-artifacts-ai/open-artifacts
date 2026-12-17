@@ -233,6 +233,10 @@ public final class LibraryModel {
   public static let formatFilters: [String?] = [nil, "html", "doc", "slides", "pdf"]
 
   private let source: any StudioDataSource
+  private var savedPages: [ArtifactSummary]?
+  private var onlinePosition: Location?
+  public var offline: Bool { savedPages != nil }
+  public private(set) var disconnected = false
   private var resultRevision = UUID()
   private var folderRevision = UUID()
   private var submitted: LibraryRequest?
@@ -271,7 +275,63 @@ public final class LibraryModel {
     filters = LibraryFilters()
   }
 
+  public func useSavedPages(_ pages: [ArtifactSummary]?) {
+    guard folder == nil else { return }
+    resultRevision = UUID()
+    folderRevision = UUID()
+    paging = false
+    loadError = nil
+    nextCursor = nil
+    disconnected = false
+    savedPages = pages
+    if let pages {
+      if onlinePosition == nil { onlinePosition = location }
+      filters.scope = .all
+      folders = []
+      filterSaved(pages)
+    } else if let onlinePosition {
+      query = onlinePosition.query
+      filters = onlinePosition.filters
+      sort = onlinePosition.sort
+      row = onlinePosition.row
+      unfilteredRow = onlinePosition.unfilteredRow
+      self.onlinePosition = nil
+      recent = []
+      state = .idle
+    }
+  }
+
+  private func filterSaved(_ pages: [ArtifactSummary]) {
+    let term = request.query
+    recent = sort.ordered(pages.filter {
+      filters.matches($0) && (term.isEmpty || $0.title.localizedCaseInsensitiveContains(term))
+    })
+    state = .loaded
+  }
+
+  /// Only a server-confirmed result can enter the grid. A suppressed result
+  /// does not reset a search, filters, sort or the user's scroll position.
+  public func recordUpload(_ page: ArtifactSummary, reveal: Bool = false) -> Bool {
+    guard !offline, page.folder?.id == folder?.id, page.deletedAt == nil else { return false }
+    if reveal {
+      clearFilters()
+      sort = .updated
+      row = 0
+      unfilteredRow = 0
+    }
+    guard filters.scope == .all, filters.matches(page),
+          request.query.isEmpty || page.title.localizedCaseInsensitiveContains(request.query) else { return false }
+    recent.removeAll { $0.id == page.id }
+    recent.insert(page, at: 0)
+    if sort != .updated { recent = sort.ordered(recent) }
+    state = .loaded
+    let index = recent.firstIndex { $0.id == page.id } ?? 0
+    return (row ?? 0) <= index && index < (row ?? 0) + 4
+  }
+
   public func load(debounce: Bool = false) async {
+    if let savedPages { filterSaved(savedPages); return }
+    disconnected = false
     if state == .idle { state = .loading }
     guard folder == nil else { await search(debounce: debounce, through: row); return }
     let revision = UUID()
@@ -292,6 +352,8 @@ public final class LibraryModel {
   /// Invalidate a previous search immediately, but keep the last grid
   /// during the debounce. SwiftUI cancels this task on the next keystroke.
   public func search(debounce: Bool = false, through row: Int? = nil) async {
+    if let savedPages { filterSaved(savedPages); return }
+    disconnected = false
     let revision = UUID()
     resultRevision = revision
     paging = false
@@ -342,6 +404,7 @@ public final class LibraryModel {
         if Task.isCancelled {
           if state == .loading { state = .idle }
         } else if cursor == nil {
+          disconnected = isDisconnected(error)
           state = .failed(InboxModel.message(for: error))
         } else {
           loadError = InboxModel.message(for: error)
@@ -471,6 +534,23 @@ public final class ReaderModel {
   public private(set) var version: Int
   public private(set) var source: ReaderSource?
   public private(set) var sourceError: String?
+  public private(set) var workspace: ReaderWorkspace?
+  public private(set) var actions: ReaderActions?
+  public private(set) var saved: SavedReading?
+  public private(set) var offline = false
+  public private(set) var selecting = false
+  private var requestedVersion: Int?
+  private var pageRevision = UUID()
+
+  public var pending: [PendingAction] { workspace?.pending(artifactId) ?? [] }
+  public var earlier: Bool { !offline && version > 0 && version < (actions?.current ?? 0) }
+
+  public func attach(_ workspace: ReaderWorkspace) {
+    guard let client = data as? APIClient, client === workspace.client,
+          let actions = ReaderActions(client: client, features: workspace.features, id: artifactId) else { return }
+    self.workspace = workspace
+    self.actions = actions
+  }
   public private(set) var threads: [CommentThread] = []
   public private(set) var commentsState: LoadState = .idle
   public var sheetTab: SheetTab = .comments
@@ -508,7 +588,16 @@ public final class ReaderModel {
     actionError = nil
     defer { sending = false }
     do {
-      let posted = try await discussion.submit(artifactId: artifactId, draft: draft, quote: quote, thread: thread)
+      let posted: PostedComment
+      if let workspace, let actions {
+        guard !offline, thread != nil || quote == nil || quote?.version == version else { return false }
+        let result = try await workspace.submit(page: artifactId, version: version, current: actions.current,
+          thread: thread, payload: .comment(draft, quote))
+        guard let result else { return true } // Durable pending row takes over the draft.
+        posted = result
+      } else {
+        posted = try await discussion.submit(artifactId: artifactId, draft: draft, quote: quote, thread: thread)
+      }
       commentsRevision = UUID()
       switch posted {
       case .thread(let created):
@@ -550,6 +639,11 @@ public final class ReaderModel {
   }
 
   public func load() async {
+    if actions != nil {
+      await display(requestedVersion)
+      if !offline && source != nil { await loadComments() }
+      return
+    }
     async let s: Void = loadSource()
     async let c: Void = loadComments()
     async let m: Void = loadSummary()
@@ -564,6 +658,7 @@ public final class ReaderModel {
   }
 
   public func loadSource() async {
+    if actions != nil { await load(); return }
     do {
       source = try await data.readerSource(artifactId: artifactId)
       sourceError = nil
@@ -572,7 +667,68 @@ public final class ReaderModel {
     }
   }
 
+  /// Fetch the authoritative version before minting the exact layer that
+  /// selection, offline reading and PDF export will use.
+  public func display(_ requested: Int?) async {
+    guard let actions, let workspace else { return }
+    let revision = UUID()
+    pageRevision = revision
+    requestedVersion = requested
+    selecting = true
+    defer { if revision == pageRevision { selecting = false } }
+    saved = nil
+    source = nil
+    sourceError = nil
+    offline = false
+    var expected = requested ?? (version > 0 ? version : nil)
+    do {
+      guard workspace.features.readerActions else { throw APIError.forbidden }
+      if workspace.offline { await workspace.reconnect() }
+      try await actions.refresh()
+      guard revision == pageRevision, let page = actions.page else { return }
+      title = page.title
+      let target = requested ?? page.currentVersion
+      guard target > 0 && target <= page.currentVersion else { throw APIError.notFound }
+      expected = target
+      let live = try await actions.client.readerSource(artifactId: artifactId, version: target)
+      guard revision == pageRevision, !Task.isCancelled else { return }
+      version = target
+      source = live
+    } catch {
+      guard revision == pageRevision, !Task.isCancelled else { return }
+      if isDisconnected(error) {
+        useSaved(version: expected)
+      } else {
+        sourceError = InboxModel.message(for: error)
+        if ReaderWorkspace.denied(error) { await workspace.forget(artifactId) }
+      }
+    }
+  }
+
+  private func useSaved(version target: Int?) {
+    guard let workspace else { return }
+    workspace.disconnected()
+    source = nil
+    offline = true
+    saved = workspace.copy(of: artifactId, version: target)
+    version = saved?.page.currentVersion ?? target ?? 0
+    if let saved { title = saved.page.title }
+    threads = []
+    commentsRevision = UUID()
+  }
+
+  public func navigationFailed(_ error: Error, page: ReaderPage) {
+    guard source == .viewer(page), actions != nil, isDisconnected(error) else { return }
+    useSaved(version: version)
+  }
+
+  public func remember(document: String, displayed: Int) async {
+    guard let page = actions?.page, source != nil, !offline, version == displayed else { return }
+    await workspace?.save(page: page, version: displayed, document: document)
+  }
+
   public func loadComments() async {
+    guard !offline else { return }
     let revision = UUID()
     commentsRevision = revision
     if commentsState == .idle { commentsState = .loading }
@@ -644,9 +800,15 @@ public final class ReaderModel {
     defer { sending = false }
     actionError = nil
     do {
-      try await data.answerAsk(
-        artifactId: artifactId, threadId: card.threadId, commentId: card.comment.id, optionId: optionId
-      )
+      guard !offline, !pending.contains(where: { $0.pickID == card.id }) else { return false }
+      if let workspace, let actions, card.comment.canQueue {
+        guard try await workspace.submit(page: artifactId, version: version, current: actions.current,
+          thread: card.threadId, payload: .pick(card.comment, optionId)) != nil else { return false }
+      } else {
+        try await data.answerAsk(
+          artifactId: artifactId, threadId: card.threadId, commentId: card.comment.id, optionId: optionId
+        )
+      }
       await loadComments()
       return true
     } catch {

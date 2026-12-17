@@ -40,7 +40,12 @@ struct ReaderView: View {
     }
     .task {
       guard nativeComments == nil else { return }
-      nativeComments = await model.discussion?.nativeCommentsEnabled() ?? false
+      if let workspace = env.workspace, workspace.features.readerActions {
+        model.attach(workspace)
+        nativeComments = true
+      } else {
+        nativeComments = await model.discussion?.nativeCommentsEnabled() ?? false
+      }
     }
   }
 

@@ -11,9 +11,10 @@ public enum APIError: Error, Equatable {
 }
 
 public actor APIClient {
-  private let workspace: WorkspaceAddress
+  let workspace: WorkspaceAddress
+  private let boundSession: WorkspaceSession?
   private let credentialStore: any CredentialStore
-  private let transport: any HTTPTransport
+  let transport: any HTTPTransport
   private let oauthClient: OAuthClient?
   private var isRefreshing = false
   /// Workspace-local, version-specific display metadata only. Discarded
@@ -24,9 +25,11 @@ public actor APIClient {
     workspace: WorkspaceAddress,
     credentialStore: any CredentialStore,
     transport: any HTTPTransport = URLSessionTransport(),
-    oauthClient: OAuthClient? = nil
+    oauthClient: OAuthClient? = nil,
+    boundSession: WorkspaceSession? = nil
   ) {
     self.workspace = workspace
+    self.boundSession = boundSession
     self.credentialStore = credentialStore
     self.transport = transport
     self.oauthClient = oauthClient
@@ -100,17 +103,29 @@ public actor APIClient {
     )
   }
 
-  public func readerSource(artifactId: String) async throws -> ReaderSource {
+  func interactiveSession() async throws -> WorkspaceSession {
     guard let session = try await credentialStore.load(for: workspace.origin)?.webSession,
-          session.isValid(for: workspace) else { throw APIError.unauthorized }
+          session.isValid(for: workspace), boundSession == nil || session == boundSession
+    else { throw APIError.unauthorized }
+    return session
+  }
+
+  public func readerSource(artifactId: String) async throws -> ReaderSource {
+    try await readerSource(artifactId: artifactId, version: nil)
+  }
+
+  func readerSource(artifactId: String, version: Int?) async throws -> ReaderSource {
+    let session = try await interactiveSession()
     // /content-url mints a frame URL. Its origin is the only external frame
     // we allow. Loading __view as a top-level document redirects to /a/:id.
-    let minted = try await contentURL(artifactId: artifactId)
+    let minted = try await contentURL(artifactId: artifactId, version: version)
+    guard version == nil || minted.version == version else { throw APIError.notFound }
     guard let content = URL(string: minted.url), content.scheme == "https",
           let host = content.host, !host.isEmpty, content.user == nil, content.password == nil,
           let viewer = URL(string: "\(workspace.origin)/a/\(try Self.pathSegment(artifactId))/full")
     else { throw APIError.networkError("Invalid content URL") }
-    return .viewer(try ReaderPage(url: viewer, content: content, session: session))
+    let url = version.map { viewer.appending(queryItems: [URLQueryItem(name: "v", value: String($0))]) } ?? viewer
+    return .viewer(try ReaderPage(url: url, content: content, session: session))
   }
 
   public func folders(cursor: String? = nil) async throws -> FolderListPage {
@@ -145,7 +160,7 @@ public actor APIClient {
     )
   }
 
-  private static func answerPath(_ artifactId: String, _ threadId: String, _ commentId: String) throws -> String {
+  static func answerPath(_ artifactId: String, _ threadId: String, _ commentId: String) throws -> String {
     "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments/"
       + "\(try Self.pathSegment(threadId))/comments/\(try Self.pathSegment(commentId))/answer"
   }
@@ -385,7 +400,7 @@ public actor APIClient {
     path: String,
     queryItems: [URLQueryItem] = [],
     method: String,
-    body: Data? = nil
+    body: Data? = nil, mobileRequest: UUID? = nil
   ) async throws -> (Data, HTTPURLResponse) {
     guard let credential = try await credentialStore.load(for: workspace.origin) else {
       throw APIError.unauthorized
@@ -397,13 +412,15 @@ public actor APIClient {
     if path == "/api/v1/me/push/apns" {
       session = nil
     } else {
-      guard let cookie = credential.webSession, cookie.isValid(for: workspace) else {
+      guard let cookie = credential.webSession, cookie.isValid(for: workspace),
+            boundSession == nil || cookie == boundSession else {
         throw APIError.unauthorized
       }
       session = cookie
     }
     let (data, response) = try await sendRequest(
-      path: path, queryItems: queryItems, method: method, body: body, token: credential.accessToken, session: session
+      path: path, queryItems: queryItems, method: method, body: body, token: credential.accessToken,
+      session: session, mobileRequest: mobileRequest
     )
 
     if session != nil {
@@ -434,7 +451,7 @@ public actor APIClient {
     queryItems: [URLQueryItem],
     method: String,
     body: Data?,
-    token: String, session: WorkspaceSession? = nil, notificationApproval: Bool = false
+    token: String, session: WorkspaceSession? = nil, notificationApproval: Bool = false, mobileRequest: UUID? = nil
   ) async throws -> (Data, HTTPURLResponse) {
     guard var components = URLComponents(string: "\(workspace.origin)\(path)") else {
       throw APIError.networkError("Invalid URL: \(workspace.origin)\(path)")
@@ -452,6 +469,7 @@ public actor APIClient {
     request.httpMethod = method
     if let session {
       request.setValue(session.header, forHTTPHeaderField: "Cookie")
+      if let mobileRequest { request.setValue(mobileRequest.uuidString, forHTTPHeaderField: "X-OA-Mobile-Request") }
       if notificationApproval { request.setValue("approve", forHTTPHeaderField: "X-OA-Push-Action") }
       if method != "GET" { request.setValue("1", forHTTPHeaderField: "X-OA-Request") }
     } else {
@@ -487,7 +505,7 @@ public actor APIClient {
     }
   }
 
-  private func mapStatusError(_ statusCode: Int) throws {
+  func mapStatusError(_ statusCode: Int) throws {
     switch statusCode {
     case 200...299: return
     case 401: throw APIError.unauthorized

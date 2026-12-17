@@ -447,7 +447,7 @@ struct ArtifactCard: View {
             .triageText(11.5, lineHeight: 1.3).foregroundStyle(OA.muted).lineLimit(typeSize > .large ? nil : 1)
             .task(id: item.currentVersion) {
               entry = nil
-              if item.format == "code", let client = env.triage?.client {
+              if item.format == "code", env.workspace?.offline != true, let client = env.triage?.client {
                 entry = try? await client.codeEntryFormat(item)
               }
             }

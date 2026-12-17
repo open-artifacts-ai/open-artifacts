@@ -105,6 +105,14 @@ struct ArtifactWebView: UIViewRepresentable {
     }
     #endif
 
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+      if case .viewer(let page) = loaded { (webView as? ReaderWebView)?.selectionBridge?.onFailure?(error, page) }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+      if case .viewer(let page) = loaded { (webView as? ReaderWebView)?.selectionBridge?.onFailure?(error, page) }
+    }
+
     private func exit(_ webView: WKWebView) {
       guard location != nil else { return }
       location = nil
