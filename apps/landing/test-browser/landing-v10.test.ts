@@ -16,6 +16,36 @@ afterAll(async () => {
   await server.close();
 });
 
+it("keeps the board and written guides intact without a published video URL", async () => {
+  const page = await browser.newPage();
+  for (const path of [
+    "/",
+    "/docs/get-started/",
+    "/docs/asks-and-comments/",
+    "/docs/formats/",
+    "/docs/memory/",
+    "/docs/sharing/",
+  ]) {
+    await page.goto(new URL(path, base).href);
+    expect(
+      await page
+        .locator("#watch, #movie, .videoUnit, video, .transcript")
+        .count(),
+      path,
+    ).toBe(0);
+    if (path === "/") {
+      expect(await page.locator("#pause").isVisible()).toBe(true);
+      expect(await page.locator("[data-demo]").getAttribute("href")).toBe(
+        "#asks",
+      );
+    } else {
+      expect(await page.locator(".prose .lede").isVisible()).toBe(true);
+      expect(await page.locator(".prose h2").first().isVisible()).toBe(true);
+    }
+  }
+  await page.close();
+});
+
 for (const width of [1440, 390]) {
   for (const colorScheme of ["light", "dark"] as const) {
     it(`renders the scenes under the deployed CSP at ${width}px in ${colorScheme}`, async () => {

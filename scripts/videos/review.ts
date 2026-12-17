@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type FilmId, filmIds, films } from "./storyboards.ts";
 import { captions, timecode, timeline } from "./timeline.ts";
@@ -8,13 +8,23 @@ import { captions, timecode, timeline } from "./timeline.ts";
 function available(id: FilmId) {
   return ["light", "dark"].filter((theme) => {
     const path = (name: string) => join("dist", theme, id, name);
-    if (
-      !["poster.png", "video.mp4", "timeline.json", "captions.en.vtt"].every(
-        (name) => existsSync(path(name)),
-      )
-    )
-      return false;
-    const { shots } = JSON.parse(readFileSync(path("timeline.json"), "utf8"));
+    for (const name of [
+      "poster.png",
+      "video.mp4",
+      "timeline.json",
+      "captions.en.vtt",
+    ]) {
+      const file = statSync(path(name), { throwIfNoEntry: false });
+      if (!file?.isFile() || !file.size) return false;
+    }
+    // An interrupted render must not prevent other finished cuts from shipping.
+    let shots: unknown;
+    try {
+      shots = JSON.parse(readFileSync(path("timeline.json"), "utf8"))?.shots;
+    } catch (error) {
+      if (error instanceof SyntaxError) return false;
+      throw error;
+    }
     return (
       JSON.stringify(shots) === JSON.stringify(timeline(films[id])) &&
       readFileSync(path("captions.en.vtt"), "utf8") === captions(films[id])
@@ -40,10 +50,17 @@ const nav = filmIds.map(
     `<button aria-controls="${id}" aria-pressed="${i === 0}">${labels[id]}</button>`,
 );
 
-function section(id: FilmId, i: number) {
-  const film = films[id];
-  const shots = timeline(film);
-  const versions = available(id);
+const cuts = filmIds.map((id) => ({
+  id,
+  film: films[id],
+  shots: timeline(films[id]),
+  versions: available(id),
+}));
+
+function section(
+  { id, film, shots, versions }: (typeof cuts)[number],
+  i: number,
+) {
   const first = versions[0];
   const player = first
     ? `
@@ -86,5 +103,21 @@ function section(id: FilmId, i: number) {
 mkdirSync("dist", { recursive: true });
 const html = readFileSync(new URL("./review.html", import.meta.url), "utf8")
   .replace("<!-- films -->", () => nav.join(""))
-  .replace("<!-- cuts -->", () => filmIds.map(section).join("\n"));
+  .replace("<!-- cuts -->", () => cuts.map(section).join("\n"));
 writeFileSync("dist/index.html", html);
+
+// Hand the site only the cuts that passed the same checks as the review.
+// The public URL is supplied separately, after the media has been published.
+const landing = Object.fromEntries(
+  cuts
+    .filter(({ versions }) => versions.length)
+    .map(({ id, film, shots, versions }) => [
+      id,
+      {
+        title: film.title,
+        themes: versions,
+        cues: shots.map(({ start, end, voice }) => ({ start, end, voice })),
+      },
+    ]),
+);
+writeFileSync("dist/landing.json", JSON.stringify(landing, null, 2));

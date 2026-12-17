@@ -80,4 +80,20 @@ Each verified `scripts/videos/dist/<light|dark>/<id>/` contains four files.
 
 For optional voiceover, read the timed lines in order. Record a WAV with pauses from time zero to the last cue. To audition a recording from the cut's directory while preserving the original video, run `ffmpeg -i video.mp4 -i leo.wav -map 0:v -map 1:a -c:v copy -c:a aac -af apad -shortest -movflags +faststart voiced.mp4`. Check the first and last cues against the recording.
 
-This pipeline ends at the private review copy. [#4943](https://github.com/open-artifacts-ai/open-artifacts/issues/4943) tracks the later Cloudflare handoff. Keep the matching MP4, WebVTT and poster together for each cut. [#4882](https://github.com/open-artifacts-ai/open-artifacts/issues/4882) tracks the site players with OA Design. Neither publishing to production nor changing site code is part of these commands.
+## Landing and Docs players
+
+`pnpm --filter @oa/videos review` also writes `scripts/videos/dist/landing.json`. It lists the title, timed narration and available themes for each cut that passed the review checks. Missing files, outdated shots or mismatched captions keep that theme out of the manifest. With just one complete theme, both appearances use that cut.
+
+The static site omits the players by default. After the [Cloudflare handoff](https://github.com/open-artifacts-ai/open-artifacts/issues/4943), supply the manifest for the published cuts and their same-origin URL prefix at build time. Keep `<theme>/<id>/{video.mp4,poster.png,captions.en.vtt}` together under that prefix. Serve MP4s with byte ranges and captions as `text/vtt`. The site's content security policy restricts media and posters to its own origin.
+
+To preview the [overview and five tutorials](https://github.com/open-artifacts-ai/open-artifacts/issues/4882) locally after recording, run these commands from the repository root.
+
+```sh
+LANDING_VIDEO_MANIFEST="$PWD/scripts/videos/dist/landing.json" \
+LANDING_VIDEO_BASE_URL=/videos/v1 pnpm --filter @oa/landing build:v10
+mkdir -p apps/landing/dist/videos/v1
+cp -R scripts/videos/dist/{light,dark} apps/landing/dist/videos/v1/
+pnpm --filter @oa/landing preview
+```
+
+The copy step simulates the media route for a local preview only. Keep the private recordings out of git and production builds. The original home page, other guides and Markdown copies have no video placements.
