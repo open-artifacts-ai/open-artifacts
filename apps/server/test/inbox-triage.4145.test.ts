@@ -19,7 +19,7 @@ import {
   R,
   type CommentThread as Thread,
 } from "@oa/shared";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
@@ -51,6 +51,23 @@ const E_ON = {
 // Kill-switch: inbox.search_v2 is GA (default on), so off must be explicit.
 const E_OFF = { ...E, FLAG_OVERRIDES: "inbox.search_v2=false" } as Env;
 const tag = newId().slice(0, 6).toLowerCase();
+
+// Keep the initial charge and the capped retry in the same UTC minute.
+function freezeAtMinuteEnd() {
+  const now = new Date();
+  now.setUTCSeconds(59, 999);
+  vi.useFakeTimers({ now, toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
+
+// Fill the bucket charged by the API without changing its minute.
+async function fillBulkBucket(userId: string) {
+  await E.DB.prepare("update counters set n = ? where key = ?")
+    .bind(INBOX_BULK_WRITES_PER_MIN, `inbox_bulk:${userId}`)
+    .run();
+}
 
 type U = {
   cookie: string;
@@ -1314,6 +1331,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       expect(
         (await withdraw(me, { itemIds: ["ask:a"], artifactId: page })).status,
       ).toBe(400);
+      freezeAtMinuteEnd();
       expect(await (await withdraw(me, { artifactId: page })).json()).toEqual({
         ok: true,
         action: "withdraw",
@@ -1321,10 +1339,12 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
         skipped: 0,
       });
       expect(await get(me, R.me)).toMatchObject({ inbox: { needsYou: 1 } });
-      await E.DB.prepare("update counters set n = ? where key = ?")
-        .bind(INBOX_BULK_WRITES_PER_MIN, `inbox_bulk:${me.userId}`)
-        .run();
+      await fillBulkBucket(me.userId);
       expect((await withdraw(me, { artifactId: page })).status).toBe(429);
+
+      // The same request gets a fresh bucket across 59.999 → 00.001.
+      vi.setSystemTime(Date.now() + 2);
+      expect((await withdraw(me, { artifactId: page })).status).toBe(200);
     });
   });
 
@@ -1348,6 +1368,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       })),
     );
 
+    freezeAtMinuteEnd();
     // First call processes exactly 50 items
     const batch1 = await api(
       app,
@@ -1382,14 +1403,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       skipped: 0,
     });
 
-    // Rate limit: saturate capUser's per-minute bucket in D1 counters, then verify 429 rate_limited
-    const minute = new Date().toISOString().slice(0, 16);
-    await E.DB.prepare(
-      "insert into counters (key, n, day) values (?1, ?2, ?3) on conflict(key) do update set n = ?2, day = ?3",
-    )
-      .bind(`inbox_bulk:${capUser.userId}`, INBOX_BULK_WRITES_PER_MIN, minute)
-      .run();
-
+    await fillBulkBucket(capUser.userId);
     const limited = await api(
       app,
       R.inboxBulk,
