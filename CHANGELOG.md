@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.521.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.521.2...v0.521.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **server:** pin inbox triage rate-limit tests to one UTC minute ([#4974](https://github.com/open-artifacts-ai/open-artifacts/issues/4974)) ([ef6a2d2](https://github.com/open-artifacts-ai/open-artifacts/commit/ef6a2d227be823543e3ea0787420b1f493c976bc))
+
 ## [0.521.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.521.1...v0.521.2) (2026-12-17)
 
 
