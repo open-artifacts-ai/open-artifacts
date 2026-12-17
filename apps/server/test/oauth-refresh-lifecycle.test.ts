@@ -6,8 +6,11 @@ import {
 import { newId } from "@oa/shared";
 import { expect, it } from "vitest";
 import type { Env } from "../src/env.js";
-import { authServer } from "../src/mcp/oauth-api.js";
+import { authServer, oauthApi } from "../src/mcp/oauth-api.js";
 import {
+  beginAuthorizationReceipt,
+  claimAuthorizationProducer,
+  cancelAdmittedAuthorizationReceipt,
   collectTerminalOAuthWriter,
   finishOAuthWriterRequest,
   oauthWriterExecutionContext,
@@ -21,7 +24,16 @@ import {
   maintenanceBudget,
   withMaintenanceBudget,
 } from "../src/services/maintenance-budget.js";
-import { APP, callWorker, E, nextIp, oauthToken } from "./mcp-helpers.js";
+import { getUser } from "../src/services/users.js";
+import {
+  APP,
+  authorizeUrl,
+  pkce,
+  callWorker,
+  E,
+  nextIp,
+  oauthToken,
+} from "./mcp-helpers.js";
 
 const read = (key: string) =>
   env.DB.prepare("select value from settings where key=?")
@@ -51,6 +63,29 @@ it.for(["kv", "dual", "d1"])(
       OAUTH_STORE: mode,
       ...(mode === "d1" ? { OAUTH_KV: undefined } : {}),
     }) as Env;
+    const hist: Record<string, number[]> = {};
+    const step = async (key: string, gc = false) => {
+      await position(
+        `oauth:receipt-maintenance:writer-${gc ? "gc" : "recovery"}-cursor`,
+        key,
+      );
+      resetOAuthStoreMarkers();
+      const budget = maintenanceBudget(e.DB, gc ? 35 : 47);
+      const result = await withMaintenanceBudget(budget, () =>
+        gc ? collectTerminalOAuthWriter(e) : recoverSettledOAuthWriter(e),
+      );
+      expect(result.admitted).toBe(true);
+      if (!result.admitted)
+        throw new Error("ordinary original ledger admission refused");
+      expect(result.value.error).toBeUndefined();
+      expect(result.value.checkpointed).toBe(true);
+      expect(budget.census.rejected).toBe(0);
+      expect(budget.census.statements).toBeLessThanOrEqual(gc ? 35 : 47);
+      expect(budget.held).toBe(0);
+      const name = `${gc ? "writer35" : "kernel47"}:${result.value.outcome}`;
+      (hist[name] ??= []).push(budget.census.statements);
+      return result.value.outcome;
+    };
     const initial = await oauthToken(
       `refresh-life-${newId()}@example.test`.toLowerCase(),
       "Original lifetime",
@@ -90,6 +125,18 @@ it.for(["kv", "dual", "d1"])(
     const original = JSON.parse((await read(originalKey)) as string);
     expect(original.phase).toBe("writing");
     expect(original.lifetimeSettled).toBeUndefined();
+    const user = await getUser(e, initial.member.userId);
+    if (!user) throw new Error("missing actual member");
+    const proof = await pkce();
+    const authorization = await oauthApi(e).parseAuthRequest(
+      new Request(authorizeUrl(initial.clientId, proof.challenge)),
+    );
+    // Ordinary approved-consent fixture: only the existing authenticated
+    // receipt API creates its never-producing admission; no DB actor is forged.
+    const replacement = await beginAuthorizationReceipt(e, user, {
+      request: authorization,
+      headers: new Headers(),
+    });
     // This is the actual supported provider-response / original-finisher split,
     // not a fake crypto result, injected failure, sleep or capacity experiment.
     const revoke = await callWorker(
@@ -126,6 +173,45 @@ it.for(["kv", "dual", "d1"])(
       await read(`oauth:writer-ref:${invalidation}:negative-invalidation`),
     ).not.toBeNull();
     expect(JSON.parse((await read(groupKey)) as string).summary.live).toBe(1);
+    expect(await step(groupKey)).toBe("sealed");
+    const firstSeal = await read(`oauth:refresh-seal:${before.id}`);
+    expect(JSON.parse(firstSeal as string)).toMatchObject({
+      id: before.id,
+      reason: "invalidation",
+      through: 1,
+    });
+    const replacementBudget = maintenanceBudget(e.DB, 47);
+    resetOAuthStoreMarkers();
+    const claim = await withMaintenanceBudget(replacementBudget, () =>
+      claimAuthorizationProducer(replacement),
+    );
+    expect(claim).toMatchObject({ claimed: false, outcome: "queued" });
+    expect(replacementBudget.census.rejected).toBe(0);
+    expect(replacementBudget.census.statements).toBeLessThanOrEqual(47);
+    expect(replacementBudget.held).toBe(0);
+    hist["replacement47:second-closer"] = [replacementBudget.census.statements];
+    const secondControl = JSON.parse(
+      (await read(before.clientControl)) as string,
+    );
+    const replacementOwner = secondControl.closer as string;
+    expect(secondControl).toMatchObject({
+      phase: "closing",
+      closingPurpose: "replacement",
+      producer: before.id,
+    });
+    expect(
+      JSON.parse((await read(before.userControl)) as string),
+    ).toMatchObject({
+      closer: invalidation,
+      closingPurpose: "refresh-invalidation",
+    });
+    expect(await read(`oauth:refresh-seal:${before.id}`)).toBe(firstSeal);
+    const queued = JSON.parse(
+      (await read(`oauth:receipt:${replacementOwner}`)) as string,
+    );
+    expect(queued).toMatchObject({ phase: "admitted", queued: true });
+    expect(queued.producer).toBeUndefined();
+    expect(queued.operation).toBeUndefined();
     await waitOnExecutionContext(ctx);
     expect(await finishOAuthWriterRequest(live)).toMatchObject({
       complete: true,
@@ -134,33 +220,22 @@ it.for(["kv", "dual", "d1"])(
       live: 0,
       finished: 1,
     });
-    const hist: Record<string, number[]> = {};
-    const step = async (key: string, gc = false) => {
-      await position(
-        `oauth:receipt-maintenance:writer-${gc ? "gc" : "recovery"}-cursor`,
-        key,
-      );
-      resetOAuthStoreMarkers();
-      const budget = maintenanceBudget(e.DB, gc ? 35 : 47);
-      const result = await withMaintenanceBudget(budget, () =>
-        gc ? collectTerminalOAuthWriter(e) : recoverSettledOAuthWriter(e),
-      );
-      expect(result.admitted).toBe(true);
-      if (!result.admitted)
-        throw new Error("ordinary original ledger admission refused");
-      expect(result.value.error).toBeUndefined();
-      expect(result.value.checkpointed).toBe(true);
-      expect(budget.census.rejected).toBe(0);
-      expect(budget.census.statements).toBeLessThanOrEqual(gc ? 35 : 47);
-      expect(budget.held).toBe(0);
-      const name = `${gc ? "writer35" : "kernel47"}:${result.value.outcome}`;
-      (hist[name] ??= []).push(budget.census.statements);
-      return result.value.outcome;
-    };
     // Finite ordinary state-machine driving; each call is a separate unchanged
     // production stage and original reservation, with standard physical census.
     for (let n = 0; n < 40 && (await read(groupKey)); n++) {
-      await step(groupKey);
+      const outcome = await step(groupKey);
+      if (outcome === "invalidation-released") {
+        expect(
+          JSON.parse((await read(before.userControl)) as string),
+        ).toMatchObject({ phase: "open" });
+        expect(
+          JSON.parse((await read(before.clientControl)) as string),
+        ).toMatchObject({
+          phase: "closing",
+          closer: replacementOwner,
+          closingPurpose: "replacement",
+        });
+      }
       const currentMember = await read(memberKey);
       if (
         currentMember &&
@@ -173,6 +248,17 @@ it.for(["kv", "dual", "d1"])(
         !(await read(`oauth:writer-ref:${invalidation}:negative-invalidation`))
       )
         await step(negativeKey, true);
+    }
+    await cancelAdmittedAuthorizationReceipt(replacement);
+    expect(
+      JSON.parse((await read(`oauth:receipt:${replacementOwner}`)) as string)
+        .phase,
+    ).toBe("aborted");
+    for (const key of [before.userControl, before.clientControl]) {
+      const control = JSON.parse((await read(key)) as string);
+      expect(control.phase).toBe("open");
+      expect(control.producer).toBeUndefined();
+      expect(control.closer).toBeUndefined();
     }
     Object.assign(context.task.meta, { originalRefreshPhysicalCensus: hist });
     await context.annotate(JSON.stringify(hist), "physical-sql-census");
