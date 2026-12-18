@@ -1,5 +1,5 @@
 import type { CommentReaction, CommentReactionEmoji } from "@oa/shared";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { scrollerOf } from "./keepScroll";
 import { onViewport, viewBottom } from "./viewport";
@@ -39,6 +39,8 @@ function describe(r: CommentReaction, viewerId?: string | null) {
 const INSET = 12;
 const GAP = 6;
 const cardHeight = (pop: HTMLElement) => pop.scrollHeight + 2; // Both borders.
+// Only the currently open card can be displaced by an automatic scroll.
+const displaced = new WeakSet<HTMLElement>();
 
 /** #4994 · vPBeD2iVMhtqfPXi. The scroller bounds the card without clipping
  * it. Measure the actual wrapped text, including both borders. */
@@ -107,8 +109,7 @@ export function useReactionError(failed?: {
       viewBottom(),
     );
     const rect = error.getBoundingClientRect();
-    const delta =
-      rect.bottom > bottom ? Math.ceil(rect.bottom - bottom) + 8 : 0;
+    let delta = rect.bottom > bottom ? Math.ceil(rect.bottom - bottom) + 8 : 0;
     const row = error
       .closest("[data-thread]")
       ?.querySelector(`[data-comment="${CSS.escape(failed.comment)}"]`);
@@ -133,11 +134,13 @@ export function useReactionError(failed?: {
         rect.top < anchor.bottom + space &&
         anchor.top - space < top + INSET
       ) {
-        box.scrollTop -= Math.ceil(top + INSET + space - anchor.top);
-        return;
+        delta = -Math.ceil(top + INSET + space - anchor.top);
       }
     }
-    if (delta) box.scrollTop += delta;
+    if (delta) {
+      if (card && pill?.matches(":hover")) displaced.add(card);
+      box.scrollTop += delta;
+    }
   }, [failed, inlineId]);
   return (comment?: string) =>
     failed && comment === inlineId ? (
@@ -196,6 +199,18 @@ export function ReactionPill({
   const hold = useRef<AbortController | null>(null);
   const suppress = useRef(false);
 
+  const delayHide = useCallback(
+    (e: React.PointerEvent | PointerEvent) => {
+      if (e.pointerType !== "mouse") return;
+      if (card.current && displaced.has(card.current)) return;
+      window.clearTimeout(leave.current);
+      leave.current = window.setTimeout(() => {
+        if (!anchor?.matches(":focus-visible")) show(null);
+      }, 140);
+    },
+    [anchor],
+  );
+
   useLayoutEffect(
     () => () => {
       hold.current?.abort();
@@ -239,16 +254,43 @@ export function ReactionPill({
       },
       options,
     );
-    const outside = (e: Event) => {
-      if (
-        e.target instanceof Node &&
-        !anchor.contains(e.target) &&
-        !pop.contains(e.target)
-      )
-        show(null);
+    const outside = (e: Event) =>
+      e.target instanceof Node &&
+      !anchor.contains(e.target) &&
+      !pop.contains(e.target);
+    const closeOutside = (e: Event) => {
+      if (outside(e)) show(null);
     };
-    document.addEventListener("pointerdown", outside, options);
-    document.addEventListener("focusin", outside, options);
+    document.addEventListener("focusin", closeOutside, options);
+    // Revealing a refusal can move the pill away from a stationary mouse.
+    // WebKit also emits pointermove at the same client coordinates.
+    let x = Number.NaN;
+    let y = Number.NaN;
+    const moved = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse") return;
+      if (e.type === "pointermove" && x === e.clientX && y === e.clientY)
+        return;
+      x = e.clientX;
+      y = e.clientY;
+      if (displaced.delete(pop) && outside(e)) delayHide(e);
+    };
+    document.addEventListener(
+      "pointerdown",
+      (e) => {
+        moved(e);
+        closeOutside(e);
+      },
+      options,
+    );
+    document.addEventListener("pointermove", moved, options);
+    document.addEventListener(
+      "pointerout",
+      (e) => {
+        if (!e.relatedTarget || e.relatedTarget instanceof HTMLIFrameElement)
+          moved(e);
+      },
+      options,
+    );
     document.addEventListener(
       "pointerover",
       (e) => {
@@ -257,7 +299,7 @@ export function ReactionPill({
           e.target instanceof Element &&
           e.target.closest("[data-reaction-pill]")
         )
-          outside(e);
+          closeOutside(e);
       },
       options,
     );
@@ -266,21 +308,11 @@ export function ReactionPill({
       observer?.disconnect();
       off();
     };
-  }, [anchor]);
+  }, [anchor, delayHide]);
 
   function reveal(button: HTMLButtonElement) {
     window.clearTimeout(leave.current);
     show(button);
-  }
-
-  function delayHide(e: React.PointerEvent) {
-    if (e.pointerType !== "mouse") return;
-    window.clearTimeout(leave.current);
-    leave.current = window.setTimeout(() => {
-      // Scrolling a refusal into view can move a focused pill out from
-      // under a stationary mouse. Keep the card until focus leaves too.
-      if (anchor !== document.activeElement) show(null);
-    }, 140);
   }
 
   function start(e: React.PointerEvent<HTMLButtonElement>) {

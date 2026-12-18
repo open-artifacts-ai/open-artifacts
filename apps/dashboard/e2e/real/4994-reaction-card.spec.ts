@@ -148,6 +148,30 @@ test("the viewer and Inbox inspect real agent and human reactions and keep Escap
   );
 });
 
+test("leaving for the artifact closes a card after a successful mouse click", async ({
+  page,
+  member,
+}) => {
+  const { url, path } = await discussion(page, member.pat);
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(url);
+  const pill = eyes(page);
+  await pill.hover();
+  await expect(card(page).locator("strong")).toHaveText("Product");
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === path,
+  );
+  await pill.click();
+  expect((await saved).status()).toBe(200);
+  await expect(pill).toHaveAttribute("aria-pressed", "true");
+  await expect(card(page).locator("strong")).toHaveText("You and Product");
+  await page.mouse.move(160, 220);
+  await expect(card(page)).toHaveCount(0);
+});
+
 test("the quick bar leaves the last pill reachable and a refused click keeps its card open", async ({
   page,
   member,
@@ -175,6 +199,8 @@ test("the quick bar leaves the last pill reachable and a refused click keeps its
   await expect(pill).toHaveAttribute("aria-pressed", "false");
   await expect(card(page).locator("strong")).toHaveText("Product");
   await expectClearOfError(page);
+  await page.mouse.move(160, 220);
+  await expect(card(page)).toHaveCount(0);
 });
 
 test("a refusal stays beside the affected pill above a long reply", async ({

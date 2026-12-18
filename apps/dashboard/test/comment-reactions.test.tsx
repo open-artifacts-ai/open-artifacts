@@ -673,6 +673,9 @@ describe("Who reacted (#4994)", () => {
     fireEvent.keyDown(document.body, { key: "Tab" });
     act(() => pill.focus());
     expect(tooltip()).toBeInTheDocument();
+    fireEvent.pointerLeave(pill, mouse);
+    act(() => vi.advanceTimersByTime(140));
+    expect(tooltip()).toBeInTheDocument();
     fireEvent.keyDown(pill, { key: "Escape" });
     expect(tooltip()).toBeNull();
     expect(pill).toHaveFocus();
