@@ -91,6 +91,7 @@ export {
   type Unframed,
 } from "./server.ts";
 export { systemTool } from "./sysbin.ts";
+export { splitWinPath } from "./win-path.ts";
 export {
   clearWinOwnerSidCache,
   isValidPid,

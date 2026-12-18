@@ -753,6 +753,29 @@ describe("resolveCodexBin", () => {
     return exe(join(app, "Contents", "Resources"));
   };
 
+  it("delivers a notification with just codex.exe on Windows PATH (#5091)", async () => {
+    const root = tmp("ob-win-cx-");
+    const dir = join(root, "Program Files");
+    const onPath = exe(dir, "codex.exe");
+    const run = vi.fn(async () => ({ code: 0, stderr: "" }));
+    const { t } = transport(undefined, {
+      resolve: () =>
+        resolveCodexBin({ platform: "win32", path: `relative;"${dir}"` }),
+      run,
+      steer: async () => "fallback",
+    });
+    expect(await t.notify(agent(), "new reply", "notice-1")).toBe(true);
+    expect(run).toHaveBeenCalledWith(
+      onPath,
+      expect.arrayContaining(["queue", expect.stringContaining("new reply")]),
+      expect.anything(),
+    );
+    for (const platform of ["linux", "darwin"] as const)
+      expect(
+        resolveCodexBin({ platform, path: dir, app: null }),
+      ).toBeUndefined();
+  });
+
   it("prefers the pinned config, then PATH, then the Codex app", () => {
     const root = tmp("ob-rb-");
     const pinned = exe(join(root, "pinned"));

@@ -75,6 +75,7 @@ export function desktopBusServer(
 }
 
 interface DesktopAdapter extends Profile, OpenCodeFiles {
+  platform?: NodeJS.Platform;
   openCodePlugin?: OpenCodePlugin;
   // All writes are pinned to this profile, with a session and link check.
   check: (path: string) => void;
@@ -148,7 +149,10 @@ function hooks(client: string, deps: DesktopAdapter, remove: boolean) {
       check(owner);
       if (remove) uninstallCodexHook(path, owner);
       else {
-        const bin = findCodexBin({ path: process.env.PATH });
+        const bin = findCodexBin({
+          path: process.env.PATH,
+          platform: deps.platform,
+        });
         if (bin) {
           check(codexBinFile(busHome));
           writeAtomic(codexBinFile(busHome), codexBinPin(bin));
