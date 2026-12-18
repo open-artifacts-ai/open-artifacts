@@ -1,6 +1,6 @@
 import type { BusRole } from "@oa/shared";
 import { useIsMobile } from "@oa/ui/shadcn";
-import { useLocation, useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ChevronDown,
   ChevronRight,
@@ -16,7 +16,14 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useBusAgents, useBusLinks, useBusRoles } from "../api/queries";
 import { useDesktopWorkspace } from "../layout/DesktopWorkspace";
 import { LoadError } from "../layout/LoadError";
@@ -32,6 +39,13 @@ import { inScope, parseScope } from "./namespaces";
 import { HolderDialog, RolesTab } from "./RolesTab";
 import { LIVE_DOWN } from "./ui";
 import "./agentsTable.css";
+
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    agentListPosition?: { id: string; top: number };
+    fromAgentList?: boolean;
+  }
+}
 
 const tabs = { sessions: "Sessions", roles: "Roles", projects: "Projects" };
 export type AgentsTab = keyof typeof tabs;
@@ -74,13 +88,37 @@ function Toolbar({
   const [open, setOpen] = useState(false);
   const mobile = useIsMobile();
   const input = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const project = useRef<HTMLSelectElement>(null);
+  const closeFilter = useCallback(() => {
+    setOpen(false);
+    trigger.current?.focus();
+  }, []);
+  useEffect(() => {
+    if (open) project.current?.focus();
+  }, [open]);
   const bar = useRef<HTMLDivElement>(null);
   const parts = tokens(q);
   const count = parts.filter((t) => qualifier.test(t)).length;
   const action = tab === "roles" ? "Add role" : "Link project";
   useEffect(() => {
     function key(e: KeyboardEvent) {
-      if (e.key === "Escape") setOpen(false);
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key === "Escape") {
+        if (open) {
+          e.preventDefault();
+          closeFilter();
+        } else if (
+          q &&
+          e.target instanceof Element &&
+          e.target.closest(".agents-table")
+        ) {
+          e.preventDefault();
+          change("");
+          input.current?.focus();
+        }
+        return;
+      }
       if (
         e.key === "/" &&
         !e.ctrlKey &&
@@ -103,7 +141,7 @@ function Toolbar({
       document.removeEventListener("keydown", key);
       document.removeEventListener("pointerdown", outside);
     };
-  }, []);
+  }, [open, closeFilter, q, change]);
   function apply(form?: HTMLFormElement) {
     const next = parts.filter((t) =>
       form ? !/^(project|machine|app):/i.test(t) : !qualifier.test(t),
@@ -128,6 +166,18 @@ function Toolbar({
               ? `Search ${tab}`
               : `Search ${tab} or use project:, machine:, app:, status:`
           }
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || open) return;
+            if (e.key === "Enter") {
+              const results = bar.current
+                ?.closest(".agents-table")
+                ?.querySelectorAll<HTMLAnchorElement>("[data-agent-row]");
+              if (!results?.length) return;
+              e.preventDefault();
+              if (results.length === 1) results[0]?.click();
+              else results[0]?.focus();
+            }
+          }}
           value={q}
           onChange={(e) => {
             change(e.target.value);
@@ -150,6 +200,7 @@ function Toolbar({
       <button
         type="button"
         className="btn"
+        ref={trigger}
         aria-expanded={open}
         onClick={() => setOpen(!open)}
       >
@@ -179,7 +230,7 @@ function Toolbar({
               type="button"
               className="icon"
               aria-label="Close filters"
-              onClick={() => setOpen(false)}
+              onClick={closeFilter}
             >
               <X />
             </button>
@@ -190,6 +241,7 @@ function Toolbar({
               <label key={k}>
                 {k.charAt(0).toUpperCase() + k.slice(1)}
                 <select
+                  ref={k === "project" ? project : undefined}
                   name={k}
                   defaultValue={
                     options.find((x) =>
@@ -244,6 +296,53 @@ export function AgentsTabs({
     roles = useBusRoles(),
     links = useBusLinks(tab === "projects");
   const location = useLocation();
+  const { history } = useRouter();
+  const table = useRef<HTMLDivElement>(null);
+  const position = location.state.agentListPosition;
+  const ready = agents.isSuccess && (tab !== "roles" || roles.isSuccess);
+  useEffect(() => {
+    if (!position || !ready) return;
+    // Run after AppLayout's ContentScrollReset and the router's window reset.
+    // Anchor the row in the viewport even if polling reordered earlier rows.
+    const frame = requestAnimationFrame(() => {
+      const row = table.current?.querySelector<HTMLAnchorElement>(
+        `[data-agent-row="${CSS.escape(position.id)}"]`,
+      );
+      if (!row) return;
+      const main = row.closest("main");
+      const delta = row.getBoundingClientRect().top - position.top;
+      if (main && getComputedStyle(main).overflowY === "auto")
+        main.scrollTop += delta;
+      else window.scrollBy(0, delta);
+      row.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [position, ready]);
+  function openProfile(event: MouseEvent<HTMLAnchorElement>) {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    const link = event.currentTarget;
+    const id = link.dataset.agentRow;
+    if (!id) return;
+    event.preventDefault();
+    const { href, state } = history.location;
+    history.replace(href, {
+      ...state,
+      agentListPosition: { id, top: link.getBoundingClientRect().top },
+    });
+    history.flush();
+    void navigate({
+      href: link.getAttribute("href") ?? link.href,
+      state: { fromAgentList: true },
+    });
+  }
   const navigate = useNavigate();
   const params = new URLSearchParams(location.searchStr);
   const q = params.get("q") ?? "",
@@ -320,6 +419,8 @@ export function AgentsTabs({
       <div className="item" key={role?.id ?? r.agent.id}>
         <AppLink
           className="row"
+          data-agent-row={role?.id ?? r.agent.id}
+          onClick={openProfile}
           href={`/agents/${role ? "role" : "session"}/${encodeURIComponent(role?.id ?? r.agent.id)}?${back}`}
           aria-label={`Open profile for ${r.label} · ${r.app} · ${r.machineShort}`}
         >
@@ -383,7 +484,7 @@ export function AgentsTabs({
   };
   return (
     <>
-      <div className="agents-table">
+      <div ref={table} className="agents-table">
         <div className="heading flex spread">
           <div>
             <h1>Agents</h1>
@@ -477,7 +578,11 @@ export function AgentsTabs({
                           </span>
                           <div className="grow cell">
                             {r.agentId ? (
-                              <AppLink href={`/agents/role/${r.id}?${back}`}>
+                              <AppLink
+                                data-agent-row={r.id}
+                                onClick={openProfile}
+                                href={`/agents/role/${r.id}?${back}`}
+                              >
                                 {r.name}
                               </AppLink>
                             ) : (

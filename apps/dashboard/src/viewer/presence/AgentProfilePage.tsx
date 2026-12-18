@@ -6,8 +6,9 @@ import {
   VIEWER_PRESENCE_FLAG,
   viewerPath,
 } from "@oa/shared";
-import { useLocation, useParams } from "@tanstack/react-router";
+import { useLocation, useParams, useRouter } from "@tanstack/react-router";
 import { ArrowLeft, ChevronRight, ClipboardList, FileText } from "lucide-react";
+import { useEffect } from "react";
 import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
 import { canUseBus } from "../../bus/access";
@@ -28,7 +29,11 @@ export function AgentProfilePage() {
     sessionId?: string;
     roleId?: string;
   };
-  const query = useLocation({ select: (l) => l.searchStr });
+  const {
+    searchStr: query,
+    state: { fromAgentList },
+  } = useLocation();
+  const router = useRouter();
   const source = AgentProfileSourceSchema.safeParse(
     Object.fromEntries(new URLSearchParams(query)),
   );
@@ -55,6 +60,24 @@ export function AgentProfilePage() {
         : undefined;
   const { profile, pending } = useAgentProfile(ref, true);
   useDocumentTitle(profile?.name ?? null);
+  const params = new URLSearchParams(query);
+  const tab =
+    ["roles", "projects"].find((t) => t === params.get("from")) ?? "sessions";
+  params.delete("from");
+  const listHref = `/agents/${tab}?${params}`;
+  const canLeave = standalone && !!ref;
+  useEffect(() => {
+    if (!canLeave) return;
+    function leaveProfile(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing)
+        return;
+      event.preventDefault();
+      if (fromAgentList) router.history.back();
+      else void router.navigate({ href: listHref });
+    }
+    document.addEventListener("keydown", leaveProfile);
+    return () => document.removeEventListener("keydown", leaveProfile);
+  }, [canLeave, fromAgentList, router, listHref]);
   if (pending || state.status === "loading") return null;
   if (!ref || !profile)
     return (
@@ -68,13 +91,9 @@ export function AgentProfilePage() {
       </div>
     );
   const target = ref.source;
-  const params = new URLSearchParams(query);
-  const tab =
-    ["roles", "projects"].find((t) => t === params.get("from")) ?? "sessions";
-  params.delete("from");
   const back =
     "role" in target || "session" in target
-      ? `/agents/${tab}?${params}`
+      ? listHref
       : "viewer" in target
         ? viewerPath(artifactId)
         : commentHref(viewerPath(artifactId), target.thread, target.comment);
@@ -83,7 +102,23 @@ export function AgentProfilePage() {
   return (
     <div className="oa-presence vp-page">
       <nav className="vp-nav" aria-label="Agent profile">
-        <AppLink href={back}>
+        <AppLink
+          href={back}
+          onClick={(event) => {
+            if (
+              !standalone ||
+              !fromAgentList ||
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            event.preventDefault();
+            router.history.back();
+          }}
+        >
           <ArrowLeft size={15} /> Back to {standalone ? tab : "artifact"}
         </AppLink>
         <span className="vp-grow" />
