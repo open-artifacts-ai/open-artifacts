@@ -9,35 +9,83 @@ export interface Launch {
   env: Record<string, string>;
 }
 
-type TestResult = { ok: true } | { ok: false; error: string };
+const PROBE_TIMEOUT_MS = 5000;
 
-/** Run one helper at a time. Even two cold Node launches can compete for
- * the same two-second handshake budget on Windows. Recheck the workspace
- * and saved config before launching either helper and after each reply. */
+export interface ProbeFailure {
+  ok: false;
+  stage: "config" | "authorization" | "launch" | "initialize" | "tools/list";
+  error: string;
+  /** Only the local deadline can set this, never helper output. */
+  timedOut?: true;
+}
+
+type TestResult = { ok: true } | ProbeFailure;
+
+export interface ServiceChecks {
+  main: TestResult;
+  /** Omit services we never attempted. */
+  memory?: TestResult;
+}
+
+function diagnostic(message: string) {
+  // Memory OAuth grants also appear without a Bearer prefix in helper errors.
+  return safeDiagnostic(message)
+    .replace(/[1-9A-HJ-NP-Za-km-z]{16}:[\w-]+:[\w-]+/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .slice(0, 480);
+}
+
+/** Keep cold Node launches serial on Windows. Retry inside the same queue
+ * slot so a slow service never restarts its sibling or rewrites settings. */
 export function createConnectorVerifier(probe = testConnector) {
   let tail = Promise.resolve();
   return (
     launch: Launch,
-    memory: Launch | undefined,
+    memory: Launch | ProbeFailure | undefined,
     origin: string,
     current: () => boolean,
+    signal?: AbortSignal,
   ) => {
     const changed = { ok: false, error: "changed" } as const;
-    const result = tail.then(async () => {
-      if (!current()) return changed;
-      const app = await probe(launch, origin);
-      if (!current()) return changed;
-      if (!app.ok) return app;
-      let memoryFailed = false;
-      if (memory) {
-        try {
-          memoryFailed = !(await probe(memory, origin)).ok;
-        } catch {
-          memoryFailed = true;
-        }
-        if (!current()) return changed;
+    const active = () => !signal?.aborted && current();
+    async function attempt(target: Launch): Promise<TestResult | undefined> {
+      if (!active()) return;
+      try {
+        return await probe(target, origin, PROBE_TIMEOUT_MS, signal);
+      } catch (error) {
+        return {
+          ok: false,
+          stage: "launch",
+          error:
+            error instanceof Error
+              ? diagnostic(error.message)
+              : "Could not start the MCP helper.",
+        };
       }
-      return { ok: true as const, memoryFailed };
+    }
+    async function check(target: Launch) {
+      const first = await attempt(target);
+      return first && !first.ok && first.timedOut ? attempt(target) : first;
+    }
+    const result = tail.then(async () => {
+      const main = await check(launch);
+      if (!main || !active()) return changed;
+      const services: ServiceChecks = { main };
+      if (memory && "stage" in memory) services.memory = memory;
+      if (!main.ok) return { ok: false as const, error: main.error, services };
+      if (memory && "command" in memory) {
+        services.memory = await check(memory);
+        if (!services.memory || !active()) return changed;
+      }
+      if (services.memory && !services.memory.ok)
+        return {
+          ok: false as const,
+          error: services.memory.timedOut
+            ? `Memory didn’t connect. ${services.memory.error}`
+            : "Memory didn’t connect.",
+          services,
+        };
+      return { ok: true as const, services };
     });
     // A failed launch belongs to this row only.
     tail = result.then(
@@ -54,13 +102,17 @@ export function createConnectorVerifier(probe = testConnector) {
 export function testConnector(
   launch: Launch,
   origin: string,
-  timeoutMs = 2000,
+  timeoutMs = PROBE_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<TestResult> {
+  if (signal?.aborted)
+    return Promise.resolve({ ok: false, stage: "launch", error: "changed" });
   const { command, args, env } = launch;
   const memory = args.at(-3) === "mcp-memory";
   if (memory && !/^[a-f0-9]{64}$/.test(env.OA_DESKTOP_MEMORY ?? ""))
     return Promise.resolve({
       ok: false,
+      stage: "config",
       error: "Missing Desktop Memory profile.",
     });
   if (
@@ -70,6 +122,7 @@ export function testConnector(
   )
     return Promise.resolve({
       ok: false,
+      stage: "config",
       error: "The connector points to a different workspace.",
     });
   const base = sanitizeBusEnv(process.env, {
@@ -86,18 +139,26 @@ export function testConnector(
     let stderr = "";
     let buffer = "";
     let expected = 1;
+    const stage = () => (expected === 1 ? "initialize" : "tools/list");
     const decoder = new StringDecoder("utf8");
     const deadline = setTimeout(
       () =>
-        fail(
-          "The MCP helper took too long to respond. Check the connection and retry.",
-        ),
-      Math.max(2000, Math.min(timeoutMs, 5000)),
+        finish({
+          ok: false,
+          stage: stage(),
+          timedOut: true,
+          error:
+            "The MCP helper took too long to respond. Check the connection and retry.",
+        }),
+      Math.max(2000, Math.min(timeoutMs, PROBE_TIMEOUT_MS)),
     );
+    const abort = () => finish({ ok: false, stage: stage(), error: "changed" });
+    signal?.addEventListener("abort", abort, { once: true });
     function finish(result: TestResult) {
       if (done) return;
       done = true;
       clearTimeout(deadline);
+      signal?.removeEventListener("abort", abort);
       child.stdin.destroy();
       child.stdout.destroy();
       child.stderr.destroy();
@@ -105,18 +166,16 @@ export function testConnector(
         child.kill("SIGKILL");
       resolve(result);
     }
-    function fail(message: string) {
-      const detail = safeDiagnostic(stderr.trim() || message)
-        .replace(/\s+/g, " ")
-        .slice(0, 480);
-      finish({ ok: false, error: detail });
+    function fail(message: string, at: ProbeFailure["stage"] = stage()) {
+      finish({ ok: false, stage: at, error: diagnostic(message) });
     }
     const send = (data: object) =>
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...data })}\n`);
-    child.once("error", (error) => fail(error.message));
+    child.once("error", (error) => fail(error.message, "launch"));
     child.once("close", (code) =>
       fail(
-        `MCP helper closed before listing tools (exit ${code ?? "unknown"}).`,
+        stderr.trim() ||
+          `MCP helper closed before listing tools (exit ${code ?? "unknown"}).`,
       ),
     );
     child.stdin.on("error", () => {

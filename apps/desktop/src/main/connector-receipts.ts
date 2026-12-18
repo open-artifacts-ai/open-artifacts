@@ -87,13 +87,17 @@ export function receiptProof(
 // critical path of opening the workspace. Discard replies across sign-ins,
 // reconfiguration and explicit retries.
 export class ConnectorReceipts {
+  private session: AbortSignal | null = null;
   private key = "";
   private result: unknown;
   private sequence = 0;
   private timer?: NodeJS.Timeout;
   constructor(private readonly change: () => void) {}
+  private readonly onAbort = () => this.reset();
   reset() {
     this.sequence++;
+    this.session?.removeEventListener("abort", this.onAbort);
+    this.session = null;
     clearTimeout(this.timer);
     this.key = "";
     this.result = undefined;
@@ -123,14 +127,12 @@ export class ConnectorReceipts {
   ) {
     const session = runtime.connectorSession();
     const active = rows.filter((row) => row.attempt);
-    const key = JSON.stringify([
-      session,
-      origin,
-      active.map((r) => [r.id, r.attempt]),
-    ]);
-    if (this.key !== key) {
+    const key = JSON.stringify([origin, active.map((r) => [r.id, r.attempt])]);
+    if (this.session !== session || this.key !== key) {
       this.reset();
-      if (session !== null && active.length) {
+      if (session && !session.aborted && active.length) {
+        this.session = session;
+        session.addEventListener("abort", this.onAbort, { once: true });
         this.key = key;
         const sequence = this.sequence;
         let unchanged = 0;

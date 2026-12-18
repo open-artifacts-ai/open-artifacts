@@ -1105,6 +1105,34 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     };
   }
 
+  it.each(["auth:start-sign-in", "auth:cancel-sign-in", "auth:sign-out"])(
+    "aborts connector probes and drops late IPC success on %s",
+    async (action) => {
+      const { runtime, ipcHandlers } = createWorkspaceRuntime();
+      const login = { instanceOrigin: "https://a.example.com" };
+      try {
+        await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, login);
+        const session = runtime.connectorSession();
+        expect(session?.aborted).toBe(false);
+        const pending = ipcHandlers.get("connectors:connect")?.(VALID_EVENT, {
+          connectorId: "codex",
+        });
+        const changed = ipcHandlers.get(action)?.(
+          VALID_EVENT,
+          action === "auth:start-sign-in" ? login : {},
+        );
+        expect(session?.aborted).toBe(true);
+        expect(await pending).toBeUndefined();
+        await changed;
+        if (action === "auth:sign-out")
+          expect(runtime.connectorSession()).toBeNull();
+        else expect(runtime.connectorSession()?.aborted).toBe(false);
+      } finally {
+        runtime.stop();
+      }
+    },
+  );
+
   it("revokes cached Docs when the active workspace redirects to login", async () => {
     const { runtime, ipcHandlers, setCacheSession, onNavigation } =
       createWorkspaceRuntime();
@@ -1120,8 +1148,10 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         ),
       );
       expect(setCacheSession).not.toHaveBeenCalledWith(instanceOrigin, null);
+      const session = runtime.connectorSession();
       const [navigate] = onNavigation.mock.calls[0];
       navigate(`${instanceOrigin}/auth/login`, "");
+      expect(session?.aborted).toBe(true);
       expect(setCacheSession).toHaveBeenLastCalledWith(instanceOrigin, null);
     } finally {
       runtime.stop();

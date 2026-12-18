@@ -39,8 +39,9 @@ describe("Desktop setup receipts", () => {
       );
     const change = vi.fn();
     const receipts = new ConnectorReceipts(change);
+    const session = new AbortController();
     const runtime = {
-      connectorSession: () => 1,
+      connectorSession: () => session.signal,
       connectionQuery: vi
         .fn()
         .mockRejectedValueOnce(new Error("offline"))
@@ -58,6 +59,8 @@ describe("Desktop setup receipts", () => {
       await vi.advanceTimersByTimeAsync(5000);
       expect(change).toHaveBeenCalledOnce();
       expect(detect()).toBe("restart_needed");
+      session.abort();
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       receipts.reset();
       vi.useRealTimers();
@@ -92,10 +95,10 @@ describe("Desktop setup receipts", () => {
     vi.useFakeTimers();
     const change = vi.fn();
     const receipts = new ConnectorReceipts(change);
-    let session: number | null = 1;
+    const session = new AbortController();
     let finish: (result: unknown) => void = () => {};
     const runtime = {
-      connectorSession: () => session,
+      connectorSession: () => (session.signal.aborted ? null : session.signal),
       connectionQuery: () =>
         new Promise<unknown>((resolve) => {
           finish = resolve;
@@ -110,7 +113,7 @@ describe("Desktop setup receipts", () => {
       late(verified);
       await vi.advanceTimersByTimeAsync(0);
       expect(change).not.toHaveBeenCalled();
-      session = null;
+      session.abort();
       finish(verified);
       await vi.advanceTimersByTimeAsync(0);
       expect(change).not.toHaveBeenCalled();
