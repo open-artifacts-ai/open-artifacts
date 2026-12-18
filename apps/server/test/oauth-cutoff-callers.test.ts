@@ -31,7 +31,7 @@ import {
 import { eraseMember, setUserStatus } from "../src/services/members.js";
 import { removeGuestIfUnshared } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { seedUser } from "./auth-helpers.js";
+import { seedUser, settlePostCutoffDemand } from "./auth-helpers.js";
 import { APP, pkce, REDIRECT } from "./mcp-helpers.js";
 
 const e: Env = { ...env, OAUTH_STORE: "d1", OAUTH_KV: undefined };
@@ -605,4 +605,230 @@ it("keeps the exact provider link retryable until its distinct reset cleanup com
       .bind(id)
       .first("n"),
   ).toBe(1);
+});
+
+it("ignores stale root snapshot when a concurrent terminal worker releases handoff between select and metadata read, while still failing closed on genuine control corruption", async () => {
+  const actor = await admin();
+  const id = await seedUser(`term-race-${newId()}@example.test`, "member");
+  await e.DB.prepare("update users set status='removed' where id=?")
+    .bind(id)
+    .run();
+  await expect(eraseMember(e, id, actor)).rejects.toMatchObject({
+    code: "storage_unavailable",
+  });
+  const demand = await demandFor(id, "erase");
+  if (!demand) throw new Error("missing erase demand");
+  await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>
+    advanceOwnedUserGrantDemand(e, { demandKey: demand.key }),
+  );
+  for (let n = 0; n < 8; n++) {
+    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 40), () =>
+      advanceCutoffUserGrantRetirement(e),
+    );
+    if (out.admitted && out.value.outcome === "writers-drained") break;
+  }
+  for (let n = 0; n < 12; n++) {
+    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 43), () =>
+      advanceCutoffUserGrantEffects(e),
+    );
+    if (out.admitted && out.value.outcome === "cleanup-complete") break;
+  }
+  for (let n = 0; n < 16; n++) {
+    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 33), () =>
+      advanceUserGrantTerminal(e),
+    );
+    if (out.admitted && out.value.outcome === "terminal-checkpointed") break;
+  }
+  // Intercept right before Query 2 (readUserTerminalMetadata) so another worker
+  // releases handoff and flips oauth:control:user:<id> to retired mid-frame.
+  let raced = false;
+  const racedDB = new Proxy(e.DB, {
+    get(target, prop, receiver) {
+      if (prop === "prepare") {
+        return (sql: string) => {
+          const ps = target.prepare(sql);
+          if (!raced && sql.includes("with input as(select json(?) f)")) {
+            const origBind = ps.bind.bind(ps);
+            ps.bind = (...args: unknown[]) => {
+              const bound = origBind(...args);
+              const origFirst = bound.first.bind(bound);
+              bound.first = async <T>(...fargs: unknown[]) => {
+                if (!raced) {
+                  raced = true;
+                  const winner = await withMaintenanceBudget(
+                    maintenanceBudget(e.DB, 33),
+                    () => advanceUserGrantTerminal(e),
+                  );
+                  expect(winner).toMatchObject({
+                    admitted: true,
+                    value: {
+                      outcome: "handoff-released",
+                      operationFailed: false,
+                    },
+                  });
+                }
+                return (origFirst as (...a: unknown[]) => Promise<T>)(...fargs);
+              };
+              return bound;
+            };
+          }
+          return ps;
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const loser = await withMaintenanceBudget(
+    maintenanceBudget(racedDB, 33),
+    () => advanceUserGrantTerminal({ ...e, DB: racedDB }),
+  );
+  expect(raced).toBe(true);
+  expect(loser).toMatchObject({
+    admitted: true,
+    value: { outcome: "retained", operationFailed: false },
+  });
+  if (loser.admitted) expect(loser.value.error).toBeUndefined();
+  expect(
+    await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>
+      advanceOwnedUserGrantDemand(e, { demandKey: demand.key }),
+    ),
+  ).toMatchObject({ admitted: true, value: { demandComplete: true } });
+
+  // Genuine corruption (control flipped while retirement root stays unchanged)
+  // must still fail closed with storage_unavailable.
+  const id2 = await seedUser(`term-corrupt-${newId()}@example.test`, "member");
+  await e.DB.prepare("update users set status='removed' where id=?")
+    .bind(id2)
+    .run();
+  await expect(eraseMember(e, id2, actor)).rejects.toMatchObject({
+    code: "storage_unavailable",
+  });
+  const demand2 = await demandFor(id2, "erase");
+  if (!demand2) throw new Error("missing second erase demand");
+  await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>
+    advanceOwnedUserGrantDemand(e, { demandKey: demand2.key }),
+  );
+  for (let n = 0; n < 8; n++) {
+    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 40), () =>
+      advanceCutoffUserGrantRetirement(e),
+    );
+    if (out.admitted && out.value.outcome === "writers-drained") break;
+  }
+  for (let n = 0; n < 12; n++) {
+    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 43), () =>
+      advanceCutoffUserGrantEffects(e),
+    );
+    if (out.admitted && out.value.outcome === "cleanup-complete") break;
+  }
+  for (let n = 0; n < 16; n++) {
+    const out = await withMaintenanceBudget(maintenanceBudget(e.DB, 33), () =>
+      advanceUserGrantTerminal(e),
+    );
+    if (out.admitted && out.value.outcome === "terminal-checkpointed") break;
+  }
+  const controlKey = `oauth:control:user:${encodeURIComponent(id2)}`;
+  const rawControl = await e.DB.prepare(
+    "select value from settings where key=?",
+  )
+    .bind(controlKey)
+    .first<string>("value");
+  if (!rawControl) throw new Error("missing control row");
+  const badControl = JSON.parse(rawControl);
+  badControl.phase = "retired";
+  delete badControl.closer;
+  delete badControl.closingPurpose;
+  await e.DB.prepare("update settings set value=? where key=?")
+    .bind(JSON.stringify(badControl), controlKey)
+    .run();
+  const corrupt = await withMaintenanceBudget(maintenanceBudget(e.DB, 33), () =>
+    advanceUserGrantTerminal(e),
+  );
+  expect(corrupt).toMatchObject({
+    admitted: true,
+    value: {
+      outcome: "pending-error",
+      operationFailed: true,
+      error: { code: "storage_unavailable" },
+    },
+  });
+});
+
+it("ignores stale root snapshot when a concurrent retirement worker advances the root between select and control read", async () => {
+  const actor = await admin();
+  const id = await seedUser(`retire-race-${newId()}@example.test`, "member");
+  await e.DB.prepare("update users set status='removed' where id=?")
+    .bind(id)
+    .run();
+  await expect(eraseMember(e, id, actor)).rejects.toMatchObject({
+    code: "storage_unavailable",
+  });
+  const demand = await demandFor(id, "erase");
+  if (!demand) throw new Error("missing erase demand");
+  await withMaintenanceBudget(maintenanceBudget(e.DB, 35), () =>
+    advanceOwnedUserGrantDemand(e, { demandKey: demand.key }),
+  );
+  let raced = false;
+  const racedDB = new Proxy(e.DB, {
+    get(target, prop, receiver) {
+      if (prop === "prepare") {
+        return (sql: string) => {
+          const ps = target.prepare(sql);
+          if (
+            !raced &&
+            sql.includes("userValue") &&
+            sql.includes("rootValue")
+          ) {
+            const origBind = ps.bind.bind(ps);
+            ps.bind = (...args: unknown[]) => {
+              const bound = origBind(...args);
+              const origFirst = bound.first.bind(bound);
+              bound.first = async <T>(...fargs: unknown[]) => {
+                if (!raced) {
+                  raced = true;
+                  await terminalize(demand.key);
+                }
+                return (origFirst as (...a: unknown[]) => Promise<T>)(...fargs);
+              };
+              return bound;
+            };
+          }
+          return ps;
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const loser = await withMaintenanceBudget(
+    maintenanceBudget(racedDB, 40),
+    () => advanceCutoffUserGrantRetirement({ ...e, DB: racedDB }),
+  );
+  expect(raced).toBe(true);
+  expect(loser).toMatchObject({
+    admitted: true,
+    value: { outcome: "pending", operationFailed: false },
+  });
+  if (loser.admitted) expect(loser.value.error).toBeUndefined();
+});
+
+it("settles concurrent member erase cutoffs in parallel without spurious storage_unavailable errors", async () => {
+  const actor = await admin();
+  const id1 = await seedUser(`par-erase-1-${newId()}@example.test`, "member");
+  const id2 = await seedUser(`par-erase-2-${newId()}@example.test`, "member");
+  await e.DB.prepare("update users set status='removed' where id in (?,?)")
+    .bind(id1, id2)
+    .run();
+  await expect(eraseMember(e, id1, actor)).rejects.toMatchObject({
+    code: "storage_unavailable",
+  });
+  await expect(eraseMember(e, id2, actor)).rejects.toMatchObject({
+    code: "storage_unavailable",
+  });
+  await Promise.all([
+    settlePostCutoffDemand(e, id1, "erase"),
+    settlePostCutoffDemand(e, id2, "erase"),
+  ]);
+  await eraseMember(e, id1, actor);
+  await eraseMember(e, id2, actor);
 });

@@ -9428,16 +9428,19 @@ export async function advanceCutoffUserGrantRetirement(env: Env) {
       operationFailed: false,
     };
     if (row)
-      try {
+      retireFrame: try {
         const root = await parseUserGrantRetirement(row, authority);
         report.owner = root.owner;
         report.outcome = "pending";
         const userKey = controlKey("user", root.userId);
-        const userValue = await e.DB.prepare(
-          "select value from settings where key=?",
+        const snap = await e.DB.prepare(
+          "select (select value from settings where key=?) userValue, (select value from settings where key=?) rootValue",
         )
-          .bind(userKey)
-          .first<string>("value");
+          .bind(userKey, row.key)
+          .first<{ userValue: string | null; rootValue: string | null }>();
+        if (!snap) throw unavailable();
+        if (snap.rootValue !== row.value) break retireFrame;
+        const userValue = snap.userValue;
         if (userValue === null) throw unavailable();
         const user = JSON.parse(userValue);
         if (
@@ -10885,6 +10888,7 @@ function parseUserCleanupCheckpoint(
   return c;
 }
 type UserTerminalMetadata = {
+  root: string | null;
   lineage: string | null;
   demandRef: string | null;
   control: string | null;
@@ -10916,6 +10920,7 @@ function userTerminalKeys(r: UserGrantRetirementRoot) {
     generation: r.generation,
     authority: r.authority,
     cutoffDigest: r.cutoffDigest,
+    root: userRetirementKey(r.owner),
     control: controlKey("user", r.userId),
     header: userRetireHeaderKey(r.owner),
     seal: `${proofs}seal`,
@@ -10960,6 +10965,7 @@ async function readUserTerminalMetadata(
     nextMember as(select key,value from settings,input where key>=json_extract(f,'$.members') and key<json_extract(f,'$.membersEnd') and key>json_extract(f,'$.memberAfter') order by key limit 1),
     grantProof as(select s.key,s.value from settings s,nextMember m,input where json_valid(m.value) and s.key>=json_extract(f,'$.effects')||'replacement-grant-delete:'||json_extract(m.value,'$.grantId')||':' and s.key<json_extract(f,'$.effects')||'replacement-grant-delete:'||json_extract(m.value,'$.grantId')||';' order by s.key limit 2)
     select
+    (select value from settings where key=json_extract(f,'$.root')) root,
     (select value from settings where key=json_extract(f,'$.control')) control,
     (select value from settings where key=json_extract(f,'$.header')) header,
     (select value from settings where key=json_extract(f,'$.seal')) seal,
@@ -11465,7 +11471,7 @@ async function runUserRetirementTerminalFrame(
         operationFailed: false,
       };
       if (row)
-        try {
+        terminalFrame: try {
           const encoded = JSON.parse(row.value);
           const historical =
             stage === "gc" &&
@@ -11480,10 +11486,11 @@ async function runUserRetirementTerminalFrame(
               row,
               historical ? encoded.authority : authority,
             ),
-            m = await readUserTerminalMetadata(e, r),
-            guard = userTerminalGuard(row, r, m);
+            m = await readUserTerminalMetadata(e, r);
           report.owner = r.owner;
           report.outcome = "retained";
+          if (m.root !== row.value) break terminalFrame;
+          const guard = userTerminalGuard(row, r, m);
           let writes: D1PreparedStatement[] = [];
           if (stage === "terminal") {
             closedUserRetirementControl(r, m.control);
