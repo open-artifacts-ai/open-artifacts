@@ -21,6 +21,10 @@ export const SETUP_STEPS = [
 ] as const;
 export type SetupStep = (typeof SETUP_STEPS)[number];
 
+/** An unanswered step doesn't imply an agent has posted a question yet. */
+export const setupAskHint = (agent = "your agent") =>
+  `When ${agent} asks a question on a page, pick an option to answer.`;
+
 /**
  * Steps that only the bus can tick: "named" (the bus hub records the name) and
  * "mention" (needs a verified bus identity's reply). A person who only uses

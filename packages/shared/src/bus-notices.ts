@@ -176,7 +176,7 @@ export const BusLinkSchema = z.object({
 });
 export type BusLink = z.infer<typeof BusLinkSchema>;
 
-/** GET R.busLinks, ordered by `a` then `b`. `live` false: the bus could not be asked (links is then []). */
+/** GET R.busLinks, ordered by `a` then `b`. No machine yet means a known, empty list. `live` false means unavailable. */
 export const BusLinksSchema = z.object({
   links: z.array(BusLinkSchema).max(BUS_LINK_MAX),
   live: z.boolean(),
@@ -351,13 +351,15 @@ export const BusNameLookupSchema = z.object({
 
 /**
  * GET R.busRoles, ordered by namespace then name. `live` false: the bus
- * could not be asked (roles and proposals are then []). `proposals`: the
+ * is unavailable (roles and proposals are then []). `proposals`: the
  * newest BUS_ROLE_PROPOSALS_LISTED role proposals, newest first (#1372).
  */
 export const BusRolesSchema = z.object({
   roles: z.array(BusRoleSchema).max(BUS_ROLE_MAX),
   proposals: z.array(BusRoleProposalSchema).max(BUS_ROLE_PROPOSALS_LISTED),
   live: z.boolean(),
+  /** No machine has ever connected. The list is known empty and roles cannot be assigned yet. */
+  needsSetup: z.boolean().optional(),
 });
 export type BusRoles = z.infer<typeof BusRolesSchema>;
 

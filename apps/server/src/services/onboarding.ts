@@ -8,6 +8,7 @@
 import {
   type Member,
   type MemberSetup,
+  ONBOARDING_INSPIRATION_FLAG,
   type Onboarding,
   type OnboardingPatch,
   setupSteps,
@@ -17,6 +18,7 @@ import { isGuestRole, isInstanceOwner } from "../auth/policy.js";
 import { notSealedRaw } from "../auth/sealed.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
@@ -344,7 +346,9 @@ export async function noteCommented(
  * delete of Welcome never seeds again. A failed publish releases the claim so
  * the next sign-in retries. Only at a person's real first sign-in (no earlier
  * auth.signin on record, nothing owned), so an upgrade never seeds long-time
- * members. The "fresh instance" check applies to the owner: on an instance
+ * members. Quick start records a skipped claim for every new user, so a
+ * later flag change or onboarding read can't give them a second first run.
+ * The legacy "fresh instance" check applies to the owner: on an instance
  * that already has any artifact row (deleted ones too) their claim is kept as
  * "skipped" (no user, no artifact) so Welcome never appears later; every
  * member gets theirs. Never throws: sign-in must not block.
@@ -352,6 +356,9 @@ export async function noteCommented(
 export async function seedWelcome(env: Env, user: Member): Promise<void> {
   if (isGuestRole(user.role)) return;
   try {
+    const quickStart = (await runtimeFlags(env, user))[
+      ONBOARDING_INSPIRATION_FLAG
+    ];
     const key = welcomeKey(user.id);
     const seeded = JSON.stringify({ userId: user.id, artifactId: "" });
     const skipped = JSON.stringify({ userId: "", artifactId: "" });
@@ -359,6 +366,7 @@ export async function seedWelcome(env: Env, user: Member): Promise<void> {
       env.DB,
       `insert into settings (key, value)
        select ?1, case
+         when ?5 = 1 then ?2
          when ?7 = 1 and exists (select 1 from artifacts where not ${SELF_TEST}) then ?2
          else ?3 end
        where not exists (select 1 from settings where key = ?4 and json_extract(value, '$.userId') = ?6)
@@ -366,7 +374,6 @@ export async function seedWelcome(env: Env, user: Member): Promise<void> {
          -- on record (written with the sign-in itself), and they own nothing yet.
          and (select count(*) from audit_events where action = 'auth.signin' and target_id = ?6) <= 1
          and (?7 = 1 or not exists (select 1 from artifacts where owner_id = ?6 and not ${SELF_TEST}))
-         and ?5 is not null
        on conflict (key) do nothing`,
     )
       .bind(
@@ -374,12 +381,12 @@ export async function seedWelcome(env: Env, user: Member): Promise<void> {
         skipped,
         seeded,
         WELCOME_KEY,
-        "",
+        quickStart ? 1 : 0,
         user.id,
         isInstanceOwner(user) ? 1 : 0,
       )
       .run();
-    if (!claim.meta.changes) return;
+    if (!claim.meta.changes || quickStart) return;
     const held = await stmt(env.DB, "select value from settings where key = ?1")
       .bind(key)
       .first<{ value: string }>();

@@ -235,7 +235,7 @@ describe("a member's Library card", () => {
       "Your agent will suggest a name. It's what you'll type after @ in comments.",
       "Claude Desktop's </> mode publishes a starter page during setup, or ask Claude web / ChatGPT to publish one.",
       "Open your first page, type @ in a comment and pick your agent. It replies in the thread.",
-      "Your first page has a question from your agent. Pick an option.",
+      "When your agent asks a question on a page, pick an option to answer.",
     ])
       expect(c.textContent).toContain(t);
     // The sixth step is the Welcome's, never the card's.

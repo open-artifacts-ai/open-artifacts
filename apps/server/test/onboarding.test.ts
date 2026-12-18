@@ -252,6 +252,36 @@ describe("R.onboarding", () => {
         visibility: string;
       }>();
 
+    it.each(["0", "1"])(
+      "first GET and sign-in agree on Quick start (HOSTED=%s)",
+      async (hosted) => {
+        const e = {
+          ...env,
+          HOSTED: hosted,
+          FLAG_OVERRIDES: "onboarding.inspiration_v1=true",
+        };
+        const o = await owner();
+        await env.DB.prepare(
+          "insert into audit_events (id, at, actor_kind, action, target_type, target_id) values (?, ?, 'user', 'auth.signin', 'user', ?)",
+        )
+          .bind(newId(), Date.now(), o.userId)
+          .run();
+        // The first GET can beat the sign-in background task.
+        const read = await api(app, R.onboarding, o.cookie, {}, e);
+        expect(await read.json()).toMatchObject({
+          welcomeId: null,
+          welcomeOpened: false,
+        });
+        await seedWelcome(e, o.user);
+        // Switching the flag later must not create a delayed Welcome detour.
+        await seedWelcome(env, o.user);
+        expect((await get(o.cookie)).body?.welcomeId).toBeNull();
+        expect(
+          (await welcomeRows()).results.filter((r) => r.owner_id === o.userId),
+        ).toHaveLength(0);
+      },
+    );
+
     it("seeds nothing on an instance that already has artifacts, now or later", async () => {
       await clear();
       await env.DB.prepare("delete from artifacts").run();
