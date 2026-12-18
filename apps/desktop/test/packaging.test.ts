@@ -38,7 +38,11 @@ import {
   signMacAppBundle,
   stageMacIcon,
 } from "../scripts/package-mac.mjs";
-import { stampWindowsExecutable } from "../scripts/package-win.mjs";
+import {
+  packageWinApp,
+  parseWindowsArgs,
+  stampWindowsExecutable,
+} from "../scripts/package-win.mjs";
 import {
   assertBundledBusVersion,
   stageBusRuntime,
@@ -409,6 +413,81 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
       expect(frame.length).toBe(length);
       expectSquarePng(frame, size);
       if (size === 32) expect(frame).toEqual(tray);
+    }
+  });
+
+  it("separates staging, signed packaging and hashing from one-step Windows builds", () => {
+    expect(parseWindowsArgs([])).toEqual({});
+    expect(parseWindowsArgs(["--installer"])).toEqual({ installer: true });
+    expect(parseWindowsArgs(["--stage"])).toEqual({ stage: true });
+    expect(parseWindowsArgs(["--", "--installer", "--azure"])).toEqual({
+      installer: true,
+      azure: true,
+    });
+    expect(parseWindowsArgs(["--checksum"])).toEqual({ checksum: true });
+    for (const args of [
+      ["--stage", "--installer"],
+      ["--checksum", "--stage"],
+      ["--checksum", "--installer"],
+      ["--azure"],
+      ["--installer", "--azuer"],
+    ])
+      expect(() => parseWindowsArgs(args)).toThrow();
+  });
+
+  it("never rebuilds a missing Azure-signed app or runtime from unsigned sources", async () => {
+    const desktopRoot = makeTempDir("oa-azure-");
+    const options = { desktopRoot, installer: true, azure: true };
+    const staged = join(desktopRoot, "release", "win-x64", "Open Artifacts");
+    await expect(packageWinApp(options)).rejects.toThrow(/staged app/);
+    mkdirSync(staged, { recursive: true });
+    const exe = join(staged, "Open Artifacts.exe");
+    writeFileSync(exe, "signed app");
+    await expect(packageWinApp(options)).rejects.toThrow(/runtime/);
+    expect(readFileSync(exe, "utf8")).toBe("signed app");
+  });
+
+  it("uses the same signed files for NSIS and ZIP and defers the setup hash", async () => {
+    const desktopRoot = makeTempDir("oa-azure-ready-");
+    const release = join(desktopRoot, "release", "win-x64");
+    const staged = join(release, "Open Artifacts");
+    const setup = join(release, "Open-Artifacts-1.2.3-win-x64-setup.exe");
+    const files = ["Open Artifacts.exe", "resources/runtime/node.exe"];
+    mkdirSync(join(staged, "resources", "runtime"), { recursive: true });
+    for (const file of files)
+      writeFileSync(join(staged, file), `signed ${file}`);
+    const build = vi.fn(({ prepackaged }: { prepackaged: string }) => {
+      expect(prepackaged).toBe(staged);
+      for (const file of files)
+        expect(readFileSync(join(prepackaged, file), "utf8")).toBe(
+          `signed ${file}`,
+        );
+      writeFileSync(setup, "unsigned setup");
+    });
+    vi.doMock("electron-builder", () => ({
+      build,
+      Platform: { WINDOWS: { createTarget: vi.fn() } },
+      Arch: { x64: 1 },
+    }));
+    try {
+      const { zipPath } = await packageWinApp({
+        desktopRoot,
+        version: "1.2.3",
+        installer: true,
+        azure: true,
+      });
+      expect(build).toHaveBeenCalledOnce();
+      expect(existsSync(`${setup}.sha256`)).toBe(false);
+      for (const file of files) {
+        const path = `Open Artifacts/${file}`;
+        const bytes =
+          process.platform === "win32"
+            ? execFileSync("tar", ["-xOf", zipPath, path])
+            : execFileSync("unzip", ["-p", zipPath, path]);
+        expect(bytes.toString()).toBe(`signed ${file}`);
+      }
+    } finally {
+      vi.doUnmock("electron-builder");
     }
   });
 

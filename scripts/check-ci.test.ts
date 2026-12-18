@@ -3110,13 +3110,26 @@ describe("Windows per-user installer (#4655)", () => {
     ["release", release],
   ] as const)("checks the same setup before %s uploads", (_, job) => {
     const steps: Step[] = job.steps;
-    const build = steps.findIndex((s) => s.run === pack && !s.if);
+    const build = steps.findIndex(
+      (s) =>
+        s.run === pack &&
+        (job === windows ? !s.if : s.if === "env.WIN_SIGN_MODE != 'azure'"),
+    );
     const check = steps.findIndex((s) => s.run === smoke && !s.if);
     const upload = steps.findIndex(
       (s) => s.uses?.startsWith("actions/upload-artifact@") && !s.if,
     );
     expect(build).toBeGreaterThan(-1);
     expect(check).toBeGreaterThan(build);
+    if (job === release) {
+      const azure = steps.findIndex(
+        (s) =>
+          s.run === `${pack} --azure` &&
+          s.if === "env.WIN_SIGN_MODE == 'azure'",
+      );
+      expect(azure).toBeGreaterThan(-1);
+      expect(check).toBeGreaterThan(azure);
+    }
     expect(upload).toBeGreaterThan(check);
     const options = steps[upload].with;
     expect(options?.["if-no-files-found"]).toBe("error");
