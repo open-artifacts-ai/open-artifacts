@@ -791,7 +791,10 @@ describe("viewer presence hardening", () => {
   it("caps rows per owner, admits updates at capacity and builds only one deferred frame per burst", async () => {
     const id = fresh();
     await clock(id, T0);
-    const human = await joined(id, "a");
+    const human = await joined(id, "a", {
+      actor: "u:owner",
+      ident: seat("a", { kind: "person" }),
+    });
     const agentKey = (n: number) => String(n).padStart(16, "0");
     await inDo(id, async (i, state) => {
       const host = (i as unknown as { viewers: ViewerPresence }).viewers;
@@ -869,7 +872,10 @@ describe("viewer presence hardening", () => {
   it("retains assigned agent suffixes when another session expires or a person joins", async () => {
     const id = fresh();
     await step(id);
-    const watch = await joined(id, "a");
+    const watch = await joined(id, "a", {
+      actor: `u:${newId()}`,
+      ident: seat("a", { kind: "person" }),
+    });
     await step(id);
     await stubOf(id).touchViewerAgent(touch());
     await step(id);

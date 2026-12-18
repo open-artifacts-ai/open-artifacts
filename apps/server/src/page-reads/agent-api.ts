@@ -1,5 +1,8 @@
 // Like version-api, load the implementation at call time. Both BusHub and
 // ArtifactRuntime import the public page API during worker initialization.
+export const agentProfile: typeof import("./agent-profile.js").agentProfile =
+  async (...args) =>
+    await (await import("./agent-profile.js")).agentProfile(...args);
 export const pagePublisher: typeof import("./page-publisher.js").pagePublisher =
   async (...args) =>
     await (await import("./page-publisher.js")).pagePublisher(...args);

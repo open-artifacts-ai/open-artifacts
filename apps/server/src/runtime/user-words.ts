@@ -1,4 +1,7 @@
-import { inboxThreadStatements } from "../page-reads/index.js";
+import {
+  agentCommentStatements,
+  inboxThreadStatements,
+} from "../page-reads/index.js";
 import { isTyped } from "../services/comment-provenance.js";
 import { COMMENTS_MAX_TOTAL } from "../services/comment-rules.js";
 import { indexedKeywords } from "../services/user-word-keywords.js";
@@ -80,8 +83,15 @@ export async function flushWords(
       )
       .toArray();
     if (!dirty.length) return;
+    const activity: Parameters<typeof agentCommentStatements>[2] = [];
     const rows = dirty.flatMap(({ comment_id, thread_id }) => {
       const c = getComment(sql, thread_id, comment_id);
+      if (!c || c.deleted || c.author.agent)
+        activity.push({
+          commentId: comment_id,
+          threadId: thread_id,
+          comment: c,
+        });
       if (!c) return [];
       return projectWords(c).map((word) => {
         const guest = guestWords(c, word);
@@ -126,6 +136,7 @@ export async function flushWords(
     ]);
     const statements = [
       ...threads,
+      ...agentCommentStatements(db, artifactId, activity),
       db
         .prepare(
           "delete from user_words where artifact_id=? and comment_id in (select value from json_each(?))",

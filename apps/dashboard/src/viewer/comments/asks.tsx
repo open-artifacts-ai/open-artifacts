@@ -19,6 +19,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { CheckCheck, Clock, Minus, ShieldCheck } from "lucide-react";
 import {
   type ReactNode,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -70,7 +71,7 @@ import {
   textOf,
 } from "./ownWords";
 import { PassAsk, PassFace } from "./PassAsk";
-import { PersonCard } from "./PersonCard";
+import { CommentProfile, PersonCard } from "./PersonCard";
 import {
   escapeMention,
   isPersonKey,
@@ -558,9 +559,13 @@ function MentionToken({
   createdAt?: string;
   fact?: RequestFact;
 }) {
+  const presence = useContext(CommentProfile);
   const person = face.person;
   const delivery = face.delivery;
-  const hasDelivery = marks && !guest && delivery !== undefined;
+  const hasDelivery =
+    (marks || (presence && !presence.restricted)) &&
+    !guest &&
+    delivery !== undefined;
   const mark = { ...face, fact };
   const shown = useDeliveryState(
     hasDelivery ? createdAt : undefined,
@@ -600,11 +605,13 @@ function MentionToken({
   return (
     <PersonCard
       a={cardAuthor}
+      mention={face.key}
       delivery={line}
       trigger={(open, props) => (
         <button
           type="button"
           data-mention-chip=""
+          data-presence-mentions={presence ? true : undefined}
           data-me={me ? "" : undefined}
           data-dashed={dashed ? "" : undefined}
           data-delivery={hasDelivery ? delivery : undefined}
@@ -3424,6 +3431,7 @@ export function mentionMenuPos(
     vvHeight?: number;
   },
   origin: Pick<DOMRect, "top" | "left"> = { top: 0, left: 0 },
+  presence = false,
 ): MentionMenuPos {
   const GAP = 4;
   const PAD = 8;
@@ -3438,9 +3446,9 @@ export function mentionMenuPos(
   // Match the field on phones. A narrow desktop rail still gets the full
   // 400px picker shifted left just enough to clear the right edge (#4309).
   const width = Math.min(
-    400,
+    presence ? 324 : 400,
     Math.max(0, vvWidth - 24),
-    vp.innerWidth < 640 ? anchor.width : 400,
+    !presence && vp.innerWidth < 640 ? anchor.width : 400,
   );
   const left = Math.max(
     vvLeft + 12,
@@ -3476,6 +3484,7 @@ export function MentionMenu({
   matches,
   all = matches,
   recentCount = 0,
+  presence = false,
   active,
   query,
   loading = false,
@@ -3490,6 +3499,7 @@ export function MentionMenu({
   all?: readonly MentionEntry[];
   /** #3999: leading promoted entries rendered under a dedicated `Recent` group so remaining People/Roles/Sessions runs stay contiguous. */
   recentCount?: number;
+  presence?: boolean;
   active: number;
   /** The typed query after `@`, for the empty-match message (#3376). */
   query?: string;
@@ -3535,6 +3545,7 @@ export function MentionMenu({
             vvHeight: vv?.height,
           },
           root.getBoundingClientRect(),
+          presence,
         ),
       );
     };
@@ -3558,7 +3569,7 @@ export function MentionMenu({
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
-  }, [anchorRef]);
+  }, [anchorRef, presence]);
   useLayoutEffect(() => {
     // Only the listbox should move on ArrowUp/Down. Account for its border
     // and fractional positions in a partially raised phone sheet.
@@ -3583,6 +3594,17 @@ export function MentionMenu({
           ? "Can't see this page"
           : undefined;
       return [a.personName, status].filter(Boolean).join(" · ");
+    }
+    if (presence) {
+      if (a.vacant) return "Vacant";
+      const away =
+        a.state === "away"
+          ? ["away", !a.owner && ago(a.lastActiveAt)].filter(Boolean).join(" ")
+          : undefined;
+      const location = a.owner
+        ? [`for ${a.owner}`]
+        : [a.product ?? a.appKind, a.machine];
+      return [...location, away].filter(Boolean).join(" · ");
     }
     // #3933: a role row shows its holder in grey (or "vacant" when nobody
     // holds it); when the holder has a private routing name, `session` is
@@ -3828,6 +3850,7 @@ export function MentionMenu({
     <div
       id={id}
       role="listbox"
+      data-presence-picker={presence || undefined}
       aria-label={
         matches.some((a) => isPersonKey(a.key))
           ? "Agents and people"
@@ -3846,8 +3869,14 @@ export function MentionMenu({
         <>
           {recentEnd > 0 && group("Recent", 0, recentEnd)}
           {peopleEnd > recentEnd && group("People", recentEnd, peopleEnd)}
-          {roleFrom < sessionFrom && group("Roles", roleFrom, sessionFrom)}
-          {sessionFrom < matches.length &&
+          {presence &&
+            peopleEnd < matches.length &&
+            group("Agents", peopleEnd, matches.length)}
+          {!presence &&
+            roleFrom < sessionFrom &&
+            group("Roles", roleFrom, sessionFrom)}
+          {!presence &&
+            sessionFrom < matches.length &&
             group("Sessions", sessionFrom, matches.length)}
         </>
       )}
@@ -3868,7 +3897,7 @@ export function MentionMenu({
           </a>
         </div>
       )}
-      {matches.length > 0 && (
+      {!presence && matches.length > 0 && (
         <div
           data-oa-picker-keys=""
           className={`mt-1 flex items-center gap-1.5 border-t border-border bg-[var(--oa-surface-2)] px-2.5 py-1.5 text-[11px] ${MUTED}`}

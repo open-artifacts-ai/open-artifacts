@@ -65,6 +65,7 @@ export const SHAPE = {
   agent_listens: 300,
   listed_deliveries: 1_000, // #2577: requests that went straight to a listed sender's receiver
   inbox_later: 2_000, // #2762: needs-you items put off once
+  agent_comment_activity: 4_000,
   inbox_agent_threads: 4_000, // #4935: threads with only agent authors
   inbox_items: 20_000, // #2512 S2: mentions and updates, a few per active member
   folders: 8_000, // #1499: chains of up to 4 levels, one chain per 4 folders
@@ -868,6 +869,23 @@ export const RULES: Record<string, Rule> = {
         used: 1,
         created_at: Date.now() - c.int(3_600_000),
       };
+    },
+  },
+  agent_comment_activity: {
+    rows: (c) => c.count("agent_comment_activity"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      return a && u
+        ? {
+            artifact_id: a.id,
+            thread_id: c.id("th"),
+            comment_id: c.id("cm"),
+            owner_id: u.id,
+            identity_id: c.id("ag"),
+            created_at: Date.now() - i,
+          }
+        : null;
     },
   },
   inbox_agent_threads: {

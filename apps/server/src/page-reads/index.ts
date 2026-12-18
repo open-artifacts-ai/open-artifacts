@@ -40,6 +40,7 @@ export {
 } from "./decision-follows.js";
 export {
   agentAction,
+  agentProfile,
   canReplayAgentAction,
   pagePublisher,
   settleQueuedAgentAction,
@@ -174,6 +175,7 @@ export {
   setInboxUpdateState,
 } from "./inbox-search.js";
 export {
+  agentCommentStatements,
   backfillInboxThreads,
   inboxThreadStatements,
   VISIBLE_INBOX_THREAD_SQL,

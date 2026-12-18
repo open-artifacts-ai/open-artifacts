@@ -4,12 +4,13 @@ import {
   type QueryKey,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ASK_SLOTS_KEY, invalidateAskSlots } from "../api/askSlots";
 import { ApiClientError, api } from "../api/client";
 import { commentsKey, commentsUnavailable } from "../api/comments";
 import { qk } from "../api/queries";
 import { connectArtifactEvents, type GoneReason, onWake } from "./liveEvents";
+import { createViewerPresence } from "./presence/roster";
 
 /** Design's "Spec for B": act this long after the last event of a burst. */
 export const DEBOUNCE_MS = 1_000;
@@ -172,6 +173,7 @@ export function useLiveVersions(o: {
   /** /full (the Design's pill copy for announcements). */
   chromeless: boolean;
   embed: boolean;
+  presenceFor?: string;
   /**
    * A doc open in the live editor: the room already shows every edit, so a
    * newer saved version (its own autosave, #2750) is never held or swapped.
@@ -190,7 +192,11 @@ export function useLiveVersions(o: {
   /** Accessible name of the held-update action button (defaults to "View"). */
   actionLabel?: string;
 }) {
-  const { id, embed } = o;
+  const { id, embed, presenceFor } = o;
+  const presence = useMemo(
+    () => (id && !embed && presenceFor ? createViewerPresence() : undefined),
+    [id, embed, presenceFor],
+  );
   const qc = useQueryClient();
   const { text: announcement, announce } = useAnnouncer();
   // The version shown while following Current: the first one seen, then
@@ -703,6 +709,7 @@ export function useLiveVersions(o: {
     const s = connectArtifactEvents({
       id,
       embed,
+      presence,
       onEvent: (e) => {
         if (refetchesComments(e)) {
           // A comment changed, or the socket (re)connected and may have
@@ -754,7 +761,7 @@ export function useLiveVersions(o: {
       sock.current = null;
       clearTimeout(debounce.current);
     };
-  }, [id, embed, enqueue, check, goGone, generation, qc]);
+  }, [id, embed, enqueue, check, goGone, generation, qc, presence]);
 
   /** The owner's Restore on the deleted notice (within the 30-day window). */
   const undelete = useCallback(async () => {
@@ -936,6 +943,7 @@ export function useLiveVersions(o: {
   );
 
   return {
+    presence,
     shown,
     latest,
     held,

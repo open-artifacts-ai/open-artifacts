@@ -236,6 +236,7 @@ export type SurfaceAction =
   /** #3929: pin a page for oneself: any page that shows in the caller's lists (as "list"), capped callers included. */
   | "pin"
   /** #4270: a doc's live Yjs state over REST: a read (capped callers included) that needs a session. */
+  | "agent.profile"
   | "doc.state";
 
 const READS: readonly SurfaceAction[] = [
@@ -302,6 +303,7 @@ export function expected(
     return yes(t.session && (!t.capped || (t.grants ?? []).includes(art)));
   if (READS.includes(action)) return "allow";
   if (action === "doc.state") return yes(t.session);
+  if (action === "agent.profile") return yes(t.team && !t.capped);
   // #4201: a pure Viewer share without inherited comment access cannot read
   // comments (in this fixture: guestShared's viewer share on personalPrivate).
   if (action === "comments.read")

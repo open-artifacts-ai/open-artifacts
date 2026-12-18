@@ -16,6 +16,7 @@ import {
   type RuntimeFlagKey,
   SLIDES_MANUAL_EDIT_FLAG,
   SYSTEM_ASKS_FLAG,
+  VIEWER_PRESENCE_FLAG,
 } from "@oa/shared";
 import type { OrgAction, PolicyAction } from "./policy.js";
 
@@ -658,6 +659,9 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`PUT ${ARTS}/data`]: art("data.reset"),
   [`GET ${ARTS}/data-subscribe`]: art("subscribe"),
   [`GET ${ARTS}/events`]: art("events"),
+  [`GET ${ARTS}/agent-profile`]: art("view", {
+    runtimeFlag: VIEWER_PRESENCE_FLAG,
+  }),
   // #3998: live telemetry streams (gated behind Quonfig artifacts.streams).
   [`GET ${ARTS}/streams/:name`]: art("subscribe"),
   // Floor is read access; handler strictly enforces editor/owner only (403 for viewer & anon).
@@ -1123,6 +1127,7 @@ export const INTERACTIVE_ROUTES: ReadonlySet<string> = /* @__PURE__ */ new Set([
   `POST ${ARTS}/memory-always-on`,
   `POST ${ARTS}/pin`,
   `DELETE ${ARTS}/pin`,
+  `GET ${ARTS}/agent-profile`,
   `POST ${ARTS}/agent-actions`,
   `GET ${ARTS}/agent-actions`,
   `GET ${ARTS}/agent-actions/:runId`,
