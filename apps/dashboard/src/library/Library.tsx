@@ -83,7 +83,7 @@ import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
 import { NeedsMyAnswerEmpty, needsCount, readAsksParam } from "./NeedsMyAnswer";
 import { NewDesign } from "./NewDesign";
 import { DocsGate, NewDocButton, useCanCreate, useGate } from "./NewDoc";
-import { MorePins, PinFilters, PinStatus } from "./Pins";
+import { MorePins, PinReadError } from "./Pins";
 import { usePromptCopy } from "./PromptCard";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
@@ -257,12 +257,7 @@ export function Library({ scope }: { scope: Scope }) {
   const set = (patch: Record<string, unknown>) =>
     void navigate({
       to: PATH[scope],
-      replace: pins.toolbar?.active && !!patch.view,
-      search: (prev: Record<string, unknown>) => ({
-        ...prev,
-        ...(pins.toolbar?.active && !patch.view ? { pinned: undefined } : {}),
-        ...patch,
-      }),
+      search: (prev: Record<string, unknown>) => ({ ...prev, ...patch }),
     } as never);
 
   const foldersEnabled = useFlag("folders.enabled");
@@ -327,7 +322,6 @@ export function Library({ scope }: { scope: Scope }) {
     lift: !space && scope === "all" && !filtered,
     unfiled,
     rows,
-    view,
   });
   const items = pins.items;
   // Remember agents seen so far so others stay selectable while one is filtered.
@@ -436,17 +430,13 @@ export function Library({ scope }: { scope: Scope }) {
   // agents fail canConnect), so the space prompt's Copy is off. The prompt
   // stays readable in the empty text.
   const frozen = useFrozen();
-  const sentinel = useSentinel({
-    ...q,
-    hasNextPage: !pins.only && q.hasNextPage,
-  });
+  const sentinel = useSentinel(q);
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const dnd = useFolderDnd();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const libraryFilePickerRef = useRef<HTMLInputElement>(null);
   const selectionResetKey = JSON.stringify([
     scope,
-    pins.only,
     spaceId,
     s.format,
     agent,
@@ -484,7 +474,6 @@ export function Library({ scope }: { scope: Scope }) {
       : canCreate && canPublishHere);
   const showTopFolders =
     foldersEnabled &&
-    !pins.only &&
     !guest &&
     !filtered &&
     !showRevoked &&
@@ -495,15 +484,13 @@ export function Library({ scope }: { scope: Scope }) {
         (f) => f.kind !== "sealed",
       )
     : [];
-  const libraryRoot =
-    !pins.only && !filtered && !space && scope === "all" && !showRevoked;
+  const libraryRoot = !filtered && !space && scope === "all" && !showRevoked;
   const inspirationRoot = inspirationEnabled && libraryRoot && canSetUpAgent;
   const onboarding = useOnboarding(inspirationRoot);
   const checkingInspiration =
     inspirationRoot &&
     (onboarding.isPending || (showTopFolders && topFoldersQ.isPending));
   const canShowEmpty =
-    !pins.only &&
     !pins.loading &&
     q.isSuccess &&
     !incoming.enabled &&
@@ -571,7 +558,6 @@ export function Library({ scope }: { scope: Scope }) {
   const gate = useGate();
   const showDocsGate =
     docs === "needs_paid" &&
-    !pins.only &&
     canCreate &&
     !filtered &&
     scope === "all" &&
@@ -638,9 +624,8 @@ export function Library({ scope }: { scope: Scope }) {
           }}
         />
       )}
-      {!headerV2 && pins.toolbar && <PinFilters pins={pins.toolbar} />}
-      <PinStatus pins={pins} />
-      {!pins.only && incoming.enabled && meId && (
+      <PinReadError {...pins.status} />
+      {incoming.enabled && meId && (
         <Shared
           key={meId}
           uid={meId}
@@ -649,8 +634,7 @@ export function Library({ scope }: { scope: Scope }) {
           localEmpty={q.isSuccess && items.length === 0}
         />
       )}
-      {!pins.only &&
-        q.isError &&
+      {q.isError &&
         !showRevoked &&
         (headerV2 ? (
           <LibraryErrorV2 onRetry={() => void q.refetch()} />
@@ -670,7 +654,7 @@ export function Library({ scope }: { scope: Scope }) {
             </Button>
           </div>
         ))}
-      {(pins.loading || (!pins.only && q.isPending && !q.isError)) && (
+      {(pins.loading || (q.isPending && !q.isError)) && (
         <div
           className={view === "grid" ? GRID : LIST}
           role="status"
@@ -1036,7 +1020,6 @@ export function Library({ scope }: { scope: Scope }) {
       >
         {headerV2 ? (
           <LibraryToolbarV2
-            pins={pins.toolbar}
             leftElement={
               sharedRoot ? (
                 <span

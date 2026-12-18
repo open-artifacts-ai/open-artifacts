@@ -74,7 +74,6 @@ export function ArtifactRow({
   controlsSlot = "icon",
   snippet,
   showSpace = false,
-  pinFolder,
   meId,
   selecting = false,
   showSync = false,
@@ -99,7 +98,6 @@ export function ArtifactRow({
   snippet?: string;
   /** The cross-space Library: show which space each artifact is in. */
   showSpace?: boolean;
-  pinFolder?: string;
   meId?: string;
   /** When true, clicking the row/title toggles selection instead of navigating. */
   selecting?: boolean;
@@ -231,11 +229,6 @@ export function ArtifactRow({
       <div className="min-[601px]:contents max-[600px]:order-4 max-[600px]:flex max-[600px]:basis-full max-[600px]:flex-wrap max-[600px]:items-center max-[600px]:gap-[var(--oa-space-2)] max-[600px]:pl-[calc(16px+var(--oa-space-3))]">
         {showSpace && (
           <div className="min-w-0">
-            {pinFolder && (
-              <span className="pin-folder" title={pinFolder}>
-                {pinFolder}
-              </span>
-            )}
             <SpaceMarker space={a.space} />
           </div>
         )}

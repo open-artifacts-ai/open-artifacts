@@ -1,46 +1,5 @@
 /* #3929 · Studio v3 (SfVZrNEeCdcWjEp9), tinted icon. Pin state never changes a card or row border. */
 
-.pin-quick-pills {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-/* Radix blocks outside actions while Filter is open. Keep Undo below the
-   sheet and its backdrop (z-50) until the sheet closes. */
-body:has([data-pin-filter-sheet]) [data-sonner-toaster] {
-  z-index: 49;
-}
-
-.pin-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid var(--oa-border);
-  background: var(--oa-surface);
-  color: var(--oa-text-2);
-  font-size: 12px;
-  font-weight: 550;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.pin-pill:hover {
-  background: var(--oa-sunken);
-  color: var(--oa-text);
-}
-
-.pin-pill-count {
-  font-family: var(--oa-font-mono);
-  font-size: 11px;
-  opacity: 0.85;
-}
-
-.pin-pill[aria-pressed="true"],
 .pin-cap.is-full,
 .pin-viewer-badge {
   border: 1px solid color-mix(in srgb, var(--oa-accent) 36%, transparent);
@@ -49,20 +8,9 @@ body:has([data-pin-filter-sheet]) [data-sonner-toaster] {
   font-weight: 600;
 }
 
-.pin-pill:focus-visible,
 .pin-btn:focus-visible {
   outline: 2px solid var(--oa-focus);
   outline-offset: 2px;
-}
-
-@media (max-width: 1000px) {
-  .libv2-toolbar-right:has(.pin-quick-pills) {
-    flex-wrap: wrap;
-  }
-  .libv2-toolbar-right .pin-quick-pills {
-    order: 1;
-    flex-basis: 100%;
-  }
 }
 
 .pin-sec-head {
@@ -113,21 +61,6 @@ body:has([data-pin-filter-sheet]) [data-sonner-toaster] {
   height: 1px;
   background: var(--oa-divider);
   margin: 18px 0 14px;
-}
-
-.pin-folder {
-  display: inline-block;
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--oa-surface-2);
-  color: var(--oa-text-2);
-  font-size: 11px;
-  font-weight: 550;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: middle;
 }
 
 .pin-controls {
@@ -240,38 +173,6 @@ article:is(:hover, :focus-within) .pin-btn:enabled {
   .pin-cap-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-}
-
-.pin-empty-card {
-  border-radius: 12px;
-  border: 1px solid var(--oa-border);
-  background: var(--oa-surface);
-  padding: 40px 20px;
-  text-align: center;
-}
-
-.pin-empty-icon {
-  width: 40px;
-  height: 40px;
-  margin: 0 auto 12px;
-  border-radius: 10px;
-  background: var(--oa-surface-2);
-  color: var(--oa-text-muted);
-  display: grid;
-  place-items: center;
-}
-
-.pin-empty-card h2 {
-  margin: 0 0 6px;
-  font-size: 15px;
-  font-weight: 650;
-}
-
-.pin-empty-card p {
-  margin: 0 auto 16px;
-  font-size: 13px;
-  color: var(--oa-text-muted);
-  max-width: 48ch;
 }
 
 .pin-viewer-badge {
