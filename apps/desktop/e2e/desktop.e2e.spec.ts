@@ -1940,9 +1940,11 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       if (!home) throw new Error("Missing Home view");
       await home.evaluate(() => {
         document.body.style.margin = "0";
-        document.body.innerHTML = `<div class="oa-viewer">
+        // Match the viewer's flex layout. A taller fixed-height fixture adds
+        // a root scrollbar on short displays and moves the page's right edge.
+        document.body.innerHTML = `<div class="oa-viewer" style="height:100vh;display:flex;flex-direction:column">
           <header style="height:84px">Viewer controls</header>
-          <div class="oa-vmain" style="height:560px;padding-top:90px">
+          <div class="oa-vmain" style="flex:1;min-height:0;padding-top:90px">
             <button type="button">Clickable page</button>
             <p style="width:max-content">ridge one, ridge two, ridge three</p>
           </div></div>`;
