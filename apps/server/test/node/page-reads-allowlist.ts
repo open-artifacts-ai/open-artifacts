@@ -1068,14 +1068,12 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
   "test-hooks/index.ts": {
     tag: "not yet moved",
     units: {
-      PERSONAL_ARTIFACTS: 1,
-      purgePeople: 1,
       SPACES_BLOCKED: 1,
       SPACE_CREATE: 1,
       MEMBER_UPSERT: 1,
       spacesBlocked: 1,
       grantSpaces: 2,
-      mountTestHooks: 4,
+      mountTestHooks: 3,
     },
   },
 };

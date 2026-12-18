@@ -249,6 +249,7 @@ const API = [
   "pageOf",
   "parseStoredSources",
   "persistInlineEditFromRoom",
+  "personalPagesForTestPurge",
   "pickRestoreSlug",
   "pinPage",
   "projectFolder",

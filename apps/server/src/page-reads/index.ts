@@ -206,6 +206,7 @@ export {
   transferPersonalGate,
 } from "./revoke.js";
 export { storeCall } from "./store-call.js";
+export { personalPagesForTestPurge } from "./test-purge.js";
 export {
   apnsApprovalOption,
   askExistsInStore,

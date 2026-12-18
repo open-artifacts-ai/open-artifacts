@@ -25,6 +25,7 @@ const MARKERS = [
   "update test_otps set code = null, outcome = 'used'",
   // Only test builds track unfinished T19 erasures.
   "test_purge_pending",
+  "from artifacts where space_id = ? order by id limit ?",
   // The Turnstile test-key acceptance (turnstileTestKeyPass).
   "result_with_testing_key",
   // The refusal reasons the hooks give after the key verifies.

@@ -9,6 +9,7 @@ import {
 } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { personalPagesForTestPurge } from "../src/page-reads/index.js";
 import * as artifacts from "../src/services/artifacts.js";
 import * as bus from "../src/services/bus.js";
 import * as members from "../src/services/members.js";
@@ -97,6 +98,21 @@ const count = { ...input, limit: 0 };
 const complete = { erased: 0, failed: 0, left: 0, cursor: null };
 
 describe("bounded T19 purge", () => {
+  it("keeps the personal page reader test-only and counts beyond its limit", async () => {
+    const id = await person("reader");
+    const hooks = { ...env, TEST_HOOK_KEY: KEY, TEST_DOMAIN: domain };
+    await pages(id, 7);
+    await expect(
+      personalPagesForTestPurge({ ...hooks, TEST_HOOKS: "0" }, id, 1),
+    ).rejects.toThrow("Test hooks disabled");
+    const rows = await personalPagesForTestPurge(
+      { ...hooks, TEST_HOOKS: "1" },
+      id,
+      1,
+    );
+    expect(rows).toEqual([{ id: expect.any(String), total: 7 }]);
+  });
+
   it("uses the same exact scope on reads and writes, including the audit tag", async () => {
     const mine = await person("mine");
     const concurrent = await person("other", 20, "t19-a123456-");

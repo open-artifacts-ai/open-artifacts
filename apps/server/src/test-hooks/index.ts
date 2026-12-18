@@ -50,6 +50,7 @@ import {
 } from "../mcp/oauth-api.js";
 import { oauthEnv } from "../mcp/oauth-store.js";
 import { issuerOrigin, type McpEndpoint, mcpResource } from "../mcp/server.js";
+import { personalPagesForTestPurge } from "../page-reads/index.js";
 import type { AppType } from "../routes/index.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { purgeNow } from "../services/artifacts.js";
@@ -428,8 +429,6 @@ const PURGE_MARK = `insert or ignore into test_purge_pending (user_id, prefix, d
 // the count and audit. Bound the artifact listing even on a fast clock.
 const PURGE_WORK_MS = 12_000;
 const PURGE_ARTIFACTS = 4;
-const PERSONAL_ARTIFACTS =
-  "select id from artifacts where space_id = ? order by id limit ?";
 
 /**
  * The remaining rows are the checkpoint. Re-read from the front every
@@ -442,10 +441,8 @@ async function purgePeople(
 ): Promise<TestPeoplePurgeResult> {
   // Keep interpolated statements local so release builds drop the SQL.
   const pick = `select id, status ${PURGE_MATCH} order by created_at, id limit ?5`;
-  const progress = `select n, status,
-      (select count(*) from artifacts where space_id = oldest.id) as artifacts
-    from (select id, status, count(*) over () as n ${PURGE_MATCH}
-      order by created_at, id limit 1) oldest`;
+  const progress = `select id, status, count(*) over () as n ${PURGE_MATCH}
+    order by created_at, id limit 1`;
   const start = Date.now();
   const expired = () => Date.now() - start >= PURGE_WORK_MS;
   const args = [
@@ -471,9 +468,7 @@ async function purgePeople(
   batch: for (const p of people) {
     if (expired()) break;
     try {
-      const { results: arts } = await env.DB.prepare(PERSONAL_ARTIFACTS)
-        .bind(p.id, room + 1)
-        .all<{ id: string }>();
+      const arts = await personalPagesForTestPurge(env, p.id, room + 1);
       for (const a of arts) {
         if (!room || expired() || !(await purgeNow(env, a.id))) break batch;
         room--;
@@ -503,13 +498,17 @@ async function purgePeople(
   }
   const left = await env.DB.prepare(progress)
     .bind(...args)
-    .first<{ n: number; status: string; artifacts: number }>();
+    .first<{ id: string; status: string; n: number }>();
   return {
     erased,
     failed,
     left: left?.n ?? 0,
     cursor: left
-      ? { artifacts: left.artifacts, removed: left.status === "removed" }
+      ? {
+          artifacts:
+            (await personalPagesForTestPurge(env, left.id, 1))[0]?.total ?? 0,
+          removed: left.status === "removed",
+        }
       : null,
   };
 }
