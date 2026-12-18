@@ -1115,6 +1115,9 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       createWorkspaceRuntime();
     const tabs = runtime.tabManager;
     const active = () => tabs.getTabBarSnapshot().activeTabId;
+    // Sign-in can also send unrelated background sync notifications.
+    const tabUpdates = () =>
+      sendToChrome.mock.calls.filter(([, state]) => state.tabs || state.screen);
     const origin = "https://a.example.com";
     try {
       await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
@@ -1125,7 +1128,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       sendToChrome.mockClear();
       await runtime.command("tab-5");
       expect(active()).toBe(second);
-      expect(sendToChrome).not.toHaveBeenCalled();
+      expect(tabUpdates()).toEqual([]);
       expect(focusActiveTab).not.toHaveBeenCalled();
       await runtime.command("tab-1");
       expect(active()).toBe(home);
@@ -1141,13 +1144,16 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         const expected = n === 9 ? ids.at(-1) : ids[n - 1];
         await runtime.command(`tab-${n}`);
         expect(active()).toBe(expected);
-        expect(sendToChrome).toHaveBeenCalledWith("app:state-changed", {
-          tabs: expect.objectContaining({ activeTabId: expected }),
-        });
-        expect(sendToChrome).toHaveBeenLastCalledWith(
-          "app:state-changed",
-          expect.objectContaining({ screen: "workspace" }),
-        );
+        expect(tabUpdates()).toEqual([
+          [
+            "app:state-changed",
+            { tabs: expect.objectContaining({ activeTabId: expected }) },
+          ],
+          [
+            "app:state-changed",
+            expect.objectContaining({ screen: "workspace" }),
+          ],
+        ]);
         expect(focusActiveTab).toHaveBeenCalledOnce();
       }
       tabs.closeTab(second);
