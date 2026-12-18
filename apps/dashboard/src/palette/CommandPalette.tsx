@@ -116,8 +116,8 @@ function PaletteRoot({ me }: { me: Me }) {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       // An editor (Insert Link) or a page that handled the key keeps it.
-      if (e.defaultPrevented || e.isComposing || !isPaletteKey(e)) return;
-      if (!e.shiftKey && inLinkEdit(e.target)) return;
+      if (e.defaultPrevented || !isPaletteKey(e)) return;
+      if (inLinkEdit(e.target)) return;
       e.preventDefault();
       if (e.target instanceof HTMLElement) togglePalette(e.target);
       else togglePalette();

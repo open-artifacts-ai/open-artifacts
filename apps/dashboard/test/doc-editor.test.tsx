@@ -399,6 +399,21 @@ describe("toolbar", () => {
     expect(editor.state.doc.firstChild?.textContent).toBe("Title");
   });
 
+  it("leaves macOS Ctrl+K to native editing and opens Insert Link on Cmd+K", async () => {
+    const platform = vi
+      .spyOn(navigator, "platform", "get")
+      .mockReturnValue("MacIntel");
+    try {
+      const dom = setup().view.dom;
+      expect(fireEvent.keyDown(dom, { key: "k", ctrlKey: true })).toBe(true);
+      expect(screen.queryByLabelText("Link URL")).toBeNull();
+      expect(fireEvent.keyDown(dom, { key: "k", metaKey: true })).toBe(false);
+      expect(await screen.findByLabelText("Link URL")).toBeVisible();
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
   it("Mod-K in the editor opens the link popover", async () => {
     const editor = setup();
     act(() => {

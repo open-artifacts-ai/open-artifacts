@@ -1,4 +1,4 @@
-import { listenForChords } from "@oa/shared";
+import { isPaletteKey, listenForChords } from "@oa/shared";
 
 /** #4513: the dashboard's command palette (Cmd/Ctrl+K) lives in the parent
  * window, and a sandboxed page keeps the keyboard focus inside its frame, so
@@ -9,14 +9,7 @@ import { listenForChords } from "@oa/shared";
  */
 export function installPaletteRelay(nonce: string, signal?: AbortSignal) {
   const onKeyDown = (event: KeyboardEvent) => {
-    if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      event.altKey ||
-      !(event.metaKey || event.ctrlKey) ||
-      event.key.toLowerCase() !== "k"
-    )
-      return;
+    if (event.defaultPrevented || !isPaletteKey(event)) return;
     // Ours now: the browser's own Cmd/Ctrl+K (search bar) must not also fire.
     event.preventDefault();
     window.parent.postMessage(

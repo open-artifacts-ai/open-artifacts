@@ -983,6 +983,7 @@ export async function bootElectronDesktop(
       alt: boolean;
       key: string;
       isAutoRepeat: boolean;
+      isComposing?: boolean;
     };
     if (
       key.type !== "keyDown" ||
@@ -1011,6 +1012,11 @@ export async function bootElectronDesktop(
           } as Record<string, string | undefined>
         )[name];
     if (!action) return;
+    if (
+      action === "quick-open" &&
+      (key.isComposing || (key.control && key.meta))
+    )
+      return;
     (event as { preventDefault(): void }).preventDefault();
     if (key.isAutoRepeat) return;
     if (workspace && action === "quick-open") {

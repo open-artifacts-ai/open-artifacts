@@ -917,6 +917,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
   it.each([
     ["darwin", "meta", "metaKey"],
     ["win32", "control", "ctrlKey"],
+    ["linux", "control", "ctrlKey"],
   ] as const)(
     "routes %s workspace Cmd/Ctrl+K once and falls back only for an unclaimed key in the same focused view",
     async (platform, inputModifier, eventModifier) => {
@@ -924,9 +925,10 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       const View = electron.WebContentsView;
       const dispatch = vi.fn(async (_script: string) => false);
       const focused = vi.fn(() => true);
-      let press: (repeat?: boolean) => void = () => {
-        throw Error("No workspace");
-      };
+      let press: (repeat?: boolean, ignored?: Record<string, boolean>) => void =
+        () => {
+          throw Error("No workspace");
+        };
       electron.WebContentsView = class extends View {
         constructor(opts: ConstructorParameters<typeof View>[0]) {
           super(opts);
@@ -936,16 +938,17 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           };
           this.webContents.mainFrame.executeJavaScript = dispatch;
           this.webContents.isFocused = focused;
-          press = (isAutoRepeat = false) => {
+          press = (isAutoRepeat = false, ignored) => {
             const event = { preventDefault: vi.fn() };
             for (const handle of handlers)
               handle(event, {
                 type: "keyDown",
                 key: "k",
                 [inputModifier]: true,
+                ...ignored,
                 isAutoRepeat,
               });
-            expect(event.preventDefault).toHaveBeenCalledOnce();
+            expect(event.preventDefault).toHaveBeenCalledTimes(ignored ? 0 : 1);
           };
         }
       };
@@ -958,6 +961,14 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         );
         const valid = vi.spyOn(runtime, "isWorkspace").mockReturnValue(true);
         const run = vi.spyOn(runtime, "handleTrayAction").mockResolvedValue();
+        press(false, {
+          meta: platform !== "darwin",
+          control: platform === "darwin",
+        });
+        press(false, { meta: true, control: true });
+        press(false, { alt: true });
+        press(false, { shift: true });
+        press(false, { isComposing: true });
         press(true);
         expect(dispatch).not.toHaveBeenCalled();
         press();

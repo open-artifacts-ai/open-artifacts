@@ -214,12 +214,7 @@ function LinkButton({ editor, on }: { editor: Editor; on: boolean }) {
   useEffect(() => {
     const dom = editor.view.dom;
     const onKey = (e: KeyboardEvent) => {
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        !e.altKey &&
-        e.key.toLowerCase() === "k" &&
-        editorKeepsLinkKey(editor, e, paletteOn)
-      ) {
+      if (editorKeepsLinkKey(editor, e, paletteOn)) {
         e.preventDefault();
         show(true);
       }

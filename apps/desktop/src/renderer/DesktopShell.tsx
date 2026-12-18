@@ -1,4 +1,5 @@
 import type { ConnectorId, DesktopLoadError } from "@oa/desktop-core";
+import { isPaletteKey } from "@oa/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { TrayMenuState } from "../main/tray-menu.ts";
@@ -362,7 +363,7 @@ export function DesktopShell({
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (isPaletteKey(e)) {
         if (showQuitGuard || overlayOpen) return;
         e.preventDefault();
         setQuickOpen((prev) => !prev);
