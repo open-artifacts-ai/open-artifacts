@@ -5,10 +5,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 
 import { toast } from "../layout/toast";
-import { ExampleCard, ExampleThumb } from "./ExampleCard";
+import { ExampleCard } from "./ExampleCard";
+import { examplePublishInput } from "./exampleTemplate";
 import {
-  buildExampleHtml,
-  EXAMPLES_BY_ROLE,
   type ExampleDef,
   PROMPTS_BY_ROLE,
   ROLES,
@@ -17,6 +16,7 @@ import {
 import "./inspirationShelf.css";
 import { PreviewModal } from "./PreviewModal";
 import { PromptCard } from "./PromptCard";
+import { useExamples } from "./useExamples";
 
 export function BrowseExamplesGallery({ onClose }: { onClose: () => void }) {
   const [role, setRole] = useState<RoleId>("all");
@@ -26,10 +26,7 @@ export function BrowseExamplesGallery({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
 
-  const examples = useMemo(
-    () => EXAMPLES_BY_ROLE[role] ?? EXAMPLES_BY_ROLE.all,
-    [role],
-  );
+  const examples = useExamples(role);
   const prompts = useMemo(
     () => PROMPTS_BY_ROLE[role] ?? PROMPTS_BY_ROLE.all,
     [role],
@@ -49,15 +46,11 @@ export function BrowseExamplesGallery({ onClose }: { onClose: () => void }) {
         const made = await api.send(
           "POST",
           R.artifacts,
-          {
-            format: "html",
-            title: ex.title,
-            content: buildExampleHtml(ex),
-          },
+          examplePublishInput(ex),
           PublishResultSchema,
         );
         qc.invalidateQueries({ queryKey: ["artifacts"] });
-        setCopiedIds((prev) => ({ ...prev, [ex.id]: true }));
+        setCopiedIds((prev) => ({ ...prev, [ex.title]: true }));
         toast({
           title: `"${ex.title}" added to your Library`,
           tone: "success",
@@ -136,10 +129,9 @@ export function BrowseExamplesGallery({ onClose }: { onClose: () => void }) {
               <ExampleCard
                 key={ex.id}
                 example={ex}
-                copied={!!copiedIds[ex.id]}
+                copied={!!copiedIds[ex.title]}
                 onPreview={() => setPreviewEx(ex)}
                 onCopy={() => void copyToLibrary(ex)}
-                thumb={<ExampleThumb type={ex.thumb} />}
               />
             ))}
           </div>
@@ -162,7 +154,7 @@ export function BrowseExamplesGallery({ onClose }: { onClose: () => void }) {
         <PreviewModal
           example={previewEx}
           examples={examples}
-          copied={!!copiedIds[previewEx.id]}
+          copied={!!copiedIds[previewEx.title]}
           onSelect={setPreviewEx}
           onCopy={() => void copyToLibrary(previewEx)}
           onClose={() => setPreviewEx(null)}
