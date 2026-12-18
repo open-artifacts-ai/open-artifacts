@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.535.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.535.0...v0.535.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **desktop:** keep Find visible above the active workspace ([#5135](https://github.com/open-artifacts-ai/open-artifacts/issues/5135)) ([80d26f0](https://github.com/open-artifacts-ai/open-artifacts/commit/80d26f08bf7b6cddbc6f5b88f6fcc77ccf7eee45))
+* **desktop:** retry native alerts, respect preferences and log delivery failures ([#5133](https://github.com/open-artifacts-ai/open-artifacts/issues/5133)) ([865822e](https://github.com/open-artifacts-ai/open-artifacts/commit/865822efea272de7c98aea44e7d131d42d5b607f))
+
 ## [0.535.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.5...v0.535.0) (2026-12-18)
 
 
