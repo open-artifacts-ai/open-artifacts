@@ -158,7 +158,7 @@ const publicRoute = (raw: string) => {
     p === "/sign-in" ||
     p === "/no-access" ||
     viewerRoute(p) ||
-    /^\/agents\/profile\/[^/]+\/?$/.test(p)
+    /^\/agents\/(profile|session|role)\/[^/]+\/?$/.test(p)
   );
 };
 

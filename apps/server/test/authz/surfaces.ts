@@ -4230,6 +4230,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["DELETE /api/v1/bus/send-keys/:name", U],
   ["GET /api/v1/bus/ping", U, [200]],
   ["GET /api/v1/bus/agents", org("mcp.connect"), [200]],
+  ["GET /api/v1/bus/agent-profile", org("mcp.connect"), [400]],
   // #1296: role addresses; writes also need a cookie session (the handler).
   ["GET /api/v1/bus/roles", org("mcp.connect"), [200]],
   ["POST /api/v1/bus/roles", org("mcp.connect")],

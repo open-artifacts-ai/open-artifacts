@@ -58,6 +58,8 @@ for (const scheme of ["light", "dark"] as const) {
       await fixture(page);
       const flags = `folders.enabled,folders.project_links${path.startsWith("/agents") ? ",agents.consolidated_view" : ""}`;
       await page.goto(`${path}?mock=bus&flags=${flags}`);
+      if (path.startsWith("/agents"))
+        await page.getByText("Manage projects", { exact: true }).click();
       const trigger = page.getByRole("button", {
         name: /Files into: open-artifacts, Acme Platform/,
       });

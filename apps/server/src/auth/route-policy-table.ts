@@ -951,6 +951,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // plan cap never blocks it. 404 while the bus is off.
   "GET /api/v1/bus/ping": { user: "the bus hub's liveness; no member data" },
   "GET /api/v1/bus/agents": { org: "mcp.connect" },
+  "GET /api/v1/bus/agent-profile": {
+    org: "mcp.connect",
+    runtimeFlag: "agents.consolidated_view",
+  },
   // #1296 role addresses; PUT and DELETE browser sessions only (handler).
   "GET /api/v1/bus/roles": { org: "mcp.connect" },
   "POST /api/v1/bus/roles": { org: "mcp.connect" },

@@ -1,4 +1,8 @@
-import type { AgentProfile, AgentProfileSource } from "@oa/shared";
+import {
+  type AgentProfile,
+  type AgentProfileSource,
+  busAgentStarting,
+} from "@oa/shared";
 import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import {
   artifacts,
@@ -21,7 +25,12 @@ import {
 } from "../services/agent-display.js";
 import { shortMachine } from "../services/agent-usage.js";
 import { hidesAgents } from "../services/artifacts.js";
-import { agentSessionOf, roleFacesOf } from "../services/bus.js";
+import {
+  agentSessionOf,
+  busHub,
+  hasConnectedMachine,
+  roleFacesOf,
+} from "../services/bus.js";
 import { roleIdFromKey } from "../services/comment-agents.js";
 import { getUser } from "../services/users.js";
 import type { RequestCaller } from "./caller.js";
@@ -108,7 +117,8 @@ const RECENT = 10;
 async function recent(
   env: Env,
   who: RequestCaller & { kind: "user" },
-  { owner, identity: { identityId } }: Subject,
+  owner: string,
+  identityId: string,
 ) {
   const db = pageDb(env);
   const title = { artifactId: artifacts.id, title: artifacts.title };
@@ -213,7 +223,7 @@ export async function agentProfile(
   const [member, session, lists] = await Promise.all([
     getUser(env, owner),
     agentSessionOf(env, owner, identity.identityId),
-    detail ? recent(env, who, subject) : undefined,
+    detail ? recent(env, who, owner, identity.identityId) : undefined,
   ]);
   const current = await callerNow(env, who);
   if (!member || !current || hidesAgents(current)) throw missing();
@@ -240,6 +250,57 @@ export async function agentProfile(
         status: session?.statusLabel,
       },
     }),
+    ...lists,
+  };
+}
+
+export async function ownedAgentProfile(
+  env: Env,
+  who: RequestCaller,
+  id: string,
+  role: boolean,
+): Promise<AgentProfile> {
+  if (
+    who.kind !== "user" ||
+    hidesAgents(who) ||
+    !id ||
+    !(await hasConnectedMachine(env, who.user.id))
+  )
+    throw missing();
+  const owner = who.user.id;
+  const result = await busHub(env, owner)?.ownedProfile(id, role);
+  if (!result) throw missing();
+  const { session: a, identityId } = result;
+  const lists = identityId ? await recent(env, who, owner, identityId) : {};
+  const current = await callerNow(env, who);
+  if (!current || hidesAgents(current)) throw missing();
+  const machine = shortMachine(a.machineLabel) ?? a.machineLabel;
+  return {
+    name:
+      a.role ??
+      (a.privateSessionName || a.pendingRole || a.handedOver || a.unnamed
+        ? `Session on ${machine}`
+        : a.name),
+    owner: shownName(who.user),
+    animal: identityId ? faceOf(identityId) : null,
+    state: a.state === "live" ? "live" : "away",
+    mine: {
+      machine,
+      app: a.product ?? productOf(a.kind) ?? appKindOf(a.kind),
+      namespace: a.namespace,
+      role: a.role,
+      startedAt: a.startedAt,
+      lastActiveAt: a.since ?? a.updatedAt,
+      status: a.statusLabel,
+      connection:
+        a.state === "live" && a.waiting?.kind === "permission"
+          ? "Waiting for your OK"
+          : busAgentStarting(a)
+            ? "Starting"
+            : a.state === "queued"
+              ? "Queued"
+              : undefined,
+    },
     ...lists,
   };
 }

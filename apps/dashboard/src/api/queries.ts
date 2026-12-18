@@ -596,11 +596,16 @@ export const useRevokeBusMachine = () => {
   });
 };
 /** The caller's open agents (GET R.busAgents, canConnect only); polled while visible. */
-export const useBusAgents = (enabled = true) =>
+export const useBusAgents = (enabled = true, consolidated = false) =>
   useQuery({
     enabled,
-    queryKey: qk.busAgents,
-    queryFn: ({ signal }) => api.get(R.busAgents, BusAgentsSchema, signal),
+    queryKey: consolidated ? [...qk.busAgents, "consolidated"] : qk.busAgents,
+    queryFn: ({ signal }) =>
+      api.get(
+        consolidated ? `${R.busAgents}?consolidated=1` : R.busAgents,
+        BusAgentsSchema,
+        signal,
+      ),
     refetchInterval: BUS_POLL_MS,
   });
 /** The caller's role addresses and the newest proposals (GET R.busRoles); polled while visible. */

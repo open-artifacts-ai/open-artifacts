@@ -119,6 +119,7 @@ const RPC_ALLOWLIST = [
   "nameReservations",
   "namesOf",
   "observeRelease",
+  "ownedProfile",
   "ownerAwayChanged",
   "pendingNamespaceProposals",
   "pendingProposalSources",
@@ -372,6 +373,14 @@ describe("hub machines", () => {
       );
     });
 
+    const owned = await h.ownedProfile("a-work", false);
+    expect(owned).toMatchObject({
+      session: { id: "a-work", role: "OA Agy Link" },
+      identityId: "id-work",
+    });
+    expect(await h.ownedProfile("role-work", true)).toEqual(owned);
+    expect(await h.ownedProfile("role-work", false)).toBeNull();
+    expect(await freshHub().ownedProfile("a-work", false)).toBeNull();
     const res = await h.busyOf({
       identities: ["id-work", "id-idle", "id-away", "id-off"],
       roles: ["role-work"],

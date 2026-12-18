@@ -6,26 +6,46 @@ import {
   VIEWER_PRESENCE_FLAG,
   viewerPath,
 } from "@oa/shared";
-import { useLocation, useParams } from "@tanstack/react-router";
+import { useLocation, useParams, useRouter } from "@tanstack/react-router";
 import { ArrowLeft, ChevronRight, ClipboardList, FileText } from "lucide-react";
+import { useEffect } from "react";
 import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
 import { canUseBus } from "../../bus/access";
+import { shortName } from "../../bus/namespaces";
 import { agoText } from "../../foryou/model";
 import { useDocumentTitle } from "../../layout/useDocumentTitle";
 import { AppLink } from "../../library/AppLink";
 import { AgentTile } from "../comments/AuthorFace";
 import { Connection, useAgentProfile } from "./Profile";
 
+// Keep the ref stable so polling the profile never steals focus.
+function focusBack(link: HTMLAnchorElement | null) {
+  link?.focus({ preventScroll: true });
+}
+
 export function AgentProfilePage() {
-  const { artifactId = "" } = useParams({ strict: false }) as {
+  const {
+    artifactId = "",
+    sessionId,
+    roleId,
+  } = useParams({ strict: false }) as {
     artifactId?: string;
+    sessionId?: string;
+    roleId?: string;
   };
-  const query = useLocation({ select: (l) => l.searchStr });
+  const {
+    searchStr: query,
+    state: { fromAgentList },
+  } = useLocation();
+  const router = useRouter();
   const source = AgentProfileSourceSchema.safeParse(
     Object.fromEntries(new URLSearchParams(query)),
   );
-  const enabled = useFlag(VIEWER_PRESENCE_FLAG);
+  const viewer = useFlag(VIEWER_PRESENCE_FLAG);
+  const consolidated = useFlag("agents.consolidated_view");
+  const standalone = !!(sessionId || roleId);
+  const enabled = standalone ? consolidated : viewer;
   const state = useMe();
   const me = state.status === "authed" ? state.me : undefined;
   const allowed =
@@ -35,11 +55,34 @@ export function AgentProfilePage() {
     me.auth?.cap !== "guest" &&
     me.auth?.cap !== "restricted";
   const ref =
-    allowed && source.success && isId(artifactId)
-      ? { artifactId, source: source.data, audience: me.user.id }
-      : undefined;
+    allowed && standalone && canUseBus(me)
+      ? {
+          audience: me.user.id,
+          source: roleId ? { role: roleId } : { session: sessionId ?? "" },
+        }
+      : allowed && source.success && isId(artifactId)
+        ? { artifactId, source: source.data, audience: me.user.id }
+        : undefined;
   const { profile, pending } = useAgentProfile(ref, true);
   useDocumentTitle(profile?.name ?? null);
+  const params = new URLSearchParams(query);
+  const tab =
+    ["roles", "projects"].find((t) => t === params.get("from")) ?? "sessions";
+  params.delete("from");
+  const listHref = `/agents/${tab}?${params}`;
+  const canLeave = standalone && !!ref;
+  useEffect(() => {
+    if (!canLeave) return;
+    function leaveProfile(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing)
+        return;
+      event.preventDefault();
+      if (fromAgentList) router.history.back();
+      else void router.navigate({ href: listHref });
+    }
+    document.addEventListener("keydown", leaveProfile);
+    return () => document.removeEventListener("keydown", leaveProfile);
+  }, [canLeave, fromAgentList, router, listHref]);
   if (pending || state.status === "loading") return null;
   if (!ref || !profile)
     return (
@@ -54,16 +97,35 @@ export function AgentProfilePage() {
     );
   const target = ref.source;
   const back =
-    "viewer" in target
-      ? viewerPath(artifactId)
-      : commentHref(viewerPath(artifactId), target.thread, target.comment);
+    "role" in target || "session" in target
+      ? listHref
+      : "viewer" in target
+        ? viewerPath(artifactId)
+        : commentHref(viewerPath(artifactId), target.thread, target.comment);
   const bus = canUseBus(me);
   const mine = profile.mine;
   return (
     <div className="oa-presence vp-page">
       <nav className="vp-nav" aria-label="Agent profile">
-        <AppLink href={back}>
-          <ArrowLeft size={15} /> Back to artifact
+        <AppLink
+          ref={standalone ? focusBack : undefined}
+          href={back}
+          onClick={(event) => {
+            if (
+              !standalone ||
+              !fromAgentList ||
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return;
+            event.preventDefault();
+            router.history.back();
+          }}
+        >
+          <ArrowLeft size={15} /> Back to {standalone ? tab : "artifact"}
         </AppLink>
         <span className="vp-grow" />
         {bus && (
@@ -89,7 +151,9 @@ export function AgentProfilePage() {
         </div>
         {mine && (
           <section className="vp-card">
-            <h2>Now</h2>
+            <h2>
+              {standalone && profile.state === "away" ? "Last report" : "Now"}
+            </h2>
             {mine.status && <p className="vp-report">{mine.status}</p>}
             <small>
               {[
@@ -120,11 +184,34 @@ export function AgentProfilePage() {
                   )}
                   {mine.namespace && (
                     <>
+                      {standalone && (
+                        <>
+                          <dt>Project</dt>
+                          <dd>{shortName(mine.namespace, [mine.namespace])}</dd>
+                        </>
+                      )}
                       <dt>Namespace</dt>
                       <dd>{mine.namespace}</dd>
                     </>
                   )}
+                  {mine.startedAt && (
+                    <>
+                      <dt>Started</dt>
+                      <dd>{new Date(mine.startedAt).toLocaleString()}</dd>
+                    </>
+                  )}
+                  {standalone && (
+                    <>
+                      <dt>Role</dt>
+                      <dd>{mine.role ?? "None"}</dd>
+                    </>
+                  )}
                 </dl>
+                {standalone && (
+                  <AppLink className="vp-row" href="/settings/connections">
+                    See the app <ChevronRight size={15} />
+                  </AppLink>
+                )}
               </div>
             )}
           </section>
@@ -136,13 +223,17 @@ export function AgentProfilePage() {
             <AppLink
               className="vp-row"
               href={
-                "/agents/roles" +
-                (mine.namespace
-                  ? `?${new URLSearchParams({ ns: mine.namespace })}`
-                  : "")
+                standalone
+                  ? `/agents/roles?edit=${encodeURIComponent(roleId ?? sessionId ?? "")}`
+                  : "/agents/roles" +
+                    (mine.namespace
+                      ? `?${new URLSearchParams({ ns: mine.namespace })}`
+                      : "")
               }
             >
-              <span className="vp-grow">Edit role</span>
+              <span className="vp-grow">
+                {standalone && !mine.role ? "Give a role" : "Edit role"}
+              </span>
               <ChevronRight size={15} />
             </AppLink>
             <AppLink className="vp-row" href="/settings/connections#oa-ask-h">

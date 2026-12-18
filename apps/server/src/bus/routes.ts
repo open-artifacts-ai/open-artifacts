@@ -53,8 +53,9 @@ import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { cappedJson, jsonBody } from "../http/body.js";
+import { isEmbedRequest } from "../http/embed.js";
 import { ApiError, appOrigin, errorJson } from "../http/errors.js";
-import { type AppEnv, execCtx } from "../http/middleware.js";
+import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import {
   checkFormCsrf,
   formCsrf,
@@ -63,6 +64,7 @@ import {
   sessionUser,
 } from "../http/pages.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import { ownedAgentProfile } from "../page-reads/index.js";
 import type { AppType } from "../routes/index.js";
 import { ipKey } from "../runtime/routes.js";
 import { noteMemberFirst } from "../services/analytics.js";
@@ -1108,16 +1110,44 @@ export function mountBus(app: AppType): void {
       );
     return c.json({ ok: true });
   });
+  app.get(R.busAgentProfile, async (c) => {
+    const user = requireUser(c);
+    if (
+      !canConnect(user) ||
+      !interactiveSession(c) ||
+      isEmbedRequest(c.req.raw)
+    )
+      throw notFound();
+    const { session, role } = c.req.query();
+    if (!session && !role)
+      throw new ApiError("bad_request", "Expected a session or role");
+    if (Boolean(session) === Boolean(role)) throw notFound();
+    c.header("Cache-Control", "private, no-store");
+    return c.json(
+      await ownedAgentProfile(
+        c.env,
+        requestCaller(c),
+        role || session || "",
+        !!role,
+      ),
+    );
+  });
   app.get(R.busAgents, async (c) => {
     const user = requireUser(c);
     if (!canConnect(user)) throw notFound();
     // #4650: request the same retained away sessions as the @ menu.
     // Existing dashboard clients expect only open sessions on this route.
-    const away = c.req.query("away") === "true";
+    const consolidated = c.req.query("consolidated") === "1";
+    const away = consolidated || c.req.query("away") === "true";
     if (away) {
       if (!interactiveSession(c)) throw notFound();
       const flags = await runtimeFlags(c.env, user, execCtx(c));
-      if (!flags[MOBILE_NATIVE_TRIAGE_FLAG]) throw notFound();
+      if (
+        !(consolidated
+          ? flags["agents.consolidated_view"]
+          : flags[MOBILE_NATIVE_TRIAGE_FLAG])
+      )
+        throw notFound();
     }
     // The caller's own dropped-notice count for today rides along (#1317): one D1 read, no hub call.
     const [view, droppedNotices] = await Promise.all([

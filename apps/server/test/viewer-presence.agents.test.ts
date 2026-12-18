@@ -260,6 +260,75 @@ describe("viewer presence: verified profiles", () => {
     return data;
   };
 
+  // Standalone profiles use no page as an authority.
+  it("limits standalone session and role reads to the authenticated owner's hub and flag", async () => {
+    const enabled = { ...env, FLAG_OVERRIDES: "agents.consolidated_view=1" };
+    const path = R.busAgentProfile + "?session=agent1";
+    const machine = vi
+      .spyOn(bus, "hasConnectedMachine")
+      .mockResolvedValue(true);
+    const lookup = vi.fn(async (id: string, role: boolean) =>
+      id === (role ? "role1" : "agent1")
+        ? {
+            identityId: identity.identityId,
+            session: {
+              id: "agent1",
+              name: "Design",
+              kind: "codex",
+              namespace: "plans-private",
+              machineLabel: "Studio",
+              machineId: "machine1",
+              state: "live" as const,
+              global: false,
+              running: true,
+              since: null,
+              updatedAt: new Date().toISOString(),
+              statusLabel: "Drafting",
+            },
+          }
+        : null,
+    );
+    const hub = vi
+      .spyOn(bus, "busHub")
+      .mockImplementation((_, user) =>
+        user === owner.userId
+          ? ({ ownedProfile: lookup } as unknown as bus.BusHubRpc)
+          : null,
+      );
+    try {
+      expect(
+        (
+          await api(app, path, owner.cookie, undefined, {
+            ...env,
+            FLAG_OVERRIDES: "agents.consolidated_view=0",
+          })
+        ).status,
+      ).toBe(404);
+      for (const u of [viewer, guest])
+        expect(
+          (await api(app, path, u.cookie, undefined, enabled)).status,
+        ).toBe(404);
+      expect(lookup).not.toHaveBeenCalled();
+      for (const url of [path, R.busAgentProfile + "?role=role1"]) {
+        const response = await api(app, url, owner.cookie, undefined, enabled);
+        expect(response.status).toBe(200);
+        const data = await response.json();
+        expect(JSON.stringify(data)).not.toContain(identity.identityId);
+        expect(AgentProfileSchema.parse(data)).toMatchObject({
+          name: "Design",
+          mine: { machine: "Studio", status: "Drafting" },
+          animal: faceOf(identity.identityId),
+        });
+      }
+      expect(
+        (await api(app, path + "&role=role1", owner.cookie, undefined, enabled))
+          .status,
+      ).toBe(404);
+    } finally {
+      machine.mockRestore();
+      hub.mockRestore();
+    }
+  });
   it("only follows a live, page-scoped, proved face and shapes each audience on the wire", async () => {
     const id = await pub();
     const [mine, team, restricted, signedOut] = [

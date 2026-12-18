@@ -116,12 +116,14 @@ function HolderLine({
   );
 }
 
-function HolderDialog({
+export function HolderDialog({
+  initialAgent,
   role,
   roles,
   agents,
   onClose,
 }: {
+  initialAgent?: BusAgent;
   /** null: Add a role. */
   role: BusRole | null;
   roles: BusRole[];
@@ -131,9 +133,12 @@ function HolderDialog({
   const put = usePutBusRole();
   const all = [...new Set(agents.map((a) => a.namespace))].sort();
   const [name, setName] = useState(role?.name ?? "");
-  const [ns, setNs] = useState<string | null>(role?.namespace ?? null);
+  const [ns, setNs] = useState<string | null>(
+    role?.namespace ?? initialAgent?.namespace ?? null,
+  );
   const [holder, setHolder] = useState<string | null>(() => {
-    if (!role?.agentId) return null;
+    if (!role?.agentId)
+      return initialAgent?.state === "live" ? initialAgent.id : null;
     return agents.some(
       (a) =>
         a.id === role.agentId &&
@@ -432,7 +437,7 @@ function ClearedBanner({ ns }: { ns: string[] }) {
 
 export function RolesTab({ proposal }: { proposal?: string }) {
   const roles = useBusRoles();
-  const agents = useBusAgents();
+  const agents = useBusAgents(true, true);
   const put = usePutBusRole();
   const targetProposal = useLocation({
     select: (l) => new URLSearchParams(l.searchStr).get("proposal"),

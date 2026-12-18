@@ -15,3 +15,6 @@ export const canReplayAgentAction: typeof import("./agent-actions.js").canReplay
 export const settleQueuedAgentAction: typeof import("./agent-actions.js").settleQueuedAgentAction =
   async (...args) =>
     await (await import("./agent-actions.js")).settleQueuedAgentAction(...args);
+export const ownedAgentProfile: typeof import("./agent-profile.js").ownedAgentProfile =
+  async (...args) =>
+    await (await import("./agent-profile.js")).ownedAgentProfile(...args);

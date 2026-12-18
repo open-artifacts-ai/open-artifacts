@@ -42,7 +42,13 @@ function subscribe(notify: () => void) {
 
 /** One suggestion per account and workspace. Connections can open its own
  * picker. The live sessions page takes the user to the Memory starter. */
-export function MemoryHint({ onSetup }: { onSetup?: () => void }) {
+export function MemoryHint({
+  onSetup,
+  consolidated = false,
+}: {
+  onSetup?: () => void;
+  consolidated?: boolean;
+}) {
   const me = useMemorySetup();
   const desktop = useInDesktop();
   const key =
@@ -55,7 +61,7 @@ export function MemoryHint({ onSetup }: { onSetup?: () => void }) {
   );
 
   // Both the roster and Connected apps already poll this list.
-  const bus = useBusAgents(false);
+  const bus = useBusAgents(false, consolidated);
   const hasBus = canUseBus(me);
   const live =
     hasBus &&

@@ -111,6 +111,7 @@ const API = [
   "accessQuery",
   "agentAction",
   "agentProfile",
+  "ownedAgentProfile",
   "pagePublisher",
   "canReplayAgentAction",
   "settleQueuedAgentAction",

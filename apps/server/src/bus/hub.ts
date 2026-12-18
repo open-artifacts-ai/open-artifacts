@@ -7053,6 +7053,28 @@ export class BusHub extends DurableObject<Env> {
 
   /** Worker only. Look up one proved session in its owner's hub. Names and
    * animal tiles are not unique and must never be used to select a session. */
+  async ownedProfile(id: string, role: boolean) {
+    // Resolve the current holder and its verified identity in one owner-hub read.
+    const row = one<AgentWithMachine>(
+      this.ctx.storage.sql,
+      `select ${AGENT_DTO_COLS}
+       from agents a join machines m on m.id=a.machine_id
+       where a.org_id=? and m.revoked_at is null and a.id = ${role ? "(select agent_id from roles where org_id=a.org_id and id=?)" : "?"}`,
+      OWNER_ORG_ID,
+      id,
+    );
+    return row
+      ? {
+          session: agentDto(
+            row,
+            machineOnline(this.ctx, row.machineId),
+            this.#now(),
+          ),
+          identityId: row.identityId ?? null,
+        }
+      : null;
+  }
+
   async profileOf(identityId: string): Promise<BusAgent | null> {
     const row = one<AgentWithMachine>(
       this.ctx.storage.sql,

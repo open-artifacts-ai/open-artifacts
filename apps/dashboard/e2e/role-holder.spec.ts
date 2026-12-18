@@ -67,6 +67,7 @@ for (const width of [980, 390]) {
       });
       await mockRoles(page, agents, roles, true);
       await page.goto("/agents/roles?mock=off");
+      await page.getByText("Manage roles and requests").click();
       await expect(
         page
           .getByRole("list", { name: "Roles in other-project" })

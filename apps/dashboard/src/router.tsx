@@ -697,6 +697,8 @@ const routeTree = root.addChildren([
   trash,
   agents,
   sessions,
+  route("/agents/session/$sessionId", AgentProfilePage),
+  route("/agents/role/$roleId", AgentProfilePage),
   route("/agents/profile/$artifactId", AgentProfilePage),
   agentsSubTab("/agents/namespaces", "projects", "projects"),
   agentsSubTab("/agents/roles", "roles", "roles"),

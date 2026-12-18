@@ -50,7 +50,7 @@ export const linkedTo = (links: readonly BusLink[], ns: string): string[] =>
 const isLinked = (links: readonly BusLink[], x: string, y: string) =>
   links.some((l) => (l.a === x && l.b === y) || (l.a === y && l.b === x));
 
-function LinkDialog({
+export function LinkDialog({
   namespaces,
   links,
   onClose,

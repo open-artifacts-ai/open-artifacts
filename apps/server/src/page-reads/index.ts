@@ -41,6 +41,7 @@ export {
 export {
   agentAction,
   agentProfile,
+  ownedAgentProfile,
   canReplayAgentAction,
   pagePublisher,
   settleQueuedAgentAction,

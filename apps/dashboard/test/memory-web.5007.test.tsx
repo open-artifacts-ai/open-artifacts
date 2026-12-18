@@ -171,17 +171,23 @@ it.each([false, true])(
     mount("/agents");
     await screen.findByText("Open Memory");
     act(() =>
-      lastClient.setQueryData(qk.busAgents, {
-        live: true,
-        agents: fixtures.busAgents.filter((a) => a.state !== "live"),
-      }),
+      lastClient.setQueryData(
+        consolidated ? [...qk.busAgents, "consolidated"] : qk.busAgents,
+        {
+          live: true,
+          agents: fixtures.busAgents.filter((a) => a.state !== "live"),
+        },
+      ),
     );
     await waitFor(() => expect(suggestion()).toBeNull());
     act(() =>
-      lastClient.setQueryData(qk.busAgents, {
-        live: true,
-        agents: fixtures.busAgents,
-      }),
+      lastClient.setQueryData(
+        consolidated ? [...qk.busAgents, "consolidated"] : qk.busAgents,
+        {
+          live: true,
+          agents: fixtures.busAgents,
+        },
+      ),
     );
     await screen.findByText("Open Memory");
     act(() => lastClient.setQueryData(qk.oauthClients, [memory]));
