@@ -272,8 +272,13 @@ const Rename = z.strictObject({
   name_chosen: z.boolean().optional(),
 });
 
+/** An explicit decision subscription is independent of page edits and comments.
+ * Keep the original frame and response shapes for ordinary follows. */
+export const FollowEventsSchema = z.tuple([z.literal("ask_answered")]);
+export type FollowEvents = z.infer<typeof FollowEventsSchema>;
+
 /**
- * What a follow names: an artifact id or its page URL on the instance. The
+ * What a follow names: a page id/URL, typed scope or GitHub target. The
  * hub passes it to the follows service, which parses it; it never carries an
  * address (the hub takes that from the registered agent, #1317).
  */
@@ -289,6 +294,7 @@ const Follow = z.strictObject({
   type: z.literal("follow"),
   from_ref: AgentRefSchema,
   artifact: FollowRefSchema,
+  events: FollowEventsSchema.optional(),
 });
 
 /** Stop following. Answered by `unfollowed`, or `error`. */
@@ -297,6 +303,7 @@ const Unfollow = z.strictObject({
   type: z.literal("unfollow"),
   from_ref: AgentRefSchema,
   artifact: FollowRefSchema,
+  events: FollowEventsSchema.optional(),
 });
 
 /** The agent's own follows. Answered by `follows`, or `error`. */

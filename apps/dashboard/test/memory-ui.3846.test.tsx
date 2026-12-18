@@ -8,12 +8,14 @@ import {
   MCP_PATH,
   MEMORY_LIMITS,
   MEMORY_MCP_PATH,
+  type Me,
   type OAuthClient,
   R,
   viewerPath,
 } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -22,12 +24,13 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
+import { qk } from "../src/api/queries";
 import { MemoryAlwaysOnAskCard } from "../src/folders/MemoryAlwaysOnAskCard";
 import {
   isAlwaysOnMemoryAsk,
   resolveAlwaysOnProposalOptionIds,
 } from "../src/viewer/comments/asks";
-import { installHarness, mount, seen, server } from "./harness";
+import { installHarness, lastClient, mount, seen, server } from "./harness";
 
 vi.mock("../src/viewer/bridge", () => ({
   createBridge: () => ({
@@ -656,7 +659,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     ).toBeNull();
   });
 
-  it("renders project scope meter, scope-full cap warning, and first-run empty state", async () => {
+  it("renders the project scope meter and scope-full cap warning", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": true });
     const fullProject = makeSealedProject({
       memory: {
@@ -692,8 +695,10 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     expect(
       screen.getByText(/Scope full: 100 \/ 100 items/),
     ).toBeInTheDocument();
+  });
 
-    // First-run empty root state
+  it("limits the empty folder's setup instructions to users who can connect", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
     const emptyRoot = makeSealedRoot({
       memory: {
         scope: "global",
@@ -718,6 +723,27 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     mount(`/f/${MEMORY_ROOT_ID}`);
     await screen.findByText("No memories yet");
     expect(screen.getByText("/memory/mcp")).toBeInTheDocument();
+    expect(screen.getByText("Connect agent")).toBeVisible();
+
+    // A revoke-only account keeps its sealed folder without setup copy.
+    act(() => {
+      lastClient.setQueryData<Me>(
+        qk.me,
+        (me) =>
+          me && {
+            ...me,
+            auth: {
+              method: "google",
+              readOnly: true,
+              cap: "restricted",
+              expiresAt: null,
+            },
+          },
+      );
+    });
+    await waitFor(() => expect(screen.queryByText("/memory/mcp")).toBeNull());
+    expect(screen.queryByText("Connect agent")).toBeNull();
+    expect(screen.getByText("No memories yet")).toBeVisible();
   });
 
   it("sealed memory page Share panel renders locked notice with zero invite controls when memory.enabled=true", async () => {

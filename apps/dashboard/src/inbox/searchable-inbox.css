@@ -1592,16 +1592,6 @@
   text-decoration: underline;
 }
 
-.oa-ib-unread-dot {
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--oa-accent);
-  margin-left: 6px;
-  vertical-align: 1px;
-}
-
 /* #4986: Inbox row details, 1Yppq3jtr4rTwEut. */
 .oa-ib-row-meta {
   display: grid;
@@ -1783,6 +1773,12 @@ button.oa-ib-datum:focus-visible {
   border: 1px solid var(--oa-divider);
 }
 
+/* #5044: Blue edge and tinted unread rows (pfQhZaJUcX311QTP, option C). */
+/* Clip the last row to the list corners, but let snooze menus extend outside. */
+.oa-ib-list-box[data-inbox-scope="updates"]:not(:has(.oa-ib-snooze-menu)) {
+  overflow: clip;
+}
+
 .oa-ib-row.update .oa-ib-row-body {
   gap: 5px;
 }
@@ -1794,11 +1790,54 @@ button.oa-ib-datum:focus-visible {
   display: flex;
   align-items: baseline;
 }
-.oa-ib-row.update.read .oa-ib-row-title {
+.oa-ib-row.update .oa-ib-row-link {
+  min-width: 0;
+}
+.oa-ib-row.update.read :is(.oa-ib-row-title, .oa-ib-row-page) {
   font-weight: 400;
 }
-.oa-ib-row.update .oa-ib-unread-dot {
-  flex: none;
+.oa-ib-row.update.read .oa-ib-row-title {
+  color: light-dark(#404856, #c7cdd6);
+}
+.oa-ib-row.update .oa-ib-row-meta :is(time, .oa-ib-actor) {
+  color: light-dark(#545c68, #a9b0ba);
+}
+:where(.oa-ib-row.update) .oa-ib-row-actions .oa-ib-btn {
+  font-weight: 550;
+}
+
+.oa-ib-row.update.unread {
+  background: color-mix(in srgb, var(--oa-accent) 8%, var(--oa-surface));
+}
+.oa-ib-row.update.unread::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: var(--oa-accent);
+  pointer-events: none;
+  z-index: 1;
+}
+.oa-ib-row.update:hover {
+  background: color-mix(in srgb, var(--oa-text) 5%, var(--oa-surface));
+}
+.oa-ib-row.update.selected {
+  background: color-mix(in srgb, var(--oa-accent) 14%, var(--oa-surface));
+}
+.oa-ib-row.update:is(:focus-visible, .focused) {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+.oa-ib-row.update.unread:is(:focus-visible, .focused)::before {
+  inset: 4px auto 4px 4px;
+  border-radius: 2px;
+}
+@media (forced-colors: active) {
+  .oa-ib-row.update.unread::before {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
 }
 
 /* Page Group Section (flat inside .oa-ib-list-box, zero nested card borders) */

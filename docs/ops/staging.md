@@ -36,18 +36,13 @@ Put the new ids into `wrangler.staging.jsonc`, then deploy once.
 `pnpm --filter @oa/server exec wrangler deploy -c wrangler.staging.jsonc --env staging --var "OWNER_EMAIL:$OA_OWNER_EMAIL"`.
 The address isn't committed, so without `--var` the deploy removes `OWNER_EMAIL`.
 
-## Repo settings
-
-Enable Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests" (needed by release-please). Release PRs made with `GITHUB_TOKEN` don't trigger CI, so `release-please.yml` dispatches `ci.yml` on the release branch via `workflow_dispatch`.
-
 ## Releases
 
-`release-please.yml` keeps a release PR open and dispatches `ci.yml` on its branch after every push to main (GITHUB_TOKEN pushes don't trigger CI on their own).
+`release-please.yml` maintains the release PR using the release App so each new head triggers CI. `release-cadence.yml` checks the tested head on workflow completions and every 15 minutes. To request a fresh check, run `gh workflow run release-cadence.yml --ref main`.
 
-1. Merge the release PR when it is green and up to date.
-2. If it is behind, run `gh pr update-branch <n>`; a user push triggers CI normally.
-3. The landing deploy runs after the release and is gated by `check-landing-dist`.
-4. To redeploy the landing site: `gh workflow run release-please.yml -f tag=vX.Y.Z`.
+Leave queued branches untouched. A confirmed position after first is a warning. If a fix or feature lands ahead of the release and its notes are missing, the required merge-group `typecheck` fails. Once the PR leaves the queue, cadence asks Release Please to regenerate it from current `main` and waits for CI on the new head.
+
+Only the release commit's own run can tag it. If that run fails, check the exact SHA, PR title, manifest, package version, changelog and existing tag before rerunning failed jobs. The landing deploy runs after the release and is gated by `check-landing-dist`. To redeploy the landing site, run `gh workflow run release-please.yml -f tag=vX.Y.Z`.
 
 ## B4 Access setup
 

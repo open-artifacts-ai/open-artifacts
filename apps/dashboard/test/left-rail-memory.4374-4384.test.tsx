@@ -2,7 +2,7 @@ import { DEFAULT_RUNTIME_FLAGS } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { installHarness, mount, server } from "./harness";
 
 installHarness();
@@ -275,7 +275,8 @@ describe("#4384: /memory route", () => {
     });
   });
 
-  it("memory.enabled=true + no sealed folder: renders MemoryOnboarding", async () => {
+  it("Desktop keeps the original starter, URL and Connections deep link", async () => {
+    vi.stubGlobal("oaDesktop", { isDesktop: true });
     setFlags({ "memory.enabled": true, "folders.enabled": true });
     server.use(
       http.get("*/api/v1/folders", () =>

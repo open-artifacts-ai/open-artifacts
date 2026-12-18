@@ -1226,6 +1226,7 @@ export function mountComments(app: AppType): void {
       {
         interactive: interactiveSession(c),
         assertion: raw.data.assertion,
+        displayedNotify: raw.data.displayedNotify,
         notificationApproval,
         mobile,
       },

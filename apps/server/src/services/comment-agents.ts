@@ -27,6 +27,10 @@ import type { StoredAgent, StoredIdentity } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { appKindOf, productOf, shownName } from "./agent-display.js";
 import { shortMachine } from "./agent-usage.js";
+import {
+  type DecisionRouting,
+  notifyDecisionRecipients,
+} from "./ask-routing.js";
 import { busView } from "./bus.js";
 import { deliverNotice, newDeliveryScope } from "./bus-delivery.js";
 import {
@@ -238,6 +242,7 @@ export async function viewerAgents(
   env: Env,
   artifactId: string,
   viewerId: string,
+  forDecision = false,
 ): Promise<OwnAgents | null> {
   const user = await getUser(env, viewerId);
   if (!user || !canConnect(user)) return null;
@@ -278,7 +283,7 @@ export async function viewerAgents(
     // #3479: an automatic session-name role (`auto_name = 1`) is only a
     // session name; once its holder is not live (away, disconnected, or
     // purged), it leaves the @ picker instead of reappearing as Away.
-    if (role.autoName && holder?.state !== "live") continue;
+    if (role.autoName && (forDecision || holder?.state !== "live")) continue;
     const isVacant = !holder && role.vacant && !role.awayHolder;
     const awayProduct =
       !holder && !isVacant && role.awayKind
@@ -326,8 +331,9 @@ export async function viewerRosterAgents(
   env: Env,
   artifactId: string,
   viewerId: string,
+  forDecision = false,
 ): Promise<RosterAgent[]> {
-  const own = await viewerAgents(env, artifactId, viewerId);
+  const own = await viewerAgents(env, artifactId, viewerId, forDecision);
   if (!own) return [];
   const out: RosterAgent[] = [];
   for (const address of own.addresses) {
@@ -336,7 +342,10 @@ export async function viewerRosterAgents(
       artifactId,
       viewerId,
       address,
-      agent,
+      // Automatic session names are not transferable executor roles.
+      forDecision && agent?.roleAutoName
+        ? { ...agent, role: undefined, roleId: undefined }
+        : agent,
       true,
       null,
     );
@@ -697,21 +706,9 @@ export async function notifyAgent(
 export const ANSWER_WINDOW_MS = 10_000;
 
 /**
- * A decision or weigh-in on the ask at (`threadId`,
- * `commentId`). It goes only to the agent that posted the ask (`asker`, its
- * bus address; #2224), never to followers or the member's other agents. A
- * person-authored ask, or an agent with no bus address, gets nothing. The member is
- * re-checked at send time as the follows fan-out does (a lapsed one loses
- * their follows on the artifact and hears nothing). The coalesce key is one
- * per ask comment (a thread can hold two asks). A decision notice is sent after
- * ANSWER_WINDOW_MS (#1752), so answers changed within it, for a live or an
- * offline agent, leave one waiting notice that the newer answer replaces (and
- * restarts the window). The caller skips an answer whose
- * option did not change (a retry). The fan-out stops at FANOUT_BUDGET_MS:
- * the agents not reached hear nothing this time, and it is logged. Rate: the
- * answer itself already counts against the caller's comment limit
- * (commentsAnswer), and the send goes to one address, so it reads no follow
- * rows. Text is fixed, with no question, option or name. Never throws.
+ * Keep the original author path and delivery receipt isolated (#2224,
+ * #3797). Only a verified decision can also wake scoped subscribers.
+ * Weigh-ins, votes, sign-offs and later/pass updates remain author-only.
  */
 export async function notifyAskPick(
   env: Env,
@@ -720,7 +717,7 @@ export async function notifyAskPick(
   threadId: string,
   commentId: string,
   askerId: string,
-  /** The asking agent's bus address; null sends nothing (#2224). */
+  /** The asking agent's own address, absent for a person or a gone session. */
   asker: AskerAddress | null,
   /** The answer was picked in the web app by `askerId` themselves (#1797). */
   fromYourUser = false,
@@ -738,9 +735,10 @@ export async function notifyAskPick(
     | "vote_retracted" = "answered",
   /** #3797: when the decision was made (the answer's `at`). With it, a decision notice is recorded and its delivery read back on the ask. */
   decidedAt?: string,
+  routing?: DecisionRouting,
 ): Promise<void> {
   const targets = await askerAgents(env, artifactId, askerId, asker);
-  if (targets.length === 0) return;
+  let gone = !asker;
   const url = appOrigin(env) + viewerPath(artifactId);
   const scope = newDeliveryScope();
   const retracting = outcome === "retracted" || outcome === "vote_retracted";
@@ -749,6 +747,10 @@ export async function notifyAskPick(
       ? "weighed_in"
       : "answered";
   const deadline = Date.now() + budgetMs;
+  const notBefore =
+    kind === "answered" && !retracting
+      ? Date.now() + ANSWER_WINDOW_MS
+      : undefined;
   for (const [i, to] of targets.entries()) {
     if (Date.now() > deadline) {
       logInfo("fanout_out_of_time", {
@@ -769,7 +771,7 @@ export async function notifyAskPick(
           { commentId, threadId, key: answerKey },
         );
         // A newer decision exists: this older notice must not replace its waiting one.
-        if (!current) continue;
+        if (!current) return;
       } catch (e) {
         logInfo("answer_notice_record_failed", { artifactId, err: String(e) });
       }
@@ -808,9 +810,7 @@ export async function notifyAskPick(
             : ""),
       // Replace any held weigh-in with the decision. Agent removal also withdraws this key.
       coalesceKey: `${artifactId}:${commentId}:answered`,
-      ...(kind === "answered" && !retracting
-        ? { notBefore: Date.now() + ANSWER_WINDOW_MS }
-        : {}),
+      ...(notBefore === undefined ? {} : { notBefore }),
       threadId,
       commentId,
       ...(answerKey
@@ -819,6 +819,7 @@ export async function notifyAskPick(
     };
     const out = await deliverNotice(env, askerId, n, scope);
     logInfo("comment_notice", { artifactId, kind, outcome: out });
+    gone = out === "dropped";
     // A notice that found no session never arrives: nothing is claimed.
     if (answerKey && out === "dropped")
       try {
@@ -831,6 +832,30 @@ export async function notifyAskPick(
       } catch {
         // the row stays queued, which the view never shows
       }
+  }
+  if (
+    routing &&
+    ((outcome === "answered" && decidedAt && (fromYourUser || workChoice)) ||
+      (outcome === "retracted" && routing.recipients?.length))
+  ) {
+    await notifyDecisionRecipients(
+      env,
+      {
+        ...routing,
+        artifactId,
+        threadId,
+        commentId,
+        version,
+        userId: askerId,
+        asker,
+        gone,
+        deadline,
+        decidedAt,
+        notBefore,
+        teammate: workChoice,
+      },
+      scope,
+    );
   }
 }
 
@@ -938,10 +963,9 @@ async function sendAskUpdate(
 }
 
 /**
- * The one agent that can be told of something on an ask (#1535, #1614, #2224):
- * the agent that posted it, by its own bus address. Never a follower or the
- * member's other agents: an answer is a yes for the asker alone. A person's
- * ask, or an agent with no bus address, gets nobody. The member is re-checked
+ * Only the agent that posted the Ask is eligible for the author receipt.
+ * #5062 routes additional decisions separately, with no author privileges.
+ * A person or a session without an address has no receipt. Access is checked
  * at send time (a lapsed one loses their follows and hears nothing).
  */
 export async function askerAgents(

@@ -120,17 +120,20 @@ for (const width of [1280, 390]) {
     await expect(rows).toHaveCount(4);
     await expect(badge).toHaveText("3");
     const title = (i: number) => row(i).locator(".oa-ib-row-title");
-    await expect(title(0)).toHaveCSS("font-weight", "400");
-    await expect(title(1)).toHaveCSS("font-weight", "600");
-    await expect(title(0)).toHaveCSS(
+    for (const selector of [".oa-ib-row-title", ".oa-ib-row-page"]) {
+      await expect(row(0).locator(selector)).toHaveCSS("font-weight", "400");
+      await expect(row(1).locator(selector)).toHaveCSS("font-weight", "600");
+    }
+    await expect(title(0)).not.toHaveCSS(
       "color",
       await title(1).evaluate((el) => getComputedStyle(el).color),
     );
-    await expect(row(0).locator("[data-unread-dot]")).toHaveCount(0);
-    const dot = row(1).locator("[data-unread-dot]");
-    await expect(dot).toHaveCSS("width", "7px");
-    await expect(dot).toHaveCSS("height", "7px");
-    await expect(dot).toHaveCSS("margin-left", "6px");
+    await expect(row(0)).toHaveCSS("content", "none", { pseudo: "before" });
+    await expect(row(1)).toHaveCSS("width", "4px", { pseudo: "before" });
+    await expect(row(1)).toHaveCSS("left", "0px", { pseudo: "before" });
+    await expect(row(0).locator(".oa-ib-row-link")).not.toHaveAccessibleName(
+      /, unread$/,
+    );
     await expect(row(1).locator(".oa-ib-row-link")).toHaveAccessibleName(
       /, unread$/,
     );
@@ -169,7 +172,7 @@ for (const width of [1280, 390]) {
     await expect(badge).toHaveText("1");
     await page.locator("[data-inbox-search-clear]").click();
     await expect(rows).toHaveCount(3);
-    await expect(row(0).locator("[data-unread-dot]")).toBeVisible();
+    await expect(row(0)).toHaveCSS("width", "4px", { pseudo: "before" });
     // The restored note is oldest. Read moves it below the other notes
     // immediately under Unread first and keeps that order across a reload.
     await page.goto(`${updates}&sort=unread`);

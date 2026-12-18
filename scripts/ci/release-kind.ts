@@ -38,11 +38,22 @@
 // tag only for the commit whose own run created it, and a later run would be
 // tagging an older commit from the wrong run. A person re-runs the release
 // commit's own run, which now recognises itself (the failure message says how).
-import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import {
+  type Exec,
+  execWith,
+  ghReads,
+  Undecided,
+  type Wait,
+} from "./gh-read.ts";
 
-export type ExecResult = { code: number; stdout: string; stderr: string };
-export type Exec = (cmd: string, args: string[]) => ExecResult;
+export {
+  type Exec,
+  type ExecResult,
+  RETRY_MS,
+  TOTAL_WAIT_CAP_MS,
+  Undecided,
+} from "./gh-read.ts";
 export type Decision = { isRelease: boolean; log: string[] };
 export type Say = (line: string) => void;
 
@@ -51,40 +62,6 @@ const LABEL = "autorelease: pending";
 
 /** Waits between re-reads of an unconfirmed pending PR: 25 s in all. */
 export const BACKOFF_MS = [1000, 2000, 4000, 8000, 10000];
-/** Waits between tries of one failed gh call: 7 s in all. */
-export const RETRY_MS = [1000, 2000, 4000];
-/** No run waits longer than this in all, across every call and re-read. */
-export const TOTAL_WAIT_CAP_MS = 30_000;
-const sleep = (ms: number) =>
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
-export class Undecided extends Error {}
-
-type Ctx = {
-  exec: Exec;
-  wait: (ms: number) => void;
-  spent: number;
-};
-
-/** Waits ms if the run's total wait stays under the cap; false if it would not. */
-function pause(c: Ctx, ms: number): boolean {
-  if (c.spent + ms > TOTAL_WAIT_CAP_MS) return false;
-  c.spent += ms;
-  c.wait(ms);
-  return true;
-}
-
-/** One gh api read; a failure (a 502, a timeout) is tried again with a short backoff. */
-function api(c: Ctx, path: string, jq?: string): string {
-  for (let i = 0; ; i++) {
-    const r = c.exec("gh", ["api", path, ...(jq ? ["-q", jq] : [])]);
-    if (r.code === 0) return r.stdout.trim();
-    if (i >= RETRY_MS.length || !pause(c, RETRY_MS[i]))
-      throw new Undecided(
-        `could not read ${path} after ${i + 1} tries: ${r.stderr.trim() || `exit ${r.code}`}`,
-      );
-  }
-}
 
 function json(path: string, text: string) {
   try {
@@ -102,15 +79,17 @@ export function decide(
   repo: string,
   sha: string,
   out?: Say,
-  wait: (ms: number) => void = sleep,
+  wait?: Wait,
 ): Decision {
-  const c: Ctx = { exec, wait, spent: 0 };
+  const { read, pause } = ghReads(exec, wait);
+  const api = (path: string, jq?: string) =>
+    read(["api", path, ...(jq ? ["-q", jq] : [])]).trim();
   const log: string[] = [];
   const say = (s: string) => {
     log.push(s);
     out?.(s);
   };
-  const subject = api(c, `repos/${repo}/commits/${sha}`, ".commit.message")
+  const subject = api(`repos/${repo}/commits/${sha}`, ".commit.message")
     .split("\n")[0]
     .trim();
   const named = SUBJECT.exec(subject);
@@ -122,7 +101,7 @@ export function decide(
     let tries = 0;
     for (;;) {
       const path = `repos/${repo}/pulls/${n}`;
-      const pr = json(path, api(c, path));
+      const pr = json(path, api(path));
       const merged = pr.merged === true || Boolean(pr.merged_at);
       const labels = labelsOf(pr);
       say(
@@ -140,7 +119,7 @@ export function decide(
       }
       // Pending but unconfirmed: a read that lags the merge shows merged=false
       // and the test-merge sha. Never skip on that; read again, then fail.
-      if (tries >= BACKOFF_MS.length || !pause(c, BACKOFF_MS[tries++]))
+      if (tries >= BACKOFF_MS.length || !pause(BACKOFF_MS[tries++]))
         throw new Undecided(
           `this commit's subject names release PR #${n}, labelled "${LABEL}", but after ${tries} re-reads it is merged=${merged} with merge_commit_sha=${pr.merge_commit_sha}, not ${sha}. Not skipping the release on that: re-run this run once GitHub shows #${n} merged as ${sha}.`,
         );
@@ -150,7 +129,7 @@ export function decide(
     say("subject is not a release commit's; checking the pending list");
   }
   const listPath = `repos/${repo}/issues?state=closed&labels=autorelease:%20pending&per_page=100`;
-  const issues = json(listPath, api(c, listPath));
+  const issues = json(listPath, api(listPath));
   // One page, no pagination: a full page could hide a pending PR.
   if (issues.length >= 100)
     throw new Undecided(
@@ -184,7 +163,7 @@ export function decide(
     );
   const n = pending[0];
   const prPath = `repos/${repo}/pulls/${n}`;
-  const pr = json(prPath, api(c, prPath));
+  const pr = json(prPath, api(prPath));
   if (!labelsOf(pr).includes(LABEL)) {
     // The list still shows it after its own run tagged it and swapped the label.
     say(
@@ -202,7 +181,7 @@ export function decide(
     );
     return { isRelease: true, log };
   }
-  const status = api(c, `repos/${repo}/compare/${sha}...${merge}`, ".status");
+  const status = api(`repos/${repo}/compare/${sha}...${merge}`, ".status");
   if (status === "ahead") {
     say(
       `decision: release commit ${merge} (#${n}) is newer; its own run creates the release`,
@@ -214,15 +193,6 @@ export function decide(
   );
 }
 
-const real: Exec = (cmd, args) => {
-  const r = spawnSync(cmd, args, { encoding: "utf8" });
-  return {
-    code: r.status ?? 1,
-    stdout: r.stdout ?? "",
-    stderr: r.stderr ?? "",
-  };
-};
-
 function main(argv: string[]): number {
   const get = (f: string) => argv[argv.indexOf(f) + 1];
   const repo = get("--repo");
@@ -232,7 +202,7 @@ function main(argv: string[]): number {
     return 2;
   }
   try {
-    const d = decide(real, repo, sha, (l) => console.error(l));
+    const d = decide(execWith(), repo, sha, (l) => console.error(l));
     console.log(`is_release=${d.isRelease}`);
     return 0;
   } catch (e) {

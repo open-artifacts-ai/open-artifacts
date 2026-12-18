@@ -937,6 +937,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
           .toArray().length
       )
         sql.exec("alter table comment_asks add column irreversible integer");
+      if (
+        !sql
+          .exec(
+            "select 1 from pragma_table_info('comment_asks') where name='notify'",
+          )
+          .toArray().length
+      )
+        sql.exec("alter table comment_asks add column notify text");
       // #1218: comment_answer_locks.option_id, for DOs created before it.
       if (
         !sql
@@ -3487,6 +3495,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     /** Optional expected `editedAt` revision guard (`null` requires an unedited card). */
     expectedEditedAt?: string | null;
     notificationApproval?: boolean;
+    /** A server-checked browser disclosure on this exact pick (#5062). */
+    disclosed?: true;
     /** #2263: the service verified a passkey assertion for this pick (required on a confirm ask). */
     verified?: "passkey";
     /** #2381: the caller may edit the page (a decider must still). */
@@ -3748,6 +3758,14 @@ export class ArtifactRuntime extends DurableObject<Env> {
         if (isDecider && !keepTyped)
           setAnswer(this.sql, a.commentId, {
             ...(startedFromOptionId ? { startedFromOptionId } : {}),
+            ...(a.disclosed &&
+            r.ask.notify?.length &&
+            a.by.ref === author &&
+            a.by.typed &&
+            !a.by.agent &&
+            words === undefined
+              ? { disclosed: true as const }
+              : {}),
             optionId: a.optionId,
             ...(words !== undefined ? { ownWords: words } : {}),
             by: a.by,
@@ -3839,6 +3857,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
       return {
         comment: getComment(this.sql, a.threadId, a.commentId) as StoredComment,
         decision,
+        recipients: decision ? ask.answer?.recipients : undefined,
       };
     });
     this.broadcastComments();
@@ -4046,8 +4065,26 @@ export class ArtifactRuntime extends DurableObject<Env> {
     commentId: string;
     threadId: string;
     key: string;
+    recipients?: string[];
   }): boolean {
     this.ensureSchema();
+    // #5062. Snapshot the secondary destinations with this exact decision.
+    // These are private routing data, never an author's delivery receipt.
+    if (a.recipients) {
+      return (
+        this.sql
+          .exec(
+            `update comment_asks set answer = json_set(answer, '$.recipients', json(?))
+         where comment_id = ? and thread_id = ? and 'answer@' || json_extract(answer, '$.at') = ?
+         returning comment_id`,
+            JSON.stringify(a.recipients),
+            a.commentId,
+            a.threadId,
+            a.key,
+          )
+          .toArray().length === 1
+      );
+    }
     const current = this.ctx.storage.transactionSync(() =>
       recordAnswerNotice(this.sql, a.commentId, a.threadId, a.key),
     );

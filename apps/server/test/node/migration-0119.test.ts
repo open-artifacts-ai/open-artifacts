@@ -1,64 +1,64 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { closeDb } from "../../scripts/migration-seed.ts";
 
-const directory = join(import.meta.dirname, "../../migrations");
-const migration = (file: string) => readFileSync(join(directory, file), "utf8");
-const ledger = "0119_agent_comment_activity.sql";
-
-it.each([false, true])(
-  "indexes verified activity without changing versions or restarting an in-flight replay (populated=%s)",
-  (populated) => {
-    const db = new DatabaseSync(":memory:");
-    try {
-      for (const file of readdirSync(directory)
-        .filter((f) => /^\d{4}_.*\.sql$/.test(f) && f < ledger)
-        .sort())
-        db.exec(migration(file));
-      if (populated)
-        db.exec(`
-      insert into users(id,email,name,role,created_at) values('u','u@example.org','User','member',1);
-      insert into artifacts(id,owner_id,title,format,created_at,updated_at)
-        values('page','u','Page','markdown',1,1);
-      insert into versions(artifact_id,version,entry,created_by,created_at,agent_identity)
-        values('page',1,'i.md','u',1,null),('page',2,'i.md','u',2,'invalid'),('page',3,'i.md','u',3,'{"identityId":"a"}');
-      insert or replace into settings(key,value) values('user_words_backfill','{"artifactId":"page","after":20}');
-    `);
-      const versions = () =>
-        db.prepare("select * from versions order by version").all();
-      const before = versions();
-      db.exec(migration(ledger));
-      expect(versions()).toEqual(before);
-      expect(
-        db
-          .prepare(
-            "select value from settings where key='agent_comment_backfill'",
-          )
-          .get(),
-      ).toEqual(populated ? { value: "" } : undefined);
-      if (!populated) return;
-      expect(
-        db
-          .prepare("select value from settings where key='user_words_backfill'")
-          .get(),
-      ).toEqual({ value: '{"artifactId":"page","after":20}' });
-      expect(
-        db
-          .prepare(`select version from versions indexed by agent_version_recent where created_by='u'
-      and json_valid(agent_identity) and json_extract(agent_identity,'$.identityId')='a'`)
-          .all(),
-      ).toEqual([{ version: 3 }]);
-      db.exec(
-        "insert into agent_comment_activity values('page','thread','comment','u','a',5)",
-      );
-      db.exec("delete from artifacts where id='page'");
-      expect(db.prepare("select * from agent_comment_activity").all()).toEqual(
-        [],
-      );
-    } finally {
-      closeDb(db);
+it("keeps decision follows unique per user, subscriber and scope, and purges them with that scope", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`pragma foreign_keys = on;
+      create table users(id text primary key);
+      create table artifacts(id text primary key);
+      create table folders(id text primary key);
+      create table spaces(id text primary key);
+      create table follows(user_id text, artifact_id text);
+      insert into users values ('a'), ('b');
+      insert into artifacts values ('page');
+      insert into folders values ('folder');
+      insert into spaces values ('space');
+      insert into follows values ('a', 'page');`);
+    db.exec(
+      readFileSync(
+        join(import.meta.dirname, "../../migrations/0119_ask_follows.sql"),
+        "utf8",
+      ),
+    );
+    expect(db.prepare("select * from follows").all()).toEqual([
+      { user_id: "a", artifact_id: "page" },
+    ]);
+    const insert = db.prepare(`insert into ask_follows
+      (user_id,subscriber,artifact_id,folder_id,space_id,created_at)
+      values (?,?,?,?,?,1)`);
+    const count = db.prepare("select count(*) as n from ask_follows");
+    expect(count.get()).toEqual({ n: 0 });
+    expect(() => insert.run("a", "role:r", null, null, null)).toThrow(/check/i);
+    expect(() => insert.run("a", "role:r", "page", "folder", null)).toThrow(
+      /check/i,
+    );
+    expect(() => insert.run("a", "role:r", "missing", null, null)).toThrow(
+      /foreign key/i,
+    );
+    for (const scope of [
+      ["page", null, null],
+      [null, "folder", null],
+      [null, null, "space"],
+    ]) {
+      insert.run("a", "role:r", ...scope);
+      expect(() => insert.run("a", "role:r", ...scope)).toThrow(/unique/i);
+      insert.run("a", "agent:x", ...scope);
+      insert.run("b", "role:r", ...scope);
     }
-  },
-);
+    expect(count.get()).toEqual({ n: 9 });
+    db.exec("delete from users where id='b'");
+    expect(count.get()).toEqual({ n: 6 });
+    db.exec("delete from artifacts where id='page'");
+    expect(count.get()).toEqual({ n: 4 });
+    db.exec("delete from folders where id='folder'");
+    expect(count.get()).toEqual({ n: 2 });
+    db.exec("delete from spaces where id='space'");
+    expect(count.get()).toEqual({ n: 0 });
+  } finally {
+    closeDb(db);
+  }
+});

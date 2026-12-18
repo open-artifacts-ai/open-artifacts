@@ -49,6 +49,7 @@ export const SHAPE = {
   xshare_policy: 5_000,
   xshare_seen: 50_000,
   follows: 50_000,
+  ask_follows: 10_000,
   share_notice_agents: 5_000,
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
   reserved_artifacts: 1_000,
@@ -971,6 +972,23 @@ export const RULES: Record<string, Rule> = {
         updated_at: at,
         deleted_at: c.rand() < 0.05 ? at : null,
         deleted_via: null,
+      };
+    },
+  },
+  // #5062. Seed one scope per subscriber, including personal spaces.
+  ask_follows: {
+    rows: (c) => c.count("ask_follows"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      if (!a || !u) return null;
+      return {
+        user_id: u.id,
+        subscriber: `role:${c.id("r")}`,
+        artifact_id: i % 3 === 0 ? a.id : null,
+        folder_id: i % 3 === 1 ? `fld-${i % c.count("folders")}` : null,
+        space_id: i % 3 === 2 ? u.id : null,
+        created_at: c.time(),
       };
     },
   },

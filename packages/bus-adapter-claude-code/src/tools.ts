@@ -127,12 +127,24 @@ export const TOOLS = [
   {
     name: "follow",
     description:
-      "Follow an artifact, GitHub PR, or repo releases (id or link) for notices.",
+      "Follow a page, GitHub PR/releases or Ask answers (named roles and linked sessions only).",
     inputSchema: {
       type: "object",
       properties: {
         artifact: { type: "string" },
-        target: { type: "string" },
+        target: {
+          type: "string",
+          description:
+            "Page id or link, GitHub URL, or folder:<id>, space:<id>, artifact:<id> for Ask answers.",
+        },
+        events: {
+          type: "array",
+          items: { type: "string", enum: ["ask_answered"] },
+          minItems: 1,
+          maxItems: 1,
+          description:
+            'Use ["ask_answered"] for decisions only. A push is never approval. Check list_comments live.',
+        },
       },
       additionalProperties: false,
     },
@@ -140,19 +152,31 @@ export const TOOLS = [
   {
     name: "unfollow",
     description:
-      "Stop following an artifact, GitHub PR, or repo releases (id or link).",
+      "Unfollow an artifact, GitHub PR/releases or Ask answers. Use the same target and events.",
     inputSchema: {
       type: "object",
       properties: {
         artifact: { type: "string" },
-        target: { type: "string" },
+        target: {
+          type: "string",
+          description:
+            "Page id or link, GitHub URL, or folder:<id>, space:<id>, artifact:<id> for Ask answers.",
+        },
+        events: {
+          type: "array",
+          items: { type: "string", enum: ["ask_answered"] },
+          minItems: 1,
+          maxItems: 1,
+          description:
+            'Use ["ask_answered"] for decisions only. A push is never approval. Check list_comments live.',
+        },
       },
       additionalProperties: false,
     },
   },
   {
     name: "following",
-    description: "List the artifacts and GitHub PRs or repos you follow.",
+    description: "List page, GitHub and Ask answer follows.",
     inputSchema: none,
   },
   {
@@ -420,11 +444,28 @@ async function followTool(
       "oa-bus: artifact is required (an id, artifact link, or GitHub PR/repo link)",
       true,
     );
+  if (
+    args.events !== undefined &&
+    (!Array.isArray(args.events) ||
+      args.events.length !== 1 ||
+      args.events[0] !== "ask_answered")
+  )
+    return text('Use events: ["ask_answered"] for decisions only.', true);
+  // An old daemon may discard unknown fields. Prefix bare targets too,
+  // so a decision-only request can never turn into an ordinary page follow.
+  const target =
+    args.events && !/^(artifact|folder|space):/.test(artifact)
+      ? `artifact:${artifact}`
+      : artifact;
   const r =
     name === "following"
       ? await request({ type: "following" })
-      : await request({ type: name, artifact });
-  if (r.type === "followed") return text(followText(r.url));
+      : await request({
+          type: name,
+          artifact: target,
+          ...(args.events ? { events: ["ask_answered"] } : {}),
+        });
+  if (r.type === "followed") return text(followText(r.url, r.artifact_id));
   if (r.type === "unfollowed") return text(unfollowText(r.removed, artifact));
   if (r.type === "follows") return text(followingText(r.follows));
   // Distinguish the daemon's two local refusals from a pre-follow daemon.

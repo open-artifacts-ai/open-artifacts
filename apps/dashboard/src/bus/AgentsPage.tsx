@@ -5,6 +5,7 @@
 // of it (apps you let in, projects, who can reach your agents) is Settings ›
 // Agents (#3590, slice 1).
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { MemoryHint } from "../settings/MemoryHint";
 import { AgentsHeading } from "./AgentsHeading";
 import { Roster } from "./Roster";
 
@@ -18,6 +19,7 @@ export function AgentsPage({
   return (
     <div className="mx-auto grid min-w-0 max-w-[1120px] gap-[var(--oa-space-4)]">
       <AgentsHeading />
+      <MemoryHint />
       <Roster scope={scope} />
     </div>
   );
