@@ -13,6 +13,13 @@ export const SYSTEM_ACTOR = Object.freeze({
   label: "scheduler",
 } as const);
 
+/** Separate job principal. Only the staging fixture guard accepts it. */
+export const STAGING_FIXTURE_ACTOR = Object.freeze({
+  kind: "system",
+  key: "system:staging-fixtures",
+  label: "staging-fixtures",
+} as const);
+
 /** The job kinds the scheduler inserts. */
 export const SYSTEM_JOB_KINDS = [
   "purge",

@@ -10,6 +10,7 @@ import {
   MEMORY_FLAG,
   MEMORY_MCP_PATH,
   normalizeHost,
+  type RatePrefix,
 } from "@oa/shared";
 import { deriveKey } from "../auth/keys.js";
 import { stmt } from "../db/stmt.js";
@@ -31,7 +32,7 @@ export const OAUTH = {
 } as const;
 
 /** Token grants (refresh storms: 2 KV writes each) per client per RL_ANON window. */
-const TOKEN_KEY = "tok:";
+const TOKEN_KEY = "tok:" satisfies RatePrefix<"oauthTokenClient">;
 
 /** OAuth access-token lifetime (24 h; the provider default is 1 h). */
 export const ACCESS_TOKEN_TTL_S = 86_400;

@@ -17,6 +17,7 @@ import {
   parseGithubFilePath,
   parseGithubRef,
   parseGithubRepoFullName,
+  RATE_PREFIX,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import { type Caller, capOfCaller } from "../auth/authz.js";
@@ -267,7 +268,9 @@ async function authorizeGithubRead(
   }
 
   if (env.RL_GITHUB_READ) {
-    const rl = await env.RL_GITHUB_READ.limit({ key: `ghr:u:${user.id}` });
+    const rl = await env.RL_GITHUB_READ.limit({
+      key: RATE_PREFIX.githubRead + user.id,
+    });
     if (!rl.success) {
       throw new ApiError("rate_limited", "Too many GitHub read requests");
     }

@@ -16,6 +16,7 @@ import {
   OWN_WORDS_MAX,
   PassAskBodySchema,
   PlaceAskBodySchema,
+  type RateKey,
   ReplyBodySchema,
   TakeBackBodySchema,
   ToggleReactionBodySchema,
@@ -597,8 +598,11 @@ export function mountComments(app: AppType): void {
     // #2536: bound fan-out reads per viewer (up to ASK_SLOT_HOMES_MAX DO reads).
     if (
       c.env.RL_ANON &&
-      !(await c.env.RL_ANON.limit({ key: `ask-slots:${c.var.user.id}` }))
-        .success
+      !(
+        await c.env.RL_ANON.limit({
+          key: `ask-slots:${c.var.user.id}` satisfies RateKey<"askSlots">,
+        })
+      ).success
     )
       throw new ApiError(
         "rate_limited",

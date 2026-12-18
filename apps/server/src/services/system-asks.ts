@@ -1,5 +1,6 @@
 import {
   type Member,
+  RATE_PREFIX,
   STREAMS_FLAG,
   type SystemAskAnswerBody,
 } from "@oa/shared";
@@ -9,11 +10,7 @@ import { interactiveSession, requireUser } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
 import { freshReauth, requireFreshReauth } from "../auth/reauth.js";
 import { busConfigCap } from "../bus/cap.js";
-import {
-  BUS_WRITE_KEY,
-  overLimit,
-  STREAM_APPROVE_KEY,
-} from "../bus/rate-limit.js";
+import { overLimit } from "../bus/rate-limit.js";
 import {
   finishSystemAnswer,
   insertSystemAsks,
@@ -141,7 +138,10 @@ export async function answerSystemAsk(
   // Keep the original routes' own checks. An API answer must not give
   // the same person another key or bus write budget.
   if (!legacy && p.source !== "held") {
-    const key = p.source === "stream" ? STREAM_APPROVE_KEY : BUS_WRITE_KEY;
+    const key =
+      p.source === "stream"
+        ? RATE_PREFIX.busStreamApprove
+        : RATE_PREFIX.busWrite;
     if (await overLimit(c.env, [key + user.id]))
       throw new ApiError("rate_limited", "Too many requests.", undefined, {
         "retry-after": "60",

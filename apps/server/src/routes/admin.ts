@@ -1,4 +1,4 @@
-import { R } from "@oa/shared";
+import { R, RATE_PREFIX } from "@oa/shared";
 import { caller, capOfCaller, requireUser } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { orgCan } from "../auth/policy.js";
@@ -85,7 +85,7 @@ export function mountAdmin(app: AppType): void {
     if (last) return c.json(last);
     const rl = c.env.RL_AUTH;
     if (rl) {
-      const key = `broker-check:${authConfig(c.env).installKey}`;
+      const key = RATE_PREFIX.brokerCheck + authConfig(c.env).installKey;
       for (let i = 0; i < BROKER_CHECK_RL_UNITS; i++)
         if (!(await rl.limit({ key })).success)
           throw new ApiError(

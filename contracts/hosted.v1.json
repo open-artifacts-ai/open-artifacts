@@ -1,0 +1,2645 @@
+{
+  "bindings": {
+    "ACCESS_CLIENT_ID": {
+      "type": "plain_text"
+    },
+    "ACCESS_TEAM_DOMAIN": {
+      "type": "plain_text"
+    },
+    "AI": {
+      "type": "ai"
+    },
+    "APP_HOST": {
+      "type": "plain_text"
+    },
+    "ARTIFACT_RUNTIME": {
+      "className": "ArtifactRuntime",
+      "type": "durable_object_namespace"
+    },
+    "ASSETS": {
+      "type": "assets"
+    },
+    "AUDIT_TEAM_WINDOW_DAYS": {
+      "type": "plain_text"
+    },
+    "BROWSER": {
+      "type": "browser"
+    },
+    "BUS_HUB": {
+      "className": "BusHub",
+      "type": "durable_object_namespace"
+    },
+    "CF_ACCOUNT_ID": {
+      "type": "plain_text"
+    },
+    "CONTENT_HOST": {
+      "type": "plain_text"
+    },
+    "DATA_DAILY_WRITES": {
+      "type": "plain_text"
+    },
+    "DATA_DOC_BYTES": {
+      "type": "plain_text"
+    },
+    "DB": {
+      "type": "d1"
+    },
+    "DIRECTORY_SYNC": {
+      "className": "DirectorySync",
+      "type": "durable_object_namespace"
+    },
+    "DOC_ROOM": {
+      "className": "DocRoom",
+      "type": "durable_object_namespace"
+    },
+    "EMAIL": {
+      "type": "send_email"
+    },
+    "EMAIL_FROM": {
+      "type": "plain_text"
+    },
+    "EMBED_ALLOW_SAME_SITE": {
+      "type": "plain_text"
+    },
+    "EMBED_ORIGINS": {
+      "type": "plain_text"
+    },
+    "ENVIRONMENT": {
+      "type": "plain_text"
+    },
+    "FILES": {
+      "type": "r2_bucket"
+    },
+    "FLAG_OVERRIDES": {
+      "type": "plain_text"
+    },
+    "OAUTH_KV": {
+      "type": "kv_namespace"
+    },
+    "OAUTH_KV_ID": {
+      "type": "plain_text"
+    },
+    "OWNER_EMAIL": {
+      "type": "plain_text"
+    },
+    "PLAN": {
+      "type": "plain_text"
+    },
+    "PUBLIC_HOME": {
+      "type": "plain_text"
+    },
+    "RECALL_INDEX": {
+      "type": "vectorize"
+    },
+    "RL_ANON": {
+      "type": "ratelimit"
+    },
+    "RL_ANON_WRITES": {
+      "type": "ratelimit"
+    },
+    "RL_AUTH": {
+      "type": "ratelimit"
+    },
+    "RL_DIRECTORY": {
+      "type": "ratelimit"
+    },
+    "RL_HOOKS": {
+      "type": "ratelimit"
+    },
+    "SERVER_THUMBNAILS": {
+      "type": "plain_text"
+    },
+    "SITE_HOSTS": {
+      "type": "plain_text"
+    },
+    "STREAM_HUB": {
+      "className": "StreamHub",
+      "type": "durable_object_namespace"
+    },
+    "USER_PRESENCE": {
+      "className": "UserPresence",
+      "type": "durable_object_namespace"
+    },
+    "WORKER_NAME": {
+      "type": "plain_text"
+    }
+  },
+  "contentRoutes": {
+    "ALL /robots.txt": {
+      "auth": "public"
+    },
+    "GET /*": {
+      "auth": "signed"
+    },
+    "GET /_oa/*": {
+      "auth": "public"
+    },
+    "GET /robots.txt": {
+      "auth": "public"
+    }
+  },
+  "durableObjects": {
+    "ArtifactRuntime": {
+      "storage": "sqlite",
+      "tag": "v1"
+    },
+    "BusHub": {
+      "storage": "sqlite",
+      "tag": "v4"
+    },
+    "DirectorySync": {
+      "storage": "sqlite",
+      "tag": "v3"
+    },
+    "DocRoom": {
+      "storage": "sqlite",
+      "tag": "v5"
+    },
+    "StreamHub": {
+      "storage": "sqlite",
+      "tag": "v6"
+    },
+    "UserPresence": {
+      "storage": "sqlite",
+      "tag": "v2"
+    }
+  },
+  "hookRefusals": [
+    "bad_input",
+    "bad_route",
+    "grant_refused",
+    "no_code",
+    "no_email",
+    "spaces_blocked",
+    "user_refused"
+  ],
+  "migrations": {
+    "0000_init.sql": "unmarked",
+    "0001_upload_received.sql": "unmarked",
+    "0002_version_format.sql": "unmarked",
+    "0003_counters.sql": "unmarked",
+    "0004_purge_backoff.sql": "unmarked",
+    "0005_thumbnail_version.sql": "unmarked",
+    "0006_display_name.sql": "unmarked",
+    "0007_live_partial_indexes.sql": "unmarked",
+    "0008_direct_signin.sql": "unmarked",
+    "0009_spaces.sql": "unmarked",
+    "0010_guest_lapsed.sql": "unmarked",
+    "0011_restricted_created_at.sql": "unmarked",
+    "0012_agent_identity.sql": "unmarked",
+    "0013_frozen_edits.sql": "unmarked",
+    "0014_data_writers.sql": "unmarked",
+    "0015_sweep_failures.sql": "unmarked",
+    "0016_google_relink.sql": "unmarked",
+    "0017_image_format.sql": "non-additive",
+    "0018_trash_space.sql": "unmarked",
+    "0019_audit_cred.sql": "unmarked",
+    "0020_oauth_kv.sql": "unmarked",
+    "0021_removed_by_sync.sql": "unmarked",
+    "0022_user_erased.sql": "unmarked",
+    "0023_follows.sql": "unmarked",
+    "0024_bus.sql": "unmarked",
+    "0025_creator_months.sql": "unmarked",
+    "0026_comments_setting.sql": "unmarked",
+    "0027_upload_digest.sql": "unmarked",
+    "0028_upload_expected_sha256.sql": "unmarked",
+    "0029_artifact_asks.sql": "unmarked",
+    "0030_data_writes_total.sql": "unmarked",
+    "0031_version_agent_identity.sql": "unmarked",
+    "0032_comment_email.sql": "unmarked",
+    "0033_comment_access.sql": "unmarked",
+    "0034_doc_format.sql": "unmarked",
+    "0035_passkeys_pick_assertions_settings.sql": "unmarked",
+    "0036_version_contributors.sql": "unmarked",
+    "0037_inbox_ask_fields.sql": "unmarked",
+    "0038_invited_at.sql": "unmarked",
+    "0039_version_doc_save.sql": "unmarked",
+    "0040_share_can_comment.sql": "unmarked",
+    "0041_email_optouts.sql": "unmarked",
+    "0042_bus_machine_updates.sql": "unmarked",
+    "0043_inbox_items.sql": "unmarked",
+    "0044_agent_requests.sql": "unmarked",
+    "0045_email_bounce_pause.sql": "unmarked",
+    "0046_comment_pictures.sql": "unmarked",
+    "0047_inbox_later.sql": "unmarked",
+    "0048_notification_prefs.sql": "unmarked",
+    "0049_push.sql": "unmarked",
+    "0050_agent_requests_switch.sql": "unmarked",
+    "0051_agent_requests_phone_push.sql": "unmarked",
+    "0052_ask_slots.sql": "unmarked",
+    "0053_account_push.sql": "unmarked",
+    "0054_member_viewer_comments.sql": "additive-reviewed",
+    "0055_person_handles.sql": "unmarked",
+    "0056_bus_machine_versions.sql": "unmarked",
+    "0057_push_subscription_diagnostics.sql": "unmarked",
+    "0058_library_archive.sql": "additive-reviewed",
+    "0059_audit_log_group_name_and_actor_idx.sql": "unmarked",
+    "0060_audit_log_action_space_idx.sql": "unmarked",
+    "0061_audit_log_target_idx.sql": "unmarked",
+    "0062_artifact_copied_from.sql": "additive-reviewed",
+    "0063_github_events_bus.sql": "additive-reviewed",
+    "0064_github_app_reads.sql": "additive-reviewed",
+    "0065_notification_interrupt.sql": "unmarked",
+    "0066_chat.sql": "unmarked",
+    "0067_sites.sql": "unmarked",
+    "0068_drop_old_notification_columns.sql": "non-additive",
+    "0069_chat_pictures.sql": "unmarked",
+    "0070_user_words.sql": "additive-reviewed",
+    "0071_user_word_vectors.sql": "additive-reviewed",
+    "0072_chat_agent_name.sql": "unmarked",
+    "0073_chat_read.sql": "unmarked",
+    "0074_folders.sql": "unmarked",
+    "0075_memory_projects.sql": "unmarked",
+    "0076_token_scope.sql": "unmarked",
+    "0077_artifact_slugs.sql": "unmarked",
+    "0078_esigning.sql": "unmarked",
+    "0079_user_words_mirror_backfill.sql": "additive-reviewed",
+    "0080_github_repo_verification_generation.sql": "non-additive",
+    "0081_revoked_sessions.sql": "unmarked",
+    "0082_signing_public_keys.sql": "unmarked",
+    "0083_slides_format.sql": "unmarked",
+    "0084_presenter_notes.sql": "unmarked",
+    "0085_folder_move_confirms.sql": "unmarked",
+    "0086_inline_edit_session.sql": "unmarked",
+    "0087_inbox_saved_filters.sql": "unmarked",
+    "0088_design_native.sql": "non-additive",
+    "0089_memory_l0_provenance.sql": "unmarked",
+    "0090_user_handle_redirects.sql": "unmarked",
+    "0091_desktop_auth_codes.sql": "unmarked",
+    "0092_memory_scope_cap_256k.sql": "non-additive",
+    "0093_user_artifact_pins.sql": "unmarked",
+    "0094_artifact_attachments.sql": "unmarked",
+    "0095_artifact_linked_agent.sql": "unmarked",
+    "0096_desktop_auth_session_meta.sql": "unmarked",
+    "0097_member_index_outbox.sql": "additive-reviewed",
+    "0098_gateway_grants.sql": "unmarked",
+    "0099_import_key_upload_chunks.sql": "unmarked",
+    "0100_apns_devices.sql": "unmarked",
+    "0101_token_stream_name.sql": "unmarked",
+    "0102_user_words_ask_state.sql": "additive-reviewed",
+    "0103_stream_key_requests.sql": "unmarked",
+    "0104_desktop_auth_client.sql": "unmarked",
+    "0105_apns_devices_token_id.sql": "unmarked",
+    "0106_cross_instance_sharing.sql": "non-additive",
+    "0107_folder_project_links.sql": "unmarked",
+    "0108_bus_machines_desktop_token_id.sql": "unmarked",
+    "0109_ask_effects.sql": "unmarked",
+    "0110_desktop_connections.sql": "unmarked",
+    "0111_desktop_enrollment.sql": "unmarked",
+    "0112_inbox_done.sql": "non-additive",
+    "0113_folder_effect_ranges.sql": "unmarked",
+    "0114_recycled_owner_email.sql": "unmarked",
+    "0115_system_ask_reservations.sql": "unmarked",
+    "0116_bus_send_keys.sql": "unmarked",
+    "0117_inbox_agent_threads.sql": "additive-reviewed",
+    "0118_recall_vectors.sql": "additive-reviewed"
+  },
+  "rateLimits": {
+    "anonId": {
+      "binding": "RL_ANON",
+      "prefix": "anonid:ip:",
+      "routes": [
+        "GET /api/v1/artifacts/:id/anon-id"
+      ],
+      "scope": "ip",
+      "when": "anonymous"
+    },
+    "askSlots": {
+      "binding": "RL_ANON",
+      "prefix": "ask-slots:",
+      "routes": [
+        "GET /api/v1/artifacts/:id/ask-slots"
+      ],
+      "scope": "user"
+    },
+    "brokerCheck": {
+      "binding": "RL_AUTH",
+      "prefix": "broker-check:",
+      "routes": [
+        "POST /api/v1/admin/broker-check"
+      ],
+      "scope": "install"
+    },
+    "busApprove": {
+      "binding": "RL_ANON",
+      "prefix": "bus-approve:u:",
+      "routes": [
+        "POST /bus/approve"
+      ],
+      "scope": "user",
+      "when": "step=decide"
+    },
+    "busCode": {
+      "binding": "RL_ANON",
+      "prefix": "bus-code:u:",
+      "routes": [
+        "POST /bus/approve"
+      ],
+      "scope": "user",
+      "when": "step=code"
+    },
+    "busCodeIp": {
+      "binding": "RL_ANON",
+      "prefix": "bus-code:ip:",
+      "routes": [
+        "POST /bus/approve"
+      ],
+      "scope": "ip",
+      "when": "step=code"
+    },
+    "busConnect": {
+      "binding": "RL_ANON_WRITES",
+      "fallback": "RL_ANON",
+      "prefix": "bus-conn:ip:",
+      "routes": [
+        "GET /bus/connect"
+      ],
+      "scope": "ip"
+    },
+    "busDevice": {
+      "binding": "RL_ANON",
+      "prefix": "bus-dev:ip:",
+      "routes": [
+        "POST /bus/device"
+      ],
+      "scope": "ip"
+    },
+    "busSend": {
+      "binding": "RL_ANON",
+      "prefix": "bus-send:ip:",
+      "routes": [
+        "POST /bus/send"
+      ],
+      "scope": "ip"
+    },
+    "busStreamApprove": {
+      "binding": "RL_ANON",
+      "prefix": "bus-skapprove:u:",
+      "routes": [
+        "POST /api/v1/me/system-asks/:id/answer",
+        "POST /bus/stream-keys/approve/:id"
+      ],
+      "scope": "user"
+    },
+    "busStreamCreate": {
+      "binding": "RL_ANON",
+      "prefix": "bus-skreq:u:",
+      "routes": [
+        "POST /api/v1/bus/stream-keys/requests"
+      ],
+      "scope": "user"
+    },
+    "busStreamMachine": {
+      "binding": "RL_ANON",
+      "prefix": "bus-skreq:m:",
+      "routes": [
+        "POST /api/v1/bus/stream-keys/requests"
+      ],
+      "scope": "machine"
+    },
+    "busTokenCode": {
+      "binding": "RL_ANON",
+      "prefix": "bus-tok:dc:",
+      "routes": [
+        "POST /bus/device/token"
+      ],
+      "scope": "device-code"
+    },
+    "busTokenIp": {
+      "binding": "RL_ANON",
+      "prefix": "bus-tok:ip:",
+      "routes": [
+        "POST /bus/device/token"
+      ],
+      "scope": "ip"
+    },
+    "busWrite": {
+      "binding": "RL_ANON",
+      "prefix": "bus-write:u:",
+      "routes": [
+        "DELETE /api/v1/bus/links/:id",
+        "DELETE /api/v1/bus/reach/:id",
+        "DELETE /api/v1/bus/roles/:id",
+        "DELETE /api/v1/bus/roles/cleared/:id",
+        "POST /api/v1/bus/machines/:id/install-now",
+        "POST /api/v1/bus/roles",
+        "POST /api/v1/bus/roles/cleared/:id",
+        "POST /api/v1/bus/roles/cleared/acknowledge",
+        "POST /api/v1/bus/roles/proposals/:id",
+        "POST /api/v1/me/system-asks/:id/answer",
+        "PUT /api/v1/bus/links",
+        "PUT /api/v1/bus/reach",
+        "PUT /api/v1/bus/roles",
+        "PUT /api/v1/bus/run-version",
+        "PUT /api/v1/bus/send-keys/:name",
+        "PUT /api/v1/bus/updates-paused"
+      ],
+      "scope": "user"
+    },
+    "code": {
+      "binding": "RL_AUTH",
+      "prefix": "${installKey}:",
+      "routes": [
+        "POST /auth/code/request",
+        "POST /auth/code/verify"
+      ],
+      "scope": "install-ip"
+    },
+    "dataWrite": {
+      "binding": "RL_ANON_WRITES",
+      "fallback": "RL_ANON",
+      "prefix": "ip:",
+      "routes": [
+        "DELETE /api/v1/artifacts/:id/data/:col/:doc",
+        "PATCH /api/v1/artifacts/:id/data/:col/:doc",
+        "PUT /api/v1/artifacts/:id/data/:col/:doc"
+      ],
+      "scope": "ip",
+      "when": "anonymous"
+    },
+    "desktopConsent": {
+      "binding": "RL_ANON",
+      "prefix": "desktop:consent:u:",
+      "routes": [
+        "GET /auth/desktop/authorize"
+      ],
+      "scope": "user"
+    },
+    "desktopEnroll": {
+      "binding": "RL_ANON",
+      "prefix": "desktop:enroll:u:",
+      "routes": [
+        "POST /api/v1/desktop/enroll-machine"
+      ],
+      "scope": "user"
+    },
+    "desktopToken": {
+      "binding": "RL_ANON",
+      "prefix": "desktop:token:ip:",
+      "routes": [
+        "POST /auth/desktop/token"
+      ],
+      "scope": "ip"
+    },
+    "directory": {
+      "binding": "RL_DIRECTORY",
+      "prefix": "dir:",
+      "routes": [
+        "GET /api/v1/directory/groups"
+      ],
+      "scope": "user"
+    },
+    "doc": {
+      "binding": "RL_ANON",
+      "prefix": "doc:ip:",
+      "routes": [
+        "GET /api/v1/artifacts/:id/doc"
+      ],
+      "scope": "ip",
+      "when": "anonymous"
+    },
+    "events": {
+      "binding": "RL_ANON",
+      "prefix": "ev:ip:",
+      "routes": [
+        "GET /api/v1/artifacts/:id/events"
+      ],
+      "scope": "ip",
+      "when": "anonymous"
+    },
+    "githubRead": {
+      "binding": "RL_GITHUB_READ",
+      "prefix": "ghr:u:",
+      "routes": [
+        "GET /api/v1/integrations/github/repos/:owner/:name/checks",
+        "GET /api/v1/integrations/github/repos/:owner/:name/contents",
+        "GET /api/v1/integrations/github/repos/:owner/:name/diff",
+        "GET /api/v1/integrations/github/repos/:owner/:name/pulls/:number",
+        "GET /api/v1/integrations/github/repos/:owner/:name/releases"
+      ],
+      "scope": "user"
+    },
+    "githubWebhook": {
+      "binding": "RL_GITHUB_WEBHOOK",
+      "fallback": "RL_ANON_WRITES",
+      "prefix": "gh-wh:",
+      "routes": [
+        "POST /webhooks/github"
+      ],
+      "scope": "install-github-installation"
+    },
+    "oauthConsent": {
+      "binding": "RL_ANON",
+      "prefix": "consent:u:",
+      "routes": [
+        "GET /oauth/authorize"
+      ],
+      "scope": "user"
+    },
+    "oauthCopy": {
+      "binding": "RL_ANON",
+      "prefix": "oauth-copy:",
+      "routes": [
+        "POST /__oa/oauth-store/copy"
+      ],
+      "scope": "install-ip"
+    },
+    "oauthRegister": {
+      "binding": "RL_ANON",
+      "prefix": "reg:ip:",
+      "routes": [
+        "POST /oauth/register"
+      ],
+      "scope": "ip"
+    },
+    "oauthTokenClient": {
+      "binding": "RL_ANON",
+      "prefix": "tok:",
+      "routes": [
+        "POST /oauth/token"
+      ],
+      "scope": "client"
+    },
+    "oauthTokenIp": {
+      "binding": "RL_ANON",
+      "prefix": "tok:ip:",
+      "routes": [
+        "POST /oauth/token"
+      ],
+      "scope": "ip"
+    },
+    "onboarding": {
+      "binding": "RL_ANON",
+      "prefix": "onboarding-events:u:",
+      "routes": [
+        "POST /api/v1/onboarding/events"
+      ],
+      "scope": "user"
+    },
+    "pdfArtifact": {
+      "binding": "RL_ANON",
+      "prefix": "pdf:art:",
+      "routes": [
+        "GET /api/v1/artifacts/:id/pdf/download"
+      ],
+      "scope": "artifact"
+    },
+    "pdfIp": {
+      "binding": "RL_ANON",
+      "prefix": "pdf:ip:",
+      "routes": [
+        "GET /api/v1/artifacts/:id/pdf/download"
+      ],
+      "scope": "ip"
+    },
+    "stream": {
+      "binding": "RL_ANON",
+      "prefix": "stream:ip:",
+      "routes": [
+        "GET /api/v1/artifacts/:id/streams/:name"
+      ],
+      "scope": "ip",
+      "when": "anonymous"
+    },
+    "subscribe": {
+      "binding": "RL_ANON",
+      "prefix": "sub:ip:",
+      "routes": [
+        "GET /api/v1/artifacts/:id/data-subscribe"
+      ],
+      "scope": "ip",
+      "when": "anonymous"
+    },
+    "testHook": {
+      "binding": "RL_HOOKS",
+      "fallback": "RL_ANON",
+      "prefix": "test:",
+      "routes": [
+        "ALL /__test/*"
+      ],
+      "scope": "install-ip"
+    }
+  },
+  "routes": {
+    "ALL /.well-known/apple-app-site-association": {
+      "auth": "public"
+    },
+    "ALL /__test/*": {
+      "auth": "public"
+    },
+    "ALL /healthz": {
+      "auth": "public"
+    },
+    "ALL /llms.txt": {
+      "auth": "public"
+    },
+    "ALL /robots.txt": {
+      "auth": "public"
+    },
+    "ALL /skill.md": {
+      "auth": "public"
+    },
+    "ALL /skill/:part": {
+      "auth": "public"
+    },
+    "ALL /upgrade.md": {
+      "auth": "public"
+    },
+    "DELETE /api/v1/artifacts/:id": {
+      "action": "delete",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "DELETE /api/v1/artifacts/:id/ask-slots/:key": {
+      "action": "publish",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "DELETE /api/v1/artifacts/:id/attachments/:attachedId": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "artifacts.attachments"
+      ],
+      "signedIn": true
+    },
+    "DELETE /api/v1/artifacts/:id/comments/:threadId/agents/:key": {
+      "action": "comments.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "DELETE /api/v1/artifacts/:id/comments/:threadId/comments/:commentId": {
+      "action": "comments.read",
+      "auth": "artifact",
+      "guestAction": "comments.write"
+    },
+    "DELETE /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer": {
+      "action": "comments.write",
+      "anon401": true,
+      "auth": "artifact",
+      "interactive": true
+    },
+    "DELETE /api/v1/artifacts/:id/data/:col/:doc": {
+      "action": "data.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "DELETE /api/v1/artifacts/:id/pin": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "library.pins"
+      ]
+    },
+    "DELETE /api/v1/artifacts/:id/shares/:email": {
+      "action": "unshare",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "DELETE /api/v1/artifacts/:id/storage/:key": {
+      "action": "storage",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "DELETE /api/v1/bus/links/:id": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true
+    },
+    "DELETE /api/v1/bus/machines/:id": {
+      "auth": "user"
+    },
+    "DELETE /api/v1/bus/reach/:id": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true
+    },
+    "DELETE /api/v1/bus/roles/:id": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true
+    },
+    "DELETE /api/v1/bus/roles/cleared/:id": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true
+    },
+    "DELETE /api/v1/bus/send-keys/:name": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "bus.send_only"
+      ]
+    },
+    "DELETE /api/v1/directory": {
+      "action": "directory.disconnect",
+      "auth": "org",
+      "interactive": true
+    },
+    "DELETE /api/v1/directory/held/:groupId/snooze": {
+      "action": "directory.manage",
+      "auth": "org"
+    },
+    "DELETE /api/v1/directory/org-mappings/:groupId": {
+      "action": "org.mappings",
+      "auth": "org"
+    },
+    "DELETE /api/v1/directory/restricted-groups/:groupId": {
+      "action": "restricted.groups",
+      "auth": "org"
+    },
+    "DELETE /api/v1/folder-project-links": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "folders.project_links"
+      ]
+    },
+    "DELETE /api/v1/folders/:id/shares/:email": {
+      "auth": "user"
+    },
+    "DELETE /api/v1/integrations/github/app": {
+      "action": "github.manage",
+      "auth": "org",
+      "interactive": true
+    },
+    "DELETE /api/v1/integrations/github/repos/:owner/:name": {
+      "action": "github.manage",
+      "auth": "org"
+    },
+    "DELETE /api/v1/me/agent-listens/:id": {
+      "auth": "user",
+      "interactive": true
+    },
+    "DELETE /api/v1/me/inbox/filters/:id": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "inbox.search_v2"
+      ]
+    },
+    "DELETE /api/v1/me/inbox/mutes": {
+      "auth": "user",
+      "interactive": true
+    },
+    "DELETE /api/v1/me/inbox/mutes/:kind/:id": {
+      "auth": "user",
+      "interactive": true
+    },
+    "DELETE /api/v1/me/push/apns/:id": {
+      "auth": "user",
+      "runtimeFlags": [
+        "mobile.apns_push"
+      ]
+    },
+    "DELETE /api/v1/me/push/subscriptions/:id": {
+      "auth": "user",
+      "interactive": true
+    },
+    "DELETE /api/v1/me/sign-in-methods/:provider": {
+      "auth": "user",
+      "interactive": true
+    },
+    "DELETE /api/v1/members/:id": {
+      "action": "members.manage",
+      "auth": "org"
+    },
+    "DELETE /api/v1/members/:id/identities/:provider": {
+      "action": "members.manage",
+      "auth": "org"
+    },
+    "DELETE /api/v1/members/:id/restricted": {
+      "action": "restricted.member",
+      "auth": "org",
+      "team": true
+    },
+    "DELETE /api/v1/oauth-clients/:grantId": {
+      "auth": "user"
+    },
+    "DELETE /api/v1/passkeys/:id": {
+      "auth": "user",
+      "interactive": true
+    },
+    "DELETE /api/v1/sites/:host": {
+      "action": "sites.manage",
+      "auth": "org",
+      "interactive": true
+    },
+    "DELETE /api/v1/spaces/:id": {
+      "auth": "user"
+    },
+    "DELETE /api/v1/spaces/:id/mappings/:groupId": {
+      "auth": "user"
+    },
+    "DELETE /api/v1/spaces/:id/members/:userId": {
+      "auth": "user"
+    },
+    "DELETE /api/v1/tokens/:id": {
+      "auth": "user"
+    },
+    "DELETE /api/v1/xshare/network/:id": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "sharing.cross_instance"
+      ]
+    },
+    "GET /*": {
+      "auth": "public"
+    },
+    "GET /.well-known/apple-app-site-association": {
+      "auth": "public"
+    },
+    "GET /.well-known/oa-signing.json": {
+      "auth": "public",
+      "runtimeFlags": [
+        "artifacts.esigning"
+      ]
+    },
+    "GET /.well-known/oauth-authorization-server": {
+      "auth": "oauth-provider"
+    },
+    "GET /.well-known/oauth-protected-resource": {
+      "auth": "oauth-provider"
+    },
+    "GET /.well-known/oauth-protected-resource/memory/mcp": {
+      "auth": "oauth-provider"
+    },
+    "GET /:atHandle{@[^/]+}/:slug": {
+      "auth": "public"
+    },
+    "GET /a/:id": {
+      "auth": "public"
+    },
+    "GET /a/:id/full": {
+      "auth": "public"
+    },
+    "GET /a/:id/v/:v": {
+      "auth": "public"
+    },
+    "GET /api/v1/artifacts": {
+      "auth": "user",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id": {
+      "action": "view",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/agent-actions": {
+      "action": "publish",
+      "auth": "artifact",
+      "interactive": true,
+      "runtimeFlags": [
+        "artifacts.agent_actions"
+      ],
+      "signedIn": true
+    },
+    "GET /api/v1/artifacts/:id/agent-actions/:runId": {
+      "action": "publish",
+      "auth": "artifact",
+      "interactive": true,
+      "runtimeFlags": [
+        "artifacts.agent_actions"
+      ],
+      "signedIn": true
+    },
+    "GET /api/v1/artifacts/:id/agents": {
+      "action": "comments.read",
+      "auth": "artifact"
+    },
+    "GET /api/v1/artifacts/:id/anon-id": {
+      "action": "view",
+      "auth": "artifact"
+    },
+    "GET /api/v1/artifacts/:id/ask-slots": {
+      "action": "comments.read",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/attachments": {
+      "action": "view",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "artifacts.attachments"
+      ]
+    },
+    "GET /api/v1/artifacts/:id/comments": {
+      "action": "comments.read",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/content-url": {
+      "action": "content.mint",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/data-count/:col": {
+      "action": "data.read",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/data-subscribe": {
+      "action": "subscribe",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/data/:col": {
+      "action": "data.read",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/data/:col/:doc": {
+      "action": "data.read",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/design": {
+      "action": "version.file",
+      "auth": "artifact"
+    },
+    "GET /api/v1/artifacts/:id/doc": {
+      "action": "events",
+      "auth": "artifact"
+    },
+    "GET /api/v1/artifacts/:id/doc/images/:imageId": {
+      "action": "view",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "docs.images"
+      ]
+    },
+    "GET /api/v1/artifacts/:id/doc/state": {
+      "action": "view",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "desktop.local_sync"
+      ],
+      "signedIn": true
+    },
+    "GET /api/v1/artifacts/:id/events": {
+      "action": "events",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/inline-edit/ws": {
+      "action": "view",
+      "auth": "artifact",
+      "interactive": true,
+      "runtimeFlags": [
+        "artifacts.inline_edit"
+      ],
+      "signedIn": true
+    },
+    "GET /api/v1/artifacts/:id/pdf/download": {
+      "auth": "signed"
+    },
+    "GET /api/v1/artifacts/:id/pictures/:pictureId": {
+      "action": "comments.read",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/shares": {
+      "action": "share",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "GET /api/v1/artifacts/:id/signatures": {
+      "action": "view",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "artifacts.esigning"
+      ]
+    },
+    "GET /api/v1/artifacts/:id/signatures/:requestId/certificate": {
+      "action": "view",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "artifacts.esigning"
+      ]
+    },
+    "GET /api/v1/artifacts/:id/storage": {
+      "action": "storage",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "GET /api/v1/artifacts/:id/storage/:key": {
+      "action": "storage",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "GET /api/v1/artifacts/:id/streams/:name": {
+      "action": "subscribe",
+      "auth": "artifact"
+    },
+    "GET /api/v1/artifacts/:id/thumbnail": {
+      "action": "thumbnail.read",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/versions": {
+      "action": "versions",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/versions/:v/files/*": {
+      "action": "version.file",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/artifacts/:id/versions/:v/presenter-notes": {
+      "action": "presenter.notes",
+      "auth": "artifact"
+    },
+    "GET /api/v1/audit": {
+      "action": "audit.read",
+      "auth": "org",
+      "interactive": true
+    },
+    "GET /api/v1/audit/export": {
+      "action": "audit.read",
+      "auth": "org",
+      "interactive": true
+    },
+    "GET /api/v1/bus/agents": {
+      "action": "mcp.connect",
+      "auth": "org"
+    },
+    "GET /api/v1/bus/link-report": {
+      "auth": "signed"
+    },
+    "GET /api/v1/bus/links": {
+      "action": "mcp.connect",
+      "auth": "org"
+    },
+    "GET /api/v1/bus/machines": {
+      "auth": "user"
+    },
+    "GET /api/v1/bus/ping": {
+      "auth": "user"
+    },
+    "GET /api/v1/bus/reach": {
+      "action": "mcp.connect",
+      "auth": "org"
+    },
+    "GET /api/v1/bus/roles": {
+      "action": "mcp.connect",
+      "auth": "org"
+    },
+    "GET /api/v1/bus/roles/cleared": {
+      "action": "mcp.connect",
+      "auth": "org"
+    },
+    "GET /api/v1/desktop/feed": {
+      "auth": "user",
+      "runtimeFlags": [
+        "desktop.app"
+      ]
+    },
+    "GET /api/v1/directory": {
+      "action": "members.manage",
+      "auth": "org"
+    },
+    "GET /api/v1/directory/callback": {
+      "auth": "user"
+    },
+    "GET /api/v1/directory/connect": {
+      "action": "directory.manage",
+      "auth": "org",
+      "team": true
+    },
+    "GET /api/v1/directory/groups": {
+      "action": "org.mappings",
+      "auth": "org"
+    },
+    "GET /api/v1/directory/org-mappings": {
+      "action": "org.mappings",
+      "auth": "org"
+    },
+    "GET /api/v1/directory/restricted-groups": {
+      "action": "restricted.groups",
+      "auth": "org"
+    },
+    "GET /api/v1/folder-project-links": {
+      "auth": "user",
+      "runtimeFlags": [
+        "folders.project_links"
+      ]
+    },
+    "GET /api/v1/folders": {
+      "auth": "user",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/folders/:id": {
+      "auth": "user",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/folders/:id/children": {
+      "auth": "user",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/folders/:id/shares": {
+      "auth": "user"
+    },
+    "GET /api/v1/inbox/facets": {
+      "auth": "user",
+      "runtimeFlags": [
+        "inbox.search_v2"
+      ]
+    },
+    "GET /api/v1/inbox/search": {
+      "auth": "user",
+      "runtimeFlags": [
+        "inbox.search_v2"
+      ]
+    },
+    "GET /api/v1/integrations/github/app": {
+      "action": "github.manage",
+      "auth": "org"
+    },
+    "GET /api/v1/integrations/github/app/callback": {
+      "auth": "user",
+      "interactive": true
+    },
+    "GET /api/v1/integrations/github/events": {
+      "action": "github.read",
+      "auth": "org"
+    },
+    "GET /api/v1/integrations/github/repos": {
+      "action": "github.manage",
+      "auth": "org"
+    },
+    "GET /api/v1/integrations/github/repos/:owner/:name": {
+      "action": "github.manage",
+      "auth": "org"
+    },
+    "GET /api/v1/integrations/github/repos/:owner/:name/checks": {
+      "action": "github.read",
+      "auth": "org"
+    },
+    "GET /api/v1/integrations/github/repos/:owner/:name/contents": {
+      "action": "github.read",
+      "auth": "org"
+    },
+    "GET /api/v1/integrations/github/repos/:owner/:name/diff": {
+      "action": "github.read",
+      "auth": "org"
+    },
+    "GET /api/v1/integrations/github/repos/:owner/:name/pulls/:number": {
+      "action": "github.read",
+      "auth": "org"
+    },
+    "GET /api/v1/integrations/github/repos/:owner/:name/releases": {
+      "action": "github.read",
+      "auth": "org"
+    },
+    "GET /api/v1/me": {
+      "auth": "user",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/me/agent-asks/held": {
+      "auth": "user",
+      "interactive": true
+    },
+    "GET /api/v1/me/agent-asks/history": {
+      "auth": "user",
+      "interactive": true
+    },
+    "GET /api/v1/me/agent-listens": {
+      "auth": "user",
+      "interactive": true
+    },
+    "GET /api/v1/me/agent-requests": {
+      "auth": "user"
+    },
+    "GET /api/v1/me/decisions": {
+      "auth": "user"
+    },
+    "GET /api/v1/me/handle": {
+      "auth": "user"
+    },
+    "GET /api/v1/me/inbox": {
+      "auth": "user"
+    },
+    "GET /api/v1/me/inbox/filters": {
+      "auth": "user",
+      "runtimeFlags": [
+        "inbox.search_v2"
+      ]
+    },
+    "GET /api/v1/me/inbox/mutes": {
+      "auth": "user"
+    },
+    "GET /api/v1/me/notification-prefs": {
+      "auth": "user"
+    },
+    "GET /api/v1/me/push/apns": {
+      "auth": "user",
+      "runtimeFlags": [
+        "mobile.apns_push"
+      ]
+    },
+    "GET /api/v1/me/push/key": {
+      "auth": "user"
+    },
+    "GET /api/v1/me/push/subscriptions": {
+      "auth": "user"
+    },
+    "GET /api/v1/me/sign-in-methods": {
+      "auth": "user"
+    },
+    "GET /api/v1/me/system-asks/:id": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "asks.system"
+      ]
+    },
+    "GET /api/v1/me/teammates": {
+      "action": "teammates.read",
+      "auth": "org",
+      "interactive": true
+    },
+    "GET /api/v1/members": {
+      "action": "members.manage",
+      "auth": "org"
+    },
+    "GET /api/v1/members/:id/transfer": {
+      "action": "transfer.departed",
+      "auth": "org"
+    },
+    "GET /api/v1/members/reach": {
+      "action": "members.manage",
+      "auth": "org"
+    },
+    "GET /api/v1/oauth-clients": {
+      "auth": "user"
+    },
+    "GET /api/v1/onboarding": {
+      "action": "onboarding.own",
+      "auth": "org"
+    },
+    "GET /api/v1/passkeys": {
+      "auth": "user",
+      "interactive": true
+    },
+    "GET /api/v1/passkeys/settings": {
+      "auth": "user",
+      "interactive": true
+    },
+    "GET /api/v1/referrals": {
+      "action": "referrals.manage",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "billing.referral_invites"
+      ]
+    },
+    "GET /api/v1/resolve-slug/:handle/:slug": {
+      "auth": "public"
+    },
+    "GET /api/v1/search": {
+      "auth": "user",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/search/owners": {
+      "auth": "user",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/settings": {
+      "action": "settings.read",
+      "auth": "org"
+    },
+    "GET /api/v1/settings/early-access": {
+      "action": "settings.manage",
+      "auth": "org",
+      "refuse": "admins_only",
+      "runtimeFlags": [
+        "labs.early_access"
+      ]
+    },
+    "GET /api/v1/settings/login": {
+      "action": "members.manage",
+      "auth": "org"
+    },
+    "GET /api/v1/sites": {
+      "action": "sites.manage",
+      "auth": "org"
+    },
+    "GET /api/v1/spaces": {
+      "auth": "user",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/spaces/:id": {
+      "auth": "user",
+      "readOnlyToken": true
+    },
+    "GET /api/v1/spaces/:id/candidates": {
+      "auth": "user"
+    },
+    "GET /api/v1/spaces/:id/mappings": {
+      "auth": "user"
+    },
+    "GET /api/v1/spaces/:id/members": {
+      "auth": "user"
+    },
+    "GET /api/v1/streams": {
+      "auth": "user",
+      "interactive": true
+    },
+    "GET /api/v1/streams/:name/health": {
+      "auth": "public"
+    },
+    "GET /api/v1/streams/:name/producer": {
+      "auth": "public"
+    },
+    "GET /api/v1/tokens": {
+      "auth": "user"
+    },
+    "GET /api/v1/trash": {
+      "auth": "user"
+    },
+    "GET /api/v1/usage": {
+      "action": "usage.read",
+      "auth": "org",
+      "offWhen": "usage_off"
+    },
+    "GET /api/v1/xshare/inbox": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "sharing.cross_instance"
+      ]
+    },
+    "GET /api/v1/xshare/network": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "sharing.cross_instance"
+      ]
+    },
+    "GET /auth/callback": {
+      "auth": "public"
+    },
+    "GET /auth/callback/github": {
+      "auth": "public"
+    },
+    "GET /auth/callback/google": {
+      "auth": "public"
+    },
+    "GET /auth/callback/microsoft": {
+      "auth": "public"
+    },
+    "GET /auth/code/link": {
+      "auth": "public"
+    },
+    "GET /auth/desktop/authorize": {
+      "auth": "public",
+      "runtimeFlags": [
+        "desktop.app"
+      ]
+    },
+    "GET /auth/dev-login": {
+      "auth": "public"
+    },
+    "GET /auth/login": {
+      "auth": "public"
+    },
+    "GET /auth/login/apple": {
+      "auth": "public"
+    },
+    "GET /auth/login/github": {
+      "auth": "public"
+    },
+    "GET /auth/login/google": {
+      "auth": "public"
+    },
+    "GET /auth/login/microsoft": {
+      "auth": "public"
+    },
+    "GET /auth/providers": {
+      "auth": "public"
+    },
+    "GET /auth/unsubscribe/comments": {
+      "auth": "public"
+    },
+    "GET /auth/unsubscribe/setup-reminder": {
+      "auth": "public"
+    },
+    "GET /auth/unsubscribe/shares": {
+      "auth": "public"
+    },
+    "GET /bus": {
+      "auth": "public"
+    },
+    "GET /bus/approve": {
+      "auth": "public"
+    },
+    "GET /bus/connect": {
+      "auth": "signed"
+    },
+    "GET /bus/links/confirm": {
+      "auth": "public"
+    },
+    "GET /bus/links/confirm/:token": {
+      "auth": "public"
+    },
+    "GET /bus/machines/:id/revoke": {
+      "auth": "public"
+    },
+    "GET /bus/reach/confirm": {
+      "auth": "public"
+    },
+    "GET /bus/reach/confirm/:token": {
+      "auth": "public"
+    },
+    "GET /bus/roles/confirm": {
+      "auth": "public"
+    },
+    "GET /bus/roles/confirm/:token": {
+      "auth": "public"
+    },
+    "GET /bus/stream-keys/approve/:id": {
+      "auth": "public"
+    },
+    "GET /healthz": {
+      "auth": "public"
+    },
+    "GET /llms.txt": {
+      "auth": "public"
+    },
+    "GET /oauth/authorize": {
+      "auth": "public"
+    },
+    "GET /robots.txt": {
+      "auth": "public"
+    },
+    "GET /skill.md": {
+      "auth": "public"
+    },
+    "GET /skill/:part": {
+      "auth": "public"
+    },
+    "GET /upgrade.md": {
+      "auth": "public"
+    },
+    "HEAD /*": {
+      "auth": "public"
+    },
+    "PATCH /api/v1/artifacts/:id": {
+      "action": "publish",
+      "auth": "artifact",
+      "planSharing": true,
+      "signedIn": true
+    },
+    "PATCH /api/v1/artifacts/:id/comments/:threadId": {
+      "action": "comments.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "PATCH /api/v1/artifacts/:id/comments/:threadId/comments/:commentId": {
+      "action": "comments.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "PATCH /api/v1/artifacts/:id/data/:col/:doc": {
+      "action": "data.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "PATCH /api/v1/folders/:id": {
+      "auth": "user"
+    },
+    "PATCH /api/v1/integrations/github/repos/:owner/:name": {
+      "action": "github.manage",
+      "auth": "org"
+    },
+    "PATCH /api/v1/me": {
+      "auth": "user"
+    },
+    "PATCH /api/v1/me/agent-listens/:id": {
+      "auth": "user",
+      "interactive": true
+    },
+    "PATCH /api/v1/me/inbox/filters/:id": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "inbox.search_v2"
+      ]
+    },
+    "PATCH /api/v1/me/push/subscriptions/:id": {
+      "auth": "user",
+      "interactive": true
+    },
+    "PATCH /api/v1/members/:id": {
+      "action": "members.manage",
+      "auth": "org"
+    },
+    "PATCH /api/v1/oauth-clients/:grantId": {
+      "auth": "user"
+    },
+    "PATCH /api/v1/passkeys/settings": {
+      "auth": "user",
+      "interactive": true
+    },
+    "PATCH /api/v1/settings": {
+      "action": "settings.manage",
+      "auth": "org"
+    },
+    "PATCH /api/v1/settings/early-access": {
+      "action": "settings.manage",
+      "auth": "org",
+      "refuse": "admins_only",
+      "runtimeFlags": [
+        "labs.early_access"
+      ]
+    },
+    "PATCH /api/v1/spaces/:id": {
+      "auth": "user",
+      "team": true
+    },
+    "PATCH /api/v1/tokens/:id": {
+      "auth": "user"
+    },
+    "POST /__oa/oauth-store/copy": {
+      "auth": "public"
+    },
+    "POST /api/v1/admin/broker-check": {
+      "action": "broker.check",
+      "auth": "org"
+    },
+    "POST /api/v1/artifacts": {
+      "action": "artifact.create",
+      "auth": "org"
+    },
+    "POST /api/v1/artifacts/:id/agent-actions": {
+      "action": "publish",
+      "auth": "artifact",
+      "interactive": true,
+      "runtimeFlags": [
+        "artifacts.agent_actions"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/agent-actions/:runId/cancel": {
+      "action": "publish",
+      "auth": "artifact",
+      "interactive": true,
+      "runtimeFlags": [
+        "artifacts.agent_actions"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/attachments": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "artifacts.attachments"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/comments": {
+      "action": "comments.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "POST /api/v1/artifacts/:id/comments/:threadId/:commentId/reactions": {
+      "action": "comments.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer": {
+      "action": "comments.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer/challenge": {
+      "action": "comments.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/ask/decider": {
+      "action": "comments.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw": {
+      "action": "comments.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "POST /api/v1/artifacts/:id/comments/:threadId/replies": {
+      "action": "comments.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "POST /api/v1/artifacts/:id/copy": {
+      "action": "copy",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/data/:col/query": {
+      "action": "data.read",
+      "auth": "artifact",
+      "readOnlyToken": true
+    },
+    "POST /api/v1/artifacts/:id/design": {
+      "action": "publish",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/design/undo": {
+      "action": "publish",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/doc/images": {
+      "action": "view",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "docs.images"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/doc/ops": {
+      "action": "view",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/doc/versions": {
+      "action": "publish",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/doc/versions/:v/restore": {
+      "action": "publish",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/folder": {
+      "auth": "user"
+    },
+    "POST /api/v1/artifacts/:id/inline-edit": {
+      "action": "view",
+      "auth": "artifact",
+      "interactive": true,
+      "runtimeFlags": [
+        "artifacts.inline_edit"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/inline-edit/source": {
+      "action": "view",
+      "auth": "artifact",
+      "interactive": true,
+      "runtimeFlags": [
+        "artifacts.inline_edit"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/memory-always-on": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/artifacts/:id/mention-candidates": {
+      "action": "comments.write",
+      "auth": "artifact"
+    },
+    "POST /api/v1/artifacts/:id/move": {
+      "action": "move",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/pdf": {
+      "action": "view",
+      "auth": "artifact"
+    },
+    "POST /api/v1/artifacts/:id/pictures": {
+      "action": "comments.write",
+      "auth": "artifact"
+    },
+    "POST /api/v1/artifacts/:id/pin": {
+      "action": "view",
+      "auth": "artifact",
+      "interactive": true,
+      "runtimeFlags": [
+        "library.pins"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/signatures": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "artifacts.esigning"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/signatures/:requestId/decline": {
+      "action": "view",
+      "auth": "artifact",
+      "interactive": true,
+      "runtimeFlags": [
+        "artifacts.esigning"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/signatures/:requestId/sign": {
+      "action": "view",
+      "auth": "artifact",
+      "interactive": true,
+      "runtimeFlags": [
+        "artifacts.esigning"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/signatures/:requestId/withdraw": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "artifacts.esigning"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/slides/edit": {
+      "action": "view",
+      "auth": "artifact",
+      "interactive": true,
+      "runtimeFlags": [
+        "slides.enabled",
+        "slides.manual_edit"
+      ],
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/streams/:name/action": {
+      "action": "view",
+      "auth": "artifact"
+    },
+    "POST /api/v1/artifacts/:id/transfer": {
+      "action": "transfer",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/undelete": {
+      "action": "undelete",
+      "allowDeleted": true,
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/versions": {
+      "action": "publish",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "POST /api/v1/artifacts/:id/versions/:v/restore": {
+      "action": "restore",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "POST /api/v1/billing/checkout": {
+      "action": "billing.manage",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/billing/portal": {
+      "action": "billing.manage",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/billing/usage": {
+      "action": "billing.manage",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/bus/links/proposals": {
+      "auth": "signed"
+    },
+    "POST /api/v1/bus/machines/:id/install-now": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/bus/reach/proposals": {
+      "auth": "signed"
+    },
+    "POST /api/v1/bus/roles": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/bus/roles/cleared/:id": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/bus/roles/cleared/acknowledge": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/bus/roles/proposals/:id": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/bus/stream-keys/requests": {
+      "auth": "signed"
+    },
+    "POST /api/v1/bus/stream-keys/requests/poll": {
+      "auth": "signed"
+    },
+    "POST /api/v1/design": {
+      "action": "artifact.create",
+      "auth": "org"
+    },
+    "POST /api/v1/desktop/connections": {
+      "auth": "user",
+      "runtimeFlags": [
+        "desktop.app"
+      ]
+    },
+    "POST /api/v1/desktop/enroll-machine": {
+      "auth": "user",
+      "runtimeFlags": [
+        "desktop.app"
+      ]
+    },
+    "POST /api/v1/directory/cancel": {
+      "action": "directory.manage",
+      "auth": "org"
+    },
+    "POST /api/v1/directory/confirm": {
+      "action": "directory.manage",
+      "auth": "org",
+      "team": true
+    },
+    "POST /api/v1/directory/disconnect": {
+      "action": "directory.disconnect",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/directory/held/:groupId/confirm": {
+      "action": "directory.manage",
+      "auth": "org",
+      "team": true
+    },
+    "POST /api/v1/directory/held/:groupId/snooze": {
+      "action": "directory.manage",
+      "auth": "org",
+      "team": true
+    },
+    "POST /api/v1/directory/sync": {
+      "action": "directory.manage",
+      "auth": "org",
+      "team": true
+    },
+    "POST /api/v1/folder-project-links/backfill": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "folders.project_links"
+      ]
+    },
+    "POST /api/v1/folders": {
+      "auth": "user"
+    },
+    "POST /api/v1/folders/:id/merge": {
+      "auth": "user"
+    },
+    "POST /api/v1/folders/:id/move": {
+      "auth": "user"
+    },
+    "POST /api/v1/folders/:id/restore": {
+      "auth": "user"
+    },
+    "POST /api/v1/folders/:id/trash": {
+      "auth": "user"
+    },
+    "POST /api/v1/folders/merge/undo": {
+      "auth": "user"
+    },
+    "POST /api/v1/folders/suggest": {
+      "auth": "user"
+    },
+    "POST /api/v1/integrations/github/app/manifest": {
+      "action": "github.manage",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/integrations/github/app/verify": {
+      "action": "github.manage",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/me/agent-asks/held/:id/allow": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/me/agent-asks/held/:id/allow/challenge": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/me/agent-asks/held/:id/not-now": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/me/agent-listens": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/me/inbox/:id/later": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/me/inbox/bulk": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "inbox.search_v2"
+      ]
+    },
+    "POST /api/v1/me/inbox/filters": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "inbox.search_v2"
+      ]
+    },
+    "POST /api/v1/me/inbox/mutes": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/me/inbox/read": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/me/inbox/read-all": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/me/onboarding/listens-asked": {
+      "action": "onboarding.own",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/me/push/apns": {
+      "auth": "user",
+      "runtimeFlags": [
+        "mobile.apns_push"
+      ]
+    },
+    "POST /api/v1/me/push/subscriptions": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/me/push/test": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/me/system-asks/:id/answer": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "asks.system"
+      ]
+    },
+    "POST /api/v1/members": {
+      "action": "members.manage",
+      "auth": "org",
+      "team": true
+    },
+    "POST /api/v1/members/:id/erase": {
+      "action": "members.manage",
+      "auth": "org",
+      "interactive": true
+    },
+    "POST /api/v1/members/:id/restore": {
+      "action": "members.manage",
+      "auth": "org",
+      "team": true
+    },
+    "POST /api/v1/members/:id/transfer": {
+      "action": "transfer.departed",
+      "auth": "org",
+      "team": true
+    },
+    "POST /api/v1/notices/guest_shares/dismiss": {
+      "action": "notices.own",
+      "auth": "org"
+    },
+    "POST /api/v1/notices/guest_summary/dismiss": {
+      "action": "notices.manage",
+      "auth": "org"
+    },
+    "POST /api/v1/onboarding/events": {
+      "action": "onboarding.own",
+      "auth": "org"
+    },
+    "POST /api/v1/passkeys/:id/cancel-removal": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/passkeys/:id/challenge": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/passkeys/register/begin": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/passkeys/register/challenge": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/passkeys/register/finish": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/passkeys/settings/challenge": {
+      "auth": "user",
+      "interactive": true
+    },
+    "POST /api/v1/referrals/invites": {
+      "action": "referrals.manage",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "billing.referral_invites"
+      ]
+    },
+    "POST /api/v1/referrals/revoke": {
+      "action": "referrals.manage",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "billing.referral_invites"
+      ]
+    },
+    "POST /api/v1/settings/login/first-invite-seen": {
+      "action": "members.manage",
+      "auth": "org"
+    },
+    "POST /api/v1/spaces": {
+      "action": "space.create",
+      "auth": "org",
+      "team": true
+    },
+    "POST /api/v1/spaces/:id/members/self": {
+      "action": "space.adminSelfAdd",
+      "auth": "org",
+      "team": true
+    },
+    "POST /api/v1/tokens": {
+      "action": "tokens.create",
+      "auth": "org"
+    },
+    "POST /api/v1/uploads": {
+      "auth": "user"
+    },
+    "POST /api/v1/xshare/home/confirm": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "sharing.cross_instance"
+      ]
+    },
+    "POST /api/v1/xshare/inbox/:id/accept": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "sharing.cross_instance"
+      ]
+    },
+    "POST /api/v1/xshare/inbox/:id/block": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "sharing.cross_instance"
+      ]
+    },
+    "POST /api/v1/xshare/inbox/:id/hide": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "sharing.cross_instance"
+      ]
+    },
+    "POST /api/v1/xshare/inbox/:id/open": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "sharing.cross_instance"
+      ]
+    },
+    "POST /auth/callback/apple": {
+      "auth": "public"
+    },
+    "POST /auth/code/request": {
+      "auth": "public"
+    },
+    "POST /auth/code/verify": {
+      "auth": "public"
+    },
+    "POST /auth/desktop/authorize": {
+      "auth": "public",
+      "runtimeFlags": [
+        "desktop.app"
+      ]
+    },
+    "POST /auth/desktop/token": {
+      "auth": "public",
+      "runtimeFlags": [
+        "desktop.app"
+      ]
+    },
+    "POST /auth/logout": {
+      "auth": "public"
+    },
+    "POST /auth/unsubscribe/comments": {
+      "auth": "public"
+    },
+    "POST /auth/unsubscribe/setup-reminder": {
+      "auth": "public"
+    },
+    "POST /auth/unsubscribe/shares": {
+      "auth": "public"
+    },
+    "POST /bus/approve": {
+      "auth": "public"
+    },
+    "POST /bus/device": {
+      "auth": "public"
+    },
+    "POST /bus/device/token": {
+      "auth": "public"
+    },
+    "POST /bus/links/confirm": {
+      "auth": "public",
+      "interactive": true
+    },
+    "POST /bus/links/confirm/view": {
+      "auth": "public",
+      "interactive": true
+    },
+    "POST /bus/machines/:id/revoke": {
+      "auth": "public"
+    },
+    "POST /bus/reach/confirm": {
+      "auth": "public",
+      "interactive": true
+    },
+    "POST /bus/reach/confirm/view": {
+      "auth": "public",
+      "interactive": true
+    },
+    "POST /bus/roles/confirm": {
+      "auth": "public",
+      "interactive": true
+    },
+    "POST /bus/roles/confirm/view": {
+      "auth": "public",
+      "interactive": true
+    },
+    "POST /bus/send": {
+      "auth": "signed",
+      "runtimeFlags": [
+        "bus.send_only"
+      ]
+    },
+    "POST /bus/stream-keys/approve/:id": {
+      "auth": "public",
+      "interactive": true
+    },
+    "POST /mcp": {
+      "auth": "oauth-provider"
+    },
+    "POST /memory/mcp": {
+      "auth": "oauth-provider"
+    },
+    "POST /oauth/authorize": {
+      "auth": "public"
+    },
+    "POST /oauth/register": {
+      "auth": "oauth-provider"
+    },
+    "POST /oauth/token": {
+      "auth": "oauth-provider"
+    },
+    "POST /webhooks/github": {
+      "auth": "signed"
+    },
+    "PUT /api/v1/artifacts/:id/ask-slots/:key": {
+      "action": "publish",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "PUT /api/v1/artifacts/:id/comments/:threadId/agents/:key": {
+      "action": "comments.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "PUT /api/v1/artifacts/:id/data": {
+      "action": "data.reset",
+      "auth": "artifact"
+    },
+    "PUT /api/v1/artifacts/:id/data/:col/:doc": {
+      "action": "data.write",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "PUT /api/v1/artifacts/:id/linked-agent": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "artifacts.relink_agent"
+      ],
+      "signedIn": true
+    },
+    "PUT /api/v1/artifacts/:id/pictures/:pictureId": {
+      "auth": "signed"
+    },
+    "PUT /api/v1/artifacts/:id/shares": {
+      "action": "share",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "PUT /api/v1/artifacts/:id/storage/:key": {
+      "action": "storage",
+      "anon401": true,
+      "auth": "artifact"
+    },
+    "PUT /api/v1/artifacts/:id/thumbnail": {
+      "action": "thumbnail.write",
+      "auth": "artifact",
+      "firstThumbnail": true,
+      "signedIn": true
+    },
+    "PUT /api/v1/artifacts/:id/versions/:v/text": {
+      "action": "version.text",
+      "auth": "artifact",
+      "signedIn": true
+    },
+    "PUT /api/v1/bus/links": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true
+    },
+    "PUT /api/v1/bus/reach": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true
+    },
+    "PUT /api/v1/bus/roles": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true
+    },
+    "PUT /api/v1/bus/run-version": {
+      "action": "bus.run_version",
+      "auth": "org",
+      "interactive": true
+    },
+    "PUT /api/v1/bus/send-keys/:name": {
+      "action": "mcp.connect",
+      "auth": "org",
+      "interactive": true,
+      "runtimeFlags": [
+        "bus.send_only"
+      ]
+    },
+    "PUT /api/v1/bus/updates-paused": {
+      "action": "bus.updates_paused",
+      "auth": "org",
+      "interactive": true
+    },
+    "PUT /api/v1/directory/org-mappings/:groupId": {
+      "action": "org.mappings",
+      "auth": "org",
+      "team": true
+    },
+    "PUT /api/v1/directory/restricted-groups/:groupId": {
+      "action": "restricted.groups",
+      "auth": "org",
+      "team": true
+    },
+    "PUT /api/v1/folder-project-links": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "folders.project_links"
+      ]
+    },
+    "PUT /api/v1/folders/:id/shares": {
+      "auth": "user"
+    },
+    "PUT /api/v1/integrations/github/repos": {
+      "action": "github.manage",
+      "auth": "org"
+    },
+    "PUT /api/v1/integrations/github/repos/:owner/:name/access": {
+      "action": "github.manage",
+      "auth": "org"
+    },
+    "PUT /api/v1/me/agent-requests": {
+      "auth": "user",
+      "interactive": true
+    },
+    "PUT /api/v1/me/notification-prefs": {
+      "auth": "user",
+      "interactive": true
+    },
+    "PUT /api/v1/members/:id/restricted": {
+      "action": "restricted.member",
+      "auth": "org"
+    },
+    "PUT /api/v1/onboarding": {
+      "action": "onboarding.own",
+      "auth": "org"
+    },
+    "PUT /api/v1/settings/login": {
+      "action": "login.manage",
+      "auth": "org"
+    },
+    "PUT /api/v1/settings/login/seat-limit": {
+      "action": "login.manage",
+      "auth": "org"
+    },
+    "PUT /api/v1/sites/:host": {
+      "action": "sites.manage",
+      "auth": "org",
+      "interactive": true
+    },
+    "PUT /api/v1/spaces/:id/mappings/:groupId": {
+      "auth": "user",
+      "team": true
+    },
+    "PUT /api/v1/spaces/:id/members/:userId": {
+      "auth": "user",
+      "team": true
+    },
+    "PUT /api/v1/uploads/:uploadId": {
+      "auth": "signed"
+    },
+    "PUT /api/v1/xshare/inbox/:id/network": {
+      "auth": "user",
+      "interactive": true,
+      "runtimeFlags": [
+        "sharing.cross_instance"
+      ]
+    }
+  },
+  "schemaVersion": 1,
+  "tools": {
+    "add_comment": {
+      "action": "comments.write",
+      "auth": "artifact"
+    },
+    "append_upload_chunk": {
+      "auth": "user",
+      "runtimeFlags": [
+        "artifacts.react_runtime"
+      ]
+    },
+    "artifact_data_delete": {
+      "action": "data.write",
+      "auth": "artifact"
+    },
+    "artifact_data_get": {
+      "action": "data.read",
+      "auth": "artifact"
+    },
+    "artifact_data_list": {
+      "action": "data.read",
+      "auth": "artifact"
+    },
+    "artifact_data_query": {
+      "action": "data.read",
+      "auth": "artifact"
+    },
+    "artifact_data_set": {
+      "action": "data.write",
+      "auth": "artifact"
+    },
+    "artifact_data_update": {
+      "action": "data.write",
+      "auth": "artifact"
+    },
+    "attach_artifact": {
+      "auth": "user",
+      "runtimeFlags": [
+        "artifacts.attachments"
+      ]
+    },
+    "bus_role_propose": {
+      "action": "mcp.connect",
+      "auth": "org"
+    },
+    "create_comment_picture": {
+      "action": "comments.write",
+      "auth": "artifact"
+    },
+    "create_folder": {
+      "auth": "user"
+    },
+    "create_upload": {
+      "auth": "user"
+    },
+    "delete_artifact": {
+      "action": "delete",
+      "auth": "artifact"
+    },
+    "design_apply": {
+      "action": "publish",
+      "auth": "artifact"
+    },
+    "design_create": {
+      "action": "artifact.create",
+      "auth": "org"
+    },
+    "design_inspect": {
+      "action": "version.file",
+      "auth": "artifact"
+    },
+    "design_undo": {
+      "action": "publish",
+      "auth": "artifact"
+    },
+    "detach_artifact": {
+      "auth": "user",
+      "runtimeFlags": [
+        "artifacts.attachments"
+      ]
+    },
+    "download_pdf": {
+      "action": "view",
+      "auth": "artifact"
+    },
+    "edit_comment": {
+      "action": "comments.write",
+      "auth": "artifact"
+    },
+    "edit_doc": {
+      "action": "view",
+      "auth": "artifact"
+    },
+    "get_artifact": {
+      "action": "view",
+      "auth": "artifact"
+    },
+    "get_comment_picture": {
+      "action": "comments.read",
+      "auth": "artifact"
+    },
+    "get_folder": {
+      "auth": "user"
+    },
+    "github_get_checks": {
+      "action": "github.read",
+      "auth": "org"
+    },
+    "github_get_diff": {
+      "action": "github.read",
+      "auth": "org"
+    },
+    "github_get_file": {
+      "action": "github.read",
+      "auth": "org"
+    },
+    "github_get_pr": {
+      "action": "github.read",
+      "auth": "org"
+    },
+    "github_list_releases": {
+      "action": "github.read",
+      "auth": "org"
+    },
+    "list_artifacts": {
+      "auth": "user"
+    },
+    "list_comments": {
+      "action": "comments.read",
+      "auth": "artifact"
+    },
+    "list_spaces": {
+      "auth": "user"
+    },
+    "list_user_decisions": {
+      "auth": "user"
+    },
+    "list_versions": {
+      "action": "versions",
+      "auth": "artifact"
+    },
+    "memory_read": {
+      "auth": "user",
+      "runtimeFlags": [
+        "memory.enabled"
+      ]
+    },
+    "memory_search": {
+      "auth": "user",
+      "runtimeFlags": [
+        "memory.enabled"
+      ]
+    },
+    "move_artifact_folder": {
+      "auth": "user"
+    },
+    "move_artifacts_folder": {
+      "auth": "user"
+    },
+    "move_folder": {
+      "auth": "user"
+    },
+    "place_ask": {
+      "action": "publish",
+      "auth": "artifact"
+    },
+    "publish_artifact": {
+      "action": "artifact.create",
+      "auth": "org"
+    },
+    "react_to_comment": {
+      "action": "comments.write",
+      "auth": "artifact"
+    },
+    "remove_ask_slot": {
+      "action": "publish",
+      "auth": "artifact"
+    },
+    "rename_folder": {
+      "auth": "user"
+    },
+    "request_signatures": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "artifacts.esigning"
+      ]
+    },
+    "resolve_comment": {
+      "action": "comments.write",
+      "auth": "artifact"
+    },
+    "restore_folder": {
+      "auth": "user"
+    },
+    "restore_version": {
+      "action": "restore",
+      "auth": "artifact"
+    },
+    "search_artifacts": {
+      "auth": "user"
+    },
+    "set_visibility": {
+      "action": "visibility",
+      "auth": "artifact"
+    },
+    "share_artifact": {
+      "action": "share",
+      "auth": "artifact"
+    },
+    "signing_status": {
+      "action": "view",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "artifacts.esigning"
+      ]
+    },
+    "stream_health": {
+      "auth": "user"
+    },
+    "suggest_folder": {
+      "auth": "user"
+    },
+    "trash_folder": {
+      "auth": "user"
+    },
+    "undelete_artifact": {
+      "action": "undelete",
+      "allowDeleted": true,
+      "auth": "artifact"
+    },
+    "unshare_artifact": {
+      "action": "unshare",
+      "auth": "artifact"
+    },
+    "withdraw_ask": {
+      "action": "comments.write",
+      "auth": "artifact"
+    },
+    "withdraw_signature_request": {
+      "action": "publish",
+      "auth": "artifact",
+      "runtimeFlags": [
+        "artifacts.esigning"
+      ]
+    }
+  },
+  "upgrade": {
+    "minimumFrom": "0.372.3"
+  }
+}
