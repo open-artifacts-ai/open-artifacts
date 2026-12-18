@@ -3,7 +3,7 @@
 # Usage: landing-preview-url.sh <pr-number>
 set -euo pipefail
 pr="${1:?pr number required}"
-pnpm exec wrangler preview --name "pr-$pr" --json > preview.raw
+wrangler preview --name "pr-$pr" --json > preview.raw
 # wrangler may print non-JSON lines before the JSON; start at the first line beginning with {
 sed -n '/^{/,$p' preview.raw > preview.json
 if ! url=$(jq -er '.preview.urls[0]' preview.json); then

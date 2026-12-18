@@ -57,7 +57,7 @@ describe("landing-preview-url.sh", () => {
   const json = (url: string) =>
     `{\n  "preview": {\n    "name": "pr-7",\n    "urls": [\n      "${url}"\n    ]\n  }\n}\n`;
   const preview = (stdout: string) => {
-    const sb = sandbox({ pnpm: 'printf %s "$WRANGLER_OUT"' });
+    const sb = sandbox({ wrangler: 'printf %s "$WRANGLER_OUT"' });
     const out = join(sb.dir, "gh-out");
     write(out, "");
     const r = sb.run(["bash", script("landing-preview-url.sh"), "7"], {
@@ -69,14 +69,50 @@ describe("landing-preview-url.sh", () => {
     const r = preview(banner + json("https://pr-7.example.workers.dev"));
     expect(r.code).toBe(0);
     expect(r.output).toBe("url=https://pr-7.example.workers.dev\n");
-    expect(r.sb.log()).toEqual([
-      "pnpm exec wrangler preview --name pr-7 --json",
-    ]);
+    expect(r.sb.log()).toEqual(["wrangler preview --name pr-7 --json"]);
   });
   it("fails and dumps raw output when no URL is found", () => {
     const r = preview(`${banner}{ "preview": { "urls": [] } }\n`);
     expect(r.code).toBe(1);
     expect(r.out).toContain("could not parse preview URL");
     expect(r.output).toBe("");
+  });
+});
+
+describe("landing asset handoff", () => {
+  it.each([
+    ["_astro/site.js", 0],
+    ["../escape.html", 1],
+    ["/absolute.html", 1],
+    ["wrangler.jsonc", 1],
+    ["_worker.js", 1],
+    ["link.html", 1],
+  ] as const)("checks %s again during extraction", (name, expected) => {
+    const sb = sandbox({});
+    const zip = sb.run([
+      "python3",
+      "-c",
+      `
+import sys, zipfile
+with zipfile.ZipFile("assets.zip", "w") as archive:
+    archive.writestr("index.html", "home")
+    entry = zipfile.ZipInfo(sys.argv[1])
+    if entry.filename == "link.html":
+        entry.external_attr = 0o120777 << 16
+    archive.writestr(entry, "asset")
+`,
+      name,
+    ]);
+    expect(zip.code, zip.err).toBe(0);
+    const result = sb.run([
+      "python3",
+      script("landing-assets.py"),
+      "dist",
+      "assets.zip",
+    ]);
+    expect(result.code, result.err).toBe(expected);
+    if (expected === 0)
+      expect(readFileSync(join(sb.dir, "dist", name), "utf8")).toBe("asset");
+    else expect(result.err).toContain("Unexpected landing asset");
   });
 });

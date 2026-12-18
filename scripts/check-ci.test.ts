@@ -910,8 +910,8 @@ describe("ci.yml", () => {
         // Only typecheck also verifies the release on the merge-group SHA.
         const before = rest.slice(0, rest.indexOf(ro(j)));
         if (j === "typecheck")
-          expect(before.pop()?.run).toBe(
-            "node --experimental-strip-types scripts/ci/release-commit-changed.ts --merge-group",
+          expect(before.pop()?.run).toContain(
+            'node --experimental-strip-types "$policy/scripts/ci/release-commit-changed.ts" --merge-group',
           );
         for (const s of before) {
           expect(String(s.uses), j).toMatch(/^actions\/setup-node@/);
@@ -989,6 +989,7 @@ describe("ci.yml", () => {
       const guard = all.find((s) =>
         s.run?.includes("release-commit-changed.ts"),
       );
+      expect(guard.run).toContain('git archive "$BASE_SHA" scripts/ci');
       expect(guard.run).toContain("--merge-group");
       expect(guard.if).toBe("github.event_name == 'merge_group'");
       expect(guard.env.BASE_SHA).toContain("github.event.merge_group.base_sha");
@@ -1290,27 +1291,72 @@ describe("deploy-staging.yml", () => {
 
 describe("landing-preview.yml", () => {
   const w = wf("landing-preview.yml");
-  const raw = read(".github/workflows/landing-preview.yml");
-  const sameRepo =
-    "github.event.pull_request.head.repo.full_name == github.repository";
+  const trusted = wf("landing-publish.yml");
+  const raw = read(".github/workflows/landing-publish.yml");
+  const { publish, cleanup, comment } = trusted.jobs;
   // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
-  const steps = w.jobs.preview.steps as any[];
-  it("triggers on PRs touching apps/landing, incl. closed", () => {
+  const steps = publish.steps as any[];
+  it("never exposes deployment secrets to PR workflows", () => {
+    for (const file of readdirSync(join(root, ".github/workflows")).filter(
+      (n) => /\.ya?ml$/.test(n),
+    )) {
+      const flow = wf(file);
+      if (triggers(flow).includes("pull_request"))
+        expect(JSON.stringify(flow), file).not.toMatch(
+          /\bsecrets\s*(?:\.|\[|":)|toJSON\(secrets\)/i,
+        );
+    }
     expect(triggers(w)).toEqual(["pull_request"]);
     expect(w.on.pull_request.paths).toContain("apps/landing/**");
-    expect(w.on.pull_request.types).toEqual(
-      expect.arrayContaining(["opened", "synchronize", "reopened", "closed"]),
+    expect(w.permissions).toEqual({ contents: "read" });
+    expect(JSON.stringify(w)).not.toMatch(/write|secrets/i);
+    expect(w.jobs.build.if).toContain(
+      "head.repo.full_name == github.repository",
     );
+    expect(w.jobs.build.steps[0].with.ref).toContain("pull_request.head.sha");
+    expect(w.jobs.build.steps.at(-2).run).toContain("landing-assets.py");
+    const upload = w.jobs.build.steps.at(-1);
+    expect(upload.uses).toMatch(/^actions\/upload-artifact@/);
+    expect(upload.with.path).toBe("apps/landing/dist");
+    expect(upload.with.name).toContain("pull_request.head.sha");
   });
-  it("skips fork PRs and closed events in the preview job", () => {
-    expect(w.jobs.preview.if).toContain(sameRepo);
-    expect(w.jobs.preview.if).toContain("github.event.action != 'closed'");
-  });
-  it("serializes per PR", () => {
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
-    expect(w.concurrency.group).toBe(
-      "landing-preview-${{ github.event.pull_request.number }}",
+  it("publishes only a successful current same-repo build from trusted code", () => {
+    expect(trusted.on.workflow_run).toEqual({
+      workflows: ["Landing preview"],
+      types: ["completed"],
+    });
+    expect(trusted.on.pull_request_target.types).toEqual(["closed"]);
+    expect(trusted.permissions).toEqual({});
+    expect(publish.if).toContain("workflow_run.conclusion == 'success'");
+    expect(publish.if).toContain(
+      "workflow_run.head_repository.full_name == github.repository",
     );
+    expect(publish.if).toContain("workflow_run.event == 'pull_request'");
+    expect(publish.permissions).toEqual({
+      contents: "read",
+      actions: "read",
+      "pull-requests": "read",
+    });
+    expect(raw).toContain(".head.sha == $sha");
+    expect(raw).toContain(
+      "actions/runs/$RUN/artifacts?name=landing-$PR_NUMBER-$SHA-$ATTEMPT",
+    );
+    expect(steps.at(-2).run).toContain("landing-assets.py");
+    expect(steps.at(-1).id).toBe("preview");
+    for (const job of [publish, cleanup]) {
+      expect(job.environment).toBe("landing-preview");
+      expect(job.steps[0].with.ref).toMatch(/^\$\{\{ github\.sha \}\}$/);
+      expect(JSON.stringify(job.steps.slice(0, -1))).not.toContain("secrets.");
+      expect(job.steps.at(-1).env.CLOUDFLARE_API_TOKEN).toContain(
+        "secrets.LANDING_PREVIEW_API_TOKEN",
+      );
+      expect(JSON.stringify(job)).not.toMatch(
+        /pnpm install|cache|pull_request.head.sha/,
+      );
+    }
+    expect(comment.permissions).toEqual({ "pull-requests": "write" });
+    expect(comment.steps).toHaveLength(1);
+    expect(JSON.stringify(comment)).not.toContain("secrets.");
   });
   it("uses wrangler preview, never versions upload", () => {
     const script = ci("landing-preview-url.sh");
@@ -1320,8 +1366,9 @@ describe("landing-preview.yml", () => {
     expect(script).not.toContain("versions upload");
   });
   it("gates early and fails without a URL", () => {
-    expect(steps.some((s) => s.id === "gate")).toBe(true);
-    const install = steps.find((s) => (s.run ?? "").includes("pnpm install"));
+    const build: typeof steps = w.jobs.build.steps;
+    expect(build.some((s) => s.id === "gate")).toBe(true);
+    const install = build.find((s) => (s.run ?? "").includes("pnpm install"));
     expect(install.if).toContain("steps.gate.outputs.present");
     const prev = steps.find((s) => s.id === "preview");
     expect(prev.run).toContain("scripts/ci/landing-preview-url.sh");
@@ -1337,17 +1384,17 @@ describe("landing-preview.yml", () => {
     expect(script).toContain("cat preview.json");
   });
   it("scopes the Cloudflare token to the preview step only", () => {
-    expect(w.jobs.preview.env).toBeUndefined();
+    expect(publish.env.CLOUDFLARE_API_TOKEN).toBeUndefined();
     expect(w.env).toBeUndefined();
     const prev = steps.find((s) => s.id === "preview");
     expect(prev.env.CLOUDFLARE_API_TOKEN).toContain(
-      "secrets.CLOUDFLARE_API_TOKEN",
+      "secrets.LANDING_PREVIEW_API_TOKEN",
     );
     const others = steps.filter((s) => s.id !== "preview");
     expect(JSON.stringify(others)).not.toContain("CLOUDFLARE_API_TOKEN");
   });
   it("updates one sticky comment via marker", () => {
-    const gh = steps.find((s) => s.uses?.startsWith("actions/github-script"));
+    const gh = comment.steps[0];
     expect(gh.env.PREVIEW_URL).toBeDefined();
     expect(gh.with.script).toContain("<!-- landing-preview -->");
     expect(gh.with.script).toContain("updateComment");
@@ -1355,12 +1402,55 @@ describe("landing-preview.yml", () => {
     expect(gh.with.script).not.toContain("${{");
   });
   it("deletes the preview when the PR closes", () => {
-    const c = w.jobs.cleanup;
-    expect(c.if).toContain(sameRepo);
+    const c = cleanup;
+    expect(c.if).toContain("head.repo.full_name == github.repository");
     expect(c.if).toContain("github.event.action == 'closed'");
-    expect(raw).toContain("wrangler preview delete --name pr-");
+    expect(raw).toContain("wrangler preview delete --name");
     expect(raw).toContain("--skip-confirmation");
-    expect(JSON.stringify(c.steps)).toContain("steps.gate.outputs.present");
+    expect(c.steps.at(-1).env.PR_NUMBER).toBe(
+      "${{ github.event.pull_request.number }}",
+    );
+    expect(c.steps.at(-1).run).toContain('"pr-$PR_NUMBER"');
+  });
+});
+
+describe("trusted policy and release sources", () => {
+  it("reads shipped-change policy from the PR base", () => {
+    expect(wf("pr-title.yml").jobs["pr-title"].steps[1].with.ref).toBe(
+      "${{ github.event.pull_request.base.sha }}",
+    );
+  });
+  it("requires main ancestry before any signing secrets", () => {
+    const { prepare } = wf("desktop-release.yml").jobs;
+    const [checkout, source, signing] = prepare.steps;
+    expect(checkout.with["fetch-depth"]).toBe(0);
+    expect(source.run).toContain('[[ "$GITHUB_REF" == refs/heads/main ]]');
+    expect(source.run).toContain(
+      "git merge-base --is-ancestor HEAD refs/remotes/origin/main",
+    );
+    expect(JSON.stringify([prepare.env, checkout, source])).not.toContain(
+      "secrets.",
+    );
+    expect(signing.id).toBe("signing");
+  });
+  it("selects only published tags on main before deploy secrets", () => {
+    for (const key of ["deploy-prod", "deploy-landing"]) {
+      const job = wf("release-please.yml").jobs[key];
+      expect(job.environment).toBe("production");
+      expect(job.if).toContain("github.ref == 'refs/heads/main'");
+      expect(job.steps[0].with.ref).toMatch(/^\$\{\{ github\.sha \}\}$/);
+      expect(job.steps[1].run).toBe("bash scripts/ci/select-release.sh");
+      expect(JSON.stringify([job.env, ...job.steps.slice(0, 2)])).not.toContain(
+        "secrets.",
+      );
+    }
+    const guard = ci("select-release.sh");
+    expect(guard).toContain('gh release view "$TAG"');
+    expect(guard).toContain("refs/tags/$TAG^{commit}");
+    expect(guard).toContain(
+      'git merge-base --is-ancestor "$commit" refs/remotes/origin/main',
+    );
+    expect(guard).toContain('[[ "$commit" == "$GITHUB_SHA" ]]');
   });
 });
 
@@ -1594,9 +1684,9 @@ describe("release-please", () => {
     );
     expect(wf("release-please.yml").permissions.actions).toBeUndefined();
   });
-  it("deploy-landing uses no scripts/ci files (older tags lack them)", () => {
+  it("deploy-landing uses no scripts/ci files after selecting the tag (older tags lack them)", () => {
     const steps = wf("release-please.yml").jobs["deploy-landing"].steps;
-    expect(JSON.stringify(steps)).not.toContain("scripts/ci");
+    expect(JSON.stringify(steps.slice(2))).not.toContain("scripts/ci");
   });
   it("uses the hosted project's EU ingest origin and public token at landing build time", () => {
     const steps = wf("release-please.yml").jobs["deploy-landing"].steps;
@@ -1625,13 +1715,13 @@ describe("release-please", () => {
       "failing here does not undo the release",
     );
   });
-  it("workflow_dispatch takes a tag and runs only deploy-landing", () => {
+  it("workflow_dispatch takes a tag for landing recovery", () => {
     const w = wf("release-please.yml");
     expect(w.on.workflow_dispatch.inputs.tag.required).toBe(true);
     expect(w.jobs["release-please"].if).toContain("push");
     const d = w.jobs["deploy-landing"];
     expect(d.if).toContain("workflow_dispatch");
-    expect(JSON.stringify(d.steps)).toContain("inputs.tag");
+    expect(d.env.TAG).toContain("inputs.tag");
   });
   it("config is release-type node, manifest has a single semver at '.'", () => {
     const c = JSON.parse(read("release-please-config.json"));
@@ -2443,7 +2533,7 @@ describe("release cadence", () => {
         "${{ needs.release-please.outputs.tag_name || inputs.tag }}",
       );
     });
-    it("can only write issues, and runs the tested script on the new tag", () => {
+    it("can only write issues, and runs the verifier from trusted main", () => {
       expect(v.permissions).toEqual({ contents: "read", issues: "write" });
       // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
       const run = v.steps.find((s: any) =>
@@ -2451,7 +2541,7 @@ describe("release cadence", () => {
       );
       expect(run.run).toContain("--tag");
       expect(JSON.stringify(v)).not.toMatch(/secrets\./);
-      expect(v.steps[0].with.ref).toContain("tag_name");
+      expect(v.steps[0].with.ref).toContain("github.sha");
     });
     it("is skipped for pre-release tags", () => {
       expect(String(v.if)).toMatch(
