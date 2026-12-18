@@ -44,7 +44,12 @@ const bob: UserRef & { email: string } = {
   name: "Bob Builder",
 };
 const agent = { name: "Claude Code", version: "2.0" };
-const caps = (db = false) => ({ db, viewer: false, storage: false });
+const caps = (db = false) => ({
+  db,
+  viewer: false,
+  storage: false,
+  agent: false,
+});
 
 const art = (
   id: string,

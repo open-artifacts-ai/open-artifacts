@@ -98,6 +98,10 @@ import {
   importSnapshot,
   migrateExclusively,
 } from "../multitenant/do-snapshot.js";
+import {
+  canReplayAgentAction,
+  settleQueuedAgentAction,
+} from "../page-reads/index.js";
 import { runtimeStub } from "../runtime/do.js";
 import { INDEX_REPORT_MS, socketIndexStub } from "../runtime/presence.js";
 import {
@@ -4693,17 +4697,26 @@ type NoticeAuthzCache = {
   access: Map<string, Awaited<ReturnType<typeof accessLevel>>>;
 };
 
-/**
- * #4201: returns the artifact id (or "" to fail closed) when a queued notice
- * belongs to comments/asks and must pass live comments.read + comments === 1
- * before replay; null for non-comment notices (e.g. version changed, github).
- * Handles both current notices (meta/ack/foldRef) and legacy queued rows whose
- * meta, ack, and foldRef are all null via coalesceKey and stored text markers.
- */
-function commentNoticeTarget(
+/** #4201, #5034: queued comments, asks and agent actions require live
+ * authorization. Legacy comments may have only a key or a text marker.
+ * Actions always have a dedicated key. Missing or corrupt metadata must
+ * never let one bypass the actor, recipient and page checks. */
+function protectedNoticeTarget(
   r: NoticeRow,
 ): { artifactId: string; kind: string | null } | null {
   const meta = parseNoticeMeta(r.meta);
+  if (meta?.kind === "artifact_action" || r.ckey.endsWith(`:action:${r.id}`)) {
+    const id = meta?.artifact_id;
+    return {
+      artifactId:
+        meta?.kind === "artifact_action" &&
+        id &&
+        r.ckey === `${id}:action:${r.id}`
+          ? id
+          : "",
+      kind: "artifact_action",
+    };
+  }
   if (meta) {
     if (!COMMENT_NOTICE_KINDS.has(meta.kind)) return null;
     return { artifactId: meta.artifact_id ?? "", kind: meta.kind };
@@ -4753,6 +4766,22 @@ function wellFormedNotice(n: BusNotice): boolean {
     typeof n === "object" &&
     n !== null &&
     n.from === NOTICE_SENDER &&
+    (n.kind !== "artifact_action" ||
+      (n.tier === "artifact_confirmed" &&
+        !!n.artifactId &&
+        isId(n.artifactId) &&
+        isId(n.id) &&
+        n.coalesceKey === `${n.artifactId}:action:${n.id}` &&
+        (n.toIdentity !== undefined
+          ? typeof n.toIdentity === "string" &&
+            n.toIdentity.length > 0 &&
+            n.toRoleId === undefined
+          : isId(n.toRoleId)) &&
+        !n.target &&
+        !n.threadId &&
+        !n.commentId &&
+        !("typed" in n) &&
+        !("answer" in n))) &&
     typeof n.id === "string" &&
     typeof n.text === "string" &&
     n.text.length > 0 &&
@@ -5803,18 +5832,33 @@ export class BusHub extends DurableObject<Env> {
    * agent and thread also returns what an earlier one withdrew (for those
    * `commentIds`, and the thread-wide rows), each target once. Worker only.
    */
-  async withdrawHeld(a: {
-    namespace: string;
-    name: string;
-    identityId?: string;
-    roleId?: string;
-    artifactId: string;
-    threadId: string;
-    commentIds: string[];
-  }): Promise<{
+  async withdrawHeld(
+    a:
+      | {
+          namespace: string;
+          name: string;
+          identityId?: string;
+          roleId?: string;
+          artifactId: string;
+          threadId: string;
+          commentIds: string[];
+        }
+      | { artifactId: string; runId: string },
+  ): Promise<{
     withdrawn: Array<{ commentId: string; kind: string; key: string }>;
   }> {
     type Withdrawn = { commentId: string; kind: string; key: string };
+    // The run ID is also the server-issued notice ID. Matching both it and
+    // the artifact-scoped key works across renames without touching comments.
+    if (a && "runId" in a) {
+      if (isId(a.runId) && isId(a.artifactId))
+        this.ctx.storage.sql.exec(
+          "delete from notices where id=? and ckey=?",
+          a.runId,
+          `${a.artifactId}:action:${a.runId}`,
+        );
+      return { withdrawn: [] };
+    }
     let withdrawn: Withdrawn[] = [];
     let rowsTouched = 0;
     let fresh = 0;
@@ -11930,14 +11974,19 @@ export class BusHub extends DurableObject<Env> {
    */
   #dropHeld(toNs: string, toLname: string, ckey: string): void {
     const sql = this.ctx.storage.sql;
-    const r = one<{ ack: string | null; fa: string | null }>(
+    const r = one<
+      Pick<NoticeRow, "id" | "meta" | "ckey" | "ack"> & { fa: string | null }
+    >(
       sql,
-      "select ack, fold_acks as fa from notices where to_ns = ? and to_lname = ? and ckey = ?",
+      "select id, meta, ckey, ack, fold_acks as fa from notices where to_ns = ? and to_lname = ? and ckey = ?",
       toNs,
       toLname,
       ckey,
     );
-    if (r) this.#settleGone([r.ack, ...parseAcks(r.fa)]);
+    if (r) {
+      this.#settleGone([r.ack, ...parseAcks(r.fa)]);
+      this.#settleAction(r, "gone");
+    }
     sql.exec(
       "delete from notices where to_ns = ? and to_lname = ? and ckey = ?",
       toNs,
@@ -12039,7 +12088,7 @@ export class BusHub extends DurableObject<Env> {
         ))
     )
       return "dropped";
-    if (!roleId && !forwarded) {
+    if (!roleId && !forwarded && n.kind !== "artifact_action") {
       // An address-only answer cannot cross a Free. Older senders may omit
       // the ask time, in which case the asker cannot be established either.
       if (
@@ -12195,6 +12244,14 @@ export class BusHub extends DurableObject<Env> {
       : n.to;
     const agent =
       byAlias ?? noticeRecipient(sql, to.namespace, lname, n.toIdentity);
+    // A role can change hands after the request was reviewed. A role ID
+    // authorizes its holder, but the holder must still be a linked agent.
+    if (
+      n.kind === "artifact_action" &&
+      roleId &&
+      (!agent || !identityOfAgent(sql, agent.id))
+    )
+      return "dropped";
     const key = [to.namespace, lname, n.coalesceKey] as const;
     // No live session at the address: nothing is kept (and a waiting notice
     // for it is stale, so it goes too).
@@ -12328,10 +12385,14 @@ export class BusHub extends DurableObject<Env> {
    * address does not hold: it settles as gone and its row goes. True then.
    */
   #identityMismatch(r: NoticeRow, agent: AgentRow): boolean {
-    if (!r.toIdentity) return false;
+    const roleAction =
+      r.toLname.startsWith(":") && r.ckey.endsWith(`:action:${r.id}`);
+    if (!r.toIdentity && !roleAction) return false;
     const sql = this.ctx.storage.sql;
-    if (identityOfAgent(sql, agent.id) === r.toIdentity) return false;
+    const identity = identityOfAgent(sql, agent.id);
+    if (identity && (roleAction || identity === r.toIdentity)) return false;
     this.#settleGone([r.ack, ...parseAcks(r.foldAcks)]);
+    this.#settleAction(r, "gone");
     sql.exec(
       "delete from notices where to_ns = ? and to_lname = ? and ckey = ?",
       r.toNs,
@@ -12340,6 +12401,30 @@ export class BusHub extends DurableObject<Env> {
     );
     logEvent("notice_dropped", { reason: "identity" });
     return true;
+  }
+
+  #settleAction(
+    row: Pick<NoticeRow, "id" | "ckey" | "meta">,
+    state: "delivered" | "gone",
+    agent?: AgentRow,
+  ) {
+    if (!row.ckey.endsWith(`:action:${row.id}`)) return;
+    const meta = parseNoticeMeta(row.meta);
+    if (meta?.kind !== "artifact_action" || !meta.artifact_id) return;
+    // A verified role can change hands during the hold. Bind a later
+    // version to the session that actually received the request.
+    const deliveredTo = agent
+      ? (identityOfAgent(this.ctx.storage.sql, agent.id) ?? undefined)
+      : undefined;
+    this.ctx.waitUntil(
+      settleQueuedAgentAction(
+        this.env,
+        meta.artifact_id,
+        row.id,
+        state,
+        deliveredTo,
+      ).catch((e) => logError("agent_run_settle_failed", e)),
+    );
   }
 
   /** #4201: in-flight async notice flush per socket, so a subsequent `list` observes flushed state. */
@@ -12362,18 +12447,30 @@ export class BusHub extends DurableObject<Env> {
 
   /**
    * #4201: re-verifies live D1 authorization before replaying a queued
-   * comment or ask notice. Returns false if the hub owner lost comments.read,
+   * action, comment or ask notice. Actions repeat the sender and pin checks.
+   * For comments, returns false if the hub owner lost comments.read,
    * comments were disabled on the artifact, the artifact was deleted, or the
    * member can no longer connect.
    */
-  async #canReplayCommentNotice(
+  async #canReplayNotice(
     artifactId: string,
+    row: NoticeRow,
     kind: string | null,
     cache: NoticeAuthzCache,
   ): Promise<boolean> {
     if (!artifactId) return false;
     const userId = this.#userId();
     if (!userId) return false;
+    if (kind === "artifact_action") {
+      const user = await getUser(this.env, userId);
+      return (
+        !!user &&
+        (await canReplayAgentAction(this.env, artifactId, row.id, user, {
+          identityId: row.toIdentity,
+          roleId: row.toLname.startsWith(":") ? row.toLname.slice(1) : null,
+        }))
+      );
+    }
     if (!cache.userLoaded) {
       const user = await getUser(this.env, userId);
       cache.caller = user && canConnect(user) ? callerOf(user) : null;
@@ -12431,12 +12528,13 @@ export class BusHub extends DurableObject<Env> {
         continue;
       if (this.#identityMismatch(r, agent)) continue;
       let current = r;
-      const check = commentNoticeTarget(r);
+      const check = protectedNoticeTarget(r);
       if (check !== null) {
         let allowed = false;
         try {
-          allowed = await this.#canReplayCommentNotice(
+          allowed = await this.#canReplayNotice(
             check.artifactId,
+            r,
             check.kind,
             authzCache,
           );
@@ -12463,6 +12561,7 @@ export class BusHub extends DurableObject<Env> {
             current.ckey,
             current.id,
           );
+          this.#settleAction(current, "gone");
           logEvent("notice_dropped", { reason: "unauthorized" });
           continue;
         }
@@ -12493,6 +12592,7 @@ export class BusHub extends DurableObject<Env> {
         )
       )
         break;
+      this.#settleAction(current, "delivered", agent);
       sql.exec(
         "delete from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?",
         current.toNs,
@@ -12600,12 +12700,13 @@ export class BusHub extends DurableObject<Env> {
         this.#dropHeld(current.toNs, current.toLname, current.ckey);
         continue;
       }
-      const check = commentNoticeTarget(current);
+      const check = protectedNoticeTarget(current);
       if (check !== null) {
         let allowed = false;
         try {
-          allowed = await this.#canReplayCommentNotice(
+          allowed = await this.#canReplayNotice(
             check.artifactId,
+            r,
             check.kind,
             authzCache,
           );
@@ -12632,6 +12733,7 @@ export class BusHub extends DurableObject<Env> {
             current.ckey,
             current.id,
           );
+          this.#settleAction(current, "gone");
           logEvent("notice_dropped", { reason: "unauthorized" });
           continue;
         }
@@ -12657,6 +12759,7 @@ export class BusHub extends DurableObject<Env> {
           current,
         )
       ) {
+        this.#settleAction(current, "delivered", agent);
         sent++;
         sql.exec(
           "delete from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?",

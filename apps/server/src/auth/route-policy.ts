@@ -1,4 +1,9 @@
-import { AnswerBodySchema, isId, type RuntimeFlagKey } from "@oa/shared";
+import {
+  AGENT_ACTIONS_FLAG,
+  AnswerBodySchema,
+  isId,
+  type RuntimeFlagKey,
+} from "@oa/shared";
 import type { Context, MiddlewareHandler } from "hono";
 import { matchedRoutes } from "hono/route";
 import { featuresOf, planNow } from "../billing/features.js";
@@ -137,7 +142,9 @@ export async function enforce(
   if (!p) throw notFound();
   const reqFlags = requiredRuntimeFlags(p.runtimeFlag);
   if (reqFlags.length > 0 && !flagChecked) {
-    const flags = await runtimeFlags(env, flagUserOf(who), ctx);
+    const flags = await runtimeFlags(env, flagUserOf(who), ctx, {
+      allowStale: !reqFlags.includes(AGENT_ACTIONS_FLAG),
+    });
     for (const flagKey of reqFlags) {
       if (flags[flagKey] !== true) {
         throw disabledMessage
@@ -288,7 +295,9 @@ export const enforcePolicy = (
     const reqFlags = requiredRuntimeFlags(p.runtimeFlag);
     const flagChecked = reqFlags.length > 0;
     if (flagChecked) {
-      const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c));
+      const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
+        allowStale: !reqFlags.includes(AGENT_ACTIONS_FLAG),
+      });
       for (const flagKey of reqFlags) {
         if (flags[flagKey] !== true) throw notFound();
       }
