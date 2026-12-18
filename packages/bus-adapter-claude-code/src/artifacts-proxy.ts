@@ -844,7 +844,7 @@ export async function resolveArtifactsLinkSession(
   }
   // The v1 plugins supply the root session's proof on each tools/call. A
   // shared service can run inside another harness, whose identity is unrelated.
-  const parentName = chain[0] && basename(chain[0].name);
+  const parentName = chain[0] && winBasename(chain[0].name, true);
   if (
     !metaHarnesses &&
     (parentName === "opencode" || parentName === "cyberstrike")

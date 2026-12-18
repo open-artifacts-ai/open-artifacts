@@ -68,7 +68,9 @@ export type V1PluginDeps = {
   pluginUrl?: string;
   env?: Record<string, string | undefined>;
   connect?: V1Connect;
-  busDeps?: Partial<Omit<V1BusDeps, "connect" | "sdk" | "defaultDirectory">>;
+  busDeps?: Partial<
+    Omit<V1BusDeps, "kind" | "connect" | "sdk" | "defaultDirectory">
+  >;
   /** Test hook: exposes the created V1Bus instance. */
   onBus?: (bus: V1Bus) => void;
 };
@@ -152,6 +154,7 @@ export function createOaBusPlugin(deps: V1PluginDeps = {}): V1Plugin {
         clientVersion: deps.clientVersion,
       });
     const bus = new V1Bus({
+      kind,
       connect,
       sdk: input.client,
       defaultDirectory: input.directory,
