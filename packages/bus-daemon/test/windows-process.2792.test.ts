@@ -1,19 +1,26 @@
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
+  closeSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import {
   claudeReturnPipePath,
   isAgy,
   rotatePipeSecret,
 } from "@oa/bus-adapter-claude-code";
+import { windowsPowerShellPath } from "@oa/bus-ipc";
 import { afterEach, describe, expect, it } from "vitest";
+import { codexAttestor, holdingFiles } from "../src/codex-attest.ts";
 import { prepareSocketDir } from "../src/config.ts";
 import {
   defaultFreehandCurrentUid,
@@ -26,6 +33,8 @@ import {
   returnName,
   unsafeClaudeSocket,
 } from "../src/transports/claude.ts";
+import { lockHoldersWindows, probeWindowsLocks } from "../src/win-locks.ts";
+import { hello } from "./helpers.ts";
 
 const tmpDirs: string[] = [];
 const mkTmp = () => {
@@ -37,6 +46,184 @@ const mkTmp = () => {
 afterEach(() => {
   for (const d of tmpDirs.splice(0))
     rmSync(d, { recursive: true, force: true });
+});
+
+describe("Windows writer ownership (#5049)", () => {
+  const files = ["C:\\one.lock", "C:\\two.lock"];
+  const result = (...rows: unknown[]) => JSON.stringify({ self: 42, rows });
+  const locked = { before: [123], after: [123] };
+  it("requires the same sole external opener on both sides of exclusive contention", () => {
+    for (const before of [[123], [42, 123], [123, 42]]) {
+      expect(
+        lockHoldersWindows(files, () => result(0, { before, after: [123] })),
+      ).toEqual(new Map([[files[1], [123]]]));
+    }
+    for (const row of [
+      { before: [123], after: null },
+      { before: [42], after: [42] },
+      { before: [], after: [123] },
+      { before: [123], after: [124] },
+      { before: [123, 124], after: [123] },
+      { before: [123], after: [123, 124] },
+    ]) {
+      expect(lockHoldersWindows(files, () => result(row, 0))).toEqual(
+        new Map(),
+      );
+    }
+  });
+
+  it("rejects partial, malformed and failed probe batches", () => {
+    for (const output of [
+      "",
+      result(locked),
+      result(locked, 0, 0),
+      result(locked, { before: [123] }),
+      ...[-1, 0, 1.5, 4294967296, "123"].map((id) =>
+        result(locked, { before: [id], after: [id] }),
+      ),
+    ]) {
+      expect(lockHoldersWindows(files, () => output)).toBeUndefined();
+    }
+    expect(
+      lockHoldersWindows(files, () => {
+        throw new Error("timeout");
+      }),
+    ).toBeUndefined();
+  });
+
+  it.runIf(process.platform === "win32")(
+    "attests a real Windows process tree only for the unambiguous exclusive writer",
+    async () => {
+      const tmp = mkTmp();
+      const exe = join(tmp, "CoDeX.exe");
+      execFileSync(
+        windowsPowerShellPath(),
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "$ErrorActionPreference = 'Stop'; Add-Type -Path $env:OA_TEST_SOURCE -OutputAssembly $env:OA_TEST_EXE -OutputType ConsoleApplication",
+        ],
+        {
+          windowsHide: true,
+          timeout: 15_000,
+          env: {
+            ...process.env,
+            HOME: tmp,
+            USERPROFILE: tmp,
+            OA_TEST_SOURCE: join(
+              import.meta.dirname,
+              "fixtures",
+              "windows-writer.cs",
+            ),
+            OA_TEST_EXE: exe,
+          },
+        },
+      );
+      const home = join(tmp, "Zoë's $home [test]");
+      const thread = "01a18536-7f07-7680-b17c-199e3dadf886";
+      const locks = join(home, "thread-writer-locks");
+      mkdirSync(locks, { recursive: true });
+      const [file, stale, reader, denied] = [
+        thread,
+        "stale",
+        "reader",
+        "denied",
+      ].map((name) => {
+        const path = join(locks, `${name}.lock`);
+        writeFileSync(path, "");
+        return path;
+      });
+      const writer = spawn(exe, [file, stale, reader, denied], {
+        stdio: ["pipe", "pipe", "inherit"],
+        windowsHide: true,
+      });
+      await once(writer, "spawn");
+      const exit = once(writer, "exit");
+      try {
+        const pid = writer.pid as number;
+        const lines = createInterface({ input: writer.stdout });
+        const adapter = Number(
+          (await lines[Symbol.asyncIterator]().next()).value,
+        );
+        expect(adapter).toBeGreaterThan(0);
+        const idle = join(locks, "idle.lock");
+        writeFileSync(idle, "");
+        const batch = [idle, file, stale, reader, join(locks, "missing.lock")];
+        const evidence = probeWindowsLocks(batch);
+        expect(
+          lockHoldersWindows(batch, () => evidence),
+          evidence,
+        ).toEqual(new Map([[file, [pid]]]));
+        expect(
+          holdingFiles([
+            { pid, file },
+            { pid: adapter, file },
+            { pid, file: stale },
+            { pid, file: reader },
+          ]),
+        ).toEqual([true, false, false, false]);
+        expect(holdingFiles([{ pid, file: denied }])).toBeUndefined();
+        const extra = openSync(file, "r");
+        try {
+          // One real writer plus an unrelated opener cannot be attributed safely.
+          expect(
+            holdingFiles([
+              { pid, file },
+              { pid: process.pid, file },
+            ]),
+          ).toEqual([false, false]);
+        } finally {
+          closeSync(extra);
+        }
+        const day = join(home, "sessions", "2026", "10", "29");
+        mkdirSync(day, { recursive: true });
+        const timestamp = new Date(Date.now() + 2000).toISOString();
+        const line = (type: string, payload: object) =>
+          `${JSON.stringify({ timestamp, type, payload })}\n`;
+        writeFileSync(
+          join(day, `rollout-test-${thread}.jsonl`),
+          line("session_meta", {
+            id: thread,
+            cwd: home,
+            source: "exec",
+            thread_source: "user",
+          }) +
+            line("response_item", {
+              type: "function_call",
+              namespace: "mcp__oa_bus",
+              name: "self",
+              call_id: "call_1",
+              arguments: "{}",
+            }),
+        );
+        const check = () => codexAttestor({ home, retryMs: 0 });
+        expect(
+          await check().attest(
+            hello({
+              kind: "codex",
+              agent_ref: thread,
+              pid: adapter,
+              codex: {
+                ppid: pid,
+                thread_id: thread,
+                call_id: "call_1",
+                thread_source: "user",
+              },
+            }),
+          ),
+        ).toEqual({ ok: true, pid, cwd: home });
+        expect(check().discover(new Set())).toMatchObject([
+          { thread, pid, cwd: home },
+        ]);
+      } finally {
+        writer.stdin.end();
+        await exit;
+      }
+      expect(lockHoldersWindows([file])).toEqual(new Map());
+    },
+    60_000,
+  );
 });
 
 describe("bus-daemon Windows named-pipe & process guards (#2792, #4260)", () => {
