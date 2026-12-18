@@ -167,7 +167,7 @@ describe("every sentence from the old HABITS_LINES lives in BRIEF_RULES or the s
       );
     }
     expect(BRIEF_RULES).toContain(
-      "Read only the thread a notice names (list_comments with threadId)",
+      "If needed, use list_comments only with the named threadId.",
     );
     expect(BRIEF_RULES).toContain(
       "Never pick, comment or approve through their signed-in browser",
