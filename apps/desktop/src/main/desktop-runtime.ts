@@ -251,7 +251,7 @@ export interface DesktopRuntimeOptions {
 }
 
 export interface DesktopRuntime {
-  connectorSession(): number | null;
+  connectorSession(): AbortSignal | null;
   connectionQuery(
     origin: string,
     start?: { client: ConnectorId; attempt: string },
@@ -278,7 +278,7 @@ const DEFAULT_TOKEN_KEY = "session_token";
 const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync";
 const FLAG_FETCH_TIMEOUT_MS = 10_000;
 // Enrollment and registration can include a cold workspace start and a
-// database write. The local MCP probe has its own two-second deadline.
+// database write. Each local MCP probe has its own deadline and retry.
 const CONNECTOR_SETUP_TIMEOUT_MS = 15_000;
 const CONNECTOR_POLL_TIMEOUT_MS = 5_000;
 export const DEFAULT_FLAG_POLL_INTERVAL_MS = 5 * 60_000;
@@ -425,6 +425,18 @@ export function createDesktopRuntime(
 
   const signedInOrigin = () =>
     signedIn && !stopped ? currentInstanceOrigin : null;
+  // The same origin may be signed into twice. Stop its running stdio
+  // helper as soon as the session changes, even without another detect.
+  let connectorController: AbortController | undefined;
+  function connectorSession() {
+    if (!signedInOrigin()) return null;
+    connectorController ??= new AbortController();
+    return connectorController.signal;
+  }
+  function cancelConnectorSession() {
+    connectorController?.abort();
+    connectorController = undefined;
+  }
   function* workspaceContents() {
     for (const view of viewsByTabId.values()) {
       if (view.workspaceContents) yield view.workspaceContents;
@@ -1025,6 +1037,7 @@ export function createDesktopRuntime(
     opts.windowHost.sendToChrome("app:state-changed", { screen: "workspace" });
   }
   function completeSignIn() {
+    cancelConnectorSession();
     signedIn = true;
     // Home loaded while signed out. The shell can already be visible when
     // switching workspaces, so it may not send another visibility change.
@@ -1499,6 +1512,7 @@ export function createDesktopRuntime(
     },
   });
   function clearWorkspace() {
+    cancelConnectorSession();
     decisionGeneration++;
     closingTab = undefined;
     pendingFile = undefined;
@@ -1618,6 +1632,15 @@ export function createDesktopRuntime(
     addFolder: addPickedFolder,
   });
 
+  async function connectApp(id: ConnectorId, action?: ConnectorAction) {
+    const session = connectorSession();
+    if (!session) throw new Error("Sign in to connect");
+    const result = await opts.connectConnectorFn(id, action);
+    if (session.aborted) return;
+    notifyStateChanged();
+    return result;
+  }
+
   registerDesktopIpc({
     ipcMain: opts.ipcMain,
     expectedSender: opts.expectedSender,
@@ -1667,6 +1690,7 @@ export function createDesktopRuntime(
       },
       startSignIn: async (origin) => {
         const generation = ++signInGeneration;
+        cancelConnectorSession();
         void discardPendingHome();
         const result = await opts.signInRunner(origin);
         const nextOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
@@ -1816,6 +1840,7 @@ export function createDesktopRuntime(
         opts.instanceConfigStore?.getInstanceOrigin() ?? null,
       cancelSignIn: async () => {
         signInGeneration += 1;
+        cancelConnectorSession();
         await Promise.all([discardPendingHome(), opts.cancelSignIn?.()]);
       },
       onSignOut: async () => {
@@ -1850,14 +1875,11 @@ export function createDesktopRuntime(
     },
     connectors: {
       detect: async (refresh) => {
-        const generation = signInGeneration;
+        const session = connectorSession();
         const detected = await opts.detectConnectorsFn(refresh);
+        if (session !== connectorSession()) return;
         const count = detected.filter((c) => c.status === "connected").length;
-        if (
-          signedInOrigin() &&
-          generation === signInGeneration &&
-          count !== connectedAppCount
-        ) {
+        if (session && count !== connectedAppCount) {
           connectedAppCount = count;
           notifySidebar();
         }
@@ -1896,27 +1918,22 @@ export function createDesktopRuntime(
           showArtifact(`${origin}/a/${artifact}`, "Hello");
           return { ok: true };
         }
-        const result = await opts.connectConnectorFn(id, action);
-        notifyStateChanged();
-        return result;
+        return connectApp(id, action);
       },
-      connect: async (id) => {
-        if (!signedInOrigin()) throw new Error("Sign in to connect");
-        const res = await opts.connectConnectorFn(id);
-        notifyStateChanged();
-        return res;
-      },
+      connect: connectApp,
       updateAll: async () => {
-        if (!signedInOrigin()) throw new Error("Sign in to connect");
+        const session = connectorSession();
+        if (!session) throw new Error("Sign in to connect");
         const detected = await opts.detectConnectorsFn();
         let updated = 0;
         for (const item of detected) {
+          if (session.aborted) break;
           if (item.detected && item.status === "update_available") {
             const res = await opts.connectConnectorFn(item.id);
-            if (res.ok) updated += 1;
+            if (!session.aborted && res.ok) updated += 1;
           }
         }
-        notifyStateChanged();
+        if (!session.aborted) notifyStateChanged();
         return { updated };
       },
       restartApp: (id) => {
@@ -2391,8 +2408,7 @@ export function createDesktopRuntime(
   };
 
   return {
-    connectorSession: () =>
-      !stopped && signedInOrigin() ? signInGeneration : null,
+    connectorSession,
     connectionQuery: (origin, start, prove) =>
       desktopRequest(
         origin,

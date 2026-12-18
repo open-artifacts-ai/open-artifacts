@@ -33,7 +33,7 @@ import {
   setCanvasElementColorInDeck,
   updateCanvasElementTextInDeck,
 } from "../src/viewer/slides/slideCanvasHtml";
-import { installHarness, mount, server } from "./harness";
+import { events, installHarness, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
 installHarness();
@@ -115,6 +115,11 @@ function setupSlidesCanvasMock(opts: {
     access === "owner" || access === "editor" || access === "commenter";
 
   let currentVersion = 1;
+  // Keep the socket and HTTP on the same deck. The shared fixture's v2
+  // hello otherwise turns this v1 canvas read-only midway through an edit.
+  const defaultVersion = events.currentVersion;
+  events.currentVersion = (id) =>
+    id === SLIDE_DECK_ID ? currentVersion : defaultVersion?.(id);
   let currentHtml = opts.initialHtml ?? RICH_DECK_HTML;
   let currentManifest = structuredClone(
     opts.initialManifest ?? SAMPLE_MANIFEST,
@@ -541,10 +546,12 @@ describe("SlidesVisualCanvas direct interaction: drag + center snap guides, resi
     });
 
     // Both vertical & horizontal pink center snap guides turn ON!
+    expect(canvasEl).toHaveAttribute("data-dragging");
     expect(container.querySelector("[data-slides-snap-v='on']")).not.toBeNull();
     expect(container.querySelector("[data-slides-snap-h='on']")).not.toBeNull();
 
     fireEvent.pointerUp(window);
+    expect(canvasEl).not.toHaveAttribute("data-dragging");
     expect(container.querySelector("[data-slides-snap-v='on']")).toBeNull();
     expect(container.querySelector("[data-slides-snap-h='on']")).toBeNull();
     expect(onMove).toHaveBeenCalledWith(
@@ -689,6 +696,8 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
     );
 
     // Switch mode pill to Viewing -> visual canvas and tools disappear completely
+    const viewer = document.querySelector(".oa-viewer");
+    expect(viewer).toHaveAttribute("data-reload-guard", "draft");
     const modePill = screen.getByRole("button", {
       name: "Slide mode: Editing",
     });
@@ -698,6 +707,7 @@ describe("Viewer Slice 2 integration: gating, bottom bar tools, Ask Agent elemen
       expect(document.querySelector("[data-slides-visual-canvas]")).toBeNull(),
     );
     expect(document.querySelector("[data-slides-canvas-tools]")).toBeNull();
+    expect(viewer).not.toHaveAttribute("data-reload-guard");
   });
 
   it("editor uses + Text, + Shape, Color, Delete, Ask Agent element anchor chip, and silent auto-save (never shows Saving.../Saved)", async () => {

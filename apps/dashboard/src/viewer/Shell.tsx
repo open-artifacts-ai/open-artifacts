@@ -1702,14 +1702,15 @@ function Viewer({
     compact: !!(design && compactDesign),
     picked: htmlArtboardsOn ? pickedDesignMode : "editing",
   });
+  const designDirty = Object.keys(designState[0].draft).length > 0;
+  const designImages = Object.values(designState[0].imageSelections ?? {});
+  const designUploading = designImages.some((selection) => selection?.busy);
   const designCommit = useDesignCommit(
     artifact.id,
     designMode,
-    Object.keys(designState[0].draft).length > 0,
+    designDirty,
     designCommitState,
-    Object.values(designState[0].imageSelections ?? {}).some(
-      (selection) => selection?.busy,
-    ),
+    designUploading,
     native && !exactBase ? undefined : canvasSource?.version,
     () => onAccessLost?.(),
   );
@@ -2159,6 +2160,7 @@ function Viewer({
     fs.current.hello = false;
     fs.current.touched = false;
     fs.current.engaged = false;
+    viewerElement.current?.removeAttribute("data-frame-engaged");
     clearTimeout(slowTimer.current);
     setSlow(false);
     renavigated.current = false;
@@ -2319,6 +2321,7 @@ function Viewer({
       onScroll: (pos) => cbs.current.onScroll?.(pos),
       onEngaged: (on) => {
         fs.current.engaged = on;
+        viewerElement.current?.toggleAttribute("data-frame-engaged", on);
       },
       onCommentSelect: (a) => frameComments()?.onSelect(a),
       onCommentPositions: (p, ghost) => frameComments()?.onPositions(p, ghost),
@@ -2855,6 +2858,21 @@ function Viewer({
           ref={viewerElement}
           className="oa-viewer"
           tabIndex={-1}
+          data-viewer-artifact={artifact.id}
+          data-reload-guard={
+            anyEditSaving ||
+            slidesEditor.flushing ||
+            designState[0].busy ||
+            designUploading ||
+            designCommit.status === "saving"
+              ? "saving"
+              : anyEditActive ||
+                  slideEditBusy ||
+                  designDirty ||
+                  designImages.some((selection) => selection?.retry)
+                ? "draft"
+                : undefined
+          }
           data-presenting={slides && presentingSlides ? "" : undefined}
           data-presenter-connected={
             slides && presentingSlides && presenterConnected ? "" : undefined
@@ -4130,7 +4148,10 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
     />
   );
   return (
-    <div className="oa-vstack">
+    <div
+      className="oa-vstack"
+      data-reload-guard={inlineSaveInFlight ? "saving" : undefined}
+    >
       {layers.map((n) => {
         const shown = n === version;
         return (

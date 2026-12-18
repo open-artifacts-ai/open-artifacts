@@ -6,9 +6,17 @@ import {
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
+import { useSetThreadStatus } from "../src/api/comments";
 import { qk } from "../src/api/queries";
 import { makeQueryClient } from "../src/api/queryClient";
 import { AskBlock } from "../src/viewer/comments/asks";
@@ -82,8 +90,60 @@ function mount(over: Partial<CommentAsk> = {}, enabled = true) {
   const first = within(screen.getByRole("region", { name: "first" }));
   const second = within(screen.getByRole("region", { name: "second" }));
   const pick = () => fireEvent.click(first.getByText("Friday"));
-  return { first, second, pick, calls, view };
+  return { first, second, pick, calls, view, client, thread };
 }
+
+it("#5014 only Resolve on the same thread flushes and waits for every pick, even after unmount", async () => {
+  const { client, thread, first, second, pick, view } = mount();
+  const { result } = renderHook(() => useSetThreadStatus(id), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  const writes: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((done) => {
+    release = done;
+  });
+  for (const c of thread.comments) {
+    server.use(
+      http.post(`*${R.commentAnswer(id, thread.id, c.id)}`, async () => {
+        writes.push(c.id);
+        if (c.id === "first") await held;
+        return HttpResponse.json(c);
+      }),
+    );
+  }
+  for (const key of ["other", thread.id]) {
+    server.use(
+      http.patch(`*${R.commentThread(id, key)}`, () => {
+        writes.push(`resolve ${key}`);
+        return HttpResponse.json({ ...thread, id: key, status: "resolved" });
+      }),
+    );
+  }
+  const resolve = (key: string) =>
+    act(() => result.current.mutate({ thread: key, status: "resolved" }));
+  pick();
+  resolve("other");
+  await settle();
+  expect(writes).toEqual(["resolve other"]);
+  expect(first.getByText("Undo send")).toBeEnabled();
+  fireEvent.click(second.getByText("Thursday"));
+  await settle();
+  resolve(thread.id);
+  await settle();
+  expect(writes).toEqual(["resolve other", "first", "second"]);
+  view.unmount();
+  release();
+  await settle(5000);
+  expect(writes).toEqual([
+    "resolve other",
+    "first",
+    "second",
+    "resolve thread",
+  ]);
+});
 
 it("cancels a local pick at 4999ms with no request and restores focus", async () => {
   const { first, calls, pick } = mount();

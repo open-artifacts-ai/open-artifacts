@@ -11,7 +11,7 @@ import PlanIcon from "./PlanIcon.astro";
     const action = free ? "Self-host it" : primary ? "Sign up" : "Contact us";
     const href = free ? "/docs/setup/" : primary ? signup : new URL("/contact", signup).href;
     return (
-      <article class={`tile pp-card pp-${index}`} id={free ? "self-host" : undefined} aria-labelledby={`plan${index}`}>
+      <article class={`tile pp-card pp-${index}`} data-plan-key={plan.key} id={free ? "self-host" : undefined} aria-labelledby={`plan${index}`}>
         <div>
           <h2 id={`plan${index}`}><PlanIcon index={index} />{name}</h2>
           <p>{plan.blurb}</p>

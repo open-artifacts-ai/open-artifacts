@@ -1550,6 +1550,17 @@ describe("release-please", () => {
     const steps = wf("release-please.yml").jobs["deploy-landing"].steps;
     expect(JSON.stringify(steps)).not.toContain("scripts/ci");
   });
+  it("uses the hosted project's EU ingest origin and public token at landing build time", () => {
+    const steps = wf("release-please.yml").jobs["deploy-landing"].steps;
+    const build = steps.find(
+      (step: { name: string }) => step.name === "Build landing",
+    );
+    expect(build.env).toMatchObject({
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      PUBLIC_POSTHOG_KEY: "${{ vars.PUBLIC_POSTHOG_KEY }}",
+      PUBLIC_POSTHOG_HOST: "https://eu.i.posthog.com",
+    });
+  });
   it("gates landing deploy on a release-ready dist, between build and deploy", () => {
     const steps = wf("release-please.yml").jobs["deploy-landing"].steps;
     // biome-ignore lint/suspicious/noExplicitAny: untyped YAML

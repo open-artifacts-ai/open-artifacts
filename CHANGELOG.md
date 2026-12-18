@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.528.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.527.1...v0.528.0) (2026-12-18)
+
+
+### Features
+
+* **landing:** wire cookieless PostHog conversion analytics on Landing, Pricing, and Docs ([#5039](https://github.com/open-artifacts-ai/open-artifacts/issues/5039)) ([e8b7bf7](https://github.com/open-artifacts-ai/open-artifacts/commit/e8b7bf7b6c4a58c3d4d2adefe45f0f8d0c0db981))
+
+## [0.527.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.527.0...v0.527.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **asks:** ensure Ask picks flush reliably when thread is immediately resolved ([#5024](https://github.com/open-artifacts-ai/open-artifacts/issues/5024)) ([294b8c7](https://github.com/open-artifacts-ai/open-artifacts/commit/294b8c7a97ee64d5abe66dd0623e54e889f03c93))
+* **desktop:** raise connector self-test timeout to 5s and retry once on timeout ([#5036](https://github.com/open-artifacts-ai/open-artifacts/issues/5036)) ([7d0f9d2](https://github.com/open-artifacts-ai/open-artifacts/commit/7d0f9d2ce60fdf95e085d57884395e83660d92d6))
+
+## [0.527.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.526.1...v0.527.0) (2026-12-18)
+
+
+### Features
+
+* **dashboard:** add compact corner reload notice when a newer build deploys ([#5026](https://github.com/open-artifacts-ai/open-artifacts/issues/5026)) ([a1ef555](https://github.com/open-artifacts-ai/open-artifacts/commit/a1ef555f34806897767bc7a3ab7b2e74fa6d54c8))
+
+## [0.526.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.526.0...v0.526.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **bus,skill:** add Refer (Name) vs Summon (@Name) rule ([#5002](https://github.com/open-artifacts-ai/open-artifacts/issues/5002)) ([f7a3c49](https://github.com/open-artifacts-ai/open-artifacts/commit/f7a3c49db1e5de7895fa2fb68606507a4f4c0dbd))
+* **runtime:** eliminate parse-time observer storm and WebKit memory spike on large HTML artifacts ([#5023](https://github.com/open-artifacts-ai/open-artifacts/issues/5023)) ([ddb4e78](https://github.com/open-artifacts-ai/open-artifacts/commit/ddb4e78c86e90b8ef18f33bc836d2d60c5350f25))
+
 ## [0.526.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.525.0...v0.526.0) (2026-12-18)
 
 

@@ -759,6 +759,7 @@ export function SuggestionCard({
           {api.canComment && !resolvedOutcome && (
             <form
               className="oa-sug-reply-form"
+              data-reload-guard={replyText ? "draft" : undefined}
               onSubmit={(e) => {
                 e.preventDefault();
                 void submitReply();

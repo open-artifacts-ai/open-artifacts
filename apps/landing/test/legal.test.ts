@@ -65,6 +65,18 @@ describe("legal pages", () => {
     expect(privacy).toMatch(/<td>PostHog<\/td>\s*<td>Product analytics/);
   });
 
+  it("discloses cookieless website analytics and both browser opt-outs", () => {
+    const website = privacy.match(
+      /<strong>This website<\/strong> \(open-artifacts\.com\)[^<]+/,
+    )?.[0];
+    expect(website).toContain("sets no cookies");
+    expect(website).toContain("cookieless PostHog analytics");
+    expect(website).toContain("no browser storage or cross-site tracking");
+    expect(website).toContain("Do Not Track (DNT)");
+    expect(website).toContain("Global Privacy Control (GPC)");
+    expect(privacy).not.toContain("has no analytics or tracking beacon");
+  });
+
   it("uses no em dashes", () => {
     for (const html of [privacy, terms]) expect(html).not.toContain("—");
   });

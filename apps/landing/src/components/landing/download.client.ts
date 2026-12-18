@@ -13,6 +13,7 @@ function prepareChooser(installers: LandingDownloads) {
     const url = installers[id];
     if (!url) continue;
     const link = document.createElement("a");
+    link.dataset.installer = id;
     link.href = url;
     const suffix = document.createElement("small");
     suffix.textContent = extension;
@@ -56,7 +57,10 @@ async function offerDownload() {
   )) {
     const text = link.querySelector("span");
     if (!text) continue;
-    if (url) link.href = url;
+    if (platform && url) {
+      link.dataset.installer = platform;
+      link.href = url;
+    }
     if (chooser) {
       link.setAttribute("aria-haspopup", "dialog");
       link.addEventListener("click", (event) => {

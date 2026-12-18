@@ -12,6 +12,7 @@ import {
   PersonHandleSchema,
   parseTier,
   R,
+  STALE_TAB_RELOAD_FLAG,
   SYSTEM_ASKS_FLAG,
   type Tier,
   workerPlanOf,
@@ -97,6 +98,7 @@ async function toMe(
   const appUrl = appOrigin(c.env);
   // #3947: evaluated runtime rollout flags (booleans only; no rules/secrets).
   const flags = await runtimeFlags(c.env, user, execCtx(c));
+  c.set("staleTabReload", flags[STALE_TAB_RELOAD_FLAG]);
   const me: Me = {
     // The user's own name stays raw to them (#1894); others see a fallback.
     user: {

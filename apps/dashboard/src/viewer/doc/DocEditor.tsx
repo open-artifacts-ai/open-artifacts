@@ -865,6 +865,9 @@ function Loaded({
   return (
     <div
       className="oa-doc"
+      data-reload-guard={
+        holdsUnsaved(snap) ? "draft" : snap.pendingWrites ? "saving" : undefined
+      }
       data-editable={editable ? "" : undefined}
       data-doc-mode={suggestingEnabled ? effectiveMode : undefined}
       data-bottom-bar={showBottomBar ? "" : undefined}

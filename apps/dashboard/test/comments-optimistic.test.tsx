@@ -356,6 +356,202 @@ describe("picking an option on an ask shows at once", () => {
       }),
     );
 
+  async function pickAndResolve(
+    undo: boolean,
+    hold: "POST" | "PATCH" = "POST",
+    folded = false,
+  ) {
+    const writes: string[] = [];
+    let thread = ask();
+    if (folded) {
+      thread.comments.unshift(mine("root", "Publication dates"));
+      thread.comments.push(
+        mine("r1", "Earlier reply"),
+        mine("r2", "Last reply"),
+      );
+    }
+    let release!: (failure?: Response) => void;
+    const held = new Promise<Response | undefined>((done) => {
+      release = done;
+    });
+    serve(() => thread);
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: { ...fixtures.me.flags, "asks.undo_send": undo },
+        }),
+      ),
+      http.post(answerPath, async ({ request }) => {
+        writes.push("POST");
+        const failure = hold === "POST" && writes.length === 1 && (await held);
+        if (failure) return failure;
+        const { optionId } = (await request.json()) as { optionId: string };
+        thread = ask(pick(optionId));
+        return HttpResponse.json(thread.comments[0]);
+      }),
+      http.patch(`*${R.commentThread(OWNED, thread.id)}`, async () => {
+        writes.push("PATCH");
+        const failure = hold === "PATCH" && writes.length === 2 && (await held);
+        if (failure) return failure;
+        thread = { ...thread, status: "resolved" };
+        return HttpResponse.json(thread);
+      }),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    if (folded)
+      fireEvent.click(await within(c).findByText("Show 2 earlier replies"));
+    await within(c).findByRole("button", { name: /List only/ });
+    const resolve = () => within(c).getByRole("button", { name: "Resolve" });
+    return { c, resolve, writes, release, saved: () => thread };
+  }
+
+  it.each(["grace", "Send now", "flag off"] as const)(
+    "#5014 Resolve waits for the pick (%s) before hiding the thread or sending PATCH",
+    async (mode) => {
+      const { c, resolve, writes, release, saved } = await pickAndResolve(
+        mode !== "flag off",
+      );
+      fireEvent.click(opt(c, "a"));
+      if (mode === "Send now") fireEvent.click(within(c).getByText("Send now"));
+      fireEvent.click(resolve());
+      await settle();
+      expect(writes).toEqual(["POST"]);
+      expect(resolve()).toBeDisabled();
+      // A live GET and the original deadline cannot drop or duplicate the pick.
+      await act(() =>
+        lastClient.invalidateQueries({ queryKey: commentsKey(OWNED) }),
+      );
+      await settle(5000);
+      expect(writes).toEqual(["POST"]);
+      release();
+      await settle();
+      expect(writes).toEqual(["POST", "PATCH"]);
+      expect(saved().status).toBe("resolved");
+      expect(saved().comments[0]?.ask?.answer?.optionId).toBe("a");
+      expect(c.querySelector("[data-thread]")).toBeNull();
+    },
+  );
+
+  it.each([
+    [true, 409],
+    [false, 409],
+    [true, 500],
+    [false, 500],
+    [true, 0],
+  ] as const)(
+    "#5014 #5015 a failed pick cancels Resolve, shows the error and allows retry (Undo %s, status %i)",
+    async (enabled, status) => {
+      const { c, resolve, writes, release, saved } =
+        await pickAndResolve(enabled);
+      fireEvent.click(opt(c, "a"));
+      fireEvent.click(resolve());
+      release(
+        status ? new HttpResponse(null, { status }) : HttpResponse.error(),
+      );
+      await settle();
+      expect(writes).toEqual(["POST"]);
+      expect(saved().status).toBe("open");
+      expect(saved().comments[0]?.ask?.answer).toBeUndefined();
+      expect(within(c).getByRole("alert")).toHaveTextContent(
+        status === 409
+          ? "The agent already closed this ask"
+          : "Couldn't send your answer. Try again.",
+      );
+      expect(opt(c, "a")).toBeEnabled();
+      expect(opt(c, "a")).not.toHaveAttribute("aria-pressed", "true");
+      expect(resolve()).toBeEnabled();
+      fireEvent.click(opt(c, "b"));
+      fireEvent.click(resolve());
+      await settle();
+      expect(writes).toEqual(["POST", "POST", "PATCH"]);
+      expect(saved().comments[0]?.ask?.answer?.optionId).toBe("b");
+    },
+  );
+
+  it("#5014 a failed pick in an earlier reply remains visible for retry", async () => {
+    const { c, resolve, writes, release } = await pickAndResolve(
+      true,
+      "POST",
+      true,
+    );
+    fireEvent.click(opt(c, "a"));
+    fireEvent.click(resolve());
+    await settle();
+    release(HttpResponse.error());
+    await settle();
+    expect(writes).toEqual(["POST"]);
+    expect(within(c).getByRole("alert")).toHaveTextContent(
+      "Couldn't send your answer.",
+    );
+    expect(opt(c, "a")).toBeEnabled();
+  });
+
+  it("#5014 reports an inline refusal in the resolving thread when the slot is gone", async () => {
+    const { c, resolve, writes, release } = await pickAndResolve(true);
+    const slot = renderHook(() => useAnswerAsk(OWNED, { inline: true }), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={lastClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    });
+    act(() =>
+      slot.result.current.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "a",
+        waitForServer: true,
+      }),
+    );
+    slot.unmount();
+    fireEvent.click(resolve());
+    release(HttpResponse.error());
+    await settle();
+    expect(writes).toEqual(["POST"]);
+    expect(within(c).getByRole("alert")).toHaveTextContent(
+      "Couldn't send your answer.",
+    );
+    fireEvent.click(opt(c, "b"));
+    fireEvent.click(within(c).getByText("Send now"));
+    await settle();
+    expect(writes).toEqual(["POST", "POST"]);
+    expect(within(c).queryByRole("alert")).toBeNull();
+  });
+
+  it("#5014 a refused Resolve restores the thread with the saved answer and an error", async () => {
+    const { c, resolve, writes, release } = await pickAndResolve(true, "PATCH");
+    fireEvent.click(opt(c, "a"));
+    fireEvent.click(resolve());
+    await settle();
+    expect(writes).toEqual(["POST", "PATCH"]);
+    expect(c.querySelector("[data-thread]")).toBeNull();
+    release(
+      HttpResponse.json(
+        { error: { code: "forbidden", message: "Denied" } },
+        { status: 403 },
+      ),
+    );
+    await settle();
+    expect(within(c).getByRole("alert")).toHaveTextContent(
+      "You can't do that on this comment.",
+    );
+    expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(resolve());
+    await settle();
+    expect(writes).toEqual(["POST", "PATCH", "PATCH"]);
+  });
+
+  it("#5014 Undo followed by Resolve never submits the canceled pick", async () => {
+    const { c, resolve, writes } = await pickAndResolve(true);
+    fireEvent.click(opt(c, "a"));
+    fireEvent.click(within(c).getByText("Undo send"));
+    fireEvent.click(resolve());
+    await settle(5000);
+    expect(writes).toEqual(["PATCH"]);
+  });
+
   it("shows the pick immediately before the server answers, then reconciles directly from the POST response", async () => {
     askCardsV2Off();
     let answer: ReturnType<typeof pick> | undefined;

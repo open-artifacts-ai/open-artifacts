@@ -51,6 +51,7 @@ export function SlidesFilmstrip({
     <aside
       className="oa-slides-filmstrip"
       data-slides-filmstrip=""
+      data-dragging={dragIndex !== null ? "" : undefined}
       aria-label="Slide filmstrip"
     >
       <div className="oa-slides-film-head">
