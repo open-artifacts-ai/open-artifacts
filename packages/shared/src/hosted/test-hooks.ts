@@ -163,27 +163,36 @@ export type TestCodeCapsResetResult = z.infer<
   typeof TestCodeCapsResetResultSchema
 >;
 
-/** The address prefix TEST_HOOKS.peoplePurge acts on: T19's people only. */
-export const TEST_PURGE_PREFIX = /^t19-[a-z0-9-]{0,40}$/;
-/** Most people one TEST_HOOKS.peoplePurge call erases. */
+/** A whole run token with its delimiter, or the age-restricted sweep. */
+export const TEST_PURGE_PREFIX = /^t19-(?:[a-z0-9]{1,36}-)?$/;
+export const TEST_PURGE_AGE_MS = 2 * 60 * 60_000;
+/** Accept older callers' limits, but bound their work too. */
 export const TEST_PURGE_MAX = 25;
+export const TEST_PURGE_BATCH = 2;
 /**
- * POST TEST_HOOKS.peoplePurge (#2680): erases up to `limit` people under
- * TEST_DOMAIN whose address starts with `prefix` (a `t19-` prefix) and who
- * were created before `before` (ms), oldest first: their personal space's
- * artifacts (trashed ones too) are purged, they are removed, then erased.
- * Never the owner. `left` counts the matching people still there.
+ * POST TEST_HOOKS.peoplePurge (#2680): oldest first under TEST_DOMAIN,
+ * strictly before `before` (ms), never the owner. The run prefix matches
+ * TEST_RUN_HEADER. Only the sweep uses bare t19-, with a two-hour floor.
+ * Zero reads progress without erasing. Resume with the same prefix and
+ * cutoff. The oldest unfinished person stays first until fully erased.
  */
 export const TestPeoplePurgeInputSchema = z.strictObject({
   prefix: z.string().regex(TEST_PURGE_PREFIX),
   before: z.number().int().nonnegative(),
-  limit: z.number().int().min(1).max(TEST_PURGE_MAX),
+  limit: z.number().int().min(0).max(TEST_PURGE_MAX),
 });
 export type TestPeoplePurgeInput = z.infer<typeof TestPeoplePurgeInputSchema>;
 export const TestPeoplePurgeResultSchema = z.object({
   erased: z.number().int().nonnegative(),
   failed: z.number().int().nonnegative(),
   left: z.number().int().nonnegative(),
+  /** Progress within the first remaining person, without identifying them. */
+  cursor: z
+    .object({
+      artifacts: z.number().int().nonnegative(),
+      removed: z.boolean(),
+    })
+    .nullable(),
 });
 export type TestPeoplePurgeResult = z.infer<typeof TestPeoplePurgeResultSchema>;
 
