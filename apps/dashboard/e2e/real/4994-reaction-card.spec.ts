@@ -1,4 +1,9 @@
-import { type CommentReactionEmoji, type CommentThread, R } from "@oa/shared";
+import {
+  type Comment,
+  type CommentReactionEmoji,
+  type CommentThread,
+  R,
+} from "@oa/shared";
 import type { Page } from "@playwright/test";
 import {
   APP,
@@ -34,13 +39,17 @@ async function discussion(page: Page, pat: string) {
   await expect(result).toBeOK();
   const thread: CommentThread = await result.json();
   const commentId = thread.comments[0].id;
-  async function react(name: string, emoji: CommentReactionEmoji) {
+  async function react(
+    name: string,
+    emoji: CommentReactionEmoji,
+    target = commentId,
+  ) {
     const agent = await mcpWithToken(await createToken(page, name));
     try {
       const r = await agent.call("react_to_comment", {
         id,
         threadId: thread.id,
-        commentId,
+        commentId: target,
         emoji,
       });
       expect(r.ok, r.text).toBe(true);
@@ -51,6 +60,7 @@ async function discussion(page: Page, pat: string) {
   await react("Product", "👀");
   return {
     id,
+    threadId: thread.id,
     react,
     url: `/a/${id}?panel=open&tab=comments`,
     path: R.commentReactions(id, thread.id, commentId),
@@ -232,6 +242,52 @@ test("a refusal stays beside the affected pill above a long reply", async ({
   await expect(card(page)).toBeInViewport({ ratio: 1 });
   await expect(card(page).locator("strong")).toHaveText("Product");
   await expectClearOfError(page);
+});
+
+test("quick reactions leave the full error readable on a reply above a long reply", async ({
+  page,
+  member,
+}) => {
+  const { id, threadId, react, replies, url } = await discussion(
+    page,
+    member.pat,
+  );
+  const headers = { "X-OA-Request": "1" };
+  const posted = await page.request.post(replies, {
+    headers,
+    data: { body: "Can we take the cable car instead?" },
+  });
+  await expect(posted).toBeOK();
+  const reply: Comment = await posted.json();
+  await react("Product", "✅", reply.id);
+  const later = await page.request.post(replies, {
+    headers,
+    data: { body: "Added it to the last stop on day three. ".repeat(28) },
+  });
+  await expect(later).toBeOK();
+  await page.setViewportSize({ width: 1280, height: 480 });
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await refuseReaction(page, R.commentReactions(id, threadId, reply.id));
+  await page.goto(url);
+  const row = page.locator(`[data-comment="${reply.id}"]`);
+  const pill = row.locator('[data-reaction-pill="✅"]');
+  await pill.evaluate((el) => el.scrollIntoView({ block: "end" }));
+  await pill.hover();
+  await expect(card(page)).toBeVisible();
+  await pill.click();
+  const error = row.locator("[data-reaction-pills] + [data-reaction-error]");
+  await expect(error).toHaveText("Couldn’t save your reaction. Try again.");
+  await expect(error).toBeInViewport({ ratio: 1 });
+  await expect(pill).toBeInViewport({ ratio: 1 });
+  await expect(card(page)).toBeInViewport({ ratio: 1 });
+  await expectClearOfError(page);
+  // A floating bar can obscure "Try again" even with full intersection.
+  await expect(row.locator("[data-reaction-bar]")).toBeHidden();
+  await page.keyboard.press("Escape");
+  await row.getByRole("button", { name: "Comment actions" }).click();
+  const actions = row.getByRole("group", { name: "Quick reactions" });
+  await expect(actions).toHaveCSS("position", "static");
+  await expect(actions.getByRole("button")).toHaveCount(4);
 });
 
 test("signed-out readers can inspect the server's masked actor without a write", async ({

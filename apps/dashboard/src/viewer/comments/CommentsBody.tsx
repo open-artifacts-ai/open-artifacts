@@ -1972,7 +1972,10 @@ function CommentRow({
       c.mentions?.length ||
       (api.reactionCards && c.reactions?.length),
   );
-  const reactionsInMenu = canReact && checkOverlap && overlap;
+  // An inline refusal occupies the floating bar's spot at the bottom of
+  // the row. Keep the whole message readable, including “Try again”.
+  const reactionsInMenu =
+    canReact && (reactionError != null || (checkOverlap && overlap));
   const hasActions = link || c.can.edit || c.can.delete;
   // #2229: marks sit on people's comments, for members (#2004: not guests, nor the capped); an agent's own reply has none.
   const marks = !api.guest && !api.capped && c.author.kind !== "agent";
