@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.534.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.1...v0.534.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **dashboard:** close example previews on Escape and keep Library tabs visible and focused ([#5112](https://github.com/open-artifacts-ai/open-artifacts/issues/5112)) ([2e02874](https://github.com/open-artifacts-ai/open-artifacts/commit/2e0287451ffa5ee7c6b21d56460384ca306dfdba))
+
 ## [0.534.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.0...v0.534.1) (2026-12-18)
 
 
