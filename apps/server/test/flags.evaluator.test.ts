@@ -66,6 +66,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "folders.enabled": true,
       "comments.ask_cards_v2": true,
       "comments.permalinks": false,
+      "comments.reaction_cards": false,
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,
       "bus.send_only": false,

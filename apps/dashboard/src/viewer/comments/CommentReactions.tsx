@@ -1,5 +1,6 @@
 import type { CommentReaction, CommentReactionEmoji } from "@oa/shared";
 import { useLayoutEffect, useRef } from "react";
+import { ReactionPill } from "./ReactionCard";
 
 /** #3999: quick-reaction emojis shown in the subtle hover/focus bar on a comment. */
 export const QUICK_REACTION_EMOJIS: readonly CommentReactionEmoji[] = [
@@ -21,7 +22,7 @@ export function reactionTooltip(r: CommentReaction): string {
 }
 
 /**
- * The floating bar must not cover an interactive mention. Measure its actual
+ * The floating bar must not cover a mention or reaction pill. Measure its actual
  * footprint (including when hidden) so wrapping or resizing a comment can
  * move the same four controls into or out of Comment actions without a shift.
  */
@@ -43,6 +44,10 @@ export function ReactionQuickBar({
     const row = el?.closest("[data-comment]");
     if (!el || !row || !onOverlap || inline) return;
     const chips = [...row.querySelectorAll("button[data-mention-chip]")];
+    if (reactions?.length)
+      chips.push(
+        ...row.querySelectorAll("[data-reaction-pills=inspectable] button"),
+      );
     const measure = () => {
       const b = el.getBoundingClientRect();
       onOverlap(
@@ -64,7 +69,7 @@ export function ReactionQuickBar({
     observer.observe(el);
     for (const chip of chips) observer.observe(chip);
     return () => observer.disconnect();
-  }, [inline, onOverlap]);
+  }, [inline, onOverlap, reactions]);
   return (
     <fieldset
       ref={bar}
@@ -113,18 +118,32 @@ export function ReactionPills({
   reactions,
   canReact,
   onToggle,
+  cards,
+  viewerId,
 }: {
   reactions?: readonly CommentReaction[];
   canReact: boolean;
   onToggle: (emoji: CommentReactionEmoji) => void;
+  cards?: boolean;
+  viewerId?: string | null;
 }) {
   if (!reactions?.length) return null;
   return (
     <div
-      data-reaction-pills=""
+      data-reaction-pills={cards ? "inspectable" : ""}
       className="flex flex-wrap items-center gap-1 pt-0.5"
     >
       {reactions.map((r) => {
+        if (cards) {
+          return (
+            <ReactionPill
+              key={r.emoji}
+              reaction={r}
+              viewerId={viewerId}
+              onToggle={canReact ? onToggle : undefined}
+            />
+          );
+        }
         const tip = reactionTooltip(r);
         const label = `${r.emoji} ${r.count}, reacted by ${tip}`;
         const pillClass = r.reactedByMe

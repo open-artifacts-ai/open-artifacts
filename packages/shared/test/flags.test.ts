@@ -25,6 +25,7 @@ describe("runtime flag registry (#3947)", () => {
       "folders.enabled",
       "comments.ask_cards_v2",
       "comments.permalinks",
+      "comments.reaction_cards",
       "agents.consolidated_view",
       "auth.readonly_tokens",
       "bus.send_only",

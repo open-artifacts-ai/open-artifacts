@@ -559,13 +559,11 @@ export function mountComments(app: AppType): void {
     if (answeredSince === undefined && mentionedSince === undefined) {
       const list = await listComments(c.env, proof, q.data.status, v);
       // Signed-out readers never get /me. Keep the same rollout and read ACL.
-      if (
-        !c.var.user &&
-        (await runtimeFlags(c.env, flagUserOf(cw), execCtx(c)))[
-          "comments.permalinks"
-        ]
-      )
-        return c.json({ ...list, permalinks: true });
+      if (!c.var.user) {
+        const flags = await runtimeFlags(c.env, flagUserOf(cw), execCtx(c));
+        if (flags["comments.permalinks"]) list.permalinks = true;
+        if (flags["comments.reaction_cards"]) list.reactionCards = true;
+      }
       return c.json(list);
     }
     return c.json(

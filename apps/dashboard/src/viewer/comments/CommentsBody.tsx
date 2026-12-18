@@ -4,6 +4,7 @@ import {
   COMMENT_BODY_MAX,
   COMMENT_GUEST_NAME_MAX,
   type CommentAuthor,
+  type CommentReactionEmoji,
   type Comment as CommentT,
   type CommentThread,
   MENTIONS_MAX,
@@ -1924,6 +1925,7 @@ function CommentRow({
   thread,
   c,
   root,
+  toggleReaction,
   allProblems,
   replyHere,
 }: {
@@ -1931,6 +1933,7 @@ function CommentRow({
   thread: CommentThread;
   c: CommentT;
   root: boolean;
+  toggleReaction: ReturnType<typeof useToggleReaction>["mutate"];
   /** The thread's new delivery problems per comment, computed once in ThreadCard. */
   allProblems: ReturnType<typeof newProblems>;
   /** #3042: open this thread's reply box (the card focuses it, not its own top). */
@@ -1941,7 +1944,8 @@ function CommentRow({
   const notice = c.notice ?? storedNotice;
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
-  const toggleReaction = useToggleReaction(api.artifactId, api.guest);
+  const react = (emoji: CommentReactionEmoji) =>
+    toggleReaction({ thread: thread.id, comment: c.id, emoji });
   const del = useDeleteComment(api.artifactId, api.guest);
   const [requestedMode, setMode] = useState<"view" | "edit" | "delete">("view");
   // Keep can't undo a submitted deletion. Hide the prompt through the list
@@ -1960,7 +1964,11 @@ function CommentRow({
     api.canComment &&
     !isSending(c.id);
   const [overlap, setOverlap] = useState(false);
-  const checkOverlap = Boolean(c.people?.length || c.mentions?.length);
+  const checkOverlap = Boolean(
+    c.people?.length ||
+      c.mentions?.length ||
+      (api.reactionCards && c.reactions?.length),
+  );
   const reactionsInMenu = canReact && checkOverlap && overlap;
   const hasActions = link || c.can.edit || c.can.delete;
   // #2229: marks sit on people's comments, for members (#2004: not guests, nor the capped); an agent's own reply has none.
@@ -2068,13 +2076,7 @@ function CommentRow({
               reactionsInMenu ? (menu.open ? "actions" : "hidden") : "floating"
             }
             onOverlap={checkOverlap ? setOverlap : undefined}
-            onToggle={(emoji) =>
-              toggleReaction.mutate({
-                thread: thread.id,
-                comment: c.id,
-                emoji,
-              })
-            }
+            onToggle={react}
           />
         )}
         {mode === "delete" && (
@@ -2194,13 +2196,9 @@ function CommentRow({
         <ReactionPills
           reactions={c.reactions}
           canReact={canReact}
-          onToggle={(emoji) =>
-            toggleReaction.mutate({
-              thread: thread.id,
-              comment: c.id,
-              emoji,
-            })
-          }
+          cards={api.reactionCards}
+          viewerId={api.viewerId}
+          onToggle={react}
         />
         <Delivery
           c={c}
@@ -2314,6 +2312,7 @@ function ThreadCard({
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
+  const reaction = useToggleReaction(api.artifactId, api.guest);
   const lostReply = useLost(lostKey.reply(api.artifactId, t.id));
   // #3042: opened from Reply, not from the card: the reply box takes the caret
   // and the scroll, so the card does not jump to its top and steal the focus.
@@ -2592,6 +2591,7 @@ function ThreadCard({
               api={api}
               thread={t}
               c={first}
+              toggleReaction={reaction.mutate}
               allProblems={allProblems}
               root
               replyHere={replyHere}
@@ -2622,6 +2622,7 @@ function ThreadCard({
                   api={api}
                   thread={t}
                   c={c}
+                  toggleReaction={reaction.mutate}
                   allProblems={allProblems}
                   root={false}
                   replyHere={replyHere}
@@ -2630,6 +2631,15 @@ function ThreadCard({
             </ul>
           )}
         </div>
+        {api.reactionCards && reaction.failed && (
+          <p
+            role="status"
+            data-reaction-error=""
+            className="ml-8 text-[12px] text-destructive"
+          >
+            Couldn’t save your reaction. Try again.
+          </p>
+        )}
         {statusErr != null && (
           <p role="alert" className={`${TXT} text-destructive`}>
             {statusErr}
