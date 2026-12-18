@@ -28,6 +28,7 @@ import {
 } from "@oa/local-sync";
 import { R } from "@oa/shared";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
+import { SignInError } from "../sign-in.ts";
 import type {
   ConnectConnectorResult,
   DetectedConnector,
@@ -150,8 +151,6 @@ export interface DesktopFolderSummary {
     readonly reason: string;
   }>;
 }
-
-const SIGN_IN_CANCELLED = "Sign-in failed: cancelled";
 
 export interface DesktopRuntimeOptions {
   homeDir?: string;
@@ -1702,7 +1701,7 @@ export function createDesktopRuntime(
           // Cancel, a newer attempt or sign-out moved on while the browser
           // hand-off was in flight: drop this result before it is stored.
           if (generation !== signInGeneration || stopped) {
-            throw new Error(SIGN_IN_CANCELLED);
+            throw new SignInError("cancelled");
           }
           if (opts.hasWebSession && !result.webSessionCookie) {
             throw new Error("Sign-in failed: missing workspace session cookie");
@@ -1712,7 +1711,7 @@ export function createDesktopRuntime(
             if (!(await opts.safeStorage.isEncryptionAvailable()))
               throw new Error("unavailable");
             if (generation !== signInGeneration || stopped)
-              throw new Error(SIGN_IN_CANCELLED);
+              throw new SignInError("cancelled");
             encrypted = await opts.safeStorage.encryptString(
               result.tokenId || machine
                 ? JSON.stringify({
@@ -1725,13 +1724,13 @@ export function createDesktopRuntime(
             );
           } catch {
             if (generation !== signInGeneration || stopped)
-              throw new Error(SIGN_IN_CANCELLED);
+              throw new SignInError("cancelled");
             if (!signedIn) authIssue = "keychain_unavailable";
             notifyStateChanged();
             throw new Error("OS keychain encryption is unavailable");
           }
           if (generation !== signInGeneration || stopped) {
-            throw new Error(SIGN_IN_CANCELLED);
+            throw new SignInError("cancelled");
           }
           authIssue = undefined;
           const cookie = result.webSessionCookie;
@@ -1742,17 +1741,17 @@ export function createDesktopRuntime(
             if (cookie) {
               await writeCookies(async () => {
                 if (pendingHome !== pending || stopped)
-                  throw new Error(SIGN_IN_CANCELLED);
+                  throw new SignInError("cancelled");
                 await opts.onInstallSessionCookie?.(nextOrigin, cookie);
                 if (pendingHome !== pending || stopped) {
                   await opts.onClearSessionCookies?.(nextOrigin);
-                  throw new Error(SIGN_IN_CANCELLED);
+                  throw new SignInError("cancelled");
                 }
                 pending.installed = true;
               });
             }
             if (pendingHome !== pending || stopped)
-              throw new Error(SIGN_IN_CANCELLED);
+              throw new SignInError("cancelled");
             const switching = signedIn;
             const candidate = switching
               ? tabManager.prepareHome(`${nextOrigin}/`)
@@ -1763,14 +1762,14 @@ export function createDesktopRuntime(
               pending.discard = candidate.discard;
               const loaded = await candidate.loaded;
               if (pendingHome !== pending || stopped)
-                throw new Error(SIGN_IN_CANCELLED);
+                throw new SignInError("cancelled");
               if (!loaded || !nextView)
                 throw new Error("Could not open workspace");
             } else {
               await wrappedTabManager.navigateHome(`${nextOrigin}/`);
             }
             if (pendingHome !== pending || stopped)
-              throw new Error(SIGN_IN_CANCELLED);
+              throw new SignInError("cancelled");
             if (authIssue) throw new Error("Workspace session expired");
 
             // Capture the old encrypted record before replacing the token.
