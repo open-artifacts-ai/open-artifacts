@@ -2414,6 +2414,7 @@ describe("flag-aware format selection & collaboration habits", () => {
           expect(r.status, `${profile}:${label}:${h ?? "plain"}`).toBe(200);
           const md = await r.text();
           const size = utf8Bytes(md);
+          expect(md.includes("memory_search")).toBe(features.memory);
           expect(size, `${profile}:${label}:${h ?? "plain"}`).toBeLessThan(
             MCP_DEFAULT_JSON_BUDGET_BYTES,
           );
@@ -2433,6 +2434,10 @@ describe("flag-aware format selection & collaboration habits", () => {
             `https://${maxHost}/skill.md`,
           ]) {
             const ins = INSTRUCTIONS(plan, url, undefined, spaces, features);
+            if (features.memory && url.includes(maxHost)) {
+              expect(ins).toContain(SKILL_DOC_URI);
+              expect(ins).toContain("memory_search");
+            }
             expect(
               ins.length,
               `INSTRUCTIONS ${profile}:${plan}:${spaces}:${url}`,

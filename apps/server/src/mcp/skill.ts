@@ -56,7 +56,7 @@ import {
 
 export const SKILL_PATH = "/skill.md";
 export const SKILL_PART_PATH = "/skill/:part";
-export const SKILL_DOC_URI = "openartifacts://docs/skill";
+export { SKILL_DOC_URI } from "./instructions.js";
 export const IMPORT_DOC_URI = "openartifacts://docs/import";
 
 type GithubEnv = Parameters<typeof githubReadsConfigured>[0];
