@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.529.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.528.0...v0.529.0) (2026-12-18)
+
+
+### Features
+
+* **desktop:** wire Azure Trusted Signing OIDC into desktop-release workflow ([#5041](https://github.com/open-artifacts-ai/open-artifacts/issues/5041)) ([2a88e57](https://github.com/open-artifacts-ai/open-artifacts/commit/2a88e574627a95f3150035dbea52a22cf5e324a1))
+* **runtime,server:** add artifacts.agent_actions Track A backend, DO runs, and bridge v16 ([#5043](https://github.com/open-artifacts-ai/open-artifacts/issues/5043)) ([67dbc64](https://github.com/open-artifacts-ai/open-artifacts/commit/67dbc64770bf6bac170f7053e865db122bb4461d))
+
+
+### Bug Fixes
+
+* **desktop,bus:** select OpenCode 1.x plugin integration in Desktop instead of hardcoding v2 layout ([#5040](https://github.com/open-artifacts-ai/open-artifacts/issues/5040)) ([9ec2273](https://github.com/open-artifacts-ai/open-artifacts/commit/9ec2273374fe1ed8c59e9e317de546ac19606875))
+
 ## [0.528.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.527.1...v0.528.0) (2026-12-18)
 
 
