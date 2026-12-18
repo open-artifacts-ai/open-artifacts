@@ -21,7 +21,6 @@ import {
   desktopProxyEntry,
   installBusLauncher,
 } from "./bus-launcher.ts";
-import { safeDiagnostic } from "./bus-supervisor.ts";
 import {
   adapterFiles,
   bundledProxy,
@@ -46,8 +45,10 @@ import {
   type ProbeFailure,
   type ServiceChecks,
 } from "./connector-self-test.ts";
+import { logDesktop, safeDiagnostic } from "./desktop-logs.ts";
 import { type createDesktopMemory, memoryAccess } from "./desktop-memory.ts";
 import type { DesktopRuntime } from "./desktop-runtime.ts";
+import { connectorFailure } from "./onboarding-events.ts";
 import type { WorkspaceBus } from "./workspace-bus.ts";
 
 interface EngineOptions {
@@ -188,7 +189,24 @@ export function createConnectorEngine(deps: EngineOptions) {
     };
   }
 
-  async function connect(
+  async function connect(id: ConnectorId, action?: ConnectorAction) {
+    const result = await setup(id, action).catch((error) => {
+      logDesktop(busHome, "connector error other");
+      throw error;
+    });
+    // Review, cancellation and superseded attempts are not setup errors.
+    if (
+      !result.ok &&
+      !["confirm", "cancel", "shown", "changed"].includes(result.error)
+    )
+      logDesktop(
+        busHome,
+        `connector error ${connectorFailure(result) ?? "other"}`,
+      );
+    return result;
+  }
+
+  async function setup(
     id: ConnectorId,
     action?: ConnectorAction,
   ): Promise<ConnectConnectorResult> {
@@ -533,9 +551,10 @@ export function createConnectorEngine(deps: EngineOptions) {
             adapter,
             !!item.exact && !item.sharedAdapter && !item.workspaceHost,
           );
-      }
+      } else logDesktop(busHome, "connector error disconnect");
       return result;
     } catch {
+      logDesktop(busHome, "connector error disconnect");
       return failure(
         id,
         "Check this app’s hook and skill files to finish disconnecting.",

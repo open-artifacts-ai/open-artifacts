@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { sanitizeBusEnv } from "@oa/desktop-core";
-import { safeDiagnostic } from "./bus-supervisor.ts";
+import { safeDiagnostic } from "./desktop-logs.ts";
 
 export interface Launch {
   command: string;
@@ -28,11 +28,7 @@ export interface ServiceChecks {
 }
 
 function diagnostic(message: string) {
-  // Memory OAuth grants also appear without a Bearer prefix in helper errors.
-  return safeDiagnostic(message)
-    .replace(/[1-9A-HJ-NP-Za-km-z]{16}:[\w-]+:[\w-]+/g, "[redacted]")
-    .replace(/\s+/g, " ")
-    .slice(0, 480);
+  return safeDiagnostic(message).replace(/\s+/g, " ").slice(0, 480);
 }
 
 /** Keep cold Node launches serial on Windows. Retry inside the same queue
