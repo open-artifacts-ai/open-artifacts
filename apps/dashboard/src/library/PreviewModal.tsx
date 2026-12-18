@@ -1,8 +1,17 @@
 import { useEffect, useMemo, useRef } from "react";
-import { buildExampleHtml, type ExampleDef } from "./inspirationData";
+import { useTheme } from "../viewer/useTheme";
+import runtimeUrl from "./exampleRuntime.js?url&no-inline";
+import { buildExampleHtml } from "./exampleTemplate";
+import { type ExampleDef, exampleLabel } from "./inspirationData";
 
 function PreviewContent({ example }: { example: ExampleDef }) {
-  const srcDoc = useMemo(() => buildExampleHtml(example), [example]);
+  const theme = useTheme();
+  // srcdoc inherits the dashboard's script-src. Keep the opaque sandbox and
+  // load a same-origin asset even if the script is below Vite's inline limit.
+  const srcDoc = useMemo(
+    () => buildExampleHtml(example, runtimeUrl, theme),
+    [example, theme],
+  );
   return (
     <iframe
       title={`Live preview: ${example.title}`}
@@ -11,7 +20,6 @@ function PreviewContent({ example }: { example: ExampleDef }) {
       style={{
         width: "100%",
         height: "100%",
-        minHeight: 420,
         border: 0,
         display: "block",
         background: "var(--oa-bg, var(--oa-surface))",
@@ -64,7 +72,7 @@ export function PreviewModal({
         <div className="preview-header">
           <h2 className="preview-title">{example.title}</h2>
           <span className={`ex-format ${example.pillClass}`}>
-            {example.format}
+            {exampleLabel(example)}
           </span>
           <button
             type="button"

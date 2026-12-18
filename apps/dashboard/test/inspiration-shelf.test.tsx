@@ -1,11 +1,23 @@
-import { DEFAULT_RUNTIME_FLAGS, type Me } from "@oa/shared";
+import {
+  DEFAULT_RUNTIME_FLAGS,
+  type Me,
+  PublishInputSchema,
+  SLIDES_MANIFEST_PATH,
+  SlidesManifestSchema,
+} from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildExampleHtml,
+  examplePublishInput,
+} from "../src/library/exampleTemplate";
+import {
   EXAMPLES_BY_ROLE,
+  exampleLabel,
   PROMPTS_BY_ROLE,
+  ROLES,
 } from "../src/library/inspirationData";
 import { calls, installHarness, mount, page, server } from "./harness";
 
@@ -233,6 +245,72 @@ describe("InspirationShelf (#4424)", () => {
   });
 
   describe("copy to library", () => {
+    it.each([
+      ["on", "Collaborative Doc", "doc"],
+      ["needs_paid", "Markdown", "markdown"],
+      [undefined, "Markdown", "markdown"],
+    ] as const)(
+      "matches the RFC label and copy to docs=%s",
+      async (docs, label, format) => {
+        serveEmpty(flagOn());
+        server.use(
+          http.get("*/api/v1/me", () =>
+            HttpResponse.json({
+              ...fixtures.me,
+              flags: flagOn(),
+              instance: { ...fixtures.me.instance, docs },
+            }),
+          ),
+        );
+        const posts = calls("POST");
+        mount("/");
+        fireEvent.click(
+          await screen.findByRole("button", { name: "Engineering" }),
+        );
+        const card = within(screen.getByTestId("example-card-proposal"));
+        expect(card.getByText(label)).toBeInTheDocument();
+        fireEvent.click(card.getByRole("button", { name: "Preview" }));
+        const modal = within(screen.getByTestId("preview-modal"));
+        expect(modal.getByText(label)).toBeInTheDocument();
+        fireEvent.click(
+          modal.getByRole("button", { name: "Copy to my Library" }),
+        );
+        await waitFor(() =>
+          expect(
+            posts.find((p) => p.path === "/api/v1/artifacts")?.body,
+          ).toMatchObject({
+            title: "Architecture RFC & Review Doc",
+            format,
+            content: expect.stringContaining("## Review questions"),
+          }),
+        );
+      },
+    );
+
+    it("keeps the deck usable as HTML when native Slides are disabled", async () => {
+      serveEmpty(flagOn({ "slides.enabled": false }));
+      const posts = calls("POST");
+      mount("/");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Founder / Ops" }),
+      );
+      const card = within(screen.getByTestId("example-card-qbr"));
+      expect(card.getByText("HTML Slides (6)")).toBeInTheDocument();
+      expect(card.getByText("Slide 2 / 6")).toBeInTheDocument();
+      fireEvent.click(card.getByRole("button", { name: "Copy to Library" }));
+      await waitFor(() =>
+        expect(
+          posts.find((p) => p.path === "/api/v1/artifacts")?.body,
+        ).toMatchObject({
+          format: "html",
+          files: {
+            "index.html": expect.stringContaining('data-slide-id="slide-6"'),
+            "example.js": expect.any(String),
+          },
+        }),
+      );
+    });
+
     it("clicking Copy to Library posts to artifacts", async () => {
       serveEmpty(flagOn());
       const posted = calls("POST");
@@ -254,4 +332,62 @@ describe("InspirationShelf (#4424)", () => {
       );
     });
   });
+});
+
+describe("example fidelity (#5051)", () => {
+  for (const role of ROLES) {
+    const examples = EXAMPLES_BY_ROLE[role.id];
+    it(`${role.label} has the advertised slide count in the preview and saved deck`, () => {
+      const deck = examples.find((ex) => ex.thumb === "slides");
+      if (!deck) throw new Error("Missing slide example");
+      const count = role.id === "founder" || role.id === "product" ? 6 : 5;
+      expect(exampleLabel(deck)).toBe(`Slides (${count})`);
+      const input = examplePublishInput(deck);
+      expect(input.format).toBe("slides");
+      const manifest = SlidesManifestSchema.parse(
+        JSON.parse(String(input.files?.[SLIDES_MANIFEST_PATH])),
+      );
+      expect(manifest.slides).toHaveLength(count);
+      const preview = buildExampleHtml(deck, "/assets/sample.js");
+      for (const html of [preview, String(input.files?.["index.html"])]) {
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        const slides = Array.from(doc.querySelectorAll("[data-slide-id]"));
+        expect(slides.map((s) => s.getAttribute("data-slide-id"))).toEqual(
+          manifest.slides.map((s) => s.id),
+        );
+        expect(slides.map((s) => s.querySelector("h2")?.textContent)).toEqual(
+          manifest.slides.map((s) => s.title),
+        );
+        expect(doc.querySelector("#idx")?.textContent).toBe(
+          `Slide 1 of ${count}`,
+        );
+      }
+    });
+    it(`${role.label} uses external scripts only and publishes self-contained copies`, () => {
+      for (const example of examples) {
+        const input = PublishInputSchema.parse(examplePublishInput(example));
+        const doc = new DOMParser().parseFromString(
+          buildExampleHtml(example, "/assets/sample.js"),
+          "text/html",
+        );
+        expect(
+          doc.querySelector(
+            "script:not([src]), [onclick], [oninput], [onchange]",
+          ),
+        ).toBeNull();
+        if (example.thumb === "doc") {
+          expect(input.format).toBe("doc");
+          expect(input.content).toContain(example.questions[0]);
+          expect(doc.scripts).toHaveLength(0);
+        } else {
+          expect(doc.scripts).toHaveLength(1);
+          expect(doc.scripts[0].getAttribute("src")).toBe("/assets/sample.js");
+          expect(input.files?.["index.html"]).toContain(
+            '<script src="example.js"></script>',
+          );
+          expect(input.files?.["example.js"]).toContain("addEventListener");
+        }
+      }
+    });
+  }
 });
