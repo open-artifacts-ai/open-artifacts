@@ -100,7 +100,26 @@ describe("T3 Code thread detection & identity", () => {
     ).toBe("/opt/t3code");
   });
 
-  it("validates thread IDs and rejects traversal, colons, slashes, and oversized refs", () => {
+  it("preserves T3's project and MCP thread IDs through detection, hello and delivery", () => {
+    const uuid = "28f1c33a-87db-4449-8815-bb6069384797";
+    for (const id of [
+      `mcp:${uuid}`,
+      `mcp:${uuid}:fork`,
+      `mcp:launch:${"a".repeat(64)}`,
+      `thread:project:${uuid}:2d60749f-c9f6-4307-9758-6c478441d51a`,
+    ]) {
+      const ref = `t3code:${id}`;
+      expect(detectT3CodeThread({ T3CODE_THREAD_ID: id })?.agentRef).toBe(ref);
+      expect(t3codeHello({ threadId: id })).toMatchObject({
+        agent_ref: ref,
+        attest: { session_id: id },
+        t3code: { thread_id: id },
+      });
+      expect(parseT3CodeAgentRef(ref)).toBe(id);
+    }
+  });
+
+  it("rejects traversal, arbitrary colon prefixes, slashes, and oversized refs", () => {
     expect(parseT3CodeThreadId("thr_01abc-DEF.2")).toBe("thr_01abc-DEF.2");
     expect(t3codeAgentRef("thr_01abc")).toBe("t3code:thr_01abc");
     expect(parseT3CodeAgentRef("t3code:thr_01abc")).toBe("thr_01abc");
@@ -114,6 +133,11 @@ describe("T3 Code thread detection & identity", () => {
       "a/b",
       "a\\b",
       "a:b",
+      "mcp:..",
+      "mcp:../escape",
+      "mcp:launch:invalid",
+      "thread:project:..:bad",
+      "t3code:mcp:28f1c33a-87db-4449-8815-bb6069384797",
       "has space",
       "a\nb",
       "x".repeat(122),
@@ -358,7 +382,10 @@ describe("T3 Code thread detection & identity", () => {
       },
     );
     expect(otherThreadRes.isError).toBe(true);
-    expect(JSON.stringify(otherThreadRes.content)).toContain("cx-main-1");
+    expect(JSON.stringify(otherThreadRes.content)).toContain(
+      "another Codex thread",
+    );
+    expect(JSON.stringify(otherThreadRes.content)).not.toContain("cx-main-1");
     expect(codexHellos).toHaveLength(1);
   });
 

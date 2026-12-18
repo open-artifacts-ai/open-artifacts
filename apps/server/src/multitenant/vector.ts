@@ -28,7 +28,7 @@ export function tenantIndex(index: Vectorize, installId: string): Vectorize {
     matches: matches.map(relative),
     count,
   });
-  return {
+  const scopedIndex: Vectorize = {
     async describe() {
       throw new Error("Shared index statistics unavailable");
     },
@@ -40,4 +40,25 @@ export function tenantIndex(index: Vectorize, installId: string): Vectorize {
     queryById: async (key, q) =>
       matches(await index.queryById(id(key), options(q))),
   };
+  scopes.set(scopedIndex, { prefix, base: index });
+  return scopedIndex;
+}
+// Only the trusted wrapper knows the physical prefix. Keep describe() off
+// the tenant surface, including during erasure of an entire installation.
+const scopes = new WeakMap<Vectorize, { prefix: string; base: Vectorize }>();
+
+export function physicalVectorId(index: Vectorize, id: string) {
+  return (scopes.get(index)?.prefix ?? "") + id;
+}
+
+/** Vectorize acknowledges asynchronous mutations. UUIDs are opaque. An
+ * exact receipt, or a watermark strictly beyond acceptance, proves progress.
+ * The Workers types currently declare both ISO dates and UUIDs as numbers. */
+export async function processedMutations(index: Vectorize) {
+  const info = await (scopes.get(index)?.base ?? index).describe();
+  const stamp: unknown = info.processedUpToDatetime;
+  const time = typeof stamp === "number" ? stamp : Date.parse(String(stamp));
+  return (receipt: string, accepted: number | null) =>
+    String(info.processedUpToMutation) === receipt ||
+    (accepted !== null && Number.isFinite(time) && time > accepted);
 }

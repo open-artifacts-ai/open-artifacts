@@ -23,6 +23,7 @@ export function createServer(home: string): Server {
   }));
   server.setRequestHandler(CallToolRequestSchema, (req, extra) =>
     handleToolCall({
+      home,
       name: req.params.name,
       args: (req.params.arguments ?? {}) as Record<string, unknown>,
       meta: req.params._meta as Record<string, unknown> | undefined,

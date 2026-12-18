@@ -219,7 +219,7 @@ describe("install: transcript state 1, first run", () => {
     expect(await run(ctx)).toBe(0);
     expect(ctx.out()).toEqual(
       expect.arrayContaining([
-        "[[warning]]![[/warning]]  No Claude Code, OpenCode, Pi, oh-my-pi, Codex, Hermes or OpenClaw found",
+        "[[warning]]![[/warning]]  No supported agent harnesses found",
         "   Install one, then run oa-bus again.",
       ]),
     );

@@ -398,6 +398,11 @@ describe("role holders and named-by-words (#2311)", () => {
     expect(isDefaultAgentName("pi-2", "pi", false)).toBe(true);
     expect(isDefaultAgentName("codex-4-5", "codex", false)).toBe(true);
     expect(isDefaultAgentName("hermes-4", "hermes", false)).toBe(true);
+    for (const kind of ["kimi-work", "gemini-cli"]) {
+      expect(isDefaultAgentName(`${kind}-2`, kind, false)).toBe(true);
+      expect(isDefaultAgentName(`${kind}-docs`, kind, false)).toBe(false);
+      expect(isDefaultAgentName(`${kind}-2`, "codex", false)).toBe(false);
+    }
     for (const n of ["pi-docs", "codex-reviewer", "hermes-myrepo", "agent-x"])
       expect(isDefaultAgentName(n, n.split("-")[0] ?? "", false)).toBe(false);
   });

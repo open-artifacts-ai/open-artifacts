@@ -10,6 +10,7 @@ import {
   runtimeStub,
 } from "../../runtime/do.js";
 import { capsOf } from "../../runtime/routes.js";
+import { agentTouch } from "../../runtime/viewer-presence-agent.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
   MCP_DEFAULT_DATA_LIST_LIMIT,
@@ -88,7 +89,16 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
     (i) =>
       guard(async () => {
         const s = await store(t, i.id, "data.read");
-        const doc = await runtimeCall(() => s.get(i.collection, i.docId));
+        const touch = await agentTouch(
+          t.env,
+          i.id,
+          t.viewerAgent,
+          false,
+          i.activity,
+        );
+        const doc = await runtimeCall(() =>
+          s.get(i.collection, i.docId, touch),
+        );
         return ok(
           `${doc ? "Found" : "No"} document "${i.docId}" in ${where(i.id, i.collection)}`,
           { doc },
@@ -102,14 +112,22 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
     (i) =>
       guard(async () => {
         const s = await store(t, i.id, "data.read");
+        const touch = await agentTouch(
+          t.env,
+          i.id,
+          t.viewerAgent,
+          false,
+          i.activity,
+        );
         const page = await runtimeCall(() =>
           i.limit !== undefined
-            ? s.list(i.collection, i.cursor, i.limit)
+            ? s.list(i.collection, i.cursor, i.limit, touch)
             : s.listBudgeted(
                 i.collection,
                 i.cursor,
                 MCP_DEFAULT_DATA_LIST_LIMIT,
                 MCP_DEFAULT_JSON_BUDGET_BYTES,
+                touch,
               ),
         );
         const hasOversized = page.items.some(
@@ -132,7 +150,16 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
     (i) =>
       guard(async () => {
         const s = await store(t, i.id, "data.read");
-        const page = await runtimeCall(() => s.query(i.collection, i.query));
+        const touch = await agentTouch(
+          t.env,
+          i.id,
+          t.viewerAgent,
+          false,
+          i.activity,
+        );
+        const page = await runtimeCall(() =>
+          s.query(i.collection, i.query, touch),
+        );
         return ok(
           `${page.items.length} matching documents in ${where(i.id, i.collection)}${page.nextCursor ? " (more: pass cursor)" : ""}`,
           page,
@@ -147,8 +174,22 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         const { s, creator } = await storeOf(t, i.id, "data.write");
         await freeDataCap(t.env, s, i.collection, i.docId, true, creator);
+        const touch = await agentTouch(
+          t.env,
+          i.id,
+          t.viewerAgent,
+          true,
+          i.activity,
+        );
         const doc = await runtimeCall(() =>
-          s.set(i.collection, i.docId, i.data, actor, isGuestRole(t.user.role)),
+          s.set(
+            i.collection,
+            i.docId,
+            i.data,
+            actor,
+            isGuestRole(t.user.role),
+            touch,
+          ),
         );
         await counted(creator);
         return ok(`Set "${i.docId}" in ${where(i.id, i.collection)}`, doc);
@@ -162,6 +203,13 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         const { s, creator } = await storeOf(t, i.id, "data.write");
         await freeDataCap(t.env, s, i.collection, i.docId, true, creator);
+        const touch = await agentTouch(
+          t.env,
+          i.id,
+          t.viewerAgent,
+          true,
+          i.activity,
+        );
         const doc = await runtimeCall(() =>
           s.update(
             i.collection,
@@ -169,6 +217,7 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
             i.patch,
             actor,
             isGuestRole(t.user.role),
+            touch,
           ),
         );
         await counted(creator);
@@ -183,7 +232,14 @@ export function registerDataTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         const { s, creator } = await storeOf(t, i.id, "data.write");
         await freeDataCap(t.env, s, i.collection, i.docId, false, creator);
-        await runtimeCall(() => s.delete(i.collection, i.docId, actor));
+        const touch = await agentTouch(
+          t.env,
+          i.id,
+          t.viewerAgent,
+          true,
+          i.activity,
+        );
+        await runtimeCall(() => s.delete(i.collection, i.docId, actor, touch));
         await counted(creator);
         return ok(`Deleted "${i.docId}" from ${where(i.id, i.collection)}`, {
           id: i.id,

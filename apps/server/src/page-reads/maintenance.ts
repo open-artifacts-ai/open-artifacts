@@ -43,7 +43,6 @@ import {
   type ReminderProgress,
   sendSetupReminders,
 } from "../services/setup-reminder.js";
-import { embedUserWords } from "../services/user-word-recall.js";
 import { purgeFolders } from "./folders-lifecycle.js";
 import { reconcileHeld } from "./held-recovery.js";
 import { sweepSupersededInlineEditKeys } from "./inline-edit.js";
@@ -52,6 +51,8 @@ import {
   sweepExpiredUploads as sweepUploads,
 } from "./maintenance-storage.js";
 import { embedMemoryPages, reconcileUserWords } from "./memory-recall.js";
+import { drainRecallDeletes } from "./recall-vectors.js";
+import { embedUserWords } from "./word-embeddings.js";
 
 type SimpleJob =
   | "uploads"
@@ -245,22 +246,28 @@ export async function runMaintenance(
       withReadBudget(async () => {
         switch (request.job) {
           case "recall-reconcile": {
+            // Erase pending recall IDs even while serving is off (#4998).
+            const del = env.RECALL_INDEX
+              ? await maintenanceUnit(env, 15, (e) =>
+                  drainRecallDeletes(e, request.at),
+                )
+              : { admitted: true as const, value: true };
             const out = await maintenanceUnit(env, 32, (e) =>
               reconcileUserWords(e, request.at),
             );
-            unfinished = !out.admitted;
+            unfinished = !del.admitted || !out.admitted;
             return 0;
           }
           case "memory-embed": {
-            const out = await maintenanceUnit(env, 24, (e) =>
-              embedMemoryPages(e, request.at),
+            const out = await maintenanceUnit(env, 47, (e) =>
+              embedMemoryPages(e, request.at, true),
             );
             unfinished = !out.admitted;
             return 0;
           }
           case "words": {
-            // Four rows, one pass, at most four deletion ACK members per flush.
-            // Cold/pause3 + queue3 + three flushes24 + mixed effects11 + ACK4 =45.
+            // Four rows, one pass, one bounded recall delete flush at the end.
+            // Access3 + queue3 + gone8 + reserve5 + write5 + ACK4 + flush15 =43.
             const out = await maintenanceUnit(env, 47, (e) =>
               embedUserWords(e, request.at, true),
             );

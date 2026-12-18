@@ -37,6 +37,11 @@ const ALLOWLIST_GIT_PATH = "apps/server/test/node/page-reads-allowlist.ts";
 
 /** The module's public surface: only these leave src/page-reads/index.ts. */
 const API = [
+  "drainRecallDeletes",
+  "HAS_RECALL_VECTORS_SQL",
+  "purgeTenantRecall",
+  "reconcileTenantRecall",
+  "embedUserWords",
   "tenantStores",
   "transferDoSnapshot",
   "enqueueXShare",
@@ -129,7 +134,6 @@ const API = [
   "captureMovedPages",
   "checkNothingLeft",
   "clearInboxLaterKeys",
-  "countOpenDecisionsForUser",
   "clearMemoryAlwaysOnOnRename",
   "clearMemoryAlwaysOnStmts",
   "clearSlugRedirectIfLiveStmt",
@@ -263,6 +267,7 @@ const API = [
   "readInboxAskAgents",
   "readInboxAskForSnoozeNotice",
   "readInboxAskRows",
+  "readInboxBadge",
   "readInboxBulkTargetsByArtifact",
   "readInboxBulkTargetsByIds",
   "readInboxDecisionActors",
@@ -318,6 +323,7 @@ const API = [
   "sweepSupersededInlineEditKeys",
   "toggleCommentReactionInStore",
   "touchMemoryUsage",
+  "touchViewerAgentLater",
   "transferPersonalGate",
   "trashFolder",
   "undoMergeFolder",

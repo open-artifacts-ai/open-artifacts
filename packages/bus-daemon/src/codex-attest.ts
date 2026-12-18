@@ -15,6 +15,8 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { busHome } from "@oa/bus-adapter-claude-code";
 import {
+  CODEX_REFUSALS,
+  CODEX_TOOL_NAMESPACE,
   type Hello,
   SPAWNED_SOURCES,
   systemTool,
@@ -34,38 +36,8 @@ import type { CodexControlThread } from "./codex-control.ts";
 import { sameDarwinProcesses } from "./darwin-procs.ts";
 import { lstartEpoch } from "./presence/opencode.ts";
 
+export { CODEX_REFUSALS, CODEX_TOOL_NAMESPACE } from "@oa/bus-ipc";
 export type { CodexControlThread };
-
-/**
- * The tool namespace Codex gives our MCP entry: `mcp__<entry name>`, so the
- * installer must write exactly `[mcp_servers.oa_bus]`.
- */
-export const CODEX_TOOL_NAMESPACE = "mcp__oa_bus";
-
-/**
- * Refusal reasons for a codex hello (Design-approved copy). The adapter shows
- * each as "Open Artifacts bus did not accept this thread: <reason>".
- */
-export const CODEX_REFUSALS = {
-  notCodex: "it is not running under Codex.",
-  /** `ps` timed out or could not run: unknown, not "not Codex". Retryable. */
-  procUnknown:
-    "the bus could not check the process in time. Call the tool again.",
-  restarted: "Codex restarted. Call the tool again.",
-  lockMissing: "the Codex writer lock file is missing. Call the tool again.",
-  lockUnknown:
-    "the bus could not verify the Codex writer lock. Call the tool again.",
-  notLoaded: "no matching Codex writer lock was found. Call the tool again.",
-  callNotFound:
-    "this call is not an open Open Artifacts bus call in the thread. Call the tool again.",
-  /** An open code-mode exec in this turn that did not name an Open Artifacts bus tool literally (a lookup such as `tools[name]`). */
-  dynamicLookup: `Call the bus tool by its exact name, for example tools.${CODEX_TOOL_NAMESPACE}__self(), not through a dynamic lookup.`,
-  subagent:
-    "only the main Codex thread can use Open Artifacts bus, not a subagent.",
-  /** DRAFT (C27), pending Design. */
-  oneExec:
-    "this exec already made an Open Artifacts bus call. Make each Open Artifacts bus call in its own exec.",
-} as const;
 
 /**
  * #1856: where install keeps the instance entry it swapped for the Codex
@@ -190,6 +162,8 @@ export type CodexAttestDeps = {
   sameProcesses?: typeof sameDarwinProcesses;
   /** #2029: every pid holding each file, for `holders`; default one lsof. */
   holdersOf?: (files: string[]) => Map<string, number[]> | undefined;
+  /** Is this rollout's current writer a provider under the live T3 server? */
+  underT3Code?: (pid: number, start: string) => boolean;
   /** Test overrides (#2079): the OS and the /proc root the default holder lookup reads. */
   platform?: NodeJS.Platform;
   procRoot?: string;
@@ -302,7 +276,14 @@ export type DiscoveredCodex = {
 export type CodexRestore =
   | { cwd: string }
   | { unknown: true }
-  | { dropped: "other_process" | "no_rollout" | "subagent" | "no_lock" };
+  | {
+      dropped:
+        | "other_process"
+        | "no_rollout"
+        | "subagent"
+        | "no_lock"
+        | "t3code";
+    };
 
 /** What a thread proved under one (P, start). `rollout` is absent until Codex materializes it (#3027). */
 type Proof = { cwd: string; rollout?: string };
@@ -465,6 +446,14 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     if (meta) metas.set(thread, { rollout, meta });
     return meta;
   };
+  // T3's app-server also takes a Codex writer lock. Suppress only passive
+  // registration. A T3 MCP call still needs the full Codex attestation below.
+  // The originator alone survives a later standalone resume.
+  const t3Provider = (
+    meta: Record<string, unknown> | undefined,
+    pid: number,
+    start: string,
+  ) => meta?.originator === "T3 Code" && deps.underT3Code?.(pid, start);
   const no = (reason: string): CodexAttest => ({ ok: false, reason });
 
   /** P is gone or is another process now: nothing it proved stands. */
@@ -742,6 +731,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const meta = metaOf(rollout, thread);
     const cwd = row?.cwd ?? absoluteCwd(meta?.cwd);
     if (!meta || !cwd) return { dropped: "no_rollout" };
+    if (t3Provider(meta, pid, start)) return { dropped: "t3code" };
     // The same bar as the first hello: never a subagent.
     if (
       isSubagent(row ? row.source : meta.source) ||
@@ -996,6 +986,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
         break;
       }
       if (!hit) continue;
+      if (rollout && t3Provider(metaOf(rollout, t), hit.pid, hit.proc.start))
+        continue;
       const key = `${hit.pid}\0${hit.proc.start}\0${t}`;
       pinned.set(hit.pid, hit.proc.start);
       proofs.set(key, {

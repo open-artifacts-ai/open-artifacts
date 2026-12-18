@@ -46,6 +46,7 @@ import { z } from "zod";
  * `library.header_v2`: Simplified 1-row Library toolbar, single Filter popover, unified Agent picker, and compact Upload dropzone (#4163).
  * `library.dnd_context_menu`: Drag-and-drop artifacts onto folders and Google Drive-style custom right-click context menu (#4194).
  * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
+ * `memory.semantic_recall`: hosted embedding and vector lookup for memory and decisions (#4992).
  * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
  * `labs.early_access`: workspace self-enrollment in curated beta features
  * from Settings -> Early Access (#4308). Off, the Early Access API 404s and
@@ -108,6 +109,8 @@ export const SYSTEM_ASKS_FLAG = "asks.system" as const;
 export const INBOX_SLIDE_OVER_TRAY_FLAG = "inbox.slide_over_tray" as const;
 /** Runtime flag key for surgical inline editing (#4143). */
 export const INLINE_EDIT_FLAG = "artifacts.inline_edit" as const;
+/** Viewer rosters on the artifact events socket and agent presence. */
+export const VIEWER_PRESENCE_FLAG = "artifacts.viewer_presence" as const;
 /** Runtime flag key for Library header & filters simplification v2 (#4163). */
 export const LIBRARY_HEADER_V2_FLAG = "library.header_v2" as const;
 /** Runtime flag key for Library drag-and-drop and right-click context menu (#4194). */
@@ -115,6 +118,8 @@ export const LIBRARY_DND_CONTEXT_MENU_FLAG =
   "library.dnd_context_menu" as const;
 /** Runtime flag key for Shared Memory (/memory/mcp, #1217). */
 export const MEMORY_FLAG = "memory.enabled" as const;
+/** Internal install rollout, independent of the Memory connection. */
+export const SEMANTIC_RECALL_FLAG = "memory.semantic_recall" as const;
 /** Runtime flag key for manual editing on Slide artifacts (#4232, requires `slides.enabled`). */
 export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
 /** Runtime flag key for privacy-safe PostHog MCP tracking across /mcp and /memory/mcp (#4251). */
@@ -193,9 +198,11 @@ export const RUNTIME_FLAGS = [
   SYSTEM_ASKS_FLAG,
   INBOX_SLIDE_OVER_TRAY_FLAG,
   INLINE_EDIT_FLAG,
+  VIEWER_PRESENCE_FLAG,
   LIBRARY_HEADER_V2_FLAG,
   LIBRARY_DND_CONTEXT_MENU_FLAG,
   MEMORY_FLAG,
+  SEMANTIC_RECALL_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
   LABS_EARLY_ACCESS_FLAG,
   DESKTOP_APP_FLAG,
@@ -270,9 +277,11 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SYSTEM_ASKS_FLAG]: false,
   [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
   [INLINE_EDIT_FLAG]: false,
+  [VIEWER_PRESENCE_FLAG]: false,
   [LIBRARY_HEADER_V2_FLAG]: true,
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: true,
   [MEMORY_FLAG]: false,
+  [SEMANTIC_RECALL_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
   [LABS_EARLY_ACCESS_FLAG]: false,
   [DESKTOP_APP_FLAG]: false,
@@ -326,9 +335,11 @@ export const RuntimeFlagsSchema = z.object({
   [SYSTEM_ASKS_FLAG]: z.boolean().default(false),
   [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
   [INLINE_EDIT_FLAG]: z.boolean().default(false),
+  [VIEWER_PRESENCE_FLAG]: z.boolean().default(false),
   [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
   [MEMORY_FLAG]: z.boolean().default(false),
+  [SEMANTIC_RECALL_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
   [LABS_EARLY_ACCESS_FLAG]: z.boolean().default(false),
   [DESKTOP_APP_FLAG]: z.boolean().default(false),
@@ -512,6 +523,7 @@ export const RUNTIME_FLAG_CATALOG: {
       "Fix text directly on HTML and Markdown artifacts without asking an agent to republish.",
     stage: "beta",
   },
+  [VIEWER_PRESENCE_FLAG]: { tier: "internal" },
   [LIBRARY_HEADER_V2_FLAG]: { tier: "internal" },
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: { tier: "internal" },
   [MEMORY_FLAG]: {
@@ -521,6 +533,7 @@ export const RUNTIME_FLAG_CATALOG: {
       "Give your agents a shared memory they can read and write across sessions.",
     stage: "preview",
   },
+  [SEMANTIC_RECALL_FLAG]: { tier: "internal" },
   [ANALYTICS_MCP_TRACKING_FLAG]: { tier: "internal" },
   [LABS_EARLY_ACCESS_FLAG]: { tier: "internal" },
   [DESKTOP_APP_FLAG]: { tier: "internal" },

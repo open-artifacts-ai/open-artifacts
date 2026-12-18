@@ -1,5 +1,77 @@
 # Changelog
 
+## [0.526.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.525.0...v0.526.0) (2026-12-18)
+
+
+### Features
+
+* **memory:** add per-install rate limits and Quonfig flag for hosted semantic recall ([#4998](https://github.com/open-artifacts-ai/open-artifacts/issues/4998)) ([9a0d3aa](https://github.com/open-artifacts-ai/open-artifacts/commit/9a0d3aaa7d467c534ef0a8fb4f2469217e677a70))
+
+
+### Bug Fixes
+
+* **mobile:** align comment composer above keyboard on focus and sheet expand ([#5022](https://github.com/open-artifacts-ai/open-artifacts/issues/5022)) ([b62eac5](https://github.com/open-artifacts-ai/open-artifacts/commit/b62eac586804bf439fc05b63d79500e7c1f54ea0))
+
+## [0.525.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.524.1...v0.525.0) (2026-12-17)
+
+
+### Features
+
+* **memory:** add non-Desktop Memory setup hints to /llms.txt, /skill.md, and oa-bus CLI ([#5011](https://github.com/open-artifacts-ai/open-artifacts/issues/5011)) ([3857eef](https://github.com/open-artifacts-ai/open-artifacts/commit/3857eefee1f43485ee38a1dffce303ddfa9a4aaf))
+* **push:** forward APNS_* bindings in SharedEnv and log push_sent receipts ([#5020](https://github.com/open-artifacts-ai/open-artifacts/issues/5020)) ([dd3b63c](https://github.com/open-artifacts-ai/open-artifacts/commit/dd3b63c7605ba4aba1d0d4cb279f5e973289835c))
+
+
+### Bug Fixes
+
+* **inbox:** keep InboxTray navigation live when items resolve or refill ([#5010](https://github.com/open-artifacts-ai/open-artifacts/issues/5010)) ([a0d2cdb](https://github.com/open-artifacts-ai/open-artifacts/commit/a0d2cdb6ab292e5dfb58c60cc2a5487e3976f385))
+* **t3code:** clarify Sharing & access '+ Create link' steps and verify T3 Code flow end to end ([#5004](https://github.com/open-artifacts-ai/open-artifacts/issues/5004)) ([ff6778d](https://github.com/open-artifacts-ai/open-artifacts/commit/ff6778d5655598e167176975507e475666cd3941))
+
+## [0.524.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.524.0...v0.524.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **inbox:** unify Inbox row status badges, folder icon, and project filter ([#5012](https://github.com/open-artifacts-ai/open-artifacts/issues/5012)) ([8a9819f](https://github.com/open-artifacts-ai/open-artifacts/commit/8a9819f1f027ccfddc479583c8abd2fb3d89c3f9))
+* **presence:** persist anonymous animals, cap agent faces, and harden revocation reach ([#5003](https://github.com/open-artifacts-ai/open-artifacts/issues/5003)) ([3536639](https://github.com/open-artifacts-ai/open-artifacts/commit/3536639eb6a4e8e397f0533d1fb411369f6e240d))
+
+## [0.524.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.523.0...v0.524.0) (2026-12-17)
+
+
+### Features
+
+* **landing:** add Launch Video dialog and inline Docs tutorial players ([#4999](https://github.com/open-artifacts-ai/open-artifacts/issues/4999)) ([771aa12](https://github.com/open-artifacts-ai/open-artifacts/commit/771aa12888093433a962199391f8a74549d649a5))
+
+
+### Bug Fixes
+
+* **test:** eliminate Codex discovery race ([#4969](https://github.com/open-artifacts-ai/open-artifacts/issues/4969)) and /api/v1/me CPU flake ([#4975](https://github.com/open-artifacts-ai/open-artifacts/issues/4975)) ([#5009](https://github.com/open-artifacts-ai/open-artifacts/issues/5009)) ([ae1d22c](https://github.com/open-artifacts-ai/open-artifacts/commit/ae1d22cc0c80c4bbe5462db4b5930414e749c7f9))
+
+## [0.523.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.3...v0.523.0) (2026-12-17)
+
+
+### Features
+
+* **bus,docs:** add Kimi Work harness support and expand harness docs/compatibility ([#5000](https://github.com/open-artifacts-ai/open-artifacts/issues/5000)) ([1718af1](https://github.com/open-artifacts-ai/open-artifacts/commit/1718af11e5f827f2f124c2f85a327eac330e1428))
+
+
+### Bug Fixes
+
+* **bus:** return actionable recovery instructions when oa_bus tools fail ([#5005](https://github.com/open-artifacts-ai/open-artifacts/issues/5005)) ([b63ada0](https://github.com/open-artifacts-ai/open-artifacts/commit/b63ada09560ca661e164debf7da783147f9b7700))
+
+## [0.522.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.2...v0.522.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **mcp:** include backwards-compatible text payload for claude.ai and modern MCP clients ([#4996](https://github.com/open-artifacts-ai/open-artifacts/issues/4996)) ([0baf296](https://github.com/open-artifacts-ai/open-artifacts/commit/0baf2962e3d47aa75e11862321749c1384d948ac))
+
+## [0.522.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.1...v0.522.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **mobile:** restore mobile image commenting sheet and fix [@mention](https://github.com/mention) picker positioning ([#4988](https://github.com/open-artifacts-ai/open-artifacts/issues/4988)) ([62c6599](https://github.com/open-artifacts-ai/open-artifacts/commit/62c6599b59794aa7a5385fbb94a499ffbee5e690))
+
 ## [0.522.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.522.0...v0.522.1) (2026-12-17)
 
 

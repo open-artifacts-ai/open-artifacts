@@ -709,7 +709,9 @@ export async function trashFolder(
     throw conflict();
   }
   invalidateAskSlotsCacheAll(env);
-  return { pages: out[3]?.meta.changes ?? 0 };
+  // The outbox captures exactly one row per live page. D1 counts trigger
+  // writes too, so the page update also counts queued vector deletions.
+  return { pages: out[0]?.meta.changes ?? 0 };
 }
 
 /** The rows of the named folders that still qualify (a leaf, trashed past `cutoff`). */

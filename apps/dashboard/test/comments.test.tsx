@@ -1404,7 +1404,7 @@ describe("comments: actions", () => {
     fireEvent.change(box, { target: { value: "hello @O" } });
     await wait(50);
     expect(agentCalls).toHaveLength(1);
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("P2: the column opens on its own with no threads, and an explicit close sticks", async () => {
@@ -2677,7 +2677,7 @@ describe("comments: the quote stays highlighted while writing (#1834)", () => {
   it("keeps it until the posted thread arrives, then the thread paints itself", async () => {
     const posts = calls("POST");
     mount(viewerPath(OWNED));
-    const c = await col();
+    await col();
     await hello();
     await act(async () => opts.at(-1)?.onCommentSelect(quote("Landing")));
     const box = await screen.findByRole("textbox", { name: "Add a comment" });
@@ -2708,7 +2708,7 @@ describe("comments: the quote stays highlighted while writing (#1834)", () => {
       ),
     );
     mount(viewerPath(OWNED));
-    const c = await col();
+    await col();
     await hello();
     await act(async () => opts.at(-1)?.onCommentSelect(quote("Landing")));
     const box = await screen.findByRole("textbox", { name: "Add a comment" });

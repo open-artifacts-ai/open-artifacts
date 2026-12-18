@@ -1,4 +1,7 @@
-import { enrolledProxyTargets } from "@oa/bus-adapter-claude-code";
+import {
+  enrolledProxyTargets,
+  memoryMcpUrl,
+} from "@oa/bus-adapter-claude-code";
 import { originOf } from "../machine.ts";
 
 /** The proxy will only accept a private machine credential for this origin. */
@@ -54,4 +57,22 @@ export function isMemoryProxy(entry: Record<string, unknown>, origin: string) {
     entry.args.at(-2) === "--instance" &&
     entry.args.at(-1) === origin
   );
+}
+
+/** Use only the approved origin, never an address or command supplied by a response. */
+export function memorySetupHint(
+  hub: string,
+  maxUrlLength = Infinity,
+): string | undefined {
+  try {
+    const url = memoryMcpUrl(hub.replace(/^ws(s?):/, "http$1:"));
+    // A clipped URL in the status screen would not be usable.
+    const address =
+      url.href.length <= maxUrlLength
+        ? url.href
+        : "/memory/mcp on this instance";
+    return `For Private Memory, add open-artifacts-memory at ${address} with OAuth. Check for load_memory and save_memory.`;
+  } catch {
+    return undefined;
+  }
 }

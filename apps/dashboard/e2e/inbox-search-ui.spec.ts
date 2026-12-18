@@ -595,6 +595,146 @@ for (const vp of [
       await saveShot(page, `two-${scene}${vp.width}${theme}`);
     };
 
+    test(`#4986 row metadata wraps without separators and filters by project at ${vp.label} ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(FIXED_NOW);
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+      await mockInboxEnv(page, { searchV2: true });
+      const project = {
+        label: "open-artifacts",
+        namespace: "github.com/open-artifacts-ai/open-artifacts",
+      };
+      const long = "internationaleditorialplanning".repeat(3);
+      const needs: InboxSearchItem[] = [
+        { ...LIVE_1, project, snoozed: true, agentState: "away" },
+        {
+          ...LIVE_2,
+          actor: null,
+          agentHarness: null,
+          agentState: null,
+          folder: null,
+        },
+      ];
+      const updates: InboxSearchItem[] = [
+        {
+          ...UPDATE_1,
+          folder: {
+            id: "launch",
+            name: "International product marketing and launch readiness",
+          },
+          project: { label: long, namespace: `github.com/oa/${long}` },
+        },
+      ];
+      await page.route(`**${R.inboxSearch}?*`, (route) => {
+        const payload = buildSearchPayload(new URL(route.request().url()));
+        const items = (payload.scope === "updates" ? updates : needs).filter(
+          (item) =>
+            !payload.parsed.filters.project.length ||
+            item.project?.label === payload.parsed.filters.project[0],
+        );
+        return route.fulfill({
+          json: {
+            ...payload,
+            items,
+            total: items.length,
+            splitLiveAway: undefined,
+          },
+        });
+      });
+
+      await page.goto("/inbox?mock=off");
+      const meta = page.locator(".oa-ib-row-meta");
+      const projectButton = meta.getByRole("button", {
+        name: "Filter by project open-artifacts",
+      });
+      await expect(projectButton).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      await expect(meta.first().locator(".oa-ib-badge")).toHaveText([
+        "Approval",
+        "Snoozed",
+        "Away",
+      ]);
+      await expect(meta.last().locator(".oa-ib-badge")).toHaveText(
+        "waiting 12 min",
+      );
+      await expect(
+        meta.last().locator(".oa-ib-actor, .oa-ib-context"),
+      ).toHaveCount(0);
+      await expect(meta.locator("span.oa-ib-datum")).toHaveCount(0);
+      await expect(projectButton).toHaveAccessibleDescription(
+        `Project · ${project.namespace} Folder · Open Artifacts`,
+      );
+      const accent =
+        theme === "light" ? "rgb(29, 69, 184)" : "rgb(163, 184, 255)";
+      await expect(projectButton).toHaveCSS("color", accent);
+      await expect(meta.first()).not.toContainText("·");
+      await expect(meta.last()).not.toContainText("·");
+      const badges = await meta.locator(".oa-ib-badge").evaluateAll((els) =>
+        els.map((el) => {
+          const style = getComputedStyle(el);
+          return [
+            style.height,
+            style.borderRadius,
+            style.fontSize,
+            style.fontWeight,
+          ];
+        }),
+      );
+      expect(badges).toEqual(Array(4).fill(["20px", "5px", "11.5px", "550"]));
+      await capture(page, "row-needs");
+      await projectButton.click();
+      await expect(meta).toHaveCount(1);
+      await expect(page).toHaveURL(/q=project%3Aopen-artifacts/);
+      await projectButton.click();
+      await expect(page.locator("[data-inbox-token]")).toHaveCount(1);
+      await page
+        .getByRole("button", { name: "Remove project:open-artifacts" })
+        .click();
+      await expect(meta).toHaveCount(2);
+      await page.getByRole("tab", { name: /Updates/ }).click();
+      const author = meta.getByText(LONG_AUTHOR, { exact: true });
+      await expect(author).toBeVisible();
+      await expect(meta).not.toContainText("·");
+      await expect(meta.locator(".oa-ib-badge")).toHaveText("Comment");
+      await expect(meta.locator("span.oa-ib-datum svg")).toHaveCSS(
+        "width",
+        "14px",
+      );
+      const filter = meta.getByRole("button", {
+        name: `Filter by project ${long}`,
+      });
+      await expect(filter).toHaveCSS("color", accent);
+      const title = meta.getByTitle(UPDATE_1.artifact?.title ?? "");
+      await expect(title).toHaveCSS("text-overflow", "ellipsis");
+      if (vp.width === 390) {
+        expect((await author.boundingBox())?.height).toBeGreaterThan(24);
+        expect((await filter.boundingBox())?.height).toBeGreaterThan(32);
+        expect(
+          await title.evaluate((el) => el.scrollWidth > el.clientWidth),
+        ).toBe(true);
+      }
+      const age = await meta.locator("time").boundingBox();
+      const button = await filter.boundingBox();
+      if (!age || !button) throw new Error("Missing age or project");
+      expect(age.x - button.x - button.width).toBeCloseTo(10, 0);
+      expect(age.y + age.height / 2).toBeCloseTo(
+        button.y + button.height / 2,
+        0,
+      );
+      await capture(page, "row-updates");
+      await filter.press("Enter");
+      await expect(page.locator("[data-inbox-token]")).toHaveText(
+        `project:${long}×`,
+      );
+      await expect(page.getByRole("tab", { name: /Updates/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      await checkNoOverflow(page, vp.width);
+    });
+
     test(`#4666 two tabs, decision history and shortcuts at ${vp.label} ${theme}`, async ({
       page,
     }) => {
@@ -1290,22 +1430,3 @@ for (const source of ["Open", "title", "keyboard", "legacy", "bell"] as const) {
     expect(reads).toEqual([]);
   });
 }
-
-test("390px keeps the separator on the first line of a wrapping author", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await mockInboxEnv(page, { searchV2: true });
-  await page.goto("/inbox?mock=off&scope=updates");
-  const meta = page.locator('[data-inbox-search-row="u_1"] .oa-ib-row-meta');
-  const author = meta.getByText(LONG_AUTHOR, { exact: true });
-  await expect(author).toBeVisible();
-  await page.evaluate(() => document.fonts.ready);
-  const dot = await meta.getByText("·", { exact: true }).boundingBox();
-  const name = await author.boundingBox();
-  if (!dot || !name) throw new Error("Missing separator or author");
-  expect(name.height).toBeGreaterThan(dot.height * 1.5);
-  expect(Math.abs(name.y - dot.y)).toBeLessThan(2);
-  expect(dot.x).toBeLessThan(name.x);
-  await checkNoOverflow(page, 390);
-});

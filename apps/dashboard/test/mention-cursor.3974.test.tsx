@@ -144,7 +144,7 @@ describe("comment composer @-mention cursor and trailing space (#3974)", () => {
     fireEvent.change(box, {
       target: { value: "Check @OA P", selectionStart: 11, selectionEnd: 11 },
     });
-    const menu = await within(c).findByRole("listbox");
+    const menu = await screen.findByRole("listbox");
     expect(
       within(menu).getByRole("option", { name: /OA Product/ }),
     ).toBeTruthy();
@@ -172,7 +172,7 @@ describe("comment composer @-mention cursor and trailing space (#3974)", () => {
     fireEvent.change(box, {
       target: { value: "@Man", selectionStart: 4, selectionEnd: 4 },
     });
-    const menu1 = await within(c).findByRole("listbox");
+    const menu1 = await screen.findByRole("listbox");
     fireEvent.mouseDown(
       within(menu1).getByRole("option", { name: /@Manager/ }),
     );
@@ -181,7 +181,7 @@ describe("comment composer @-mention cursor and trailing space (#3974)", () => {
     expect(box.selectionEnd).toBe(9);
 
     insertAtCaret(box, "and @");
-    const menu2 = await within(c).findByRole("listbox");
+    const menu2 = await screen.findByRole("listbox");
     const leoOpt = await within(menu2).findByRole("option", { name: /@leo/ });
     fireEvent.mouseDown(leoOpt);
     expect(box.value).toBe("@Manager and @leo ");
@@ -209,7 +209,7 @@ describe("comment composer @-mention cursor and trailing space (#3974)", () => {
         selectionEnd: 18,
       },
     });
-    const menu = await within(c).findByRole("listbox");
+    const menu = await screen.findByRole("listbox");
     fireEvent.mouseDown(
       within(menu).getByRole("option", { name: /OA Product/ }),
     );
@@ -239,9 +239,9 @@ describe("comment composer @-mention cursor and trailing space (#3974)", () => {
         selectionEnd: 4,
       },
     });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
     fireEvent.keyDown(box, { key: "Enter" });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     expect(box.value).toBe("@Manager tomorrow");
     expect(box.selectionStart).toBe(9);
     expect(box.selectionEnd).toBe(9);
@@ -259,7 +259,7 @@ describe("comment composer @-mention cursor and trailing space (#3974)", () => {
         selectionEnd: 4,
       },
     });
-    await within(c).findByRole("listbox");
+    await screen.findByRole("listbox");
     fireEvent.keyDown(box, { key: "Enter" });
     expect(box.value).toBe("@Manager \ntomorrow");
     expect(box.selectionStart).toBe(9);
@@ -313,7 +313,7 @@ describe("comment composer @-mention cursor and trailing space (#3974)", () => {
         selectionEnd: 9,
       },
     });
-    const menu = await within(c).findByRole("listbox");
+    const menu = await screen.findByRole("listbox");
     expect(within(menu).getByRole("option", { name: /@Manager/ })).toBeTruthy();
 
     fireEvent.keyDown(replyBox, { key: "Enter" });

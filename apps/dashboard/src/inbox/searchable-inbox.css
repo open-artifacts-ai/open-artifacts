@@ -1525,6 +1525,7 @@
 .oa-ib-row-body {
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
 }
 
@@ -1601,13 +1602,48 @@
   vertical-align: 1px;
 }
 
+/* #4986: Inbox row details, 1Yppq3jtr4rTwEut. */
 .oa-ib-row-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 3px 6px;
-  font-size: 11.5px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  min-width: 0;
+  font: 400 12px / 1.4 var(--oa-font-sans);
   color: var(--oa-text-muted);
+}
+
+.oa-ib-byline,
+.oa-ib-facts,
+.oa-ib-statuses,
+.oa-ib-context,
+.oa-ib-datum,
+.oa-ib-badge,
+.oa-ib-actor {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.oa-ib-byline,
+.oa-ib-facts,
+.oa-ib-statuses,
+.oa-ib-context {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.oa-ib-byline {
+  row-gap: 3px;
+}
+
+.oa-ib-actor {
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.oa-ib-row-meta .oa-ib-actor span,
+.oa-ib-row-meta .oa-ib-datum span {
   min-width: 0;
 }
 
@@ -1619,6 +1655,95 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.oa-ib-statuses {
+  gap: 4px;
+}
+
+.oa-ib-statuses:empty {
+  display: none;
+}
+
+.oa-ib-badge {
+  gap: 4px;
+  min-height: 20px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--oa-sunken);
+  color: var(--oa-text-2);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.oa-ib-badge.approval {
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
+}
+
+.oa-ib-badge.wait {
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+}
+
+.oa-ib-badge svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.oa-ib-datum {
+  gap: 5px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+
+.oa-ib-datum svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+button.oa-ib-datum {
+  position: relative;
+  min-height: 24px;
+  border: 0;
+  padding: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--oa-accent-fg);
+  text-align: left;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+button.oa-ib-datum:hover span,
+button.oa-ib-datum:focus-visible span {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+button.oa-ib-datum:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: 2px;
+}
+
+/* The last location and age wrap together. Only the name can break. */
+.oa-ib-location-age {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.oa-ib-row-meta time {
+  flex: none;
+  white-space: nowrap;
+  color: var(--oa-text-muted);
+  font-size: 11.5px;
 }
 
 .oa-ib-pill {
@@ -1647,11 +1772,6 @@
   color: var(--oa-warning);
 }
 
-.oa-ib-pill-danger {
-  background: var(--oa-danger-soft);
-  color: var(--oa-danger);
-}
-
 .oa-ib-pill-acc {
   background: var(--oa-accent-soft);
   color: var(--oa-accent-fg);
@@ -1670,14 +1790,6 @@
 .oa-ib-row.update .oa-ib-row-page {
   font-weight: 600;
 }
-.oa-ib-row.update .oa-ib-row-meta {
-  font-size: 12px;
-  gap: 4px;
-}
-.oa-ib-row.update .oa-ib-pill-muted {
-  font-size: 11px;
-  height: 20px;
-}
 .oa-ib-row.update .oa-ib-row-title {
   display: flex;
   align-items: baseline;
@@ -1687,28 +1799,6 @@
 }
 .oa-ib-row.update .oa-ib-unread-dot {
   flex: none;
-}
-
-.oa-ib-project-tag {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 4px;
-  border: 1px solid var(--oa-divider);
-  background: var(--oa-sunken);
-  color: var(--oa-text-2);
-  font: 500 10.5px / 1 var(--oa-mono, monospace);
-  cursor: pointer;
-  transition:
-    border-color 0.15s,
-    color 0.15s;
-  white-space: nowrap;
-}
-
-.oa-ib-project-tag:hover {
-  border-color: var(--oa-accent, #0969da);
-  color: var(--oa-accent, #0969da);
 }
 
 /* Page Group Section (flat inside .oa-ib-list-box, zero nested card borders) */
@@ -2237,6 +2327,27 @@
   }
   .oa-ib-row.grouped-child {
     padding-left: 20px;
+  }
+  .oa-ib-row-meta {
+    gap: 3px;
+  }
+  .oa-ib-byline {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .oa-ib-actor {
+    font-size: 11.5px;
+  }
+  .oa-ib-facts {
+    gap: 2px 10px;
+  }
+  .oa-ib-context {
+    display: contents;
+  }
+  button.oa-ib-datum::after {
+    content: "";
+    position: absolute;
+    inset: -4px 0;
   }
   .oa-ib-chk-wrap {
     margin-inline: -8px;

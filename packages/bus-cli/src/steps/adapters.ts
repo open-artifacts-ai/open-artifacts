@@ -64,7 +64,9 @@ import {
   versionDir,
 } from "@oa/bus-daemon";
 import { habitsOff } from "@oa/bus-ipc";
+import type { Harness } from "@oa/shared/harness-skills";
 import { hostSlug } from "@oa/shared/secrets";
+import { INSTALL_ORDER } from "../harness-table.ts";
 import { requireHubOrigin } from "../machine.ts";
 import { withAgyConfigLock } from "./agy-config-lock.ts";
 import {
@@ -185,6 +187,12 @@ import {
   restorePluginProxy,
 } from "./plugin-proxy.ts";
 import {
+  installStdio,
+  isStdioHarness,
+  stdioState,
+  uninstallStdio,
+} from "./stdio-harness.ts";
+import {
   hasT3Code,
   installT3Code,
   isT3CodeConfigured,
@@ -200,18 +208,7 @@ export type Exec = (
   opts?: { env?: Record<string, string>; timeoutMs?: number },
 ) => Promise<{ code: number; stdout: string; stderr: string }>;
 
-export type Harness =
-  | "claude"
-  | "opencode"
-  | "cyberstrike"
-  | "pi"
-  | "omp"
-  | "codex"
-  | "hermes"
-  | "openclaw"
-  | "antigravity"
-  | "freehand"
-  | "t3code";
+export type { Harness };
 
 export type AdapterDeps = {
   /** The user's home: harness configs live under it. */
@@ -320,19 +317,6 @@ export type UninstallResult = {
 /** The harness entry (MCP server, OpenCode plugin) name. OpenBus uses `openbus`: both can be installed. */
 export const HARNESS_ENTRY = "oa_bus";
 const NAME = HARNESS_ENTRY;
-const HARNESSES: Harness[] = [
-  "claude",
-  "opencode",
-  "cyberstrike",
-  "pi",
-  "omp",
-  "codex",
-  "hermes",
-  "openclaw",
-  "antigravity",
-  "freehand",
-  "t3code",
-];
 
 /** CyberStrike's config root: $CYBERSTRIKE_CONFIG_DIR, else $XDG_CONFIG_HOME/cyberstrike, else ~/.config/cyberstrike. */
 export const cyberstrikeConfigDir = (
@@ -1040,7 +1024,13 @@ export function machineProxyStatus(
   deps: Pick<AdapterDeps, "home" | "busHome" | "env" | "hub" | "busBin">,
 ): "configured" | "missing" | "custom" | undefined {
   const origin = signedOrigin(deps);
-  if (!origin || h === "antigravity" || h === "claude" || h === "t3code")
+  if (
+    !origin ||
+    h === "antigravity" ||
+    h === "claude" ||
+    h === "t3code" ||
+    isStdioHarness(h)
+  )
     return undefined;
   const d = deps as AdapterDeps;
   try {
@@ -1526,6 +1516,12 @@ type Step = (
 ) => Promise<"done" | "opencode-restart" | "absent" | "none" | "folder">;
 
 const install: Record<Harness, Step> = {
+  async "kimi-work"(deps) {
+    return installStdio(deps, "kimi-work");
+  },
+  async "gemini-cli"(deps) {
+    return installStdio(deps, "gemini-cli");
+  },
   // Claude rewrites ~/.claude.json while it runs, so its own CLI does the edit.
   async claude(deps, notes) {
     if (!deps.which("claude")) return "absent";
@@ -1855,7 +1851,7 @@ const install: Record<Harness, Step> = {
   },
 
   async t3code(deps, notes) {
-    if (!hasT3Code(deps)) return "absent";
+    if (!deps.t3codeOauth && !hasT3Code(deps)) return "absent";
     const r = await installT3Code({
       home: deps.home,
       busHome: deps.busHome,
@@ -1867,11 +1863,11 @@ const install: Record<Harness, Step> = {
       ...(deps.t3codeOauth ? { preferOAuth: true } : {}),
       ...(deps.print ? { print: deps.print } : {}),
     });
-    notes.push(...r.notes);
     if (!r.ok) {
       if (r.authFailed) notes.push(T3CODE_AUTH_FAILED);
       throw new Error(r.notes[0] ?? "Could not issue T3 Code token");
     }
+    notes.push(...r.notes);
     return "done";
   },
 };
@@ -1879,6 +1875,12 @@ const install: Record<Harness, Step> = {
 // Uninstall works from the files, so it also cleans up after a harness the
 // user removed first; the binaries are used only when present.
 const uninstall: Record<Harness, Step> = {
+  async "kimi-work"(deps) {
+    return uninstallStdio(deps, "kimi-work");
+  },
+  async "gemini-cli"(deps) {
+    return uninstallStdio(deps, "gemini-cli");
+  },
   async claude(deps, notes) {
     // The user's entry goes back first; it is not the oa_bus entry below.
     try {
@@ -2267,7 +2269,7 @@ async function each(
   const absent: Harness[] = [];
   const skipped: Skipped[] = [];
   let opencodeChanged = false;
-  for (const h of HARNESSES) {
+  for (const h of INSTALL_ORDER) {
     try {
       const r = await steps[h](deps, notes, done);
       if (r === "opencode-restart") opencodeChanged = true;
@@ -2360,7 +2362,7 @@ export async function wireAddedProxy(
         });
       } else if (h === "codex") {
         await codexEntryStep(d, notes, defaultName);
-      } else if (h === "t3code") {
+      } else if (h === "t3code" || isStdioHarness(h)) {
       } else {
         if (h === "omp" && sharedFile(d) && harnesses.includes("pi")) continue;
         if (h === "pi") {
@@ -2405,6 +2407,7 @@ export async function installAdapters(
       restart = true;
   }
   await restartOpencode(deps, notes, restart);
+  const t3codeFailure = skipped.find((s) => s.harness === "t3code");
   return {
     installed: done,
     absent,
@@ -2423,11 +2426,9 @@ export async function installAdapters(
     hermesRestart: done.includes("hermes"),
     openclawRestart: done.includes("openclaw"),
     openclawNix: notes.includes(OPENCLAW_NIX),
-    ...(notes.includes(T3CODE_AUTH_FAILED) &&
-    skipped.find((s) => s.harness === "t3code")
-      ? {
-          t3codeAuthFailed: skipped.find((s) => s.harness === "t3code")?.reason,
-        }
+    ...(t3codeFailure &&
+    (deps.t3codeOauth || notes.includes(T3CODE_AUTH_FAILED))
+      ? { t3codeAuthFailed: t3codeFailure.reason }
       : {}),
   };
 }
@@ -2663,6 +2664,8 @@ export function checkAdapters(
           busHome: deps.busHome,
         }) && t3AgyConfigsConfigured(deps),
     ),
+    "kimi-work": stdioState(deps, "kimi-work"),
+    "gemini-cli": stdioState(deps, "gemini-cli"),
   };
 }
 

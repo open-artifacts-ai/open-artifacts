@@ -63,7 +63,7 @@ export async function llmsTxt(): Promise<string> {
     section(byId("upgrade"), "Steps"),
     "## Connect another agent",
     section(byId("connect-agents"), "Steps"),
-    `For live agent messages without Desktop, see ${SITE}/docs/agent-bus.md`,
+    `For live agent messages without Desktop, see the [bus guide](${SITE}/docs/agent-bus.md). For T3 Code, follow the [pairing steps](${SITE}/docs/agent-bus.md#t3-code).`,
     `To move your user's artifacts from their past Claude chats, read /skill/import.md on their instance (guide: ${SITE}/docs/move-from-claude.md).`,
     "## Tools",
     "Check `tools/list` on the workspace connection (`/mcp`) for the tools available to this user.",

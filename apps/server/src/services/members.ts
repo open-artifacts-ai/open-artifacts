@@ -63,6 +63,7 @@ import {
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
   checkNothingLeft,
+  drainRecallDeletes,
   ERASE_USER_WORDS_SQL,
   notSealedSql,
   purgeSealed as purgeSealedImpl,
@@ -1488,7 +1489,10 @@ export async function eraseMember(
         await stmt(env.DB, ERASE_UNCLAIM).bind(id).run();
       throw e;
     }
-    if (!(await purgeSealed(env, id)))
+    if (
+      !(await drainRecallDeletes(env, Date.now(), { member: id })) ||
+      !(await purgeSealed(env, id))
+    )
       throw new ApiError(
         "erase_in_progress",
         "Erasing this account isn't finished. Erase again to continue.",
@@ -1525,6 +1529,13 @@ export async function eraseMember(
       // Keep retry cleanup in this protected tail so live and bus cleanup
       // are both attempted even when projection or demand storage rejects.
       await stmt(env.DB, ERASE_USER_WORDS_SQL).bind(id).run();
+      if (!(await drainRecallDeletes(env, Date.now(), { member: id })))
+        errors.push(
+          new ApiError(
+            "erase_in_progress",
+            "Erasing this account isn't finished. Erase again to continue.",
+          ),
+        );
       await postCutoffGrantDemandStatement(env, {
         userId: id,
         purpose: "erase",

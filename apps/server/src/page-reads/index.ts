@@ -136,12 +136,12 @@ export {
   type InboxDecisionActorHint,
   type InboxProjectRef,
   clearInboxLaterKeys,
-  countOpenDecisionsForUser,
   type InboxBulkTarget,
   type InboxSearchUpdateRow,
   markArtifactInboxUpdatesRead,
   readAgentInboxItems,
   readInboxAskRows,
+  readInboxBadge,
   readHeldAskStates,
   readHeldInboxRows,
   readInboxBulkTargetsByArtifact,
@@ -188,6 +188,7 @@ export {
   type PageProof,
   pageOf,
 } from "./proof.js";
+export { touchViewerAgentLater } from "./viewer-presence.js";
 export {
   captureMovedPages,
   closeRuntimeTargets,
@@ -392,6 +393,12 @@ export {
   rejectMemoryAlwaysOnProposal,
 } from "./memory-always-on.js";
 export { memoryRead, memorySearch } from "./memory-l2.js";
+export { purgeTenantRecall, reconcileTenantRecall } from "./recall-platform.js";
+export { embedUserWords } from "./word-embeddings.js";
+export {
+  drainRecallDeletes,
+  HAS_RECALL_VECTORS_SQL,
+} from "./recall-vectors.js";
 export { embedMemoryPages, reconcileUserWords } from "./memory-recall.js";
 export {
   isScopeCap,

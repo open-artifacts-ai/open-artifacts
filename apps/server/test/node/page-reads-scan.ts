@@ -91,6 +91,7 @@ export const SQL_TABLES: readonly string[] = [
   "user_words_copy_origins",
   "user_words_embed_queue",
   "user_word_vector_deletes",
+  "recall_vectors",
   "artifact_search",
 ];
 

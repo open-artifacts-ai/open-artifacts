@@ -195,7 +195,7 @@ describe("async search indexing (C3)", () => {
       content: `retryword${tag}`,
     });
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    const t = Date.now();
+    const t = Date.now() + INDEX_DELAY_MS;
     let fail = true;
     await inDo(a.id, (i) => {
       const real = i.indexer;

@@ -8,6 +8,14 @@ import type { WorkspaceDbDO } from "./database.js";
 import { namespace, validInstall } from "./namespace.js";
 import { tenantIndex } from "./vector.js";
 
+// The iOS app's APNs credentials belong to the shared Worker.
+const apnsBindings = [
+  "APNS_KEY_P8",
+  "APNS_KEY_ID",
+  "APNS_TEAM_ID",
+  "APNS_BUNDLE_ID",
+] as const;
+
 type Variables = {
   [K in keyof Env as Env[K] extends string | undefined ? K : never]: Env[K];
 };
@@ -15,7 +23,12 @@ export type TenantConfig = {
   installId: string;
   vars: Omit<
     Variables,
-    "INSTALL_ID" | "HOSTED" | "ENVIRONMENT" | "OAUTH_STORE" | "ANALYTICS_TOKEN"
+    | "INSTALL_ID"
+    | "HOSTED"
+    | "ENVIRONMENT"
+    | "OAUTH_STORE"
+    | "ANALYTICS_TOKEN"
+    | (typeof apnsBindings)[number]
   >;
 };
 
@@ -30,6 +43,7 @@ const limiters = [
 ] as const;
 export type SharedEnv = Pick<
   Env,
+  | (typeof apnsBindings)[number]
   | (typeof limiters)[number]
   | "ASSETS"
   | "RECALL_INDEX"
@@ -88,7 +102,11 @@ export function withTenantEnv(
   }
   const prior = cache.get(installId);
   cache.delete(installId);
-  if (prior?.key === key) {
+  // Detect a rotated or withdrawn binding without serializing it into the key.
+  if (
+    prior?.key === key &&
+    apnsBindings.every((name) => prior.env[name] === base[name])
+  ) {
     cache.set(installId, prior);
     return prior.env;
   }
@@ -117,6 +135,7 @@ export function withTenantEnv(
     RECALL_INDEX:
       base.RECALL_INDEX && tenantIndex(base.RECALL_INDEX, installId),
   };
+  for (const name of apnsBindings) env[name] = base[name];
   for (const name of limiters) {
     const limiter = base[name];
     env[name] = limiter && {

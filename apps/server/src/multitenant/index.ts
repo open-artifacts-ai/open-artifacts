@@ -3,6 +3,10 @@ import app, * as single from "../index.js";
 import { type SharedEnv, type TenantConfig, withTenantEnv } from "./env.js";
 import { validInstall } from "./namespace.js";
 
+export {
+  purgeTenantRecall,
+  reconcileTenantRecall,
+} from "../page-reads/index.js";
 export { WorkspaceDbDO } from "./database.js";
 export { type DoSnapshotPayload, handleDoMigration } from "./do-snapshot.js";
 

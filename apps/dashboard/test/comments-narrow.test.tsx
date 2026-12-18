@@ -550,8 +550,8 @@ describe("the phone page bar (#2622)", () => {
       await screen.findByRole("button", { name: "Back" }),
     ).toBeInTheDocument();
     const crumbs = document.querySelector('nav[aria-label="Breadcrumb"]');
-    expect(crumbs?.closest("header")?.className).toMatch(
-      /max-\[600px\]:hidden/,
+    expect(crumbs?.closest("header")).toHaveClass(
+      "[@media(max-width:600px)]:hidden",
     );
   });
 

@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import {
@@ -16,20 +17,30 @@ import {
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inspectT3CodeToken } from "@oa/bus-daemon";
-import { afterEach, describe, expect, it } from "vitest";
+import {
+  type AgentRecord,
+  createT3CodeTransport,
+  inspectT3CodeToken,
+  readT3CodeToken,
+  t3codeTokenPath,
+} from "@oa/bus-daemon";
+import { INSTANCE_SENDER_NAME } from "@oa/bus-protocol";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { main } from "../src/main.ts";
 import {
   formatT3CodeCeilingWarning,
   inspectT3Code,
   installT3Code,
   t3codeOAuthSteps,
 } from "../src/steps/t3code.ts";
+import { fakeCtx, HUB, LABEL, NS, status, TOKEN } from "./fake.ts";
 
 const SIG = Buffer.alloc(32, 0x5a).toString("base64url");
 const SERVER_INFO = { name: "t3code-test", version: "0.1.0" };
 const cleanup: (() => Promise<void> | void)[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   while (cleanup.length > 0) await cleanup.pop()?.();
 });
 
@@ -57,12 +68,19 @@ async function world(opts: {
   token: string;
   scope?: string;
   threads: Record<string, unknown>[];
+  pageSize?: number;
+  denied?: boolean;
+  revoked?: boolean;
+  exchangeFailed?: boolean;
+  tokenType?: string;
+  unavailable?: boolean;
 }) {
   const home = tmp("oa-4299-cli-");
   const busHome = join(home, ".oa-bus");
   const t3Home = join(home, ".t3");
   mkdirSync(join(t3Home, "userdata"), { recursive: true });
   let redirect = "";
+  const sent: Record<string, unknown>[] = [];
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
@@ -93,21 +111,34 @@ async function world(opts: {
       }
       if (u.pathname === "/oauth/authorize") {
         const target = new URL(redirect);
-        target.searchParams.set("code", "code-1");
+        if (opts.denied) target.searchParams.set("error", "access_denied");
+        else target.searchParams.set("code", "code-1");
         target.searchParams.set("state", u.searchParams.get("state") ?? "");
         res.writeHead(302, { location: target.toString() });
         res.end();
         return;
       }
-      if (u.pathname === "/oauth/token")
+      if (u.pathname === "/oauth/token") {
+        if (opts.exchangeFailed) return json(400, { error: "invalid_grant" });
         return json(200, {
           access_token: opts.token,
-          token_type: "Bearer",
+          token_type: opts.tokenType ?? "Bearer",
           expires_in: 3600,
           ...(opts.scope ? { scope: opts.scope } : {}),
         });
+      }
       if (u.pathname === "/mcp") {
-        const rpc = JSON.parse(body) as { id?: unknown; method?: string };
+        if (opts.unavailable) return json(503, { error: "unavailable" });
+        if (
+          opts.revoked ||
+          req.headers.authorization !== `Bearer ${opts.token}`
+        )
+          return json(401, { error: "invalid_token" });
+        const rpc = JSON.parse(body) as {
+          id?: unknown;
+          method?: string;
+          params?: { name?: string; arguments?: Record<string, unknown> };
+        };
         if (rpc.method === "initialize")
           return json(200, {
             jsonrpc: "2.0",
@@ -123,10 +154,28 @@ async function world(opts: {
           res.end();
           return;
         }
+        const args = rpc.params?.arguments ?? {};
+        if (rpc.params?.name === "t3_thread_send") {
+          sent.push(args);
+          return json(200, {
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: { structuredContent: { delivery: "started" } },
+          });
+        }
+        if (rpc.params?.name !== "t3_thread_list" || !args.allProjects)
+          return json(400, { error: "unexpected call" });
+        const start = Number(args.cursor ?? 0);
+        const end = start + (opts.pageSize ?? opts.threads.length);
         return json(200, {
           jsonrpc: "2.0",
           id: rpc.id,
-          result: { structuredContent: { threads: opts.threads } },
+          result: {
+            structuredContent: {
+              threads: opts.threads.slice(start, end),
+              nextCursor: end < opts.threads.length ? end : null,
+            },
+          },
         });
       }
       res.writeHead(404);
@@ -155,22 +204,280 @@ async function world(opts: {
     which: (c: string) => c === "t3",
     exec: async () => ({ code: 1, stdout: "", stderr: "unused" }),
   };
+  const openBrowser = async (url: string) => {
+    order.push("open");
+    const r = await fetch(url, { redirect: "manual" });
+    const loc = r.headers.get("location");
+    if (loc) await fetch(loc);
+    return true;
+  };
   const authorize = () =>
     installT3Code({
       ...deps,
       preferOAuth: true,
       oauthTimeoutMs: 5_000,
       print: (line) => order.push(`print:${line}`),
-      openBrowser: async (url) => {
-        order.push("open");
-        const r = await fetch(url, { redirect: "manual" });
-        const loc = r.headers.get("location");
-        if (loc) await fetch(loc);
+      openBrowser,
+    });
+  return { deps, busHome, order, authorize, openBrowser, sent, opts, t3Home };
+}
+
+function approveMachine(busHome: string) {
+  mkdirSync(busHome, { recursive: true });
+  const machine = { hub: HUB, label: LABEL, machine_token: TOKEN };
+  writeFileSync(join(busHome, "machine.json"), JSON.stringify(machine), {
+    mode: 0o600,
+  });
+}
+
+describe("#4991 T3 Code pairing and delivery", () => {
+  it("reports a missing T3 Code server only when explicitly requested", async () => {
+    const home = tmp("oa-4991-cli-");
+    const busHome = join(home, ".oa-bus");
+    approveMachine(busHome);
+    for (const explicit of [false, true]) {
+      const ctx = fakeCtx({
+        userHome: home,
+        home: busHome,
+        status: async () => status(),
+      });
+      const argv = ["install", "--no-service", "--json"];
+      if (explicit) argv.push("--t3code-oauth");
+      expect(await main(argv, () => ctx)).toBe(explicit ? 1 : 0);
+      expect(JSON.parse(ctx.raw())).toMatchObject(
+        explicit
+          ? {
+              ok: false,
+              t3code_error: expect.stringContaining("Start T3 Code"),
+            }
+          : { ok: true },
+      );
+      expect(
+        ctx
+          .err()
+          .join("\n")
+          .match(/Start T3 Code/g) ?? [],
+      ).toHaveLength(explicit ? 1 : 0);
+    }
+  });
+
+  it("uses the CLI's OAuth grant for a comment, holds mail on revocation and retries once after re-pairing", async () => {
+    const threadId = "mcp:28f1c33a-87db-4449-8815-bb6069384797";
+    const title = "Review";
+    const w = await world({
+      token: sessionToken({ scopes: OPERATE, rtc: "full-access" }),
+      threads: [{ threadId, title, runtimeMode: "full-access" }],
+    });
+    const previous = w.opts.token;
+    approveMachine(w.busHome);
+    const roster = status({
+      namespaces: [
+        {
+          namespace: NS,
+          agents: [
+            { name: title, kind: "t3code", machine: LABEL, state: "live" },
+          ],
+        },
+      ],
+    });
+    const command = async (...argv: string[]) => {
+      const ctx = fakeCtx({
+        home: w.busHome,
+        userHome: w.deps.home,
+        env: w.deps.env,
+        which: w.deps.which,
+        openBrowser: w.openBrowser,
+        status: async () => roster,
+      });
+      const instanceFetch = ctx.fetch;
+      ctx.fetch = (url, init) =>
+        String(url).startsWith("http://127.0.0.1:")
+          ? fetch(url, init)
+          : instanceFetch(url, init);
+      const code = await main(argv, () => ctx);
+      const output = ctx.all().join("\n");
+      expect(output).not.toContain(previous);
+      expect(output).not.toContain(w.opts.token);
+      return { code, output, stdout: ctx.raw() };
+    };
+    const install = () =>
+      command("install", "--t3code-oauth", "--no-service", "--json");
+    const first = await install();
+    expect(first.code).toBe(0);
+    expect(JSON.parse(first.stdout)).toMatchObject({ ok: true });
+    expect(first.output).toContain("+ Create link");
+    expect(first.stdout).not.toContain("Sign-in code");
+    expect(statSync(t3codeTokenPath(w.busHome)).mode & 0o777).toBe(0o600);
+    expect(readT3CodeToken(w.busHome)).toBe(previous);
+    const healthy = await command("doctor");
+    expect(healthy.output).toContain("1 thread visible");
+    expect(healthy.output).toContain("Full access");
+    const rosterView = await command("status", "--agents");
+    expect(rosterView.code).toBe(0);
+    expect(rosterView.output).toMatch(/Review.*T3 Code/);
+
+    const logs: string[] = [];
+    const deliver = createT3CodeTransport({
+      busHome: w.busHome,
+      t3codeHome: w.t3Home,
+      log: (msg) => logs.push(msg),
+    });
+    const agent: AgentRecord = {
+      ref: `t3code:${threadId}`,
+      kind: "t3code",
+      busName: title,
+      proposedName: title,
+      pid: process.pid,
+      global: false,
+      namespace: NS,
+      cwd: w.deps.home,
+      live: true,
+    };
+    const mail = {
+      msg_id: "123456789ABCDEFG",
+      from_name: INSTANCE_SENDER_NAME,
+      namespace: NS,
+      body: "New comment on the plan",
+    };
+    expect(await deliver(agent, mail)).toEqual({ ok: true });
+    expect(w.sent).toEqual([
+      expect.objectContaining({
+        threadId,
+        clientRequestId: mail.msg_id,
+        mode: "auto",
+        message: expect.stringContaining(mail.body),
+      }),
+    ]);
+
+    w.opts.revoked = true;
+    const next = {
+      ...mail,
+      msg_id: "123456789ABCDEFH",
+      from_name: "Builder",
+      body: "Ready for review",
+    };
+    expect(await deliver(agent, next)).toEqual({ ok: false, reason: "queued" });
+    expect(logs.join("\n")).toContain("install --t3code-oauth");
+    expect(logs.join("\n")).not.toContain(previous);
+    const doctor = await command("doctor");
+    expect(doctor.output).toContain("token was rejected");
+    expect(doctor.output).toContain("install --t3code-oauth");
+    expect(doctor.output).not.toContain("T3 Code wired");
+
+    w.opts.token = sessionToken({
+      sid: "s2",
+      scopes: OPERATE,
+      rtc: "full-access",
+    });
+    const rejected = await install();
+    expect(rejected.code).toBe(1);
+    expect(JSON.parse(rejected.stdout)).toMatchObject({
+      ok: false,
+      t3code_error: expect.stringContaining("rejected"),
+    });
+    expect(readT3CodeToken(w.busHome)).toBe(previous);
+    w.opts.revoked = false;
+    expect((await install()).code).toBe(0);
+    expect(readT3CodeToken(w.busHome)).toBe(w.opts.token);
+    expect(await deliver(agent, next)).toEqual({ ok: true });
+    expect(await deliver(agent, next)).toEqual({ ok: true });
+    expect(w.sent.map((s) => s.clientRequestId)).toEqual([
+      mail.msg_id,
+      next.msg_id,
+    ]);
+  });
+
+  it("distinguishes an explicit denial from an unsuccessful token exchange without replacing the old token", async () => {
+    const w = await world({ token: "original", threads: [] });
+    expect((await w.authorize()).ok).toBe(true);
+    w.opts.denied = true;
+    w.opts.token = "replacement";
+    expect((await w.authorize()).notes.join("\n")).toContain("denied");
+    w.opts.denied = false;
+    w.opts.exchangeFailed = true;
+    expect((await w.authorize()).notes.join("\n")).toContain("exchange");
+    w.opts.exchangeFailed = false;
+    w.opts.unavailable = true;
+    expect((await w.authorize()).notes.join("\n")).toContain(
+      "Could not verify",
+    );
+    expect(readT3CodeToken(w.busHome)).toBe("original");
+  });
+
+  it("does not save or print a malformed OAuth bearer", async () => {
+    for (const [tokenType, token] of [
+      ["Basic", "secret-value"],
+      ["Bearer", "secret-value\nfake"],
+      ["Bearer", " secret-value "],
+    ] as const) {
+      const w = await world({ token, tokenType, threads: [] });
+      const result = await w.authorize();
+      expect(result.ok).toBe(false);
+      expect(result.notes.join("\n")).not.toContain("secret-value");
+      expect(readT3CodeToken(w.busHome)).toBeNull();
+    }
+  });
+
+  it("times out with instructions to get a new code", async () => {
+    const w = await world({ token: "unused", threads: [] });
+    let opened: () => void;
+    const launched = new Promise<void>((resolve) => {
+      opened = resolve;
+    });
+    const result = installT3Code({
+      ...w.deps,
+      preferOAuth: true,
+      openBrowser: async () => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        opened();
         return true;
       },
     });
-  return { deps, busHome, order, authorize };
-}
+    await launched;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await result).notes.join("\n")).toMatch(/Timed out.*fresh code/);
+    expect(readT3CodeToken(w.busHome)).toBeNull();
+  });
+
+  it("does not silently ignore later pages when a list cursor stalls", async () => {
+    const w = await world({
+      token: "opaque",
+      threads: [{ threadId: "a" }],
+    });
+    expect((await w.authorize()).ok).toBe(true);
+    w.opts.pageSize = 0;
+    expect((await inspectT3Code(w.deps)).mcpAuth).toMatchObject({
+      state: "unreachable",
+      message: expect.stringContaining("cursor"),
+    });
+  });
+
+  it.each(["failed launcher", "--no-open"])(
+    "keeps the printed URL usable with %s",
+    async (mode) => {
+      const w = await world({ token: "manual", threads: [] });
+      let printed: (url: string) => void;
+      const manualUrl = new Promise<string>((resolve) => {
+        printed = resolve;
+      });
+      const result = installT3Code({
+        ...w.deps,
+        preferOAuth: true,
+        oauthTimeoutMs: 5_000,
+        print: (line) => {
+          const url = line.match(
+            /http:\/\/127\.0\.0\.1:\d+\/oauth\/authorize\?\S+/,
+          )?.[0];
+          if (url) printed(url);
+        },
+        openBrowser: mode === "failed launcher" ? async () => false : undefined,
+      });
+      await w.openBrowser(await manualUrl);
+      expect(await result).toMatchObject({ ok: true, source: "oauth" });
+      expect(readT3CodeToken(w.busHome)).toBe("manual");
+    },
+  );
+});
 
 describe("#4299 oa-bus install --t3code-oauth", () => {
   it("prints the Sign-in code and Full access steps before the browser opens", async () => {
@@ -183,10 +490,17 @@ describe("#4299 oa-bus install --t3code-oauth", () => {
     const opened = w.order.indexOf("open");
     const printed = w.order.slice(0, opened).join("\n");
     expect(opened).toBeGreaterThan(0);
-    expect(printed).toContain("Settings → Sharing & access");
+    expect(printed).toContain(
+      "Settings → Sharing & access and click + Create link",
+    );
+    expect(printed).toContain("Do not click Use in another app (MCP)");
+    expect(printed).toContain("Copy code");
     expect(printed).toContain("t3 auth pairing create");
-    expect(printed).toContain("Sign-in code");
+    expect(printed).toContain(
+      "Paste the code into the Sign-in code field on the browser page",
+    );
     expect(printed).toContain("Full access");
+    expect(printed).toContain("Auto for Auto threads");
     expect(printed).toContain("Approve");
     expect(printed).toContain("/oauth/authorize?");
     expect(printed).not.toContain("—");
@@ -206,7 +520,9 @@ describe("#4299 oa-bus install --t3code-oauth", () => {
       "http://127.0.0.1:1/oauth/authorize",
       60_000,
     );
-    expect(lines.join("\n")).toContain("Read only lets oa-bus see threads");
+    expect(lines.join("\n")).toContain(
+      "Read only lets oa-bus see threads but blocks sending",
+    );
     expect(lines.join("\n")).toContain("60 s");
   });
 
@@ -254,6 +570,7 @@ describe("#4299 doctor's ceiling warning is judged against real threads", () => 
   it("an 'auto' token below a full-access thread warns with the count and the fix", async () => {
     const w = await world({
       token: sessionToken({ scopes: OPERATE, rtc: "auto" }),
+      pageSize: 1,
       threads: [
         { threadId: "thr-1", runtimeMode: "auto" },
         { threadId: "thr-2", runtimeMode: "full-access" },

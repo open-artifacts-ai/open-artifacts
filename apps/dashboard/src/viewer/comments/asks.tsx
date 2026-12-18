@@ -26,6 +26,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   answerError,
   useAnswerAsk,
@@ -3400,24 +3401,20 @@ function ago(iso: string | null | undefined, now = Date.now()): string {
 }
 
 export type MentionMenuPos = {
-  top?: number;
-  bottom?: number;
+  top: number;
+  transform?: "translateY(-100%)";
   left: number;
   width: number;
   maxHeight: number;
 };
 
 /**
- * Computes fixed-position coordinates for MentionMenu next to `anchor`, kept
- * inside the visible area (`visualViewport` when present, so iOS keyboard
- * shrink/pan never pushes the menu off-screen or behind the keyboard, #3426).
- * Opening above anchors `bottom` to `anchor.top - 4` so short menus hug the
- * composer instead of floating at the top of the viewport. Horizontally the
- * menu starts at `anchor.left`, clamped inside `[vvLeft + 12, vvRight - width
- * - 12]` (#4309).
+ * Place the picker in the visible part of the fixed layer. WebKit can pan
+ * client rects with the keyboard, so measure the field relative to the
+ * layer's origin before comparing it with visualViewport offsets (#4987).
  */
 export function mentionMenuPos(
-  anchor: { top: number; bottom: number; left: number },
+  anchor: Pick<DOMRect, "top" | "bottom" | "left" | "width">,
   vp: {
     innerWidth: number;
     innerHeight: number;
@@ -3426,11 +3423,11 @@ export function mentionMenuPos(
     vvWidth?: number;
     vvHeight?: number;
   },
+  origin: Pick<DOMRect, "top" | "left"> = { top: 0, left: 0 },
 ): MentionMenuPos {
   const GAP = 4;
   const PAD = 8;
   const MAX_H = 460;
-  const MIN_H = 48;
   const vvTop = Math.max(0, vp.vvTop ?? 0);
   const vvLeft = Math.max(0, vp.vvLeft ?? 0);
   const vvWidth = vp.vvWidth ?? vp.innerWidth;
@@ -3438,33 +3435,39 @@ export function mentionMenuPos(
   const vvBottom = vvTop + vvHeight;
   const vvRight = vvLeft + vvWidth;
 
-  const width = Math.min(400, vvWidth - 24);
-  // #4309: left-align to the composer so a wide composer keeps the menu under
-  // the typed `@`; a narrow right-docked rail (#3143) still shifts left just
-  // enough to stay inside `vvRight - 12`.
+  // Match the field on phones. A narrow desktop rail still gets the full
+  // 400px picker shifted left just enough to clear the right edge (#4309).
+  const width = Math.min(
+    400,
+    Math.max(0, vvWidth - 24),
+    vp.innerWidth < 640 ? anchor.width : 400,
+  );
   const left = Math.max(
     vvLeft + 12,
-    Math.min(anchor.left, vvRight - width - 12),
+    Math.min(anchor.left - origin.left, vvRight - width - 12),
   );
 
-  const below = vvBottom - (anchor.bottom + GAP) - PAD;
-  const above = anchor.top - GAP - (vvTop + PAD);
+  const start = Math.max(vvTop + PAD, anchor.bottom - origin.top + GAP);
+  const end = Math.min(vvBottom - PAD, anchor.top - origin.top - GAP);
+  const below = vvBottom - PAD - start;
+  const above = end - (vvTop + PAD);
 
   if (below >= 220 || below >= above) {
-    const top = Math.max(vvTop + PAD, anchor.bottom + GAP);
-    const maxHeight = Math.min(MAX_H, Math.max(MIN_H, vvBottom - top - PAD));
-    return { top, left, width, maxHeight };
+    return {
+      top: start,
+      left,
+      width,
+      maxHeight: Math.min(MAX_H, Math.max(0, below)),
+    };
   }
-  const bottomEdge = Math.min(vvBottom - PAD, anchor.top - GAP);
-  const maxHeight = Math.min(
-    MAX_H,
-    Math.max(MIN_H, bottomEdge - (vvTop + PAD)),
-  );
+  // Translate by the menu's actual height so a single match hugs the field
+  // even when the keyboard changes the distance to the layout bottom.
   return {
-    bottom: vp.innerHeight - bottomEdge,
+    top: end,
+    transform: "translateY(-100%)",
     left,
     width,
-    maxHeight,
+    maxHeight: Math.min(MAX_H, Math.max(0, above)),
   };
 }
 
@@ -3501,12 +3504,16 @@ export function MentionMenu({
   anchorRef?: { current: HTMLElement | null };
 }) {
   const [pos, setPos] = useState<MentionMenuPos | null>(null);
+  const layer = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = anchorRef?.current;
-    if (!el) return;
+    const root = layer.current;
+    if (!el || !root) return;
     const box = scrollerOf(el);
     const place = () => {
       const r = el.getBoundingClientRect();
+      // Hide a scrolled-away field's picker, but never constrain the picker
+      // to the scroll box. A floating pin card can be barely one field tall.
       const bounds = box?.getBoundingClientRect();
       if (
         !r.width ||
@@ -3516,22 +3523,19 @@ export function MentionMenu({
         return;
       }
       const vv = window.visualViewport;
-      // The fixed picker can extend past a narrow rail horizontally, but
-      // must stay clear of the sheet handle, tabs and phone keyboard.
-      const top = Math.max(vv?.offsetTop ?? 0, bounds?.top ?? 0);
-      const bottom = Math.min(
-        vv ? vv.offsetTop + vv.height : window.innerHeight,
-        bounds?.bottom ?? window.innerHeight,
-      );
       setPos(
-        mentionMenuPos(r, {
-          innerWidth: window.innerWidth,
-          innerHeight: window.innerHeight,
-          vvTop: top,
-          vvLeft: vv?.offsetLeft,
-          vvWidth: vv?.width,
-          vvHeight: bottom - top,
-        }),
+        mentionMenuPos(
+          r,
+          {
+            innerWidth: window.innerWidth,
+            innerHeight: window.innerHeight,
+            vvTop: vv?.offsetTop,
+            vvLeft: vv?.offsetLeft,
+            vvWidth: vv?.width,
+            vvHeight: vv?.height,
+          },
+          root.getBoundingClientRect(),
+        ),
       );
     };
     place();
@@ -3540,6 +3544,12 @@ export function MentionMenu({
       typeof ResizeObserver === "function" ? new ResizeObserver(place) : null;
     observer?.observe(el);
     if (box) observer?.observe(box);
+    // At short keyboard heights the filters disappear, moving the field
+    // without resizing either the field or its scroller.
+    const filters = el
+      .closest("[data-sheet-height]")
+      ?.querySelector(".filter-pills");
+    if (filters) observer?.observe(filters);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
@@ -3800,24 +3810,21 @@ export function MentionMenu({
     recentEnd + (sessionOffset < 0 ? rest.length : sessionOffset);
   const isLoading = matches.length === 0 && loading;
   const menuClassName = anchorRef
-    ? `fixed z-50 overflow-y-auto overscroll-contain rounded-md border border-border bg-background shadow-md${pos ? "" : " invisible"}`
+    ? `absolute overflow-y-auto overscroll-contain rounded-md border border-border bg-background shadow-md${pos ? "" : " invisible"}`
     : "rounded-md border border-border bg-background";
   const menuStyle = pos ?? undefined;
-  if (isLoading) {
-    return (
-      <div
-        id={id}
-        aria-live="polite"
-        aria-busy="true"
-        data-oa-picker-loading=""
-        className={menuClassName}
-        style={menuStyle}
-      >
-        <p className={`p-2 ${TXT} ${MUTED}`}>Loading…</p>
-      </div>
-    );
-  }
-  return (
+  const menu = isLoading ? (
+    <div
+      id={id}
+      aria-live="polite"
+      aria-busy="true"
+      data-oa-picker-loading=""
+      className={menuClassName}
+      style={menuStyle}
+    >
+      <p className={`p-2 ${TXT} ${MUTED}`}>Loading…</p>
+    </div>
+  ) : (
     <div
       id={id}
       role="listbox"
@@ -3884,5 +3891,16 @@ export function MentionMenu({
         </div>
       )}
     </div>
+  );
+  if (!anchorRef || typeof document === "undefined") return menu;
+  return createPortal(
+    <div
+      ref={layer}
+      data-oa-keep-selection=""
+      className="fixed top-0 left-0 z-50"
+    >
+      {menu}
+    </div>,
+    document.body,
   );
 }

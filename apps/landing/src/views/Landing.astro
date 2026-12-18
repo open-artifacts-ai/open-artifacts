@@ -8,6 +8,7 @@ import Footer from "../components/landing/Footer.astro";
 import Hero from "../components/landing/Hero.astro";
 import LiveWork from "../components/landing/LiveWork.astro";
 import Memory from "../components/landing/Memory.astro";
+import Overview from "../components/landing/Overview.astro";
 import Signatures from "../components/landing/Signatures.astro";
 import Statement from "../components/landing/Statement.astro";
 import ThemeToggle from "../components/landing/ThemeToggle.astro";
@@ -16,10 +17,12 @@ import PageHead from "../components/PageHead.astro";
 import { HOME_DESCRIPTION, HOME_TITLE, OG_ALT } from "../lib/copy";
 import { landingDownloads, signup } from "../lib/landing";
 import { gatesFor } from "../lib/release";
+import { videos } from "../lib/videos";
 import "@oa/ui/fonts.css";
 import "../styles/landing.css";
 
 const downloads = await landingDownloads();
+const overview = videos.get("/");
 ---
 
 <!doctype html>
@@ -48,7 +51,9 @@ const downloads = await landingDownloads();
 
 <main class="tiles" id="main">
 
-  <Hero signup={signup} />
+  <Hero signup={signup}>
+    {overview && <Overview video={overview} />}
+  </Hero>
   <Statement />
   <Asks />
   <Memory />

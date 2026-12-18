@@ -41,6 +41,10 @@ const READS: Record<string, string> = {
     "reports (#849 Slice 3): only a hosted install with the login gate and its keys tells the platform's membership index which people it has; self-host never calls it",
   "services/hosted-optout.ts: hostedOptoutOn":
     "tightens (#2652): only a hosted install, once the platform switched it on, asks the platform's opt-out list before an outside share email (fail closed) and reports opt-outs to it; self-host never calls it",
+  "services/user-word-recall.ts: recallEnabled":
+    "fail closed (#4992): hosted installs also require the semantic recall rollout flag before using either binding",
+  "services/user-word-recall.ts: recallAccess":
+    "tightens (#4992): hosted installs also reserve a daily embedding budget in their own database",
   "auth/config.ts: codesAvailable":
     "fail closed: hosted code login requires Turnstile, so email sign-in is not usable without it (#3087)",
   "services/login.ts: loginEditable":

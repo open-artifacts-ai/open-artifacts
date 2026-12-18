@@ -50,8 +50,8 @@ function rememberDelivered(cache: Set<string>, msgId: string): void {
  * 3. Calls `t3_thread_send({ threadId, message, mode: "auto", clientRequestId: msg_id })`
  *    at `${origin}/mcp`, waking idle threads or steering/queuing into busy threads
  *    idempotently by `clientRequestId`.
- * 4. Refuses mail (`denied`) the thread's runtime mode is above the token's
- *    ceiling (`runtime_mode_escalation_denied`): it can never be delivered as is.
+ * 4. Refuses mail (`denied`) when access forbids sending or the thread runs
+ *    above the token's ceiling. The thread itself stays live.
  * 5. Holds mail (`queued`) on missing/revoked token or invalid runtime, marks closed
  *    by liveness when the T3 server PID is gone, and marks closed by delivery when
  *    T3 Code reports the thread no longer exists.
@@ -92,7 +92,7 @@ export function createT3CodeTransport(
     const tokenInfo = inspectT3CodeToken(busHomeDir, { uid: deps.uid });
     if (tokenInfo.state !== "ok") {
       deps.log?.(
-        `t3code: holding delivery to ${agent.ref}: ${tokenInfo.state === "none" ? "t3code-token.json is missing; run 'oa-bus install'" : tokenInfo.reason}`,
+        `t3code: holding delivery to ${agent.ref}: ${tokenInfo.state === "none" ? "t3code-token.json is missing. Run 'oa-bus install --t3code-oauth'." : tokenInfo.reason}`,
       );
       return { ok: false, reason: "queued" };
     }
@@ -102,9 +102,7 @@ export function createT3CodeTransport(
       t3Home,
     );
     if (!binding.ok) {
-      deps.log?.(
-        `t3code: refusing delivery to ${agent.ref}: ${binding.reason}`,
-      );
+      deps.log?.(`t3code: holding delivery to ${agent.ref}: ${binding.reason}`);
       return { ok: false, reason: "queued" };
     }
 
@@ -139,17 +137,21 @@ export function createT3CodeTransport(
       codeParts.length > 0 ? `${res.kind}, ${codeParts.join(", ")}` : res.kind;
 
     switch (res.kind) {
-      case "runtime_mode_escalation_denied":
-        // #4299: final, not held. The thread runs in a mode above what
-        // oa-bus was granted, so every retry would be refused the same way;
-        // the sender gets a refused receipt instead of "Queued" forever.
+      case "capability_denied":
+      case "runtime_mode_escalation_denied": {
+        // Retrying cannot help. Refuse this message without closing the thread.
+        const detail =
+          res.kind === "capability_denied"
+            ? "Read only lets oa-bus see threads but blocks sending messages to them."
+            : "This thread runs above the access level granted to oa-bus.";
         deps.log?.(
-          `t3code: delivery to ${agent.ref} refused (runtime_mode_escalation_denied): the thread runs in a higher runtime mode than oa-bus's T3 Code token allows. Run 'oa-bus install --t3code-oauth' and pick Full access, then send again.`,
+          `t3code: delivery to ${agent.ref} refused (${res.kind}). ${detail} Run 'oa-bus install --t3code-oauth' and choose Full access (or Auto for Auto threads), then send again.`,
         );
         return { ok: false, reason: "closed", cause: "denied" };
+      }
       case "unauthorized":
         deps.log?.(
-          `t3code: bearer token rejected for ${agent.ref} (${errSummary}); run 'oa-bus install' to re-issue`,
+          `t3code: bearer token rejected for ${agent.ref} (${errSummary}). Holding mail. Run 'oa-bus install --t3code-oauth' to reconnect.`,
         );
         return { ok: false, reason: "queued" };
       case "not_found":

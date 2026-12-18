@@ -26,7 +26,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { doctor } from "../src/commands/doctor.ts";
 import { install } from "../src/commands/install.ts";
-import { executeStart } from "../src/commands/start.ts";
+import { executeStart, start } from "../src/commands/start.ts";
 import type { Ctx } from "../src/context.ts";
 import { copy } from "../src/copy.ts";
 import { parse } from "../src/index.ts";
@@ -94,6 +94,25 @@ async function startMockServer(
   const { port } = server.address() as AddressInfo;
   cleanup.push(() => new Promise<void>((r) => server.close(() => r())));
   return { origin: `http://127.0.0.1:${port}`, port };
+}
+
+function replyToAuthProbe(body: string, res: ServerResponse) {
+  const { id, method } = JSON.parse(body);
+  if (method === "notifications/initialized") {
+    res.writeHead(202);
+    res.end();
+    return;
+  }
+  const result =
+    method === "initialize"
+      ? {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          serverInfo: TEST_SERVER_INFO,
+        }
+      : { structuredContent: { threads: [{ threadId: "thr-1" }] } };
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
 }
 
 describe("T3 Code CLI install, doctor, uninstall & start", () => {
@@ -288,6 +307,10 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ access_token: oauthToken }));
         return;
+      }
+      if (u.pathname === "/mcp") {
+        expect(req.headers.authorization).toBe(`Bearer ${oauthToken}`);
+        return replyToAuthProbe(body, res);
       }
       res.writeHead(404);
       res.end();
@@ -627,7 +650,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     const secret = "t3_start_secret";
 
     const launchedCalls: Array<Record<string, unknown>> = [];
-    let failNextLaunch = false;
+    let launchError: "invalid_request" | "capability_denied" | undefined;
     let projectListMode: "ok" | "http500" | "malformed" = "ok";
     const srv = await startMockServer((req, body, res) => {
       if (req.headers.authorization !== `Bearer ${secret}`) {
@@ -661,6 +684,29 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         return;
       }
       if (parsed.params?.name === "t3_project_list") {
+        // The matching project is on page two. A partial lookup must never
+        // send a project's task to Scratch.
+        if (parsed.params.arguments?.cursor === undefined) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: parsed.id,
+              result: {
+                structuredContent: {
+                  projects: [
+                    {
+                      id: "another-project",
+                      workspaceRoot: join(home, "other"),
+                    },
+                  ],
+                  nextCursor: 1,
+                },
+              },
+            }),
+          );
+          return;
+        }
         if (projectListMode === "http500") {
           res.writeHead(500, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "db down" }));
@@ -699,11 +745,12 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       }
       if (parsed.params?.name === "t3_thread_launch") {
         const args = parsed.params.arguments ?? {};
-        // Strictly reject raw cwd or missing projectId (enforcing T3 real contract).
+        // T3 0.1.13 expects exactly one of projectId and scratch: true.
         if (
           Object.hasOwn(args, "cwd") ||
-          typeof args.projectId !== "string" ||
-          !args.projectId.trim()
+          (args.scratch === true
+            ? Object.hasOwn(args, "projectId")
+            : args.projectId !== "proj-my-app")
         ) {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(
@@ -715,7 +762,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
                 content: [
                   {
                     type: "text",
-                    text: "t3_thread_launch requires projectId and does not accept raw cwd",
+                    text: "Expected a real project or scratch: true, without cwd",
                   },
                 ],
               },
@@ -723,8 +770,9 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
           );
           return;
         }
-        if (failNextLaunch) {
-          failNextLaunch = false;
+        if (launchError) {
+          const code = launchError;
+          launchError = undefined;
           res.writeHead(200, { "content-type": "application/json" });
           res.end(
             JSON.stringify({
@@ -732,7 +780,18 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
               id: parsed.id,
               result: {
                 isError: true,
-                content: [{ type: "text", text: "Simulated launch error" }],
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      code,
+                      message:
+                        code === "invalid_request"
+                          ? `Pass modelSelection: the project has no default model. ${secret}`
+                          : `Read only. ${secret}`,
+                    }),
+                  },
+                ],
               },
             }),
           );
@@ -770,9 +829,11 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     const activeRoles = new Set<string>();
     const registered: Array<Record<string, unknown>> = [];
     const canceled: Array<Record<string, unknown>> = [];
+    const errors: string[] = [];
     const ctx = {
       stdout: { write: () => {}, isTTY: false },
-      stderr: { write: () => {}, isTTY: false },
+      stderr: { write: (line: string) => errors.push(line), isTTY: false },
+      restoreState: async () => ({ running: 0, saved: [] }),
       env: {},
       cwd: projDir,
       userHome: home,
@@ -812,8 +873,8 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     } as unknown as Ctx;
 
     // 1. First attempt fails during t3_thread_launch -> reservation is rolled back.
-    failNextLaunch = true;
-    const failedOnce = await executeStart(
+    launchError = "invalid_request";
+    const failedOnce = await start(
       {
         name: "Billing",
         app: "t3code",
@@ -822,7 +883,9 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       },
       ctx,
     );
-    expect(failedOnce.ok).toBe(false);
+    expect(failedOnce).toBe(1);
+    expect(errors.join("")).toContain("Choose a default model");
+    expect(errors.join("")).not.toContain(secret);
     expect(canceled).toHaveLength(1);
     expect(activeRoles.has("billing")).toBe(false);
 
@@ -852,7 +915,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       message: "Investigate invoice retry bug",
     });
 
-    // 3. Unmatched folder falls back to projectId: "scratch" (never raw cwd).
+    // 3. An unmatched folder uses T3's scratch flag (never a fake project ID).
     const scratchOutcome = await executeStart(
       {
         name: "ScratchHelper",
@@ -864,7 +927,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     );
     expect(scratchOutcome.ok).toBe(true);
     expect(launchedCalls[1]).toEqual({
-      projectId: "scratch",
+      scratch: true,
       title: "ScratchHelper",
       message: "Quick scratch task",
     });
@@ -901,21 +964,32 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     expect(activeRoles.has("listfailbad")).toBe(false);
     projectListMode = "ok";
 
-    // 4. Missing token fails cleanly before launching
-    uninstallT3Code({ home, busHome });
-    const failOutcome = await executeStart(
-      {
-        name: "Billing2",
-        app: "t3code",
-        dir: projDir,
-        message: "Hello",
-      },
-      ctx,
+    // The full recovery command must survive the CLI's terminal formatting.
+    const expectRecovery = async (reason: string) => {
+      errors.length = 0;
+      const code = await start(
+        { name: "Billing2", app: "t3code", dir: projDir, message: "Hello" },
+        ctx,
+      );
+      expect(code).toBe(1);
+      expect(errors.join("")).toContain(reason);
+      expect(errors.join("")).toContain("oa-bus install --t3code-oauth");
+      expect(errors.join("")).not.toContain(secret);
+      expect(activeRoles.has("billing2")).toBe(false);
+    };
+    launchError = "capability_denied";
+    await expectRecovery(
+      "Full access for Full access threads or Auto for Auto threads",
     );
-    expect(failOutcome.ok).toBe(false);
-    if (!failOutcome.ok) {
-      expect(failOutcome.error).toContain("token is missing");
-    }
+    writeT3CodeToken(busHome, {
+      token: "revoked",
+      origin: srv.origin,
+      t3Home,
+      source: "oauth",
+    });
+    await expectRecovery("to reconnect");
+    uninstallT3Code({ home, busHome });
+    await expectRecovery("token is missing");
   });
 
   it("rejects install instead of reporting success when live T3 server rejects CLI token, and re-issues wrong-subject tokens even offline", async () => {
@@ -1109,38 +1183,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         res.end(JSON.stringify({ access_token: oauthFullTok }));
         return;
       }
-      if (u.pathname === "/mcp") {
-        const parsed = JSON.parse(body) as { id?: unknown; method?: string };
-        if (parsed.method === "initialize") {
-          res.writeHead(200, { "content-type": "application/json" });
-          res.end(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              id: parsed.id,
-              result: {
-                protocolVersion: "2025-06-18",
-                capabilities: {},
-                serverInfo: TEST_SERVER_INFO,
-              },
-            }),
-          );
-          return;
-        }
-        if (parsed.method === "notifications/initialized") {
-          res.writeHead(202);
-          res.end();
-          return;
-        }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            jsonrpc: "2.0",
-            id: parsed.id,
-            result: { structuredContent: { threads: [{ threadId: "thr-1" }] } },
-          }),
-        );
-        return;
-      }
+      if (u.pathname === "/mcp") return replyToAuthProbe(body, res);
       res.writeHead(404);
       res.end();
     });
@@ -1768,6 +1811,16 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     expect(addIdx).toBeGreaterThan(installIdx);
     expect(oauthLines[0]!.idx).toBeGreaterThan(installIdx);
     expect(oauthLines[0]!.idx).toBeLessThan(addIdx);
+    const help = helpLines.join("\n");
+    expect(help).toContain(
+      "Settings → Sharing & access and click + Create link",
+    );
+    expect(help).toContain("Do not click Use in another app (MCP)");
+    expect(help).toContain("t3 auth pairing create");
+    expect(help).toContain("Sign-in code");
+    expect(help).toContain("Full access");
+    expect(help).toContain("Auto for Auto threads");
+    expect(help).toContain("Read only");
 
     const parsedInstall = parse(["install", "--t3code-oauth"]);
     expect(parsedInstall.cmd === "install" && parsedInstall.t3codeOauth).toBe(

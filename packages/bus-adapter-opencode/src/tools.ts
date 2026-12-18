@@ -1,5 +1,5 @@
 import {
-  callTool,
+  callWithDaemon,
   detectT3CodeThread,
   TOOLS,
   type ToolResult,
@@ -10,6 +10,7 @@ import {
   CLIENT_VERSION,
   type DaemonClient,
   Hello,
+  SESSION_CHECK,
 } from "@oa/bus-ipc";
 import { LIMITS } from "@oa/bus-protocol";
 import {
@@ -100,6 +101,7 @@ export async function handleToolCall(input: {
   signal?: AbortSignal;
   env?: Record<string, string | undefined>;
   cwd?: string;
+  home?: string;
 }): Promise<ToolResult> {
   try {
     const t3 = detectT3CodeThread(input.env ?? process.env);
@@ -112,18 +114,22 @@ export async function handleToolCall(input: {
         provider: "opencode",
       });
       if (!t3h)
-        return text("oa-bus: invalid T3CODE_THREAD_ID for T3 Code identity.");
+        return text(
+          `T3 Code did not provide a valid thread identity. ${SESSION_CHECK}`,
+        );
       hello = t3h;
     } else {
       const sessionId = input.meta?.[SESSION_META];
       if (typeof sessionId !== "string" || !sessionId)
-        return text("oa-bus: this OpenCode version did not send a session id.");
+        return text(`OpenCode did not send a session ID. ${SESSION_CHECK}`);
       const session = await input.resolve(sessionId);
       if (!session)
-        return text(`oa-bus: OpenCode could not find session ${sessionId}.`);
+        return text(
+          `oa-bus: OpenCode could not find this session. ${SESSION_CHECK}`,
+        );
       if (!session.directory)
         return text(
-          `oa-bus: OpenCode did not say which directory session ${session.root} is in.`,
+          `oa-bus: OpenCode did not provide this session's directory. ${SESSION_CHECK}`,
         );
       hello = helloFor(sessionId, session, [
         ADAPTER_CAPS.mailbox,
@@ -132,21 +138,15 @@ export async function handleToolCall(input: {
         ADAPTER_CAPS.reach,
       ]);
     }
-    let client: DaemonClient;
-    try {
-      client = await input.connect(hello);
-    } catch (e) {
-      return text(
-        `oa-bus: the daemon did not accept this session (${e instanceof Error ? e.message : String(e)}).`,
-      );
-    }
-    try {
-      return await callTool(input.name, input.args, client, input.signal);
-    } finally {
-      client.close();
-    }
-  } catch (e) {
-    // The service is shared by every session: a throw here would take them all.
-    return text(`oa-bus: ${e instanceof Error ? e.message : String(e)}`);
+    return await callWithDaemon(
+      () => input.connect(hello),
+      input.name,
+      input.args,
+      input.signal,
+      input.home,
+    );
+  } catch {
+    // The local API may include paths or private session data in exceptions.
+    return text(`OpenCode could not identify this session. ${SESSION_CHECK}`);
   }
 }

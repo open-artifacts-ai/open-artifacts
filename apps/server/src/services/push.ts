@@ -247,6 +247,7 @@ export async function sendTestPush(
     .bind(userId)
     .all<Sub>();
   let sent = 0;
+  let removed = 0;
   for (const s of subs) {
     let r: Awaited<ReturnType<typeof sendPush>>;
     try {
@@ -260,6 +261,7 @@ export async function sendTestPush(
       await stmt(env.DB, "delete from push_subscriptions where id = ?1")
         .bind(s.id)
         .run();
+      removed++;
       continue;
     }
     if (r.providerBody === null) sent++;
@@ -276,8 +278,11 @@ export async function sendTestPush(
   // #4453: the member's iPhones, when APNs is on for them (none otherwise).
   const phones = await apnsTargets(env, userId);
   for (const d of phones) {
-    if ((await sendApnsRecorded(env, d, payload, now, "test")).sent) sent++;
+    const r = await sendApnsRecorded(env, d, payload, now, "test");
+    if (r.sent) sent++;
+    if (r.removed) removed++;
   }
+  if (sent > 0) logInfo("push_sent", { userId, ok: sent, removed, test: true });
   return { sent, devices: subs.length + phones.length };
 }
 
@@ -1148,8 +1153,10 @@ async function drainMember(
       .run();
     removed++;
   }
-  // No device took it: the notification is gone, so say so in the same line.
-  if (ok === 0) {
+  if (ok > 0) {
+    logInfo("push_sent", { userId, ok, removed });
+  } else {
+    // No device took it: the notification is gone, so say so in the same line.
     drops.send_failed = due.length;
     drops.devices_removed = removed;
   }

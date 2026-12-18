@@ -1,8 +1,10 @@
 ---
 import { render } from "astro:content";
+import VideoPlayer from "../../components/VideoPlayer.astro";
 import Base from "../../layouts/Base.astro";
 import { type Doc, docs } from "../../lib/llms";
 import { gatesFor } from "../../lib/release";
+import { videos } from "../../lib/videos";
 
 export async function getStaticPaths() {
   const all = await docs();
@@ -17,6 +19,7 @@ interface Props {
 const { doc, all } = Astro.props;
 const { Content } = await render(doc);
 const fallbacks = gatesFor(doc.id);
+const tutorial = videos.get(doc.id);
 // Connect agents lists every app. Keep the compact navigation on phones
 // and show the current app beside its parent when following a Desktop link.
 const navigation = all.filter(
@@ -42,6 +45,7 @@ const navigation = all.filter(
     <article class="prose">
       <h1>{doc.data.title}</h1>
       <p class="lede">{doc.data.description}</p>
+      {tutorial && <VideoPlayer video={tutorial} doc={doc.id} />}
       <Content />
       <p class="md-link"><a href={`/docs/${doc.id}.md`}>View as Markdown</a></p>
     </article>

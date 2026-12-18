@@ -1,7 +1,8 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 const id = "Cd5fGhJkLm6nPqRs";
-const url = `/a/${id}?mock=agents&pageagent=own&panel=open&tab=comments&flags=viewer.top_nav_v2,asks.undo_send${process.env.HOSTED === "1" ? "&hosted=1" : ""}`;
+const viewer = `/a/${id}?mock=agents&pageagent=own&flags=viewer.top_nav_v2,asks.undo_send${process.env.HOSTED === "1" ? "&hosted=1" : ""}`;
+const url = `${viewer}&panel=open&tab=comments`;
 
 const composer = (page: Page) =>
   page.locator("[data-oa-composer]").filter({
@@ -31,7 +32,7 @@ async function checkFit(page: Page, top: number, bottom: number) {
     .poll(() =>
       page
         .locator(
-          "[data-oa-composer] :is(textarea, [data-oa-actions], [role=listbox])",
+          "[data-oa-composer] :is(textarea, [data-oa-actions]), [role=listbox]",
         )
         .evaluateAll(
           (els, { top, bottom }) =>
@@ -173,6 +174,79 @@ for (const width of [1280, 390]) {
     });
 
     if (phone) {
+      test("a delayed keyboard pan reveals the entire Ask reply on a scrolled page (#5016)", async ({
+        page,
+      }) => {
+        await page.route("https://content.example.com/**", (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: '<!doctype html><main style="height:300vh">Long article</main>',
+          }),
+        );
+        await page.goto(`${viewer}&deciders=1`);
+        const article = page.frameLocator("iframe.oa-vframe").locator("main");
+        await article.evaluate(() => window.scrollTo(0, 780));
+        await page
+          .getByRole("button", { name: /^Comments/ })
+          .first()
+          .tap();
+        const sheet = page.locator("[data-flat-shelf]");
+        await expect(sheet).toHaveAttribute("data-sheet-height", "half");
+        const thread = sheet.locator("[data-thread]", {
+          hasText: "Which hero image goes on the launch post?",
+        });
+        const reply = thread.getByRole("button", {
+          name: "Reply",
+          exact: true,
+        });
+        // Start with the trigger at the foot of the half sheet. No typing or
+        // scrolling after the tap: either would hide a missed keyboard update.
+        await reply.evaluate((el) => {
+          const box = el.closest(".shelf-comments");
+          if (!box) throw Error("No comments scroller");
+          box.scrollTop +=
+            el.getBoundingClientRect().bottom -
+            box.getBoundingClientRect().bottom +
+            14;
+        });
+        await reply.tap();
+        const field = thread.getByRole("textbox", { name: "Reply" });
+        await expect(field).toBeFocused();
+        await expect(sheet).toHaveAttribute("data-sheet-height", "full");
+        await expect
+          .poll(() => sheet.evaluate((el) => el.getAnimations().length))
+          .toBe(0);
+        await keyboard(page, 360, 140);
+        await expect(sheet).toHaveAttribute("data-shelf-keyboard", "short");
+        expect(
+          await thread.evaluate((el) => el.getBoundingClientRect().height),
+        ).toBeGreaterThan(360);
+        await expect(reply).toBeInViewport({ ratio: 1 });
+        // WebKit can deliver the final scroll notification just before
+        // offsetTop settles, with no change in the sheet's size.
+        await page.evaluate(() => {
+          const vv = window.visualViewport;
+          if (!vv) throw Error("No visual viewport");
+          vv.dispatchEvent(new Event("scroll"));
+          Object.defineProperty(vv, "offsetTop", {
+            configurable: true,
+            value: 50,
+          });
+        });
+        await expect
+          .poll(() => sheet.evaluate((el) => el.getBoundingClientRect().bottom))
+          .toBe(410);
+        await expect(field).toBeFocused();
+        await expect(reply).toBeInViewport({ ratio: 1 });
+        await expect(thread.locator("[data-oa-composer]")).toBeInViewport({
+          ratio: 1,
+        });
+        const actions = await thread.locator("[data-oa-actions]").boundingBox();
+        if (!actions) throw Error("No reply actions");
+        expect(actions.y + actions.height).toBeLessThanOrEqual(410);
+        expect(await article.evaluate(() => window.scrollY)).toBe(780);
+      });
+
       test("the keyboard leaves a partially scrolled note and a growing Ask reply usable", async ({
         page,
       }) => {
@@ -197,9 +271,12 @@ for (const width of [1280, 390]) {
           "short",
         );
         await expect(note).toBeInViewport({ ratio: 1 });
+        await expect(comment(field)).toBeInViewport({ ratio: 1 });
         await note.pressSequentially("Cover @");
         await expect(note).toBeInViewport({ ratio: 1 });
-        await expect(field.getByRole("option").first()).toBeInViewport({
+        await expect(
+          page.getByRole("listbox").getByRole("option").first(),
+        ).toBeInViewport({
           ratio: 1,
         });
         await note.press("Escape");
@@ -221,7 +298,9 @@ for (const width of [1280, 390]) {
         await expect(reply).toBeInViewport({ ratio: 1 });
         await expect(replyButton).toBeInViewport({ ratio: 1 });
         await reply.fill("Thread @");
-        await expect(thread.getByRole("option").first()).toBeInViewport({
+        await expect(
+          page.getByRole("listbox").getByRole("option").first(),
+        ).toBeInViewport({
           ratio: 1,
         });
       });
@@ -352,7 +431,8 @@ for (const width of [1280, 390]) {
       if (phone) await expect(reply).toHaveCSS("font-size", "16px");
       await expect(reply).toHaveValue("");
       await reply.fill("Thread draft @");
-      await thread
+      await page
+        .getByRole("listbox")
         .getByRole("option", { name: /^@Sam Rivera/ })
         .first()
         .click();
@@ -474,7 +554,7 @@ for (const width of [1280, 390]) {
       await expect(picture).toBeVisible();
       if (phone) {
         await note.fill(`${text} @`);
-        const first = field.getByRole("option").first();
+        const first = page.getByRole("listbox").getByRole("option").first();
         await expect(first).toBeVisible();
         for (const height of [360, 320, 300]) {
           await keyboard(page, height, 120);

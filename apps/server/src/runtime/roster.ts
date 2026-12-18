@@ -24,11 +24,19 @@ export type PresenceIdentity = {
 };
 
 /** One per live socket or grace row. */
-export type SeatRow = PresenceIdentity & { since: number };
+export type SeatRow = PresenceIdentity & {
+  since: number;
+  /** Persisted slot, including the overflow round, for this anonymous key. */
+  animalSlot?: number | null;
+};
+
+/** A client that initializes on every read must leave room for other owners. */
+export const AGENTS_PER_OWNER = 4;
 
 export type AgentRow = {
   key: string;
   product: string | null;
+  assignedName?: string | null;
   owner: string;
   ownerActor: string;
   label: string | null;
@@ -42,40 +50,39 @@ export type AgentRow = {
 export const colorOf = (key: string): number =>
   fnv1a(key) % PRESENCE_PALETTE_SIZE;
 
+// The wire limit is in UTF-16 units. Don't cut between surrogate halves.
+const clip = (s: string, n: number = PRESENCE_NAME_MAX) =>
+  s
+    .slice(0, n)
+    .replace(/[\uD800-\uDBFF]$/, "")
+    .trimEnd();
+
 /** A person's public name: null when absent, blank or email-shaped. */
-const personName = (name: string | null): string | null => publicName({ name });
+const personName = (name: string | null): string | null => {
+  const clean = publicName({ name });
+  return clean && clip(clean);
+};
 
 type Arrival = { key: string; since: number };
-const byArrival = (a: Arrival, b: Arrival) =>
-  a.since - b.since || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+const byKey = (a: Arrival, b: Arrival) =>
+  a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+export const byArrival = (a: Arrival, b: Arrival) =>
+  a.since - b.since || byKey(a, b);
 
-/**
- * Anonymous animals, oldest arrival first so earlier arrivals keep theirs:
- * preferred slot `hash % ANIMALS.length`, else the next free one; with every
- * animal taken, a second round numbered " 2", then " 3".
- */
-const assignAnimals = (
-  anons: Arrival[],
-): Map<string, { id: string; name: string }> => {
-  const rounds: Set<number>[] = [];
-  const out = new Map<string, { id: string; name: string }>();
-  for (const a of [...anons].sort(byArrival)) {
-    let r = 0;
-    while ((rounds[r]?.size ?? 0) >= ANIMALS.length) r++;
-    const taken = rounds[r] ?? new Set<number>();
-    rounds[r] = taken;
-    let i = fnv1a(a.key) % ANIMALS.length;
-    while (taken.has(i)) i = (i + 1) % ANIMALS.length;
-    taken.add(i);
-    const animal = ANIMALS[i];
-    if (!animal) continue;
-    out.set(a.key, {
-      id: animal.id,
-      name: r === 0 ? animal.name : `${animal.name} ${r + 1}`,
-    });
+/** First free animal in the first available round, starting at the key's hash. */
+export function freeAnimalSlot(
+  key: string,
+  taken: ReadonlySet<number>,
+): number {
+  const n = ANIMALS.length;
+  const preferred = fnv1a(key) % n;
+  for (let round = 0; ; round++) {
+    for (let i = 0; i < n; i++) {
+      const slot = round * n + ((preferred + i) % n);
+      if (!taken.has(slot)) return slot;
+    }
   }
-  return out;
-};
+}
 
 /**
  * The roster, most recent arrival first, cut to PRESENCE_LIST_MAX with `total`
@@ -90,6 +97,7 @@ export const buildRoster = (
   viewers: PresenceEntry[];
   total: number;
   labels: Map<string, Map<string, string>>;
+  newAgentNames: Map<string, string>;
 } => {
   // One face per key, at the earliest arrival.
   const first = new Map<string, SeatRow>();
@@ -97,12 +105,20 @@ export const buildRoster = (
     if (!first.has(s.key)) first.set(s.key, s);
   }
   const people = [...first.values()];
-  const animals = assignAnimals(people.filter((s) => s.kind === "anon"));
+  // Reserve existing assignments before picking any new ones, even on a tie.
+  const taken = new Set<number>();
+  for (const s of people) {
+    if (s.kind === "anon" && s.animalSlot != null) taken.add(s.animalSlot);
+  }
 
   // One face per agent key, at the earliest arrival.
   const liveByKey = new Map<string, AgentRow>();
+  const perOwner = new Map<string, number>();
   for (const a of [...agents].sort(byArrival)) {
     if (now - a.seen <= AGENT_PRESENT_MS && !liveByKey.has(a.key)) {
+      const count = perOwner.get(a.ownerActor) ?? 0;
+      if (count >= AGENTS_PER_OWNER) continue;
+      perOwner.set(a.ownerActor, count + 1);
       liveByKey.set(a.key, a);
     }
   }
@@ -114,14 +130,17 @@ export const buildRoster = (
   for (const s of people) {
     const color = colorOf(s.key);
     if (s.kind === "anon") {
-      const an = animals.get(s.key);
+      const slot = s.animalSlot ?? freeAnimalSlot(s.key, taken);
+      taken.add(slot);
+      const an = ANIMALS[slot % ANIMALS.length];
+      const round = Math.floor(slot / ANIMALS.length) + 1;
       entries.push({
         since: s.since,
         key: s.key,
         entry: {
           key: s.key,
           kind: "anon",
-          name: `Anonymous ${an?.name ?? "Guest"}`,
+          name: `Anonymous ${an?.name ?? "Guest"}${round > 1 ? ` ${round}` : ""}`,
           named: false,
           color,
           ...(an ? { animal: an.id } : {}),
@@ -147,15 +166,18 @@ export const buildRoster = (
   // already taken, so a client-chosen "Claude Code-2" never sits beside a
   // server-assigned one.
   const used = new Set(entries.map((e) => e.entry.name));
+  const newAgentNames = new Map<string, string>();
+  for (const a of live) if (a.assignedName) used.add(a.assignedName);
   for (const a of live) {
     const product = personName(a.product);
     const base = product ?? "Agent";
-    let name = base;
-    for (let n = 2; used.has(name); n++) {
+    let name = a.assignedName ?? base;
+    for (let n = 2; !a.assignedName && used.has(name); n++) {
       const suffix = `-${n}`;
       const room = PRESENCE_NAME_MAX - suffix.length;
-      name = `${[...base].slice(0, room).join("").trimEnd()}${suffix}`;
+      name = `${clip(base, room)}${suffix}`;
     }
+    if (!a.assignedName) newAgentNames.set(a.key, name);
     used.add(name);
     const activity = cleanName(a.activity);
     entries.push({
@@ -174,23 +196,34 @@ export const buildRoster = (
             a.lastWrite !== null && now - a.lastWrite <= AGENT_PRESENT_MS
               ? "editing"
               : "viewing",
-          ...(activity ? { activity } : {}),
+          ...(activity ? { activity: clip(activity) } : {}),
         },
       },
     });
     const label = cleanName(a.label);
     if (label) {
       const m = labels.get(a.ownerActor) ?? new Map<string, string>();
-      m.set(a.key, label);
+      m.set(a.key, clip(label));
       labels.set(a.ownerActor, m);
     }
   }
 
-  entries.sort(
-    (x, y) => y.since - x.since || (x.key < y.key ? -1 : x.key > y.key ? 1 : 0),
-  );
+  entries.sort((x, y) => y.since - x.since || byKey(x, y));
+  // Reserve room for people before truncating, preserving newest-first order
+  // within the visible roster. The full count includes even an omitted caller.
+  let agentRoom = Math.max(0, PRESENCE_LIST_MAX - people.length);
+  const viewers: PresenceEntry[] = [];
+  for (const { entry } of entries) {
+    if (entry.kind === "agent") {
+      if (agentRoom === 0) continue;
+      agentRoom--;
+    }
+    viewers.push(entry);
+    if (viewers.length === PRESENCE_LIST_MAX) break;
+  }
   return {
-    viewers: entries.slice(0, PRESENCE_LIST_MAX).map((e) => e.entry),
+    viewers,
+    newAgentNames,
     total: entries.length,
     labels,
   };

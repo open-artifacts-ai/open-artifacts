@@ -38,9 +38,11 @@ describe("runtime flag registry (#3947)", () => {
       "asks.system",
       "inbox.slide_over_tray",
       "artifacts.inline_edit",
+      "artifacts.viewer_presence",
       "library.header_v2",
       "library.dnd_context_menu",
       "memory.enabled",
+      "memory.semantic_recall",
       "analytics.mcp_tracking",
       "labs.early_access",
       "desktop.app",
@@ -153,6 +155,7 @@ describe("runtime flag registry (#3947)", () => {
       "inbox.search_v2": _omittedInbox,
       "asks.system": _omittedSystemAsks,
       "artifacts.inline_edit": _omittedInlineEdit,
+      "artifacts.viewer_presence": _omittedViewerPresence,
       ...olderServerFlags
     } = DEFAULT_RUNTIME_FLAGS;
     expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual({
@@ -297,6 +300,7 @@ describe("Early Access catalog (#4308)", () => {
 
   it("keeps rollout plumbing, retired and WIP flags internal", () => {
     for (const key of [
+      "memory.semantic_recall",
       "analytics.mcp_tracking",
       "design.html_artboards",
       "labs.early_access",
@@ -304,6 +308,7 @@ describe("Early Access catalog (#4308)", () => {
       "agents.consolidated_view",
       "auth.readonly_tokens",
       "bus.send_only",
+      "artifacts.viewer_presence",
       "asks.phase2",
       "library.header_v2",
       "library.dnd_context_menu",

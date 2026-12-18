@@ -119,25 +119,44 @@ describe("follow tools: requests", () => {
 });
 
 describe("follow tools: refusals", () => {
-  it("shows the hub's own copy for not_found and follow_limit", async () => {
-    for (const message of [
-      "Not found",
-      "At most 200 follows per member; unfollow one first",
-    ]) {
-      const d = daemon(() => ({ type: "error", code: "x", message }));
+  it("offers a next step for not_found and follow_limit without echoing the hub", async () => {
+    for (const [code, message] of [
+      [
+        "not_found",
+        "Target not found. Check the artifact ID or GitHub link and your access.",
+      ],
+      [
+        "follow_limit",
+        "Follow limit reached. Use following to list targets and unfollow one first.",
+      ],
+    ] as const) {
+      const d = daemon(() => ({
+        type: "error",
+        code,
+        message: "/private/path",
+      }));
       const r = await call("follow", { artifact: "abc" }, d);
       expect(r).toEqual({
-        content: [{ type: "text", text: `oa-bus: ${message}` }],
+        content: [{ type: "text", text: message }],
         isError: true,
       });
     }
   });
 
-  it("the daemon's own bad_frame refusals are shown as they are, not as an old daemon (#1766)", async () => {
-    for (const message of Object.values(FOLLOW_DAEMON_BAD_FRAME)) {
+  it("distinguishes the daemon's own bad_frame refusals from an old daemon (#1766)", async () => {
+    for (const [message, text] of [
+      [
+        FOLLOW_DAEMON_BAD_FRAME.noCap,
+        "This connection does not support follows. Run `oa-bus doctor` to check the adapter.",
+      ],
+      [
+        FOLLOW_DAEMON_BAD_FRAME.wire,
+        "Invalid follow target. Use an artifact ID, artifact link, or GitHub PR or repository link.",
+      ],
+    ] as const) {
       const d = daemon(() => ({ type: "error", code: "bad_frame", message }));
       expect(await call("follow", { artifact: "abc" }, d)).toEqual({
-        content: [{ type: "text", text: `oa-bus: ${message}` }],
+        content: [{ type: "text", text }],
         isError: true,
       });
     }

@@ -91,6 +91,8 @@ const HARNESS_ALIASES: Readonly<Record<string, string>> = {
   "t3-code": "t3code",
   "t3 code": "t3code",
   freehand: "freehand",
+  "kimi work": "kimi-work",
+  "gemini cli": "gemini-cli",
   pi: "pi",
   opencode: "opencode",
   "open code": "opencode",

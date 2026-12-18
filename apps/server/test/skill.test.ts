@@ -650,7 +650,7 @@ describe("skill.md drift", () => {
       expect(md).not.toContain("After publish: URL, version");
       const core = md.split("## Comments and approvals")[1]?.split("\n## ")[0];
       expect(core).toContain(
-        "Default to `send_message` for peer sync and `set_status` for progress",
+        "Use `send_message` for peer sync, `set_status` for progress",
       );
       expect(core).toContain(
         "only ask for clarification or give one final answer",
@@ -658,7 +658,12 @@ describe("skill.md drift", () => {
       expect(core).toContain(
         "Acknowledge with `react_to_comment`, never text.",
       );
-      expect(core).toContain("@Name already notifies the agent.");
+      expect(core).toContain(
+        "Use plain `Name` in prose and after `send_message`.",
+      );
+      expect(core).toContain(
+        "Use `@Name` only to wake and subscribe a peer to thread replies.",
+      );
       expect(core).toContain(
         "Never echo via `send_message` unless their `mentions[].delivery` is `gone`.",
       );
@@ -691,6 +696,18 @@ describe("skill.md drift", () => {
       expect(agents).toContain("one final resolution in the human's thread");
       expect(agents).toContain("Use `react_to_comment`");
       expect(agents).toContain("Never send text acknowledgments");
+      expect(agents).toContain("Refer by plain name.");
+      expect(agents).toContain(
+        "After `send_message`, write “I messaged Design on the bus.”",
+      );
+      expect(agents).toContain("Leave that peer out of `mentions` too.");
+      expect(agents).toContain("Summon with `@Name`.");
+      expect(agents).toContain(
+        "wakes the peer and subscribes them to future human replies in that thread",
+      );
+      expect(agents).toContain(
+        "let the owner give the human the one final answer",
+      );
       expect(agents).toContain("One channel per peer update");
       expect(agents).toContain(
         "Never repeat the update with `send_message` unless that agent's `mentions[].delivery` is `gone`.",
@@ -714,7 +731,14 @@ describe("skill.md drift", () => {
       );
       expect(add).toContain("react_to_comment for acknowledgments");
       expect(add).toContain("Never repost it.");
-      expect(add).toContain("An @Name mention already notifies the agent");
+      expect(add).toContain(
+        "Use plain names (Design, Manager) to refer to peers, especially after `send_message`.",
+      );
+      expect(add).toContain("Omit their `mentions` keys too.");
+      expect(add).toContain("Use @Name only to summon");
+      expect(add).toContain(
+        "wakes the peer and subscribes them to future human replies in that thread",
+      );
       expect(add).toContain(
         "unless that agent's `mentions[].delivery` is `gone`",
       );
@@ -788,6 +812,7 @@ describe("skill.md drift", () => {
     for (const h of ["pi", "omp"] as const) {
       const md = await (await get(`${APP}/skill.md?harness=${h}`)).text();
       expect(md).toContain("Bus tools by harness");
+      expect(md).toContain("Gemini CLI uses `mcp_oa_bus_*`");
       expect(md).toContain(
         "pi, oh-my-pi, OpenClaw and Hermes use `oabus_list_agents`, `oabus_send_message`",
       );
@@ -818,6 +843,26 @@ describe("skill.md drift", () => {
     ).text();
     expect(offPi).not.toContain("Bus tools by harness");
   });
+
+  it.each([
+    ["kimi-work", "mcp__oa_bus__"],
+    ["gemini-cli", "mcp_oa_bus_"],
+  ])(
+    "gives %s the right bus tools and notices on the next call",
+    async (kind, prefix) => {
+      const url = `${APP}/skill.md?harness=${kind}`;
+      const enabled = await (await get(url)).text();
+      for (const tool of ["self", "follow", "list_agents", "send_message"])
+        expect(enabled).toContain(`${prefix}${tool}`);
+      expect(enabled).toContain("each turn for messages");
+      expect(enabled.includes("share an address")).toBe(kind === "kimi-work");
+      expect(enabled).toContain(`/skill.md?harness=${kind}`);
+      const off = E({ BUS_HUB: undefined });
+      expect(await (await get(url, {}, off)).text()).toBe(
+        await (await get(`${APP}/skill.md`, {}, off)).text(),
+      );
+    },
+  );
 
   it("304s a harness ETag and 200s the plain one", async () => {
     const harnessEtag =
@@ -2256,14 +2301,38 @@ describe("flag-aware format selection & collaboration habits", () => {
       [
         "all-off",
         "",
-        GA_SKILL_OFF,
-        { docs: false, docSuggest: false, slides: false, folders: false },
+        `${GA_SKILL_OFF},memory.enabled=false`,
+        {
+          docs: false,
+          docSuggest: false,
+          slides: false,
+          folders: false,
+          memory: false,
+        },
+      ],
+      [
+        "all-on-except-memory",
+        "1",
+        "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar,memory.enabled=false",
+        {
+          docs: true,
+          docSuggest: true,
+          slides: true,
+          folders: true,
+          memory: false,
+        },
       ],
       [
         "all-on",
         "1",
-        "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
-        { docs: true, docSuggest: true, slides: true, folders: true },
+        "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar,memory.enabled",
+        {
+          docs: true,
+          docSuggest: true,
+          slides: true,
+          folders: true,
+          memory: true,
+        },
       ],
     ] as const;
 

@@ -2177,6 +2177,8 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
     const t3Home = makeTmp("oa-t3-e2e-t3-");
     const workDir = makeTmp("oa-t3-e2e-work-");
     const token = "t3_daemon_e2e_tok";
+    const threadId = "mcp:28f1c33a-87db-4449-8815-bb6069384797";
+    const ref = `t3code:${threadId}`;
 
     const sentToT3: Array<{
       threadId?: unknown;
@@ -2218,7 +2220,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
             id: body.id,
             result: {
               structuredContent: {
-                threadId: "thr-e2e-1",
+                threadId,
                 title: "T3 Billing Fix",
                 worktreePath: workDir,
                 provider: "claude-code",
@@ -2291,14 +2293,14 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           t3codeProcStart: e2eLiveness.procStart,
           t3codeProcUid: e2eLiveness.procUid,
           ancestors: (p) => [p, 6123, 1],
-          t3codeProcEnv: () => ({ T3CODE_THREAD_ID: "thr-e2e-1" }),
+          t3codeProcEnv: () => ({ T3CODE_THREAD_ID: threadId }),
           t3codeProcCwd: () => workDir,
         }),
     });
     cleanup.push(() => h.daemon.stop());
 
     const hello = t3codeHello({
-      threadId: "thr-e2e-1",
+      threadId,
       pid: process.pid,
       cwd: workDir,
       provider: "claude-code",
@@ -2308,7 +2310,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
 
     const up = await h.next("agent_up");
     expect(up.kind).toBe("t3code");
-    expect(up.agent_ref).toBe("t3code:thr-e2e-1");
+    expect(up.agent_ref).toBe(ref);
     expect(up.proposed_name).toBe("T3 Billing Fix");
 
     // Deliver inbound mail from hub -> daemon calls t3_thread_send -> acks hub
@@ -2318,7 +2320,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
       id: "d1",
       type: "deliver",
       msg_id: "123456789ABCDEFG",
-      to_ref: "t3code:thr-e2e-1",
+      to_ref: ref,
       from_name: "reviewer",
       namespace: "github.com/acme/repo",
       body: "Ready for live proof!",
@@ -2328,15 +2330,16 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
     expect(acked.msg_id).toBe("123456789ABCDEFG");
     expect(sentToT3).toHaveLength(1);
     expect(sentToT3[0]).toMatchObject({
-      threadId: "thr-e2e-1",
+      threadId,
       mode: "auto",
       clientRequestId: "123456789ABCDEFG",
+      message: expect.stringContaining("Ready for live proof!"),
     });
 
     // T3 server PID dies -> next sync tick sweeps thread closed
     t3Alive = false;
     await vi.advanceTimersByTimeAsync(20);
-    expect(h.daemon.agents.byRef("t3code:thr-e2e-1")?.live).toBe(false);
+    expect(h.daemon.agents.byRef(ref)?.live).toBe(false);
   });
 
   it("performs MCP initialize + Mcp-Session-Id handshake and passes allProjects: true on listT3CodeThreads", async () => {

@@ -11,7 +11,7 @@ import { BusNameSchema } from "@oa/bus-protocol";
 import { type Ctx, say, sayErr, tilde } from "../context.ts";
 import { kindLabel } from "../copy.ts";
 import { launchTerminalTab, type TabLaunchSpec } from "../launcher.ts";
-import { t3codeHome, toT3Fetch } from "../steps/t3code.ts";
+import { t3codeAccessFix, t3codeHome, toT3Fetch } from "../steps/t3code.ts";
 import {
   cancelLocalLaunch,
   explainDaemonError,
@@ -162,7 +162,7 @@ export async function executeStart(
       return {
         ok: false,
         reason: "failed",
-        error: `Could not launch T3 Code thread: ${tokenInfo.state === "none" ? `T3 Code session token is missing; run ${ctx.busCmd} install` : tokenInfo.reason}.`,
+        error: `Could not launch T3 Code thread: ${tokenInfo.state === "none" ? `T3 Code session token is missing. Run ${ctx.busCmd} install --t3code-oauth` : tokenInfo.reason}.`,
       };
     }
     const binding = verifyT3CodeTokenForRuntime(
@@ -226,10 +226,17 @@ export async function executeStart(
     }
     if (!launched.ok) {
       await rollbackReservation();
+      const recovery =
+        launched.kind === "unauthorized"
+          ? `. Run ${ctx.busCmd} install --t3code-oauth to reconnect.`
+          : launched.kind === "capability_denied" ||
+              launched.kind === "runtime_mode_escalation_denied"
+            ? `. ${t3codeAccessFix(ctx.busCmd)}`
+            : "";
       return {
         ok: false,
         reason: "failed",
-        error: `Could not launch T3 Code thread: ${launched.message}`,
+        error: `Could not launch T3 Code thread: ${launched.message}${recovery}`,
       };
     }
     return {
@@ -330,7 +337,8 @@ export async function start(opts: StartOpts, ctx: Ctx): Promise<number> {
           "App (1: Claude Code, 2: Codex, 3: Pi, 4: OpenCode, 5: T3 Code) [1]: ",
         );
   // Validate app early in interactive CLI before prompting folder/message.
-  if (!parseApp(rawApp)) {
+  const app = parseApp(rawApp);
+  if (!app) {
     sayErr(ctx, ctx.copy.startBadApp(rawApp.trim()));
     return 1;
   }
@@ -363,7 +371,13 @@ export async function start(opts: StartOpts, ctx: Ctx): Promise<number> {
         sayErr(ctx, ctx.copy.startRoleExists());
         break;
       case "failed":
-        sayErr(ctx, ctx.copy.failed(outcome.error));
+        // The generic failure line clips out the middle of T3's recovery steps.
+        sayErr(
+          ctx,
+          app === "t3code"
+            ? ctx.copy.check("fail", outcome.error.split("\n")[0] ?? "")
+            : ctx.copy.failed(outcome.error),
+        );
         break;
     }
     return 1;

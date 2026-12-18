@@ -49,12 +49,7 @@ import { busHub, busOn } from "../services/bus.js";
 import { listMyDecisions } from "../services/decisions.js";
 import { docsState } from "../services/docs-available.js";
 import { listSignInMethods, removeSignInMethod } from "../services/identity.js";
-import {
-  deferItem,
-  inboxOf,
-  needsYouCount,
-  unreadUpdateCount,
-} from "../services/inbox.js";
+import { deferItem, inboxOf, meInboxCounts } from "../services/inbox.js";
 import { markAllRead, markRead } from "../services/inbox-items.js";
 import {
   addMute,
@@ -133,8 +128,7 @@ async function toMe(
   // Parity 2: one-time notices of guest shares, Access-only installs only.
   const notices = await meNotices(c.env, user, cap, kv);
   if (notices) me.notices = notices;
-  // #2512: the header badge, from one indexed query (no bus lookups). A
-  // failure leaves it out: /me still answers.
+  // #2512: a badge failure leaves it out of /me without failing the request.
   const memoryOpts = {
     excludeMemory: !interactiveSession(c),
     systemAsks: systemInboxAccess(c, flags[SYSTEM_ASKS_FLAG]),
@@ -142,13 +136,7 @@ async function toMe(
   const whoReq = requestCaller(c);
   if (whoReq.kind === "user") {
     try {
-      // #4553: the open-decisions count is the Needs you query's ask count.
-      const [{ needsYou, asks: openDecisions }, unreadUpdates] =
-        await Promise.all([
-          needsYouCount(c.env, whoReq, memoryOpts),
-          unreadUpdateCount(c.env, whoReq, memoryOpts),
-        ]);
-      me.inbox = { needsYou, unreadUpdates, openDecisions };
+      me.inbox = await meInboxCounts(c.env, whoReq, memoryOpts);
     } catch (e) {
       logWarn("me_inbox_count_failed", e);
     }

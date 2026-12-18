@@ -435,6 +435,192 @@ function isSnoozeTarget(item: InboxSearchItem) {
   );
 }
 
+// #4986, Inbox row details (1Yppq3jtr4rTwEut). Keep the original label for filtering.
+function locationKey(name: string) {
+  return name
+    .toLowerCase()
+    .trim()
+    .replace(/[\s_-]+/g, " ");
+}
+
+const rowIcons = {
+  folder: (
+    <path d="M3 19V5a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+  ),
+  project: (
+    <>
+      <path d="M6 3v12M18 9a9 9 0 0 1-9 9" />
+      <circle cx="18" cy="6" r="3" />
+      <circle cx="6" cy="18" r="3" />
+    </>
+  ),
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
+};
+
+function RowIcon({ name }: { name: keyof typeof rowIcons }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {rowIcons[name]}
+    </svg>
+  );
+}
+
+function RowMetadata({
+  item,
+  groupedChild,
+  foldersEnabled,
+  onClickProject,
+}: {
+  item: InboxSearchItem;
+  groupedChild?: boolean;
+  foldersEnabled: boolean;
+  onClickProject: (label: string) => void;
+}) {
+  const pageName =
+    item.kind === "machine_update"
+      ? "Agents"
+      : groupedChild
+        ? null
+        : item.artifact?.title;
+  const actorName =
+    item.kind === "machine_update"
+      ? item.machineLabel
+      : item.actor
+        ? item.scope === "updates" &&
+          item.actor.kind === "agent" &&
+          item.actor.me
+          ? item.actor.name
+          : askerLabel(item.actor)
+        : null;
+  const harnessLabel = item.agentHarness
+    ? harnessDisplayName(item.agentHarness)
+    : null;
+
+  const away = rowPresence(item) === "away";
+  // A waiting status can outlive the machine's socket.
+  const ms = away || item.liveBucket === "away" ? undefined : waitMs(item);
+  const until = item.snoozedUntil ? new Date(item.snoozedUntil) : null;
+  const folder = foldersEnabled ? item.folder?.name : undefined;
+  const project = item.project?.label ? item.project : null;
+  const sameLocation =
+    folder && project && locationKey(folder) === locationKey(project.label);
+  const folderDatum = folder && !sameLocation && (
+    <span className="oa-ib-datum" title={`Folder · ${folder}`}>
+      <RowIcon name="folder" />
+      <span>
+        <span className="oa-sr">Folder </span>
+        {folder}
+      </span>
+    </span>
+  );
+  const projectTitle = project
+    ? `Project · ${project.namespace}${sameLocation ? `\nFolder · ${folder}` : ""}`
+    : undefined;
+  const age = <time dateTime={item.createdAt}>{agoText(item.createdAt)}</time>;
+
+  return (
+    <div className="oa-ib-row-meta">
+      {(pageName || actorName) && (
+        <div className="oa-ib-byline">
+          {pageName && (
+            <span className="oa-ib-row-page" title={pageName}>
+              {pageName}
+            </span>
+          )}
+          {actorName && (
+            <span className="oa-ib-actor">
+              {harnessLabel && (
+                <AppMark
+                  product={harnessLabel}
+                  kind={item.agentHarness ?? undefined}
+                  name={harnessLabel}
+                  className="size-[13px]"
+                />
+              )}
+              <span>
+                {actorName}
+                {harnessLabel ? ` (${harnessLabel})` : ""}
+              </span>
+            </span>
+          )}
+        </div>
+      )}
+      <div className="oa-ib-facts">
+        <div className="oa-ib-statuses">
+          {item.scope === "updates" && (
+            <span className="oa-ib-badge">
+              {item.kind === "machine_update"
+                ? "Machine"
+                : item.kind[0]?.toUpperCase() + item.kind.slice(1)}
+            </span>
+          )}
+          {ms !== undefined && (
+            <span className="oa-ib-badge wait">{waitText(ms)}</span>
+          )}
+          {item.urgency === "approval" && (
+            <span
+              className="oa-ib-badge approval"
+              title="This ask requires your explicit approval before the agent can proceed"
+            >
+              Approval
+            </span>
+          )}
+          {item.snoozed && (
+            <span className="oa-ib-badge">
+              <RowIcon name="clock" />
+              {until
+                ? `Until ${until.toLocaleDateString(undefined, { weekday: "short" })} ${until.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`
+                : "Snoozed"}
+            </span>
+          )}
+          {away && <span className="oa-ib-badge">Away</span>}
+        </div>
+        {folder || project ? (
+          <div className="oa-ib-context">
+            {project && folderDatum}
+            <span className="oa-ib-location-age">
+              {project ? (
+                <button
+                  type="button"
+                  className="oa-ib-datum"
+                  aria-label={`Filter by project ${project.label}`}
+                  aria-description={projectTitle}
+                  title={projectTitle}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClickProject(project.label);
+                  }}
+                >
+                  <RowIcon name="project" />
+                  <span>{project.label}</span>
+                </button>
+              ) : (
+                folderDatum
+              )}
+              {age}
+            </span>
+          </div>
+        ) : (
+          age
+        )}
+      </div>
+    </div>
+  );
+}
+
 function InboxRow({
   item,
   focused,
@@ -471,7 +657,7 @@ function InboxRow({
   onSelectSnooze: (preset: BulkSnoozePreset, id: string) => void;
   onOpenHref: (e: MouseEvent, href: string, row: InboxSearchItem) => void;
   onPrefetch?: (row: InboxSearchItem) => void;
-  onClickProject?: (label: string) => void;
+  onClickProject: (label: string) => void;
   rowRef?: (el: HTMLLIElement | null) => void;
 }) {
   const href = resolveItemHref(item);
@@ -488,28 +674,11 @@ function InboxRow({
   const rowAction = item.doneAt ? "Mark unread" : "Done";
   const isAway = item.liveBucket === "away";
   const isNeeds = item.scope === "needs_you" && !isAway && !groupedChild;
-  const presence = rowPresence(item);
-  // The last waiting status can outlive the machine's socket.
-  const ms = presence === "away" ? undefined : waitMs(item);
   const titleText =
     item.kind === "machine_update" && item.machineLabel
       ? "Update failed its self-check"
       : (item.decision?.question ??
         (item.kind === "ask" ? askQuestion(item) : item.excerpt || item.text));
-  const actorName =
-    item.kind === "machine_update"
-      ? item.machineLabel
-      : item.actor
-        ? item.scope === "updates" &&
-          item.actor.kind === "agent" &&
-          item.actor.me
-          ? item.actor.name
-          : askerLabel(item.actor)
-        : null;
-  const harnessLabel = item.agentHarness
-    ? harnessDisplayName(item.agentHarness)
-    : null;
-
   const rowClass = [
     "oa-ib-row",
     item.scope === "updates" ? "update" : "",
@@ -570,7 +739,7 @@ function InboxRow({
             <RoleCard card={item.role} />
           </div>
           <div className="oa-ib-row-meta">
-            <span>{agoText(item.createdAt)}</span>
+            <time dateTime={item.createdAt}>{agoText(item.createdAt)}</time>
           </div>
         </div>
       ) : (
@@ -609,84 +778,12 @@ function InboxRow({
               )}
             </>
           )}
-          <div className="oa-ib-row-meta">
-            {item.scope === "updates" && (
-              <span className="oa-ib-pill oa-ib-pill-muted">
-                {item.kind === "machine_update"
-                  ? "Machine"
-                  : item.kind[0]?.toUpperCase() + item.kind.slice(1)}
-              </span>
-            )}
-            {item.kind === "machine_update" && (
-              <span className="oa-ib-row-page">Agents</span>
-            )}
-            {!groupedChild && item.artifact && (
-              <span className="oa-ib-row-page">{item.artifact.title}</span>
-            )}
-            {actorName && (
-              <span className="inline-flex min-w-0 items-baseline gap-1">
-                {((!groupedChild && item.artifact) ||
-                  item.kind === "machine_update") && (
-                  <span aria-hidden="true">·</span>
-                )}
-                <span className="inline-flex min-w-0 items-center gap-1 [overflow-wrap:anywhere]">
-                  {harnessLabel && (
-                    <AppMark
-                      product={harnessLabel}
-                      kind={item.agentHarness ?? undefined}
-                      name={harnessLabel}
-                      className="size-[13px]"
-                    />
-                  )}
-                  <span>
-                    {actorName}
-                    {harnessLabel ? ` (${harnessLabel})` : ""}
-                  </span>
-                </span>
-              </span>
-            )}
-            {ms !== undefined && !isAway && (
-              <span className="oa-ib-pill oa-ib-pill-warn">{waitText(ms)}</span>
-            )}
-            {item.urgency === "approval" && (
-              <span
-                className="oa-ib-pill oa-ib-pill-danger"
-                title="This ask requires your explicit approval before the agent can proceed"
-              >
-                Approval
-              </span>
-            )}
-            {item.snoozed && (
-              <span className="oa-ib-pill oa-ib-pill-muted">
-                {item.snoozedUntil
-                  ? `Until ${new Date(item.snoozedUntil).toLocaleDateString(undefined, { weekday: "short" })} ${new Date(item.snoozedUntil).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`
-                  : "Snoozed"}
-              </span>
-            )}
-            {presence === "away" && (
-              <span className="oa-ib-pill oa-ib-pill-muted">Away</span>
-            )}
-            {foldersEnabled && item.folder && (
-              <span className="oa-ib-pill oa-ib-pill-muted">
-                {item.folder.name}
-              </span>
-            )}
-            {item.project && (
-              <button
-                type="button"
-                className="oa-ib-project-tag"
-                title={item.project.namespace}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  e.preventDefault();
-                  if (item.project) onClickProject?.(item.project.label);
-                }}
-              >
-                {item.project.label}
-              </button>
-            )}
-            <span>· {agoText(item.createdAt)}</span>
-          </div>
+          <RowMetadata
+            item={item}
+            groupedChild={groupedChild}
+            foldersEnabled={foldersEnabled}
+            onClickProject={onClickProject}
+          />
         </div>
       )}
       <div className="oa-ib-row-actions">
@@ -2652,11 +2749,16 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         onOpenHref={openHref}
         onPrefetch={tray.prefetch}
         onClickProject={(label) => {
-          const tok = formatQualifierToken("project", label);
-          const nextChips = [...queryChips];
-          if (!nextChips.some((c) => c.label === tok)) {
-            nextChips.push({ label: tok, negated: false });
+          // Project aliases and spelling variants can already match this label.
+          const key = locationKey(label);
+          if (parsedLocal.filters.project.some((p) => locationKey(p) === key)) {
+            commitState({ q: fullQuery, page: 1 });
+            return;
           }
+          const nextChips = [
+            ...queryChips,
+            { label: formatQualifierToken("project", label), negated: false },
+          ];
           setQueryChips(nextChips);
           const nextFull = composeInboxQuery(nextChips, inputText);
           commitState({ q: nextFull, page: 1 });

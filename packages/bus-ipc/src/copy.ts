@@ -12,6 +12,7 @@ import {
   type ReceiptReason,
   type ReceiptState,
 } from "@oa/bus-protocol";
+import { BUS_RECOVERY } from "./recovery.ts";
 
 /** One terminal line at most; the transcript's "cutting long values" rule. */
 const MAX_COLS = 80;
@@ -518,10 +519,8 @@ export function excerptOf(body: string): string | undefined {
 /** What an agent sees when set_status is refused (Design-approved in Open Artifacts bus). The daemon sends it; adapters show it as-is. */
 export const STATUS_COPY = {
   rate_limited: "You set your status too often. Wait a minute and try again.",
-  hub_unavailable:
-    "This machine is not connected to the hub right now. Try again in a moment.",
-  not_registered:
-    "This session is not registered on the bus yet. Try again in a moment.",
+  hub_unavailable: BUS_RECOVERY.instance,
+  not_registered: BUS_RECOVERY.unregistered,
   bad_frame: `The hub did not accept that request. Ask the user to run ${BUS_CMD} doctor.`,
 } as const;
 
@@ -606,7 +605,8 @@ export const reachNamespacesOf = (
   );
   if (bad !== undefined)
     return {
-      error: `oa-bus: namespaces: "${bad.slice(0, 40)}" is not a namespace. Use one as list_agents shows it. Nothing was asked.`,
+      error:
+        "oa-bus: namespaces: invalid namespace. Use one as list_agents shows it. Nothing was asked.",
     };
   return { namespaces: [...new Set(list)] };
 };

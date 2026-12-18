@@ -210,7 +210,7 @@ export async function connectDaemon(opts: {
     // A cold Codex hello on macOS may need both ps (8 s) and lsof (6 s).
     timer = setTimeout(
       () => {
-        reject(new Error("daemon did not answer hello"));
+        reject(new DaemonSilentError("daemon did not answer hello"));
         sock.destroy();
       },
       opts.timeoutMs ??
@@ -242,7 +242,7 @@ export async function connectDaemon(opts: {
           if (pending.delete(id)) {
             holdWhilePending();
             reject(
-              new Error(
+              new DaemonSilentError(
                 `daemon request ${partial.type} timed out after ${ms} ms`,
               ),
             );
@@ -311,7 +311,7 @@ export async function connectDaemon(opts: {
 }
 
 /**
- * The socket took the connection but no usable status came back: silence,
+ * The socket took the connection but no usable reply came back: silence,
  * a close, an error frame or garbage. Something listens, so the daemon is
  * running; it is stalled or confused, not missing.
  */

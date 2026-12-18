@@ -1,0 +1,65 @@
+---
+import { type SiteVideo, timecode } from "../lib/videos";
+import styles from "../styles/video.css?inline";
+
+interface Props {
+  video: SiteVideo;
+  doc?: string;
+}
+const { video, doc } = Astro.props;
+const { title, duration, cues, light, dark } = video;
+const runtime = timecode(duration);
+const illustrations: Record<string, [string, string]> = {
+  "get-started": ["Weekly update", "Update ready"],
+  "asks-and-comments": ["Launch plan", "Ready to review"],
+  formats: ["Product review", "Choose a format"],
+  memory: ["Project notes", "Preference saved"],
+  sharing: ["Team update", "Review access"],
+};
+const illustration = doc && illustrations[doc];
+---
+
+<div class:list={[doc && "videoUnit"]}>
+  <div class="film">
+    {illustration && (
+      <div class="poster">
+        <small>Open Artifacts</small>
+        <b>{title}</b>
+        <div class="illustration" aria-hidden="true">
+          <div class="head">{illustration[0]}</div>
+          <div class="line"></div><div class="line short"></div>
+          <div class="graph">
+            {[32, 45, 41, 58, 74, 95].map((height) => <i style={`height:${height}%`}></i>)}
+          </div>
+        </div>
+        <div class="bubble" aria-hidden="true"><i>@</i>{illustration[1]}</div>
+        <button class="start" type="button" aria-label={`Play ${runtime}, ${title}`}>
+          <i class="triangle"></i> Play <time datetime={`PT${duration}S`}>{runtime}</time>
+        </button>
+      </div>
+    )}
+    <video hidden aria-label={title} controls playsinline preload="none" width="1920" height="1080"
+      data-light={light} data-dark={dark}>
+      <track default kind="captions" label="English" srclang="en" />
+    </video>
+    <div class="error" hidden>
+      <b>Video unavailable</b>
+      <span>You can still read the transcript below.</span>
+      <button type="button">Try again</button>
+    </div>
+    <div class="end" hidden>
+      <b>{title}</b>
+      <button type="button">Replay</button>
+    </div>
+  </div>
+  <details class="transcript">
+    <summary>Transcript</summary>
+    {cues.map(({ start, voice }) => (
+      <div><time datetime={`PT${start}S`}>{timecode(start)}</time>{voice}</div>
+    ))}
+  </details>
+</div>
+
+<!-- Keep the player styles off pages without a published cut. -->
+<style is:inline set:html={styles} />
+<script src="./video.client.ts"></script>

@@ -94,6 +94,8 @@ describe("checkAdapters", () => {
       antigravity: "absent",
       freehand: "absent",
       t3code: "absent",
+      "kimi-work": "absent",
+      "gemini-cli": "absent",
     });
     expect(checkAdapters({ home: h, which: () => false })).toEqual({
       claude: "absent",
@@ -107,6 +109,8 @@ describe("checkAdapters", () => {
       antigravity: "absent",
       freehand: "absent",
       t3code: "absent",
+      "kimi-work": "absent",
+      "gemini-cli": "absent",
     });
     writeFileSync(join(h, ".claude.json"), "{ not json");
     expect(checkAdapters({ home: h, which: all }).claude).toBe("missing");
@@ -137,6 +141,8 @@ describe("checkAdapters", () => {
       antigravity: "absent",
       freehand: "absent",
       t3code: "absent",
+      "kimi-work": "absent",
+      "gemini-cli": "absent",
     });
   });
 });

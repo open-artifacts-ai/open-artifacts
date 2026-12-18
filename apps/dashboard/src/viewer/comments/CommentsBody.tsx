@@ -424,24 +424,71 @@ export function focusField(el: HTMLElement | null) {
 }
 
 /**
- * With the keyboard open, keep the field below the header and as much of
- * the composer (including Reply and Resolve) as possible above the keyboard.
+ * Center a clipped composer in the visible part of its own scroller. A tall
+ * Ask can span several screens, so measure just the field and its actions.
  */
 export function keepCardClear(el: HTMLElement | null) {
   if (!el || keyboardInset() === 0 || document.activeElement !== el) return;
   const box = scrollerOf(el);
-  const card =
-    el.closest<HTMLElement>("[data-thread]") ??
-    el.closest<HTMLElement>("[data-oa-composer]");
-  if (!box || !card) return;
+  const composer = el.closest("[data-oa-composer]");
+  if (!box || !composer) return;
   const head =
     box.querySelector<HTMLElement>("[data-comments-header]")?.offsetHeight ?? 0;
   const bounds = box.getBoundingClientRect();
+  const top = Math.max(
+    bounds.top + head,
+    window.visualViewport?.offsetTop ?? 0,
+  );
   const bottom = Math.min(bounds.bottom, viewBottom());
-  const over = card.getBoundingClientRect().bottom - bottom;
-  const room = el.getBoundingClientRect().top - (bounds.top + head);
+  const rect = composer.getBoundingClientRect();
+  if (bottom <= top || (rect.top >= top && rect.bottom <= bottom)) return;
+  if (rect.height <= bottom - top) {
+    box.scrollTop += rect.top - top - (bottom - top - rect.height) / 2;
+    return;
+  }
+  // With pictures or a long error, keep the field and as many actions as fit.
+  const room = el.getBoundingClientRect().top - top;
   if (room < 0) box.scrollTop += room;
-  else if (over > 0) box.scrollTop += Math.min(over, room);
+  else if (rect.bottom > bottom)
+    box.scrollTop += Math.min(rect.bottom - bottom, room);
+}
+
+/** #5016: the keyboard can open and pan after focus without resizing the field. */
+export function watchComposer(el: HTMLElement) {
+  const box = scrollerOf(el);
+  const composer = el.closest("[data-oa-composer]");
+  if (!box || !composer) return;
+  const sheet = box.closest<HTMLElement>("[data-sheet-height]");
+  let frame = 0;
+  const schedule = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      keepCardClear(el);
+    });
+  };
+  const settled = (event: TransitionEvent) => {
+    if (event.target === sheet && event.propertyName === "height") schedule();
+  };
+  const off = onViewport(schedule);
+  sheet?.addEventListener("transitionend", settled);
+  // Opening the keyboard can cancel the half-to-full height transition.
+  sheet?.addEventListener("transitioncancel", settled);
+  const observer =
+    typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+  observer?.observe(box);
+  observer?.observe(composer);
+  // A short viewport can hide the filters without resizing the scroller.
+  const filters = sheet?.querySelector(".filter-pills");
+  if (filters) observer?.observe(filters);
+  schedule();
+  return () => {
+    off();
+    sheet?.removeEventListener("transitionend", settled);
+    sheet?.removeEventListener("transitioncancel", settled);
+    observer?.disconnect();
+    if (frame) cancelAnimationFrame(frame);
+  };
 }
 
 /** A failed post's text for a composer that has closed, kept outside this component (lostPosts) until a box takes it or the reader posts again. */
@@ -1123,18 +1170,8 @@ function CommentComposer({
     growField(ref.current);
     keepCardClear(ref.current);
   }, [text]);
-  // The keyboard can shrink the sheet after focus. A new picture or an
-  // upload error also moves the buttons without changing the text.
   useEffect(() => {
-    const el = ref.current;
-    if (!grown || !el || typeof ResizeObserver === "undefined") return;
-    const box = scrollerOf(el);
-    const composer = el.closest("[data-oa-composer]");
-    if (!box || !composer) return;
-    const observer = new ResizeObserver(() => keepCardClear(el));
-    observer.observe(box);
-    observer.observe(composer);
-    return () => observer.disconnect();
+    if (grown && ref.current) return watchComposer(ref.current);
   }, [grown]);
   const body = text.trim();
   // #2508: a picture-only comment is fine unless it mentions an agent: then
@@ -1327,6 +1364,8 @@ function CommentComposer({
       onFocus={() => setGrown(true)}
       onBlur={(e) => {
         if (e.currentTarget.contains(e.relatedTarget)) return;
+        // The picker's links and buttons now live in a body portal.
+        if (document.getElementById(menuId)?.contains(e.relatedTarget)) return;
         setGrown(false);
         dismissMention();
       }}

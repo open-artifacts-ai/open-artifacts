@@ -135,6 +135,7 @@ import {
   mcpUnauthorized,
   mintMcpCaller,
 } from "./server.js";
+import { mcpSession, sessionResponse } from "./session.js";
 import { fillTemplate } from "./template.js";
 
 export { OAUTH, oauthApi } from "./oauth-api.js";
@@ -200,6 +201,7 @@ async function apiFetch(
   ctx: ExecutionContext,
   endpoint: McpEndpoint,
 ): Promise<Response> {
+  const authzAt = Date.now();
   {
     const props = (ctx as ExecutionContext & { props?: Partial<GrantProps> })
       .props;
@@ -305,6 +307,10 @@ async function apiFetch(
       }
     }
     flags ??= await runtimeFlags(env, user, ctx, { allowStale: false });
+    const session =
+      endpoint === MEMORY_MCP_PATH
+        ? {}
+        : await mcpSession(link, env, flags, user, agent, authzAt);
     const analyticsState: McpTrackingState = { handled: false };
     const analyticsReq = mcpTrackingOn(env, flags) ? capped.clone() : undefined;
     let server: McpServer | undefined;
@@ -329,6 +335,7 @@ async function apiFetch(
                   analyticsState,
                 })
               : createServer({
+                  viewerAgent: session.viewer,
                   env,
                   user,
                   sessionEpoch: row.sessionEpoch,
@@ -374,7 +381,7 @@ async function apiFetch(
       await noteMemberFirst(env, user.id, "agent_connected", ctx);
       noteReferralStep(env, user.id, "connected_agent", ctx);
     }
-    return res;
+    return sessionResponse(res, session);
   }
 }
 

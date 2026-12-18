@@ -877,14 +877,19 @@ describe("the drain", () => {
     await drain();
     expect(await recallMode(bound())).toBe("keyword");
     expect(await queued()).toBeGreaterThan(0);
-    // Tomorrow it resumes.
+    // Tomorrow it resumes, past the failed writer's settlement window.
     index.failWrites = null;
     await env.DB.prepare("delete from settings where key=?")
       .bind(RECALL_PAUSE_KEY)
       .run();
-    await drain();
-    expect(await queued()).toBe(0);
-    warn.mockRestore();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 86400000);
+    try {
+      await drain();
+      expect(await queued()).toBe(0);
+    } finally {
+      clock.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it("one bad row cannot block the queue: it is retried alone, then dropped, and its neighbours embed", async () => {
@@ -1032,13 +1037,13 @@ describe("agent filter and overlapping drains", () => {
     await drain();
     expect(await currentVector(commentId)).toBe(v2);
     expect(await queued()).toBe(0);
-    // The old drain resumes, writes v1, finds it lost and removes it.
+    // The old drain resumes and refuses to dispatch v1 after the edit.
     release();
     await old;
     expect(await currentVector(commentId)).toBe(v2);
     expect(index.store.has(v2)).toBe(true);
     expect(index.store.has(v1)).toBe(false);
-    expect(index.deletes.flat()).toContain(v1);
+    expect(index.upserts.flat().map((v) => v.id)).not.toContain(v1);
     // No further edit and no further drain: meaning still finds the new text.
     const found = await find(c, { artifactId: id, q: "patching things" });
     expect(found.entries[0]).toMatchObject({
@@ -1074,7 +1079,8 @@ describe("agent filter and overlapping drains", () => {
     ai.holdNext = { entered, release: gate };
     const next = drain();
     await parked;
-    expect(index.store.has(v1)).toBe(true);
+    // The edit retires v1 even when its replacement cannot finish.
+    expect(index.store.has(v1)).toBe(false);
     release();
     await next;
     const v2 = await currentVector(commentId);
@@ -1123,7 +1129,7 @@ describe("agent filter and overlapping drains", () => {
     await drain(); // the cleanup removes v0 and its row
     expect(index.store.has(v0)).toBe(false);
     release();
-    await old; // writes the edited vector, finds the entry gone, removes it
+    await old; // finds the entry gone before dispatch
     await drain();
     const rows = await env.DB.prepare(
       "select count(*) as n from user_word_vectors where comment_id=?",

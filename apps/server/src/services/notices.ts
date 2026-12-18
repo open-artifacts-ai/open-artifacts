@@ -158,6 +158,14 @@ export async function meNotices(
     orgCan(user, "notices.manage", { cap }) && !kv.has(summaryKey);
   if (!own && !summary) return null;
   const out: MeNotices = {};
+  if (summary) {
+    const n = await guestSummary(env);
+    // The owner's personal list is a subset of the install-wide shares.
+    // With none, skip building the grant query and reading the dismissal.
+    if (!n) return null;
+    out.guestSummary = n;
+    if (n.shares === 0) return out;
+  }
   if (own) {
     const db = getDb(env);
     const [d, rows] = await db.batch([
@@ -168,10 +176,6 @@ export async function meNotices(
       myGuestShares(env, user, GUEST_SHARES_NOTICE_LIMIT + 1),
     ]);
     if (!d.length && rows.length > 0) out.guestShares = toShares(rows);
-  }
-  if (summary) {
-    const n = await guestSummary(env);
-    if (n) out.guestSummary = n;
   }
   return out.guestShares || out.guestSummary ? out : null;
 }
