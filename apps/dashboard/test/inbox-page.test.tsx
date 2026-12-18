@@ -3,7 +3,8 @@ import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
-import { installHarness, mount, server } from "./harness";
+import { qk } from "../src/api/queries";
+import { installHarness, lastClient, mount, server } from "./harness";
 
 installHarness();
 
@@ -84,7 +85,7 @@ const withInbox = (data: Inbox = sampleInbox()) => {
 };
 
 describe("Inbox page (#3017)", () => {
-  it("orders sidebar primary nav as Library, Inbox (with Needs you count), Agents, with no Decisions link (#3534, #4358)", async () => {
+  it("orders sidebar primary nav as Library, Inbox (with combined count), Agents, with no Decisions link (#3534, #4358)", async () => {
     const data = sampleInbox();
     server.use(
       http.get(`*${R.me}`, () =>
@@ -106,7 +107,7 @@ describe("Inbox page (#3017)", () => {
     expect(links[0]).toHaveTextContent("Library");
     expect(links[1]).toHaveAttribute("href", "/inbox");
     expect(links[1]).toHaveTextContent("Inbox");
-    expect(links[1]).toHaveTextContent("2");
+    expect(links[1]).toHaveTextContent("3");
     // #4358: Decisions folded into Inbox; asks.phase2 (GA) adds no rail link.
     expect(links[2]).toHaveAttribute("href", "/agents");
     expect(links[2]).toHaveTextContent("Agents");
@@ -130,6 +131,53 @@ describe("Inbox page (#3017)", () => {
     expect(within(tabs).getByRole("tab", { name: /Updates/ })).toBeVisible();
     // No answer buttons on the Inbox; you answer at the ask.
     expect(screen.queryByRole("button", { name: /Answer/i })).toBeNull();
+  });
+
+  it("restores only unread updates when Mark all read fails after an Ask answer", async () => {
+    const data = sampleInbox();
+    withInbox(data);
+    let release = () => {};
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.post(`*${R.meInboxReadAll}`, async () => {
+        await hold;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "Read refused" } },
+          { status: 500 },
+        );
+      }),
+    );
+    mount("/inbox?tab=updates");
+    const count = () =>
+      document.querySelector("[data-inbox-count]")?.textContent;
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Mark all read" }),
+    );
+    try {
+      await waitFor(() => expect(count()).toBe("2"));
+      data.counts.needsYou = 1;
+      data.needsYou = [olderAsk];
+      lastClient.setQueryData(qk.me, {
+        ...legacyMe(),
+        inbox: { needsYou: 1, unreadUpdates: 0 },
+      });
+      await waitFor(() => expect(count()).toBe("1"));
+      server.use(
+        http.get(`*${R.me}`, () => new HttpResponse(null, { status: 500 })),
+        http.get(
+          `*${R.meInbox}`,
+          () => new HttpResponse(null, { status: 500 }),
+        ),
+      );
+    } finally {
+      release();
+    }
+    await waitFor(() => expect(count()).toBe("2"));
+    expect(lastClient.getQueryData(qk.me)).toMatchObject({
+      inbox: { needsYou: 1, unreadUpdates: 1 },
+    });
   });
 
   it("Updates tab shares read state and supports Mark all read", async () => {
@@ -158,7 +206,7 @@ describe("Inbox page (#3017)", () => {
     withInbox();
     const router = mount("/");
     const bell = await screen.findByRole("button", {
-      name: /For you, 2 need you/,
+      name: /For you, 3 inbox items/,
     });
     fireEvent.click(bell);
     const link = await screen.findByRole("link", { name: "Open Inbox" });

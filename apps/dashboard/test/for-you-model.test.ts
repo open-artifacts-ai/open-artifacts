@@ -13,6 +13,7 @@ import {
   canLater,
   contextLine,
   countsOf,
+  inboxTotalCount,
   safePath,
   waitMs,
   waitText,
@@ -36,25 +37,26 @@ const upd = (id: string, read: boolean) =>
   item({ id, level: "update", kind: "reply", readAt: read ? at(0) : null });
 
 describe("the bell", () => {
-  it("counts only Needs you; updates never add to it", () => {
-    expect(bellState({ needsYou: 2, unreadUpdates: 3 })).toEqual({
-      count: 2,
-      dot: false,
-    });
-  });
+  it.each([
+    [0, 0, 0, "For you"],
+    [2, 0, 2, "For you, 2 inbox items"],
+    [0, 8, 8, "For you, 8 inbox items"],
+    [2, 8, 10, "For you, 10 inbox items"],
+    [0, 1, 1, "For you, 1 inbox item"],
+  ] as const)(
+    "counts %i needs and %i unread",
+    (needsYou, unreadUpdates, count, name) => {
+      const inbox = { needsYou, unreadUpdates };
+      expect(inboxTotalCount(inbox)).toBe(count);
+      const state = bellState(inbox);
+      expect(state).toEqual({ count, dot: false });
+      expect(bellName(state)).toBe(name);
+    },
+  );
 
-  it("shows a dot for unread updates when nothing needs you", () => {
-    expect(bellState({ needsYou: 0, unreadUpdates: 1 })).toEqual({
-      count: 0,
-      dot: true,
-    });
-  });
-
-  it("is quiet with nothing at all", () => {
-    expect(bellState({ needsYou: 0, unreadUpdates: 0 })).toEqual({
-      count: 0,
-      dot: false,
-    });
+  it("defaults absent counts to zero and clamps negative totals", () => {
+    expect(inboxTotalCount()).toBe(0);
+    expect(inboxTotalCount({ needsYou: -2, unreadUpdates: 1 })).toBe(0);
   });
 
   it("recounts from the list after a change here (Later leaves Needs you)", () => {
@@ -75,13 +77,6 @@ describe("the bell", () => {
         ],
       }),
     ).toEqual({ needsYou: 1, unreadUpdates: 1 });
-  });
-
-  it("has an accessible name for each state", () => {
-    expect(bellName({ count: 2, dot: false })).toBe("For you, 2 need you");
-    expect(bellName({ count: 1, dot: false })).toBe("For you, 1 needs you");
-    expect(bellName({ count: 0, dot: true })).toBe("For you, new updates");
-    expect(bellName({ count: 0, dot: false })).toBe("For you");
   });
 });
 

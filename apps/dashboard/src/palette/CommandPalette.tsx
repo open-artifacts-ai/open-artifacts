@@ -1,6 +1,7 @@
 // #4513: the Global Command Palette (Cmd+K / Ctrl+K), behind `app.command_palette`.
 // Design of record: artifact qa4kyjboqSssYV3C v1. Everything mounts only while
 // the flag is on; off, none of this renders and no key listener exists.
+
 import { type Me, PageSchema, R, SearchHitSchema } from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -18,7 +19,7 @@ import { useTopFolders } from "../api/folders";
 import { useInboxSearch } from "../api/inbox-search";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
-import { safePath } from "../foryou/model";
+import { inboxTotalCount, safePath } from "../foryou/model";
 import { isDecisionSearch } from "../inbox/searchModel";
 import {
   useCreateDesign,
@@ -391,7 +392,7 @@ function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
       loading,
       folders: folders.map(folderItem),
       desktop: desktopRows,
-      nav: navItems(access, me.inbox?.needsYou),
+      nav: navItems(access, inboxTotalCount(me.inbox)),
       quick: quickActionItems(access, {
         newDoc: () => create.newDoc(),
         newSlides: create.newSlides,

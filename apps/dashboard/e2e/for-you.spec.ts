@@ -109,10 +109,10 @@ test("mixed, Later and an answered ask at 1280 light", {
   tag: "@smoke",
 }, async ({ page }) => {
   const shot = await start(page, width, theme);
-  await expect(bell(page)).toHaveAccessibleName("For you, 2 need you");
-  await expect(page.locator("[data-bell-count]")).toHaveText("2");
+  await expect(bell(page)).toHaveAccessibleName("For you, 3 inbox items");
+  await expect(page.locator("[data-bell-count]")).toHaveText("3");
   await expect(page.locator("[data-bell-dot]")).toHaveCount(0);
-  await shot("1-bell-2");
+  await shot("1-bell-3");
   await bell(page).click();
   const p = panel(page).first();
   await expect(
@@ -127,7 +127,7 @@ test("mixed, Later and an answered ask at 1280 light", {
   await noSidewaysScroll(page);
   await shot("2-open-mixed");
 
-  // Later, once: the request folds into "Later (1)" and the bell drops to 1.
+  // Later, once: the request folds into "Later (1)" and the bell drops to 2.
   await rows.nth(1).getByRole("button", { name: "Later" }).click();
   const menu = page.getByRole("menu");
   await expect(
@@ -139,7 +139,7 @@ test("mixed, Later and an answered ask at 1280 light", {
   await expect(p.getByText("Back tomorrow at 8:00")).toBeVisible();
   await expect(bell(page)).toHaveAttribute(
     "aria-label",
-    "For you, 1 needs you",
+    "For you, 2 inbox items",
   );
   await shot("4-after-later");
 
@@ -172,10 +172,10 @@ test("mixed, Later and an answered ask at 1280 light", {
   await expect(page.locator(":focus")).toHaveAccessibleName(
     /^OA Design replied\s*, unread$/,
   );
-  // Nothing needs you now: the unread update lights the dot instead.
+  // Nothing needs you now: only the unread update remains.
   await expect(bell(page)).toHaveAttribute(
     "aria-label",
-    "For you, new updates",
+    "For you, 1 inbox item",
   );
-  await expect(page.locator("[data-bell-dot]")).toBeVisible();
+  await expect(page.locator("[data-bell-count]")).toHaveText("1");
 });

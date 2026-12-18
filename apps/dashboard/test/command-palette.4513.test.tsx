@@ -155,6 +155,43 @@ describe("flag on", () => {
     expect(box).toHaveFocus();
   });
 
+  it.each([
+    [2, 8, 10],
+    [0, 8, 8],
+    [2, 0, 2],
+    [0, 0, 0],
+  ])(
+    "shows %i needs plus %i unread in the sidebar and palette",
+    async (needsYou, unreadUpdates, total) => {
+      server.use(
+        http.get("*/api/v1/me", () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            inbox: { needsYou, unreadUpdates },
+            flags: {
+              ...DEFAULT_RUNTIME_FLAGS,
+              [APP_COMMAND_PALETTE_FLAG]: true,
+            },
+          }),
+        ),
+      );
+      mount("/");
+      await screen.findByRole("button", { name: "Open command palette" });
+      expect(document.querySelector("[data-inbox-count]")?.textContent).toBe(
+        total ? String(total) : undefined,
+      );
+      cmdK();
+      expect(await screen.findByText("Go to Inbox")).toBeVisible();
+      expect(
+        screen.getByText(
+          total
+            ? `${total} items in your inbox`
+            : "Asks, updates and decisions",
+        ),
+      ).toBeVisible();
+    },
+  );
+
   it("lists Recent, Quick actions and Navigation at rest; arrows move, Enter opens, Cmd+Enter opens a new tab", async () => {
     flag(true);
     const router = mount("/");
