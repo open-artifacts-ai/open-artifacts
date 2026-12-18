@@ -2541,6 +2541,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       const methods = [
         "getDesktopSidebarState",
         "isDesktop",
+        "notificationStatus",
         "openAgentsPanel",
         "openDesktopSettings",
         "openPresenter",
@@ -2549,6 +2550,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         "pickAndAddFolder",
         "reportSettingsSlot",
         "subscribeDesktopSidebarState",
+        "testNotification",
       ];
       expect(partitionReport.preloadsInServerViews).toEqual([methods, methods]);
       expect(partitionReport.offOriginPrevented).toBe(true);

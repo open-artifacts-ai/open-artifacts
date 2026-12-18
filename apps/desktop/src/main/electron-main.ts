@@ -1751,6 +1751,32 @@ export async function bootElectronDesktop(
     trayHost,
     settings,
     reportFeedFailure: reportNotificationFailure,
+    notification(test) {
+      try {
+        if (!electron.Notification?.isSupported()) {
+          reportNotificationFailure("unsupported");
+          return "unavailable";
+        }
+      } catch {
+        reportNotificationFailure("unsupported");
+        return "unavailable";
+      }
+      // Electron can confirm support, but cannot confirm OS permission or delivery.
+      if (!test) return "unknown";
+      return notifyNative(
+        electron.Notification,
+        false,
+        {
+          title: "Open Artifacts",
+          body: "This is a test notification.",
+          open: () => mainWindow.focus(),
+          snooze: () => {},
+        },
+        reportNotificationFailure,
+      )
+        ? "requested"
+        : "failed";
+    },
     notify: (alert) =>
       notifyNative(
         electron.Notification,

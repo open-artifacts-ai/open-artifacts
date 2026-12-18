@@ -56,6 +56,8 @@ export function install(key: string, mac: boolean) {
   const read = () => request<DesktopSidebarState>("state");
   const api: WorkspaceBridge = {
     isDesktop: true,
+    notificationStatus: () => request("notification-status"),
+    testNotification: () => request("notification-test"),
     openPresenter: (url) => request("presenter", { url }),
     reportSettingsSlot: (rect) => request("settings-slot", { rect }),
     openDesktopSettings: () => request("settings"),

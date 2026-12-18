@@ -195,3 +195,51 @@ test("the nudge in For you is a one-line link to Settings", async ({
   await nudge.click();
   await expect(page).toHaveURL(/\/settings\/notifications/);
 });
+
+test("late Desktop bridge replaces both browser warnings and retries only locally", async ({
+  page,
+}) => {
+  await stub(page, { start: "denied" });
+  await page.goto(
+    "/settings/notifications?mock=foryou&foryou=calm&flags=desktop.app" +
+      (process.env.HOSTED === "1" ? "&hosted=1" : ""),
+  );
+  await expect(banner(page)).toHaveAttribute("data-banner", "blocked");
+  await page.evaluate(() => {
+    let attempts = 0;
+    Object.defineProperty(window, "oaDesktop", {
+      value: {
+        isDesktop: true,
+        subscribeDesktopSidebarState: () => () => {},
+        getDesktopSidebarState: async () => ({
+          folders: [],
+          liveAgentCount: 0,
+          connectedAppCount: 0,
+        }),
+        testNotification: async () =>
+          ++attempts === 1 ? "failed" : "requested",
+      },
+    });
+    window.dispatchEvent(new Event("oa-desktop-ready"));
+  });
+  await expect(banner(page)).toHaveAttribute("data-banner", "desktop");
+  await expect(
+    page.getByText(
+      /Your browser (blocks|is blocking)|lock icon in the address bar/,
+    ),
+  ).toHaveCount(0);
+  const button = banner(page).getByRole("button");
+  await button.click();
+  await expect(button).toHaveText("Try again");
+  await expect(button).toBeFocused();
+  await expect(banner(page).getByRole("alert")).toContainText(
+    "couldn’t request",
+  );
+  await button.click();
+  await expect(banner(page).getByRole("status")).toContainText(
+    "Test requested.",
+  );
+  await page.getByRole("radio", { name: /^Nothing/ }).click();
+  await expect(button).toHaveCount(0);
+  await expect(banner(page)).toContainText("Inbox only is selected.");
+});
