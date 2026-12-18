@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.532.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.531.0...v0.532.0) (2026-12-18)
+
+
+### Features
+
+* **asks:** route decisions to scoped bus followers and named roles ([#5072](https://github.com/open-artifacts-ai/open-artifacts/issues/5072)) ([07b39ad](https://github.com/open-artifacts-ai/open-artifacts/commit/07b39ad92cb6ae6996adc7ef35ad06f3e98508af))
+
 ## [0.531.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.530.0...v0.531.0) (2026-12-18)
 
 
