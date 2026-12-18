@@ -35,56 +35,32 @@ it.skipIf(process.platform !== "win32")(
     if (!rows) {
       // Only record timing, phase names and exit codes. Never print the
       // environment, command output, usernames, or file paths.
-      const groups = {
-        host: ["COMPUTERNAME"],
-        account: [
-          "USERDOMAIN",
-          "USERDOMAIN_ROAMINGPROFILE",
-          "LOGONSERVER",
-          "SESSIONNAME",
-        ],
-        root: [
-          "SystemDrive",
-          "ProgramData",
-          "ALLUSERSPROFILE",
-          "PUBLIC",
-          "windir",
-        ],
-        programs: [
-          "ProgramFiles",
-          "ProgramFiles(x86)",
-          "ProgramW6432",
-          "CommonProgramFiles",
-          "CommonProgramFiles(x86)",
-          "CommonProgramW6432",
-        ],
-        cpu: [
-          "OS",
-          "PROCESSOR_ARCHITECTURE",
-          "PROCESSOR_IDENTIFIER",
-          "PROCESSOR_LEVEL",
-          "PROCESSOR_REVISION",
-          "NUMBER_OF_PROCESSORS",
-        ],
-      };
+      const plain = { ...env };
+      delete plain.ELECTRON_RUN_AS_NODE;
+      const variants: Record<string, [NodeJS.ProcessEnv | undefined, string]> =
+        {
+          cli: [undefined, ""],
+          helper: [env, ""],
+          plain: [plain, ""],
+          cache: [{ ...env, PSModuleAnalysisCachePath: "NUL" }, ""],
+          modules: [
+            env,
+            "Import-Module -Name CimCmdlets,Microsoft.PowerShell.Utility -ErrorAction Stop",
+          ],
+          add: [env, "Add-Type -AssemblyName System -ErrorAction Stop"],
+          qualified: [
+            env,
+            "CimCmdlets\\Get-CimInstance Win32_Process -Filter 'ProcessId=4' -ErrorAction Stop | Out-Null",
+          ],
+        };
       console.warn(
-        "Desktop helper environment keys",
-        Object.keys(env).sort().join(","),
+        "CLI policy supplied",
+        Object.keys(process.env).some(
+          (k) => k.toLowerCase() === "psexecutionpolicypreference",
+        ),
       );
       await Promise.all(
-        Object.entries({
-          ...groups,
-          all: Object.values(groups).flat(),
-          baseline: [],
-        }).map(async ([label, keys]) => {
-          const probe = { ...env };
-          for (const [k, v] of Object.entries(process.env)) {
-            if (
-              v &&
-              keys.some((name) => name.toLowerCase() === k.toLowerCase())
-            )
-              probe[k] = v;
-          }
+        Object.entries(variants).map(async ([label, [probe, command]]) => {
           const t = performance.now();
           await winProcessListAsync({
             env: probe,
@@ -94,7 +70,20 @@ it.skipIf(process.platform !== "win32")(
               new Promise((resolve) => {
                 const script = args.pop();
                 args.push(
-                  `[Console]::Error.WriteLine('oa:start'); Get-Process -Id $pid | Out-Null; [Console]::Error.WriteLine('oa:process'); Get-Command Get-CimInstance | Out-Null; [Console]::Error.WriteLine('oa:module'); ${script}; [Console]::Error.WriteLine('oa:done')`,
+                  `$ErrorActionPreference='Stop'
+[Console]::Error.WriteLine('oa:start')
+$p = [System.Diagnostics.Process]::GetCurrentProcess()
+[Console]::Error.WriteLine('oa:native')
+$s = [System.Management.ManagementObjectSearcher]::new("SELECT ProcessId,ParentProcessId,CreationDate,Name,ExecutablePath FROM Win32_Process WHERE ProcessId=$PID")
+$r = $s.Get().Count
+[Console]::Error.WriteLine('oa:wmi')
+$null = [Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+$j = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
+[Console]::Error.WriteLine('oa:json')
+${command}
+[Console]::Error.WriteLine('oa:command')
+${script}
+[Console]::Error.WriteLine('oa:done')`,
                 );
                 const child = execFile(
                   file,
@@ -107,7 +96,7 @@ it.skipIf(process.platform !== "win32")(
                       Math.round(performance.now() - t),
                       err?.code,
                       err?.signal,
-                      stderr.match(/oa:[a-z]+/g),
+                      stderr.match(/oa:[a-z]+/g)?.join(","),
                       stdout.length,
                     );
                     resolve(stdout);
