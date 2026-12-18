@@ -26,11 +26,12 @@ type Notice = {
   pictures?: string;
 };
 
-// JSON.stringify escapes CR/LF but leaves Unicode line separators and C1
-// controls literal. Keep one reversible line even after terminal filtering.
+// JSON.stringify leaves Unicode line separators and C1 controls literal.
+// Escape the opening angle of a wrapper tag before native clients turn
+// it into "&lt;". JSON readers must recover the owner's exact words.
 const quoted = (words: string) =>
   JSON.stringify(words).replace(
-    /[\u007f-\u009f\u2028\u2029]/g,
+    /[\u007f-\u009f\u2028-\u202e\u2066-\u2069]|<(?=\s*\/?\s*cross-session-message)/gi,
     (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 
