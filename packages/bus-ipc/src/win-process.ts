@@ -4,9 +4,8 @@ import { join } from "node:path";
 
 /** Bounded timeout for one PowerShell CIM/NetTCP query on Windows (cold PowerShell 5.1 startup can exceed 4s). */
 export const WIN_PROC_TIMEOUT_MS = 10_000;
-// A cold CIM provider exceeded 10 s in Windows Desktop (#4813, #5091).
-// Allow one bounded async snapshot to finish. Blocking probes and native
-// lock checks retain their original limit.
+// Leave headroom for a cold Windows process query (#4813, #5091) without
+// extending any synchronous probes or native lock checks.
 export const WIN_SNAPSHOT_TIMEOUT_MS = 20_000;
 const WIN_PROC_MAX_BUFFER = 16 * 1024 * 1024;
 
@@ -114,7 +113,7 @@ function toWinProcessInfo(raw: unknown): WinProcessInfo | null {
   return { pid, ppid, name, executablePath, commandLine, creationDate };
 }
 
-/** Parses PowerShell `ConvertTo-Json` output for a single process query. */
+/** Parses JSON for a single Windows process query. */
 export function parseWinProcessJson(stdout: string): WinProcessInfo | null {
   const trimmed = stdout.trim();
   if (!trimmed) return null;
@@ -127,7 +126,7 @@ export function parseWinProcessJson(stdout: string): WinProcessInfo | null {
   }
 }
 
-/** Parses PowerShell `ConvertTo-Json` output for a list (handles 0, 1, or N items). */
+/** Parses a Windows process list (handles 0, 1, or N items). */
 export function parseWinProcessListJson(stdout: string): WinProcessInfo[] {
   const trimmed = stdout.trim();
   if (!trimmed) return [];
@@ -207,8 +206,35 @@ const SINGLE_PROC_SCRIPT = (pid: number): string =>
 const ANCESTOR_CHAIN_SCRIPT = (pid: number, maxDepth: number): string =>
   `$map = @{}; Get-CimInstance Win32_Process | ForEach-Object { $map[[int]$_.ProcessId] = $_ }; $cur = ${pid}; $out = @(); for ($i = 0; $i -lt ${maxDepth} -and $cur -gt 0; $i++) { $p = $map[$cur]; if (-not $p) { break }; $out += [pscustomobject]@{ ProcessId = [int]$p.ProcessId; ParentProcessId = [int]$p.ParentProcessId; Name = $p.Name; ExecutablePath = $p.ExecutablePath; CommandLine = $p.CommandLine; CreationDateUtc = if ($p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') } else { $null } }; $next = [int]$p.ParentProcessId; if ($next -le 0 -or $next -eq $cur) { break }; $cur = $next }; if ($out.Count -gt 0) { $out | ConvertTo-Json -Compress }`;
 
-const processListScript = (filter = "") =>
-  `$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process${filter} -Property ProcessId,ParentProcessId,Name,ExecutablePath,CreationDate | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,@{Name='CreationDateUtc';Expression={if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString('o')}else{$null}}} | ConvertTo-Json -Compress`;
+// Loading PowerShell cmdlets in Desktop's restricted environment can stall
+// before the query even starts. Use the same Win32_Process provider through
+// System.Management. Only validated numeric PIDs enter the WQL filter.
+const processListScript = (filter = "", withArgs = false) => `
+$ErrorActionPreference = 'Stop'
+$null = [Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+$query = [System.Management.ManagementObjectSearcher]::new('SELECT ProcessId,ParentProcessId,Name,ExecutablePath,CreationDate${withArgs ? ",CommandLine" : ""} FROM Win32_Process${filter}')
+$rows = [Collections.Generic.List[object]]::new()
+foreach ($p in $query.Get()) {
+  $stamp = $null
+  if ($p.CreationDate) {
+    $stamp = [System.Management.ManagementDateTimeConverter]::ToDateTime($p.CreationDate).ToUniversalTime().ToString('o')
+  }
+  $rows.Add(@{
+    ProcessId = [long]$p.ProcessId
+    ParentProcessId = [long]$p.ParentProcessId
+    Name = [string]$p.Name
+    ExecutablePath = [string]$p.ExecutablePath
+    CreationDateUtc = $stamp
+    ${withArgs ? "CommandLine = [string]$p.CommandLine" : ""}
+  })
+}
+if ($rows.Count) {
+  $json = [System.Web.Script.Serialization.JavaScriptSerializer]::new()
+  $json.MaxJsonLength = ${WIN_PROC_MAX_BUFFER}
+  $bytes = [Text.Encoding]::UTF8.GetBytes($json.Serialize($rows))
+  [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)
+}
+`;
 
 const ESTABLISHED_TCP_SCRIPT = (pid: number): string =>
   `Get-NetTCPConnection -OwningProcess ${pid} -State Established -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,RemoteAddress,RemotePort | ConvertTo-Json -Compress`;
@@ -243,34 +269,17 @@ const PS_STRIPPED_ENV_KEYS = new Set([
  * `LOCALAPPDATA` and point profile/AppData vars at a temp directory so CIM and
  * NetTCP queries never write into `HOME`/`USERPROFILE`.
  */
-export function windowsPowerShellEnv(
-  env?: NodeJS.ProcessEnv,
-): NodeJS.ProcessEnv {
+function powerShellEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const src = env ?? process.env;
   const tempDir =
     getEnvCI(src, "TEMP") ??
     getEnvCI(src, "TMP") ??
     getEnvCI(src, "TMPDIR") ??
     tmpdir();
-  const root = getEnvCI(src, "SystemRoot") ?? getEnvCI(src, "WINDIR");
   const base: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(src)) {
     if (PS_STRIPPED_ENV_KEYS.has(k.toLowerCase())) continue;
-    if (root && k.toLowerCase() === "psmodulepath") continue;
     base[k] = v;
-  }
-  // Desktop passes SystemRoot but strips windir and the shell's module
-  // paths. Resolve the inbox CIM and Utility cmdlets in the same Windows
-  // installation as powershell.exe, without scanning user module paths.
-  if (root) {
-    if (!getEnvCI(base, "windir")) base.windir = root;
-    base.PSModulePath = join(
-      root,
-      "System32",
-      "WindowsPowerShell",
-      "v1.0",
-      "Modules",
-    );
   }
   base.USERPROFILE = tempDir;
   base.APPDATA = tempDir;
@@ -297,7 +306,7 @@ function runPowerShellSync(
     maxBuffer: WIN_PROC_MAX_BUFFER,
     stdio: ["ignore", "pipe", "ignore"] as ["ignore", "pipe", "ignore"],
     windowsHide: true,
-    env: windowsPowerShellEnv(deps.env),
+    env: powerShellEnv(deps.env),
   };
   try {
     return deps.execSync
@@ -332,7 +341,7 @@ function runPowerShellAsync(
     timeout: deps.timeoutMs ?? WIN_PROC_TIMEOUT_MS,
     maxBuffer: WIN_PROC_MAX_BUFFER,
     windowsHide: true,
-    env: windowsPowerShellEnv(deps.env),
+    env: powerShellEnv(deps.env),
   };
   if (deps.exec) {
     return deps.exec(ps, args, opts).catch(() => null);
@@ -363,7 +372,10 @@ export async function winProcessInfoAsync(
   deps: WinExecAsyncDeps = {},
 ): Promise<WinProcessInfo | null> {
   if (!isValidPid(pid)) return null;
-  const out = await runPowerShellAsync(SINGLE_PROC_SCRIPT(pid), deps);
+  const out = await runPowerShellAsync(
+    processListScript(` WHERE ProcessId=${pid}`, true),
+    deps,
+  );
   return out === null ? null : parseWinProcessJson(out);
 }
 
@@ -411,7 +423,7 @@ export function winProcessSnapshot(
   return new Map(list.map((p) => [p.pid, p]));
 }
 
-/** One CIM request for a batch of PIDs (all processes if omitted). No command lines. */
+/** One Win32_Process query for a batch of PIDs (all if omitted). No command lines. */
 export async function winProcessListAsync(
   deps: WinExecAsyncDeps & { pids?: readonly number[] } = {},
 ): Promise<WinProcessInfo[] | null> {
@@ -422,7 +434,7 @@ export async function winProcessListAsync(
   // and liveness tick. Bound the WQL expression for unusually large sweeps.
   const filter =
     pids && pids.size <= 64
-      ? ` -Filter "${[...pids].map((pid) => `ProcessId=${pid}`).join(" OR ")}"`
+      ? ` WHERE ${[...pids].map((pid) => `ProcessId=${pid}`).join(" OR ")}`
       : "";
   const out = await runPowerShellAsync(processListScript(filter), {
     ...deps,

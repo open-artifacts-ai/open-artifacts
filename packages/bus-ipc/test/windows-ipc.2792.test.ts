@@ -837,9 +837,8 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
     expect(exec).toHaveBeenCalledWith(
       expect.any(String),
       expect.arrayContaining([
-        expect.stringContaining('-Filter "ProcessId=7 OR ProcessId=8"'),
         expect.stringContaining(
-          "-Property ProcessId,ParentProcessId,Name,ExecutablePath,CreationDate",
+          "SELECT ProcessId,ParentProcessId,Name,ExecutablePath,CreationDate FROM Win32_Process WHERE ProcessId=7 OR ProcessId=8'",
         ),
       ]),
       expect.objectContaining({
@@ -912,7 +911,6 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
       execSync,
       env: {
         SYSTEMROOT: "C:\\Windows",
-        PsMoDuLePaTh: "C:\\Users\\leo\\Modules",
         UserProfile: "C:\\Temp\\sentinel-home",
         Home: "C:\\Temp\\sentinel-home",
         AppData: "C:\\Temp\\sentinel-home\\AppData\\Roaming",
@@ -923,11 +921,6 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
     expect(sid).toBe("S-1-5-21-111-222-333-1001");
     expect(execSync).toHaveBeenCalledTimes(1);
     const passedEnv = execSync.mock.calls[0]?.[2]?.env as NodeJS.ProcessEnv;
-    expect(passedEnv.windir).toBe("C:\\Windows");
-    expect(passedEnv.PsMoDuLePaTh).toBeUndefined();
-    expect(passedEnv.PSModulePath).toBe(
-      join("C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "Modules"),
-    );
     expect(passedEnv.HOME).toBeUndefined();
     expect(passedEnv.Home).toBeUndefined();
     expect(passedEnv.UserProfile).toBeUndefined();
@@ -1051,6 +1044,12 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
         ppid: process.ppid,
         name: current?.name,
         creationDate: current?.creationDate,
+      });
+      expect(await winProcessInfoAsync(process.pid)).toMatchObject({
+        pid: process.pid,
+        ppid: process.ppid,
+        creationDate: info?.creationDate,
+        commandLine: info?.commandLine,
       });
       expect(procStartOf(process.pid)).toBe(info?.creationDate);
       const mySid = winCurrentUserSid({ throwOnTimeout: true });

@@ -1,8 +1,8 @@
 import { execFile, execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import {
   isValidPid,
   WIN_PROC_TIMEOUT_MS,
-  windowsPowerShellEnv,
   windowsPowerShellPath,
 } from "@oa/bus-ipc";
 import { z } from "zod";
@@ -14,11 +14,12 @@ import { z } from "zod";
 // never proves a writer. Query all PIDs before comparing with the claimed one.
 const PROBE = `
 $ErrorActionPreference = 'Stop'
-Add-Type -TypeDefinition @'
+$source = @'
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Web.Script.Serialization;
 using Microsoft.Win32.SafeHandles;
 
 public static class WriterLock {
@@ -79,21 +80,46 @@ public static class WriterLock {
         } catch (FileNotFoundException) { return 0; }
           catch (DirectoryNotFoundException) { return 0; }
     }
+
+    public static string Report(int self, string input) {
+        var json = new JavaScriptSerializer();
+        var files = json.Deserialize<string[]>(input);
+        var rows = new object[files.Length];
+        for (int i = 0; i < files.Length; ++i) rows[i] = Inspect(files[i], self);
+        return json.Serialize(new { self, rows });
+    }
 }
 '@
+# Desktop's restricted helper can stall loading Add-Type and ConvertFrom-Json.
+# Compile the fixed probe with the framework provider. File names stay on stdin.
+$web = [Reflection.Assembly]::Load('System.Web.Extensions, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+$compiler = [Microsoft.CSharp.CSharpCodeProvider]::new()
+$options = [System.CodeDom.Compiler.CompilerParameters]::new()
+$options.GenerateInMemory = $true
+$null = $options.ReferencedAssemblies.Add('System.dll')
+$null = $options.ReferencedAssemblies.Add($web.Location)
+$result = $compiler.CompileAssemblyFromSource($options, [string[]]@($source))
+if ($result.Errors.HasErrors) { throw 'Windows writer probe compilation failed' }
+$writer = $result.CompiledAssembly.GetType('WriterLock', $true)
 $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
-$files = ConvertFrom-Json -InputObject $reader.ReadToEnd()
-$rows = @(foreach ($file in $files) { [WriterLock]::Inspect($file, $PID) })
-[Console]::WriteLine((ConvertTo-Json -Compress -Depth 4 -InputObject @{self=$PID; rows=$rows}))
+[Console]::WriteLine($writer::Report($PID, $reader.ReadToEnd()))
 `;
 
 const args = ["-NoProfile", "-NonInteractive", "-Command", PROBE];
 function options() {
+  const temp = tmpdir();
   return {
     encoding: "utf8" as const,
     timeout: WIN_PROC_TIMEOUT_MS,
     windowsHide: true,
-    env: windowsPowerShellEnv(),
+    // PowerShell 5.1 can create AppData in the caller's HOME even with -NoProfile.
+    env: {
+      ...process.env,
+      HOME: undefined,
+      USERPROFILE: temp,
+      APPDATA: temp,
+      LOCALAPPDATA: temp,
+    },
   };
 }
 
