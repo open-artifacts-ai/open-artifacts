@@ -67,6 +67,7 @@ import {
   needsCount,
   readAsksParam,
 } from "../library/NeedsMyAnswer";
+import { useDocsCreationAllowed } from "../library/NewDoc";
 import { MorePins, PinFilters, PinStatus } from "../library/Pins";
 import { Empty, GRID, GRID_MOBILE_SINGLE, H1, LIST, PAGE } from "../library/ui";
 import { uniqueItems } from "../library/useInfinite";
@@ -194,7 +195,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   const hosted = useHosted();
   const { spaces, personalSpaceId, soloPaused } = hosted;
   const foldersEnabled = useFlag("folders.enabled");
-  const docsEnabled = useFlag("docs.enabled");
+  const docsEnabled = useDocsCreationAllowed();
   const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
   const memoryEnabled = useFlag("memory.enabled");
   const designEnabled = useFlag("design.enabled");

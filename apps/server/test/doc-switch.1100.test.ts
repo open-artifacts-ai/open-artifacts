@@ -9,8 +9,9 @@ import { docsAvailable, docsState } from "../src/services/docs-available.js";
 import { api, errOf, login } from "./helpers.js";
 import { close, connect, textOf, tool } from "./mcp-helpers.js";
 
-// #1100, #4839: the legacy switch is open on every plan. New creation also
-// requires docs.enabled; existing-doc operations keep their legacy capability.
+// #1100, #4839, #4843: the legacy switch is open on every plan. Hosted and
+// Workers Paid keep GA creation regardless of docs.enabled; Workers Free
+// requires docs.enabled for new creation while keeping existing-doc access.
 
 const app = createApp();
 let client: Client;
@@ -35,6 +36,16 @@ describe("doc creation switch", () => {
       expect(
         docsState(e, { ...DEFAULT_RUNTIME_FLAGS, "docs.enabled": true }),
       ).toBe("on");
+    }
+    for (const e of [{ PLAN: "paid" }, { HOSTED: "1" }]) {
+      expect(
+        docsState(e, { ...DEFAULT_RUNTIME_FLAGS, "docs.enabled": false }),
+      ).toBe("on");
+    }
+    for (const e of [{}, { PLAN: "free" }]) {
+      expect(
+        docsState(e, { ...DEFAULT_RUNTIME_FLAGS, "docs.enabled": false }),
+      ).toBeUndefined();
     }
   });
 

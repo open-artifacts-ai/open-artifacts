@@ -93,7 +93,7 @@ describe("New doc (#1100)", () => {
     [undefined, true],
     [undefined, false],
   ] as const)(
-    "hosted never pitches Workers Paid when /me reports docs=%s and creation=%s",
+    "hosted keeps GA Docs creation (#4843) and never pitches Workers Paid when /me reports docs=%s and docs.enabled=%s",
     async (docs, creation) => {
       server.use(
         http.get("*/api/v1/me", () =>
@@ -116,7 +116,7 @@ describe("New doc (#1100)", () => {
       mount("/");
       await screen.findByRole("link", { name: "Landing page" });
       const button = screen.queryByRole("button", { name: "New doc" });
-      if (docs && creation) {
+      if (docs) {
         expect(button).toBeVisible();
         expect(button).not.toHaveAttribute("aria-disabled");
       } else expect(button).toBeNull();
@@ -126,6 +126,32 @@ describe("New doc (#1100)", () => {
       ).toBeNull();
     },
   );
+
+  it("Workers Paid self-host keeps New doc open even when docs.enabled is off (#4843)", async () => {
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: {
+            ...fixtures.me.flags,
+            "library.header_v2": false,
+            "docs.enabled": false,
+          },
+          instance: {
+            ...fixtures.me.instance,
+            hosted: false,
+            plan: "paid",
+            docs: "on",
+          },
+        }),
+      ),
+    );
+    mount("/");
+    await screen.findByRole("link", { name: "Landing page" });
+    const button = screen.getByRole("button", { name: "New doc" });
+    expect(button).toBeVisible();
+    expect(button).not.toHaveAttribute("aria-disabled");
+  });
 
   it("an older server capability shows the update note and the button points to it", async () => {
     useDocs("needs_paid");

@@ -618,13 +618,14 @@ describe(`GET .../doc/state (${DESKTOP_LOCAL_SYNC_FLAG})`, () => {
   });
 
   it.each(["free", undefined, "paid"])(
-    "keeps authorized stored-doc socket/state access with creation off on plan %s",
+    "keeps authorized stored-doc socket/state access when docs.enabled=false on plan %s",
     async (plan) => {
       const id = await mkDoc();
       const prior = (env as { PLAN?: string }).PLAN;
       (env as { PLAN?: string }).PLAN = plan;
       const closed = {
         ...SYNC_ON(),
+        PLAN: plan,
         FLAG_OVERRIDES: `${DESKTOP_APP_FLAG},${DESKTOP_LOCAL_SYNC_FLAG},docs.enabled=false`,
       } as Env;
       try {
@@ -652,8 +653,10 @@ describe(`GET .../doc/state (${DESKTOP_LOCAL_SYNC_FLAG})`, () => {
           },
           closed,
         );
-        expect(create.status).toBe(400);
-        expect((await errOf(create)).code).toBe("docs_unavailable");
+        // Workers Paid stays GA (#4843); Workers Free requires docs.enabled.
+        expect(create.status).toBe(plan === "paid" ? 201 : 400);
+        if (plan !== "paid")
+          expect((await errOf(create)).code).toBe("docs_unavailable");
         expect((await state(id, stranger.token, closed)).status).toBe(404);
         expect((await state(id, null, closed)).status).toBe(401);
       } finally {

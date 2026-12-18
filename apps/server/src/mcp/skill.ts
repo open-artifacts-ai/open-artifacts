@@ -23,7 +23,10 @@ import {
 } from "../flags/index.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
-import { docsAvailable } from "../services/docs-available.js";
+import {
+  docsAvailable,
+  docsCreationOpenFor,
+} from "../services/docs-available.js";
 import { githubReadsConfigured } from "../services/github-app.js";
 import { BoundedMemo } from "../util/bounded-memo.js";
 import { VERSION } from "../version.gen.js";
@@ -112,7 +115,7 @@ export function formatFeaturesOf(
   const docs = docsAvailable(env);
   return {
     docs,
-    docCreation: docs && flags["docs.enabled"] === true,
+    docCreation: docsCreationOpenFor(env, flags),
     docSuggest: docs && flags[DOCS_SUGGESTING_FLAG] === true,
     slides: flags["slides.enabled"] === true,
     folders: flags["folders.enabled"] === true,

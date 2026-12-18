@@ -34,6 +34,27 @@ export function useCanCreate(): boolean {
 }
 
 /**
+ * Whether this client may open Docs creation (#4843):
+ * - Hosted installs and Workers Paid self-hosts keep GA Docs creation even when
+ *   `docs.enabled` is off.
+ * - Workers Free self-hosts require `docs.enabled`.
+ */
+export function canCreateDocsFor(
+  me: Me | null | undefined,
+  docsRollout: boolean,
+): boolean {
+  return (
+    docsRollout || me?.instance.hosted === true || me?.instance.plan === "paid"
+  );
+}
+
+export function useDocsCreationAllowed(): boolean {
+  const me = useMe();
+  const rollout = useFlag("docs.enabled");
+  return canCreateDocsFor(me.status === "authed" ? me.me : null, rollout);
+}
+
+/**
  * New doc beside the "doc is full" message: only where the Library would offer
  * it (docs on, the caller may create), in the doc's own space. A component of
  * its own so its hosted reads run only when the viewer renders it: the Shell
@@ -42,10 +63,10 @@ export function useCanCreate(): boolean {
 export function FullDocNewDoc({ spaceOf }: { spaceOf: string | undefined }) {
   const me = useMe();
   const canCreate = useCanCreate();
-  const rollout = useFlag("docs.enabled");
+  const docsAllowed = useDocsCreationAllowed();
   const space = useUploadSpace(spaceOf);
   if (
-    !rollout ||
+    !docsAllowed ||
     !canCreate ||
     me.status !== "authed" ||
     me.me.instance.docs !== "on"
@@ -100,7 +121,7 @@ export function NewDocButton({
   /** #4163: compact primary button matching Library header v2 (`+ New doc` / mobile `+ New`). */
   compact?: boolean;
 }) {
-  const rollout = useFlag("docs.enabled");
+  const docsAllowed = useDocsCreationAllowed();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -146,7 +167,7 @@ export function NewDocButton({
       setBusy(false);
     }
   };
-  if (!rollout && docs !== "needs_paid") return null;
+  if (!docsAllowed && docs !== "needs_paid") return null;
   if (compact) {
     return (
       <button

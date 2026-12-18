@@ -156,7 +156,10 @@ async function downloadUrl(
 }
 
 import { editDoc } from "../../services/doc-edit.js";
-import { docsAvailable } from "../../services/docs-available.js";
+import {
+  docsAvailable,
+  docsCreationOpenFor,
+} from "../../services/docs-available.js";
 
 /** Bounded (< 2 KiB) summary/reference for a single version whose file manifest exceeds the 10 KiB default budget. */
 function summarizeOversizedVersion(v: VersionInfo) {
@@ -402,11 +405,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
 
   server.registerTool(
     "publish_artifact",
-    toolConfig(
-      "publish_artifact",
-      sp,
-      docsAvailable(env) && t.flags?.["docs.enabled"] === true,
-    ),
+    toolConfig("publish_artifact", sp, docsCreationOpenFor(env, t.flags ?? {})),
     (input) =>
       guard(async () => {
         if (

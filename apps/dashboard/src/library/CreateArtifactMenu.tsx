@@ -49,7 +49,11 @@ import {
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
-import { DOCS_GATE_TITLE, DocsGateBody } from "./NewDoc";
+import {
+  DOCS_GATE_TITLE,
+  DocsGateBody,
+  useDocsCreationAllowed,
+} from "./NewDoc";
 import { useIsPhoneViewport } from "./useIsPhoneViewport";
 import "./createArtifactMenu.css";
 
@@ -379,7 +383,7 @@ export function useCreateDoc(
   >,
   openGate: () => void = () => {},
 ) {
-  const docsEnabled = useFlag("docs.enabled");
+  const docsEnabled = useDocsCreationAllowed();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -494,7 +498,7 @@ function useCreateArtifactItems(
   onSelectClose: () => void,
 ) {
   const slidesEnabled = useFlag("slides.enabled");
-  const docsEnabled = useFlag("docs.enabled");
+  const docsEnabled = useDocsCreationAllowed();
   const foldersEnabled = useFlag("folders.enabled");
   const designEnabled = useOptionalFlag("design.enabled");
   const [docsGateOpen, setDocsGateOpen] = useState(false);

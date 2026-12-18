@@ -16,7 +16,7 @@ import { z } from "zod";
  * authz stay authoritative and are never overridden by a runtime flag. These
  * keys are rollout & visibility switches only.
  *
- * `docs.enabled`: new Docs creation and inline anchor/highlight UI; existing docs remain usable.
+ * `docs.enabled`: Workers Free self-hosted Docs creation plus inline comment/Ask anchors (#2535) and direct agent edit highlights (#2118); hosted and Workers Paid Docs creation remains GA (#4843) and existing docs remain usable.
  * `design.enabled`: Collaborative Design artifacts and native canvas (#3488).
  * `slides.enabled`: Native Slides format and two-window presentation (#3526).
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).

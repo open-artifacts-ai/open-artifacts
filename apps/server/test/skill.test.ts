@@ -1479,12 +1479,13 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       label: string,
       over: Record<string, string>,
       expectDoc: boolean,
-      creation: boolean,
+      flagOn: boolean,
+      expectCreation: boolean,
     ) => {
       // With slides.enabled on, the full format enum in /skill/tools.md matches tools/list 1:1.
       const envWithSlides = E({
         ...over,
-        FLAG_OVERRIDES: `slides.enabled,docs.enabled=${creation}`,
+        FLAG_OVERRIDES: `slides.enabled,docs.enabled=${flagOn}`,
       });
       const c = await connect(pat, { env: envWithSlides });
       try {
@@ -1494,7 +1495,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
           const mcpFormats = formatEnumInTool(tools, name);
           const skillFormats = formatEnumInSection(sections.get(name));
           expect(mcpFormats.includes("doc"), `${label} mcp ${name}`).toBe(
-            expectDoc && (name === "list_artifacts" || creation),
+            expectDoc && (name === "list_artifacts" || expectCreation),
           );
           expect(skillFormats, `${label} ${name}`).toEqual(mcpFormats);
         }
@@ -1504,7 +1505,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       // With default flags (slides off), doc presence still matches docsAvailable while slides stays omitted.
       const defaultEnv = E({
         ...over,
-        FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled=${creation}`,
+        FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.enabled=${flagOn}`,
       });
       const defaultSections = toolSections(
         await skillPart("tools", defaultEnv),
@@ -1512,7 +1513,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       for (const name of ["publish_artifact", "list_artifacts"] as const) {
         const skillFormats = formatEnumInSection(defaultSections.get(name));
         expect(skillFormats.includes("doc"), `${label} default ${name}`).toBe(
-          expectDoc && (name === "list_artifacts" || creation),
+          expectDoc && (name === "list_artifacts" || expectCreation),
         );
         expect(
           skillFormats.includes("slides"),
@@ -1528,9 +1529,22 @@ describe("edit_doc in the skill is per install (#2578)", () => {
           { PLAN: "free", HOSTED: "1" },
           true,
           creation,
+          true,
         );
-        await checkParity("paid", { PLAN: "paid", HOSTED: "" }, true, creation);
-        await checkParity("free", { PLAN: "free", HOSTED: "" }, true, creation);
+        await checkParity(
+          "paid",
+          { PLAN: "paid", HOSTED: "" },
+          true,
+          creation,
+          true,
+        );
+        await checkParity(
+          "free",
+          { PLAN: "free", HOSTED: "" },
+          true,
+          creation,
+          creation,
+        );
       }
     });
 
@@ -1542,6 +1556,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         { PLAN: "paid", HOSTED: "1" },
         false,
         true,
+        false,
       );
     } finally {
       DOC_SWITCH.creation = prev;

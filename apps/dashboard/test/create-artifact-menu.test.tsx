@@ -428,7 +428,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       ).toBeNull();
     });
 
-    it("omits Docs, Slides, Design, and New folder when rollout flags are OFF even with stale Docs capability", async () => {
+    it("omits Docs, Slides, Design, and New folder on Workers Free when rollout flags are OFF even with stale Docs capability", async () => {
       setupMe({
         "library.header_v2": true,
         "docs.enabled": false,
@@ -453,6 +453,44 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       expect(within(menu).queryByText("New design")).toBeNull();
       expect(within(menu).queryByText("New folder")).toBeNull();
     });
+
+    it.each([
+      ["hosted", { hosted: true, plan: "free" as const }],
+      ["workers-paid", { hosted: false, plan: "paid" as const }],
+    ])(
+      "keeps GA Doc creation on %s when docs.enabled is OFF (#4843)",
+      async (_label, instancePatch) => {
+        setupMe(
+          {
+            "library.header_v2": true,
+            "docs.enabled": false,
+            "slides.enabled": false,
+            "folders.enabled": false,
+          },
+          {
+            instance: {
+              ...fixtures.me.instance,
+              ...instancePatch,
+            },
+          },
+        );
+        mount("/");
+
+        const plusBtn = await screen.findByRole("button", {
+          name: "Create new artifact",
+        });
+        fireEvent.click(plusBtn);
+        const menu = await screen.findByRole("menu", {
+          name: "Create artifact",
+        });
+
+        expect(
+          within(menu)
+            .getAllByRole("menuitem")
+            .map((el) => el.getAttribute("data-create-item")),
+        ).toEqual(["doc", "upload"]);
+      },
+    );
 
     it("gates Slides and New folder independently on slides.enabled and folders.enabled", async () => {
       setupMe({

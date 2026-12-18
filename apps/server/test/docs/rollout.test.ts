@@ -160,26 +160,92 @@ describe("Docs creation rollout versus stored-doc capability", () => {
     },
   );
 
-  it("requires both rollout and switch/preview for every plan", async () => {
-    for (const PLAN of [undefined, "free", "paid"] as const)
-      for (const creation of [false, true])
-        for (const preview of [undefined, "1"])
-          for (const on of [false, true]) {
-            DOC_SWITCH.creation = creation;
-            const e = {
-              ...env,
-              PLAN,
-              DOCS_PREVIEW: preview,
-              QUONFIG_SDK_KEY: undefined,
-              FLAG_OVERRIDES: on ? "docs.enabled" : undefined,
-            } as Env;
-            const want = on && (creation || preview === "1");
-            expect(await docsCreationEnabled(e, member)).toBe(want);
-            expect(
-              docsState(e, { ...DEFAULT_RUNTIME_FLAGS, "docs.enabled": on }),
-            ).toBe(want ? "on" : undefined);
-          }
+  it("keeps hosted and Workers Paid GA (#4843) while gating Workers Free behind docs.enabled", async () => {
+    for (const HOSTED of [undefined, "1"] as const)
+      for (const PLAN of [undefined, "free", "paid"] as const)
+        for (const creation of [false, true])
+          for (const preview of [undefined, "1"])
+            for (const on of [false, true]) {
+              DOC_SWITCH.creation = creation;
+              const e = {
+                ...env,
+                HOSTED,
+                PLAN,
+                DOCS_PREVIEW: preview,
+                QUONFIG_SDK_KEY: undefined,
+                FLAG_OVERRIDES: on ? "docs.enabled" : undefined,
+              } as Env;
+              const want =
+                (creation || preview === "1") &&
+                (HOSTED === "1" || PLAN === "paid" || on);
+              expect(await docsCreationEnabled(e, member)).toBe(want);
+              expect(
+                docsState(e, { ...DEFAULT_RUNTIME_FLAGS, "docs.enabled": on }),
+              ).toBe(want ? "on" : undefined);
+            }
   });
+
+  it.each([
+    ["hosted", { HOSTED: "1", PLAN: "free" }],
+    ["workers-paid", { HOSTED: undefined, PLAN: "paid" }],
+  ] as const)(
+    "%s keeps GA Docs creation, copy, /me, MCP, and skill open when docs.enabled is off (#4843)",
+    async (_label, deploy) => {
+      DOC_SWITCH.creation = true;
+      const gaEnv = {
+        ...env,
+        ...deploy,
+        SKILL_MD: "1",
+        QUONFIG_SDK_KEY: undefined,
+        FLAG_OVERRIDES: "docs.enabled=false",
+      } as Env;
+      const made = await api(
+        app,
+        R.artifacts,
+        owner.cookie,
+        {
+          method: "POST",
+          body: {
+            title: "GA doc",
+            format: "doc",
+            content: "Created on GA without docs.enabled.",
+          },
+        },
+        gaEnv,
+      );
+      expect(made.status).toBe(201);
+      const { id } = (await made.json()) as { id: string };
+      const copy = await api(
+        app,
+        R.copyArtifact(id),
+        owner.cookie,
+        { method: "POST", body: {} },
+        gaEnv,
+      );
+      expect(copy.status).toBe(201);
+      const me = await api(app, R.me, owner.cookie, {}, gaEnv);
+      expect(
+        ((await me.json()) as { instance: { docs?: string } }).instance.docs,
+      ).toBe("on");
+      for (const part of ["files", "tools", "import"] as const) {
+        const res = await api(app, `/skill/${part}.md`, null, {}, gaEnv);
+        expect(res.status).toBe(200);
+        expect(await res.text()).not.toContain("New Docs creation is off.");
+      }
+      const pat = await createPat(env, owner.userId, "GA-Docs");
+      const client = await connect(pat.token, { env: gaEnv });
+      try {
+        const tools = (await client.listTools()).tools;
+        expect(
+          JSON.stringify(
+            tools.find((t) => t.name === "publish_artifact")?.inputSchema,
+          ),
+        ).toContain('"doc"');
+      } finally {
+        await close(client);
+      }
+    },
+  );
 
   it("off rejects creation/copy while an existing doc remains readable, editable and saveable", async () => {
     DOC_SWITCH.creation = true;
