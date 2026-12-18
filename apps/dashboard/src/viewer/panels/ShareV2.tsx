@@ -246,6 +246,13 @@ const CAPS_V2 = [
   },
 ] as const;
 
+export const AGENT_PERMISSION = {
+  key: "agent",
+  name: "Agent actions",
+  desc: "Lets this page suggest requests to an agent. You review each request before you send it.",
+  hasWriters: false,
+} as const;
+
 const WRITERS: { value: DataWriters; label: string }[] = [
   { value: "viewers", label: "Everyone who can open it" },
   { value: "editors", label: "Only editors" },
@@ -253,27 +260,28 @@ const WRITERS: { value: DataWriters; label: string }[] = [
 
 function InteractivePermissions({
   artifact,
+  owner,
   usedCaps,
   disabled,
   onSave,
 }: {
   artifact: ArtifactSummary;
+  owner: boolean;
   usedCaps?: ReadonlySet<keyof Capabilities>;
   disabled: boolean;
   onSave: (p: ArtifactPatch) => void;
 }) {
   const onPage = artifact.format === "html";
-
-  const activeCount = onPage
-    ? (artifact.capabilities.db ? 1 : 0) +
-      (artifact.capabilities.storage ? 1 : 0) +
-      (artifact.capabilities.viewer ? 1 : 0)
-    : 0;
-  const reqCount = onPage
-    ? (["db", "storage", "viewer"] as const).filter(
-        (k) => !artifact.capabilities[k] && usedCaps?.has(k),
-      ).length
-    : 0;
+  const permissions =
+    useFlag("artifacts.agent_actions") && owner
+      ? [...CAPS_V2, AGENT_PERMISSION]
+      : CAPS_V2;
+  const activeCount = permissions.filter(
+    ({ key }) => artifact.capabilities[key],
+  ).length;
+  const reqCount = permissions.filter(
+    ({ key }) => !artifact.capabilities[key] && usedCaps?.has(key),
+  ).length;
   const shouldAutoExpand = activeCount > 0 || reqCount > 0;
   const [expanded, setExpanded] = useState(shouldAutoExpand);
 
@@ -310,9 +318,12 @@ function InteractivePermissions({
           <p className="m-0 px-[2px] pb-[2px] text-[11.5px] text-muted-foreground">
             Choose what this interactive page is allowed to save or see.
           </p>
-          {CAPS_V2.map((cap) => {
-            const isOn = artifact.capabilities[cap.key];
-            const isActive = isOn && (cap.key !== "db" || usedCaps?.has("db"));
+          {permissions.map((cap) => {
+            const isOn = artifact.capabilities[cap.key] === true;
+            const isActive =
+              isOn &&
+              cap.key !== "agent" &&
+              (cap.key !== "db" || usedCaps?.has("db"));
             const isRequested = !isOn && usedCaps?.has(cap.key);
             return (
               <div
@@ -336,9 +347,11 @@ function InteractivePermissions({
                         </span>
                       )}
                     </div>
-                    <span className="inline-flex w-fit items-center gap-[4px] rounded-[4px] border border-[var(--oa-divider)] bg-[var(--oa-surface-2)] px-[6px] py-[1px] text-[10.5px] font-semibold text-[var(--oa-text-2)]">
-                      {cap.scope} &middot; {cap.scopeHint}
-                    </span>
+                    {"scope" in cap && (
+                      <span className="inline-flex w-fit items-center gap-[4px] rounded-[4px] border border-[var(--oa-divider)] bg-[var(--oa-surface-2)] px-[6px] py-[1px] text-[10.5px] font-semibold text-[var(--oa-text-2)]">
+                        {cap.scope} &middot; {cap.scopeHint}
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -1072,6 +1085,7 @@ export function ShareV2({
           {/* Interactive Page Permissions (HTML only) */}
           <InteractivePermissions
             artifact={artifact}
+            owner={me?.user.id === artifact.owner.id}
             usedCaps={usedCaps}
             disabled={!vis}
             onSave={save}

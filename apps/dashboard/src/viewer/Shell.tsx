@@ -25,6 +25,7 @@ import {
   type Dispatch,
   lazy,
   type ReactNode,
+  type RefObject,
   type SetStateAction,
   Suspense,
   type SyntheticEvent,
@@ -57,6 +58,11 @@ import { NotFound } from "../pages/NotFound";
 import { NotPublic } from "../pages/NotPublic";
 import { openPalette } from "../palette/store";
 import { ViewerPaletteActions } from "../palette/useViewerPaletteActions";
+import {
+  AgentActionHost,
+  type AgentController,
+  agentBridge,
+} from "./agent-actions/AgentActionHost";
 import { BacklinkBar } from "./attachments/BacklinkBar";
 import {
   createBridge,
@@ -340,6 +346,7 @@ export function ErrorPanel({ onRetry }: { onRetry?: () => void }) {
 }
 
 function Viewer({
+  agentHost,
   embedded,
   artifact,
   version,
@@ -380,6 +387,7 @@ function Viewer({
   designCommitState,
   designSelection,
 }: {
+  agentHost: RefObject<AgentController | null>;
   /** #4202: notify shell synchronously when an inline/source save starts (returns settle disposer). */
   onInlineSaveStart?: () => () => void;
   /** #4202: report active/flushing/saving edit state so chromeOpen() suppresses swaps while flushing/saving. */
@@ -1570,6 +1578,23 @@ function Viewer({
   // A pending Share edit must never grant the frame new capabilities.
   const confirmed =
     useConfirmedData<ArtifactSummary>(qk.artifact(artifact.id)) ?? artifact;
+  const agentActions =
+    useFlag("artifacts.agent_actions") &&
+    shown &&
+    authed &&
+    !!meId &&
+    !readOnly &&
+    role !== "guest" &&
+    !embedded &&
+    !isEmbed() &&
+    !gone &&
+    !signedOut &&
+    !confirmed.folderSealed &&
+    can.edit &&
+    fmt === "html" &&
+    confirmed.format === "html" &&
+    confirmed.capabilities.agent === true &&
+    (!explicitVersion || version === confirmed.currentVersion);
   const latest = useRef({ artifact: confirmed, viewer, theme });
   latest.current = { artifact: confirmed, viewer, theme };
   // #2287: the Welcome page may ask how far the checklist is; the bridge
@@ -2287,6 +2312,7 @@ function Viewer({
       liveAsks,
       url: src,
       ...latest.current,
+      ...agentBridge(agentHost, version),
       onboarding: () => gate.current,
       // #3037: what this page's code reaches for, for the Share panel. In
       // memory only: a full page reload clears the marks, a frame reload keeps
@@ -2371,6 +2397,7 @@ function Viewer({
     gone,
     noteUse,
     liveAsks,
+    agentHost,
     askSlots,
   ]);
 
@@ -2394,8 +2421,10 @@ function Viewer({
   useEffect(() => bridge.current?.setTheme(theme), [theme]);
   // Access settings changed under an open frame (Share): the bridge follows.
   useEffect(() => {
+    // Re-check the host after a flag change or a preloaded layer becoming visible.
+    void agentActions;
     bridge.current?.setArtifact(confirmed);
-  }, [confirmed]);
+  }, [confirmed, agentActions]);
 
   const asks = useMemo(() => {
     const all = [...cmt.ordered, ...cmt.orphans];
@@ -2831,6 +2860,21 @@ function Viewer({
   };
   return (
     <CommentsProvider value={cmt}>
+      {agentActions && meId && (
+        <AgentActionHost
+          key={meId}
+          controller={agentHost}
+          bridge={bridge}
+          artifact={confirmed}
+          viewerId={meId}
+          version={version}
+          author={
+            versionInfo?.version === version ? versionInfo.createdBy : undefined
+          }
+          onReview={touch}
+          onView={(n) => void navigate({ to: viewerPath(artifact.id, n) })}
+        />
+      )}
       {/* #4513: the palette lists this page's own actions first (nothing with the flag off). */}
       <ViewerPaletteActions
         artifact={artifact}
@@ -3995,12 +4039,15 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
   );
   const topNavV2 = useFlag("viewer.top_nav_v2") || !!embedded;
   const presenceEnabled = useFlag(VIEWER_PRESENCE_FLAG);
+  const agentHost = useRef<AgentController | null>(null);
   const presenceFor =
     presenceEnabled && !embedded && !embed && me.status === "authed"
       ? `${me.me.user.id}/${me.me.user.role}/${me.me.auth?.cap ?? ""}`
       : undefined;
   const live = useLiveVersions({
     id,
+    onAgentRun: (run) => agentHost.current?.receive(run),
+    onAgentSync: () => agentHost.current?.sync(),
     presenceFor,
     data,
     explicit: v,
@@ -4162,6 +4209,7 @@ function ArtifactShell({ id, v, chromeless = false, embedded }: ShellProps) {
             aria-hidden={shown ? undefined : true}
           >
             <Viewer
+              agentHost={agentHost}
               embedded={embedded && { ...embedded, panel, setPanel }}
               artifact={data}
               version={n}

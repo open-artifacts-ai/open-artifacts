@@ -1983,6 +1983,33 @@ describe("host-mediated agent actions (#5034)", () => {
   const result = (id: string) =>
     post.mock.calls.find((c) => c[0].id === id)?.[0];
   const unavailable = { available: false, state: "unavailable" };
+  it("announces confirmed permission changes to the current frame and keeps its theme", () => {
+    let active = false;
+    const bridge = open({ agentActionsEnabled: () => active });
+    bridge.setTheme("dark");
+    post.mockClear();
+    bridge.setArtifact(agentArt);
+    expect(post).not.toHaveBeenCalled();
+    active = true;
+    bridge.setArtifact(agentArt);
+    expect(post.mock.calls.map(([m]) => m.type)).toEqual([
+      "shell.protocol",
+      "welcome",
+    ]);
+    expect(post.mock.calls[1]?.[0]).toMatchObject({
+      capabilities: { agent: true },
+      theme: "dark",
+    });
+    post.mockClear();
+    bridge.setArtifact(agentArt);
+    expect(post).not.toHaveBeenCalled();
+    active = false;
+    bridge.setArtifact(agentArt);
+    expect(post.mock.calls[0]?.[0].capabilities).not.toHaveProperty("agent");
+    post.mockClear();
+    bridge.setAgentRun(run);
+    expect(post).not.toHaveBeenCalled();
+  });
   it.each([
     { options: { agentActionsEnabled: () => false } },
     { options: { viewer: null } },
@@ -2049,10 +2076,16 @@ describe("host-mediated agent actions (#5034)", () => {
       { ...proposal, typed: true, answer: { yes: true }, confirmed: true },
       "spoof",
     );
+    call(
+      "agent.request",
+      { ...proposal, selectedAgent: { key: "agent:spoof", startedAt: time } },
+      "redirect",
+    );
     send({ oa: 1, type: "agent.send", ...proposal });
     call("agent.request", proposal, "no-ui");
     await flush();
     expect(result("spoof").error.code).toBe("bad_request");
+    expect(result("redirect").error.code).toBe("bad_request");
     expect(result("no-ui").error.code).toBe("capability_denied");
     expect(fetchMock).not.toHaveBeenCalled();
   });

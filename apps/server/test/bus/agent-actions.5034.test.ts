@@ -6,6 +6,7 @@ import {
   AGENT_ACTIONS_FLAG,
   AgentActionsSchema,
   AgentRunSchema,
+  type ArtifactAgent,
   type ArtifactEvent,
   ArtifactEventSchema,
   type BusNotice,
@@ -126,7 +127,10 @@ async function openDaemon(token: string, namespace: string, name: string) {
     ],
   } as never);
   await waitFor(bus, "hello_ok");
-  bus.send(up("up", "calculator", name, namespace));
+  bus.send({
+    ...up("up", "calculator", name, namespace),
+    name_chosen: true,
+  } as never);
   await waitFor(bus, "agent_ok");
   return bus;
 }
@@ -477,6 +481,8 @@ describe.each([false, true])("agent actions (#5034) hosted=%s", (hosted) => {
       { toIdentity: "other" },
       { toRoleId: newId() },
       { agent: { name: "Other" } },
+      { selectedAgent: { key: "agent:other" } },
+      { selectedAgent: { key: "agent:other", startedAt: "yesterday" } },
       { label: "\u2066\u200b" },
       { label: "l".repeat(121) },
       { prompt: "p".repeat(4001) },
@@ -494,6 +500,128 @@ describe.each([false, true])("agent actions (#5034) hosted=%s", (hosted) => {
     expect(sent).toEqual([]);
     expect(await runtimeStub(ev, id).agentRunList(user.id)).toEqual([]);
   });
+
+  it.each(["session", "role"] as const)(
+    "pins a one-off %s selection without relinking or allowing stale or editor redirects",
+    async (kind) => {
+      const sent = observeNotices();
+      const { id, cookie, user, name } = await linked(ev);
+      const editor = await share(ev, user, id);
+      const mach = await machine("Other laptop", user.id);
+      const namespace = ns("designer");
+      const alternate = await openDaemon(mach.token, namespace, "Design");
+      const roster = async () =>
+        (await read(
+          await api(app, R.artifactAgents(id), cookie, {}, ev),
+        )) as ArtifactAgent[];
+      const pageLink = async () => {
+        const page = (await read(
+          await api(app, R.artifact(id), cookie, {}, ev),
+        )) as {
+          linkedAgent?: { key: string };
+          pageAgent?: { key: string };
+        };
+        return (page.linkedAgent ?? page.pageAgent)?.key;
+      };
+      const agentKey = await pageLink();
+      expect(agentKey).toBeTruthy();
+      const choose = (
+        selectedAgent: unknown,
+        sender = cookie,
+        expectedVersion = 1,
+      ) =>
+        post(ev, id, sender, {
+          ...request,
+          agentKey,
+          expectedVersion,
+          selectedAgent,
+        });
+      const find = async (target: string) => {
+        const entry = (await roster()).find((a) => a.name === target);
+        if (!entry?.startedAt) throw new Error("Missing session in the roster");
+        return { key: entry.key, startedAt: entry.startedAt };
+      };
+      expect((await choose(await find("Design"))).status).toBe(403);
+      alternate.send({
+        v: 1,
+        type: "link_bind",
+        id: "design-link",
+        agent_ref: "calculator",
+        hash: await sha256Hex(crypto.randomUUID()),
+      } as never);
+      await waitFor(alternate, "link_bound");
+      const recipient = kind === "role" ? "Designer" : "Design";
+      if (kind === "role") {
+        const hub = await hubOf(user.id);
+        const agent = (await hub.snapshot()).agents.find(
+          (a) => a.name === "Design",
+        );
+        if (!agent) throw new Error("Missing session");
+        const res = await api(
+          app,
+          R.busRoles,
+          cookie,
+          {
+            method: "PUT",
+            body: { namespace, name: recipient, agentId: agent.id },
+          },
+          ev,
+        );
+        expect(res.status).toBe(200);
+      }
+      const pick = await find(recipient);
+      expect((await choose(pick, editor.cookie)).status).toBe(403);
+      expect((await choose(pick, cookie, 2)).status).toBe(409);
+      expect((await choose({ ...pick, key: "agent:unknown" })).status).toBe(
+        403,
+      );
+      expect(
+        (await choose({ ...pick, startedAt: new Date(0).toISOString() }))
+          .status,
+      ).toBe(403);
+      expect(
+        (await post(ev, id, cookie, { ...request, selectedAgent: pick }))
+          .status,
+      ).toBe(409);
+      expect(sent).toEqual([]);
+      const run = AgentRunSchema.parse(await read(await choose(pick), 201));
+      expect(run.state).toBe("delivered");
+      expect(await pageLink()).toBe(agentKey);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]?.to.name).not.toBe(name);
+      expect(sent[0]?.to.name).toBe(recipient);
+      expect(
+        kind === "role" ? sent[0]?.toRoleId : sent[0]?.toIdentity,
+      ).toBeTruthy();
+      expect(await waitFor(alternate, "deliver")).toMatchObject({
+        to_ref: "calculator",
+        meta: { kind: "artifact_action", artifact_id: id },
+      });
+      alternate.send({
+        v: 1,
+        id: "work",
+        type: "status",
+        from_ref: "calculator",
+        state: "working",
+      } as never);
+      await eventually(async () => {
+        const list = await read(
+          await api(app, R.agentActions(id), cookie, {}, ev),
+        );
+        expect(AgentActionsSchema.parse(list)).toMatchObject({
+          status: { state: "ready" },
+          runs: [{ runId: run.runId, state: "working" }],
+        });
+        expect(JSON.stringify(list)).not.toContain("Design");
+        expect(list).not.toHaveProperty("deliveredTo");
+      });
+      expect(await read(await cancel(ev, id, run.runId, cookie))).toMatchObject(
+        {
+          state: "cancelled",
+        },
+      );
+    },
+  );
 
   it("reuses #2577 for editors, including holds on public pages, and never wakes an agent that only answers its owner", async () => {
     const sent = observeNotices();

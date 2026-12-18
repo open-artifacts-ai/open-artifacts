@@ -121,14 +121,40 @@ export class AgentRuns {
     return { run: snapshot(row), replayed: false };
   }
 
-  list(actor: string) {
-    return this.sql
+  /** A verified recipient started a working turn after delivery. An already
+   * busy agent, another session or a late check after cancel is not progress. */
+  working(actor: string, identityId: string, since: number) {
+    const row = this.sql
+      .exec<Row>(
+        `update agent_runs set state='working', updated=? where actor=? and
+       identity_id=? and state='delivered' and updated<=? returning *`,
+        since,
+        actor,
+        identityId,
+        since,
+      )
+      .toArray()[0];
+    if (row) this.emit(row);
+  }
+
+  /** Private to the Worker. Only the snapshots can leave it. */
+  feed(actor: string, owner?: string) {
+    const rows = this.sql
       .exec<Row>(
         "select * from agent_runs where actor=? order by created desc, rowid desc",
         actor,
       )
-      .toArray()
-      .map(snapshot);
+      .toArray();
+    return {
+      runs: rows.map(snapshot),
+      deliveredTo: rows.find(
+        (r) => r.state === "delivered" && r.owner === owner,
+      )?.identity_id,
+    };
+  }
+
+  list(actor: string) {
+    return this.feed(actor).runs;
   }
 
   /** Internal only. Bus replay checks the original grant and exact version afresh. */

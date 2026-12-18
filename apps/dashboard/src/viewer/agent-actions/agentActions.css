@@ -1,0 +1,326 @@
+/* Agent actions v1 (LZevijdJL7Jc3jx3). Keep the review and run chrome
+   independent of the page's styles and the classic and current nav palettes. */
+:is(.oa-action-sheet, .oa-action-pill) {
+  --bg: light-dark(#f5f7fa, #12151b);
+  --paper: light-dark(#fff, #191d25);
+  --ink: light-dark(#15181c, #edf0f6);
+  --sub: light-dark(#606978, #a3adbd);
+  --rule: light-dark(#e1e5ec, #303743);
+  --link: light-dark(#1d45b8, #a4b9ff);
+  --wash: light-dark(#e7eefc, #273454);
+  --ok: light-dark(#177452, #62d9aa);
+  --oa-border: light-dark(#ccd3de, #333b49);
+  --oa-accent: light-dark(#2350d0, #7f9cff);
+  --oa-warning: light-dark(#895300, #f4c252);
+  --oa-warning-soft: light-dark(#fff9df, #352a19);
+  font: 13px / 1.48 var(--oa-font-sans);
+  background: var(--paper);
+  color: var(--ink);
+  svg {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    stroke-width: 1.75;
+  }
+  button,
+  select {
+    background: none;
+    color: inherit;
+    font: inherit;
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  button:hover {
+    background: var(--bg);
+  }
+  button:disabled {
+    opacity: 0.52;
+    cursor: default;
+  }
+  :focus-visible {
+    outline: 2px solid var(--link);
+    outline-offset: 2px;
+  }
+  .error {
+    color: light-dark(#ae3420, #ff9980);
+  }
+}
+
+.oa-action-pill {
+  display: flex;
+  align-items: center;
+  position: fixed;
+  z-index: 40;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: max(16px, env(safe-area-inset-bottom));
+  border-radius: 22px;
+  border: 1px solid var(--oa-border);
+  box-shadow:
+    0 6px 24px #101a2d1f,
+    0 1px 5px #101a2d0e;
+  padding: 4px 9px 4px 12px;
+  white-space: nowrap;
+  font-size: 12px;
+  max-width: calc(100% - 14px);
+  gap: 7px;
+  font-weight: 560;
+  button,
+  a {
+    font-weight: 600;
+    min-height: 28px;
+    padding: 0 6px;
+  }
+  .link,
+  a {
+    color: var(--link);
+  }
+  a {
+    display: inline-flex;
+    align-items: center;
+  }
+  a:hover {
+    text-decoration: underline;
+  }
+  .oa-action-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+.oa-action-sheet {
+  /* The dialog itself receives initial focus. Its interactive controls
+     retain the focus indicators above when tabbing. */
+  &:focus {
+    outline: none;
+  }
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  max-height: min(90dvh, 830px);
+  width: min(496px, 94%);
+  border: none;
+  box-shadow:
+    0 20px 70px #080f202e,
+    0 0 0 1px var(--rule);
+  border-radius: 16px;
+  padding: 0;
+  overflow: hidden;
+  &[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  &::backdrop {
+    background: light-dark(#10192750, #0008);
+  }
+  header,
+  footer,
+  .oa-action-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  header,
+  footer {
+    flex: none;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--rule);
+  }
+  header > svg:first-child {
+    color: var(--link);
+  }
+  header button {
+    width: 30px;
+    height: 30px;
+  }
+  h2 {
+    margin: 0;
+    flex: 1;
+    min-width: 0;
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -0.4px;
+  }
+  p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  small {
+    font-size: 12px;
+    color: var(--sub);
+    overflow-wrap: anywhere;
+  }
+  footer {
+    justify-content: flex-end;
+    border: 0;
+    border-top: 1px solid var(--rule);
+    padding-bottom: max(14px, env(safe-area-inset-bottom));
+    button {
+      padding: 0 13px;
+      border: 1px solid var(--oa-border);
+      font-weight: 560;
+      height: 35px;
+      background: var(--paper);
+      border-radius: 8px;
+    }
+    .primary {
+      color: light-dark(white, #10131a);
+      background: var(--oa-accent);
+      border-color: transparent;
+    }
+    .primary:hover {
+      background: var(--oa-accent);
+      filter: brightness(0.93);
+    }
+  }
+  .oa-action-content {
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 16px 20px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  label.oa-action-row {
+    justify-content: space-between;
+    font-weight: 550;
+  }
+  .oa-action-target {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: min(220px, 70%);
+    min-height: 30px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--oa-accent) 32%, var(--oa-border));
+    background: var(--wash);
+    color: var(--link);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 4px 10px;
+    position: relative;
+    cursor: pointer;
+    bdi {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    select {
+      appearance: none;
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      width: 100%;
+    }
+    &:hover {
+      border-color: var(--oa-accent);
+    }
+    &:focus-within {
+      outline: 2px solid var(--link);
+    }
+    &[data-offline="true"] {
+      border-color: color-mix(in srgb, var(--oa-warning) 45%, var(--oa-border));
+      background: var(--oa-warning-soft);
+      color: var(--oa-warning);
+    }
+    &[data-offline="true"]:hover {
+      border-color: var(--oa-warning);
+    }
+  }
+  .oa-action-dot {
+    height: 7px;
+    width: 7px;
+    border-radius: 100%;
+    background: var(--ok);
+    display: inline-block;
+  }
+  textarea,
+  pre {
+    font:
+      400 14px / 1.53 Geist,
+      system-ui,
+      sans-serif;
+    background: var(--paper);
+    color: var(--ink);
+    border: 1px solid var(--oa-border);
+    border-radius: 8px;
+    display: block;
+    width: 100%;
+    padding: 11px 12px;
+    resize: none;
+    margin: 6px 0 0;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+  pre {
+    font: 12px / 1.5 monospace;
+    background: var(--bg);
+    white-space: pre-wrap;
+  }
+  summary {
+    cursor: pointer;
+    font-weight: 550;
+    display: list-item;
+    list-style: revert;
+  }
+  summary small {
+    margin-left: 7px;
+    font-weight: 400;
+  }
+  .oa-action-warning {
+    background: var(--oa-warning-soft);
+    color: var(--oa-warning);
+    padding: 12px;
+    border-radius: 9px;
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .oa-action-warning svg {
+    margin-top: 2px;
+  }
+}
+@media (max-width: 600px) {
+  .oa-action-pill {
+    bottom: max(10px, env(safe-area-inset-bottom));
+    gap: 4px;
+    button,
+    a {
+      min-height: 36px;
+    }
+    .oa-action-name {
+      display: none;
+    }
+  }
+  .oa-action-sheet {
+    width: min(390px, 100%);
+    max-width: 100%;
+    margin: auto auto 0;
+    border-radius: 18px 18px 0 0;
+    max-height: 92dvh;
+    header,
+    footer {
+      padding-left: 16px;
+      padding-right: 16px;
+    }
+    .oa-action-content {
+      padding: 14px 16px;
+    }
+    textarea {
+      font-size: 16px;
+    }
+    footer button {
+      min-height: 44px;
+    }
+    .oa-action-target {
+      min-height: 38px;
+    }
+  }
+}

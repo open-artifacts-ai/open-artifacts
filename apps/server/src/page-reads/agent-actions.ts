@@ -23,9 +23,20 @@ import { runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { runtimeStub } from "../runtime/do.js";
 import { decide } from "../services/agent-requests.js";
-import { agentsBusyOn, busHub, busOn } from "../services/bus.js";
+import {
+  agentIdentityOf,
+  agentSessionOf,
+  agentsBusyOn,
+  busHub,
+  busOn,
+  roleFacesOf,
+} from "../services/bus.js";
 import { deliverNotice } from "../services/bus-delivery.js";
-import { type RosterAgent, roleIdFromKey } from "../services/comment-agents.js";
+import {
+  type RosterAgent,
+  roleIdFromKey,
+  viewerRosterAgents,
+} from "../services/comment-agents.js";
 import {
   isOutsideUser,
   MENTIONS_PER_SENDER_PER_HOUR,
@@ -75,30 +86,88 @@ async function targetFor(
   return { ...target, identityId: target.identityId };
 }
 
+/** A deliberate one-off switch is restricted to the owner's own live, linked
+ * sessions. Never route a stale selection by name, or change the page link. */
+async function selectedTarget(
+  env: Env,
+  a: ArtifactRow,
+  actor: string,
+  choice: NonNullable<AgentActionPost["selectedAgent"]>,
+): Promise<Pinned> {
+  if (actor !== a.ownerId || !busOn(env)) throw denied();
+  const roster = await viewerRosterAgents(env, a.id, actor);
+  const agent = roster.find(
+    (r) =>
+      r.key === choice.key &&
+      r.userId === actor &&
+      r.linked &&
+      r.online &&
+      !r.vacant &&
+      r.startedAt === choice.startedAt,
+  );
+  if (!agent) throw denied();
+  const role = roleIdFromKey(agent.key);
+  const identityId = role
+    ? (await roleFacesOf(env, actor, [role])).get(role)?.holderIdentityId
+    : (await agentIdentityOf(env, actor, agent.address))?.identityId;
+  if (!identityId) throw denied();
+  // The address may have been reassigned between the roster and identity
+  // reads. Check the resolved session, then deliver only to the pinned id.
+  const session = await agentSessionOf(env, actor, identityId);
+  if (
+    !session?.linked ||
+    session.state !== "live" ||
+    (session.startedAt ?? session.updatedAt) !== choice.startedAt ||
+    (role
+      ? session.roleId !== role
+      : session.namespace !== agent.address.namespace ||
+        session.name !== agent.address.name)
+  )
+    throw denied();
+  return { ...agent, identityId };
+}
+
 async function availability(
   env: Env,
   a: ArtifactRow,
   actor: string,
-): Promise<AgentStatus> {
-  if (!busOn(env)) return AGENT_UNAVAILABLE;
+  deliveredTo?: string,
+): Promise<{
+  status: AgentStatus;
+  working?: { identityId: string; since: number };
+}> {
+  if (!busOn(env)) return { status: AGENT_UNAVAILABLE };
   if (
     actor !== a.ownerId &&
     (await decide(env, actor, a.ownerId, a.id)) === "off"
   )
-    return AGENT_UNAVAILABLE;
+    return { status: AGENT_UNAVAILABLE };
   const target = await targetFor(env, a, actor);
-  if (!target) return { available: false, state: "unlinked" };
-  const role = roleIdFromKey(target.key);
-  const busy = await agentsBusyOn(
-    env,
-    target.userId,
-    role ? { roles: [role] } : { identities: [target.identityId] },
-  );
+  const role = target && roleIdFromKey(target.key);
+  const identities = target && !role ? [target.identityId] : [];
+  if (deliveredTo) identities.push(deliveredTo);
+  const busy = await agentsBusyOn(env, a.ownerId, {
+    identities,
+    roles: role ? [role] : [],
+  });
+  // A one-off selection can be different from the default recipient. Only
+  // the exact session that received this run can advance it to Working.
+  const progress = deliveredTo && busy.identities.get(deliveredTo);
+  const working =
+    deliveredTo &&
+    progress &&
+    progress.since !== undefined &&
+    progress.until &&
+    progress.until > Date.now()
+      ? { identityId: deliveredTo, since: progress.since }
+      : undefined;
+  if (!target)
+    return { status: { available: false, state: "unlinked" }, working };
   const presence = role
     ? busy.roles.get(role)
     : busy.identities.get(target.identityId);
   const away = presence?.offline || (!presence && !target.online);
-  return {
+  const status: AgentStatus = {
     available: !away,
     state: away
       ? "away"
@@ -109,6 +178,7 @@ async function availability(
     // name, machine label, bus namespace or member identity is never exposed.
     ...(target.product ? { agentName: target.product } : {}),
   };
+  return { status, working };
 }
 
 function actionNotice(
@@ -150,17 +220,22 @@ async function dispatch(
   actor: string,
   body: AgentActionPost,
 ) {
-  const target = await targetFor(env, a, actor);
-  if (!target) throw denied();
+  const linked = await targetFor(env, a, actor);
   if (
     (body.expectedVersion !== undefined &&
       body.expectedVersion !== a.currentVersion) ||
-    (body.agentKey !== undefined && body.agentKey !== target.key)
+    (body.agentKey !== undefined && body.agentKey !== linked?.key) ||
+    (body.selectedAgent &&
+      (body.expectedVersion === undefined || body.agentKey !== linked?.key))
   )
     throw new ApiError(
       "conflict",
       "The page or linked agent changed. Review the request again.",
     );
+  const target = body.selectedAgent
+    ? await selectedTarget(env, a, actor, body.selectedAgent)
+    : linked;
+  if (!target) throw denied();
   const own = actor === target.userId;
   const verdict = own
     ? "deliver"
@@ -266,10 +341,16 @@ export async function agentAction(
     case "send":
       return await dispatch(env, a, actor, request.body);
     case "list": {
-      const [status, runs] = await Promise.all([
-        availability(env, a, actor),
-        stub.agentRunList(actor),
-      ]);
+      const feed = await stub.agentRunFeed(actor, a.ownerId);
+      const { status, working } = await availability(
+        env,
+        a,
+        actor,
+        feed.deliveredTo,
+      );
+      const runs = working
+        ? await stub.agentRunList(actor, working)
+        : feed.runs;
       return { status, runs };
     }
     case "get": {

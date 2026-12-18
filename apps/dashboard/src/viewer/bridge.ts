@@ -354,6 +354,34 @@ export function createBridge(opts: BridgeOptions) {
     if (disposed) return;
     iframe.contentWindow?.postMessage(msg, "*");
   };
+  let currentTheme = opts.theme;
+  let announcedAgent = false;
+  const welcome = () => {
+    const { agent: _, ...legacy } = artifact.capabilities;
+    const enabled = agentEnabled();
+    announcedAgent = enabled;
+    // An opted-in frame can call status as soon as welcome resolves ready.
+    // Announce v16 first in this case only. Older peers keep their order.
+    if (enabled)
+      reply({ oa: 1, type: "shell.protocol", protocol: PROTOCOL_VERSION });
+    reply({
+      oa: 1,
+      type: "welcome",
+      capabilities: enabled ? artifact.capabilities : legacy,
+      viewer: viewer(),
+      theme: currentTheme,
+      // The runtime turns plain links to this app into navigate requests.
+      appOrigin: location.origin,
+    });
+    // #2408: a runtime adds newer fields only for a shell that says it knows them.
+    // Only to a runtime that can read it (an older one would drop it).
+    if (!enabled && frameProtocol >= PROTOCOL_SHELL_ANNOUNCES)
+      reply({
+        oa: 1,
+        type: "shell.protocol",
+        protocol: opts.liveAsks ? PROTOCOL_VERSION : PROTOCOL_BLOCK_ANCHORS,
+      });
+  };
   const ok = (rid: string, value: unknown) =>
     reply({ oa: 1, type: "result", id: rid, ok: true, value });
   const fail = (rid: string, code: ErrorCode, message: string) =>
@@ -938,29 +966,7 @@ export function createBridge(opts: BridgeOptions) {
     switch (m.type) {
       case "hello": {
         frameProtocol = m.protocol;
-        const { agent: _, ...legacy } = artifact.capabilities;
-        const enabled = agentEnabled();
-        // An opted-in frame can call status as soon as welcome resolves ready.
-        // Announce v16 first in this case only. Older peers keep their order.
-        if (enabled)
-          reply({ oa: 1, type: "shell.protocol", protocol: PROTOCOL_VERSION });
-        reply({
-          oa: 1,
-          type: "welcome",
-          capabilities: enabled ? artifact.capabilities : legacy,
-          viewer: viewer(),
-          theme: opts.theme,
-          // The runtime turns plain links to this app into navigate requests.
-          appOrigin: location.origin,
-        });
-        // #2408: a runtime adds newer fields only for a shell that says it knows them.
-        // Only to a runtime that can read it (an older one would drop it).
-        if (!enabled && frameProtocol >= PROTOCOL_SHELL_ANNOUNCES)
-          reply({
-            oa: 1,
-            type: "shell.protocol",
-            protocol: opts.liveAsks ? PROTOCOL_VERSION : PROTOCOL_BLOCK_ANCHORS,
-          });
+        welcome();
         if (shortcutsEnabled) syncShortcuts();
         onHello?.();
         break;
@@ -1136,15 +1142,23 @@ export function createBridge(opts: BridgeOptions) {
       return true;
     },
     setTheme(t: Theme) {
+      currentTheme = t;
       reply({ oa: 1, type: "theme", theme: t });
     },
     /**
      * The artifact changed (capabilities, dataWriters, visibility): later calls
      * follow it. Another artifact's summary is ignored: the id never changes.
-     * The frame's own copy (from welcome) refreshes on its next load.
+     * Only a confirmed agent permission transition re-negotiates the live
+     * capability. A preloaded frame is ineligible until it becomes visible.
      */
     setArtifact(next: ArtifactSummary) {
-      if (next.id === id) artifact = next;
+      if (next.id !== id) return;
+      artifact = next;
+      if (
+        frameProtocol >= PROTOCOL_AGENT_ACTIONS &&
+        agentEnabled() !== announcedAgent
+      )
+        welcome();
     },
     /** Comments (#682): the mode, then the threads to draw (anchors and ids only, never text). */
     setCommentsMode(mode: "off" | "view" | "select" | "pin") {
