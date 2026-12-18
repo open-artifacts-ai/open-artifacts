@@ -78,6 +78,7 @@ import {
   MEMORY_DRAG_TYPE,
   useMemoryGlobalDrag,
 } from "../folders/memoryDragStore";
+import { inboxTotalCount } from "../foryou/model";
 import { useMemoryPendingCount } from "./useMemoryPendingCount";
 import "../folders/folderTree.css";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
@@ -963,7 +964,7 @@ function Sidebar({
                         active={on("/inbox")}
                         icon={I.inbox}
                         label="Inbox"
-                        count={me.inbox?.needsYou}
+                        count={inboxTotalCount(me.inbox)}
                       />
                     )}
                     {canUseBus(me) && (

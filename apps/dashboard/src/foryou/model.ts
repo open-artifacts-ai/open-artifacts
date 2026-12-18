@@ -7,17 +7,18 @@ import type { List as Inbox, Item as InboxItem } from "./contract";
 
 export type BellState = { count: number; dot: boolean };
 
-/** The number counts only "Needs you"; unread updates light a dot, only when there is no number. */
-export function bellState(counts: Inbox["counts"]): BellState {
-  const count = counts.needsYou;
-  return { count, dot: count === 0 && counts.unreadUpdates > 0 };
+export function inboxTotalCount(inbox?: Inbox["counts"] | null): number {
+  return Math.max(0, (inbox?.needsYou ?? 0) + (inbox?.unreadUpdates ?? 0));
 }
 
-/** The bell's accessible name. */
-export function bellName({ count, dot }: BellState): string {
-  if (count === 1) return "For you, 1 needs you";
-  if (count > 1) return `For you, ${count} need you`;
-  return dot ? "For you, new updates" : "For you";
+export function bellState(counts: Inbox["counts"]): BellState {
+  return { count: inboxTotalCount(counts), dot: false };
+}
+
+export function bellName({ count }: BellState): string {
+  return count
+    ? `For you, ${count} inbox item${count === 1 ? "" : "s"}`
+    : "For you";
 }
 
 /** The counts as the list stands (after a change made here, before the server answers). */

@@ -55,24 +55,24 @@ describe("the bell", () => {
     expect(gets.some((c) => c.path.startsWith(R.meInbox))).toBe(false);
   });
 
-  it("counts only what needs you, from Me.inbox, before the list loads", async () => {
+  it("counts needs and unread updates, from Me.inbox, before the list loads", async () => {
     const gets = calls("GET");
     forYou("mixed");
     mount("/");
     const b = await bell();
-    expect(b).toHaveAccessibleName("For you, 2 need you");
-    expect(b.querySelector("[data-bell-count]")).toHaveTextContent("2");
+    expect(b).toHaveAccessibleName("For you, 3 inbox items");
+    expect(b.querySelector("[data-bell-count]")).toHaveTextContent("3");
     expect(b.querySelector("[data-bell-dot]")).toBeNull();
     expect(gets.some((c) => c.path === R.meInbox)).toBe(false);
   });
 
-  it("shows a dot, not a number, when only updates are new", async () => {
+  it("shows a number, when only updates are new", async () => {
     forYou("calm");
     mount("/");
     const b = await bell();
-    expect(b).toHaveAccessibleName("For you, new updates");
-    expect(b.querySelector("[data-bell-count]")).toBeNull();
-    expect(b.querySelector("[data-bell-dot]")).not.toBeNull();
+    expect(b).toHaveAccessibleName("For you, 1 inbox item");
+    expect(b.querySelector("[data-bell-count]")).toHaveTextContent("1");
+    expect(b.querySelector("[data-bell-dot]")).toBeNull();
   });
 
   it("has no number and no dot with nothing at all", async () => {
@@ -86,7 +86,7 @@ describe("the bell", () => {
   it("is in the viewer's title bar too", async () => {
     forYou("mixed");
     mount("/a/Cd5fGhJkLm6nPqRs");
-    expect(await bell()).toHaveAccessibleName("For you, 2 need you");
+    expect(await bell()).toHaveAccessibleName("For you, 3 inbox items");
   });
 });
 
@@ -407,7 +407,7 @@ describe("staying fresh", () => {
       forYou("mixed");
       mount("/");
       const b = await bell();
-      expect(b).toHaveAccessibleName("For you, 2 need you");
+      expect(b).toHaveAccessibleName("For you, 3 inbox items");
       const meGets = () => gets.filter((c) => c.path === R.me).length;
       // The server's counts change: the next refresh shows them.
       let needsYou = 5;
@@ -422,7 +422,7 @@ describe("staying fresh", () => {
       const n0 = meGets();
       await act(() => vi.advanceTimersByTimeAsync(60_000));
       await waitFor(() =>
-        expect(b).toHaveAccessibleName("For you, 5 need you"),
+        expect(b).toHaveAccessibleName("For you, 5 inbox items"),
       );
       expect(meGets()).toBeGreaterThan(n0);
 
@@ -432,12 +432,12 @@ describe("staying fresh", () => {
       const n1 = meGets();
       await act(() => vi.advanceTimersByTimeAsync(180_000));
       expect(meGets()).toBe(n1);
-      expect(b).toHaveAccessibleName("For you, 5 need you");
+      expect(b).toHaveAccessibleName("For you, 5 inbox items");
 
       // Back in focus: it asks at once.
       act(() => focusManager.setFocused(true));
       await waitFor(() =>
-        expect(b).toHaveAccessibleName("For you, 7 need you"),
+        expect(b).toHaveAccessibleName("For you, 7 inbox items"),
       );
       expect(meGets()).toBe(n1 + 1);
     } finally {
@@ -855,7 +855,7 @@ describe("failures and announcements", () => {
     );
     await findVisibleToast("Not found");
     await waitFor(() => expect(row()).not.toBeNull());
-    expect(await bell()).toHaveAccessibleName("For you, 2 need you");
+    expect(await bell()).toHaveAccessibleName("For you, 3 inbox items");
   });
 
   it("Later sends the browser's time zone, and omits it when unknown", async () => {
@@ -919,7 +919,9 @@ describe("failures and announcements", () => {
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "Tomorrow morning" }),
     );
-    await waitFor(() => expect(live).toHaveTextContent("For you, 1 needs you"));
+    await waitFor(() =>
+      expect(live).toHaveTextContent("For you, 2 inbox items"),
+    );
   });
 
   it("preserves a 409 ask refusal alert even when the refresh closes the thread and removes the inbox row", async () => {
@@ -1055,7 +1057,7 @@ describe("the handover card in For you (#3132)", () => {
     const sent = calls("POST");
     mount("/");
     const b = await bell();
-    expect(b).toHaveAccessibleName("For you, 1 needs you");
+    expect(b).toHaveAccessibleName("For you, 1 inbox item");
     const panel = await openPanel();
     fireEvent.click(
       within(panel).getByRole("button", { name: "Yes, hand it over" }),
@@ -1218,8 +1220,8 @@ describe("comment updates clear from bell popover after marking read or viewing"
 
     mount("/");
     const b = await bell();
-    expect(b).toHaveAccessibleName("For you, new updates");
-    expect(b.querySelector("[data-bell-dot]")).not.toBeNull();
+    expect(b).toHaveAccessibleName("For you, 2 inbox items");
+    expect(b.querySelector("[data-bell-count]")).not.toBeNull();
 
     const panel = await openPanel();
     const row1 = panel.querySelector(
@@ -1247,10 +1249,10 @@ describe("comment updates clear from bell popover after marking read or viewing"
       panel.querySelector('[data-for-you-item="itm:guest2"]'),
     ).not.toBeNull();
     expect(posts.some((c) => c.path === R.meInboxRead)).toBe(true);
-    // Still one unread guest comment -> bell dot stays lit.
-    expect(b).toHaveAccessibleName("For you, new updates");
+    // Still one unread guest comment -> bell count stays lit.
+    expect(b).toHaveAccessibleName("For you, 1 inbox item");
 
-    // Mark all read -> clears remaining guest comment, shows all-caught-up, clears bell dot.
+    // Mark all read -> clears remaining guest comment, shows all-caught-up, clears bell count.
     fireEvent.click(
       within(panel).getByRole("button", { name: "Mark all read" }),
     );
@@ -1258,7 +1260,7 @@ describe("comment updates clear from bell popover after marking read or viewing"
       await within(panel).findByText("You're all caught up."),
     ).toBeInTheDocument();
     await waitFor(() => expect(b).toHaveAccessibleName("For you"));
-    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+    expect(b.querySelector("[data-bell-count]")).toBeNull();
   });
 
   it("viewing a guest comment thread on the artifact page marks it read and clears the bell badge and popover", async () => {
@@ -1359,7 +1361,7 @@ describe("comment updates clear from bell popover after marking read or viewing"
     // Bell badge dot clears and opening the bell popover shows all caught up.
     const b = await bell();
     await waitFor(() => expect(b).toHaveAccessibleName("For you"));
-    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+    expect(b.querySelector("[data-bell-count]")).toBeNull();
     fireEvent.click(b);
     const panel = await screen.findByRole("dialog", { name: "For you" });
     expect(
@@ -1441,13 +1443,15 @@ describe("comment updates clear from bell popover after marking read or viewing"
     );
 
     mount(`/a/${LANDING_ID}?thread=${guestThreadId}`);
-    // First POST fails; bell rolls back to showing unread dot and does not tight-loop.
+    // First POST fails; bell rolls back to showing unread count and does not tight-loop.
     await waitFor(() => expect(attempts).toBe(1));
     const b = await bell();
-    await waitFor(() => expect(b).toHaveAccessibleName("For you, new updates"));
+    await waitFor(() =>
+      expect(b).toHaveAccessibleName("For you, 1 inbox item"),
+    );
     expect(attempts).toBe(1);
 
-    // Close and reopen the comments rail -> retries cleanly and clears the bell dot.
+    // Close and reopen the comments rail -> retries cleanly and clears the bell count.
     const toggle = screen.getByRole("button", { name: /^Comments/ });
     fireEvent.click(toggle);
     await waitFor(() =>
@@ -1459,7 +1463,7 @@ describe("comment updates clear from bell popover after marking read or viewing"
 
     await waitFor(() => expect(attempts).toBe(2));
     await waitFor(() => expect(b).toHaveAccessibleName("For you"));
-    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+    expect(b.querySelector("[data-bell-count]")).toBeNull();
   });
 
   it("marks >200 displayed threads read without truncating and prioritizes the target thread first", async () => {
@@ -1569,7 +1573,7 @@ describe("comment updates clear from bell popover after marking read or viewing"
 
     const b = await bell();
     await waitFor(() => expect(b).toHaveAccessibleName("For you"));
-    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+    expect(b.querySelector("[data-bell-count]")).toBeNull();
   });
 
   it("optimistically decrements the bell badge when marking an older unread item only cached in unreadOnly popover", async () => {
@@ -1621,8 +1625,8 @@ describe("comment updates clear from bell popover after marking read or viewing"
 
     mount("/");
     const b = await bell();
-    expect(b).toHaveAccessibleName("For you, new updates");
-    expect(b.querySelector("[data-bell-dot]")).not.toBeNull();
+    expect(b).toHaveAccessibleName("For you, 1 inbox item");
+    expect(b.querySelector("[data-bell-count]")).not.toBeNull();
 
     // Seed the default full-list cache (`["inbox"]`) first, containing ONLY the
     // newer read page (without `olderUnread`), so `["inbox"]` precedes
@@ -1654,10 +1658,10 @@ describe("comment updates clear from bell popover after marking read or viewing"
       await screen.findByRole("menuitem", { name: "Mark as read" }),
     );
 
-    // Before the POST resolves (zero refetch yet), the bell badge dot MUST
+    // Before the POST resolves (zero refetch yet), the bell badge MUST
     // already be cleared optimistically!
     await waitFor(() => expect(b).toHaveAccessibleName("For you"));
-    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+    expect(b.querySelector("[data-bell-count]")).toBeNull();
     expect(deferred.resolve).not.toBeNull();
 
     // Finish the in-flight POST and confirm settled state stays caught up.
@@ -1764,13 +1768,13 @@ describe("comment updates clear from bell popover after marking read or viewing"
     expect(attempts).toBe(1);
 
     // Now the earlier POST from the older openSeq fails -> must NOT block the
-    // reopened session; it retries cleanly and clears the bell dot.
+    // reopened session; it retries cleanly and clears the bell count.
     firstPost.resolve?.();
 
     await waitFor(() => expect(attempts).toBe(2));
     const b = await bell();
     await waitFor(() => expect(b).toHaveAccessibleName("For you"));
-    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+    expect(b.querySelector("[data-bell-count]")).toBeNull();
   });
 
   it("excludes optimistic pending local comments from seenThrough so browser clock never advances the watermark", async () => {
@@ -1993,7 +1997,7 @@ describe("comment updates clear from bell popover after marking read or viewing"
     // stale unread popover cache containing staleItem (already read elsewhere).
     mount(`/a/${LANDING_ID}?thread=${staleThreadId}`);
     const b = await bell();
-    expect(b).toHaveAccessibleName("For you, new updates");
+    expect(b).toHaveAccessibleName("For you, 1 inbox item");
     await waitFor(() => expect(commentsDeferred.resolve).not.toBeNull());
     lastClient.setQueryData(inboxUnreadKey, {
       pages: [
@@ -2013,7 +2017,7 @@ describe("comment updates clear from bell popover after marking read or viewing"
     commentsDeferred.resolve?.();
     await waitFor(() => expect(readDeferred.resolve).not.toBeNull());
     await waitFor(() => expect(b).toHaveAccessibleName("For you"));
-    expect(b.querySelector("[data-bell-dot]")).toBeNull();
+    expect(b.querySelector("[data-bell-count]")).toBeNull();
 
     const meGetsBefore = gets.filter((c) => c.path === R.me).length;
 
@@ -2026,8 +2030,10 @@ describe("comment updates clear from bell popover after marking read or viewing"
         meGetsBefore,
       ),
     );
-    await waitFor(() => expect(b).toHaveAccessibleName("For you, new updates"));
-    expect(b.querySelector("[data-bell-dot]")).not.toBeNull();
+    await waitFor(() =>
+      expect(b).toHaveAccessibleName("For you, 1 inbox item"),
+    );
+    expect(b.querySelector("[data-bell-count]")).not.toBeNull();
 
     // Opening the bell popover now reflects the reconciled server list (otherUnread).
     fireEvent.click(b);

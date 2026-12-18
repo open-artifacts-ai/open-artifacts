@@ -93,7 +93,7 @@ export function navItems(
     PaletteAccess,
     "guest" | "canUseBus" | "decisionsEnabled" | "memoryEnabled"
   >,
-  inboxNeedsYou?: number,
+  inboxCount?: number,
 ): PaletteItem[] {
   const go = (
     id: string,
@@ -118,8 +118,8 @@ export function navItems(
     go(
       "inbox",
       "Go to Inbox",
-      inboxNeedsYou
-        ? `${inboxNeedsYou} item${inboxNeedsYou === 1 ? "" : "s"} need your answer`
+      inboxCount
+        ? `${inboxCount} item${inboxCount === 1 ? "" : "s"} in your inbox`
         : "Asks, updates and decisions",
       "/inbox",
     ),

@@ -107,7 +107,12 @@ function counts<T extends List["counts"] & { openDecisions?: number }>(
       if (b.action === "unread") unread++;
       else if (item.readAt === null && !item.doneAt) unread--;
     } else {
-      const delta = b.action === "unsnooze" ? 1 : snoozed(item) ? 0 : -1;
+      const delta =
+        b.action === "unsnooze" || b.action === "unread"
+          ? 1
+          : snoozed(item)
+            ? 0
+            : -1;
       needs += delta;
       if (item.kind === "ask") decisions += delta;
     }
@@ -284,7 +289,7 @@ type PendingTriage = {
   refresh: boolean;
   snooze: boolean;
   batches: Batch[];
-  replay: Map<QueryKey, () => void>;
+  replay: Map<QueryKey | Target["level"], () => void>;
 };
 const pendingTriage = new WeakMap<QueryClient, PendingTriage>();
 
@@ -347,10 +352,11 @@ export function beginTriage(
     base: T,
     apply: (data: T, batch: Batch) => T,
     write: (value: T) => void = (value) => qc.setQueryData(key, value),
+    replayKey: QueryKey | Target["level"] = key,
   ) {
-    if (!state.replay.has(key)) {
+    if (!state.replay.has(replayKey)) {
       // A filter first opened during a write has its own starting point.
-      state.replay.set(key, () => {
+      state.replay.set(replayKey, () => {
         if (!qc.getQueryState(key)) return;
         const next = state.batches
           .slice(first)
@@ -402,10 +408,31 @@ export function beginTriage(
     if (data) stage(key, data, searchResults);
   }
   const me = qc.getQueryData<Me>(qk.me);
-  if (me?.inbox)
-    stage(qk.me, me.inbox, counts, (inbox) =>
-      qc.setQueryData<Me>(qk.me, (current) => current && { ...current, inbox }),
-    );
+  // Keep independent baselines: replaying a read receipt must not undo
+  // an Ask answer, and replaying a snooze must not undo Mark all read.
+  if (me?.inbox && targets.size) {
+    const levels = new Set([...targets.values()].map((item) => item.level));
+    for (const level of levels) {
+      stage(
+        qk.me,
+        me.inbox,
+        counts,
+        (inbox) =>
+          qc.setQueryData<Me>(qk.me, (current) => {
+            if (!current?.inbox) return current;
+            const next = { ...current.inbox };
+            if (level === "update") next.unreadUpdates = inbox.unreadUpdates;
+            else {
+              next.needsYou = inbox.needsYou;
+              if (inbox.openDecisions !== undefined)
+                next.openDecisions = inbox.openDecisions;
+            }
+            return { ...current, inbox: next };
+          }),
+        level,
+      );
+    }
+  }
   return {
     reconcile(result?: InboxBulkResponse) {
       if (!b.ids.size) return;
