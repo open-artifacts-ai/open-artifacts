@@ -1,4 +1,5 @@
 import {
+  AGENT_ACTIONS_FLAG,
   commentsSettingOf,
   type DataWriters,
   DESIGN_ELEMENT_HISTORY_LIMIT,
@@ -46,10 +47,12 @@ import {
   type VersionFormatStorage,
 } from "../db/artifact-format.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logWarn } from "../log.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
 import type { ViewerAgent } from "../runtime/viewer-presence-agent.js";
+import { checkAgentOptIn } from "../services/agent-actions-flag.js";
 import {
   type AgentAttr,
   countVersionStmt,
@@ -744,11 +747,11 @@ export async function publishNative(
           "forbidden",
           "only the artifact owner can change stream capabilities",
         );
+      const ownerOnly =
+        input.capabilities?.streams !== undefined ||
+        input.capabilities?.agent !== undefined;
       await refusePublicLinksOff(env, a, input.visibility);
-      if (
-        input.visibility !== undefined ||
-        input.capabilities?.streams !== undefined
-      )
+      if (input.visibility !== undefined || ownerOnly)
         cas = {
           before: [
             `${
@@ -759,25 +762,23 @@ export async function publishNative(
                       : ""
                   }`
                 : ""
-            }${input.capabilities?.streams !== undefined ? " and owner_id = ?" : ""}`,
+            }${ownerOnly ? " and owner_id = ?" : ""}`,
             [
               ...(input.visibility !== undefined
                 ? [a.visibility, a.spaceId]
                 : []),
-              ...(input.capabilities?.streams !== undefined ? [user.id] : []),
+              ...(ownerOnly ? [user.id] : []),
             ],
           ],
           after: [
             `${input.visibility !== undefined ? " and visibility = ? and space_id is ?" : ""}${
-              input.capabilities?.streams !== undefined
-                ? " and owner_id = ?"
-                : ""
+              ownerOnly ? " and owner_id = ?" : ""
             }`,
             [
               ...(input.visibility !== undefined
                 ? [input.visibility, a.spaceId]
                 : []),
-              ...(input.capabilities?.streams !== undefined ? [user.id] : []),
+              ...(ownerOnly ? [user.id] : []),
             ],
           ],
         };
@@ -981,6 +982,7 @@ export async function publishNative(
       }
     }
   }
+  await checkAgentOptIn(env, user, input.capabilities?.agent, prevOwnerId, ctx);
   const caps = JSON.stringify({ ...capabilities, ...input.capabilities });
   const visibility =
     input.visibility ??
@@ -1555,6 +1557,22 @@ export async function publishNative(
     );
   }
   agent?.[lateVersion]?.settle({ artifactId: id, version });
+  const event = versionEvent(user, agent, now, restoredFrom);
+  if (
+    !create &&
+    !restoredFrom &&
+    agent?.identity &&
+    user.id === prevOwnerId &&
+    JSON.parse(caps).agent === true &&
+    (await runtimeFlags(env, user, ctx, { allowStale: false }))[
+      AGENT_ACTIONS_FLAG
+    ]
+  ) {
+    event.agentPublisher = {
+      userId: user.id,
+      identityId: agent.identity.identityId,
+    };
+  }
   // Access changed: close first (gone "changed"), awaited, so a socket that
   // may have lost access never sees this version; reconnects get hello.
   if (accessChanged) await closeRuntimeSockets(env, [id], "access changed");
@@ -1572,7 +1590,7 @@ export async function publishNative(
         id,
         version,
         true,
-        versionEvent(user, agent, now, restoredFrom),
+        event,
         opts.viewerAgent,
         input.message,
       ),

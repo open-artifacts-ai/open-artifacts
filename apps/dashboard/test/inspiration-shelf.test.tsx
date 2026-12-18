@@ -1,13 +1,42 @@
-import { DEFAULT_RUNTIME_FLAGS, type Me } from "@oa/shared";
-import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  DEFAULT_RUNTIME_FLAGS,
+  type Me,
+  PublishInputSchema,
+  R,
+  SLIDES_MANIFEST_PATH,
+  SlidesManifestSchema,
+} from "@oa/shared";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
+import { qk } from "../src/api/queries";
+import {
+  buildExampleHtml,
+  examplePublishInput,
+} from "../src/library/exampleTemplate";
 import {
   EXAMPLES_BY_ROLE,
+  exampleLabel,
   PROMPTS_BY_ROLE,
+  QUEST_STORAGE_KEY,
+  ROLES,
 } from "../src/library/inspirationData";
-import { calls, installHarness, mount, page, server } from "./harness";
+import { duplicateSlideInDeck } from "../src/viewer/slides/slideDeckHtml";
+import {
+  calls,
+  installHarness,
+  lastClient,
+  mount,
+  page,
+  server,
+} from "./harness";
 
 installHarness();
 
@@ -21,7 +50,7 @@ const serveEmpty = (flags: Me["flags"] = DEFAULT_RUNTIME_FLAGS) => {
   server.use(
     http.get("*/api/v1/me", () => HttpResponse.json({ ...fixtures.me, flags })),
     http.get("*/api/v1/artifacts", () => page([], null)),
-    http.get("*/api/v1/folders", () => HttpResponse.json({ items: [] })),
+    http.get("*/api/v1/folders", () => page([], null)),
   );
 };
 
@@ -222,6 +251,85 @@ describe("InspirationShelf (#4424)", () => {
   });
 
   describe("non-empty library", () => {
+    it("keeps the organized state when the root has only folders", async () => {
+      server.use(
+        ...createHandlers({
+          flags: flagOn({ "folders.enabled": true }),
+          seedFolders: true,
+        }),
+      );
+      server.use(http.get(`*${R.artifacts}`, () => page([], null)));
+      mount("/");
+      await screen.findByRole("heading", {
+        name: "Everything is organized in your folders",
+      });
+      expect(screen.queryByTestId("inspiration-shelf")).toBeNull();
+    });
+
+    it("keeps filtered results separate from a first run", async () => {
+      serveEmpty(flagOn());
+      mount("/?format=html");
+      await screen.findByText("No artifacts match these filters");
+      expect(screen.queryByTestId("inspiration-shelf")).toBeNull();
+    });
+
+    it("keeps the seeded page accessible and skips the Welcome redirect, even before first open", async () => {
+      const welcome = { ...fixtures.artifacts[0], title: "Renamed tour" };
+      serveEmpty(flagOn());
+      server.use(
+        http.get(`*${R.artifacts}`, () => page([welcome], null)),
+        http.get(`*${R.onboarding}`, () =>
+          HttpResponse.json({
+            dismissed: true,
+            completed: false,
+            welcomeId: welcome.id,
+            welcomeOpened: false,
+            agentConnected: true,
+          }),
+        ),
+      );
+      const writes = calls("PUT");
+      const router = mount("/");
+      expect(await screen.findByTestId("first-run-quest")).toHaveTextContent(
+        "1 of 3",
+      );
+      expect(
+        await screen.findByRole("link", { name: welcome.title }),
+      ).toBeVisible();
+      expect(router.state.location.pathname).toBe("/");
+      expect(writes.some((c) => c.path === R.onboarding)).toBe(false);
+    });
+
+    it("a member's own Welcome alongside the seeded Welcome hides Quick start", async () => {
+      const [seed, mine] = fixtures.artifacts;
+      serveEmpty(flagOn());
+      server.use(
+        http.get(`*${R.artifacts}`, () =>
+          page(
+            [
+              { ...seed, title: "Welcome" },
+              { ...mine, title: "Welcome" },
+            ],
+            null,
+          ),
+        ),
+        http.get(`*${R.onboarding}`, () =>
+          HttpResponse.json({
+            dismissed: false,
+            completed: false,
+            welcomeId: seed.id,
+            welcomeOpened: true,
+          }),
+        ),
+      );
+      mount("/");
+      await screen.findByRole("region", { name: "Get started" });
+      expect(
+        await screen.findAllByRole("link", { name: "Welcome" }),
+      ).toHaveLength(2);
+      expect(screen.queryByTestId("inspiration-shelf")).toBeNull();
+    });
+
     it("InspirationShelf does NOT render when library has artifacts (flag on)", async () => {
       serveWithArtifacts(flagOn());
       mount("/");
@@ -232,7 +340,123 @@ describe("InspirationShelf (#4424)", () => {
     });
   });
 
+  it.each(["owner", "member"] as const)(
+    "keeps both connection steps in sync for a %s, including a change in another tab",
+    async (role) => {
+      let agentConnected = false;
+      localStorage.setItem(
+        QUEST_STORAGE_KEY,
+        JSON.stringify({ connect: true }),
+      );
+      serveEmpty(flagOn());
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            user: { ...fixtures.me.user, role },
+            flags: flagOn(),
+          }),
+        ),
+        http.get(`*${R.onboarding}`, () =>
+          HttpResponse.json({
+            dismissed: false,
+            completed: false,
+            agentConnected,
+            firstArtifact: null,
+            firstComment: null,
+            busConnected: false,
+          }),
+        ),
+      );
+      mount("/");
+      const checklist = await screen.findByRole("region", {
+        name: "Get started",
+      });
+      const quest = await screen.findByTestId("first-run-quest");
+      const setup = () =>
+        within(quest).queryByRole("link", { name: "Set up connection" });
+      expect(checklist).toHaveTextContent("0 of 4");
+      expect(checklist).not.toHaveTextContent("Your first page has a question");
+      expect(quest).toHaveTextContent("0 of 3");
+      expect(setup()).toHaveAttribute("href", "/settings/connections");
+      agentConnected = true;
+      await act(async () => {
+        await lastClient.invalidateQueries({ queryKey: qk.onboarding });
+      });
+      await waitFor(() => expect(checklist).toHaveTextContent("1 of 4"));
+      expect(quest).toHaveTextContent("1 of 3");
+      expect(quest).toHaveTextContent("Your AI app is connected.");
+      expect(setup()).toBeNull();
+    },
+  );
+
   describe("copy to library", () => {
+    it.each([
+      ["on", "Collaborative Doc", "doc"],
+      ["needs_paid", "Markdown", "markdown"],
+      [undefined, "Markdown", "markdown"],
+    ] as const)(
+      "matches the RFC label and copy to docs=%s",
+      async (docs, label, format) => {
+        serveEmpty(flagOn());
+        server.use(
+          http.get("*/api/v1/me", () =>
+            HttpResponse.json({
+              ...fixtures.me,
+              flags: flagOn(),
+              instance: { ...fixtures.me.instance, docs },
+            }),
+          ),
+        );
+        const posts = calls("POST");
+        mount("/");
+        fireEvent.click(
+          await screen.findByRole("button", { name: "Engineering" }),
+        );
+        const card = within(screen.getByTestId("example-card-proposal"));
+        expect(card.getByText(label)).toBeInTheDocument();
+        fireEvent.click(card.getByRole("button", { name: "Preview" }));
+        const modal = within(screen.getByTestId("preview-modal"));
+        expect(modal.getByText(label)).toBeInTheDocument();
+        fireEvent.click(
+          modal.getByRole("button", { name: "Copy to my Library" }),
+        );
+        await waitFor(() =>
+          expect(
+            posts.find((p) => p.path === "/api/v1/artifacts")?.body,
+          ).toMatchObject({
+            title: "Architecture RFC & Review Doc",
+            format,
+            content: expect.stringContaining("## Review questions"),
+          }),
+        );
+      },
+    );
+
+    it("keeps the deck usable as HTML when native Slides are disabled", async () => {
+      serveEmpty(flagOn({ "slides.enabled": false }));
+      const posts = calls("POST");
+      mount("/");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Founder / Ops" }),
+      );
+      const card = within(screen.getByTestId("example-card-qbr"));
+      expect(card.getByText("HTML Slides (6)")).toBeInTheDocument();
+      expect(card.getByText("Slide 2 / 6")).toBeInTheDocument();
+      fireEvent.click(card.getByRole("button", { name: "Copy to Library" }));
+      await waitFor(() =>
+        expect(
+          posts.find((p) => p.path === "/api/v1/artifacts")?.body,
+        ).toMatchObject({
+          format: "html",
+          files: {
+            "index.html": expect.stringContaining('data-slide-id="slide-6"'),
+            "example.js": expect.any(String),
+          },
+        }),
+      );
+    });
+
     it("clicking Copy to Library posts to artifacts", async () => {
       serveEmpty(flagOn());
       const posted = calls("POST");
@@ -254,4 +478,73 @@ describe("InspirationShelf (#4424)", () => {
       );
     });
   });
+});
+
+describe("example fidelity (#5051)", () => {
+  for (const role of ROLES) {
+    const examples = EXAMPLES_BY_ROLE[role.id];
+    it(`${role.label} has the advertised slide count in the preview and saved deck`, () => {
+      const deck = examples.find((ex) => ex.thumb === "slides");
+      if (!deck) throw new Error("Missing slide example");
+      const count = role.id === "founder" || role.id === "product" ? 6 : 5;
+      expect(exampleLabel(deck)).toBe(`Slides (${count})`);
+      const input = examplePublishInput(deck);
+      expect(input.format).toBe("slides");
+      const manifest = SlidesManifestSchema.parse(
+        JSON.parse(String(input.files?.[SLIDES_MANIFEST_PATH])),
+      );
+      expect(manifest.slides).toHaveLength(count);
+      const preview = buildExampleHtml(deck, "/assets/sample.js");
+      const saved = String(input.files?.["index.html"]);
+      for (const html of [preview, saved]) {
+        const doc = new DOMParser().parseFromString(html, "text/html");
+        const slides = Array.from(doc.querySelectorAll("[data-slide-id]"));
+        expect(slides.map((s) => s.getAttribute("data-slide-id"))).toEqual(
+          manifest.slides.map((s) => s.id),
+        );
+        expect(slides.map((s) => s.querySelector("h2")?.textContent)).toEqual(
+          manifest.slides.map((s) => s.title),
+        );
+        expect(doc.querySelector("#idx")?.textContent).toBe(
+          `Slide 1 of ${count}`,
+        );
+      }
+      // The copied deck must also stay in sync after a native filmstrip edit.
+      const edited = duplicateSlideInDeck(manifest, saved, {}, 0);
+      if (!edited) throw new Error("Unrecognized example deck");
+      const editedDoc = new DOMParser().parseFromString(
+        edited.html,
+        "text/html",
+      );
+      expect(editedDoc.querySelector("#idx")?.textContent).toBe(
+        `Slide 1 of ${edited.deck.slides.length}`,
+      );
+    });
+    it(`${role.label} uses external scripts only and publishes self-contained copies`, () => {
+      for (const example of examples) {
+        const input = PublishInputSchema.parse(examplePublishInput(example));
+        const doc = new DOMParser().parseFromString(
+          buildExampleHtml(example, "/assets/sample.js"),
+          "text/html",
+        );
+        expect(
+          doc.querySelector(
+            "script:not([src]), [onclick], [oninput], [onchange]",
+          ),
+        ).toBeNull();
+        expect(doc.scripts).toHaveLength(1);
+        expect(doc.scripts[0].getAttribute("src")).toBe("/assets/sample.js");
+        if (example.thumb === "doc") {
+          expect(input.format).toBe("doc");
+          expect(input.content).toContain(example.questions[0]);
+          expect(input.files).toBeUndefined();
+        } else {
+          expect(input.files?.["index.html"]).toContain(
+            '<script src="example.js"></script>',
+          );
+          expect(input.files?.["example.js"]).toContain("addEventListener");
+        }
+      }
+    });
+  }
 });

@@ -35,6 +35,7 @@ import {
   type BusRoleProposal,
   type BusRoleProposalDecided,
   type BusRoleProposeInput,
+  type BusRoles,
   parseFeatures,
   type RoleCard,
   type RoleTransferCounts,
@@ -210,15 +211,19 @@ export type BusHubRpc = {
   /** #3808: a send-only credential can address only its D1-pinned agent. */
   deliverAlert(hash: string, message: string): Promise<AlertResult>;
   /** #2175: drop the notices still held for an agent removed from thread `threadId` (its thread_reply and asker rows, and `commentIds`' targets); returns the withdrawn targets (not settled). */
-  withdrawHeld(args: {
-    namespace: string;
-    name: string;
-    identityId?: string;
-    roleId?: string;
-    artifactId: string;
-    threadId: string;
-    commentIds: string[];
-  }): Promise<{
+  withdrawHeld(
+    args:
+      | {
+          namespace: string;
+          name: string;
+          identityId?: string;
+          roleId?: string;
+          artifactId: string;
+          threadId: string;
+          commentIds: string[];
+        }
+      | { artifactId: string; runId: string },
+  ): Promise<{
     withdrawn: Array<{ commentId: string; kind: string; key: string }>;
   }>;
   /** #1822: the live session whose proof hashes to `hash`, in this member's own hub; else null. */
@@ -2039,16 +2044,18 @@ async function nameConflict(hub: BusHubRpc, namespace: string, name: string) {
 }
 
 /**
- * #1296: the member's role addresses, or [] with live false when the hub
- * can't be read in BUS_HUB_TIMEOUT_MS (or none can exist yet: no machine
- * ever connected, Decision 20).
+ * #1296: the member's role addresses. As for agents, a machine that has
+ * never connected cannot have created a hub. Its empty state is known
+ * without a hub read. Only an unavailable bus returns live false.
  */
 export async function listBusRoles(
   env: Env,
   userId: string,
-): Promise<{ roles: BusRole[]; proposals: BusRoleProposal[]; live: boolean }> {
+): Promise<BusRoles> {
   const none = { roles: [], proposals: [], live: false };
-  if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return none;
+  if (!busOn(env)) return none;
+  if (!(await hasConnectedMachine(env, userId)))
+    return { ...none, live: true, needsSetup: true };
   const hub = busHub(env, userId);
   if (!hub) return none;
   // #3132: a Roles read retries move audits a failed write left behind.
@@ -2289,13 +2296,14 @@ async function linkCall<T>(p: Promise<T>): Promise<T> {
   }
 }
 
-/** #1567: the member's links, or [] with live false when the hub can't be read (or none can exist yet). */
+/** #1567: like roles, links are known empty until the first machine connects. */
 export async function listBusLinks(
   env: Env,
   userId: string,
 ): Promise<{ links: BusLink[]; live: boolean }> {
   const none = { links: [], live: false };
-  if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return none;
+  if (!busOn(env)) return none;
+  if (!(await hasConnectedMachine(env, userId))) return { ...none, live: true };
   const hub = busHub(env, userId);
   if (!hub) return none;
   try {

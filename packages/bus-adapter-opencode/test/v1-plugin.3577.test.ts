@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TOOLS } from "@oa/bus-adapter-claude-code";
 import { ADAPTER_CAPS, type DaemonClient, type DaemonFrame } from "@oa/bus-ipc";
@@ -30,12 +30,93 @@ import {
   type V1SessionInfo,
 } from "../src/index.ts";
 
+import { v1ProxyOrigin } from "../src/v1-link.ts";
+
 type Deliver = Extract<DaemonFrame, { type: "deliver" }>;
 
 const temps: string[] = [];
 afterEach(() => {
   vi.useRealTimers();
   for (const d of temps.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+const attempt = "fedcba98-7654-4abc-8123-456789abcdef";
+function desktopEntry(
+  home: string,
+  origin: string,
+  platform = process.platform,
+) {
+  const path = platform === "win32" ? win32 : posix;
+  const dir = path.join(home, "runtime", "desktop");
+  return {
+    type: "local",
+    command: [
+      path.join(dir, platform === "win32" ? "node.exe" : "node"),
+      path.join(dir, "oa-bus.mjs"),
+      "mcp",
+      "open-artifacts",
+      "--instance",
+      origin,
+    ],
+    environment: {
+      OA_BUS_HOME: home,
+      OA_DESKTOP_CLIENT: "opencode",
+      OA_DESKTOP_SETUP: attempt,
+    },
+  };
+}
+
+it.each([
+  ["win32", "C:\\Users\\Jo Doe\\.oa-bus"],
+  ["darwin", "/Users/Jo Doe/.oa-bus"],
+  ["linux", "/home/jo doe/.oa-bus"],
+] as const)(
+  "pins the %s Desktop proof to the exact launcher, environment and approved origin (#5029)",
+  (platform, home) => {
+    const origin = "https://workspace.example.com";
+    const entry = desktopEntry(home, origin, platform);
+    const check = (value: Record<string, unknown>) =>
+      v1ProxyOrigin(value, home, [origin], "opencode", platform);
+    expect(check(entry)).toBe(origin);
+    const { command, environment } = entry;
+    for (const bad of [
+      { command: [command.join(" ")] },
+      { command: ["node", ...command.slice(1)] },
+      { command: [command[0], "other.js", ...command.slice(2)] },
+      { command: [...command.slice(0, -1), "https://other.example.com"] },
+      { command: [...command.slice(0, 2), "mcp-memory", "--instance", origin] },
+      { environment: { ...environment, OA_BUS_HOME: "other" } },
+      { environment: { ...environment, OA_DESKTOP_CLIENT: "custom" } },
+      { environment: { ...environment, OA_DESKTOP_SETUP: "bad" } },
+      { environment: { ...environment, NODE_OPTIONS: "--require=other" } },
+    ])
+      expect(check({ ...entry, ...bad })).toBeUndefined();
+    expect(
+      v1ProxyOrigin(entry, home, [origin], "cyberstrike", platform),
+    ).toBeUndefined();
+  },
+);
+
+it("recognizes the standalone Windows launcher as separate unquoted arguments", () => {
+  const home = "C:\\Users\\Jo Doe\\.oa-bus";
+  const origin = "https://workspace.example.com";
+  const command = [
+    win32.join(home, "bin", "node.exe"),
+    win32.join(home, "bin", "dist", "index.js"),
+    "mcp",
+    "open-artifacts",
+    "--instance",
+    origin,
+  ];
+  expect(
+    v1ProxyOrigin(
+      { type: "local", command },
+      home,
+      [origin],
+      "opencode",
+      "win32",
+    ),
+  ).toBe(origin);
 });
 
 function makeFakeClient(
@@ -405,6 +486,7 @@ describe("OpenCode v1 / CyberStrike shared plugin (#3577)", () => {
       cleanSessionTitle("New session - 2026-12-01T00:00:00Z"),
     ).toBeUndefined();
     expect(cleanSessionTitle("  Build v1 plugin  ")).toBe("Build v1 plugin");
+    expect(cleanSessionTitle(`${"x".repeat(63)}🔎`)).toBe("x".repeat(63));
 
     const fake = makeFakeClient();
     const { sdk } = makeFakeSdk();
@@ -455,6 +537,19 @@ describe("OpenCode v1 / CyberStrike shared plugin (#3577)", () => {
       },
     });
     expect(fake.renamed).toHaveLength(1);
+
+    // The first generated title is not a chosen name. An explicit rename
+    // after that title must make the session available to the @ picker.
+    await hooks.event({
+      event: {
+        type: "session.updated",
+        properties: {
+          info: { id: "ses_1", directory: "/repo", title: "Test reviewer" },
+        },
+      },
+    });
+    expect(fake.renamed[1]).toEqual({ name: "Test reviewer", chosen: true });
+    expect(busRef?.box("ses_1")?.root.nameChosen).toBe(true);
 
     // Deleting the root session closes its daemon connection immediately.
     await hooks.event({
@@ -675,6 +770,10 @@ describe("OpenCode v1 / CyberStrike shared plugin (#3577)", () => {
         ).toEqual([main, origin]);
         expect(await call()).toEqual({ origin, proof: expect.any(String) });
         expect(await call("main")).toBeUndefined();
+        config.oa = desktopEntry(dir, origin);
+        if (kind === "opencode")
+          expect(await call()).toEqual({ origin, proof: expect.any(String) });
+        else expect(await call()).toBeUndefined();
         config.oa = { type: "local", command, environment: { PATH: "/other" } };
         expect(await call()).toBeUndefined();
         config.oa = {

@@ -427,6 +427,25 @@ const put = (path: string, data: string) => {
   writeFileSync(path, data, { mode: 0o600 });
 };
 
+// Only the version command is a fixture. Electron installs the staged assets
+// and verifies the real launchers against the disposable workspace.
+function openCodeVersion(home: string, version: string) {
+  const dir = join(home, ".opencode", "bin");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform === "win32") {
+    put(
+      join(dir, "opencode.cmd"),
+      `@echo off\r\nif not "%~1"=="--version" exit /b 1\r\necho ${version}\r\n`,
+    );
+  } else {
+    writeFileSync(
+      join(dir, "opencode"),
+      `#!/bin/sh\n[ "$1" = "--version" ] || exit 1\necho ${version}\n`,
+      { mode: 0o700 },
+    );
+  }
+}
+
 function startCli(home: string) {
   const root = join(home, ".oa-bus");
   const runtime = fileURLToPath(
@@ -800,6 +819,49 @@ test("a revoked Memory grant recovers on Try again with a single new consent for
   }
 });
 
+test("OpenCode 1.19.6 installs the in-process plugin and an unsupported version clears Connected", async () => {
+  const target = resolveTarget();
+  test.skip(target.kind !== "local");
+  const leg = await openBrowserLeg(target);
+  const desktop = await launchDesktop(target, { connectors: true });
+  try {
+    const home = await desktop.app.evaluate(({ app }) => app.getPath("home"));
+    openCodeVersion(home, "1.19.6");
+    await signIn(desktop, target, leg);
+    await openSetup(desktop);
+    const row = desktop.chrome.locator('[data-setup-row="opencode"]');
+    const connected = row.getByText("Connected", { exact: true });
+    await row.getByRole("switch", { name: "Toggle OpenCode" }).click();
+    await expect(connected).toBeVisible();
+    const file = config(home, "opencode");
+    const plugin = join(dirname(file), "plugins", "oa-bus.js");
+    const staged = new URL(
+      "../../../../apps/desktop/resources/assets/opencode-v1/oa-bus.js",
+      import.meta.url,
+    );
+    expect(readFileSync(plugin).equals(readFileSync(staged))).toBe(true);
+    expect(existsSync(join(dirname(file), "cli.json"))).toBe(false);
+    const original = readFileSync(file, "utf8");
+    expect(Object.keys(JSON.parse(original).mcp).sort()).toEqual([
+      "open-artifacts",
+      "open-artifacts-memory",
+    ]);
+    if (process.env.OA_DESKTOP_PROOF) await snapshots(desktop, "opencode-v1");
+    openCodeVersion(home, "0.9.9");
+    await desktop.chrome.getByRole("button", { name: "Re-check" }).click();
+    await expect(
+      row.getByText(/OpenCode 0\.9\.9 cannot receive live comments/),
+    ).toBeVisible();
+    await expect(connected).toHaveCount(0);
+    expect(readFileSync(file, "utf8")).toBe(original);
+    if (process.env.OA_DESKTOP_PROOF)
+      await snapshots(desktop, "opencode-unsupported");
+  } finally {
+    await desktop.close();
+    await leg.dispose();
+  }
+});
+
 test("broken JSON and inline TOML stay isolated while the other six apps verify", async () => {
   const target = resolveTarget();
   test.skip(target.kind !== "local");
@@ -808,6 +870,7 @@ test("broken JSON and inline TOML stay isolated while the other six apps verify"
   const { row, connect } = controls(desktop);
   try {
     const home = await desktop.app.evaluate(({ app }) => app.getPath("home"));
+    openCodeVersion(home, "2.2.5");
     put(config(home, "claude-code"), "{}");
     put(config(home, "vscode"), "{}");
     put(config(home, "cursor"), '{"bad": ');
@@ -1228,6 +1291,7 @@ test("a real CLI-enrolled daemon stays running through all eight setups and sign
     put(path, original);
     shared = startCli(home);
     await connectedCli(root, shared.pid);
+    openCodeVersion(home, "2.2.5");
     const apps = CONNECTOR_REGISTRY.filter((app) => app.supportsOneClick);
     expect(apps).toHaveLength(8);
     const old = {

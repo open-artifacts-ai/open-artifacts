@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.530.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.529.1...v0.530.0) (2026-12-18)
+
+
+### Features
+
+* **analytics:** wire onboarding milestones and strict server-proxied PostHog events ([#5046](https://github.com/open-artifacts-ai/open-artifacts/issues/5046)) ([676cf66](https://github.com/open-artifacts-ai/open-artifacts/commit/676cf669bf176feb12461f9b7f87fcdfb828d601))
+
+
+### Bug Fixes
+
+* **onboarding:** run Library examples under strict CSP and match their cards ([#5056](https://github.com/open-artifacts-ai/open-artifacts/issues/5056)) ([f2b7ba2](https://github.com/open-artifacts-ai/open-artifacts/commit/f2b7ba2a1214b4bdce68d383172f69600be88449))
+
+## [0.529.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.529.0...v0.529.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **bus:** attest native Windows Codex and verify thread writer ownership ([#5053](https://github.com/open-artifacts-ai/open-artifacts/issues/5053)) ([7f589a2](https://github.com/open-artifacts-ai/open-artifacts/commit/7f589a2d2ce0853a6750f1e5b25a7a278f879220))
+* **onboarding:** keep Quick start visible and open connection setup ([#5055](https://github.com/open-artifacts-ai/open-artifacts/issues/5055)) ([d8a7fa8](https://github.com/open-artifacts-ai/open-artifacts/commit/d8a7fa856f9e050a3aee4e715c6c6dd385527b00))
+
+## [0.529.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.528.0...v0.529.0) (2026-12-18)
+
+
+### Features
+
+* **desktop:** wire Azure Trusted Signing OIDC into desktop-release workflow ([#5041](https://github.com/open-artifacts-ai/open-artifacts/issues/5041)) ([2a88e57](https://github.com/open-artifacts-ai/open-artifacts/commit/2a88e574627a95f3150035dbea52a22cf5e324a1))
+* **runtime,server:** add artifacts.agent_actions Track A backend, DO runs, and bridge v16 ([#5043](https://github.com/open-artifacts-ai/open-artifacts/issues/5043)) ([67dbc64](https://github.com/open-artifacts-ai/open-artifacts/commit/67dbc64770bf6bac170f7053e865db122bb4461d))
+
+
+### Bug Fixes
+
+* **desktop,bus:** select OpenCode 1.x plugin integration in Desktop instead of hardcoding v2 layout ([#5040](https://github.com/open-artifacts-ai/open-artifacts/issues/5040)) ([9ec2273](https://github.com/open-artifacts-ai/open-artifacts/commit/9ec2273374fe1ed8c59e9e317de546ac19606875))
+
 ## [0.528.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.527.1...v0.528.0) (2026-12-18)
 
 

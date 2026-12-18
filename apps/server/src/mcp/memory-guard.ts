@@ -260,6 +260,9 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   },
   // #4286: relinking the linked agent override on an artifact; never on a sealed memory item.
   "PUT /api/v1/artifacts/:id/linked-agent": { targets: ID },
+  // #5034: both operations use the artifact's runtime, scoped to this page.
+  "POST /api/v1/artifacts/:id/agent-actions": { targets: ID },
+  "POST /api/v1/artifacts/:id/agent-actions/:runId/cancel": { targets: ID },
   "PUT /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "PATCH /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "DELETE /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },

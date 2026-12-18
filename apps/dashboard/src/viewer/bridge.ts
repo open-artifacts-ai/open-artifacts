@@ -1,4 +1,11 @@
 import {
+  AGENT_ACTION_COOLDOWN_MS,
+  AGENT_UNAVAILABLE,
+  type AgentActionRequest,
+  type AgentRun,
+  AgentRunSchema,
+  type AgentStatus,
+  AgentStatusSchema,
   ANON_ID_HEADER,
   AnonViewerSchema,
   type ArtifactSummary,
@@ -18,6 +25,7 @@ import {
   type OnboardingProgress,
   OnboardingSchema,
   PageSchema,
+  PROTOCOL_AGENT_ACTIONS,
   PROTOCOL_ASK_MARK,
   PROTOCOL_ASK_SLOT_WHEEL,
   PROTOCOL_ASK_SLOTS,
@@ -89,6 +97,16 @@ type Theme = "light" | "dark";
 
 export interface BridgeOptions {
   liveAsks?: boolean;
+  /** #5034: Track B supplies these only in an authorized, flag-enabled viewer. */
+  agentActionsEnabled?: () => boolean;
+  onAgentStatus?: () => Promise<AgentStatus>;
+  /** Open trusted host UI. Only a genuine Send in that UI may dispatch the proposal. */
+  onAgentRequest?: (
+    proposal: AgentActionRequest,
+    signal: AbortSignal,
+  ) => Promise<AgentRun>;
+  onAgentCancel?: (runId: string) => Promise<AgentRun>;
+  onAgentRecent?: () => Promise<AgentRun[]>;
   iframe: HTMLIFrameElement;
   /** The content URL: the bridge loads it into `iframe` with a fresh nonce. */
   url: string;
@@ -295,6 +313,21 @@ export function createBridge(opts: BridgeOptions) {
   let slidesActive = false;
   /** The frame's `hello` protocol, 0 until it says hello (#1698). */
   let frameProtocol = 0;
+  let proposing = false;
+  let cooldownUntil = 0;
+  const agentEnabled = () =>
+    !disposed &&
+    !embed &&
+    !!opts.viewer &&
+    frameProtocol >= PROTOCOL_AGENT_ACTIONS &&
+    opts.version === artifact.currentVersion &&
+    artifact.format === "html" &&
+    (artifact.access === "owner" ||
+      artifact.access === "manager" ||
+      artifact.access === "editor") &&
+    artifact.can?.edit !== false &&
+    artifact.capabilities.agent === true &&
+    opts.agentActionsEnabled?.() === true;
   let shortcutsEnabled = opts.shortcutsEnabled ?? false;
   const syncShortcuts = () => {
     if (disposed || !frameProtocol) return;
@@ -602,6 +635,30 @@ export function createBridge(opts: BridgeOptions) {
     p: Record<string, any>,
   ): Promise<unknown> {
     switch (method) {
+      case "agent.status":
+        return opts.onAgentStatus?.() ?? AGENT_UNAVAILABLE;
+      case "agent.recent":
+        return opts.onAgentRecent?.() ?? [];
+      case "agent.cancel":
+        if (!opts.onAgentCancel) throw agentUnavailable();
+        return opts.onAgentCancel(p.runId);
+      case "agent.request": {
+        // A nonce authenticates the load, never a gesture. This code has no
+        // path to a dispatch endpoint, even for an apparently trusted click.
+        if (!opts.onAgentRequest || document.hidden) throw agentUnavailable();
+        if (proposing || Date.now() < cooldownUntil)
+          throw new ApiClientError("rate_limited", "Try again later", 429);
+        proposing = true;
+        try {
+          return await opts.onAgentRequest(
+            p as AgentActionRequest,
+            abort.signal,
+          );
+        } finally {
+          proposing = false;
+          cooldownUntil = Date.now() + AGENT_ACTION_COOLDOWN_MS;
+        }
+      }
       case "db.get":
         return nullIfNotFound(
           http.get(R.dataDoc(id, p.collection, p.id), DataDocSchema),
@@ -750,14 +807,23 @@ export function createBridge(opts: BridgeOptions) {
     }
   }
 
+  const agentUnavailable = () =>
+    new ApiClientError("capability_denied", "Agent actions unavailable", 403);
+
   async function handleCall(m: Extract<ArtifactToShell, { type: "call" }>) {
     const method = m.method;
     if (inFlight >= MAX_IN_FLIGHT)
       return fail(m.id, "rate_limited", "Too many concurrent calls");
+    const agent = METHOD_CAPABILITY[method] === "agent";
+    if (agent && !agentEnabled()) {
+      if (method === "agent.status") return ok(m.id, AGENT_UNAVAILABLE);
+      if (method === "agent.recent") return ok(m.id, []);
+      return fail(m.id, "capability_denied", "Agent actions unavailable");
+    }
     // #3037: what the page asks for, taken before the capability gate below so
     // a refused call still marks the box (the page is failing on it).
     // onboarding.get isn't viewer identity: only the Welcome page may call it.
-    if (method !== "onboarding.get")
+    if (!agent && method !== "onboarding.get")
       opts.onCapability?.(METHOD_CAPABILITY[method]);
     // onboarding.get has its own, stricter gate in run(): Welcome and its owner.
     if (
@@ -775,13 +841,18 @@ export function createBridge(opts: BridgeOptions) {
     inFlight++;
     try {
       const value = await run(method, params.data as Record<string, any>);
+      if (agent && !agentEnabled()) throw agentUnavailable();
       const checked = RUNTIME_RESULTS[method].safeParse(value);
       if (!checked.success) return fail(m.id, "internal", "Invalid response");
       ok(m.id, checked.data);
     } catch (e) {
       // The artifact protocol only knows the API's codes.
       if (e instanceof ApiClientError)
-        fail(m.id, e.code === "cpu_limit" ? "internal" : e.code, e.message);
+        fail(
+          m.id,
+          e.code === "cpu_limit" ? "internal" : e.code,
+          agent ? "Agent action unavailable" : e.message,
+        );
       else fail(m.id, "internal", "Internal error");
     } finally {
       inFlight--;
@@ -865,12 +936,18 @@ export function createBridge(opts: BridgeOptions) {
     const m = parseArtifactMessage(e.data);
     if (!m || m.nonce !== current.nonce) return;
     switch (m.type) {
-      case "hello":
+      case "hello": {
         frameProtocol = m.protocol;
+        const { agent: _, ...legacy } = artifact.capabilities;
+        const enabled = agentEnabled();
+        // An opted-in frame can call status as soon as welcome resolves ready.
+        // Announce v16 first in this case only. Older peers keep their order.
+        if (enabled)
+          reply({ oa: 1, type: "shell.protocol", protocol: PROTOCOL_VERSION });
         reply({
           oa: 1,
           type: "welcome",
-          capabilities: artifact.capabilities,
+          capabilities: enabled ? artifact.capabilities : legacy,
           viewer: viewer(),
           theme: opts.theme,
           // The runtime turns plain links to this app into navigate requests.
@@ -878,7 +955,7 @@ export function createBridge(opts: BridgeOptions) {
         });
         // #2408: a runtime adds newer fields only for a shell that says it knows them.
         // Only to a runtime that can read it (an older one would drop it).
-        if (frameProtocol >= PROTOCOL_SHELL_ANNOUNCES)
+        if (!enabled && frameProtocol >= PROTOCOL_SHELL_ANNOUNCES)
           reply({
             oa: 1,
             type: "shell.protocol",
@@ -887,6 +964,7 @@ export function createBridge(opts: BridgeOptions) {
         if (shortcutsEnabled) syncShortcuts();
         onHello?.();
         break;
+      }
       case "call":
         void handleCall(m);
         break;
@@ -1021,6 +1099,21 @@ export function createBridge(opts: BridgeOptions) {
 
   return {
     dispose,
+    setAgentStatus(status: AgentStatus) {
+      const parsed = AgentStatusSchema.safeParse(status);
+      if (agentEnabled() && parsed.success)
+        reply({
+          oa: 1,
+          type: "event",
+          event: "agent.status",
+          status: parsed.data,
+        });
+    },
+    setAgentRun(run: AgentRun) {
+      const parsed = AgentRunSchema.safeParse(run);
+      if (agentEnabled() && parsed.success)
+        reply({ oa: 1, type: "event", event: "agent.run", run: parsed.data });
+    },
     setShortcuts(enabled: boolean) {
       if (enabled === shortcutsEnabled) return;
       shortcutsEnabled = enabled;

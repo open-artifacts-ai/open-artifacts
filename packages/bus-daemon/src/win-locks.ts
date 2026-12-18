@@ -1,0 +1,150 @@
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import {
+  isValidPid,
+  WIN_PROC_TIMEOUT_MS,
+  windowsPowerShellPath,
+} from "@oa/bus-ipc";
+import { z } from "zod";
+
+// Codex's File::try_lock uses an exclusive LockFileEx starting at byte zero,
+// even on an empty file. Windows lists openers, not lock owners. Require the
+// same sole other opener on both sides of a conflicting *shared* lock request,
+// all on the same handle. An open file, shared lock or sharing violation alone
+// never proves a writer. Query all PIDs before comparing with the claimed one.
+const PROBE = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+public static class WriterLock {
+    [DllImport("ntdll.dll")]
+    static extern int NtQueryInformationFile(SafeFileHandle file, [Out] IntPtr[] status,
+        [Out] IntPtr[] data, int bytes, int infoClass);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool LockFileEx(SafeFileHandle file, uint flags, uint reserved,
+        uint lengthLow, uint lengthHigh, ref NativeOverlapped offset);
+
+    // A server-side lock may belong to another machine whose processes
+    // cannot appear in the local PID list. Check the actual opened handle.
+    static void RequireLocalFile(SafeFileHandle file) {
+        const int FileIsRemoteDeviceInformation = 51;
+        var status = new IntPtr[2];
+        var remote = new IntPtr[1];
+        if (NtQueryInformationFile(file, status, remote, 1, FileIsRemoteDeviceInformation) != 0
+                || status[1].ToInt64() != 1 || remote[0] != IntPtr.Zero)
+            throw new IOException("Cannot verify a local file");
+    }
+
+    static long[] Openers(SafeFileHandle file) {
+        const int FileProcessIdsUsingFileInformation = 47;
+        // IO_STATUS_BLOCK is two native words. The result is a ULONG count
+        // followed by a pointer-aligned array of ULONG_PTR process IDs.
+        var status = new IntPtr[2];
+        var data = new IntPtr[64];
+        if (NtQueryInformationFile(file, status, data, data.Length * IntPtr.Size,
+                FileProcessIdsUsingFileInformation) != 0)
+            throw new IOException();
+        uint count = (uint)data[0].ToInt64();
+        if (count == 0) return new long[0];
+        if (count >= data.Length || status[1].ToInt64() < (count + 1) * IntPtr.Size)
+            throw new IOException("Incomplete process list");
+        var ids = new long[count];
+        for (int i = 0; i < count; ++i) ids[i] = data[i + 1].ToInt64();
+        return ids;
+    }
+
+    public static object Inspect(string path, int self) {
+        const uint LOCKFILE_FAIL_IMMEDIATELY = 1;
+        const int ERROR_LOCK_VIOLATION = 33;
+        try {
+            using (var stream = File.Open(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete)) {
+                var file = stream.SafeFileHandle;
+                RequireLocalFile(file);
+                var before = Openers(file);
+                // Leave idle files alone, so a starting writer can acquire its lock.
+                if (before.Length == 0 || (before.Length == 1 && before[0] == self)) return 0;
+                var offset = new NativeOverlapped();
+                // Success means no writer. Closing the handle releases our lock.
+                bool free = LockFileEx(file, LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, ref offset);
+                if (!free && Marshal.GetLastWin32Error() != ERROR_LOCK_VIOLATION)
+                    throw new IOException("Lock query failed");
+                return new { before, after = free ? null : Openers(file) };
+            }
+        } catch (FileNotFoundException) { return 0; }
+          catch (DirectoryNotFoundException) { return 0; }
+    }
+}
+'@
+$reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
+$files = ConvertFrom-Json -InputObject $reader.ReadToEnd()
+$rows = @(foreach ($file in $files) { [WriterLock]::Inspect($file, $PID) })
+[Console]::WriteLine((ConvertTo-Json -Compress -Depth 4 -InputObject @{self=$PID; rows=$rows}))
+`;
+
+export function probeWindowsLocks(files: string[]): string {
+  // Paths are data on stdin, never PowerShell source or unbounded argv.
+  const temp = tmpdir();
+  return execFileSync(
+    windowsPowerShellPath(),
+    ["-NoProfile", "-NonInteractive", "-Command", PROBE],
+    {
+      input: JSON.stringify(files),
+      encoding: "utf8",
+      timeout: WIN_PROC_TIMEOUT_MS,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+      // PowerShell 5.1 can create AppData in the caller's HOME even with -NoProfile.
+      env: {
+        ...process.env,
+        HOME: undefined,
+        USERPROFILE: temp,
+        APPDATA: temp,
+        LOCALAPPDATA: temp,
+      },
+    },
+  );
+}
+
+const pid = z.number().refine(isValidPid);
+const report = z.object({
+  self: pid,
+  rows: z.array(
+    z.union([
+      z.literal(0), // idle or disappeared
+      z.object({ before: z.array(pid), after: z.array(pid).nullable() }),
+    ]),
+  ),
+});
+
+/** One result per input file, in order. Discard partial or malformed batches. */
+export function lockHoldersWindows(
+  files: string[],
+  run = probeWindowsLocks,
+): Map<string, number[]> | undefined {
+  const writers = new Map<string, number[]>();
+  if (!files.length) return writers;
+  try {
+    const { self, rows } = report.parse(JSON.parse(run(files)));
+    if (rows.length !== files.length) return undefined;
+    // The query may omit the querying handle. Count only external openers.
+    const other = (ids: number[]) => {
+      const users = ids.filter((id) => id !== self);
+      return users.length === 1 ? users[0] : undefined;
+    };
+    for (const [i, row] of rows.entries()) {
+      if (row === 0 || !row.after) continue;
+      const writer = other(row.before);
+      if (writer && writer === other(row.after))
+        writers.set(files[i], [writer]);
+    }
+    return writers;
+  } catch {
+    return undefined;
+  }
+}

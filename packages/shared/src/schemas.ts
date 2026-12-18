@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AgentRunSchema } from "./agent-actions.js";
 import { DEFAULT_RUNTIME_FLAGS, RuntimeFlagsSchema } from "./flags.js";
 import { FORMATS, type Format, STORED_FORMATS } from "./formats.js";
 import { PlanViewSchema } from "./hosted/billing.js";
@@ -109,6 +110,8 @@ export const IdSchema = z.string().refine(isId, "invalid id");
 export const FormatSchema = z.enum(FORMATS);
 
 export const CapabilitiesSchema = z.object({
+  // Older summaries have no agent key. Resolve omission to false on read.
+  agent: z.boolean().default(false).optional(),
   db: z.boolean().default(false),
   viewer: z.boolean().default(false),
   storage: z.boolean().default(false),
@@ -120,6 +123,8 @@ export const CapabilitiesSchema = z.object({
 export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 
 export const CapabilitiesPatchSchema = z.strictObject({
+  // Partial updates must preserve an existing opt-in when changing another key.
+  agent: z.boolean().optional(),
   db: z.boolean().optional(),
   viewer: z.boolean().optional(),
   storage: z.boolean().optional(),
@@ -2475,6 +2480,7 @@ export type ArtifactEventBy = z.infer<typeof ArtifactEventBySchema>;
  * Sockets also close with 4408 near the signed-URL TTL: reconnect.
  */
 export const ArtifactEventSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("agent_run"), run: AgentRunSchema }),
   z.object({
     type: z.literal("hello"),
     version: z.number().int().min(1),

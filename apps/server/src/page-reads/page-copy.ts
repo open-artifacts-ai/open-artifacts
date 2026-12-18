@@ -105,18 +105,18 @@ type PictureRow = {
 /**
  * #3998: Streams are scoped to the artifact owner's StreamHub namespace.
  * Copying an artifact (including shared/public templates) must never bind the
- * new copy to the copier's own streams.
+ * new copy to the copier's own streams or opt them into agent actions.
  */
-function stripStreamCapabilities(raw: string): string {
+function stripOwnerCapabilities(raw: string): string {
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (
       parsed &&
       typeof parsed === "object" &&
       !Array.isArray(parsed) &&
-      "streams" in parsed
+      ("streams" in parsed || "agent" in parsed)
     ) {
-      const { streams: _dropped, ...rest } = parsed;
+      const { streams: _dropped, agent: _agent, ...rest } = parsed;
       return JSON.stringify(rest);
     }
   } catch {
@@ -519,7 +519,7 @@ export async function copyPage(
         visibility,
         asDoc
           ? '{"db":false,"viewer":false,"storage":false}'
-          : stripStreamCapabilities(orig.capabilities),
+          : stripOwnerCapabilities(orig.capabilities),
         orig.dataWriters,
         orig.allowAnonymousWrites,
         orig.comments,

@@ -645,7 +645,8 @@ describe("roles REST (#1296)", () => {
     expect(await list.json()).toEqual({
       roles: [],
       proposals: [],
-      live: false,
+      live: true,
+      needsSetup: true,
     });
     const put = await call(R.busRoles, "PUT", {
       namespace: "x/y",

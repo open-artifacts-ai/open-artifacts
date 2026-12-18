@@ -44,6 +44,7 @@ import {
 } from "../mcp/desktop-memory.js";
 import { fillTemplate } from "../mcp/template.js";
 import { ipKey } from "../runtime/routes.js";
+import { noteMemberFirst } from "../services/analytics.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import {
   busOn,
@@ -963,6 +964,18 @@ export function mountDesktopAuth(app: AppType): void {
           ).catch(() => null)
         : undefined;
 
+    // Only the successful, single-use Desktop exchange counts. iOS shares
+    // this endpoint. Old Desktop clients without an OS report "unknown".
+    if (client === "desktop")
+      void noteMemberFirst(
+        c.env,
+        user.id,
+        {
+          event: "desktop_signed_in",
+          os: params.get("os"),
+        },
+        execCtx(c),
+      );
     return tokenJson(
       200,
       {

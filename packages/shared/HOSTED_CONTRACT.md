@@ -89,6 +89,23 @@ Directory): sign-in and user-status checks keep running, nothing syncs. Hosted a
 | `ArtifactCanSchema`, `ARTIFACT_ACTIONS`, `ArtifactAction` | `{ edit, share, setVisibility, delete, transfer, move, dataWrite, comment? }`. P3's internal superset is `PolicyAction`, so the names don't clash |
 | `artifactCan(level, { personal, cap })` | The P3 action table as one function (server and mocks). `dataWrite` is false for guests and restricted members; ordinary viewers keep it (the artifact still needs the `db`/`storage` capability) |
 
+## Agent actions (both tiers, #5034)
+
+`artifacts.agent_actions` defaults to false. All four routes return 404 while it is off. Only the owner can opt in with `capabilities.agent: true` on publish or settings update. Copies and ownership transfers clear the opt-in. The hosted install also needs the bus feature for delivery.
+
+The current HTML version must be owner-authored. Only an interactive, non-embedded editor or owner inside the team can use these routes. The server resolves the owner's verified linked agent or publishing agent. An explicit unlink disables delivery. Cross-member requests follow the agent's #2577 policy. A policy hold sends nothing. A queued offline notice is checked again on reconnect.
+
+| Route | Request and result |
+|---|---|
+| `POST R.agentActions(id)` | A trusted host Send submits `AgentActionPost` and receives 201 with an `AgentRun`. Optional `expectedVersion` and `agentKey` check the reviewed target. A stale selection or conflicting `clientKey` returns 409. Repeating an identical key and payload returns the existing receipt. |
+| `GET R.agentActions(id)` | 200 with `{ status, runs }` for this caller, newest first. Status exposes at most the agent product name. |
+| `GET R.agentAction(id, runId)` | 200 with the caller's receipt, otherwise 404. |
+| `POST R.agentActionCancel(id, runId)` | 200 with the updated receipt. Cancelling withdraws queued delivery. Work already delivered can continue. |
+
+Bridge v16 accepts a proposal of up to 120 label characters, 4,000 prompt characters and 16 KiB of JSON. It can only pass the proposal to the host controller. Dispatch carries `artifact_action` with `tier: "artifact_confirmed"` and grants no human approval. Without v16, the flag and opt-in, `agent.status()` reports unavailable.
+
+The artifact runtime permits one active run per caller with a three-second cooldown and hourly limits. It retains up to 50 receipts for seven days. The caller's authorized `R.events` sockets receive `{ type: "agent_run", run }`, including `newVersion` on a verified target publish. Receipts omit the prompt, data and routing identifiers.
+
 ## Presence (both tiers)
 
 The `artifacts.viewer_presence` flag enables viewer rosters on both tiers and defaults to off. Embeds never join or receive a roster.
@@ -187,6 +204,20 @@ Installs in one environment share a single Google client through the auth broker
 | `CodeVerifiedSchema` | `{ next, user: Member, readOnly }` |
 | `CodeVerifyFailureDetailsSchema` | 401 details: `invalid_code{attemptsLeft} \| expired \| no_pending`; locked: 429 `{ retryAfter, scope: "ip" }` (a per-address lock would enable victim lockout) |
 | `SessionPayload` (type, reference) | `{ uid, exp, iat, p: access \| google \| microsoft \| github \| apple \| code \| dev \| test, t?: tenant (verified Google hd, or the email domain of a domain-code session), e: session epoch, g?: enabled provider generation (required for Microsoft, GitHub and Apple), a?: Google auth_time (ms) of a forced re-authentication within 10 min (break-glass) }` |
+
+## Hosted onboarding analytics (#5032)
+
+`POST R.onboardingEvents` (`/api/v1/onboarding/events`) accepts one flat
+`OnboardingEventSchema` object with an `event` discriminator, capped at 1 KiB.
+The same uncapped member rule as `PUT R.onboarding` applies, including CSRF
+for cookies and the full-token scope for Desktop. Self-hosted or missing
+`POSTHOG_KEY` or `INSTALL_ID` returns 204 without reading the body. With
+analytics configured, the internal `analytics.onboarding` flag gates the
+route (404 when disabled). Both clients use the effective flag in `GET R.me`.
+The server spends `RL_ANON` under `onboarding-events:u:<member id>` (30 per
+minute, 429 with Retry-After on exhaustion), dropping events if unbound.
+Invalid events and extra properties return 400, oversized bodies 413. A 204
+never depends on PostHog delivery. Only the server can record a milestone.
 
 ## Spaces (`hosted/spaces.ts`, P3)
 

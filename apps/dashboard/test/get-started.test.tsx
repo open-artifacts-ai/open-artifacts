@@ -389,7 +389,7 @@ describe("Get started checklist", () => {
       ).toBeInTheDocument();
       expect(
         screen.getByText(
-          "Your first page has a question from your agent. Pick an option.",
+          "When your agent asks a question on a page, pick an option to answer.",
         ),
       ).toBeInTheDocument();
       expect(screen.queryByText(/Leave a comment/)).toBeNull();

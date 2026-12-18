@@ -60,7 +60,11 @@ Payments and trials are processed by Stripe. We share the instance owner's email
 
 ### Setup events
 
-To see whether new accounts get set up, we record the first time each of these happens on a hosted instance: you sign up, an agent connects, you name it, a first page is published, an agent replies to a mention, and you answer an ask. Our servers send each event to PostHog with an anonymous id for your account, the instance's id, its plan and the time. The anonymous id is a one-way code: PostHog can't turn it back into your name, your email address or your account. We don't send what you publish, what you write in comments, your name or your email address. No tracking script runs in your browser.
+On hosted instances, we record when you sign up and the first time you sign in to Desktop, connect an agent, name it, connect Private Memory, save a memory, publish an artifact, write a comment, get an agent reply to a mention or answer an ask. Once you've connected an agent, published an artifact, commented and received an agent reply to your mention, we record the time from signup to that point in seconds, capped at one day.
+
+We also count setup steps you view, Desktop download clicks, demo interactions, prompt copies, examples saved and clicks on the first comment hint. For app connections we count attempts, retries, successes and the stage where a connection failed. These events can repeat. They use fixed categories such as the app, operating system, connection method and whether you used the web, Desktop or mobile.
+
+Our servers send these events to PostHog with an anonymous one-way id for your account, the instance id, plan and time. PostHog can't turn that id back into your account. We don't send your name, email address, IP address, hostnames, file paths, error messages or any artifact, comment, prompt or memory content. No tracking script runs in your browser for these events. Self-hosted instances send no setup events.
 
 ### Cookies and browser storage
 

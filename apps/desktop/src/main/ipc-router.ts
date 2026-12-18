@@ -12,6 +12,7 @@ import {
   type WorkspaceAction,
 } from "@oa/desktop-core";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
+import { SignInError } from "../sign-in.ts";
 
 export interface IpcSenderFrameLike {
   readonly url: string;
@@ -185,9 +186,15 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
       case "tabs:activate":
         return opts.tabs.activate((validated as { tabId: string }).tabId);
       case "auth:start-sign-in":
-        return opts.auth.startSignIn(
-          (validated as { instanceOrigin: string }).instanceOrigin,
-        );
+        try {
+          return await opts.auth.startSignIn(
+            (validated as { instanceOrigin: string }).instanceOrigin,
+          );
+        } catch (error) {
+          if (error instanceof SignInError)
+            return { ok: false, reason: error.reason };
+          throw error;
+        }
       case "auth:cancel-sign-in":
         await opts.auth.cancelSignIn?.();
         return { ok: true };

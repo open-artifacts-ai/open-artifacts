@@ -23,13 +23,16 @@ export function refuseMemoryShape(v: {
     throw memoryShapeRefusal();
 }
 
-/** A sealed page's capabilities stay off: any of db, viewer, storage turned on is refused. */
+/** A sealed page's capabilities stay off: any of db, viewer, storage or agent turned on is refused. */
 export function refuseMemoryCaps(
   caps: Record<string, unknown> | undefined,
 ): void {
   if (
     caps &&
-    (caps.db === true || caps.viewer === true || caps.storage === true)
+    (caps.db === true ||
+      caps.viewer === true ||
+      caps.storage === true ||
+      caps.agent === true)
   )
     throw memoryShapeRefusal();
 }

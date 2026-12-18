@@ -1,4 +1,5 @@
 import type { ConnectorId, DesktopAuthIssue } from "@oa/desktop-core";
+import type { SignInFailure } from "../sign-in.ts";
 
 export type DesktopOs = "mac" | "win";
 export type DesktopTheme = "light" | "dark";
@@ -121,8 +122,7 @@ export interface QuickOpenItem {
 
 export type SignInMode =
   | "opening"
-  | "expired"
   | "input"
   | "waiting"
   | "error"
-  | "cancelled";
+  | SignInFailure;

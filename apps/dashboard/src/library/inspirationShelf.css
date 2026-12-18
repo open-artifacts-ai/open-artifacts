@@ -371,14 +371,16 @@
 
 .ex-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-top: 4px;
 }
 
 .ex-actions .btn {
-  flex: 1;
+  flex: 1 0 auto;
   justify-content: center;
+  white-space: nowrap;
 }
 
 /* ── Prompt cards ── */
@@ -445,9 +447,16 @@
 
 .cp-title {
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 13px;
   font-weight: 650;
   color: var(--oa-text);
+}
+
+.cp-top .btn {
+  flex: none;
+  white-space: nowrap;
 }
 
 .cp-quote {
@@ -719,7 +728,7 @@
   box-shadow: var(--oa-shadow-modal);
   width: 100%;
   max-width: 900px;
-  max-height: min(690px, calc(100vh - 48px));
+  height: min(690px, calc(100dvh - 48px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -782,6 +791,36 @@
   flex: 1;
   overflow: auto;
   padding: 20px;
+}
+
+@media (max-width: 560px) {
+  .preview-sheet {
+    margin: 12px;
+    height: calc(100dvh - 24px);
+  }
+
+  .preview-header {
+    flex-wrap: wrap;
+  }
+
+  .preview-title {
+    flex-basis: 100%;
+    white-space: normal;
+  }
+
+  .preview-header .ex-format {
+    margin-right: auto;
+  }
+
+  .preview-body {
+    padding: 12px;
+  }
+}
+
+@media (max-width: 560px) and (min-height: 760px) {
+  .preview-tabs {
+    flex-wrap: wrap;
+  }
 }
 
 /* ── Gallery modal (Browse examples) ── */

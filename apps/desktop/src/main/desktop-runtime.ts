@@ -26,8 +26,14 @@ import {
   type SyncStateStore,
   scanSyncedFolder,
 } from "@oa/local-sync";
-import { R } from "@oa/shared";
+import {
+  ANALYTICS_ONBOARDING_FLAG,
+  type OnboardingEvent,
+  OnboardingEventSchema,
+  R,
+} from "@oa/shared";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
+import { SignInError } from "../sign-in.ts";
 import type {
   ConnectConnectorResult,
   DetectedConnector,
@@ -47,6 +53,7 @@ import {
   type SafeStorageAdapter,
 } from "./ipc-router.ts";
 import type { DesktopWebSessionCookie } from "./oauth-loopback.ts";
+import { connectorAttempts, connectorFailure } from "./onboarding-events.ts";
 import {
   createTabManager,
   type DesktopTabSummary,
@@ -150,8 +157,6 @@ export interface DesktopFolderSummary {
     readonly reason: string;
   }>;
 }
-
-const SIGN_IN_CANCELLED = "Sign-in failed: cancelled";
 
 export interface DesktopRuntimeOptions {
   homeDir?: string;
@@ -285,11 +290,13 @@ export const DEFAULT_FLAG_POLL_INTERVAL_MS = 5 * 60_000;
 
 type LocalSyncFlagState = "on" | "off" | "unknown";
 
-async function fetchDesktopLocalSyncFlag(
+type DesktopFlags = { sync: LocalSyncFlagState; onboarding?: boolean };
+
+async function fetchDesktopFlags(
   instanceOrigin: string,
   token: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<LocalSyncFlagState> {
+): Promise<DesktopFlags> {
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort("timeout"),
@@ -305,14 +312,20 @@ async function fetchDesktopLocalSyncFlag(
       redirect: "error",
       signal: controller.signal,
     });
-    if (res.status === 401 || res.status === 403) return "off";
-    if (!res.ok) return "unknown";
+    if (res.status === 401 || res.status === 403) return { sync: "off" };
+    if (!res.ok) return { sync: "unknown" };
     const body = (await res.json()) as {
       flags?: Record<string, unknown>;
+      instance?: { hosted?: boolean };
     };
-    return body?.flags?.[DESKTOP_LOCAL_SYNC_FLAG] === true ? "on" : "off";
+    return {
+      sync: body?.flags?.[DESKTOP_LOCAL_SYNC_FLAG] === true ? "on" : "off",
+      onboarding:
+        body?.instance?.hosted === true &&
+        body?.flags?.[ANALYTICS_ONBOARDING_FLAG] === true,
+    };
   } catch {
-    return "unknown";
+    return { sync: "unknown" };
   } finally {
     clearTimeout(timer);
   }
@@ -574,6 +587,7 @@ export function createDesktopRuntime(
       });
       if (generation !== signInGeneration || origin !== signedInOrigin())
         return;
+      if (path === R.onboardingEvents) return;
       result = await response.json().catch((error: unknown) => {
         if (response.ok || signal.aborted) throw error;
         return null;
@@ -693,30 +707,57 @@ export function createDesktopRuntime(
     offline = false;
   };
 
-  const resolveLocalSyncEnabled = async (
+  // Reuse the normal /me read. Early clicks wait for that verdict in the
+  // background, without prompting, storing events or delaying setup.
+  let onboardingGate:
+    | { generation: number; flags: Promise<DesktopFlags> }
+    | undefined;
+  function trackOnboarding(event: OnboardingEvent) {
+    const gate = onboardingGate;
+    const origin = signedInOrigin();
+    if (!origin || !gate || gate.generation !== signInGeneration) return;
+    void gate.flags
+      .then(({ onboarding }) => {
+        if (
+          !onboarding ||
+          gate !== onboardingGate ||
+          gate.generation !== signInGeneration
+        )
+          return;
+        const parsed = OnboardingEventSchema.safeParse(event);
+        if (parsed.success)
+          return desktopRequest(origin, R.onboardingEvents, parsed.data);
+      })
+      .catch(() => {});
+  }
+
+  const resolveDesktopFlags = async (
     origin: string,
     token: string,
-  ): Promise<LocalSyncFlagState> => {
+  ): Promise<DesktopFlags> => {
     if (opts.localSyncEnabled !== undefined) {
-      return opts.localSyncEnabled ? "on" : "off";
+      return { sync: opts.localSyncEnabled ? "on" : "off" };
     }
     if (opts.resolveLocalSyncEnabled) {
       try {
-        return (await opts.resolveLocalSyncEnabled({
-          instanceOrigin: origin,
-          token,
-        }))
-          ? "on"
-          : "off";
+        return {
+          sync: (await opts.resolveLocalSyncEnabled({
+            instanceOrigin: origin,
+            token,
+          }))
+            ? "on"
+            : "off",
+        };
       } catch {
-        return "unknown";
+        return { sync: "unknown" };
       }
     }
-    return fetchDesktopLocalSyncFlag(origin, token, opts.fetchFn);
+    return fetchDesktopFlags(origin, token, opts.fetchFn);
   };
 
   const startOrRefreshLiveSync = async (
     initialToken?: string,
+    showSetup = false,
   ): Promise<void> => {
     if (stopped || !signedIn) return;
     const origin = currentInstanceOrigin;
@@ -729,7 +770,15 @@ export function createDesktopRuntime(
       return;
     }
 
-    const flagState = await resolveLocalSyncEnabled(origin, token);
+    const flags = resolveDesktopFlags(origin, token);
+    onboardingGate = { generation: signInGeneration, flags };
+    if (showSetup)
+      trackOnboarding({
+        event: "onboarding_step_viewed",
+        stage: "connect_apps",
+        surface: "desktop",
+      });
+    const { sync: flagState } = await flags;
     if (
       stopped ||
       checkGen !== flagCheckGeneration ||
@@ -1039,6 +1088,7 @@ export function createDesktopRuntime(
   function completeSignIn() {
     cancelConnectorSession();
     signedIn = true;
+    attemptConnector = connectorAttempts(platform, trackOnboarding);
     // Home loaded while signed out. The shell can already be visible when
     // switching workspaces, so it may not send another visibility change.
     syncBoundsAndVisibility();
@@ -1632,11 +1682,31 @@ export function createDesktopRuntime(
     addFolder: addPickedFolder,
   });
 
+  // Only deliberate one-click actions enter this funnel. Auto-checks,
+  // discovery, bulk updates, review and cancellation are separate paths.
+  let attemptConnector = connectorAttempts(platform, trackOnboarding);
   async function connectApp(id: ConnectorId, action?: ConnectorAction) {
     const session = connectorSession();
     if (!session) throw new Error("Sign in to connect");
-    const result = await opts.connectConnectorFn(id, action);
+    const finish =
+      action === undefined || action === "repair"
+        ? attemptConnector(id)
+        : undefined;
+    let result: ConnectConnectorResult;
+    try {
+      result = await opts.connectConnectorFn(id, action);
+    } catch (error) {
+      if (!session.aborted) finish?.("other");
+      throw error;
+    }
     if (session.aborted) return;
+    finish?.(connectorFailure(result));
+    if (action === "prove" && result.ok)
+      trackOnboarding({
+        event: "onboarding_prompt_copied",
+        source: "connections",
+        surface: "desktop",
+      });
     notifyStateChanged();
     return result;
   }
@@ -1702,7 +1772,7 @@ export function createDesktopRuntime(
           // Cancel, a newer attempt or sign-out moved on while the browser
           // hand-off was in flight: drop this result before it is stored.
           if (generation !== signInGeneration || stopped) {
-            throw new Error(SIGN_IN_CANCELLED);
+            throw new SignInError("cancelled");
           }
           if (opts.hasWebSession && !result.webSessionCookie) {
             throw new Error("Sign-in failed: missing workspace session cookie");
@@ -1712,7 +1782,7 @@ export function createDesktopRuntime(
             if (!(await opts.safeStorage.isEncryptionAvailable()))
               throw new Error("unavailable");
             if (generation !== signInGeneration || stopped)
-              throw new Error(SIGN_IN_CANCELLED);
+              throw new SignInError("cancelled");
             encrypted = await opts.safeStorage.encryptString(
               result.tokenId || machine
                 ? JSON.stringify({
@@ -1725,13 +1795,13 @@ export function createDesktopRuntime(
             );
           } catch {
             if (generation !== signInGeneration || stopped)
-              throw new Error(SIGN_IN_CANCELLED);
+              throw new SignInError("cancelled");
             if (!signedIn) authIssue = "keychain_unavailable";
             notifyStateChanged();
             throw new Error("OS keychain encryption is unavailable");
           }
           if (generation !== signInGeneration || stopped) {
-            throw new Error(SIGN_IN_CANCELLED);
+            throw new SignInError("cancelled");
           }
           authIssue = undefined;
           const cookie = result.webSessionCookie;
@@ -1742,17 +1812,17 @@ export function createDesktopRuntime(
             if (cookie) {
               await writeCookies(async () => {
                 if (pendingHome !== pending || stopped)
-                  throw new Error(SIGN_IN_CANCELLED);
+                  throw new SignInError("cancelled");
                 await opts.onInstallSessionCookie?.(nextOrigin, cookie);
                 if (pendingHome !== pending || stopped) {
                   await opts.onClearSessionCookies?.(nextOrigin);
-                  throw new Error(SIGN_IN_CANCELLED);
+                  throw new SignInError("cancelled");
                 }
                 pending.installed = true;
               });
             }
             if (pendingHome !== pending || stopped)
-              throw new Error(SIGN_IN_CANCELLED);
+              throw new SignInError("cancelled");
             const switching = signedIn;
             const candidate = switching
               ? tabManager.prepareHome(`${nextOrigin}/`)
@@ -1763,14 +1833,14 @@ export function createDesktopRuntime(
               pending.discard = candidate.discard;
               const loaded = await candidate.loaded;
               if (pendingHome !== pending || stopped)
-                throw new Error(SIGN_IN_CANCELLED);
+                throw new SignInError("cancelled");
               if (!loaded || !nextView)
                 throw new Error("Could not open workspace");
             } else {
               await wrappedTabManager.navigateHome(`${nextOrigin}/`);
             }
             if (pendingHome !== pending || stopped)
-              throw new Error(SIGN_IN_CANCELLED);
+              throw new SignInError("cancelled");
             if (authIssue) throw new Error("Workspace session expired");
 
             // Capture the old encrypted record before replacing the token.
@@ -1831,7 +1901,7 @@ export function createDesktopRuntime(
         // This push precedes the IPC reply. DesktopApp keeps interactive
         // sign-in on the waiting card until that reply starts setup.
         notifyStateChanged();
-        void startOrRefreshLiveSync(result.sessionToken);
+        void startOrRefreshLiveSync(result.sessionToken, true);
         await Promise.allSettled(cleanup);
         return { ok: true, instanceOrigin: currentInstanceOrigin };
       },

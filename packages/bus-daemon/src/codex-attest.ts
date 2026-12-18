@@ -35,6 +35,7 @@ import { parse as parseToml } from "smol-toml";
 import type { CodexControlThread } from "./codex-control.ts";
 import { sameDarwinProcesses } from "./darwin-procs.ts";
 import { lstartEpoch } from "./presence/opencode.ts";
+import { lockHoldersWindows } from "./win-locks.ts";
 
 export { CODEX_REFUSALS, CODEX_TOOL_NAMESPACE } from "@oa/bus-ipc";
 export type { CodexControlThread };
@@ -141,7 +142,7 @@ const CHUNK = 64 * 1024;
 
 export type Hold = { pid: number; file: string };
 
-/** One `ps` row: the parent, the start time (as ps prints it) and the executable. */
+/** The parent, unabridged start time (ps lstart or CIM UTC) and executable. */
 export type Proc = { ppid: number; start: string; comm: string };
 
 export type CodexAttestDeps = {
@@ -153,14 +154,11 @@ export type CodexAttestDeps = {
   sweepProcs?: (pids: number[]) => Promise<Map<number, Proc> | undefined>;
   /** Async process inspection for socket hellos. Defaults to a fresh batched ps on POSIX. */
   helloProcs?: (pids: number[]) => Promise<Map<number, Proc> | undefined>;
-  /**
-   * For each (pid, file), whether the pid holds the file: one `lsof` (macOS)
-   * or one /proc/locks read (Linux) for all of them.
-   */
+  /** One batch of writer checks for the given (pid, file) pairs. */
   holding?: typeof holdingFiles;
   /** Test seam for the live Darwin identity check on warm hellos. */
   sameProcesses?: typeof sameDarwinProcesses;
-  /** #2029: every pid holding each file, for `holders`; default one lsof. */
+  /** #2029: every pid holding each file, for discovery and wake-up. */
   holdersOf?: (files: string[]) => Map<string, number[]> | undefined;
   /** Is this rollout's current writer a provider under the live T3 server? */
   underT3Code?: (pid: number, start: string) => boolean;
@@ -398,7 +396,19 @@ const plainFile = (path: string): boolean => {
  * §2): a same-user writer there can forge the rollout and the lock.
  */
 export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
-  const darwin = (deps.platform ?? process.platform) === "darwin";
+  const platform = deps.platform ?? process.platform;
+  const darwin = platform === "darwin";
+  const windows = platform === "win32";
+  const isCodex = ({ comm }: Proc) =>
+    windows ? /(?:^|[\\/])codex\.exe$/i.test(comm) : basename(comm) === "codex";
+  // CIM already supplies ISO UTC. Keep the full stamp for PID reuse checks,
+  // but use the next whole second as the call cutoff, just as for ps lstart.
+  const firstCallAt = (start: string) => {
+    const seconds = windows
+      ? Math.floor(Date.parse(start) / 1000)
+      : lstartEpoch(start);
+    return ((seconds ?? Number.POSITIVE_INFINITY) + 1) * 1000;
+  };
   const procs = deps.procs ?? psRows;
   const readHello =
     deps.helloProcs ??
@@ -406,7 +416,14 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
   const helloRows = readHello && batchHelloRows(readHello);
   // Cache verified pairs together. A new child must prove its actual parent.
   const verified = new Map<number, { parent: Proc; child: Proc; at: number }>();
-  const holding: typeof holdingFiles = deps.holding ?? holdingFiles;
+  const holding: typeof holdingFiles =
+    deps.holding ?? ((pairs, live) => holdingFiles(pairs, live, platform));
+  const lockHolders = (files: string[], dir?: string) => {
+    if (deps.holdersOf) return deps.holdersOf(files);
+    if (platform === "linux") return lockHoldersLinux(files, deps.procRoot);
+    if (windows) return lockHoldersWindows(files);
+    return dir ? lsofDirHolders(dir, files, true) : lsofHolders(files, true);
+  };
   const retryMs = deps.retryMs ?? 50;
   const sleep =
     deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -485,9 +502,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     // ps timed out or failed: unknown, never "not Codex" and never admitted.
     if (!rows) return no(CODEX_REFUSALS.procUnknown);
     const proc = rows.get(p);
-    if (!proc || rows.get(hello.pid)?.ppid !== p)
+    if (!proc || rows.get(hello.pid)?.ppid !== p || !isCodex(proc))
       return no(CODEX_REFUSALS.notCodex);
-    if (basename(proc.comm) !== "codex") return no(CODEX_REFUSALS.notCodex);
     const was = pinned.get(p);
     if (was !== undefined && was !== proc.start) {
       // A reused pid: the next call proves itself afresh.
@@ -509,7 +525,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       proof = { cwd: proof.cwd };
       proofs.set(key, proof);
     }
-    if (!proof?.rollout || lapsed.has(key)) {
+    if (windows || !proof?.rollout || lapsed.has(key)) {
       const lock = lockOf(home, thread);
       try {
         if (!lstatSync(lock).isFile()) {
@@ -566,11 +582,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       scan = { rollout: provenRollout, offset: -1, pid: p, ...seen() };
       scans.set(thread, scan);
     }
-    // lstart has one-second resolution: a line stamped within P's first
-    // second may predate P, so only the next second on counts (a model turn
-    // takes longer than that).
-    const since =
-      ((lstartEpoch(proc.start) ?? Number.POSITIVE_INFINITY) + 1) * 1000;
+    const since = firstCallAt(proc.start);
     const isOpen = (sc: Scan) => (sc.open.get(cx.call_id)?.at ?? -1) >= since;
     // Code mode: the exec is open in this turn, the thread's latest, and was
     // written by P; the call id is Codex-shaped and not reported done.
@@ -660,12 +672,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     for (const { thread, pid, live: was } of live) {
       const row = rows.get(pid);
       const start = pinned.get(pid);
-      if (
-        !row ||
-        basename(row.comm) !== "codex" ||
-        start === undefined ||
-        row.start !== start
-      ) {
+      if (!row || !isCodex(row) || start === undefined || row.start !== start) {
         forget(pid);
         continue;
       }
@@ -679,10 +686,9 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
         recheck.push({ thread, key, hold: { pid, file }, was: was === true });
       else lapsed.add(key);
     }
-    // One lsof (or /proc read) for every thread's lock.
+    // One OS probe for every thread's lock.
     const pairs = recheck.map((r) => r.hold);
-    // Only a daemon sweep supplies live explicitly. A restore, new
-    // admission or revival must check all possible flock owners.
+    // Only a continuing live session can use the Darwin PID-only scan.
     const continuing = darwin
       ? recheck
           .filter((r) => r.was && !lapsed.has(r.key))
@@ -720,7 +726,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const rows = procs([pid]);
     if (!rows) return { unknown: true };
     const proc = rows.get(pid);
-    if (!proc || basename(proc.comm) !== "codex" || proc.start !== start)
+    if (!proc || !isCodex(proc) || proc.start !== start)
       return { dropped: "other_process" };
     // Another thread of this process pinned a different start: never mixed.
     const was = pinned.get(pid);
@@ -742,7 +748,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const had = was !== undefined;
     pinned.set(pid, start);
     proofs.set(`${pid}\0${start}\0${thread}`, { cwd, rollout });
-    if (sweep([{ thread, pid }], true).has(thread)) return { cwd };
+    // An inconclusive sweep preserves live sessions. A restore isn't live yet.
+    if (sweep([{ thread, pid, live: false }], true).has(thread)) return { cwd };
     // Failed: drop this thread's proof; the pin goes unless another thread uses it.
     proofs.delete(`${pid}\0${start}\0${thread}`);
     lapsed.delete(`${pid}\0${start}\0${thread}`);
@@ -769,13 +776,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const home = deps.home ?? codexHome();
     const files = threads.filter((t) => plainFile(lockOf(home, t)));
     if (!files.length) return new Map();
-    const lookup =
-      deps.holdersOf ??
-      ((fs: string[]) =>
-        (deps.platform ?? process.platform) === "linux"
-          ? lockHoldersLinux(fs, deps.procRoot)
-          : lsofHolders(fs, true));
-    const held = lookup(files.map((t) => lockOf(home, t)));
+    const held = lockHolders(files.map((t) => lockOf(home, t)));
     if (!held) return undefined;
     const pids = new Set<number>();
     for (const t of files)
@@ -788,7 +789,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       if (!isUserThread(home, t)) continue;
       for (const pid of held.get(lockOf(home, t)) ?? []) {
         const row = rows.get(pid);
-        if (!row || basename(row.comm) !== "codex") continue;
+        if (!row || !isCodex(row)) continue;
         if (proofs.has(`${pid}\0${row.start}\0${t}`)) continue;
         out.set(t, { pid, start: row.start });
         break;
@@ -810,7 +811,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const home = deps.home ?? codexHome();
     const rows = procs([o.pid]);
     const proc = rows?.get(o.pid);
-    if (!proc || basename(proc.comm) !== "codex") return false;
+    if (!proc || !isCodex(proc)) return false;
     // A reused pid or another start than the one this daemon pinned.
     const was = pinned.get(o.pid);
     if (was !== undefined && was !== proc.start) return false;
@@ -830,8 +831,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
         remoteScans.delete(remoteScans.keys().next().value as string);
     }
     const sc = scan;
-    const since =
-      ((lstartEpoch(proc.start) ?? Number.POSITIVE_INFINITY) + 1) * 1000;
+    const since = firstCallAt(proc.start);
     const find = async (): Promise<{ ns: string } | false | undefined> => {
       advance(sc, o.namespaces);
       if (linked.get(f.thread)?.has(f.call)) return false;
@@ -959,13 +959,10 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     }
     if (ready.length === 0) return [];
     const files = ready.map((r) => lockOf(home, r.thread));
-    const held = deps.holdersOf
-      ? deps.holdersOf(files)
-      : (deps.platform ?? process.platform) === "linux"
-        ? lockHoldersLinux(files, deps.procRoot)
-        : only !== undefined && files.length <= 32
-          ? lsofHolders(files, true)
-          : lsofDirHolders(locksDir, files, true);
+    const held = lockHolders(
+      files,
+      only !== undefined && files.length <= 32 ? undefined : locksDir,
+    );
     if (!held) return undefined;
     const pids = new Set<number>();
     for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
@@ -979,7 +976,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       let hit: { pid: number; proc: Proc } | undefined;
       for (const pid of held.get(lock) ?? []) {
         const proc = rows.get(pid);
-        if (!proc || basename(proc.comm) !== "codex") continue;
+        if (!proc || !isCodex(proc)) continue;
         const was = pinned.get(pid);
         if (was !== undefined && was !== proc.start) forget(pid);
         hit = { pid, proc };
@@ -1018,13 +1015,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     }
     if (ready.length === 0) return new Set();
     const files = ready.map((t) => lockOf(home, t));
-    const held = deps.holdersOf
-      ? deps.holdersOf(files)
-      : (deps.platform ?? process.platform) === "linux"
-        ? lockHoldersLinux(files, deps.procRoot)
-        : files.length <= 32
-          ? lsofHolders(files, true)
-          : lsofDirHolders(locksDir, files, true);
+    const held = lockHolders(files, files.length <= 32 ? undefined : locksDir);
     if (!held) return undefined;
     const pids = new Set<number>();
     for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
@@ -1036,7 +1027,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       let hasCodex = false;
       for (const pid of held.get(lockOf(home, t)) ?? []) {
         const proc = rows.get(pid);
-        if (proc && basename(proc.comm) === "codex") {
+        if (proc && isCodex(proc)) {
           hasCodex = true;
           break;
         }
@@ -1658,7 +1649,7 @@ export function psRows(pids: number[]): Map<number, Proc> | undefined {
     if (!snap) return undefined;
     for (const pid of pids) {
       const info = snap.get(pid);
-      if (!info || !info.creationDate) continue;
+      if (!info?.creationDate) continue;
       out.set(pid, {
         ppid: info.ppid,
         start: info.creationDate,
@@ -1765,18 +1756,26 @@ export function parseLsofLockedHolders(
 }
 
 /**
- * Which (pid, file) pairs hold a lock: one `lsof` over every file
- * (macOS), or one /proc/locks read (Linux). lsof names files by their real path.
+ * Which (pid, file) pairs hold a lock, in one OS probe. lsof names files by
+ * their real path.
  */
 export function holdingFiles(
   pairs: Hold[],
   continuing: string[] = [],
+  platform = process.platform,
 ): boolean[] | undefined {
   if (!pairs.length) return [];
-  if (process.platform === "linux") return holdingLinux(pairs);
+  if (platform === "linux") return holdingLinux(pairs);
   const files = [...new Set(pairs.map((p) => p.file))];
+  if (platform === "win32") {
+    const writers = lockHoldersWindows(files);
+    return (
+      writers &&
+      pairs.map(({ pid, file }) => writers.get(file)?.includes(pid) ?? false)
+    );
+  }
   const pids = [...new Set(pairs.map((p) => p.pid))];
-  if (process.platform === "darwin") {
+  if (platform === "darwin") {
     // A cold or mixed batch needs every candidate. Filtering by the claimed
     // PID could credit its stale LCK when a different writer holds the lock.
     // Keep the cheaper PID scan for uninterrupted, already pinned writers.

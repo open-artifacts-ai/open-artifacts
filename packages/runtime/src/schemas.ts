@@ -2,6 +2,7 @@
 // into a lazy chunk: zod alone is several times the 8 KB gzip entry budget.
 // The entry loads it once, eagerly, at startup.
 export {
+  PROTOCOL_AGENT_ACTIONS,
   PROTOCOL_VERSION,
   parseShellMessage,
   RUNTIME_PARAMS,

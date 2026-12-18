@@ -151,6 +151,7 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
     expect(capturedInit?.redirect).toBe("error");
     const params = new URLSearchParams(String(capturedInit?.body ?? ""));
     expect(params.get("grant_type")).toBe("authorization_code");
+    expect(params.get("os")).toMatch(/^(macos|windows|linux|unknown)$/);
     expect(params.get("code")).toBe("single_use_auth_code");
     expect(params.get("code_verifier")).toBe("v".repeat(48));
     expect(params.get("redirect_uri")).toBe(

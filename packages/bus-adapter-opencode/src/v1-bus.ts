@@ -1,15 +1,21 @@
 import { createHash, randomBytes } from "node:crypto";
-import { join } from "node:path";
 import {
   ADAPTER_CAPS,
   type DaemonClient,
   deliveredText,
+  fitName,
   messageHeader,
   oversizedText,
   stripTerminalControls,
 } from "@oa/bus-ipc";
-import { LINK_PROOF_ARG } from "@oa/bus-protocol";
-import { type V1Connect, V1LinkError, type V1Root } from "./v1-link.ts";
+import { isFallbackName, LIMITS, LINK_PROOF_ARG } from "@oa/bus-protocol";
+import {
+  type V1Connect,
+  type V1Kind,
+  V1LinkError,
+  type V1Root,
+  v1ProxyOrigin,
+} from "./v1-link.ts";
 
 type Deliver = Parameters<Parameters<DaemonClient["onDeliver"]>[0]>[0];
 
@@ -83,7 +89,7 @@ export function cleanSessionTitle(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const trimmed = stripTerminalControls(raw).replace(/\s+/g, " ").trim();
   if (!trimmed || PLACEHOLDER_TITLE.test(trimmed)) return undefined;
-  return trimmed;
+  return fitName(trimmed, LIMITS.maxBusNameChars).trim();
 }
 
 class SessionBox {
@@ -119,6 +125,7 @@ class SessionBox {
 }
 
 export type V1BusDeps = {
+  kind?: V1Kind;
   connect: V1Connect;
   sdk: V1SdkClient;
   defaultDirectory: string;
@@ -212,6 +219,7 @@ export class V1Bus {
     if (existing) {
       if (root.directory) existing.root.directory = root.directory;
       if (root.proposedName) existing.root.proposedName = root.proposedName;
+      if (root.nameChosen) existing.root.nameChosen = true;
       return existing;
     }
     const created = new SessionBox({ ...root });
@@ -233,6 +241,7 @@ export class V1Bus {
 
     const attempt = (async () => {
       try {
+        const sentTitle = b.root.proposedName;
         const client = await this.deps.connect(b.root);
         if (b.deleted) {
           client.close();
@@ -262,7 +271,8 @@ export class V1Bus {
         b.client = client;
         b.everLinked = true;
         b.refusals = 0;
-        b.lastSentTitle = b.root.proposedName;
+        b.lastSentTitle = sentTitle;
+        this.syncTitle(b);
         await this.proveLink(b, client);
         await this.fetchHabits(b, client);
         return client;
@@ -563,6 +573,19 @@ export class V1Bus {
     }
   }
 
+  private syncTitle(b: SessionBox) {
+    const title = b.root.proposedName;
+    if (
+      title &&
+      title !== b.lastSentTitle &&
+      b.client?.state === "open" &&
+      b.client.welcome.caps?.includes(ADAPTER_CAPS.rename)
+    ) {
+      b.client.rename?.(title, b.root.nameChosen);
+      b.lastSentTitle = title;
+    }
+  }
+
   // --- Host hooks.
 
   async onEvent(event: V1Event): Promise<void> {
@@ -581,6 +604,13 @@ export class V1Bus {
           id: info.id,
           directory: info.directory || this.deps.defaultDirectory,
           ...(title ? { proposedName: title } : {}),
+          // OpenCode's --title is present at creation. Its generated
+          // first-turn title arrives later, in session.updated.
+          ...(this.deps.kind === "opencode" &&
+          title &&
+          !isFallbackName(title, "opencode")
+            ? { nameChosen: true }
+            : {}),
         });
       }
       return;
@@ -593,16 +623,13 @@ export class V1Bus {
       const b = this.boxes.get(info.id);
       if (!b) return;
       if (info.directory) b.root.directory = info.directory;
-      if (title && title !== b.lastSentTitle) {
+      if (title && title !== b.root.proposedName) {
+        // OpenCode generates a title only for a placeholder. A subsequent
+        // change to an already titled session is an explicit rename.
+        if (this.deps.kind === "opencode" && b.root.proposedName)
+          b.root.nameChosen = !isFallbackName(title, "opencode") || undefined;
         b.root.proposedName = title;
-        if (
-          b.client?.state === "open" &&
-          Array.isArray(b.client.welcome.caps) &&
-          b.client.welcome.caps.includes(ADAPTER_CAPS.rename)
-        ) {
-          b.client.rename?.(title);
-          b.lastSentTitle = title;
-        }
+        this.syncTitle(b);
       }
       return;
     }
@@ -758,38 +785,10 @@ export class V1Bus {
         return;
       }
       const home = this.deps.busHome;
-      if (!home || entry.type !== "local" || !Array.isArray(entry.command))
-        return;
-      const env = entry.environment;
-      if (
-        env !== undefined &&
-        (!env ||
-          typeof env !== "object" ||
-          Object.entries(env).some(
-            ([k, v]) => k !== "OA_BUS_HOME" || v !== home,
-          ))
-      )
-        return;
-      const [launcher, script, ...args] = entry.command;
-      if (
-        launcher !== join(home, "bin", "node") ||
-        (script !== join(home, "bin", "dist", "index.js") &&
-          script !== join(home, "bin", "oa-bus.js"))
-      )
-        return;
-      // Only the installed proxy, explicitly pinned to this plugin's origin.
-      const origin = args.pop();
-      if (
-        typeof origin !== "string" ||
-        !origins.includes(origin) ||
-        args.pop() !== "--instance"
-      )
-        return;
-      if (
-        (args.length === 1 && args[0] === "mcp-artifacts") ||
-        (args.length === 2 && args[0] === "mcp" && args[1] === "open-artifacts")
-      )
-        return { type: "local", origin };
+      const origin =
+        home &&
+        v1ProxyOrigin(entry, home, origins, this.deps.kind ?? "opencode");
+      if (origin) return { type: "local", origin };
     } catch {}
   }
 

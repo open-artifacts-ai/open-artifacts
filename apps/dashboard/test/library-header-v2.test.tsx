@@ -919,7 +919,9 @@ describe("Library header v2 flag ON (#4163)", () => {
     const router = mount("/");
     const firstTitle = arts[0]?.title ?? "";
     await screen.findByRole("link", { name: firstTitle });
-    await screen.findByRole("link", { name: "Open Artifacts" });
+    // The same folder can already be visible in the sidebar tree.
+    const tabpanel = screen.getByRole("tabpanel");
+    await within(tabpanel).findByRole("link", { name: "Open Artifacts" });
 
     // Exactly one Select button exists, sitting inline inside the v2 toolbar beside Filter.
     const toolbar = document.querySelector(
@@ -943,7 +945,6 @@ describe("Library header v2 flag ON (#4163)", () => {
     expect(
       screen.queryByRole("group", { name: "Selection actions" }),
     ).toBeNull();
-    const tabpanel = screen.getByRole("tabpanel");
     expect(
       within(tabpanel).queryByRole("button", { name: "Select" }),
     ).toBeNull();

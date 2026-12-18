@@ -3,14 +3,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 import { api } from "../api/client";
+import { useOnboardingEvents } from "../api/onboardingEvents";
 
 import { toast } from "../layout/toast";
 import { copyText } from "../settings/ui";
-import { ExampleCard, ExampleThumb } from "./ExampleCard";
+import { ExampleCard } from "./ExampleCard";
+import { examplePublishInput } from "./exampleTemplate";
 import { FirstRunQuest } from "./FirstRunQuest";
 import {
-  buildExampleHtml,
-  EXAMPLES_BY_ROLE,
   type ExampleDef,
   INITIAL_QUEST_STATE,
   MIGRATION_PROMPT,
@@ -21,8 +21,9 @@ import {
   type RoleId,
 } from "./inspirationData";
 import "./inspirationShelf.css";
-import { PreviewModal } from "./PreviewModal";
+import { PreviewModal, useExamplePreview } from "./PreviewModal";
 import { PromptCard } from "./PromptCard";
+import { useExamples } from "./useExamples";
 
 function readQuest(): QuestState {
   try {
@@ -43,13 +44,16 @@ function writeQuest(s: QuestState) {
 }
 
 export function InspirationShelf({
+  agentConnected,
   onUploadFiles,
 }: {
+  agentConnected: boolean;
   onUploadFiles?: () => void;
 }) {
   const [role, setRole] = useState<RoleId>("all");
   const [quest, setQuestRaw] = useState(readQuest);
-  const [previewEx, setPreviewEx] = useState<ExampleDef | null>(null);
+  const [previewEx, setPreviewEx] = useExamplePreview();
+  const track = useOnboardingEvents();
   const [copiedIds, setCopiedIds] = useState<Record<string, boolean>>({});
   const [migrateCopied, setMigrateCopied] = useState(false);
   const navigate = useNavigate();
@@ -60,19 +64,16 @@ export function InspirationShelf({
     writeQuest(next);
   }, []);
 
-  const examples = useMemo(
-    () => EXAMPLES_BY_ROLE[role] ?? EXAMPLES_BY_ROLE.all,
-    [role],
-  );
+  const examples = useExamples(role);
   const prompts = useMemo(
     () => PROMPTS_BY_ROLE[role] ?? PROMPTS_BY_ROLE.all,
     [role],
   );
 
-  const doneCount = [quest.connect, quest.create, quest.share].filter(
-    Boolean,
-  ).length;
-  const questVisible = !quest.dismissed && doneCount < 3;
+  // Connection is per member and can change in another tab. Never use the
+  // browser's saved connect bit for either progress or auto-dismissal.
+  const questVisible =
+    !quest.dismissed && !(agentConnected && quest.create && quest.share);
 
   const copyToLibrary = useCallback(
     async (ex: ExampleDef) => {
@@ -80,15 +81,12 @@ export function InspirationShelf({
         const made = await api.send(
           "POST",
           R.artifacts,
-          {
-            format: "html",
-            title: ex.title,
-            content: buildExampleHtml(ex),
-          },
+          examplePublishInput(ex),
           PublishResultSchema,
         );
+        track?.({ event: "onboarding_example_saved" });
         qc.invalidateQueries({ queryKey: ["artifacts"] });
-        setCopiedIds((prev) => ({ ...prev, [ex.id]: true }));
+        setCopiedIds((prev) => ({ ...prev, [ex.title]: true }));
         if (!quest.create) {
           setQuest({ ...quest, create: true });
         }
@@ -105,7 +103,7 @@ export function InspirationShelf({
         });
       }
     },
-    [navigate, qc, quest, setQuest],
+    [track, navigate, qc, quest, setQuest],
   );
 
   return (
@@ -113,7 +111,7 @@ export function InspirationShelf({
       {/* First-Run Quest (DoR AQkeqV6bhh1EEmKU: top of empty Library shelf) */}
       {questVisible && (
         <FirstRunQuest
-          quest={quest}
+          quest={{ ...quest, connect: agentConnected }}
           onDismiss={() => setQuest({ ...quest, dismissed: true })}
           onCopyExample={() => {
             const first = examples[0];
@@ -154,10 +152,9 @@ export function InspirationShelf({
             <ExampleCard
               key={ex.id}
               example={ex}
-              copied={!!copiedIds[ex.id]}
+              copied={!!copiedIds[ex.title]}
               onPreview={() => setPreviewEx(ex)}
               onCopy={() => void copyToLibrary(ex)}
-              thumb={<ExampleThumb type={ex.thumb} />}
             />
           ))}
         </div>
@@ -228,7 +225,12 @@ export function InspirationShelf({
               type="button"
               className={`btn sm${migrateCopied ? "" : " accent"}`}
               onClick={() => {
-                copyText(MIGRATION_PROMPT, "Migration prompt copied");
+                copyText(MIGRATION_PROMPT, "Migration prompt copied", () =>
+                  track?.({
+                    event: "onboarding_prompt_copied",
+                    source: "starter_card",
+                  }),
+                );
                 setMigrateCopied(true);
               }}
             >
@@ -302,7 +304,7 @@ export function InspirationShelf({
         <PreviewModal
           example={previewEx}
           examples={examples}
-          copied={!!copiedIds[previewEx.id]}
+          copied={!!copiedIds[previewEx.title]}
           onSelect={setPreviewEx}
           onCopy={() => void copyToLibrary(previewEx)}
           onClose={() => setPreviewEx(null)}

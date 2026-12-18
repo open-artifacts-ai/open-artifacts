@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { completeAuthCallback, createAuthHandoff } from "@oa/desktop-core";
+import { SignInError, type SignInFailure } from "../sign-in.ts";
 import { SIGNUP_ORIGIN } from "../signup-origin.ts";
 
 // Provisioning alone can outlast the normal five-minute sign-in window.
@@ -31,8 +32,7 @@ export function startSignupHandoff() {
     resolve = accept;
     reject = decline;
   });
-  const fail = (reason: string) =>
-    reject(new Error(`Sign-in failed: ${reason}`));
+  const fail = (reason: SignInFailure) => reject(new SignInError(reason));
   const timer = setTimeout(() => fail("expired"), SIGNUP_TTL);
   let done = false;
   function receive(raw: string) {
@@ -47,7 +47,7 @@ export function startSignupHandoff() {
       raw,
     );
     if (!result.ok) {
-      if (result.reason === "denied") fail("cancelled");
+      if (result.reason === "denied") fail("denied");
       return;
     }
     done = true;

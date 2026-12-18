@@ -1,62 +1,46 @@
-import type { ReactNode } from "react";
-import type { ExampleDef } from "./inspirationData";
+import { type ExampleDef, exampleLabel } from "./inspirationData";
 
-export function ExampleThumb({ type }: { type: ExampleDef["thumb"] }) {
-  if (type === "checklist") {
+function ExampleThumb({ example }: { example: ExampleDef }) {
+  if (example.thumb === "checklist") {
     return (
       <>
-        <div className="m-row">
-          <span className="m-row-main">
-            <span className="m-chk on" aria-hidden="true">
-              &#10003;
+        {example.tasks.slice(0, 3).map(([task, owner], index) => (
+          <div className="m-row" key={task}>
+            <span className="m-row-main">
+              <span
+                className={index === 0 ? "m-chk on" : "m-chk"}
+                aria-hidden="true"
+              >
+                {index === 0 && "✓"}
+              </span>
+              {task}
             </span>
-            Launch announcement
-          </span>
-          <span className="m-row-muted">Maya</span>
-        </div>
-        <div className="m-row">
-          <span className="m-row-main">
-            <span className="m-chk on" aria-hidden="true">
-              &#10003;
-            </span>
-            Pricing FAQ links
-          </span>
-          <span className="m-row-muted">Leo</span>
-        </div>
-        <div className="m-row">
-          <span className="m-row-main">
-            <span className="m-chk" aria-hidden="true" />
-            Approve hero visual
-          </span>
-          <span className="m-row-accent">Vote (4)</span>
-        </div>
+            <span className="m-row-muted">{owner}</span>
+          </div>
+        ))}
       </>
     );
   }
-  if (type === "doc") {
+  if (example.thumb === "doc") {
     return (
       <>
-        <div className="m-doc-h">Executive Summary</div>
-        <div className="m-doc-p">
-          Delivering a 6-week onboarding rollout with{" "}
-          <span className="m-hl">dedicated weekly reviews</span> and live team
-          sign-off.
-        </div>
+        <div className="m-doc-h">For review</div>
+        <div className="m-doc-p">{example.questions[0]}</div>
         <div className="m-row m-row-bottom">
-          <span className="m-row-accent">@Agent</span>
-          <span className="m-row-muted">Updated timeline table</span>
+          <span className="m-row-accent">Open questions</span>
+          <span className="m-row-muted">{example.questions.length}</span>
         </div>
       </>
     );
   }
-  if (type === "slides") {
+  if (example.thumb === "slides") {
     return (
       <div className="m-slide">
         <div className="m-slide-top">
-          <span>Q3 REVIEW</span>
-          <span>Slide 2 / 5</span>
+          <span>REVIEW</span>
+          <span>Slide 2 / {example.slides.length}</span>
         </div>
-        <div className="m-slide-h">Net retention reached 124%</div>
+        <div className="m-slide-h">{example.slides[1][0]}</div>
         <div className="m-bars" aria-hidden="true">
           <i style={{ height: "36%" }} />
           <i style={{ height: "54%" }} />
@@ -69,21 +53,21 @@ export function ExampleThumb({ type }: { type: ExampleDef["thumb"] }) {
   return (
     <>
       <div className="m-calc-top">
-        <span className="m-row-muted">Est. Annual Savings</span>
-        <strong className="m-calc-val">$48,200</strong>
+        <strong className="m-calc-val">{example.metric}</strong>
       </div>
-      <div className="m-calc-row">
-        <div className="m-calc-lbl">Team seats (25)</div>
-        <div className="m-slider-bar">
-          <div className="m-slider-fill" style={{ width: "68%" }} />
+      {example.sliders.map(([label, value, min, max]) => (
+        <div className="m-calc-row" key={label}>
+          <div className="m-calc-lbl">
+            {label} · {value.toLocaleString("en-US")}
+          </div>
+          <div className="m-slider-bar">
+            <div
+              className="m-slider-fill"
+              style={{ width: `${(100 * (value - min)) / (max - min)}%` }}
+            />
+          </div>
         </div>
-      </div>
-      <div className="m-calc-row">
-        <div className="m-calc-lbl">Hours saved / wk (4h)</div>
-        <div className="m-slider-bar">
-          <div className="m-slider-fill" style={{ width: "52%" }} />
-        </div>
-      </div>
+      ))}
     </>
   );
 }
@@ -93,13 +77,11 @@ export function ExampleCard({
   copied,
   onPreview,
   onCopy,
-  thumb,
 }: {
   example: ExampleDef;
   copied: boolean;
   onPreview: () => void;
   onCopy: () => void;
-  thumb?: ReactNode;
 }) {
   return (
     <div className="ex-card" data-testid={`example-card-${example.id}`}>
@@ -109,11 +91,11 @@ export function ExampleCard({
         aria-label={`Preview ${example.title}`}
         onClick={onPreview}
       >
-        {thumb ?? <ExampleThumb type={example.thumb} />}
+        <ExampleThumb example={example} />
       </button>
       <div className="ex-body">
         <span className={`ex-format ${example.pillClass}`}>
-          {example.format}
+          {exampleLabel(example)}
         </span>
         <h3 className="ex-title">{example.title}</h3>
         <p className="ex-desc">{example.desc}</p>

@@ -158,6 +158,24 @@ describe("codex remote call check (#3108), direct mode", () => {
     });
   });
 
+  it("checks the Windows executable, writer and CIM call cutoff for remote links (#5049)", async () => {
+    const proc = {
+      ppid: 1,
+      start: "2026-01-05T00:00:00.1234560Z",
+      comm: "C:\\codex.exe\\other.exe",
+    };
+    const s = setup(rollout(), {
+      platform: "win32",
+      procs: () => new Map([[PID, proc]]),
+    });
+    const f = frame(await direct({ a: "x", b: 2 }));
+    expect(await run(s, f)).toBe(false);
+    proc.comm = "C:\\Program Files\\OpenAI\\CODEX.exe";
+    s.holding.mockReturnValueOnce([false]);
+    expect(await run(s, f)).toBe(false);
+    expect(await run(s, f)).toEqual({ ns: NS });
+  });
+
   it("links a call written with the namespace in its name", async () => {
     const s = setup(
       meta() + started() + fnCall(DIRECT, "{}", `${NS}__add_comment`, null),

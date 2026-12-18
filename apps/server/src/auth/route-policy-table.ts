@@ -1,4 +1,5 @@
 import {
+  AGENT_ACTIONS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
@@ -492,9 +493,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // any non-guest member; guest_summary: install-wide, the org owner only.
   "POST /api/v1/notices/guest_shares/dismiss": { org: "notices.own" },
   "POST /api/v1/notices/guest_summary/dismiss": { org: "notices.manage" },
-  // The first-run checklist's install-wide state: the uncapped org owner.
+  // The caller's own first-run checklist and optional setup telemetry.
   "GET /api/v1/onboarding": { org: "onboarding.own" },
   "PUT /api/v1/onboarding": { org: "onboarding.own" },
+  // The handler checks the rollout after the analytics-off 204 (#5032).
+  "POST /api/v1/onboarding/events": { org: "onboarding.own" },
   // #2577: the team picker and the "listens to" asked flag: members, uncapped; the flag also a browser session.
   "GET /api/v1/me/teammates": { org: "teammates.read" },
   "POST /api/v1/me/onboarding/listens-asked": { org: "onboarding.own" },
@@ -570,6 +573,24 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`DELETE ${ARTS}/attachments/:attachedId`]: art("publish", {
     ...signedIn,
     runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  }),
+  // #5034: the handler additionally requires an interactive, non-embed session,
+  // explicit opt-in, an owner-authored current version and a verified recipient.
+  [`GET ${ARTS}/agent-actions`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: AGENT_ACTIONS_FLAG,
+  }),
+  [`POST ${ARTS}/agent-actions`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: AGENT_ACTIONS_FLAG,
+  }),
+  [`GET ${ARTS}/agent-actions/:runId`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: AGENT_ACTIONS_FLAG,
+  }),
+  [`POST ${ARTS}/agent-actions/:runId/cancel`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: AGENT_ACTIONS_FLAG,
   }),
   // #4286 Relink agent (404 while artifacts.relink_agent is off; owner/editor only).
   [`PUT ${ARTS}/linked-agent`]: art("publish", {

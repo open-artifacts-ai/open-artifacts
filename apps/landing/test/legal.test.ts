@@ -63,6 +63,30 @@ describe("legal pages", () => {
   it("the privacy policy names PostHog and the setup events", () => {
     expect(privacy).toMatch(/<h3[^>]*>Setup events<\/h3>/);
     expect(privacy).toMatch(/<td>PostHog<\/td>\s*<td>Product analytics/);
+    const setup = privacy.split("Setup events</h3>")[1]?.split("<h3")[0];
+    for (const phrase of [
+      "sign in to Desktop",
+      "connect an agent",
+      "connect Private Memory",
+      "save a memory",
+      "publish an artifact",
+      "write a comment",
+      "agent reply",
+      "capped at one day",
+      "Desktop download clicks",
+      "prompt copies",
+      "examples saved",
+      "first comment hint",
+      "attempts, retries, successes",
+      "stage where a connection failed",
+      "anonymous one-way id",
+      "IP address",
+      "error messages",
+      "prompt or memory content",
+      "No tracking script runs in your browser for these events",
+      "Self-hosted instances send no setup events",
+    ])
+      expect(setup).toContain(phrase);
   });
 
   it("discloses cookieless website analytics and both browser opt-outs", () => {
