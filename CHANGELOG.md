@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.531.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.530.0...v0.531.0) (2026-12-18)
+
+
+### Features
+
+* **memory:** guide web users through Private Memory setup ([#5069](https://github.com/open-artifacts-ai/open-artifacts/issues/5069)) ([0ee127b](https://github.com/open-artifacts-ai/open-artifacts/commit/0ee127b6ff92982951f6fb7fec6cb5f2709dc9e1))
+
+
+### Bug Fixes
+
+* check hosted contract changes in CI and scope staging fixture jobs ([#5065](https://github.com/open-artifacts-ai/open-artifacts/issues/5065)) ([464703b](https://github.com/open-artifacts-ai/open-artifacts/commit/464703b1527901c7310c82b5bf837b879a64ab06))
+* **dashboard:** enlarge agent animals across badge sizes ([#5066](https://github.com/open-artifacts-ai/open-artifacts/issues/5066)) ([26c80e7](https://github.com/open-artifacts-ai/open-artifacts/commit/26c80e71949fe367e4d5e2a567727a8cb902debb))
+* **inbox:** mark unread updates with a blue edge and tint ([#5068](https://github.com/open-artifacts-ai/open-artifacts/issues/5068)) ([a3067f0](https://github.com/open-artifacts-ai/open-artifacts/commit/a3067f016b4c4ba40661969f18bb672fb91bf0be))
+
 ## [0.530.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.529.1...v0.530.0) (2026-12-18)
 
 
