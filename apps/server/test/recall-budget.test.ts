@@ -279,3 +279,103 @@ it("splits a queue at the remaining budget and resumes pending work at midnight"
   expect(index.store.size).toBe(3);
   expect((await pending.all()).results).toEqual([]);
 });
+
+function signal() {
+  let fire!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    fire = resolve;
+  });
+  return { fire, ready };
+}
+
+it.each(["1", undefined])(
+  "shares one embedding and one deadline across concurrent memory scopes (HOSTED=%s)",
+  async (hosted) => {
+    const { e, ai, index } = setup({
+      HOSTED: hosted,
+      FLAG_OVERRIDES: "memory.enabled,memory.semantic_recall",
+    });
+    const { userId } = await login(`timing-${newId()}@example.org`, "owner");
+    const { token } = await createPat(env, userId, "timing");
+    const client = await connect(token, { env: e });
+    const info = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const q = "privatequerymarker";
+    const search = () =>
+      tool(client, "memory_search", { q, scopes: ["memory", "decisions"] });
+    try {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const both = signal();
+      const release = signal();
+      const query = index.query.bind(index);
+      const lookup = vi
+        .spyOn(index, "query")
+        .mockImplementation(async (...args) => {
+          const result = await query(...args);
+          if (index.queries.length === 2) both.fire();
+          await release.ready;
+          return result;
+        });
+      const pending = search();
+      await both.ready;
+      expect(ai.calls).toHaveLength(1);
+      expect(index.queries.map((x) => x.filter?.s).sort()).toEqual([
+        "page",
+        "word",
+      ]);
+      await vi.advanceTimersByTimeAsync(2500);
+      release.fire();
+      expect((await pending).structuredContent).toMatchObject({
+        recall: "hybrid",
+      });
+      expect(info).toHaveBeenCalledWith(
+        JSON.stringify({
+          evt: "semantic_recall_timing",
+          tool: "memory_search",
+          outcome: "ok",
+          stage: "query",
+          reserveMs: 0,
+          embedMs: 0,
+          queryMs: 2500,
+          totalMs: 2500,
+        }),
+      );
+      lookup.mockRestore();
+
+      const entered = signal();
+      const resume = signal();
+      ai.holdNext = { entered: entered.fire, release: resume.ready };
+      const slow = search();
+      await entered.ready;
+      await vi.advanceTimersByTimeAsync(4000);
+      expect((await slow).structuredContent).toMatchObject({
+        recall: "keyword",
+      });
+      expect(info).toHaveBeenCalledWith(
+        JSON.stringify({
+          evt: "semantic_recall_timing",
+          tool: "memory_search",
+          outcome: "timeout",
+          stage: "embed",
+          reserveMs: 0,
+          embedMs: 4000,
+          queryMs: 0,
+          totalMs: 4000,
+        }),
+      );
+      resume.fire();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(index.queries).toHaveLength(2);
+      ai.failWith = new Error(q);
+      expect((await search()).structuredContent).toMatchObject({
+        recall: "keyword",
+      });
+      expect(JSON.stringify([info.mock.calls, warn.mock.calls])).not.toContain(
+        q,
+      );
+    } finally {
+      vi.useRealTimers();
+      await close(client);
+    }
+  },
+);
