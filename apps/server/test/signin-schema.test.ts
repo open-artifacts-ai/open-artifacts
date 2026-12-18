@@ -7,13 +7,13 @@ import { createPat } from "../src/auth/pat.js";
 import { scheduled } from "../src/cron.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
 import { publish } from "../src/services/artifacts.js";
-import {
-  patchMember,
-  removeMember,
-  SYSTEM_ACTOR,
-} from "../src/services/members.js";
+import { patchMember, SYSTEM_ACTOR } from "../src/services/members.js";
 import { removeGuestIfUnshared } from "../src/services/shares.js";
 import { getUser, upsertOnLogin } from "../src/services/users.js";
+import {
+  completeCutoffRequestFixture,
+  completeRemovedCutoffFixture as removeMember,
+} from "./auth-helpers.js";
 import { api, login } from "./helpers.js";
 
 // P2 Task 3: migration 0008 (identities, login_codes, users.session_epoch,
@@ -147,11 +147,17 @@ describe("lifecycle", () => {
           })
         ).status,
       ).toBe(200);
-    const del = async (id: string, email: string) =>
-      expect(
-        (await api(app, R.share(id, email), ownerCookie, { method: "DELETE" }))
-          .status,
-      ).toBe(204);
+    const del = async (id: string, email: string) => {
+      const uid = await env.DB.prepare("select id from users where email=?")
+        .bind(email)
+        .first<string>("id");
+      const request = () =>
+        api(app, R.share(id, email), ownerCookie, { method: "DELETE" });
+      const response = uid
+        ? await completeCutoffRequestFixture(env, uid, "guest-lapse", request)
+        : await request();
+      expect(response.status).toBe(204);
+    };
     const statusOf = async (id: string) =>
       (await one<{ s: string }>("select status s from users where id = ?", id))
         .s;

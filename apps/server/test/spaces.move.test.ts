@@ -18,6 +18,7 @@ import { accessLevel, callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { getUser } from "../src/services/users.js";
+import { completeCutoffRequestFixture } from "./auth-helpers.js";
 import { insertFolder } from "./folder-fixtures.js";
 import { errOf, fetchAndWait, login } from "./helpers.js";
 
@@ -1049,11 +1050,13 @@ describe("departed transfer", () => {
     const removed = await mk("offr");
     expect(
       (
-        await call(
-          R.member(removed.userId),
-          admin.cookie,
-          { method: "DELETE" },
-          OFF,
+        await completeCutoffRequestFixture(OFF, removed.userId, "status", () =>
+          call(
+            R.member(removed.userId),
+            admin.cookie,
+            { method: "DELETE" },
+            OFF,
+          ),
         )
       ).status,
     ).toBe(204);

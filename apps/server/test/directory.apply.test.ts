@@ -21,10 +21,10 @@ import { setProviderEnabled } from "../src/auth/provider-sessions.js";
 import { billingContactId } from "../src/billing/contact.js";
 import {
   applyGroupDiff,
-  applyUsers,
   DIFF_CHUNK,
+  applyUsers as rawApplyUsers,
 } from "../src/directory/apply.js";
-import { bindPage } from "../src/directory/binding.js";
+import { bindPage as rawBindPage } from "../src/directory/binding.js";
 import type { GoogleUser } from "../src/directory/google.js";
 import { SignInRefused } from "../src/directory/signin.js";
 import { SyncEngine } from "../src/directory/sync.js";
@@ -38,20 +38,25 @@ import {
   admit,
   codeEligibility,
   linkEligibility,
-  resetIdentity,
 } from "../src/services/identity.js";
-import {
-  eraseMember,
-  removeMember,
-  SYSTEM_ACTOR,
-  setUserStatus,
-} from "../src/services/members.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import {
   getMismatchOwner,
   getUser,
   upsertOnLogin,
 } from "../src/services/users.js";
-import { direct, mailer, seedShare, seedUser, uniq } from "./auth-helpers.js";
+import {
+  completeDirectoryApplyFixture,
+  direct,
+  completeErasedCutoffFixture as eraseMember,
+  mailer,
+  completeRemovedCutoffFixture as removeMember,
+  completeIdentityResetFixture as resetIdentity,
+  seedShare,
+  seedUser,
+  completeStatusCutoffFixture as setUserStatus,
+  uniq,
+} from "./auth-helpers.js";
 import {
   connect,
   directEnv,
@@ -65,6 +70,12 @@ import {
   fakeDirectory,
 } from "./fixtures/fake-directory.js";
 import { login } from "./helpers.js";
+
+const applyUsers = (...args: Parameters<typeof rawApplyUsers>) =>
+  completeDirectoryApplyFixture(args[0], () => rawApplyUsers(...args));
+
+const bindPage = (...args: Parameters<typeof rawBindPage>) =>
+  completeDirectoryApplyFixture(args[0], () => rawBindPage(...args));
 
 const MIN = 60_000;
 const SYNC = { kind: "sync", id: null } as const;
@@ -89,7 +100,9 @@ const inDo = <T>(f: (s: DurableObjectState) => T | Promise<T>) =>
 async function drain(now: number) {
   const done = await inDo(async (s) => {
     for (let i = 0; i < 80; i++) {
-      await new SyncEngine(e, s.storage).alarm(now);
+      await completeDirectoryApplyFixture(e, () =>
+        new SyncEngine(e, s.storage).alarm(now),
+      );
       if (!new SyncEngine(e, s.storage).due(now)) return true;
     }
     return false;
@@ -615,9 +628,7 @@ describe("users by identity", () => {
     const t0 = Date.now();
     await connected(t0);
     const old = (await userByIdentity(oldSub))?.id as string;
-    await env.DB.prepare("update users set status = 'removed' where id = ?")
-      .bind(old)
-      .run();
+    await setUserStatus(e, old, "removed", "admin_remove", SYSTEM_ACTOR);
     await seedShare(x);
     Object.assign(g.users.get(oldSub) as object, { primaryEmail: x2 });
     const nsub = `g-rmx-new-${crypto.randomUUID()}`;
@@ -1050,6 +1061,28 @@ describe("T14 security review", () => {
     isAdmin: false,
     customerId: "C0123",
     ...o,
+  });
+
+  it("initial binding resumes an owner notice only after its actual cutoff completes", async () => {
+    const mail = mailer();
+    e = directEnv(mail.env);
+    const email = uniq("bound-owner");
+    const sub = `g-${newId()}`;
+    const id = await seedUser(email, "owner", {
+      googleSub: sub,
+      tenant: "a.com",
+    });
+    const listed = gu(sub, email, { suspended: true });
+    await bindPage(e, [listed], { tenant: "a.com", allowEmail: true });
+    expect(await one("select role,status from users where id=?", id)).toEqual({
+      role: "member",
+      status: "suspended",
+    });
+    const notices = () =>
+      mail.sent.filter((m) => m.text.includes("offboarded an instance owner"));
+    expect(notices().map((m) => m.to)).toEqual([owner.email]);
+    await bindPage(e, [listed], { tenant: "a.com", allowEmail: true });
+    expect(notices().map((m) => m.to)).toEqual([owner.email]);
   });
 
   async function recycledOwner(kind: "co-owner" | "last" | "billing") {
@@ -1588,9 +1621,7 @@ describe("P2 item 4: an admin's link reset is never a recycled address", () => {
     const gone = uniq("rsgone");
     const gid = await seedUser(gone, "member", { googleSub: `old-${newId()}` });
     await resetIdentity(e, await actor(), gid);
-    await env.DB.prepare("update users set status = 'removed' where id = ?")
-      .bind(gid)
-      .run();
+    await setUserStatus(e, gid, "removed", "admin_remove", SYSTEM_ACTOR);
     const fresh = `g-fresh-${crypto.randomUUID()}`;
     await applyUsers(e, [gu(fresh, gone)], { tenant: "a.com" });
     expect((await userByIdentity(fresh))?.id).not.toBe(gid);

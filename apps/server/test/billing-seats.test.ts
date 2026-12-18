@@ -14,6 +14,7 @@ import {
   SEATS_SENT_KEY,
 } from "../src/billing/seats.js";
 import { DIRECTORY_SYNC_CRON, scheduled } from "../src/cron.js";
+import { completeCutoffRequestFixture } from "./auth-helpers.js";
 import {
   cachePlan,
   clearBilling,
@@ -129,9 +130,9 @@ describe("POST /seats after every write that moves the count", () => {
     fake.calls.length = 0;
     expect(
       (
-        await send(props, R.member(m.userId), owner.cookie, {
-          method: "DELETE",
-        })
+        await completeCutoffRequestFixture(H, m.userId, "status", () =>
+          send(props, R.member(m.userId), owner.cookie, { method: "DELETE" }),
+        )
       ).status,
     ).toBe(204);
     expect(lastSeats()).toMatchObject({ members: 1 });
@@ -312,7 +313,12 @@ describe("daily reconcile", () => {
   it("the cron tick runs it", async () => {
     const work = backgroundWork();
     const ctx = { ...work.ctx, props } as unknown as ExecutionContext;
-    await scheduled({ cron: DIRECTORY_SYNC_CRON }, H, ctx);
+    // The existing bounded scheduler's seat-report turn is minute4 of8.
+    await scheduled(
+      { cron: DIRECTORY_SYNC_CRON, scheduledTime: Date.now() + 4 * 60_000 },
+      H,
+      ctx,
+    );
     await work.drain();
     expect(seatCalls().length).toBe(1);
   });

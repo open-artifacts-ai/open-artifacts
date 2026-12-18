@@ -41,6 +41,7 @@ import { logWarn } from "../log.js";
 import { MEMORY_TOOL_NAMES, TOOL_DEFS } from "../mcp/tool-defs.js";
 import { notSealedRaw } from "../page-reads/index.js";
 import { VERSION } from "../version.gen.js";
+import { maintenanceFailed } from "./maintenance-budget.js";
 import {
   NOT_A_WELCOME,
   SELF_TEST,
@@ -134,11 +135,11 @@ export async function memberDistinctId(
     .join("");
 }
 
-/** The enclosing sender catches network failures without logging the payload. */
+/** Sends one already-built payload; callers catch transport errors without logging the payload. */
 async function postCapture(
   env: Env,
   payload: Record<string, unknown>,
-): Promise<void> {
+): Promise<boolean> {
   const res = await fetch(captureUrl(env), {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -146,6 +147,7 @@ async function postCapture(
     body: JSON.stringify(payload),
   });
   if (!res.ok) logWarn("analytics_send_failed", { code: `http_${res.status}` });
+  return res.ok;
 }
 
 /**
@@ -188,7 +190,7 @@ async function sendMemberEvent(
     const distinctId = await memberDistinctId(env, userId);
     const plan = (await readPlan(env, now).catch(() => null))?.tier ?? null;
     const when = new Date(at ?? now).toISOString();
-    await postCapture(env, {
+    const sent = await postCapture(env, {
       api_key: env.POSTHOG_KEY?.trim(),
       event,
       distinct_id: distinctId,
@@ -203,7 +205,9 @@ async function sendMemberEvent(
         $geoip_disable: true,
       },
     });
+    if (!sent) maintenanceFailed();
   } catch {
+    maintenanceFailed();
     logWarn("analytics_send_failed", { code: "error" });
   }
 }
@@ -496,7 +500,10 @@ async function sendBackfilledFirst(env: Env, { event, userId, at }: Candidate) {
  * per run; when all are done the marker is written and it never runs again.
  * Best effort: never throws.
  */
-export async function backfillActivation(env: Env): Promise<void> {
+export async function backfillActivation(
+  env: Env,
+  dailyBatch?: number,
+): Promise<void> {
   if (!analyticsOn(env)) return;
   try {
     const done = await stmt(
@@ -506,9 +513,33 @@ export async function backfillActivation(env: Env): Promise<void> {
       .bind(BACKFILL_KEY)
       .first();
     if (done) return;
+    let candidates = await backfillCandidates(env);
+    let sliced = false;
+    if (dailyBatch !== undefined && candidates.length) {
+      // Filter before the bounded daily claim loop: previously claimed firsts
+      // must not consume the next day's budget or starve later members.
+      const selected = await stmt(
+        env.DB,
+        `select json_extract(j.value,'$.userId') as userId,
+           json_extract(j.value,'$.event') as event, json_extract(j.value,'$.at') as at
+         from json_each(?1) j where not exists (
+           select 1 from settings s where s.key = 'analytics:first:' ||
+             json_extract(j.value,'$.event') || ':' || json_extract(j.value,'$.userId'))
+         order by cast(j.key as integer) limit ?2`,
+      )
+        .bind(JSON.stringify(candidates), dailyBatch)
+        .all<Candidate>();
+      candidates = selected.results;
+      sliced = candidates.length >= dailyBatch;
+    }
     let sent = 0;
-    for (const c of await backfillCandidates(env)) {
-      if (sent >= BACKFILL_BATCH) return;
+    let attempted = 0;
+    for (const c of candidates) {
+      if (
+        sent >= (dailyBatch ?? BACKFILL_BATCH) ||
+        (dailyBatch !== undefined && attempted++ >= dailyBatch)
+      )
+        return;
       const r = await stmt(env.DB, SET_FIRST)
         .bind(memberFirstKey(c.event, c.userId), String(c.at))
         .run();
@@ -517,8 +548,12 @@ export async function backfillActivation(env: Env): Promise<void> {
       await sendBackfilledFirst(env, c);
       sent++;
     }
-    await stmt(env.DB, SET_FIRST).bind(BACKFILL_KEY, String(Date.now())).run();
+    if (!sliced)
+      await stmt(env.DB, SET_FIRST)
+        .bind(BACKFILL_KEY, String(Date.now()))
+        .run();
   } catch (e) {
+    maintenanceFailed();
     logWarn("analytics_backfill_failed", {
       code: e instanceof Error ? e.name : "error",
     });

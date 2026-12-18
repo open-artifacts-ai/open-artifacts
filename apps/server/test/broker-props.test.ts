@@ -38,7 +38,12 @@ import {
 import type { DirectorySync } from "../src/directory/sync-do.js";
 import type { Env } from "../src/env.js";
 import { feedSync, SYNC_DO_NAME } from "../src/services/directory.js";
-import { mailer, uniq } from "./auth-helpers.js";
+import {
+  completeDirectoryApplyFixture,
+  completeDirectoryDisconnectFixture,
+  mailer,
+  uniq,
+} from "./auth-helpers.js";
 import {
   type BillingRow,
   cachePlan,
@@ -276,6 +281,10 @@ const modes: Array<string | undefined> = [];
 const fakeNs = {
   idFromName: () => ({}),
   get: () => ({
+    // Only the polling engine is virtualized here. Fixed maintenance uses
+    // its real existing binding and its own invocation/physical ledger.
+    maintenance: (request: Parameters<DirectorySync["maintenance"]>[0]) =>
+      realStub().maintenance(request),
     kick: (r: never, m?: never, p?: boolean) => {
       modes.push(m);
       return inDo((s) => engine(s).kick(r, clock, m, p));
@@ -322,7 +331,7 @@ const cronTick = async (now: number, calls: GateCall[] = gateCalls) => {
 async function alarms(now: number): Promise<"done" | "starved"> {
   return inDo(async (s) => {
     for (let i = 0; i < 80; i++) {
-      await engine(s).alarm(now);
+      await completeDirectoryApplyFixture(e, () => engine(s).alarm(now));
       if (!engine(s).due(now)) return "done";
       if (!box.tok && !box.fault) return "starved";
     }
@@ -685,8 +694,7 @@ describe("directory sync driven by the scheduler (hosted)", () => {
     const t0 = Date.now();
     await connected(t0);
     const calls: GateCall[] = [];
-    await scheduled(
-      { cron: DIRECTORY_DISCONNECT_CRON },
+    await completeDirectoryDisconnectFixture(
       e,
       ctxOf({ DIRECTORY_BROKER: brokerGate(calls) }),
     );

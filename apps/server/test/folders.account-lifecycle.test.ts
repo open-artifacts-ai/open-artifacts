@@ -4,13 +4,13 @@ import { and, eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import { getDb } from "../src/db/client.js";
 import { shareRows } from "../src/db/schema.js";
-import { deleteUser } from "../src/directory/apply.js";
 import { moveUserEmail } from "../src/services/email-move.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import {
-  eraseMember,
-  SYSTEM_ACTOR,
-  setUserStatus,
-} from "../src/services/members.js";
+  completeDirectoryDeletionFixture as deleteUser,
+  completeErasedCutoffFixture as eraseMember,
+  completeStatusCutoffFixture as setUserStatus,
+} from "./auth-helpers.js";
 import { insertFolder, insertShareRow } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
 

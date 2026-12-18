@@ -10,7 +10,13 @@ import {
 import { newId } from "@oa/shared";
 import { beforeEach, describe, expect, it } from "vitest";
 import { withBrokerProps } from "../src/auth/broker-transport.js";
+import { withRetries } from "../src/db/retry.js";
 import type { Env } from "../src/env.js";
+import {
+  maintenanceBudget,
+  maintenanceUnit,
+  withMaintenanceBudget,
+} from "../src/services/maintenance-budget.js";
 import {
   drainMemberDelta,
   FULL_LEASE_MS,
@@ -24,12 +30,13 @@ import {
   memberIndexTick,
   RATE_BACKOFF_MS,
 } from "../src/services/member-index.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import {
-  eraseMember,
-  SYSTEM_ACTOR,
-  setUserStatus,
-} from "../src/services/members.js";
-import { direct, TEST_BROKER_KEY } from "./auth-helpers.js";
+  direct,
+  completeErasedCutoffFixture as eraseMember,
+  completeStatusCutoffFixture as setUserStatus,
+  TEST_BROKER_KEY,
+} from "./auth-helpers.js";
 
 // The contract's D2 vectors.
 const KEY = "IRI5Pzvbop5idcv9rGoGKkGX0HlmE_XiMORK6dB0H74";
@@ -597,5 +604,32 @@ describe("full sync", () => {
     expect(JSON.parse((await setting(MEMBER_FULL_KEY)) ?? "{}")).toMatchObject({
       page: 1,
     });
+  });
+});
+
+describe("fixed original-invocation membership maintenance", () => {
+  beforeEach(reset);
+  it("admits one real delta with its suffix and keeps the other queued address", async () => {
+    await seed(uniqEmail("fixed1"));
+    await seed(uniqEmail("fixed2"));
+    const g = fakeGate(() => undefined);
+    const budget = maintenanceBudget(E.DB, 47);
+    const e = withRetries({ ...E, DB: budget.DB });
+    await withGate(g.gate, () =>
+      withMaintenanceBudget(budget, () =>
+        maintenanceUnit(e, 40, (owned) =>
+          memberIndexTick(owned, () => Date.now(), true),
+        ),
+      ),
+    );
+    expect(g.calls).toHaveLength(1);
+    expect(g.calls[0]?.mode).toBe("delta");
+    expect(
+      (g.calls[0]?.upserts.length ?? 0) + (g.calls[0]?.removes.length ?? 0),
+    ).toBe(1);
+    expect((await outbox()).length).toBe(1);
+    expect(budget.census.statements).toBeLessThanOrEqual(40);
+    expect(budget.census.rejected).toBe(0);
+    expect(budget.held).toBe(0);
   });
 });

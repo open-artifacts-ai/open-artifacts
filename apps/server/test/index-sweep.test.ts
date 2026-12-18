@@ -321,9 +321,10 @@ describe("sweepLostIndexJobs", () => {
         c.ctx as unknown as ExecutionContext,
       ),
     ).resolves.toBeUndefined();
-    // The sweep, word embedding, membership index tick (#849) and run-version
-    // fan-out each register one task.
-    expect(c.pending).toHaveLength(4);
+    // The sweep, sequential recall/words/Memory child composition and
+    // run-version/first-comment fan-out each register one task. Membership
+    // indexing is awaited in its fixed auxiliary turn, not a fourth task.
+    expect(c.pending).toHaveLength(3);
     await c.drain();
     expect(sweepLog(spy)).toMatchObject([{ mode: "tick" }]);
     expect(await pending(id)).toMatchObject({ version: 1 });

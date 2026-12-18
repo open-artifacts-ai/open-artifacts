@@ -213,15 +213,20 @@ const ROW_BY_EMAIL = `select role, status, restricted_manual as restrictedManual
 type OutboxEmail = { email: string; maxId: number };
 
 const NEXT_OUTBOX = `select email, max(id) as maxId from member_index_outbox
-  group by email order by max(id) limit ${MEMBER_SYNC_MAX_ENTRIES}`;
+  group by email order by max(id) limit ?1`;
 const DELETE_OUTBOX =
   "delete from member_index_outbox where email = ?1 and id <= ?2";
 
 /** One delta batch. Returns false when the outbox was empty or the send failed. */
-async function deltaBatch(env: Env, now: number): Promise<boolean> {
+async function deltaBatch(
+  env: Env,
+  now: number,
+  limit = MEMBER_SYNC_MAX_ENTRIES,
+): Promise<boolean> {
   const key = env.MEMBER_HASH_KEY?.trim() ?? "";
   const queued =
-    (await stmt(env.DB, NEXT_OUTBOX).all<OutboxEmail>()).results ?? [];
+    (await stmt(env.DB, NEXT_OUTBOX).bind(limit).all<OutboxEmail>()).results ??
+    [];
   if (queued.length === 0) return false;
   const upserts = new Map<string, MemberSyncUpsert>();
   const removes = new Set<string>();
@@ -328,12 +333,13 @@ async function fullSync(
   env: Env,
   now: () => number,
   start: FullState,
+  maxPages = MAX_FULL_PAGES_PER_TICK,
 ): Promise<void> {
   const key = env.MEMBER_HASH_KEY?.trim() ?? "";
   const began = now();
   let state = start;
   let restarted = false;
-  for (let pages = 0; pages < MAX_FULL_PAGES_PER_TICK; ) {
+  for (let pages = 0; pages < maxPages; ) {
     if (now() - began >= MAX_FULL_MS_PER_TICK) break;
     const rows =
       (
@@ -419,6 +425,7 @@ async function fullSync(
 export async function memberIndexTick(
   env: Env,
   now: () => number = Date.now,
+  fixedMaintenance = false,
 ): Promise<void> {
   try {
     if (!memberIndexReady(env)) {
@@ -439,7 +446,10 @@ export async function memberIndexTick(
       full = null;
     }
     if (!full) {
-      await drainMemberDelta(env, now);
+      // The fixed cron frame already checked backoff/full ownership above.
+      // One address and one page keep its complete cold suffix within40.
+      if (fixedMaintenance) await deltaBatch(env, now(), 1);
+      else await drainMemberDelta(env, now);
       if (await backedOff(env, now())) return;
       const outbox = await stmt(
         env.DB,
@@ -459,7 +469,12 @@ export async function memberIndexTick(
       full = { ...full, lease_until: now() + FULL_LEASE_MS };
       await writeSetting(env, MEMBER_FULL_KEY, JSON.stringify(full));
     }
-    await fullSync(env, now, full);
+    await fullSync(
+      env,
+      now,
+      full,
+      fixedMaintenance ? 1 : MAX_FULL_PAGES_PER_TICK,
+    );
   } catch (e) {
     logWarn("member_index_failed", e);
   }

@@ -101,15 +101,18 @@ async function embedRows(
 export async function embedUserWords(
   env: Env,
   now = Date.now(),
+  boundedMaintenance = false,
 ): Promise<void> {
   const recall = await recallAccess(env, now);
   if (recall.mode === "keyword") return;
   const { index } = recall;
+  const maxBatch = boundedMaintenance ? 4 : BATCH;
+  const batches = boundedMaintenance ? 1 : BATCHES_PER_TICK;
   try {
-    await drainRecallDeletes(env, now);
-    for (let n = 0; n < BATCHES_PER_TICK; n++) {
+    if (!boundedMaintenance) await drainRecallDeletes(env, now);
+    for (let n = 0; n < batches; n++) {
       if (recall.remaining <= 0) return;
-      const batch = Math.min(BATCH, recall.remaining);
+      const batch = Math.min(maxBatch, recall.remaining);
       // page-read-ok: own-rows scheduled embedding of guest-masked words.
       // Keep fenced sources queued without repeatedly charging AI for them.
       const { results } = await env.DB.prepare(
@@ -130,7 +133,10 @@ export async function embedUserWords(
       )
         .bind(now)
         .all<QueueRow>();
-      if (!results.length) return;
+      if (!results.length) {
+        if (boundedMaintenance) await drainRecallDeletes(env, now);
+        return;
+      }
       const gone = results.filter((r) => r.at === null && r.vector_id);
       if (gone.length) {
         await env.DB.batch(
@@ -143,7 +149,7 @@ export async function embedUserWords(
             ).bind(r.vector_id),
           ]),
         );
-        await drainRecallDeletes(env, now);
+        if (!boundedMaintenance) await drainRecallDeletes(env, now);
       }
       // A vector is current when its version and both agent keys match.
       const keys = new Map<QueueRow, { fa: string; ga: string }>();
@@ -219,7 +225,7 @@ export async function embedUserWords(
             logWarn("user_words_embed_paused", e, { why: "index_write" });
             return;
           }
-          await drainRecallDeletes(env, now);
+          if (!boundedMaintenance) await drainRecallDeletes(env, now);
         }
       }
       const park = failed.filter((r) => r.attempts + 1 >= MAX_ATTEMPTS);
@@ -250,6 +256,7 @@ export async function embedUserWords(
           ).bind(r.artifact_id, r.comment_id, r.user_id, r.kind),
         ),
       ]);
+      if (boundedMaintenance) await drainRecallDeletes(env, now);
       if (results.length < batch) return;
     }
   } catch (e) {

@@ -25,6 +25,7 @@ import { sessionCookieName, signSession } from "../../src/auth/session.js";
 import type { BusHub } from "../../src/bus/hub.js";
 import { ROLE_CONFIRM_SCOPE } from "../../src/bus/role-confirm.js";
 import { formCsrf } from "../../src/http/pages.js";
+import { serveAppHost } from "../../src/mcp/oauth.js";
 import { revokeAllGrants } from "../../src/mcp/oauth-api.js";
 import { publish } from "../../src/services/artifacts.js";
 import { getUser } from "../../src/services/users.js";
@@ -53,7 +54,11 @@ import {
   waitFor,
 } from "./helpers.js";
 
-const app = createApp();
+const handlers = createApp();
+const app = {
+  fetch: (req: Request, e: typeof env, ctx: ExecutionContext) =>
+    serveAppHost(req, e, ctx, handlers),
+};
 const APP = "http://app.localhost";
 let seq = 0;
 const uniq = (t: string) => `${t}-${++seq}x${Date.now() % 1e8}`;

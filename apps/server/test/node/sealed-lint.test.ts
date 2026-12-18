@@ -46,8 +46,42 @@ function hits(): { file: string; line: string }[] {
   return out;
 }
 
+// These closed refresh lifecycle phases are unrelated to the page/folder
+// kind. Recognize only exact TS phase sites or SQL $.phase operands, never
+// a whole-file exemption: an added kind='sealed' on the same line still fails.
+function refreshPhaseOnly(h: { file: string; line: string }): boolean {
+  if (h.file === "mcp/oauth-refresh-runtime.ts")
+    return [
+      'phase: "sealed",',
+      '!["sealed", "drained"].includes(actual.phase) ||',
+      'const next = g.phase === "open" ? { ...g, phase: "sealed", seal } : g;',
+      '? "sealed"',
+      'else if (g.phase === "sealed") {',
+    ].includes(h.line);
+  if (h.file === "mcp/oauth-refresh-state.ts")
+    return [
+      'phase: z.enum(["open", "sealed", "drained"]),',
+      'g.phase === "sealed"',
+      `and \${x("phase")} in ('sealed','drained')`,
+      `and ((\${x("phase")}='sealed' and \${t("drained")}='null') or`,
+    ].includes(h.line);
+  if (h.file !== "mcp/oauth-refresh-sql.ts") return false;
+  const residue = h.line
+    .replace(
+      /json_extract\([^()]*,'\$\.phase'\) in \('open','sealed'\)/g,
+      "refresh_phase",
+    )
+    .replace(
+      /json_extract\([^()]*,'\$\.phase'\) in \('sealed','drained'\)/g,
+      "refresh_phase",
+    )
+    .replace(/'\$\.phase','sealed'/g, "refresh_phase");
+  return LITERAL.test(h.line) && !LITERAL.test(residue);
+}
+
 const listed = (h: { file: string; line: string }) =>
-  ALLOWED.some((s) => s.file === h.file && h.line.includes(s.contains));
+  ALLOWED.some((s) => s.file === h.file && h.line.includes(s.contains)) ||
+  refreshPhaseOnly(h);
 
 describe("the sealed kind is written in auth/ only", () => {
   it("every other mention is a listed site", () => {
@@ -64,6 +98,36 @@ describe("the sealed kind is written in auth/ only", () => {
       (s) => !all.some((h) => h.file === s.file && h.line.includes(s.contains)),
     ).map((s) => `${s.file}: ${s.contains}`);
     expect(stale).toEqual([]);
+  });
+  it("does not excuse a page kind in a refresh module or beside a valid phase", () => {
+    for (const file of [
+      "mcp/oauth-refresh-runtime.ts",
+      "mcp/oauth-refresh-state.ts",
+      "mcp/oauth-refresh-sql.ts",
+    ]) {
+      expect(refreshPhaseOnly({ file, line: "where sf.kind = 'sealed'" })).toBe(
+        false,
+      );
+      expect(refreshPhaseOnly({ file, line: 'const k = "sealed";' })).toBe(
+        false,
+      );
+    }
+    const phase = "json_extract(g.value,'$.phase') in ('open','sealed')";
+    expect(
+      refreshPhaseOnly({ file: "mcp/oauth-refresh-sql.ts", line: phase }),
+    ).toBe(true);
+    expect(
+      refreshPhaseOnly({
+        file: "mcp/oauth-refresh-sql.ts",
+        line: phase + " and sf.kind='sealed'",
+      }),
+    ).toBe(false);
+    expect(
+      refreshPhaseOnly({
+        file: "mcp/oauth-refresh-runtime.ts",
+        line: 'phase: "sealed", kind: "sealed",',
+      }),
+    ).toBe(false);
   });
   it("sees a planted literal (the lint can fail)", () => {
     const planted = "where sf.kind = 'sealed'";

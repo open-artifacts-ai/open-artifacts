@@ -101,7 +101,7 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   "directory/sync.ts:SyncEngine.mismatch": "user",
   // P2.5 #16: a confirm that swaps in another Workspace suspends and
   // unbinds the previous one's users (sessions, PATs and grants end).
-  "directory/binding.ts:retireTenant": "user",
+  "directory/retire.ts:retireTenant": "user",
   // P2.5 #5: the reconcile's full restricted_sync recompute caps whoever a
   // restricted group now holds.
   "directory/sync.ts:SyncEngine.recomputeRestricted": "user",
@@ -249,6 +249,19 @@ const WIDENS: Readonly<Record<string, string>> = {
   // (trashFolder, mergeFolder) run its statements (LAPSE_CAPTURE first) inside withRevokeDrain.
   "page-reads/folders-lifecycle.ts:guestLapseStmts":
     "statement builder only; callers trashFolder and mergeFolder execute it inside withRevokeDrain",
+  // Fixed pure constructors only; execution remains in the private original
+  // or bounded maintenance consumer. The AST assertion forbids DB/SDK work
+  // in this module, so this classification cannot hide an executing producer.
+  "mcp/oauth-refresh-sql.ts:refreshJoinStatements":
+    "pure SQL constructor; private original runtime owns execution",
+  "mcp/oauth-refresh-sql.ts:refreshAdmissionStatements":
+    "pure SQL constructor; private original runtime owns execution",
+  // Same per-key OAuth store primitive as TOMBSTONE_KEYS, now atomically
+  // retaining its own exact Pin/group/root/ref. It does not narrow users,
+  // PATs, artifact or bus rights and must never grow a generic mutation path.
+  // The dedicated boundary assertion below keeps all writes in its two tables.
+  "mcp/oauth-refresh-invalidation.ts:invalidatePinnedGrant":
+    "canonical fixed-grant delete primitive; exact retained ownership and monotonic negative fences",
   // #3788: the pass-it-on picker's all_members_role scan reads restricted_* in
   // its WHERE clause so restricted members don't crowd out eligible editors;
   // it writes nothing (getUsers/accessLevels still authorize every candidate).
@@ -690,6 +703,76 @@ describe("revocation lint (P3 T7)", () => {
     expect(check(fns, REGISTRY).unguarded).toEqual([]);
   });
 
+  it("refresh SQL constructors cannot execute DB or SDK work", () => {
+    const text = readFileSync(join(SRC, "mcp/oauth-refresh-sql.ts"), "utf8");
+    const src = ts.createSourceFile(
+      "refresh.ts",
+      text,
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const unexpected: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node)) {
+        const callee = node.expression;
+        const permitted = ts.isIdentifier(callee)
+          ? [
+              "quiescentCurrentSQL",
+              "refreshOpenGroupSQL",
+              "balanceFixedRefreshSQL",
+            ].includes(callee.text)
+          : ts.isPropertyAccessExpression(callee) &&
+            ["map", "replaceAll"].includes(callee.name.text);
+        if (!permitted) unexpected.push(callee.getText(src));
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(src);
+    expect(unexpected).toEqual([]);
+  });
+
+  it("the fixed boolean balancing helper is CPU-only and cannot reach DB, SDK or asynchronous work", () => {
+    const text = readFileSync(join(SRC, "mcp/oauth-refresh-state.ts"), "utf8");
+    const src = ts.createSourceFile(
+      "state.ts",
+      text,
+      ts.ScriptTarget.Latest,
+      true,
+    );
+    const declaration = src.statements.find(
+      (node): node is ts.FunctionDeclaration =>
+        ts.isFunctionDeclaration(node) &&
+        node.name?.text === "balanceFixedRefreshSQL",
+    );
+    expect(declaration?.body).toBeDefined();
+    const unexpected: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isCallExpression(node) &&
+        ![
+          "sql.match",
+          "Math.floor",
+          "terms.push",
+          "token.toUpperCase",
+          "boundaries.has",
+          "level",
+          "flush",
+          "balanced",
+        ].includes(node.expression.getText(src))
+      )
+        unexpected.push(node.expression.getText(src));
+      if (
+        ts.isAwaitExpression(node) ||
+        ts.isTaggedTemplateExpression(node) ||
+        (ts.isNewExpression(node) && node.expression.getText(src) !== "Set")
+      )
+        unexpected.push(node.getText(src));
+      ts.forEachChild(node, visit);
+    };
+    if (declaration?.body) visit(declaration.body);
+    expect(unexpected).toEqual([]);
+  });
+
   it("every STATEMENTS entry names a module constant that matches a marker", () => {
     const stale = Object.keys(STATEMENTS).filter((id) => {
       const [rel, name] = id.split(":") as [string, string];
@@ -699,6 +782,36 @@ describe("revocation lint (P3 T7)", () => {
       return sql === undefined || !SHRINK.some((re) => re.test(sql));
     });
     expect(stale).toEqual([]);
+  });
+
+  it("the private refresh invalidator cannot mutate persona, artifact or bus rights", () => {
+    const code = fns.get(
+      "mcp/oauth-refresh-invalidation.ts:invalidatePinnedGrant",
+    );
+    expect(code).toBeDefined();
+    const writes = [
+      ...(code ?? "").matchAll(
+        /\b(?:insert\s+into|delete\s+from|update)\s+([a-z_]+)/gi,
+      ),
+    ]
+      .map((m) => m[1])
+      .filter((name) => name !== "set");
+    expect(new Set(writes)).toEqual(new Set(["settings", "oauth_kv"]));
+    expect(code).not.toMatch(
+      /\b(?:revokeUsers?Live|closeRuntimeSockets|fetch|eval|Function)\s*\(/,
+    );
+    // Its only oauth_kv write is a negative grant+rotation tombstone. Normal
+    // provider payloads, token bodies and arbitrary key collections cannot enter it.
+    const oauthWrites = [
+      ...(code ?? "").matchAll(
+        /\b(?:insert\s+into|delete\s+from|update)\s+oauth_kv\b/gi,
+      ),
+    ];
+    expect(oauthWrites).toHaveLength(1);
+    expect(code).toContain("tombMetadata");
+    expect(code).toContain('f("grantKey")');
+    expect(code).toContain('f("rotationKey")');
+    expect(code).toContain('f("now")');
   });
 
   it("mcp/oauth-store.ts is scanned: every oauth_kv write is a listed statement", () => {

@@ -29,7 +29,13 @@ import type { DirectorySync } from "../src/directory/sync-do.js";
 import type { Env } from "../src/env.js";
 import { SYNC_DO_NAME } from "../src/services/directory.js";
 import { directoryMode } from "../src/services/spaces.js";
-import { mailer, type SentMail, uniq } from "./auth-helpers.js";
+import {
+  completeCutoffRequestFixture,
+  completeDirectoryApplyFixture,
+  mailer,
+  type SentMail,
+  uniq,
+} from "./auth-helpers.js";
 import {
   APP,
   app,
@@ -95,7 +101,9 @@ const tick = (now: number, en: Env = e) =>
 async function drain(now: number, en: Env = e) {
   const done = await inDo(async (s) => {
     for (let i = 0; i < 80; i++) {
-      await new SyncEngine(en, s.storage).alarm(now);
+      await completeDirectoryApplyFixture(en, () =>
+        new SyncEngine(en, s.storage).alarm(now),
+      );
       if (!new SyncEngine(en, s.storage).due(now)) return true;
     }
     return false;
@@ -1768,9 +1776,13 @@ describe("P2.5 scenarios: admin actions chained with a sync", () => {
     await connected(t0);
     const uid = await uidOf(target?.id as string);
     expect((await membersOf(mapped)).includes(uid)).toBe(true);
-    expect((await send("DELETE", R.memberIdentity(uid, "google"))).status).toBe(
-      204,
-    );
+    expect(
+      (
+        await completeCutoffRequestFixture(e, uid, "identity-reset", () =>
+          send("DELETE", R.memberIdentity(uid, "google")),
+        )
+      ).status,
+    ).toBe(204);
     expect(await uidOf(target?.id as string)).toBeUndefined();
     await drain(nextRec(t0));
     // Relinked by email: the same row, still in both groups, still capped.

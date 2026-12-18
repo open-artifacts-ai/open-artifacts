@@ -10,14 +10,14 @@ import { mw } from "../src/auth/route-policy.js";
 import type { Env } from "../src/env.js";
 import type { AppType } from "../src/routes/index.js";
 import { mountRoutes } from "../src/routes/index.js";
-import {
-  patchMember,
-  removeMember,
-  SYSTEM_ACTOR,
-  setUserStatus,
-} from "../src/services/members.js";
-import { deleteShare, putShare } from "../src/services/shares.js";
+import { patchMember, SYSTEM_ACTOR } from "../src/services/members.js";
+import { putShare } from "../src/services/shares.js";
 import { getUser, getUserWithEpoch } from "../src/services/users.js";
+import {
+  establishDeletedShareCutoff,
+  establishRemovedCutoff,
+  establishStatusCutoff,
+} from "./auth-helpers.js";
 import { api, login } from "./helpers.js";
 import { callWorker, MCP_URL } from "./mcp-helpers.js";
 
@@ -101,7 +101,7 @@ describe("setUserStatus", () => {
     const { token } = await createPat(env, u.userId, "t");
     const auth = cred === "cookie" ? u.cookie : token;
     expect((await api(app, R.me, auth)).status).toBe(200);
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       u.userId,
       "suspended",
@@ -114,7 +114,7 @@ describe("setUserStatus", () => {
   it("suspended user → 401 via a PAT at /mcp", async () => {
     const u = await mk("st-401-mcp");
     const { token } = await createPat(env, u.userId, "t");
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       u.userId,
       "suspended",
@@ -138,14 +138,20 @@ describe("setUserStatus", () => {
   it("reactivated user's PATs and old sessions stay revoked", async () => {
     const u = await mk("st-react");
     const { token } = await createPat(env, u.userId, "t");
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       u.userId,
       "suspended",
       "admin_suspend",
       SYSTEM_ACTOR,
     );
-    await setUserStatus(env, u.userId, "active", "admin_restore", SYSTEM_ACTOR);
+    await establishStatusCutoff(
+      env,
+      u.userId,
+      "active",
+      "admin_restore",
+      SYSTEM_ACTOR,
+    );
     expect(await status(u.userId)).toBe("active");
     expect(await getUser(env, u.userId)).not.toBeNull();
     expect((await api(app, R.me, token)).status).toBe(401);
@@ -161,7 +167,13 @@ describe("setUserStatus", () => {
   it("gatherer: a suspended or removed user resolves to nobody on every surface", async () => {
     for (const s of ["suspended", "removed"] as const) {
       const u = await mk(`st-gather-${s}`);
-      await setUserStatus(env, u.userId, s, "admin_suspend", SYSTEM_ACTOR);
+      await establishStatusCutoff(
+        env,
+        u.userId,
+        s,
+        "admin_suspend",
+        SYSTEM_ACTOR,
+      );
       // Cookie (getUserWithEpoch), PAT and OAuth (getUser) all read this row.
       expect(await getUserWithEpoch(env, u.userId)).toBeNull();
       expect(await getUser(env, u.userId)).toBeNull();
@@ -170,7 +182,7 @@ describe("setUserStatus", () => {
 
   it("unsuspend sets status back to active; a removed row stays removed", async () => {
     const u = await mk("st-un");
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       u.userId,
       "suspended",
@@ -178,7 +190,7 @@ describe("setUserStatus", () => {
       SYSTEM_ACTOR,
     );
     expect(await status(u.userId)).toBe("suspended");
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       u.userId,
       "active",
@@ -186,7 +198,7 @@ describe("setUserStatus", () => {
       SYSTEM_ACTOR,
     );
     expect(await status(u.userId)).toBe("active");
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       u.userId,
       "removed",
@@ -194,8 +206,14 @@ describe("setUserStatus", () => {
       SYSTEM_ACTOR,
     );
     expect(await status(u.userId)).toBe("removed");
-    await setUserStatus(env, u.userId, "active", "admin_restore", SYSTEM_ACTOR);
-    await setUserStatus(
+    await establishStatusCutoff(
+      env,
+      u.userId,
+      "active",
+      "admin_restore",
+      SYSTEM_ACTOR,
+    );
+    await establishStatusCutoff(
       env,
       u.userId,
       "suspended",
@@ -206,7 +224,7 @@ describe("setUserStatus", () => {
   });
 
   it("the instance owner is never deactivated", async () => {
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       owner.userId,
       "suspended",
@@ -219,21 +237,21 @@ describe("setUserStatus", () => {
 
   it("writes one user.status audit row per change, none for a no-op", async () => {
     const u = await mk("st-audit");
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       u.userId,
       "suspended",
       "admin_suspend",
       actorOf(admin.userId, "admin"),
     );
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       u.userId,
       "suspended",
       "admin_suspend",
       SYSTEM_ACTOR,
     );
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       u.userId,
       "active",
@@ -241,14 +259,20 @@ describe("setUserStatus", () => {
       SYSTEM_ACTOR,
     );
     // A removed row stays removed: the refused restore is not audited.
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       u.userId,
       "removed",
       "directory_delete",
       SYSTEM_ACTOR,
     );
-    await setUserStatus(env, u.userId, "active", "admin_restore", SYSTEM_ACTOR);
+    await establishStatusCutoff(
+      env,
+      u.userId,
+      "active",
+      "admin_restore",
+      SYSTEM_ACTOR,
+    );
     const rows = await auditsFor(u.userId, "user.status");
     // A set, not a sequence: rows written in the same millisecond tie on
     // `at`, and their random ids order them arbitrarily (audit_events is
@@ -297,7 +321,11 @@ describe("removeMember with the spaces flag on", () => {
     const inSpace = newId();
     await insertArtifact(inSpace, u.userId, space);
     const { token } = await createPat(env, u.userId, "t");
-    await removeMember(SPACES, u.userId, actorOf(admin.userId, "admin"));
+    await establishRemovedCutoff(
+      SPACES,
+      u.userId,
+      actorOf(admin.userId, "admin"),
+    );
     expect(await status(u.userId)).toBe("removed");
     expect(
       await one("select id, kind from spaces where id = ?", u.userId),
@@ -325,13 +353,17 @@ describe("removeMember with the spaces flag on", () => {
     const u = await mk("st-rm-read");
     const mine = newId();
     await insertArtifact(mine, u.userId, u.userId);
-    await removeMember(SPACES, u.userId, actorOf(owner.userId, "owner"));
+    await establishRemovedCutoff(
+      SPACES,
+      u.userId,
+      actorOf(owner.userId, "owner"),
+    );
     expect((await api(app, R.artifact(mine), owner.cookie)).status).toBe(404);
   });
 
   it("the owner still can't be removed", async () => {
     await expect(
-      removeMember(SPACES, ownerOfRecord, SYSTEM_ACTOR),
+      establishRemovedCutoff(SPACES, ownerOfRecord, SYSTEM_ACTOR),
     ).rejects.toMatchObject({
       code: "bad_request",
     });
@@ -353,7 +385,7 @@ describe("removeMember with the spaces flag off (parity 1: soft, as with spaces)
     await insertArtifact(mineGone, u.userId, u.userId, 5);
     await insertArtifact(inSpace, u.userId, space);
     await insertArtifact(inSpaceGone, u.userId, space, 5);
-    await removeMember(env, u.userId, SYSTEM_ACTOR);
+    await establishRemovedCutoff(env, u.userId, SYSTEM_ACTOR);
     const me = u.userId;
     expect(await placement(mine)).toEqual({ owner_id: me, space_id: me });
     expect(await placement(mineGone)).toEqual({ owner_id: me, space_id: me });
@@ -371,7 +403,7 @@ describe("removeMember with the spaces flag off (parity 1: soft, as with spaces)
 
   it("writes exactly one user.status row (admin_remove) with the removal", async () => {
     const u = await mk("st-rm-audit");
-    await removeMember(env, u.userId, actorOf(admin.userId, "admin"));
+    await establishRemovedCutoff(env, u.userId, actorOf(admin.userId, "admin"));
     const rows = await auditsFor(u.userId, "user.status");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
@@ -395,9 +427,9 @@ describe("removeMember with the spaces flag off (parity 1: soft, as with spaces)
       "create trigger if not exists audit_fail_rm before insert on audit_events begin select raise(abort, 'audit down'); end",
     ).run();
     try {
-      await expect(removeMember(env, u.userId, SYSTEM_ACTOR)).rejects.toThrow(
-        /audit down/,
-      );
+      await expect(
+        establishRemovedCutoff(env, u.userId, SYSTEM_ACTOR),
+      ).rejects.toThrow(/audit down/);
     } finally {
       await env.DB.prepare("drop trigger if exists audit_fail_rm").run();
     }
@@ -439,6 +471,27 @@ describe("patchMember", () => {
     });
   });
 
+  it("keeps repeated legal role patches at one epoch while real changes still end sessions", async () => {
+    const u = await mk("st-role-epoch");
+    const epoch = async () =>
+      (
+        await one<{ epoch: number }>(
+          "select session_epoch epoch from users where id=?",
+          u.userId,
+        )
+      )?.epoch;
+    const initial = await epoch();
+    if (initial === undefined) throw new Error("missing epoch");
+    await patchMember(env, u.userId, { role: "admin" }, SYSTEM_ACTOR);
+    expect(await epoch()).toBe(initial + 1);
+    await patchMember(env, u.userId, { role: "admin" }, SYSTEM_ACTOR);
+    expect(await epoch()).toBe(initial + 1);
+    expect(await auditsFor(u.userId, "user.role")).toHaveLength(1);
+    await patchMember(env, u.userId, { role: "member" }, SYSTEM_ACTOR);
+    expect(await epoch()).toBe(initial + 2);
+    expect(await auditsFor(u.userId, "user.role")).toHaveLength(2);
+  });
+
   it("the members route audits with the calling admin as actor", async () => {
     const u = await mk("st-role-route");
     const r = await api(app, R.member(u.userId), admin.cookie, {
@@ -457,10 +510,16 @@ describe("review fixes (P3 T6)", () => {
   it("a no-op unsuspend keeps the member's PAT; the owner's too", async () => {
     const u = await mk("st-noop");
     const { token } = await createPat(env, u.userId, "t");
-    await setUserStatus(env, u.userId, "active", "admin_restore", SYSTEM_ACTOR);
+    await establishStatusCutoff(
+      env,
+      u.userId,
+      "active",
+      "admin_restore",
+      SYSTEM_ACTOR,
+    );
     expect((await api(app, R.me, token)).status).toBe(200);
     const { token: ownerPat } = await createPat(env, owner.userId, "o");
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       owner.userId,
       "active",
@@ -484,7 +543,11 @@ describe("review fixes (P3 T6)", () => {
     const art = newId();
     await insertArtifact(art, sharer.userId, sharer.userId);
     await putShare(env, by, art, { email: gEmail, role: "viewer" });
-    await removeMember(SPACES, g.userId, actorOf(admin.userId, "admin"));
+    await establishRemovedCutoff(
+      SPACES,
+      g.userId,
+      actorOf(admin.userId, "admin"),
+    );
     const art2 = newId();
     await insertArtifact(art2, sharer.userId, sharer.userId);
     await putShare(env, by, art2, { email: gEmail, role: "viewer" });
@@ -503,13 +566,17 @@ describe("review fixes (P3 T6)", () => {
     const a = newId();
     await insertArtifact(a, sharer.userId, sharer.userId);
     await putShare(env, by, a, { email: gEmail, role: "viewer" });
-    await deleteShare(env, by, a, gEmail);
+    await establishDeletedShareCutoff(env, by, a, gEmail);
     expect(await status(g.userId)).toBe("removed");
     await putShare(env, by, a, { email: gEmail, role: "viewer" });
     expect(await status(g.userId)).toBe("active");
-    await deleteShare(env, by, a, gEmail);
+    await establishDeletedShareCutoff(env, by, a, gEmail);
     // Lapsed, then removed for good by an admin: a share no longer revives.
-    await removeMember(SPACES, g.userId, actorOf(admin.userId, "admin"));
+    await establishRemovedCutoff(
+      SPACES,
+      g.userId,
+      actorOf(admin.userId, "admin"),
+    );
     await putShare(env, by, a, { email: gEmail, role: "viewer" });
     expect(await status(g.userId)).toBe("removed");
     // Each lapse and revive is audited with the change; the first share (an
@@ -538,7 +605,7 @@ describe("review fixes (P3 T6)", () => {
     const a = newId();
     await insertArtifact(a, sharer.userId, sharer.userId);
     await putShare(env, by, a, { email: gEmail, role: "viewer" });
-    await deleteShare(env, by, a, gEmail);
+    await establishDeletedShareCutoff(env, by, a, gEmail);
     expect(await status(g.userId)).toBe("active");
     expect(await auditsFor(g.userId, "user.status")).toEqual([]);
     const tok = await one<{ n: number }>(
@@ -551,7 +618,7 @@ describe("review fixes (P3 T6)", () => {
       .bind(g.userId)
       .run();
     await putShare(env, by, a, { email: gEmail, role: "viewer" });
-    await deleteShare(env, by, a, gEmail);
+    await establishDeletedShareCutoff(env, by, a, gEmail);
     expect(await status(g.userId)).toBe("removed");
   });
 
@@ -561,7 +628,7 @@ describe("review fixes (P3 T6)", () => {
     const suspendNow = mw(
       async (c: { req: { method: string } }, next: () => Promise<void>) => {
         if (c.req.method === "POST")
-          await setUserStatus(
+          await establishStatusCutoff(
             env,
             u.userId,
             "suspended",
@@ -586,9 +653,15 @@ describe("review fixes (P3 T6)", () => {
         u.userId,
       ),
     ).toEqual({ n: 0 });
-    await setUserStatus(env, u.userId, "active", "admin_restore", SYSTEM_ACTOR);
+    await establishStatusCutoff(
+      env,
+      u.userId,
+      "active",
+      "admin_restore",
+      SYSTEM_ACTOR,
+    );
     await expect(createPat(env, u.userId, "x")).resolves.toBeDefined();
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       u.userId,
       "suspended",
@@ -603,7 +676,7 @@ describe("review fixes (P3 T6)", () => {
   it("GET members lists active members only", async () => {
     const s = await mk("st-list-s");
     const a = await mk("st-list-a");
-    await setUserStatus(
+    await establishStatusCutoff(
       env,
       s.userId,
       "suspended",

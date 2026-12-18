@@ -21,6 +21,7 @@ import { getDb } from "../src/db/client.js";
 import { artifacts, shares } from "../src/db/schema.js";
 import { ApiError } from "../src/http/errors.js";
 import { getUser } from "../src/services/users.js";
+import { completeCutoffRequestFixture } from "./auth-helpers.js";
 import { login } from "./helpers.js";
 
 const app = createApp();
@@ -338,10 +339,16 @@ describe("revocation", () => {
     const victim = await login(`victim-${tag}@x.com`, "member");
     const me = await call(R.me, { headers: { cookie: victim.cookie } });
     expect(me.status).toBe(200);
-    const del = await call(R.member(victim.userId), {
-      method: "DELETE",
-      headers: { cookie: adm, "x-oa-request": "1" },
-    });
+    const del = await completeCutoffRequestFixture(
+      env,
+      victim.userId,
+      "status",
+      () =>
+        call(R.member(victim.userId), {
+          method: "DELETE",
+          headers: { cookie: adm, "x-oa-request": "1" },
+        }),
+    );
     expect(del.status).toBe(204);
     const after = await call(R.me, { headers: { cookie: victim.cookie } });
     expect(after.status).toBe(401);

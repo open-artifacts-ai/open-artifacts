@@ -2,8 +2,9 @@ import { env } from "cloudflare:workers";
 import { type Member, newId, R } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
-import { removeMember, SYSTEM_ACTOR } from "../src/services/members.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
+import { completeRemovedCutoffFixture as removeMember } from "./auth-helpers.js";
 import { api, login } from "./helpers.js";
 
 // P3 Task 1: migration NNNN_spaces (found by suffix, never by number) and the

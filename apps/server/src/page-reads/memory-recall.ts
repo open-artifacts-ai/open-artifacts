@@ -71,6 +71,7 @@ export function noteText(n: {
 export async function embedMemoryPages(
   env: Env,
   now = Date.now(),
+  boundedMaintenance = false,
 ): Promise<void> {
   const recall = await recallAccess(env, now);
   if (recall.mode === "keyword") return;
@@ -147,7 +148,7 @@ export async function embedMemoryPages(
             },
           })),
         );
-        await drainRecallDeletes(env, now);
+        if (!boundedMaintenance) await drainRecallDeletes(env, now);
       } catch (e) {
         await pauseRecall(env, now);
         logWarn("memory_embed_paused", e, { why: "index_write" });

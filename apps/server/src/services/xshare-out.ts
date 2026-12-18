@@ -78,7 +78,9 @@ async function send(env: Env, r: Outbound) {
 
 /** Neutral resubmission. Never expose a downstream receipt or retry count.
  * Claim a short lease first, and never overwrite a concurrent revision. */
-export async function drainSharing(env: Env) {
+export async function drainSharing(env: Env, limit = 20) {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20)
+    throw new RangeError("invalid sharing frame limit");
   if (!sharingGate()) return;
   try {
     if (!(await sharingEnabled(env))) return;
@@ -89,10 +91,10 @@ export async function drainSharing(env: Env) {
     const due = await stmt(
       env.DB,
       `update xshare_out set next_s=?1+45 where grant_id in
-    (select grant_id from xshare_out where next_s<=?1 order by next_s limit 20)
+    (select grant_id from xshare_out where next_s<=?1 order by next_s limit ?2)
      returning *`,
     )
-      .bind(now)
+      .bind(now, limit)
       .all<Outbound>();
     for (const row of due.results) {
       const ok = await send(env, row).catch(() => false);

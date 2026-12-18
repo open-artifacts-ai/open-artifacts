@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { authConfig } from "../src/auth/config.js";
 import { createPat } from "../src/auth/pat.js";
-import { grantTargetId } from "../src/mcp/oauth.js";
+import { grantTargetId, serveAppHost } from "../src/mcp/oauth.js";
 import { auditText } from "../src/services/audit.js";
 import { admit } from "../src/services/identity.js";
 import { outsideSharingOn } from "../src/services/outside.js";
@@ -16,7 +16,11 @@ import { oauthToken } from "./mcp-helpers.js";
 // #2458: tokens, agent grants, invites, settings changes and exports are
 // audited in the change's own batch, with ids only: never a secret or address.
 
-const app = createApp();
+const handlers = createApp();
+const app = {
+  fetch: (req: Request, e: typeof env, ctx: ExecutionContext) =>
+    serveAppHost(req, e, ctx, handlers),
+};
 
 type Row = {
   action: string;

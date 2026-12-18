@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   type GrantSummary,
   OAuthAuthorizationServer,
@@ -18,7 +19,7 @@ import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { installCache } from "../install-cache.js";
 import { logWarn } from "../log.js";
 import { hmacSign } from "../util/crypto.js";
-import { oauthEnv } from "./oauth-store.js";
+import { type OAuthEnv, oauthEnv } from "./oauth-store.js";
 import { issuerOrigin, mcpResource } from "./server.js";
 
 // The provider's configuration and its helpers, without the MCP handler, so
@@ -85,6 +86,8 @@ export function authServerOptions(
     issuer: issuerOrigin(env),
     authorizeEndpoint: OAUTH.authorize,
     tokenEndpoint: OAUTH.token,
+    // Dormant RFC8693 minting is not part of the enrolled canonical writers.
+    allowTokenExchangeGrant: false,
     clientRegistrationEndpoint: OAUTH.register,
     resources: memoryEnabled
       ? [main, mcpResource(env, MEMORY_MCP_PATH)]
@@ -147,6 +150,27 @@ export function authServerOptions(
   };
 }
 
+const requestStore = new AsyncLocalStorage<{ raw: Env; store: OAuthEnv }>();
+
+/** Request-private canonical store only; never exposes its raw allocator. */
+export function withOAuthApiStore<T>(
+  raw: Env,
+  store: OAuthEnv,
+  run: () => T,
+): T {
+  return requestStore.run({ raw, store }, run);
+}
+export function oauthRequestEnv(env: Env): Env {
+  const request = requestStore.getStore();
+  return request?.raw === env ? request.store : env;
+}
+
+/** Original domain bindings for the request-private canonical store. */
+export function oauthRawEnv(env: Env): Env {
+  const request = requestStore.getStore();
+  return request?.store === env ? request.raw : env;
+}
+
 const authServersFor = installCache(
   () => new Map<string, OAuthAuthorizationServer<Env>>(),
 );
@@ -205,7 +229,7 @@ export function asIssuerRequest(req: Request, env: Env): Request {
  * share the store's per-request cache.
  */
 export const oauthApi = (env: Env, memoryEnabled = false): OAuthHelpers =>
-  authServer(env, memoryEnabled).getOAuthApi(oauthEnv(env));
+  authServer(env, memoryEnabled).getOAuthApi(oauthEnv(oauthRequestEnv(env)));
 
 /** Upper bound on grant pages walked per revocation (100 grants per page). */
 const MAX_GRANT_PAGES = 10;
@@ -268,8 +292,9 @@ export const revokeGrantBounds = {
  * (e.g. disappeared/expired values omitted by the provider) never returns
  * early or loops on the same keys. Returns `{ complete: true }` only when no
  * cursor remains; `{ complete: false }` when `maxPages` is exhausted with a
- * cursor still present so callers (such as `revoke_outbox` draining) retain
- * the entry and retry.
+ * cursor still present. Retained for ordinary compatibility; production Cron
+ * and member cleanup use owned, sealed, single-stage receipt executors instead
+ * of this all-at-once API.
  */
 export async function revokeAllGrants(
   env: Env,

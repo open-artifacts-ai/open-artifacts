@@ -63,8 +63,26 @@ const pageShare = (artifactId: string, email: string) =>
   });
 const status = async (email: string) =>
   (await db().select().from(users).where(eq(users.email, email)))[0]?.status;
-const lapse = (email: string, artifactId: string) =>
-  removeGuestIfUnshared(env, email, { artifactId, actorId: owner });
+const lapse = async (email: string, artifactId: string) => {
+  try {
+    return await removeGuestIfUnshared(env, email, {
+      artifactId,
+      actorId: owner,
+    });
+  } catch (error) {
+    const { isPendingPostCutoffGrantDemand } = await import(
+      "../src/mcp/oauth-receipts.js"
+    );
+    if (!isPendingPostCutoffGrantDemand(error)) throw error;
+    const user = (
+      await db().select().from(users).where(eq(users.email, email))
+    )[0];
+    if (!user) throw error;
+    const { settlePostCutoffDemand } = await import("./auth-helpers.js");
+    await settlePostCutoffDemand(env, user.id, "guest-lapse");
+    return removeGuestIfUnshared(env, email, { artifactId, actorId: owner });
+  }
+};
 
 describe("sign-in", () => {
   it("a folder row alone lets an address sign in and creates the guest", async () => {

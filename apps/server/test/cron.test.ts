@@ -5,6 +5,7 @@ import worker from "../src/index.js";
 import { publish, purgeDeleted } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
 import { login } from "./helpers.js";
+import { pendingStreamAsk } from "./system-ask-fixture.js";
 
 const DAY = 86400_000;
 const tag = newId().slice(0, 6).toLowerCase();
@@ -84,6 +85,12 @@ describe("purgeDeleted", () => {
 
   it("scheduled() runs purge and sweep under ctx.waitUntil, and index wires it", async () => {
     const gone = await mk("gone2", 40);
+    const expiredAsk = await pendingStreamAsk(
+      env,
+      user.id,
+      Date.now() - 2 * DAY,
+    );
+    const liveAsk = await pendingStreamAsk(env, user.id, Date.now());
     const waits: Promise<unknown>[] = [];
     const ctx = {
       waitUntil: (p: Promise<unknown>) => waits.push(p),
@@ -97,38 +104,26 @@ describe("purgeDeleted", () => {
     // and calls cron's scheduled.
     await worker.scheduled?.({} as ScheduledController, env, ctx);
     expect(waits).toHaveLength(1);
-    const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
+    const settled = await Promise.allSettled(waits);
     f.mockRestore();
-    expect(settled.map((s) => s.status)).toEqual([
-      "fulfilled",
-      "fulfilled", // sweepConfirmEffects (#1499; purgeFolders and revokeOutboxBackstop run in the first entry, in that order)
-      "fulfilled",
-      "fulfilled", // sweepSupersededInlineEditKeys (#4143)
-      "fulfilled", // sweepPictures (#2508)
-      "fulfilled", // sweepSystemAsks (#4730)
-      "fulfilled", // sweepInboxLater (#2762)
-      "fulfilled", // sweepEmailEvents (#2650)
-      "fulfilled",
-      "fulfilled", // sweepOAuthStore (expired rows, old tombstones)
-      "fulfilled", // C3: reindexStale
-      "fulfilled", // sweepEmailCounters
-      "fulfilled", // sweepLoginCodes (P2)
-      "fulfilled", // sweepRevokedSessions (#3874)
-      "fulfilled", // checkLatestRelease (B3)
-      "fulfilled", // expirePending (P3 T12 directory confirm)
-      "fulfilled", // sweepAuditEvents (400-day audit retention)
-      "fulfilled", // sweepGithubData (#2619)
-      "fulfilled", // checkGithubAppPermissions (#2619 Step 2; null when unconfigured)
-      "fulfilled", // sendSetupReminders (#2632)
-      "fulfilled", // backfillActivation (#2879)
-      "fulfilled", // lapseHeld (#2577)
-      "fulfilled", // reconcileHeld (#2851)
-      "fulfilled", // kickSync (P3 T13; a no-op with sync off)
-      "fulfilled", // marks the day for RECOVERY_CRON's daily slot (O1)
-    ]);
+    expect(settled.map((s) => s.status)).toEqual(["fulfilled"]);
+    // The parent drains each real fixed child before resolving, rather than
+    // returning the historical array of unowned sibling task results.
     expect(
       await count("select count(*) n from artifacts where id = ?", gone),
     ).toBe(0);
+    expect(
+      await count(
+        "select count(*) n from ask_effects where id = ?",
+        expiredAsk.row.id,
+      ),
+    ).toBe(0);
+    expect(
+      await count(
+        "select count(*) n from ask_effects where id = ?",
+        liveAsk.row.id,
+      ),
+    ).toBe(1);
   });
 
   it("the daily run lapses a held request past its expiry (#2577)", async () => {

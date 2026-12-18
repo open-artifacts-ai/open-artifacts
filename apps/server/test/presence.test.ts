@@ -24,13 +24,8 @@ import {
 } from "../src/runtime/presence.js";
 import { REVOKE_RETRIES, revokeUserLive } from "../src/runtime/revoke.js";
 import { patch, publish } from "../src/services/artifacts.js";
-import {
-  patchMember,
-  removeMember,
-  SYSTEM_ACTOR,
-  setUserStatus,
-} from "../src/services/members.js";
-import { deleteShare, putShare } from "../src/services/shares.js";
+import { patchMember, SYSTEM_ACTOR } from "../src/services/members.js";
+import { putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { api, deferred, login } from "./helpers.js";
 import { oauthToken } from "./mcp-helpers.js";
@@ -446,6 +441,19 @@ describe("UserPresence", () => {
         await removing;
         await Promise.all(tasks);
       }
+      const sentBeforeRetry = send.mock.calls.length;
+      await setUserStatus(
+        {
+          ...env,
+          EMAIL_FROM: "from@example.org",
+          EMAIL: { send } as unknown as SendEmail,
+        },
+        id,
+        "removed",
+        "directory_delete",
+        SYSTEM_ACTOR,
+      );
+      expect(send.mock.calls.length).toBe(sentBeforeRetry);
     },
   );
 
@@ -639,3 +647,9 @@ describe("UserPresence", () => {
     expect(await b.closed).toBe(4403);
   });
 });
+
+import {
+  establishDeletedShareCutoff as deleteShare,
+  establishRemovedCutoff as removeMember,
+  completeStatusCutoffFixture as setUserStatus,
+} from "./auth-helpers.js";

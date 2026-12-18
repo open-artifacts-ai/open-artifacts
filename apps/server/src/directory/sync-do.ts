@@ -1,9 +1,15 @@
 import { DurableObject } from "cloudflare:workers";
 import type { DirectoryMode, SyncStatus } from "@oa/shared";
+import { withoutBrokerProps } from "../auth/broker-transport.js";
 import { withoutCred } from "../auth/cred.js";
 import { withRetries } from "../db/retry.js";
 import type { Env } from "../env.js";
 import type { AuditActor } from "../services/audit.js";
+import {
+  type MaintenanceRequest,
+  runMaintenance,
+  validateMaintenance,
+} from "../services/maintenance.js";
 import * as otpWaitImpl from "../test-hooks/otp-wait.js";
 import {
   type KickReason,
@@ -35,15 +41,32 @@ const otpWait =
 export class DirectorySync extends DurableObject<Env> {
   private engine: SyncEngine;
   private box = new TokenBox();
+  private readonly maintenanceEnv: Env;
+  private maintenanceTail: Promise<unknown> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     // D1 reads retry on a storage failure (db/retry.ts), one wrapper per env.
     super(ctx, withRetries(env));
+    this.maintenanceEnv = env;
     this.engine = new SyncEngine(this.env, ctx.storage, ctx, this.box);
   }
 
   // `mode` on every call: the caller's directory mode (services/directory.ts
   // syncModeFor: hosted, the billing tier's), which the alarms then follow.
+
+  /** Separate fixed maintenance calls, serialized without request authority. */
+  maintenance(request: MaintenanceRequest) {
+    const fixed = Object.freeze({ ...request });
+    validateMaintenance(fixed);
+    const task = this.maintenanceTail.then(() =>
+      withoutCred(() =>
+        withoutBrokerProps(() => runMaintenance(this.maintenanceEnv, fixed)),
+      ),
+    );
+    // Keep the queue healthy, but return this job's actual result/rejection.
+    this.maintenanceTail = task.catch(() => {});
+    return task;
+  }
 
   kick(
     reason: KickReason,

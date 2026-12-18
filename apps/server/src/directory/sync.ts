@@ -18,6 +18,7 @@ import { stmt } from "../db/stmt.js";
 import type { DirectoryAlert } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { logError, logInfo, logWarn } from "../log.js";
+import { isPendingPostCutoffGrantDemand } from "../mcp/oauth-receipts.js";
 import { revokeFanoutCap, revokeUsersLive } from "../runtime/revoke.js";
 import { type AuditActor, audit } from "../services/audit.js";
 import { setUserStatus } from "../services/members.js";
@@ -1199,7 +1200,8 @@ export class SyncEngine {
     // customer_mismatch tombstone while the old users are still bound.
     const retire = await readRetire(this.env);
     if (retire) {
-      await retireTenant(this.env, retire, this.ctx);
+      const result = await retireTenant(this.env, retire, this.ctx);
+      if (!result.done) return now;
       if (!this.fresh()) return now;
     }
     // Socket closes a thaw still owes, first, in any mode.
@@ -1268,6 +1270,10 @@ export class SyncEngine {
       await this.work(run, token, binding, groups, now);
     } catch (e) {
       if (e instanceof StaleSignal || !this.fresh()) return now;
+      // A committed cutoff owns durable cleanup, not a Google/transport
+      // failure. Keep the exact run/page and retry it after its fixed stages;
+      // do not turn pending into lane backoff or a successful cursor advance.
+      if (isPendingPostCutoffGrantDemand(e)) return now + FAST_MS;
       try {
         if (e instanceof MismatchSignal) {
           this.del(`run.${lane}`);

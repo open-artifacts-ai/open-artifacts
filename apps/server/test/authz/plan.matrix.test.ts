@@ -9,12 +9,14 @@
 import { env } from "cloudflare:workers";
 import { newId, R } from "@oa/shared";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { completeCutoffRequestFixture } from "../auth-helpers.js";
 import {
   type BillingRow,
   cachePlan,
   clearBilling,
   DAY,
   fakeBilling,
+  H,
   send,
 } from "../billing-helpers.js";
 import { login } from "../helpers.js";
@@ -196,7 +198,9 @@ const SURFACES: Surface[] = [
     removal: true,
     run: async (w) => {
       const gone = await login(`g-${uniq()}@a.com`, "member");
-      return send(props, R.member(gone.userId), cred(w), { method: "DELETE" });
+      return completeCutoffRequestFixture(H, gone.userId, "status", () =>
+        send(props, R.member(gone.userId), cred(w), { method: "DELETE" }),
+      );
     },
   },
   {

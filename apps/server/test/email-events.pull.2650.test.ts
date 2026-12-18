@@ -473,24 +473,53 @@ describe("processed, then acknowledged", () => {
 });
 
 describe("the tick", () => {
-  const tick = async (e: Env, gate: unknown, cron = DIRECTORY_SYNC_CRON) => {
+  const tick = async (
+    e: Env,
+    gate: unknown,
+    cron = DIRECTORY_SYNC_CRON,
+    turn = 3,
+  ) => {
     const waits: Promise<unknown>[] = [];
     const ctx = {
       props: { LOGIN: gate },
       waitUntil: (p: Promise<unknown>) => waits.push(p),
       passThroughOnException() {},
     } as unknown as ExecutionContext;
-    await scheduled({ cron } as ScheduledController, e, ctx);
+    // The scheduler takes its fixed auxiliary turn from scheduledTime, not
+    // from when this test happens to run. Keep the normal two-minute frame.
+    const scheduledTime =
+      Math.floor(Date.now() / 960_000) * 960_000 + turn * 120_000;
+    await scheduled({ cron, scheduledTime } as ScheduledController, e, ctx);
     await Promise.allSettled(waits);
   };
 
-  it("hosted with the flag: each frequent system tick pulls once and applies the events", async () => {
+  it.each([3, 7])(
+    "hosted with the flag: email turn %i pulls once and applies the events",
+    async (turn) => {
+      const a = await sender();
+      const [id] = await a.sentIds(1);
+      const { gate, seen } = gateServing([
+        { events: [ev(id as string, "complained")] },
+      ]);
+      await tick(a.e, gate, DIRECTORY_SYNC_CRON, turn);
+      expect(seen.map((x) => x.path)).toEqual([
+        EMAIL_EVENTS_PULL_PATH,
+        EMAIL_EVENTS_ACK_PATH,
+      ]);
+      expect(await pausedUntil(a.member.id)).not.toBeNull();
+    },
+  );
+
+  it("a non-email auxiliary turn leaves the queued event for an email turn", async () => {
     const a = await sender();
     const [id] = await a.sentIds(1);
     const { gate, seen } = gateServing([
       { events: [ev(id as string, "complained")] },
     ]);
-    await tick(a.e, gate);
+    await tick(a.e, gate, DIRECTORY_SYNC_CRON, 6);
+    expect(seen).toEqual([]);
+    expect(await pausedUntil(a.member.id)).toBeNull();
+    await tick(a.e, gate, DIRECTORY_SYNC_CRON, 7);
     expect(seen.map((x) => x.path)).toEqual([
       EMAIL_EVENTS_PULL_PATH,
       EMAIL_EVENTS_ACK_PATH,

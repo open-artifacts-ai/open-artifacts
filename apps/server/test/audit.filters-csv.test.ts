@@ -14,7 +14,7 @@ import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { audit, userActor } from "../src/services/audit.js";
 import { addThread } from "../src/services/comments.js";
-import { SYSTEM_ACTOR, setUserStatus } from "../src/services/members.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
 import {
   type BillingRow,
@@ -1002,3 +1002,5 @@ describe("configurable Team audit window setting (AUDIT_TEAM_WINDOW_DAYS)", () =
 // Touch audit/userActor import check (sanity unused guard)
 void audit;
 void userActor;
+
+import { establishStatusCutoff as setUserStatus } from "./auth-helpers.js";

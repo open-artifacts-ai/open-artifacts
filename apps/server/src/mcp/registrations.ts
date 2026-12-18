@@ -1,5 +1,6 @@
 import type { Env } from "../env.js";
 import { oauthApi } from "./oauth-api.js";
+import { trackOAuthWriterRegistration } from "./oauth-receipts.js";
 
 // Dynamic client registration is unauthenticated and costs KV writes (Free plan:
 // 1000/day). Besides the per-IP RL_ANON limit, registrations are capped per UTC
@@ -57,6 +58,7 @@ export async function trackRegisteredClient(
     await count.run();
     return;
   }
+  if (await trackOAuthWriterRegistration(env, id, day)) return;
   await env.DB.batch([
     count,
     env.DB.prepare(
@@ -89,15 +91,20 @@ export async function markClientGranted(
 export async function sweepUngrantedClients(
   env: Env,
   now = Date.now(),
+  maxClients = SWEEP_BATCH,
 ): Promise<number> {
   const { results } = await env.DB.prepare(
-    "select key from counters where key like 'client:%' and n = 0 and day < ? order by day limit ?",
+    `select key from counters where key like 'client:%' and n = 0 and day < ?
+     and not exists(select 1 from settings where key >= 'oauth:n1-proof:'||substr(counters.key,8)||':'
+       and key < 'oauth:n1-proof:'||substr(counters.key,8)||';') order by day limit ?`,
   )
-    .bind(utcDay(now - DAY_MS), SWEEP_BATCH)
+    .bind(utcDay(now - DAY_MS), maxClients)
     .all<{ key: string }>();
   // Granted markers only matter while a client registration can live (90 days).
   await env.DB.prepare(
-    "delete from counters where key like 'client:%' and n = 1 and day < ?",
+    `delete from counters where key like 'client:%' and n = 1 and day < ?
+     and not exists(select 1 from settings where key >= 'oauth:n1-proof:'||substr(counters.key,8)||':'
+       and key < 'oauth:n1-proof:'||substr(counters.key,8)||';')`,
   )
     .bind(utcDay(now - GRANTED_MARKER_DAYS * DAY_MS))
     .run();

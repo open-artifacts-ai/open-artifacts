@@ -1,6 +1,7 @@
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
 import { physicalVectorId, processedMutations } from "../multitenant/vector.js";
+import { maintenanceFailed } from "../services/maintenance-budget.js";
 import { revisionSql } from "../services/user-word-recall.js";
 import { sealedRaw } from "./sealed.js";
 
@@ -335,6 +336,7 @@ export async function drainRecallDeletes(
         .first();
     return !pending;
   } catch (e) {
+    maintenanceFailed();
     logWarn("recall_vector_delete_failed", e);
     return false;
   }

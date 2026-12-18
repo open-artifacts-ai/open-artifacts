@@ -316,9 +316,10 @@ export async function vectorId(
 export async function embedUserWords(
   env: Env,
   now = Date.now(),
+  boundedMaintenance = false,
 ): Promise<void> {
   const { embedUserWords: drain } = await import("../page-reads/index.js");
-  return drain(env, now);
+  return drain(env, now, boundedMaintenance);
 }
 
 /** The query text as one vector. */

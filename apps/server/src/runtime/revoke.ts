@@ -22,11 +22,32 @@ type Ctx = Pick<ExecutionContext, "waitUntil">;
 export async function revokeGrantsResult(
   env: Env,
   userId: string,
+  entry?: string,
 ): Promise<TargetResult> {
   try {
-    const { revokeAllGrants } = await import("../mcp/oauth-api.js");
-    const { complete } = await revokeAllGrants(env, userId);
-    return { id: userId, ok: complete };
+    const {
+      postCutoffGrantDemandStatement,
+      requireCompletedPostCutoffGrantDemand,
+      advanceOwnedOutboxGrantDemand,
+    } = await import("../mcp/oauth-receipts.js");
+    const { maintenanceUnit } = await import(
+      "../services/maintenance-budget.js"
+    );
+    const done = await maintenanceUnit(env, entry ? 27 : 25, async (e) => {
+      if (entry) return advanceOwnedOutboxGrantDemand(e, { entry, userId });
+      // Legacy rows may capture only a still-current lapsed cutoff. A
+      // restored row without its original positive reference stays pending.
+      await postCutoffGrantDemandStatement(e, {
+        userId,
+        purpose: "outbox",
+      }).run();
+      await requireCompletedPostCutoffGrantDemand(e, {
+        userId,
+        purpose: "outbox",
+      });
+      return true;
+    });
+    return { id: userId, ok: done.admitted && done.value };
   } catch (e) {
     logError("revoke_grants_failed", e);
     return { id: userId, ok: false };

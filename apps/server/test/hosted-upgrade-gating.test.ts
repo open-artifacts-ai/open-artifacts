@@ -97,6 +97,11 @@ describe("item 39: hosted gating of the upgrade path", () => {
 
   it("the daily cron skips the release check on HOSTED=1 only", async () => {
     const run = async (e: unknown) => {
+      // Distinct hosted/self-host fixture installs share this test DB. Each
+      // owns its own day/cursor; neither can reuse the other install's done.
+      await env.DB.prepare(
+        "delete from settings where key in ('cron_daily_ran','cron_maintenance_cursor')",
+      ).run();
       const work = backgroundWork();
       const ctx = work.ctx as unknown as ExecutionContext;
       const f = vi

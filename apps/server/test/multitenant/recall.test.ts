@@ -22,6 +22,10 @@ import {
   reconcileUserWords,
 } from "../../src/page-reads/index.js";
 import {
+  type MaintenanceRequest,
+  runMaintenance,
+} from "../../src/services/maintenance.js";
+import {
   embedUserWords,
   pauseRecall,
   recallMode,
@@ -110,8 +114,43 @@ async function workspace(
 }
 
 async function tick(e: Env) {
+  const real = e.DIRECTORY_SYNC;
+  let tail: Promise<unknown> = Promise.resolve();
+  // Match this fixture's fake AI/vector bindings and unregistered tenant env
+  // in the fixed maintenance child too.
+  const wrapped: Env = real
+    ? {
+        ...e,
+        DIRECTORY_SYNC: new Proxy(real, {
+          get(target, key) {
+            if (key === "get")
+              return (...args: Parameters<typeof real.get>) => {
+                const stub = target.get(...args);
+                return new Proxy(stub, {
+                  get(child, method) {
+                    if (method === "maintenance")
+                      return (request: MaintenanceRequest) => {
+                        const work = tail.then(() =>
+                          runMaintenance(e, request),
+                        );
+                        tail = work.catch(() => {});
+                        return work;
+                      };
+                    const value = Reflect.get(child, method, child);
+                    return typeof value === "function"
+                      ? value.bind(child)
+                      : value;
+                  },
+                });
+              };
+            const value = Reflect.get(target, key, target);
+            return typeof value === "function" ? value.bind(target) : value;
+          },
+        }),
+      }
+    : e;
   const ctx = createExecutionContext();
-  await scheduled({ cron: DIRECTORY_SYNC_CRON }, e, ctx);
+  await scheduled({ cron: DIRECTORY_SYNC_CRON }, wrapped, ctx);
   await waitOnExecutionContext(ctx);
 }
 

@@ -12,11 +12,18 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { withBrokerProps } from "../src/auth/broker-transport.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
+import { withRetries } from "../src/db/retry.js";
 import type { Env } from "../src/env.js";
 import { publish } from "../src/services/artifacts.js";
+import {
+  maintenanceBudget,
+  maintenanceUnit,
+  withMaintenanceBudget,
+} from "../src/services/maintenance-budget.js";
 import { deleteShare, listShares, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { receiveNote } from "../src/services/xshare-in.js";
+import { drainSharing } from "../src/services/xshare-out.js";
 import { receiveSharing } from "../src/services/xshare-receiver.js";
 import { seconds } from "../src/services/xshare-transport.js";
 import { b64urlEncode, sha256Hex } from "../src/util/crypto.js";
@@ -415,4 +422,36 @@ it("isolates grants by signed-in member and immediately enforces owner shutoff",
   ).run();
   expect((await api("inbox")).status).toBe(404);
   expect(requests).toEqual([]);
+});
+
+it("drains only four real sharing rows in a fixed original-capability frame", async () => {
+  const f = await fixture();
+  await f.e.DB.prepare(
+    "insert into settings(key,value) values ('outside_sharing','true') on conflict(key) do update set value='true'",
+  ).run();
+  const grants = Array.from({ length: 5 }, () => newId());
+  for (const grant of grants)
+    await f.e.DB.prepare(
+      "insert into xshare_out(grant_id,artifact,recipient,sender,rev,event,since_s,next_s) values (?,?,?,?,1,'revoke',0,-9999999999)",
+    )
+      .bind(grant, newId(), "recipient@example.net", "sender@example.net")
+      .run();
+  const budget = maintenanceBudget(f.e.DB, 47);
+  const e = withRetries({ ...f.e, DB: budget.DB });
+  await withBrokerProps({ props: f.props }, () =>
+    withMaintenanceBudget(budget, () =>
+      maintenanceUnit(e, 40, (owned) => drainSharing(owned, 4)),
+    ),
+  );
+  const sent = f.notes.filter((n) => grants.includes(n.grant));
+  expect(sent).toHaveLength(4);
+  const remaining = await f.e.DB.prepare(
+    "select count(*) n from xshare_out where grant_id in (select value from json_each(?)) and next_s=-9999999999",
+  )
+    .bind(JSON.stringify(grants))
+    .first<number>("n");
+  expect(remaining).toBe(1);
+  expect(budget.census.statements).toBeLessThanOrEqual(40);
+  expect(budget.census.rejected).toBe(0);
+  expect(budget.held).toBe(0);
 });

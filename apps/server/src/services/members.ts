@@ -55,7 +55,11 @@ import { inviteEmail, senderName } from "../email/templates.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
-import { revokeAllGrants } from "../mcp/oauth-api.js";
+import {
+  isPendingPostCutoffGrantDemand,
+  postCutoffGrantDemandStatement,
+  requireCompletedPostCutoffGrantDemand,
+} from "../mcp/oauth-receipts.js";
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
   checkNothingLeft,
@@ -623,6 +627,12 @@ export function auditDirectoryOwnerDemotion(
   env: Env,
   id: string,
   why: AuditReason,
+  retirement?: {
+    journal: string;
+    customer: string;
+    subject: string;
+    created: number;
+  },
   recycled?: RecycledAddress,
 ) {
   return audit(env, "user.role", { type: "user", id }, actorFor(why), {
@@ -632,12 +642,21 @@ export function auditDirectoryOwnerDemotion(
       sql: `exists (select 1 from users, (select ? as target, ? as hosted, ? as ownerEmail) input
         where users.id = input.target and role = 'owner' and status = 'active'
         and ${canOffboardOwnerSql("input.target", "input.hosted", "input.ownerEmail")}
-        ${recycled ? `and ${sameGoogleHolderSql("?", "?")}` : ""})`,
+        ${recycled ? `and ${sameGoogleHolderSql("?", "?")}` : ""})${retirement ? " and exists(select 1 from directory_state where key='tenant.retire-journal' and value=?) and exists(select 1 from directory_state where key='tenant.retire' and value=?) and exists(select 1 from identities where user_id=? and provider='google' and directory_bound=1 and subject=? and created_at=?)" : ""}`,
       args: [
         id,
         billingOn(env) ? 1 : 0,
         configuredOwnerEmail(env),
         ...(recycled ? [recycled.email, recycled.subject] : []),
+        ...(retirement
+          ? [
+              retirement.journal,
+              retirement.customer,
+              id,
+              retirement.subject,
+              retirement.created,
+            ]
+          : []),
       ],
     },
   });
@@ -683,7 +702,10 @@ const REVOKE_PATS = `update tokens set revoked_at = ?2
   where user_id = ?1 and revoked_at is null and ?3 <> 'active'
   and exists (select 1 from users where id = ?1 and status = ?3
     and (role <> 'admin' or ?4 = 1))`;
-const STATUS_OF = "select status from users where id = ?1";
+const STATUS_OF = `select status,session_epoch as epoch,
+  (select value from settings n where n.key='directory:owner-offboard:'||hex(cast(users.id as blob))||':'||users.session_epoch) as notice,
+  (?2 is null or ${sameGoogleHolderSql("?2", "?3")}) as same_holder
+  from users where id = ?1`;
 // #1291: the same rule for bus machines, in the same batch (their tokens stop
 // at the next connect; the open sockets close through revokeUserLive).
 const REVOKE_MACHINES = `update bus_machines set revoked_at = ?2
@@ -743,7 +765,17 @@ export async function setUserStatus(
     why === "owner_leave" &&
     status === "removed";
   const roleAudit = offboarding
-    ? [auditDirectoryOwnerDemotion(env, userId, why, recycled)]
+    ? [
+        auditDirectoryOwnerDemotion(env, userId, why, undefined, recycled),
+        // Immediately after THAT guarded owner audit, in the same atomic
+        // status batch. The next session epoch identifies only this cutoff;
+        // no mailbox/recipient or public notification capability is stored.
+        env.DB.prepare(`insert into settings(key,value)
+          select 'directory:owner-offboard:'||hex(cast(id as blob))||':'||(session_epoch+1),
+          json_object('v',1,'userId',id,'epoch',session_epoch+1,'status',?2,'state','pending')
+          from users where id=?1 and role='owner' and status='active' and changes()=1
+          on conflict(key) do nothing`).bind(userId, status),
+      ]
     : [];
   const batch = await env.DB.batch([
     ...roleAudit,
@@ -770,8 +802,17 @@ export async function setUserStatus(
       when: { sql: "changes() > 0", args: [] },
     }),
     stmt(env.DB, REVOKE_PATS).bind(userId, Date.now(), status, admins),
-    stmt(env.DB, STATUS_OF).bind(userId),
+    stmt(env.DB, STATUS_OF).bind(
+      userId,
+      recycled?.email ?? null,
+      recycled?.subject ?? null,
+    ),
     stmt(env.DB, REVOKE_MACHINES).bind(userId, Date.now(), status, admins),
+    postCutoffGrantDemandStatement(
+      env,
+      { userId, purpose: "status" },
+      recycled,
+    ),
     ...(recycled ? blockRecycledOwnerEmail(env, userId, recycled) : []),
   ]);
   const out = batch.slice(roleAudit.length);
@@ -791,20 +832,84 @@ export async function setUserStatus(
       throw new ApiError("bad_request", "Another active owner must remain");
     }
   }
-  const now = (out[3]?.results[0] as { status?: string } | undefined)?.status;
+  const captured = out[3]?.results[0] as
+    | {
+        status?: string;
+        epoch?: number;
+        same_holder?: number;
+        notice?: string | null;
+      }
+    | undefined;
+  // The same atomic owner batch already proved a stale lookup. Do not adopt
+  // an unrelated removal's cutoff or continue address cleanup on that tuple.
+  if (recycled && captured?.same_holder === 0) return;
+  const now = captured?.status;
   if (status === "active" || now !== status) return;
-  const notify = offboarding && out[0]?.meta.changes && batch[0]?.meta.changes;
-  // A grant missed through KV listing lag is still refused by status_changed_at.
-  // Finish both revocations, even if one fails. Always close live sockets.
+  const noticeKey =
+    offboarding && Number.isSafeInteger(captured?.epoch)
+      ? `directory:owner-offboard:${Array.from(new TextEncoder().encode(userId))
+          .map((x) => x.toString(16).padStart(2, "0"))
+          .join("")
+          .toUpperCase()}:${captured?.epoch}`
+      : undefined;
+  const noticeValue = noticeKey ? (captured?.notice ?? null) : null;
+  let pendingNotice:
+    | { v: 1; userId: string; epoch: number; status: string; state: "pending" }
+    | undefined;
+  if (noticeValue !== null) {
+    const notice = JSON.parse(noticeValue);
+    if (
+      Object.keys(notice).sort().join(",") !== "epoch,state,status,userId,v" ||
+      notice.v !== 1 ||
+      notice.userId !== userId ||
+      notice.epoch !== captured?.epoch ||
+      notice.status !== status ||
+      !["pending", "claimed"].includes(notice.state)
+    )
+      throw new Error("owner_offboard_notice_unavailable");
+    if (notice.state === "pending") pendingNotice = notice;
+  }
+  const notify = pendingNotice !== undefined;
+  // Keep main's all-started revocations and post-close notification order,
+  // while canonical grant cleanup still requires its owned positive receipt.
   const revoked = await Promise.allSettled([
-    revokeAllGrants(env, userId),
+    requireCompletedPostCutoffGrantDemand(env, { userId, purpose: "status" }),
     ...(now === "removed" ? [revokeUserGithubFollows(env, userId)] : []),
   ]);
-  // For an actual owner demotion, wait for the closes before starting mail.
-  await revokeUserLive(env, userId, `user ${status}`, notify ? undefined : ctx);
-  if (notify) await alertOwnerOffboarded(env, ctx);
-  for (const result of revoked)
-    if (result.status === "rejected") throw result.reason;
+  const errors: unknown[] = revoked.flatMap((r) =>
+    r.status === "rejected" ? [r.reason] : [],
+  );
+  try {
+    await revokeUserLive(
+      env,
+      userId,
+      `user ${status}`,
+      notify ? undefined : ctx,
+    );
+    if (pendingNotice && noticeKey && errors.length === 0) {
+      // requireCompletedPostCutoffGrantDemand above proved this exact current
+      // cutoff. Claim once only while its epoch/status still match. A stale
+      // restore cannot send; failed/unknown mail never releases this claim.
+      const claim =
+        await env.DB.prepare(`update settings set value=? where key=? and value=?
+        and exists(select 1 from users where id=? and session_epoch=? and status=?)`)
+          .bind(
+            JSON.stringify({ ...pendingNotice, state: "claimed" }),
+            noticeKey,
+            noticeValue,
+            userId,
+            pendingNotice.epoch,
+            status,
+          )
+          .run();
+      if (claim.meta.changes === 1) await alertOwnerOffboarded(env, ctx);
+    }
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length)
+    throw new AggregateError(errors, "member_status_access_cleanup_failed");
 }
 
 /** Org roles by rank, for the solo lock (patchMember): a higher rank is a promotion. */
@@ -822,7 +927,7 @@ const ROLE_TARGET = `(role <> 'owner' or ((?5 = 0 or id <> ${contactIdSql("?6")}
   and (?2 <> 'owner' or (role <> 'guest' and status = 'active' and ${OWNER_ACTOR}))`;
 
 // A role change ends the member's sessions (they re-sign-in with the new role).
-const SET_ROLE = `update users set role = ?2, session_epoch = session_epoch + 1
+const SET_ROLE = `update users set role = ?2, session_epoch = session_epoch + case when role <> ?2 then 1 else 0 end
   where id = ?1 and ${ROLE_TARGET}
   returning id, email, name, display_name as displayName, handle, role, last_seen_at as lastSeenAt`;
 
@@ -906,6 +1011,7 @@ export async function patchMember(
     // a demoted admin in a restricted group is capped now, a promoted
     // member no longer is (P3 T9).
     stmt(env.DB, RESTRICTED_SYNC_FOR_USER).bind(id),
+    postCutoffGrantDemandStatement(env, { userId: id, purpose: "role-guest" }),
   ]);
   const out = results[pin.length + 2]?.results[0] as
     | Parameters<typeof toMember>[0]
@@ -938,7 +1044,10 @@ export async function patchMember(
     )
       .bind(id, Date.now())
       .run();
-    await revokeAllGrants(env, id);
+    await requireCompletedPostCutoffGrantDemand(env, {
+      userId: id,
+      purpose: "role-guest",
+    });
     await revokeUserGithubFollows(env, id);
   }
   return toMember(out);
@@ -999,21 +1108,36 @@ export async function removeMember(
         },
       ).run();
   }
-  await setUserStatus(
-    env,
-    id,
-    "removed",
-    self && row.role === "owner" ? "owner_leave" : "admin_remove",
-    actor,
-    ctx,
-    { interactive },
-  );
-  await closeRuntimeSockets(
-    env,
-    shared.map((r) => r.id),
-    "member removed",
-    ctx,
-  );
+  const errors: unknown[] = [];
+  try {
+    await setUserStatus(
+      env,
+      id,
+      "removed",
+      self && row.role === "owner" ? "owner_leave" : "admin_remove",
+      actor,
+      ctx,
+      { interactive },
+    );
+  } catch (error) {
+    // A durable pending cutoff is not an actor refusal. Finish the original
+    // socket obligation, then propagate that exact pending result.
+    if (!isPendingPostCutoffGrantDemand(error)) throw error;
+    errors.push(error);
+  }
+  try {
+    await closeRuntimeSockets(
+      env,
+      shared.map((r) => r.id),
+      "member removed",
+      ctx,
+    );
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length)
+    throw new AggregateError(errors, "removed_member_access_cleanup_failed");
 }
 
 // removed -> active, the restore rules (an admin's restore and directory
@@ -1336,63 +1460,94 @@ export async function eraseMember(
     (ownerEmail !== "" && normalizeEmail(row.email) === ownerEmail)
   )
     throw active();
-  // Idempotent, and a retry also finishes a hub wipe that failed (#1291).
-  if (row.erasedAt !== null) {
-    // Older erasures could leave indexed words on pages owned by others.
-    await env.DB.prepare(ERASE_USER_WORDS_SQL).bind(id).run();
-    if (!(await drainRecallDeletes(env, Date.now(), { member: id })))
+  let needsRecapture = false;
+  eraseWrites: {
+    // Idempotent, and a retry also finishes a hub wipe that failed (#1291).
+    if (row.erasedAt !== null) {
+      needsRecapture = true;
+      break eraseWrites;
+    }
+    // Claim first: from here a restore or revive is refused, so nothing purged
+    // below can belong to a person who came back. A claim that does not take
+    // means they did (or were erased): nothing was touched.
+    if (!(await claimErase(env, id, admins, ownerEmail))) {
+      await raceCheck(env, id, admins);
+      const now = await getRow(env, id);
+      if (now.erasedAt !== null) {
+        needsRecapture = true;
+        break eraseWrites;
+      }
+      throw active();
+    }
+    try {
+      await purgeSeededWelcome(env, id);
+      await checkNothingLeft(env, id, true);
+    } catch (e) {
+      // Refused before any Memory was purged: a fresh claim is given back, so
+      // the person can still be restored. A resumed one stays.
+      if (row.eraseClaimedAt === null)
+        await stmt(env.DB, ERASE_UNCLAIM).bind(id).run();
+      throw e;
+    }
+    if (
+      !(await drainRecallDeletes(env, Date.now(), { member: id })) ||
+      !(await purgeSealed(env, id))
+    )
       throw new ApiError(
         "erase_in_progress",
         "Erasing this account isn't finished. Erase again to continue.",
       );
-    return wipeUserBus(env, id);
-  }
-  // Claim first: from here a restore or revive is refused, so nothing purged
-  // below can belong to a person who came back. A claim that does not take
-  // means they did (or were erased): nothing was touched.
-  if (!(await claimErase(env, id, admins, ownerEmail))) {
-    await raceCheck(env, id, admins);
-    const now = await getRow(env, id);
-    if (now.erasedAt !== null) return;
-    throw active();
-  }
-  try {
-    await purgeSeededWelcome(env, id);
-    await checkNothingLeft(env, id, true);
-  } catch (e) {
-    // Refused before any Memory was purged: a fresh claim is given back, so
-    // the person can still be restored. A resumed one stays.
-    if (row.eraseClaimedAt === null)
-      await stmt(env.DB, ERASE_UNCLAIM).bind(id).run();
-    throw e;
-  }
-  if (
-    !(await drainRecallDeletes(env, Date.now(), { member: id })) ||
-    !(await purgeSealed(env, id))
-  )
-    throw new ApiError(
-      "erase_in_progress",
-      "Erasing this account isn't finished. Erase again to continue.",
-    );
-  await checkNothingLeft(env, id);
-  const args = [id, admins, ownerEmail, placeholder(id), Date.now()] as const;
-  const out = await env.DB.batch([
-    ...ERASE_WIPES.map((q) => stmt(env.DB, q).bind(...args.slice(0, 3))),
-    stmt(env.DB, ERASE_USER).bind(...args),
-    // Directly after the users update: audited only when it changed the row.
-    // No detail: audit rows hold ids and enums only.
-    audit(env, "user.erased", { type: "user", id }, auditActor(actor), {
-      when: { sql: "changes() > 0", args: [] },
-    }),
-  ]);
-  if (!out[ERASE_WIPES.length]?.meta.changes) {
-    // Something committed between the precheck and the batch.
-    await raceCheck(env, id, admins);
-    const now = await getRow(env, id);
-    if (now.erasedAt !== null) return;
-    if (statusOf(now.status) !== "removed") throw active();
     await checkNothingLeft(env, id);
-    throw active();
+    const args = [id, admins, ownerEmail, placeholder(id), Date.now()] as const;
+    const out = await env.DB.batch([
+      ...ERASE_WIPES.map((q) => stmt(env.DB, q).bind(...args.slice(0, 3))),
+      stmt(env.DB, ERASE_USER).bind(...args),
+      // Directly after the users update: audited only when it changed the row.
+      // No detail: audit rows hold ids and enums only.
+      audit(env, "user.erased", { type: "user", id }, auditActor(actor), {
+        when: { sql: "changes() > 0", args: [] },
+      }),
+      postCutoffGrantDemandStatement(env, { userId: id, purpose: "erase" }),
+    ]);
+    if (!out[ERASE_WIPES.length]?.meta.changes) {
+      // Something committed between the precheck and the batch.
+      await raceCheck(env, id, admins);
+      const now = await getRow(env, id);
+      if (now.erasedAt !== null) {
+        needsRecapture = true;
+        break eraseWrites;
+      }
+      if (statusOf(now.status) !== "removed") throw active();
+      await checkNothingLeft(env, id);
+      throw active();
+    }
+  }
+  const errors: unknown[] = [];
+  try {
+    if (needsRecapture) {
+      // Older erasures could leave indexed words on pages owned by others.
+      // Keep retry cleanup in this protected tail so live and bus cleanup
+      // are both attempted even when projection or demand storage rejects.
+      await stmt(env.DB, ERASE_USER_WORDS_SQL).bind(id).run();
+      if (!(await drainRecallDeletes(env, Date.now(), { member: id })))
+        errors.push(
+          new ApiError(
+            "erase_in_progress",
+            "Erasing this account isn't finished. Erase again to continue.",
+          ),
+        );
+      await postCutoffGrantDemandStatement(env, {
+        userId: id,
+        purpose: "erase",
+      }).run();
+    }
+    await requireCompletedPostCutoffGrantDemand(env, {
+      userId: id,
+      purpose: "erase",
+    });
+  } catch (error) {
+    logWarn("member_erase_revoke_grants", error);
+    errors.push(error);
   }
   // The erase update queued their real old address for the membership index
   // (trigger member_index_upd). Where no index is kept (not hosted, or not
@@ -1403,16 +1558,18 @@ export async function eraseMember(
       .bind(row.email)
       .run();
   try {
-    // Belt and braces: the removal already revoked them, and the row is
-    // refused everywhere; a KV grant this misses is still refused.
-    await revokeAllGrants(env, id);
-  } catch (e) {
-    logWarn("member_erase_revoke_grants", e);
-  } finally {
     await revokeUserLive(env, id, "member erased", ctx);
-    // #1291: the member's BusHub storage (hostname labels, agents, mail).
-    await wipeUserBus(env, id);
+  } catch (error) {
+    errors.push(error);
   }
+  try {
+    await wipeUserBus(env, id);
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length)
+    throw new AggregateError(errors, "erased_member_access_cleanup_failed");
 }
 
 const DEFAULT_SETTINGS: Settings = {

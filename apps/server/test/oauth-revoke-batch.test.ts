@@ -17,7 +17,7 @@ import { oauthToken } from "./mcp-helpers.js";
 const tag = newId().slice(0, 6).toLowerCase();
 
 describe("OAuth grant revocation batch cap & revoke_outbox guest_lapse retention", () => {
-  it("keeps guest_lapse pending in revoke_outbox when batch cap is hit with remaining grants, then settles once all grants are revoked", async () => {
+  it("keeps an unproven legacy outbox pending while bounded grant cleanup completes", async () => {
     const email = `gl-batch-${tag}@x.com`;
     const member = await login(email);
 
@@ -42,11 +42,15 @@ describe("OAuth grant revocation batch cap & revoke_outbox guest_lapse retention
     revokeGrantBounds.pageSize = 2;
 
     try {
-      // Drain #1: revokes at most 2 * 2 = 4 grants; 1 grant remains -> MUST NOT
-      // delete the guest_lapse entry (ok: false, attempts bumped, remaining: true).
+      // The legacy outbox stays pending. Explicit canonical cleanup below
+      // revokes at most 2 * 2 = 4 grants and retains its continuation.
       const d1 = await drainRevokeOutbox(env);
-      expect(d1.failed).toBeGreaterThanOrEqual(1);
-      expect(d1.remaining).toBe(true);
+      expect(d1).toMatchObject({ closed: 0, failed: 1, remaining: true });
+      // A manually inserted legacy row has no captured cutoff authority.
+      // Bounded canonical cleanup is explicit; absence cannot ACK that row.
+      expect(await revokeAllGrants(env, member.userId)).toEqual({
+        complete: false,
+      });
 
       const midGrants = await oauthApi(env).listUserGrants(member.userId, {
         limit: 100,
@@ -60,9 +64,12 @@ describe("OAuth grant revocation batch cap & revoke_outbox guest_lapse retention
         .first<{ id: string; attempts: number }>();
       expect(stillPending).toEqual({ id: outboxId, attempts: 1 });
 
-      // Drain #2: revokes the remaining 1 grant -> completes & deletes entry!
+      // Explicit cleanup completes; an unproven outbox is still not ACKed.
+      expect(await revokeAllGrants(env, member.userId)).toEqual({
+        complete: true,
+      });
       const d2 = await drainRevokeOutbox(env);
-      expect(d2.closed).toBeGreaterThanOrEqual(1);
+      expect(d2).toMatchObject({ closed: 0, failed: 1, remaining: true });
 
       const afterGrants = await oauthApi(env).listUserGrants(member.userId, {
         limit: 100,
@@ -74,7 +81,7 @@ describe("OAuth grant revocation batch cap & revoke_outbox guest_lapse retention
       )
         .bind(outboxId)
         .first();
-      expect(cleared).toBeNull();
+      expect(cleared).toEqual({ id: outboxId });
     } finally {
       revokeGrantBounds.maxPages = origMaxPages;
       revokeGrantBounds.pageSize = origPageSize;
@@ -185,8 +192,10 @@ describe("OAuth grant revocation batch cap & revoke_outbox guest_lapse retention
     try {
       // Drain #1 hits maxPages=2 on empty pages with cursor -> MUST stay pending!
       const d1 = await drainRevokeOutbox(kvEnv);
-      expect(d1.failed).toBeGreaterThanOrEqual(1);
-      expect(d1.remaining).toBe(true);
+      expect(d1).toMatchObject({ closed: 0, failed: 1, remaining: true });
+      expect(await revokeAllGrants(kvEnv, member.userId)).toEqual({
+        complete: false,
+      });
 
       const pending = await env.DB.prepare(
         "select id, attempts from revoke_outbox where id = ?",
@@ -197,17 +206,20 @@ describe("OAuth grant revocation batch cap & revoke_outbox guest_lapse retention
       // Live 5th grant is still present until reached.
       expect(await env.OAUTH_KV.get(liveKey as string)).not.toBeNull();
 
-      // Raising maxPages lets the retry reach page 3, revoke the 5th grant, and close the entry.
+      // The explicit bounded retry reaches page3; unproven outbox stays pending.
       revokeGrantBounds.maxPages = 4;
+      expect(await revokeAllGrants(kvEnv, member.userId)).toEqual({
+        complete: true,
+      });
       const d2 = await drainRevokeOutbox(kvEnv);
-      expect(d2.closed).toBeGreaterThanOrEqual(1);
+      expect(d2).toMatchObject({ closed: 0, failed: 1, remaining: true });
       expect(await env.OAUTH_KV.get(liveKey as string)).toBeNull();
       const cleared = await env.DB.prepare(
         "select id from revoke_outbox where id = ?",
       )
         .bind(outboxId)
         .first();
-      expect(cleared).toBeNull();
+      expect(cleared).toEqual({ id: outboxId });
     } finally {
       revokeGrantBounds.maxPages = origMaxPages;
       revokeGrantBounds.pageSize = origPageSize;

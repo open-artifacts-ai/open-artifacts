@@ -19,7 +19,7 @@ import {
   EXPORT_PAGES,
   listAudit,
 } from "../src/services/audit.js";
-import { admit, resetIdentity } from "../src/services/identity.js";
+import { admit } from "../src/services/identity.js";
 import { outsideSharingOn } from "../src/services/outside.js";
 import { direct, mailer, seedUser, uniq } from "./auth-helpers.js";
 import { api, login } from "./helpers.js";
@@ -648,3 +648,5 @@ describe("audit cursors are opaque and bound", () => {
     expect(new Set(ids).size).toBe(total);
   });
 });
+
+import { completeIdentityResetFixture as resetIdentity } from "./auth-helpers.js";

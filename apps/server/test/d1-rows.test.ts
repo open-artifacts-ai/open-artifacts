@@ -21,6 +21,10 @@ import { resetTouchMemo, touchGrant } from "../src/services/agent-usage.js";
 import { publish } from "../src/services/artifacts.js";
 import { sweepAuditEvents } from "../src/services/audit.js";
 import { admit } from "../src/services/identity.js";
+import {
+  type MaintenanceRequest,
+  runMaintenance,
+} from "../src/services/maintenance.js";
 import { indexVersionOrThrow } from "../src/services/search.js";
 import { getUser, getUserWithEpoch } from "../src/services/users.js";
 import { contentCall, fakeAssets } from "./assets-stub.js";
@@ -52,6 +56,36 @@ const DB = new Proxy(env.DB, {
   },
 });
 const counted = { ...(env as object), DB } as typeof env;
+// Bill the fixed child's real frame writes through the same counter too.
+// This is a binding-matched unit fixture, not a claim of cross-RPC isolation;
+// cron-integrated-ordinary uses the actual namespace and invocation ledgers.
+const realDirectory = counted.DIRECTORY_SYNC;
+if (!realDirectory) throw new Error("missing_fixed_maintenance_binding");
+let childTail: Promise<unknown> = Promise.resolve();
+counted.DIRECTORY_SYNC = new Proxy(realDirectory, {
+  get(target, key) {
+    if (key === "get")
+      return (...args: Parameters<typeof realDirectory.get>) => {
+        const stub = target.get(...args);
+        return new Proxy(stub, {
+          get(child, method) {
+            if (method === "maintenance")
+              return (request: MaintenanceRequest) => {
+                const work = childTail.then(() =>
+                  runMaintenance(counted, request),
+                );
+                childTail = work.catch(() => {});
+                return work;
+              };
+            const value = Reflect.get(child, method, child);
+            return typeof value === "function" ? value.bind(child) : value;
+          },
+        });
+      };
+    const value = Reflect.get(target, key, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  },
+});
 const app = createApp();
 const A = {
   fetch: (r: Request, _e: unknown, c: never) => app.fetch(r, counted, c),
@@ -344,8 +378,8 @@ it("move and transfer (P3 T10): the row, its index entries and the audit row", a
   // The artifacts row 1 and its artifacts_space_live_idx entry 2 (out and
   // in), plus audit_events 6 (table, at, actor_at, action_at, target_at, space_at).
   // #1499: and the revoke_outbox entry the move captures (table, primary
-  // key, created_at index = 3) which the request's drain deletes again (not
-  // counted: the pins read the batch), and the page's unchanged folder_id.
+  // key, created_at index = 3) plus its acknowledged deletion1 in the
+  // fixed child; the page's folder_id is unchanged. Total13 is unchanged.
   expect(rows.n).toBe(13);
   const given = await mk();
   rows.n = 0;

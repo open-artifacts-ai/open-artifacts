@@ -17,7 +17,10 @@ import {
   namedKey,
 } from "../src/services/onboarding-firsts.js";
 import { getUser } from "../src/services/users.js";
-import { TEST_BROKER_KEY } from "./auth-helpers.js";
+import {
+  completeCutoffRequestFixture,
+  TEST_BROKER_KEY,
+} from "./auth-helpers.js";
 import { api, login } from "./helpers.js";
 
 const app = createApp();
@@ -301,12 +304,17 @@ describe("erasing a removed member whose only artifact is their seeded Welcome",
     await seedWelcome(env, u);
     expect(await seededRows(m.userId)).toBe(1);
     expect(
-      (await api(app, R.member(m.userId), o.cookie, { method: "DELETE" }))
-        .status,
+      (
+        await completeCutoffRequestFixture(env, m.userId, "status", () =>
+          api(app, R.member(m.userId), o.cookie, { method: "DELETE" }),
+        )
+      ).status,
     ).toBe(204);
-    const r = await api(app, R.memberErase(m.userId), o.cookie, {
-      method: "POST",
-    });
+    const r = await completeCutoffRequestFixture(env, m.userId, "erase", () =>
+      api(app, R.memberErase(m.userId), o.cookie, {
+        method: "POST",
+      }),
+    );
     expect(r.status).toBe(204);
     expect(await seededRows(m.userId)).toBe(0);
   });

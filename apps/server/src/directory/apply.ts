@@ -4,6 +4,10 @@ import { authConfig } from "../auth/config.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logInfo, logWarn } from "../log.js";
+import {
+  isPendingPostCutoffGrantDemand,
+  requireCompletedPostCutoffGrantDemand,
+} from "../mcp/oauth-receipts.js";
 import { revokeUserLive, revokeUsersLive } from "../runtime/revoke.js";
 import { type AuditActor, audit } from "../services/audit.js";
 import {
@@ -254,7 +258,9 @@ async function applyChunk(
  */
 const ROWS = `select json_extract(j.value, '$.id') as sub,
     u.id as uid, u.email, u.status, u.email_recycled as recycled,
-    h.id as hid, h.role = 'owner' as howner, h.status as hstatus,
+    exists(select 1 from settings n where n.key='directory:owner-offboard:'||hex(cast(u.id as blob))||':'||u.session_epoch
+      and json_extract(n.value,'$.state')='pending') as ownerNoticePending,
+    h.id as hid, h.role = 'owner' as howner, h.status as hstatus, h.removed_by_sync as hsync,
     (select hi.subject from identities hi where hi.provider = 'google' and hi.user_id = h.id) as hsub,
     h.google_relink as hrelink,
     (h.status = 'active' and h.last_seen_at is null
@@ -325,10 +331,12 @@ type Row = {
   email: string | null;
   status: string | null;
   recycled: number | null;
+  ownerNoticePending: number;
   hid: string | null;
   howner: number | null;
   hsub: string | null;
   hstatus: string | null;
+  hsync: number | null;
   hinvite: number | null;
   hrelink: number | null;
 };
@@ -366,96 +374,120 @@ export async function applyUsers(
     .all<Row>();
   const bySub = new Map(results.map((r) => [r.sub, r]));
   const domains = new Set(authConfig(env).domains);
+  let pendingCutoff: unknown;
   for (const { u, email } of list) {
     const r = bySub.get(u.id);
     if (!r) continue;
-    const holder = r.hid;
-    const collision =
-      !!email &&
-      !!holder &&
-      holder !== r.uid &&
-      r.hsub !== u.id &&
-      !u.deleted &&
-      !u.suspended &&
-      domains.has(email.slice(email.lastIndexOf("@") + 1));
-    // A replacement may be a new user or an existing member whose primary
-    // address changed. Resolve an owner collision before following that move.
-    if (collision && r.hsub && (!r.uid || r.howner)) {
-      if (!o.lookup) continue;
-      const old = await o.lookup(r.hsub);
-      if (old && old.id !== r.hsub) continue;
-      const recycled = { email, subject: r.hsub };
-      if (old && !old.deleted && r.hstatus !== "removed") {
-        const oldEmail = normalizeEmail(old.primaryEmail);
-        // A contradictory or malformed listing is not a deletion.
-        if (!oldEmail || oldEmail === email) continue;
-        const moved = await changeEmail(env, holder, email, oldEmail, guard);
-        if (!moved && r.howner) {
-          guard();
-          await env.DB.batch(blockRecycledOwnerEmail(env, holder, recycled));
+    try {
+      const holder = r.hid;
+      const collision =
+        !!email &&
+        !!holder &&
+        holder !== r.uid &&
+        r.hsub !== u.id &&
+        !u.deleted &&
+        !u.suspended &&
+        domains.has(email.slice(email.lastIndexOf("@") + 1));
+      // A replacement may be a new user or an existing member whose primary
+      // address changed. Resolve an owner collision before following that move.
+      if (
+        collision &&
+        r.hsub &&
+        (!r.uid || r.howner || (r.hstatus === "removed" && r.hsync === 1))
+      ) {
+        if (!o.lookup) continue;
+        const old = await o.lookup(r.hsub);
+        if (old && old.id !== r.hsub) continue;
+        const recycled = { email, subject: r.hsub };
+        if (old && !old.deleted && r.hstatus !== "removed") {
+          const oldEmail = normalizeEmail(old.primaryEmail);
+          // A contradictory or malformed listing is not a deletion.
+          if (!oldEmail || oldEmail === email) continue;
+          const moved = await changeEmail(env, holder, email, oldEmail, guard);
+          if (!moved && r.howner) {
+            guard();
+            await env.DB.batch(blockRecycledOwnerEmail(env, holder, recycled));
+          }
+        } else {
+          await deleteUser(
+            env,
+            holder,
+            "directory_new_id",
+            guard,
+            o.ctx,
+            recycled,
+          );
         }
-      } else {
-        await deleteUser(
-          env,
-          holder,
-          "directory_new_id",
-          guard,
-          o.ctx,
-          recycled,
-        );
       }
-    }
-    if (r.uid) {
-      await applyLinked(env, u, email, r as Row & { uid: string }, guard, o);
-      continue;
-    }
-    if (!collision) continue;
-    let readmit: { sub: string; previousUserId: string } | undefined;
-    if (!r.hsub) {
-      // No previous subject to verify. Never relink or evict an owner
-      // solely because a directory entry has their address.
-      if (r.howner) {
-        logWarn("directory_unlinked_owner_address");
+      if (r.uid) {
+        await applyLinked(env, u, email, r as Row & { uid: string }, guard, o);
         continue;
       }
-      // No Google link. An admin reset it (google_relink): the same person,
-      // relinked by email, keeping their id, shares and spaces.
-      if (r.hrelink && r.hstatus !== "removed") {
-        guard();
-        await env.DB.batch([
-          stmt(env.DB, RELINK).bind(holder, u.id, o.tenant, Date.now(), email),
-          stmt(env.DB, RELINKED).bind(holder, u.id),
-        ]);
-        logInfo("directory_relinked_after_reset");
+      if (!collision) continue;
+      let readmit: { sub: string; previousUserId: string } | undefined;
+      if (!r.hsub) {
+        // No previous subject to verify. Never relink or evict an owner
+        // solely because a directory entry has their address.
+        if (r.howner) {
+          logWarn("directory_unlinked_owner_address");
+          continue;
+        }
+        // No Google link. An admin reset it (google_relink): the same person,
+        // relinked by email, keeping their id, shares and spaces.
+        if (r.hrelink && r.hstatus !== "removed") {
+          guard();
+          await env.DB.batch([
+            stmt(env.DB, RELINK).bind(
+              holder,
+              u.id,
+              o.tenant,
+              Date.now(),
+              email,
+            ),
+            stmt(env.DB, RELINKED).bind(holder, u.id),
+          ]);
+          logInfo("directory_relinked_after_reset");
+          continue;
+        }
+        // A pure invite (never signed in) is this person's
+        // row: link it. A row with sign-in history is a recycled address:
+        // the deletion treatment, so nothing is inherited.
+        if (r.hinvite) {
+          guard();
+          await stmt(env.DB, LINK_INVITE)
+            .bind(holder, u.id, o.tenant, Date.now(), email)
+            .run();
+          continue;
+        }
+        await deleteUser(env, holder, "directory_new_id", guard, o.ctx);
+        // A removed person's address (an admin removal sync can't match by
+        // id): the fresh row below is their re-admission, audited (#1146).
+        if (r.hstatus === "removed" && r.hsync === 0)
+          readmit = { sub: u.id, previousUserId: holder };
+      }
+      // T12's bindPage creates a fresh member and identity only if the
+      // address was released. A protected owner's row still holds it.
+      guard();
+      await bindPage(env, [u], {
+        tenant: o.tenant,
+        allowEmail: false,
+        ctx: o.ctx,
+        guard,
+        readmit,
+      });
+    } catch (error) {
+      // A committed per-user cutoff awaiting OAuth cleanup must not block
+      // suspending or revoking the remaining independent users on this page;
+      // rethrow after the loop so SyncEngine still holds the cursor until
+      // every user has a positive completion receipt.
+      if (isPendingPostCutoffGrantDemand(error)) {
+        pendingCutoff ??= error;
         continue;
       }
-      // A pure invite (never signed in) is this person's
-      // row: link it. A row with sign-in history is a recycled address:
-      // the deletion treatment, so nothing is inherited.
-      if (r.hinvite) {
-        guard();
-        await stmt(env.DB, LINK_INVITE)
-          .bind(holder, u.id, o.tenant, Date.now(), email)
-          .run();
-        continue;
-      }
-      await deleteUser(env, holder, "directory_new_id", guard, o.ctx);
-      // A removed person's address (an admin removal sync can't match by
-      // id): the fresh row below is their re-admission, audited (#1146).
-      if (r.hstatus === "removed")
-        readmit = { sub: u.id, previousUserId: holder };
+      throw error;
     }
-    // T12's bindPage creates a fresh member and identity only if the
-    // address was released. A protected owner's row still holds it.
-    guard();
-    await bindPage(env, [u], {
-      tenant: o.tenant,
-      allowEmail: false,
-      ctx: o.ctx,
-      guard,
-      readmit,
-    });
   }
+  if (pendingCutoff !== undefined) throw pendingCutoff;
 }
 
 async function applyLinked(
@@ -469,6 +501,11 @@ async function applyLinked(
   if (u.deleted) {
     if (r.status !== "removed" || r.email !== placeholder(r.uid))
       await deleteUser(env, r.uid, "directory_delete", guard, o.ctx);
+    else
+      await requireCompletedPostCutoffGrantDemand(env, {
+        userId: r.uid,
+        purpose: "status",
+      });
     return;
   }
   // A removed row is never renamed. Only a row directory sync removed
@@ -524,6 +561,26 @@ async function applyLinked(
       SYSTEM_ACTOR,
       o.ctx,
     );
+  }
+  if (u.suspended && r.status === "suspended") {
+    if (r.ownerNoticePending) {
+      // A prior invocation committed the cutoff but could not yet send.
+      // Resume through the same current-status/positive-receipt/live-close
+      // boundary; never deliver from this directory snapshot alone.
+      guard();
+      await setUserStatus(
+        env,
+        r.uid,
+        "suspended",
+        "directory_suspend",
+        SYSTEM_ACTOR,
+        o.ctx,
+      );
+    } else
+      await requireCompletedPostCutoffGrantDemand(env, {
+        userId: r.uid,
+        purpose: "status",
+      });
   }
   if (email && r.email && r.email !== email)
     await changeEmail(env, r.uid, r.email, email, guard);

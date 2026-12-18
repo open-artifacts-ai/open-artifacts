@@ -2,6 +2,7 @@ import {
   AuthorizationError,
   CimdFetchError,
   type GrantSummary,
+  OAuthError,
   OAuthResourceServer,
 } from "@cloudflare/workers-oauth-provider";
 import type { McpServer } from "@modelcontextprotocol/server";
@@ -96,8 +97,23 @@ import {
   lookupUserGrant,
   OAUTH,
   oauthApi,
+  oauthRawEnv,
+  withOAuthApiStore,
 } from "./oauth-api.js";
 import { isOAuthCopyRequest } from "./oauth-copy.js";
+import {
+  beginAuthorizationReceipt,
+  checkOAuthWriterAccess,
+  commitAuthorizationReceipt,
+  completeAuthorizationWithReceipt,
+  completeHttpGrantRevocation,
+  enrollHttpGrantRevocation,
+  finishOAuthWriterRequest,
+  oauthWriterExecutionContext,
+  prepareOAuthWriterEnv,
+  recordOAuthWriterRequestFailure,
+  retainAsyncOAuthCompletion,
+} from "./oauth-receipts.js";
 import {
   type OAuthEnv,
   OAuthStoreConfigError,
@@ -131,6 +147,8 @@ export type GrantProps = {
   clientName: string;
   /** When consent was approved (ms); compared with users.status_changed_at. */
   issuedAt?: number;
+  /** Server-bound at coordinated issuance, never an HTTP request field. */
+  sessionEpoch?: number;
   /** A combined Desktop consent ends when that sign-in is revoked. */
   desktopTokenId?: string;
 };
@@ -204,6 +222,20 @@ async function apiFetch(
     // A member demoted to guest loses agent access (grants are also revoked).
     if (!canConnect(user))
       return mcpUnauthorized(env, "Only members can connect agents", endpoint);
+    const grantId = grantIdOf(
+      (ctx as ExecutionContext & { auth?: { token?: string } }).auth?.token,
+    );
+    // Identity, issuance epoch and status time came from the canonical
+    // provider's verified/decrypted props, never HTTP JSON or current epoch.
+    if (
+      (await checkOAuthWriterAccess(env, {
+        userId: user.id,
+        grantId,
+        issuedAt: props?.issuedAt,
+        sessionEpoch: props?.sessionEpoch,
+      })) === false
+    )
+      return mcpUnauthorized(env, undefined, endpoint);
     if (
       props?.desktopTokenId !== undefined &&
       (endpoint !== MEMORY_MCP_PATH ||
@@ -229,7 +261,6 @@ async function apiFetch(
         auth?: { token?: string; expiresAt?: number };
       }
     ).auth;
-    const grantId = grantIdOf(authInfo?.token);
     const tokenId = authInfo?.token
       ? await oauthTokenIdOf(authInfo.token)
       : null;
@@ -397,7 +428,10 @@ export function resourceServer(
             ? "Open Artifacts memory"
             : "Open Artifacts",
       },
-      handler: apiHandlerFor(endpoint),
+      handler: {
+        fetch: (request, _store, context) =>
+          apiHandlerFor(endpoint).fetch(request, oauthRawEnv(_store), context),
+      },
       // The store env (oauthEnv) the request came in with: never raw env.
       validateToken: (store) => async (res, token) => {
         try {
@@ -630,7 +664,7 @@ export async function serveAppHost(
   // only reads (oauthStoreHealth): the markers are written on serve paths.
   // kv refuses leaving d1 at its first store operation, which may run
   // inside the provider: that refusal is the same 503.
-  let res: Response;
+  let res: Response | undefined;
   try {
     // The copy route checks them itself (mcp/oauth-copy.ts), so it can say
     // "markers" once its key verifies.
@@ -645,51 +679,113 @@ export async function serveAppHost(
       return errorJson(404, "not_found", "Not found");
     }
     if (path !== "/healthz" && !isOAuthCopyRequest(env, path))
-      await syncStoreMarkers(env);
-    const store: OAuthEnv = oauthEnv(env, {
-      tokenEndpoint: isTokenRequest(req),
-    });
-    if (
-      path === OAUTH.token ||
-      path === OAUTH.register ||
-      path.startsWith("/.well-known/oauth-authorization-server")
-    ) {
-      const memoryOn = await isMemoryEnabled(env, ctx);
-      res = await authServer(env, memoryOn).fetch(
-        asIssuerRequest(req, env),
-        store,
-        ctx,
-      );
-    } else if (
-      mcpEndpointOf(path) !== null ||
-      path.startsWith(PROTECTED_RESOURCE_META)
-    ) {
-      // Each endpoint is its own resource: its server answers its own paths
-      // and metadata. Any other metadata path is the main one's 404.
-      const endpoint =
-        mcpEndpointOf(path) ??
-        (path === `${PROTECTED_RESOURCE_META}${MEMORY_MCP_PATH}`
-          ? MEMORY_MCP_PATH
-          : MCP_PATH);
-      res = await resourceServer(env, endpoint).fetch(
-        asIssuerRequest(req, env),
-        store,
-        ctx,
-      );
-      // A failure in the token check: the catch below answers it.
-      const failed = validatorFailures.get(store);
-      if (failed !== undefined) throw failed;
-    } else {
-      res = await app.fetch(req, store, ctx);
+      await syncStoreMarkers(env, {
+        // Provider entry mutations need fresh mode markers here. Ordinary
+        // app routes retain main's resolved-value cache; any canonical
+        // OAuth mutation they actually invoke still checks fresh authority
+        // in its exact writer admission before the first store effect.
+        fresh:
+          req.method !== "GET" &&
+          req.method !== "HEAD" &&
+          (mcpEndpointOf(path) !== null ||
+            Object.values(OAUTH).some((p) => p === path)),
+      });
+    const store = prepareOAuthWriterEnv(
+      env,
+      isTokenRequest(req) ? { tokenRequest: true } : undefined,
+    );
+    const ownedContext = oauthWriterExecutionContext(store, ctx);
+    // OA services keep their original raw domain bindings; canonical OAuth
+    // helpers JOIN the one request-private SDK store through this scope.
+    const rawApp: AppHandler = {
+      fetch: (request, _store, context) => {
+        return app.fetch(request, env, context);
+      },
+    };
+    let failure: unknown;
+    let failed = false;
+    try {
+      res = await withOAuthApiStore(env, store, async () => {
+        if (
+          path === OAUTH.token ||
+          path === OAUTH.register ||
+          path.startsWith("/.well-known/oauth-authorization-server")
+        ) {
+          const memoryOn = await isMemoryEnabled(env, ownedContext);
+          return authServer(env, memoryOn).fetch(
+            asIssuerRequest(req, env),
+            store,
+            ownedContext,
+          );
+        }
+        if (
+          mcpEndpointOf(path) !== null ||
+          path.startsWith(PROTECTED_RESOURCE_META)
+        ) {
+          const endpoint =
+            mcpEndpointOf(path) ??
+            (path === `${PROTECTED_RESOURCE_META}${MEMORY_MCP_PATH}`
+              ? MEMORY_MCP_PATH
+              : MCP_PATH);
+          const response = await resourceServer(env, endpoint).fetch(
+            asIssuerRequest(req, env),
+            store,
+            ownedContext,
+          );
+          if (validatorFailures.has(store)) throw validatorFailures.get(store);
+          return response;
+        }
+        if (!rawApp.fetch) throw new Error("oauth_app_handler_missing");
+        return rawApp.fetch(req, store, ownedContext);
+      });
+      if (req.method === "POST" && path === OAUTH.register)
+        await trackRegisteredClient(store, res);
+    } catch (error) {
+      failed = true;
+      failure = error;
+      recordOAuthWriterRequestFailure(store, error);
     }
+    if (
+      !failed &&
+      res?.status === 202 &&
+      (await retainAsyncOAuthCompletion(store, ctx))
+    )
+      return res;
+    try {
+      const finished = await finishOAuthWriterRequest(store);
+      // Keep the provider/app's actual failure response after the owned
+      // lifetime drains. This does not turn an unknown/queued writer into a
+      // positive completion or release it: finish retained that exact owner.
+      // Never return a success response from an incomplete request.
+      const handledFailure = !!res && res.status >= 400 && res.status < 600;
+      if (!finished.complete && !handledFailure)
+        throw (
+          ("error" in finished ? finished.error : undefined) ??
+          new ApiError(
+            "storage_unavailable",
+            "Authorization is still completing. Try again.",
+          )
+        );
+    } catch (error) {
+      if (failed && failure !== error)
+        throw new AggregateError(
+          [failure, error],
+          "oauth_request_and_completion_failed",
+        );
+      throw error;
+    }
+    if (failed) throw failure;
+    if (!res)
+      throw new ApiError(
+        "storage_unavailable",
+        "Authorization is still completing. Try again.",
+      );
   } catch (e) {
     if (e instanceof OAuthStoreConfigError) return storeMisconfigured(e);
     if (isStorageFailure(e)) return temporarilyUnavailable(req, e);
     throw e;
   }
   if (res.status === 401 && res.body === null) return explainNoToken(req, res);
-  if (req.method === "POST" && new URL(req.url).pathname === OAUTH.register)
-    await trackRegisteredClient(env, res);
   return res;
 }
 
@@ -894,33 +990,15 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
       ...redirectInfo(approved.request.redirectUri),
       approvedFrom: uaFamily(c.req.header("user-agent")),
     };
-    const { redirectTo } = await oauth.completeAuthorization({
+    const receipt = await beginAuthorizationReceipt(c.env, user, approved);
+    const { redirectTo } = await completeAuthorizationWithReceipt(receipt, {
       request: approved.request,
       userId: user.id,
       metadata,
       scope: approved.request.scope,
       props,
     });
-    // agent.grant: the grant's id (second part of the code, never the code)
-    // and the client's name, in the batch of the client's granted mark. The
-    // grant itself lives in KV, so this row follows it.
-    await markClientGranted(c.env, approved.request.clientId, Date.now(), [
-      audit(
-        c.env,
-        "agent.grant",
-        {
-          type: "agent_grant",
-          id: grantIdOfRedirect(redirectTo) ?? approved.request.clientId,
-        },
-        userActor(user.id),
-        {
-          detail: {
-            clientId: approved.request.clientId,
-            clientName: auditText(props.clientName),
-          },
-        },
-      ),
-    ]);
+    await commitAuthorizationReceipt(receipt, { clientName: props.clientName });
     approved.headers.set("location", redirectTo);
     return new Response(null, { status: 302, headers: approved.headers });
   } catch (e) {
@@ -1121,21 +1199,21 @@ export function mountOAuth(app: AppType): void {
 
   app.delete(`${R.oauthClients}/:grantId`, async (c) => {
     const { user, grant } = await ownGrant(c);
-    await oauthApi(c.env).revokeGrant(grant.grantId, user.id);
-    await dropGrantUsage(c.env, grant.grantId, user.id, [
-      audit(
-        c.env,
-        "agent.revoke",
-        { type: "agent_grant", id: grant.grantId },
-        userActor(user.id),
-        { detail: { clientName: auditText(grant.clientName) } },
-      ),
-    ]);
-    // #1403: the pending bus role proposals this grant made lapse with it.
-    await expireBusRoleProposalsOf(c.env, user.id, {
-      kind: "grant",
-      id: grant.grantId,
+    enrollHttpGrantRevocation(c.env, {
+      userId: user.id,
+      grantId: grant.grantId,
+      clientName: grant.clientName,
     });
+    try {
+      await oauthApi(c.env).revokeGrant(grant.grantId, user.id);
+      await completeHttpGrantRevocation(c.env, {
+        userId: user.id,
+        grantId: grant.grantId,
+      });
+    } catch (error) {
+      recordOAuthWriterRequestFailure(c.env, error);
+      throw error;
+    }
     return c.body(null, 204);
   });
 }
