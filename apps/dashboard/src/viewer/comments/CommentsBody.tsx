@@ -2433,18 +2433,30 @@ function ThreadCard({
       watch?.disconnect();
     };
   }, [isActive, revealTick, replyWanted]);
-  // An optimistic Resolve can empty the phone sheet and reset its scroll.
-  // After rollback, reveal the error and retry together, below the saved pick.
+  // Reveal the error and retry together in the phone sheet. A refused pick
+  // restores the Ask's options, while a failed PATCH can remount the thread
+  // and reset the sheet's scroll. Align the containing box so fractional
+  // scroll offsets leave the last line of the alert fully visible.
   useEffect(() => {
     const card = el.current;
-    if (!statusErr || !card?.closest("[data-sheet-height]")) return;
-    const box = scrollerOf(card);
+    if (
+      (!statusErr && !status.isError) ||
+      !card?.closest("[data-sheet-height]")
+    )
+      return;
+    const target = statusErr
+      ? card
+      : card
+          .querySelector('[data-ask] [role="alert"]')
+          ?.closest<HTMLElement>("[data-ask]");
+    if (!target) return;
+    const box = scrollerOf(target);
     if (
       box &&
-      card.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom
+      target.getBoundingClientRect().bottom > box.getBoundingClientRect().bottom
     )
-      scrollWithin(card, "end");
-  }, [statusErr]);
+      scrollWithin(target, "end");
+  }, [statusErr, status.isError]);
   // #2179: "Show N earlier replies" moves focus to the first reply it
   // revealed (after the effect above, which may focus the card).
   const [revealFirst, setRevealFirst] = useState<string | null>(null);

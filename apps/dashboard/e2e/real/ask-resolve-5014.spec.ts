@@ -12,6 +12,23 @@ test.afterEach(async ({ page }) => {
 
 const surfaces = ["Comments", "inline", "Inbox"] as const;
 
+async function holdWrite(page: Page, path: string, refusal?: number) {
+  let release!: () => void;
+  const held = new Promise<void>((done) => {
+    release = done;
+  });
+  await page.route(
+    `**${path}`,
+    async (route) => {
+      await held;
+      if (refusal) await route.fulfill({ status: refusal });
+      else await route.continue();
+    },
+    { times: 1 },
+  );
+  return release;
+}
+
 async function openAsk(
   page: Page,
   member: Member,
@@ -96,18 +113,19 @@ async function openAsk(
     if (path === threadPath) writes.push(`resolve ${r.status()}`);
   });
 
-  async function checkSaved(status: "open" | "resolved") {
+  async function checkSaved(
+    status: "open" | "resolved",
+    option: "fri" | null = "fri",
+  ) {
     const response = await page.request.get(`${R.comments(id)}?status=all`);
     expect(response.ok()).toBe(true);
     const data = (await response.json()) as CommentList;
     const saved = data.threads.find((t) => t.id === threadId);
     expect(saved?.status).toBe(status);
-    expect(
-      saved?.comments.find((c) => c.id === commentId)?.ask?.answer,
-    ).toMatchObject({
-      optionId: "fri",
-      typed: true,
-    });
+    const ask = saved?.comments.find((c) => c.id === commentId)?.ask;
+    expect(ask).toBeDefined();
+    if (option === null) expect(ask?.answer).toBeUndefined();
+    else expect(ask?.answer).toMatchObject({ optionId: option, typed: true });
   }
   return {
     thread,
@@ -130,14 +148,7 @@ for (const surface of surfaces) {
         await openAsk(page, member, surface, { undo });
       // Resolve must flush a frozen countdown or wait for a POST already
       // in flight. Either way, keep the real POST on hold until we check.
-      let release!: () => void;
-      const held = new Promise<void>((done) => {
-        release = done;
-      });
-      await page.route(`**${answerPath}`, async (route) => {
-        await held;
-        await route.continue();
-      });
+      const release = await holdWrite(page, answerPath);
       try {
         await choice.click();
         const cancel = page.getByRole("button", { name: "Undo send" });
@@ -176,18 +187,7 @@ for (const surface of surfaces) {
     const { thread, choice, resolve, threadPath, writes, checkSaved } =
       await openAsk(page, member, surface, { undo: true, phone: true });
     // Let the optimistic edit unmount the card before refusing its PATCH.
-    let refuse!: () => void;
-    const held = new Promise<void>((done) => {
-      refuse = done;
-    });
-    await page.route(
-      `**${threadPath}`,
-      async (route) => {
-        await held;
-        await route.fulfill({ status: 500 });
-      },
-      { times: 1 },
-    );
+    const refuse = await holdWrite(page, threadPath, 500);
     try {
       await choice.click();
       await expect(
@@ -225,3 +225,41 @@ for (const surface of surfaces) {
     await checkSaved("resolved");
   });
 }
+
+test("#5015 a refused immediate pick stops Resolve and shows the full error on the phone", async ({
+  page,
+  member,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { thread, choice, resolve, answerPath, writes, checkSaved } =
+    await openAsk(page, member, "Comments", { undo: false, phone: true });
+  const refuse = await holdWrite(page, answerPath, 409);
+  try {
+    await choice.click();
+    await expect.poll(() => writes).toEqual(["POST"]);
+    await resolve.click();
+    await expect(resolve).toBeDisabled();
+  } finally {
+    refuse();
+  }
+  const alert = thread.getByRole("alert");
+  await expect(alert).toContainText("The agent already closed this ask");
+  await expect(resolve).toBeEnabled();
+  await expect(alert).toBeInViewport({ ratio: 1 });
+  await expect(choice).toBeEnabled();
+  await checkSaved("open", null);
+  expect(writes).toEqual(["POST", "answer 409"]);
+  await choice.click();
+  await resolve.click();
+  await expect
+    .poll(() => writes)
+    .toEqual([
+      "POST",
+      "answer 409",
+      "POST",
+      "answer 200",
+      "PATCH",
+      "resolve 200",
+    ]);
+  await checkSaved("resolved");
+});
