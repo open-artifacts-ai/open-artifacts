@@ -2,6 +2,7 @@ import {
   type Me,
   type Member,
   type MemberInviteResult,
+  ONBOARDING_INSPIRATION_FLAG,
   R,
   type ShareResult,
   TEST_HOOKS,
@@ -138,7 +139,7 @@ test("an uninvited TEST_DOMAIN address gets no code and no account", {
   expect(await rowsFor(admin, stranger)).toEqual([]);
 });
 
-test("an invited member outside the domain signs in by code: a member session, named, on their Welcome", {
+test("an invited member outside the domain signs in by code and lands on Library or Welcome", {
   tag: "@gate",
 }, async ({ browser }) => {
   const admin = await person(browser, "admin", "admin");
@@ -199,6 +200,27 @@ test("an invited member outside the domain signs in by code: a member session, n
     await ask.getByRole("button", { name: "Save" }).click();
     await expect(ask).toHaveCount(0);
   }
+  if (me.flags[ONBOARDING_INSPIRATION_FLAG]) {
+    // #5055 skips Welcome. Shared pages or folders can hide Quick start,
+    // but the new member's Get started checklist still appears on Library.
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Library" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("region", { name: "Get started" }),
+    ).toBeVisible();
+    const onboarding = await page.request.get(`${A.app}${R.onboarding}`, {
+      headers: { "x-oa-request": "1" },
+    });
+    expect(onboarding.status()).toBe(200);
+    expect(await onboarding.json()).toMatchObject({
+      welcomeId: null,
+      hasArtifacts: false,
+    });
+    await expect(page).toHaveURL(`${A.app}/`);
+    return;
+  }
+
   // A new member's first Library opens their own Welcome (#2632).
   await page.waitForURL(/\/a\//);
   await expect(
