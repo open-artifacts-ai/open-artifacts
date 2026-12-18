@@ -182,7 +182,8 @@ for (const surface of surfaces) {
     page,
     member,
   }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
+    const viewport = { width: 390, height: 844 };
+    await page.setViewportSize(viewport);
     await page.emulateMedia({ reducedMotion: "reduce" });
     const { thread, choice, resolve, threadPath, writes, checkSaved } =
       await openAsk(page, member, surface, { undo: true, phone: true });
@@ -207,10 +208,16 @@ for (const surface of surfaces) {
     await expect(alert).toContainText(
       "Couldn't update this thread. Try again.",
     );
-    await checkSaved("open");
-    // Clicking Resolve would scroll it into view and hide the regression.
+    // Measure the rollback before a retry click can scroll the sheet.
     await expect(alert).toBeInViewport({ ratio: 1 });
+    const box = await alert.boundingBox();
+    if (!box) throw new Error("Missing Resolve error bounds");
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
     await expect(resolve).toBeInViewport({ ratio: 1 });
+    await checkSaved("open");
     await resolve.click();
     await expect
       .poll(() => writes)
