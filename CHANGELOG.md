@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.534.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.2...v0.534.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* **library:** remove Pinned and Needs my answer toolbar pills ([#5113](https://github.com/open-artifacts-ai/open-artifacts/issues/5113)) ([4e00da3](https://github.com/open-artifacts-ai/open-artifacts/commit/4e00da334bd0011ae80c8f54f6fc8854f2f1778a))
+
 ## [0.534.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.1...v0.534.2) (2026-12-18)
 
 
