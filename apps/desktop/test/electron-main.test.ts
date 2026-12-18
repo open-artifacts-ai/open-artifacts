@@ -2,13 +2,16 @@ import { EventEmitter, once } from "node:events";
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { logBus } from "../src/main/desktop-logs.ts";
 import {
   bootElectronDesktop,
   type ElectronCookieSetDetails,
@@ -361,6 +364,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
 
   it("writes only the HTTP category to desktop.log after a failed sign-in poll", async () => {
     const mock = makeMockElectron();
+    const openPath = vi.fn(async (_dir: string) => "");
+    mock.electron.shell.openPath = openPath;
     const booted = await bootWithLogin(
       mock,
       "darwin",
@@ -372,18 +377,21 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     );
     if (!booted) throw Error("Boot failed");
     try {
-      await mock.ipcHandlers.get("auth:start-sign-in")?.(
-        {
-          sender: mock.webContentsObj,
-          senderFrame: { url: "app://desktop/", isMainFrame: true },
-        },
-        { instanceOrigin: "https://team.example" },
-      );
-      const log = join(mock.electron.app.getPath("logs"), "desktop.log");
-      await vi.waitFor(() =>
-        expect(readFileSync(log, "utf8")).toMatch(
-          /^[0-9T:.Z-]+ notifications http-403\n$/,
-        ),
+      const sender = {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/", isMainFrame: true },
+      };
+      await mock.ipcHandlers.get("auth:start-sign-in")?.(sender, {
+        instanceOrigin: "https://team.example",
+      });
+      await mock.ipcHandlers.get("app:settings")?.(sender, { action: "logs" });
+      const logs = join(mock.electron.app.getPath("home"), ".oa-bus", "logs");
+      expect(openPath).toHaveBeenCalledExactlyOnceWith(logs);
+      const log = readFileSync(join(logs, "desktop.log"), "utf8");
+      expect(log).toContain("startup version=");
+      expect(log).toMatch(/^[0-9T:.Z-]+ notifications http-403$/m);
+      expect(log).not.toMatch(
+        /team\.example|private response|Bearer|desktop\/feed/,
       );
     } finally {
       booted.runtime.stop();
@@ -403,6 +411,9 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         }
         show() {
           toast.once("click", () => this.emit("click"));
+          toast.once("failed", () =>
+            this.emit("failed", {}, "private OS error"),
+          );
           toast.emit("shown");
         }
         close() {}
@@ -468,6 +479,20 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         expect(
           tabs.visibleTabs.find((t) => t.id === tabs.activeTabId)?.url,
         ).toBe(`${origin}/a/page?thread=123`);
+        toast.emit("failed");
+        const log = readFileSync(
+          join(
+            mock.electron.app.getPath("home"),
+            ".oa-bus",
+            "logs",
+            "desktop.log",
+          ),
+          "utf8",
+        );
+        expect(log).toMatch(/^[0-9T:.Z-]+ notifications show-failed$/m);
+        expect(log).not.toMatch(
+          /private OS error|team\.example|thread=123|Memo/,
+        );
         const next = "https://next.example";
         await mock.ipcHandlers.get("auth:start-sign-in")?.(
           {
@@ -643,6 +668,100 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     },
   );
 
+  it.each([
+    ["darwin", "macos", true],
+    ["win32", "windows", true],
+    ["linux", "linux", false],
+  ] as const)(
+    "opens the private folder receiving both logs on %s",
+    async (platform, os, packaged) => {
+      const mock = makeMockElectron();
+      const { app, shell } = mock.electron;
+      app.getVersion = () => "1.2.3";
+      app.isPackaged = packaged;
+      const busHome = join(app.getPath("home"), ".oa-bus");
+      const logs = join(busHome, "logs");
+      const openPath = vi.fn(async (_dir: string) => "");
+      shell.openPath = openPath;
+      const booted = await bootWithLogin(mock, platform, async () => ({}));
+      const sender = {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/", isMainFrame: true },
+      };
+      const show = () =>
+        mock.ipcHandlers.get("app:settings")?.(sender, { action: "logs" });
+      try {
+        expect(readdirSync(logs)).toEqual(["desktop.log"]);
+        expect(readFileSync(join(logs, "desktop.log"), "utf8")).toContain(
+          `startup version=1.2.3 os=${os} arch=${process.arch} mode=${packaged ? "packaged" : "development"}`,
+        );
+        await mock.ipcHandlers.get("auth:start-sign-in")?.(sender, {
+          instanceOrigin: "https://team.example",
+        });
+        logBus(busHome, "helper diagnostic\n");
+        await show();
+        expect(openPath).toHaveBeenCalledExactlyOnceWith(logs);
+        expect(readdirSync(logs).sort()).toEqual([
+          "desktop-bus.log",
+          "desktop.log",
+        ]);
+        expect(readFileSync(join(logs, "desktop.log"), "utf8")).not.toMatch(
+          /team\.example|test_code/,
+        );
+
+        // Re-check the folder on every click, including after replacement.
+        rmSync(logs, { recursive: true });
+        await show();
+        expect(readFileSync(join(logs, "desktop.log"), "utf8")).toContain(
+          "logs requested",
+        );
+        rmSync(logs, { recursive: true });
+        symlinkSync(app.getPath("userData"), logs, "junction");
+        await expect(show()).rejects.toThrow(
+          "Unable to complete desktop settings action",
+        );
+        expect(openPath).toHaveBeenCalledTimes(2);
+      } finally {
+        booted?.runtime.stop();
+      }
+    },
+  );
+
+  it("never logs raw startup metadata or failed update responses", async () => {
+    const mock = makeMockElectron();
+    mock.electron.app.getVersion = () => "1.2.3\nCookie: private-session";
+    const request = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(
+        new Error(
+          "private-file-contents ?code=secret Authorization: Bearer private-token",
+        ),
+      );
+    const booted = await bootElectronDesktop(mock.electron);
+    try {
+      const sender = {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/", isMainFrame: true },
+      };
+      await expect(
+        mock.ipcHandlers.get("app:check-updates")?.(sender, {}),
+      ).resolves.toEqual({ status: "unavailable" });
+      const path = join(
+        mock.electron.app.getPath("home"),
+        ".oa-bus",
+        "logs",
+        "desktop.log",
+      );
+      const text = readFileSync(path, "utf8");
+      expect(text).toContain("startup version=unknown");
+      expect(text).toContain("update unavailable");
+      expect(text).not.toMatch(/private|cookie|secret|authorization/i);
+    } finally {
+      request.mockRestore();
+      booted?.runtime.stop();
+    }
+  });
+
   it("accepts a tray preference already applied on disk", async () => {
     const mock = makeMockElectron();
     mock.electron.Tray = class MockTray {
@@ -734,6 +853,21 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           expect(
             await invoke("connectors:connect", { connectorId: "cursor" }),
           ).toMatchObject({ ok: false });
+        const diagnostics = readFileSync(
+          join(
+            mock.electron.app.getPath("home"),
+            ".oa-bus",
+            "logs",
+            "desktop.log",
+          ),
+          "utf8",
+        );
+        expect(diagnostics.match(/connector error bus_register/g)).toHaveLength(
+          2,
+        );
+        expect(diagnostics).not.toMatch(
+          /sensitive path|team\.example|test_code/,
+        );
         expect(gates).toHaveLength(1);
         if (!enabled || !hosted) {
           expect(sent).toHaveLength(0);

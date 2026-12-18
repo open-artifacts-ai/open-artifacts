@@ -1,5 +1,4 @@
 import {
-  appendFile,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -31,6 +30,7 @@ import { createConnectorEngine } from "./connector-engine.ts";
 import { connectorClipboardText } from "./connector-executor.ts";
 import { restartConnectorApp } from "./connector-restart.ts";
 import type { FeedFailure } from "./desktop-feed.ts";
+import { logDesktop } from "./desktop-logs.ts";
 import { createDesktopMemory } from "./desktop-memory.ts";
 import {
   computeContentViewBounds,
@@ -40,7 +40,7 @@ import {
   type HostWebContentsViewAdapter,
   type InstanceConfigStore,
 } from "./desktop-runtime.ts";
-import { desktopSettings } from "./desktop-settings.ts";
+import { desktopSettings, desktopVersion } from "./desktop-settings.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
 import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
 import { type NativeFailure, notifyNative } from "./native-notification.ts";
@@ -771,6 +771,12 @@ export async function bootElectronDesktop(
     opts.preloadEntryPath ?? join(here, "../preload/entry.cjs");
   const userDataDir = app.getPath("userData");
   const homeDir = app.getPath("home");
+  const busHome = join(homeDir, ".oa-bus");
+  logDesktop(busHome, {
+    version: desktopVersion(app),
+    platform,
+    packaged: isPackaged,
+  });
 
   if (existsSync(rendererDistDir)) {
     protocol.handle(
@@ -904,7 +910,6 @@ export async function bootElectronDesktop(
   const busEntryRelPath = "runtime/oa-bus.mjs";
 
   const buildBusSupervisor = opts.createBusSupervisorFn ?? createBusSupervisor;
-  const busHome = join(homeDir, ".oa-bus");
   const busSupervisor = !skipBus
     ? (opts.createWorkspaceBusFn ?? createWorkspaceBus)(
         busHome,
@@ -1079,12 +1084,7 @@ export async function bootElectronDesktop(
       return;
     }
     if (action === "logs") {
-      void desktopSettings(
-        electron,
-        platform,
-        homeDir,
-        join(resourcesDir, busEntryRelPath),
-      )("logs").catch(() => notice("Could not open logs."));
+      void settings("logs").catch(() => notice("Could not open logs."));
       return;
     }
     if (action === "updates") {
@@ -1291,10 +1291,17 @@ export async function bootElectronDesktop(
   };
   // Use the same complete, stable promotion as the download page. This
   // command checks availability only and never downloads or executes code.
-  async function checkUpdates() {
+  function checkUpdates() {
+    return showUpdates().catch((error) => {
+      logDesktop(busHome, "update failed");
+      throw error;
+    });
+  }
+  async function showUpdates() {
     const release = await desktopRelease();
     const version = app.getVersion?.();
     if (!release || !version) {
+      logDesktop(busHome, "update unavailable");
       notice(
         "No stable release information is available. Please try again later.",
       );
@@ -1318,6 +1325,32 @@ export async function bootElectronDesktop(
       await shell.openExternal(release.notes);
     return { status: "checked", version: release.version };
   }
+  const settings = desktopSettings(
+    electron,
+    platform,
+    homeDir,
+    join(resourcesDir, busEntryRelPath),
+    busHome,
+    (toggle) => {
+      if (!tray) return null;
+      if (toggle) {
+        try {
+          if (keepRunning)
+            writeFileSync(trayPreference, "", { flag: "wx", mode: 0o600 });
+          else unlinkSync(trayPreference);
+        } catch (error) {
+          // Another writer may already have applied this preference.
+          if (
+            (error as NodeJS.ErrnoException).code !==
+            (keepRunning ? "EEXIST" : "ENOENT")
+          )
+            throw error;
+        }
+        keepRunning = !keepRunning;
+      }
+      return keepRunning;
+    },
+  );
   let pickerOpen = false;
   // Only fixed categories and numeric HTTP statuses can enter this log.
   const lastFailure = new Map<string, number>();
@@ -1326,20 +1359,11 @@ export async function bootElectronDesktop(
     const last = lastFailure.get(category);
     if (last !== undefined && now - last < 300000) return;
     lastFailure.set(category, now);
-    const line = `${new Date(now).toISOString()} notifications ${category}\n`;
-    const fallback = () => console.warn(line.trim());
-    try {
-      const logs = app.getPath("logs");
-      mkdirSync(logs, { recursive: true });
-      appendFile(join(logs, "desktop.log"), line, { mode: 0o600 }, (error) => {
-        if (error) fallback();
-      });
-    } catch {
-      fallback();
-    }
+    logDesktop(busHome, `notifications ${category}`);
   }
   const runtime = createDesktopRuntime({
     homeUrl: resolvedHomeUrl,
+    onSyncStatus: (status) => logDesktop(busHome, `sync ${status}`),
     tabSession: tabSession(join(userDataDir, "workspace-tabs.json")),
     homeDir,
     notice,
@@ -1711,31 +1735,7 @@ export async function bootElectronDesktop(
       },
     },
     trayHost,
-    settings: desktopSettings(
-      electron,
-      platform,
-      homeDir,
-      join(resourcesDir, busEntryRelPath),
-      (toggle) => {
-        if (!tray) return null;
-        if (toggle) {
-          try {
-            if (keepRunning)
-              writeFileSync(trayPreference, "", { flag: "wx", mode: 0o600 });
-            else unlinkSync(trayPreference);
-          } catch (error) {
-            // Another writer may already have applied this preference.
-            if (
-              (error as NodeJS.ErrnoException).code !==
-              (keepRunning ? "EEXIST" : "ENOENT")
-            )
-              throw error;
-          }
-          keepRunning = !keepRunning;
-        }
-        return keepRunning;
-      },
-    ),
+    settings,
     reportFeedFailure: reportNotificationFailure,
     notify: (alert) =>
       notifyNative(
@@ -1937,6 +1937,7 @@ export async function bootElectronDesktop(
       const result = await (opts.restartConnectorApp ?? restartConnectorApp)(
         id,
       );
+      if (!result.ok) logDesktop(busHome, "connector error restart");
       connectors.reset();
       return result;
     },

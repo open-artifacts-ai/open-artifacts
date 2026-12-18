@@ -691,7 +691,9 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       );
 
       const watcherClosers: Array<ReturnType<typeof vi.fn>> = [];
+      const syncStatuses: string[] = [];
       const runtime = createDesktopRuntime({
+        onSyncStatus: (status) => syncStatuses.push(status),
         homeUrl: "https://open-artifacts.app/",
         allowedInstanceOrigins: ["https://open-artifacts.app"],
         syncDbPath: join(dataDir, opts.dbName),
@@ -778,6 +780,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
 
       return {
         runtime,
+        syncStatuses,
         ipcHandlers,
         fetchCalls,
         published,
@@ -920,6 +923,13 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     // Sign-out stops live sync engine cleanly so further retries make zero remote calls or watchers.
     const callsBeforeSignOut = on.getListCalls();
     await on.ipcHandlers.get("auth:sign-out")?.(VALID_EVENT, {});
+    expect(on.syncStatuses).toEqual(
+      expect.arrayContaining(["syncing", "synced", "offline", "paused"]),
+    );
+    expect(on.syncStatuses.at(-1)).toBe("stopped");
+    expect(on.syncStatuses).toEqual(
+      on.syncStatuses.filter((status, i, all) => status !== all[i - 1]),
+    );
     expect(await read("art_1")).toBeNull();
     expect(on.watcherClosers.every((fn) => fn.mock.calls.length > 0)).toBe(
       true,

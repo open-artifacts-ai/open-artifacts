@@ -21,6 +21,7 @@ import {
   type FolderSyncEngine,
   type FolderSyncEngineOptions,
   type FolderSyncSnapshot,
+  type FolderSyncStatus,
   openSyncStateStore,
   type RemoteSyncClient,
   type SyncStateStore,
@@ -161,6 +162,7 @@ export interface DesktopFolderSummary {
 
 export interface DesktopRuntimeOptions {
   homeDir?: string;
+  onSyncStatus?(status: FolderSyncStatus | "stopped"): void;
   notice?(message: string): void;
   tabSession?: ReturnType<typeof import("./tab-session.ts").tabSession>;
   homeUrl: string;
@@ -705,6 +707,7 @@ export function createDesktopRuntime(
     if (liveSyncEngine) {
       liveSyncEngine.stopAll();
       liveSyncEngine = null;
+      opts.onSyncStatus?.("stopped");
     }
     liveSyncActiveOrigin = null;
     folderSnapshots.clear();
@@ -849,6 +852,8 @@ export function createDesktopRuntime(
           ) {
             return;
           }
+          if (folderSnapshots.get(snap.folderId)?.status !== snap.status)
+            opts.onSyncStatus?.(snap.status);
           folderSnapshots.set(snap.folderId, snap);
           // A watcher pass may already be in flight when New Doc is clicked.
           // Wait for this specific file's room acknowledgement, even on retry.
