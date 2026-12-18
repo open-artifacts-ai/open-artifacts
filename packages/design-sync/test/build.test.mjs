@@ -22,6 +22,14 @@ describe("design-sync bundle", () => {
     expect(first.files["tokens.css"]).not.toContain('@import "./fonts.css"');
     expect(first.manifest.boardTokens).toBe("board-tokens.css");
     expect(first.manifest.insertion).toContain("board-tokens.css");
+    expect(first.manifest.insertion).toContain(
+      "design/artboards/<sha256>.html",
+    );
+    expect(first.manifest.insertion).not.toContain("data-oa-node");
+    expect(first.files["components/button.html"]).not.toContain("data-oa-node");
+    expect(first.files["components/artifact-card.html"]).not.toContain(
+      "data-oa-node",
+    );
     expect(first.files["board-tokens.css"]).toContain("--oa-bg: #eef0f3");
     expect(first.files["board-tokens.css"]).toContain("--oa-bg: #131518");
     expect(first.files["board-tokens.css"]).toContain(

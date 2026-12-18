@@ -204,9 +204,11 @@ export async function buildDesignSystem(root, configPath) {
     await Promise.all(config.tokens.map((file) => css(file)))
   ).join("\n");
   files["tokens.css"] = tokenCss;
-  // Design HTML boards currently reject url(). Keep the full self-hosted font
-  // catalog above, while the board copy uses the same colors/spacing with an
-  // explicit system font fallback until pinned asset copying is supported.
+  // HTML Artboards are stored as self-contained content-addressed HTML files
+  // (design/artboards/<sha256>.html, up to 128 KiB per board / 256 KiB total)
+  // without per-board font asset bundling. Keep the full self-hosted font
+  // catalog above, while board-tokens.css provides the same colors/spacing with
+  // explicit system font fallbacks and no asset URLs.
   const boardCss = tokenCss.replace(/@font-face\s*\{[^{}]*\}/gi, "").trim();
   if (/@font-face\b|@import\b|url\s*\(/i.test(boardCss))
     throw new Error("Board tokens still require assets or CSS imports");
@@ -215,7 +217,7 @@ export async function buildDesignSystem(root, configPath) {
     .map(([name, value]) => `  ${name}: ${value};`)
     .join("\n");
   files["board-tokens.css"] =
-    `${boardCss}${fontFallbacks ? `\n\n/* System font fallbacks for HTML Design boards without asset URLs. */\n:root {\n${fontFallbacks}\n}` : ""}\n`;
+    `${boardCss}${fontFallbacks ? `\n\n/* System font fallbacks for self-contained HTML Artboards without bundled font assets. */\n:root {\n${fontFallbacks}\n}` : ""}\n`;
   const components = [];
   for (const item of config.components) {
     for (const source of item.sourcePaths ?? []) await record(source);
@@ -271,7 +273,7 @@ export async function buildDesignSystem(root, configPath) {
     components,
     assets: [...assets.keys()].sort(),
     insertion:
-      "For current HTML Design boards, copy the pinned version's board-tokens.css and approved component HTML/CSS into the board source. The board-safe tokens use system font fallbacks; the catalog keeps full self-hosted fonts. Keep original class names; assign fresh stable data-oa-node IDs per insertion. Never reference a private signed URL from a persisted board.",
+      "For HTML Artboards (design_create html/files or design_apply html.<slug>, stored at design/artboards/<sha256>.html), inline the pinned version's board-tokens.css and approved component HTML/CSS into the board's self-contained HTML. The board-safe stylesheet omits @font-face and asset URLs using system font fallbacks, while the catalog keeps full self-hosted fonts for review. Keep original class names and semantic text elements so inline text editing works. Never reference a private signed URL from a persisted board.",
   };
   files["design-system.json"] = `${JSON.stringify(manifest, null, 2)}\n`;
   const cards = components
@@ -284,7 +286,7 @@ export async function buildDesignSystem(root, configPath) {
     .map((item) => (item.css ? files[item.css] : ""))
     .join("\n");
   files["index.html"] =
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(config.title)}</title><link rel="stylesheet" href="tokens.css"><style>body{font-family:var(--oa-font-sans,system-ui);background:var(--oa-bg);color:var(--oa-text);margin:0;padding:32px}main{max-width:960px;margin:auto}article{background:var(--oa-surface);border:1px solid var(--oa-border);border-radius:var(--oa-radius-lg,8px);padding:24px;margin:18px 0}.preview{padding:20px;background:var(--oa-surface-2);border-radius:6px}code{color:var(--oa-text-muted)}</style><style>${componentCss}</style></head><body><main><h1>${escapeHtml(config.title)}</h1><p>Versioned component recipes for HTML Design boards · ${bundleHash.slice(0, 12)}</p>${cards}</main></body></html>`;
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(config.title)}</title><link rel="stylesheet" href="tokens.css"><style>body{font-family:var(--oa-font-sans,system-ui);background:var(--oa-bg);color:var(--oa-text);margin:0;padding:32px}main{max-width:960px;margin:auto}article{background:var(--oa-surface);border:1px solid var(--oa-border);border-radius:var(--oa-radius-lg,8px);padding:24px;margin:18px 0}.preview{padding:20px;background:var(--oa-surface-2);border-radius:6px}code{color:var(--oa-text-muted)}</style><style>${componentCss}</style></head><body><main><h1>${escapeHtml(config.title)}</h1><p>Versioned component recipes for HTML Artboards · ${bundleHash.slice(0, 12)}</p>${cards}</main></body></html>`;
   const total = Object.values(files).reduce(
     (sum, value) => sum + Buffer.byteLength(value),
     0,

@@ -13,6 +13,7 @@
     "test": "vitest run --config vitest.config.mjs"
   },
   "devDependencies": {
+    "@oa/ui": "workspace:*",
     "vitest": "^4.1.12"
   }
 }
