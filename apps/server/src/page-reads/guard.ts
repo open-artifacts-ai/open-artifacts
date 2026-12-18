@@ -6,6 +6,7 @@ import { capsReads } from "../auth/policy.js";
 import { artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import type { MemoryWriteGuard } from "../mcp/memory-auth.js";
 import { getUser } from "../services/users.js";
 import { levelSql } from "./authz-sql.js";
 import { inheritedCommentAccessSql } from "./caps.js";
@@ -120,4 +121,18 @@ export function sameUserSql(c: Caller): SQL {
     : sql` and not (u.restricted_manual <> 0 or u.restricted_sync <> 0)`;
   return sql`exists (select 1 from users u where u.id = ${c.user.id}
     and u.status = 'active' and u.role = ${c.user.role}${flags})`;
+}
+
+/** Converts a positional `?`-bound SQL guard into a Drizzle SQL fragment. */
+export function sqlFromGuard(guard: MemoryWriteGuard): SQL {
+  const parts = guard.sql.split("?");
+  if (parts.length - 1 !== guard.params.length) {
+    throw new Error("memory guard placeholder mismatch");
+  }
+  const chunks: SQL[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i]) chunks.push(sql.raw(parts[i] as string));
+    if (i < guard.params.length) chunks.push(sql`${guard.params[i]}`);
+  }
+  return sql.join(chunks, sql``);
 }

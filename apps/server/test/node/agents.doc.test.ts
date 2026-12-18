@@ -30,7 +30,16 @@ describe("AGENTS.md", () => {
       ?.split("\n## ")[0]
       ?.replace(/\s+/g, " ");
     expect(peers).toContain("One channel per peer update");
-    expect(peers).toContain("`add_comment` already notifies that agent");
+    expect(peers).toContain(
+      "Refer to peers by plain name (`Design`, `Manager`)",
+    );
+    expect(peers).toContain(
+      "After `send_message`, write “I messaged Design on the bus.”",
+    );
+    expect(peers).toContain(
+      "Summon a peer with `@Name` in `add_comment` only to wake them and subscribe them to future human replies in that thread.",
+    );
+    expect(peers).toContain("Never echo a mention over `send_message`");
     expect(peers).toContain(
       "unless that agent's `mentions[].delivery` is `gone`",
     );

@@ -284,6 +284,20 @@ describe("pi extension asset", () => {
     for (const t of TOOLS) expect(piName(t.name)).not.toBe(`oa_bus_${t.name}`);
   });
 
+  it.each([
+    "mcp:28f1c33a-87db-4449-8815-bb6069384797",
+    "thread:project:28f1c33a-87db-4449-8815-bb6069384797:2d60749f-c9f6-4307-9758-6c478441d51a",
+  ])("joins as the T3 Code thread for %s", async (id) => {
+    vi.stubEnv("T3CODE_THREAD_ID", id);
+    const { d, p } = await started();
+    await p.call("self", {});
+    expect(d.conns[0].frames[0]).toMatchObject({
+      kind: "t3code",
+      agent_ref: `t3code:${id}`,
+      t3code: { thread_id: id, provider: "pi" },
+    });
+  });
+
   it("says hello at session start as the Pi session, with its UTC process start", async () => {
     const { d } = await started();
     await vi.waitFor(() =>

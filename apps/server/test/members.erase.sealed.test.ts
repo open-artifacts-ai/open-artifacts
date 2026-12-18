@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { getDb } from "../src/db/client.js";
 import { artifacts, folders } from "../src/db/schema.js";
 import { ApiError } from "../src/http/errors.js";
+import { purgeSealed as purgePages } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
 import {
   claimErase,
@@ -16,7 +17,7 @@ import {
 import { getUser } from "../src/services/users.js";
 import { hookAfterFirstD1 } from "./d1-hook.js";
 import { insertFolder } from "./folder-fixtures.js";
-import { login } from "./helpers.js";
+import { deferred, login } from "./helpers.js";
 
 // #1499 review block 3, findings 1 and 5: member erase claims the erase before
 // it purges (a restore and the purge cannot both win), and a larger erase
@@ -150,6 +151,56 @@ describe("erase and restore race on the claim", () => {
 });
 
 describe("a larger erase is bounded and says so", () => {
+  it.each(["pending", "failed"])(
+    "settles the current group before reporting a %s page, leaving the next group untouched",
+    async (state) => {
+      const m = await member(`group-${state}`);
+      const root = await insertFolder({
+        spaceId: m.id,
+        createdBy: m.id,
+        kind: "sealed",
+      });
+      await env.DB.batch(
+        Array.from({ length: 5 }, () =>
+          env.DB.prepare(
+            "insert into artifacts(id,owner_id,space_id,folder_id,title,format,visibility,created_at,updated_at) values(?1,?2,?2,?3,'T','html','private',1,1)",
+          ).bind(newId(), m.id, root),
+        ),
+      );
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const started: string[] = [];
+      let completed = 0;
+      const outcome = purgePages(env, m.id, async (_, id) => {
+        started.push(id);
+        if (started.length === 1) {
+          if (state === "failed") throw new Error("failed");
+          return false;
+        }
+        if (started.length === 4) entered.resolve();
+        await release.promise;
+        completed++;
+        return true;
+      })
+        .then(
+          (ok) => (ok ? "done" : "pending"),
+          (err: Error) => err.message,
+        )
+        .then((result) => ({ result, completed }));
+      await Promise.race([entered.promise, outcome]);
+      try {
+        expect(new Set(started).size).toBe(4);
+        expect(
+          await db().select().from(folders).where(eq(folders.spaceId, m.id)),
+        ).toHaveLength(1);
+      } finally {
+        release.resolve();
+      }
+      expect(await outcome).toEqual({ result: state, completed: 3 });
+      expect(started).toHaveLength(4);
+    },
+  );
+
   it("pages: purgeSealed takes at most the bound a call and reports what is left", async () => {
     const m = await member("pb-1");
     const root = await insertFolder({

@@ -98,7 +98,7 @@ describe("a guest on a shared page (#2590)", () => {
     expect(box).toHaveAttribute("placeholder", "Comment on the whole page");
     fireEvent.focus(box);
     fireEvent.change(box, { target: { value: "@" } });
-    expect(within(c).queryByRole("listbox")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     expect(
       within(c).queryByText("Only the owner and editors can wake agents."),
     ).toBeNull();

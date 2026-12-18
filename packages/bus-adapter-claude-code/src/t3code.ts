@@ -2,22 +2,17 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
-import {
   ADAPTER_CAPS,
   BRIEF_RULES,
-  BUS_CMD,
   CLIENT_VERSION,
   type DaemonClient,
   fitName,
   Hello,
-  HelloRefused,
   habitsOff,
+  SESSION_CHECK,
 } from "@oa/bus-ipc";
 import { busHome } from "./session.ts";
-import { callTool, TOOLS, type ToolResult } from "./tools.ts";
+import { registerBusTools } from "./tools.ts";
 
 const AgentRefSchema = Hello.shape.agent_ref;
 
@@ -27,7 +22,12 @@ export const T3CODE_THREAD_ENV = "T3CODE_THREAD_ID";
 /** Prefix for T3 Code `agent_ref` values (`t3code:<threadId>`). */
 export const T3CODE_REF_PREFIX = "t3code:";
 
-const SAFE_THREAD_ID_RE = /^[A-Za-z0-9_.-]{1,121}$/;
+// T3 0.1.13 also returns colon-delimited IDs for project and MCP threads.
+// Keep in sync with the standalone Pi extension in bus-adapter-pi.
+const T3_UUID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
+const SAFE_THREAD_ID_RE = new RegExp(
+  `^(?:[A-Za-z0-9_.-]{1,121}|mcp:${T3_UUID}(?::fork)?|mcp:launch:[0-9a-f]{64}|thread:project:${T3_UUID}:${T3_UUID})$`,
+);
 
 export type T3CodeDetectedThread = {
   threadId: string;
@@ -55,8 +55,8 @@ export function resolveT3CodeHome(
 }
 
 /**
- * Validates a raw T3 Code thread ID: non-empty, no path separators, colons,
- * whitespace, or traversal segments, and valid when prefixed with `t3code:`.
+ * Accepts simple IDs and T3's generated forms only. The prefixed ID must
+ * also fit the bus agent reference.
  */
 export function parseT3CodeThreadId(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
@@ -202,11 +202,6 @@ export function refuseT3AgySubagent(
   return undefined;
 }
 
-const errorResult = (text: string): ToolResult => ({
-  isError: true,
-  content: [{ type: "text", text }],
-});
-
 /**
  * Stdio MCP server for T3 Code (`oa-bus mcp t3code`).
  * Resolves the thread from `T3CODE_THREAD_ID` per tool call so a restarted
@@ -222,71 +217,40 @@ export function t3codeServer(deps: T3CodeServerDeps): Server {
     },
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...TOOLS],
-  }));
-
-  server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
-    const env = (deps.env ?? (() => process.env))();
-    const detected = detectT3CodeThread(env);
-    if (!detected) {
-      return errorResult(
-        `No active T3 Code thread found via ${T3CODE_THREAD_ENV}. Start a thread in T3 Code or run \`${BUS_CMD} doctor\`.`,
-      );
-    }
-
-    const metaRec =
-      req.params._meta &&
-      typeof req.params._meta === "object" &&
-      !Array.isArray(req.params._meta)
-        ? (req.params._meta as Record<string, unknown>)
-        : undefined;
-    const agyRefusal = refuseT3AgySubagent(metaRec);
-    if (agyRefusal !== undefined) {
-      return errorResult(agyRefusal);
-    }
-
-    const hasAgyMeta =
-      metaRec !== undefined &&
-      (Object.hasOwn(metaRec, AGY_META_CONVERSATION) ||
-        Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION));
-    const provider =
-      hasAntigravityEnv(env) || hasAgyMeta ? "antigravity" : undefined;
-
-    const hello = t3codeHello({
-      threadId: detected.threadId,
-      pid: (deps.pid ?? (() => process.pid))(),
-      cwd: (deps.cwd ?? (() => process.cwd()))(),
-      ...(provider ? { provider } : {}),
-    });
-    if (!hello) {
-      return errorResult(
-        `Invalid ${T3CODE_THREAD_ENV} value for T3 Code bus identity.`,
-      );
-    }
-
-    let client: DaemonClient;
-    try {
-      client = await deps.connect(hello);
-    } catch (e) {
-      if (e instanceof HelloRefused) {
-        return errorResult(`Bus daemon refused T3 Code thread: ${e.message}`);
+  registerBusTools(
+    server,
+    async (meta) => {
+      const env = (deps.env ?? (() => process.env))();
+      const detected = detectT3CodeThread(env);
+      if (!detected) {
+        return `No active T3 Code thread found via ${T3CODE_THREAD_ENV}. Start a thread in T3 Code. ${SESSION_CHECK}`;
       }
-      return errorResult(
-        `Could not reach the Open Artifacts bus daemon (${e instanceof Error ? e.message : String(e)}). Run \`${BUS_CMD} doctor\`.`,
-      );
-    }
 
-    try {
-      const args =
-        req.params.arguments && typeof req.params.arguments === "object"
-          ? (req.params.arguments as Record<string, unknown>)
-          : {};
-      return await callTool(req.params.name, args, client, extra.signal);
-    } finally {
-      client.close();
-    }
-  });
+      const agyRefusal = refuseT3AgySubagent(meta);
+      if (agyRefusal !== undefined) {
+        return agyRefusal;
+      }
 
+      const hasAgyMeta =
+        meta !== undefined &&
+        (Object.hasOwn(meta, AGY_META_CONVERSATION) ||
+          Object.hasOwn(meta, AGY_META_ROOT_CONVERSATION));
+      const provider =
+        hasAntigravityEnv(env) || hasAgyMeta ? "antigravity" : undefined;
+
+      const hello = t3codeHello({
+        threadId: detected.threadId,
+        pid: (deps.pid ?? (() => process.pid))(),
+        cwd: (deps.cwd ?? (() => process.cwd()))(),
+        ...(provider ? { provider } : {}),
+      });
+      if (!hello) {
+        return `Invalid ${T3CODE_THREAD_ENV} value for T3 Code bus identity. ${SESSION_CHECK}`;
+      }
+
+      return deps.connect(hello);
+    },
+    () => deps.busHome,
+  );
   return server;
 }

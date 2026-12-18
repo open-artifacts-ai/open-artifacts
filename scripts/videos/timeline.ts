@@ -56,12 +56,20 @@ const captionAtTop = new Set([
   "receipt",
 ]);
 
+function stamp(ms: number) {
+  const fraction = String(ms % 1000).padStart(3, "0");
+  return `00:${timecode(Math.floor(ms / 1000))}.${fraction}`;
+}
+
 export function captions(film: Film) {
-  const stamp = (s: number) => `00:${timecode(s)}.000`;
   return `WEBVTT\n\n${timeline(film)
-    .map(
-      ({ start, end, voice, key }) =>
-        `${stamp(start)} --> ${stamp(end)}${captionAtTop.has(key) ? " line:6%" : ""}\n${wrap(voice).replaceAll("&", "&amp;").replaceAll("<", "&lt;")}`,
-    )
+    .map(({ start, end, voice, key }, i, shots) => {
+      // Chromium can show both cues when paused exactly at a shared boundary.
+      const endMs =
+        Math.round(end * 1000) - (end === shots[i + 1]?.start ? 1 : 0);
+      const position = captionAtTop.has(key) ? " line:6%" : "";
+      const text = wrap(voice).replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+      return `${stamp(Math.round(start * 1000))} --> ${stamp(endMs)}${position}\n${text}`;
+    })
     .join("\n\n")}\n`;
 }

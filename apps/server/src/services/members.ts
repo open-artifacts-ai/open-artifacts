@@ -59,6 +59,7 @@ import { revokeAllGrants } from "../mcp/oauth-api.js";
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
   checkNothingLeft,
+  drainRecallDeletes,
   ERASE_USER_WORDS_SQL,
   notSealedSql,
   purgeSealed as purgeSealedImpl,
@@ -1339,6 +1340,11 @@ export async function eraseMember(
   if (row.erasedAt !== null) {
     // Older erasures could leave indexed words on pages owned by others.
     await env.DB.prepare(ERASE_USER_WORDS_SQL).bind(id).run();
+    if (!(await drainRecallDeletes(env, Date.now(), { member: id })))
+      throw new ApiError(
+        "erase_in_progress",
+        "Erasing this account isn't finished. Erase again to continue.",
+      );
     return wipeUserBus(env, id);
   }
   // Claim first: from here a restore or revive is refused, so nothing purged
@@ -1360,7 +1366,10 @@ export async function eraseMember(
       await stmt(env.DB, ERASE_UNCLAIM).bind(id).run();
     throw e;
   }
-  if (!(await purgeSealed(env, id)))
+  if (
+    !(await drainRecallDeletes(env, Date.now(), { member: id })) ||
+    !(await purgeSealed(env, id))
+  )
     throw new ApiError(
       "erase_in_progress",
       "Erasing this account isn't finished. Erase again to continue.",

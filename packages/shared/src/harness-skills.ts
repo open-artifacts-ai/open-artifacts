@@ -16,6 +16,8 @@ export const HARNESSES = [
   "antigravity",
   "freehand",
   "t3code",
+  "kimi-work",
+  "gemini-cli",
 ] as const;
 export type Harness = (typeof HARNESSES)[number];
 
@@ -80,6 +82,16 @@ export const harnessSkills: Record<Harness, HarnessSkill> = {
   freehand: {
     skillPath: "~/.freehand/skills/open-artifacts/SKILL.md",
     busToolName: (tool) => `freehand mcp call oa_bus ${tool} '<json>'`,
+  },
+  // Kimi Work uses the desktop app's daimon profile, separate from Kimi Code CLI.
+  "kimi-work": {
+    skillPath:
+      "~/Library/Application Support/kimi-desktop/daimon-share/daimon/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) => `mcp__oa_bus__${tool}`,
+  },
+  "gemini-cli": {
+    skillPath: "~/.gemini/skills/open-artifacts/SKILL.md",
+    busToolName: (tool) => `mcp_oa_bus_${tool}`,
   },
   // T3 Code: skills live in $T3CODE_HOME/skills/<name>/SKILL.md (default ~/.t3).
   t3code: {

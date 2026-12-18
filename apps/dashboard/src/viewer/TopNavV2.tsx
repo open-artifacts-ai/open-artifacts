@@ -724,7 +724,7 @@ export function TopNavV2({
     <>
       {/* Bar 1: 36px navigation/mode bar */}
       <div
-        className="flex h-9 items-center justify-between gap-2.5 border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-chrome)] px-4 max-[600px]:hidden"
+        className="flex h-9 items-center justify-between gap-2.5 border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-chrome)] px-4 [@media(max-width:600px)]:hidden"
         data-topnav-bar1=""
       >
         <nav
@@ -840,7 +840,7 @@ export function TopNavV2({
   );
   const mobileNavigation = (
     <div
-      className="flex flex-col bg-card min-[601px]:hidden"
+      className="flex flex-col bg-card [@media(width>600px)]:hidden"
       data-topnav-mobile=""
     >
       <div className="mob-row" style={handoff ? { gap: 5 } : undefined}>
@@ -915,7 +915,7 @@ export function TopNavV2({
       {/* Bar 2: 46px identity/collaboration bar */}
       <div
         ref={bar2}
-        className="flex min-h-[46px] items-center gap-3 border-0 border-b border-[var(--oa-divider)] bg-card px-4 py-1.5 max-[600px]:hidden"
+        className="flex min-h-[46px] items-center gap-3 border-0 border-b border-[var(--oa-divider)] bg-card px-4 py-1.5 [@media(max-width:600px)]:hidden"
         data-topnav-bar2=""
       >
         {embedded?.controls}

@@ -9,6 +9,7 @@ import { beforeAll, expect, it, vi } from "vitest";
 import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import type { NewExtras } from "../src/runtime/comments-store.js";
+import { INDEX_DELAY_MS } from "../src/runtime/do.js";
 import {
   backfillUserWords,
   listUserDecisions,
@@ -258,8 +259,9 @@ it("keeps a mutation's original deadline when an in-flight index job finishes", 
   const t = await add(id, "before");
   await runInDurableObject(stub(id), async (i, s) => {
     const now = Date.now();
-    i.now = () => now;
+    i.now = () => now - INDEX_DELAY_MS;
     await i.scheduleIndex(id, 1);
+    i.now = () => now;
     s.storage.sql.exec(
       "insert into held_retry (id, due, attempts, since) values (1, ?, 0, 0)",
       now + 600_000,

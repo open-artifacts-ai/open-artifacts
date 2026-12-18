@@ -15,6 +15,8 @@ import {
 } from "jsonc-parser";
 import type { Doc, McpServer } from "./index.ts";
 
+export { stripComments as stripJsonComments } from "jsonc-parser";
+
 const isRecord = (v: unknown): v is Doc =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -56,7 +58,12 @@ function lineAt(text: string, offset: number) {
  * an empty parent), so `removeAt` of the same path restores the input
  * exactly; neighbouring members, comments and spacing are never reformatted.
  */
-function insert(text: string, path: JSONPath, value: unknown): string {
+function insert(
+  text: string,
+  path: JSONPath,
+  value: unknown,
+  allowTrailingComma = true,
+): string {
   const nl = eol(text);
   const root = parseTree(text);
   if (root === undefined)
@@ -96,13 +103,14 @@ function insert(text: string, path: JSONPath, value: unknown): string {
       parent.offset + 1,
       parent.offset + parent.length - 1,
     );
-    // Keep comments in an otherwise empty parent.
+    // Keep comments in an otherwise empty parent. OpenCode lets the user
+    // append after the comma. Clients using JSON.parse need it omitted.
     if (inner.trim() !== "")
       return splice(
         text,
         parent.offset + 1,
         parent.offset + 1,
-        `${nl}${indent}${render(indent)},`,
+        `${nl}${indent}${render(indent)}${allowTrailingComma ? "," : ""}`,
       );
     return splice(
       text,
@@ -216,8 +224,13 @@ export function setJsoncValue(
   text: string,
   path: JSONPath,
   value: unknown,
+  options?: { allowTrailingComma?: boolean },
 ): string {
-  return verified(insert(text, path, value), path, value);
+  return verified(
+    insert(text, path, value, options?.allowTrailingComma),
+    path,
+    value,
+  );
 }
 
 /** Removes the member at `path`: the inverse of `setJsoncValue` for a member it added. */

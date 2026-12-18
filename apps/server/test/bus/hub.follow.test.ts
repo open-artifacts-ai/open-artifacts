@@ -4,14 +4,21 @@
 // socket registered: no frame names either. Waits are signals (the reply
 // frame), never sleeps.
 
-import { MAX_FOLLOWS, type ServerFrame } from "@oa/bus-protocol";
+import {
+  BUS_CAPS,
+  INSTANCE_SENDER_NAME,
+  MAX_FOLLOWS,
+  type ServerFrame,
+} from "@oa/bus-protocol";
 import { FOLLOW_LIMIT, type Member } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { publish } from "../../src/services/artifacts.js";
+import { notifyCommented } from "../../src/services/follows.js";
 import { getUser } from "../../src/services/users.js";
 import {
   daemon,
   e,
+  framesSeen,
   hello,
   machine,
   member,
@@ -91,6 +98,62 @@ describe("follow frames (BUS_CAPS.follow)", () => {
     const s = await setup(["follow"]);
     expect(s.ok.caps).toContain("follow");
   });
+
+  it.each(["kimi-work", "gemini-cli"] as const)(
+    "delivers another member's comment notice to the registered %s process (#4186)",
+    async (kind) => {
+      const s = await setup(
+        [BUS_CAPS.follow, BUS_CAPS.noticeMeta, BUS_CAPS.noticeAck],
+        [],
+      );
+      const ref = `${kind}:${crypto.randomUUID()}`;
+      s.d.send({
+        v: 1,
+        type: "agent_up",
+        id: id("u"),
+        kind,
+        agent_ref: ref,
+        proposed_name: kind,
+        namespace: s.namespace,
+        global: false,
+      });
+      const agent = await waitFor(s.d, "agent_ok");
+      const other = await member();
+      const art = await publish(
+        e,
+        await owner(other.userId),
+        {
+          title: "Work",
+          format: "markdown",
+          content: "Review",
+          visibility: "team",
+        } as never,
+        null,
+        undefined,
+        "create",
+      );
+      const followed = await ask(
+        s,
+        { type: "follow", from_ref: ref, artifact: art.id },
+        "followed",
+      );
+      expect(await rows(s.m.userId)).toEqual([
+        { artifactId: art.id, namespace: s.namespace, name: agent.bus_name },
+      ]);
+      await notifyCommented(e, art.id, 1, s.m.userId);
+      expect(framesSeen(s.d).filter((f) => f.type === "deliver")).toEqual([]);
+      await notifyCommented(e, art.id, 1, other.userId);
+      const frame = await waitFor(s.d, "deliver");
+      expect(frame.to_ref).toBe(ref);
+      expect(frame.meta).toMatchObject({
+        kind: "commented",
+        artifact_id: art.id,
+      });
+      expect(frame.from_name).toBe(INSTANCE_SENDER_NAME);
+      expect(frame.body).toContain("an artifact you follow has a new comment");
+      expect(frame.body).toContain(followed.url);
+    },
+  );
 
   it("follows as the registered agent, keeps the first time, lists and unfollows", async () => {
     const s = await setup(["follow"]);

@@ -10,8 +10,10 @@ import {
   inspectT3CodeTokenCeiling,
   inspectT3CodeTokenEnvelope,
   isLoopbackT3Origin,
+  isT3CodeAccess,
   listT3CodeThreads,
   removeT3CodeToken,
+  type T3CodeAccess,
   type T3CodeFetch,
   type T3CodeLivenessDeps,
   type T3CodeRuntimeInspect,
@@ -24,6 +26,7 @@ import {
   verifyT3CodeTokenHome,
   writeT3CodeToken,
 } from "@oa/bus-daemon";
+import { T3CODE_OAUTH_STEPS } from "../copy.ts";
 import type { Env } from "../term.ts";
 import type { Exec } from "./adapters.ts";
 
@@ -91,13 +94,26 @@ export type T3CodeInstallResult = {
 };
 
 const ALLOWLISTED_LEGACY_T3_SUBJECTS = new Set(["cli-issued-session"]);
-const ALLOWLISTED_T3_CEILINGS = new Set([
-  "read-only",
-  "approval-required",
-  "auto-accept-edits",
-  "auto",
-  "full-access",
-]);
+const ACCESS_LABELS: Record<T3CodeAccess, string> = {
+  "read-only": "Read only",
+  "approval-required": "Supervised",
+  "auto-accept-edits": "Auto-accept edits",
+  auto: "Auto",
+  "full-access": "Full access",
+};
+
+/** Match T3's approval screen without printing arbitrary token claims. */
+export function t3codeAccessLabel(
+  ceiling?: T3CodeTokenCeiling,
+): string | undefined {
+  if (
+    !ceiling ||
+    ceiling.state === "unknown" ||
+    !isT3CodeAccess(ceiling.ceiling)
+  )
+    return;
+  return ACCESS_LABELS[ceiling.ceiling];
+}
 
 /**
  * #4299: what to do on T3 Code's sign-in page, printed before the browser
@@ -107,18 +123,15 @@ const ALLOWLISTED_T3_CEILINGS = new Set([
 export function t3codeOAuthSteps(url: string, timeoutMs: number): string[] {
   const secs = Math.max(1, Math.round(timeoutMs / 1000));
   return [
-    "Authorize oa-bus in T3 Code. Your browser opens T3 Code's sign-in page:",
-    "  1. In T3 Code, open Settings → Sharing & access (or run `t3 auth pairing create`) and copy a Sign-in code.",
-    "  2. Paste it into the browser page.",
-    '  3. Under "What it may do", pick Full access (or Auto, if your threads run in Auto), then click Approve.',
-    "  Read only lets oa-bus see threads but never deliver messages to them.",
+    "Authorize oa-bus on T3 Code's sign-in page.",
+    ...T3CODE_OAUTH_STEPS,
     `  If the browser does not open, go to: ${url}`,
     `  Waiting up to ${secs} s for your approval…`,
   ];
 }
 
-const FIX_ACCESS = (busCmd: string) =>
-  `Run '${busCmd} install --t3code-oauth' and pick Full access on T3 Code's sign-in page.`;
+export const t3codeAccessFix = (busCmd: string) =>
+  `Run '${busCmd} install --t3code-oauth' and choose Full access for Full access threads or Auto for Auto threads.`;
 
 /**
  * Formats a safe wrong-subject diagnostic for terminal output. Never echoes
@@ -150,32 +163,30 @@ export function formatT3CodeCeilingWarning(
   above?: { count: number; total: number },
 ): string | null {
   if (ceiling.state !== "limited") return null;
-  const safeCeiling = ALLOWLISTED_T3_CEILINGS.has(ceiling.ceiling)
-    ? ceiling.ceiling
-    : null;
+  const safeCeiling = isT3CodeAccess(ceiling.ceiling) ? ceiling.ceiling : null;
   // #4299: every thread T3 listed runs at or below the ceiling: nothing to fix.
   if (above !== undefined && above.count === 0 && safeCeiling !== "read-only")
     return null;
   if (safeCeiling === "read-only") {
-    return `T3 Code token is read only: oa-bus can list and read threads but cannot deliver messages to any of them (runtime_mode_escalation_denied). ${FIX_ACCESS(busCmd)}`;
+    return `The T3 Code token is read only. It can list and read threads but lacks permission to send messages (capability_denied). ${t3codeAccessFix(busCmd)}`;
   }
   if (above !== undefined && safeCeiling !== null) {
-    return `T3 Code token is capped at '${safeCeiling}', below ${above.count} of ${above.total} T3 Code thread${above.total === 1 ? "" : "s"}: messages to ${above.count === 1 ? "it" : "them"} are refused (runtime_mode_escalation_denied). ${FIX_ACCESS(busCmd)}`;
+    return `T3 Code token is capped at '${safeCeiling}', below ${above.count} of ${above.total} T3 Code thread${above.total === 1 ? "" : "s"}: messages to ${above.count === 1 ? "it" : "them"} are refused (runtime_mode_escalation_denied). ${t3codeAccessFix(busCmd)}`;
   }
   if (safeCeiling === "auto") {
-    return `T3 Code token is capped at 'auto': messages to full-access threads (T3 Code's default) are refused (runtime_mode_escalation_denied). ${FIX_ACCESS(busCmd)}`;
+    return `T3 Code token is capped at 'auto': messages to full-access threads (T3 Code's default) are refused (runtime_mode_escalation_denied). ${t3codeAccessFix(busCmd)}`;
   }
   if (safeCeiling === "approval-required") {
     const why =
       source === "cli" || ceiling.inferredFromCli
         ? "CLI-issued tokens lack a full-access runtimeModeCeiling"
         : "token runtimeModeCeiling is set to 'approval-required'";
-    return `T3 Code token is capped at 'approval-required' (${why}): t3_thread_list/read work, but t3_thread_send delivery to auto-accept-edits or full-access threads will fail with runtime_mode_escalation_denied. Run '${busCmd} install --t3code-oauth' interactively (or authorize via T3 Code OAuth connect-agent) for threads above approval-required.`;
+    return `T3 Code token is capped at 'approval-required' (${why}). Messages to Auto-accept edits, Auto or Full access threads are refused (runtime_mode_escalation_denied). ${t3codeAccessFix(busCmd)}`;
   }
   if (safeCeiling === "auto-accept-edits") {
-    return `T3 Code token is capped at 'auto-accept-edits': t3_thread_send delivery to full-access threads will fail with runtime_mode_escalation_denied. Run '${busCmd} install --t3code-oauth' interactively (or authorize via T3 Code OAuth connect-agent) to grant full-access.`;
+    return `T3 Code token is capped at 'auto-accept-edits'. Messages to Auto or Full access threads are refused (runtime_mode_escalation_denied). ${t3codeAccessFix(busCmd)}`;
   }
-  return `T3 Code token has a restricted runtimeModeCeiling below 'full-access': t3_thread_send delivery to higher-privilege threads may fail with runtime_mode_escalation_denied. Run '${busCmd} install --t3code-oauth' interactively (or authorize via T3 Code OAuth connect-agent) to grant a higher ceiling.`;
+  return `T3 Code may refuse messages to threads above the token's access level (runtime_mode_escalation_denied). ${t3codeAccessFix(busCmd)}`;
 }
 
 export const toT3Fetch = (fn?: typeof fetch): T3CodeFetch | undefined =>
@@ -239,9 +250,22 @@ function pinnedFetchUrl(
   return url;
 }
 
+type OAuthCallback =
+  | { code: string }
+  | { reason: "denied" | "timeout" | "failed" };
+
 type OAuthFallbackOutcome =
   | { ok: true; token: string; scope?: string }
-  | { ok: false; reason: "headless" | "unsupported" | "failed" };
+  | {
+      ok: false;
+      reason:
+        | "headless"
+        | "unsupported"
+        | "failed"
+        | "denied"
+        | "timeout"
+        | "exchange";
+    };
 
 /**
  * Fallback MCP OAuth token issuance against `${runtime.origin}/mcp` matching
@@ -261,7 +285,7 @@ async function tryMcpOAuthFallback(opts: {
   print?: (line: string) => void;
 }): Promise<OAuthFallbackOutcome> {
   const { runtime, fetchFn, openBrowser } = opts;
-  if (!openBrowser) {
+  if (!openBrowser && !opts.print) {
     return { ok: false, reason: "headless" };
   }
 
@@ -376,8 +400,8 @@ async function tryMcpOAuthFallback(opts: {
     .update(codeVerifier)
     .digest("base64url");
 
-  let resolveCallback: ((code: string | null) => void) | null = null;
-  const callbackPromise = new Promise<string | null>((resolve) => {
+  let resolveCallback: (result: OAuthCallback) => void;
+  const callbackPromise = new Promise<OAuthCallback>((resolve) => {
     resolveCallback = resolve;
   });
 
@@ -418,7 +442,9 @@ async function tryMcpOAuthFallback(opts: {
       settled = true;
       res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
       res.end("T3 Code authorization failed. You can close this tab.");
-      resolveCallback?.(null);
+      resolveCallback({
+        reason: err === "access_denied" ? "denied" : "failed",
+      });
       return;
     }
     if (!code) {
@@ -428,8 +454,10 @@ async function tryMcpOAuthFallback(opts: {
     }
     settled = true;
     res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
-    res.end("T3 Code authorized for oa-bus. You can close this tab.");
-    resolveCallback?.(code);
+    res.end(
+      "Return to your terminal to check whether oa-bus connected. You can close this tab.",
+    );
+    resolveCallback({ code });
   });
 
   const timeoutMs = opts.oauthTimeoutMs ?? 60_000;
@@ -502,22 +530,23 @@ async function tryMcpOAuthFallback(opts: {
     // #4299: say what the page will ask before it opens.
     for (const line of t3codeOAuthSteps(authUrl.toString(), timeoutMs))
       opts.print?.(line);
-    const opened = await openBrowser(authUrl.toString()).catch(() => false);
-    if (!opened) {
+    const opened = await openBrowser?.(authUrl.toString()).catch(() => false);
+    // Keep the callback alive for the manual URL we just printed.
+    if (!opened && !opts.print) {
       return { ok: false, reason: "headless" };
     }
 
     // 5. Wait for loopback callback with bounded timeout.
-    const code = await new Promise<string | null>((resolve) => {
-      cbTimer = setTimeout(() => resolve(null), timeoutMs);
+    const callback = await new Promise<OAuthCallback>((resolve) => {
+      cbTimer = setTimeout(() => resolve({ reason: "timeout" }), timeoutMs);
       cbTimer.unref();
       void callbackPromise.then((c) => {
         if (cbTimer) clearTimeout(cbTimer);
         resolve(c);
       });
     });
-    if (!code) {
-      return { ok: false, reason: "failed" };
+    if ("reason" in callback) {
+      return { ok: false, reason: callback.reason };
     }
 
     // 6. Exchange authorization_code + PKCE code_verifier for scoped access token.
@@ -527,7 +556,7 @@ async function tryMcpOAuthFallback(opts: {
     try {
       const form = new URLSearchParams({
         grant_type: "authorization_code",
-        code,
+        code: callback.code,
         redirect_uri: redirectUri,
         client_id: clientId,
         code_verifier: codeVerifier,
@@ -548,24 +577,28 @@ async function tryMcpOAuthFallback(opts: {
         !tokRes.ok ||
         (tokRes.status >= 300 && tokRes.status < 400)
       ) {
-        return { ok: false, reason: "failed" };
+        return { ok: false, reason: "exchange" };
       }
       const tokBody = (await tokRes.json().catch(() => null)) as Record<
         string,
         unknown
       > | null;
-      if (typeof tokBody?.access_token === "string") {
-        const parsed = parseCliToken(tokBody.access_token);
-        if (parsed)
-          return {
-            ok: true,
-            token: parsed,
-            ...(typeof tokBody.scope === "string"
-              ? { scope: tokBody.scope }
-              : {}),
-          };
+      if (
+        typeof tokBody?.access_token === "string" &&
+        !/\s/.test(tokBody.access_token) &&
+        (tokBody.token_type === undefined ||
+          (typeof tokBody.token_type === "string" &&
+            tokBody.token_type.toLowerCase() === "bearer"))
+      ) {
+        return {
+          ok: true,
+          token: tokBody.access_token,
+          ...(typeof tokBody.scope === "string"
+            ? { scope: tokBody.scope }
+            : {}),
+        };
       }
-      return { ok: false, reason: "failed" };
+      return { ok: false, reason: "exchange" };
     } finally {
       clearTimeout(tokTimer);
     }
@@ -689,7 +722,9 @@ export async function installT3Code(
       changed: false,
       authFailed: true,
       notes: [
-        "Cannot authorize T3 Code via OAuth (--t3code-oauth): the T3 Code server is not running. Start T3 Code and re-run 'oa-bus install --t3code-oauth' interactively.",
+        runtime.state === "invalid"
+          ? "Cannot verify the T3 Code server. Run 'oa-bus doctor' to check the runtime and T3CODE_HOME, then retry 'oa-bus install --t3code-oauth'."
+          : "The T3 Code server is not running. Start T3 Code on this machine, then run 'oa-bus install --t3code-oauth' again.",
       ],
     };
   }
@@ -811,7 +846,11 @@ export async function installT3Code(
       fetchFn: deps.fetch ?? fetch,
       openBrowser: deps.openBrowser,
       oauthTimeoutMs: deps.oauthTimeoutMs,
-      ...(deps.print ? { print: deps.print } : {}),
+      // An explicit --t3code-oauth --no-open can use the printed URL.
+      // Automatic setup on a headless machine must never wait for a browser.
+      ...((deps.openBrowser || deps.preferOAuth) && deps.print
+        ? { print: deps.print }
+        : {}),
     });
     if (oauthRes.ok) {
       const oauthEnv = inspectT3CodeTokenEnvelope(oauthRes.token);
@@ -825,6 +864,28 @@ export async function installT3Code(
           authFailed: true,
           notes: [
             `T3 Code OAuth returned an invalid MCP token (${oauthEnv.kind === "session" ? formatT3CodeWrongSubjectDetail(oauthEnv.sub) : "malformed session envelope"}). Re-run 'oa-bus install --t3code-oauth' or check T3 Code.`,
+          ],
+        };
+      }
+      // The callback only proves that we got a code. Verify the resulting
+      // bearer with the same MCP endpoint the daemon uses before replacing it.
+      const probe = await listT3CodeThreads({
+        runtime: runtime.runtime,
+        expectedOrigin: runtime.runtime.origin,
+        token: oauthRes.token,
+        fetch: t3Fetch,
+      });
+      if (!probe.ok) {
+        const detail =
+          probe.kind === "unauthorized"
+            ? "T3 Code rejected the new OAuth token."
+            : `Could not verify the new T3 Code token (${probe.message}).`;
+        return {
+          ok: false,
+          changed: false,
+          authFailed: true,
+          notes: [
+            `${detail} No token was saved. Check T3CODE_HOME and run 'oa-bus install --t3code-oauth' with a fresh code.`,
           ],
         };
       }
@@ -854,19 +915,28 @@ export async function installT3Code(
         notes: ceilingWarn ? [ceilingWarn] : [],
       };
     }
-    if (deps.preferOAuth) {
-      const oauthDetail =
-        oauthRes.reason === "headless"
-          ? "interactive browser OAuth is unavailable (remove --no-open and run in an interactive terminal)"
-          : oauthRes.reason === "unsupported"
-            ? `the T3 Code server at ${runtime.runtime.origin} did not advertise PKCE authorization_code OAuth endpoints`
-            : "the OAuth authorization flow did not complete";
+    if (
+      deps.preferOAuth ||
+      ["denied", "timeout", "exchange"].includes(oauthRes.reason)
+    ) {
+      const oauthDetail = {
+        headless: "T3 Code needs an interactive browser. Omit --no-open.",
+        unsupported:
+          "The running T3 Code server does not offer the required OAuth endpoints. Check your T3 Code version.",
+        failed:
+          "T3 Code sign-in did not finish. Check that T3 Code is running.",
+        denied: "T3 Code sign-in was denied.",
+        timeout:
+          "Timed out waiting for T3 Code approval. Close the old sign-in page.",
+        exchange:
+          "T3 Code could not exchange the authorization code for a bearer token.",
+      }[oauthRes.reason];
       return {
         ok: false,
         changed: false,
-        authFailed: true,
+        authFailed: deps.preferOAuth || cliRejected || existingRejected,
         notes: [
-          `Could not authorize T3 Code via OAuth (--t3code-oauth): ${oauthDetail}. You can also authorize oa-bus via T3 Code OAuth connect-agent and re-run 'oa-bus install --t3code-oauth'.`,
+          `${oauthDetail} To try again, run 'oa-bus install --t3code-oauth' and use a fresh code.`,
         ],
       };
     }
@@ -1049,6 +1119,7 @@ export async function inspectT3Code(deps: {
           runtime: runtime.runtime,
           expectedOrigin: token.record.origin,
           token: token.record.token,
+          allPages: true,
           fetch: toT3Fetch(deps.fetch),
         });
         if (listed.ok) {

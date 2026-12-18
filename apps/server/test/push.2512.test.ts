@@ -830,6 +830,28 @@ describe("sending", () => {
     ).toBeNull();
   });
 
+  it("logs one push_sent receipt per successful dispatch and distinguishes tests (#5017)", async () => {
+    const { E } = await world();
+    const { u } = await enroll(E, { lockScreenDetail: true });
+    const gone = await browser();
+    for (const device of [gone, await browser("web.push.apple.com")]) {
+      expect((await subscribe(E, u.cookie, device.body)).status).toBe(201);
+    }
+    fakePush((url) => (url === gone.body.endpoint ? 410 : 201));
+    await queuePush(E, [u.userId], item("ask:receipt"), T0);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    expect((await deliverMemberPush(E, u.userId, T0)).sent).toBe(1);
+    expect((await subscribe(E, u.cookie, gone.body)).status).toBe(201);
+    expect(await sendTestPush(E, u.userId, T0 + 1)).toEqual({
+      sent: 2,
+      devices: 3,
+    });
+    expect(log.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      { evt: "push_sent", userId: u.userId, ok: 2, removed: 1 },
+      { evt: "push_sent", userId: u.userId, ok: 2, removed: 1, test: true },
+    ]);
+  });
+
   it.each([403, 410])(
     "logs the provider's HTTP %i and a bounded, redacted error preview",
     async (status) => {
@@ -1085,7 +1107,7 @@ describe("sending", () => {
     expect(sentTo(sent, b)).toHaveLength(1);
   });
 
-  it("Needs you explicitly off sends nothing and one push_dropped line counts the drop; no line when nothing drops", async () => {
+  it("logs one push_dropped line when Needs you is off and none when everything sends", async () => {
     const { E } = await world();
     const off = await enroll(E);
     const { sent } = fakePush();
@@ -1108,7 +1130,7 @@ describe("sending", () => {
       userId: off.u.userId,
       needs_you_off: 2,
     });
-    // A member whose rows all send logs nothing.
+    // A member whose rows all send has no drop receipt.
     const on = await enroll(E);
     await queuePush(E, [on.u.userId], item("ask:on1"), T0);
     log.mockClear();
@@ -1126,6 +1148,9 @@ describe("sending", () => {
     await queuePush(E, [gone.u.userId, flaky.u.userId], item("ask:sf"), T0);
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await drainPush(E, T0);
+    expect(
+      log.mock.calls.some(([line]) => String(line).includes("push_sent")),
+    ).toBe(false);
     const lineOf = (id: string) =>
       log.mock.calls
         .map((c) => String(c[0]))
@@ -2076,10 +2101,14 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
       if (url === gone.body.endpoint) return 410;
       return 503;
     });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
     expect(await sendTestPush(E, u.userId, T0 + 1)).toEqual({
       sent: 0,
       devices: 3,
     });
+    expect(
+      log.mock.calls.some(([line]) => String(line).includes("push_sent")),
+    ).toBe(false);
     const { results } = await E.DB.prepare(
       "select endpoint, last_sent_at, last_provider_status from push_subscriptions where user_id = ?",
     )

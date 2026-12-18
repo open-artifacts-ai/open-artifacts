@@ -572,6 +572,130 @@ describe("standalone system Ask compatibility (#4730)", () => {
   );
 });
 
+describe("Inbox row details (#4986)", () => {
+  const project = {
+    namespace: "github.com/open-artifacts-ai/open-artifacts",
+    label: "open-artifacts",
+  };
+
+  it("shows a matching location once and filters on the original project, preserving the rest of the query", async () => {
+    const folder = { id: "fld_oa", name: "OPEN_ -  Artifacts" };
+    const item = { ...LIVE_ASK_1, folder, project };
+    setupMock({
+      foldersEnabled: true,
+      onSearch: (url) =>
+        HttpResponse.json(makeSearchResponse(url, [item], { total: 26 })),
+    });
+    const router = mount("/inbox?q=type%3Aask+release&page=2");
+    const button = await screen.findByRole("button", {
+      name: "Filter by project open-artifacts",
+    });
+    const description = `Project · ${project.namespace}\nFolder · ${folder.name}`;
+    expect(button).toHaveAttribute("title", description);
+    expect(button).toHaveAttribute("aria-description", description);
+    expect(button).toHaveTextContent(project.label);
+    expect(document.querySelector(".oa-ib-row-meta")).not.toHaveTextContent(
+      /OPEN_/,
+    );
+    expect(router.state.location.searchStr).toContain("page=2");
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toBe(
+        "?q=type%3Aask+project%3Aopen-artifacts+release",
+      ),
+    );
+    expect(
+      screen.getByRole("combobox", { name: "Search inbox query" }),
+    ).toHaveValue("release");
+  });
+
+  it("keeps a different folder static and avoids a second equivalent project filter on Updates", async () => {
+    const item = {
+      ...MENTION_ITEM,
+      folder: { id: "launch", name: "Launch" },
+      project,
+    };
+    setupMock({
+      hosted: true,
+      foldersEnabled: true,
+      onSearch: (url) =>
+        HttpResponse.json(makeSearchResponse(url, [item], { total: 26 })),
+    });
+    const router = mount(
+      "/inbox?scope=updates&q=repo%3A%22Open+Artifacts%22&page=2",
+    );
+    const folder = await screen.findByTitle("Folder · Launch");
+    expect(folder.tagName).toBe("SPAN");
+    expect(folder.querySelector('svg[aria-hidden="true"]')).toBeInTheDocument();
+    expect(folder).toHaveTextContent("Folder Launch");
+    expect(screen.getByText("Mention")).toHaveClass("oa-ib-badge");
+    const button = screen.getByRole("button", {
+      name: "Filter by project open-artifacts",
+    });
+    expect(button).toHaveAttribute(
+      "aria-description",
+      `Project · ${project.namespace}`,
+    );
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(router.state.location.searchStr).not.toContain("page=2"),
+    );
+    const search = new URLSearchParams(router.state.location.searchStr);
+    expect(search.get("scope")).toBe("updates");
+    expect(parseInboxQuery(search.get("q") ?? "").filters.project).toEqual([
+      "Open Artifacts",
+    ]);
+  });
+
+  it("keeps all statuses, respects folders.enabled and omits absent metadata", async () => {
+    const item: InboxSearchItem = {
+      ...LIVE_ASK_1,
+      agentState: "away",
+      snoozed: true,
+      project,
+    };
+    const bare: InboxSearchItem = {
+      ...LIVE_ASK_2,
+      artifact: { id: "a_lib", title: "" },
+      actor: null,
+      agentHarness: null,
+      agentState: null,
+      urgency: "plain",
+      folder: null,
+    };
+    setupMock({
+      foldersEnabled: false,
+      onSearch: (url) =>
+        HttpResponse.json(makeSearchResponse(url, [item, bare])),
+    });
+    mount("/inbox");
+    const button = await screen.findByRole("button", {
+      name: "Filter by project open-artifacts",
+    });
+    expect(button).toHaveAttribute("title", `Project · ${project.namespace}`);
+    expect(button).toHaveAttribute(
+      "aria-description",
+      `Project · ${project.namespace}`,
+    );
+    const badges = document.querySelectorAll(".oa-ib-row-meta .oa-ib-badge");
+    expect(Array.from(badges, (badge) => badge.textContent)).toEqual([
+      "Approval",
+      "Snoozed",
+      "Away",
+    ]);
+    expect(badges[1]?.querySelector("svg")).toBeInTheDocument();
+    const meta = document.querySelector(
+      `[data-inbox-search-row="${bare.id}"] .oa-ib-row-meta`,
+    );
+    expect(meta?.querySelector("time")).toHaveAttribute(
+      "datetime",
+      bare.createdAt,
+    );
+    expect(meta?.textContent).toBe(meta?.querySelector("time")?.textContent);
+    expect(meta?.querySelector(".oa-ib-byline, .oa-ib-context")).toBeNull();
+  });
+});
+
 describe("Inbox presence and the >7d drawer (#4904)", () => {
   const idle: InboxSearchItem = {
     ...LIVE_ASK_1,
@@ -1012,6 +1136,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     // Expanding reveals its child items.
     fireEvent.click(relToggle);
     expect(relToggle).toHaveAttribute("aria-expanded", "true");
+    expect(relSection.querySelector(".oa-ib-row-page")).toBeNull();
     expect(
       within(relSection).getByRole("link", {
         name: "Approve production deploy for v0.42.1?",

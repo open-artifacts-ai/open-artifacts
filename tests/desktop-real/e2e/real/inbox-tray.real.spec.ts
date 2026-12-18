@@ -50,7 +50,7 @@ test("#4788 native Back closes the tray, Open full page opens another tab", asyn
     await trayFlag(view, true);
     await view.goto(inbox);
     await reviewQueue(view, asks, shot, () => back.click());
-    await standaloneReview(view, leg.pat, shot);
+    await standaloneReview(view, leg.pat, shot, asks);
     await fallbacks(view, asks.board, resize, shot);
     await resize(1280, "light");
     await view.goto(inbox);

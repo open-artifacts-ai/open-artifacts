@@ -184,7 +184,17 @@ export async function purgeSealed(
   )
     .bind(userId, limits.pages)
     .all<{ id: string }>();
-  for (const r of results) if (!(await purgePage(env, r.id))) return false;
+  // Pages have independent vector, file and runtime fences. Bound concurrent
+  // I/O and settle the entire group before a retry or any folder removal.
+  const width = 4;
+  for (let i = 0; i < results.length; i += width) {
+    const group = await Promise.allSettled(
+      results.slice(i, i + width).map((r) => purgePage(env, r.id)),
+    );
+    const failure = group.find((r) => r.status === "rejected");
+    if (failure) throw failure.reason;
+    if (group.some((r) => r.status === "fulfilled" && !r.value)) return false;
+  }
   if (results.length >= limits.pages) return false;
   const { results: fs } = await stmt(
     env.DB,

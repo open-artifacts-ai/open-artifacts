@@ -22,6 +22,10 @@ import {
 import type { Env } from "../../env.js";
 import { ApiError, appOrigin, contentOrigin } from "../../http/errors.js";
 import {
+  authorizePage,
+  touchViewerAgentLater,
+} from "../../page-reads/index.js";
+import {
   getSummary,
   isSettingsOnly,
   list,
@@ -124,7 +128,8 @@ const pdfExportOffResult = (): CallToolResult => ({
   ],
 });
 const viewUrl = (env: Env, id: string) => appOrigin(env) + viewerPath(id);
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const plural = (n: number, one: string, many = `${one}s`) =>
+  `${n} ${n === 1 ? one : many}`;
 const more = (cursor: string | null) => (cursor ? " (more: pass cursor)" : "");
 
 /**
@@ -417,7 +422,9 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           const line = `Updated the settings of ${r.id} in place (still v${r.version}, no new version): ${r.url}`;
           return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
         }
-        const r = await publish(env, user, input, t.agentNow(), t.exec, "any");
+        const r = await publish(env, user, input, t.agentNow(), t.exec, "any", {
+          viewerAgent: t.viewerAgent,
+        });
         if (r.version === 1) observeDesktopProof(t, "published", r.id);
         const line = `Published ${input.title ? `"${input.title}" ` : ""}${r.id} v${r.version}: ${r.url}`;
         return ok(r.warning ? `${line} Warning: ${r.warning}` : line, r);
@@ -467,7 +474,8 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
             "sinceVersion cannot be combined with view",
           );
       }
-      const artifact = await getSummary(env, caller, input.id);
+      const proof = await authorizePage(env, caller, input.id, "view");
+      const artifact = await getSummary(env, proof);
       const v = input.version ?? artifact.currentVersion;
       if (input.sinceVersion !== undefined && input.sinceVersion >= v)
         throw new ApiError(
@@ -577,12 +585,13 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         );
       }
       if (attachments) out.attachments = attachments;
+      touchViewerAgentLater(env, t.exec, proof, t.viewerAgent, input.activity);
       const what =
         out.content !== undefined
           ? input.sinceVersion !== undefined
             ? `${path} diff v${input.sinceVersion}..v${v}`
             : input.find !== undefined
-              ? `${path} ${plural(out.matches ?? 0, "match")}`
+              ? `${path} ${plural(out.matches ?? 0, "match", "matches")}`
               : input.view === "text"
                 ? `${path} text inline`
                 : `${path} inline`
@@ -678,7 +687,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           (i) => "truncated" in i && i.truncated === true,
         );
         return ok(
-          `${plural(page.items.length, "match")}${
+          `${plural(page.items.length, "match", "matches")}${
             hasOversized
               ? " (oversized match summarized: call get_artifact for full details)"
               : ""
@@ -793,7 +802,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         const accessNote =
           gained === 0
             ? "No new people will gain access."
-            : `${plural(gained, "new person").replace("persons", "people")} will gain access (${r.accessChanges.gained
+            : `${plural(gained, "new person", "new people")} will gain access (${r.accessChanges.gained
                 .slice(0, 5)
                 .map((g) => `${g.email} as ${g.role}`)
                 .join(", ")}${gained > 5 ? `, +${gained - 5} more` : ""}).`;
@@ -858,7 +867,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       const accessNote =
         gained === 0
           ? "No new people will gain access."
-          : `${plural(gained, "new person").replace("persons", "people")} will gain access (${r.accessChanges.gained
+          : `${plural(gained, "new person", "new people")} will gain access (${r.accessChanges.gained
               .slice(0, 5)
               .map((g) => `${g.email} as ${g.role}`)
               .join(", ")}${gained > 5 ? `, +${gained - 5} more` : ""}).`;
@@ -946,6 +955,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           input.version,
           t.agentNow(),
           t.exec,
+          t.viewerAgent,
         );
         return ok(
           `Restored v${input.version} of ${r.id} as v${r.version}: ${r.url}`,

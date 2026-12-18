@@ -466,27 +466,30 @@ describe("#4299 T3 Code rename sync and escalation refusal", () => {
     expect(h.of("rename")).toHaveLength(2);
   });
 
-  it("refuses mail the thread's runtime mode will not take, instead of holding it as queued", async () => {
-    const w = await t3World();
-    const { h } = await start(w);
-    w.state.sendError = "runtime_mode_escalation_denied";
-    h.toDaemon({
-      id: "d1",
-      type: "deliver",
-      msg_id: "123456789ABCDEFG",
-      to_ref: "t3code:thr-root",
-      from_name: "reviewer",
-      namespace: "ns",
-      body: "hello",
-    });
-    expect(await h.next("refuse")).toMatchObject({
-      msg_id: "123456789ABCDEFG",
-      detail: "denied",
-    });
-    // The thread itself stays live: only that message is refused.
-    expect(h.daemon.agents.byRef("t3code:thr-root")?.live).toBe(true);
-    expect(h.of("ack")).toHaveLength(0);
-  });
+  it.each(["runtime_mode_escalation_denied", "capability_denied"])(
+    "refuses mail on %s and keeps the thread live",
+    async (code) => {
+      const w = await t3World();
+      const { h } = await start(w);
+      w.state.sendError = code;
+      h.toDaemon({
+        id: "d1",
+        type: "deliver",
+        msg_id: "123456789ABCDEFG",
+        to_ref: "t3code:thr-root",
+        from_name: "reviewer",
+        namespace: "ns",
+        body: "hello",
+      });
+      expect(await h.next("refuse")).toMatchObject({
+        msg_id: "123456789ABCDEFG",
+        detail: "denied",
+      });
+      // The thread itself stays live: only that message is refused.
+      expect(h.daemon.agents.byRef("t3code:thr-root")?.live).toBe(true);
+      expect(h.of("ack")).toHaveLength(0);
+    },
+  );
 });
 
 describe("#4299 no claude-code twin for a Claude session T3 Code runs", () => {

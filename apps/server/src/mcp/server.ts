@@ -1,4 +1,8 @@
-import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
+import {
+  type CallToolResult,
+  McpServer,
+  type ServerContext,
+} from "@modelcontextprotocol/server";
 import {
   type DataLimitEnv,
   dataLimits,
@@ -26,6 +30,7 @@ import {
 import { logError } from "../log.js";
 import { mintRequestCaller, type RequestCaller } from "../page-reads/caller.js";
 import { toRuntimeApiError } from "../runtime/do.js";
+import type { ViewerAgent } from "../runtime/viewer-presence-agent.js";
 import {
   type AgentAttr,
   clientVersionOf,
@@ -50,6 +55,7 @@ import {
   SKILL_DOC_URI,
   skillUrl,
 } from "./skill.js";
+import { needsTextPayload } from "./text-payload.js";
 import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerAttachmentTools } from "./tools/attachments.js";
 import { registerBusTools } from "./tools/bus.js";
@@ -87,6 +93,8 @@ export type McpContext = {
   /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
   analyticsState?: McpTrackingState;
   desktopProof?: DesktopProofKey;
+  /** Present only on the ordinary MCP endpoint when viewer presence is enabled. */
+  viewerAgent?: ViewerAgent;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */
@@ -548,7 +556,11 @@ export function mcpHandler(
  */
 type Dispatch = {
   _registeredTools: Record<string, unknown>;
-  executeToolHandler: (tool: unknown, args: unknown, ctx: unknown) => unknown;
+  executeToolHandler: (
+    tool: unknown,
+    args: unknown,
+    ctx: ServerContext,
+  ) => unknown;
 };
 /** publish_artifact args that name an artifact and set its visibility, nothing else (`message` is ignored). */
 const isVisibilityOnlyCall = (args: unknown): boolean => {
@@ -744,70 +756,6 @@ function enforceToolPolicy(server: McpServer, t: ToolEnv): void {
   };
 }
 
-/** MCP protocol version that introduced `structuredContent` on tool results. */
-const STRUCTURED_CONTENT_PROTOCOL = "2025-06-18";
-const PROTOCOL_DATE = /^\d{4}-\d{2}-\d{2}$/;
-const AGY_META_PREFIX = "antigravity.google/";
-const AGY_NAME = /antigravity|^agy(?:$|[^a-z0-9])/i;
-const AGY_UA = /antigravity/i;
-const UA_PREFIX_MAX = 512;
-
-type ToolCallCtx = {
-  mcpReq?: { _meta?: Record<string, unknown> };
-  http?: { req?: Request };
-};
-
-/**
- * Whether this MCP client does not consume `structuredContent` and therefore
- * needs the JSON payload in `content[0].text` (#3473).
- *
- * Stateless Streamable HTTP creates a fresh McpServer per request, so 2025-era
- * `initialize` clientInfo/capabilities are absent on `tools/call` (and MCP
- * ClientCapabilities has no structuredContent flag). Detection therefore reads
- * per-request facts on `tools/call`:
- * - Antigravity `params._meta` (`antigravity.google/*`, present on OAuth, PAT,
- *   linked, unlinked, and subagent calls; verified on agy 1.5.19/1.5.20).
- * - OAuth registered `client_name` (`via.kind === "grant"`, e.g. "Google
- *   Antigravity"); user-chosen PAT labels are never checked.
- * - Bus-linked Antigravity session (`identity.kind === "antigravity"`).
- * - Per-request `clientInfo.name` (2026-07-28 envelope / stateful sessions,
- *   e.g. "antigravity-client") or `User-Agent` naming Antigravity.
- * - Pre-2025-06-18 MCP protocol version (`2024-10-07`, `2024-11-05`,
- *   `2025-03-26`), before `structuredContent` existed in MCP.
- */
-function needsTextPayload(
-  server: McpServer,
-  t: ToolEnv,
-  ctx: ToolCallCtx | undefined,
-): boolean {
-  const meta = ctx?.mcpReq?._meta;
-  if (meta && typeof meta === "object") {
-    for (const key of Object.keys(meta)) {
-      if (key.startsWith(AGY_META_PREFIX)) return true;
-    }
-  }
-  if (t.agent?.identity?.kind === "antigravity") return true;
-  if (
-    t.agent &&
-    t.agent.via?.kind !== "token" &&
-    (t.agent.via?.kind === "grant" || t.clientVersion === true) &&
-    AGY_NAME.test(t.agent.name.trim())
-  )
-    return true;
-  const clientName = server.server.getClientVersion()?.name;
-  if (clientName && AGY_NAME.test(clientName.trim())) return true;
-  const headers = ctx?.http?.req?.headers;
-  const ua = headers?.get("user-agent");
-  if (ua && AGY_UA.test(ua.slice(0, UA_PREFIX_MAX))) return true;
-  const proto = (
-    headers?.get("mcp-protocol-version") ??
-    server.server.getNegotiatedProtocolVersion()
-  )?.trim();
-  if (proto && PROTOCOL_DATE.test(proto) && proto < STRUCTURED_CONTENT_PROTOCOL)
-    return true;
-  return false;
-}
-
 /**
  * Includes the serialized `structuredContent` JSON in `content[0].text` for
  * clients that ignore `structuredContent`, keeping `structuredContent` intact
@@ -816,7 +764,7 @@ function needsTextPayload(
 function withTextPayload(
   server: McpServer,
   t: ToolEnv,
-  ctx: unknown,
+  ctx: ServerContext,
   r: CallToolResult | undefined,
 ): CallToolResult | undefined {
   if (
@@ -824,7 +772,14 @@ function withTextPayload(
     r.isError ||
     !r.structuredContent ||
     typeof r.structuredContent !== "object" ||
-    !needsTextPayload(server, t, ctx as ToolCallCtx | undefined)
+    !needsTextPayload({
+      agent: t.agent,
+      clientVersion: t.clientVersion,
+      clientInfoName: server.server.getClientVersion()?.name,
+      headers: ctx?.http?.req?.headers,
+      meta: ctx?.mcpReq?._meta,
+      protocolVersion: server.server.getNegotiatedProtocolVersion(),
+    })
   )
     return r;
   const json = JSON.stringify(r.structuredContent);

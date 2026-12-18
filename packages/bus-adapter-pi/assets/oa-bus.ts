@@ -512,9 +512,9 @@ const oversizedText = (size: number, msgId: string): string =>
 const STATUS_COPY = {
   rate_limited: "You set your status too often. Wait a minute and try again.",
   hub_unavailable:
-    "This machine is not connected to the hub right now. Try again in a moment.",
+    "The bus daemon cannot reach this Open Artifacts instance. Run `oa-bus doctor` to check the connection.",
   not_registered:
-    "This session is not registered on the bus yet. Try again in a moment.",
+    "The bus has not registered this session yet. Run `oa-bus status`. If this session is still missing, ask the user to run `oa-bus install` and restart the session.",
   bad_frame:
     "The hub did not accept that request. Ask the user to run oa-bus doctor.",
 };
@@ -583,7 +583,8 @@ const reachNamespacesOf = (
   );
   if (bad !== undefined)
     return {
-      error: `oa-bus: namespaces: "${bad.slice(0, 40)}" is not a namespace. Use one as list_agents shows it. Nothing was asked.`,
+      error:
+        "oa-bus: namespaces: invalid namespace. Use one as list_agents shows it. Nothing was asked.",
     };
   return { namespaces: [...new Set(list)] };
 };
@@ -877,7 +878,7 @@ const TOOLS = [
     name: "oabus_send_message",
     label: "Open Artifacts bus: send message",
     description:
-      "Use the bus by default for peer coordination, including handoffs, holds, reviews and CI, never for acknowledgments. After an @Name mention, message only a different, unmentioned agent with work to do or a recipient whose mentions[].delivery is gone in add_comment.",
+      "Use the bus by default for peer coordination, including handoffs, holds, reviews and CI, never for acknowledgments. After send_message, refer to the peer by plain Name in comments and pages. Use @Name only to wake a peer and subscribe them to future human replies in that thread. After a mention, message only a different, unmentioned agent with work to do or a recipient whose mentions[].delivery is gone in add_comment.",
     parameters: {
       type: "object",
       properties: {
@@ -1270,6 +1271,12 @@ function nameOf(title: string | undefined, kind: string): string {
 // Pi's session manager flattens multiline names before storing them.
 const piTitle = (name: string | undefined) =>
   name?.replace(/[\r\n]+/g, " ").trim();
+
+// Mirror bus-adapter-claude-code/src/t3code.ts in this standalone asset.
+const T3_UUID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
+const SAFE_THREAD_ID_RE = new RegExp(
+  `^(?:[A-Za-z0-9_.-]{1,121}|mcp:${T3_UUID}(?::fork)?|mcp:launch:[0-9a-f]{64}|thread:project:${T3_UUID}:${T3_UUID})$`,
+);
 
 type Identity = {
   ref: string;
@@ -2371,12 +2378,7 @@ export default function oaBus(pi: Pi): void {
 
   const t3ThreadId = (): string | undefined => {
     const raw = process.env.T3CODE_THREAD_ID?.trim();
-    if (
-      !raw ||
-      raw === "." ||
-      raw === ".." ||
-      !/^[A-Za-z0-9_.-]{1,121}$/.test(raw)
-    )
+    if (!raw || raw === "." || raw === ".." || !SAFE_THREAD_ID_RE.test(raw))
       return undefined;
     return raw;
   };

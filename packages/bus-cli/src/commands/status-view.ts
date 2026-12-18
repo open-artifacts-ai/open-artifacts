@@ -53,6 +53,7 @@ export type StatusScreen = {
   machine?: string | undefined;
   instances: InstanceView[];
   folderHint?: string | undefined;
+  memoryHint?: string | undefined;
   /** Printed between instances and Agents only when non-empty (#3328 S2). */
   attention?: AttentionItem[];
   /** Omitted when the daemon or all instances are down. */
@@ -125,6 +126,8 @@ const SHORT_APP: Record<string, string> = {
   openclaw: "OpenClaw",
   freehand: "FreeHand",
   t3code: "T3 Code",
+  "kimi-work": "Kimi Work",
+  "gemini-cli": "Gemini CLI",
 };
 
 /** Compact app label for agent rows. */
@@ -154,7 +157,7 @@ export function shortNamespace(ns: string): string {
 }
 
 const DEFAULT_NAME =
-  /^(agent|claude|code|codex|opencode|cyberstrike|pi|omp|hermes|openclaw|agy|freehand|t3code)(-\d+)?$/i;
+  /^(agent|claude|code|codex|opencode|cyberstrike|pi|omp|hermes|openclaw|agy|freehand|t3code|kimi-work|gemini-cli)(-\d+)?$/i;
 
 /**
  * Harness-generated default names with no real status (or only "starting")
@@ -331,6 +334,10 @@ export function renderStatusScreen(
   }
 
   if (screen.folderHint) lines.push(screen.folderHint);
+  if (screen.memoryHint)
+    lines.push(
+      ...wrapWithPrefix("  ", 2, "  ", 2, screen.memoryHint, width, more),
+    );
 
   // 2b. Needs attention (#3328 S2) — only when something is wrong
   const attention = screen.attention ?? [];

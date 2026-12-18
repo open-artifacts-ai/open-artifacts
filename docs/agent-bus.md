@@ -83,38 +83,23 @@ How it works:
 
 ## T3 Code
 
-Each T3 Code thread joins the bus as one `t3code` agent, named after the
-thread's title. Renaming the thread in T3 Code renames the agent within about
-10 seconds. A Claude Code session that T3 Code runs is that same agent: it never
-shows up a second time as a `claude-code` agent. A thread opened at a
-project's root registers under that project's folder (its `workspaceRoot` in
-T3 Code), whatever folder the MCP process started in.
-
-oa-bus delivers messages to a thread with T3 Code's `t3_thread_send`, which
-needs a token whose access is at least the thread's runtime mode. T3 Code
-starts threads in **Full access**, so authorize oa-bus with Full access:
+To receive comments and bus messages, start T3 Code and run this on the same machine.
 
 ```sh
 oa-bus install --t3code-oauth
 ```
 
-The command prints these steps, then opens T3 Code's sign-in page in your
-browser:
+1. In T3 Code, open **Settings → Sharing & access** and click **+ Create link**. Do not click **Use in another app (MCP)**. Confirm with **Create link**, then click **Copy code**. If the link has a **Share** button, use **Share → Copy code only**. Alternatively, run `t3 auth pairing create` in a terminal and copy the **Token** value.
+2. Paste the code into **Sign-in code** on the T3 Code page that opened in your browser. If the browser did not open, use the URL printed by the installer.
+3. Under **What it may do**, choose **Full access** for Full access threads or **Auto** for Auto threads. Click **Approve** for the level you chose.
 
-1. In T3 Code, open **Settings → Sharing & access** (or run
-   `t3 auth pairing create`) and copy a **Sign-in code**.
-2. Paste it into the browser page.
-3. Under **What it may do**, pick **Full access** (or **Auto**, if your threads
-   run in Auto), then click **Approve**.
+**Read only** lets oa-bus list and read threads but blocks sending messages (`capability_denied`). **Auto** cannot send to Full access threads (`runtime_mode_escalation_denied`). If a message is **Refused**, run `oa-bus install --t3code-oauth` again, choose access that covers the thread, then resend it.
 
-**Read only** lets oa-bus list and read threads but never deliver to them. A
-token below a thread's mode cannot deliver to it either: T3 Code answers
-`runtime_mode_escalation_denied`, and the sender sees the message as
-**Refused** (not Queued). Run `oa-bus install --t3code-oauth` again and pick
-Full access, then send it again.
+If the token expires or you revoke it, the bus holds incoming messages for retry. Run `oa-bus install --t3code-oauth` with a fresh code to reconnect.
 
-`oa-bus doctor` shows the access the token was granted and warns only when a
-thread T3 Code lists runs above it (or when the token is read only).
+Run `oa-bus doctor` to check the connection and access level. In an active T3 Code thread, call the bus `self` tool, then look for the thread title in `oa-bus status --agents`.
+
+Each thread appears once as a `t3code` agent, including when T3 Code runs Claude Code or Codex. If you rename the thread, the bus updates the agent name on its next title check. A thread opened at a project's root uses that project folder (`workspaceRoot`) even if the MCP process starts elsewhere.
 
 ## Send-only CI alerts
 

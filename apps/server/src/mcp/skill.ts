@@ -7,6 +7,7 @@ import {
   dataLimits,
   type Harness,
   harnessSkills,
+  MEMORY_FLAG,
   parseFeatures,
   parseHarness,
   REACT_RUNTIME_FLAG,
@@ -116,6 +117,7 @@ export function formatFeaturesOf(
     slides: flags["slides.enabled"] === true,
     folders: flags["folders.enabled"] === true,
     reactRuntime: flags[REACT_RUNTIME_FLAG] === true,
+    memory: flags[MEMORY_FLAG] === true,
   };
 }
 
@@ -156,7 +158,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(docs|docCreation|slides|folders|docSuggest|reactRuntime|github|bus)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(docs|docCreation|slides|folders|docSuggest|reactRuntime|github|bus|memory)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -185,6 +187,7 @@ export const applyFeatureGates = (
         | "folders"
         | "docSuggest"
         | "reactRuntime"
+        | "memory"
         | "github"
         | "bus",
       inner: string,
@@ -236,7 +239,7 @@ export const FOLLOW_PR_LINE =
 
 export const busLine = (on: boolean, origin: string): string =>
   on
-    ? "- Find peers by bus name with the oa_bus list_agents tool (it comes from the bus client, not from /mcp). Your harness's own session list does not show agents on other machines.\n" +
+    ? "- Find peers by bus name with the oa_bus list_agents tool (it comes from the bus client, not from /mcp). Your harness's own session list does not show agents on other machines. Use the plain name for `send_message` and when referring to that peer on a page.\n" +
       "- For direct messages, use the bus tools installed for your harness: the oa_bus MCP server, or the oa-bus extension. Don't borrow another harness's config to get them. If they fail, report it to your lead or human with the error and any fix it suggests. Don't run that fix without your user's yes.\n" +
       busSetupLine(origin) +
       "\n" +
@@ -264,7 +267,9 @@ export const harnessNote = (
   // OpenCode, OpenClaw and, when opted in, Hermes, so that copy names each
   // harness's bus tools.
   if (skillPath.startsWith("~/.agents/skills/"))
-    return "Bus tools by harness\n\n- pi, oh-my-pi, OpenClaw and Hermes use `oabus_list_agents`, `oabus_send_message`.\n- Codex uses `mcp__oa_bus__list_agents`, `mcp__oa_bus__send_message`.\n- OpenCode and CyberStrike use `oa_bus_list_agents`, `oa_bus_send_message`.\n\n";
+    return "Bus tools by harness\n\n- pi, oh-my-pi, OpenClaw and Hermes use `oabus_list_agents`, `oabus_send_message`.\n- Codex uses `mcp__oa_bus__list_agents`, `mcp__oa_bus__send_message`.\n- OpenCode and CyberStrike use `oa_bus_list_agents`, `oa_bus_send_message`.\n- Gemini CLI uses `mcp_oa_bus_*`.\n\n";
+  if (harness === "kimi-work" || harness === "gemini-cli")
+    return `Call \`${busToolName("self")}\` each turn for messages. Idle chats cannot wake.${harness === "kimi-work" ? " Chats on one project server share an address." : ""} Use \`${busToolName("follow")}\`, \`${busToolName("list_agents")}\` and \`${busToolName("send_message")}\`.\n\n`;
   return `This copy is for one harness: here \`${busToolName("list_agents")}\` is list_agents and \`${busToolName("send_message")}\` is send_message.\n\n`;
 };
 
@@ -293,7 +298,7 @@ export async function renderSkill(
   const docs = docsAvailable(env);
   const resolvedFlags = flags ?? (await skillRuntimeFlags(env));
   const features = formatFeaturesOf(env, resolvedFlags);
-  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}|${harness ?? ""}`;
+  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}${features.memory ? "m" : ""}|${harness ?? ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const md = await fillSkillTokens(
@@ -437,9 +442,12 @@ export const skillEtag = (
   const docs = docsAvailable(env) ? "-docs" : "";
   const bus = on ? "-bus" : "";
   const features = formatFeaturesOf(env, flags ?? offlineFlags(env as Env));
-  const hash = hasRuntimeFormatFlag(features)
-    ? fnv(`${baseHash}\0${coreFormatHabits(features)}`)
-    : baseHash;
+  const hash =
+    hasRuntimeFormatFlag(features) || features.memory
+      ? fnv(
+          `${baseHash}\0${coreFormatHabits(features)}${features.memory ? "\0memory" : ""}`,
+        )
+      : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;
   return `"${VERSION}-${plan}${doc}${hosted}${docs}${bus}-${tpl}${note ? `-${fnv(note)}` : ""}"`;
 };

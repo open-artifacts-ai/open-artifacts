@@ -34,7 +34,6 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
   type MemoryCredential,
-  type MemoryWriteGuard,
   memoryReadCredentialGuardSql,
   verifyMemoryReadCredential,
 } from "../mcp/memory-auth.js";
@@ -53,8 +52,8 @@ import {
   meaningIds,
   pauseRecall,
   RECALL_TOP_K,
-  recallBound,
-  recallPausedUntil,
+  RecallPaused,
+  recallAccess,
   revisionSql,
 } from "../services/user-word-recall.js";
 import { levelSql, listFilterSql } from "./authz-sql.js";
@@ -62,7 +61,13 @@ import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { inheritedCommentAccessSql } from "./caps.js";
 import { pageDb } from "./db.js";
 import { commenterPathSql, mergedShareRoleSql } from "./grants.js";
-import { callerNow, callerShareOn, readableSql, sameUserSql } from "./guard.js";
+import {
+  callerNow,
+  callerShareOn,
+  readableSql,
+  sameUserSql,
+  sqlFromGuard,
+} from "./guard.js";
 import {
   EFFECTIVE_ALWAYS_ON_SQL,
   liveMemoryMemberGuard,
@@ -136,20 +141,6 @@ function mayReadMemoryComments(
     return true;
   }
   return false;
-}
-
-/** Converts a positional `?`-bound SQL guard into a Drizzle SQL fragment. */
-function sqlFromGuard(guard: MemoryWriteGuard): SQL {
-  const parts = guard.sql.split("?");
-  if (parts.length - 1 !== guard.params.length) {
-    throw new Error("memory guard placeholder mismatch");
-  }
-  const chunks: SQL[] = [];
-  for (let i = 0; i < parts.length; i++) {
-    if (parts[i]) chunks.push(sql.raw(parts[i] as string));
-    if (i < guard.params.length) chunks.push(sql`${guard.params[i]}`);
-  }
-  return sql.join(chunks, sql``);
 }
 
 /**
@@ -950,18 +941,19 @@ async function meaningLists(
   want: { pages: boolean; words: boolean },
 ): Promise<{ pages: string[] | null; words: string[] | null } | null> {
   if (!want.pages && !want.words) return null;
-  if (!recallBound(env)) return null;
+  const recall = await recallAccess(env);
+  if (recall.mode === "keyword") return null;
   try {
-    if ((await recallPausedUntil(env).catch(() => null)) !== null) return null;
     // One embedding serves both lookups.
-    const queryVector = embedQuery(env, q);
+    const queryVector = embedQuery(recall, q);
     queryVector.catch(() => undefined);
     const [pages, words] = await Promise.all([
-      want.pages ? memoryMeaningIds(env, userId, q, queryVector) : null,
-      want.words ? meaningIds(env, userId, { text: q, queryVector }) : null,
+      want.pages ? memoryMeaningIds(recall, userId, q, queryVector) : null,
+      want.words ? meaningIds(recall, userId, { text: q, queryVector }) : null,
     ]);
     return { pages, words };
   } catch (e) {
+    if (e instanceof RecallPaused) return null;
     if (isAllowanceError(e)) await pauseRecall(env).catch(() => undefined);
     logWarn("memory_search_recall_fallback", e);
     return null;

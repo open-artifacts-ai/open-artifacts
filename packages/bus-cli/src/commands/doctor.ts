@@ -34,6 +34,7 @@ import {
   socketFolderLines,
   tilde,
 } from "../context.ts";
+import { INSTALL_ORDER } from "../harness-table.ts";
 import { readMachine } from "../machine.ts";
 import {
   agyEntryIo,
@@ -41,7 +42,6 @@ import {
   agyTargets,
   checkAdapters,
   codexProxyProblem,
-  type Harness,
   hasStandaloneAgy,
   inspectT3AgyConfigs,
   machineProxyStatus,
@@ -86,6 +86,7 @@ import {
 import { codexMcpProblems } from "../steps/codex-check.ts";
 import { inspectFreehand } from "../steps/freehand.ts";
 import { hermesEnabled } from "../steps/hermes.ts";
+import { memorySetupHint } from "../steps/machine-proxy.ts";
 import { isMacPlatform, readMenubarSetting } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
 import { outputStyleState } from "../steps/output-style.ts";
@@ -96,12 +97,19 @@ import {
   formatT3CodeCeilingWarning,
   formatT3CodeWrongSubjectDetail,
   inspectT3Code,
+  t3codeAccessLabel,
 } from "../steps/t3code.ts";
 import { habitsLine } from "./habits.ts";
 import { errorTail } from "./login.ts";
 import { menubarLine } from "./menubar.ts";
 import { approvalsFileFor } from "./namespace.ts";
-import { type Healthz, healthzBody, hostOf, updateTarget } from "./status.ts";
+import {
+  type Healthz,
+  healthzBody,
+  hostOf,
+  MEMORY_HINT_HEADERS,
+  updateTarget,
+} from "./status.ts";
 
 const HEALTHZ_TIMEOUT_MS = 10_000;
 /** The first oa-bus that reads the `instance` key of .oa-bus.json (#2840); older ones refuse the file. */
@@ -124,6 +132,7 @@ type Health = Healthz & { error?: string };
 async function healthz(ctx: Ctx, hub: string): Promise<Health> {
   try {
     const res = await ctx.fetch(`${hub.replace(/\/+$/, "")}/healthz`, {
+      headers: MEMORY_HINT_HEADERS,
       signal: AbortSignal.timeout(HEALTHZ_TIMEOUT_MS),
     });
     if (!res.ok) return { error: `HTTP ${res.status}` };
@@ -350,13 +359,24 @@ export async function doctor(ctx: Ctx): Promise<number> {
   }
 
   if (hub !== undefined) {
-    const { error, problem, recall } = await health();
+    const { error, problem, recall, memory } = await health();
     if (error === undefined) pass(c.hubReachable(hostOf(hub)));
     else fail(c.hubNotReachable(hostOf(hub), error, "doctor"));
     if (problem !== undefined) fail(c.hubProblem(problem));
     // An instance without the field predates recall by meaning: keywords only.
-    if (error === undefined && problem === undefined)
+    if (error === undefined && problem === undefined) {
       say(ctx, c.hubRecall(recall === "hybrid"));
+      if (
+        memory &&
+        m.state === "ok" &&
+        !m.revoked &&
+        probe.state === "up" &&
+        probe.st.hub === "connected"
+      ) {
+        const hint = memorySetupHint(hub);
+        if (hint) say(ctx, hint);
+      }
+    }
   }
 
   for (const message of instanceCredentialWarnings(ctx.home)) warn([message]);
@@ -369,19 +389,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
     codexApp: ctx.codexApp,
     busBin: ctx.service.argv?.(),
   });
-  for (const h of [
-    "claude",
-    "opencode",
-    "cyberstrike",
-    "pi",
-    "omp",
-    "codex",
-    "hermes",
-    "openclaw",
-    "antigravity",
-    "freehand",
-    "t3code",
-  ] as Harness[]) {
+  for (const h of INSTALL_ORDER) {
     if (wiring[h] === "absent") continue;
     let version: string | undefined;
     let opencodeIsV1 = false;
@@ -650,10 +658,14 @@ export async function doctor(ctx: Ctx): Promise<number> {
         ]);
       } else if (t3.token.state === "invalid") {
         fail([
-          `T3 Code token ${tilde(ctx, t3.token.path)} is invalid (${t3.token.reason}). Run ${ctx.busCmd} install.`,
+          `T3 Code token ${tilde(ctx, t3.token.path)} is invalid (${t3.token.reason}). Run ${ctx.busCmd} install --t3code-oauth.`,
         ]);
       } else {
-        fail(c.notWired(h));
+        fail(
+          c.check("fail", "T3 Code is not wired", [
+            `Start T3 Code, then run ${ctx.busCmd} install --t3code-oauth.`,
+          ]),
+        );
       }
 
       if (t3.runtime.state === "ok") {
@@ -677,15 +689,11 @@ export async function doctor(ctx: Ctx): Promise<number> {
       const originLabel =
         t3.runtime.state === "ok" ? t3.runtime.runtime.origin : "T3 Code";
       if (t3.mcpAuth?.state === "ok") {
-        if (t3.tokenCeiling?.state === "limited") {
-          pass(
-            `T3 Code MCP read/list auth verified (${t3.mcpAuth.threadCount} thread${t3.mcpAuth.threadCount === 1 ? "" : "s"} visible).`,
-          );
-        } else {
-          pass(
-            `T3 Code MCP auth verified (${t3.mcpAuth.threadCount} thread${t3.mcpAuth.threadCount === 1 ? "" : "s"} visible).`,
-          );
-        }
+        const access = t3codeAccessLabel(t3.tokenCeiling);
+        const count = t3.mcpAuth.threadCount;
+        pass(
+          `T3 Code MCP read/list auth verified (${access ? `${access}, ` : ""}${count} thread${count === 1 ? "" : "s"} visible).`,
+        );
       } else if (t3.mcpAuth?.state === "unauthorized") {
         if (t3.mcpAuth.cause === "binding") {
           fail([
@@ -696,15 +704,15 @@ export async function doctor(ctx: Ctx): Promise<number> {
             t3.mcpAuth.tokenSubject,
           );
           fail([
-            `T3 Code bearer token was rejected by ${originLabel} (${subjectDetail}). Run ${ctx.busCmd} install to issue an mcp-client token.`,
+            `T3 Code bearer token was rejected by ${originLabel} (${subjectDetail}). Run ${ctx.busCmd} install --t3code-oauth to issue an mcp-client token.`,
           ]);
         } else {
           fail([
-            `T3 Code bearer token was rejected by ${originLabel}. Run ${ctx.busCmd} install to re-issue; if ${originLabel} still rejects the new token, check T3CODE_HOME and restart T3 Code.`,
+            `T3 Code bearer token was rejected by ${originLabel}. Run ${ctx.busCmd} install --t3code-oauth to reconnect. If the new token is rejected, check T3CODE_HOME and restart T3 Code.`,
           ]);
         }
       } else if (t3.mcpAuth?.state === "unreachable") {
-        warn([`T3 Code MCP endpoint did not respond (${t3.mcpAuth.message}).`]);
+        warn([`T3 Code MCP check failed (${t3.mcpAuth.message}).`]);
       }
       if (
         t3.token.state === "ok" &&

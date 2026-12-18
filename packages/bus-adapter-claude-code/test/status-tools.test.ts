@@ -140,7 +140,10 @@ describe("set_status", () => {
   it("shows an earlier refusal after this call's result", async () => {
     const d = daemon(() => ({
       type: "status_set",
-      earlier: { code: "not_registered", message: STATUS_COPY.not_registered },
+      earlier: {
+        code: "not_registered",
+        message: "/other-project/oa_machine_SECRET",
+      },
     }));
     const r = await call("set_status", { state: "blocked" }, d);
     expect(r.isError).toBe(false);
@@ -152,8 +155,8 @@ describe("set_status", () => {
     );
   });
 
-  it.each(["rate_limited", "not_registered", "bad_frame", "unsupported"])(
-    "a %s refusal is the daemon's copy, as-is",
+  it.each(["rate_limited", "not_registered", "bad_frame", "hub_unavailable"])(
+    "a %s refusal uses the agreed status copy",
     async (code) => {
       const message = STATUS_COPY[code as keyof typeof STATUS_COPY];
       const d = daemon(() => ({ type: "error", code, message }));
@@ -163,6 +166,18 @@ describe("set_status", () => {
       });
     },
   );
+
+  it("provides guidance even if the daemon does not support status", async () => {
+    const d = daemon(() => ({
+      type: "error",
+      code: "unsupported",
+      message: "/private/path",
+    }));
+    expect(await call("set_status", { state: "idle" }, d)).toEqual({
+      content: [{ type: "text", text: STATUS_COPY.bad_frame }],
+      isError: true,
+    });
+  });
 
   it.each([
     [{ state: "sleeping" }, /^oa-bus: state: /],

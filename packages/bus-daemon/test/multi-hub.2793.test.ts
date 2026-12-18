@@ -277,7 +277,7 @@ describe("one daemon, two hubs (#2793 S3)", () => {
   });
 
   it("revoking hub B closes B only, writes its marker, and A still delivers", async () => {
-    const { h, hubB, home, mail } = await setup();
+    const { h, hubB, home, mail, b } = await setup();
     const bHub = h.daemon.hubs.get("b");
     hubB.revoke();
     await vi.waitFor(() =>
@@ -285,6 +285,16 @@ describe("one daemon, two hubs (#2793 S3)", () => {
     );
     expect(bHub?.open).toBe(false);
     expect(h.daemon.hub.open).toBe(true);
+    for (const type of ["self", "list", "set_status", "following"] as const) {
+      const reply = await b.request({ type, row: true, state: "working" });
+      expect(reply).toMatchObject({
+        type: "error",
+        code: "instance_revoked",
+        message:
+          "This instance revoked this machine's access. Ask the user to run `oa-bus login --instance <url>` with that instance's address to re-approve it.",
+      });
+      expect(JSON.stringify(reply)).not.toContain(TOKEN_B);
+    }
     h.toDaemon(deliverFrame(M("e"), "refA"));
     await vi.waitFor(() => expect(h.of("ack")).toHaveLength(1));
     expect(mail.map((m) => m.ref)).toEqual(["refA"]);
@@ -302,10 +312,16 @@ describe("one daemon, two hubs (#2793 S3)", () => {
       mkdtempSync(join(tmpdir(), "ob-2793-rv-")),
       "revoked",
     );
-    const { h, hubB } = await setup({ onRevoked, revokedFile });
+    const { h, hubB, a } = await setup({ onRevoked, revokedFile });
     h.revoke();
     await vi.waitFor(() => expect(onRevoked).toHaveBeenCalled());
     process.exitCode = 0;
+    expect(await a.request({ type: "self", row: true })).toMatchObject({
+      type: "error",
+      code: "machine_revoked",
+      message:
+        "This machine's access to Open Artifacts was revoked. Ask the user to run `oa-bus install` to re-approve it.",
+    });
     expect(h.daemon.hubs.get("b")?.open).toBe(true);
     expect(hubB.upgrades).toHaveLength(1);
   });
@@ -647,6 +663,11 @@ describe("review fixes (#2793 S3)", () => {
     await h.next("agent_up");
     expect(h.daemon.hubs.get("b")).toBeUndefined();
     expect(hubB.upgrades).toEqual([]);
+    const client = await h.adapter("revoked", { cwd: "/b/proj" });
+    expect(await client.request({ type: "self", row: true })).toMatchObject({
+      type: "error",
+      code: "instance_revoked",
+    });
     expect(logs.some((l) => l.includes("revoked by its hub"))).toBe(true);
     // A marker for an older key is stale: a newer key is used.
     writeFileSync(

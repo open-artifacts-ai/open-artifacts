@@ -10,6 +10,7 @@ import {
   CLAUDE_PLUGIN_ENABLED,
   CODING_AGENTS_TITLE,
   LLMS_PATH,
+  llmsInputs,
   renderLlms,
 } from "../src/mcp/llms.js";
 import {
@@ -379,10 +380,60 @@ describe("llms.txt can't drift from agentClients", () => {
   // The dashboard derives its origin separately (appOrigin / location), the
   // same split /skill.md has, so the two agree whenever those origins do.
   const all = agentClients(mcpUrl, { tokenFile });
-  const oauth = all.filter((s) => s.variant === "oauth");
+  const { clients: oauth } = llmsInputs(HOST);
   const token = all.filter((s) => s.variant === "token");
 
-  it("Connect's code blocks are agentClients' OAuth then token snippets, in order", async () => {
+  it("keeps every dashboard snippet and adds manual Work and Gemini CLI connections before Generic", async () => {
+    const manual = oauth.filter((s) =>
+      ["Kimi Work", "Gemini CLI"].includes(s.agent),
+    );
+    expect(oauth.filter((s) => !manual.includes(s))).toEqual(
+      all.filter((s) => s.variant === "oauth"),
+    );
+    expect(oauth.slice(-3).map((s) => s.agent)).toEqual([
+      "Kimi Work",
+      "Gemini CLI",
+      "Generic",
+    ]);
+    expect(manual.map((s) => JSON.parse(s.code))).toEqual([
+      { mcpServers: { "open-artifacts": { url: mcpUrl, auth: "oauth" } } },
+      { mcpServers: { "open-artifacts": { httpUrl: mcpUrl } } },
+    ]);
+    const work =
+      "~/Library/Application Support/kimi-desktop/daimon-share/daimon";
+    expect(manual.map((s) => s.file)).toEqual([
+      `${work}/runtime/kimi-code/home/mcp.json`,
+      "~/.gemini/settings.json",
+    ]);
+    const on = await guide(E({ HOSTED: undefined }));
+    expect(on).toContain(`${work}/skills/<name>/SKILL.md`);
+    expect(on).toContain("Idle chats cannot wake");
+    expect(on).toContain("Skip the naming step");
+    expect(on).toContain("other members’ comments");
+    expect(on).toContain("answers to asks with `list_comments`");
+    expect(on).toContain("share one address");
+    expect(on).toContain("registered Git worktree");
+    expect(on).toContain("have the person run `oa-bus use`");
+    expect(on).toContain("KIMI_SHARE_DIR");
+    expect(on).toContain("GEMINI_CLI_HOME");
+    expect(on).toContain("oa-bus status --instances");
+    for (const e of [
+      E({ HOSTED: "1", FEATURES: "" }),
+      E({ BUS_HUB: undefined }),
+    ]) {
+      const off = await guide(e);
+      expect(off).toContain("### Kimi Work");
+      expect(off).toContain("### Gemini CLI");
+      for (const name of ["orca.dev", "itsorca.dev", "orca-desktop.com"])
+        expect(off).toContain(name);
+      expect(off).not.toContain("oa-bus use");
+      expect(off).not.toContain("Idle chats cannot wake");
+    }
+    const noSkills = await guide(E({ SKILL_MD: "off" }));
+    expect(noSkills).not.toContain("/skills/<name>/SKILL.md");
+  });
+
+  it("Connect's code blocks are the OAuth then token snippets, in order", async () => {
     const connect = sections(await guide()).get("Connect") ?? "";
     expect(codeBlocks(connect)).toEqual([
       ...oauth.map((s) => s.code),
@@ -398,7 +449,7 @@ describe("llms.txt can't drift from agentClients", () => {
     expect([...connect.matchAll(/^#### (.+)$/gm)].map((m) => m[1])).toEqual(
       oauth.map((s) => s.agent),
     );
-    for (const s of all) {
+    for (const s of [...oauth, ...token]) {
       expect(connect).toContain(`Then: ${s.verify}`);
       if (s.file) expect(connect).toContain(`\`${s.file}\``);
       if (s.hint) expect(connect).toContain(`Note: ${s.hint}`);
@@ -662,6 +713,10 @@ describe("the bus install step (#2543)", () => {
       "If another command fails, stop too, and tell the person which command failed and what it printed. Don't try another way to install.",
     );
     expect(step).toContain("They approve this machine once, in their browser");
+    expect(step).toContain(
+      "https://open-artifacts.com/docs/agent-bus.md#t3-code",
+    );
+    expect(step).toContain("only into T3 Code's sign-in page");
     expect(step).not.toMatch(/npx @open-artifacts\/bus[ @]install/);
     expect(step).not.toContain("npm pack");
     expect(step).not.toContain(".bin/oa-bus");

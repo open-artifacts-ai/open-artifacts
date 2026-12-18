@@ -176,6 +176,8 @@ describe("installAdapters", () => {
       "antigravity",
       "freehand",
       "t3code",
+      "kimi-work",
+      "gemini-cli",
     ]);
     expect(calls).toEqual([]);
     expect(existsSync(join(h, ".config"))).toBe(false);

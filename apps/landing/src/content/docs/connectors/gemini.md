@@ -11,6 +11,8 @@ In Gemini on the web, go to **Settings → Connected Apps**. Under **Custom apps
 2. Paste the link into Gemini's custom app field, select **Next** and sign in to Open Artifacts. Check the workspace name before connecting.
 3. In a new Gemini chat, type `@` and choose Open Artifacts.
 
+For the `gemini` terminal command, follow the [Gemini CLI guide](/docs/connectors/gemini-cli/).
+
 ## Manual setup
 
 Without Desktop, use your workspace's web address with `/mcp` at the end, for example `https://artifacts.example.com/mcp`. Enter it in the same custom app field. If the field is missing, check [Google's custom app requirements](https://support.google.com/gemini/answer/17209137?hl=en) for your account or [connect another app](/docs/connect-agents/).

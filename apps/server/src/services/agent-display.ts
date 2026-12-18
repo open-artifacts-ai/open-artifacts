@@ -128,6 +128,8 @@ const PRODUCTS: Record<string, string> = {
   antigravity: "Antigravity",
   freehand: "FreeHand",
   t3code: "T3 Code",
+  "kimi-work": "Kimi Work",
+  "gemini-cli": "Gemini CLI",
 };
 
 /** The longest hub kind token a comment author carries. */

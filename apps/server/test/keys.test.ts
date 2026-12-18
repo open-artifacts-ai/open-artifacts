@@ -54,6 +54,8 @@ describe("deriveKey", () => {
       "oa:github-manifest",
       "oa:analytics-member",
       "oa:oauth-refresh",
+      "oa:viewer-presence",
+      "oa:mcp-session",
       "oa:content-url",
       "oa:upload",
       "oa:pdf-export",

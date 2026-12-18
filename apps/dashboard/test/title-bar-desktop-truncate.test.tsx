@@ -262,8 +262,12 @@ describe("TitleBar desktop single-row truncation & tooltip (#4268)", () => {
     const left = titleBar.children[0] as HTMLElement;
     const right = titleBar.children[1] as HTMLElement;
     expect(titleBar.className).toContain("flex-wrap");
-    expect(left.className).toContain("max-[600px]:flex-[1_1_100%]");
-    expect(right.className).toContain("max-[600px]:flex-[1_1_100%]");
+    expect(left.className).toContain(
+      "[@media(max-width:600px)]:flex-[1_1_100%]",
+    );
+    expect(right.className).toContain(
+      "[@media(max-width:600px)]:flex-[1_1_100%]",
+    );
   });
 });
 

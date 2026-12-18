@@ -8,6 +8,7 @@ import {
 } from "@oa/bus-daemon";
 import { type StatusReply, stripTerminalControls } from "@oa/bus-ipc";
 import { semverGte } from "@oa/bus-protocol";
+import { HARNESSES } from "@oa/shared/harness-skills";
 import { hostSlug } from "@oa/shared/secrets";
 import {
   type Ctx,
@@ -19,7 +20,7 @@ import {
 } from "../context.ts";
 import { HARNESS_LABEL } from "../copy.ts";
 import { originOf, readMachine } from "../machine.ts";
-import type { Harness } from "../steps/adapters.ts";
+import { memorySetupHint } from "../steps/machine-proxy.ts";
 import { savedSkill, skillVersion } from "../steps/skill.ts";
 import {
   type AttentionItem,
@@ -126,6 +127,7 @@ const core = (v: string): string | undefined => {
 };
 
 const UPDATE_PROBE_MS = 1500;
+export const MEMORY_HINT_HEADERS = { "X-OA-Bus-Capabilities": "memory" };
 // Control, format and line-separator characters: never shown.
 const HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 
@@ -133,6 +135,8 @@ const HIDDEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 export type Healthz = {
   version?: string;
   problem?: string;
+  /** Positive opt-in from this instance only. Missing on older servers. */
+  memory?: true;
   /** "hybrid" (by meaning and keywords) or "keyword"; absent on an instance that predates recall. */
   recall?: "hybrid" | "keyword";
 };
@@ -151,11 +155,14 @@ export const healthzBody = async (res: Response): Promise<Healthz> => {
     }
     await reader.cancel().catch(() => {});
     const body = JSON.parse(text.slice(0, 4096)) as {
+      ok?: unknown;
+      memory?: unknown;
       version?: unknown;
       problem?: unknown;
       recall?: unknown;
     };
     return {
+      ...(body.ok === true && body.memory === true ? { memory: true } : {}),
       ...(body.recall === "hybrid" || body.recall === "keyword"
         ? { recall: body.recall }
         : {}),
@@ -170,11 +177,19 @@ export const healthzBody = async (res: Response): Promise<Healthz> => {
 };
 
 /** The hub's `/healthz` within a short bound, no redirects; empty on any failure. */
-const probeHealthz = async (ctx: Ctx, hub: string): Promise<Healthz> => {
+export const probeHealthz = async (
+  ctx: Ctx,
+  hub: string,
+  {
+    hints,
+    timeoutMs = UPDATE_PROBE_MS,
+  }: { hints: boolean; timeoutMs?: number },
+): Promise<Healthz> => {
   try {
     const res = await ctx.fetch(`${hub.replace(/\/+$/, "")}/healthz`, {
+      ...(hints ? { headers: MEMORY_HINT_HEADERS } : {}),
       redirect: "error",
-      signal: AbortSignal.timeout(UPDATE_PROBE_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     return res.ok ? await healthzBody(res) : {};
   } catch {
@@ -332,20 +347,6 @@ function currentNamespace(ctx: Ctx, st: StatusReply): string | undefined {
   return st.namespaces[0]?.namespace;
 }
 
-const SKILL_HARNESSES: readonly Harness[] = [
-  "claude",
-  "codex",
-  "opencode",
-  "cyberstrike",
-  "pi",
-  "omp",
-  "hermes",
-  "openclaw",
-  "antigravity",
-  "freehand",
-  "t3code",
-];
-
 function outdatedSkills(
   ctx: Ctx,
   hubHost: string,
@@ -356,7 +357,7 @@ function outdatedSkills(
   const folder = `open-artifacts-${hostSlug(hubHost)}`;
   const seenFiles = new Set<string>();
   const items: AttentionItem[] = [];
-  for (const h of SKILL_HARNESSES) {
+  for (const h of HARNESSES) {
     const file = savedSkill({ home: ctx.userHome, env: ctx.env }, h, folder);
     if (!file || seenFiles.has(file)) continue;
     seenFiles.add(file);
@@ -708,7 +709,9 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     return 1;
   }
   // Started now so it overlaps the daemon probe; awaited only once daemon answers.
-  const health = probeHealthz(ctx, m.hub);
+  const anyDetail =
+    opts.agents || opts.messages || opts.instances || opts.links;
+  const health = probeHealthz(ctx, m.hub, { hints: !opts.json && !anyDetail });
   const probe = await probeDaemon(ctx, { timeoutMs: 3000 });
   if (probe.state !== "up") {
     const startCmd = ctx.service.kind
@@ -834,8 +837,6 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
     return verdict === "working" ? 0 : 1;
   }
 
-  const anyDetail =
-    opts.agents || opts.messages || opts.instances || opts.links;
   if (anyDetail) {
     const sections: string[][] = [];
     if (opts.agents) {
@@ -874,6 +875,10 @@ export async function status(ctx: Ctx, opts: StatusOpts = {}): Promise<number> {
       machine: m.label || st.label,
       instances,
       folderHint,
+      memoryHint:
+        hz.memory && !hz.problem && st.hub === "connected"
+          ? memorySetupHint(m.hub, width - 2)
+          : undefined,
       attention,
       ...(anyUp
         ? { project: { agents: nsData.agents, others: nsData.others } }

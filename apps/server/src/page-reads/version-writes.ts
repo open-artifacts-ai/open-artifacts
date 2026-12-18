@@ -49,6 +49,7 @@ import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logWarn } from "../log.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
+import type { ViewerAgent } from "../runtime/viewer-presence-agent.js";
 import {
   type AgentAttr,
   countVersionStmt,
@@ -459,6 +460,7 @@ export async function publishNative(
   /** `noCreator`: the page is not the person's own work (the seeded Welcome), so no creator row is written. */
   opts: {
     noCreator?: boolean;
+    viewerAgent?: ViewerAgent;
     sealedFolderId?: string;
     design?: DesignWrite;
     /**
@@ -1571,6 +1573,8 @@ export async function publishNative(
         version,
         true,
         versionEvent(user, agent, now, restoredFrom),
+        opts.viewerAgent,
+        input.message,
       ),
       create ? null : changedNotices(env, id, version, user.id),
     ]),
@@ -1600,6 +1604,7 @@ export async function publishNative(
 }
 
 export type RestoreVersionOpts = {
+  viewerAgent?: ViewerAgent;
   expectedVersion?: number;
   expectedTitle?: string;
   expectedDescription?: string | null;
@@ -1622,8 +1627,11 @@ export async function restoreVersion(
   v: number,
   agent: AgentAttr | null,
   ctx?: Ctx,
+  viewerAgent?: ViewerAgent,
 ): Promise<PublishResult> {
-  return await restoreVersionWithOpts(env, who, id, v, agent, ctx);
+  return await restoreVersionWithOpts(env, who, id, v, agent, ctx, {
+    viewerAgent,
+  });
 }
 
 /** Internal page-reads restore with CAS/guard/extra-statement support (#1218). */
@@ -1947,7 +1955,14 @@ export async function restoreVersionWithOpts(
   await later(
     ctx,
     Promise.all([
-      enqueueIndex(env, id, version, true, versionEvent(user, agent, now, v)),
+      enqueueIndex(
+        env,
+        id,
+        version,
+        true,
+        versionEvent(user, agent, now, v),
+        opts?.viewerAgent,
+      ),
       changedNotices(env, id, version, user.id),
     ]),
   );
@@ -1967,7 +1982,11 @@ export async function publishOrdinary(
   agent: AgentAttr | null,
   ctx?: Ctx,
   mode: PublishMode = "any",
-  opts: { noCreator?: boolean; sealedFolderId?: string } = {},
+  opts: {
+    noCreator?: boolean;
+    sealedFolderId?: string;
+    viewerAgent?: ViewerAgent;
+  } = {},
 ): Promise<PublishResult> {
   return await publishNative(env, user, input, agent, ctx, mode, opts);
 }

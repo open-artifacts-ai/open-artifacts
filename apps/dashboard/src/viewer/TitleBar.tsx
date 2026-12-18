@@ -403,7 +403,7 @@ const PRESSED =
   "[@media(width>600px)_and_(width<960px)]:aria-expanded:border-[var(--oa-border-strong)] [@media(width>600px)_and_(width<960px)]:aria-expanded:bg-[var(--oa-sunken)] [@media(width>600px)_and_(width<960px)]:aria-expanded:shadow-[inset_0_1px_2px_rgb(0_0_0/0.12)]";
 
 /** #2622: phone buttons trim their padding so the second row fits 360px. */
-const BARP = `${BAR} max-[600px]:px-2.5`;
+const BARP = `${BAR} [@media(max-width:600px)]:px-2.5`;
 /** #2622: gold means "waiting for you": the Comments button with asks, as the bell's badge. */
 // #2622: the outline variant's own `dark:bg-input/30` wins over a plain bg in
 // dark, which left amber ink on #32363c. Name the fill for dark too.
@@ -852,7 +852,7 @@ export function TitleBar({
       ref={bar}
       data-bar-stage={barStageActive ? stage : undefined}
       className={[
-        "oa-vt flex flex-wrap items-center gap-[10px] border-0 border-b border-border bg-card px-5 py-[10px] max-[600px]:gap-y-[6px] max-[600px]:px-4 max-[600px]:py-2",
+        "oa-vt flex flex-wrap items-center gap-[10px] border-0 border-b border-border bg-card px-5 py-[10px] [@media(max-width:600px)]:gap-y-[6px] [@media(max-width:600px)]:px-4 [@media(max-width:600px)]:py-2",
         titleEditing ? "" : "[@media(width>600px)]:flex-nowrap",
       ]
         .filter(Boolean)
@@ -861,7 +861,7 @@ export function TitleBar({
       <div
         ref={left}
         data-editing-title={titleEditing ? "" : undefined}
-        className={`flex items-center ${phoneHandoff ? "gap-1 pr-1.5" : "gap-2"} ${titleEditing ? "min-w-0 max-[768px]:flex-[1_1_100%] min-[768px]:min-w-auto min-[768px]:flex-1" : "min-w-0 max-[600px]:flex-[1_1_100%] [@media(width>600px)]:flex-1"}`}
+        className={`flex items-center ${phoneHandoff ? "gap-1 pr-1.5" : "gap-2"} ${titleEditing ? "min-w-0 max-[768px]:flex-[1_1_100%] min-[768px]:min-w-auto min-[768px]:flex-1" : "min-w-0 [@media(max-width:600px)]:flex-[1_1_100%] [@media(width>600px)]:flex-1"}`}
       >
         {phone && !outsider && (
           <InboxReturn>
@@ -1014,7 +1014,7 @@ export function TitleBar({
                       variant="secondary"
                       tabIndex={0}
                       data-access-label=""
-                      className="h-[18px] rounded-sm px-[6px] py-0 text-[length:var(--oa-text-xs)] max-[600px]:max-w-[30vw] max-[600px]:truncate"
+                      className="h-[18px] rounded-sm px-[6px] py-0 text-[length:var(--oa-text-xs)] [@media(max-width:600px)]:max-w-[30vw] [@media(max-width:600px)]:truncate"
                     >
                       {label}
                     </Badge>
@@ -1027,7 +1027,7 @@ export function TitleBar({
             ) : (
               <span
                 data-access-label=""
-                className="shrink-0 text-[length:var(--oa-text-sm)] text-muted-foreground max-[600px]:max-w-[30vw] max-[600px]:truncate max-[600px]:text-[length:var(--oa-text-xs)]"
+                className="shrink-0 text-[length:var(--oa-text-sm)] text-muted-foreground [@media(max-width:600px)]:max-w-[30vw] [@media(max-width:600px)]:truncate [@media(max-width:600px)]:text-[length:var(--oa-text-xs)]"
               >
                 {label}
               </span>
@@ -1064,7 +1064,7 @@ export function TitleBar({
       {phone && !titleEditing && docSync}
       <div
         ref={right}
-        className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:gap-[6px] [@media(width>600px)]:flex-none"
+        className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-2 [@media(max-width:600px)]:flex-[1_1_100%] [@media(max-width:600px)]:gap-[6px] [@media(width>600px)]:flex-none"
       >
         {!phone && docMode}
         {compactMode && (
@@ -1136,7 +1136,7 @@ export function TitleBar({
                   stage >= 1 || compactMode
                     ? "sr-only"
                     : properties
-                      ? "max-[600px]:sr-only"
+                      ? "[@media(max-width:600px)]:sr-only"
                       : "max-[365px]:sr-only"
                 }
               >
@@ -1231,7 +1231,7 @@ export function TitleBar({
           <ShButton
             variant="outline"
             size="xs"
-            className={`${BARP} ${authed ? "max-[600px]:hidden" : ""}`}
+            className={`${BARP} ${authed ? "[@media(max-width:600px)]:hidden" : ""}`}
             disabled
           >
             {MAXIMIZE}
@@ -1242,7 +1242,7 @@ export function TitleBar({
             asChild
             variant="outline"
             size="xs"
-            className={`${BARP} text-foreground hover:text-accent-foreground ${authed ? "max-[600px]:hidden" : ""}`}
+            className={`${BARP} text-foreground hover:text-accent-foreground ${authed ? "[@media(max-width:600px)]:hidden" : ""}`}
           >
             <a href={full} target="_blank" rel="noopener noreferrer">
               {MAXIMIZE}
@@ -1286,7 +1286,7 @@ export function TitleBar({
               <DropdownMenuContent align="end" className={TXT}>
                 {pin && <PinMenuItem pin={pin} viewer />}
                 <DropdownMenuItem
-                  className="gap-1 min-[601px]:hidden"
+                  className="gap-1 [@media(width>600px)]:hidden"
                   disabled={gone}
                   onSelect={openFull}
                 >
@@ -1294,13 +1294,13 @@ export function TitleBar({
                   Full screen
                 </DropdownMenuItem>
                 <DropdownMenuItem
-                  className="min-[601px]:hidden"
+                  className="[@media(width>600px)]:hidden"
                   disabled={gone}
                   onSelect={onVersions}
                 >
                   Versions
                 </DropdownMenuItem>
-                <DropdownMenuSeparator className="min-[601px]:hidden" />
+                <DropdownMenuSeparator className="[@media(width>600px)]:hidden" />
                 {items.map((it) =>
                   it === "separator" ? (
                     <DropdownMenuSeparator key="separator" />

@@ -107,6 +107,11 @@ export function exportSnapshot(storage: DurableObjectStorage, kind: Kind) {
   const tables = snapshot(storage.sql, "name");
   const kv: Record<string, string> = {};
   if (kind === "artifact_runtime") {
+    // Keep the schema but leave viewer identities, private labels and leases
+    // on the source. A migration disconnects all live clients.
+    for (const table of tables) {
+      if (table.name.startsWith("viewer_presence_")) table.rows = [];
+    }
     for (const key of artifactKeys) {
       const value = storage.kv.get(key);
       if (value === undefined) continue;

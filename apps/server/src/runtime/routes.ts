@@ -10,13 +10,18 @@ import {
   dataResetTooLargeMessage,
   isId,
   METHOD_CAPABILITY,
+  newId,
+  PRESENCE_COOKIE,
+  PRESENCE_ID_RE,
   RUNTIME_PARAMS,
   type RuntimeMethod,
   StorageKeyNameSchema,
+  VIEWER_PRESENCE_FLAG,
   type Visibility,
   workerPlanOf,
 } from "@oa/shared";
 import type { Context } from "hono";
+import { getCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
 import {
   accessCtx,
@@ -52,10 +57,12 @@ import {
 } from "../docs/room.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { cappedJson, readCapped } from "../http/body.js";
+import { isEmbedRequest } from "../http/embed.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import { readDocState } from "../page-reads/index.js";
 import type { AppType } from "../routes/index.js";
+import { publicName } from "../services/agent-display.js";
 import { hidesAgents } from "../services/artifacts.js";
 import { docsUnavailable } from "../services/doc-format.js";
 import { docsAvailable } from "../services/docs-available.js";
@@ -70,6 +77,13 @@ import {
   runtimeCall,
   runtimeStub,
 } from "./do.js";
+import {
+  EVENTS_PING_HEADER,
+  VIEWER_PRESENCE_HEADER,
+  viewerPresenceHeader,
+} from "./viewer-presence.js";
+import { agentTouch, restViewerAgent } from "./viewer-presence-agent.js";
+import { viewerPresenceKey } from "./viewer-presence-key.js";
 
 // Literals so Hono infers params; must equal R.data* / R.storage* in @oa/shared.
 const ART = "/api/v1/artifacts/:id";
@@ -396,6 +410,9 @@ const freeDataCap = (
     lowTrust,
   );
 
+const dataTouch = async (c: C, g: Gate, write: boolean) =>
+  agentTouch(c.env, g.artifactId, await restViewerAgent(c), write);
+
 export function mountRuntime(app: AppType): void {
   // viewer.anonId() for an anonymous viewer: their per-artifact public id.
   app.get(ANON_ID, async (c) => {
@@ -413,8 +430,9 @@ export function mountRuntime(app: AppType): void {
     });
     if (!p.success) throw new ApiError("bad_request", "Invalid list request");
     const { collection, cursor, limit: n } = p.data;
+    const touch = await dataTouch(c, g, false);
     return c.json(
-      await runtimeCall(() => stub(c, g).list(collection, cursor, n)),
+      await runtimeCall(() => stub(c, g).list(collection, cursor, n, touch)),
     );
   });
 
@@ -423,7 +441,8 @@ export function mountRuntime(app: AppType): void {
   app.get(COUNT, async (c) => {
     const g = await gate(c, "db.list", "read");
     const col = name(c.req.param("col"), "collection");
-    return c.json(await runtimeCall(() => stub(c, g).count(col)));
+    const touch = await dataTouch(c, g, false);
+    return c.json(await runtimeCall(() => stub(c, g).count(col, touch)));
   });
 
   // A read, but POST: the query is a JSON body.
@@ -431,14 +450,16 @@ export function mountRuntime(app: AppType): void {
     const g = await gate(c, "db.query", "read");
     const col = name(c.req.param("col"), "collection");
     const q = await cappedJson(c, DataQuerySchema, MAX_QUERY_BODY);
-    return c.json(await runtimeCall(() => stub(c, g).query(col, q)));
+    const touch = await dataTouch(c, g, false);
+    return c.json(await runtimeCall(() => stub(c, g).query(col, q, touch)));
   });
 
   app.get(DOC, async (c) => {
     const g = await gate(c, "db.get", "read");
     const col = name(c.req.param("col"), "collection");
     const id = name(c.req.param("doc"), "document id");
-    const d = await runtimeCall(() => stub(c, g).get(col, id));
+    const touch = await dataTouch(c, g, false);
+    const d = await runtimeCall(() => stub(c, g).get(col, id, touch));
     if (!d) throw new ApiError("not_found", "Not found");
     return c.json(d);
   });
@@ -449,8 +470,9 @@ export function mountRuntime(app: AppType): void {
     const id = name(c.req.param("doc"), "document id");
     await freeDataCap(c, g, col, id, true);
     const body = await readDocBody(c);
+    const touch = await dataTouch(c, g, true);
     const { updatedAt } = await runtimeCall(() =>
-      stub(c, g).setRaw(col, id, toBuffer(body), g.actor, g.outsider),
+      stub(c, g).setRaw(col, id, toBuffer(body), g.actor, g.outsider, touch),
     );
     await countCreator(c, g);
     // The DataDoc, with the (DO-validated) body bytes spliced in unparsed.
@@ -475,8 +497,9 @@ export function mountRuntime(app: AppType): void {
     const id = name(c.req.param("doc"), "document id");
     await freeDataCap(c, g, col, id, true);
     const body = await rawBody(c);
+    const touch = await dataTouch(c, g, true);
     const out = await runtimeCall(() =>
-      stub(c, g).updateRaw(col, id, body, g.actor, g.outsider),
+      stub(c, g).updateRaw(col, id, body, g.actor, g.outsider, touch),
     );
     await countCreator(c, g);
     return withAnon(g, jsonText(out));
@@ -487,7 +510,8 @@ export function mountRuntime(app: AppType): void {
     const col = name(c.req.param("col"), "collection");
     const id = name(c.req.param("doc"), "document id");
     await freeDataCap(c, g, col, id, false);
-    await runtimeCall(() => stub(c, g).delete(col, id, g.actor));
+    const touch = await dataTouch(c, g, true);
+    await runtimeCall(() => stub(c, g).delete(col, id, g.actor, touch));
     await countCreator(c, g);
     return withAnon(g, c.body(null, 204));
   });
@@ -591,6 +615,30 @@ export function mountRuntime(app: AppType): void {
       can(r.level, "comments.read", accessCtx(who, r));
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")
       return c.text("Expected WebSocket upgrade", 426);
+    // Build the internal identity only after access and socket gates. Embed
+    // mode is anonymous but must never contribute to or receive the roster.
+    const presence: Record<string, string> = {};
+    if (
+      !isEmbedRequest(c.req.raw) &&
+      (await runtimeFlags(c.env, flagUserOf(who), execCtx(c)))[
+        VIEWER_PRESENCE_FLAG
+      ]
+    ) {
+      const pid = getCookie(c, PRESENCE_COOKIE);
+      const identity =
+        who.kind === "user"
+          ? actor
+          : pid && PRESENCE_ID_RE.test(pid)
+            ? `p:${pid}`
+            : `s:${newId()}`;
+      presence[VIEWER_PRESENCE_HEADER] = viewerPresenceHeader({
+        key: await viewerPresenceKey(c.env, artifactId, identity),
+        kind: who.kind === "user" ? "person" : "anon",
+        name: who.kind === "user" ? publicName(who.user) : null,
+        guest: who.kind === "user" && isGuestRole(who.user.role),
+      });
+      if (c.req.query("ping") === "1") presence[EVENTS_PING_HEADER] = "1";
+    }
     return runtimeStub(c.env, artifactId).fetch(
       "https://runtime.invalid/events",
       {
@@ -601,6 +649,7 @@ export function mountRuntime(app: AppType): void {
           [EVENTS_VERSION_HEADER]: String(r.artifact.currentVersion),
           [EVENTS_NAMED_HEADER]: named ? "1" : "0",
           [EVENTS_COMMENTS_HEADER]: canReadComments ? "1" : "0",
+          ...presence,
         },
       },
     );

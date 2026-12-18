@@ -278,8 +278,10 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
     toolConfig("list_user_decisions"),
     (i) =>
       guard(async () => {
+        if (!t.credential) throw new ApiError("unauthorized", "Sign in first.");
         const result = await listUserDecisions(env, caller, t.agentNow(), i, {
           excludeMemory: true,
+          credential: t.credential,
         });
         return ok(`Found ${result.entries.length} entries.`, result);
       }),

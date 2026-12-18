@@ -17,7 +17,9 @@ import { logError, logInfo, logWarn } from "./log.js";
 import { sweepOAuthStore } from "./mcp/oauth-store.js";
 import { sweepUngrantedClients } from "./mcp/registrations.js";
 import {
+  drainRecallDeletes,
   embedMemoryPages,
+  embedUserWords,
   reconcileUserWords,
   sweepSupersededInlineEditKeys,
 } from "./page-reads/index.js";
@@ -53,11 +55,14 @@ import { sendSetupReminders } from "./services/setup-reminder.js";
 import { directoryMode } from "./services/spaces.js";
 import { clearSuspended, markSuspended } from "./services/suspend.js";
 import { sweepUploads } from "./services/uploads.js";
-import { embedUserWords } from "./services/user-word-recall.js";
+import { recallEnabled } from "./services/user-word-recall.js";
 import { drainSharing } from "./services/xshare-out.js";
 
-/** Recorded words and Memory notes not yet embedded (bounded; nothing without the bindings). */
+/** Erase pending IDs even while serving is off. Each stage also rechecks the budget and
+ * any pause from the previous stage before touching the index. */
 async function embedRecall(env: Env): Promise<void> {
+  if (env.RECALL_INDEX) await drainRecallDeletes(env);
+  if (!(await recallEnabled(env))) return;
   await reconcileUserWords(env);
   await embedUserWords(env);
   await embedMemoryPages(env);

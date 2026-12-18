@@ -45,6 +45,7 @@ import {
   mintMcpCaller,
   refuseReadOnlyMcpCall,
 } from "./mcp/server.js";
+import { mcpSession, sessionResponse } from "./mcp/session.js";
 import { handleDoMigration } from "./multitenant/do-snapshot.js";
 import { type AgentAttr, lateVersion } from "./services/agent-usage.js";
 import { analyticsOn, mcpTrackingOn } from "./services/analytics.js";
@@ -144,6 +145,7 @@ async function mcpWithPatUnguarded(
   token: string,
   endpoint: McpEndpoint,
 ): Promise<Response> {
+  const authzAt = Date.now();
   const pat = await verifyPat(env, token, ctx);
   const row = pat ? await getUserWithEpoch(env, pat.userId) : null;
   if (!pat || !row) return mcpUnauthorized(env, undefined, endpoint);
@@ -246,6 +248,10 @@ async function mcpWithPatUnguarded(
     }
   }
   flags ??= await runtimeFlags(env, user, ctx, { allowStale: false });
+  const session =
+    endpoint === MEMORY_MCP_PATH
+      ? {}
+      : await mcpSession(link, env, flags, user, agent, authzAt);
   const analyticsState: McpTrackingState = { handled: false };
   const analyticsReq = mcpTrackingOn(env, flags) ? link.req.clone() : undefined;
   // Audit rows from these tools name the PAT (by id, never its text).
@@ -268,6 +274,7 @@ async function mcpWithPatUnguarded(
               analyticsState,
             })
           : createServer({
+              viewerAgent: session.viewer,
               env,
               user,
               sessionEpoch,
@@ -305,7 +312,7 @@ async function mcpWithPatUnguarded(
       state: analyticsState,
     });
   }
-  return res;
+  return sessionResponse(res, session);
 }
 
 /**
@@ -331,6 +338,7 @@ async function mcpWithMachineUnguarded(
   ctx: ExecutionContext,
   token: string,
 ): Promise<Response> {
+  const authzAt = Date.now();
   if (!busOn(env)) return mcpUnauthorized(env);
   const machine = await verifyMachineToken(env, token);
   const row = machine ? await getUserWithEpoch(env, machine.userId) : null;
@@ -371,6 +379,7 @@ async function mcpWithMachineUnguarded(
   };
   const flags = await runtimeFlags(env, user, ctx, { allowStale: false });
   const machineCred = { kind: "machine" as const, machineId: machine.id };
+  const session = await mcpSession(link, env, flags, user, agent, authzAt);
   const analyticsState: McpTrackingState = { handled: false };
   const analyticsReq = mcpTrackingOn(env, flags) ? link.req.clone() : undefined;
   const res = await withCred({ kind: "machine", id: machine.id }, () =>
@@ -378,6 +387,7 @@ async function mcpWithMachineUnguarded(
       env,
       () =>
         createServer({
+          viewerAgent: session.viewer,
           env,
           user,
           sessionEpoch,
@@ -411,7 +421,7 @@ async function mcpWithMachineUnguarded(
       state: analyticsState,
     });
   }
-  return res;
+  return sessionResponse(res, session);
 }
 
 // Every entry point reads D1 and KV through withRetries (db/retry.ts): one
