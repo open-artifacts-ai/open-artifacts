@@ -111,14 +111,14 @@ describe("Welcome page", () => {
       "type @ in a comment and pick your agent. It replies in the thread.",
     );
     expect(step("ask").textContent).toContain(
-      "Your first page has a question from your agent. Pick an option.",
+      "When your agent asks a question on a page, pick an option to answer.",
     );
     progress = { ...five, mentionReplied: false, askAnswered: false };
     await vi.advanceTimersByTimeAsync(5000);
     expect(step("name").dataset.done).toBe("true");
     expect(step("name").textContent).toBe("Named: Atlas");
     expect(step("mention").textContent).toContain("pick Atlas.");
-    expect(step("ask").textContent).toContain("question from Atlas.");
+    expect(step("ask").textContent).toContain("When Atlas asks a question");
     progress = { ...five, askAnswered: false };
     await vi.advanceTimersByTimeAsync(5000);
     expect(step("mention").dataset.done).toBe("true");
@@ -619,7 +619,7 @@ describe("a member's Welcome", () => {
     };
     await load();
     expect(step("mention").textContent).toContain("pick A$&B.");
-    expect(step("ask").textContent).toContain("question from A$&B.");
+    expect(step("ask").textContent).toContain("When A$&B asks a question");
   });
 });
 
@@ -646,7 +646,7 @@ describe("welcome.html", () => {
       "Mention your agent",
       "Open your first page, type @ in a comment and pick your agent. It replies in the thread.",
       "Answer your agent's ask",
-      "Your first page has a question from your agent. Pick an option.",
+      "When your agent asks a question on a page, pick an option to answer.",
       "No reply yet. Your agent may not be listening. Ask it: &quot;Check the bus.&quot;",
       "You can delete this page any time. Nothing else depends on it.",
       "You're set. Your agent hears your comments and answers them.",

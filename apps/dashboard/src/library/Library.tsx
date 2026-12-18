@@ -24,6 +24,7 @@ import {
   useBusAgents,
   useBusRoles,
   useOAuthClients,
+  useOnboarding,
   useTokens,
 } from "../api/queries";
 import { useMyTeammates } from "../api/teammates";
@@ -191,7 +192,6 @@ export function Library({ scope }: { scope: Scope }) {
         : (TABS.find((t) => t.id === scope)?.label ?? null)),
   );
   const navigate = useNavigate();
-  useWelcomeRedirect(scope === "all");
   const s = useSearch({ strict: false }) as {
     format?: Format;
     agent?: string;
@@ -207,6 +207,7 @@ export function Library({ scope }: { scope: Scope }) {
   const format = s.format === "design" && !designEnabled ? undefined : s.format;
   const headerV2 = useFlag("library.header_v2");
   const inspirationEnabled = useFlag("onboarding.inspiration_v1");
+  useWelcomeRedirect(scope === "all" && !inspirationEnabled);
   const [galleryOpen, setGalleryOpen] = useState(false);
 
   useEffect(() => {
@@ -475,6 +476,27 @@ export function Library({ scope }: { scope: Scope }) {
         (f) => f.kind !== "sealed",
       )
     : [];
+  const libraryRoot =
+    !pins.only && !filtered && !space && scope === "all" && !showRevoked;
+  const inspirationRoot = inspirationEnabled && libraryRoot && canSetUpAgent;
+  const onboarding = useOnboarding(inspirationRoot);
+  const checkingInspiration =
+    inspirationRoot &&
+    (onboarding.isPending || (showTopFolders && topFoldersQ.isPending));
+  const canShowEmpty =
+    !pins.only &&
+    !pins.loading &&
+    q.isSuccess &&
+    !incoming.enabled &&
+    topFolders.length === 0;
+  // Keep the seeded page in the list. Only its ID is special, even if a
+  // member gives one of their own pages the same title.
+  const showInspiration =
+    canShowEmpty &&
+    inspirationRoot &&
+    onboarding.isSuccess &&
+    (!showTopFolders || topFoldersQ.isSuccess) &&
+    items.every((a) => a.id === onboarding.data?.welcomeId);
   const uploadSpace = useUploadSpace(space?.id);
   const noAgents = me.status === "authed" && !canConnectAgents(me.me);
   const [emptyTitle, emptyText] =
@@ -539,8 +561,14 @@ export function Library({ scope }: { scope: Scope }) {
 
   const results = (
     <>
+      {showInspiration && (
+        <InspirationShelf
+          agentConnected={onboarding.data?.agentConnected === true}
+          onUploadFiles={() => libraryFilePickerRef.current?.click()}
+        />
+      )}
       {showDocsGate && <DocsGate gateRef={gate.ref} />}
-      {!pins.only && !filtered && !space && scope === "all" && !showRevoked && (
+      {libraryRoot && (
         // Your own artifacts only: ones shared with you aren't your first.
         <>
           <GetStarted
@@ -630,21 +658,11 @@ export function Library({ scope }: { scope: Scope }) {
           ))}
         </div>
       )}
-      {!pins.only &&
-        !pins.loading &&
-        q.isSuccess &&
-        !incoming.enabled &&
+      {canShowEmpty &&
+        !checkingInspiration &&
+        !showInspiration &&
         items.length === 0 &&
-        topFolders.length === 0 &&
-        (inspirationEnabled &&
-        !filtered &&
-        !space &&
-        scope === "all" &&
-        !showRevoked ? (
-          <InspirationShelf
-            onUploadFiles={() => libraryFilePickerRef.current?.click()}
-          />
-        ) : headerV2 && asks && !format && !agent && !agentVia && !audience ? (
+        (headerV2 && asks && !format && !agent && !agentVia && !audience ? (
           <NeedsMyAnswerEmpty
             where={spaceName ?? "Library"}
             onClear={() => setAsks(undefined)}

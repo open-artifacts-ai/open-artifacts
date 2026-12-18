@@ -40,6 +40,7 @@ import { LIVE_DOWN, StatusBadge } from "../../bus/ui";
 import { LoadError } from "../../layout/LoadError";
 import { Modal } from "../../layout/Modal";
 import { Notice } from "../../layout/Notice";
+import { AppLink } from "../../library/AppLink";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { OptionSelect } from "../OptionSelect";
 import { errorText, muted, SettingsCard, STACK } from "../ui";
@@ -391,6 +392,18 @@ export function RolesAndAccess() {
       />
     );
   if (!roles.data.live) return <Notice tone="warning">{LIVE_DOWN}</Notice>;
+  if (roles.data.needsSetup)
+    return (
+      <p className={`m-0 ${muted}`}>
+        No machine has connected yet.{" "}
+        <AppLink
+          href="/settings/connections"
+          className="text-[var(--oa-accent-fg)] underline underline-offset-2"
+        >
+          Set up connection
+        </AppLink>
+      </p>
+    );
   const live = agents.data?.live ? agents.data.agents : [];
   const holders = new Map(live.map((a) => [a.id, a]));
   const all = [

@@ -1379,15 +1379,39 @@ describe("the Welcome on the email-code path (#2632)", () => {
     )
       .bind(userId)
       .all();
-  async function signIn(email: string) {
+  async function signIn(email: string, install = trial()) {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       Response.json(TURNSTILE_OK),
     );
     const m = mailer();
-    const e = withMail(trial(), m);
+    const e = withMail(install, m);
     const r1 = await request(e, email, { token: "ok" });
     return verify(e, m.codeFor(email), cookieOf(r1, CODE_COOKIE));
   }
+
+  it("Quick start replaces Welcome on first code sign-in and the first onboarding read", async () => {
+    const email = uniq("quick");
+    const id = await seedUser(email, "member");
+    const e = trial({ FLAG_OVERRIDES: "onboarding.inspiration_v1=true" });
+    const signedIn = await signIn(email, e);
+    expect(signedIn.status).toBe(200);
+    expect((await welcomes(id)).results).toHaveLength(0);
+    const cookie = cookieOf(signedIn, SESSION);
+    if (!cookie) throw new Error("Missing session");
+    const onboarding = await fetchAndWait(
+      app,
+      new Request(`${APP}${R.onboarding}`, {
+        headers: { cookie, "x-oa-request": "1" },
+      }),
+      e,
+    );
+    expect(await onboarding.json()).toMatchObject({
+      welcomeId: null,
+      firstArtifact: null,
+      hasArtifacts: false,
+    });
+    expect((await welcomes(id)).results).toHaveLength(0);
+  });
 
   it("a member's own private Welcome is seeded on their first code sign-in, once", async () => {
     const email = uniq("mem");
