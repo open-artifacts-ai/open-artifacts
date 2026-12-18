@@ -147,7 +147,9 @@ describe("Windows writer ownership (#5049)", () => {
           (await lines[Symbol.asyncIterator]().next()).value,
         );
         expect(adapter).toBeGreaterThan(0);
-        const batch = [file, stale, reader];
+        const idle = join(locks, "idle.lock");
+        writeFileSync(idle, "");
+        const batch = [idle, file, stale, reader, join(locks, "missing.lock")];
         const evidence = probeWindowsLocks(batch);
         expect(
           lockHoldersWindows(batch, () => evidence),
@@ -218,6 +220,7 @@ describe("Windows writer ownership (#5049)", () => {
         writer.stdin.end();
         await exit;
       }
+      expect(lockHoldersWindows([file])).toEqual(new Map());
     },
     60_000,
   );

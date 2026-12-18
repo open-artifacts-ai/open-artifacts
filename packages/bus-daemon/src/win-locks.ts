@@ -29,6 +29,17 @@ public static class WriterLock {
     static extern bool LockFileEx(SafeFileHandle file, uint flags, uint reserved,
         uint lengthLow, uint lengthHigh, ref NativeOverlapped offset);
 
+    // A server-side lock may belong to another machine whose processes
+    // cannot appear in the local PID list. Check the actual opened handle.
+    static void RequireLocalFile(SafeFileHandle file) {
+        const int FileIsRemoteDeviceInformation = 51;
+        var status = new IntPtr[2];
+        var remote = new IntPtr[1];
+        if (NtQueryInformationFile(file, status, remote, 1, FileIsRemoteDeviceInformation) != 0
+                || status[1].ToInt64() != 1 || remote[0] != IntPtr.Zero)
+            throw new IOException("Cannot verify a local file");
+    }
+
     static long[] Openers(SafeFileHandle file) {
         const int FileProcessIdsUsingFileInformation = 47;
         // IO_STATUS_BLOCK is two native words. The result is a ULONG count
@@ -39,6 +50,7 @@ public static class WriterLock {
                 FileProcessIdsUsingFileInformation) != 0)
             throw new IOException();
         uint count = (uint)data[0].ToInt64();
+        if (count == 0) return new long[0];
         if (count >= data.Length || status[1].ToInt64() < (count + 1) * IntPtr.Size)
             throw new IOException("Incomplete process list");
         var ids = new long[count];
@@ -46,14 +58,17 @@ public static class WriterLock {
         return ids;
     }
 
-    public static object Inspect(string path) {
+    public static object Inspect(string path, int self) {
         const uint LOCKFILE_FAIL_IMMEDIATELY = 1;
         const int ERROR_LOCK_VIOLATION = 33;
         try {
             using (var stream = File.Open(path, FileMode.Open, FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete)) {
                 var file = stream.SafeFileHandle;
+                RequireLocalFile(file);
                 var before = Openers(file);
+                // Leave idle files alone, so a starting writer can acquire its lock.
+                if (before.Length == 0 || (before.Length == 1 && before[0] == self)) return 0;
                 var offset = new NativeOverlapped();
                 // Success means no writer. Closing the handle releases our lock.
                 bool free = LockFileEx(file, LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, ref offset);
@@ -68,7 +83,7 @@ public static class WriterLock {
 '@
 $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
 $files = ConvertFrom-Json -InputObject $reader.ReadToEnd()
-$rows = @(foreach ($file in $files) { [WriterLock]::Inspect($file) })
+$rows = @(foreach ($file in $files) { [WriterLock]::Inspect($file, $PID) })
 [Console]::WriteLine((ConvertTo-Json -Compress -Depth 4 -InputObject @{self=$PID; rows=$rows}))
 `;
 
@@ -101,7 +116,7 @@ const report = z.object({
   self: pid,
   rows: z.array(
     z.union([
-      z.literal(0), // file disappeared
+      z.literal(0), // idle or disappeared
       z.object({ before: z.array(pid), after: z.array(pid).nullable() }),
     ]),
   ),
