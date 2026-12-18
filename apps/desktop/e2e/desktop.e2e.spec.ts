@@ -723,7 +723,11 @@ async function captureLinkNotice(app: ElectronApplication) {
     const state = globalThis as { linkNotice?: string };
     state.linkNotice = "";
     dialog.showMessageBox = async (...args: unknown[]) => {
-      state.linkNotice = (args.at(-1) as { detail: string }).detail;
+      const { detail, message } = args.at(-1) as {
+        detail: string;
+        message: string;
+      };
+      state.linkNotice = detail || message;
       return { response: 0, checkboxChecked: false };
     };
   });
@@ -1990,9 +1994,34 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await expect(chrome.locator(".oa-tab.active .oa-tab-lbl")).toHaveText(
         "OA Mock Server /a/other",
       );
-      await app.evaluate(({ Menu }) =>
-        Menu.getApplicationMenu()?.getMenuItemById("oa-tab-1")?.click(),
-      );
+      const menu = (id: string) =>
+        app.evaluate(({ Menu }, id) => {
+          const item = Menu.getApplicationMenu()?.getMenuItemById(id);
+          if (!item) throw new Error(`Missing menu item ${id}`);
+          item.click();
+        }, id);
+      await menu("oa-tab-1");
+      await expect.poll(visible).toEqual([home]);
+
+      // When closing a tab exposes a failed page, its recovery card lives
+      // in chrome. Switching to it again must not focus the destroyed view.
+      const open = (path: string) =>
+        chrome.evaluate(
+          (url) => window.oaDesktop?.tabs.open(url),
+          mock.origin + path,
+        );
+      const recovery = chrome.locator(".oa-titlebar[data-failed-tab]");
+      await open("/a/offline");
+      await expect(recovery).toBeVisible();
+      await open("/a/last");
+      await expect.poll(visible).toEqual([`${mock.origin}/a/last`]);
+      await menu("oa-close");
+      await expect(recovery).toBeVisible();
+      await captureLinkNotice(app);
+      await menu("oa-tab-9");
+      await expect(recovery).toBeVisible();
+      expect(await linkNotice(app)).toBe("");
+      await press(chrome.url(), "1");
       await expect.poll(visible).toEqual([home]);
     } finally {
       await app.close();

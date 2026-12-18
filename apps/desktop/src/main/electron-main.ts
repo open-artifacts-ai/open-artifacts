@@ -1652,6 +1652,7 @@ export async function bootElectronDesktop(
           placeSettings();
         },
         destroy: () => {
+          if (visibleContents === wc) visibleContents = undefined;
           invalidate();
           mainWindow.contentView.removeChildView(view);
           view.webContents.close?.();
