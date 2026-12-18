@@ -84,6 +84,7 @@ import { NeedsMyAnswerEmpty, needsCount, readAsksParam } from "./NeedsMyAnswer";
 import { NewDesign } from "./NewDesign";
 import { DocsGate, NewDocButton, useCanCreate, useGate } from "./NewDoc";
 import { MorePins, PinFilters, PinStatus } from "./Pins";
+import { usePromptCopy } from "./PromptCard";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
 import { uniqueItems, useSentinel } from "./useInfinite";
 import { useLibraryPins } from "./useLibraryPins";
@@ -210,6 +211,7 @@ export function Library({ scope }: { scope: Scope }) {
   const inspirationEnabled = useFlag("onboarding.inspiration_v1");
   useWelcomeRedirect(scope === "all" && !inspirationEnabled);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const promptClipboard = usePromptCopy();
 
   useEffect(() => {
     if (!inspirationEnabled) return;
@@ -573,6 +575,7 @@ export function Library({ scope }: { scope: Scope }) {
       {showInspiration && (
         <InspirationShelf
           agentConnected={onboarding.data?.agentConnected === true}
+          clipboard={promptClipboard}
           onUploadFiles={() => libraryFilePickerRef.current?.click()}
         />
       )}
@@ -1110,7 +1113,10 @@ export function Library({ scope }: { scope: Scope }) {
         />
       )}
       {inspirationEnabled && galleryOpen && (
-        <BrowseExamplesGallery onClose={() => setGalleryOpen(false)} />
+        <BrowseExamplesGallery
+          clipboard={promptClipboard}
+          onClose={() => setGalleryOpen(false)}
+        />
       )}
     </section>
   );

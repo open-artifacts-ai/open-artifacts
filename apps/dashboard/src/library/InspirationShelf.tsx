@@ -1,12 +1,11 @@
 import { PublishResultSchema, R } from "@oa/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { useOnboardingEvents } from "../api/onboardingEvents";
 
 import { toast } from "../layout/toast";
-import { copyText } from "../settings/ui";
 import { ExampleCard } from "./ExampleCard";
 import { examplePublishInput } from "./exampleTemplate";
 import { FirstRunQuest } from "./FirstRunQuest";
@@ -22,7 +21,7 @@ import {
 } from "./inspirationData";
 import "./inspirationShelf.css";
 import { PreviewModal, useExamplePreview } from "./PreviewModal";
-import { PromptCard } from "./PromptCard";
+import { PromptCard, type PromptClipboard } from "./PromptCard";
 import { useExamples } from "./useExamples";
 
 function readQuest(): QuestState {
@@ -45,9 +44,11 @@ function writeQuest(s: QuestState) {
 
 export function InspirationShelf({
   agentConnected,
+  clipboard,
   onUploadFiles,
 }: {
   agentConnected: boolean;
+  clipboard: PromptClipboard;
   onUploadFiles?: () => void;
 }) {
   const [role, setRole] = useState<RoleId>("all");
@@ -55,7 +56,8 @@ export function InspirationShelf({
   const [previewEx, setPreviewEx] = useExamplePreview();
   const track = useOnboardingEvents();
   const [copiedIds, setCopiedIds] = useState<Record<string, boolean>>({});
-  const [migrateCopied, setMigrateCopied] = useState(false);
+  const migrationId = useId();
+  const migrateCopied = clipboard.copied === migrationId;
   const navigate = useNavigate();
   const qc = useQueryClient();
 
@@ -168,7 +170,7 @@ export function InspirationShelf({
         </div>
         <div className="cp-grid">
           {prompts.map((p) => (
-            <PromptCard key={p.title} prompt={p} />
+            <PromptCard key={p.title} prompt={p} clipboard={clipboard} />
           ))}
         </div>
       </section>
@@ -222,17 +224,16 @@ export function InspirationShelf({
               Works in Claude Desktop, Claude.ai web connector, or Cowork
             </span>
             <button
+              id={migrationId}
               type="button"
               className={`btn sm${migrateCopied ? "" : " accent"}`}
-              onClick={() => {
-                copyText(MIGRATION_PROMPT, "Migration prompt copied", () =>
-                  track?.({
-                    event: "onboarding_prompt_copied",
-                    source: "starter_card",
-                  }),
-                );
-                setMigrateCopied(true);
-              }}
+              onClick={(event) =>
+                clipboard.copy(
+                  event.currentTarget,
+                  MIGRATION_PROMPT,
+                  "Migration prompt copied",
+                )
+              }
             >
               {migrateCopied ? "Copied!" : "Copy migration prompt"}
             </button>

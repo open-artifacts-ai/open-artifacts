@@ -131,6 +131,35 @@ describe("onboarding", () => {
     expect(viaSession.firstArtifact?.id).toBe(memId);
   });
 
+  it.each(["0", "1"])(
+    "the Library excludes Memory on reads and saves, preserving session and token defaults (HOSTED=%s)",
+    async (HOSTED) => {
+      const e = { ...env, HOSTED };
+      const library = `${R.onboarding}?excludeMemory=true`;
+      for (const init of [{}, { method: "PUT", body: { dismissed: false } }]) {
+        const response = await api(app, library, cookie, init, e);
+        expect(response.status).toBe(200);
+        const state = OnboardingSchema.parse(await response.json());
+        expect(state.hasArtifacts).toBe(true);
+        expect(state.firstArtifact?.id).toBe(normalId);
+      }
+      const session = await api(app, R.onboarding, cookie, {}, e);
+      expect(
+        OnboardingSchema.parse(await session.json()).firstArtifact?.id,
+      ).toBe(memId);
+      const tokenRead = await api(
+        app,
+        `${R.onboarding}?excludeMemory=false`,
+        token,
+        {},
+        e,
+      );
+      expect(
+        OnboardingSchema.parse(await tokenRead.json()).firstArtifact?.id,
+      ).toBe(normalId);
+    },
+  );
+
   it("with only Memory on the account the token sees no page at all", async () => {
     const l = await login(`disc-solo-${tag}@x.com`);
     const m = (await getUser(E, l.userId)) as Member;
@@ -148,6 +177,15 @@ describe("onboarding", () => {
     const viaSession = await read(l.cookie);
     expect(viaSession.hasArtifacts).toBe(true);
     expect(viaSession.firstArtifact?.id).toBe(mem.id);
+    const library = await api(
+      app,
+      `${R.onboarding}?excludeMemory=true`,
+      l.cookie,
+    );
+    expect(OnboardingSchema.parse(await library.json())).toMatchObject({
+      hasArtifacts: false,
+      firstArtifact: null,
+    });
   });
 
   it("a first comment on Memory names no page to the token", async () => {

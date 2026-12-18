@@ -99,6 +99,108 @@ describe("display-name dialog", () => {
     expect(me?.needsDisplayName).toBe(false);
   });
 
+  it.each([false, true])(
+    "blocks a taken handle, clears it on edit and still allows Not now (hosted=%s)",
+    async (hosted) => {
+      serveMe(needsName({ instance: { ...fixtures.me.instance, hosted } }));
+      server.use(
+        http.get(`*${R.meHandle}`, ({ request }) =>
+          HttpResponse.json(
+            new URL(request.url).searchParams.get("handle") === "ada"
+              ? { available: false, suggestion: "ada-2" }
+              : { available: true, suggestion: null },
+          ),
+        ),
+      );
+      const sent = patches();
+      mount("/");
+      const handle = await screen.findByLabelText("Handle");
+      const save = screen.getByRole("button", { name: "Save" });
+      fireEvent.change(handle, { target: { value: "ADA" } });
+      await screen.findByRole("button", { name: "@ada-2" });
+      expect(handle).toHaveAttribute("aria-invalid", "true");
+      expect(await nameField()).not.toHaveAttribute("aria-invalid");
+      expect(save).toBeDisabled();
+      const form = save.closest("form");
+      if (!form) throw new Error("Missing name form");
+      fireEvent.submit(form);
+      fireEvent.change(handle, { target: { value: "ada-3" } });
+      expect(screen.queryByText(/is taken/)).toBeNull();
+      expect(handle).not.toHaveAttribute("aria-invalid");
+      expect(save).toBeEnabled();
+      fireEvent.change(handle, { target: { value: "ada" } });
+      await screen.findByRole("button", { name: "@ada-2" });
+      fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(sent).toEqual([]);
+      expect(
+        sessionStorage.getItem(
+          `oa:display-name-skipped:${fixtures.me.user.id}`,
+        ),
+      ).toBe("1");
+    },
+  );
+
+  it.each([false, true])(
+    "keeps a save-time conflict on Handle only and saves the suggested alternative (hosted=%s)",
+    async (hosted) => {
+      serveMe(needsName({ instance: { ...fixtures.me.instance, hosted } }));
+      const sent = patches();
+      let refuse!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        refuse = resolve;
+      });
+      server.use(
+        http.get(`*${R.meHandle}`, () =>
+          HttpResponse.json({ available: true, suggestion: null }),
+        ),
+        http.patch(
+          `*${R.me}`,
+          async () => {
+            await pending;
+            return HttpResponse.json(
+              {
+                error: {
+                  code: "conflict",
+                  message: "@ada-lovelace is taken",
+                  details: { available: false, suggestion: "ada-lovelace-2" },
+                },
+              },
+              { status: 409 },
+            );
+          },
+          { once: true },
+        ),
+      );
+      mount("/");
+      await screen.findByText("@ada-lovelace is available");
+      const handle = screen.getByLabelText("Handle");
+      const save = screen.getByRole("button", { name: "Save" });
+      fireEvent.click(save);
+      await waitFor(() => expect(save).toBeDisabled());
+      refuse();
+      const alternative = await screen.findByRole("button", {
+        name: "@ada-lovelace-2",
+      });
+      expect(save).toBeDisabled();
+      expect(handle).toHaveAttribute("aria-invalid", "true");
+      expect(await nameField()).not.toHaveAttribute("aria-invalid");
+      expect(screen.getAllByText(/is taken/)).toHaveLength(1);
+      fireEvent.click(alternative);
+      expect(handle).toHaveValue("ada-lovelace-2");
+      expect(handle).not.toHaveAttribute("aria-invalid");
+      expect(screen.queryByText(/is taken/)).toBeNull();
+      await screen.findByText("@ada-lovelace-2 is available");
+      expect(save).toBeEnabled();
+      fireEvent.click(save);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(sent).toEqual([
+        { displayName: "Ada Lovelace", handle: "ada-lovelace" },
+        { displayName: "Ada Lovelace", handle: "ada-lovelace-2" },
+      ]);
+    },
+  );
+
   it("shows the server's 400 message inline and stays open", async () => {
     serveMe(needsName());
     server.use(

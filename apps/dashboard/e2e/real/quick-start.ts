@@ -92,6 +92,7 @@ test("Quick start on first sign-in and with a legacy Welcome", {
   }
   const agent = await mcpWithToken(member.pat);
   await agent.close();
+  await page.clock.install();
   await page.goto("/");
   await expect(checklist).toContainText("1 of 4");
   await expect(quest).toContainText("1 of 3");
@@ -101,7 +102,8 @@ test("Quick start on first sign-in and with a legacy Welcome", {
     format: "html",
     content: "<h1>My own page</h1>",
   });
-  await page.reload();
+  // The checklist's next poll should bring in the first page without a reload.
+  await page.clock.fastForward(10_000);
   await expect(
     page.locator(`article[data-artifact-id="${mine.id}"]`),
   ).toBeVisible();

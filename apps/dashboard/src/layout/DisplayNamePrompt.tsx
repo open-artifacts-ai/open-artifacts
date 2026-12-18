@@ -1,4 +1,4 @@
-import { type Me, PersonHandleSchema, suggestedHandle } from "@oa/shared";
+import { type Me, suggestedHandle } from "@oa/shared";
 import {
   Button,
   Dialog,
@@ -11,6 +11,7 @@ import {
   Label,
 } from "@oa/ui/shadcn";
 import { useState, useSyncExternalStore } from "react";
+import { ApiClientError } from "../api/client";
 import { useOnboardingEvents } from "../api/onboardingEvents";
 import { useUpdateMe } from "../api/queries";
 import { useSingleFlight } from "../api/useSingleFlight";
@@ -21,7 +22,7 @@ import {
   saveError,
   TOO_LONG,
 } from "../auth/displayName";
-import { HandleField } from "../auth/HandleField";
+import { HandleField, useHandleField } from "../auth/HandleField";
 
 /** "Not now" lasts for this browser session, per user. */
 const skipKey = (userId: string) => `oa:display-name-skipped:${userId}`;
@@ -76,9 +77,13 @@ export function DisplayNamePrompt({ me }: { me: Me }) {
   const open = me.needsDisplayName && !dismissed;
   useOnboardingEvents(open ? "signup" : undefined);
   const trimmed = name.trim();
+  // Keep the handle from when the dialog opened. The optimistic /me edit
+  // would otherwise disable the check and refetch over the 409 on rollback.
+  const [savedHandle] = useState(me.handle);
   const [handleDraft, setHandleDraft] = useState<string | null>(null);
-  const handle = handleDraft ?? me.handle ?? suggestedHandle(name);
-  const valid = nameOk(trimmed) && PersonHandleSchema.safeParse(handle).success;
+  const handle = handleDraft ?? savedHandle ?? suggestedHandle(name);
+  const field = useHandleField(handle, savedHandle, open);
+  const valid = nameOk(trimmed) && !field.invalid;
   const tooLong = nameLength(trimmed) > NAME_MAX;
   const notNow = () => {
     remember(userId);
@@ -112,7 +117,15 @@ export function DisplayNamePrompt({ me }: { me: Me }) {
             once((done) =>
               update.mutate(
                 { displayName: trimmed, handle },
-                { onError: (err) => setError(saveError(err)), onSettled: done },
+                {
+                  onError: (err) => {
+                    // useUpdateMe puts the conflict on the submitted handle.
+                    if (err instanceof ApiClientError && err.status === 409)
+                      return;
+                    setError(saveError(err));
+                  },
+                  onSettled: done,
+                },
               ),
             );
           }}
@@ -149,11 +162,7 @@ export function DisplayNamePrompt({ me }: { me: Me }) {
               </p>
             )}
           </div>
-          <HandleField
-            value={handle}
-            saved={me.handle}
-            onChange={setHandleDraft}
-          />
+          <HandleField field={field} onChange={setHandleDraft} />
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={notNow}>
               Not now

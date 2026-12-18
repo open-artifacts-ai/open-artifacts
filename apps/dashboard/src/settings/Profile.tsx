@@ -18,7 +18,7 @@ import {
   saveError,
   TOO_LONG,
 } from "../auth/displayName";
-import { HandleField } from "../auth/HandleField";
+import { HandleField, useHandleField } from "../auth/HandleField";
 import { useMe } from "../auth/useMe";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
@@ -57,6 +57,7 @@ function ProfileForm({ me }: { me: Me }) {
   const trimmed = name.trim();
   const [handleDraft, setHandleDraft] = useState<string | null>(null);
   const handle = handleDraft ?? me.handle ?? suggestedHandle(name);
+  const field = useHandleField(handle, me.handle);
   const handleChanged = handle !== me.handle;
   const dirty = trimmed !== saved || handleChanged;
   const valid =
@@ -153,11 +154,7 @@ function ProfileForm({ me }: { me: Me }) {
                 Shown on invites and shared artifacts.
               </p>
             </div>
-            <HandleField
-              value={handle}
-              saved={me.handle}
-              onChange={setHandleDraft}
-            />
+            <HandleField field={field} onChange={setHandleDraft} />
             <div className="grid gap-1.5">
               <Label htmlFor="oa-profile-email">Email</Label>
               <Input
