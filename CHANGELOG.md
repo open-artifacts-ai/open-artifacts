@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.530.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.529.1...v0.530.0) (2026-12-18)
+
+
+### Features
+
+* **analytics:** wire onboarding milestones and strict server-proxied PostHog events ([#5046](https://github.com/open-artifacts-ai/open-artifacts/issues/5046)) ([676cf66](https://github.com/open-artifacts-ai/open-artifacts/commit/676cf669bf176feb12461f9b7f87fcdfb828d601))
+
+
+### Bug Fixes
+
+* **onboarding:** run Library examples under strict CSP and match their cards ([#5056](https://github.com/open-artifacts-ai/open-artifacts/issues/5056)) ([f2b7ba2](https://github.com/open-artifacts-ai/open-artifacts/commit/f2b7ba2a1214b4bdce68d383172f69600be88449))
+
 ## [0.529.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.529.0...v0.529.1) (2026-12-18)
 
 
