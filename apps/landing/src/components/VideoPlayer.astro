@@ -39,7 +39,7 @@ const illustration = doc && illustrations[doc];
       </div>
     )}
     <video hidden aria-label={title} controls playsinline preload="none" width="1920" height="1080"
-      data-light={light} data-dark={dark}>
+      data-video-id={video.id} data-light={light} data-dark={dark}>
       <track default kind="captions" label="English" srclang="en" />
     </video>
     <div class="error" hidden>

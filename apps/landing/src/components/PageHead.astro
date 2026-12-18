@@ -1,6 +1,8 @@
 ---
 import rootPackage from "../../../../package.json";
+import { analytics } from "../lib/analytics-config";
 import { GATES, type GateId, UNRELEASED } from "../lib/release";
+import PrivacyGate from "./PrivacyGate.astro";
 import Todo from "./Todo.astro";
 
 interface Props {
@@ -20,6 +22,11 @@ const {
 } = Astro.props;
 const canonical = new URL(Astro.url.pathname, Astro.site);
 const ogImage = new URL(ogPath, Astro.site);
+const measure =
+  analytics &&
+  (canonical.pathname === "/" ||
+    canonical.pathname === "/pricing/" ||
+    canonical.pathname.startsWith("/docs/"));
 ---
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -44,3 +51,4 @@ const ogImage = new URL(ogPath, Astro.site);
 <meta name="twitter:image:alt" content={ogAlt} />
 <meta name="theme-color" content="#eef0f3" media="(prefers-color-scheme: light)" />
 <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)" />
+{measure && <PrivacyGate />}

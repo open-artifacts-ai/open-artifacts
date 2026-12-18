@@ -31,6 +31,7 @@ export function timecode(seconds: number) {
 }
 
 export type SiteVideo = {
+  id: string;
   title: string;
   duration: number;
   cues: z.infer<typeof film>["cues"];
@@ -62,6 +63,7 @@ export function siteVideos(
     const directory = (theme: "light" | "dark") =>
       `${root}/${themes.includes(theme) ? theme : themes[0]}/${id}`;
     videos.set(page, {
+      id,
       title,
       duration: cues[cues.length - 1].end,
       cues,
