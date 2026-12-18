@@ -14,6 +14,7 @@ import {
 import { ErrorBoundary } from "../../src/renderer/components/ErrorBoundary.tsx";
 import { DesktopApp } from "../../src/renderer/DesktopApp.tsx";
 import { DesktopShell } from "../../src/renderer/DesktopShell.tsx";
+import type { SyncedFolderState } from "../../src/renderer/types.ts";
 
 describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => {
   it("starts cleanly on Sign-In with an empty Workspace address input when no bridge is present", () => {
@@ -94,6 +95,95 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     fireEvent.click(screen.getByRole("button", { name: "Close Launch Spec" }));
     expect(close).toHaveBeenCalledWith("t1");
+  });
+
+  it("keeps the title bar and folder in sync through the first scan and rescan", async () => {
+    let push!: (payload: unknown) => void;
+    const scanning: SyncedFolderState = {
+      id: "field-notes",
+      name: "Field notes",
+      localPath: "~/Documents/Field notes",
+      status: "syncing",
+      syncedCount: 0,
+      skippedFiles: [],
+    };
+    let finishList!: (folders: SyncedFolderState[]) => void;
+    const firstList = new Promise<SyncedFolderState[]>((resolve) => {
+      finishList = resolve;
+    });
+    let folders: SyncedFolderState[] | Promise<SyncedFolderState[]> = [];
+    const bridge = createChromeBridge(
+      async (channel) => {
+        if (channel === "auth:status")
+          return { signedIn: true, instanceOrigin: "https://team.example" };
+        if (channel === "app:status")
+          return {
+            busStatus: { state: "running", hubConnected: true },
+            localSyncEnabled: true,
+            liveAgentCount: 2,
+          };
+        if (channel === "folders:pick-and-add")
+          return { canceled: false, folder: scanning };
+        if (channel === "folders:list") return folders;
+        return null;
+      },
+      (channel, listener) => {
+        if (channel === "app:state-changed") push = listener;
+        return () => {};
+      },
+    );
+    render(<DesktopApp bridge={bridge} />);
+    await screen.findByText("Open Artifacts Workspace");
+    // The picker can return before the first folders:list reply.
+    folders = firstList;
+    await act(async () => push({ command: "pick-folder" }));
+    expect(screen.queryByText("No synced folder linked yet")).toBeNull();
+    const panel = within(
+      screen.getByLabelText("Field notes local folder sync"),
+    );
+    const update = async (next: SyncedFolderState) => {
+      folders = [next];
+      await act(async () => push({}));
+    };
+    const expectScanning = () => {
+      expect(screen.getByTitle("Desktop helper")).toHaveTextContent(
+        "2 agents live · Syncing",
+      );
+      expect(panel.getByText("Syncing")).toBeVisible();
+      expect(screen.queryByText("Synced")).toBeNull();
+      expect(panel.queryByText("This synced folder is empty")).toBeNull();
+    };
+
+    expectScanning();
+    const populated: SyncedFolderState = {
+      ...scanning,
+      status: "synced",
+      syncedCount: 1,
+      artifacts: [
+        {
+          artifactId: "route",
+          relPath: "Route.md",
+          format: "doc",
+          state: "synced",
+          version: 1,
+          syncedAt: Date.now(),
+        },
+      ],
+    };
+    await update(populated);
+    expect(screen.getByTitle("Desktop helper")).toHaveTextContent("Synced");
+    expect(panel.getByText("Synced")).toBeVisible();
+    const card = panel.getByRole("button", { name: /Route\.md/ });
+    // Older refreshes can finish after the engine has already reported success.
+    await act(async () => finishList([scanning]));
+    expect(card).toBeVisible();
+    expect(panel.getByText("Synced")).toBeVisible();
+    await update({ ...populated, status: "syncing" });
+    expectScanning();
+    expect(card).toBeVisible();
+    await update(populated);
+    expect(card).toBeVisible();
+    expect(panel.getByText("Synced")).toBeVisible();
   });
 
   it("holds disconnect pending until detection finishes and keeps the helper accessible", async () => {

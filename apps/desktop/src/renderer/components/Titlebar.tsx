@@ -118,6 +118,8 @@ export function Titlebar({
   const hiddenCount = totalArtifactTabs - stripTabs.length;
   const compactHidden = failedTab ? totalArtifactTabs - 1 : totalArtifactTabs;
   const sync = folderStatus(folderStatuses);
+  const syncing = folderStatuses?.includes("syncing");
+  const helperTone = busState !== "running" ? "warn" : syncing ? "" : "ok";
   const homeActive =
     !suppressActiveTab && snapshot.activeTabId === snapshot.homeTab.id;
 
@@ -338,7 +340,7 @@ export function Titlebar({
         ) : (
           <button
             type="button"
-            className={`oa-pill ${busState === "running" ? "ok" : "warn"}`}
+            className={`oa-pill ${helperTone}`}
             title="Desktop helper"
             ref={helperTriggerRef}
             aria-haspopup="dialog"
@@ -356,19 +358,17 @@ export function Titlebar({
               )
             ) : (
               <>
-                <span className="oa-compact-agents">{liveAgentCount}</span>
-                <span className="oa-sync-summary">
-                  {liveAgentCount > 0 ? (
-                    <>
-                      <span className="oa-pill-agents">
-                        {liveAgentCount}{" "}
-                        {liveAgentCount === 1 ? "agent" : "agents"} live ·{" "}
-                      </span>
-                      Synced
-                    </>
-                  ) : (
-                    "Synced"
+                {!syncing && (
+                  <span className="oa-compact-agents">{liveAgentCount}</span>
+                )}
+                <span className={syncing ? undefined : "oa-sync-summary"}>
+                  {liveAgentCount > 0 && (
+                    <span className="oa-pill-agents">
+                      {liveAgentCount}{" "}
+                      {liveAgentCount === 1 ? "agent" : "agents"} live ·{" "}
+                    </span>
                   )}
+                  {syncing ? "Syncing" : "Synced"}
                 </span>
               </>
             )}

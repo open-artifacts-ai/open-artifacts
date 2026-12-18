@@ -146,6 +146,7 @@ export interface DesktopFolderSummary {
   readonly name: string;
   readonly localPath: string;
   readonly syncedCount: number;
+  readonly hasCompletedScan: boolean;
   readonly status: "synced" | "syncing" | "paused" | "error";
   readonly errorMessage?: string;
   readonly serverUnreachable?: boolean;
@@ -1237,6 +1238,7 @@ export function createDesktopRuntime(
           name: rec.displayName,
           localPath: rec.rootPath,
           syncedCount: liveSnap.syncedCount,
+          hasCompletedScan: liveSnap.lastSyncedAt !== null,
           status,
           artifacts,
           serverUnreachable: liveSnap.serverUnreachable,
@@ -1260,6 +1262,7 @@ export function createDesktopRuntime(
         name: rec.displayName,
         localPath: rec.rootPath,
         syncedCount: cached.syncedCount,
+        hasCompletedScan: !cached.error,
         status: resolveFolderStatus(rec.folderId, rec.paused, cached),
         artifacts,
         syncOff: syncDisabled,
@@ -1515,16 +1518,18 @@ export function createDesktopRuntime(
       })),
     };
     folderScanCache.set(folderId, cached);
-    if (liveSyncEngine && liveSyncActiveOrigin === currentInstanceOrigin) {
-      void liveSyncEngine.startFolder(folderId);
-    }
+    const engine =
+      liveSyncActiveOrigin === currentInstanceOrigin ? liveSyncEngine : null;
+    if (engine) void engine.startFolder(folderId);
     notifyStateChanged();
     return {
       id: folderId,
       name: displayName,
       localPath: pickedPath,
       syncedCount: cached.syncedCount,
-      status: resolveFolderStatus(folderId, false, cached),
+      // Even an empty local directory still needs its first workspace listing.
+      hasCompletedScan: !engine,
+      status: engine ? "syncing" : resolveFolderStatus(folderId, false, cached),
       skippedFiles: cached.skippedFiles,
     } satisfies DesktopFolderSummary;
   };
