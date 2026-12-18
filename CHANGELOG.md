@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.526.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.525.0...v0.526.0) (2026-12-18)
+
+
+### Features
+
+* **memory:** add per-install rate limits and Quonfig flag for hosted semantic recall ([#4998](https://github.com/open-artifacts-ai/open-artifacts/issues/4998)) ([9a0d3aa](https://github.com/open-artifacts-ai/open-artifacts/commit/9a0d3aaa7d467c534ef0a8fb4f2469217e677a70))
+
+
+### Bug Fixes
+
+* **mobile:** align comment composer above keyboard on focus and sheet expand ([#5022](https://github.com/open-artifacts-ai/open-artifacts/issues/5022)) ([b62eac5](https://github.com/open-artifacts-ai/open-artifacts/commit/b62eac586804bf439fc05b63d79500e7c1f54ea0))
+
 ## [0.525.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.524.1...v0.525.0) (2026-12-17)
 
 
