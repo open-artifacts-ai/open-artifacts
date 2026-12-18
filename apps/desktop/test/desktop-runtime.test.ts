@@ -941,13 +941,14 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     on.runtime.stop();
   });
 
-  function createWorkspaceRuntime() {
+  function createWorkspaceRuntime({ emptyFolder = false } = {}) {
     const onNavigation =
       vi.fn<NonNullable<HostWebContentsViewAdapter["onNavigation"]>>();
     const dataDir = makeTempDir("oa-desktop-switch-");
     const folderA = join(dataDir, "workspace-a");
     mkdirSync(folderA, { recursive: true });
-    writeFileSync(join(folderA, "note.md"), "# Secret A\n", "utf8");
+    if (!emptyFolder)
+      writeFileSync(join(folderA, "note.md"), "# Secret A\n", "utf8");
 
     const ipcHandlers = new Map<
       string,
@@ -987,10 +988,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
           await new Promise<void>((resolve) => {
             releaseAList = resolve;
           });
-          return new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
+          return Response.json({ items: [], nextCursor: null });
         }
         if (url === "https://b.example.com/api/v1/me") {
           bFlagSeen = true;
@@ -1104,6 +1102,41 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       hasSeenBFlag: () => bFlagSeen,
     };
   }
+
+  it("reports an empty pick as syncing until the workspace listing completes", async () => {
+    const { runtime, ipcHandlers, hasPendingList, releaseAList } =
+      createWorkspaceRuntime({ emptyFolder: true });
+    const invoke = (channel: string) =>
+      ipcHandlers.get(channel)?.(VALID_EVENT, {});
+    try {
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: "https://a.example.com",
+      });
+      await vi.waitFor(async () =>
+        expect(await invoke("app:status")).toMatchObject({
+          localSyncEnabled: true,
+        }),
+      );
+      const picked = await invoke("folders:pick-and-add");
+      await vi.waitFor(() => expect(hasPendingList()).toBe(true));
+      const pending = {
+        status: "syncing",
+        syncedCount: 0,
+        hasCompletedScan: false,
+      };
+      expect(picked).toMatchObject({ folder: pending });
+      expect(await invoke("folders:list")).toMatchObject([pending]);
+      releaseAList();
+      await vi.waitFor(async () =>
+        expect(await invoke("folders:list")).toMatchObject([
+          { status: "synced", syncedCount: 0, hasCompletedScan: true },
+        ]),
+      );
+    } finally {
+      releaseAList();
+      runtime.stop();
+    }
+  });
 
   it.each(["auth:start-sign-in", "auth:cancel-sign-in", "auth:sign-out"])(
     "aborts connector probes and drops late IPC success on %s",

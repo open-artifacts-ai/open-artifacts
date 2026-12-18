@@ -180,6 +180,15 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
     rerender(<Titlebar {...props} folderStatuses={["error"]} offline />);
     expect(screen.getByText("Offline")).toBeVisible();
     rerender(
+      <Titlebar
+        {...props}
+        busState="running"
+        folderStatuses={["synced", "syncing"]}
+      />,
+    );
+    expect(screen.getByTitle("Desktop helper")).toHaveTextContent("Syncing");
+    expect(screen.getByTitle("Desktop helper")).not.toHaveClass("ok");
+    rerender(
       <Titlebar {...props} busState="running" folderStatuses={["synced"]} />,
     );
     expect(screen.getByText("Synced")).toBeVisible();
