@@ -1,0 +1,5 @@
+{
+  "compatibility": "additive",
+  "tests": "D1 and hosted SQLite upgrade tests preserve existing grants and personal tokens and identify older Desktop sessions. Both modes check onboarding and Members after sign-in, probes and an Artifacts handshake with Memory and the bus on and off.",
+  "changes": ["add migrations 0121_artifacts_connection.sql"]
+}

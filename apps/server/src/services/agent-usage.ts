@@ -138,17 +138,22 @@ export function uaFamily(ua: string | null | undefined): ApprovedFrom {
 // ------------------------------------------------------------- grant usage
 
 /**
- * Last use and client version, as one conditional upsert: it changes the row
- * only when the stored use is over a minute old, so a burst of requests
- * writes at most once a minute. A new client version rides on that write.
+ * The first Artifacts handshake must get through both throttles even if a
+ * probe just touched this grant. A later request (including Memory) cannot
+ * undo the handshake, even when writes from different isolates race.
+ * An ordinary request (?5 NULL) starts a new row at zero but leaves older
+ * grants alone: clients can keep calling tools across a server upgrade.
  */
-const TOUCH_GRANT = `insert into agent_grants (grant_id, user_id, last_used_at, client_version)
-  values (?1, ?2, ?3, ?4)
+const TOUCH_GRANT = `insert into agent_grants (grant_id, user_id, last_used_at, client_version, artifacts_connected)
+  values (?1, ?2, ?3, ?4, coalesce(?5, 0))
   on conflict (grant_id) do update set
-    last_used_at = excluded.last_used_at,
-    client_version = coalesce(excluded.client_version, agent_grants.client_version)
+    last_used_at = max(coalesce(agent_grants.last_used_at, 0), excluded.last_used_at),
+    client_version = coalesce(excluded.client_version, agent_grants.client_version),
+    artifacts_connected = case when ?5 is null then agent_grants.artifacts_connected
+      else max(coalesce(agent_grants.artifacts_connected, 0), ?5) end
   where agent_grants.user_id = excluded.user_id
     and (agent_grants.last_used_at is null
+      or ?5 > coalesce(agent_grants.artifacts_connected, -1)
       or agent_grants.last_used_at <= excluded.last_used_at - ${USE_WRITE_MS})`;
 
 /**
@@ -156,7 +161,11 @@ const TOUCH_GRANT = `insert into agent_grants (grant_id, user_id, last_used_at, 
  * D1 entirely) and the latest version seen since, sent with the next write.
  */
 const touchedFor = installCache(
-  () => new Map<string, { at: number; version: string | null }>(),
+  () =>
+    new Map<
+      string,
+      { at: number; version: string | null; evidence: number | null }
+    >(),
 );
 const TOUCHED_MAX = 1000;
 
@@ -164,10 +173,9 @@ const TOUCHED_MAX = 1000;
 export const resetTouchMemo = () => touchedFor().clear();
 
 /**
- * Records a grant's use: nothing when this isolate already sent one within
- * the minute (a new version waits for the next minute's write), else the
- * conditional upsert. Run it in waitUntil, off the request. Returns D1 rows
- * written (0 when skipped).
+ * Record use in waitUntil, at most once per minute plus a connection change.
+ * True for an Artifacts handshake, false for Memory or a probe, null when the
+ * request alone can't tell. Returns D1 rows written (0 when skipped).
  */
 export async function touchGrant(
   env: Env,
@@ -175,18 +183,27 @@ export async function touchGrant(
   userId: string,
   clientVersion: string | null,
   now = Date.now(),
+  connected: boolean | null = null,
 ): Promise<number> {
   const touched = touchedFor(env);
   const seen = touched.get(grantId);
   const version = clientVersion ?? seen?.version ?? null;
-  if (seen && seen.at > now - USE_WRITE_MS) {
+  // Same order as the SQL guard: unclassified < Memory/probe < Artifacts.
+  const evidence = connected === null ? null : Number(connected);
+  const previous = seen?.evidence ?? null;
+  const changed = evidence !== null && evidence > (previous ?? -1);
+  if (seen && seen.at > now - USE_WRITE_MS && !changed) {
     seen.version = version;
     return 0;
   }
   if (touched.size >= TOUCHED_MAX) touched.clear();
-  touched.set(grantId, { at: now, version });
+  touched.set(grantId, {
+    at: now,
+    version,
+    evidence: changed ? evidence : previous,
+  });
   const res = await stmt(env.DB, TOUCH_GRANT)
-    .bind(grantId, userId, now, version)
+    .bind(grantId, userId, now, version, evidence)
     .run();
   return res.meta.rows_written;
 }
@@ -232,8 +249,8 @@ export function countVersionStmt(
   return [
     db
       .prepare(
-        `insert into agent_grants (grant_id, user_id, versions_published)
-       select ?, ?, 1 where ${wrote}
+        `insert into agent_grants (grant_id, user_id, versions_published, artifacts_connected)
+       select ?, ?, 1, 0 where ${wrote}
        on conflict (grant_id) do update set
          versions_published = agent_grants.versions_published + 1
        where agent_grants.user_id = excluded.user_id`,
@@ -284,7 +301,7 @@ export async function setGrantLabel(
 ): Promise<void> {
   await stmt(
     env.DB,
-    `insert into agent_grants (grant_id, user_id, label) values (?1, ?2, ?3)
+    `insert into agent_grants (grant_id, user_id, label, artifacts_connected) values (?1, ?2, ?3, 0)
      on conflict (grant_id) do update set label = excluded.label
      where agent_grants.user_id = excluded.user_id`,
   )
@@ -301,7 +318,7 @@ export async function setGrantGithubReads(
 ): Promise<void> {
   await stmt(
     env.DB,
-    `insert into agent_grants (grant_id, user_id, github_reads) values (?1, ?2, ?3)
+    `insert into agent_grants (grant_id, user_id, github_reads, artifacts_connected) values (?1, ?2, ?3, 0)
      on conflict (grant_id) do update set github_reads = excluded.github_reads
      where agent_grants.user_id = excluded.user_id`,
   )
