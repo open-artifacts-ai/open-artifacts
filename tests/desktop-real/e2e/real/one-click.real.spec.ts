@@ -822,7 +822,10 @@ test("Claude Desktop and Cursor both verify while the helper socket is unavailab
   try {
     const home = await desktop.app.evaluate(({ app }) => app.getPath("home"));
     const root = join(home, ".oa-bus");
-    mkdirSync(root, { mode: 0o700 });
+    // Startup diagnostics create the private bus home before sign-in.
+    expect(readFileSync(join(root, "logs", "desktop.log"), "utf8")).toContain(
+      "startup version=",
+    );
     const windows = process.platform === "win32";
     const obstruction = windows
       ? join(root, PIPE_SECRET_FILE)
