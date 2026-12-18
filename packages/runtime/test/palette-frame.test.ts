@@ -42,20 +42,25 @@ const key = (init: KeyboardEventInit, target: EventTarget = window) => {
   return ev;
 };
 
-it("relays Cmd+K and Ctrl+K to the parent with the nonce, and keeps the browser's own", () => {
-  const { parent, stop } = setup();
-  try {
-    expect(key({ metaKey: true }).defaultPrevented).toBe(true);
-    key({ ctrlKey: true });
-    expect(parent.postMessage).toHaveBeenCalledTimes(2);
-    expect(parent.postMessage).toHaveBeenLastCalledWith(
-      { oa: 1, type: "palette.open", protocol: 1, nonce: "live" },
-      "*",
-    );
-  } finally {
-    stop();
-  }
-});
+it.each(["MacIntel", "Win32", "Linux"])(
+  "relays only the platform shortcut on %s",
+  (os) => {
+    const platform = vi.spyOn(navigator, "platform", "get").mockReturnValue(os);
+    const { parent, stop } = setup();
+    try {
+      expect(key({ metaKey: true }).defaultPrevented).toBe(os === "MacIntel");
+      expect(key({ ctrlKey: true }).defaultPrevented).toBe(os !== "MacIntel");
+      expect(parent.postMessage).toHaveBeenCalledTimes(1);
+      expect(parent.postMessage).toHaveBeenLastCalledWith(
+        { oa: 1, type: "palette.open", protocol: 1, nonce: "live" },
+        "*",
+      );
+    } finally {
+      platform.mockRestore();
+      stop();
+    }
+  },
+);
 
 it("stays silent when the page handled the key, and for other keys", () => {
   const { parent, stop } = setup();

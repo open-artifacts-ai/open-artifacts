@@ -1053,6 +1053,11 @@ export async function bootElectronDesktop(
       if (/^[1-9]$/.test(digit)) action = `tab-${digit}`;
     }
     if (!action) return;
+    if (
+      action === "quick-open" &&
+      (key.isComposing || (key.control && key.meta))
+    )
+      return;
     (event as { preventDefault(): void }).preventDefault();
     if (key.isAutoRepeat) return;
     if (workspace && action === "quick-open") {

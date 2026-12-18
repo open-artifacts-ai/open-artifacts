@@ -1,3 +1,23 @@
+export const isMacPlatform = (): boolean =>
+  typeof navigator !== "undefined" &&
+  /mac|darwin|iphone|ipad|ipod/i.test(
+    (navigator as Navigator & { userAgentData?: { platform?: string } })
+      .userAgentData?.platform ??
+      navigator.platform ??
+      "",
+  );
+
+/** Leave Ctrl+K to native text editing on macOS, including inside frames. */
+export function isPaletteKey(e: KeyboardEvent): boolean {
+  return (
+    !e.isComposing &&
+    !e.altKey &&
+    !e.shiftKey &&
+    (isMacPlatform() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) &&
+    e.key.toLowerCase() === "k"
+  );
+}
+
 export const NAV_SHORTCUT: Record<string, string[]> = {
   library: ["G", "L"],
   inbox: ["G", "I"],

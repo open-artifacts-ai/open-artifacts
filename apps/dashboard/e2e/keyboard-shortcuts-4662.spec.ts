@@ -26,7 +26,7 @@ test("all five chords, including Decided search and Settings from a focused card
   await expect(page).toHaveURL(/\/settings\/profile\?/);
   await toggle(page).click();
   await expect(toggle(page)).toBeChecked();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await expect(nav(page).locator("kbd")).toHaveText([
     "G",
     "L",
@@ -80,7 +80,7 @@ test("expiry, inputs, open popovers, palette and unavailable destinations", asyn
   await expect(popover).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(popover).toBeHidden();
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await expect(nav(page)).toBeVisible();
   await expect(nav(page).locator("kbd")).toHaveText([
     "G",
@@ -137,7 +137,7 @@ test("persists immediately across tabs, removes hints and disables both Inbox ke
   }
   await toggle(page).click();
   await expect(help).toBeVisible();
-  await inbox.keyboard.press("Meta+k");
+  await inbox.keyboard.press("ControlOrMeta+k");
   await expect(palette(inbox)).toBeVisible();
   await inbox.keyboard.press("Escape");
   await expect(palette(inbox)).toBeHidden();
@@ -200,7 +200,7 @@ for (const width of [1280, 390]) {
             () => document.documentElement.scrollWidth - innerWidth,
           ),
         ).toBe(0);
-        await page.keyboard.press("Control+k");
+        await page.keyboard.press("ControlOrMeta+k");
         if (!enabled) {
           await expect(palette(page)).toHaveCount(0);
           continue;
@@ -262,7 +262,7 @@ test("focused sandbox respects Profile changes and relays complete G chords and 
   await expect(frame.locator("body")).toHaveAttribute("data-ready", "yes");
   await read.click();
   await chord(page, "i");
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await expect(palette(page)).toBeHidden();
   await expect(page).toHaveURL(/\/a\//);
   await toggle(profile).click();
@@ -276,18 +276,20 @@ test("focused sandbox respects Profile changes and relays complete G chords and 
   }
   await expect(frame.locator("input")).toHaveValue("gi");
   await expect(frame.locator("[contenteditable]")).toContainText("gi");
-  for (const mod of ["Control", "Meta"]) {
-    await read.click();
-    await page.keyboard.press(`${mod}+k`);
-    await expect(palette(page)).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(palette(page)).toBeHidden();
-  }
+  await read.click();
+  await page.keyboard.press(
+    process.platform === "darwin" ? "Control+k" : "Meta+k",
+  );
+  await expect(palette(page)).toBeHidden();
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(palette(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(palette(page)).toBeHidden();
   await toggle(profile).click();
   await expect(frame.locator("body")).toHaveAttribute("data-keys", "false");
   await read.click();
   await chord(page, "l");
-  await page.keyboard.press("Meta+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await expect(palette(page)).toBeHidden();
   await toggle(profile).click();
   for (const [key, destination] of [

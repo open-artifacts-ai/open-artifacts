@@ -54,6 +54,7 @@ const searchCalls = (list: ReturnType<typeof calls>) =>
   list.filter((c) => c.path === R.search);
 
 beforeEach(() => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   localStorage.setItem("oa:shortcuts", "on");
 });
 afterEach(() => {
@@ -102,24 +103,45 @@ describe("flag on", () => {
     expect(dialog()).not.toBeNull();
   });
 
-  it("opens on Cmd+K and Ctrl+K, toggles shut on the same key, and Esc restores focus", async () => {
-    flag(true);
-    mount("/");
-    const box = await searchBox();
-    await screen.findByRole("button", { name: "Open command palette" });
-    box.focus();
-    cmdK(box);
-    expect(dialog()).not.toBeNull();
-    expect(input()).toHaveFocus();
-    fireEvent.keyDown(input(), { key: "Escape" });
-    expect(dialog()).toBeNull();
-    expect(box).toHaveFocus();
-    cmdK(box, { metaKey: false, ctrlKey: true });
-    expect(dialog()).not.toBeNull();
-    cmdK(input());
-    expect(dialog()).toBeNull();
-    expect(box).toHaveFocus();
-  });
+  it.each(["MacIntel", "Win32", "Linux x86_64"])(
+    "uses only the platform shortcut on %s",
+    async (platform) => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      const mac = platform === "MacIntel";
+      const modifier = mac ? { metaKey: true } : { ctrlKey: true };
+
+      flag(true);
+      mount("/");
+      const box = await searchBox();
+      await screen.findByRole("button", { name: "Open command palette" });
+      box.focus();
+      for (const extra of [
+        mac
+          ? { metaKey: false, ctrlKey: true }
+          : { ctrlKey: false, metaKey: true },
+        { metaKey: true, ctrlKey: true },
+        { altKey: true },
+        { shiftKey: true },
+        { isComposing: true },
+      ]) {
+        expect(
+          fireEvent.keyDown(box, { key: "k", ...modifier, ...extra }),
+        ).toBe(true);
+        expect(dialog()).toBeNull();
+      }
+      expect(fireEvent.keyDown(box, { key: "K", ...modifier })).toBe(false);
+      expect(dialog()).not.toBeNull();
+      expect(input()).toHaveFocus();
+      fireEvent.keyDown(input(), { key: "Escape" });
+      expect(dialog()).toBeNull();
+      expect(box).toHaveFocus();
+      fireEvent.keyDown(box, { key: "k", ...modifier });
+      expect(dialog()).not.toBeNull();
+      fireEvent.keyDown(input(), { key: "k", ...modifier });
+      expect(dialog()).toBeNull();
+      expect(box).toHaveFocus();
+    },
+  );
 
   it("closes on a scrim click and restores focus", async () => {
     flag(true);
@@ -345,18 +367,17 @@ describe("Cmd/Ctrl+K and the Tiptap editor", () => {
     expect(editorKeepsLinkKey(editor(true), ev(), true)).toBe(true);
     expect(editorKeepsLinkKey(editor(false, true), ev(), true)).toBe(true);
     expect(editorKeepsLinkKey(editor(false), ev(), true)).toBe(false);
-    // Cmd/Ctrl+Shift+K always opens the palette.
     expect(editorKeepsLinkKey(editor(true), ev({ shiftKey: true }), true)).toBe(
       false,
     );
-    // Flag off: the editor always keeps it, as before.
+    // Flag off: the editor keeps the platform shortcut.
     expect(editorKeepsLinkKey(editor(false), ev(), false)).toBe(true);
     expect(
       editorKeepsLinkKey(editor(true), ev({ shiftKey: true }), false),
-    ).toBe(true);
+    ).toBe(false);
   });
 
-  it("does not open when the editor handled the key or the link field has focus; Shift+K always opens", async () => {
+  it("does not open when the editor handled the key or the link field has focus", async () => {
     flag(true);
     mount("/");
     await searchBox();
@@ -374,7 +395,7 @@ describe("Cmd/Ctrl+K and the Tiptap editor", () => {
     cmdK(link);
     expect(dialog()).toBeNull();
     cmdK(link, { shiftKey: true });
-    expect(dialog()).not.toBeNull();
+    expect(dialog()).toBeNull();
     link.remove();
   });
 });

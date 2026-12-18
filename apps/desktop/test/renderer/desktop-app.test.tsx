@@ -6,7 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type ChromeDesktopApi,
   createChromeBridge,
@@ -17,6 +17,12 @@ import { DesktopShell } from "../../src/renderer/DesktopShell.tsx";
 import type { SyncedFolderState } from "../../src/renderer/types.ts";
 
 describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => {
+  beforeEach(() => {
+    const platform = vi
+      .spyOn(navigator, "platform", "get")
+      .mockReturnValue("MacIntel");
+    return () => platform.mockRestore();
+  });
   it("starts cleanly on Sign-In with an empty Workspace address input when no bridge is present", () => {
     render(<DesktopApp />);
     expect(screen.getByText("Welcome to Open Artifacts")).toBeVisible();
@@ -431,44 +437,65 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     expect(settings).not.toHaveBeenCalledWith({ action: "restart" });
   });
 
-  it("toggles QuickOpenModal on Cmd+K / Ctrl+K and closes on Escape", () => {
-    render(
-      <DesktopShell
-        os="mac"
-        theme="light"
-        screen="workspace"
-        tabSnapshot={{
-          homeTab: {
-            id: "tab_home",
-            url: "https://open-artifacts.app/",
-            title: "Home",
-            zone: "server",
-            pinned: true,
-            dirty: false,
-          },
-          visibleTabs: [],
-          overflowTabs: [],
-          activeTabId: "tab_home",
-          dirtyTabIds: [],
-        }}
-        quickOpenItems={[
-          { id: "cmd_sync", title: "Sync a local folder...", kind: "action" },
-        ]}
-      />,
-    );
+  it.each(["MacIntel", "Win32", "Linux x86_64"])(
+    "uses only the platform shortcut on %s",
+    async (platform) => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      const mac = platform === "MacIntel";
+      const modifier = mac ? { metaKey: true } : { ctrlKey: true };
 
-    expect(
-      screen.queryByRole("dialog", { name: "Quick Open" }),
-    ).not.toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "k", metaKey: true });
-    expect(
-      screen.getByRole("dialog", { name: "Quick Open" }),
-    ).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(
-      screen.queryByRole("dialog", { name: "Quick Open" }),
-    ).not.toBeInTheDocument();
-  });
+      render(
+        <DesktopShell
+          os={mac ? "mac" : "win"}
+          theme="light"
+          screen="workspace"
+          tabSnapshot={{
+            homeTab: {
+              id: "tab_home",
+              url: "https://open-artifacts.app/",
+              title: "Home",
+              zone: "server",
+              pinned: true,
+              dirty: false,
+            },
+            visibleTabs: [],
+            overflowTabs: [],
+            activeTabId: "tab_home",
+            dirtyTabIds: [],
+          }}
+          quickOpenItems={[
+            { id: "cmd_sync", title: "Sync a local folder...", kind: "action" },
+          ]}
+        />,
+      );
+
+      expect(
+        screen.queryByRole("dialog", { name: "Quick Open" }),
+      ).not.toBeInTheDocument();
+      for (const extra of [
+        mac
+          ? { metaKey: false, ctrlKey: true }
+          : { ctrlKey: false, metaKey: true },
+        { metaKey: true, ctrlKey: true },
+        { altKey: true },
+        { shiftKey: true },
+        { isComposing: true },
+      ]) {
+        expect(
+          fireEvent.keyDown(window, { key: "k", ...modifier, ...extra }),
+        ).toBe(true);
+        expect(screen.queryByRole("dialog", { name: "Quick Open" })).toBeNull();
+      }
+      expect(fireEvent.keyDown(window, { key: "K", ...modifier })).toBe(false);
+      expect(
+        screen.getByRole("dialog", { name: "Quick Open" }),
+      ).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(
+        screen.queryByRole("dialog", { name: "Quick Open" }),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   it.each(["signin", "onboarding"])(
     "keeps setup through a pre-reply state push and ignores Quick Open on %s",
@@ -531,11 +558,11 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
         }),
       ).toBeInTheDocument();
       if (shortcutScreen === "onboarding") {
-        fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+        fireEvent.keyDown(window, { key: "k", metaKey: true });
       }
       fireEvent.click(screen.getByRole("button", { name: /Open Workspace/ }));
       expect(screen.queryByRole("dialog", { name: "Quick Open" })).toBeNull();
-      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      fireEvent.keyDown(window, { key: "k", metaKey: true });
       expect(screen.getByRole("dialog", { name: "Quick Open" })).toBeVisible();
     },
   );

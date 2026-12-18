@@ -197,7 +197,7 @@ describe("Profile shortcut preference", () => {
       expect(router.state.location.pathname).toBe("/settings/profile");
       fireEvent.click(toggle);
       expect(toggle).toBeChecked();
-      expect(fireEvent.keyDown(window, { key: "k", metaKey: true })).toBe(
+      expect(fireEvent.keyDown(window, { key: "k", ctrlKey: true })).toBe(
         false,
       );
       expect(
