@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { report } from "./ci/release-alert.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p: string) => readFileSync(join(root, p), "utf8");
@@ -900,14 +901,18 @@ describe("ci.yml", () => {
       expect(pack.run).toContain("./node_modules/.bin/oa-bus doctor");
       expect(JSON.stringify(job)).not.toContain("secrets.");
     });
-    it("each heavy job checks out full history, then runs the release-only step first", () => {
+    it("the release-only decision follows full checkout, Node setup and the required release check", () => {
       for (const j of HEAVY) {
         const [checkout, ...rest] = steps(j);
         expect(String(checkout.uses), j).toMatch(/^actions\/checkout@/);
         expect(checkout.with["fetch-depth"], j).toBe(0);
         expect(checkout.if, j).toBeUndefined();
-        // only an ungated node setup may sit between the checkout and the step
+        // Only typecheck also verifies the release on the merge-group SHA.
         const before = rest.slice(0, rest.indexOf(ro(j)));
+        if (j === "typecheck")
+          expect(before.pop()?.run).toBe(
+            "node --experimental-strip-types scripts/ci/release-commit-changed.ts --merge-group",
+          );
         for (const s of before) {
           expect(String(s.uses), j).toMatch(/^actions\/setup-node@/);
           expect(s.if, j).toBeUndefined();
@@ -978,6 +983,28 @@ describe("ci.yml", () => {
           ).toContain("steps.ro.outputs.release_only != 'true'");
         }
       }
+    });
+    it("checks the actual merge-group tree inside required typecheck before any fast path", () => {
+      const all = steps("typecheck");
+      const guard = all.find((s) =>
+        s.run?.includes("release-commit-changed.ts"),
+      );
+      expect(guard.run).toContain("--merge-group");
+      expect(guard.if).toBe("github.event_name == 'merge_group'");
+      expect(guard.env.BASE_SHA).toContain("github.event.merge_group.base_sha");
+      expect(guard.env.HEAD_SHA).toContain("github.event.merge_group.head_sha");
+      expect(guard.env.GH_TOKEN).toContain("github.token");
+      expect(w.jobs.typecheck.permissions).toEqual({
+        contents: "read",
+        "pull-requests": "read",
+      });
+      expect(guard["continue-on-error"]).toBeUndefined();
+      expect(all.indexOf(guard)).toBeLessThan(all.indexOf(ro("typecheck")));
+      expect(
+        all.find((s) => s.uses?.startsWith("actions/checkout@")).with[
+          "fetch-depth"
+        ],
+      ).toBe(0);
     });
     it("lint runs in full and checks version consistency", () => {
       expect(w.jobs.lint.needs).toBeUndefined();
@@ -1366,6 +1393,7 @@ describe("release-please", () => {
     expect(w.jobs["release-please"].concurrency).toEqual({
       group: "release-please",
       "cancel-in-progress": false,
+      queue: "max",
     });
     expect(w.concurrency).toBeUndefined();
     for (const [name, job] of Object.entries(w.jobs))
@@ -1508,6 +1536,14 @@ describe("release-please", () => {
       expect(g).toBeGreaterThan(kind);
       expect(g).toBeLessThan(rp);
       expect(steps[g].if).toContain("steps.kind.outputs.is_release == 'true'");
+      expect(steps[g].env.GH_TOKEN).toContain("steps.app.outputs.token");
+      const edit = steps.find((s) => s.id === "edit");
+      expect(edit.run).toContain("release-cadence.ts edit");
+      expect(edit.env.GH_TOKEN).toContain("steps.app.outputs.token");
+      expect(steps.indexOf(edit)).toBe(rp - 1);
+      expect(steps[rp].with["skip-github-pull-request"]).toContain(
+        "steps.edit.outputs.can_edit != 'true'",
+      );
       // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
       const checkout = steps.find((s: any) =>
         String(s.uses ?? "").startsWith("actions/checkout@"),
@@ -2226,13 +2262,15 @@ describe("release cadence", () => {
   const job = w.jobs.cadence;
   const steps: Step[] = job.steps;
 
-  it("runs on events only, never on a timer: after release-please and CI, and on dispatch (cloud #264)", () => {
-    expect("schedule" in w.on).toBe(false);
-    // No drain to re-check, so no push or dequeue trigger: the release PR is
-    // queued at the front the moment its own CI goes green.
+  it("runs the same serialized plan on completions, dispatch and a lost-event backstop", () => {
     expect(triggers(w).sort()).toEqual(
-      ["workflow_dispatch", "workflow_run"].sort(),
+      ["workflow_dispatch", "workflow_run", "schedule"].sort(),
     );
+    expect(w.on.schedule).toEqual([{ cron: "7,22,37,52 * * * *" }]);
+    expect(job.concurrency).toEqual(
+      wf("release-please.yml").jobs["release-please"].concurrency,
+    );
+    expect(job.concurrency.queue).toBe("max");
     expect(w.on.workflow_run.workflows).toEqual([
       "release-please",
       "CI",
@@ -2242,10 +2280,10 @@ describe("release cadence", () => {
     expect(w.on.workflow_run.types).toEqual(["completed"]);
     expect(w.concurrency.group).toBe("release-cadence");
     expect(w.concurrency["cancel-in-progress"]).toBe(false);
-    // Only in the real repository, never a fork.
+    // Even a dispatch must use the trusted branch of the real repository.
     expect(job.if).toBe(
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
-      "${{ github.repository == 'open-artifacts-ai/open-artifacts' }}",
+      "${{ github.repository == 'open-artifacts-ai/open-artifacts' && github.ref == 'refs/heads/main' }}",
     );
   });
 
@@ -2310,7 +2348,7 @@ describe("release cadence", () => {
     expect(JSON.stringify(plan)).not.toContain("steps.app");
   });
 
-  it("uses the App token only in the arm step", () => {
+  it("uses the App token only to arm or regenerate, never to tag", () => {
     const withSecrets = steps.filter((s) =>
       /secrets\.RELEASE_APP/.test(JSON.stringify(s)),
     );
@@ -2322,8 +2360,21 @@ describe("release cadence", () => {
     const usesToken = steps.filter((s) =>
       JSON.stringify(s).includes("steps.app.outputs.token"),
     );
-    expect(usesToken.map((s) => s.name)).toEqual(["arm"]);
-    expect(usesToken[0].run).toContain("release-cadence.ts arm");
+    expect(usesToken).toHaveLength(2);
+    const [arm, regenerate] = usesToken;
+    expect(arm.id).toBe("arm");
+    expect(arm.run).toContain("release-cadence.ts arm");
+    expect(arm.env.READ_GH_TOKEN).toContain("github.token");
+    expect(steps.indexOf(regenerate)).toBe(steps.indexOf(arm) + 1);
+    expect(regenerate.if).toContain("steps.arm.outputs.regenerate == 'true'");
+    const rp = wf("release-please.yml").jobs["release-please"].steps.find(
+      (s: Step) => s.id === "rp",
+    );
+    expect(regenerate.uses).toBe(rp.uses);
+    expect(regenerate.with["skip-github-release"]).toBe(true);
+    expect(regenerate.with["target-branch"]).toBe("main");
+    expect(regenerate.with["config-file"]).toBe(rp.with["config-file"]);
+    expect(regenerate.with["manifest-file"]).toBe(rp.with["manifest-file"]);
     // the blocker step runs with GITHUB_TOKEN, and no other secret is read
     const blocker = steps.find((s) => s.name === "blocker");
     expect(blocker.env.GH_TOKEN).toMatch(/^\$\{\{ github\.token \}\}$/);
@@ -2751,7 +2802,7 @@ describe("release-alert.yml", () => {
   const raw = read(".github/workflows/release-alert.yml");
   // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
   const steps: any[] = w.jobs.report.steps;
-  const step = steps[0];
+  const step = steps.at(-1);
 
   it("watches release-please on main, completed runs only", () => {
     expect(triggers(w)).toEqual(["workflow_run"]);
@@ -2759,17 +2810,28 @@ describe("release-alert.yml", () => {
     expect(w.on.workflow_run.types).toEqual(["completed"]);
     expect(w.on.workflow_run.branches).toEqual(["main"]);
   });
-  it("grants nothing at the top, only actions: read and issues: write to its one job", () => {
+  it("grants nothing at the top, only read scopes and issue writes to its one job", () => {
     expect(w.permissions).toEqual({});
     expect(Object.keys(w.jobs)).toEqual(["report"]);
     expect(w.jobs.report.permissions).toEqual({
       actions: "read",
+      contents: "read",
       issues: "write",
     });
   });
-  it("has no checkout, install or secret but the default token", () => {
-    expect(steps).toHaveLength(1);
-    expect(JSON.stringify(steps)).not.toMatch(/uses|checkout/);
+  it("checks out only the trusted workflow SHA without credentials or dependency installs", () => {
+    expect(steps).toHaveLength(3);
+    expect(steps[0].uses).toMatch(/^actions\/checkout@[a-f0-9]{40}$/);
+    expect(steps[0].with).toEqual({
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      ref: "${{ github.sha }}",
+      "sparse-checkout": "scripts/ci",
+      "persist-credentials": false,
+    });
+    expect(steps[1].uses).toMatch(/^actions\/setup-node@[a-f0-9]{40}$/);
+    expect(step.run).toBe(
+      "node --experimental-strip-types scripts/ci/release-alert.ts",
+    );
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
     expect(step.env.GH_TOKEN).toBe("${{ github.token }}");
     expect(raw).not.toMatch(/secrets\./);
@@ -2785,18 +2847,6 @@ describe("release-alert.yml", () => {
       "cancel-in-progress": false,
     });
   });
-  it("fails on any error", () => {
-    expect(step.run).toMatch(/^set -euo pipefail$/m);
-  });
-
-  // `gh issue list` prints the open issues; `gh api` prints the run's jobs.
-  const GH = `#!/usr/bin/env bash
-echo "$*" >> "$STUB_LOG"
-case "$1 $2" in
-  "issue list") [ "$STUB_FAIL" != list ] || exit 1; printf '%s' "$STUB_ISSUES" ;;
-  "api "*) [ "$STUB_FAIL" != jobs ] || exit 1; printf '%s' "$STUB_JOBS"; echo "$2" > "$STUB_LOG.api" ;;
-esac
-`;
   const TITLE = "release-please failed";
   const SHA = "a".repeat(40);
   const OTHER = "b".repeat(40);
@@ -2825,46 +2875,77 @@ esac
       jobs?: unknown;
       event?: string;
       sha?: string;
-      fail?: "list" | "jobs";
+      fail?: "list" | "jobs" | "write";
+      times?: number;
     } = {},
   ) => {
-    const dir = mkdtempSync(join(tmpdir(), "ra-"));
-    writeFileSync(join(dir, "gh"), GH, { mode: 0o755 });
-    const r = spawnSync("bash", ["-c", step.run], {
-      encoding: "utf8",
-      env: {
-        PATH: `${dir}:${process.env.PATH}`,
-        STUB_LOG: join(dir, "log"),
-        STUB_ISSUES: JSON.stringify(opts.issues ?? []),
-        STUB_JOBS: JSON.stringify(opts.jobs ?? jobs()),
-        STUB_FAIL: opts.fail ?? "",
-        GH_TOKEN: "t",
-        REPO: "o/r",
-        TITLE: step.env.TITLE,
-        EVENT: opts.event ?? "push",
-        CONCLUSION: conclusion,
-        RUN: "https://github.com/o/r/actions/runs/1",
-        SHA: opts.sha ?? SHA,
-        JOBS_URL: "https://api.github.com/repos/o/r/actions/runs/1/jobs",
-      },
-    });
-    let calls: string[] = [];
+    const calls: string[] = [];
+    const waits: number[] = [];
+    const logs: string[] = [];
+    let failures = 0;
+    let code = 0;
     try {
-      calls = readFileSync(join(dir, "log"), "utf8").trim().split("\n");
-    } catch {}
+      report(
+        {
+          REPO: "o/r",
+          EVENT: opts.event ?? "push",
+          CONCLUSION: conclusion,
+          RUN: "https://github.com/o/r/actions/runs/1",
+          SHA: opts.sha ?? SHA,
+          JOBS_URL: "https://api.github.com/repos/o/r/actions/runs/1/jobs",
+        },
+        (cmd, args) => {
+          if (cmd !== "gh") throw new Error("unexpected command");
+          calls.push(args.join(" "));
+          const op =
+            args[0] === "api" ? "jobs" : args[1] === "list" ? "list" : "write";
+          if (opts.fail === op && failures++ < (opts.times ?? Infinity))
+            return { code: 1, stderr: "HTTP 502", stdout: "" };
+          return {
+            code: 0,
+            stderr: "",
+            stdout:
+              op === "list"
+                ? JSON.stringify(opts.issues ?? [])
+                : op === "jobs"
+                  ? JSON.stringify(opts.jobs ?? jobs())
+                  : "",
+          };
+        },
+        (s) => logs.push(s),
+        (ms) => waits.push(ms),
+      );
+    } catch (e) {
+      logs.push(String(e));
+      code = 1;
+    }
     const writes = calls.filter(
       (c) => !c.startsWith("issue list") && !c.startsWith("api "),
     );
-    return {
-      code: r.status,
-      calls,
-      writes,
-      out: r.stdout + r.stderr,
-    };
+    return { code, calls, writes, waits, out: logs.join("\n") };
   };
 
-  it("uses the fixed title", () => {
-    expect(step.env.TITLE).toBe(TITLE);
+  it("retries reads, never issue writes, and rejects incomplete job data", () => {
+    for (const fail of ["list", "jobs"] as const) {
+      const r = alert("failure", { fail, times: 2 });
+      expect(r.code).toBe(0);
+      expect(r.waits).toEqual([1000, 2000]);
+      expect(r.writes).toHaveLength(1);
+    }
+    const lost = alert("failure", { fail: "write" });
+    expect(lost.code).toBe(1);
+    expect(lost.waits).toEqual([]);
+    expect(lost.writes).toHaveLength(1);
+    for (const data of [
+      {},
+      { jobs: [] },
+      { jobs: [{ name: "deploy-prod", conclusion: "success" }] },
+      { ...jobs(), total_count: 1000 },
+    ]) {
+      const r = alert("failure", { jobs: data });
+      expect(r.code).toBe(1);
+      expect(r.writes).toEqual([]);
+    }
   });
   it("lists open blocker issues with the exact arguments, once", () => {
     const r = alert("success");
@@ -2988,14 +3069,14 @@ esac
       const r = alert(c, { fail: "list", issues: [issue(7)] });
       expect(r.code).not.toBe(0);
       expect(r.writes).toEqual([]);
-      expect(r.out).toContain("could not list");
+      expect(r.out).toContain("could not read issue list after 4 tries");
     }
   });
   it("a failed jobs read fails the job and creates nothing, never guessing", () => {
     const r = alert("failure", { fail: "jobs" });
     expect(r.code).not.toBe(0);
     expect(r.writes).toEqual([]);
-    expect(r.out).toContain("could not read the jobs");
+    expect(r.out).toContain("jobs?per_page=100 after 4 tries");
   });
 });
 
