@@ -1,13 +1,12 @@
 import { installCache } from "../install-cache.js";
-// #2479, #2879: activation events to PostHog, server-side, hosted only.
+// #2479, #2879, #5032: activation events to PostHog, server-side, hosted only.
 //
-// One event the first time EACH member reaches each activation step. Sent only
-// when the instance is hosted AND a POSTHOG_KEY secret is bound: a self-hosted
-// instance has no key and makes no call. No browser script anywhere.
+// Each member earns an activation milestone once. Interactive steps can recur.
+// Only hosted installs with a POSTHOG_KEY and INSTALL_ID can send events.
 //
-// The payload is fixed: distinct_id is an anonymous per-member id (below), and
-// the properties are { instance_id, plan, time, $groups: { instance },
-// $geoip_disable }. No $set or $set_once, no person properties, never a title,
+// distinct_id is an anonymous per-member id (below). Beyond instance_id,
+// plan, time, $groups and $geoip_disable, onboarding sends only fixed setup
+// choices and a capped duration. No $set or $set_once, never a title,
 // comment text, email, name, user id, IP or user agent. An agent acting for a
 // person is that person's event; an anonymous guest has none.
 // Best effort: a failed or slow send never fails or delays the user's action,
@@ -21,10 +20,13 @@ import { installCache } from "../install-cache.js";
 
 import {
   ANALYTICS_MCP_TRACKING_FLAG,
+  ANALYTICS_ONBOARDING_FLAG,
+  DesktopOsSchema,
   type ErrorCode,
   MCP_PATH,
   MEMORY_MCP_PATH,
   type Member,
+  type ParsedOnboardingEvent,
   type RuntimeFlags,
   STATUS_FOR,
   WELCOME_TITLE,
@@ -34,8 +36,10 @@ import { isGuestRole } from "../auth/policy.js";
 import { billingOn, readPlan } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { logWarn } from "../log.js";
 import { MEMORY_TOOL_NAMES, TOOL_DEFS } from "../mcp/tool-defs.js";
+import { notSealedRaw } from "../page-reads/index.js";
 import { VERSION } from "../version.gen.js";
 import { maintenanceFailed } from "./maintenance-budget.js";
 import {
@@ -57,10 +61,25 @@ export type ActivationEvent =
   | "signed_up"
   | "agent_connected"
   | "agent_named"
+  | "desktop_signed_in"
+  | "memory_connected"
+  | "first_memory_saved"
+  | "onboarding_completed"
   | "first_page_published"
   | "agent_replied_to_mention"
   | "first_ask_answered"
   | "first_comment";
+
+type Via = "desktop" | "oauth" | "token";
+type ClientKind = McpClientProduct | "vscode" | "windsurf";
+type FirstDetails =
+  | { event: "desktop_signed_in"; os: string | null }
+  | { event: "memory_connected"; via: Via }
+  | { event: "agent_connected"; via: Via; clientKind?: string };
+type First = Exclude<ActivationEvent, "onboarding_completed">;
+type FirstStep =
+  | Exclude<First, "desktop_signed_in" | "memory_connected">
+  | FirstDetails;
 
 /** Default PostHog capture host; POSTHOG_HOST overrides it (EU cloud, a proxy). */
 export const POSTHOG_DEFAULT_HOST = "https://us.i.posthog.com";
@@ -78,6 +97,15 @@ const installId = (env: Env): string | null => env.INSTALL_ID?.trim() || null;
  */
 export const analyticsOn = (env: Env): boolean =>
   billingOn(env) && !!env.POSTHOG_KEY?.trim() && installId(env) !== null;
+
+/** Separate from MCP usage tracking. Never fetch flags just for a disabled install. */
+export async function onboardingAnalyticsOn(env: Env, user: Member, ctx?: Ctx) {
+  return (
+    analyticsOn(env) &&
+    !isGuestRole(user.role) &&
+    (await runtimeFlags(env, user, ctx))[ANALYTICS_ONBOARDING_FLAG] === true
+  );
+}
 
 /** The capture URL for the configured host. */
 function captureUrl(env: Env): string {
@@ -107,7 +135,7 @@ export async function memberDistinctId(
     .join("");
 }
 
-/** Sends one already-built payload; callers retain transport errors. */
+/** Sends one already-built payload; callers catch transport errors without logging the payload. */
 async function postCapture(
   env: Env,
   payload: Record<string, unknown>,
@@ -134,6 +162,28 @@ export async function sendActivation(
   now = Date.now(),
   at?: number,
 ): Promise<void> {
+  return sendMemberEvent(env, userId, { event }, now, at);
+}
+
+/** The client branch can only be constructed by OnboardingEventSchema at the route. */
+async function sendMemberEvent(
+  env: Env,
+  userId: string,
+  {
+    event,
+    ...properties
+  }:
+    | ParsedOnboardingEvent
+    | {
+        event: ActivationEvent;
+        os?: string;
+        via?: Via;
+        client_kind?: ClientKind;
+        time_to_complete_sec?: number;
+      },
+  now: number,
+  at?: number,
+): Promise<void> {
   if (!analyticsOn(env)) return;
   try {
     const id = installId(env) as string;
@@ -146,6 +196,7 @@ export async function sendActivation(
       distinct_id: distinctId,
       ...(at === undefined ? {} : { timestamp: when }),
       properties: {
+        ...properties,
         instance_id: id,
         plan,
         time: when,
@@ -155,15 +206,24 @@ export async function sendActivation(
       },
     });
     if (!sent) maintenanceFailed();
-  } catch (e) {
+  } catch {
     maintenanceFailed();
-    logWarn("analytics_send_failed", {
-      code: e instanceof Error ? e.name : "error",
-    });
+    logWarn("analytics_send_failed", { code: "error" });
   }
 }
 
-/** Sends the event after the response when there is a ctx, else awaits it; never throws. */
+/** Interactive steps can recur. They never claim a server milestone. */
+export function trackOnboardingEvent(
+  env: Env,
+  user: Member,
+  event: ParsedOnboardingEvent,
+  ctx?: Ctx,
+): void {
+  if (!ctx || !analyticsOn(env) || isGuestRole(user.role)) return;
+  ctx.waitUntil(sendMemberEvent(env, user.id, event, Date.now()));
+}
+
+/** Schedules the event after the response, or detaches it without a context. */
 export async function activation(
   env: Env,
   event: ActivationEvent,
@@ -195,12 +255,18 @@ export const resetAnalyticsMemo = () => recordedFor().clear();
 export async function noteMemberFirst(
   env: Env,
   userId: string,
-  event: ActivationEvent,
+  step: FirstStep,
   ctx?: Ctx,
 ): Promise<void> {
+  const event = typeof step === "string" ? step : step.event;
   if (!analyticsOn(env) || recordedFor(env).has(`${event}:${userId}`)) return;
   // The D1 claim and the send run after the response, never inline.
-  const p = claimMemberFirst(env, userId, event);
+  const p = claimMemberFirst(
+    env,
+    userId,
+    event,
+    typeof step === "string" ? undefined : step,
+  );
   if (ctx) ctx.waitUntil(p);
   else void p;
 }
@@ -208,11 +274,19 @@ export async function noteMemberFirst(
 async function claimMemberFirst(
   env: Env,
   userId: string,
-  event: ActivationEvent,
+  event: First,
+  details?: FirstDetails,
 ): Promise<void> {
   try {
+    // Measure the action before any background lookup or delivery delay.
+    const now = Date.now();
     const user = await getUser(env, userId);
     if (!user || isGuestRole(user.role)) return;
+    const newStep =
+      event === "desktop_signed_in" ||
+      event === "memory_connected" ||
+      event === "first_memory_saved";
+    if (newStep && !(await onboardingAnalyticsOn(env, user))) return;
     // first_page_published counts the checklist's firstArtifact: not the
     // provisioner's self-test, not the seeded Welcome (by id once recorded; by
     // its title while the seed is still being written).
@@ -220,7 +294,7 @@ async function claimMemberFirst(
       const mine = await stmt(
         env.DB,
         `select 1 as x from artifacts where owner_id = ?1 and deleted_at is null
-           and not ${SELF_TEST} and ${NOT_A_WELCOME}
+           and not ${SELF_TEST} and ${NOT_A_WELCOME} and ${notSealedRaw()}
            and not (title = ?2 and exists (select 1 from settings where key in (?3, ?4) and coalesce(json_extract(value, '$.artifactId'), '') = ''))
          limit 1`,
       )
@@ -256,16 +330,87 @@ async function claimMemberFirst(
       at = fc.at;
     }
     const r = await stmt(env.DB, SET_FIRST)
-      .bind(memberFirstKey(event, userId), String(at ?? Date.now()))
+      .bind(memberFirstKey(event, userId), String(at ?? now))
       .run();
     recordedFor(env).add(`${event}:${userId}`);
-    if (r.meta.changes > 0)
-      await sendActivation(env, event, userId, Date.now(), at);
+    if (!r.meta.changes) return;
+    const extended =
+      newStep ||
+      (COMPLETION_STEPS.has(event) && (await onboardingAnalyticsOn(env, user)));
+    const fields = extended && details ? firstProperties(details) : {};
+    // A slow capture mustn't place the final reply after its completion.
+    const timestamp = at ?? (extended ? now : undefined);
+    await Promise.all([
+      sendMemberEvent(env, userId, { event, ...fields }, now, timestamp),
+      extended && COMPLETION_STEPS.has(event) && claimCompletion(env, userId),
+    ]);
   } catch (e) {
     logWarn("analytics_first_failed", {
       code: e instanceof Error ? e.name : "error",
     });
   }
+}
+
+function firstProperties(step: FirstDetails) {
+  if (step.event === "desktop_signed_in")
+    return { os: DesktopOsSchema.safeParse(step.os).data ?? "unknown" };
+  const via: Via =
+    step.via === "desktop" || step.via === "oauth" ? step.via : "token";
+  return {
+    via,
+    ...(step.event === "agent_connected" && step.clientKind
+      ? { client_kind: normalizeAgentClientKind(step.clientKind) }
+      : {}),
+  } as const;
+}
+
+// Desktop connection receipts recognize two more apps than the #4251
+// per-tool product buckets. Keep the same classification for MCP sign-ins.
+export function normalizeAgentClientKind(name?: string): ClientKind {
+  if (name && /^(vs\s?code|visual studio code)\b/i.test(name)) return "vscode";
+  if (name === "windsurf") return "windsurf";
+  return normalizeMcpClientProduct(name);
+}
+
+// Use the latest of the four earned timestamps, even if the typed-comment
+// scan finishes last. A checklist dismissal or client event cannot complete it.
+const COMPLETION_STEPS = new Set<ActivationEvent>([
+  "agent_connected",
+  "first_page_published",
+  "first_comment",
+  "agent_replied_to_mention",
+]);
+const DAY_SECONDS = 86_400;
+
+async function claimCompletion(env: Env, userId: string): Promise<void> {
+  // One atomic, insert-only claim across concurrent requests and isolates.
+  const row = await stmt(
+    env.DB,
+    `insert or ignore into settings (key, value)
+    select ?1, cast(max(cast(value as integer)) as text) from settings
+    where key in (?2, ?3, ?4, ?5) having count(*) = 4
+    returning value, (select created_at from users where id = ?6) as createdAt`,
+  )
+    .bind(
+      memberFirstKey("onboarding_completed", userId),
+      ...Array.from(COMPLETION_STEPS, (step) => memberFirstKey(step, userId)),
+      userId,
+    )
+    .first<{ value: string; createdAt: number }>();
+  if (!row) return;
+  const at = Number(row.value);
+  // Round up so that a completion just over five minutes stays over 300s.
+  const elapsed = Math.ceil((at - row.createdAt) / 1000);
+  await sendMemberEvent(
+    env,
+    userId,
+    {
+      event: "onboarding_completed",
+      time_to_complete_sec: Math.min(DAY_SECONDS, Math.max(0, elapsed)),
+    },
+    Date.now(),
+    at,
+  );
 }
 
 // ------------------------------------------------------------------ backfill
@@ -292,13 +437,15 @@ async function backfillCandidates(env: Env): Promise<Candidate[]> {
       env.DB,
       `select user_id as id, min(t) as at from (
          select user_id, last_used_at as t from agent_grants where last_used_at is not null
-         union all select user_id, last_used_at from tokens where revoked_at is null and last_used_at is not null
+         union all select user_id, last_used_at from tokens where revoked_at is null and last_used_at is not null and desktop_client is null
+       ) where not exists (
+         select 1 from settings where key = 'analytics:first:memory_connected:' || user_id
        ) group by user_id`,
     ),
     stmt(
       env.DB,
       `select owner_id as id, min(created_at) as at from artifacts
-        where deleted_at is null and not ${SELF_TEST} and ${NOT_A_WELCOME} group by owner_id`,
+        where deleted_at is null and not ${SELF_TEST} and ${NOT_A_WELCOME} and ${notSealedRaw()} group by owner_id`,
     ),
     stmt(
       env.DB,
@@ -317,6 +464,8 @@ async function backfillCandidates(env: Env): Promise<Candidate[]> {
         out.push({ userId: x.id, event, at: x.at });
   };
   rows(signed, "signed_up");
+  // Legacy token/grant touch times are ambiguous for Memory users. Their
+  // main connection, if any, is claimed directly at /mcp.
   rows(connected, "agent_connected");
   rows(published, "first_page_published");
   const byPrefix: [string, ActivationEvent][] = [
@@ -333,6 +482,14 @@ async function backfillCandidates(env: Env): Promise<Candidate[]> {
           out.push({ userId, event, at });
       }
   return out.sort((a, b) => a.at - b.at);
+}
+
+async function sendBackfilledFirst(env: Env, { event, userId, at }: Candidate) {
+  await sendActivation(env, event, userId, Date.now(), at);
+  if (!COMPLETION_STEPS.has(event)) return;
+  const user = await getUser(env, userId);
+  if (user && (await onboardingAnalyticsOn(env, user)))
+    await claimCompletion(env, userId);
 }
 
 /**
@@ -388,7 +545,7 @@ export async function backfillActivation(
         .run();
       recordedFor(env).add(`${c.event}:${c.userId}`);
       if (r.meta.changes === 0) continue;
-      await sendActivation(env, c.event, c.userId, Date.now(), c.at);
+      await sendBackfilledFirst(env, c);
       sent++;
     }
     if (!sliced)
@@ -457,7 +614,11 @@ export async function backfillFirstComment(
         .run();
       recordedFor(env).add(`first_comment:${r.id}`);
       if (claim.meta.changes === 0) continue;
-      await sendActivation(env, "first_comment", r.id, Date.now(), fc.at);
+      await sendBackfilledFirst(env, {
+        event: "first_comment",
+        userId: r.id,
+        at: fc.at,
+      });
       sent++;
     }
     await stmt(env.DB, SET_FIRST)

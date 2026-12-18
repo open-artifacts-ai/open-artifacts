@@ -1105,6 +1105,34 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     };
   }
 
+  it.each(["auth:start-sign-in", "auth:cancel-sign-in", "auth:sign-out"])(
+    "aborts connector probes and drops late IPC success on %s",
+    async (action) => {
+      const { runtime, ipcHandlers } = createWorkspaceRuntime();
+      const login = { instanceOrigin: "https://a.example.com" };
+      try {
+        await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, login);
+        const session = runtime.connectorSession();
+        expect(session?.aborted).toBe(false);
+        const pending = ipcHandlers.get("connectors:connect")?.(VALID_EVENT, {
+          connectorId: "codex",
+        });
+        const changed = ipcHandlers.get(action)?.(
+          VALID_EVENT,
+          action === "auth:start-sign-in" ? login : {},
+        );
+        expect(session?.aborted).toBe(true);
+        expect(await pending).toBeUndefined();
+        await changed;
+        if (action === "auth:sign-out")
+          expect(runtime.connectorSession()).toBeNull();
+        else expect(runtime.connectorSession()?.aborted).toBe(false);
+      } finally {
+        runtime.stop();
+      }
+    },
+  );
+
   it("revokes cached Docs when the active workspace redirects to login", async () => {
     const { runtime, ipcHandlers, setCacheSession, onNavigation } =
       createWorkspaceRuntime();
@@ -1120,8 +1148,10 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         ),
       );
       expect(setCacheSession).not.toHaveBeenCalledWith(instanceOrigin, null);
+      const session = runtime.connectorSession();
       const [navigate] = onNavigation.mock.calls[0];
       navigate(`${instanceOrigin}/auth/login`, "");
+      expect(session?.aborted).toBe(true);
       expect(setCacheSession).toHaveBeenLastCalledWith(instanceOrigin, null);
     } finally {
       runtime.stop();
@@ -2067,9 +2097,10 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       const attempt = cancelled.invoke("auth:start-sign-in", {
         instanceOrigin: "https://acme.open-artifacts.app",
       });
-      const rejected = expect(attempt).rejects.toThrow(
-        /Sign-in failed: cancelled/,
-      );
+      const cancellation = expect(attempt).resolves.toEqual({
+        ok: false,
+        reason: "cancelled",
+      });
       await expect(
         cancelled.invoke("auth:cancel-sign-in", {}),
       ).resolves.toEqual({ ok: true });
@@ -2080,7 +2111,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         instanceOrigin: "https://acme.open-artifacts.app",
         webSessionCookie: raceCookie,
       });
-      await rejected;
+      await cancellation;
       expect(cancelled.revokeSession).toHaveBeenCalledWith(
         "https://acme.open-artifacts.app",
         "C".repeat(16),
@@ -2098,9 +2129,10 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       const first = superseded.invoke("auth:start-sign-in", {
         instanceOrigin: "https://acme.open-artifacts.app",
       });
-      const firstRejected = expect(first).rejects.toThrow(
-        /Sign-in failed: cancelled/,
-      );
+      const firstCancelled = expect(first).resolves.toEqual({
+        ok: false,
+        reason: "cancelled",
+      });
       const second = superseded.invoke("auth:start-sign-in", {
         instanceOrigin: "https://artifacts.example.com",
       });
@@ -2108,7 +2140,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         sessionToken: "tok_first",
         instanceOrigin: "https://acme.open-artifacts.app",
       });
-      await firstRejected;
+      await firstCancelled;
       expectNothingCommitted(superseded);
 
       superseded.pendingRunners[1]?.resolve({
@@ -2136,9 +2168,10 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       const attempt = midCookie.invoke("auth:start-sign-in", {
         instanceOrigin: "https://acme.open-artifacts.app",
       });
-      const rejected = expect(attempt).rejects.toThrow(
-        /Sign-in failed: cancelled/,
-      );
+      const cancellation = expect(attempt).resolves.toEqual({
+        ok: false,
+        reason: "cancelled",
+      });
       midCookie.pendingRunners[0]?.resolve({
         sessionToken: "tok_mid_cookie",
         instanceOrigin: "https://acme.open-artifacts.app",
@@ -2147,7 +2180,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       await installStarted;
       await midCookie.invoke("auth:cancel-sign-in", {});
       midCookie.releaseCookieInstall();
-      await rejected;
+      await cancellation;
       expect(midCookie.installedCookies).toEqual([
         "https://acme.open-artifacts.app",
       ]);
@@ -2183,9 +2216,10 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         const attempt = duringHome.invoke("auth:start-sign-in", {
           instanceOrigin,
         });
-        const rejected = expect(attempt).rejects.toThrow(
-          /Sign-in failed: cancelled/,
-        );
+        const cancellation = expect(attempt).resolves.toEqual({
+          ok: false,
+          reason: "cancelled",
+        });
         duringHome.pendingRunners[0]?.resolve({
           sessionToken: "first",
           instanceOrigin,
@@ -2211,7 +2245,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         }
         expect(duringHome.clearedCookies).toEqual([instanceOrigin]);
         finish();
-        await rejected;
+        await cancellation;
         expect(duringHome.clearedCookies).toEqual([instanceOrigin]);
         expect([...duringHome.encryptedStore.values()].map(String)).toEqual(
           action === "replace" ? ["enc:second"] : [],
@@ -2261,9 +2295,10 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       await login(oldOrigin, 0);
       switcher.runtime.tabManager.openTab(`${oldOrigin}/a/keep`);
       const before = switcher.runtime.tabManager.getTabBarSnapshot();
-      const cancelled = expect(login(nextOrigin, 1)).rejects.toThrow(
-        /cancelled/,
-      );
+      const cancelled = expect(login(nextOrigin, 1)).resolves.toEqual({
+        ok: false,
+        reason: "cancelled",
+      });
       await loadingNext;
       await switcher.invoke("auth:cancel-sign-in", {});
       resume();
@@ -2298,15 +2333,16 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       const attempt = signedOut.invoke("auth:start-sign-in", {
         instanceOrigin: "https://acme.open-artifacts.app",
       });
-      const rejected = expect(attempt).rejects.toThrow(
-        /Sign-in failed: cancelled/,
-      );
+      const cancellation = expect(attempt).resolves.toEqual({
+        ok: false,
+        reason: "cancelled",
+      });
       await signedOut.invoke("auth:sign-out", {});
       signedOut.pendingRunners[0]?.resolve({
         sessionToken: "tok_after_sign_out",
         instanceOrigin: "https://acme.open-artifacts.app",
       });
-      await rejected;
+      await cancellation;
       expect(signedOut.encryptedStore.size).toBe(0);
       expect(signedOut.getPersistedOrigin()).toBeNull();
     } finally {

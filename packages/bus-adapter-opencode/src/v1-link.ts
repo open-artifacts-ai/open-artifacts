@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, posix, resolve, win32 } from "node:path";
 import {
   daemonFailure,
   daemonSocketPath,
@@ -19,7 +19,7 @@ import {
 } from "@oa/bus-ipc";
 import { procStartOf } from "@oa/bus-ipc/process-start";
 
-/** Written by `oa-bus install`: `{ "origin": "<instance origin>" }` for v1 MCP linking. */
+/** Written by the CLI and Desktop: `{ "origin": "<instance origin>" }` for v1 MCP linking. */
 export const OPENCODE_V1_ORIGIN_FILE = "opencode-v1-mcp-origin.json";
 
 export type V1Kind = "opencode" | "cyberstrike";
@@ -31,6 +31,8 @@ export type V1Root = {
   directory: string;
   /** Optional non-placeholder session title for bus naming. */
   proposedName?: string;
+  /** OpenCode supplied an explicit name at creation or a later rename. */
+  nameChosen?: boolean;
 };
 
 export type V1Connect = (root: V1Root) => Promise<DaemonClient>;
@@ -153,6 +155,73 @@ export function readV1Origin(home: string): string | undefined {
   return readV1Origins(home)[0];
 }
 
+/** Only the installed, origin-pinned Pages launchers may receive a proof.
+ * Paths are argv elements, including Windows profiles with spaces. */
+export function v1ProxyOrigin(
+  entry: Record<string, unknown>,
+  home: string,
+  origins: readonly string[],
+  kind: V1Kind,
+  platform = process.platform,
+): string | undefined {
+  if (entry.type !== "local" || !Array.isArray(entry.command)) return;
+  const [launcher, script, ...args] = entry.command;
+  const origin = args.pop();
+  if (
+    typeof origin !== "string" ||
+    !origins.includes(origin) ||
+    args.pop() !== "--instance"
+  )
+    return;
+  const env = entry.environment;
+  if (
+    env !== undefined &&
+    (!env || typeof env !== "object" || Array.isArray(env))
+  )
+    return;
+  const path = platform === "win32" ? win32 : posix;
+  const node = platform === "win32" ? "node.exe" : "node";
+  const pages =
+    args.length === 2 && args[0] === "mcp" && args[1] === "open-artifacts";
+  if (
+    kind === "opencode" &&
+    launcher === path.join(home, "runtime", "desktop", node)
+  ) {
+    if (
+      !pages ||
+      script !== path.join(home, "runtime", "desktop", "oa-bus.mjs") ||
+      !env ||
+      !("OA_BUS_HOME" in env) ||
+      env.OA_BUS_HOME !== home ||
+      !("OA_DESKTOP_CLIENT" in env) ||
+      env.OA_DESKTOP_CLIENT !== "opencode"
+    )
+      return;
+    for (const [key, value] of Object.entries(env)) {
+      if (key === "OA_BUS_HOME" || key === "OA_DESKTOP_CLIENT") continue;
+      if (
+        key !== "OA_DESKTOP_SETUP" ||
+        typeof value !== "string" ||
+        !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value)
+      )
+        return;
+    }
+    return origin;
+  }
+  if (
+    (launcher !== path.join(home, "bin", node) &&
+      launcher !== path.join(home, "bin", "node")) ||
+    (script !== path.join(home, "bin", "dist", "index.js") &&
+      script !== path.join(home, "bin", "oa-bus.js")) ||
+    Object.entries(env ?? {}).some(
+      ([k, v]) => k !== "OA_BUS_HOME" || v !== home,
+    )
+  )
+    return;
+  if (pages || (args.length === 1 && args[0] === "mcp-artifacts"))
+    return origin;
+}
+
 /**
  * Real daemon connector: one persistent Unix socket connection per root session,
  * attested by process start time (and verified by `comm` on the daemon side).
@@ -186,6 +255,7 @@ export function realConnect(
       pid: process.pid,
       cwd: root.directory,
       ...(root.proposedName ? { proposed_name: root.proposedName } : {}),
+      ...(root.nameChosen ? { name_chosen: true } : {}),
       caps: [
         "mailbox",
         "pending",

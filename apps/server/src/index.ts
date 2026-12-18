@@ -25,6 +25,7 @@ import { ApiError, errorJson } from "./http/errors.js";
 import { appHostOpts, withSecurityHeaders } from "./http/middleware.js";
 import {
   type McpTrackingState,
+  noteMcpConnection,
   trackPreDispatchMcpRejection,
 } from "./mcp/analytics.js";
 import { desktopProofKey, rejectedSetup } from "./mcp/desktop-connection.js";
@@ -146,7 +147,7 @@ async function mcpWithPatUnguarded(
   endpoint: McpEndpoint,
 ): Promise<Response> {
   const authzAt = Date.now();
-  const pat = await verifyPat(env, token, ctx);
+  const pat = await verifyPat(env, token, ctx, "mcp");
   const row = pat ? await getUserWithEpoch(env, pat.userId) : null;
   if (!pat || !row) return mcpUnauthorized(env, undefined, endpoint);
   // #3998: a stream key is write-only and bound to one stream; it never
@@ -255,37 +256,41 @@ async function mcpWithPatUnguarded(
   const analyticsState: McpTrackingState = { handled: false };
   const analyticsReq = mcpTrackingOn(env, flags) ? link.req.clone() : undefined;
   // Audit rows from these tools name the PAT (by id, never its text).
+  let server: ReturnType<typeof createServer> | undefined;
   const res = await withCred({ kind: "pat", id: pat.tokenId }, () =>
     mcpHandler(
       env,
-      () =>
-        endpoint === MEMORY_MCP_PATH
-          ? createMemoryServer({
-              env,
-              user,
-              caller: mintMcpCaller(user),
-              agent,
-              credential: patCred,
-              exec: ctx,
-              tokenScope: pat.scope,
-              linkKind: link.linkKind,
-              flags,
-              alwaysOn,
-              analyticsState,
-            })
-          : createServer({
-              viewerAgent: session.viewer,
-              env,
-              user,
-              sessionEpoch,
-              agent,
-              credential: patCred,
-              exec: ctx,
-              tokenScope: pat.scope,
-              linkKind: link.linkKind,
-              flags,
-              analyticsState,
-            }),
+      () => {
+        server =
+          endpoint === MEMORY_MCP_PATH
+            ? createMemoryServer({
+                env,
+                user,
+                caller: mintMcpCaller(user),
+                agent,
+                credential: patCred,
+                exec: ctx,
+                tokenScope: pat.scope,
+                linkKind: link.linkKind,
+                flags,
+                alwaysOn,
+                analyticsState,
+              })
+            : createServer({
+                viewerAgent: session.viewer,
+                env,
+                user,
+                sessionEpoch,
+                agent,
+                credential: patCred,
+                exec: ctx,
+                tokenScope: pat.scope,
+                linkKind: link.linkKind,
+                flags,
+                analyticsState,
+              });
+        return server;
+      },
       endpoint,
       flags[DESKTOP_APP_FLAG] ? { user: user.id, ctx } : undefined,
     ).fetch(link.req, {
@@ -298,6 +303,14 @@ async function mcpWithPatUnguarded(
       },
     }),
   );
+  if (res.ok && req.method === "POST")
+    noteMcpConnection(env, user.id, endpoint, patCred, ctx, {
+      flags,
+      clientInfoName: server?.server.getClientVersion()?.name,
+      linkKind: link.linkKind,
+      agent,
+      userAgent: req.headers.get("user-agent") ?? undefined,
+    });
   if (analyticsReq && (res.status === 400 || res.status === 403)) {
     await trackPreDispatchMcpRejection(analyticsReq, res.status, {
       env,

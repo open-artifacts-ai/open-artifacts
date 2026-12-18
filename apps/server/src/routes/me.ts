@@ -1,4 +1,5 @@
 import {
+  ANALYTICS_ONBOARDING_FLAG,
   InboxLaterBodySchema,
   InboxMuteBodySchema,
   InboxMuteKindSchema,
@@ -12,6 +13,7 @@ import {
   PersonHandleSchema,
   parseTier,
   R,
+  STALE_TAB_RELOAD_FLAG,
   SYSTEM_ASKS_FLAG,
   type Tier,
   workerPlanOf,
@@ -45,6 +47,7 @@ import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import { logWarn } from "../log.js";
 import { markArtifactInboxUpdatesRead } from "../page-reads/index.js";
+import { analyticsOn } from "../services/analytics.js";
 import { busHub, busOn } from "../services/bus.js";
 import { listMyDecisions } from "../services/decisions.js";
 import { docsState } from "../services/docs-available.js";
@@ -97,6 +100,7 @@ async function toMe(
   const appUrl = appOrigin(c.env);
   // #3947: evaluated runtime rollout flags (booleans only; no rules/secrets).
   const flags = await runtimeFlags(c.env, user, execCtx(c));
+  c.set("staleTabReload", flags[STALE_TAB_RELOAD_FLAG]);
   const me: Me = {
     // The user's own name stays raw to them (#1894); others see a fallback.
     user: {
@@ -143,6 +147,10 @@ async function toMe(
   }
   const exp = c.var.sessionExp;
   const isReadOnlyToken = c.var.tokenScope === "read";
+  // Neither client should send telemetry to an unconfigured workspace or
+  // from a session that can't post to the onboarding endpoint.
+  if (!analyticsOn(c.env) || isGuestRole(user.role) || cap || isReadOnlyToken)
+    me.flags = { ...flags, [ANALYTICS_ONBOARDING_FLAG]: false };
   // Hosted billing: the plan as this request's user load read it (null off
   // hosted billing).
   const plan = planOfMember(user);

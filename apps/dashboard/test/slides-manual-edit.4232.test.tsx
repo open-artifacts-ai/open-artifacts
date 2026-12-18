@@ -31,7 +31,7 @@ import {
   reorderSlideInDeck,
 } from "../src/viewer/slides/slideDeckHtml";
 import { useSlidesEditor } from "../src/viewer/slides/useSlidesEditor";
-import { installHarness, mount, server } from "./harness";
+import { events, installHarness, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
 installHarness();
@@ -115,6 +115,11 @@ function setupSlidesMock(opts: {
     (access === "owner" || access === "editor" || access === "commenter");
 
   let currentVersion = opts.currentVersion ?? 1;
+  // The shared socket announces v2. Keep it on this deck's HTTP version
+  // so a late hello cannot disable editing during a drag or save.
+  const defaultVersion = events.currentVersion;
+  events.currentVersion = (id) =>
+    id === SLIDE_DECK_ID ? currentVersion : defaultVersion?.(id);
   let currentHtml = opts.initialHtml ?? SAMPLE_DECK_HTML;
   let currentManifest = structuredClone(
     opts.initialManifest ?? SAMPLE_MANIFEST,
@@ -1080,6 +1085,16 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
 
     // Wait for deck.html to finish loading so mutations are enabled
     await waitFor(() => expect(addBtn).not.toBeDisabled());
+
+    const filmstrip = document.querySelector("[data-slides-filmstrip]");
+    const first = screen
+      .getByRole("button", { name: /^Select slide 1:/ })
+      .closest("li");
+    if (!first) throw new Error("Missing first slide");
+    fireEvent.dragStart(first, { dataTransfer: { setData: vi.fn() } });
+    expect(filmstrip).toHaveAttribute("data-dragging");
+    fireEvent.dragEnd(first);
+    expect(filmstrip).not.toHaveAttribute("data-dragging");
 
     // Add slide
     fireEvent.click(addBtn);

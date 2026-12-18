@@ -1,3 +1,5 @@
+import { useChecklistEvents } from "../api/onboardingEvents";
+import { AppLink } from "./AppLink";
 import type { QuestState } from "./inspirationData";
 
 function StepNum({
@@ -47,6 +49,15 @@ export function FirstRunQuest({
     Boolean,
   ).length;
   const allDone = doneCount === 3;
+  const track = useChecklistEvents(
+    !quest.connect
+      ? "agent"
+      : !quest.create
+        ? "artifact"
+        : !quest.share
+          ? "comment"
+          : undefined,
+  );
 
   return (
     <section
@@ -114,13 +125,15 @@ export function FirstRunQuest({
               Connect your AI app
             </div>
             <div className="q-step-desc">
-              Claude, ChatGPT, Gemini, or any MCP-compatible app.
+              {quest.connect
+                ? "Your AI app is connected."
+                : "Claude, ChatGPT, Gemini, or any MCP-compatible app."}
             </div>
             {!quest.connect && (
               <div className="q-step-foot">
-                <a href="/settings/agents" className="btn xs accent">
+                <AppLink href="/settings/connections" className="btn xs accent">
                   Set up connection
-                </a>
+                </AppLink>
               </div>
             )}
           </div>
@@ -152,7 +165,15 @@ export function FirstRunQuest({
           </div>
 
           {/* Step 3: Share */}
-          <div className="quest-step">
+          <div
+            className="quest-step"
+            onClickCapture={
+              !quest.share && track
+                ? () =>
+                    track({ event: "onboarding_first_comment_nudge_clicked" })
+                : undefined
+            }
+          >
             <StepNum
               n={3}
               done={quest.share}

@@ -1,14 +1,18 @@
 // #3577: OpenCode v1 and v1 forks (CyberStrike) run as in-process plugins
 // speaking the Pi-style socket protocol, coexisting cleanly with OpenCode v2
 // (presence + `opencode api` transport).
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
 import {
   createOaBusPlugin,
   type V1Bus,
   type V1SdkClient,
 } from "@oa/bus-adapter-opencode";
-import { ADAPTER_CAPS, connectDaemon, type DaemonFrame } from "@oa/bus-ipc";
+import { ADAPTER_CAPS, type DaemonFrame, rotatePipeSecret } from "@oa/bus-ipc";
 import { BUS_CAPS } from "@oa/bus-protocol";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { attest, isSocketOpenCodeHello, procStartOf } from "../src/attest.ts";
 import { REF_BOUND } from "../src/index.ts";
 import { daemonHarness, deliverFrame, hello, stopAll } from "./helpers.ts";
@@ -83,12 +87,18 @@ describe("OpenCode v1 & CyberStrike attestation (#3577)", () => {
     expect(isSocketOpenCodeHello(ocV1())).toBe(false);
 
     // v1 succeeds with comm === "opencode" + matching proc_start
-    expect(
-      attest(ocV1("t1"), {
-        comm: () => "/usr/local/bin/opencode",
-        procStart: () => "t1",
-      }),
-    ).toEqual({ ok: true });
+    for (const executable of [
+      "/usr/local/bin/opencode",
+      "/Users/Jo Doe/.opencode/bin/opencode",
+      "C:\\Users\\Jo Doe\\.opencode\\bin\\opencode.exe",
+    ]) {
+      expect(
+        attest(ocV1("t1"), {
+          comm: () => executable,
+          procStart: () => "t1",
+        }),
+      ).toEqual({ ok: true });
+    }
     expect(
       attest(ocV1("t1"), { comm: () => "node", procStart: () => "t1" }),
     ).toEqual({
@@ -256,76 +266,122 @@ describe("OpenCode v1 & CyberStrike socket mode coexisting with OpenCode v2 (#35
     ).rejects.toThrow(REF_BOUND);
   });
 
-  it("end-to-end: shared v1 plugin connects to real runDaemon socket, runs oa_bus tools, and wakes on deliver", async () => {
-    const h = await daemonHarness();
-    const cwd = process.cwd();
-    const prompts: Array<{ id: string; text: string }> = [];
-    const sdk: V1SdkClient = {
-      session: {
-        get: async ({ path }) => ({
-          data: { id: path.id, directory: cwd },
-        }),
-        promptAsync: async (req) => {
-          prompts.push({
-            id: req.path.id,
-            text: req.body.parts.map((p) => p.text).join("\n"),
-          });
-          return { data: {} };
-        },
-      },
-    };
-    let busRef: V1Bus | undefined;
-    const plugin = createOaBusPlugin({
-      kind: "cyberstrike",
-      connect: async (root) =>
-        connectDaemon({
-          path: h.socketPath,
-          hello: {
-            v: 1,
-            id: "hello",
-            type: "hello",
-            client_version: "0.0.0",
-            kind: "cyberstrike",
-            agent_ref: root.id,
-            pid: process.pid,
-            cwd: root.directory,
-            caps: [
-              "mailbox",
-              "pending",
-              ADAPTER_CAPS.rename,
-              ADAPTER_CAPS.follow,
-              ADAPTER_CAPS.reach,
-              ADAPTER_CAPS.link,
-            ],
-            attest: { proc_start: "e2e-start" },
+  it.each(["cyberstrike", "opencode"] as const)(
+    "end-to-end: %s v1 plugin gets a live name via oa_bus_self and wakes on a comment mention",
+    async (kind) => {
+      const spawn = vi.fn();
+      const home = mkdtempSync(join(tmpdir(), "v1 bus "));
+      onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+      if (process.platform === "win32") rotatePipeSecret(home);
+      const h = await daemonHarness({
+        socketPath: daemonSocketPath(home),
+        opencode: { version: async () => "1.19.6", spawn },
+        // The plugin runs inside Vitest. Override only the host binary name.
+        attest: (hello) => attest(hello, { comm: () => kind }),
+      });
+      h.toDaemon({
+        id: "w",
+        type: "hello_ok",
+        machine_id: "1".repeat(16),
+        machine_label: "laptop",
+        server_version: "1",
+        caps: [
+          BUS_CAPS.ids,
+          BUS_CAPS.mailbox,
+          BUS_CAPS.noticeMeta,
+          BUS_CAPS.nameChosen,
+        ],
+      });
+      await h.quiet();
+      h.onFrame((frame) => {
+        if (frame.type === "list")
+          h.toDaemon({ id: frame.id, type: "roster", agents: [] });
+      });
+      const cwd = process.cwd();
+      const prompts: Array<{ id: string; text: string }> = [];
+      const sdk: V1SdkClient = {
+        session: {
+          get: async ({ path }) => ({
+            data: { id: path.id, directory: cwd },
+          }),
+          promptAsync: async (req) => {
+            prompts.push({
+              id: req.path.id,
+              text: req.body.parts.map((p) => p.text).join("\n"),
+            });
+            return { data: {} };
           },
-          unref: true,
-        }),
-      busDeps: { reconnectMs: 0 },
-      onBus: (b) => {
-        busRef = b;
-      },
-    });
-    const hooks = await plugin({ client: sdk, directory: cwd });
+        },
+      };
+      let busRef: V1Bus | undefined;
+      const plugin = createOaBusPlugin({
+        kind,
+        env: { OA_BUS_HOME: home },
+        busDeps: { reconnectMs: 0 },
+        onBus: (b) => {
+          busRef = b;
+        },
+      });
+      const hooks = await plugin({ client: sdk, directory: cwd });
 
-    try {
-      const selfOut = await hooks.tool.oa_bus_self?.execute(
-        {},
-        { sessionID: "ses_e2e_1", directory: cwd },
-      );
-      expect(selfOut).toContain("cyberstrike");
-      expect(h.of("agent_up").some((f) => f.agent_ref === "ses_e2e_1")).toBe(
-        true,
-      );
+      try {
+        await hooks.event({
+          event: {
+            type: "session.created",
+            properties: {
+              info: { id: "ses_e2e_1", directory: cwd, title: "oc-test" },
+            },
+          },
+        });
+        const up = await h.next("agent_up");
+        expect(up).toMatchObject({
+          kind,
+          agent_ref: "ses_e2e_1",
+          proposed_name: "oc-test",
+        });
+        if (kind === "opencode") expect(up.name_chosen).toBe(true);
+        else expect(up.name_chosen).toBeUndefined();
+        h.toDaemon({
+          id: up.id,
+          type: "agent_ok",
+          agent_ref: up.agent_ref,
+          bus_name: "oc-test",
+        });
+        await h.quiet();
+        const selfOut = await hooks.tool.oa_bus_self?.execute(
+          {},
+          { sessionID: "ses_e2e_1", directory: cwd },
+        );
+        expect(JSON.parse(selfOut ?? "{}")).toMatchObject({
+          kind,
+          name: "oc-test",
+          live: true,
+        });
 
-      // Push incoming mail from hub -> daemon -> v1 plugin -> promptAsync -> ack!
-      h.toDaemon(deliverFrame("mmmmmmmmmmmmmmm9", "ses_e2e_1"));
-      await h.next("ack", 1);
-      expect(prompts).toHaveLength(1);
-      expect(prompts[0]?.id).toBe("ses_e2e_1");
-      expect(prompts[0]?.text).toContain("hi");
-    } finally {
-      busRef?.closeAll();
-    }
-  });
+        // Push incoming mail from hub -> daemon -> v1 plugin -> promptAsync -> ack!
+        h.toDaemon({
+          ...deliverFrame("mmmmmmmmmmmmmmm9", "ses_e2e_1"),
+          from_name: "open-artifacts",
+          body: "@oc-test hi from a comment",
+          meta: {
+            kind: "comment",
+            artifact_id: "a".repeat(16),
+            comment_id: "c".repeat(16),
+            thread_id: "t".repeat(16),
+          },
+        });
+        expect(await h.next("ack")).toMatchObject({
+          msg_id: "mmmmmmmmmmmmmmm9",
+        });
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]?.id).toBe("ses_e2e_1");
+        expect(prompts[0]?.text).toContain("@oc-test hi from a comment");
+        expect(spawn).not.toHaveBeenCalled();
+      } finally {
+        busRef?.closeAll();
+      }
+    },
+    // Both sides query CIM on Windows for the real process start time.
+    20_000,
+  );
 });

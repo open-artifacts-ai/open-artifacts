@@ -496,6 +496,12 @@ export const R = {
    * (or X-OA-Embed: 1) connects anonymously. `gone` is followed by close 4403.
    */
   events: (id: string) => `${A}/${seg(id)}/events`,
+  /** GET AgentActionsSchema, POST AgentActionPost -> AgentRun. Interactive shell only. */
+  agentActions: (id: string) => `${A}/${seg(id)}/agent-actions`,
+  agentAction: (id: string, runId: string) =>
+    `${A}/${seg(id)}/agent-actions/${seg(runId)}`,
+  agentActionCancel: (id: string, runId: string) =>
+    `${A}/${seg(id)}/agent-actions/${seg(runId)}/cancel`,
   /**
    * GET Upgrade: websocket (#1100). The collaborative doc's room: y-protocols
    * sync and awareness binary frames, plus JSON text frames (hello first). Doc
@@ -784,6 +790,8 @@ export const R = {
    * was done. Idempotent; neither can be undone through the API.
    */
   onboarding: "/api/v1/onboarding",
+  /** POST OnboardingEvent -> 204. Hosted member setup telemetry (#5032). */
+  onboardingEvents: "/api/v1/onboarding/events",
   /**
    * GET ?cursor&limit&actor&category&action&via&from&to&target -> AuditPage
    * (org owner or admin in an interactive browser session only; members,

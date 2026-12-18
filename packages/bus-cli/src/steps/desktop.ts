@@ -2,16 +2,11 @@
 // atomic MCP file edit (oa_bus and the workspace proxy in one transaction).
 // Never run a harness executable, restart a service, scan other apps or
 // move an existing workspace's credentials as part of this operation.
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import {
-  parseJsonc,
-  removePlugin,
-  upsertPlugin,
-} from "@oa/bus-adapter-mcp-json";
 import { codexBinFile, codexBinPin } from "@oa/bus-daemon";
 import { habitsOff } from "@oa/bus-ipc";
+import { digest as hash } from "./adapter-asset.ts";
 import {
   agySettingsFile,
   installAgyRule,
@@ -36,7 +31,12 @@ import {
   installCodexHook,
   uninstallCodexHook,
 } from "./codex.ts";
+import {
+  type OpenCodeFiles,
+  prepareDesktopOpenCode,
+} from "./desktop-opencode.ts";
 import { agyServer, claudeServer, openCodeServer } from "./harness-server.ts";
+import type { OpenCodePlugin } from "./opencode.ts";
 import {
   CODEX_SKILLS_MIN_VERSION,
   codexSkillFile,
@@ -74,16 +74,13 @@ export function desktopBusServer(
   }
 }
 
-interface DesktopAdapter extends Profile {
-  assets: string;
-  origin: string;
+interface DesktopAdapter extends Profile, OpenCodeFiles {
+  openCodePlugin?: OpenCodePlugin;
   // All writes are pinned to this profile, with a session and link check.
   check: (path: string) => void;
   backup: (path: string) => void;
-  edit: (path: string, update: (raw: string) => string) => void;
 }
 
-const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const harnessFor = (id: string) =>
   id === "claude-code"
     ? "claude"
@@ -184,23 +181,10 @@ function hooks(client: string, deps: DesktopAdapter, remove: boolean) {
       break;
     }
     case "opencode": {
-      // v2 uses mcp.servers and a TUI plugin registered in cli.json.
-      const plugin = join(busHome, "integrations", "opencode", "oa_bus");
-      const file = join(plugin, "tui.js");
-      const cli = join(home, ".config", "opencode", "cli.json");
-      check(file);
-      check(cli);
-      const text = readFileSync(
-        join(deps.assets, "opencode-tui", "tui.js"),
-        "utf8",
-      );
-      if (!remove) writeAtomic(file, text);
-      deps.edit(cli, (raw) => {
-        parseJsonc(raw, "OpenCode CLI");
-        return remove ? removePlugin(raw, plugin) : upsertPlugin(raw, plugin);
-      });
-      if (remove && existsSync(file) && readFileSync(file, "utf8") === text)
-        unlinkSync(file);
+      const plugin = remove ? "remove" : deps.openCodePlugin;
+      if (!plugin) throw new Error("Check the installed OpenCode version.");
+      const apply = prepareDesktopOpenCode(deps, plugin);
+      apply();
       break;
     }
   }

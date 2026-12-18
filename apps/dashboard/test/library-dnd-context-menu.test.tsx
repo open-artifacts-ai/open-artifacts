@@ -1588,6 +1588,31 @@ describe("Library DnD & Context Menu (#4194)", () => {
   });
 
   describe("Flag ON: Custom Right-Click Context Menu", () => {
+    it.each([
+      ["MacIntel", "⌘Click"],
+      ["Win32", "Ctrl+Click"],
+      ["Linux x86_64", "Ctrl+Click"],
+    ])(
+      "shows the native new tab shortcut on %s",
+      async (platform, shortcut) => {
+        const platformSpy = vi
+          .spyOn(navigator, "platform", "get")
+          .mockReturnValue(platform);
+        try {
+          setViewport(1280, 900);
+          enableFlags({ rootPages: true });
+          mount("/");
+          const card = await screen.findByRole("link", { name: arts[0].title });
+          fireEvent.contextMenu(card);
+          expect(
+            await screen.findByRole("menuitem", { name: "Open in new tab" }),
+          ).toHaveTextContent(shortcut);
+        } finally {
+          platformSpy.mockRestore();
+        }
+      },
+    );
+
     it("opens Artifact context menu matching ••• 1:1, clamps to viewport, supports keyboard nav, and renames artifact", async () => {
       setViewport(1280, 900);
       enableFlags({ rootPages: true, dnd: true, folders: true });

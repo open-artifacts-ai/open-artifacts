@@ -14,10 +14,6 @@ import "./askUndo.css";
 
 const GRACE_MS = 5000;
 
-// One local timer per tab, including cards placed on another page. Take it
-// before invoking the mutation so exit, navigation and timeout cannot race.
-let flushPending: (() => void) | undefined;
-
 export function useAskUndo(
   ask: CommentAsk | undefined,
   thread: string,
@@ -89,7 +85,7 @@ export function useAskUndo(
   }, [pending, router]);
 
   const choose = (id: string, commit: () => void, restore: () => void) => {
-    flushPending?.();
+    answer.flushDraft();
     if (!enabled || immediate) return commit();
     answer.reset();
     const cancel = stage?.(comment);
@@ -99,7 +95,7 @@ export function useAskUndo(
       if (finish.current !== complete) return;
       clearTimeout(timer);
       finish.current = undefined;
-      flushPending = undefined;
+      clearDraft();
       setDraft(undefined);
       if (send || Date.now() >= deadline) commit();
       else {
@@ -108,7 +104,7 @@ export function useAskUndo(
       }
     };
     finish.current = complete;
-    flushPending = () => complete(true);
+    const clearDraft = answer.defer(thread, () => complete(true));
     const tick = () => {
       const left = deadline - Date.now();
       if (left <= 0) return complete(true);

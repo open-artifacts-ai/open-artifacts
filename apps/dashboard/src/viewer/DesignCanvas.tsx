@@ -78,6 +78,7 @@ import {
   useState,
 } from "react";
 import { ApiClientError, api, requestInit } from "../api/client";
+import { apiFetch } from "../api/dashboardBuild";
 import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { ArtboardContent } from "./ArtboardContent";
@@ -1053,7 +1054,7 @@ export function DesignCanvas({
     const stored = native.html?.value?.[src];
     if (typeof stored === "string") return stored;
     if (!sourceFile) throw new Error(`Couldn't find ${src}.`);
-    const res = await fetch(
+    const res = await apiFetch(
       R.versionFile(artifactId, version, sourceFile),
       requestInit({ method: "GET", signal, cache: "no-store" }),
     );
@@ -4500,7 +4501,20 @@ export function DesignCanvas({
         <section
           ref={canvas}
           aria-label="Canvas"
+          data-dragging={
+            preview || layerPreview || flow.indicator ? "" : undefined
+          }
           data-design-saving={saving ? "" : undefined}
+          data-reload-guard={
+            inline ||
+            inlineActive ||
+            queued > 0 ||
+            componentDirty ||
+            failedCanvas ||
+            sourceBoard
+              ? "draft"
+              : undefined
+          }
           tabIndex={-1}
           className={`absolute inset-0 touch-none overflow-clip [clip-path:inset(var(--design-canvas-top)_0_0)] ${hand ? "cursor-grab" : ""}`}
           onClick={(event) => {

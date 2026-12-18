@@ -1,5 +1,12 @@
 import { z } from "zod";
 import {
+  AgentActionRequestSchema,
+  AgentRunIdSchema,
+  AgentRunSchema,
+  AgentRunsSchema,
+  AgentStatusSchema,
+} from "./agent-actions.js";
+import {
   elementAnchorSchema,
   pinAnchorSchema,
   selectionAnchorSchema,
@@ -69,7 +76,9 @@ export const PROTOCOL_LIVE_ASKS = 13;
 export const PROTOCOL_ASK_SLOT_WHEEL = 14;
 /** #4143: surgical in-place HTML & Markdown leaf-text editing over the two-origin bridge. */
 export const PROTOCOL_INLINE_EDIT = 15;
-export const PROTOCOL_VERSION = PROTOCOL_INLINE_EDIT;
+/** #5034: proposals and run events, only for opted-in v16 peers. */
+export const PROTOCOL_AGENT_ACTIONS = 16;
+export const PROTOCOL_VERSION = PROTOCOL_AGENT_ACTIONS;
 export const ASK_SLOT_WHEEL_MAX = 10_000;
 const wheelDelta = z
   .number()
@@ -184,6 +193,10 @@ export const RUNTIME_METHODS = [
   "stream.subscribe",
   "stream.unsubscribe",
   "stream.action",
+  "agent.status",
+  "agent.request",
+  "agent.cancel",
+  "agent.recent",
 ] as const;
 export type RuntimeMethod = (typeof RUNTIME_METHODS)[number];
 
@@ -568,6 +581,18 @@ export type ArtifactToShell = z.infer<typeof ArtifactToShellSchema>;
 export const ShellToArtifactSchema = z.union([
   z.strictObject({
     oa: z.literal(1),
+    type: z.literal("event"),
+    event: z.literal("agent.status"),
+    status: AgentStatusSchema,
+  }),
+  z.strictObject({
+    oa: z.literal(1),
+    type: z.literal("event"),
+    event: z.literal("agent.run"),
+    run: AgentRunSchema,
+  }),
+  z.strictObject({
+    oa: z.literal(1),
     type: z.literal("welcome"),
     capabilities: CapabilitiesSchema,
     viewer: z
@@ -788,6 +813,10 @@ export const METHOD_CAPABILITY: Record<RuntimeMethod, keyof Capabilities> = {
   "stream.subscribe": "streams",
   "stream.unsubscribe": "streams",
   "stream.action": "streams",
+  "agent.status": "agent",
+  "agent.request": "agent",
+  "agent.cancel": "agent",
+  "agent.recent": "agent",
 };
 
 /** Posts to the parent shell, adding this load's nonce when there is one. */
@@ -877,6 +906,10 @@ const DocPage = PageSchema(Doc);
 
 /** Strict params schema for each runtime call. */
 export const RUNTIME_PARAMS = {
+  "agent.status": z.strictObject({}),
+  "agent.request": AgentActionRequestSchema,
+  "agent.cancel": z.strictObject({ runId: AgentRunIdSchema }),
+  "agent.recent": z.strictObject({}),
   "db.get": z.strictObject({ ...col, id: DataNameSchema }),
   "db.list": z.strictObject({
     ...col,
@@ -920,6 +953,10 @@ export type RuntimeParams<M extends RuntimeMethod> = z.input<
 
 /** Result schema (the `value` of a successful `result` message) for each runtime call. */
 export const RUNTIME_RESULTS = {
+  "agent.status": AgentStatusSchema,
+  "agent.request": AgentRunSchema,
+  "agent.cancel": AgentRunSchema,
+  "agent.recent": AgentRunsSchema,
   "db.get": Doc.nullable(),
   "db.list": DocPage,
   "db.query": DocPage,

@@ -12,19 +12,27 @@ import {
   type McpServer,
   PROTOCOL_VERSION_META_KEY,
 } from "@modelcontextprotocol/server";
-import type { Member, RuntimeFlags } from "@oa/shared";
+import {
+  ANALYTICS_ONBOARDING_FLAG,
+  MEMORY_MCP_PATH,
+  type Member,
+  type RuntimeFlags,
+} from "@oa/shared";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
+  analyticsOn,
   isTrackableMember,
   type McpAnalyticsEndpoint,
   type McpAnalyticsErrorCode,
   type McpAuthKind,
   type McpClientProduct,
   mcpTrackingOn,
+  normalizeAgentClientKind,
   normalizeMcpClientProduct,
   normalizeMcpErrorCode,
+  noteMemberFirst,
   trackMcpResourceRead,
   trackMcpSessionInitialized,
   trackMcpToolCalled,
@@ -150,6 +158,48 @@ export function detectMcpClientProduct(opts: {
     if (product !== "other") return product;
   }
   return "other";
+}
+
+/** A successful authenticated POST to one resource never connects the other.
+ * The activation funnel is independent of per-tool usage tracking. */
+export function noteMcpConnection(
+  env: Env,
+  userId: string,
+  endpoint: McpAnalyticsEndpoint,
+  credential: MemoryCredential,
+  ctx: Pick<ExecutionContext, "waitUntil">,
+  client: Parameters<typeof detectMcpClientProduct>[0] & {
+    flags: RuntimeFlags;
+  },
+): void {
+  if (!analyticsOn(env)) return;
+  const via =
+    credential.kind === "pat"
+      ? "token"
+      : credential.kind === "oauth_grant" && credential.desktopTokenId
+        ? "desktop"
+        : "oauth";
+  if (endpoint === MEMORY_MCP_PATH) {
+    // This path runs for every Memory tool. Don't schedule a D1 lookup
+    // for a disabled milestone when dispatch already evaluated the flag.
+    if (!client.flags[ANALYTICS_ONBOARDING_FLAG]) return;
+    void noteMemberFirst(env, userId, { event: "memory_connected", via }, ctx);
+    return;
+  }
+  const product = detectMcpClientProduct(client);
+  void noteMemberFirst(
+    env,
+    userId,
+    {
+      event: "agent_connected",
+      via,
+      clientKind:
+        product === "other"
+          ? normalizeAgentClientKind(client.clientInfoName)
+          : product,
+    },
+    ctx,
+  );
 }
 
 /** Extracts a fixed-enum error code from a failed `CallToolResult`; never returns raw text. */

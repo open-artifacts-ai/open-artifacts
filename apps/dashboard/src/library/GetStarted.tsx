@@ -1,8 +1,9 @@
-import { applicableSteps, SETUP_STEPS } from "@oa/shared";
+import { applicableSteps, SETUP_STEPS, setupAskHint } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { BUS_LINE, COMMENT_STEP } from "../api/myOnboarding";
+import { useChecklistEvents } from "../api/onboardingEvents";
 import {
   BUS_POLL_MS,
   qk,
@@ -48,26 +49,32 @@ export function GetStarted({
     onboarding.data?.dismissed === true || onboarding.data?.completed === true;
   // Nothing is fetched or shown until the server has said it is still open.
   const live = owner && onboarding.isSuccess && !finished;
-  const tokens = useTokens(live);
-  const clients = useOAuthClients(live);
+  // Use the same receipt as the member checklist and Quick start. A token
+  // can exist before an agent uses it. Only older servers lack the receipt.
+  const o = onboarding.data;
+  const legacyConnection = live && o?.agentConnected === undefined;
+  const tokens = useTokens(legacyConnection);
+  const clients = useOAuthClients(legacyConnection);
   const members = useMembers(undefined, live);
   // The server says so even when the own artifact is past the loaded pages (#1832).
   // firstArtifact is the oldest own artifact that is not the seeded Welcome
   // (the server's hasArtifacts counts Welcome and the self-test page, so it
   // can't tick this). A server without it: hasArtifacts, else the loaded own
   // artifacts minus the Welcome.
-  const o = onboarding.data;
   const hasArtifacts =
     o?.firstArtifact !== undefined
       ? o.firstArtifact !== null
       : (o?.hasArtifacts ?? ownIds.some((id) => id !== o?.welcomeId));
   const connected =
-    (tokens.data?.length ?? 0) > 0 || (clients.data?.length ?? 0) > 0;
+    o?.agentConnected ??
+    ((tokens.data?.length ?? 0) > 0 || (clients.data?.length ?? 0) > 0);
   const invited = (members.data ?? []).some(
     (m) => m.id !== userId && m.role !== "guest" && m.role !== "owner",
   );
   const ready =
-    loaded && tokens.isSuccess && clients.isSuccess && members.isSuccess;
+    loaded &&
+    members.isSuccess &&
+    (!legacyConnection || (tokens.isSuccess && clients.isSuccess));
   // #2478: the five steps, then the optional invite. #2890: someone who never
   // connected the bus (chat-only) sees three: the bus-only two are hidden.
   // #2953: with the server's `firstComment`, "Comment on a page" shows for everyone.
@@ -102,7 +109,7 @@ export function GetStarted({
       if (document.visibilityState === "hidden") return;
       // Only what is still open; the Library's pages refetch only while no
       // artifact exists yet.
-      if (!connected) {
+      if (legacyConnection && !connected) {
         void qc.invalidateQueries({ queryKey: qk.tokens });
         void qc.invalidateQueries({ queryKey: qk.oauthClients });
       }
@@ -110,6 +117,7 @@ export function GetStarted({
       if (!hasArtifacts) void qc.invalidateQueries({ queryKey: ["artifacts"] });
       // Without the bus, keep reading: connecting it brings two steps back.
       if (
+        !connected ||
         !bus ||
         !(hasArtifacts && answered && named && replied) ||
         (steps.includes("comment") && !commented)
@@ -122,6 +130,7 @@ export function GetStarted({
     all,
     qc,
     connected,
+    legacyConnection,
     invited,
     hasArtifacts,
     bus,
@@ -132,13 +141,16 @@ export function GetStarted({
     steps,
   ]);
 
+  // Index 6 is the optional invite step.
+  const INVITE = 6;
+  const cur = shown.find((i) => !five[i]) ?? (invited ? -1 : INVITE);
+  const track = useChecklistEvents(
+    live && ready && me?.instance.mcpUrl ? SETUP_STEPS[cur] : undefined,
+  );
   if (!live || !ready || all || !me?.instance.mcpUrl) return null;
 
   const hide = () => save({ dismissed: true });
   const count = shown.filter((i) => five[i]).length;
-  // Index 6 is the optional invite step.
-  const INVITE = 6;
-  const cur = shown.find((i) => !five[i]) ?? (invited ? -1 : INVITE);
   const st = (i: number) =>
     (i === INVITE ? invited : five[i]) ? "done" : cur === i ? "cur" : "todo";
   const no = (i: number) => shown.indexOf(i) + 1;
@@ -223,6 +235,7 @@ export function GetStarted({
                 value={FIRST_CHAT_PROMPT}
                 fieldLabel="First chat prompt"
                 buttonText="Copy prompt"
+                prompt
                 buttonLabel="Copy first prompt"
               />
               <Waiting>Waiting for the first artifact…</Waiting>
@@ -239,7 +252,15 @@ export function GetStarted({
         </Step>
         {steps.includes("comment") && (
           <Step n={no(3)} state={st(3)} title={COMMENT_STEP.title}>
-            <p className="m-0">
+            <p
+              className="m-0"
+              onClickCapture={
+                track && !o?.firstComment
+                  ? () =>
+                      track({ event: "onboarding_first_comment_nudge_clicked" })
+                  : undefined
+              }
+            >
               {o?.firstComment
                 ? COMMENT_STEP.done(o.firstComment.title)
                 : COMMENT_STEP.line}
@@ -270,9 +291,7 @@ export function GetStarted({
           {answered ? (
             <p className="m-0">Answered</p>
           ) : (
-            <p className="m-0">
-              Your first page has a question from {nm}. Pick an option.
-            </p>
+            <p className="m-0">{setupAskHint(nm)}</p>
           )}
         </Step>
         <Step

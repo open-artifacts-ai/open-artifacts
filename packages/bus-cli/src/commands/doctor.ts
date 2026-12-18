@@ -5,12 +5,6 @@ import {
   instanceCredentialWarnings,
 } from "@oa/bus-adapter-claude-code";
 import {
-  MIN_OPENCODE_V1_VERSION,
-  opencodeVersion,
-  supportsOpenCodeV1,
-  supportsPromptId,
-} from "@oa/bus-adapter-opencode";
-import {
   codexBinFile,
   codexOaEntries,
   formatEvent,
@@ -89,6 +83,7 @@ import { hermesEnabled } from "../steps/hermes.ts";
 import { memorySetupHint } from "../steps/machine-proxy.ts";
 import { isMacPlatform, readMenubarSetting } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
+import { detectOpenCode } from "../steps/opencode.ts";
 import { outputStyleState } from "../steps/output-style.ts";
 import { shimState } from "../steps/path-shim.ts";
 import { isDefaultHome, MIN_NODE } from "../steps/service.ts";
@@ -395,16 +390,17 @@ export async function doctor(ctx: Ctx): Promise<number> {
     let opencodeIsV1 = false;
     if (h === "opencode") {
       // Checked before wiring: an OpenCode install below 1.0.0 is not wired.
-      version = await opencodeVersion(ctx.exec);
-      if (version === undefined) {
+      const oc = await detectOpenCode(ctx);
+      if (oc.kind === "absent" || oc.kind === "unknown") {
         warn(c.opencodeUnknown());
         continue;
       }
-      if (!supportsPromptId(version) && !supportsOpenCodeV1(version)) {
-        warn(c.opencodeTooOld(version, MIN_OPENCODE_V1_VERSION));
+      if (oc.kind === "unsupported") {
+        warn(c.opencodeTooOld(oc.version, oc.minimum));
         continue;
       }
-      opencodeIsV1 = supportsOpenCodeV1(version);
+      version = oc.version;
+      opencodeIsV1 = oc.kind === "v1";
     }
     const ocDeps = { home: ctx.userHome, busHome: ctx.home, env: ctx.env };
     const configured =

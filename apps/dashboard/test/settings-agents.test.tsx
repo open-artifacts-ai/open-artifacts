@@ -15,6 +15,7 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
+import { LIVE_DOWN } from "../src/bus/ui";
 import { agentsLine, appsOf } from "../src/settings/agents/Apps";
 import { calls, installHarness, mount, server } from "./harness";
 
@@ -245,6 +246,50 @@ describe("Settings › Agents › Projects", () => {
     expect(
       await screen.findByText(/No roles yet. A role is a stable name/),
     ).toBeInTheDocument();
+  });
+
+  it("offers setup before the first machine connects, without role actions or an outage", async () => {
+    withBus();
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: [] }),
+      ),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({
+          live: true,
+          needsSetup: true,
+          roles: [],
+          proposals: [],
+        }),
+      ),
+    );
+    mount("/settings/agents");
+    const setup = await screen.findByRole("link", {
+      name: "Set up connection",
+    });
+    expect(screen.queryByText(LIVE_DOWN)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add a role" })).toBeNull();
+    fireEvent.click(setup);
+    expect(await screen.findByLabelText("Setup prompt")).toHaveValue(
+      `Set up Open Artifacts for me: follow ${location.origin}/llms.txt`,
+    );
+  });
+
+  it("still warns when the roles lookup fails even with a live, empty roster", async () => {
+    withBus();
+    server.use(
+      http.get(`*${R.busAgents}`, () =>
+        HttpResponse.json({ live: true, agents: [] }),
+      ),
+      http.get(`*${R.busRoles}`, () =>
+        HttpResponse.json({ live: false, roles: [], proposals: [] }),
+      ),
+    );
+    mount("/settings/agents");
+    expect(await screen.findByText(LIVE_DOWN)).toBeVisible();
+    expect(
+      screen.queryByRole("link", { name: "Set up connection" }),
+    ).toBeNull();
   });
 });
 

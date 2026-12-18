@@ -34,12 +34,15 @@ import {
   SymlinkRefusedError,
   writeConnectorConfigAtomic,
 } from "@oa/desktop-core";
+import type { ConnectorFailureStage } from "@oa/shared";
+import type { OpenCodePlugin } from "@open-artifacts/bus/src/steps/opencode.ts";
 import { desktopMemoryEntry } from "./bus-launcher.ts";
 import {
   editServer,
   mergeTomlMcpConfig,
   parseServers,
 } from "./connector-config.ts";
+import type { ServiceChecks } from "./connector-self-test.ts";
 
 export {
   type MergeTomlMcpOptions,
@@ -47,6 +50,7 @@ export {
 } from "./connector-config.ts";
 
 const MAX_CONFIG_READ_BYTES = 1024 * 1024;
+const MAX_PLUGIN_BYTES = 4 * MAX_CONFIG_READ_BYTES;
 const RESTART_REQUIRED_CONNECTORS = new Set<ConnectorId>(["claude-desktop"]);
 
 const MAC_APP_BUNDLES: Readonly<Partial<Record<ConnectorId, string>>> = {
@@ -451,6 +455,7 @@ function workspaceEntries(
     matches[0];
   // Verify the pair across asynchronous enrollment, consent and both probes.
   const keys = current ? [current.name, ...memory] : memory;
+  if (current && id === "opencode") keys.push(BUS);
   const stamp = keys.length
     ? createHash("sha256")
         .update(JSON.stringify(keys.map((key) => [key, servers[key]])))
@@ -484,6 +489,7 @@ export interface DetectedConnector {
   readonly configured?: boolean;
   readonly localVerified?: boolean;
   readonly memoryFailed?: boolean;
+  readonly services?: ServiceChecks;
   readonly proof?: { artifactId?: string; delivered: boolean };
   readonly backup?: boolean;
   readonly status:
@@ -507,6 +513,8 @@ export interface DetectedConnector {
 export interface DetectConnectorsOptions {
   platform?: NodeJS.Platform;
   env: ConnectorPathEnv;
+  openCodeBin?: string;
+  openCodePlugin?: OpenCodePlugin;
   mcpUrl: string;
   // The bundled stdio proxy pinned to this instance.
   desktopEntry?: Record<string, unknown>;
@@ -515,6 +523,10 @@ export interface DetectConnectorsOptions {
   applicationsDir?: string;
   installedAppPaths?: ReadonlySet<string>;
 }
+
+type HandshakeResult = ({ ok: true } | { ok: false; error: string }) & {
+  services?: ServiceChecks;
+};
 
 export interface ConnectConnectorOptions {
   desktopEntry?: Record<string, unknown>;
@@ -533,7 +545,7 @@ export interface ConnectConnectorOptions {
   verifyHandshake?: (
     id: ConnectorId,
     configPath: string | null,
-  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  ) => Promise<HandshakeResult>;
 }
 
 export type ConnectConnectorResult =
@@ -548,6 +560,7 @@ export type ConnectConnectorResult =
       configPath: string | null;
       changed: boolean;
       memoryFailed?: boolean;
+      services?: ServiceChecks;
     }
   | {
       ok: false;
@@ -556,6 +569,9 @@ export type ConnectConnectorResult =
       configPath: string | null;
       error: string;
       manualSnippet: string;
+      services?: ServiceChecks;
+      /** Setup failure before the verifier could return per-service results. */
+      failureStage?: ConnectorFailureStage;
     };
 
 function configFor(
@@ -608,9 +624,10 @@ function commitConfig(
   expectedRaw: string | null,
   nextRaw: string,
   onBackupVerified?: (path: string) => void,
+  limit = MAX_CONFIG_READ_BYTES,
 ) {
   checkParents(path, env);
-  if (Buffer.byteLength(nextRaw) > MAX_CONFIG_READ_BYTES)
+  if (Buffer.byteLength(nextRaw) > limit)
     throw new CorruptConfigError("Config too large");
   if (expectedRaw !== null && (lstatSync(path).mode & 0o222) === 0)
     throw new Error("Read-only");
@@ -621,7 +638,10 @@ function commitConfig(
   });
 }
 
-function readRegularConfigNoFollow(configPath: string): string | null {
+function readRegularConfigNoFollow(
+  configPath: string,
+  limit = MAX_CONFIG_READ_BYTES,
+): string | null {
   let lstatRes: ReturnType<typeof lstatSync>;
   try {
     lstatRes = lstatSync(configPath);
@@ -663,9 +683,9 @@ function readRegularConfigNoFollow(configPath: string): string | null {
         `Connector config identity changed during open: ${configPath}`,
       );
     }
-    if (st.size > MAX_CONFIG_READ_BYTES) {
+    if (st.size > limit) {
       throw new CorruptConfigError(
-        `Connector config exceeds ${MAX_CONFIG_READ_BYTES} bytes: ${configPath}`,
+        `Connector config exceeds ${limit} bytes: ${configPath}`,
       );
     }
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
@@ -684,12 +704,16 @@ function readRegularConfigNoFollow(configPath: string): string | null {
 }
 
 export function adapterFiles(env: ConnectorPathEnv, active: () => boolean) {
+  // Only the standalone plugin bundle can exceed the 1 MiB settings limit.
+  const limit = (path: string) =>
+    path.endsWith(".js") ? MAX_PLUGIN_BYTES : MAX_CONFIG_READ_BYTES;
   const read = (path: string) => {
     if (!active()) throw new Error("Workspace changed.");
     checkParents(path, env);
-    return readRegularConfigNoFollow(path);
+    return readRegularConfigNoFollow(path, limit(path));
   };
   return {
+    read,
     check: (path: string) => {
       read(path);
     },
@@ -703,7 +727,8 @@ export function adapterFiles(env: ConnectorPathEnv, active: () => boolean) {
     edit: (path: string, update: (raw: string) => string) => {
       const before = read(path);
       const next = update(before ?? "");
-      if (next !== (before ?? "")) commitConfig(path, env, before, next);
+      if (next !== (before ?? ""))
+        commitConfig(path, env, before, next, undefined, limit(path));
     },
   };
 }
@@ -788,19 +813,21 @@ export function detectConnectors(
       bundle && !opts.applicationsDir
         ? join(opts.env.homeDir, "Applications", bundle)
         : undefined;
-    const installed = [
-      macPath,
-      userBundle,
-      def.id === "cursor" && bundle ? undefined : profile,
-    ].some((path) => {
-      if (!path) return false;
-      if (appSet) return appSet.has(path);
-      try {
-        return lstatSync(path).isDirectory();
-      } catch {
-        return false;
-      }
-    });
+    const installed =
+      (def.id === "opencode" && !!opts.openCodeBin) ||
+      [
+        macPath,
+        userBundle,
+        def.id === "cursor" && bundle ? undefined : profile,
+      ].some((path) => {
+        if (!path) return false;
+        if (appSet) return appSet.has(path);
+        try {
+          return lstatSync(path).isDirectory();
+        } catch {
+          return false;
+        }
+      });
     let attempt: string | undefined;
     let workspaceHost: string | undefined;
     let desktopManaged = false;
@@ -829,11 +856,19 @@ export function detectConnectors(
             attempt = current.marker;
             desktopManaged = current.managed;
             const harness = opts.harnessEntry?.(def.id);
+            // Before the first probe we can still recognize a Desktop-owned
+            // v1 entry for disconnect and keep its existing setup receipt.
+            const inProcess =
+              def.id === "opencode" &&
+              (opts.openCodePlugin === "v1" ||
+                (!opts.openCodePlugin && !Object.hasOwn(servers, BUS)));
             exact =
               current.exact &&
-              (!harness ||
-                sharedAdapter ||
-                deepEqualJson(servers[BUS], harness));
+              (inProcess
+                ? !Object.hasOwn(servers, BUS)
+                : !harness ||
+                  sharedAdapter ||
+                  deepEqualJson(servers[BUS], harness));
             status = "settings_added";
           }
         }
@@ -953,7 +988,9 @@ export async function connectConnector(
     };
   }
 
-  let busEntry: Entry | undefined = opts.workspace?.harnessEntry?.(id);
+  const plugin = id === "opencode" ? opts.workspace?.openCodePlugin : undefined;
+  const harness = opts.workspace?.harnessEntry?.(id);
+  let busEntry: Entry | undefined = plugin === "v1" ? undefined : harness;
   let memoryName: string | undefined;
   let removeMemory: string[] = [];
   let changed = false;
@@ -979,6 +1016,13 @@ export async function connectConnector(
       throw new Error("Config changed");
     const source = opts.repair ? null : existingRaw;
     const servers = source === null ? {} : parseServers(def, source);
+    // Both files load. An oa_bus in the other file can still mask the v1
+    // tools, even if the primary file passes the read-back below.
+    if (plugin === "v1" && configPath.endsWith(".json")) {
+      const overlay = readRegularConfigNoFollow(`${configPath}c`);
+      if (overlay !== null && Object.hasOwn(parseServers(def, overlay), BUS))
+        throw new Error("Bus collision");
+    }
     if (opts.workspace) {
       const scan = workspaceEntries(id, servers, opts.workspace);
       if (scan.stamp !== opts.expectedStamp) throw new Error("Config changed");
@@ -1009,11 +1053,17 @@ export async function connectConnector(
       )
         throw new Error("Existing command");
     }
-    let nextRaw = editServer(def, source, serverName, entry);
+    let nextRaw = editServer(def, source, serverName, entry, plugin);
     for (const key of removeMemory) nextRaw = editServer(def, nextRaw, key);
     if (memoryName && opts.memoryEntry)
-      nextRaw = editServer(def, nextRaw, memoryName, opts.memoryEntry);
-    if (
+      nextRaw = editServer(def, nextRaw, memoryName, opts.memoryEntry, plugin);
+    if (plugin === "v1" && Object.hasOwn(servers, BUS)) {
+      // A v2 stdio server masks the v1 plugin's oa_bus_* tools. Only
+      // retire the exact launcher Desktop wrote for this profile.
+      if (!harness || !deepEqualJson(servers[BUS], harness))
+        throw new Error("Bus collision");
+      nextRaw = editServer(def, nextRaw, BUS);
+    } else if (
       busEntry &&
       opts.workspace &&
       cliAdapter(id, servers[BUS], opts.workspace)
@@ -1066,6 +1116,7 @@ export async function connectConnector(
     const saved = raw === null ? {} : parseServers(def, raw);
     if (
       !deepEqualJson(saved[serverName], entry) ||
+      (plugin === "v1" && Object.hasOwn(saved, BUS)) ||
       (busEntry && !deepEqualJson(saved[BUS], busEntry)) ||
       (memoryName && !deepEqualJson(saved[memoryName], opts.memoryEntry)) ||
       removeMemory.some((key) => Object.hasOwn(saved, key))
@@ -1106,10 +1157,12 @@ export async function connectConnector(
   }
 
   // Keep the entry on failure so a transient network failure can be retried.
-  const verified = await opts.verifyHandshake?.(id, configPath).catch(() => ({
-    ok: false as const,
-    error: "Could not start the MCP helper.",
-  }));
+  const verified = await opts.verifyHandshake?.(id, configPath).catch(
+    (): HandshakeResult => ({
+      ok: false,
+      error: "Could not start the MCP helper.",
+    }),
+  );
   if (verified && !verified.ok)
     return {
       ok: false,
@@ -1117,6 +1170,7 @@ export async function connectConnector(
       status: "failed",
       configPath,
       error: verified.error,
+      services: verified.services,
       manualSnippet: "",
     };
   return {
@@ -1129,6 +1183,7 @@ export async function connectConnector(
         : "settings_added",
     configPath,
     changed,
+    services: verified?.services,
   };
 }
 

@@ -54,7 +54,7 @@ describe("Desktop signup", () => {
     const next = startSignupHandoff();
     next.receive(callback(first.url));
     next.receive(callback(next.url).replace("code=ok", "error=access_denied"));
-    await expect(next.result).rejects.toThrow("cancelled");
+    await expect(next.result).rejects.toThrow("denied");
   });
 
   it("expires after provisioning time without accepting late returns", async () => {

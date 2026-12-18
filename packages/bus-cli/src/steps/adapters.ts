@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   accessSync,
   chmodSync,
@@ -46,13 +46,8 @@ import {
 } from "@oa/bus-adapter-mcp-json";
 import {
   compareVersions,
-  MIN_OPENCODE_V1_VERSION,
   OPENCODE_TUI_PLUGIN,
-  OPENCODE_V1_ORIGIN_FILE,
   OPENCODE_V1_PLUGIN,
-  opencodeVersion,
-  supportsOpenCodeV1,
-  supportsPromptId,
 } from "@oa/bus-adapter-opencode";
 import { PI_EXTENSION } from "@oa/bus-adapter-pi";
 import {
@@ -68,6 +63,7 @@ import type { Harness } from "@oa/shared/harness-skills";
 import { hostSlug } from "@oa/shared/secrets";
 import { INSTALL_ORDER } from "../harness-table.ts";
 import { requireHubOrigin } from "../machine.ts";
+import { assetRecord, digest } from "./adapter-asset.ts";
 import { withAgyConfigLock } from "./agy-config-lock.ts";
 import {
   type AgyEntryIo,
@@ -162,6 +158,11 @@ import {
   ownsOpenclawPlugin,
   uninstallOpenclaw,
 } from "./openclaw.ts";
+import {
+  detectOpenCode,
+  openCodePaths,
+  openCodeV1Origins,
+} from "./opencode.ts";
 import {
   installEntry as installOcEntry,
   type OcEntryIo,
@@ -393,10 +394,6 @@ const homed = (file: string, ob: string | undefined): boolean => {
     : first === homeLine(ob);
 };
 
-const digest = (text: string) =>
-  createHash("sha256").update(text).digest("hex");
-const assetRecord = (busDir: string, file: string) =>
-  join(busDir, "adapter-assets", digest(resolve(file)));
 function writeAdapterAsset(busDir: string, file: string, text: string) {
   writeAtomic(file, text, 0o644);
   writeAtomic(assetRecord(busDir, file), digest(text), 0o600);
@@ -411,16 +408,8 @@ export const paths = (deps: Pick<AdapterDeps, "home" | "busHome" | "env">) => {
   const busDir = deps.busHome ?? join(deps.home, ".oa-bus");
   return {
     claude: claudeConfigFile(deps.home, env),
-    // OpenCode reads both; edit the one the user has, else create .json.
-    opencodeConfigs: [
-      join(opencode, "opencode.json"),
-      join(opencode, "opencode.jsonc"),
-    ],
-    opencodeCli: join(opencode, "cli.json"),
-    // OpenCode v1 & CyberStrike auto-load `{plugin,plugins}/*.js`.
-    opencodeV1Plugin: join(opencode, "plugins", "oa-bus.js"),
+    ...openCodePaths(opencode, busDir),
     cyberstrikePlugin: join(cyberstrike, "plugins", "oa-bus.js"),
-    opencodeV1Origin: join(busDir, OPENCODE_V1_ORIGIN_FILE),
     record: join(busDir, "install.json"),
     // #1856: where install keeps the OpenCode entry it replaced with the proxy.
     opencodeEntry: join(busDir, OPENCODE_ENTRY_FILE),
@@ -431,8 +420,6 @@ export const paths = (deps: Pick<AdapterDeps, "home" | "busHome" | "env">) => {
     ),
     piEntry: join(busDir, PI_ENTRY_FILE),
     ompOrigin: join(busDir, OMP_ORIGIN_FILE),
-    // OpenCode registers the folder that holds tui.js.
-    opencodePlugin: join(busDir, "integrations/opencode", NAME),
     pi: join(
       agentDirEnv(deps.home, env) ?? join(deps.home, ".pi/agent"),
       "extensions/oa-bus.ts",
@@ -1430,17 +1417,8 @@ function opencodeV1Origin(
 ) {
   const p = paths(deps);
   try {
-    const targets = enrolledProxyTargets(p.busDir);
-    const origin =
-      targets.find((t) => !t.name)?.origin ??
-      (deps.hub && requireHubOrigin(deps.hub));
-    const origins = targets.map((t) => t.origin).filter((o) => o !== origin);
-    if (!origin && !origins.length) return;
-    writeAtomic(
-      p.opencodeV1Origin,
-      `${JSON.stringify({ origin, ...(origins.length ? { origins } : {}) })}\n`,
-      0o600,
-    );
+    const text = openCodeV1Origins(p.busDir, deps.hub);
+    if (text) writeAtomic(p.opencodeV1Origin, text, 0o600);
   } catch (e) {
     notes.push(
       `could not write ${paths(deps).opencodeV1Origin}: ${e instanceof Error ? e.message : String(e)}`,
@@ -1560,23 +1538,18 @@ const install: Record<Harness, Step> = {
   },
 
   async opencode(deps, notes) {
-    const opencodeBin = deps.findOnPath?.("opencode");
-    if (deps.findOnPath ? !opencodeBin : !deps.which("opencode"))
-      return "absent";
-    const version = await opencodeVersion((cmd, args) =>
-      deps.exec(cmd === "opencode" && opencodeBin ? opencodeBin : cmd, args),
-    );
-    // Without a version the config shape is a guess; never write v2 blind.
-    if (version === undefined)
+    const oc = await detectOpenCode(deps);
+    if (oc.kind === "absent") return "absent";
+    if (oc.kind === "unknown")
       throw new Error(
         "could not read the OpenCode version from `opencode --version`; skipped OpenCode",
       );
+    if (oc.kind === "unsupported")
+      throw new Error(
+        `The bus needs OpenCode ${oc.minimum} or newer; found ${oc.version}`,
+      );
     const p = paths(deps);
-    if (!supportsPromptId(version)) {
-      if (!supportsOpenCodeV1(version))
-        throw new Error(
-          `The bus needs OpenCode ${MIN_OPENCODE_V1_VERSION} or newer; found ${version}`,
-        );
+    if (oc.kind === "v1") {
       if (deps.assets.opencodeV1Plugin === undefined)
         throw new Error("OpenCode v1 plugin asset is missing");
       writeAdapterAsset(
@@ -1616,7 +1589,7 @@ const install: Record<Harness, Step> = {
     if (madeCli.length > 0)
       created[p.opencodeCli] = add(p.opencodeCli, madeCli);
     writeRecord(p.record, record, created);
-    const pluginFile = join(p.opencodePlugin, "tui.js");
+    const pluginFile = p.opencodeTui;
     const pluginText = withHome(deps.assets.opencodePlugin, movedHome(deps));
     let pluginBefore: string | undefined;
     try {
@@ -2369,13 +2342,12 @@ export async function wireAddedProxy(
           const io = piEntryIo(d);
           if (movedPiOrigin(io) === target.origin) restoreEntry(io);
         }
-        const version =
-          h === "opencode" ? await opencodeVersion(d.exec) : undefined;
-        if (h === "opencode" && !version)
+        const oc = h === "opencode" ? await detectOpenCode(d) : undefined;
+        if (oc?.kind === "unknown" || oc?.kind === "absent")
           throw new Error("could not read OpenCode version");
-        const v2 = version !== undefined && supportsPromptId(version);
-        if (h === "opencode" && !v2 && !supportsOpenCodeV1(version)) continue;
-        if ((h === "opencode" && !v2) || h === "cyberstrike")
+        const v2 = oc?.kind === "v2";
+        if (oc?.kind === "unsupported") continue;
+        if (oc?.kind === "v1" || h === "cyberstrike")
           opencodeV1Origin(deps, notes);
         if (pluginProxy(d, h, v2).install(defaultName) && v2) restart = true;
       }
@@ -2501,7 +2473,7 @@ export function opencodeV2Configured(
         parseJsonc(readFileSync(p.opencodeCli, "utf8"), p.opencodeCli),
         p.opencodePlugin,
       ) &&
-      homed(join(p.opencodePlugin, "tui.js"), ob)
+      homed(p.opencodeTui, ob)
     );
   } catch {
     return false;
@@ -2577,7 +2549,7 @@ export function checkAdapters(
             parseJsonc(readFileSync(p.opencodeCli, "utf8"), p.opencodeCli),
             p.opencodePlugin,
           ) &&
-          homed(join(p.opencodePlugin, "tui.js"), ob)),
+          homed(p.opencodeTui, ob)),
     ),
     cyberstrike: state("cyberstrike", () => homed(p.cyberstrikePlugin, ob)),
     pi: state("pi", () => homed(p.pi, ob)),
@@ -3042,7 +3014,7 @@ export async function refreshAdapters(
   };
   await step("opencode", () => {
     const v2 = refreshFile(
-      join(p.opencodePlugin, "tui.js"),
+      p.opencodeTui,
       withHome(deps.assets.opencodePlugin, ob),
       "opencode-tui/tui.js",
     );

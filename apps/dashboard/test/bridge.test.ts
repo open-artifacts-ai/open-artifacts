@@ -10,6 +10,7 @@ import {
   ShellToArtifactSchema,
 } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setEmbedForTests } from "../src/embed";
 import {
   ANON_ID_KEY,
   ANON_SHORT_KEY,
@@ -1699,6 +1700,8 @@ describe("the frame can't change the bridge's artifact", () => {
         "scrollTo",
         "scrollAskSlot",
         "setAskSlotSize",
+        "setAgentRun",
+        "setAgentStatus",
         "setArtifact",
         "setComments",
         "setCommentsMode",
@@ -1939,4 +1942,171 @@ it("accepts only opted-in navigation keys from the current sandboxed load", () =
   );
   send(chord);
   expect(onNavigationChord.mock.calls).toEqual([["L"]]);
+});
+
+describe("host-mediated agent actions (#5034)", () => {
+  const agentArt = {
+    ...ART,
+    currentVersion: 1,
+    access: "owner" as const,
+    capabilities: { ...ART.capabilities, agent: true },
+  };
+  const time = new Date(0).toISOString();
+  const run = {
+    runId: "123456789ABCDEFG",
+    state: "cancelled" as const,
+    version: 1,
+    createdAt: time,
+    updatedAt: time,
+  };
+  const proposal = { label: "Go", prompt: "Update", data: { count: 1 } };
+  const open = (
+    options: Partial<Parameters<typeof createBridge>[0]> = {},
+    protocol = 16,
+  ) => {
+    const b = createBridge({
+      iframe,
+      url: URL_,
+      artifact: agentArt,
+      version: 1,
+      viewer: VIEWER,
+      theme: "light",
+      onPdfText: vi.fn(),
+      onThumb: vi.fn(),
+      agentActionsEnabled: () => true,
+      ...options,
+    });
+    live.push(b);
+    send({ oa: 1, type: "hello", protocol, kind: "html" });
+    return b;
+  };
+  const result = (id: string) =>
+    post.mock.calls.find((c) => c[0].id === id)?.[0];
+  const unavailable = { available: false, state: "unavailable" };
+  it.each([
+    { options: { agentActionsEnabled: () => false } },
+    { options: { viewer: null } },
+    { options: { artifact: { ...agentArt, access: "viewer" as const } } },
+    { options: { version: 2 } },
+    { options: { artifact: { ...agentArt, capabilities: ART.capabilities } } },
+    { options: {}, protocol: 15 },
+  ])(
+    "withholds the capability and never opens a proposal when disabled %#",
+    async ({ options, protocol }) => {
+      const onAgentRequest = vi.fn();
+      const bridge = open({ ...options, onAgentRequest }, protocol);
+      const welcome = post.mock.calls.find((c) => c[0].type === "welcome")?.[0];
+      expect(welcome.capabilities).not.toHaveProperty("agent");
+      call("agent.status", {}, "status");
+      call("agent.request", proposal, "request");
+      call("agent.recent", {}, "recent");
+      bridge.setAgentRun(run);
+      await flush();
+      expect(result("status").value).toEqual(unavailable);
+      expect(result("recent").value).toEqual([]);
+      expect(result("request").error.code).toBe("capability_denied");
+      expect(onAgentRequest).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(post.mock.calls.some((c) => c[0].event === "agent.run")).toBe(
+        false,
+      );
+    },
+  );
+
+  it("blocks action calls and events even for a cookie-bearing embedded owner", async () => {
+    const onAgentRequest = vi.fn();
+    const onAgentStatus = vi.fn();
+    const onAgentCancel = vi.fn();
+    setEmbedForTests(true);
+    try {
+      const bridge = open({ onAgentRequest, onAgentStatus, onAgentCancel });
+      call("agent.status", {}, "status");
+      call("agent.request", proposal, "request");
+      call("agent.cancel", { runId: run.runId }, "cancel");
+      bridge.setAgentStatus({ available: true, state: "ready" });
+      bridge.setAgentRun(run);
+      await flush();
+      expect(result("status").value).toEqual(unavailable);
+      expect(result("request").error.code).toBe("capability_denied");
+      expect(result("cancel").error.code).toBe("capability_denied");
+      expect(onAgentRequest).not.toHaveBeenCalled();
+      expect(onAgentStatus).not.toHaveBeenCalled();
+      expect(onAgentCancel).not.toHaveBeenCalled();
+      expect(
+        post.mock.calls.some((c) => c[0].event?.startsWith("agent.")),
+      ).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      setEmbedForTests(false);
+    }
+  });
+
+  it("cannot dispatch by forging Send, confirmation fields, events, a nonce or a valid proposal without a controller", async () => {
+    vi.stubGlobal("document", { hidden: false });
+    open();
+    call(
+      "agent.request",
+      { ...proposal, typed: true, answer: { yes: true }, confirmed: true },
+      "spoof",
+    );
+    send({ oa: 1, type: "agent.send", ...proposal });
+    call("agent.request", proposal, "no-ui");
+    await flush();
+    expect(result("spoof").error.code).toBe("bad_request");
+    expect(result("no-ui").error.code).toBe("capability_denied");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("hands only a sanitized proposal to the host, blocking hidden, concurrent and rapid requests", async () => {
+    const tab = { hidden: true };
+    vi.stubGlobal("document", tab);
+    let resolve!: (value: typeof run) => void;
+    const onAgentRequest = vi.fn(
+      () =>
+        new Promise<typeof run>((r) => {
+          resolve = r;
+        }),
+    );
+    const bridge = open({ onAgentRequest });
+    call("agent.request", proposal, "hidden");
+    await flush();
+    expect(onAgentRequest).not.toHaveBeenCalled();
+    tab.hidden = false;
+    send(
+      {
+        oa: 1,
+        type: "call",
+        method: "agent.request",
+        params: proposal,
+        id: "wrong",
+        nonce: "bad",
+      },
+      { raw: true },
+    );
+    call("agent.request", { ...proposal, prompt: "Up\u202edate" }, "one");
+    call("agent.request", proposal, "two");
+    await flush();
+    expect(onAgentRequest).toHaveBeenCalledExactlyOnceWith(
+      proposal,
+      expect.any(AbortSignal),
+    );
+    expect(result("two").error.code).toBe("rate_limited");
+    resolve(run);
+    await flush();
+    expect(result("one").value).toEqual(run);
+    call("agent.request", proposal, "cooldown");
+    await flush();
+    expect(result("cooldown").error.code).toBe("rate_limited");
+    expect(onAgentRequest).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    bridge.setAgentRun(run);
+    expect(post).toHaveBeenLastCalledWith(
+      { oa: 1, type: "event", event: "agent.run", run },
+      "*",
+    );
+    bridge.setArtifact({ ...agentArt, capabilities: ART.capabilities });
+    post.mockClear();
+    bridge.setAgentRun(run);
+    expect(post).not.toHaveBeenCalled();
+  });
 });

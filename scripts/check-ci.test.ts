@@ -1550,6 +1550,17 @@ describe("release-please", () => {
     const steps = wf("release-please.yml").jobs["deploy-landing"].steps;
     expect(JSON.stringify(steps)).not.toContain("scripts/ci");
   });
+  it("uses the hosted project's EU ingest origin and public token at landing build time", () => {
+    const steps = wf("release-please.yml").jobs["deploy-landing"].steps;
+    const build = steps.find(
+      (step: { name: string }) => step.name === "Build landing",
+    );
+    expect(build.env).toMatchObject({
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+      PUBLIC_POSTHOG_KEY: "${{ vars.PUBLIC_POSTHOG_KEY }}",
+      PUBLIC_POSTHOG_HOST: "https://eu.i.posthog.com",
+    });
+  });
   it("gates landing deploy on a release-ready dist, between build and deploy", () => {
     const steps = wf("release-please.yml").jobs["deploy-landing"].steps;
     // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
@@ -3110,13 +3121,26 @@ describe("Windows per-user installer (#4655)", () => {
     ["release", release],
   ] as const)("checks the same setup before %s uploads", (_, job) => {
     const steps: Step[] = job.steps;
-    const build = steps.findIndex((s) => s.run === pack && !s.if);
+    const build = steps.findIndex(
+      (s) =>
+        s.run === pack &&
+        (job === windows ? !s.if : s.if === "env.WIN_SIGN_MODE != 'azure'"),
+    );
     const check = steps.findIndex((s) => s.run === smoke && !s.if);
     const upload = steps.findIndex(
       (s) => s.uses?.startsWith("actions/upload-artifact@") && !s.if,
     );
     expect(build).toBeGreaterThan(-1);
     expect(check).toBeGreaterThan(build);
+    if (job === release) {
+      const azure = steps.findIndex(
+        (s) =>
+          s.run === `${pack} --azure` &&
+          s.if === "env.WIN_SIGN_MODE == 'azure'",
+      );
+      expect(azure).toBeGreaterThan(-1);
+      expect(check).toBeGreaterThan(azure);
+    }
     expect(upload).toBeGreaterThan(check);
     const options = steps[upload].with;
     expect(options?.["if-no-files-found"]).toBe("error");

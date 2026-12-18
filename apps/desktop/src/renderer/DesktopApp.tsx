@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ImportState } from "../main/workspace-files.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
+import { signInFailure } from "../sign-in.ts";
 import { ImportDialog } from "./components/ImportDialog.tsx";
 import {
   type Section,
@@ -42,6 +43,14 @@ import type {
 import { formatSavedWorkspaceInput } from "./workspace-address.ts";
 
 const DEFAULT_ORIGIN = "https://open-artifacts.app";
+
+const SWITCH_ERRORS: Partial<Record<SignInMode, string>> = {
+  timeout: "Sign-in timed out. Start a new sign-in to connect this workspace.",
+  denied: "The connection was declined in your browser. You can try again.",
+  cancelled: "Sign-in cancelled.",
+  expired: "This link has expired. Sign in again.",
+  error: "Sign-in failed. Try again.",
+};
 
 const EMPTY_TAB_SNAPSHOT: TabBarSnapshot = {
   homeTab: {
@@ -490,7 +499,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [signInWaitingOrigin, setSignInWaitingOrigin] = useState<string | null>(
     null,
   );
-  const [signInError, setSignInError] = useState<string | null>(null);
   const [authIssue, setAuthIssue] = useState<DesktopAuthIssue | null>(null);
   // "Sign in again" leaves the Session Expired card for the browser sign-in.
   const [leftExpiredCard, setLeftExpiredCard] = useState(false);
@@ -667,6 +675,33 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     void refreshState();
   }, [refreshState]);
 
+  const handlePickFolder = useCallback(() => {
+    if (!bridge) return;
+    void bridge.folders
+      .pickAndAdd()
+      .then((response) => {
+        if (response && typeof response === "object") {
+          const picked = response as {
+            duplicate?: boolean;
+            folderId?: string;
+            folder?: { id?: string };
+          };
+          const id = picked.duplicate ? picked.folderId : picked.folder?.id;
+          if (typeof id === "string") {
+            setSelectedFolderId(id);
+            setDuplicateId(picked.duplicate ? id : undefined);
+            setScreen((current) =>
+              !picked.duplicate && current === "onboarding"
+                ? current
+                : "folder",
+            );
+          }
+        }
+        return refreshState();
+      })
+      .catch(() => undefined);
+  }, [bridge, refreshState]);
+
   useEffect(() => {
     if (!bridge?.events) return;
     const unsubQuit = bridge.events.onQuitGuard((payload) => {
@@ -691,8 +726,13 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           return;
         }
         if ("command" in payload && typeof payload.command === "string") {
-          if (!modal.current.importing && !modal.current.guarding)
-            setCommand(payload.command);
+          if (modal.current.importing || modal.current.guarding) return;
+          // The picker is a native action. Dispatch it like the Settings button
+          // instead of queuing it as React state behind the workspace view.
+          if (payload.command === "pick-folder") {
+            setCommand("");
+            handlePickFolder();
+          } else setCommand(payload.command);
           return;
         }
         if (
@@ -773,7 +813,13 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       unsubQuit();
       unsubState();
     };
-  }, [bridge, refreshState, rememberOutcome, setQuitGuardDirtyTabs]);
+  }, [
+    bridge,
+    refreshState,
+    rememberOutcome,
+    setQuitGuardDirtyTabs,
+    handlePickFolder,
+  ]);
 
   const workspaceHost = (() => {
     if (!workspaceOrigin) return "";
@@ -787,14 +833,18 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const handleStartSignIn = (origin: string) => {
     const attemptId = Symbol();
     signInAttemptRef.current = attemptId;
-    setSignInError(null);
     setSignInWaitingOrigin(origin);
     setSignInMode("waiting");
     if (!bridge) return;
     void bridge.auth
       .startSignIn(origin)
-      .then(() => {
+      .then((result) => {
         if (signInAttemptRef.current !== attemptId) return;
+        const failure = signInFailure(result);
+        if (failure) {
+          setSignInMode(failure);
+          return;
+        }
         setConnectorOutcomes({});
         setSelectedFolderId(undefined);
         setSignInWaitingOrigin(null);
@@ -803,48 +853,14 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           if (signInAttemptRef.current === attemptId) setSignInMode("input");
         });
       })
-      .catch((err: unknown) => {
-        if (signInAttemptRef.current !== attemptId) return;
-        const msg = err instanceof Error ? err.message : String(err ?? "");
-        if (/\bexpired\b/i.test(msg)) {
-          setSignInMode("expired");
-        } else if (/\b(cancelled|canceled|timeout|timed out)\b/i.test(msg)) {
-          setSignInMode("cancelled");
-          setSignInError(null);
-        } else {
-          setSignInMode("error");
-          setSignInError(null);
-        }
+      .catch(() => {
+        if (signInAttemptRef.current === attemptId) setSignInMode("error");
       })
       .finally(() => {
         if (signInAttemptRef.current === attemptId)
           signInAttemptRef.current = null;
       });
   };
-
-  const handlePickFolder = useCallback(() => {
-    if (!bridge) return;
-    void bridge.folders
-      .pickAndAdd()
-      .then((response) => {
-        if (response && typeof response === "object") {
-          const picked = response as {
-            duplicate?: boolean;
-            folderId?: string;
-            folder?: { id?: string };
-          };
-          const id = picked.duplicate ? picked.folderId : picked.folder?.id;
-          if (typeof id === "string") {
-            setSelectedFolderId(id);
-            setDuplicateId(picked.duplicate ? id : undefined);
-            if (picked.duplicate || screen !== "onboarding")
-              setScreen("folder");
-          }
-        }
-        return refreshState();
-      })
-      .catch(() => undefined);
-  }, [bridge, refreshState, screen]);
 
   const handleRetryAuth = useCallback(() => {
     if (!bridge?.auth.retry || authRetryInFlightRef.current) return;
@@ -1037,7 +1053,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   // Opens Sign In with the saved workspace address in the field.
   const handleUseCustomServer = useCallback(() => {
     setConnectorOutcomes({});
-    setSignInError(null);
     setSignInWaitingOrigin(null);
     setSignInMode("input");
     const formatted = formatSavedWorkspaceInput(workspaceOrigin);
@@ -1062,7 +1077,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   }, [bridge, handleUseCustomServer, refreshState]);
 
   function openSwitch() {
-    setSignInError(null);
     setSignInMode("input");
     setScreen("switch");
   }
@@ -1073,7 +1087,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     }
     setSignInWaitingOrigin(null);
     setSignInMode("input");
-    setSignInError(null);
     setScreen("settings");
   }
   const selectedFolder = folders.find((f) => f.id === selectedFolderId);
@@ -1111,21 +1124,18 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   );
   useEffect(() => {
     if (!command || command === "find" || command === "commands") return;
-    if (command === "pick-folder") handlePickFolder();
+    const folder =
+      selectedFolder ??
+      (command === "skipped"
+        ? folders.find((f) => f.skippedFiles?.length)
+        : undefined) ??
+      folders[0];
+    if (!folder) handlePickFolder();
+    else if (command === "reveal")
+      void bridge?.folders.reveal?.(folder.id).catch(() => undefined);
     else {
-      const folder =
-        selectedFolder ??
-        (command === "skipped"
-          ? folders.find((f) => f.skippedFiles?.length)
-          : undefined) ??
-        folders[0];
-      if (!folder) handlePickFolder();
-      else if (command === "reveal")
-        void bridge?.folders.reveal?.(folder.id).catch(() => undefined);
-      else {
-        setSelectedFolderId(folder.id);
-        setScreen("folder");
-      }
+      setSelectedFolderId(folder.id);
+      setScreen("folder");
     }
     setCommand("");
   }, [command, selectedFolder, folders, handlePickFolder, bridge]);
@@ -1197,15 +1207,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
             bridge={bridge}
             switching={screen === "switch"}
             waiting={signInMode === "waiting"}
-            error={
-              signInMode === "error"
-                ? (signInError ?? "Sign-in failed. Try again.")
-                : signInMode === "cancelled"
-                  ? "Sign-in cancelled."
-                  : signInMode === "expired"
-                    ? "This link has expired. Sign in again."
-                    : null
-            }
+            error={SWITCH_ERRORS[signInMode]}
             onSwitch={openSwitch}
             onCancel={cancelSwitch}
             onStart={handleStartSignIn}
@@ -1218,7 +1220,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         ) : null
       }
       signInMode={signInMode}
-      signInServerError={signInError}
       signInWorkspaceInput={signInWorkspaceInput}
       signInWaitingOrigin={signInWaitingOrigin}
       workspaceHost={workspaceHost}
@@ -1281,7 +1282,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       onReopenBrowser={handleStartSignIn}
       onCancelSignIn={() => {
         signInAttemptRef.current = null;
-        setSignInError(null);
         setSignInMode("cancelled");
         void bridge?.auth.cancelSignIn?.().catch(() => undefined);
       }}
@@ -1292,7 +1292,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       onSignInModeChange={(nextMode) => {
         setSignInMode(nextMode);
       }}
-      onClearSignInError={() => setSignInError(null)}
       onUseCustomServer={
         screen === "onboarding" ? openSwitch : handleUseCustomServer
       }

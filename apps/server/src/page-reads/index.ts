@@ -27,6 +27,12 @@ export {
   sealedSql,
 } from "./sealed.js";
 
+export {
+  agentAction,
+  canReplayAgentAction,
+  pagePublisher,
+  settleQueuedAgentAction,
+} from "./agent-api.js";
 export { listAskCandidates, readableAskHomes } from "./ask-list.js";
 export {
   type AttachedParentRow,

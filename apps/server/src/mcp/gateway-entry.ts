@@ -31,6 +31,7 @@ import { admitGatewayIdentity } from "../services/identity.js";
 import { getUserWithEpoch } from "../services/users.js";
 import {
   type McpTrackingState,
+  noteMcpConnection,
   trackPreDispatchMcpRejection,
 } from "./analytics.js";
 import { guardMcpEntry, linkOrUnlinked } from "./entry.js";
@@ -222,6 +223,13 @@ async function serveGatewayMcpUnguarded(
       authInfo: { token: "", clientId: `gateway:${p.grantId}`, scopes: [] },
     }),
   );
+  if (res.ok && req.method === "POST")
+    noteMcpConnection(env, user.id, MCP_PATH, credential, ctx, {
+      flags,
+      agent,
+      linkKind: link.linkKind,
+      userAgent: req.headers.get("user-agent") ?? undefined,
+    });
   if (analyticsReq && (res.status === 400 || res.status === 403)) {
     await trackPreDispatchMcpRejection(analyticsReq, res.status, {
       env,

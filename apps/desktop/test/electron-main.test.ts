@@ -237,6 +237,48 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(mock.getWindowCreated()).toBe(0);
   });
 
+  it.each([
+    [
+      { x: 0, y: 0, width: 1024, height: 768 },
+      { x: 0, y: 0, width: 1024, height: 768 },
+    ],
+    [
+      { x: 0, y: 0, width: 1440, height: 900 },
+      { x: 120, y: 40, width: 1200, height: 820 },
+    ],
+    [
+      { x: -1351, y: 24, width: 1351, height: 701 },
+      { x: -1276, y: 24, width: 1200, height: 701 },
+    ],
+    [
+      { x: 1920, y: -492, width: 360, height: 480 },
+      { x: 1920, y: -492, width: 360, height: 480 },
+    ],
+  ])(
+    "fits the first window inside the primary work area %o",
+    async (workArea, expected) => {
+      const mock = makeMockElectron();
+      const primary = { workArea };
+      const other = { workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
+      mock.electron.screen = {
+        getPrimaryDisplay: () => primary,
+        getAllDisplays: () => [other, primary],
+        getDisplayMatching: () => other,
+        getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+      };
+      const booted = await bootElectronDesktop(mock.electron);
+      try {
+        expect(mock.windowOptions[0]).toMatchObject({
+          ...expected,
+          minWidth: Math.min(390, workArea.width),
+          minHeight: Math.min(540, workArea.height),
+        });
+      } finally {
+        booted?.runtime.stop();
+      }
+    },
+  );
+
   it("preserves Windows Open With files in packaged and development launches", () => {
     const exe = "C:\\Program Files\\Open Artifacts\\Open Artifacts.exe";
     const file = "D:\\My Notes\\Board.md";
@@ -309,6 +351,99 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       }),
     });
   }
+
+  it.each([
+    ["timeout", "timeout"],
+    ["access_denied", "denied"],
+    ["declined", "denied"],
+    ["server_error", null],
+  ])(
+    "reports the loopback outcome for %s across IPC",
+    async (outcome, reason) => {
+      const mock = makeMockElectron();
+      let expire!: () => void;
+      mock.electron.shell.openExternal = async (url) => {
+        if (outcome === "timeout") return expire();
+        const params = new URL(url).searchParams;
+        const callback = new URL(params.get("redirect_uri") ?? "");
+        callback.searchParams.set("state", params.get("state") ?? "");
+        callback.searchParams.set("error", outcome);
+        await fetch(callback);
+      };
+      const exchangeAuthCode = vi.fn();
+      const booted = await bootElectronDesktop(mock.electron, {
+        exchangeAuthCode,
+        startLoopbackOAuthSession: (options) =>
+          startLoopbackOAuthSession({
+            ...options,
+            scheduleTimer(fn) {
+              expire = fn;
+            },
+          }),
+      });
+      try {
+        const result = mock.ipcHandlers.get("auth:start-sign-in")?.(
+          {
+            sender: mock.webContentsObj,
+            senderFrame: { url: "app://desktop/", isMainFrame: true },
+          },
+          { instanceOrigin: "https://team.example" },
+        );
+        if (reason)
+          await expect(result).resolves.toEqual({ ok: false, reason });
+        else await expect(result).rejects.toThrow("Sign-in failed");
+        expect(exchangeAuthCode).not.toHaveBeenCalled();
+      } finally {
+        booted?.runtime.stop();
+      }
+    },
+  );
+
+  it("attaches a single native picker to the main window and releases it after cancel or failure", async () => {
+    const mock = makeMockElectron();
+    const dismissed = { canceled: true, filePaths: [] };
+    let dismiss!: () => void;
+    const open = vi
+      .fn<ElectronModuleLike["dialog"]["showOpenDialog"]>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            dismiss = () => resolve(dismissed);
+          }),
+      )
+      .mockRejectedValueOnce(new Error("Native chooser failed"))
+      .mockResolvedValue(dismissed);
+    mock.electron.dialog.showOpenDialog = open;
+    const booted = await bootWithLogin(mock, "darwin");
+    const sender = {
+      sender: mock.webContentsObj,
+      senderFrame: { url: "app://desktop/", isMainFrame: true },
+    };
+    const pick = () =>
+      mock.ipcHandlers.get("folders:pick-and-add")?.(sender, {});
+    try {
+      await mock.ipcHandlers.get("auth:start-sign-in")?.(sender, {
+        instanceOrigin: "https://team.example",
+      });
+      const first = pick();
+      await expect(pick()).resolves.toEqual({ canceled: true });
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ webContents: mock.webContentsObj }),
+        {
+          title: "Choose a folder to sync with Open Artifacts",
+          properties: ["openDirectory", "createDirectory"],
+        },
+      );
+      dismiss();
+      await expect(first).resolves.toEqual({ canceled: true });
+      await expect(pick()).rejects.toThrow("Native chooser failed");
+      expect(mock.electron.dialog.showMessageBox).toHaveBeenCalledOnce();
+      await expect(pick()).resolves.toEqual({ canceled: true });
+      expect(open).toHaveBeenCalledTimes(3);
+    } finally {
+      booted?.runtime.stop();
+    }
+  });
 
   it.each([
     ["enroll-machine", "enroll this computer"],
@@ -405,6 +540,107 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       booted?.runtime.stop();
     }
   });
+
+  it.each([
+    { hosted: true, enabled: true },
+    { hosted: false, enabled: true },
+    { hosted: true, enabled: false },
+  ])(
+    "reports one-click setup only to the enabled signed-in workspace ($hosted, $enabled)",
+    async ({ hosted, enabled }) => {
+      const mock = makeMockElectron();
+      const origin = "https://team.example";
+      const platform = process.platform === "win32" ? "win32" : "darwin";
+      const sent: RequestInit[] = [];
+      const gates: string[] = [];
+      let release!: () => void;
+      const slow = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const booted = await bootWithLogin(
+        mock,
+        platform,
+        async () => {
+          throw new Error("sensitive path and workspace");
+        },
+        async (input, init) => {
+          const url = String(input);
+          if (url === `${origin}/api/v1/me`) {
+            gates.push(url);
+            return Response.json({
+              instance: { hosted },
+              flags: {
+                "analytics.onboarding": enabled,
+                "desktop.local_sync": false,
+              },
+            });
+          }
+          if (url === `${origin}/api/v1/onboarding/events`) {
+            sent.push(init ?? {});
+            if (sent.length === 1) await slow;
+            throw new Error("offline");
+          }
+          return Response.json({});
+        },
+      );
+      if (!booted) throw new Error("Missing runtime");
+      const sender = {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/", isMainFrame: true },
+      };
+      const invoke = (name: string, body: object) =>
+        mock.ipcHandlers.get(name)?.(sender, body);
+      try {
+        await invoke("auth:start-sign-in", { instanceOrigin: origin });
+        await invoke("connectors:recover", {
+          connectorId: "cursor",
+          action: "cancel",
+        });
+        for (let n = 0; n < 2; n++)
+          expect(
+            await invoke("connectors:connect", { connectorId: "cursor" }),
+          ).toMatchObject({ ok: false });
+        expect(gates).toHaveLength(1);
+        if (!enabled || !hosted) {
+          expect(sent).toHaveLength(0);
+          return;
+        }
+        await vi.waitFor(() => expect(sent).toHaveLength(5));
+        for (const init of sent)
+          expect(init).toMatchObject({
+            method: "POST",
+            redirect: "error",
+            headers: {
+              Authorization: "Bearer test",
+              "Content-Type": "application/json",
+            },
+          });
+        const props = {
+          client: "cursor",
+          os: platform === "win32" ? "windows" : "macos",
+        };
+        expect(sent.map((init) => JSON.parse(String(init.body)))).toEqual([
+          {
+            event: "onboarding_step_viewed",
+            stage: "connect_apps",
+            surface: "desktop",
+          },
+          ...[false, true].flatMap((retried) => [
+            { event: "onboarding_connector_attempted", ...props, retried },
+            {
+              event: "onboarding_connector_failed",
+              ...props,
+              retried,
+              failure_stage: "bus_register",
+            },
+          ]),
+        ]);
+      } finally {
+        release();
+        booted.runtime.stop();
+      }
+    },
+  );
 
   it("serializes connect and disconnect per app and rejects a stale session", async () => {
     const mock = makeMockElectron();
@@ -1750,7 +1986,10 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     await secondAuthUrlOpened;
 
     // First attempt was cancelled cleanly when superseded by the second attempt.
-    await expect(firstPromise).rejects.toThrow(/Sign-in failed: cancelled/);
+    await expect(firstPromise).resolves.toEqual({
+      ok: false,
+      reason: "cancelled",
+    });
 
     // Complete the second attempt's loopback callback and verify it succeeds cleanly.
     const secondAuthUrl = new URL(openedUrls[openedUrls.length - 1] ?? "");
@@ -1790,7 +2029,10 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     await expect(
       mock.ipcHandlers.get("auth:cancel-sign-in")?.(ipcEvent, {}),
     ).resolves.toEqual({ ok: true });
-    await expect(thirdPromise).rejects.toThrow(/Sign-in failed: cancelled/);
+    await expect(thirdPromise).resolves.toEqual({
+      ok: false,
+      reason: "cancelled",
+    });
 
     for (const fn of mock.appListeners.get("will-quit") ?? []) {
       fn();
@@ -1863,15 +2105,16 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     const early = invoke("auth:start-sign-in", {
       instanceOrigin: "https://acme.open-artifacts.app",
     });
-    const earlyRejected = expect(early).rejects.toThrow(
-      /Sign-in failed: cancelled/,
-    );
+    const earlyCancelled = expect(early).resolves.toEqual({
+      ok: false,
+      reason: "cancelled",
+    });
     await binding;
     await expect(invoke("auth:cancel-sign-in", {})).resolves.toEqual({
       ok: true,
     });
     gates.releaseBind?.();
-    await earlyRejected;
+    await earlyCancelled;
     expect(openedAuthUrls).toEqual([]);
     expect(cancelledSessions).toHaveLength(1);
     expect(cancelledSessions[0]).toHaveBeenCalled();
@@ -1887,9 +2130,10 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     const late = invoke("auth:start-sign-in", {
       instanceOrigin: "https://acme.open-artifacts.app",
     });
-    const lateRejected = expect(late).rejects.toThrow(
-      /Sign-in failed: cancelled/,
-    );
+    const lateCancelled = expect(late).resolves.toEqual({
+      ok: false,
+      reason: "cancelled",
+    });
     await opened;
     const authUrl = new URL(openedAuthUrls[0] ?? "");
     const redirectUri = new URL(authUrl.searchParams.get("redirect_uri") ?? "");
@@ -1902,7 +2146,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     await exchanging;
     await invoke("auth:cancel-sign-in", {});
     gates.releaseExchange?.();
-    await lateRejected;
+    await lateCancelled;
     expect(exchangeAuthCode).toHaveBeenCalledTimes(1);
     expect(await invoke("auth:status", {})).toEqual({
       signedIn: false,

@@ -770,7 +770,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     completed: false,
     welcomeId: null,
     welcomeOpened: false,
-    agentConnected: false,
+    agentConnected:
+      clients.length > 0 || tokens.some((t) => t.lastUsedAt !== null),
     firstArtifact: null,
     commented: false,
     // #2478: without ?mock=welcome the instance is established: the three new steps are done.

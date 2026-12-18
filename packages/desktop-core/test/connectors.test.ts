@@ -75,6 +75,26 @@ describe("model- and harness-independent Connector Registry", () => {
     expect(CONNECTOR_REGISTRY.length).toBe(CONNECTOR_IDS.length);
   });
 
+  it.each([
+    ["darwin", "/Users/Jo Doe", "/Users/Jo Doe/.config/opencode/opencode.json"],
+    ["linux", "/home/jo", "/home/jo/.config/opencode/opencode.json"],
+    [
+      "win32",
+      "C:\\Users\\Jo Doe",
+      "C:\\Users\\Jo Doe\\.config\\opencode\\opencode.json",
+    ],
+  ] as const)(
+    "keeps OpenCode in the %s user profile regardless of AppData",
+    (platform, homeDir, expected) => {
+      expect(
+        resolveConnectorConfigPath("opencode", platform, {
+          homeDir,
+          appData: "D:\\Roaming",
+        }),
+      ).toBe(expected);
+    },
+  );
+
   it("resolves static per-OS config paths on macOS and Windows and returns null for remote-only apps", () => {
     expect(
       resolveConnectorConfigPath("claude-desktop", "darwin", {

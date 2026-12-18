@@ -103,6 +103,7 @@ import {
   agentTouch,
   type ViewerAgent,
 } from "../runtime/viewer-presence-agent.js";
+import { checkAgentOptIn } from "./agent-actions-flag.js";
 import {
   isPrivateAgent,
   knownProduct,
@@ -151,7 +152,7 @@ import { serverThumbnails, writeThumbnail } from "./thumbs.js";
 import { effectiveName, toUserRef } from "./users.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
-const CAPS = { db: false, viewer: false, storage: false };
+const CAPS = { agent: false, db: false, viewer: false, storage: false };
 
 /** The one file of a memory page (#1218): its only file, its entry. */
 export const MEMORY_FILE = "memory.md";
@@ -1793,6 +1794,7 @@ export async function patch(
       "forbidden",
       "only the artifact owner can change stream capabilities",
     );
+  await checkAgentOptIn(env, user, p.capabilities?.agent, a.ownerId, ctx);
   await refusePublicLinksOff(env, a, p.visibility);
   const dataWriters = resolveDataWriters(p, p.visibility ?? a.visibility);
   const sets: string[] = [];
@@ -1835,7 +1837,9 @@ export async function patch(
     set("updated_at = ?", patchNow);
     // Compare-and-set on the visibility and space checked above (#484).
     const cas = p.visibility !== undefined;
-    const ownerOnly = p.capabilities?.streams !== undefined;
+    const ownerOnly =
+      p.capabilities?.streams !== undefined ||
+      p.capabilities?.agent !== undefined;
     const toPublic = p.visibility === "public" && a.visibility !== "public";
     const upd = env.DB.prepare(
       `update artifacts set ${sets.join(", ")} where id = ? and deleted_at is null${

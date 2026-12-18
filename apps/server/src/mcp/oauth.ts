@@ -65,7 +65,7 @@ import {
   touchGrant,
   uaFamily,
 } from "../services/agent-usage.js";
-import { mcpTrackingOn, noteMemberFirst } from "../services/analytics.js";
+import { mcpTrackingOn } from "../services/analytics.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import { expireBusRoleProposalsOf, reportLink } from "../services/bus.js";
 import { getSettings } from "../services/members.js";
@@ -77,6 +77,7 @@ import { noteReferralStep } from "../services/referral-qualify.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import {
   type McpTrackingState,
+  noteMcpConnection,
   trackPreDispatchMcpRejection,
 } from "./analytics.js";
 import { consentClientIcon } from "./client-marks.js";
@@ -377,8 +378,14 @@ async function apiFetch(
           logError("grant_touch_failed", e),
         ),
       );
-      // #2479: an agent connected (first time for this member; a no-op unless analytics is on).
-      await noteMemberFirst(env, user.id, "agent_connected", ctx);
+      if (res.ok && req.method === "POST")
+        noteMcpConnection(env, user.id, endpoint, oauthCred, ctx, {
+          flags,
+          clientInfoName: server?.server.getClientVersion()?.name,
+          linkKind: link.linkKind,
+          agent,
+          userAgent: req.headers.get("user-agent") ?? undefined,
+        });
       noteReferralStep(env, user.id, "connected_agent", ctx);
     }
     return sessionResponse(res, session);

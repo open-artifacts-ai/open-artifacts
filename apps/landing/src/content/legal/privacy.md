@@ -1,7 +1,7 @@
 ---
 title: Privacy Policy
 description: What data hosted Open Artifacts and this website collect, why, and how long we keep it.
-updated: "November 14, 2026"
+updated: "December 18, 2026"
 ---
 
 This policy explains what **Leo Urbina Consulting LLC** ("we", "us") collects when you use:
@@ -60,7 +60,11 @@ Payments and trials are processed by Stripe. We share the instance owner's email
 
 ### Setup events
 
-To see whether new accounts get set up, we record the first time each of these happens on a hosted instance: you sign up, an agent connects, you name it, a first page is published, an agent replies to a mention, and you answer an ask. Our servers send each event to PostHog with an anonymous id for your account, the instance's id, its plan and the time. The anonymous id is a one-way code: PostHog can't turn it back into your name, your email address or your account. We don't send what you publish, what you write in comments, your name or your email address. No tracking script runs in your browser.
+On hosted instances, we record when you sign up and the first time you sign in to Desktop, connect an agent, name it, connect Private Memory, save a memory, publish an artifact, write a comment, get an agent reply to a mention or answer an ask. Once you've connected an agent, published an artifact, commented and received an agent reply to your mention, we record the time from signup to that point in seconds, capped at one day.
+
+We also count setup steps you view, Desktop download clicks, demo interactions, prompt copies, examples saved and clicks on the first comment hint. For app connections we count attempts, retries, successes and the stage where a connection failed. These events can repeat. They use fixed categories such as the app, operating system, connection method and whether you used the web, Desktop or mobile.
+
+Our servers send these events to PostHog with an anonymous one-way id for your account, the instance id, plan and time. PostHog can't turn that id back into your account. We don't send your name, email address, IP address, hostnames, file paths, error messages or any artifact, comment, prompt or memory content. No tracking script runs in your browser for these events. Self-hosted instances send no setup events.
 
 ### Cookies and browser storage
 
@@ -75,7 +79,7 @@ The Service uses only cookies it needs to work. All are `HttpOnly`, `Secure` and
 
 The Service also keeps a few things in your browser's local storage: an anonymous id, so live pages can tell your edits apart if you aren't logged in, and display preferences such as the theme. Artifacts are served from a separate host that sets no cookies.
 
-**This website** (open-artifacts.com) sets no cookies and has no analytics or tracking beacon.
+**This website** (open-artifacts.com) sets no cookies. We use cookieless PostHog analytics to count visits to the home page, pricing and docs, and to see which links, plans, downloads and videos people use. We count copies of setup snippets without reading the copied text. We include campaign tags and the referring site. PostHog uses your IP address and browser information to count visitors for the day, then removes them from the event. These analytics use no browser storage or cross-site tracking. We send no analytics when your browser signals Do Not Track (DNT) or Global Privacy Control (GPC).
 
 ## Google user data
 
@@ -134,7 +138,7 @@ The providers that process data for us:
 |---|---|
 | Cloudflare | Hosting and storage; service logs; sending email; Turnstile, a bot check on login code requests, which receives your IP address; and Browser Run, which renders artifacts in a remote browser to make thumbnails |
 | Stripe | Trials and payments: it receives the billing contact's email address, plus your card details and billing address when you pay, and creates your invoices |
-| PostHog | Product analytics: it receives the setup events described above |
+| PostHog | Product analytics for hosted setup events and cookieless website analytics as described above |
 | Google | Login, and the Google Workspace directory if your organization connects it |
 | GitHub | Checking for new Open Artifacts releases; no personal data is sent |
 

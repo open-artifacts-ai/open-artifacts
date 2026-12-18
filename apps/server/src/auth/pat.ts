@@ -20,9 +20,10 @@ type TokenRow = {
   revokedAt: number | null;
   lastUsedAt: number | null;
   scope: string;
+  desktopClient: string | null;
 };
 const TOKEN_BY_HASH =
-  "select id, user_id as userId, label, revoked_at as revokedAt, last_used_at as lastUsedAt, scope from tokens where token_hash = ? limit 1";
+  "select id, user_id as userId, label, revoked_at as revokedAt, last_used_at as lastUsedAt, scope, desktop_client as desktopClient from tokens where token_hash = ? limit 1";
 
 const CREATE_PAT = `insert into tokens (id, user_id, label, token_hash, created_at, scope)
   select ?1, ?2, ?3, ?4, ?5, ?6
@@ -54,6 +55,7 @@ export async function verifyPat(
   env: Env,
   token: string,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  usage: "rest" | "mcp" | "telemetry" = "rest",
 ): Promise<{
   userId: string;
   tokenId: string;
@@ -71,7 +73,10 @@ export async function verifyPat(
   if (!row) return verifyStreamKey(env, token, ctx);
   if (row.revokedAt != null) return null;
   const now = Date.now();
-  if (row.lastUsedAt == null || row.lastUsedAt <= now - MINUTE) {
+  if (
+    usage !== "telemetry" &&
+    (row.lastUsedAt == null || row.lastUsedAt <= now - MINUTE)
+  ) {
     const upd = getDb(env)
       .update(tokens)
       .set({ lastUsedAt: now })
@@ -84,9 +89,16 @@ export async function verifyPat(
       .then(() => undefined);
     if (ctx) ctx.waitUntil(upd);
     else await upd;
-    // #2479: the token's first use is an agent connecting (no-op unless analytics is on).
+    // Desktop/iOS use their own token for account reads. MCP reports a
+    // connection after dispatch, when we know which resource it reached.
     if (row.lastUsedAt == null) {
-      await noteMemberFirst(env, row.userId, "agent_connected", ctx);
+      if (usage === "rest" && !row.desktopClient)
+        void noteMemberFirst(
+          env,
+          row.userId,
+          { event: "agent_connected", via: "token" },
+          ctx,
+        );
       noteReferralStep(env, row.userId, "connected_agent", ctx);
     }
   }

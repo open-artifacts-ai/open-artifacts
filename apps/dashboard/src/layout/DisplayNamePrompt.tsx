@@ -11,6 +11,7 @@ import {
   Label,
 } from "@oa/ui/shadcn";
 import { useState, useSyncExternalStore } from "react";
+import { useOnboardingEvents } from "../api/onboardingEvents";
 import { useUpdateMe } from "../api/queries";
 import { useSingleFlight } from "../api/useSingleFlight";
 import {
@@ -73,6 +74,7 @@ export function DisplayNamePrompt({ me }: { me: Me }) {
   const update = useUpdateMe();
   const once = useSingleFlight();
   const open = me.needsDisplayName && !dismissed;
+  useOnboardingEvents(open ? "signup" : undefined);
   const trimmed = name.trim();
   const [handleDraft, setHandleDraft] = useState<string | null>(null);
   const handle = handleDraft ?? me.handle ?? suggestedHandle(name);

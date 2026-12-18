@@ -2,7 +2,9 @@
 // Theme-adaptive Claude Desktop UI: warm alabaster in Light, warm charcoal in
 // Dark. Shared across Owner GetStarted, MemberGetStarted, and Settings >
 // Connections. Replaces the v3 forced-dark strip with real Claude Desktop chrome.
+
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { useOnboardingEvents } from "../api/onboardingEvents";
 import { useFrozen } from "../auth/permissions";
 import { toast } from "../layout/toast";
 import "./visual-onboarding.css";
@@ -428,12 +430,15 @@ export function CopyBox({
   fieldLabel,
   buttonText,
   buttonLabel,
+  prompt = false,
 }: {
   value: string;
   fieldLabel: string;
   buttonText: string;
   buttonLabel: string;
+  prompt?: boolean;
 }) {
+  const track = useOnboardingEvents();
   const id = useId();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -455,6 +460,8 @@ export function CopyBox({
       }
     };
     const succeeded = () => {
+      if (prompt)
+        track?.({ event: "onboarding_prompt_copied", source: "connections" });
       clearPending();
       setCopied(true);
       timerRef.current = setTimeout(() => {
@@ -620,6 +627,7 @@ export function VisualAppPicker({
             value={setupLine}
             fieldLabel="Setup prompt"
             buttonText="Copy prompt"
+            prompt
             buttonLabel="Copy setup prompt"
           />
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--oa-divider)] pt-[6px]">
@@ -673,6 +681,7 @@ export function VisualAppPicker({
             value={FIRST_CHAT_PROMPT}
             fieldLabel="First chat prompt"
             buttonText="Copy prompt"
+            prompt
             buttonLabel="Copy first prompt"
           />
           <p className="vo-note-line">
@@ -726,6 +735,7 @@ export function VisualAppPicker({
             value={FIRST_CHAT_PROMPT}
             fieldLabel="First chat prompt"
             buttonText="Copy prompt"
+            prompt
             buttonLabel="Copy first prompt"
           />
           <p className="vo-note-line">
@@ -758,6 +768,7 @@ export function VisualAppPicker({
             value={setupLine}
             fieldLabel="Setup prompt"
             buttonText="Copy prompt"
+            prompt
             buttonLabel="Copy setup prompt"
           />
           <p className="vo-note-line">

@@ -1417,6 +1417,28 @@ export const SURFACES: readonly Surface[] = [
       status(204),
     ),
   ),
+  // #5034: the matrix pages deliberately have no agent capability. Only an
+  // authorized editor reaches that explicit refusal. No probe wakes a session.
+  ...(["GET", "POST"] as const).flatMap((method) =>
+    ["", method === "GET" ? "/:runId" : "/:runId/cancel"].map((suffix) =>
+      rest(
+        `agent actions ${method}${suffix}`,
+        "publish",
+        [`${method} ${ARTS}/agent-actions${suffix}`],
+        byCookie(
+          exact(
+            method,
+            (id) =>
+              `${A(id)}/agent-actions${suffix.replace(":runId", SOME_ID)}`,
+            () => (method === "POST" ? { body: {} } : {}),
+            method === "POST" && !suffix
+              ? badRequest
+              : (r) => r.status === 403 && r.code === "capability_denied",
+          ),
+        ),
+      ),
+    ),
+  ),
   // #4286: click-to-relink agent override (gated by artifacts.relink_agent).
   // Owner or editor only (publish); passing { agentKey: null } unlinks (204).
   rest(
@@ -2909,6 +2931,17 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     refuse: invalid(),
     real: { req: () => ({ path: "", body: {} }), allow: ok(200) },
   },
+  "POST /api/v1/onboarding/events": {
+    // No analytics key in the matrix. A live probe never submits a valid step.
+    refuse: { ...invalid(), allow: either(ok(204), badRequest) },
+    real: {
+      req: () => ({
+        path: "",
+        body: { event: "onboarding_example_saved", surface: "web" },
+      }),
+      allow: ok(204),
+    },
+  },
   "POST /api/v1/spaces": {
     refuse: invalid(),
     real: {
@@ -3967,6 +4000,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PATCH /api/v1/settings/early-access", org("settings.manage")],
   ["GET /api/v1/onboarding", org("onboarding.own"), [200]],
   ["PUT /api/v1/onboarding", org("onboarding.own")],
+  ["POST /api/v1/onboarding/events", org("onboarding.own")],
   ["GET /api/v1/me/teammates", org("teammates.read"), [200]],
   ["POST /api/v1/me/onboarding/listens-asked", org("onboarding.own"), [200]],
   // #1499: the gate admits any signed-in caller; the folder services decide

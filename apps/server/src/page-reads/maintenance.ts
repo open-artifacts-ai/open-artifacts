@@ -411,8 +411,8 @@ export async function runMaintenance(
             return result.admitted ? result.value : 0;
           }
           case "analytics": {
-            // done3 + candidate batch5 + selection3 + claim1 + plan3 + final marker1.
-            const result = await maintenanceUnit(env, 16, async (e) => {
+            // done3 + candidate batch5 + selection3 + claim1 + plan3 + user3 + labs3 + completion1 + completion plan3.
+            const result = await maintenanceUnit(env, 25, async (e) => {
               await backfillActivation(e, 1);
               return 0;
             });

@@ -60,6 +60,8 @@ import {
 /** Hono Variables set by `session()`; use as `Hono<{ Bindings: Env; Variables: AppVariables }>`. */
 export type AppVariables = {
   user: Member | null;
+  /** Reuse /me's rollout decision for its build header (#4951). */
+  staleTabReload?: boolean;
   /**
    * The same person as `user`, as the page-reads module's caller: minted only
    * here, by setUser (docs/design/page-reads.md). Read it with requestCaller.
@@ -426,7 +428,12 @@ export async function resolveSession(c: Context<AppEnv>): Promise<void> {
     } catch {
       ctx = undefined;
     }
-    const pat = await verifyPat(c.env, bearer[1] ?? "", ctx);
+    const pat = await verifyPat(
+      c.env,
+      bearer[1] ?? "",
+      ctx,
+      c.req.path === R.onboardingEvents ? "telemetry" : "rest",
+    );
     // #3998: a stream key is write-only and bound to one stream. Refused here,
     // before any user is set, on every route (public ones too) except the
     // producer socket of its own stream.

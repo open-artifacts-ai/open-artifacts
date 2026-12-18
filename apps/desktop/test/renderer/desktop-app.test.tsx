@@ -198,6 +198,40 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     ).toBeEnabled();
   });
 
+  it("uses the Settings picker immediately for the native folder command, respecting active dialogs", async () => {
+    let push!: (payload: unknown) => void;
+    const pick = vi.fn(async () => ({ canceled: true }));
+    const bridge = createChromeBridge(
+      async (channel) => {
+        if (channel === "auth:status")
+          return { signedIn: true, instanceOrigin: "https://team.example" };
+        if (channel === "app:status") return { localSyncEnabled: true };
+        if (channel === "folders:pick-and-add") return pick();
+        return null;
+      },
+      (channel, handler) => {
+        if (channel === "app:state-changed") push = handler;
+        return () => {};
+      },
+    );
+    render(<DesktopApp bridge={bridge} />);
+    await screen.findByText("Open Artifacts Workspace");
+    const command = { command: "pick-folder" };
+    await act(async () => {
+      push(command);
+      expect(pick).toHaveBeenCalledOnce();
+      push({ importState: { stage: "picker", rows: [], folders: [] } });
+      push(command);
+      push({ importState: null });
+    });
+    expect(pick).toHaveBeenCalledOnce();
+    await act(async () => push({ screen: "folder" }));
+    fireEvent.click(await screen.findByText("Choose folder"));
+    await waitFor(() => expect(pick).toHaveBeenCalledTimes(2));
+    await act(async () => push(command));
+    expect(pick).toHaveBeenCalledTimes(3);
+  });
+
   it.each([
     ["paused", "Resume sync", "folders:resume"],
     ["error", "Locate folder", "folders:locate"],
@@ -387,19 +421,21 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     },
   );
 
-  it("shows unreachable error banner, clears it when typing, handles timeout/cancel, and ignores stale superseded sign-in promises", async () => {
+  it("distinguishes an unreachable workspace, Cancel, timeout and browser denial and ignores stale attempts", async () => {
     let rejectPending!: (err: Error) => void;
     const cancelSignIn = vi.fn().mockResolvedValue({ ok: true });
     const startSignIn = vi
       .fn()
-      .mockRejectedValueOnce(new Error("ECONNREFUSED"))
+      .mockRejectedValueOnce(new Error("Network request timed out"))
       .mockImplementationOnce(
         () =>
           new Promise((_resolve, reject) => {
             rejectPending = reject;
           }),
       )
-      .mockRejectedValueOnce(new Error("Sign-in failed: timeout"));
+      .mockResolvedValueOnce({ ok: false, reason: "timeout" })
+      .mockResolvedValueOnce({ ok: false, reason: "denied" })
+      .mockResolvedValueOnce({ ok: false, reason: "expired" });
 
     const bridge: ChromeDesktopApi = {
       tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
@@ -475,9 +511,23 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     expect(startSignIn).toHaveBeenLastCalledWith(
       "https://acme.open-artifacts.app",
     );
-    await waitFor(() => {
-      expect(screen.getByText("Sign-in cancelled")).toBeVisible();
-    });
+    expect(await screen.findByText("Sign-in timed out")).toBeVisible();
+    expect(screen.getByText(/Start a new sign-in/)).toBeVisible();
+    fireEvent.click(screen.getByText("Try again"));
+    expect(startSignIn).toHaveBeenLastCalledWith(
+      "https://acme.open-artifacts.app",
+    );
+    expect(await screen.findByText("Connection declined")).toBeVisible();
+    expect(
+      screen.getByText(/declined the connection in your browser/),
+    ).toBeVisible();
+    fireEvent.click(screen.getByText("Try again"));
+    expect(startSignIn).toHaveBeenLastCalledWith(
+      "https://acme.open-artifacts.app",
+    );
+    expect(await screen.findByText("This link has expired")).toBeVisible();
+    fireEvent.click(screen.getByText("Sign in again"));
+    expect(screen.getByRole("textbox")).toHaveValue("acme");
   });
 
   it("validates malformed IPC payloads safely, wires folder unlink + Quick Open navigation, blocks Cmd+K under Quit Guard, and catches render errors in ErrorBoundary", async () => {

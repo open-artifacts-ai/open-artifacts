@@ -39,6 +39,7 @@ it("limits the six cuts to the approved destinations and uses the actual edit", 
   expect(videos.size).toBe(6);
   for (const [id, page] of placements) {
     expect(videos.get(page)).toEqual({
+      id,
       title: launch.title,
       cues: launch.cues,
       duration: 85,

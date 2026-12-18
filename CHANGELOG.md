@@ -1,5 +1,68 @@
 # Changelog
 
+## [0.530.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.529.1...v0.530.0) (2026-12-18)
+
+
+### Features
+
+* **analytics:** wire onboarding milestones and strict server-proxied PostHog events ([#5046](https://github.com/open-artifacts-ai/open-artifacts/issues/5046)) ([676cf66](https://github.com/open-artifacts-ai/open-artifacts/commit/676cf669bf176feb12461f9b7f87fcdfb828d601))
+
+
+### Bug Fixes
+
+* **onboarding:** run Library examples under strict CSP and match their cards ([#5056](https://github.com/open-artifacts-ai/open-artifacts/issues/5056)) ([f2b7ba2](https://github.com/open-artifacts-ai/open-artifacts/commit/f2b7ba2a1214b4bdce68d383172f69600be88449))
+
+## [0.529.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.529.0...v0.529.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **bus:** attest native Windows Codex and verify thread writer ownership ([#5053](https://github.com/open-artifacts-ai/open-artifacts/issues/5053)) ([7f589a2](https://github.com/open-artifacts-ai/open-artifacts/commit/7f589a2d2ce0853a6750f1e5b25a7a278f879220))
+* **onboarding:** keep Quick start visible and open connection setup ([#5055](https://github.com/open-artifacts-ai/open-artifacts/issues/5055)) ([d8a7fa8](https://github.com/open-artifacts-ai/open-artifacts/commit/d8a7fa856f9e050a3aee4e715c6c6dd385527b00))
+
+## [0.529.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.528.0...v0.529.0) (2026-12-18)
+
+
+### Features
+
+* **desktop:** wire Azure Trusted Signing OIDC into desktop-release workflow ([#5041](https://github.com/open-artifacts-ai/open-artifacts/issues/5041)) ([2a88e57](https://github.com/open-artifacts-ai/open-artifacts/commit/2a88e574627a95f3150035dbea52a22cf5e324a1))
+* **runtime,server:** add artifacts.agent_actions Track A backend, DO runs, and bridge v16 ([#5043](https://github.com/open-artifacts-ai/open-artifacts/issues/5043)) ([67dbc64](https://github.com/open-artifacts-ai/open-artifacts/commit/67dbc64770bf6bac170f7053e865db122bb4461d))
+
+
+### Bug Fixes
+
+* **desktop,bus:** select OpenCode 1.x plugin integration in Desktop instead of hardcoding v2 layout ([#5040](https://github.com/open-artifacts-ai/open-artifacts/issues/5040)) ([9ec2273](https://github.com/open-artifacts-ai/open-artifacts/commit/9ec2273374fe1ed8c59e9e317de546ac19606875))
+
+## [0.528.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.527.1...v0.528.0) (2026-12-18)
+
+
+### Features
+
+* **landing:** wire cookieless PostHog conversion analytics on Landing, Pricing, and Docs ([#5039](https://github.com/open-artifacts-ai/open-artifacts/issues/5039)) ([e8b7bf7](https://github.com/open-artifacts-ai/open-artifacts/commit/e8b7bf7b6c4a58c3d4d2adefe45f0f8d0c0db981))
+
+## [0.527.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.527.0...v0.527.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **asks:** ensure Ask picks flush reliably when thread is immediately resolved ([#5024](https://github.com/open-artifacts-ai/open-artifacts/issues/5024)) ([294b8c7](https://github.com/open-artifacts-ai/open-artifacts/commit/294b8c7a97ee64d5abe66dd0623e54e889f03c93))
+* **desktop:** raise connector self-test timeout to 5s and retry once on timeout ([#5036](https://github.com/open-artifacts-ai/open-artifacts/issues/5036)) ([7d0f9d2](https://github.com/open-artifacts-ai/open-artifacts/commit/7d0f9d2ce60fdf95e085d57884395e83660d92d6))
+
+## [0.527.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.526.1...v0.527.0) (2026-12-18)
+
+
+### Features
+
+* **dashboard:** add compact corner reload notice when a newer build deploys ([#5026](https://github.com/open-artifacts-ai/open-artifacts/issues/5026)) ([a1ef555](https://github.com/open-artifacts-ai/open-artifacts/commit/a1ef555f34806897767bc7a3ab7b2e74fa6d54c8))
+
+## [0.526.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.526.0...v0.526.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **bus,skill:** add Refer (Name) vs Summon (@Name) rule ([#5002](https://github.com/open-artifacts-ai/open-artifacts/issues/5002)) ([f7a3c49](https://github.com/open-artifacts-ai/open-artifacts/commit/f7a3c49db1e5de7895fa2fb68606507a4f4c0dbd))
+* **runtime:** eliminate parse-time observer storm and WebKit memory spike on large HTML artifacts ([#5023](https://github.com/open-artifacts-ai/open-artifacts/issues/5023)) ([ddb4e78](https://github.com/open-artifacts-ai/open-artifacts/commit/ddb4e78c86e90b8ef18f33bc836d2d60c5350f25))
+
 ## [0.526.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.525.0...v0.526.0) (2026-12-18)
 
 

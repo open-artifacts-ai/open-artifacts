@@ -20,227 +20,481 @@ export const ROLES: RoleDef[] = [
   { id: "eng", label: "Engineering" },
 ];
 
-export type ThumbType = "checklist" | "doc" | "slides" | "calc";
-export type PillClass = "acc" | "ok" | "pur" | "teal";
+type Task = [task: string, owner: string];
+type Slide = [heading: string, text: string];
+type Deck = [Slide, Slide, ...Slide[]];
+type Poll = [question: string, first: string, second: string];
+type Slider = [
+  label: string,
+  initial: number,
+  min: number,
+  max: number,
+  step: number,
+];
 
-export interface ExampleDef {
-  id: string;
+export type ExampleDef = {
   title: string;
-  format: string;
-  pillClass: PillClass;
   desc: string;
-  thumb: ThumbType;
+} & (
+  | {
+      thumb: "checklist";
+      id: "checklist";
+      pillClass: "acc";
+      tasks: Task[];
+      poll?: Poll;
+    }
+  | {
+      thumb: "doc";
+      id: "proposal";
+      pillClass: "ok";
+      format: "doc" | "markdown";
+      questions: string[];
+    }
+  | {
+      thumb: "slides";
+      id: "qbr";
+      pillClass: "pur";
+      format: "slides" | "html";
+      slides: Deck;
+    }
+  | {
+      thumb: "calc";
+      id: "roi";
+      pillClass: "teal";
+      model: RoleId;
+      sliders: [Slider, Slider];
+      metric: string;
+    }
+);
+
+export function exampleLabel(example: ExampleDef) {
+  switch (example.thumb) {
+    case "checklist":
+      return "Interactive HTML";
+    case "calc":
+      return "HTML Calculator";
+    case "doc":
+      return example.format === "doc" ? "Collaborative Doc" : "Markdown";
+    case "slides":
+      return `${example.format === "html" ? "HTML " : ""}Slides (${example.slides.length})`;
+  }
+}
+
+function checklist(
+  title: string,
+  desc: string,
+  tasks: Task[],
+  poll?: Poll,
+): ExampleDef {
+  return {
+    id: "checklist",
+    thumb: "checklist",
+    pillClass: "acc",
+    title,
+    desc,
+    tasks,
+    poll,
+  };
+}
+
+function doc(
+  title: string,
+  overview: string,
+  ...questions: string[]
+): ExampleDef {
+  return {
+    id: "proposal",
+    thumb: "doc",
+    pillClass: "ok",
+    format: "doc",
+    title,
+    desc: overview,
+    questions,
+  };
+}
+
+function deck(title: string, desc: string, slides: Deck): ExampleDef {
+  return {
+    id: "qbr",
+    thumb: "slides",
+    pillClass: "pur",
+    format: "slides",
+    title,
+    desc,
+    slides,
+  };
+}
+
+function calculator(
+  model: RoleId,
+  title: string,
+  desc: string,
+  metric: string,
+  sliders: [Slider, Slider],
+): ExampleDef {
+  return {
+    id: "roi",
+    thumb: "calc",
+    pillClass: "teal",
+    model,
+    title,
+    desc,
+    metric,
+    sliders,
+  };
 }
 
 export interface PromptDef {
+  calculator?: boolean;
   title: string;
   text: string;
 }
 
 export const EXAMPLES_BY_ROLE: Record<RoleId, ExampleDef[]> = {
   all: [
-    {
-      id: "checklist",
-      title: "Q3 Launch Checklist & Team Poll",
-      format: "Interactive HTML",
-      pillClass: "acc",
-      desc: "Live checkboxes, owner filters, and a 1-click team decision poll anyone can use with a link.",
-      thumb: "checklist",
-    },
-    {
-      id: "proposal",
-      title: "Client Proposal Brief",
-      format: "Collaborative Doc",
-      pillClass: "ok",
-      desc: "Real-time editing, Suggesting mode, highlight-to-comment, and @-mentioning an AI agent inline.",
-      thumb: "doc",
-    },
-    {
-      id: "qbr",
-      title: "Quarterly Business Review",
-      format: "Slides (5)",
-      pillClass: "pur",
-      desc: "Crisp visual slides with speaker notes, Presenter Mode, and slide-level team comments.",
-      thumb: "slides",
-    },
-    {
-      id: "roi",
-      title: "Interactive ROI & Budget Calculator",
-      format: "HTML App + PDF",
-      pillClass: "teal",
-      desc: "Live sliders and instant chart updates clients can tweak directly, plus 1-click PDF export.",
-      thumb: "calc",
-    },
+    checklist(
+      "Q3 Launch Checklist & Team Poll",
+      "Check off launch tasks by owner and try a sample vote on the announcement date.",
+      [
+        ["Draft launch announcement", "Maya"],
+        ["Verify pricing FAQ links", "Leo"],
+        ["Approve hero visual", "Design"],
+        ["Schedule announcement", "Comms"],
+      ],
+      [
+        "When should we announce?",
+        "Tuesday at 9 am",
+        "Thursday after the partner quote",
+      ],
+    ),
+    doc(
+      "Client Proposal Brief",
+      "Plan a six-week onboarding rollout with weekly reviews and a client sign-off.",
+      "Which teams should join the pilot?",
+      "What would count as a successful rollout?",
+    ),
+    deck(
+      "Quarterly Business Review",
+      "Review revenue, customer retention and the next quarter’s priorities.",
+      [
+        [
+          "Quarter in review",
+          "Expansion revenue offset slower new business. We finished the quarter ahead of plan.",
+        ],
+        [
+          "Net retention reached 124%",
+          "Annual recurring revenue grew from $3.1M to $4.2M as existing teams added seats.",
+        ],
+        [
+          "Faster activation",
+          "Guided setup cut time to first share from five minutes to one.",
+        ],
+        [
+          "Where deals stall",
+          "Six of ten delayed renewals are waiting for security reviews.",
+        ],
+        [
+          "Decision for next quarter",
+          "Assign an engineer to the review queue and track time to renewal each Friday.",
+        ],
+      ],
+    ),
+    calculator(
+      "all",
+      "Interactive ROI & Budget Calculator",
+      "Adjust team size and hours saved to estimate monthly value at $75 per hour.",
+      "Estimated monthly value",
+      [
+        ["Team seats", 25, 5, 200, 5],
+        ["Hours saved per seat per month", 6, 1, 20, 1],
+      ],
+    ),
   ],
   founder: [
-    {
-      id: "checklist",
-      title: "Board Prep & Hiring Tracker",
-      format: "Interactive HTML",
-      pillClass: "acc",
-      desc: "Track open roles, board deck owners, and exec sign-offs with a single shareable link.",
-      thumb: "checklist",
-    },
-    {
-      id: "proposal",
-      title: "Monthly Investor Update Memo",
-      format: "Collaborative Doc",
-      pillClass: "ok",
-      desc: "Draft updates collaboratively with co-founders, track revisions, and lock the final version.",
-      thumb: "doc",
-    },
-    {
-      id: "qbr",
-      title: "Q4 Board Deck (6 slides)",
-      format: "Slides (6)",
-      pillClass: "pur",
-      desc: "Clean headline KPIs, pipeline milestones, and private presenter notes for board calls.",
-      thumb: "slides",
-    },
-    {
-      id: "roi",
-      title: "Runway & Hiring Scenario Model",
-      format: "HTML App + PDF",
-      pillClass: "teal",
-      desc: "Adjust burn, headcount, and ARR growth sliders to inspect runway and export a board PDF.",
-      thumb: "calc",
-    },
+    checklist(
+      "Board Prep & Hiring Tracker",
+      "Track open roles, board deck owners and executive sign-off.",
+      [
+        ["Confirm open roles", "People"],
+        ["Update hiring budget", "Finance"],
+        ["Review board deck", "CEO"],
+        ["Record sign-off", "Board"],
+      ],
+    ),
+    doc(
+      "Monthly Investor Update Memo",
+      "Share the month’s growth, hiring plans and key requests with investors.",
+      "Which metric changed most this month?",
+      "Who could introduce us to our next design partner?",
+    ),
+    deck(
+      "Q4 Board Deck (6 slides)",
+      "Walk through bookings, pipeline milestones and next quarter’s hiring plan.",
+      [
+        [
+          "Q4 in brief",
+          "A strong enterprise quarter brought us within reach of our annual bookings target.",
+        ],
+        [
+          "Bookings reached $1.2M",
+          "Three large renewals made up $450K of the total.",
+        ],
+        [
+          "Pipeline coverage",
+          "The team has $3.6M of qualified deals against a $1.2M target.",
+        ],
+        [
+          "Hiring plan",
+          "Prioritize two implementation leads before adding another sales team.",
+        ],
+        [
+          "Cash outlook",
+          "We have 18 months of runway at the current burn rate.",
+        ],
+        [
+          "Board decision",
+          "Approve the two hires and review onboarding capacity in March.",
+        ],
+      ],
+    ),
+    calculator(
+      "founder",
+      "Runway & Hiring Scenario Model",
+      "Estimate runway from $2.4M in cash, monthly net burn and new hires at $10k per month each.",
+      "Runway in months",
+      [
+        ["Monthly net burn ($k)", 100, 20, 300, 10],
+        ["New hires", 2, 0, 20, 1],
+      ],
+    ),
   ],
   marketing: [
-    {
-      id: "checklist",
-      title: "Campaign Launch Tracker & Poll",
-      format: "Interactive HTML",
-      pillClass: "acc",
-      desc: "Coordinate creative approvals, launch dates, and let stakeholders vote on hero headlines.",
-      thumb: "checklist",
-    },
-    {
-      id: "proposal",
-      title: "Product Launch Messaging Brief",
-      format: "Collaborative Doc",
-      pillClass: "ok",
-      desc: "Align PMM, design, and leadership with inline highlight comments and version history.",
-      thumb: "doc",
-    },
-    {
-      id: "qbr",
-      title: "Campaign Results Readout",
-      format: "Slides (5)",
-      pillClass: "pur",
-      desc: "Present funnel lift, channel ROI, and creative learnings in clean presenter-ready slides.",
-      thumb: "slides",
-    },
-    {
-      id: "roi",
-      title: "Paid Channel Budget Allocator",
-      format: "HTML App + PDF",
-      pillClass: "teal",
-      desc: "Model CAC and pipeline return across channels with interactive budget sliders.",
-      thumb: "calc",
-    },
+    checklist(
+      "Campaign Launch Tracker & Poll",
+      "Check creative approvals and try a sample vote on two headlines.",
+      [
+        ["Draft landing page", "Copy"],
+        ["Approve creative", "Design"],
+        ["Test campaign links", "Growth"],
+        ["Schedule launch", "PMM"],
+      ],
+      [
+        "Which headline should we test first?",
+        "Launch in a day",
+        "Bring your team together",
+      ],
+    ),
+    doc(
+      "Product Launch Messaging Brief",
+      "Align product, design and marketing on who the launch is for and what to show.",
+      "What problem does the headline solve?",
+      "Which customer story supports the claim?",
+    ),
+    deck(
+      "Campaign Results Readout",
+      "Present funnel lift, channel returns and creative learnings.",
+      [
+        [
+          "Campaign goal",
+          "Bring 400 qualified teams into the trial funnel in four weeks.",
+        ],
+        [
+          "438 teams started trials",
+          "Search supplied 290 trials and partner referrals supplied 148.",
+        ],
+        [
+          "Channel returns",
+          "Partner leads converted at 18%, twice the search conversion rate.",
+        ],
+        [
+          "Creative test",
+          "A product walkthrough beat the static hero by 12% on trial starts.",
+        ],
+        [
+          "Next experiment",
+          "Move a quarter of the search budget into a joint partner webinar.",
+        ],
+      ],
+    ),
+    calculator(
+      "marketing",
+      "Paid Channel Budget Allocator",
+      "Split spend between search and social to estimate new customers at $100 and $200 per acquisition.",
+      "Estimated customers",
+      [
+        ["Budget ($)", 10000, 1000, 50000, 1000],
+        ["Search share (%)", 60, 0, 100, 5],
+      ],
+    ),
   ],
   product: [
-    {
-      id: "checklist",
-      title: "Release Readiness & Go/No-Go Poll",
-      format: "Interactive HTML",
-      pillClass: "acc",
-      desc: "Live QA checklist with a built-in Go/No-Go approval card across Product, Design, and Eng.",
-      thumb: "checklist",
-    },
-    {
-      id: "proposal",
-      title: "Feature Spec & Open Decisions",
-      format: "Collaborative Doc",
-      pillClass: "ok",
-      desc: "Write specs once, collect highlighted feedback, and @-mention agents to revise sections.",
-      thumb: "doc",
-    },
-    {
-      id: "qbr",
-      title: "Q1 Roadmap Review Deck",
-      format: "Slides (6)",
-      pillClass: "pur",
-      desc: "Walk leadership through customer bets, tradeoffs, and quarter milestones cleanly.",
-      thumb: "slides",
-    },
-    {
-      id: "roi",
-      title: "Pricing Tier Impact Estimator",
-      format: "HTML App + PDF",
-      pillClass: "teal",
-      desc: "Test seat pricing and conversion assumptions live during pricing reviews.",
-      thumb: "calc",
-    },
+    checklist(
+      "Release Readiness & Go/No-Go Poll",
+      "Review the release checklist and try a sample go or no-go vote.",
+      [
+        ["Run regression tests", "QA"],
+        ["Review final states", "Design"],
+        ["Test rollback", "Eng"],
+        ["Publish release notes", "Product"],
+      ],
+      ["Ready to ship?", "Go", "No-go"],
+    ),
+    doc(
+      "Feature Spec & Open Decisions",
+      "Define a shared inbox that gives every open request one owner and a clear next step.",
+      "Who can reassign an item?",
+      "How should the inbox handle a deleted account?",
+    ),
+    deck(
+      "Q1 Roadmap Review Deck",
+      "Walk leadership through customer needs, tradeoffs and quarterly milestones.",
+      [
+        ["Q1 goal", "Help a new team finish its first review in a day."],
+        [
+          "Teams wait for a reviewer",
+          "Eight of twelve teams lost time finding the right person.",
+        ],
+        [
+          "January · Ownership",
+          "Let an author assign a reviewer before sharing a draft.",
+        ],
+        [
+          "February · Reminders",
+          "Send a single reminder for reviews that are still open after a day.",
+        ],
+        [
+          "March · Measurement",
+          "Compare the median review time with the previous quarter.",
+        ],
+        [
+          "Tradeoff",
+          "Defer custom inbox views so the team can ship assignments first.",
+        ],
+      ],
+    ),
+    calculator(
+      "product",
+      "Pricing Tier Impact Estimator",
+      "Adjust seat price and trial conversion to estimate monthly revenue from 1,000 trial seats.",
+      "Monthly revenue",
+      [
+        ["Monthly seat price ($)", 25, 5, 100, 5],
+        ["Trial conversion (%)", 15, 1, 100, 1],
+      ],
+    ),
   ],
   research: [
-    {
-      id: "checklist",
-      title: "Customer Interview Synthesis Board",
-      format: "Interactive HTML",
-      pillClass: "acc",
-      desc: "Filter themes by segment, check off follow-ups, and vote on top user pain points.",
-      thumb: "checklist",
-    },
-    {
-      id: "proposal",
-      title: "Competitor Landscape Report",
-      format: "Collaborative Doc",
-      pillClass: "ok",
-      desc: "Share structured findings with inline citations, highlight comments, and clean snapshots.",
-      thumb: "doc",
-    },
-    {
-      id: "qbr",
-      title: "User Research Readout (5 slides)",
-      format: "Slides (5)",
-      pillClass: "pur",
-      desc: "Distill 18 interviews into memorable quotes, evidence charts, and clear next bets.",
-      thumb: "slides",
-    },
-    {
-      id: "roi",
-      title: "TAM & Segment Sizing Explorer",
-      format: "HTML App + PDF",
-      pillClass: "teal",
-      desc: "Interactive assumptions table that updates segment totals instantly for stakeholders.",
-      thumb: "calc",
-    },
+    checklist(
+      "Customer Interview Synthesis Board",
+      "Track interview follow-ups and try a sample vote on the top pain point.",
+      [
+        ["Tag interview notes", "Research"],
+        ["Group themes", "Design"],
+        ["Verify quotes", "Research"],
+        ["Plan follow-ups", "Product"],
+      ],
+      [
+        "Which problem should we study next?",
+        "Slow setup",
+        "Unclear ownership",
+      ],
+    ),
+    doc(
+      "Competitor Landscape Report",
+      "Compare how three competing products handle setup, pricing and team collaboration.",
+      "Which workflow needs the fewest steps?",
+      "What evidence supports each comparison?",
+    ),
+    deck(
+      "User Research Readout (5 slides)",
+      "Distill 18 interviews into a finding, supporting evidence and a next step.",
+      [
+        [
+          "Who we interviewed",
+          "We spoke to twelve team leads and six individual contributors.",
+        ],
+        [
+          "11 of 18 lost track of feedback",
+          "Participants switched between email, chat and a shared document.",
+        ],
+        [
+          "A team lead’s experience",
+          "“I spent longer finding the latest draft than reviewing it.”",
+        ],
+        [
+          "What worked",
+          "Teams with one shared review link reported fewer duplicate comments.",
+        ],
+        [
+          "Next study",
+          "Test a shared inbox with five teams and measure time to find the latest feedback.",
+        ],
+      ],
+    ),
+    calculator(
+      "research",
+      "TAM & Segment Sizing Explorer",
+      "Estimate an addressable market from account count and annual contract value.",
+      "Annual market size",
+      [
+        ["Target accounts", 10000, 1000, 50000, 1000],
+        ["Annual contract value ($)", 1200, 100, 10000, 100],
+      ],
+    ),
   ],
   eng: [
-    {
-      id: "checklist",
-      title: "Migration Rollout Runbook",
-      format: "Interactive HTML",
-      pillClass: "acc",
-      desc: "Interactive cutover checklist with live status toggles and sign-off verification.",
-      thumb: "checklist",
-    },
-    {
-      id: "proposal",
-      title: "Architecture RFC & Review Doc",
-      format: "Collaborative Doc",
-      pillClass: "ok",
-      desc: "Collect inline technical comments and keep versioned snapshots as the design evolves.",
-      thumb: "doc",
-    },
-    {
-      id: "qbr",
-      title: "Postmortem & Reliability Review",
-      format: "Slides (5)",
-      pillClass: "pur",
-      desc: "Timeline, root cause, and action items formatted cleanly for engineering leadership.",
-      thumb: "slides",
-    },
-    {
-      id: "roi",
-      title: "Cloud Capacity & Cost Estimator",
-      format: "HTML App + PDF",
-      pillClass: "teal",
-      desc: "Adjust traffic and retention sliders to forecast monthly Workers, D1, and R2 spend.",
-      thumb: "calc",
-    },
+    checklist(
+      "Migration Rollout Runbook",
+      "Track each cutover step from the backup check through sign-off.",
+      [
+        ["Verify the latest backup", "DBA"],
+        ["Run the schema migration", "Eng"],
+        ["Check errors and latency", "SRE"],
+        ["Sign off on the cutover", "Lead"],
+      ],
+    ),
+    doc(
+      "Architecture RFC & Review Doc",
+      "Move background jobs to a queue so a slow dependency cannot block API requests.",
+      "How will retries avoid duplicate writes?",
+      "Which error rate should trigger a rollback?",
+    ),
+    deck(
+      "Postmortem & Reliability Review",
+      "Review the incident timeline, root cause and follow-up work with engineering leads.",
+      [
+        [
+          "Incident summary",
+          "For 24 minutes, 8% of requests to the checkout API timed out.",
+        ],
+        [
+          "Timeline · 10:12–10:36 UTC",
+          "A release went live at 10:12. Latency alerts fired at 10:15. Rollback restored service at 10:36.",
+        ],
+        [
+          "Root cause",
+          "Unbounded retries exhausted the database connection pool during a traffic spike.",
+        ],
+        [
+          "What helped",
+          "The on-call engineer isolated the release using a chart of timeouts by version.",
+        ],
+        [
+          "Follow-up owners",
+          "API will cap retries by Friday. SRE will add a connection saturation alert before the next release.",
+        ],
+      ],
+    ),
+    calculator(
+      "eng",
+      "Cloud Capacity & Cost Estimator",
+      "Adjust traffic and retention to forecast monthly Workers, D1 and R2 costs.",
+      "Estimated monthly spend",
+      [
+        ["Traffic (million requests/month)", 60, 10, 200, 10],
+        ["Retention (days)", 30, 1, 90, 1],
+      ],
+    ),
   ],
 };
 
@@ -259,6 +513,7 @@ export const PROMPTS_BY_ROLE: Record<RoleId, PromptDef[]> = {
       text: "Compare these 3 options side by side in Open Artifacts with a pros/cons table and a quick decision card so my team can vote.",
     },
     {
+      calculator: true,
       title: "Client-Ready Interactive Calculator",
       text: "Build a clean interactive pricing & ROI calculator in Open Artifacts that I can share with a client via a single link.",
     },
@@ -269,6 +524,7 @@ export const PROMPTS_BY_ROLE: Record<RoleId, PromptDef[]> = {
       text: "Turn these monthly KPIs into a crisp 6-slide investor update in Open Artifacts with a revenue trend chart and speaker notes.",
     },
     {
+      calculator: true,
       title: "Hiring Plan → Interactive Runway Model",
       text: "Build an interactive hiring and cash runway calculator in Open Artifacts with sliders for monthly burn and new ARR.",
     },
@@ -295,6 +551,7 @@ export const PROMPTS_BY_ROLE: Record<RoleId, PromptDef[]> = {
       text: "Turn this quarterly marketing spreadsheet into a 5-slide campaign readout in Open Artifacts with headline callouts.",
     },
     {
+      calculator: true,
       title: "Interactive Campaign ROI Calculator",
       text: "Build an interactive paid-channel ROI calculator in Open Artifacts where stakeholders can adjust spend and conversion rate.",
     },
@@ -313,6 +570,7 @@ export const PROMPTS_BY_ROLE: Record<RoleId, PromptDef[]> = {
       text: "Turn our Q1 priorities into a 6-slide roadmap review deck in Open Artifacts with clear tradeoffs and speaker notes.",
     },
     {
+      calculator: true,
       title: "Pricing Model → Interactive Estimator",
       text: "Build an interactive pricing tier estimator in Open Artifacts so leadership can test seat and usage assumptions live.",
     },
@@ -331,6 +589,7 @@ export const PROMPTS_BY_ROLE: Record<RoleId, PromptDef[]> = {
       text: "Turn these survey results into a 5-slide research readout in Open Artifacts with clear headline charts and quotes.",
     },
     {
+      calculator: true,
       title: "Market Sizing → Interactive Assumptions",
       text: "Create an interactive market sizing calculator in Open Artifacts where readers can adjust adoption rate and ACV.",
     },
@@ -349,6 +608,7 @@ export const PROMPTS_BY_ROLE: Record<RoleId, PromptDef[]> = {
       text: "Format this incident timeline into a 5-slide reliability review in Open Artifacts with root cause and follow-up owners.",
     },
     {
+      calculator: true,
       title: "Infra Usage → Cost Forecast Calculator",
       text: "Build an interactive cloud cost estimator in Open Artifacts with sliders for requests, storage GB, and growth rate.",
     },
@@ -373,99 +633,3 @@ export const INITIAL_QUEST_STATE: QuestState = {
   share: false,
   dismissed: false,
 };
-
-function escHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-/**
- * Builds a rich, standalone light+dark interactive HTML template when a user
- * clicks "Copy to my Library" on an Inspiration Shelf example (#4424).
- */
-export function buildExampleHtml(ex: ExampleDef): string {
-  const title = escHtml(ex.title);
-  const desc = escHtml(ex.desc);
-  const format = escHtml(ex.format);
-  let body = "";
-  let script = "";
-
-  if (ex.thumb === "checklist") {
-    body = `<div class="card">
-      <div class="row-head"><strong>Launch readiness</strong><span id="prog" class="pill">1 / 4 complete</span></div>
-      <label class="chk"><input type="checkbox" checked><span>Finalize scope &amp; owners</span></label>
-      <label class="chk"><input type="checkbox"><span>Run QA &amp; accessibility pass</span></label>
-      <label class="chk"><input type="checkbox"><span>Publish customer changelog</span></label>
-      <label class="chk"><input type="checkbox"><span>Share final link with stakeholders</span></label>
-    </div>`;
-    script = `const boxes=[...document.querySelectorAll('input[type="checkbox"]')];
-      const prog=document.getElementById('prog');
-      const sync=()=>{prog.textContent=boxes.filter(b=>b.checked).length+' / '+boxes.length+' complete';};
-      boxes.forEach(b=>b.addEventListener('change',sync));`;
-  } else if (ex.thumb === "calc") {
-    body = `<div class="card">
-      <label class="fld"><span>Team seats: <strong id="sv">25</strong></span><input id="seats" type="range" min="5" max="200" step="5" value="25"></label>
-      <label class="fld"><span>Hours saved / seat / mo: <strong id="hv">6</strong>h</span><input id="hrs" type="range" min="1" max="20" value="6"></label>
-      <div class="kpi"><span class="muted">Estimated monthly value</span><strong id="out">$11,250</strong></div>
-    </div>`;
-    script = `const s=document.getElementById('seats'),h=document.getElementById('hrs');
-      const sv=document.getElementById('sv'),hv=document.getElementById('hv'),out=document.getElementById('out');
-      const calc=()=>{sv.textContent=s.value;hv.textContent=h.value;out.textContent='$'+(Number(s.value)*Number(h.value)*75).toLocaleString();};
-      s.addEventListener('input',calc);h.addEventListener('input',calc);`;
-  } else if (ex.thumb === "slides") {
-    body = `<div class="card">
-      <div id="slide" class="slide"><h2>1. Executive Summary</h2><p>${desc}</p></div>
-      <div class="nav"><button type="button" id="prev">← Previous</button><span id="idx" class="muted">Slide 1 of 3</span><button type="button" id="next">Next →</button></div>
-    </div>`;
-    script = `const slides=[
-      {h:'1. Executive Summary',p:${JSON.stringify(ex.desc)}},
-      {h:'2. Key Metrics & Highlights',p:'Track live milestones, adoption trends, and owner updates in one shareable deck.'},
-      {h:'3. Next Steps & Decisions',p:'Highlight any line to comment or mention your AI assistant to revise slides in seconds.'}
-    ];let i=0;const el=document.getElementById('slide'),idx=document.getElementById('idx');
-    const draw=()=>{el.innerHTML='<h2>'+slides[i].h+'</h2><p>'+slides[i].p+'</p>';idx.textContent='Slide '+(i+1)+' of '+slides.length;};
-    document.getElementById('prev').onclick=()=>{i=(i+slides.length-1)%slides.length;draw();};
-    document.getElementById('next').onclick=()=>{i=(i+1)%slides.length;draw();};`;
-  } else {
-    body = `<div class="card">
-      <h2>Overview</h2><p>${desc}</p>
-      <h2>Goals &amp; Decisions</h2>
-      <ul><li>Align stakeholders around one living, versioned link.</li><li>Highlight any sentence to leave threaded feedback.</li><li>Ask your AI assistant to update sections while keeping v1 → v2 history.</li></ul>
-    </div>`;
-  }
-
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title}</title>
-<style>
-  :root{color-scheme:light dark;--bg:#f8f9fb;--fg:#111318;--muted:#5b6472;--card:#fff;--border:#e2e6ee;--accent:#2563eb;}
-  @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1117;--fg:#f1f3f7;--muted:#9aa3b2;--card:#171a22;--border:#262b36;--accent:#60a5fa;}}
-  :root[data-theme="dark"]{--bg:#0f1117;--fg:#f1f3f7;--muted:#9aa3b2;--card:#171a22;--border:#262b36;--accent:#60a5fa;}
-  body{margin:0;padding:32px 20px;font:15px/1.6 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);}
-  main{max-width:720px;margin:0 auto;}
-  .badge{display:inline-block;font-size:12px;font-weight:600;padding:2px 10px;border-radius:999px;border:1px solid var(--border);color:var(--muted);margin-bottom:8px;}
-  h1{margin:0 0 6px;font-size:26px;line-height:1.25;} .lead{margin:0 0 20px;color:var(--muted);}
-  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:12px;}
-  .row-head,.nav{display:flex;align-items:center;justify-content:space-between;gap:10px;}
-  .pill{font-size:12px;font-weight:600;color:var(--accent);}
-  .chk{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;cursor:pointer;}
-  .fld{display:flex;flex-direction:column;gap:6px;} .kpi{display:flex;justify-content:space-between;align-items:baseline;padding-top:10px;border-top:1px solid var(--border);}
-  .kpi strong{font-size:24px;color:var(--accent);} .muted{color:var(--muted);font-size:13px;}
-  .slide{min-height:140px;} button{padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--fg);cursor:pointer;}
-</style>
-</head>
-<body>
-<main>
-  <span class="badge">${format} · Open Artifacts Template</span>
-  <h1>${title}</h1>
-  <p class="lead">${desc}</p>
-  ${body}
-</main>
-${script ? `<script>${script}</script>` : ""}
-</body>
-</html>`;
-}

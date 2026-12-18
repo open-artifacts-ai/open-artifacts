@@ -669,7 +669,7 @@ function useCreateArtifactItems(
 function CreateArtifactMenuList({
   primaryItems,
   secondaryItems,
-  tertiaryItems = [],
+  tertiaryItems,
   folderName,
   mobile = false,
   busy = false,
@@ -678,7 +678,7 @@ function CreateArtifactMenuList({
 }: {
   primaryItems: readonly MenuItemDef[];
   secondaryItems: readonly MenuItemDef[];
-  tertiaryItems?: readonly MenuItemDef[];
+  tertiaryItems: readonly MenuItemDef[];
   folderName?: string;
   mobile?: boolean;
   busy?: boolean;
@@ -1281,6 +1281,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
               <CreateArtifactMenuList
                 primaryItems={primaryItems}
                 secondaryItems={secondaryItems}
+                tertiaryItems={tertiaryItems}
                 folderName={sharedProps.folderName}
                 mobile
                 busy={busy}

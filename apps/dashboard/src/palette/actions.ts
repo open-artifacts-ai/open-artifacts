@@ -1,6 +1,7 @@
 // #4513: the few things the palette does itself rather than by navigating.
 import { PdfExportResultSchema, R } from "@oa/shared";
 import { ApiClientError, api } from "../api/client";
+import { apiFetch } from "../api/dashboardBuild";
 import { toast } from "../layout/toast";
 import { effectiveTheme, saveTheme } from "../theme";
 
@@ -42,7 +43,7 @@ export async function exportPdfFromPalette(
       { version },
       PdfExportResultSchema,
     );
-    const res = await fetch(result.url);
+    const res = await apiFetch(result.url);
     if (!res.ok) {
       toast({ title: "Could not export PDF.", tone: "danger" });
       return;

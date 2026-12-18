@@ -787,7 +787,7 @@ async function postApprove(c: Context<AppEnv>): Promise<Response> {
 // ---------------------------------------------------------------- connect
 
 const MACHINE_BY_HASH = `select id, user_id as userId, label, revoked_at as revokedAt,
-    last_used_at as lastUsedAt from bus_machines where token_hash = ?1`;
+    last_used_at as lastUsedAt, desktop_token_id as desktopTokenId from bus_machines where token_hash = ?1`;
 const TOUCH_MACHINE = `update bus_machines set last_used_at = ?2
   where id = ?1 and revoked_at is null and (last_used_at is null or last_used_at <= ?3)`;
 /**
@@ -885,6 +885,7 @@ async function connect(c: Context<AppEnv>): Promise<Response> {
       label: string;
       revokedAt: number | null;
       lastUsedAt: number | null;
+      desktopTokenId: string | null;
     }>();
   if (!m || m.revokedAt !== null) return unauthorized();
   const user = await getUser(env, m.userId);
@@ -893,8 +894,15 @@ async function connect(c: Context<AppEnv>): Promise<Response> {
   if (m.lastUsedAt === null) {
     const first = await stmt(env.DB, FIRST_TOUCH).bind(m.id, now).run();
     if (first.meta.changes !== 1) return unauthorized();
-    // #2479: a machine's first connect (no-op unless analytics is on).
-    await noteMemberFirst(env, m.userId, "agent_connected", c.executionCtx);
+    // A Desktop daemon starts at sign-in, before any AI app has connected.
+    // Its verified app receipt records the connection instead (#5032).
+    if (!m.desktopTokenId)
+      void noteMemberFirst(
+        env,
+        m.userId,
+        { event: "agent_connected", via: "token" },
+        c.executionCtx,
+      );
     noteReferralStep(env, m.userId, "connected_agent", c.executionCtx);
   } else if (m.lastUsedAt <= now - LAST_USED_MS)
     c.executionCtx.waitUntil(

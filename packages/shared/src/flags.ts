@@ -48,11 +48,13 @@ import { z } from "zod";
  * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
  * `memory.semantic_recall`: hosted embedding and vector lookup for memory and decisions (#4992).
  * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
+ * `analytics.onboarding`: hosted onboarding milestones and allowlisted setup steps (#5032).
  * `labs.early_access`: workspace self-enrollment in curated beta features
  * from Settings -> Early Access (#4308). Off, the Early Access API 404s and
  * stored workspace opt-ins are ignored (fail closed).
  * `app.command_palette`: the global command palette, Cmd+K / Ctrl+K, and its
  * SearchBox hint (#4513). Off, no hint and no shortcut listener mount.
+ * `app.stale_tab_reload`: a tab-local reload notice for newer dashboard builds (#4951).
  * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270)
  * and the app's feed of open asks and agent replies (`GET /api/v1/desktop/feed`).
  * Off, both 404 (fail closed).
@@ -109,6 +111,8 @@ export const SYSTEM_ASKS_FLAG = "asks.system" as const;
 export const INBOX_SLIDE_OVER_TRAY_FLAG = "inbox.slide_over_tray" as const;
 /** Runtime flag key for surgical inline editing (#4143). */
 export const INLINE_EDIT_FLAG = "artifacts.inline_edit" as const;
+/** Host-confirmed interactive artifact requests to the linked agent (#5034). */
+export const AGENT_ACTIONS_FLAG = "artifacts.agent_actions" as const;
 /** Viewer rosters on the artifact events socket and agent presence. */
 export const VIEWER_PRESENCE_FLAG = "artifacts.viewer_presence" as const;
 /** Runtime flag key for Library header & filters simplification v2 (#4163). */
@@ -124,6 +128,7 @@ export const SEMANTIC_RECALL_FLAG = "memory.semantic_recall" as const;
 export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
 /** Runtime flag key for privacy-safe PostHog MCP tracking across /mcp and /memory/mcp (#4251). */
 export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
+export const ANALYTICS_ONBOARDING_FLAG = "analytics.onboarding" as const;
 /** Runtime flag key for workspace Early Access self-enrollment (#4308). */
 export const LABS_EARLY_ACCESS_FLAG = "labs.early_access" as const;
 /** Runtime flag key for Desktop app OAuth/PKCE sign-in endpoints (/auth/desktop/*) and the app's feed (GET /api/v1/desktop/feed), #4270. */
@@ -157,6 +162,7 @@ export const MOBILE_NATIVE_ACTIONS_FLAG = "mobile.native_actions" as const;
 export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
 /** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
 export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
+export const STALE_TAB_RELOAD_FLAG = "app.stale_tab_reload" as const;
 /** Runtime flag key for referral invites that earn free months (cloud#862). */
 export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
 /**
@@ -198,12 +204,14 @@ export const RUNTIME_FLAGS = [
   SYSTEM_ASKS_FLAG,
   INBOX_SLIDE_OVER_TRAY_FLAG,
   INLINE_EDIT_FLAG,
+  AGENT_ACTIONS_FLAG,
   VIEWER_PRESENCE_FLAG,
   LIBRARY_HEADER_V2_FLAG,
   LIBRARY_DND_CONTEXT_MENU_FLAG,
   MEMORY_FLAG,
   SEMANTIC_RECALL_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
+  ANALYTICS_ONBOARDING_FLAG,
   LABS_EARLY_ACCESS_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
@@ -221,6 +229,7 @@ export const RUNTIME_FLAGS = [
   MOBILE_NATIVE_ACTIONS_FLAG,
   VIEWER_TOP_NAV_V2_FLAG,
   APP_COMMAND_PALETTE_FLAG,
+  STALE_TAB_RELOAD_FLAG,
   REFERRAL_INVITES_FLAG,
   FOLDER_PROJECT_LINKS_FLAG,
   BULK_MCP_MOVE_FLAG,
@@ -277,12 +286,14 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SYSTEM_ASKS_FLAG]: false,
   [INBOX_SLIDE_OVER_TRAY_FLAG]: false,
   [INLINE_EDIT_FLAG]: false,
+  [AGENT_ACTIONS_FLAG]: false,
   [VIEWER_PRESENCE_FLAG]: false,
   [LIBRARY_HEADER_V2_FLAG]: true,
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: true,
   [MEMORY_FLAG]: false,
   [SEMANTIC_RECALL_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
+  [ANALYTICS_ONBOARDING_FLAG]: false,
   [LABS_EARLY_ACCESS_FLAG]: false,
   [DESKTOP_APP_FLAG]: false,
   [DESKTOP_LOCAL_SYNC_FLAG]: false,
@@ -300,6 +311,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MOBILE_NATIVE_ACTIONS_FLAG]: false,
   [VIEWER_TOP_NAV_V2_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
+  [STALE_TAB_RELOAD_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
   [FOLDER_PROJECT_LINKS_FLAG]: false,
   [BULK_MCP_MOVE_FLAG]: false,
@@ -335,12 +347,14 @@ export const RuntimeFlagsSchema = z.object({
   [SYSTEM_ASKS_FLAG]: z.boolean().default(false),
   [INBOX_SLIDE_OVER_TRAY_FLAG]: z.boolean().default(false),
   [INLINE_EDIT_FLAG]: z.boolean().default(false),
+  [AGENT_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_PRESENCE_FLAG]: z.boolean().default(false),
   [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
   [MEMORY_FLAG]: z.boolean().default(false),
   [SEMANTIC_RECALL_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
+  [ANALYTICS_ONBOARDING_FLAG]: z.boolean().default(false),
   [LABS_EARLY_ACCESS_FLAG]: z.boolean().default(false),
   [DESKTOP_APP_FLAG]: z.boolean().default(false),
   [DESKTOP_LOCAL_SYNC_FLAG]: z.boolean().default(false),
@@ -358,6 +372,7 @@ export const RuntimeFlagsSchema = z.object({
   [MOBILE_NATIVE_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
+  [STALE_TAB_RELOAD_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
   [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
   [BULK_MCP_MOVE_FLAG]: z.boolean().default(false),
@@ -523,6 +538,7 @@ export const RUNTIME_FLAG_CATALOG: {
       "Fix text directly on HTML and Markdown artifacts without asking an agent to republish.",
     stage: "beta",
   },
+  [AGENT_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_PRESENCE_FLAG]: { tier: "internal" },
   [LIBRARY_HEADER_V2_FLAG]: { tier: "internal" },
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: { tier: "internal" },
@@ -535,6 +551,7 @@ export const RUNTIME_FLAG_CATALOG: {
   },
   [SEMANTIC_RECALL_FLAG]: { tier: "internal" },
   [ANALYTICS_MCP_TRACKING_FLAG]: { tier: "internal" },
+  [ANALYTICS_ONBOARDING_FLAG]: { tier: "internal" },
   [LABS_EARLY_ACCESS_FLAG]: { tier: "internal" },
   [DESKTOP_APP_FLAG]: { tier: "internal" },
   [DESKTOP_LOCAL_SYNC_FLAG]: { tier: "internal" },
@@ -552,6 +569,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [MOBILE_NATIVE_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
+  [STALE_TAB_RELOAD_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },
   [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
   [BULK_MCP_MOVE_FLAG]: { tier: "internal" },

@@ -1,0 +1,28 @@
+<script>
+  import { allowsTracking } from "../lib/privacy";
+
+  const allowed = () => allowsTracking(navigator);
+
+  async function start() {
+    if (!allowed()) return;
+    const { observe } = await import("./analytics.client");
+    if (allowed()) observe(allowed);
+  }
+
+  // Keep the client and project configuration off the initial render path.
+  // Let the page's fonts finish loading before competing for bandwidth.
+  const load = () => void document.fonts.ready.then(start).catch(() => {});
+  // Use two frames where Paint Timing isn't available.
+  if (allowed()) {
+    if (window.PerformanceObserver?.supportedEntryTypes?.includes("paint")) {
+      const observer = new PerformanceObserver((entries) => {
+        if (!entries.getEntriesByName("first-contentful-paint").length) return;
+        observer.disconnect();
+        load();
+      });
+      observer.observe({ type: "paint", buffered: true });
+    } else {
+      requestAnimationFrame(() => requestAnimationFrame(load));
+    }
+  }
+</script>

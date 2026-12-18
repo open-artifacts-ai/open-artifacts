@@ -146,6 +146,11 @@ jobs:
         if: steps.gate.outputs.present == 'true'
         env:
           HOSTED_SIGNUP_URL: https://signup.open-artifacts.app/
+          # Match Open Artifacts Hosted (EU Cloud, project 338859).
+          # Enable cookieless tracking there before setting the public token.
+          # An empty key keeps analytics off. Never use a personal API key.
+          PUBLIC_POSTHOG_KEY: ${{ vars.PUBLIC_POSTHOG_KEY }}
+          PUBLIC_POSTHOG_HOST: https://eu.i.posthog.com
         run: pnpm --filter @oa/landing build
       # The release is already created by release-please above, so
       # failing here does not undo the release; it only blocks a not-ready landing.

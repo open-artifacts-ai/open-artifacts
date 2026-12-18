@@ -356,6 +356,7 @@ jobs:
           pnpm --filter @oa/bus-ipc test
           pnpm --filter @oa/bus-adapter-mcp-json test
           pnpm --filter @oa/bus-adapter-claude-code exec vitest run test/socket-path.win32.2792.test.ts
+          pnpm --filter @oa/bus-daemon exec vitest run test/opencode-v1.3577.test.ts -t "v1 plugin gets a live name"
           pnpm --filter @oa/bus-daemon exec vitest run test/own-file.win32.4260.test.ts test/windows-process.2792.test.ts
           pnpm --filter @open-artifacts/bus exec vitest run test/which.4260.test.ts test/logs-win32.4260.test.ts test/windows-service.2792.test.ts test/windows-process.2792.test.ts
       - name: Run Hermes Windows named-pipe Python tests
