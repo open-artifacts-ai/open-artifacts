@@ -1,4 +1,4 @@
-import { AUTH, workerPlanOf } from "@oa/shared";
+import { AUTH, STALE_TAB_RELOAD_FLAG, workerPlanOf } from "@oa/shared";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 import { withBrokerProps } from "./auth/broker-transport.js";
@@ -15,6 +15,7 @@ import { authProvidersLive } from "./auth/sign-in.js";
 import { withPlanScope } from "./billing/features.js";
 import { billingActive } from "./billing/plan.js";
 import { reportSeatsAfter, SEAT_ROUTES } from "./billing/seats.js";
+import { cachedRuntimeFlags } from "./flags/index.js";
 import { ApiError, errorJson, toErrorResponse } from "./http/errors.js";
 import {
   type AppEnv,
@@ -47,7 +48,7 @@ import { within } from "./services/bus.js";
 import { memberIndexKick } from "./services/member-index.js";
 import { recallMode } from "./services/user-word-recall.js";
 import { mountTestHooks, testHooksOn } from "./test-hooks/index.js";
-import { VERSION } from "./version.gen.js";
+import { DASHBOARD_BUILD, VERSION } from "./version.gen.js";
 
 // Folds to `false` at bundle time in release builds (build-flags.d.ts), which
 // leaves no reference to test-hooks/, so esbuild drops the module. (A
@@ -219,6 +220,21 @@ export function createApp(
   app.use(mw(seatsReport()));
   app.use(mw(memberIndexAfterWrite()));
   app.use(mw(securityHeaders()));
+  // #4951: a hint must never make an ordinary API request wait for Quonfig.
+  // /me already evaluates the rollout. Other calls use the flag cache or
+  // local overrides, and omit the hint on a cold cache.
+  app.use(
+    "/api/v1/*",
+    mw(async (c, next) => {
+      await next();
+      if (!c.var.user || c.res.status === 101) return;
+      if (!c.env.QUONFIG_SDK_KEY && !c.env.FLAG_OVERRIDES) return;
+      const enabled =
+        c.var.staleTabReload ??
+        (await cachedRuntimeFlags(c.env, c.var.user))[STALE_TAB_RELOAD_FLAG];
+      if (enabled) c.header("X-OA-Build", DASHBOARD_BUILD);
+    }),
+  );
   // Every route's access rule (auth/route-policy.ts), before any other
   // middleware or handler: an unlisted route is 404 before anything runs.
   app.use("*", enforcePolicy({ ...ROUTE_POLICY, ...extraPolicy }));

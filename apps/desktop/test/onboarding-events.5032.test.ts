@@ -2,6 +2,11 @@ import { CONNECTOR_IDS } from "@oa/desktop-core";
 import { type OnboardingEvent, OnboardingEventSchema } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import {
+  createConnectorVerifier,
+  type Launch,
+  type ProbeFailure,
+} from "../src/main/connector-self-test.ts";
+import {
   connectorAttempts,
   connectorFailure,
   desktopOs,
@@ -61,6 +66,60 @@ describe("Desktop setup event properties (#5032)", () => {
     });
     expect(events[6]).toMatchObject({ retried: false });
   });
+
+  it.each([
+    ["main", true, "mcp_timeout"],
+    ["main", false, "mcp_error"],
+    ["memory", true, "memory_timeout"],
+    ["memory", false, "memory_error"],
+  ] as const)(
+    "classifies the final %s probe with timedOut=%s, ignoring the diagnostic",
+    async (which, timedOut, stage) => {
+      const main: Launch = { command: "/private/mcp", args: [], env: {} };
+      const memory = { ...main, command: "/private/memory" };
+      const failure: ProbeFailure = {
+        ok: false,
+        stage: "initialize",
+        error: "timeout at private.example",
+        ...(timedOut ? { timedOut: true } : {}),
+      };
+      let failures = 0;
+      const verify = createConnectorVerifier(async (target) => {
+        if (which === "memory" && target === main) return { ok: true };
+        failures++;
+        return failure;
+      });
+      const result = await verify(
+        main,
+        memory,
+        "https://private.example",
+        () => true,
+      );
+      if (result.ok || !("services" in result))
+        throw new Error("Missing failed probe");
+      expect(failures).toBe(timedOut ? 2 : 1);
+      const events: OnboardingEvent[] = [];
+      const start = connectorAttempts("win32", (event) => events.push(event));
+      start("cursor")?.(
+        connectorFailure({
+          ...result,
+          id: "cursor",
+          status: "failed",
+          configPath: "/private/config",
+          manualSnippet: "",
+        }),
+      );
+      expect(events).toHaveLength(2);
+      expect(events[1]).toEqual({
+        event: "onboarding_connector_failed",
+        client: "cursor",
+        retried: false,
+        os: "windows",
+        failure_stage: stage,
+      });
+      expect(JSON.stringify(events)).not.toContain("private");
+    },
+  );
 
   it("never treats a configuration write, partial Memory setup, or required restart as a successful connection", () => {
     const ok = {

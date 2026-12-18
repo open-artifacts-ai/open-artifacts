@@ -67,9 +67,15 @@ describe("Desktop probe scheduling (#4889)", () => {
     expect(calls).toEqual(["app", "memory"]);
     current = false;
     memory.resolve();
-    expect(await first).toEqual({ ok: true, memoryFailed: true });
+    expect(await first).toMatchObject({
+      ok: false,
+      services: {
+        main: { ok: true },
+        memory: { ok: false, stage: "launch" },
+      },
+    });
     expect(await stale).toEqual({ ok: false, error: "changed" });
-    expect(await last).toEqual({ ok: true, memoryFailed: false });
+    expect(await last).toEqual({ ok: true, services: { main: { ok: true } } });
     expect(calls).toEqual(["app", "memory", "next"]);
   });
 
@@ -78,29 +84,22 @@ describe("Desktop probe scheduling (#4889)", () => {
     const calls: string[] = [];
     const verify = createConnectorVerifier(async ({ command }) => {
       calls.push(command);
-      if (command === "failed") return { ok: false, error: "unavailable" };
+      if (command === "failed")
+        return { ok: false, stage: "initialize", error: "unavailable" };
       if (command === "edited") current = false;
       return { ok: true };
     });
     const check = (name: string) =>
       verify(launch(name), launch("memory"), origin, () => current);
-    expect(await check("failed")).toEqual({ ok: false, error: "unavailable" });
+    expect(await check("failed")).toEqual({
+      ok: false,
+      error: "unavailable",
+      services: {
+        main: { ok: false, stage: "initialize", error: "unavailable" },
+      },
+    });
     expect(await check("edited")).toEqual({ ok: false, error: "changed" });
     expect(calls).toEqual(["failed", "edited"]);
-  });
-
-  it("distinguishes local deadlines for the two services without reading diagnostics", async () => {
-    const verify = createConnectorVerifier(async ({ command }) =>
-      command === "slow"
-        ? { ok: false, timedOut: true, error: "private details" }
-        : { ok: true },
-    );
-    expect(
-      await verify(launch("slow"), launch("fast"), origin, active),
-    ).toMatchObject({ ok: false, timedOut: true });
-    expect(
-      await verify(launch("fast"), launch("slow"), origin, active),
-    ).toMatchObject({ ok: true, memoryFailed: true, memoryTimedOut: true });
   });
 
   it("reports a Memory failure only for the current workspace", async () => {
@@ -108,11 +107,18 @@ describe("Desktop probe scheduling (#4889)", () => {
     const verify = createConnectorVerifier(async ({ command }) => {
       if (command === "app") return { ok: true };
       if (command === "switch") current = false;
-      return { ok: false, error: "unavailable" };
+      return { ok: false, stage: "tools/list", error: "unavailable" };
     });
     const check = (name: string) =>
       verify(launch("app"), launch(name), origin, () => current);
-    expect(await check("memory")).toEqual({ ok: true, memoryFailed: true });
+    expect(await check("memory")).toEqual({
+      ok: false,
+      error: "Memory didn’t connect.",
+      services: {
+        main: { ok: true },
+        memory: { ok: false, stage: "tools/list", error: "unavailable" },
+      },
+    });
     expect(await check("switch")).toEqual({ ok: false, error: "changed" });
   });
 
@@ -126,9 +132,67 @@ describe("Desktop probe scheduling (#4889)", () => {
     const failed = verify(launch("broken"), undefined, origin, active);
     const changed = verify(launch("switch"), undefined, origin, () => current);
     const next = verify(launch("app"), launch("memory"), origin, active);
-    await expect(failed).rejects.toThrow("spawn failure");
+    expect(await failed).toMatchObject({
+      ok: false,
+      services: { main: { ok: false, stage: "launch" } },
+    });
     expect(await changed).toEqual({ ok: false, error: "changed" });
-    expect(await next).toEqual({ ok: true, memoryFailed: false });
+    expect(await next).toEqual({
+      ok: true,
+      services: { main: { ok: true }, memory: { ok: true } },
+    });
+  });
+
+  it.each(["app", "memory"])(
+    "discards a late %s retry when the saved setup changes",
+    async (service) => {
+      const started = signal();
+      const complete = signal();
+      let current = true;
+      let attempts = 0;
+      const calls: string[] = [];
+      const verify = createConnectorVerifier(async ({ command }) => {
+        calls.push(command);
+        if (command === service) {
+          if (++attempts === 1)
+            return {
+              ok: false,
+              stage: "initialize",
+              timedOut: true,
+              error: "slow",
+            };
+          started.resolve();
+          await complete.promise;
+        }
+        return { ok: true };
+      });
+      const pending = verify(
+        launch("app"),
+        launch("memory"),
+        origin,
+        () => current,
+      );
+      await started.promise;
+      current = false;
+      complete.resolve();
+      expect(await pending).toEqual({ ok: false, error: "changed" });
+      expect(calls).toEqual(
+        service === "app" ? ["app", "app"] : ["app", "memory", "memory"],
+      );
+    },
+  );
+
+  it("does not retry a timeout after the session changed", async () => {
+    let active = true;
+    const probe = vi.fn<typeof testConnector>(async () => {
+      active = false;
+      return { ok: false, stage: "initialize", timedOut: true, error: "slow" };
+    });
+    const verify = createConnectorVerifier(probe);
+    expect(
+      await verify(launch("app"), launch("memory"), origin, () => active),
+    ).toEqual({ ok: false, error: "changed" });
+    expect(probe).toHaveBeenCalledOnce();
   });
 });
 
@@ -237,6 +301,7 @@ describe("private launcher and stdio failure boundaries (#4847)", () => {
       await testConnector(launch, "https://artifacts.leourbina.com"),
     ).toEqual({
       ok: false,
+      stage: "config",
       error: "The connector points to a different workspace.",
     });
   });
@@ -247,6 +312,7 @@ describe("private launcher and stdio failure boundaries (#4847)", () => {
     const result = await testConnector(launch, origin);
     expect(result).toEqual({
       ok: false,
+      stage: "initialize",
       error: "Not enrolled. [redacted] [redacted]",
     });
   });
@@ -291,21 +357,29 @@ describe("private launcher and stdio failure boundaries (#4847)", () => {
       };
       expect(await testConnector(launch, origin)).toEqual({
         ok: false,
+        stage:
+          name === "open-artifacts-memory" && websiteUrl === origin
+            ? "tools/list"
+            : "initialize",
         error: expect.stringMatching(error),
       });
     },
   );
-  it("terminates a nonresponsive process at the two second deadline", async () => {
+  it("terminates a nonresponsive process at the five second deadline", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const promise = testConnector(
       processLaunch("process.stdin.resume()"),
       origin,
     );
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(await promise).toMatchObject({
       ok: false,
+      stage: "initialize",
       timedOut: true,
       error: expect.stringMatching(/too long/),
     });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

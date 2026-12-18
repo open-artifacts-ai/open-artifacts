@@ -257,7 +257,7 @@ export interface DesktopRuntimeOptions {
 }
 
 export interface DesktopRuntime {
-  connectorSession(): number | null;
+  connectorSession(): AbortSignal | null;
   connectionQuery(
     origin: string,
     start?: { client: ConnectorId; attempt: string },
@@ -284,7 +284,7 @@ const DEFAULT_TOKEN_KEY = "session_token";
 const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync";
 const FLAG_FETCH_TIMEOUT_MS = 10_000;
 // Enrollment and registration can include a cold workspace start and a
-// database write. The local MCP probe has its own two-second deadline.
+// database write. Each local MCP probe has its own deadline and retry.
 const CONNECTOR_SETUP_TIMEOUT_MS = 15_000;
 const CONNECTOR_POLL_TIMEOUT_MS = 5_000;
 export const DEFAULT_FLAG_POLL_INTERVAL_MS = 5 * 60_000;
@@ -439,6 +439,18 @@ export function createDesktopRuntime(
 
   const signedInOrigin = () =>
     signedIn && !stopped ? currentInstanceOrigin : null;
+  // The same origin may be signed into twice. Stop its running stdio
+  // helper as soon as the session changes, even without another detect.
+  let connectorController: AbortController | undefined;
+  function connectorSession() {
+    if (!signedInOrigin()) return null;
+    connectorController ??= new AbortController();
+    return connectorController.signal;
+  }
+  function cancelConnectorSession() {
+    connectorController?.abort();
+    connectorController = undefined;
+  }
   function* workspaceContents() {
     for (const view of viewsByTabId.values()) {
       if (view.workspaceContents) yield view.workspaceContents;
@@ -1075,6 +1087,7 @@ export function createDesktopRuntime(
     opts.windowHost.sendToChrome("app:state-changed", { screen: "workspace" });
   }
   function completeSignIn() {
+    cancelConnectorSession();
     signedIn = true;
     attemptConnector = connectorAttempts(platform, trackOnboarding);
     // Home loaded while signed out. The shell can already be visible when
@@ -1550,6 +1563,7 @@ export function createDesktopRuntime(
     },
   });
   function clearWorkspace() {
+    cancelConnectorSession();
     decisionGeneration++;
     closingTab = undefined;
     pendingFile = undefined;
@@ -1673,11 +1687,8 @@ export function createDesktopRuntime(
   // discovery, bulk updates, review and cancellation are separate paths.
   let attemptConnector = connectorAttempts(platform, trackOnboarding);
   async function connectApp(id: ConnectorId, action?: ConnectorAction) {
-    const origin = signedInOrigin();
-    if (!origin) throw new Error("Sign in to connect");
-    const generation = signInGeneration;
-    const active = () =>
-      generation === signInGeneration && origin === signedInOrigin();
+    const session = connectorSession();
+    if (!session) throw new Error("Sign in to connect");
     const finish =
       action === undefined || action === "repair"
         ? attemptConnector(id)
@@ -1686,18 +1697,17 @@ export function createDesktopRuntime(
     try {
       result = await opts.connectConnectorFn(id, action);
     } catch (error) {
-      if (active()) finish?.("other");
+      if (!session.aborted) finish?.("other");
       throw error;
     }
-    if (active()) {
-      finish?.(connectorFailure(result));
-      if (action === "prove" && result.ok)
-        trackOnboarding({
-          event: "onboarding_prompt_copied",
-          source: "connections",
-          surface: "desktop",
-        });
-    }
+    if (session.aborted) return;
+    finish?.(connectorFailure(result));
+    if (action === "prove" && result.ok)
+      trackOnboarding({
+        event: "onboarding_prompt_copied",
+        source: "connections",
+        surface: "desktop",
+      });
     notifyStateChanged();
     return result;
   }
@@ -1751,6 +1761,7 @@ export function createDesktopRuntime(
       },
       startSignIn: async (origin) => {
         const generation = ++signInGeneration;
+        cancelConnectorSession();
         void discardPendingHome();
         const result = await opts.signInRunner(origin);
         const nextOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
@@ -1900,6 +1911,7 @@ export function createDesktopRuntime(
         opts.instanceConfigStore?.getInstanceOrigin() ?? null,
       cancelSignIn: async () => {
         signInGeneration += 1;
+        cancelConnectorSession();
         await Promise.all([discardPendingHome(), opts.cancelSignIn?.()]);
       },
       onSignOut: async () => {
@@ -1934,14 +1946,11 @@ export function createDesktopRuntime(
     },
     connectors: {
       detect: async (refresh) => {
-        const generation = signInGeneration;
+        const session = connectorSession();
         const detected = await opts.detectConnectorsFn(refresh);
+        if (session !== connectorSession()) return;
         const count = detected.filter((c) => c.status === "connected").length;
-        if (
-          signedInOrigin() &&
-          generation === signInGeneration &&
-          count !== connectedAppCount
-        ) {
+        if (session && count !== connectedAppCount) {
           connectedAppCount = count;
           notifySidebar();
         }
@@ -1984,16 +1993,18 @@ export function createDesktopRuntime(
       },
       connect: connectApp,
       updateAll: async () => {
-        if (!signedInOrigin()) throw new Error("Sign in to connect");
+        const session = connectorSession();
+        if (!session) throw new Error("Sign in to connect");
         const detected = await opts.detectConnectorsFn();
         let updated = 0;
         for (const item of detected) {
+          if (session.aborted) break;
           if (item.detected && item.status === "update_available") {
             const res = await opts.connectConnectorFn(item.id);
-            if (res.ok) updated += 1;
+            if (!session.aborted && res.ok) updated += 1;
           }
         }
-        notifyStateChanged();
+        if (!session.aborted) notifyStateChanged();
         return { updated };
       },
       restartApp: (id) => {
@@ -2468,8 +2479,7 @@ export function createDesktopRuntime(
   };
 
   return {
-    connectorSession: () =>
-      !stopped && signedInOrigin() ? signInGeneration : null,
+    connectorSession,
     connectionQuery: (origin, start, prove) =>
       desktopRequest(
         origin,

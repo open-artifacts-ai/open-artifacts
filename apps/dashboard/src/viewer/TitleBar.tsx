@@ -42,6 +42,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ApiClientError, api } from "../api/client";
+import { apiFetch } from "../api/dashboardBuild";
 import { useViewerPin } from "../api/pins";
 import {
   qk,
@@ -717,7 +718,7 @@ export function TitleBar({
         { version },
         PdfExportResultSchema,
       );
-      const res = await fetch(result.url);
+      const res = await apiFetch(result.url);
       if (!res.ok) {
         let msg = "Could not export PDF.";
         try {

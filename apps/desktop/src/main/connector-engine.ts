@@ -34,7 +34,12 @@ import {
   registeredAttempt,
 } from "./connector-receipts.ts";
 import { claudeDesktopRunning } from "./connector-restart.ts";
-import { createConnectorVerifier, type Launch } from "./connector-self-test.ts";
+import {
+  createConnectorVerifier,
+  type Launch,
+  type ProbeFailure,
+  type ServiceChecks,
+} from "./connector-self-test.ts";
 import { type createDesktopMemory, memoryAccess } from "./desktop-memory.ts";
 import type { DesktopRuntime } from "./desktop-runtime.ts";
 import type { WorkspaceBus } from "./workspace-bus.ts";
@@ -56,7 +61,10 @@ interface EngineOptions {
   copyPrompt: (text: string) => void;
 }
 
-const failure = (id: ConnectorId, error: string): ConnectConnectorResult => ({
+const failure = (
+  id: ConnectorId,
+  error: string,
+): Extract<ConnectConnectorResult, { ok: false }> => ({
   ok: false,
   id,
   status: "failed",
@@ -87,14 +95,13 @@ function setupDiagnostic(error: unknown): string {
 
 interface Verification {
   stamp?: string;
-  memoryFailed?: boolean;
+  services?: ServiceChecks;
   status: "checking" | "restart_needed" | "connected" | "settings_added";
   error?: string;
 }
 
-// One engine per interactive session. No app waits for another app's probe,
-// an agent roster or a daemon WebSocket. A disk entry or external receipt
-// alone is never sufficient evidence that the launcher works.
+// Only stdio probes are serialized. A disk entry or external receipt alone
+// is never sufficient evidence that the launcher works.
 export function createConnectorEngine(deps: EngineOptions) {
   const { env, platform, resources, bus } = deps;
   const home = env.homeDir;
@@ -104,8 +111,8 @@ export function createConnectorEngine(deps: EngineOptions) {
   const checks = new Map<ConnectorId, Verification>();
   const reviews = new Map<ConnectorId, string>();
   const backups = new Map<ConnectorId, string>();
-  const busy = new Set<ConnectorId>();
-  let session: number | null = null;
+  let busy = new Set<ConnectorId>();
+  let session: AbortSignal | null = null;
   let installing: Promise<string[]> | undefined;
   function refreshLauncher() {
     installing ??= installBusLauncher(busHome, resources, platform).finally(
@@ -122,14 +129,18 @@ export function createConnectorEngine(deps: EngineOptions) {
     const current = runtime?.connectorSession() ?? null;
     if (current !== session) {
       session = current;
+      // Old finally blocks can only release their own session's rows.
+      busy = new Set();
       receipts.reset();
       checks.clear();
       reviews.clear();
       backups.clear();
     }
-    if (!origin || !runtime || current === null) return;
+    if (!origin || !runtime || !current || current.aborted) return;
     const active = () =>
-      current === runtime.connectorSession() && origin === deps.origin();
+      !current.aborted &&
+      current === runtime.connectorSession() &&
+      origin === deps.origin();
     const desktopEntry = desktopProxyEntry(busHome, origin, platform);
     const profile = {
       home,
@@ -151,7 +162,7 @@ export function createConnectorEngine(deps: EngineOptions) {
       assets: join(resources, "assets"),
       ...adapterFiles(env, active),
     };
-    return { options, adapter, runtime, origin, active };
+    return { options, adapter, runtime, origin, active, signal: current, busy };
   }
 
   async function connect(
@@ -159,8 +170,8 @@ export function createConnectorEngine(deps: EngineOptions) {
     action?: ConnectorAction,
   ): Promise<ConnectConnectorResult> {
     const ctx = scope();
-    if (!ctx || busy.has(id)) return failure(id, "changed");
-    const { options, adapter, runtime, origin, active } = ctx;
+    if (!ctx || ctx.busy.has(id)) return failure(id, "changed");
+    const { options, adapter, runtime, origin, active, signal, busy } = ctx;
     const review = reviews.get(id);
     reviews.delete(id);
     if (action === "review") {
@@ -220,18 +231,20 @@ export function createConnectorEngine(deps: EngineOptions) {
         return failure(id, "changed");
     } else if (item.status === "config_error")
       return failure(id, "Check this app’s configuration file.");
-    const retryMemory = checks.get(id)?.memoryFailed === true;
+    const retryMemory = checks.get(id)?.services?.memory?.ok === false;
+    let verifyingStamp: string | undefined;
     busy.add(id);
     checks.set(id, { stamp: item.stamp, status: "checking" });
     deps.change();
     let stage: ConnectorFailureStage = "bus_register";
-    function fail(message: string) {
-      if (active())
-        checks.set(id, {
-          stamp: read()?.stamp,
-          status: "settings_added",
-          error: message,
-        });
+    function fail(message: string, services?: ServiceChecks) {
+      if (!active()) return failure(id, "changed");
+      checks.set(id, {
+        stamp: verifyingStamp ?? read()?.stamp,
+        status: "settings_added",
+        error: message,
+        services,
+      });
       return { ...failure(id, message), failureStage: stage };
     }
     try {
@@ -249,6 +262,7 @@ export function createConnectorEngine(deps: EngineOptions) {
       let registration: unknown;
       if (attempt) {
         registration = await runtime.connectionQuery(origin);
+        if (!active()) return failure(id, "changed");
         if (!registration)
           return fail(
             "Could not check the app with this workspace. Retry when online.",
@@ -269,8 +283,7 @@ export function createConnectorEngine(deps: EngineOptions) {
       }
       if (!active()) return failure(id, "changed");
       const access = memoryAccess(registration, origin);
-      let memoryFailure: ConnectorFailureStage | undefined;
-      let memoryLaunch: Launch | undefined;
+      let memory: Launch | ProbeFailure | undefined;
       let memoryEntry: Record<string, unknown> | null = null;
       if (access) {
         try {
@@ -289,14 +302,18 @@ export function createConnectorEngine(deps: EngineOptions) {
             enrollment.name,
           );
           memoryEntry = bundledProxy(id, base);
-          memoryLaunch = {
+          memory = {
             command: base.command,
             args: base.args,
             env: (memoryEntry.environment ?? memoryEntry.env) as Launch["env"],
           };
         } catch {
           // Don't leak OAuth diagnostics or install a credential-less helper.
-          memoryFailure = "memory_error";
+          memory = {
+            ok: false,
+            stage: "authorization",
+            error: "Memory needs authorization.",
+          };
         }
       }
       stage = "config_write";
@@ -327,6 +344,7 @@ export function createConnectorEngine(deps: EngineOptions) {
               ok: false,
               error: "The app settings changed. Retry setup.",
             };
+          verifyingStamp = saved.stamp;
           stage = "bus_register";
           try {
             await installDesktopAdapter(id, adapter, saved.sharedAdapter);
@@ -341,39 +359,35 @@ export function createConnectorEngine(deps: EngineOptions) {
             };
           }
           stage = "mcp_error";
-          const result = await verify(
+          return verify(
             launch,
-            memoryLaunch,
+            memory,
             origin,
             () => active() && read()?.stamp === saved.stamp,
+            signal,
           );
-          if (!result.ok && "timedOut" in result && result.timedOut)
-            stage = "mcp_timeout";
-          if (result.ok && result.memoryFailed)
-            memoryFailure = result.memoryTimedOut
-              ? "memory_timeout"
-              : "memory_error";
-          return result;
         },
       });
       if (!active()) return failure(id, "changed");
-      if (!result.ok) {
-        fail(result.error);
-        return { ...result, manualSnippet: "", failureStage: stage };
-      }
       const saved = read();
+      if (verifyingStamp && saved?.stamp !== verifyingStamp) {
+        checks.delete(id);
+        return failure(id, "changed");
+      }
+      if (!result.ok) {
+        fail(result.error, result.services);
+        return {
+          ...result,
+          manualSnippet: "",
+          ...(result.services ? {} : { failureStage: stage }),
+        };
+      }
       if (!saved?.exact || saved.attempt !== attempt)
         return fail("The app settings changed. Retry setup.");
       const status = reopen ? "restart_needed" : "connected";
-      const memoryFailed = !!memoryFailure;
-      checks.set(id, { stamp: saved.stamp, status, memoryFailed });
+      checks.set(id, { stamp: saved.stamp, status, services: result.services });
       receipts.reset();
-      return {
-        ...result,
-        status,
-        memoryFailed,
-        ...(memoryFailure ? { failureStage: memoryFailure } : {}),
-      };
+      return { ...result, status, memoryFailed: false };
     } catch (error) {
       return fail(setupDiagnostic(error));
     } finally {
@@ -413,6 +427,7 @@ export function createConnectorEngine(deps: EngineOptions) {
         backup: backups.has(id),
         configured: !!row.stamp,
         ...check,
+        memoryFailed: check?.services?.memory?.ok === false,
         localVerified:
           !!row.exact &&
           (check?.status === "connected" || check?.status === "restart_needed"),
@@ -423,8 +438,8 @@ export function createConnectorEngine(deps: EngineOptions) {
 
   async function disconnect(id: ConnectorId): Promise<ConnectConnectorResult> {
     const ctx = scope();
-    if (!ctx || busy.has(id)) return failure(id, "changed");
-    const { options, active, adapter } = ctx;
+    if (!ctx || ctx.busy.has(id)) return failure(id, "changed");
+    const { options, active, adapter, busy } = ctx;
     busy.add(id);
     try {
       const item = detectConnectors(options).find((row) => row.id === id);

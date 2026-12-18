@@ -64,9 +64,20 @@ export function connectorAttempts(
 export function connectorFailure(
   result: ConnectConnectorResult,
 ): ConnectorFailureStage | undefined {
-  if (result.failureStage) return result.failureStage;
+  // Use only the verifier's final, structured results after its local retry.
+  // Timeout-like text from a helper cannot masquerade as a deadline.
+  const { main, memory } = result.services ?? {};
+  if (main && !main.ok) {
+    if (main.stage === "config") return "config_write";
+    return main.timedOut ? "mcp_timeout" : "mcp_error";
+  }
+  if (memory && !memory.ok)
+    return memory.timedOut ? "memory_timeout" : "memory_error";
   if (!result.ok)
-    return result.status === "remote_only" ? "other" : "config_write";
+    return (
+      result.failureStage ??
+      (result.status === "remote_only" ? "other" : "config_write")
+    );
   if (result.memoryFailed) return "memory_error";
   if (result.status === "restart_needed") return "restart_required";
   return result.status === "connected" ? undefined : "other";

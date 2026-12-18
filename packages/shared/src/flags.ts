@@ -54,6 +54,7 @@ import { z } from "zod";
  * stored workspace opt-ins are ignored (fail closed).
  * `app.command_palette`: the global command palette, Cmd+K / Ctrl+K, and its
  * SearchBox hint (#4513). Off, no hint and no shortcut listener mount.
+ * `app.stale_tab_reload`: a tab-local reload notice for newer dashboard builds (#4951).
  * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270)
  * and the app's feed of open asks and agent replies (`GET /api/v1/desktop/feed`).
  * Off, both 404 (fail closed).
@@ -159,6 +160,7 @@ export const MOBILE_NATIVE_ACTIONS_FLAG = "mobile.native_actions" as const;
 export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
 /** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
 export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
+export const STALE_TAB_RELOAD_FLAG = "app.stale_tab_reload" as const;
 /** Runtime flag key for referral invites that earn free months (cloud#862). */
 export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
 /**
@@ -224,6 +226,7 @@ export const RUNTIME_FLAGS = [
   MOBILE_NATIVE_ACTIONS_FLAG,
   VIEWER_TOP_NAV_V2_FLAG,
   APP_COMMAND_PALETTE_FLAG,
+  STALE_TAB_RELOAD_FLAG,
   REFERRAL_INVITES_FLAG,
   FOLDER_PROJECT_LINKS_FLAG,
   BULK_MCP_MOVE_FLAG,
@@ -304,6 +307,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MOBILE_NATIVE_ACTIONS_FLAG]: false,
   [VIEWER_TOP_NAV_V2_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
+  [STALE_TAB_RELOAD_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
   [FOLDER_PROJECT_LINKS_FLAG]: false,
   [BULK_MCP_MOVE_FLAG]: false,
@@ -363,6 +367,7 @@ export const RuntimeFlagsSchema = z.object({
   [MOBILE_NATIVE_ACTIONS_FLAG]: z.boolean().default(false),
   [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
+  [STALE_TAB_RELOAD_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
   [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
   [BULK_MCP_MOVE_FLAG]: z.boolean().default(false),
@@ -558,6 +563,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [MOBILE_NATIVE_ACTIONS_FLAG]: { tier: "internal" },
   [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
+  [STALE_TAB_RELOAD_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },
   [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
   [BULK_MCP_MOVE_FLAG]: { tier: "internal" },

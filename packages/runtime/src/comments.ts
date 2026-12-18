@@ -265,6 +265,7 @@ export function createComments(
     "html";
   const hasPins = format === "image" || format === "pdf";
   let mode: Mode = "off";
+  let parsing = document.readyState === "loading";
   /** Disposed: nothing may paint or send again (#1473 review). */
   let ended = false;
   /**
@@ -283,12 +284,10 @@ export function createComments(
     | undefined;
   /** Text index of the body, rebuilt when the text version or the body changes. */
   let index: TextIndex | null = null;
-  let indexVer = -1;
   let indexBody: HTMLElement | null = null;
-  let stampedVer = -1;
   let stampedBody: HTMLElement | null = null;
   let blockMap: Map<string, Element> = new Map();
-  /** Bumped by every DOM mutation outside the overlay. */
+  /** Bumped by content mutations outside the overlay. */
   let textVer = 0;
   /** Resolved threads for the current text and thread set; null = stale. */
   let slots: Slot[] | null = null;
@@ -340,6 +339,7 @@ export function createComments(
   const adoptSheet = () => {
     if (typeof CSSStyleSheet === "undefined") return;
     if (!sheet) {
+      if (!painted.length && !draftText) return;
       try {
         sheet = new CSSStyleSheet();
         sheet.replaceSync(PAGE_CSS);
@@ -364,9 +364,8 @@ export function createComments(
 
   const getIndex = (): TextIndex => {
     const body = document.body;
-    if (!index || indexVer !== textVer || indexBody !== body) {
+    if (!index || indexBody !== body) {
       index = body ? indexText(body) : { text: "", nodes: [], starts: [] };
-      indexVer = textVer;
       indexBody = body;
     }
     return index;
@@ -375,9 +374,8 @@ export function createComments(
   const ensureBlockIds = (): Map<string, Element> => {
     const body = document.body;
     if (!body) return new Map();
-    if (stampedVer === textVer && stampedBody === body) return blockMap;
+    if (stampedBody === body) return blockMap;
     blockMap = stampBlockIds(body);
-    stampedVer = textVer;
     stampedBody = body;
     return blockMap;
   };
@@ -416,17 +414,21 @@ export function createComments(
   /** Resolve every thread once per text version and thread set. */
   function ensureSlots(): Slot[] {
     if (slots) return slots;
-    const blocks = ensureBlockIds();
-    const idx = getIndex();
-    const resolve = createTextResolver(idx.text);
+    // A shell sends an empty set even on a page with no comments. Neither
+    // that nor pins need a body walk, a flat string or block attributes.
+    let resolve: ReturnType<typeof createTextResolver> | undefined;
     slots = threads.map((thread): Slot => {
       if (thread.anchor.kind !== "text") {
         return { thread, state: "pin", range: null };
       }
-      const res: Resolution = resolve(thread.anchor as TextAnchor);
+      const idx = getIndex();
+      resolve ??= createTextResolver(idx.text);
+      // Claim a block's identity before a subsequent edit can move it, even
+      // if the quote is still exact on this pass.
+      const { blockId } = thread.anchor;
+      const el = blockId ? ensureBlockIds().get(blockId) : undefined;
+      const res: Resolution = resolve(thread.anchor);
       if (res.state === "orphan") {
-        const blockId = (thread.anchor as TextAnchor).blockId;
-        const el = blockId ? (blocks.get(blockId) ?? null) : null;
         if (el?.isConnected) {
           const range = document.createRange();
           range.selectNodeContents(el);
@@ -753,7 +755,7 @@ export function createComments(
   }
 
   function report(force: boolean) {
-    if (mode === "off" || !document.body) return;
+    if (parsing || mode === "off" || !document.body) return;
     const positions = compute();
     lastPositions.clear();
     for (const p of positions) lastPositions.set(p.id, p);
@@ -790,6 +792,7 @@ export function createComments(
   let wantReport = false;
   let wantButton = false;
   const schedule = (measure: boolean, button: boolean) => {
+    if (parsing) return;
     wantReport ||= measure;
     wantButton ||= button;
     if (raf || mode === "off") return;
@@ -829,6 +832,7 @@ export function createComments(
     ) ?? null;
 
   function selection(): { start: number; end: number; range: Range } | null {
+    if (parsing) return null;
     const sel = getSelection();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
     const range = sel.getRangeAt(0);
@@ -955,7 +959,6 @@ export function createComments(
         ? { start: kept.start, end: kept.end }
         : null);
     if (!s) return hideButton();
-    ensureBlockIds();
     const idx = getIndex();
     const block: BlockHint = {};
     if (format === "pdf") {
@@ -976,10 +979,11 @@ export function createComments(
         line++;
       block.line = line;
     }
-    const blockId =
-      (bridge.shellProtocol?.() ?? 0) >= SHELL_BLOCK_ANCHORS
-        ? closestBlockId(nodeAtIndex(idx, s.start))
-        : undefined;
+    let blockId: string | undefined;
+    if ((bridge.shellProtocol?.() ?? 0) >= SHELL_BLOCK_ANCHORS) {
+      ensureBlockIds();
+      blockId = closestBlockId(nodeAtIndex(idx, s.start));
+    }
     const { version: _v, ...anchor } = createTextAnchor(
       idx.text,
       s.start,
@@ -1089,6 +1093,26 @@ export function createComments(
   }
 
   // ---- shell messages ----
+  function focusThread(id: string) {
+    const p = lastPositions.get(id);
+    if (p?.top != null) {
+      const top = Math.max(0, p.top - innerHeight / 3);
+      const reduced =
+        typeof matchMedia === "function" &&
+        matchMedia("(prefers-reduced-motion: reduce)").matches;
+      try {
+        scrollTo({ top, behavior: reduced ? "auto" : "smooth" });
+      } catch {
+        scrollTo(0, top);
+      }
+    }
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      flashId = undefined;
+      report(false);
+    }, FLASH_MS);
+  }
+
   const off = bridge.on((m) => {
     if (m.type === "comments.mode") {
       const was = mode;
@@ -1137,24 +1161,9 @@ export function createComments(
     } else if (m.type === "comments.comment") {
       if (mode === "select") onCommentClick();
     } else if (m.type === "comments.focus") {
-      const p = lastPositions.get(m.id);
-      if (p?.top != null) {
-        const top = Math.max(0, p.top - innerHeight / 3);
-        const reduced =
-          typeof matchMedia === "function" &&
-          matchMedia("(prefers-reduced-motion: reduce)").matches;
-        try {
-          scrollTo({ top, behavior: reduced ? "auto" : "smooth" });
-        } catch {
-          scrollTo(0, top);
-        }
-      }
       flashId = m.id;
-      clearTimeout(flashTimer);
-      flashTimer = setTimeout(() => {
-        flashId = undefined;
-        report(false);
-      }, FLASH_MS);
+      if (parsing) return;
+      focusThread(flashId);
       report(false);
     }
   });
@@ -1183,18 +1192,18 @@ export function createComments(
     );
   };
   const onMutation = (records: MutationRecord[]) => {
-    if (
-      records.every(
-        (r) => r.type === "attributes" && r.attributeName === "data-oa-id",
-      )
-    )
-      return;
     // A page that rewrote `adoptedStyleSheets` may not repaint anything: the
     // observer is the first thing to notice (#1473 review).
     adoptSheet();
     if (records.every(ours)) return;
     if (records.every((r) => r.type === "attributes")) return;
     textVer++;
+    // Release detached nodes even if nobody needs another index.
+    index = null;
+    indexBody = null;
+    stampedBody = null;
+    blockMap.clear();
+    if (!threads.length && !draftText && !ghost) return;
     const now = Date.now();
     if (!pendingSince) pendingSince = now;
     clearTimeout(mutTimer);
@@ -1206,25 +1215,42 @@ export function createComments(
       ),
     );
   };
-  // <html>, not <body>: a replaced or late body is a change there. The script
-  // runs from <head>, so documentElement always exists.
+  // Watch <html> so replacing the body stays observable. The runtime can
+  // load in <head>. Resolve the latest shell state once the parser finishes
+  // instead of observing every chunk and indexing a partial document.
   const observer =
     typeof MutationObserver === "undefined"
       ? undefined
       : new MutationObserver(onMutation);
-  observer?.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-    ...(format === "html" ? { attributes: true } : {}),
-  });
-  // <html>, as for mutations: a replaced body stays observed. Our overlay is
-  // absolutely placed, so moving the button never resizes the document.
   const sizer =
     typeof ResizeObserver === "undefined"
       ? undefined
       : new ResizeObserver(onResize);
-  sizer?.observe(document.documentElement);
+  const startObserving = () => {
+    observer?.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      // Watch presentation changes for sheet recovery, never our own IDs.
+      ...(format === "html"
+        ? { attributeFilter: ["class", "style", "hidden", "open"] }
+        : {}),
+    });
+    sizer?.observe(document.documentElement);
+    if (!parsing) return;
+    parsing = false;
+    report(false);
+    if (flashId) focusThread(flashId);
+    if (mode === "select") {
+      reportSelection();
+      showButton();
+    }
+  };
+  if (parsing)
+    document.addEventListener("DOMContentLoaded", startObserving, {
+      once: true,
+    });
+  else startObserving();
   document.addEventListener("selectionchange", onSelectionChange);
   // Touch WebKit needs a click listener on an element in the image's
   // ancestry to synthesize a click from a tap. The body may load later.
@@ -1241,6 +1267,7 @@ export function createComments(
 
   const dispose = () => {
     off();
+    document.removeEventListener("DOMContentLoaded", startObserving);
     fonts?.removeEventListener?.("loadingdone", onFontsLoaded);
     observer?.disconnect();
     sizer?.disconnect();

@@ -12,6 +12,29 @@ const SEL = "[data-oa-ask]";
 export const SHELL_LIVE_ASKS = 13;
 const LIVE_SEL =
   '[data-oa-ask-ref],[data-oa-ask-list],a[href^="#oa-ask-"],a[href^="#oa-list-"]';
+const MARKERS = `${SEL},${LIVE_SEL}`;
+const MARKER_ATTRIBUTES = [
+  "data-oa-ask",
+  "data-oa-ask-ref",
+  "data-oa-ask-list",
+  "href",
+];
+
+/** With no slots, only a new marker can make a report necessary. */
+function addsMarker(record: MutationRecord): boolean {
+  if (record.type === "attributes")
+    return record.target instanceof Element && record.target.matches(MARKERS);
+  for (let i = 0; i < record.addedNodes.length; i++) {
+    const node = record.addedNodes[i];
+    if (
+      node instanceof Element &&
+      (node.matches(MARKERS) || node.querySelector(MARKERS))
+    )
+      return true;
+  }
+  return false;
+}
+
 function marker(el: HTMLElement) {
   if (el.hasAttribute("data-oa-ask")) return { key: el.dataset.oaAsk };
   if (el.hasAttribute("data-oa-ask-list") || el.matches('a[href^="#oa-list-"]'))
@@ -90,6 +113,7 @@ export function createAskSlots(
   let last = "[]";
   let raf = 0;
   let ended = false;
+  let parsing = document.readyState === "loading";
 
   const instances = new WeakMap<HTMLElement, number>();
   let nextInstance = 1;
@@ -226,6 +250,7 @@ export function createAskSlots(
         },
       };
     });
+    watchDocument();
     refreshOccluders();
   };
 
@@ -353,7 +378,7 @@ export function createAskSlots(
   let force = false;
   const schedule = (f = false) => {
     force ||= f;
-    if (raf || ended) return;
+    if (raf || ended || parsing) return;
     raf = requestAnimationFrame(() => {
       raf = 0;
       if (ended) return;
@@ -371,39 +396,42 @@ export function createAskSlots(
   const mo =
     typeof MutationObserver === "undefined"
       ? undefined
-      : new MutationObserver(() => schedule());
-  /**
-   * Watch the document's own changes once a slot exists, or once the shell has
-   * said it reads them (protocol 8): before that a page pays nothing for this,
-   * and a page with no slots is the common case.
-   */
-  let watching = false;
-  const watchDocument = () => {
-    if (watching || ended) return;
-    if ((bridge.shellProtocol?.() ?? 0) < SHELL_ASK_SLOTS && !find().length)
-      return;
-    watching = true;
+      : new MutationObserver((records) => {
+          if (tracked.length || records.some(addsMarker)) schedule();
+        });
+  // Keep discovering late slots on an empty page without subscribing to
+  // every class/style change. Switch filters only on the first or last slot.
+  let watchingGeometry: boolean | undefined;
+  function watchDocument() {
+    const geometry = tracked.length > 0;
+    if (parsing || ended || watchingGeometry === geometry) return;
+    if (!geometry && (bridge.shellProtocol?.() ?? 0) < SHELL_ASK_SLOTS) return;
+    mo?.disconnect();
+    watchingGeometry = geometry;
     mo?.observe(document.documentElement, {
       childList: true,
       subtree: true,
-      attributes: true,
-      attributeFilter: [
-        "data-oa-ask",
-        "data-oa-ask-ref",
-        "data-oa-ask-list",
-        "href",
-        "data-oa-pins",
-        "data-oa-person",
-        "data-oa-agent",
-        "data-oa-page",
-        "style",
-        "class",
-      ],
+      attributeFilter: geometry
+        ? [
+            ...MARKER_ATTRIBUTES,
+            "data-oa-pins",
+            "data-oa-person",
+            "data-oa-agent",
+            "data-oa-page",
+            "style",
+            "class",
+          ]
+        : MARKER_ATTRIBUTES,
     });
+  }
+  const start = () => {
+    parsing = false;
+    watchDocument();
+    schedule();
   };
-  watchDocument();
   const onMove = () => schedule();
   const onScroll = () => {
+    if (!tracked.length) return;
     if (tracked.some(({ el }) => !el.isConnected)) refresh();
     report(false);
   };
@@ -424,6 +452,7 @@ export function createAskSlots(
       watchDocument();
       const h = clamp(m.h, 0, SLOT_H_MAX);
       sizes.set(m.key, h);
+      if (parsing) return;
       const hit = find().find(([k, el]) => k === m.key && !marker(el).kind);
       if (hit) size(hit[1], h);
       schedule();
@@ -432,6 +461,7 @@ export function createAskSlots(
 
   const stop = () => {
     ended = true;
+    document.removeEventListener("DOMContentLoaded", start);
     off();
     liveStyle.remove();
     for (const el of liveElements) delete el.dataset.oaLiveSlot;
@@ -441,7 +471,12 @@ export function createAskSlots(
     removeEventListener("resize", onMove);
     removeEventListener("scroll", onScroll, true);
   };
-  signal?.addEventListener("abort", stop);
-  schedule();
+  if (signal?.aborted) stop();
+  else {
+    signal?.addEventListener("abort", stop);
+    if (parsing)
+      document.addEventListener("DOMContentLoaded", start, { once: true });
+    else start();
+  }
   return { dispose: stop };
 }

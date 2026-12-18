@@ -62,6 +62,7 @@ describe("runtime flag registry (#3947)", () => {
       "mobile.native_actions",
       "viewer.top_nav_v2",
       "app.command_palette",
+      "app.stale_tab_reload",
       "billing.referral_invites",
       "folders.project_links",
       "folders.bulk_mcp_move",
