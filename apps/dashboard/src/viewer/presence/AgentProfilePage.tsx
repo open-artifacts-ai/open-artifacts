@@ -11,6 +11,7 @@ import { ArrowLeft, ChevronRight, ClipboardList, FileText } from "lucide-react";
 import { useFlag } from "../../api/useFlag";
 import { useMe } from "../../auth/useMe";
 import { canUseBus } from "../../bus/access";
+import { shortName } from "../../bus/namespaces";
 import { agoText } from "../../foryou/model";
 import { useDocumentTitle } from "../../layout/useDocumentTitle";
 import { AppLink } from "../../library/AppLink";
@@ -18,14 +19,23 @@ import { AgentTile } from "../comments/AuthorFace";
 import { Connection, useAgentProfile } from "./Profile";
 
 export function AgentProfilePage() {
-  const { artifactId = "" } = useParams({ strict: false }) as {
+  const {
+    artifactId = "",
+    sessionId,
+    roleId,
+  } = useParams({ strict: false }) as {
     artifactId?: string;
+    sessionId?: string;
+    roleId?: string;
   };
   const query = useLocation({ select: (l) => l.searchStr });
   const source = AgentProfileSourceSchema.safeParse(
     Object.fromEntries(new URLSearchParams(query)),
   );
-  const enabled = useFlag(VIEWER_PRESENCE_FLAG);
+  const viewer = useFlag(VIEWER_PRESENCE_FLAG);
+  const consolidated = useFlag("agents.consolidated_view");
+  const standalone = !!(sessionId || roleId);
+  const enabled = standalone ? consolidated : viewer;
   const state = useMe();
   const me = state.status === "authed" ? state.me : undefined;
   const allowed =
@@ -35,9 +45,14 @@ export function AgentProfilePage() {
     me.auth?.cap !== "guest" &&
     me.auth?.cap !== "restricted";
   const ref =
-    allowed && source.success && isId(artifactId)
-      ? { artifactId, source: source.data, audience: me.user.id }
-      : undefined;
+    allowed && standalone && canUseBus(me)
+      ? {
+          audience: me.user.id,
+          source: roleId ? { role: roleId } : { session: sessionId ?? "" },
+        }
+      : allowed && source.success && isId(artifactId)
+        ? { artifactId, source: source.data, audience: me.user.id }
+        : undefined;
   const { profile, pending } = useAgentProfile(ref, true);
   useDocumentTitle(profile?.name ?? null);
   if (pending || state.status === "loading") return null;
@@ -53,17 +68,23 @@ export function AgentProfilePage() {
       </div>
     );
   const target = ref.source;
+  const params = new URLSearchParams(query);
+  const tab =
+    ["roles", "projects"].find((t) => t === params.get("from")) ?? "sessions";
+  params.delete("from");
   const back =
-    "viewer" in target
-      ? viewerPath(artifactId)
-      : commentHref(viewerPath(artifactId), target.thread, target.comment);
+    "role" in target || "session" in target
+      ? `/agents/${tab}?${params}`
+      : "viewer" in target
+        ? viewerPath(artifactId)
+        : commentHref(viewerPath(artifactId), target.thread, target.comment);
   const bus = canUseBus(me);
   const mine = profile.mine;
   return (
     <div className="oa-presence vp-page">
       <nav className="vp-nav" aria-label="Agent profile">
         <AppLink href={back}>
-          <ArrowLeft size={15} /> Back to artifact
+          <ArrowLeft size={15} /> Back to {standalone ? tab : "artifact"}
         </AppLink>
         <span className="vp-grow" />
         {bus && (
@@ -89,7 +110,9 @@ export function AgentProfilePage() {
         </div>
         {mine && (
           <section className="vp-card">
-            <h2>Now</h2>
+            <h2>
+              {standalone && profile.state === "away" ? "Last report" : "Now"}
+            </h2>
             {mine.status && <p className="vp-report">{mine.status}</p>}
             <small>
               {[
@@ -120,11 +143,34 @@ export function AgentProfilePage() {
                   )}
                   {mine.namespace && (
                     <>
+                      {standalone && (
+                        <>
+                          <dt>Project</dt>
+                          <dd>{shortName(mine.namespace, [mine.namespace])}</dd>
+                        </>
+                      )}
                       <dt>Namespace</dt>
                       <dd>{mine.namespace}</dd>
                     </>
                   )}
+                  {mine.startedAt && (
+                    <>
+                      <dt>Started</dt>
+                      <dd>{new Date(mine.startedAt).toLocaleString()}</dd>
+                    </>
+                  )}
+                  {standalone && (
+                    <>
+                      <dt>Role</dt>
+                      <dd>{mine.role ?? "None"}</dd>
+                    </>
+                  )}
                 </dl>
+                {standalone && (
+                  <AppLink className="vp-row" href="/settings/connections">
+                    See the app <ChevronRight size={15} />
+                  </AppLink>
+                )}
               </div>
             )}
           </section>
@@ -136,13 +182,17 @@ export function AgentProfilePage() {
             <AppLink
               className="vp-row"
               href={
-                "/agents/roles" +
-                (mine.namespace
-                  ? `?${new URLSearchParams({ ns: mine.namespace })}`
-                  : "")
+                standalone
+                  ? `/agents/roles?edit=${encodeURIComponent(roleId ?? sessionId ?? "")}`
+                  : "/agents/roles" +
+                    (mine.namespace
+                      ? `?${new URLSearchParams({ ns: mine.namespace })}`
+                      : "")
               }
             >
-              <span className="vp-grow">Edit role</span>
+              <span className="vp-grow">
+                {standalone && !mine.role ? "Give a role" : "Edit role"}
+              </span>
               <ChevronRight size={15} />
             </AppLink>
             <AppLink className="vp-row" href="/settings/connections#oa-ask-h">

@@ -194,14 +194,16 @@ export type AgentProfileSource = z.infer<typeof AgentProfileSourceSchema>;
 export const AgentProfileSchema = z.object({
   name: z.string(),
   owner: z.string(),
-  animal: z.object({
-    id: z.string(),
-    color: z
-      .number()
-      .int()
-      .min(0)
-      .max(PRESENCE_PALETTE_SIZE - 1),
-  }),
+  animal: z
+    .object({
+      id: z.string(),
+      color: z
+        .number()
+        .int()
+        .min(0)
+        .max(PRESENCE_PALETTE_SIZE - 1),
+    })
+    .nullable(),
   /** No state when the hub could not be reached. */
   state: z.enum(["live", "away"]).optional(),
   mine: z
@@ -210,6 +212,11 @@ export const AgentProfileSchema = z.object({
       app: z.string().optional(),
       version: z.string().optional(),
       namespace: z.string().optional(),
+      role: z.string().optional(),
+      startedAt: z.string().optional(),
+      connection: z
+        .enum(["Queued", "Waiting for your OK", "Starting"])
+        .optional(),
       lastActiveAt: z.string().optional(),
       status: z.string().optional(),
     })

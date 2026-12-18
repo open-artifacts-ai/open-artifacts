@@ -258,6 +258,10 @@ export type BusHubRpc = {
   ): Promise<{ identityId: string; kind: string } | null>;
   /** #1889: the current bus name of each agent identity in this member's own hub, with its role (#3132). */
   namesOf(identityIds: string[]): Promise<AgentNameRow[]>;
+  ownedProfile(
+    id: string,
+    role: boolean,
+  ): Promise<{ session: BusAgent; identityId: string | null } | null>;
   profileOf(identityId: string): Promise<BusAgent | null>;
   /** #3335: the current name and holder of each role id in this member's own hub. */
   rolesOf(roleIds: string[]): Promise<RoleFaceRow[]>;

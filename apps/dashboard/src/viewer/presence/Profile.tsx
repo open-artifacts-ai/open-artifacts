@@ -25,7 +25,16 @@ export type ProfileRef = {
 
 /** The response may contain private status. Never reuse it across accounts or
  * access tiers, or show a previous success after permission was withdrawn. */
-export function useAgentProfile(ref?: ProfileRef, detail = false) {
+export function useAgentProfile(
+  ref?:
+    | ProfileRef
+    | {
+        audience: string;
+        source: { session: string } | { role: string };
+        artifactId?: undefined;
+      },
+  detail = false,
+) {
   const query = useQuery({
     queryKey: [
       "agent-profile",
@@ -39,7 +48,7 @@ export function useAgentProfile(ref?: ProfileRef, detail = false) {
       const params = new URLSearchParams(ref.source);
       if (detail) params.set("detail", "1");
       return api.get(
-        `${R.agentProfile(ref.artifactId)}?${params}`,
+        `${ref.artifactId ? R.agentProfile(ref.artifactId) : R.busAgentProfile}?${params}`,
         AgentProfileSchema,
         signal,
       );
@@ -92,6 +101,7 @@ export function ViewerFace({
 }
 
 export function Connection({ profile }: { profile: AgentProfile }) {
+  if (profile.mine?.connection) return <>{profile.mine.connection}</>;
   if (!profile.state) return null;
   const away = profile.state === "away";
   return (

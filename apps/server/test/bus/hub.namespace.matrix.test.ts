@@ -671,6 +671,7 @@ describe("RPC surface", () => {
       "nameReservations",
       "namesOf",
       "observeRelease",
+      "ownedProfile",
       "ownerAwayChanged",
       "pendingNamespaceProposals",
       "pendingProposalSources",

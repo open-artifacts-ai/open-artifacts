@@ -345,6 +345,7 @@ export const R = {
   /** DELETE -> 204: revoke one of the caller's machines (idempotent; another member's or unknown: 404). */
   busMachine: (id: string) => `/api/v1/bus/machines/${seg(id)}`,
   /** GET -> BusAgents: the caller's open bus agents (canConnect; else 404). Empty when the bus is off. */
+  busAgentProfile: "/api/v1/bus/agent-profile",
   busAgents: "/api/v1/bus/agents",
   /**
    * GET -> BusRoles: the caller's role addresses (#1296), with `live` false

@@ -58,6 +58,12 @@ const TILES = {
     stroke: 2,
     bot: "size-[21px]",
   },
+  38: {
+    box: "size-[38px] rounded-lg",
+    glyph: "size-[34px]",
+    stroke: 2.4,
+    bot: "size-6",
+  },
   48: {
     box: "size-12 rounded-[10px]",
     glyph: "size-10",
