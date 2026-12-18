@@ -27,6 +27,17 @@ test("Quick start on first sign-in and with a legacy Welcome", {
   const checklist = page.getByRole("region", { name: "Get started" });
   const setup = page.getByRole("link", { name: "Set up connection" });
   const outage = page.getByText(/Live status isn't available/);
+  // The smoke suite shares one Worker. Other specs publish public pages,
+  // so ask the Worker for just this fresh account's real artifacts.
+  await page.route(
+    (url) =>
+      url.pathname === R.artifacts && url.searchParams.get("scope") === "all",
+    (route) => {
+      const url = new URL(route.request().url());
+      url.searchParams.set("owner", "me");
+      return route.continue({ url: url.href });
+    },
+  );
   await page.goto("/");
   if (me.flags[ONBOARDING_INSPIRATION_FLAG]) {
     await expect(quest).toBeInViewport();
