@@ -1175,25 +1175,33 @@ export const passkeySettings = sqliteTable("passkey_settings", {
   updatedAt: integer("updated_at").notNull(),
 });
 
-export const tokens = sqliteTable("tokens", {
-  id: text("id").primaryKey(),
-  userId: text("user_id")
-    .notNull()
-    .references(() => users.id),
-  label: text("label").notNull(),
-  tokenHash: text("token_hash").notNull().unique(),
-  createdAt: integer("created_at").notNull(),
-  lastUsedAt: integer("last_used_at"),
-  revokedAt: integer("revoked_at"),
-  // Issued by Desktop PKCE, never inferred from the editable token label.
-  desktopClient: text("desktop_client"),
-  // Versions published with this token (+1 in the publish batch).
-  versionsPublished: integer("versions_published").notNull().default(0),
-  // #2619 Step 2: per-token opt-in for shared GitHub repo reads (default off).
-  githubReads: integer("github_reads").notNull().default(0),
-  // #3997 Slice 1: access scope ('full' or 'read'; inline CHECK in 0076).
-  scope: text("scope").notNull().default("full"),
-});
+export const tokens = sqliteTable(
+  "tokens",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+    label: text("label").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    createdAt: integer("created_at").notNull(),
+    lastUsedAt: integer("last_used_at"),
+    revokedAt: integer("revoked_at"),
+    // Issued by Desktop PKCE, never inferred from the editable token label.
+    desktopClient: text("desktop_client"),
+    // Versions published with this token (+1 in the publish batch).
+    versionsPublished: integer("versions_published").notNull().default(0),
+    // #2619 Step 2: per-token opt-in for shared GitHub repo reads (default off).
+    githubReads: integer("github_reads").notNull().default(0),
+    // #3997 Slice 1: access scope ('full' or 'read'; inline CHECK in 0076).
+    scope: text("scope").notNull().default("full"),
+  },
+  (t) => [
+    index("tokens_active_user_idx")
+      .on(t.userId)
+      .where(sql`${t.revokedAt} is null`),
+  ],
+);
 
 // #3998 Slice 2: write-only stream keys, in their own table so code that does
 // not know them never authenticates one (see migration 0101). `epoch` is the
@@ -1381,9 +1389,11 @@ export const agentGrants = sqliteTable(
       .notNull()
       .references(() => users.id),
     label: text("label"),
-    // Written at most once a minute (conditional upsert, waitUntil).
+    // At most once a minute, plus changes to connection status.
     lastUsedAt: integer("last_used_at"),
     clientVersion: text("client_version"),
+    // NULL for pre-#5090 grants until a handshake, probe or Memory request.
+    artifactsConnected: integer("artifacts_connected"),
     versionsPublished: integer("versions_published").notNull().default(0),
     // #2619 Step 2: per-grant opt-in for shared GitHub repo reads (default off).
     githubReads: integer("github_reads").notNull().default(0),

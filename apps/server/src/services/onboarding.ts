@@ -21,6 +21,7 @@ import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import { CONNECTED_AGENTS } from "../onboarding/agent-connected.js";
 import {
   TOUCHED_PREFIX,
   untouchedWelcomeSql,
@@ -120,12 +121,9 @@ export async function getOnboarding(
        and ${NOT_A_WELCOME} ${opts?.excludeMemory ? `and ${notSealedRaw()}` : ""}
        limit 1`,
     ).bind(userId),
-    // An agent is connected: an OAuth grant it used, or a token that was used.
     stmt(
       env.DB,
-      `select 1 as x from agent_grants where user_id = ?1
-       union all select 1 from tokens where user_id = ?1 and revoked_at is null and last_used_at is not null
-       limit 1`,
+      `select 1 from (${CONNECTED_AGENTS}) where id = ?1 limit 1`,
     ).bind(userId),
     stmt(
       env.DB,
@@ -598,11 +596,7 @@ export async function memberSetups(
       env.DB,
       `select key, value from settings where substr(key, 1, 11) = 'onboarding:'`,
     ),
-    stmt(
-      env.DB,
-      `select user_id as id from agent_grants
-       union select user_id from tokens where revoked_at is null and last_used_at is not null`,
-    ),
+    stmt(env.DB, `select distinct id from (${CONNECTED_AGENTS})`),
     stmt(
       env.DB,
       `select distinct owner_id as id from artifacts where deleted_at is null and not ${SELF_TEST}
