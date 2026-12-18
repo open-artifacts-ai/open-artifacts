@@ -22,6 +22,7 @@ import {
 } from "../settings/VisualOnboarding";
 import { AppLink } from "./AppLink";
 import { Step, Waiting } from "./steps";
+import { useFirstPageRefresh } from "./useFirstPageRefresh";
 
 /**
  * The first-run "Get started" checklist above an empty Library (Design,
@@ -61,10 +62,11 @@ export function GetStarted({
   // (the server's hasArtifacts counts Welcome and the self-test page, so it
   // can't tick this). A server without it: hasArtifacts, else the loaded own
   // artifacts minus the Welcome.
+  const serverPublished =
+    o?.firstArtifact !== undefined ? o.firstArtifact !== null : o?.hasArtifacts;
   const hasArtifacts =
-    o?.firstArtifact !== undefined
-      ? o.firstArtifact !== null
-      : (o?.hasArtifacts ?? ownIds.some((id) => id !== o?.welcomeId));
+    serverPublished ?? ownIds.some((id) => id !== o?.welcomeId);
+  useFirstPageRefresh(live && serverPublished !== undefined, hasArtifacts);
   const connected =
     o?.agentConnected ??
     ((tokens.data?.length ?? 0) > 0 || (clients.data?.length ?? 0) > 0);
@@ -107,14 +109,14 @@ export function GetStarted({
     if (!live || (all && bus)) return;
     const t = setInterval(() => {
       if (document.visibilityState === "hidden") return;
-      // Only what is still open; the Library's pages refetch only while no
-      // artifact exists yet.
       if (legacyConnection && !connected) {
         void qc.invalidateQueries({ queryKey: qk.tokens });
         void qc.invalidateQueries({ queryKey: qk.oauthClients });
       }
       if (!invited) void qc.invalidateQueries({ queryKey: qk.members });
-      if (!hasArtifacts) void qc.invalidateQueries({ queryKey: ["artifacts"] });
+      // Only legacy servers without a publication signal need list polling.
+      if (!hasArtifacts && serverPublished === undefined)
+        void qc.invalidateQueries({ queryKey: ["artifacts"] });
       // Without the bus, keep reading: connecting it brings two steps back.
       if (
         !connected ||
@@ -133,6 +135,7 @@ export function GetStarted({
     legacyConnection,
     invited,
     hasArtifacts,
+    serverPublished,
     bus,
     named,
     replied,

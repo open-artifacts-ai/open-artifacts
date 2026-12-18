@@ -6,7 +6,6 @@ import { api } from "../api/client";
 import { useOnboardingEvents } from "../api/onboardingEvents";
 
 import { toast } from "../layout/toast";
-import { copyText } from "../settings/ui";
 import { ExampleCard } from "./ExampleCard";
 import { examplePublishInput } from "./exampleTemplate";
 import { FirstRunQuest } from "./FirstRunQuest";
@@ -22,7 +21,7 @@ import {
 } from "./inspirationData";
 import "./inspirationShelf.css";
 import { PreviewModal, useExamplePreview } from "./PreviewModal";
-import { PromptCard } from "./PromptCard";
+import { PromptCard, usePromptCopy } from "./PromptCard";
 import { useExamples } from "./useExamples";
 
 function readQuest(): QuestState {
@@ -55,7 +54,8 @@ export function InspirationShelf({
   const [previewEx, setPreviewEx] = useExamplePreview();
   const track = useOnboardingEvents();
   const [copiedIds, setCopiedIds] = useState<Record<string, boolean>>({});
-  const [migrateCopied, setMigrateCopied] = useState(false);
+  const clipboard = usePromptCopy();
+  const migrateCopied = clipboard.copied === MIGRATION_PROMPT;
   const navigate = useNavigate();
   const qc = useQueryClient();
 
@@ -168,7 +168,7 @@ export function InspirationShelf({
         </div>
         <div className="cp-grid">
           {prompts.map((p) => (
-            <PromptCard key={p.title} prompt={p} />
+            <PromptCard key={p.title} prompt={p} clipboard={clipboard} />
           ))}
         </div>
       </section>
@@ -224,15 +224,9 @@ export function InspirationShelf({
             <button
               type="button"
               className={`btn sm${migrateCopied ? "" : " accent"}`}
-              onClick={() => {
-                copyText(MIGRATION_PROMPT, "Migration prompt copied", () =>
-                  track?.({
-                    event: "onboarding_prompt_copied",
-                    source: "starter_card",
-                  }),
-                );
-                setMigrateCopied(true);
-              }}
+              onClick={() =>
+                clipboard.copy(MIGRATION_PROMPT, "Migration prompt copied")
+              }
             >
               {migrateCopied ? "Copied!" : "Copy migration prompt"}
             </button>

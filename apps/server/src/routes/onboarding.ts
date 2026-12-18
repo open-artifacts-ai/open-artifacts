@@ -40,6 +40,11 @@ function member(c: Context<AppEnv>) {
   return user;
 }
 
+// Library progress follows ordinary pages. Only an interactive session can
+// include Memory, and it still does by default.
+const excludeMemory = (c: Context<AppEnv>) =>
+  !interactiveSession(c) || c.req.query("excludeMemory") === "true";
+
 export function mountOnboarding(app: AppType): void {
   app.post(R.onboardingEvents, async (c) => {
     const user = member(c);
@@ -68,7 +73,7 @@ export function mountOnboarding(app: AppType): void {
     await ensureWelcome(c.env, user, capOfCaller(caller(c)) !== null);
     return c.json(
       await getOnboarding(c.env, user, {
-        excludeMemory: !interactiveSession(c),
+        excludeMemory: excludeMemory(c),
       }),
     );
   });
@@ -78,7 +83,7 @@ export function mountOnboarding(app: AppType): void {
     const patch = await jsonBody(c, OnboardingPatchSchema);
     return c.json(
       await setOnboarding(c.env, user, patch, {
-        excludeMemory: !interactiveSession(c),
+        excludeMemory: excludeMemory(c),
       }),
     );
   });

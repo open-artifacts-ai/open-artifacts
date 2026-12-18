@@ -15,8 +15,8 @@ import {
   within,
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
-import { qk } from "../src/api/queries";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BUS_POLL_MS, qk } from "../src/api/queries";
 import {
   buildExampleHtml,
   examplePublishInput,
@@ -24,6 +24,7 @@ import {
 import {
   EXAMPLES_BY_ROLE,
   exampleLabel,
+  MIGRATION_PROMPT,
   PROMPTS_BY_ROLE,
   QUEST_STORAGE_KEY,
   ROLES,
@@ -31,6 +32,7 @@ import {
 import { duplicateSlideInDeck } from "../src/viewer/slides/slideDeckHtml";
 import {
   calls,
+  findVisibleToast,
   installHarness,
   lastClient,
   mount,
@@ -46,9 +48,18 @@ const flagOn = (extra?: Partial<Me["flags"]>): Me["flags"] => ({
   ...extra,
 });
 
-const serveEmpty = (flags: Me["flags"] = DEFAULT_RUNTIME_FLAGS) => {
+const serveEmpty = (
+  flags: Me["flags"] = DEFAULT_RUNTIME_FLAGS,
+  hosted = false,
+) => {
   server.use(
-    http.get("*/api/v1/me", () => HttpResponse.json({ ...fixtures.me, flags })),
+    http.get("*/api/v1/me", () =>
+      HttpResponse.json({
+        ...fixtures.me,
+        flags,
+        instance: { ...fixtures.me.instance, hosted },
+      }),
+    ),
     http.get("*/api/v1/artifacts", () => page([], null)),
     http.get("*/api/v1/folders", () => page([], null)),
   );
@@ -162,27 +173,86 @@ describe("InspirationShelf (#4424)", () => {
     });
   });
 
-  describe("copy prompt", () => {
-    it("clicking Copy prompt calls clipboard and toggles button text", async () => {
-      const writeText = vi.fn(() => Promise.resolve());
+  describe.each([false, true])("copy prompt (hosted=%s)", (hosted) => {
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const setClipboard = (value: unknown) =>
       Object.defineProperty(navigator, "clipboard", {
-        value: { writeText },
+        value,
         configurable: true,
       });
-
-      serveEmpty(flagOn());
-      mount("/");
-      await screen.findByTestId("inspiration-shelf");
-
-      const copyButtons = screen.getAllByRole("button", {
-        name: "Copy prompt",
-      });
-      fireEvent.click(copyButtons[0]);
-
-      const firstPromptText = PROMPTS_BY_ROLE.all[0].text;
-      expect(writeText).toHaveBeenCalledWith(firstPromptText);
-      expect(screen.getByText("Copied!")).toBeInTheDocument();
+    afterEach(() => {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
     });
+
+    it("ignores an older write resolving after a newer refusal on another card", async () => {
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      setClipboard({
+        writeText: vi
+          .fn()
+          .mockReturnValueOnce(pending)
+          .mockRejectedValueOnce(new Error("denied")),
+      });
+      serveEmpty(flagOn(), hosted);
+      mount("/");
+      const shelf = within(await screen.findByTestId("inspiration-shelf"));
+      fireEvent.click(shelf.getAllByRole("button", { name: "Copy prompt" })[0]);
+      fireEvent.click(
+        shelf.getByRole("button", { name: "Copy migration prompt" }),
+      );
+      await findVisibleToast("Couldn't copy");
+      await act(async () => finish());
+      expect(shelf.queryByText("Copied!")).toBeNull();
+      expect(screen.queryByText("Prompt copied to clipboard")).toBeNull();
+    });
+
+    it.each([
+      ["Copy prompt", PROMPTS_BY_ROLE.all[0].text],
+      ["Copy migration prompt", MIGRATION_PROMPT],
+    ])(
+      "%s reports only successful writes and recovers after failure",
+      async (label, text) => {
+        serveEmpty(flagOn(), hosted);
+        mount("/");
+        const shelf = await screen.findByTestId("inspiration-shelf");
+        const button = within(shelf).getAllByRole("button", { name: label })[0];
+        let finish!: () => void;
+        const writeText = vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              finish = resolve;
+            }),
+        );
+        setClipboard({ writeText });
+        fireEvent.click(button);
+        expect(writeText).toHaveBeenCalledWith(text);
+        expect(button).toHaveTextContent(label);
+        await act(async () => finish());
+        expect(button).toHaveTextContent("Copied!");
+
+        writeText.mockRejectedValueOnce(new Error("denied"));
+        fireEvent.click(button);
+        expect(button).toHaveTextContent(label);
+        await findVisibleToast("Couldn't copy");
+        expect(button).toBeEnabled();
+        expect(screen.queryByText("Copied!")).toBeNull();
+        writeText.mockResolvedValueOnce(undefined);
+        fireEvent.click(button);
+        await waitFor(() => expect(button).toHaveTextContent("Copied!"));
+        await waitFor(() =>
+          expect(screen.queryByText("Couldn't copy")).toBeNull(),
+        );
+
+        setClipboard(undefined);
+        fireEvent.click(button);
+        await findVisibleToast("Couldn't copy");
+        expect(button).toHaveTextContent(label);
+        expect(button).toBeEnabled();
+      },
+    );
   });
 
   describe("quest dismiss", () => {
@@ -339,6 +409,75 @@ describe("InspirationShelf (#4424)", () => {
       expect(screen.queryByTestId("inspiration-shelf")).toBeNull();
     });
   });
+
+  it.each([
+    { role: "owner", hosted: false },
+    { role: "owner", hosted: true },
+    { role: "member", hosted: false },
+    { role: "member", hosted: true },
+  ])(
+    "refreshes pages and folders once when the $role checklist sees the first ordinary page (hosted=$hosted)",
+    async ({ role, hosted }) => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        const first = fixtures.artifacts[0];
+        let published = false;
+        serveEmpty(flagOn());
+        server.use(
+          http.get(`*${R.me}`, () =>
+            HttpResponse.json({
+              ...fixtures.me,
+              user: { ...fixtures.me.user, role },
+              instance: { ...fixtures.me.instance, hosted },
+              flags: flagOn(),
+            }),
+          ),
+          http.get(`*${R.artifacts}`, () =>
+            page(published ? [first] : [], null),
+          ),
+          http.get(`*${R.onboarding}`, ({ request }) => {
+            const library =
+              new URL(request.url).searchParams.get("excludeMemory") === "true";
+            return HttpResponse.json({
+              dismissed: false,
+              completed: false,
+              agentConnected: true,
+              firstArtifact: library
+                ? published
+                  ? first
+                  : null
+                : { id: "memory", title: "My notes" },
+            });
+          }),
+        );
+        mount("/");
+        const checklist = await screen.findByRole("region", {
+          name: "Get started",
+        });
+        await screen.findByTestId("inspiration-shelf");
+        expect(checklist).not.toHaveTextContent("Published:");
+        const gets = calls("GET");
+        const reads = (path: string) =>
+          gets.filter((c) => c.path === path).length;
+        const poll = () => act(() => vi.advanceTimersByTimeAsync(BUS_POLL_MS));
+        await poll();
+        expect(reads(R.onboarding)).toBe(1);
+        expect(reads(R.artifacts)).toBe(0);
+        expect(reads(R.folders)).toBe(0);
+        published = true;
+        await poll();
+        await screen.findByRole("link", { name: first.title });
+        expect(checklist).toHaveTextContent(`Published: ${first.title}`);
+        expect(screen.queryByTestId("inspiration-shelf")).toBeNull();
+        await poll();
+        expect(reads(R.onboarding)).toBe(3);
+        expect(reads(R.artifacts)).toBe(1);
+        expect(reads(R.folders)).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(["owner", "member"] as const)(
     "keeps both connection steps in sync for a %s, including a change in another tab",
