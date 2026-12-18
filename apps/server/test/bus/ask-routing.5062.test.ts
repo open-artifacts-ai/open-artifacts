@@ -681,6 +681,29 @@ describe.each([false, true])("routed Ask decisions (HOSTED=%s)", (hosted) => {
     });
   });
 
+  it("keeps an offline role's retraction when a new pick goes to a different audience", async () => {
+    const s = await setup(hosted);
+    const old = await s.agent("OldLead", "Manager");
+    const next = await s.agent("NextLead");
+    await old.follow(s.id);
+    const card = await s.ask();
+    await s.answer(card);
+    expect((await s.drain()).map((f) => f.to_ref).sort()).toEqual([
+      "Builder",
+      "OldLead",
+    ]);
+    await old.unfollow(`artifact:${s.id}`);
+    s.d.send({ v: 1, type: "agent_down", agent_ref: old.ref, id: newId() });
+    await next.following();
+    await s.retract(card);
+    await s.answer(card, { optionId: "no" });
+    await next.hold("Manager");
+    const handoff = (await s.drain()).filter((f) => f.to_ref === next.ref);
+    expect(handoff).toHaveLength(1);
+    expect(handoff[0]?.body).toContain("retracted");
+    expect((await s.read(card, next.mcp))?.answer?.workChoice).toBeFalsy();
+  });
+
   it("rejects a stale in-flight notice arriving at the hub after unsend", async () => {
     const s = await setup(hosted);
     const lead = await s.agent("Lead", "Manager");

@@ -30,9 +30,8 @@ it("keeps decision follows unique per user, subscriber and scope, and purges the
     const insert = db.prepare(`insert into ask_follows
       (user_id,subscriber,artifact_id,folder_id,space_id,created_at)
       values (?,?,?,?,?,1)`);
-    const count = () =>
-      db.prepare("select count(*) as n from ask_follows").get()?.n;
-    expect(count()).toBe(0);
+    const count = db.prepare("select count(*) as n from ask_follows");
+    expect(count.get()).toEqual({ n: 0 });
     expect(() => insert.run("a", "role:r", null, null, null)).toThrow(/check/i);
     expect(() => insert.run("a", "role:r", "page", "folder", null)).toThrow(
       /check/i,
@@ -50,15 +49,15 @@ it("keeps decision follows unique per user, subscriber and scope, and purges the
       insert.run("a", "agent:x", ...scope);
       insert.run("b", "role:r", ...scope);
     }
-    expect(count()).toBe(9);
+    expect(count.get()).toEqual({ n: 9 });
     db.exec("delete from users where id='b'");
-    expect(count()).toBe(6);
+    expect(count.get()).toEqual({ n: 6 });
     db.exec("delete from artifacts where id='page'");
-    expect(count()).toBe(4);
+    expect(count.get()).toEqual({ n: 4 });
     db.exec("delete from folders where id='folder'");
-    expect(count()).toBe(2);
+    expect(count.get()).toEqual({ n: 2 });
     db.exec("delete from spaces where id='space'");
-    expect(count()).toBe(0);
+    expect(count.get()).toEqual({ n: 0 });
   } finally {
     closeDb(db);
   }

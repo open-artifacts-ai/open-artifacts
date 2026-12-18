@@ -73,8 +73,7 @@ export async function currentDecisionAudience(
     c.ask.replacedBy
   )
     return null;
-  const answer = c.ask.answer;
-  return { answered: !!answer, recipients: new Set(answer?.recipients) };
+  return new Set(c.ask.answer?.recipients);
 }
 
 export async function retractAskPick(

@@ -12598,11 +12598,13 @@ export class BusHub extends DurableObject<Env> {
       );
     const current = audiences.get(row.ckey);
     if (!current) return false;
-    if (row.askRoute === "retracted") return !current.answered;
     const subscriber = row.toIdentity
       ? `agent:${row.toIdentity}`
       : `role:${row.toLname.slice(1)}`;
-    if (!current.recipients.has(subscriber)) return false;
+    // A replacement supersedes a queued unsend only for its own audience.
+    // A role that unfollowed while offline still needs the stop notice.
+    if (row.askRoute === "retracted") return !current.has(subscriber);
+    if (!current.has(subscriber)) return false;
     if (row.askRoute !== "follow")
       return row.askRoute === "notify" || row.askRoute === "fallback";
 
