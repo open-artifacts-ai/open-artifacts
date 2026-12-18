@@ -1,23 +1,30 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useOnboardingEvents } from "../api/onboardingEvents";
 import { copyText } from "../settings/ui";
 import type { PromptDef } from "./inspirationData";
 
-/** All the prompts on a shelf share one clipboard. A retry clears the previous
- * label immediately, and a late response can't replace newer feedback. */
+/** The shelf and gallery share a single clipboard and toast. The same prompt
+ * can appear twice, so only the button that initiated a write gets its label. */
 export function usePromptCopy() {
   const [copied, setCopied] = useState<string>();
   const attempt = useRef(0);
   const track = useOnboardingEvents();
-  const copy = (text: string, message: string, calculator = false) => {
+  const copy = (
+    button: HTMLButtonElement,
+    text: string,
+    message: string,
+    calculator = false,
+  ) => {
     const number = ++attempt.current;
-    const current = () => number === attempt.current;
+    // Closing the gallery or changing roles can remove the original button
+    // while the browser is still waiting for permission.
+    const current = () => number === attempt.current && button.isConnected;
     setCopied(undefined);
     void copyText(
       text,
       message,
       () => {
-        if (current()) setCopied(text);
+        if (current()) setCopied(button.id);
         track?.({
           event: "onboarding_prompt_copied",
           source: calculator ? "calculator" : "starter_card",
@@ -29,23 +36,28 @@ export function usePromptCopy() {
   return { copied, copy };
 }
 
+export type PromptClipboard = ReturnType<typeof usePromptCopy>;
+
 export function PromptCard({
   prompt,
   clipboard,
 }: {
   prompt: PromptDef;
-  clipboard: ReturnType<typeof usePromptCopy>;
+  clipboard: PromptClipboard;
 }) {
-  const copied = clipboard.copied === prompt.text;
+  const id = useId();
+  const copied = clipboard.copied === id;
   return (
     <div className="cp-card" data-testid="prompt-card">
       <div className="cp-top">
         <h4 className="cp-title">{prompt.title}</h4>
         <button
+          id={id}
           type="button"
           className={`btn xs${copied ? "" : " accent"}`}
-          onClick={() =>
+          onClick={(event) =>
             clipboard.copy(
+              event.currentTarget,
               prompt.text,
               "Prompt copied to clipboard",
               prompt.calculator,

@@ -7,6 +7,7 @@ import {
   SlidesManifestSchema,
 } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
+import { toast } from "@oa/ui/shadcn";
 import {
   act,
   fireEvent,
@@ -183,6 +184,75 @@ describe("InspirationShelf (#4424)", () => {
     afterEach(() => {
       if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
       else Reflect.deleteProperty(navigator, "clipboard");
+    });
+
+    const openGallery = async () => {
+      fireEvent(document, new CustomEvent("oa-open-browse-examples"));
+      return within(await screen.findByTestId("browse-examples-gallery"));
+    };
+
+    it("keeps a shelf success when a closed gallery's earlier write fails", async () => {
+      let refuse!: () => void;
+      const pending = new Promise<void>((_, reject) => {
+        refuse = () => reject(new Error("denied"));
+      });
+      setClipboard({
+        writeText: vi
+          .fn()
+          .mockReturnValueOnce(pending)
+          .mockResolvedValueOnce(undefined),
+      });
+      serveEmpty(flagOn(), hosted);
+      mount("/");
+      const shelf = within(await screen.findByTestId("inspiration-shelf"));
+      const gallery = await openGallery();
+      fireEvent.click(
+        gallery.getAllByRole("button", { name: "Copy prompt" })[0],
+      );
+      fireEvent.click(gallery.getByRole("button", { name: "Close" }));
+      const migration = shelf.getByRole("button", {
+        name: "Copy migration prompt",
+      });
+      fireEvent.click(migration);
+      await findVisibleToast("Migration prompt copied");
+      await act(async () => refuse());
+      expect(migration).toHaveTextContent("Copied!");
+      // Sonner schedules its DOM update. Check the current notification
+      // synchronously after the older promise settles.
+      expect(toast.getToasts()).toContainEqual(
+        expect.objectContaining({ title: "Migration prompt copied" }),
+      );
+    });
+
+    it("clears a shelf success when the same prompt is refused in Browse examples", async () => {
+      const writeText = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("denied"));
+      setClipboard({ writeText });
+      serveEmpty(flagOn(), hosted);
+      mount("/");
+      const shelf = within(await screen.findByTestId("inspiration-shelf"));
+      const original = shelf.getAllByRole("button", { name: "Copy prompt" })[0];
+      fireEvent.click(original);
+      await findVisibleToast("Prompt copied to clipboard");
+      expect(original).toHaveTextContent("Copied!");
+      const gallery = await openGallery();
+      const same = within(gallery.getAllByTestId("prompt-card")[0]).getByRole(
+        "button",
+        { name: "Copy prompt" },
+      );
+      fireEvent.click(same);
+      await findVisibleToast("Couldn't copy");
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByTestId("browse-examples-gallery")).toBeNull();
+      expect(writeText.mock.calls).toEqual([
+        [PROMPTS_BY_ROLE.all[0].text],
+        [PROMPTS_BY_ROLE.all[0].text],
+      ]);
+      expect(original).toHaveTextContent("Copy prompt");
+      expect(original).toBeEnabled();
+      expect(shelf.queryByText("Copied!")).toBeNull();
     });
 
     it("ignores an older write resolving after a newer refusal on another card", async () => {

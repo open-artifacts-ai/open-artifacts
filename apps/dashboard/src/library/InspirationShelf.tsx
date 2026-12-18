@@ -1,7 +1,7 @@
 import { PublishResultSchema, R } from "@oa/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { api } from "../api/client";
 import { useOnboardingEvents } from "../api/onboardingEvents";
 
@@ -21,7 +21,7 @@ import {
 } from "./inspirationData";
 import "./inspirationShelf.css";
 import { PreviewModal, useExamplePreview } from "./PreviewModal";
-import { PromptCard, usePromptCopy } from "./PromptCard";
+import { PromptCard, type PromptClipboard } from "./PromptCard";
 import { useExamples } from "./useExamples";
 
 function readQuest(): QuestState {
@@ -44,9 +44,11 @@ function writeQuest(s: QuestState) {
 
 export function InspirationShelf({
   agentConnected,
+  clipboard,
   onUploadFiles,
 }: {
   agentConnected: boolean;
+  clipboard: PromptClipboard;
   onUploadFiles?: () => void;
 }) {
   const [role, setRole] = useState<RoleId>("all");
@@ -54,8 +56,8 @@ export function InspirationShelf({
   const [previewEx, setPreviewEx] = useExamplePreview();
   const track = useOnboardingEvents();
   const [copiedIds, setCopiedIds] = useState<Record<string, boolean>>({});
-  const clipboard = usePromptCopy();
-  const migrateCopied = clipboard.copied === MIGRATION_PROMPT;
+  const migrationId = useId();
+  const migrateCopied = clipboard.copied === migrationId;
   const navigate = useNavigate();
   const qc = useQueryClient();
 
@@ -222,10 +224,15 @@ export function InspirationShelf({
               Works in Claude Desktop, Claude.ai web connector, or Cowork
             </span>
             <button
+              id={migrationId}
               type="button"
               className={`btn sm${migrateCopied ? "" : " accent"}`}
-              onClick={() =>
-                clipboard.copy(MIGRATION_PROMPT, "Migration prompt copied")
+              onClick={(event) =>
+                clipboard.copy(
+                  event.currentTarget,
+                  MIGRATION_PROMPT,
+                  "Migration prompt copied",
+                )
               }
             >
               {migrateCopied ? "Copied!" : "Copy migration prompt"}

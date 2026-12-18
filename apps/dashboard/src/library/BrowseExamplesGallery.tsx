@@ -16,14 +16,19 @@ import {
 } from "./inspirationData";
 import "./inspirationShelf.css";
 import { PreviewModal, useExamplePreview } from "./PreviewModal";
-import { PromptCard, usePromptCopy } from "./PromptCard";
+import { PromptCard, type PromptClipboard } from "./PromptCard";
 import { useExamples } from "./useExamples";
 
-export function BrowseExamplesGallery({ onClose }: { onClose: () => void }) {
+export function BrowseExamplesGallery({
+  clipboard,
+  onClose,
+}: {
+  clipboard: PromptClipboard;
+  onClose: () => void;
+}) {
   const [role, setRole] = useState<RoleId>("all");
   const [previewEx, setPreviewEx] = useExamplePreview();
   const track = useOnboardingEvents();
-  const clipboard = usePromptCopy();
   const [copiedIds, setCopiedIds] = useState<Record<string, boolean>>({});
   const overlayRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
