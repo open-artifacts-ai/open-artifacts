@@ -204,6 +204,141 @@ const fakeProcs = ({
   };
 };
 
+describe("native Windows Codex attestation (#5049)", () => {
+  // Get-CimInstance CreationDate.ToUniversalTime().ToString("o"), including
+  // sub-millisecond digits. The capture's call is in the next UTC second.
+  const start = "2026-10-29T01:11:42.9876540Z";
+  const setup = (comm = "codex.exe", over: Partial<CodexAttestDeps> = {}) => {
+    const { home, lock, rollout } = codexHome({ db: false });
+    const parent = { ppid: 1, start, comm };
+    const child = { ppid: 100, start, comm: "node.exe" };
+    const rows = new Map([
+      [100, parent],
+      [200, child],
+    ]);
+    const deps = {
+      home,
+      platform: "win32" as const,
+      procs: () => rows,
+      holding: vi.fn(() => [true]),
+      holdersOf: () => new Map([[lock, [100]]]),
+      retryMs: 0,
+      ...over,
+    };
+    return { check: codexAttestor(deps), parent, child, rollout, deps };
+  };
+  const live = { thread: THREAD, pid: 100, start };
+
+  it.each([
+    "codex.exe",
+    "CoDeX.ExE",
+    "C:\\Program Files\\OpenAI\\Codex.EXE",
+    "C:/users/ana/bin/CODEX.exe",
+    "C:\\bin/mixed\\codex.exe",
+    "\\\\?\\C:\\Users\\ana\\.local\\bin\\codex.exe",
+  ])("admits %s only once for the captured open call", async (comm) => {
+    const { check } = setup(comm);
+    expect(await check.attest(codexHello())).toEqual({
+      ok: true,
+      cwd: CWD,
+      pid: 100,
+    });
+    expect(check.startOf(100)).toBe(start);
+    expect(check.attestNow(codexHello())).toEqual({
+      ok: false,
+      reason: CODEX_REFUSALS.callNotFound,
+    });
+  });
+
+  it.each([
+    "node.exe",
+    "not-codex.exe",
+    "codex.exe.bak",
+    "codex.cmd",
+    "C:\\codex\\evil.exe",
+    "C:/codex.exe/not-codex.exe",
+    "C:\\bin\\codex.exe --help",
+  ])("refuses %s on every path to a session", (comm) => {
+    const { check, deps } = setup(comm);
+    expect(check.attestNow(codexHello())).toEqual({
+      ok: false,
+      reason: CODEX_REFUSALS.notCodex,
+    });
+    expect(check.holders([THREAD])).toEqual(new Map());
+    expect(check.heldLocks([THREAD])).toEqual(new Set());
+    expect(check.discover(new Set())).toEqual([]);
+    expect(check.restore(live)).toEqual({ dropped: "other_process" });
+    expect(deps.holding).not.toHaveBeenCalled();
+  });
+
+  it("checks actual parentage and the full pinned CIM start even after discovery", () => {
+    const { check, child, parent, deps } = setup("C:\\bin\\CoDeX.ExE");
+    expect(check.holders([THREAD])?.get(THREAD)).toEqual({ pid: 100, start });
+    expect(check.heldLocks([THREAD])).toEqual(new Set([THREAD]));
+    expect(check.discover(new Set())).toEqual([{ ...live, cwd: CWD }]);
+    expect(check.sweep([live], true)).toEqual(new Set([THREAD]));
+    expect(codexAttestor(deps).restore(live)).toEqual({ cwd: CWD });
+    child.ppid = 101;
+    expect(check.attestNow(codexHello())).toEqual({
+      ok: false,
+      reason: CODEX_REFUSALS.notCodex,
+    });
+    child.ppid = 100;
+    parent.start = "2026-10-29T01:11:42.9876550Z";
+    expect(check.attestNow(codexHello())).toEqual({
+      ok: false,
+      reason: CODEX_REFUSALS.restarted,
+    });
+  });
+
+  it("refuses calls before or within the start second, malformed starts and answered calls", () => {
+    for (const stamp of [
+      "2026-10-29T01:11:44.0000000Z",
+      "2026-10-29T01:11:43.0010000Z",
+      "invalid",
+      start,
+    ]) {
+      const { check, parent, rollout } = setup();
+      parent.start = stamp;
+      if (stamp === start) appendFileSync(rollout, AFTER);
+      expect(check.attestNow(codexHello())).toEqual({
+        ok: false,
+        reason: CODEX_REFUSALS.callNotFound,
+      });
+    }
+  });
+
+  it.each([
+    [false, CODEX_REFUSALS.notLoaded],
+    [undefined, CODEX_REFUSALS.lockUnknown],
+  ] as const)(
+    "requires writer proof on hello and restore (held = %s)",
+    (held, reason) => {
+      const { check } = setup("codex.exe", {
+        holding: () => (held === undefined ? undefined : [held]),
+      });
+      expect(check.attestNow(codexHello())).toEqual({ ok: false, reason });
+      expect(check.restore(live)).toEqual({ dropped: "no_lock" });
+      expect(check.startOf(100)).toBeUndefined();
+      expect(check.discover(new Set())).toHaveLength(1);
+      expect(check.attestNow(codexHello())).toEqual({ ok: false, reason });
+    },
+  );
+
+  it.each(["darwin", "linux"] as const)(
+    "keeps %s executable matching exact",
+    (platform) => {
+      for (const comm of ["/bin/codex.exe", "/bin/CODEX", "bin\\codex"]) {
+        const { check } = setup(comm, { platform });
+        expect(check.attestNow(codexHello())).toEqual({
+          ok: false,
+          reason: CODEX_REFUSALS.notCodex,
+        });
+      }
+    },
+  );
+});
+
 describe("codex attestation (C26c)", () => {
   it("accepts the live capture's open call, with the rollout's cwd and the codex pid", async () => {
     const { home } = codexHome();
