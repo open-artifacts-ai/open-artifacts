@@ -3,11 +3,13 @@ import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
+import { dashboardBuildId } from "../../scripts/ci/dashboard-build.ts";
 import { TEST_TIMEOUT_MS } from "./test/timeouts";
 
 const target = "http://app.localhost:8787";
 
 export default defineConfig({
+  define: { "import.meta.env.OA_BUILD": JSON.stringify(dashboardBuildId()) },
   plugins: [
     {
       // heic2any ships its decoder as a string and constructs a blob worker.

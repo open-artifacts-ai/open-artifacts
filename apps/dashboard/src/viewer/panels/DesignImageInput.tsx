@@ -11,6 +11,7 @@ import {
 import { Button, Input } from "@oa/ui/shadcn";
 import { useEffect, useRef } from "react";
 import { api } from "../../api/client";
+import { apiFetch } from "../../api/dashboardBuild";
 
 const extensions: Readonly<Record<string, string>> = {
   "image/png": "png",
@@ -158,7 +159,7 @@ export function DesignImageInput({
         },
         UploadCreatedSchema,
       );
-      const response = await fetch(slot.url, {
+      const response = await apiFetch(slot.url, {
         method: "PUT",
         body: file,
         credentials: "omit",

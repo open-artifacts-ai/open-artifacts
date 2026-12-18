@@ -19,6 +19,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { ApiClientError, api, requestInit } from "../../api/client";
+import { apiFetch } from "../../api/dashboardBuild";
 import { newNonce } from "../frame";
 import { fetchSlides } from "../slides";
 import type { LoadedSourceFile, SourceFileMeta } from "../useEditSource";
@@ -351,7 +352,7 @@ export function useSlidesEditor({
 
     // #4232 Slice 3: commenters read deck.html too, to suggest canvas edits.
     if (entryPath) {
-      void fetch(
+      void apiFetch(
         R.versionFile(artifactId, fetchVer, entryPath),
         requestInit({ method: "GET", signal: abort.signal, cache: "no-store" }),
       )
@@ -1084,7 +1085,7 @@ export function useSlidesEditor({
       });
 
       const fetchVer = expectedVersionRef.current;
-      void fetch(
+      void apiFetch(
         R.versionFile(artifactId, fetchVer, path),
         requestInit({ method: "GET", signal: ctrl.signal, cache: "no-store" }),
       )

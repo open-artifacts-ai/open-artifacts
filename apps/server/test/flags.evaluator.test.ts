@@ -102,6 +102,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "mobile.native_actions": false,
       "viewer.top_nav_v2": false,
       "app.command_palette": false,
+      "app.stale_tab_reload": false,
       "billing.referral_invites": false,
       "folders.project_links": false,
       "folders.bulk_mcp_move": false,
