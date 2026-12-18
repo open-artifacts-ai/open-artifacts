@@ -22,7 +22,10 @@ describe("AnimalIcon", () => {
     expect(ANIMALS).toHaveLength(55);
     for (const a of ANIMALS) {
       const svg = svgOf(a.id);
-      expect(svg.getAttribute("viewBox"), a.id).toBe("0 0 24 24");
+      const wide = ["bear", "elephant", "monkey", "koala"].includes(a.id);
+      expect(svg.getAttribute("viewBox"), a.id).toBe(
+        wide ? "-1 -1 26 26" : "0 0 24 24",
+      );
       expect(svg.getAttribute("aria-hidden"), a.id).toBe("true");
       expect(
         svg.querySelectorAll("path,circle,ellipse").length,

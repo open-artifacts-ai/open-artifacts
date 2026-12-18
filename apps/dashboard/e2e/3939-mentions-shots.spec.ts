@@ -144,6 +144,14 @@ for (const theme of ["light", "dark"] as const)
       await expect(
         menu.locator('[data-avatar="agent"][data-linked="false"]'),
       ).toHaveCount(1);
+      await expect(menu.locator("[data-animal] svg").first()).toHaveCSS(
+        "width",
+        "19px",
+      );
+      await expect(menu.locator('[data-linked="false"] svg')).toHaveCSS(
+        "width",
+        "15px",
+      );
       if (OUT) {
         mkdirSync(OUT, { recursive: true });
         await menu.screenshot({
@@ -180,6 +188,14 @@ for (const theme of ["light", "dark"] as const)
       await expect(dd.getByText("Notify when you post")).toBeVisible();
       const claude = dd.getByRole("menuitemcheckbox", { name: /Claude Code/ });
       await expect(claude).toBeVisible();
+      // The dropdown and its trigger both set default sizes for nested icons.
+      await expect(dd.locator("[data-animal] svg").first()).toHaveCSS(
+        "width",
+        "19px",
+      );
+      await expect(
+        actions.locator("[data-notify-trigger] [data-animal] svg").first(),
+      ).toHaveCSS("width", "15px");
       await expect(claude).toHaveAttribute("aria-checked", "true");
       await claude.click();
       await expect(claude).toHaveAttribute("aria-checked", "false");
@@ -213,6 +229,10 @@ for (const theme of ["light", "dark"] as const)
       const card = page.locator("[data-person-card]");
       await expect(card).toBeVisible();
       await expect(card).toContainText("pi-2");
+      await expect(card.locator("[data-animal] svg")).toHaveCSS(
+        "width",
+        "40px",
+      );
       await expect(card.locator("[data-person-card-delivery]")).toBeVisible();
       if (OUT) {
         await surface.screenshot({
