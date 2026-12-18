@@ -38,9 +38,7 @@ async function openLibrary(page: Page) {
   const scripts = policy?.match(/script-src [^;]+/)?.[0];
   expect(scripts).toContain("script-src 'self'");
   expect(scripts).not.toMatch(/unsafe-inline|unsafe-eval|blob:|data:/);
-  const shelf = page.getByTestId("inspiration-shelf");
-  await expect(shelf).toBeVisible();
-  return { shelf, errors, docs: me.instance.docs === "on" };
+  return { errors, docs: me.instance.docs === "on" };
 }
 
 async function checkEstimator(frame: FrameLocator) {
@@ -61,7 +59,21 @@ async function checkEstimator(frame: FrameLocator) {
 test("the sandboxed shelf runs under the dashboard CSP and the saved calculator works independently", {
   tag: "@smoke",
 }, async ({ page }) => {
-  const { shelf, errors } = await openLibrary(page);
+  // The smoke worker is shared. Anonymous-link tests publish public pages
+  // visible even to new members. Ask the real API for just this member's
+  // pages so the empty-state test is independent of test order.
+  await page.route(
+    (url) =>
+      url.pathname === R.artifacts && url.searchParams.get("scope") === "all",
+    (route) => {
+      const url = new URL(route.request().url());
+      url.searchParams.set("owner", "me");
+      return route.continue({ url: url.href });
+    },
+  );
+  const { errors } = await openLibrary(page);
+  const shelf = page.getByTestId("inspiration-shelf");
+  await expect(shelf).toBeVisible();
   await shelf.getByRole("button", { name: "Engineering" }).click();
   for (const width of [1280, 1024, 390]) {
     await page.setViewportSize({ width, height: 844 });

@@ -19,6 +19,7 @@ import {
   PROMPTS_BY_ROLE,
   ROLES,
 } from "../src/library/inspirationData";
+import { duplicateSlideInDeck } from "../src/viewer/slides/slideDeckHtml";
 import { calls, installHarness, mount, page, server } from "./harness";
 
 installHarness();
@@ -349,7 +350,8 @@ describe("example fidelity (#5051)", () => {
       );
       expect(manifest.slides).toHaveLength(count);
       const preview = buildExampleHtml(deck, "/assets/sample.js");
-      for (const html of [preview, String(input.files?.["index.html"])]) {
+      const saved = String(input.files?.["index.html"]);
+      for (const html of [preview, saved]) {
         const doc = new DOMParser().parseFromString(html, "text/html");
         const slides = Array.from(doc.querySelectorAll("[data-slide-id]"));
         expect(slides.map((s) => s.getAttribute("data-slide-id"))).toEqual(
@@ -362,6 +364,16 @@ describe("example fidelity (#5051)", () => {
           `Slide 1 of ${count}`,
         );
       }
+      // The copied deck must also stay in sync after a native filmstrip edit.
+      const edited = duplicateSlideInDeck(manifest, saved, {}, 0);
+      if (!edited) throw new Error("Unrecognized example deck");
+      const editedDoc = new DOMParser().parseFromString(
+        edited.html,
+        "text/html",
+      );
+      expect(editedDoc.querySelector("#idx")?.textContent).toBe(
+        `Slide 1 of ${edited.deck.slides.length}`,
+      );
     });
     it(`${role.label} uses external scripts only and publishes self-contained copies`, () => {
       for (const example of examples) {

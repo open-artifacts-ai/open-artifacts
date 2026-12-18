@@ -55,7 +55,8 @@ function exampleBody(ex: ExampleDef): string {
     case "doc":
       return `<h2>Review questions</h2><ul>${ex.questions.map((q) => `<li>${esc(q)}</li>`).join("")}</ul>`;
     case "slides":
-      // The Open Slide player bridge reads the stage, page indices and #os-cur.
+      // The player reads the stage and page indices. The native editor
+      // updates #os-cur and #os-total when it changes the deck.
       return `<div class="os-frame" id="os-frame" data-osd-canvas>
         ${ex.slides
           .map(
@@ -64,7 +65,7 @@ function exampleBody(ex: ExampleDef): string {
           )
           .join("")}
       </div>
-      <div class="row nav"><button type="button" id="prev">Previous</button><span id="idx" aria-live="polite">Slide <span id="os-cur">1</span> of ${ex.slides.length}</span><button type="button" id="next">Next</button></div>`;
+      <div class="row nav"><button type="button" id="prev">Previous</button><span id="idx" aria-live="polite">Slide <span id="os-cur">1</span> of <span id="os-total">${ex.slides.length}</span></span><button type="button" id="next">Next</button></div>`;
     case "calc":
       return `<div class="calculator" data-model="${ex.model}">
         <div class="fields">${ex.sliders
