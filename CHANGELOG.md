@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.535.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.5...v0.535.0) (2026-12-18)
+
+
+### Features
+
+* **desktop:** switch tabs with Cmd/Ctrl+1 through 9 ([#5125](https://github.com/open-artifacts-ai/open-artifacts/issues/5125)) ([794129b](https://github.com/open-artifacts-ai/open-artifacts/commit/794129b18db467aa5e2597526b21366e4be8020b))
+
+
+### Bug Fixes
+
+* **docs:** keep long Ask Agent names beside the edit badge ([#5129](https://github.com/open-artifacts-ai/open-artifacts/issues/5129)) ([9103ca9](https://github.com/open-artifacts-ai/open-artifacts/commit/9103ca9dfecf2f2e5b19641284142dffb717e147))
+* **memory:** give MCP semantic recall four seconds and report stage timings ([#5134](https://github.com/open-artifacts-ai/open-artifacts/issues/5134)) ([1cbefe2](https://github.com/open-artifacts-ai/open-artifacts/commit/1cbefe2ccb8a602ee1ecd56250910a98987a1a97))
+
 ## [0.534.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.534.4...v0.534.5) (2026-12-18)
 
 
