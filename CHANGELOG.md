@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.527.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.527.0...v0.527.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **asks:** ensure Ask picks flush reliably when thread is immediately resolved ([#5024](https://github.com/open-artifacts-ai/open-artifacts/issues/5024)) ([294b8c7](https://github.com/open-artifacts-ai/open-artifacts/commit/294b8c7a97ee64d5abe66dd0623e54e889f03c93))
+* **desktop:** raise connector self-test timeout to 5s and retry once on timeout ([#5036](https://github.com/open-artifacts-ai/open-artifacts/issues/5036)) ([7d0f9d2](https://github.com/open-artifacts-ai/open-artifacts/commit/7d0f9d2ce60fdf95e085d57884395e83660d92d6))
+
 ## [0.527.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.526.1...v0.527.0) (2026-12-18)
 
 
