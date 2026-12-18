@@ -130,7 +130,7 @@ export function buildExampleHtml(
   <p class="lead">${esc(ex.desc)}</p>
   ${card}
 </main>
-${ex.thumb === "doc" ? "" : `<script src="${esc(runtimeUrl)}"></script>`}
+<script src="${esc(runtimeUrl)}"></script>
 </body>
 </html>`;
 }

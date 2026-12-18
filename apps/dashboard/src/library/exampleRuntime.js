@@ -1,6 +1,20 @@
 // Classic script for the opaque-origin preview and the downloadable example.
 // Keep it self-contained. All state belongs to this document.
 (() => {
+  // Only dashboard previews set an initial theme. Standalone copies follow
+  // their own browser's preference.
+  const root = document.documentElement;
+  if (root.hasAttribute("data-theme")) {
+    window.addEventListener("message", ({ source, data }) => {
+      if (source !== window.parent || data?.oa !== 1 || data.type !== "theme")
+        return;
+      if (data.theme === "light" || data.theme === "dark")
+        root.dataset.theme = data.theme;
+    });
+  }
+  const card = document.querySelector("fieldset.card");
+  if (!card) return; // Static document preview.
+
   const byId = (id) => document.getElementById(id);
   const progress = byId("prog");
   if (progress) {
@@ -96,5 +110,5 @@
     calculator.addEventListener("input", calculate);
     calculate();
   }
-  document.querySelector("fieldset.card").disabled = false;
+  card.disabled = false;
 })();

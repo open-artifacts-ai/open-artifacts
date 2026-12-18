@@ -59,6 +59,7 @@ async function checkEstimator(frame: FrameLocator) {
 test("the sandboxed shelf runs under the dashboard CSP and the saved calculator works independently", {
   tag: "@smoke",
 }, async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
   // The smoke worker is shared. Anonymous-link tests publish public pages
   // visible even to new members. Ask the real API for just this member's
   // pages so the empty-state test is independent of test order.
@@ -102,10 +103,17 @@ test("the sandboxed shelf runs under the dashboard CSP and the saved calculator 
     "allow-scripts",
   );
   const frame = modal.frameLocator("iframe");
+  const switchTheme = async (colorScheme: "light" | "dark") => {
+    await page.emulateMedia({ colorScheme });
+    await expect(frame.locator("html")).toHaveCSS("color-scheme", colorScheme);
+  };
   const progress = frame.getByText(/\d+ \/ 4 complete/);
   await expect(progress).toHaveText("1 / 4 complete");
   const step = frame.getByRole("checkbox").nth(1);
   await step.check();
+  await expect(progress).toHaveText("2 / 4 complete");
+  await switchTheme("dark");
+  await expect(step).toBeChecked();
   await expect(progress).toHaveText("2 / 4 complete");
   await step.uncheck();
   await expect(progress).toHaveText("1 / 4 complete");
@@ -113,11 +121,21 @@ test("the sandboxed shelf runs under the dashboard CSP and the saved calculator 
   await modal.getByRole("tab", { name: /Postmortem/ }).click();
   await frame.getByRole("button", { name: "Next" }).click();
   await expect(frame.getByText("Slide 2 of 5")).toBeVisible();
+  await switchTheme("light");
+  await expect(frame.getByText("Slide 2 of 5")).toBeVisible();
   await expect(frame.getByRole("heading", { name: /Timeline/ })).toBeVisible();
   await frame.getByRole("button", { name: "Previous" }).click();
   await expect(frame.getByText("Slide 1 of 5")).toBeVisible();
   await modal.getByRole("tab", { name: /Cloud Capacity/ }).click();
   await checkEstimator(frame);
+  await switchTheme("dark");
+  await expect(frame.locator("#out")).toHaveText("$91.59");
+  await expect(frame.getByRole("slider", { name: /Traffic/ })).toHaveValue(
+    "70",
+  );
+  await expect(frame.getByRole("slider", { name: /Retention/ })).toHaveValue(
+    "31",
+  );
   await modal.getByRole("button", { name: "Copy to my Library" }).click();
   await checkEstimator(artifactFrame(page));
   expect(errors).toEqual([]);

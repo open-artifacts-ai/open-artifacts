@@ -1,19 +1,33 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { effectiveTheme } from "../theme";
 import { useTheme } from "../viewer/useTheme";
 import runtimeUrl from "./exampleRuntime.js?url&no-inline";
 import { buildExampleHtml } from "./exampleTemplate";
 import { type ExampleDef, exampleLabel } from "./inspirationData";
 
 function PreviewContent({ example }: { example: ExampleDef }) {
+  const frame = useRef<HTMLIFrameElement>(null);
   const theme = useTheme();
   // srcdoc inherits the dashboard's script-src. Keep the opaque sandbox and
   // load a same-origin asset even if the script is below Vite's inline limit.
+  // Sample the initial theme only. Replacing srcDoc resets the user's inputs.
   const srcDoc = useMemo(
-    () => buildExampleHtml(example, runtimeUrl, theme),
-    [example, theme],
+    () => buildExampleHtml(example, runtimeUrl, effectiveTheme()),
+    [example],
   );
+  const syncTheme = useCallback(() => {
+    // Opaque frames require "*". Send only the appearance, including when
+    // the preference changed while the script was loading.
+    frame.current?.contentWindow?.postMessage(
+      { oa: 1, type: "theme", theme },
+      "*",
+    );
+  }, [theme]);
+  useEffect(syncTheme, [syncTheme]);
   return (
     <iframe
+      ref={frame}
+      onLoad={syncTheme}
       title={`Live preview: ${example.title}`}
       srcDoc={srcDoc}
       sandbox="allow-scripts"

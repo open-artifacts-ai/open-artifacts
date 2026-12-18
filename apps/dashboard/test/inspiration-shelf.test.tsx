@@ -387,13 +387,13 @@ describe("example fidelity (#5051)", () => {
             "script:not([src]), [onclick], [oninput], [onchange]",
           ),
         ).toBeNull();
+        expect(doc.scripts).toHaveLength(1);
+        expect(doc.scripts[0].getAttribute("src")).toBe("/assets/sample.js");
         if (example.thumb === "doc") {
           expect(input.format).toBe("doc");
           expect(input.content).toContain(example.questions[0]);
-          expect(doc.scripts).toHaveLength(0);
+          expect(input.files).toBeUndefined();
         } else {
-          expect(doc.scripts).toHaveLength(1);
-          expect(doc.scripts[0].getAttribute("src")).toBe("/assets/sample.js");
           expect(input.files?.["index.html"]).toContain(
             '<script src="example.js"></script>',
           );
