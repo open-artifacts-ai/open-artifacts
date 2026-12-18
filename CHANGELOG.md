@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.534.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.4...v0.534.0) (2026-12-18)
+
+
+### Features
+
+* **viewer:** review agent actions and follow live runs ([#5034](https://github.com/open-artifacts-ai/open-artifacts/issues/5034)) ([#5098](https://github.com/open-artifacts-ai/open-artifacts/issues/5098)) ([3702d27](https://github.com/open-artifacts-ai/open-artifacts/commit/3702d270e0ac318cb302e73282e4b7140501b6d9))
+
 ## [0.533.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.533.3...v0.533.4) (2026-12-18)
 
 
