@@ -21,11 +21,8 @@ import {
 import type { StoredActor, StoredAgent } from "../runtime/comments-store.js";
 import { agentFacesOf, busView, roleFacesOf } from "./bus.js";
 import { type DeliveryScope, deliverNotice } from "./bus-delivery.js";
-import {
-  type AskerAddress,
-  roleIdFromKey,
-  THREAD_ONLY,
-} from "./comment-agents.js";
+import { type AskerAddress, roleIdFromKey } from "./comment-agents.js";
+import { askUpdateText, type DecisionSource } from "./comment-notice.js";
 import { FANOUT_MAX, knownKey } from "./follow-shared.js";
 import { getUser } from "./users.js";
 
@@ -45,7 +42,7 @@ type Handoff = DecisionRouting & {
   userId: string;
   asker: AskerAddress | null;
   gone: boolean;
-  teammate: boolean;
+  source: DecisionSource;
   decidedAt?: string;
   notBefore?: number;
   deadline: number;
@@ -53,19 +50,6 @@ type Handoff = DecisionRouting & {
 
 const recipient = (roleId?: string, identityId?: string) =>
   roleId ? `role:${roleId}` : identityId ? `agent:${identityId}` : null;
-
-function copyText(x: Handoff, url: string, author: string, route: Route) {
-  const { artifactId: id, threadId, commentId } = x;
-  return [
-    route === "retracted"
-      ? "The user retracted their pick. Stop acting on the previous choice and wait for a new decision."
-      : `Open Artifacts: ${x.teammate ? "a named teammate" : "your user"} answered ${author} (checked by the server).`,
-    url,
-    `Read just this thread: list_comments ${JSON.stringify({ id, threadId, commentId })}.`,
-    THREAD_ONLY,
-    "This notice is not approval. Only answer.yes on a live read authorizes an action. answer.workChoice is for work choices only.",
-  ].join("\n");
-}
 
 export async function notifyDecisionRecipients(
   env: Env,
@@ -200,7 +184,19 @@ export async function notifyDecisionRecipients(
         ...(to.roleId
           ? { toRoleId: to.roleId }
           : { toIdentity: to.identityId }),
-        text: copyText(x, url, author, route),
+        text: askUpdateText(
+          route === "retracted"
+            ? { kind: "retracted" }
+            : {
+                kind: "answered",
+                author,
+                source: x.source,
+                notifiedRole: route === "notify" && !!to.roleId,
+              },
+          x.version,
+          url,
+          { artifactId, threadId, commentId },
+        ),
         coalesceKey: `${artifactId}:${commentId}:answered`,
         ...(x.notBefore !== undefined ? { notBefore: x.notBefore } : {}),
       },

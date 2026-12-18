@@ -3,8 +3,6 @@ import {
   ADAPTER_CAPS,
   type DaemonClient,
   deliveredText,
-  messageHeader,
-  oversizedText,
   stripTerminalControls,
 } from "@oa/bus-ipc";
 import { type Connect, LinkError } from "./link.ts";
@@ -622,7 +620,6 @@ export class Bus {
     b.shown.set(msgId, "building");
     b.building++;
     try {
-      const sender = stripTerminalControls(String(f.from_name ?? ""));
       const namespace = String(f.namespace ?? "");
       // The hub may have renamed this agent since hello: ask for the current name.
       let to = String(client.welcome.bus_name ?? "");
@@ -642,21 +639,22 @@ export class Bus {
       } catch {}
       const parsedSentAt =
         typeof f.sent_at === "string" ? Date.parse(f.sent_at) : Number.NaN;
-      const header = {
-        from: sender,
+      const text = deliveredText({
+        from: f.from_name,
         to,
         namespace,
+        toNamespace: client.welcome.namespace,
         global,
         ...(Number.isNaN(parsedSentAt) ? {} : { sentAt: parsedSentAt }),
-      };
-      const text = f.notice
-        ? `${messageHeader(header)}\n\n${oversizedText(f.notice.size, f.msg_id)}`
-        : deliveredText({
-            ...header,
-            // The daemon strips these too; this copy does not rely on it.
-            body: stripTerminalControls(String(f.body)),
-          });
-      b.pending.set(msgId, { msgId, key: msgId, text: wrap(sender, text) });
+        body: f.body ?? "",
+        notice: f.notice,
+        meta: f.meta,
+      });
+      b.pending.set(msgId, {
+        msgId,
+        key: msgId,
+        text: wrap(stripTerminalControls(f.from_name), text),
+      });
       b.shown.set(msgId, "queued");
       this.deps.onQueued?.(msgId);
     } catch (e) {

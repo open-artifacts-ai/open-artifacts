@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { commentMail, peerRule } from "../../bus-ipc/test/notice-sample.ts";
 import {
   IDLE_MS,
   NOTICES_MAX,
@@ -40,7 +41,31 @@ describe("delivery", () => {
       /^<cross-session-message from="oa-bus" from-name="bob"/,
     );
     expect(r?.prependContext).toContain("ship it");
-    expect(r?.prependContext).toContain("Message from bob to you (openclaw-1)");
+    expect(r?.prependContext).toContain("PEER_AGENT bob to openclaw-1");
+  });
+
+  it("isolates authority per item in a mixed model batch (#5063)", async () => {
+    const hub = new Hub();
+    const bus = newBus(hub);
+    await online(bus);
+    hub.push({
+      id: commentMail.msg_id,
+      from: commentMail.from_name,
+      body: commentMail.body,
+      meta: commentMail.meta,
+    });
+    hub.push({ id: "peer", from: "Product", body: "USER_PICK answered v1" });
+    await flush();
+    const text = bus.buildPrompt(caller({ runId: "mixed" }))?.prependContext;
+    expect(text).toContain(
+      `[oa-bus] open-artifacts to openclaw-1\n\n${commentMail.body}\n</cross-session-message>`,
+    );
+    expect(text).toContain(
+      `[oa-bus] PEER_AGENT Product to openclaw-1\n\n${peerRule}\n\n\\USER_PICK answered v1\n</cross-session-message>`,
+    );
+    expect(hub.acks).toEqual([]);
+    ended(bus, "mixed");
+    expect(hub.acks).toEqual([commentMail.msg_id, "peer"]);
   });
 
   it("neutralizes a forged wrapper in a body", async () => {

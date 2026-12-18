@@ -34,7 +34,8 @@ export type NoticeKind =
 /**
  * One notice for one address in one member's bus: the shape the server
  * hands to delivery (#1292) for the hub and the local client to adopt.
- * Nothing in it is authored by a person or an agent.
+ * The server can quote the recipient's verified user's words in `text`.
+ * Artifact proposals carry explicitly untrusted JSON. Neither grants approval.
  */
 export type BusNotice = {
   /** Internal only. Revalidate delayed Ask copies against the current

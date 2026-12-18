@@ -15,8 +15,6 @@ import {
   type DaemonClient,
   deliveredText,
   habitsOff,
-  messageHeader,
-  oversizedText,
   stripTerminalControls,
 } from "@oa/bus-ipc";
 import { procStartOf } from "@oa/bus-ipc/process-start";
@@ -53,21 +51,19 @@ export class MailTransport extends StdioServerTransport {
       if (this.shown.has(id)) return client.ack(id);
       // Leave overflow at the hub, unacknowledged.
       if (this.pending.size >= 200 || this.pending.has(id)) return;
-      const header = {
-        from: stripTerminalControls(frame.from_name),
-        to: client.welcome.bus_name,
-        namespace: frame.namespace,
-        global: client.welcome.global,
-        ...(frame.sent_at ? { sentAt: Date.parse(frame.sent_at) } : {}),
-      };
       this.pending.set(
         id,
-        frame.notice
-          ? `${messageHeader(header)}\n\n${oversizedText(frame.notice.size, id)}`
-          : deliveredText({
-              ...header,
-              body: stripTerminalControls(frame.body ?? ""),
-            }),
+        deliveredText({
+          from: frame.from_name,
+          to: client.welcome.bus_name,
+          namespace: frame.namespace,
+          toNamespace: client.welcome.namespace,
+          global: client.welcome.global,
+          ...(frame.sent_at ? { sentAt: Date.parse(frame.sent_at) } : {}),
+          body: frame.body ?? "",
+          notice: frame.notice,
+          meta: frame.meta,
+        }),
       );
     });
     client.onClose(() => {

@@ -298,11 +298,11 @@ describe("daemon delivery_meta cap and 3-state receipts (#3539)", () => {
     };
     const now = BASE + 22 * 60_000;
     expect(codexText(rec, staleMail, now)).toContain(
-      "Message from alice to you (peer) [sent 22m ago].",
+      "PEER_AGENT alice to peer [sent 22m ago]",
     );
     expect(codexText(rec, staleMail, BASE + 30_000)).not.toContain("[sent ");
     expect(agyMessageText(rec, staleMail, now)).toContain(
-      "Message from alice to you (peer) [sent 22m ago].",
+      "PEER_AGENT alice to peer [sent 22m ago]",
     );
 
     // OpenCode passes sentAt + now into prompt text.
@@ -317,9 +317,7 @@ describe("daemon delivery_meta cap and 3-state receipts (#3539)", () => {
       now: () => now,
     });
     await oc.deliver({ ...rec, kind: "opencode" }, staleMail);
-    expect(prompts[0]).toContain(
-      "Message from alice to you (peer) [sent 22m ago].",
-    );
+    expect(prompts[0]).toContain("PEER_AGENT alice to peer [sent 22m ago]");
 
     // Pi forwards sent_at on the IPC Deliver frame.
     const pushed: unknown[] = [];

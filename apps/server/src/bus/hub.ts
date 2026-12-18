@@ -73,6 +73,7 @@ import {
   type BusRoleProposal,
   NOTICE_SENDER,
   roleCardPath,
+  viewerPath,
 } from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import {
@@ -128,6 +129,10 @@ import {
 } from "../services/bus.js";
 import type { DeliveryOutcome } from "../services/bus-delivery.js";
 import { agentKey, roleKey } from "../services/comment-agents.js";
+import {
+  promotedCommentText,
+  THREAD_ONLY,
+} from "../services/comment-notice.js";
 import {
   artifactIdOf,
   type FollowOptions,
@@ -4525,19 +4530,6 @@ const WITHDRAW_RECORD_MS = 3_600_000;
 /** #2211: former names withdrawHeld reads for an agent found by identity. */
 const WITHDRAW_FORMER_MAX = 8;
 
-/**
- * #2175: the text of a held notice whose own comment was withdrawn and a fold
- * promoted. The promoted comment's header and ids are not stored, so a neutral
- * line stands in; the URL (line 2) and the tier tail (last line) of the
- * commentNoticeText format are kept when the old text has that shape.
- */
-function promotedText(old: string, artifactId: string): string {
-  const line = `New comment on artifact ${artifactId}. No thread identified. Do not fetch all threads.`;
-  const lines = old.split("\n");
-  if (lines.length < 3 || !/^https?:\/\//.test(lines[1] ?? "")) return line;
-  return [line, lines[1], lines[lines.length - 1]].join("\n");
-}
-
 type AckTarget = {
   a: string;
   c: string;
@@ -4558,11 +4550,7 @@ function parseAcks(s: string | null): string[] {
 /** The text a waiting notice is sent with: its own, plus the fold line when earlier ones were replaced by it. */
 function noticeTextOf(r: NoticeRow): string {
   if (r.foldN <= 0 || !r.foldRef) return r.text;
-  try {
-    return `${r.text}\n${r.foldN} more comment${r.foldN === 1 ? "" : "s"} on artifact ${r.foldRef}. Read only a named thread.`;
-  } catch {
-    return r.text;
-  }
+  return `${r.text}\nPlus ${r.foldN} earlier comment${r.foldN === 1 ? "" : "s"} on this page. Read only a named thread.`;
 }
 
 /** The ack recorded for a send: the notice's own target, then the folded ones as `more`. */
@@ -4729,11 +4717,34 @@ function protectedNoticeTarget(
       kind: "artifact_action",
     };
   }
+  const legacyFromCkey = legacyCommentTargetFromCkey(r.ckey);
   if (meta) {
-    if (!COMMENT_NOTICE_KINDS.has(meta.kind)) return null;
+    // A conflicting row must not bypass live checks by claiming to be an
+    // unrelated signal, or by naming a different, still-readable page.
+    const ambiguous = { artifactId: "", kind: null };
+    if (!COMMENT_NOTICE_KINDS.has(meta.kind))
+      return legacyFromCkey ||
+        r.ack ||
+        r.foldRef ||
+        r.text.includes(THREAD_ONLY)
+        ? ambiguous
+        : null;
+    if (
+      (legacyFromCkey && legacyFromCkey.artifactId !== meta.artifact_id) ||
+      (r.foldRef && r.foldRef !== meta.artifact_id)
+    )
+      return ambiguous;
+    if (r.ack) {
+      try {
+        const ack = JSON.parse(r.ack) as AckTarget;
+        if (ack.a !== meta.artifact_id || ack.c !== meta.comment_id)
+          return ambiguous;
+      } catch {
+        return ambiguous;
+      }
+    }
     return { artifactId: meta.artifact_id ?? "", kind: meta.kind };
   }
-  const legacyFromCkey = legacyCommentTargetFromCkey(r.ckey);
   const inferredKind =
     legacyFromCkey?.kind ??
     (LEGACY_COMMENTED_TEXT_RE.test(r.text) ? "commented" : null);
@@ -4750,7 +4761,9 @@ function protectedNoticeTarget(
   if (r.foldRef) return { artifactId: r.foldRef, kind: inferredKind };
   if (legacyFromCkey) return legacyFromCkey;
   if (r.ckey.startsWith("gh:")) return null;
-  if (LEGACY_COMMENT_TEXT_RE.test(r.text)) {
+  // #5063: a compact row with no surviving route may lack both tool
+  // calls. A thread guard can only add a replay check, never convey trust.
+  if (r.text.includes(THREAD_ONLY) || LEGACY_COMMENT_TEXT_RE.test(r.text)) {
     const artifactId =
       extractArtifactIdFromNoticeText(r.text) ?? (isId(r.ckey) ? r.ckey : "");
     return {
@@ -6117,10 +6130,10 @@ export class BusHub extends DurableObject<Env> {
               // and fold_n keeps the rest.
               ack = next ?? null;
               foldN = Math.max(0, foldN - 1);
-              text = promotedText(
-                r.text,
-                (next === undefined ? r.foldRef : parse(next)?.a) ??
-                  a.artifactId,
+              // #2175, #5063: never copy the withdrawn request's URL,
+              // quote, authority or tool target to the promoted receipt.
+              text = promotedCommentText(
+                appOrigin(this.env) + viewerPath(a.artifactId),
               );
             }
             sql.exec(
