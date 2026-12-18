@@ -17,121 +17,130 @@ import {
 } from "../../../packages/bus-daemon/test/windows-fixture.ts";
 import { createWorkspaceBus } from "../src/main/workspace-bus.ts";
 
-it("keeps the owned Desktop helper and unrelated sockets responsive across two slow Windows reads", async () => {
-  const { home, lock, rows, path } = windowsFixture();
-  vi.useFakeTimers({
-    toFake: [
-      "Date",
-      "setTimeout",
-      "clearTimeout",
-      "setInterval",
-      "clearInterval",
-    ],
-  });
-  const started = eventCounter();
-  const release = eventCounter();
-  const processes = vi.fn(async (ids: number[]) => {
-    if (ids.includes(200)) {
-      started.hook();
-      await release.reach(1);
-    }
-    return rows;
-  });
-  const writers = vi.fn(async () => {
-    started.hook();
-    await release.reach(2);
-    return new Map([[lock, [100]]]);
-  });
-  const machine = {
-    hub: "https://team.example",
-    machine_id: "1".repeat(16),
-    label: "laptop",
-    machine_token: `oa_machine_${"B".repeat(32)}`,
-  };
-  const h = await daemonHarness(
-    {
-      socketPath: path,
-      attest: undefined,
-      windows: { processes, writers },
-      codex: { home, retryMs: 0 },
-      habitsOff: () => true,
-    },
-    { machineId: machine.machine_id },
-  );
-  h.toDaemon({
-    id: "w",
-    type: "hello_ok",
-    machine_id: machine.machine_id,
-    machine_label: "laptop",
-    server_version: "1",
-  });
-  await h.quiet();
-  h.onFrame((f) => {
-    if (f.type === "list") h.toDaemon({ id: f.id, type: "roster", agents: [] });
-  });
-  let owned = false;
-  const supervisor = {
-    start: () => {
-      owned = true;
-    },
-    stop: vi.fn(() => {
-      owned = false;
-    }),
-    getStatus: () => ({
-      state: owned ? ("running" as const) : ("stopped" as const),
-      pid: owned ? process.pid : null,
-      restarts: 0,
-      lastExitCode: null,
-      lastError: null,
-    }),
-  };
-  const inspect = vi.fn(async () =>
-    owned ? daemonStatus({ path, timeoutMs: 5000 }) : null,
-  );
-  const bus = createWorkspaceBus(home, supervisor, inspect);
-  const ready = eventCounter();
-  bus.subscribe?.(() => {
-    if (bus.getStatus().state !== "starting") ready.hook();
-  });
-  try {
-    bus.start(machine.hub, machine);
-    await ready.reach(1);
-    expect(bus.getStatus().state).toBe("running");
-    const client = connectDaemon({
-      path,
-      hello: codex,
-      timeoutMs: helloTimeoutMs("codex", "win32"),
+it.each([9000, 19_000])(
+  "keeps Desktop and unrelated sockets responsive across a %i ms Windows process read and a slow writer check",
+  async (snapshotMs) => {
+    const { home, lock, rows, path } = windowsFixture();
+    vi.useFakeTimers({
+      toFake: [
+        "Date",
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+      ],
     });
-    await started.reach(1);
-    // The bad caller receives the refusal while the unrelated CIM read is still pending.
-    await expect(
-      h.adapter("invalid", {
-        kind: "opencode",
-        pid: 300,
-        attest: { proc_start: "2026-10-29T01:11:42.9876541Z" },
+    const started = eventCounter();
+    const release = eventCounter();
+    const processes = vi.fn(async (ids: number[]) => {
+      if (ids.includes(200)) {
+        started.hook();
+        await release.reach(1);
+      }
+      return rows;
+    });
+    const writers = vi.fn(async () => {
+      started.hook();
+      await release.reach(2);
+      return new Map([[lock, [100]]]);
+    });
+    const machine = {
+      hub: "https://team.example",
+      machine_id: "1".repeat(16),
+      label: "laptop",
+      machine_token: `oa_machine_${"B".repeat(32)}`,
+    };
+    const h = await daemonHarness(
+      {
+        socketPath: path,
+        attest: undefined,
+        windows: { processes, writers },
+        codex: { home, retryMs: 0 },
+        habitsOff: () => true,
+      },
+      { machineId: machine.machine_id },
+    );
+    h.toDaemon({
+      id: "w",
+      type: "hello_ok",
+      machine_id: machine.machine_id,
+      machine_label: "laptop",
+      server_version: "1",
+    });
+    await h.quiet();
+    h.onFrame((f) => {
+      if (f.type === "list")
+        h.toDaemon({ id: f.id, type: "roster", agents: [] });
+    });
+    let owned = false;
+    const supervisor = {
+      start: () => {
+        owned = true;
+      },
+      stop: vi.fn(() => {
+        owned = false;
       }),
-    ).rejects.toMatchObject({ reason: "opencode process start time moved" });
-    inspect.mockClear();
-    for (const phase of [1, 2]) {
-      await started.reach(phase);
-      await vi.advanceTimersByTimeAsync(5000);
-      await bus.recheck?.();
-      await expect(daemonHabits({ path })).resolves.toBeNull();
-      await vi.advanceTimersByTimeAsync(4000);
-      await bus.recheck?.();
-      expect(bus.getStatus()).toMatchObject({
-        state: "running",
-        hubConnected: true,
-        pid: process.pid,
+      getStatus: () => ({
+        state: owned ? ("running" as const) : ("stopped" as const),
+        pid: owned ? process.pid : null,
+        restarts: 0,
+        lastExitCode: null,
+        lastError: null,
+      }),
+    };
+    const inspect = vi.fn(async () =>
+      owned ? daemonStatus({ path, timeoutMs: 5000 }) : null,
+    );
+    const bus = createWorkspaceBus(home, supervisor, inspect);
+    const ready = eventCounter();
+    bus.subscribe?.(() => {
+      if (bus.getStatus().state !== "starting") ready.hook();
+    });
+    try {
+      bus.start(machine.hub, machine);
+      await ready.reach(1);
+      expect(bus.getStatus().state).toBe("running");
+      const client = connectDaemon({
+        path,
+        hello: codex,
+        timeoutMs: helloTimeoutMs("codex", "win32"),
       });
-      expect(supervisor.stop).not.toHaveBeenCalled();
-      release.hook();
+      await started.reach(1);
+      // The bad caller receives the refusal while the unrelated CIM read is still pending.
+      await expect(
+        h.adapter("invalid", {
+          kind: "opencode",
+          pid: 300,
+          attest: { proc_start: "2026-10-29T01:11:42.9876541Z" },
+        }),
+      ).rejects.toMatchObject({ reason: "opencode process start time moved" });
+      inspect.mockClear();
+      for (const [phase, duration] of [
+        [1, snapshotMs],
+        [2, 9000],
+      ] as const) {
+        await started.reach(phase);
+        for (let elapsed = 0; elapsed < duration; elapsed += 5000) {
+          await vi.advanceTimersByTimeAsync(Math.min(5000, duration - elapsed));
+          await bus.recheck?.();
+          await expect(daemonHabits({ path })).resolves.toBeNull();
+        }
+        expect(bus.getStatus()).toMatchObject({
+          state: "running",
+          hubConnected: true,
+          pid: process.pid,
+        });
+        expect(supervisor.stop).not.toHaveBeenCalled();
+        release.hook();
+      }
+      (await client).close();
+      expect(inspect.mock.calls.length).toBeGreaterThanOrEqual(
+        Math.ceil(snapshotMs / 5000) + 2,
+      );
+      expect(processes.mock.calls).toEqual([[[200, 100]], [[300]]]);
+      expect(writers).toHaveBeenCalledExactlyOnceWith([lock]);
+    } finally {
+      await bus.stop();
     }
-    (await client).close();
-    expect(inspect.mock.calls.length).toBeGreaterThanOrEqual(4);
-    expect(processes.mock.calls).toEqual([[[200, 100]], [[300]]]);
-    expect(writers).toHaveBeenCalledExactlyOnceWith([lock]);
-  } finally {
-    await bus.stop();
-  }
-});
+  },
+);

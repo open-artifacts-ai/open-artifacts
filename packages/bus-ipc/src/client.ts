@@ -11,7 +11,7 @@ import {
   type StatusReply,
 } from "./frames.ts";
 import { LineDecoder } from "./lines.ts";
-import { WIN_PROC_TIMEOUT_MS } from "./win-process.ts";
+import { WIN_PROC_TIMEOUT_MS, WIN_SNAPSHOT_TIMEOUT_MS } from "./win-process.ts";
 
 /** Only the initial hello waits for native verification. A Windows Codex
  * hello needs CIM, then possibly an active writer scan and its own scan.
@@ -21,7 +21,8 @@ export function helloTimeoutMs(
   platform = process.platform,
 ): number {
   if (platform === "win32") {
-    if (kind === "codex") return 3 * WIN_PROC_TIMEOUT_MS + 2_000;
+    if (kind === "codex")
+      return WIN_SNAPSHOT_TIMEOUT_MS + 2 * WIN_PROC_TIMEOUT_MS + 2_000;
     if (
       kind === "opencode" ||
       kind === "cyberstrike" ||
@@ -32,7 +33,7 @@ export function helloTimeoutMs(
       kind === "kimi-work" ||
       kind === "gemini-cli"
     )
-      return WIN_PROC_TIMEOUT_MS + 2_000;
+      return WIN_SNAPSHOT_TIMEOUT_MS + 2_000;
   }
   // A cold Codex hello on macOS may need both ps (8 s) and lsof (6 s).
   return platform === "darwin" && kind === "codex" ? 16_000 : 5_000;

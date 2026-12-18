@@ -44,6 +44,7 @@ import {
   WIN_OWNER_SID_CACHE_MAX,
   WIN_OWNER_SID_CACHE_TTL_MS,
   WIN_PROC_TIMEOUT_MS,
+  WIN_SNAPSHOT_TIMEOUT_MS,
   type WinExecDeps,
   winAncestorChain,
   winBasename,
@@ -648,8 +649,13 @@ describe("Windows named-pipe serveDaemon behavior (#2792, #4260)", () => {
 });
 
 it("gives only the Windows hello enough time for each native lookup (#5091)", () => {
-  expect(helloTimeoutMs("opencode", "win32")).toBe(WIN_PROC_TIMEOUT_MS + 2000);
-  expect(helloTimeoutMs("codex", "win32")).toBe(3 * WIN_PROC_TIMEOUT_MS + 2000);
+  expect(WIN_SNAPSHOT_TIMEOUT_MS).toBeGreaterThan(10_000);
+  expect(helloTimeoutMs("opencode", "win32")).toBe(
+    WIN_SNAPSHOT_TIMEOUT_MS + 2000,
+  );
+  expect(helloTimeoutMs("codex", "win32")).toBe(
+    WIN_SNAPSHOT_TIMEOUT_MS + 2 * WIN_PROC_TIMEOUT_MS + 2000,
+  );
   expect(helloTimeoutMs("codex", "darwin")).toBe(16_000);
   expect(helloTimeoutMs("codex", "linux")).toBe(5000);
   expect(helloTimeoutMs("opencode", "darwin")).toBe(5000);
@@ -834,7 +840,7 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
         expect.stringContaining('-Filter "ProcessId=7 OR ProcessId=8"'),
       ]),
       expect.objectContaining({
-        timeout: WIN_PROC_TIMEOUT_MS,
+        timeout: WIN_SNAPSHOT_TIMEOUT_MS,
         windowsHide: true,
       }),
     );

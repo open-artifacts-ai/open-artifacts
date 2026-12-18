@@ -4,6 +4,10 @@ import { join } from "node:path";
 
 /** Bounded timeout for one PowerShell CIM/NetTCP query on Windows (cold PowerShell 5.1 startup can exceed 4s). */
 export const WIN_PROC_TIMEOUT_MS = 10_000;
+// A cold CIM provider exceeded 10 s in Windows Desktop (#4813, #5091).
+// Allow one bounded async snapshot to finish. Blocking probes and native
+// lock checks retain their original limit.
+export const WIN_SNAPSHOT_TIMEOUT_MS = 20_000;
 const WIN_PROC_MAX_BUFFER = 16 * 1024 * 1024;
 
 export type WinProcessInfo = {
@@ -317,7 +321,12 @@ function runPowerShellAsync(
     return deps.exec(ps, args, opts).catch(() => null);
   }
   return new Promise((resolve) => {
-    execFile(ps, args, opts, (err, stdout) => resolve(err ? null : stdout));
+    const child = execFile(ps, args, opts, (err, stdout) =>
+      resolve(err ? null : stdout),
+    );
+    // The entire command is on argv. Give a detached PowerShell host EOF
+    // just as the synchronous path does with stdin set to "ignore".
+    child.stdin?.end();
   });
 }
 
@@ -398,7 +407,11 @@ export async function winProcessListAsync(
     pids && pids.size <= 64
       ? ` -Filter "${[...pids].map((pid) => `ProcessId=${pid}`).join(" OR ")}"`
       : "";
-  const out = await runPowerShellAsync(processListScript(filter), deps);
+  const out = await runPowerShellAsync(processListScript(filter), {
+    ...deps,
+    timeoutMs:
+      deps.timeoutMs ?? (pids ? WIN_SNAPSHOT_TIMEOUT_MS : WIN_PROC_TIMEOUT_MS),
+  });
   if (out === null) return null;
   const rows = parseWinProcessListJson(out);
   if (!rows.length && (out.trim() || !filter)) return null;

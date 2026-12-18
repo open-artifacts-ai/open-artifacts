@@ -46,11 +46,8 @@ class Codex {
                     var writer = new StreamWriter(child.StandardInput.BaseStream, utf8) {
                         AutoFlush = true, NewLine = "\n"
                     };
-                    Console.Error.WriteLine("Codex fixture started MCP pid " + child.Id);
-                    while (!String.IsNullOrEmpty(line = input.ReadLine())) {
+                    while (!String.IsNullOrEmpty(line = input.ReadLine()))
                         writer.WriteLine(line);
-                        Console.Error.WriteLine("Codex fixture forwarded a frame to " + child.Id);
-                    }
                     child.StandardInput.Close();
                     if (!child.WaitForExit(10000)) {
                         child.Kill();
