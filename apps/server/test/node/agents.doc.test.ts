@@ -4,7 +4,7 @@
 // made a correctly connected agent think it was disconnected.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { TOOL_DEFS } from "../../src/mcp/tool-defs.js";
+import { MEMORY_TOOL_NAMES, TOOL_DEFS } from "../../src/mcp/tool-defs.js";
 
 const md = readFileSync(
   new URL("../../../../AGENTS.md", import.meta.url),
@@ -57,7 +57,11 @@ describe("AGENTS.md", () => {
   });
 
   it("names only tools that exist", () => {
-    const known = new Set([...BUS_TOOLS, ...TOOL_DEFS.map((t) => t.name)]);
+    const known = new Set([
+      ...BUS_TOOLS,
+      ...MEMORY_TOOL_NAMES,
+      ...TOOL_DEFS.map((t) => t.name),
+    ]);
     const named = [...md.matchAll(/`([^`\n]+)`/g)]
       .map((m) => m[1] ?? "")
       .filter((n) => /^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(n));

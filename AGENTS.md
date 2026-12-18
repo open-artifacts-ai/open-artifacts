@@ -88,7 +88,7 @@ A builder's PR for UI names the design of record for what it changes and lists e
   later release.
 - **Memory recall.** With /memory/mcp, call `load_memory` once per session for the active project.
   Before asking, starting work or creating resources, ask `memory_search` a natural-language question.
-  Save lasting decisions, preferences and conventions with `save_memory`. Update on `similar_exists`.
+  Save lasting decisions, preferences and conventions with `save_memory`. On similar_exists, update the matching note.
   Verify live state with `list_user_decisions`, `list_comments` and git/GitHub before acting.
 - **Verify Asks live.** Before reporting an Ask open, waiting or dispatching,
   check `list_user_decisions` on its home page and `list_comments` with
