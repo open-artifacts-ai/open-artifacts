@@ -686,7 +686,14 @@ describe("release-please.yml deploy-prod invariants (#172)", () => {
     // The result gate is only inside the workflow_dispatch clause: a guarded
     // dispatch is verified once its prod deploy ran, and a failed one gets the
     // not-live blocker issue.
-    expect(v.match(/needs\.deploy-prod\.result/g) ?? []).toHaveLength(2);
+    const condition = v.split("\n").find((line) => line.startsWith("    if:"));
+    expect(condition?.match(/needs\.deploy-prod\.result/g) ?? []).toHaveLength(
+      2,
+    );
+    for (const target of ["prod", "landing", "demo"])
+      expect(v).toContain(
+        `needs.deploy-${target}.result == 'success' && needs.deploy-${target}.outputs.deployed == 'true'`,
+      );
     expect(v).toContain(
       "(github.event_name == 'workflow_dispatch' && inputs.tag != '' && !contains(inputs.tag, '-') && (needs.deploy-prod.result == 'success' || needs.deploy-prod.result == 'failure'))",
     );
@@ -755,13 +762,18 @@ describe("release-please.yml deploy-prod invariants (#172)", () => {
     expect(prod).toContain("PROD_APP_HOST");
     expect(prod).toContain("/healthz");
     expect(prod).toContain("timeout-minutes");
-    expect(prod).toMatch(/exit 1/);
+    expect(prod).toContain(
+      'verify-release.ts --tag "$TAG" --health-url "https://$HOST/healthz"',
+    );
     expect(deploy.indexOf("Check prod serves")).toBeGreaterThan(
       deploy.indexOf("prod-setup.sh upgrade"),
     );
     const demo = job("deploy-demo");
     expect(step(demo, "Check the demo serves the released version")).toContain(
       "DEMO_APP_HOST",
+    );
+    expect(step(demo, "Check the demo serves the released version")).toContain(
+      'verify-release.ts --tag "$TAG" --health-url "https://$HOST/healthz"',
     );
     expect(demo.indexOf("Check the demo serves")).toBeGreaterThan(
       demo.indexOf("demo-upgrade"),
