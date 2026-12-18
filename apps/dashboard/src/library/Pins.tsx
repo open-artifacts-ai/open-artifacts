@@ -3,7 +3,6 @@ import { MAX_PINS_PER_FOLDER } from "@oa/shared";
 import { Button, DropdownMenuItem, DropdownMenuSeparator } from "@oa/ui/shadcn";
 import { OFFLINE_PINS, type PinAction } from "../api/pins";
 import type { ContextMenuItemDef } from "./ContextMenu";
-import { NEEDS_MY_ANSWER } from "./NeedsMyAnswer";
 import type { LibraryPins } from "./useLibraryPins";
 import "./pins.css";
 
@@ -111,56 +110,13 @@ export function PinnedBadge() {
   );
 }
 
-export function PinFilters({
-  pins,
-  asks,
-  needsCount,
-  onAsks,
-}: {
-  pins: NonNullable<LibraryPins["toolbar"]>;
-  asks?: boolean;
-  needsCount?: string;
-  onAsks?: () => void;
-}) {
-  return (
-    <div className="pin-quick-pills">
-      {onAsks && (
-        <button
-          type="button"
-          className="pin-pill"
-          aria-pressed={!!asks}
-          onClick={onAsks}
-        >
-          {NEEDS_MY_ANSWER}{" "}
-          {needsCount !== undefined && (
-            <span className="pin-pill-count">{needsCount}</span>
-          )}
-        </button>
-      )}
-      <button
-        type="button"
-        className="pin-pill"
-        aria-pressed={pins.active}
-        onClick={pins.toggle}
-      >
-        <PinGlyph /> Pinned{" "}
-        {pins.count !== undefined && (
-          <span className="pin-pill-count">{pins.count}</span>
-        )}
-      </button>
-    </div>
-  );
-}
-
 export function PinHeading({
   count,
   regular = false,
-  global = false,
   full = false,
 }: {
   count?: number;
   regular?: boolean;
-  global?: boolean;
   full?: boolean;
 }) {
   return (
@@ -174,12 +130,12 @@ export function PinHeading({
         {count !== undefined && (
           <span className={full && !regular ? "pin-cap is-full" : "pin-cap"}>
             {count}
-            {!regular && !global && ` / ${MAX_PINS_PER_FOLDER}`}
+            {!regular && ` / ${MAX_PINS_PER_FOLDER}`}
             {full && !regular && " · Limit reached"}
           </span>
         )}
       </h2>
-      {!global && (!regular || full) && (
+      {(!regular || full) && (
         <span className="pin-hint">
           {regular
             ? "Pin action disabled until under 10"
@@ -192,11 +148,7 @@ export function PinHeading({
   );
 }
 
-export function PinReadError({
-  error,
-  offline,
-  retry,
-}: Pick<LibraryPins, "error" | "offline" | "retry">) {
+export function PinReadError({ error, offline, retry }: LibraryPins["status"]) {
   if (!error) return null;
   return (
     <div role="alert" className="flex items-center gap-3">
@@ -209,32 +161,8 @@ export function PinReadError({
   );
 }
 
-export function PinStatus({ pins }: { pins: LibraryPins }) {
-  if (pins.error) return <PinReadError {...pins} />;
-  if (!pins.only || pins.loading || pins.items.length || pins.more) return null;
-  return (
-    <div className="pin-empty-card">
-      <div className="pin-empty-icon">
-        <PinGlyph outline />
-      </div>
-      <h2>No pinned artifacts yet</h2>
-      <p>
-        Pin artifacts from any card or row, the right-click menu, or the viewer
-        ••• menu to keep them anchored at the top of their folder and here.
-      </p>
-      <button
-        type="button"
-        className="libv2-btn"
-        onClick={pins.toolbar?.toggle}
-      >
-        Show all artifacts
-      </button>
-    </div>
-  );
-}
-
 export function MorePins({ pins }: { pins: LibraryPins }) {
-  return pins.more && !pins.error ? (
+  return pins.more && !pins.status.error ? (
     <Button
       type="button"
       variant="outline"

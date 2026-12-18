@@ -479,6 +479,12 @@
   opacity: 1 !important;
 }
 
+/* Radix blocks outside actions while Filter is open. Keep Undo below the
+   sheet and its backdrop (z-50) until the sheet closes. */
+body:has(.libv2-sheet-host) [data-sonner-toaster] {
+  z-index: 49;
+}
+
 .libv2-popover {
   width: min(364px, calc(100vw - 28px));
   background: var(--oa-surface);

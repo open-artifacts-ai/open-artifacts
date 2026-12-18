@@ -67,7 +67,7 @@ import {
   needsCount,
   readAsksParam,
 } from "../library/NeedsMyAnswer";
-import { MorePins, PinFilters, PinStatus } from "../library/Pins";
+import { MorePins, PinReadError } from "../library/Pins";
 import { Empty, GRID, GRID_MOBILE_SINGLE, H1, LIST, PAGE } from "../library/ui";
 import { uniqueItems } from "../library/useInfinite";
 import { useLibraryPins } from "../library/useLibraryPins";
@@ -214,12 +214,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     void navigate({
       to: "/f/$folderId",
       params: { folderId },
-      replace: pins.toolbar?.active && !!patch.view,
-      search: (prev: Record<string, unknown>) => ({
-        ...prev,
-        ...(pins.toolbar?.active && !patch.view ? { pinned: undefined } : {}),
-        ...patch,
-      }),
+      search: (prev: Record<string, unknown>) => ({ ...prev, ...patch }),
     } as never);
   const setView = (next: LibraryView) => {
     writeStoredLibraryView(next);
@@ -261,7 +256,6 @@ export function FolderView({ folderId }: { folderId: string }) {
     folder,
     lift: !filtered,
     rows,
-    view,
   });
   const pages = pins.items;
   const trashFolder = useTrashFolder();
@@ -545,7 +539,6 @@ export function FolderView({ folderId }: { folderId: string }) {
   }
 
   const subfolders = (() => {
-    if (pins.only) return [];
     const seen = new Set<string>();
     const out: Folder[] = [];
     for (const p of childrenQ.data?.pages ?? []) {
@@ -559,7 +552,6 @@ export function FolderView({ folderId }: { folderId: string }) {
     return out;
   })();
   const isEmpty =
-    !pins.only &&
     !pins.loading &&
     childrenQ.isSuccess &&
     subfolders.length === 0 &&
@@ -858,7 +850,6 @@ export function FolderView({ folderId }: { folderId: string }) {
       {/* ROW 2: Full Library operator strip (#4382 DoR Row 2) */}
       {headerV2 && (
         <LibraryToolbarV2
-          pins={pins.toolbar}
           authedMember={me.status === "authed" && !guest}
           inSpace={Boolean(spaceObj)}
           multiMember={multiMember}
@@ -913,9 +904,8 @@ export function FolderView({ folderId }: { folderId: string }) {
       )}
 
       {/* Children loading / error / empty / lists */}
-      {!headerV2 && pins.toolbar && <PinFilters pins={pins.toolbar} />}
-      <PinStatus pins={pins} />
-      {!pins.only && childrenQ.isError && (
+      <PinReadError {...pins.status} />
+      {childrenQ.isError && (
         <LoadError
           title="Couldn't load folder contents."
           error={childrenQ.error}
@@ -927,7 +917,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         />
       )}
 
-      {(pins.loading || (!pins.only && childrenQ.isPending)) && (
+      {(pins.loading || childrenQ.isPending) && (
         <div
           className={
             view === "grid" ? (headerV2 ? GRID : GRID_MOBILE_SINGLE) : LIST
@@ -1141,7 +1131,7 @@ export function FolderView({ folderId }: { folderId: string }) {
 
       {pages.length > 0 && (
         <LibraryItems
-          key={`${folder.id}:${pins.only}`}
+          key={folder.id}
           items={pages}
           pins={pins.list}
           hasMore={childrenQ.hasNextPage}
@@ -1165,7 +1155,7 @@ export function FolderView({ folderId }: { folderId: string }) {
       )}
 
       <MorePins pins={pins} />
-      {!pins.only && childrenQ.hasNextPage && (
+      {childrenQ.hasNextPage && (
         <Button
           type="button"
           variant="outline"

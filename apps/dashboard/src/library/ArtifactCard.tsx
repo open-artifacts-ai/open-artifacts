@@ -23,7 +23,6 @@ export type CardProps = {
   meId?: string;
   /** The cross-space Library: show which space each artifact is in. */
   showSpace?: boolean;
-  pinFolder?: string;
   pinRank?: number;
   /** When true, clicking the card/title toggles selection instead of navigating. */
   selecting?: boolean;
@@ -52,7 +51,6 @@ function Meta({
   artifact: a,
   meId,
   showSpace,
-  pinFolder,
   selecting,
   slidesOn,
   hideFormatIcon = false,
@@ -69,11 +67,6 @@ function Meta({
       {isSlides && <span>Slides</span>}
       {!selecting && <SyncedPill artifactId={a.id} />}
       <WhoCanSeeBadge artifact={a} meId={meId} />
-      {pinFolder && (
-        <span className="pin-folder" title={pinFolder}>
-          {pinFolder}
-        </span>
-      )}
       {showSpace && <SpaceMarker space={a.space} />}
       <LibraryAsks a={a} />
       {a.lastAgent && <span>{a.lastAgent.name}</span>}
