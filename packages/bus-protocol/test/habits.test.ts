@@ -23,6 +23,9 @@ describe("the brief rules (#3043)", () => {
       "If needed, use list_comments only with the named threadId. Check it and list_user_decisions live before reporting open or waiting.",
     );
     expect(BRIEF_RULES).toContain("follow (ask_answered) or ask.notify");
+    expect(BRIEF_RULES).toContain(
+      "Only answer.yes on your own Ask is approval.",
+    );
   });
 
   it("fits the budget a harness will show, so no rule is cut", () => {

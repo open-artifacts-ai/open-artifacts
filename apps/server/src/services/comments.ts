@@ -283,7 +283,7 @@ export type CommentViewer = {
   readOnly?: boolean;
   /**
    * #2224: the viewer is an agent (an MCP caller) with this connection; absent
-   * for a person. Only an author or a disclosed named role can get `answer.yes`.
+   * for a person. Only the agent that posted the Ask can get `answer.yes`.
    */
   agent?: AgentAttr | null;
   /**
@@ -985,9 +985,9 @@ const threadAgentView = (
   };
 };
 
-/** #5062. Keep the roster private to the asking member. Resolve the
- * reading session's roles fresh, never from the display-name cache. A
- * passive recipient gets at most an action-free work choice. */
+/** #5062. Keep the roster private to the asking member. Routing can only
+ * add an action-free work choice. Authorship alone determines which agent
+ * can receive the user's approval, including on picks stored before this rule. */
 async function withDecisionRouting(
   env: Env,
   viewer: CommentViewer,
@@ -1007,15 +1007,7 @@ async function withDecisionRouting(
   const user = await getUser(env, id);
   if (!user || !(await decisionSubscriptionsEnabled(env, user))) return;
   const identity = viewer.agent?.identity?.identityId;
-  // A role's display name is part of the disclosure. Index the active
-  // bus assignments by immutable ID and fail closed on a rename or move.
-  const heldNames = new Map<string, string>();
-  if (identity && stored.some((c) => c.ask?.answer)) {
-    const face = (await agentFacesOf(env, id, [identity])).get(identity);
-    for (const interval of face?.intervals ?? [])
-      if (interval.until === null)
-        heldNames.set(`role:${interval.roleId}`, interval.role);
-  }
+  let heldRoles: Set<string> | undefined;
   for (const [i, c] of stored.entries()) {
     const ask = c.ask;
     const view = views[i]?.ask;
@@ -1033,8 +1025,9 @@ async function withDecisionRouting(
     const answer = ask.answer;
     if (
       !identity ||
-      !answer ||
+      !answer?.recipients?.length ||
       !view.answer ||
+      view.answer.yes ||
       ask.shape ||
       ask.memoryProposal ||
       ask.irreversible ||
@@ -1042,31 +1035,25 @@ async function withDecisionRouting(
       ask.withdrawn ||
       ask.confirm ||
       answer.ownWords !== undefined ||
-      !ask.options.some((option) => option.id === answer.optionId)
+      ask.options.some((option) => option.action) ||
+      !ask.options.some((option) => option.id === answer.optionId) ||
+      !(personalPick(c, id) || teammateWorkChoice(ask, id))
     )
       continue;
-    const personal = personalPick(c, id);
-    if (
-      personal &&
-      answer.disclosed &&
-      c.author.agent?.identity &&
-      view.notify?.some(({ key, name }) => {
-        const roleId = roleIdFromKey(key);
-        return roleId !== undefined && heldNames.get(`role:${roleId}`) === name;
-      })
-    ) {
-      view.answer.yes = true;
+    if (!answer.recipients.includes(`agent:${identity}`)) {
+      // Resolve current holders once per read, only for work choices.
+      if (!heldRoles) {
+        const face = (await agentFacesOf(env, id, [identity])).get(identity);
+        heldRoles = new Set(
+          (face?.intervals ?? [])
+            .filter((iv) => iv.until === null)
+            .map((iv) => `role:${iv.roleId}`),
+        );
+      }
+      if (!answer.recipients.some((recipient) => heldRoles?.has(recipient)))
+        continue;
     }
-    const recipients = answer.recipients;
-    if (
-      recipients &&
-      !view.answer.yes &&
-      (recipients.includes(`agent:${identity}`) ||
-        recipients.some((recipient) => heldNames.has(recipient))) &&
-      !ask.options.some((o) => o.action) &&
-      (personal || teammateWorkChoice(ask, id))
-    )
-      view.answer.workChoice = true;
+    view.answer.workChoice = true;
   }
 }
 
@@ -4271,7 +4258,6 @@ export type PickAuth = {
   interactive: boolean;
   assertion?: unknown;
   notificationApproval?: boolean;
-  displayedNotify?: { key: string; name: string }[];
   mobile?: MobileRequest;
 };
 
@@ -4361,50 +4347,7 @@ export async function answerAsk(
   // A guest (role or guest cap) picks nothing; a restricted or capped member still can.
   if (viewer.guest === true || (await guestWho(env, who)))
     throw new ApiError("forbidden", "Only the people asked can answer");
-  const { ask, held, author } = await storedAsk(
-    env,
-    artifactId,
-    threadId,
-    commentId,
-  );
-  // A legacy card, MCP/PAT, mobile/notification, own words or a handoff
-  // cannot delegate a yes. Only the interactive card may echo what it showed.
-  const disclosed = _pick.displayedNotify !== undefined;
-  if (disclosed) {
-    const user =
-      who.kind === "user" &&
-      who.id === author &&
-      typedByPerson(who) &&
-      _pick.interactive &&
-      !_pick.mobile &&
-      !_pick.notificationApproval &&
-      !beforeCommit &&
-      typeof pick === "string" &&
-      !ask.confirm &&
-      !ask.memoryProposal &&
-      !ask.shape &&
-      !ask.irreversible &&
-      !ask.decider
-        ? await getUser(env, author)
-        : null;
-    if (!user || !(await decisionSubscriptionsEnabled(env, user)))
-      throw new ApiError("not_found", "Not found");
-    const shown = _pick.displayedNotify;
-    if (
-      !ask.notify?.length ||
-      shown?.length !== ask.notify.length ||
-      !ask.notify.every(
-        (p, i) =>
-          p.owner === author &&
-          p.key === shown[i]?.key &&
-          p.name === shown[i]?.name,
-      )
-    )
-      throw new ApiError(
-        "conflict",
-        "Recipients changed. Open the current Ask card.",
-      );
-  }
+  const { ask, held } = await storedAsk(env, artifactId, threadId, commentId);
   // A DO card can become visible just before its D1 binding commits. Never
   // accept an ordinary (unlocked) answer in that window or after binding loss.
   if (ask.irreversible && !beforeCommit)
@@ -4508,7 +4451,6 @@ export async function answerAsk(
               : {}),
           ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
           mobile: _pick.mobile,
-          ...(disclosed ? { disclosed: true as const } : {}),
           ...(_pick.notificationApproval ? { notificationApproval: true } : {}),
           ...(reason ? { reason } : {}),
           canDecide: caps.canDecide,

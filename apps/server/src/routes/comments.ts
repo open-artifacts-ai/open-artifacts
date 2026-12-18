@@ -606,7 +606,9 @@ export function mountComments(app: AppType): void {
         "rate_limited",
         "Too many requests. Wait a moment and try again.",
       );
-    const cacheable = !live && canReadAgentNames(who);
+    // The cache is keyed by member. An agent's answer.yes also depends on
+    // which agent posted the Ask, so token reads must bypass it both ways.
+    const cacheable = !live && interactiveSession(c) && canReadAgentNames(who);
     // #4201: never let browsers reuse authenticated ask-slot responses across a role downgrade.
     c.header("Cache-Control", "private, no-store");
     // #3504: keep 5 s per-viewer server caching for normal reads (#2536), while
@@ -1224,7 +1226,6 @@ export function mountComments(app: AppType): void {
       {
         interactive: interactiveSession(c),
         assertion: raw.data.assertion,
-        displayedNotify: raw.data.displayedNotify,
         notificationApproval,
         mobile,
       },

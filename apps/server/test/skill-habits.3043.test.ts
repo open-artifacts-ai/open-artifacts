@@ -74,7 +74,7 @@ const REHOMED: Record<string, string> = {
   "When your user picks an option on an ask you posted, that pick is their answer: act on it.":
     "On your own card, your user's typed pick is their yes",
   "It counts only when the server marks it as typed by your user.":
-    "Only answer.yes is your user's yes. workChoice is a work decision.",
+    "Only answer.yes on your own Ask is approval. workChoice is for work only.",
   "A pick made through a token, or on someone else's ask, is not their answer.":
     "On your own card, your user's typed pick is their yes",
   "Anything hard to undo or that reaches other people needs that pick every time, such as sending, sharing, making something public, deleting, merging or deploying.":

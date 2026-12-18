@@ -180,8 +180,6 @@ export type StoredAsk = {
   /** Immutable same-member roster entries. Never addressees or participants. */
   notify?: StoredAgent[];
   answer?: {
-    /** Server-only, scoped to this pick. Never inherited by a later pick. */
-    disclosed?: true;
     /** IDs the bus accepted for this decision, for unsend and work choices. */
     recipients?: string[];
     optionId: string;
