@@ -651,6 +651,7 @@ oa-bus 0.1.0
 [[success]]✓[[/success]]  Daemon running as a launchd service  [[muted]]pid 48213[[/muted]]
 [[success]]✓[[/success]]  Hub reachable at bus.example.com
 [[success]]✓[[/success]]  Claude Code wired
+[[success]]✓[[/success]]  Claude Code permission-wait hooks: registered.
 [[success]]✓[[/success]]  Claude Code accepts messages from other machines
 Claude Code: the open-artifacts entry (user scope) uses the machine MCP proxy.
 opencode: local machine MCP proxy configured.
@@ -658,7 +659,7 @@ opencode: local machine MCP proxy configured.
 pi: local machine MCP proxy configured.
 [[success]]✓[[/success]]  Pi wired
 
-[[muted]]All 11 checks passed.[[/muted]]
+[[muted]]All 12 checks passed.[[/muted]]
 ```
 
 A run with problems:
@@ -673,13 +674,15 @@ oa-bus 0.1.0
 [[danger]]×[[/danger]]  Hub not reachable at bus.example.com  [[muted]]ECONNREFUSED[[/muted]]
    Check your network, then run oa-bus doctor again.
 [[success]]✓[[/success]]  Claude Code wired
+[[warning]]![[/warning]]  Claude Code permission-wait hooks: incomplete.
+   Check Claude Code hook settings, then rerun oa-bus install.
 Claude Code: the open-artifacts entry (user scope) uses the machine MCP proxy.
 [[warning]]![[/warning]]  OpenCode 0.9.2 is too old for the plugin (needs 1.0.0 or newer)
    Run opencode upgrade, then oa-bus install again.
 [[danger]]×[[/danger]]  Pi is not wired
    Run oa-bus to wire it.
 
-[[muted]]3 failed, 1 warning, 4 passed.[[/muted]]
+[[muted]]3 failed, 2 warnings, 4 passed.[[/muted]]
 ```
 
 Check lines and their failures:

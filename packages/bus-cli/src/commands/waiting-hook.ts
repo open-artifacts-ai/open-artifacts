@@ -80,6 +80,10 @@ export function parseClaudeWaitingHook(
   const event = obj.hook_event_name;
   if (typeof event !== "string") return undefined;
 
+  // Classifier denials and failed stops are neither human prompts nor
+  // evidence of approval. Leave any outstanding wait alone and emit nothing.
+  if (event === "PermissionDenied" || event === "StopFailure") return undefined;
+
   if (event === "PermissionRequest") {
     return {
       agentRef: ref.data,

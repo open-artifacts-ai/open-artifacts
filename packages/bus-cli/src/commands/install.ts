@@ -328,17 +328,20 @@ async function harnessesStep(
   }
   // #3363: Claude Code permission-wait hooks in ~/.claude/settings.json.
   if (out.installed.includes("claude")) {
+    let skipped = true;
     try {
-      installClaudeWaitingHooks({
+      const result = installClaudeWaitingHooks({
         home: ctx.userHome,
         busHome: ctx.home,
         env: ctx.env,
         busBin: ctx.service.cli(),
       });
-    } catch {}
+      skipped = Boolean(result.skipped);
+    } catch {
+      // Errors may include paths or settings. Hook setup is optional.
+    }
+    if (skipped) say(ctx, c.claudeHooksWarning("skipped"));
   }
-  // Written quietly: the harnesses line above is the user-visible outcome, and
-  // a run that writes nothing has nothing to say.
   return true;
 }
 

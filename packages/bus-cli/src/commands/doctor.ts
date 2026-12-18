@@ -49,6 +49,7 @@ import { agyPagesState, verifyAgyMovedRecord } from "../steps/agy-proof.ts";
 import { agyRuleState } from "../steps/agy-rule.ts";
 import { agyPluginProblem, agyWatchCommand } from "../steps/antigravity.ts";
 import { checkCheckoutDrift } from "../steps/checkout-drift.ts";
+import { claudeWaitingHookCoverage } from "../steps/claude-hooks.ts";
 import {
   claudePluginsState,
   claudeVersion,
@@ -84,7 +85,7 @@ import { memorySetupHint } from "../steps/machine-proxy.ts";
 import { isMacPlatform, readMenubarSetting } from "../steps/menubar.ts";
 import { openclawVerify } from "../steps/openclaw.ts";
 import { detectOpenCode } from "../steps/opencode.ts";
-import { outputStyleState } from "../steps/output-style.ts";
+import { claudeSettingsFile, outputStyleState } from "../steps/output-style.ts";
 import { shimState } from "../steps/path-shim.ts";
 import { isDefaultHome, MIN_NODE } from "../steps/service.ts";
 import { codexSkillState } from "../steps/skill.ts";
@@ -736,10 +737,11 @@ export async function doctor(ctx: Ctx): Promise<number> {
     if (wired) pass(c.wired(h, version));
     else fail(c.notWired(h));
     if (h === "claude") {
-      const settings = join(
-        ctx.env.CLAUDE_CONFIG_DIR ?? join(ctx.userHome, ".claude"),
-        "settings.json",
-      );
+      const opts = { home: ctx.userHome, busHome: ctx.home, env: ctx.env };
+      const coverage = claudeWaitingHookCoverage(opts);
+      if (coverage === "registered") pass(c.claudeHooksRegistered());
+      else warn(c.claudeHooksWarning(coverage));
+      const settings = claudeSettingsFile(opts);
       const isolates = claudeIsolates(settings);
       if (isolates === false) pass(c.claudeAccepts());
       if (isolates === true) warn(c.claudeIsolates(tilde(ctx, settings)));

@@ -24,6 +24,7 @@ import { uninstall } from "../src/commands/uninstall.ts";
 import type { Ctx } from "../src/context.ts";
 import { main } from "../src/main.ts";
 import { installAdapters } from "../src/steps/adapters.ts";
+import { installClaudeWaitingHooks } from "../src/steps/claude-hooks.ts";
 import { purge } from "../src/steps/purge.ts";
 import {
   type Fake,
@@ -763,7 +764,7 @@ describe("doctor: transcript state 8", () => {
       return new Response("ok");
     }) as unknown as typeof fetch;
 
-  it("all 8 checks pass; exit 0; read-only", async () => {
+  it("all checks pass; exit 0; read-only", async () => {
     const ctx = fakeCtx({
       nodeVersion: "v22.11.0",
       service: launchd(),
@@ -779,6 +780,11 @@ describe("doctor: transcript state 8", () => {
       join(ctx.userHome, ".claude/settings.json"),
       JSON.stringify({ isolatePeerMachines: false }),
     );
+    installClaudeWaitingHooks({
+      home: ctx.userHome,
+      busHome: ctx.home,
+      busBin: ["oa-bus"],
+    });
     const before = readdirSync(ctx.home);
     vi.mocked(ctx.exec).mockClear();
     const code = await doctor(ctx);
@@ -962,9 +968,9 @@ describe("doctor: transcript state 8", () => {
         "   Set isolatePeerMachines to false in ~/.claude/settings.json.",
       ]),
     );
-    // No service: the daemon line is the second warning.
+    // Warnings for the daemon, missing hooks and peer isolation.
     expect(ctx.all().at(-1)).toBe(
-      "[[muted]]1 failed, 2 warnings, 3 passed.[[/muted]]",
+      "[[muted]]1 failed, 3 warnings, 3 passed.[[/muted]]",
     );
   });
 

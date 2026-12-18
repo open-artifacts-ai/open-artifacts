@@ -983,6 +983,18 @@ export function copy(
       warn("Antigravity has the bus turned off"),
       next("Turn it on with: agy mcp enable oa_bus"),
     ],
+    claudeHooksRegistered: () =>
+      done("Claude Code permission-wait hooks: registered."),
+    claudeHooksWarning: (
+      state: "skipped" | "incomplete" | "unsupported" | "unknown",
+    ) => [
+      warn(
+        state === "skipped"
+          ? "Claude Code permission-wait hooks skipped or incomplete."
+          : `Claude Code permission-wait hooks: ${state}.`,
+      ),
+      next("Check Claude Code hook settings, then rerun oa-bus install."),
+    ],
     claudeAccepts: () =>
       done("Claude Code accepts messages from other machines"),
     claudeIsolates: (settings: string) => [
