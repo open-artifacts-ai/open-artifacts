@@ -123,3 +123,12 @@ export const hookKey = (file: string): string => {
 
 /** Every T19 fetch is bounded: a hung request fails the case, not the run. */
 export const FETCH_MS = 30_000;
+
+/** Leave part of T19's 15 min global timeout for the cases and teardown. */
+const PURGE_BUDGET_MS = 7 * 60_000;
+export function purgeBudget(env: Env = process.env): number {
+  const ms = Number(env.T19_PURGE_BUDGET_MS ?? PURGE_BUDGET_MS);
+  if (!Number.isSafeInteger(ms) || ms <= 0)
+    return fail("T19_PURGE_BUDGET_MS must be a positive integer");
+  return Math.min(ms, PURGE_BUDGET_MS);
+}
