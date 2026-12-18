@@ -1417,6 +1417,28 @@ export const SURFACES: readonly Surface[] = [
       status(204),
     ),
   ),
+  // #5034: the matrix pages deliberately have no agent capability. Only an
+  // authorized editor reaches that explicit refusal. No probe wakes a session.
+  ...(["GET", "POST"] as const).flatMap((method) =>
+    ["", method === "GET" ? "/:runId" : "/:runId/cancel"].map((suffix) =>
+      rest(
+        `agent actions ${method}${suffix}`,
+        "publish",
+        [`${method} ${ARTS}/agent-actions${suffix}`],
+        byCookie(
+          exact(
+            method,
+            (id) =>
+              `${A(id)}/agent-actions${suffix.replace(":runId", SOME_ID)}`,
+            () => (method === "POST" ? { body: {} } : {}),
+            method === "POST" && !suffix
+              ? badRequest
+              : (r) => r.status === 403 && r.code === "capability_denied",
+          ),
+        ),
+      ),
+    ),
+  ),
   // #4286: click-to-relink agent override (gated by artifacts.relink_agent).
   // Owner or editor only (publish); passing { agentKey: null } unlinks (204).
   rest(

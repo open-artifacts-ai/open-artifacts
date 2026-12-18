@@ -2042,7 +2042,7 @@ export async function transferArtifact(
         env.DB,
         `update artifacts set owner_id = ?1, space_id = ?1, folder_id = null, deleted_via = null, slug = null,
           import_key = null,
-          capabilities = json_remove(capabilities, '$.streams')
+          capabilities = json_remove(capabilities, '$.streams', '$.agent')
         where id = ?2 and deleted_at is null and space_id = ?3 and owner_id = ?3
           and ${SUCCESSOR(1)}`,
       ).bind(toUserId, id, user.id),
@@ -2255,7 +2255,7 @@ export async function transferPersonal(
     env.DB,
     `update artifacts set space_id = ?3, owner_id = ?4, folder_id = null, deleted_via = null,
         import_key = case when owner_id = ?4 then import_key else null end,
-        capabilities = json_remove(capabilities, '$.streams'),
+        capabilities = json_remove(capabilities, '$.streams', '$.agent'),
         slug = case when ?6 = 1 then null else slug end,
         visibility = case when ?5 = 0 and visibility = 'public' then 'team' else visibility end
       where id in (select value from json_each(?1)) and space_id = ?2 and owner_id = ?2

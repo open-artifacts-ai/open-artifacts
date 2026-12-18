@@ -28,6 +28,7 @@ const MEMORY_SHAPE_SQL = ` and (${notSealedRaw("artifacts")}
   or (? = 'markdown' and ? = '${MEMORY_FILE}'
     and coalesce(json_extract(capabilities, '$.db'), 0) = 0
     and coalesce(json_extract(capabilities, '$.viewer'), 0) = 0
+    and coalesce(json_extract(capabilities, '$.agent'), 0) = 0
     and coalesce(json_extract(capabilities, '$.storage'), 0) = 0))`;
 
 export function withMemoryShapeGuard(

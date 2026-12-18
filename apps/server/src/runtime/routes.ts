@@ -1,4 +1,5 @@
 import {
+  AGENT_ACTIONS_FLAG,
   ANON_ID_HEADER,
   DataNameSchema,
   DataQuerySchema,
@@ -30,6 +31,7 @@ import {
   type Caller,
   caller,
   dataWriteRefusal,
+  interactiveSession,
   planOfMember,
   planRefusal,
   requireAccess,
@@ -65,10 +67,12 @@ import { publicName } from "../services/agent-display.js";
 import { docsNeedPaid, docsUnavailable } from "../services/doc-format.js";
 import { docCreationOpen } from "../services/doc-switch.js";
 import { docsAvailable } from "../services/docs-available.js";
+import { isOutsideUser } from "../services/mention-guards.js";
 import { type AnonId, resolveAnonId } from "./anon-id.js";
 import {
   ACTOR_HEADER,
   AUTHZ_AT_HEADER,
+  EVENTS_AGENT_HEADER,
   EVENTS_COMMENTS_HEADER,
   EVENTS_NAMED_HEADER,
   EVENTS_VERSION_HEADER,
@@ -617,12 +621,22 @@ export function mountRuntime(app: AppType): void {
     // Build the internal identity only after access and socket gates. Embed
     // mode is anonymous but must never contribute to or receive the roster.
     const presence: Record<string, string> = {};
+    const flags = !isEmbedRequest(c.req.raw)
+      ? await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
+          allowStale: !capsOf(r.artifact.capabilities).agent,
+        })
+      : undefined;
     if (
-      !isEmbedRequest(c.req.raw) &&
-      (await runtimeFlags(c.env, flagUserOf(who), execCtx(c)))[
-        VIEWER_PRESENCE_FLAG
-      ]
-    ) {
+      flags?.[AGENT_ACTIONS_FLAG] &&
+      who.kind === "user" &&
+      interactiveSession(c) &&
+      !isOutsideUser(c.env, who.user) &&
+      !r.sealed &&
+      capsOf(r.artifact.capabilities).agent &&
+      can(r.level, "publish", accessCtx(who, r))
+    )
+      presence[EVENTS_AGENT_HEADER] = "1";
+    if (flags?.[VIEWER_PRESENCE_FLAG]) {
       const pid = getCookie(c, PRESENCE_COOKIE);
       const identity =
         who.kind === "user"

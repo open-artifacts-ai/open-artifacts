@@ -12,6 +12,7 @@ import { mountRuntime } from "../runtime/routes.js";
 import { busMachine, busView, revokeBusMachine } from "../services/bus.js";
 import { mountStreams } from "../streams/routes.js";
 import { mountAdmin } from "./admin.js";
+import { mountAgentActions } from "./agent-actions.js";
 import { mountAgentRequests } from "./agent-requests.js";
 import { mountArtifacts } from "./artifacts.js";
 import { mountAttachments } from "./attachments.js";
@@ -88,6 +89,7 @@ export function mountRoutes(app: AppType): void {
   mountComments(app);
   mountCommentPictures(app);
   mountPasskeys(app);
+  mountAgentActions(app);
   mountAgentRequests(app);
   mountSystemAsks(app);
   mountTokens(app);

@@ -21,6 +21,7 @@ export const NOTICE_SENDER = "open-artifacts";
 /** `ask_later` (#2762): the person put the agent's ask off; when they will look at it. */
 /** `github` (#2619): a verified fixed-template GitHub event for a followed PR or repo. */
 export type NoticeKind =
+  | "artifact_action"
   | "changed"
   | "comment"
   | "commented"
@@ -41,6 +42,8 @@ export type BusNotice = {
   /** Random id, for receipts and logs. */
   id: string;
   kind: NoticeKind;
+  /** A host-confirmed artifact proposal never carries human-typed authority. */
+  tier?: "artifact_confirmed";
   /** Always NOTICE_SENDER. */
   from: typeof NOTICE_SENDER;
   artifactId?: string;

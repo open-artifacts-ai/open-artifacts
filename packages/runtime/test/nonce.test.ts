@@ -125,3 +125,139 @@ describe("per-load nonce", () => {
     for (const m of sent()) expect(m.nonce).toBe(N);
   });
 });
+
+describe("agent API (#5034)", () => {
+  const appOrigin = "https://app.test";
+  const send = (data: object, origin = appOrigin) =>
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { oa: 1, ...data },
+        source: parent as unknown as Window,
+        origin,
+      }),
+    );
+  const boot = async (agent: boolean, protocol = 16, origin = appOrigin) => {
+    load(`/a/v1/index.html#oa=${N}`);
+    const oa = start({ appOrigin });
+    send({ type: "shell.protocol", protocol }, origin);
+    send(
+      {
+        type: "welcome",
+        capabilities: { agent },
+        viewer: null,
+        theme: "light",
+      },
+      origin,
+    );
+    await oa.ready;
+    return oa.agent;
+  };
+  const last = () => {
+    const call = sent().at(-1);
+    if (call?.type !== "call") throw Error("missing call");
+    return call;
+  };
+  const at = new Date().toISOString();
+  const run = {
+    runId: "123456789ABCDEFG",
+    version: 1,
+    state: "delivered",
+    createdAt: at,
+    updatedAt: at,
+  };
+
+  it.each([
+    [false, 16, appOrigin],
+    [true, 15, appOrigin],
+    [true, 16, "https://other.test"],
+  ] as const)(
+    "is inert without opt-in, v16 and a trusted shell (%s, %i, %s)",
+    async (enabled, protocol, origin) => {
+      const agent = await boot(enabled, protocol, origin);
+      await expect(agent.status()).resolves.toEqual({
+        available: false,
+        state: "unavailable",
+      });
+      await expect(agent.recentRuns()).resolves.toEqual([]);
+      await expect(agent.request({ label: "Go" })).rejects.toMatchObject({
+        code: "capability_denied",
+      });
+      expect(sent().some((m) => m.type === "call")).toBe(false);
+    },
+  );
+
+  it("sends a sanitized proposal only to the trusted origin, and settles the live handle", async () => {
+    const agent = await boot(true);
+    const ready = { available: true, state: "ready", agentName: "Codex" };
+    const status = agent.status();
+    await flush();
+    expect(last()).toMatchObject({
+      nonce: N,
+      method: "agent.status",
+      params: {},
+    });
+    send({ type: "result", id: last().id, ok: true, value: ready });
+    await expect(status).resolves.toEqual(ready);
+    const onStatus = vi.fn();
+    const off = agent.onStatus(onStatus);
+    send(
+      { type: "event", event: "agent.status", status: ready },
+      "https://other.test",
+    );
+    send({ type: "event", event: "agent.status", status: ready });
+    await flush();
+    off();
+    send({ type: "event", event: "agent.status", status: ready });
+    const p = agent.request({ label: "Go\u200b", data: { count: 2 } });
+    await flush();
+    expect(onStatus).toHaveBeenCalledTimes(1);
+    expect(parent.postMessage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        nonce: N,
+        method: "agent.request",
+        params: { label: "Go", data: { count: 2 } },
+      }),
+      appOrigin,
+    );
+    send({ type: "result", id: last().id, ok: true, value: run });
+    const handle = await p;
+    expect(handle.snapshot).toEqual(run);
+    const onUpdate = vi.fn();
+    handle.onUpdate(onUpdate);
+    const completed = { ...run, state: "completed", newVersion: 2 };
+    send({ type: "event", event: "agent.run", run: completed });
+    await expect(handle.done).resolves.toEqual(completed);
+    expect(handle.snapshot).toEqual(completed);
+    expect(onUpdate).toHaveBeenCalledWith(completed);
+    const recent = agent.recentRuns();
+    await flush();
+    expect(last().method).toBe("agent.recent");
+    send({ type: "result", id: last().id, ok: true, value: [completed] });
+    await expect(recent).resolves.toEqual([completed]);
+  });
+
+  it("retains a run event that arrived before the request response, and cancels by run id", async () => {
+    const agent = await boot(true);
+    const p = agent.request({ label: "Go" });
+    await flush();
+    send({ type: "event", event: "agent.run", run });
+    send({
+      type: "result",
+      id: last().id,
+      ok: true,
+      value: { ...run, state: "queued" },
+    });
+    const handle = await p;
+    expect(handle.snapshot.state).toBe("delivered");
+    const cancelled = handle.cancel();
+    await flush();
+    expect(last()).toMatchObject({
+      method: "agent.cancel",
+      params: { runId: run.runId },
+    });
+    const result = { ...run, state: "cancelled" };
+    send({ type: "result", id: last().id, ok: true, value: result });
+    await expect(cancelled).resolves.toEqual(result);
+    await expect(handle.done).resolves.toEqual(result);
+  });
+});
