@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
+import { on, once } from "node:events";
 import {
   appendFileSync,
   chmodSync,
@@ -115,25 +115,30 @@ export function startCodex(
     },
   });
   const exit = once(child, "exit");
-  const reader = createInterface({ input: child.stdout })[
-    Symbol.asyncIterator
-  ]();
+  const reader = createInterface({ input: child.stdout });
   let id = 0;
   let active = "";
   const rpc = async (method: string, params: object) => {
+    const signal = AbortSignal.timeout(
+      method === "initialize" ? 30_000 : 60_000,
+    );
+    const lines = on(reader, "line", { signal, close: ["close"] });
     child.stdin.write(
       `${JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params })}\n`,
     );
-    for (;;) {
-      const line = await reader.next();
-      if (line.done)
-        throw Error(`Codex host exited during ${method} for ${active}`);
-      const msg = JSON.parse(line.value);
-      if (msg.method && msg.id === undefined) continue;
-      expect(msg.id).toBe(id);
-      expect(msg.error).toBeUndefined();
-      return msg.result;
+    try {
+      for await (const [line] of lines) {
+        const msg = JSON.parse(line);
+        if (msg.method && msg.id === undefined) continue;
+        expect(msg.id).toBe(id);
+        expect(msg.error).toBeUndefined();
+        return msg.result;
+      }
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      throw Error(`Codex host timed out during ${method} for ${active}`);
     }
+    throw Error(`Codex host exited during ${method} for ${active}`);
   };
   const call = async (
     server: string,

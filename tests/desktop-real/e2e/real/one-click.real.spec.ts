@@ -225,7 +225,11 @@ test("fresh Codex setup links its publisher, project Memory, thread reply and au
   const leg = await openBrowserLeg(target);
   const desktop = await launchDesktop(target, { connectors: true });
   try {
-    const home = await desktop.app.evaluate(({ app }) => app.getPath("home"));
+    // macOS can return /tmp for the same profile that PATH and the daemon
+    // see under /private/tmp. Give the fixture the launcher's canonical home.
+    const home = realpathSync(
+      await desktop.app.evaluate(({ app }) => app.getPath("home")),
+    );
     mkdirSync(join(home, ".codex"));
     const exe = installCodex(home);
     await signIn(desktop, target, leg);
@@ -246,7 +250,9 @@ test("fresh Codex setup links its publisher, project Memory, thread reply and au
     const def = CONNECTOR_REGISTRY.find((app) => app.id === "codex");
     if (!def) throw Error("Missing Codex definition.");
     const root = join(home, ".oa-bus");
-    expect(json(join(root, "codex.json")).bin).toBe(exe);
+    expect(realpathSync.native(json(join(root, "codex.json")).bin)).toBe(
+      realpathSync.native(exe),
+    );
     const servers = parseServers(
       def,
       readFileSync(config(home, "codex"), "utf8"),
