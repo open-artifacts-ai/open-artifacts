@@ -682,7 +682,7 @@ function InboxRow({
   const rowClass = [
     "oa-ib-row",
     item.scope === "updates" ? "update" : "",
-    storedUpdate && !isUnread ? "read" : "",
+    isUnread ? "unread" : storedUpdate ? "read" : "",
     decided ? "decided" : "",
     isNeeds ? "needs" : "",
     isAway ? "muted" : "",
@@ -754,13 +754,6 @@ function InboxRow({
               <span>{titleText}</span>
               {isUnread && <span className="oa-sr">, unread</span>}
             </a>
-            {isUnread && (
-              <span
-                aria-hidden="true"
-                data-unread-dot=""
-                className="oa-ib-unread-dot"
-              />
-            )}
           </div>
           {decided && (
             <>
@@ -3934,7 +3927,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       )}
 
       {/* Row 5: Single Clean List Container */}
-      <div className="oa-ib-list-box" data-history={historySearch || undefined}>
+      <div
+        className="oa-ib-list-box"
+        data-inbox-scope={searchScope}
+        data-history={historySearch || undefined}
+      >
         {/* Integrated List Toolbar (swaps in-place for bulk triage) */}
         <div
           className={`oa-ib-list-toolbar${showSkeleton || hasSettledEmpty ? " oa-ib-list-head" : ""}${hasSelection ? " bulk-active" : ""}`}
